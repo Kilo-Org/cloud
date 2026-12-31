@@ -941,6 +941,50 @@ describe('browser_find', () => {
     expect(probes.flat()).not.toContain('Visible slide four');
   });
 
+  it('matches hidden-text candidates on the displayed name and probes the raw quoted name', async () => {
+    const probes: string[][] = [];
+    const { session: baseSession } = createSession({
+      axNodes: [
+        axNode({ childIds: ['2', '3'], nodeId: '1', role: 'generic' }),
+        axNode({ backendDOMNodeId: 11, name: 'Visible', nodeId: '2', role: 'button' }),
+        axNode({ backendDOMNodeId: 12, name: 'Say "hi"', nodeId: '3', role: 'button' }),
+      ],
+      frameTree: MAIN_ONLY_FRAME_TREE,
+      runtimeResult: expression => {
+        const match = /var CANDIDATES = new Set\((\[.*?\])\);/u.exec(expression);
+        const candidates = match === null ? [] : (JSON.parse(match[1] ?? '[]') as string[]);
+
+        if (match !== null) {
+          probes.push(candidates);
+        }
+
+        return {
+          result: {
+            value: JSON.stringify({
+              hidden: candidates.filter(name => name === 'Say "hi"'),
+              values: [],
+            }),
+          },
+        };
+      },
+    });
+    const session: BrowserToolPageSession = {
+      ...baseSession,
+      send: (method, params) =>
+        method === 'Page.createIsolatedWorld'
+          ? Promise.resolve({ executionContextId: 5 })
+          : baseSession.send(method, params),
+    };
+    const result = await runReadBrowserTool('browser_find', { text: 'Say hi' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+    });
+    const text = result.ok ? String(result.value) : '';
+
+    expect(probes.flat()).toContain('Say "hi"');
+    expect(text).toContain('No matches for "Say hi"');
+    expect(text).not.toContain("button 'Say hi'");
+  });
+
   it('gives each hidden-text selection scan its own regex time budget', async () => {
     let clock = 0;
     const now = vi.spyOn(performance, 'now').mockImplementation(() => clock);

@@ -29,6 +29,7 @@ import type {
   AgentReadScope,
   AgentScreenshotGeometry,
   BrowserAgentFrame,
+  HiddenTextCandidateLine,
 } from './browser-agent-frames';
 import {
   captureAgentSnapshotView,
@@ -475,12 +476,12 @@ const formatRequestDetails = (request: BrowserNetworkRequest, position: number):
   ].join('\n');
 };
 
-const findableLineText = (line: BrowserAriaSnapshotLine): string => {
+const findableLineText = (line: BrowserAriaSnapshotLine, name = line.name): string => {
   if (line.textLeaf === true) {
-    return line.name;
+    return name;
   }
 
-  return line.name === '' ? line.role : `${line.role} ${line.name}`;
+  return name === '' ? line.role : `${line.role} ${name}`;
 };
 
 /**
@@ -546,7 +547,7 @@ const describeFindLine = (line: BrowserAriaSnapshotLine): string => {
  */
 const findHiddenTextCandidates =
   (createMatches: () => (text: string) => boolean) =>
-  (lines: readonly BrowserAriaSnapshotLine[], truncated: boolean): readonly string[] => {
+  (lines: readonly HiddenTextCandidateLine[], truncated: boolean): readonly string[] => {
     const matches = createMatches();
     const names: string[] = [];
     const seen = new Set<string>();
@@ -567,27 +568,26 @@ const findHiddenTextCandidates =
     for (let index = 0; index < lines.length; index += 1) {
       const line = lines[index];
 
-      if (line === undefined) {
-        continue;
-      }
-
-      while (ancestors.length > 0 && (ancestors.at(-1)?.depth ?? -1) >= line.depth) {
-        ancestors.pop();
-      }
-
-      if (matches(findableLineText(line))) {
-        add(line);
-
-        for (const ancestor of ancestors) {
-          add(ancestor);
+      if (line !== undefined) {
+        while (ancestors.length > 0 && (ancestors.at(-1)?.depth ?? -1) >= line.depth) {
+          ancestors.pop();
         }
 
-        for (let offset = 1; offset <= MAX_BROWSER_TOOL_FIND_CONTEXT_LINES; offset += 1) {
-          add(lines[index + offset]);
-        }
-      }
+        // Match the rendered text callers search and display, then probe the page's raw name.
+        if (matches(findableLineText(line, line.displayName))) {
+          add(line);
 
-      ancestors.push(line);
+          for (const ancestor of ancestors) {
+            add(ancestor);
+          }
+
+          for (let offset = 1; offset <= MAX_BROWSER_TOOL_FIND_CONTEXT_LINES; offset += 1) {
+            add(lines[index + offset]);
+          }
+        }
+
+        ancestors.push(line);
+      }
     }
 
     if (truncated) {
@@ -648,7 +648,7 @@ const captureScopedSnapshot = async (
   options: BrowserSnapshotCaptureOptions,
   mergeRefs = false,
   hiddenTextCandidates?: (
-    lines: readonly BrowserAriaSnapshotLine[],
+    lines: readonly HiddenTextCandidateLine[],
     truncated: boolean
   ) => readonly string[]
 ): Promise<BrowserAriaSnapshotCapture> => {

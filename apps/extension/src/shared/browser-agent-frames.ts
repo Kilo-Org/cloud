@@ -1926,13 +1926,22 @@ export interface AgentSnapshotView extends AgentSnapshotCapture {
 const MAX_HIDDEN_TEXT_PROBE_ROUNDS = 32;
 
 /**
+ * One line offered to a hidden-text candidate selector: its raw `name` is what
+ * the probe must check and what filtering drops, while `displayName` is the
+ * rendered name the caller matches and prints.
+ */
+export interface HiddenTextCandidateLine extends AgentSnapshotLine {
+  readonly displayName: string;
+}
+
+/**
  * Names a caller needs checked for hidden text, given the lines it may print.
  * Receives the lines and whether the capture is truncated, and is called again
  * on the filtered lines so a context line that slides into view after an
  * earlier line is dropped still gets checked.
  */
 export type HiddenTextCandidateSelector = (
-  lines: readonly AgentSnapshotLine[],
+  lines: readonly HiddenTextCandidateLine[],
   truncated: boolean
 ) => readonly string[];
 
@@ -1997,10 +2006,7 @@ export const captureAgentSnapshotView = async (
   const sensitiveValues = new Set<string>();
   const probedCandidates = new Set<string>();
   let unchecked = false;
-  const filterLines = (): {
-    readonly raw: readonly AgentSnapshotLine[];
-    readonly display: AgentSnapshotLine[];
-  } => {
+  const filterLines = () => {
     const raw: AgentSnapshotLine[] = [];
     const display: AgentSnapshotLine[] = [];
     const lineMask = createSensitiveValueMasker([...sensitiveValues]);
@@ -2017,6 +2023,11 @@ export const captureAgentSnapshotView = async (
 
     return { display, raw };
   };
+  const selectionLines = (
+    raw: readonly AgentSnapshotLine[],
+    display: readonly AgentSnapshotLine[]
+  ): readonly HiddenTextCandidateLine[] =>
+    raw.map((line, index) => ({ ...line, displayName: display[index]?.name ?? line.name }));
   const probeFrames = (names: readonly string[]): Promise<FrameAgentProbes[]> =>
     Promise.all(
       capture.readableFrameIds.map(frameId => {
@@ -2031,8 +2042,11 @@ export const captureAgentSnapshotView = async (
   ): boolean =>
     before.length === after.length && before.every((line, index) => line === after[index]);
   // The hidden-text filter only ever asks about names a caller may display, so the probe checks those and no other text.
-  let selectedLines: readonly AgentSnapshotLine[] = capture.lines;
-  let candidates = normalizeCandidates(selector(selectedLines, capture.truncated));
+  const initial = filterLines();
+  let selectedLines: readonly AgentSnapshotLine[] = initial.raw;
+  let candidates = normalizeCandidates(
+    selector(selectionLines(initial.raw, initial.display), capture.truncated)
+  );
   let lines: readonly AgentSnapshotLine[] = [];
 
   for (let round = 0; ; round += 1) {
@@ -2059,20 +2073,26 @@ export const captureAgentSnapshotView = async (
     const filtered = filterLines();
     lines = filtered.display;
 
-    if (
-      options.hiddenTextCandidates === undefined ||
-      round >= MAX_HIDDEN_TEXT_PROBE_ROUNDS ||
-      linesUnchanged(selectedLines, filtered.raw)
-    ) {
+    if (options.hiddenTextCandidates === undefined || linesUnchanged(selectedLines, filtered.raw)) {
       break;
     }
 
     selectedLines = filtered.raw;
-    candidates = normalizeCandidates(selector(selectedLines, capture.truncated)).filter(
-      name => !probedCandidates.has(name)
-    );
+    candidates = normalizeCandidates(
+      selector(selectionLines(filtered.raw, filtered.display), capture.truncated)
+    ).filter(name => !probedCandidates.has(name));
 
     if (candidates.length === 0) {
+      break;
+    }
+
+    if (round >= MAX_HIDDEN_TEXT_PROBE_ROUNDS) {
+      // The expansion cap left candidate lines unprobed: drop them and say the view was not fully checked.
+      unchecked = true;
+      const unverified = new Set(candidates);
+      lines = filtered.display.filter(
+        (_line, index) => !unverified.has(filtered.raw[index]?.name.trim() ?? '')
+      );
       break;
     }
   }

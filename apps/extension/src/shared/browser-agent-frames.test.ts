@@ -832,14 +832,14 @@ describe('scoped snapshot', () => {
 
   it('bounds hidden-text expansion rounds when every last line is hidden', async () => {
     const count = 60;
-    const names = Array.from({ length: count }, (_, index) => `Line ${String(index)}`);
+    const names = Array.from({ length: count }, (_unused, index) => `Line ${String(index)}`);
     const probeCandidates: string[][] = [];
     const session = createFakeSession({
       ...snapshotHandlers(CHILD_TREE),
       'Accessibility.getFullAXTree': () => ({
         nodes: [
           {
-            childIds: names.map((_, index) => String(index + 2)),
+            childIds: names.map((_unused, index) => String(index + 2)),
             nodeId: '1',
             role: { value: 'RootWebArea' },
           },
@@ -868,21 +868,24 @@ describe('scoped snapshot', () => {
       },
     });
 
-    await captureAgentSnapshotView(
+    const view = await captureAgentSnapshotView(
       session,
       { readableOrigins: ['https://app.example.com'] },
       {
-        maxLines: count + 2,
         hiddenTextCandidates: lines => {
           const last = lines.at(-1);
 
           return last === undefined ? [] : [last.name];
         },
+        maxLines: count + 2,
       }
     );
 
     expect(probeCandidates.length).toBeGreaterThan(1);
     expect(probeCandidates.length).toBeLessThan(count);
+    expect(view.uncheckedTextNote).toBe(UNCHECKED_TEXT_NOTE);
+    expect(view.text).toContain(UNCHECKED_TEXT_NOTE);
+    expect(view.text).not.toContain('Line 26');
   });
 
   it('runs no hidden-text probe or unchecked note when a selector returns no candidates', async () => {

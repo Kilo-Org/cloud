@@ -131,6 +131,7 @@ vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
   I18nManager: { isRTL: false },
   BackHandler: { addEventListener: () => ({ remove: () => undefined }) },
+  useWindowDimensions: () => ({ width: 400, height: 800 }),
 }));
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: sideInsets.left, right: sideInsets.right }),

@@ -397,6 +397,7 @@ describe('CreditNativeIapOwner', () => {
       await flushPromises();
       expect(mockedQuery.invalidateQueries).toHaveBeenCalledWith({ queryKey: ['balance'] });
       expect(mockedQuery.invalidateQueries).toHaveBeenCalledWith({ queryKey: ['credits'] });
+      expect(mockedQuery.invalidateQueries).toHaveBeenCalledWith({ queryKey: ['credit-summary'] });
       expect(handle.value?.completedPurchaseCount).toBe(1);
       expect(handle.value?.completingProductId).toBeNull();
       balanceRefresh.reject(new Error('balance refresh failed'));

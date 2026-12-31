@@ -41,6 +41,8 @@ import {
   retireCreditPurchaseIntent,
 } from '@/lib/credits/credit-purchase-intent';
 import {
+  getStoreCreditRecoveryCatalog,
+  invalidateCreditPurchaseQueries,
   type StoreCreditProduct,
   type StoreCreditProductListing,
   type StoreProductFetchOptions,
@@ -398,18 +400,15 @@ export function CreditNativeIapOwner({ children }: { children: ReactNode }) {
   const serverProductsQuery = useQuery(
     trpc.credits.getMobileStoreProducts.queryOptions({ supportsCreditExpiry: true })
   );
-  const appAccountToken = serverProductsQuery.data?.appAccountToken ?? '';
-  const creditPackAppleProductIds = useMemo(
-    () => serverProductsQuery.data?.products.map(product => product.appleProductId) ?? [],
+  const recoveryCatalog = useMemo(
+    () => getStoreCreditRecoveryCatalog(serverProductsQuery.data),
     [serverProductsQuery.data]
   );
-  const creditPackGoogleProductIds = useMemo(
-    () =>
-      serverProductsQuery.data?.recoveryGoogleProductIds ??
-      serverProductsQuery.data?.products.map(product => product.googleProductId) ??
-      [],
-    [serverProductsQuery.data]
-  );
+  const {
+    appAccountToken,
+    appleProductIds: creditPackAppleProductIds,
+    googleProductIds: creditPackGoogleProductIds,
+  } = recoveryCatalog;
 
   // Reserved key for a failure that belongs to no product request (a recovery
   // pass's refusal): the screen renders one line, so it takes one slot.
@@ -432,21 +431,12 @@ export function CreditNativeIapOwner({ children }: { children: ReactNode }) {
     [beginPurchase, toastPurchaseError]
   );
 
-  // The refresh is best-effort and cosmetic: dispatch both invalidations, but
-  // do not hold purchase completion on their refetch round trips.
-  const invalidateAfterCompletion = useCallback(() => {
-    void (async () => {
-      try {
-        await Promise.all([
-          queryClient.invalidateQueries(trpc.user.getContextBalance.pathFilter()),
-          queryClient.invalidateQueries(trpc.user.getCreditBlocks.pathFilter()),
-          queryClient.invalidateQueries(trpc.user.getCreditSummary.pathFilter()),
-        ]);
-      } catch {
-        // Best-effort cosmetic refresh: completion must not fail on refetch errors.
-      }
-    })();
-  }, [queryClient, trpc]);
+  // The refresh is best-effort and cosmetic: the purchase actions schedule it off
+  // the completion path and swallow refetch errors.
+  const invalidateAfterCompletion = useCallback(
+    () => invalidateCreditPurchaseQueries(queryClient, trpc),
+    [queryClient, trpc]
+  );
 
   // Assigned below, once the purchase actions exist. The actions object holds
   // this as a stable indirection so its `recoverOwnedPurchase` hook can call the

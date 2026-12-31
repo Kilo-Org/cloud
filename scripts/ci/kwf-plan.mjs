@@ -984,7 +984,7 @@ function makeMobileTask(row, addTask, mobile) {
   if (!match) fail(`unknown mobile obligation ${id}`);
   const shard = Number(match[1]);
   const total = Number(match[2]);
-  if (shard < 1 || total !== 16 || shard > total) {
+  if (shard < 1 || total !== 24 || shard > total) {
     fail(`invalid mobile test shard obligation ${id}`);
   }
   addTask({

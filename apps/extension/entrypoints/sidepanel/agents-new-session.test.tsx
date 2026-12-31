@@ -366,8 +366,8 @@ describe('new session form', () => {
 
   it('keeps prompt keystrokes out of the root form until validity flips at the trimmed boundary', async () => {
     setupVirtualizerMock();
-    // Seed fresh cached results so no query fetch or late notification can render
-    // the root form after the render-count baseline is captured.
+    // Seed fresh cached results so no query fetch or late notification renders anything.
+    // That keeps the root form stable after the render-count baseline is captured.
     const queryClient = new QueryClient({
       defaultOptions: { queries: { gcTime: Infinity, retry: false, staleTime: Infinity } },
     });
@@ -382,12 +382,9 @@ describe('new session form', () => {
     renderNewSession(queryClient);
 
     const textarea = screen.getByLabelText('What would you like to do?');
-    expect(screen.getByRole('button', { name: 'Select repository' }).textContent).toContain(
-      'org/repo'
-    );
-    expect(screen.getByLabelText('Model', { exact: true }).textContent).toContain(
-      'Claude Sonnet 4.5'
-    );
+    const repositoryLabel = screen.getByRole('button', { name: 'Select repository' }).textContent;
+    const modelLabel = screen.getByLabelText('Model', { exact: true }).textContent;
+    expect(`${repositoryLabel} ${modelLabel}`).toMatch(/org\/repo.*Claude Sonnet 4\.5/);
     const startDisabled = (): boolean =>
       screen.getByRole('button', { name: 'Start session' }).getAttribute('disabled') !== null;
     const before = agentsHookState.calls;
@@ -423,16 +420,19 @@ describe('new session form', () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect({ afterStillValid, settledValid: agentsHookState.calls }).toStrictEqual({
-      afterStillValid: afterValid,
-      settledValid: afterValid,
-    });
-
+    const settledValid = agentsHookState.calls;
     fireEvent.change(textarea, { target: { value: '  ab' } });
     expect({
+      afterStillValid,
       callsIncreased: agentsHookState.calls > afterValid,
       disabled: startDisabled(),
-    }).toStrictEqual({ callsIncreased: true, disabled: true });
+      settledValid,
+    }).toStrictEqual({
+      afterStillValid: afterValid,
+      callsIncreased: true,
+      disabled: true,
+      settledValid: afterValid,
+    });
   });
 
   it('submits the current trimmed prompt with Ctrl+Enter while ignoring IME composition', async () => {

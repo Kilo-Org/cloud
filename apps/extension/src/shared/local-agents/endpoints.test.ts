@@ -241,6 +241,14 @@ describe('endpoint storage', () => {
       isConnected: () => false,
       now: LOCAL_AGENT_ENDPOINT_REFRESH_MS,
     });
+    // Exactly at the refresh boundary the cached snapshot is still reusable.
+    await expect(
+      pruneLocalAgentEndpoints(refreshStorage, {
+        isConnected: () => true,
+        now: LOCAL_AGENT_ENDPOINT_REFRESH_MS,
+      })
+    ).resolves.toStrictEqual([{ hubId: HUB_A, key: KEY, lastConnectedAt: 0, ws: WS_A }]);
+    expect(refreshStorage.reads()).toBe(1);
     await expect(
       pruneLocalAgentEndpoints(refreshStorage, {
         isConnected: () => true,
@@ -266,6 +274,14 @@ describe('endpoint storage', () => {
       isConnected: () => false,
       now: LOCAL_AGENT_ENDPOINT_STALE_MS,
     });
+    // Exactly at the stale boundary the cached snapshot is still reusable.
+    await expect(
+      pruneLocalAgentEndpoints(staleStorage, {
+        isConnected: () => false,
+        now: LOCAL_AGENT_ENDPOINT_STALE_MS,
+      })
+    ).resolves.toStrictEqual([{ hubId: HUB_A, key: KEY, lastConnectedAt: 0, ws: WS_A }]);
+    expect(staleStorage.reads()).toBe(1);
     await expect(
       pruneLocalAgentEndpoints(staleStorage, {
         isConnected: () => false,
@@ -338,6 +354,48 @@ describe('endpoint storage', () => {
     await expect(
       pruneLocalAgentEndpoints(storage, { isConnected: () => false, now: 1000 })
     ).resolves.toStrictEqual([{ hubId: HUB_A, key: KEY, lastConnectedAt: 1000, ws: WS_A }]);
+    expect(reads).toBe(2);
+  });
+
+  it('does not publish a snapshot from a prune invalidated while its write is pending', async () => {
+    const innerStorage = createStorage();
+    const gate = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    let reads = 0;
+    innerStorage.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, {
+      endpoints: [{ hubId: HUB_A, key: KEY, lastConnectedAt: 0, ws: WS_A }],
+    });
+    const storage: LocalAgentStorageArea = {
+      getItem: async key => {
+        if (key === LOCAL_AGENT_ENDPOINTS_STORAGE_KEY) {
+          reads += 1;
+        }
+
+        return innerStorage.getItem(key);
+      },
+      removeItem: key => innerStorage.removeItem(key),
+      setItem: async (key, value) => {
+        if (key === LOCAL_AGENT_ENDPOINTS_STORAGE_KEY) {
+          started.resolve();
+          await gate.promise;
+        }
+
+        await innerStorage.setItem(key, value);
+      },
+    };
+
+    const first = pruneLocalAgentEndpoints(storage, {
+      isConnected: () => false,
+      now: DAY_LATER,
+    });
+    await started.promise;
+    invalidateLocalAgentEndpointCache();
+    gate.resolve();
+    await expect(first).resolves.toStrictEqual([]);
+
+    await expect(
+      pruneLocalAgentEndpoints(storage, { isConnected: () => false, now: DAY_LATER })
+    ).resolves.toStrictEqual([]);
     expect(reads).toBe(2);
   });
 

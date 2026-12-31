@@ -2263,7 +2263,9 @@ test('executeTask restores the ttsc plugin cache read-only from closure and fall
   assert.equal(fallbackResult.status, 'success');
   assert.ok(fallbackResult.outputTail.includes('restored:fallback'));
   assert.ok(
-    stderrChunks.join('').includes(`kwf-task: ttsc plugin cache: hit key=${fallbackKey.slice(0, 12)}`),
+    stderrChunks
+      .join('')
+      .includes(`kwf-task: ttsc plugin cache: hit key=${fallbackKey.slice(0, 12)}`),
     'fallback restore logs cache hit key prefix'
   );
   assert.deepEqual(

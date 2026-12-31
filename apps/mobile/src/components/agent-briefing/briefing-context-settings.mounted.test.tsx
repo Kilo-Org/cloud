@@ -25,6 +25,11 @@ const COPY: Readonly<Record<string, string>> = {
   'agentBriefing.estimateLoadError': "Couldn't load the estimate.",
   'agentBriefing.enablePaid': 'Enable paid summaries',
   'common.retry': 'Retry',
+  'common.couldNotSaveSetting': 'Could not save setting.',
+};
+
+type MutationOptions = {
+  onError?: (error: Error, input: unknown, context: unknown) => void;
 };
 
 const paid = vi.hoisted(() => ({
@@ -32,6 +37,7 @@ const paid = vi.hoisted(() => ({
   refetch: vi.fn(),
   fetchQuery: vi.fn(),
   alert: vi.fn(),
+  announceForAccessibility: vi.fn(),
   estimate: { value: undefined as unknown },
   estimateCalls: [] as { key: string; enabled: boolean; staleTime: number | undefined }[],
   read: { offline: false, isError: false, isFetching: false },
@@ -49,6 +55,7 @@ const paid = vi.hoisted(() => ({
   // own, so only a placeholder may stand the settled answer in for it. Without
   // the card's `placeholderData`, a keystroke's new key therefore has no data.
   answerKey: undefined as string | undefined,
+  mutationOptions: undefined as MutationOptions | undefined,
 }));
 
 beforeEach(() => {
@@ -62,6 +69,7 @@ beforeEach(() => {
   paid.estimateCalls.length = 0;
   paid.formatting.money.length = 0;
   paid.formatting.numbers.length = 0;
+  paid.mutationOptions = undefined;
   paid.refetch.mockResolvedValue({
     data: {
       canGenerate: true,
@@ -75,6 +83,7 @@ beforeEach(() => {
 
 vi.mock('react-native', () => ({
   Alert: { alert: paid.alert },
+  AccessibilityInfo: { announceForAccessibility: paid.announceForAccessibility },
   AppState: {
     get currentState() {
       return paid.appState.currentState;
@@ -133,7 +142,12 @@ vi.mock('@tanstack/react-query', () => ({
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     agentBriefing: {
-      updateContextPreferences: { mutationOptions: () => ({}) },
+      updateContextPreferences: {
+        mutationOptions: (options: MutationOptions) => {
+          paid.mutationOptions = options;
+          return {};
+        },
+      },
       // The real options key the read on the model and both limits, so a
       // keystroke starts a new key here too.
       estimateSummary: {
@@ -573,6 +587,22 @@ it('settles the confirm flow when the dialog is dismissed', async () => {
 
   act(tap);
   await waitFor(() => paid.alert.mock.calls.length === 2);
+  act(() => {
+    mounted.unmount();
+  });
+});
+
+it('announces a failed save to screen readers while keeping the error toast', () => {
+  const mounted = mount(true);
+  const onError = paid.mutationOptions?.onError;
+  if (!onError) {
+    throw new Error('missing mutation error handler');
+  }
+  act(() => {
+    onError(new Error('save failed'), {}, undefined);
+  });
+  expect(toast.error).toHaveBeenCalledWith('Could not save setting.', undefined);
+  expect(paid.announceForAccessibility).toHaveBeenCalledWith('Could not save setting.');
   act(() => {
     mounted.unmount();
   });

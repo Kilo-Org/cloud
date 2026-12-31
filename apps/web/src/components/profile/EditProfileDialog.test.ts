@@ -51,6 +51,12 @@ const mutationPendingByKey: Record<string, boolean> = {
   removeAvatar: false,
 };
 let lastDialogOnOpenChange: ((open: boolean) => void) | undefined;
+let lastDialogContentFocusProps:
+  | {
+      onOpenAutoFocus?: () => void;
+      onCloseAutoFocus?: (event: { preventDefault: () => void }) => void;
+    }
+  | undefined;
 
 jest.mock('@tanstack/react-query', () => ({
   useMutation: (opts: MockMutationOptions) => {
@@ -90,8 +96,18 @@ jest.mock('@/components/ui/dialog', () => ({
     lastDialogOnOpenChange = onOpenChange;
     return children;
   },
-  DialogContent: ({ children }: { children: React.ReactNode }) =>
-    React.createElement('div', { role: 'dialog' }, children),
+  DialogContent: ({
+    children,
+    onOpenAutoFocus,
+    onCloseAutoFocus,
+  }: {
+    children: React.ReactNode;
+    onOpenAutoFocus?: () => void;
+    onCloseAutoFocus?: (event: { preventDefault: () => void }) => void;
+  }) => {
+    lastDialogContentFocusProps = { onOpenAutoFocus, onCloseAutoFocus };
+    return React.createElement('div', { role: 'dialog' }, children);
+  },
   DialogHeader: ({ children }: { children: React.ReactNode }) =>
     React.createElement('div', null, children),
   DialogTitle: ({ children }: { children: React.ReactNode }) =>
@@ -145,7 +161,11 @@ type LinkedomParseHtml = (html: string) => {
   document: Document;
 };
 
-function installDom(): { container: HTMLElement; cleanup: () => void } {
+function installDom(): {
+  container: HTMLElement;
+  setActiveElement: (element: Element) => void;
+  cleanup: () => void;
+} {
   const requireFromHere = createRequire(__filename);
   const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
   const { parseHTML } = requireFromNext('linkedom') as { parseHTML: LinkedomParseHtml };
@@ -194,8 +214,25 @@ function installDom(): { container: HTMLElement; cleanup: () => void } {
   });
   const container = document.getElementById('root');
   if (!container) throw new Error('React root missing');
+  let activeElement: Element = document.body;
+  const setActive = (element: Element) => {
+    activeElement = element;
+  };
+  Object.defineProperty(document, 'activeElement', {
+    configurable: true,
+    get: () => activeElement,
+  });
+  Object.defineProperty(window.HTMLElement.prototype, 'focus', {
+    configurable: true,
+    value(this: Element) {
+      setActive(this);
+    },
+  });
   return {
     container: container as unknown as HTMLElement,
+    setActiveElement: (element: Element) => {
+      activeElement = element;
+    },
     cleanup: () => Object.assign(globalThis, previous),
   };
 }
@@ -215,6 +252,7 @@ describe('EditProfileDialog validation', () => {
     mutationPendingByKey.uploadAvatar = false;
     mutationPendingByKey.removeAvatar = false;
     lastDialogOnOpenChange = undefined;
+    lastDialogContentFocusProps = undefined;
   });
 
   afterEach(() => {
@@ -949,5 +987,44 @@ describe('EditProfileDialog validation', () => {
     expect((dom.container.querySelector('#display-name') as HTMLInputElement | null)?.value).toBe(
       'Grace Hopper'
     );
+  });
+
+  it('restores focus to the connected opener and skips stale, detached, or body openers', () => {
+    const dom = installDom();
+    cleanup = dom.cleanup;
+    mountDialog(dom);
+
+    const opener = document.createElement('button');
+    const other = document.createElement('button');
+    document.body.append(opener, other);
+
+    dom.setActiveElement(opener);
+    act(() => lastDialogContentFocusProps?.onOpenAutoFocus?.());
+    const restoreEvent = { preventDefault: jest.fn() };
+    act(() => lastDialogContentFocusProps?.onCloseAutoFocus?.(restoreEvent));
+    expect(restoreEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(opener);
+
+    dom.setActiveElement(other);
+    const staleEvent = { preventDefault: jest.fn() };
+    act(() => lastDialogContentFocusProps?.onCloseAutoFocus?.(staleEvent));
+    expect(staleEvent.preventDefault).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(other);
+
+    dom.setActiveElement(opener);
+    act(() => lastDialogContentFocusProps?.onOpenAutoFocus?.());
+    opener.parentNode?.removeChild(opener);
+    dom.setActiveElement(other);
+    const detachedEvent = { preventDefault: jest.fn() };
+    act(() => lastDialogContentFocusProps?.onCloseAutoFocus?.(detachedEvent));
+    expect(detachedEvent.preventDefault).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(other);
+
+    dom.setActiveElement(document.body);
+    act(() => lastDialogContentFocusProps?.onOpenAutoFocus?.());
+    const bodyEvent = { preventDefault: jest.fn() };
+    act(() => lastDialogContentFocusProps?.onCloseAutoFocus?.(bodyEvent));
+    expect(bodyEvent.preventDefault).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(document.body);
   });
 });

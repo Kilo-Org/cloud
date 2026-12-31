@@ -3,6 +3,7 @@ import { type Purchase, type RequestPurchaseProps, type RequestPurchaseResult } 
 import { type Mock, vi } from 'vitest';
 
 import { resetCreditPurchaseAuthorityForTests } from '@/lib/credits/credit-purchase-authority';
+import { resetPurchaseErrorToastDedup } from '@/lib/credits/use-store-credit-purchase';
 import { type StoreCreditProduct } from '@/lib/credits/store-products';
 import { act, TestRenderer } from '@/test/renderer';
 import {
@@ -40,6 +41,11 @@ const nativeWorld = vi.hoisted((): StoreFake => ({
   invalidate: vi.fn(),
 }));
 export const store = nativeWorld;
+const accessibilityWorld = vi.hoisted(() => ({ announceForAccessibility: vi.fn() }));
+export const mockedAccessibility = accessibilityWorld;
+export function resetPurchaseErrorToast(): void {
+  resetPurchaseErrorToastDedup();
+}
 
 vi.mock('expo-crypto', () => {
   let sequence = 0;
@@ -69,7 +75,10 @@ vi.mock('expo-iap', () => ({
     };
   },
 }));
-vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
+vi.mock('react-native', () => ({
+  AccessibilityInfo: accessibilityWorld,
+  Platform: { OS: 'android' },
+}));
 vi.mock('@/lib/iap/pending-store-purchases', () => ({
   fetchPendingStorePurchases: nativeWorld.lookup,
 }));

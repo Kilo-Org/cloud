@@ -388,6 +388,50 @@ it('renders shared-session chat with collapsed tool work and escaped output', ()
   expect(html).not.toContain('Auto-refreshing');
 });
 
+it('announces incremental execution output and auto-refresh status to screen readers', () => {
+  mockUseQuery.mockReturnValue({
+    data: {
+      processStatus: 'inprogress',
+      logsReady: true,
+      transcript: {
+        version: 'v2',
+        messages: [storedMessage('m1', 'Working on the webhook')],
+      },
+    },
+    isLoading: false,
+    isFetching: false,
+    refetch: jest.fn(),
+  });
+  const activeHtml = render();
+  expect(activeHtml).toContain('role="log"');
+  expect(activeHtml).toContain('aria-label="Cloud agent execution output"');
+  expect(activeHtml).toContain('aria-live="polite"');
+  expect(activeHtml).toContain('aria-atomic="false"');
+  expect(activeHtml).toContain('aria-relevant="additions text"');
+  expect(activeHtml).toContain('tabindex="0"');
+  expect(activeHtml).toContain(
+    '<span role="status" aria-live="polite" class="text-muted-foreground text-xs">Auto-refreshing</span>'
+  );
+
+  mockUseQuery.mockReturnValue({
+    data: {
+      processStatus: 'success',
+      logsReady: true,
+      transcript: {
+        version: 'v2',
+        messages: [storedMessage('m1', 'Finished the webhook')],
+      },
+    },
+    isLoading: false,
+    isFetching: false,
+    refetch: jest.fn(),
+  });
+  const terminalHtml = render();
+  expect(terminalHtml).toContain('role="log"');
+  expect(terminalHtml).toContain('<span role="status" aria-live="polite" class="sr-only"></span>');
+  expect(terminalHtml).not.toContain('Auto-refreshing');
+});
+
 it('renders older runs with the existing legacy chat renderer', () => {
   mockUseQuery.mockReturnValue({
     data: {

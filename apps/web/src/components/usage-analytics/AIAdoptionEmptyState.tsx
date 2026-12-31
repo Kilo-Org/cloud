@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import {
   Sheet,
@@ -13,6 +13,7 @@ import { TrendingUp, Zap, Layers, Users, Target } from 'lucide-react';
 
 export function AIAdoptionEmptyState() {
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const openerRef = useRef<HTMLElement | null>(null);
 
   return (
     <>
@@ -61,7 +62,13 @@ export function AIAdoptionEmptyState() {
               We're collecting data for your organization. Check back in a few days to see your
               team's AI adoption metrics and trends.
             </p>
-            <Button onClick={() => setDrawerOpen(true)} className="w-full">
+            <Button
+              onClick={event => {
+                openerRef.current = event.currentTarget;
+                setDrawerOpen(true);
+              }}
+              className="w-full"
+            >
               Learn More About AI Adoption
             </Button>
           </div>
@@ -70,7 +77,16 @@ export function AIAdoptionEmptyState() {
 
       {/* Learn More Drawer */}
       <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
-        <SheetContent side="right" className="w-full gap-0 p-0 sm:max-w-2xl">
+        <SheetContent
+          side="right"
+          className="w-full gap-0 p-0 sm:max-w-2xl"
+          onCloseAutoFocus={event => {
+            event.preventDefault();
+            const opener = openerRef.current;
+            openerRef.current = null;
+            if (opener?.isConnected) opener.focus();
+          }}
+        >
           {/* Header */}
           <SheetHeader className="border-border flex-row items-center gap-3 space-y-0 border-b px-6 py-4">
             <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-purple-500/20">

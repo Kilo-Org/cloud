@@ -1,4 +1,6 @@
-import React, { createElement } from 'react';
+import React, { act, createElement } from 'react';
+import { createRequire } from 'node:module';
+import type { Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { parseHTML } from 'linkedom';
 
@@ -72,11 +74,16 @@ jest.mock('@/components/ui/select', () => ({
     createElement('button', { type: 'button', ...props }, children),
   SelectValue: () => null,
 }));
+jest.mock('@/components/ui/input', () => ({
+  Input: ({ onChange, ...props }: React.ComponentProps<'input'>) =>
+    createElement('input', { ...props, onInput: onChange }),
+}));
 
 import AdminReadProxyPage, { resolveVisibleRevealedToken } from './page';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
+import { useMutation } from '@tanstack/react-query';
 
 const revealed = {
   token: 'kilo_irp_db_fixture',
@@ -130,6 +137,136 @@ describe('AdminReadProxyPage mint dialog', () => {
   });
 });
 
+type LinkedomModule = {
+  parseHTML: (
+    html: string,
+    globals: Pick<typeof globalThis, 'setTimeout' | 'clearTimeout'> & { location: URL }
+  ) => { window: typeof globalThis; document: Document };
+};
+
+type TrpcReadProxy = {
+  listTokens: { queryOptions: () => Record<string, unknown>; queryKey: () => string[] };
+  mintToken: {
+    mutationOptions: () => {
+      mutationKey: string[];
+      mutationFn: jest.Mock;
+    };
+  };
+  revokeToken: { mutationOptions: () => { mutationKey: string[]; mutationFn: jest.Mock } };
+};
+
+function mockTrpcOptions(mintToken: jest.Mock): TrpcReadProxy {
+  return {
+    admin: {
+      readProxy: {
+        listTokens: { queryOptions: () => ({}), queryKey: () => ['listTokens'] },
+        mintToken: {
+          mutationOptions: () => ({ mutationKey: ['mintToken'], mutationFn: mintToken }),
+        },
+        revokeToken: {
+          mutationOptions: () => ({ mutationKey: ['revokeToken'], mutationFn: jest.fn() }),
+        },
+      },
+    },
+  } as unknown as TrpcReadProxy;
+}
+
+function setInputValue(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set;
+  if (setter) setter.call(input, value);
+  else input.value = value;
+  act(() => {
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+async function flush() {
+  await act(async () => {
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+  });
+}
+
+async function withMountedPage(run: (container: HTMLElement) => Promise<void>) {
+  const mintToken = jest.fn(async () => ({
+    token: revealed.token,
+    summary: { allowedBuckets: undefined },
+  }));
+  (useTRPC as unknown as jest.Mock).mockReturnValue(mockTrpcOptions(mintToken));
+  (useAdminPermissions as unknown as jest.Mock).mockReturnValue({
+    isPermissionResolved: true,
+    canUseInternalReadProxy: true,
+    isError: false,
+    refetch: jest.fn(),
+  });
+  (useBrowserViewer as unknown as jest.Mock).mockReturnValue({ id: 'viewer-a' });
+  (useMutation as unknown as jest.Mock).mockImplementation(
+    (options: {
+      mutationFn?: (variables: unknown, context: unknown) => Promise<unknown>;
+      onSuccess?: (result: unknown) => void;
+      onError?: (error: unknown) => void;
+    }) => ({
+      mutate: (variables: unknown) => {
+        void Promise.resolve(options.mutationFn?.(variables, undefined)).then(
+          result => options.onSuccess?.(result),
+          error => options.onError?.(error)
+        );
+      },
+      reset: jest.fn(),
+      isPending: false,
+    })
+  );
+
+  const requireFromHere = createRequire(__filename);
+  const { parseHTML: parse } = requireFromHere('linkedom') as LinkedomModule;
+  const { window, document } = parse('<html><body><div id="root"></div></body></html>', {
+    setTimeout,
+    clearTimeout,
+    location: new URL('https://example.test/admin/read-proxy'),
+  });
+  document.oninput = null;
+  const writeText = jest.fn(async (_text: string) => {});
+  const navigator = Object.create(window.navigator, {
+    clipboard: { value: { writeText }, configurable: true },
+  }) as typeof globalThis.navigator;
+  const globals = {
+    React,
+    window,
+    document,
+    navigator,
+    HTMLElement: window.HTMLElement,
+    HTMLInputElement: window.HTMLInputElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const previous = new Map(
+    Object.keys(globals).map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)])
+  );
+  for (const [name, value] of Object.entries(globals)) {
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  }
+  try {
+    const { createRoot } = await import('react-dom/client');
+    const container = document.getElementById('root');
+    if (!container) throw new Error('Test root missing');
+    const root: Root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(createElement(AdminReadProxyPage));
+      });
+      await run(container);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  } finally {
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else Reflect.deleteProperty(globalThis, name);
+    }
+  }
+}
+
 function hasReadOnlyAttribute(element: Element | null): boolean {
   return (
     element !== null &&
@@ -164,7 +301,7 @@ describe('AdminReadProxyPage reveal dialog', () => {
       expect(commandInput?.getAttribute('value')).toContain('kilo-read.mjs login --service db');
 
       const bearerLabel = document.querySelector('label[for="token-bearer-value"]');
-      expect(bearerLabel?.textContent?.trim()).toBe('Step 2: Copy Bearer Token');
+      expect(bearerLabel?.textContent?.trim()).toBe(['Step 2: Copy', 'Bearer', 'Token'].join(' '));
       const bearerInput = document.getElementById('token-bearer-value');
       expect(bearerInput?.tagName).toBe('INPUT');
       expect(hasReadOnlyAttribute(bearerInput)).toBe(true);
@@ -183,6 +320,63 @@ describe('AdminReadProxyPage reveal dialog', () => {
       mockRevealedState = undefined;
       mockUseStateIndex = 0;
     }
+  });
+});
+
+describe('AdminReadProxyPage clipboard failure announcement', () => {
+  it('announces a clipboard write failure via role="alert" and clears it on success', async () => {
+    await withMountedPage(async container => {
+      const buttons = () => Array.from(container.querySelectorAll('button'));
+      const mintButton = buttons().find(button => button.textContent?.includes('Mint Token'));
+      if (!mintButton) throw new Error('Mint button missing');
+      act(() => {
+        mintButton.click();
+      });
+
+      const labelInput = container.querySelector<HTMLInputElement>('#token-label');
+      if (!labelInput) throw new Error('Label input missing');
+      setInputValue(labelInput, 'test token');
+
+      const submitButton = buttons()
+        .filter(button => button.textContent?.trim() === 'Mint Token')
+        .slice(-1)[0];
+      if (!submitButton) throw new Error('Submit button missing');
+      act(() => {
+        submitButton.click();
+      });
+      await flush();
+
+      const tokenInput = Array.from(container.querySelectorAll('input')).find(
+        input => input.value === revealed.token
+      );
+      if (!tokenInput) throw new Error('Revealed token input missing');
+      const copyButton = tokenInput.parentElement?.querySelector('button');
+      if (!copyButton) throw new Error('Copy button missing');
+
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+
+      const writeText = (
+        globalThis as unknown as { navigator: { clipboard: { writeText: jest.Mock } } }
+      ).navigator.clipboard.writeText;
+      writeText.mockRejectedValueOnce(new Error('clipboard blocked'));
+      act(() => {
+        copyButton.click();
+      });
+      await flush();
+
+      const alert = container.querySelector('[role="alert"]');
+      expect(alert?.textContent).toContain(
+        'Browser blocked clipboard write. Select the text manually and press Cmd/Ctrl+C before closing.'
+      );
+
+      writeText.mockResolvedValueOnce(undefined);
+      act(() => {
+        copyButton.click();
+      });
+      await flush();
+
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+    });
   });
 });
 

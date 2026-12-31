@@ -50,6 +50,8 @@ type AccessibleStatusProps = {
    * this instead.
    */
   importantForAccessibility?: TextProps['importantForAccessibility'];
+  /** Test identifier forwarded to the rendered `Text`. */
+  testID?: string;
 };
 
 export function AccessibleStatus({
@@ -62,6 +64,7 @@ export function AccessibleStatus({
   maxFontSizeMultiplier,
   accessibilityElementsHidden,
   importantForAccessibility,
+  testID,
 }: Readonly<AccessibleStatusProps>) {
   useStatusAnnouncement(message);
   if (message == null) {
@@ -75,6 +78,7 @@ export function AccessibleStatus({
       maxFontSizeMultiplier={maxFontSizeMultiplier}
       accessibilityElementsHidden={accessibilityElementsHidden}
       importantForAccessibility={importantForAccessibility}
+      testID={testID}
       className={cn(TONE_CLASS[tone], className)}
       style={style}
     >

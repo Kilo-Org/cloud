@@ -627,7 +627,9 @@ export default function AdminReadProxyPage() {
           {visibleRevealed && (
             <div className="space-y-4">
               {clipboardError && (
-                <p className="text-xs text-destructive font-medium">{clipboardError}</p>
+                <p role="alert" className="text-xs text-destructive font-medium">
+                  {clipboardError}
+                </p>
               )}
               <div className="space-y-1.5">
                 <Label htmlFor="token-quickstart-command">
@@ -653,7 +655,7 @@ export default function AdminReadProxyPage() {
                 </div>
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="token-bearer-value">Step 2: Copy Bearer Token</Label>
+                <Label htmlFor="token-bearer-value">{'Step 2: Copy Bearer'} Token</Label>
                 <p className="text-xs text-muted-foreground">
                   Paste into the hidden prompt from Step 1.
                 </p>

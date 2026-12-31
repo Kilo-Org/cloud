@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- The mounted tests keep the refresh boundary, error mapping, globe, and draft-restore contracts together. */
 import { createElement, type ReactNode } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // login-screen.test.ts — narrow contract tests plus mounted globe tests.
 // The refresh boundary contract is verified through the useDeviceAuth hook's
@@ -37,6 +37,10 @@ const abortPendingNativeSignIn = vi.hoisted(() => vi.fn());
 // outlive a single render: the mock factory below runs per import, the spy is
 // cleared per test.
 const announcingWarning = vi.hoisted(() => vi.fn());
+// iOS sign-in failure announcements go through AccessibilityInfo; the platform
+// is mutable so a test can exercise both iOS and Android announcement channels.
+const announceForAccessibility = vi.hoisted(() => vi.fn());
+const platformMock = vi.hoisted(() => ({ OS: 'ios' as 'ios' | 'android' }));
 // `sessionEnded` is toggled per test to drive the login screen's announcement
 // effect without re-mocking the module.
 const authState = vi.hoisted(() => ({
@@ -62,9 +66,10 @@ vi.mock('@/lib/hooks/use-single-push-route', () => ({
 
 vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'ActivityIndicator' }));
 vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility },
   ActivityIndicator: 'ActivityIndicator',
   I18nManager: { isRTL: false },
-  Platform: { OS: 'ios' },
+  Platform: platformMock,
   Pressable: 'Pressable',
   View: 'View',
   useWindowDimensions: () => windowDims,
@@ -745,8 +750,14 @@ describe('login-screen browser sign-in hints', () => {
     authState.token = undefined;
     authState.isLoading = false;
     authState.sessionEnded = false;
+    platformMock.OS = 'ios';
+    announceForAccessibility.mockClear();
     signInWithUts.mockReset().mockResolvedValue(undefined);
     vi.mocked(restoreLoginDrafts).mockResolvedValue({ email: '', ssoRecovery: null });
+  });
+
+  afterEach(() => {
+    platformMock.OS = 'ios';
   });
 
   async function startFromForm(
@@ -873,7 +884,31 @@ describe('login-screen browser sign-in hints', () => {
     if (!notice) {
       throw new Error('failed sign-in notice not found');
     }
+    expect(notice.props.accessibilityLiveRegion).toBeUndefined();
+    expect(announceForAccessibility).toHaveBeenCalledExactlyOnceWith(
+      i18n.t('login.couldNotCompleteSignIn')
+    );
+    const idle = findByType(renderer.root, 'IdleAuth')[0];
+    expect(idle?.findAll(node => node === notice)).toHaveLength(1);
+
+    renderer.unmount();
+  });
+
+  it('keeps the failed sign-in notice as a polite live region on Android', async () => {
+    platformMock.OS = 'android';
+    signInWithUts.mockReset().mockRejectedValue(new Error('denied'));
+    const renderer = await mountLoginScreen();
+
+    await startFromForm(renderer, 'signin');
+
+    const notice = findByType(renderer.root, 'Text').find(
+      node => node.props.children === i18n.t('login.couldNotCompleteSignIn')
+    );
+    if (!notice) {
+      throw new Error('failed sign-in notice not found');
+    }
     expect(notice.props.accessibilityLiveRegion).toBe('polite');
+    expect(announceForAccessibility).not.toHaveBeenCalled();
     const idle = findByType(renderer.root, 'IdleAuth')[0];
     expect(idle?.findAll(node => node === notice)).toHaveLength(1);
 

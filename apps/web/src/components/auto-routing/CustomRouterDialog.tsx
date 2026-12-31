@@ -310,11 +310,14 @@ export function CustomRouterDialog({ scope, organizationId, router, onClose, onS
                 value={draft.name}
                 maxLength={MAX_CUSTOM_ROUTER_NAME_LENGTH}
                 disabled={pending}
+                aria-describedby={submitted && nameError ? fieldId('name-error') : undefined}
                 aria-invalid={submitted && nameError ? true : undefined}
                 onChange={event => setDraft(current => ({ ...current, name: event.target.value }))}
               />
               {submitted && nameError ? (
-                <p className="text-destructive text-sm">{nameError}</p>
+                <p id={fieldId('name-error')} role="alert" className="text-destructive text-sm">
+                  {nameError}
+                </p>
               ) : null}
             </div>
             <div className="space-y-2">
@@ -324,7 +327,11 @@ export function CustomRouterDialog({ scope, organizationId, router, onClose, onS
                 value={draft.slug}
                 disabled={pending || router !== undefined}
                 className="font-mono"
-                aria-describedby={fieldId('slug-help')}
+                aria-describedby={
+                  submitted && currentSlugError
+                    ? `${fieldId('slug-help')} ${fieldId('slug-error')}`
+                    : fieldId('slug-help')
+                }
                 aria-invalid={submitted && currentSlugError ? true : undefined}
                 onChange={event =>
                   setDraft(current => ({ ...current, slug: event.target.value.toLowerCase() }))
@@ -338,7 +345,9 @@ export function CustomRouterDialog({ scope, organizationId, router, onClose, onS
                     : 'The slug becomes part of the model ID.'}
               </p>
               {submitted && currentSlugError ? (
-                <p className="text-destructive text-sm">{currentSlugError}</p>
+                <p id={fieldId('slug-error')} role="alert" className="text-destructive text-sm">
+                  {currentSlugError}
+                </p>
               ) : null}
             </div>
             <div className="space-y-2">
@@ -523,7 +532,9 @@ export function CustomRouterDialog({ scope, organizationId, router, onClose, onS
               </p>
             )}
             {submitted && entriesError ? (
-              <p className="text-destructive text-sm">{entriesError}</p>
+              <p id={fieldId('entries-error')} role="alert" className="text-destructive text-sm">
+                {entriesError}
+              </p>
             ) : null}
             <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
               <div className="min-w-0 flex-1">

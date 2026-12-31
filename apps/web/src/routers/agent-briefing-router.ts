@@ -156,6 +156,7 @@ export const agentBriefingRouter = createTRPCRouter({
     .input(
       z.object({
         timezone: briefingTimezoneSchema.optional(),
+        initialTimezone: briefingTimezoneSchema.optional(),
         language: z.string().min(1).max(35).optional(),
         nightStart: briefingWallClockSchema.optional(),
         morningStart: briefingWallClockSchema.optional(),

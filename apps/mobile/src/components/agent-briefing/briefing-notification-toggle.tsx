@@ -96,6 +96,7 @@ function useBriefingNotificationSwitch() {
       }
       update.mutate({
         notificationsEnabled,
+        initialTimezone: current.timezone,
         language: locale,
       });
     },

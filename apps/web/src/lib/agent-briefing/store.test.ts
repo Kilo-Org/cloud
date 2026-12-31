@@ -76,6 +76,37 @@ it('reads defaults without creating or mutating scheduling preferences', async (
   expect(await db.select().from(agent_briefing_preferences)).toEqual(before);
   expect(before[0]?.next_run_at).toBeDefined();
 });
+it('uses initialTimezone only to initialize a missing preferences row', async () => {
+  const user = await insertTestUser();
+  await saveBriefingPreferences(user.id, {
+    notificationsEnabled: true,
+    initialTimezone: 'America/New_York',
+  });
+  const [created] = await db.select().from(agent_briefing_preferences);
+  expect(created?.timezone).toBe('America/New_York');
+  expect(created?.notifications_enabled).toBe(true);
+  await saveBriefingPreferences(user.id, {
+    timezone: 'Europe/Berlin',
+    nightStart: '22:00',
+    morningStart: '08:00',
+    morningEnd: '12:00',
+  });
+  const [scheduled] = await db.select().from(agent_briefing_preferences);
+  await saveBriefingPreferences(user.id, {
+    notificationsEnabled: false,
+    initialTimezone: 'Asia/Tokyo',
+  });
+  const [after] = await db.select().from(agent_briefing_preferences);
+  expect(after).toMatchObject({
+    timezone: 'Europe/Berlin',
+    night_start: '22:00',
+    morning_start: '08:00',
+    morning_end: '12:00',
+    notifications_enabled: false,
+  });
+  expect(after?.next_run_at).toBe(scheduled?.next_run_at);
+});
+
 it('preserves captured facts on reads when live metadata changes', async () => {
   const { user, session, row } = await fixture();
   await db

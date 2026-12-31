@@ -322,18 +322,19 @@ export async function saveBriefingPreferences(
       | 'language'
       | 'notificationsEnabled'
     >
-  >,
+  > & { initialTimezone?: string },
   tenant?: BriefingTenantScope
 ) {
   await db.transaction(async tx => {
+    const initialTimezone = input.timezone ?? input.initialTimezone ?? 'UTC';
     await tx
       .insert(agent_briefing_preferences)
       .values({
         kilo_user_id: userId,
-        timezone: input.timezone ?? 'UTC',
+        timezone: initialTimezone,
         next_run_at: nextBriefingTime(
           input.morningStart ?? DEFAULT_BRIEFING_SCHEDULE.morningStart,
-          input.timezone ?? 'UTC',
+          initialTimezone,
           new Date()
         ).toISOString(),
       })

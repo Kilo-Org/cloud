@@ -85,9 +85,11 @@ function writeTreeCache(key: string, files: readonly HfFile[]): void {
 /** Drops every cached tree for one repository, whatever its revision. */
 export function invalidateSmallestDownload(id: string): void {
   const prefix = `${id}\u0000`;
-  for (const key of cache.keys()) {
-    if (key.startsWith(prefix)) {
-      cache.delete(key);
+  for (const map of [cache, inFlight]) {
+    for (const key of map.keys()) {
+      if (key.startsWith(prefix)) {
+        map.delete(key);
+      }
     }
   }
 }
@@ -95,6 +97,7 @@ export function invalidateSmallestDownload(id: string): void {
 /** Drops every cached tree. */
 export function clearSmallestDownloadCache(): void {
   cache.clear();
+  inFlight.clear();
 }
 
 const abortReason = (signal: AbortSignal): Error =>
@@ -165,7 +168,9 @@ function startTreeFetch(id: string, revision: string, key: string): PendingTreeF
         throw abortReason(controller.signal);
       }
       const files = readGgufFiles(tree.body);
-      writeTreeCache(key, files);
+      if (inFlight.get(key) === entry) {
+        writeTreeCache(key, files);
+      }
       resolve(files);
     } catch (error) {
       reject(error);

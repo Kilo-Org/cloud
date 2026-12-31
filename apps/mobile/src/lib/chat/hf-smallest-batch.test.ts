@@ -398,6 +398,70 @@ describe('the smallest-file cache', () => {
     ]);
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });
+
+  it('drops an in-flight tree fetch on invalidation so later callers start fresh', async () => {
+    const stale = Promise.withResolvers<Response>();
+    const fresh = Promise.withResolvers<Response>();
+    fetchMock
+      .mockImplementationOnce(() => stale.promise)
+      .mockImplementationOnce(() => fresh.promise);
+    const signal = new AbortController().signal;
+
+    const first = loadRepoGgufFiles(REPO, REVISION, signal);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    invalidateSmallestDownload(REPO);
+    const second = loadRepoGgufFiles(REPO, REVISION, signal);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    stale.resolve(
+      Response.json([
+        {
+          type: 'file',
+          path: 'Stale-Q4_K_M.gguf',
+          size: SIZE,
+          lfs: { oid: 'a'.repeat(64) },
+        },
+      ])
+    );
+    const staleFiles = await first;
+    expect(staleFiles.map(file => file.path)).toEqual(['Stale-Q4_K_M.gguf']);
+
+    const third = loadRepoGgufFiles(REPO, REVISION, signal);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    fresh.resolve(okResponse());
+    const [freshFiles, thirdFiles] = await Promise.all([second, third]);
+    expect(freshFiles.map(file => file.path)).toEqual(['Model-Q4_K_M.gguf']);
+    expect(thirdFiles).toBe(freshFiles);
+
+    const cached = await loadRepoGgufFiles(REPO, REVISION, signal);
+    expect(cached).toBe(freshFiles);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops in-flight tree fetches when the cache is cleared', async () => {
+    const stale = Promise.withResolvers<Response>();
+    const fresh = Promise.withResolvers<Response>();
+    fetchMock
+      .mockImplementationOnce(() => stale.promise)
+      .mockImplementationOnce(() => fresh.promise);
+    const signal = new AbortController().signal;
+
+    const first = loadRepoGgufFiles(REPO, REVISION, signal);
+    clearSmallestDownloadCache();
+    const second = loadRepoGgufFiles(REPO, REVISION, signal);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    stale.resolve(okResponse());
+    await first;
+    const third = loadRepoGgufFiles(REPO, REVISION, signal);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    fresh.resolve(okResponse());
+    const [secondFiles, thirdFiles] = await Promise.all([second, third]);
+    expect(thirdFiles).toBe(secondFiles);
+  });
 });
 
 describe('sharing repository trees across parameter counts and views', () => {

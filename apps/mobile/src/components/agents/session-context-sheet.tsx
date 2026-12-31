@@ -428,12 +428,7 @@ export function SessionContextSheet({
             </Suspense>
           ) : null}
 
-          <SessionChangesRow
-            sessionId={sessionId}
-            cloudAgentSessionId={cloudAgentSessionId}
-            organizationId={organizationId}
-            onClose={onClose}
-          />
+          <SessionChangesRow sessionId={sessionId} onClose={onClose} />
 
           {settledCloudAgentSessionId === null ? null : (
             <SandboxTerminalRow
@@ -695,13 +690,9 @@ function CopyRow({
  */
 function SessionChangesRow({
   sessionId,
-  cloudAgentSessionId,
-  organizationId,
   onClose,
 }: Readonly<{
   sessionId: string;
-  cloudAgentSessionId: string | null | undefined;
-  organizationId: string | undefined;
   onClose: () => void;
 }>) {
   const { t } = useTranslation();
@@ -721,23 +712,9 @@ function SessionChangesRow({
         onClose();
         void (async () => {
           const { router } = await import('expo-router');
-          // Only a settled session row can say it has no Cloud Agent. While
-          // the row is unresolved, omit both the hint and the id so the
-          // changes route waits for its own metadata instead of speculating
-          // a read-only diff for a Cloud Agent session.
-          const cloudParams: Record<string, string> = {};
-          if (cloudAgentSessionId === null) {
-            cloudParams.readOnly = '1';
-          } else if (cloudAgentSessionId !== undefined) {
-            cloudParams.cloudAgentSessionId = cloudAgentSessionId;
-          }
           router.push({
             pathname: '/(app)/session-changes/[session-id]',
-            params: {
-              'session-id': sessionId,
-              ...cloudParams,
-              ...(organizationId === undefined ? {} : { organizationId }),
-            },
+            params: { 'session-id': sessionId },
           });
         })();
       }}

@@ -311,13 +311,13 @@ export function parseRecord(raw: string): ParsedRecord {
     return { ok: false, error: decoded.error };
   }
   const parsed = decoded.value;
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- user-typed JSON is decoded at this boundary; the object/array shape cannot be established statically
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     return { ok: false, error: 'Must be a JSON object of string → string' };
   }
+  const entries = parsed as Record<string, unknown>;
   const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(parsed)) {
-    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- each decoded JSON value is unknown input; a non-string is refused below
+  for (const key of Object.keys(entries)) {
+    const value = entries[key];
     if (typeof value !== 'string') {
       return { ok: false, error: `Value for "${key}" must be a string` };
     }

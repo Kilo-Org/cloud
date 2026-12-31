@@ -343,9 +343,18 @@ export function environmentRepositoryMemberOf(
 export function environmentRepositoryMembers(
   environment: EnvironmentIdentityResponse
 ): EnvironmentRepositoryMember[] {
-  return environment.repositories !== undefined
-    ? environment.repositories.map(environmentRepositoryMemberOf)
-    : [environment];
+  if (environment.repositories !== undefined) {
+    return environment.repositories.map(environmentRepositoryMemberOf);
+  }
+  return [
+    {
+      platform: environment.platform,
+      repoFullName: environment.repoFullName,
+      gitlabCloneUrl: environment.gitlabCloneUrl,
+      bitbucketWorkspaceUuid: environment.bitbucketWorkspaceUuid,
+      bitbucketRepositoryUuid: environment.bitbucketRepositoryUuid,
+    },
+  ];
 }
 
 function badRequest(message: string): TRPCError {

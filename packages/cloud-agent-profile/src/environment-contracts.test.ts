@@ -275,4 +275,29 @@ describe('environmentRepositoryMembers', () => {
     expect(environmentRepositoryMembers(github)).toEqual([github]);
     expect(environmentRepositoryMembers(bitbucket)).toEqual([bitbucket]);
   });
+
+  it('returns a fresh five-field member for a V1 environment response', () => {
+    const v1Response = {
+      id: 'env-1',
+      name: 'widgets',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      plainVars: [],
+      commands: [],
+      startCommands: [],
+      configurationRevision: 1,
+      sandboxAllocation: null,
+      egressMode: null,
+      egressAllowlist: null,
+      egressRequiredHosts: [],
+      isDraft: false,
+      secretKeys: [],
+      ...bitbucket,
+    };
+
+    const members = environmentRepositoryMembers(v1Response);
+
+    expect(members).toEqual([bitbucket]);
+    expect(members[0]).not.toBe(v1Response);
+  });
 });

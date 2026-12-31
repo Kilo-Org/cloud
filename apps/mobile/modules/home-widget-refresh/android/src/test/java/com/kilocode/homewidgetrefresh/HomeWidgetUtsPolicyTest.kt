@@ -25,6 +25,13 @@ class HomeWidgetUtsPolicyTest {
   }
 
   @Test
+  fun `renewal is limited only strictly inside the replacement margin`() {
+    assertTrue(HomeWidgetUtsPolicy.refreshLimited(now + margin - 1, now, margin))
+    assertFalse(HomeWidgetUtsPolicy.refreshLimited(now + margin, now, margin))
+    assertFalse(HomeWidgetUtsPolicy.refreshLimited(now + margin + 1, now, margin))
+  }
+
+  @Test
   fun `a record without an expiry is refused`() {
     assertEquals("refused", HomeWidgetUtsPolicy.status(null, false, now, margin))
   }

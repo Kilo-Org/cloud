@@ -35,7 +35,7 @@ import {
   hasTaskFilters,
   taskRowSource,
 } from '@/lib/auto-routing-analytics/task-row-source';
-import { usageSelectionSql } from '@/lib/auto-routing-analytics/usage-selection';
+import { loadUsageSelectionSql } from '@/lib/auto-routing-analytics/usage-selection';
 import {
   dimensionColumn,
   groupedUsageSql,
@@ -400,16 +400,15 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
     .query(({ input, ctx }) => readTurnComparison(ctx, input)),
 
   /**
-   * The Usage summary's totals, split by the Auto alias recorded
+   * The Usage summary's totals, split by selection
    * (`USAGE_SELECTION_DESCRIPTION`). One statement returns the totals and one
    * row per selection. Each bucket carries cost, requests and errors, which add
    * up to the totals, and figures derived from them (`costPerRequest`,
    * `requestsWithoutErrors`). The Auto, manual and unknown buckets also carry
    * their distinct users, which do not add up to the total: a user active in
    * more than one bucket counts in each. Tokens and latency are totals only.
-   * FIM and Edit requests are included and count as manual unless an
-   * Auto alias was saved. Custom-pool usage stays unknown until custom pools
-   * are reported separately.
+   * Manual estimates direct gateway usage from 2026-11-24 UTC. The retained
+   * fields can make historical Edit look like eligible FIM.
    */
   getSummary: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
@@ -420,6 +419,8 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
       const plan = await authorizeAndPlan(ctx, input, route);
       if (!plan) return summaryFromRows([], input);
 
+      // Only sales demos use a live plan. Ordinary live hours belong to a rollup plan.
+      const selection = await loadUsageSelectionSql({ isSalesDemo: plan.mode === 'live' });
       const rows = await queryTaskUsage(
         {
           ctx,
@@ -439,7 +440,7 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
             u.selection,
             ${measureSumsSql(input.costSource)},
             COUNT(DISTINCT u.user_numeric_id) AS distinct_users
-          FROM (SELECT u.*, ${usageSelectionSql()} AS selection FROM ${source.from}) u
+          FROM (SELECT u.*, ${selection} AS selection FROM ${source.from}) u
           GROUP BY GROUPING SETS ((u.selection), ())
         `
       );

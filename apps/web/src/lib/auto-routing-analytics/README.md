@@ -2,9 +2,9 @@
 
 `autoRoutingAnalytics` is a tRPC router for the usage of Auto routing broken down by task and subtask. It is published to the MCP catalog with the other non-admin procedures, and it is not in OpenAPI. The general `usageAnalytics` API stays task-agnostic.
 
-## Requirements
+## Task-label requirements
 
-This API relies on the routing rollup keeping deleted users' `user_numeric_id`, as `usage_hourly` does (AISAGE-1556). Routing hours built before that change have a NULL user for deleted users, under a matching marker, so in labelled hours organization-wide reads and user filters drop that usage and the totals no longer match Usage reads. Those hours must be rebuilt before this API is used. The statements below about deleted users hold only for rebuilt hours.
+Reads with task labels rely on the routing rollup keeping deleted users' `user_numeric_id`, as `usage_hourly` does. Routing hours built before that change have a NULL user for deleted users, under a matching marker, so in labelled hours organization-wide reads and user filters drop that usage and the totals no longer match Usage reads. Rebuild those hours before using task labels.
 
 ## Procedures
 
@@ -12,16 +12,22 @@ This API relies on the routing rollup keeping deleted users' `user_numeric_id`, 
 
 Besides the Usage dimensions, `taskType` and `subtaskType` can be used as `getTimeseries.splitBy`, `getBreakdown.dimension` and in `getTable.groupBy`, which takes up to three dimensions. The `organization` dimension is available in breakdowns only. A breakdown returns 100 rows by default, which covers every subtask label and `unknown`.
 
-`getSummary` returns the totals of `usageAnalytics.getSummary` (for the usage of deleted users, with rebuilt routing hours; see [Requirements](#requirements)), without the free and BYOK request counts, which the routing rollup does not hold, and `usageSelection`, the cost, requests and errors of each selection, and the distinct users of the Auto, manual and unknown selections:
+`getSummary` returns usage totals and a `usageSelection` breakdown. The totals equal `usageAnalytics.getSummary` for the same filters. The response omits the separate bot, free request and BYOK request counts. Each selection reports cost, requests and errors. Auto, manual and unknown also report distinct users.
 
 | Selection | Usage |
 |---|---|
 | `classifier` | Charges of the Auto routing classifier (`auto-routing/classifier`), whatever their alias |
 | `auto` | Saved alias `kilo-auto/efficient` or `kilo-auto/frontier` |
-| `manual` | No saved alias, or the empty alias, including FIM and Edit requests |
-| `unknown` | Any other saved alias: a custom pool, the organization alias, or another `kilo-auto/` value |
+| `manual` | An estimate of direct requests to the gateway |
+| `unknown` | All remaining usage, including unresolved aliases, custom pools and Balanced |
 
-Rules apply in that order, so each row is in exactly one selection, and the four add up to the totals. Manual means no Auto alias was recorded (no alias or the empty alias); it is not proof that the caller chose the model. Proven manual selection is tracked in AISAGE-1560 and AISAGE-1561. FIM and Edit requests are included in the split, and count as manual unless an Auto alias was saved. Custom-pool usage stays in `unknown` until custom pools are reported separately. The Balanced alias (`kilo-auto/balanced`) stays in `unknown` too, including its distinct users; Auto routing savings counts Balanced as Efficient, so Auto figures here can differ from the savings ones. The classification ([`usage-selection.ts`](usage-selection.ts)) reads only the alias id and the served model, which every branch of the row source carries, so it does not depend on which branch reads an hour. The summary statement groups by `GROUPING SETS ((selection), ())`, so the totals and the buckets come from the same rows. Each bucket carries cost, requests and errors, and figures derived from them (`costPerRequest`, `requestsWithoutErrors`). The cost, requests and errors of the four buckets add up to the totals. The `auto`, `manual` and `unknown` buckets also carry `distinctUsers`: the users with usage in the bucket during the period, each counted once however many hours they were active, and including users whose only usage was embeddings or audio transcriptions. A user with usage in more than one bucket counts in each, so the bucket counts do not add up to the total `distinctUsers`; clients divide by that total for a share of users. The `classifier` bucket has no user count. Tokens and latency are reported for the totals only.
+Rules apply in order. Balanced (`kilo-auto/balanced`) counts as Efficient for savings and as unknown here.
+
+The [Manual estimate](../usage-analytics/manual-selection.ts) requires a missing or blank alias and a nonempty requested model. It excludes benchmarks, routed requests and models the catalog identifies as non-chat on either the requested or served ID. Otherwise eligible unlisted models and FIM requests count. Before the first covered day, in sales demos or without a usable catalog, Manual candidates count as unknown.
+
+Rollups omit API kind, so historical Edit can look like FIM. The estimate cannot establish a model picker action or identify the endpoint of each request. Estimates can change as live usage rolls up or the catalog changes. [Selection](usage-selection.ts) uses the general reader, which can combine live requests, hourly rows and current daily rows for complete UTC days. Routing verification does not switch the Summary reader. Each summary uses one [non-chat exclusion list](../usage-analytics/manual-selection-catalog.ts), even on fallback. Concurrent reports share a refresh. The list expires after 60 seconds. A refresh can use the existing stored inventories, but a failed refresh cannot reuse an expired list.
+
+The summary groups by `GROUPING SETS ((selection), ())`. Bucket costs, requests and errors add up to the totals for either cost source. Each bucket also reports `costPerRequest` and `requestsWithoutErrors`. The `auto`, `manual` and `unknown` buckets count `distinctUsers` once per bucket over the period, including users whose only usage was embeddings or audio transcriptions. Users active in several buckets count once overall. The `classifier` bucket has no user count. Tokens and latency are totals only.
 
 ## Task filters
 
@@ -52,7 +58,7 @@ The `baselines[].model` key is present only for a Kilo admin admitted by `requir
 
 ## Behaviour
 
-Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied.
+Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied, except that usage of deleted users read from older routing hours is left out of organization-wide reads and user filters until those hours are rebuilt. For Breakdown with a limit, totalValue sums only the returned groups and may change when a group splits. Usage with a saved Auto alias that is empty or contains only spaces always has the `unknown` task and subtask labels, including classifier charges with such an alias. Include filters keep this usage only when they list `unknown`; exclude filters remove it when they list `unknown`.
 
 The same text is in the schema descriptions of the task dimensions and in the MCP summaries.
 
@@ -72,11 +78,11 @@ Usage before it is reported under `unknown`, except for an hour that is checked 
 
 An early test backfill limits what the value says. If a few routing hours were built and verified long before routing hours were built regularly, for example by a trial run of the backfill command, `taskLabelsAvailableSince` reports that early hour, and most of the hours between it and regular builds read `unknown`.
 
-The MCP catalog does not publish output schemas, so this contract is appended to the MCP summaries of the three procedures (`TASK_LABELS_AVAILABLE_SINCE_DESCRIPTION`), and not to the task dimension descriptions.
+The MCP summaries of the three procedures include `TASK_LABELS_AVAILABLE_SINCE_DESCRIPTION`. The API output description also explains the rebuild requirement for deleted users.
 
-With the same source data, scope, filters, window and cost source, the totals of a complete read without task filters equal `usageAnalytics.getSummary`. For rebuilt routing hours (see [Requirements](#requirements)), that includes the usage of deleted accounts, which is counted under the account like in Usage reads. Every read uses `usage_hourly` and never `usage_daily`, so a day the Usage API reads from `usage_daily` reconciles only while that day is current, which `loadDailyDays` already requires.
+Task-label reads use hourly rows. Without task filters, their totals before any Breakdown limit reconcile with general usage for the same scope, filters, window and cost source, subject to the [task-label requirements](#task-label-requirements) for deleted accounts. Task filters can narrow the totals.
 
-## Row source
+## Task-label row source
 
 [`task-row-source.ts`](task-row-source.ts) plugs into the Usage Analytics read path (`queryUsage` in [`read.ts`](../usage-analytics/read.ts)) as a row source, and adds `taskType` and `subtaskType` to the dimension registry. For each built hour it reads:
 
@@ -89,7 +95,7 @@ A row source must apply the read's conditions to every branch it returns. They c
 
 An hour is compatible when its `auto_routing_usage_hourly_hours` marker has `general_usage_matches` against the current `usage_hourly_hours.built_at`. Both branches apply the read's scope and dimension conditions and evaluate the same hour check, so each hour's usage is counted from exactly one source. Live hours read the general live rows with NULL labels.
 
-The routing rollup keeps a deleted user's `user_numeric_id`, as `usage_hourly` does, so user scopes, filters and groupings behave like Usage reads. Routing hours built before AISAGE-1556 must be rebuilt.
+The routing rollup keeps a deleted user's `user_numeric_id`, as `usage_hourly` does, so user scopes, filters and groupings behave like Usage reads. Routing hours built before that change must be rebuilt.
 
 ## Tests
 

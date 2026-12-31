@@ -28,7 +28,7 @@ import {
  * API and MCP callers see it.
  */
 export const TASK_LABELS_DESCRIPTION =
-  'Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied.';
+  'Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied, except that usage of deleted users read from older routing hours is left out of organization-wide reads and user filters until those hours are rebuilt. For Breakdown with a limit, totalValue sums only the returned groups and may change when a group splits. Usage with a saved Auto alias that is empty or contains only spaces always has the `unknown` task and subtask labels, including classifier charges with such an alias. Include filters keep this usage only when they list `unknown`; exclude filters remove it when they list `unknown`.';
 
 /**
  * What `taskLabelsAvailableSince` means. Output schemas are not published to
@@ -42,7 +42,9 @@ const TASK_LABELS_AVAILABLE_SINCE_FIELDS = {
     .datetime()
     .nullable()
     .optional()
-    .describe(TASK_LABELS_AVAILABLE_SINCE_DESCRIPTION),
+    .describe(
+      `${TASK_LABELS_AVAILABLE_SINCE_DESCRIPTION} For task-label reads to include deleted users, routing hours built before the rollup kept their user IDs must be rebuilt.`
+    ),
 };
 
 /**
@@ -150,7 +152,7 @@ export const AUTO_SELECTION_MODELS = [
  * callers see it.
  */
 export const USAGE_SELECTION_DESCRIPTION =
-  'Usage is split by the Auto alias recorded with it. `auto` is usage whose saved Auto alias is the Efficient or Frontier strategy (`kilo-auto/efficient`, `kilo-auto/frontier`). `manual` is usage with no Auto alias recorded (no alias or the empty alias); it is not proof that the caller chose the model. Proven manual selection is tracked in AISAGE-1560 and AISAGE-1561. FIM and Edit requests are included, and count as `manual` unless an Auto alias was saved. `unknown` is usage with any other saved alias, such as a custom pool, the organization alias or another `kilo-auto/` value. Custom-pool usage stays in `unknown` until custom pools are reported separately. The Balanced alias (`kilo-auto/balanced`) stays in `unknown` too, including its distinct users; Auto routing savings counts Balanced as Efficient, so Auto figures here can differ from the savings ones. `classifier` is the charges of the Auto routing classifier itself, which belong to no selection. Each bucket carries cost, requests and errors, and figures derived from them (`costPerRequest`, `requestsWithoutErrors`). The cost, requests and errors of the four buckets add up to the totals. The `auto`, `manual` and `unknown` buckets also carry `distinctUsers`, the users with usage in the bucket during the period. A user with usage in more than one bucket counts in each, so these counts do not add up to the total `distinctUsers`. Tokens and latency are reported for the totals only. The totals equal `usageAnalytics.getSummary` for the same filters; for the usage of deleted users this requires routing hours rebuilt since AISAGE-1556. The summary reads hourly rollups, never daily ones, so long ranges are slower than general usage reads.';
+  "Usage is split into four buckets that add up to the totals. `classifier` is the charges of the Auto routing classifier itself. `auto` is usage whose saved Auto alias is the Efficient or Frontier strategy. `manual` is an estimate of direct requests to the gateway: usage with no Auto alias (or an empty or spaces-only one) that the gateway's recorded request fields and the current model catalog identify as a direct request, including fill-in-the-middle requests. Rollups omit API kind, so historical Edit can look like FIM. Some non-chat requests can be counted and some direct requests can be missed, and past estimates can change when the catalog changes. The estimate cannot establish a model picker action or identify the endpoint of each request. Before coverage begins or when no usable catalog is available, otherwise eligible Manual usage counts as `unknown`. Auto and classifier usage stay in their own buckets. Manual describes gateway usage and does not show how a person chose a model. `unknown` is all other usage, including any other saved alias, such as a custom pool, the organization alias or another `kilo-auto/` value. The Balanced alias stays in `unknown`; Auto routing savings counts Balanced as Efficient, so Auto figures here can differ from the savings ones. Sales demo scopes always show `manual` as 0. Each bucket carries cost, requests and errors. The `auto`, `manual` and `unknown` buckets also carry `distinctUsers`; a user with usage in more than one bucket counts in each. Tokens and latency are reported for the totals only. Custom-pool usage stays in `unknown` until custom pools are reported separately. The cost, requests and errors of the four buckets add up to the totals; the `distinctUsers` of the buckets do not, because a user with usage in more than one bucket counts in each. The totals equal `usageAnalytics.getSummary` for the same filters. Hours not yet built are read live, and a few requests can move between `auto`, `manual` and `unknown` once their hour is built.";
 
 export const UsageSelectionBucketSchema = z.object({
   requestCount: z.number(),
@@ -187,9 +189,8 @@ export const UsageSelectionBreakdownSchema = z
 export type UsageSelectionBreakdown = z.infer<typeof UsageSelectionBreakdownSchema>;
 
 /**
- * The Usage summary's totals, without the free and BYOK request counts, which
- * the routing rollup does not hold, and the selection split. Every bucket is
- * present, zero-filled when it has no usage.
+ * General Usage totals and the selection split, excluding the separate bot,
+ * free request and BYOK request counts. Empty buckets are zero-filled.
  */
 export const AutoRoutingSummaryOutputSchema = SummaryOutputSchema.omit({
   distinctBots: true,

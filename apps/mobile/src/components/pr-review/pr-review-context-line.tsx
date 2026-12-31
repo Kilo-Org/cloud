@@ -1,14 +1,14 @@
 import { Pressable, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
-import { useContextPicker } from '@/components/context-control';
+import { useContextPicker, useOrganizationDisplay } from '@/components/context-control';
+import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { ChevronDown } from '@/components/ui/icons';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
-import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { useOrganization } from '@/lib/organization-context';
 import { cn } from '@/lib/utils';
 
 /**
@@ -56,44 +56,31 @@ export function PrReviewContextLine({
 }>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
-  const { organizationId } = useOrganization();
-  const organizations = useOrganizationsList();
-  const orgs = organizations.data;
+  const {
+    isResolved,
+    organizationId,
+    label,
+    organizationName,
+    errorMessage,
+    retry,
+    retryBusy,
+    orgs,
+  } = useOrganizationDisplay();
   const { openPicker } = useContextPicker(orgs);
-
-  const selected = orgs?.find(entry => entry.organizationId === organizationId);
-  // While the list resolves the line falls back to the generic noun, matching
-  // `ContextControl`'s label; the picker stays closed until the list lands.
-  const name =
-    organizationId === null
-      ? t('common.personal')
-      : (selected?.organizationName ?? t('common.organization'));
 
   // One option means the picker could only echo the current selection back:
   // personal with no memberships, or exactly one membership already selected.
+  // An unresolved selection stays a placeholder and is never switchable.
   const options = (orgs?.length ?? 0) + 1;
-  const switchable = orgs !== undefined && options > 1;
-
-  // The memberships query can fail on first load: without handling, the line
-  // would show the generic noun forever with no way to retry or pick. Mirror
-  // `ContextControl`'s load-failure surface (a retry under the label) on both
-  // scopes — a personal reader whose list fetch failed still loses the picker
-  // — plus its missing-membership message for a stale organization selection.
-  const nameError = organizations.isError;
-  const unavailable =
-    !organizations.isError && orgs !== undefined && organizationId !== null && !selected;
-  let statusMessage: string | null = null;
-  if (nameError) {
-    statusMessage = t('organization.boundary.loadErrorTitle');
-  } else if (unavailable) {
-    statusMessage = t('organization.boundary.organizationUnavailable');
-  }
+  const switchable = isResolved && orgs !== undefined && options > 1;
 
   // The switchable line is a control, so it is drawn as one: a bordered pill in
   // the primary text color, whose surface/border pair follows `Button`'s
   // `outline` variant (the dark hairline alone is too faint on the near-black
   // card). With nowhere to switch the same line stays plain muted text.
-  const line = (
+  const line = !isResolved ? (
+    <Skeleton className="h-4 w-32 max-w-full rounded" />
+  ) : (
     <Text
       className={cn(
         'text-center text-sm leading-[normal]',
@@ -104,7 +91,9 @@ export function PrReviewContextLine({
     >
       {organizationId === null
         ? t('prReview.connect.contextLinePersonal')
-        : t('prReview.connect.contextLine', { organization: name })}
+        : t('prReview.connect.contextLine', {
+            organization: organizationName ?? t('common.organization'),
+          })}
     </Text>
   );
 
@@ -113,7 +102,7 @@ export function PrReviewContextLine({
       {switchable ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={name}
+          accessibilityLabel={label}
           accessibilityHint={t('profile.selectAccount')}
           onPress={openPicker}
           className={cn(
@@ -131,19 +120,21 @@ export function PrReviewContextLine({
           {line}
         </View>
       )}
-      {statusMessage ? (
-        <AccessibleStatus message={statusMessage} className="text-center text-xs" tone="error" />
+      {errorMessage ? (
+        <AccessibleStatus message={errorMessage} className="text-center text-xs" tone="error" />
       ) : null}
-      {nameError ? (
+      {errorMessage && retry ? (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t('common.retry')}
-          onPress={() => {
-            void organizations.refetch();
-          }}
+          accessibilityHint={errorMessage}
+          accessibilityState={{ busy: retryBusy, disabled: retryBusy }}
+          disabled={retryBusy}
+          onPress={retry}
           className={cn(ROW_TARGET_CLASS, 'items-center justify-center px-2 active:opacity-70')}
         >
           <Text className="text-sm text-muted-foreground">{t('common.retry')}</Text>
+          {retryBusy && <ActivityIndicator size="small" color={colors.mutedForeground} />}
         </Pressable>
       ) : null}
       {instanceHint ? (

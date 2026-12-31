@@ -58,8 +58,7 @@ vi.mock('react-native-safe-area-context', () => ({
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/icons', () => ({ Check: 'Check', ChevronDown: 'ChevronDown' }));
 // `Skeleton` and `ActivityIndicator` pull `@/lib/a11y/motion` →
-// `expo-battery` → `__DEV__`; the line never renders either, so string stubs
-// cut the chain.
+// `expo-battery` → `__DEV__`; string stubs cut the chain.
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'ActivityIndicator' }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
@@ -77,6 +76,7 @@ vi.mock('@/lib/hooks/use-single-push-route', () => ({
 }));
 
 const Text = 'Text' as ElementType;
+const Skeleton = 'Skeleton' as ElementType;
 const ChevronDown = 'ChevronDown' as ElementType;
 
 const ORG_A = { organizationId: 'org-a', organizationName: 'Acme', role: 'owner' };
@@ -178,14 +178,54 @@ describe('PrReviewContextLine', () => {
     expect(ui.renderer.root.findAllByType(ChevronDown)).toHaveLength(0);
   });
 
-  it('falls back to the generic noun while the memberships list resolves', async () => {
+  it('shows a pending placeholder instead of inferring an account while unresolved', async () => {
     const { promise } = Promise.withResolvers<never>();
     list.mockReturnValue(promise);
-    // The provider publishes the first list entry as the default; with the
-    // list pending the line shows the generic noun until it lands.
     storage.read.mockResolvedValue('org-a');
     const ui = await mount();
-    expect(texts(ui)).toContain('For Organization');
+    // Until the stored selection is confirmed the line must not infer an
+    // account label, and offers no switch control.
+    expect(ui.renderer.root.findAllByType(Skeleton)).toHaveLength(1);
+    expect(texts(ui)).not.toContain('For Organization');
+    expect(texts(ui)).not.toContain('For your personal account');
+    expect(line(ui)).toBeUndefined();
+  });
+
+  it('offers a retry when restoring the selection fails', async () => {
+    storage.read.mockRejectedValueOnce(new Error('read failed')).mockResolvedValue('org-a');
+    const ui = await mount();
+    await waitFor(() => texts(ui).includes('Something went wrong'));
+    expect(texts(ui)).not.toContain('For your personal account');
+    const retry = ui.renderer.root.find(node => node.props.accessibilityLabel === 'Retry');
+    await press(retry);
+    await waitFor(() => texts(ui).includes('For Acme'));
+    expect(texts(ui)).not.toContain('Something went wrong');
+  });
+
+  it('offers a retry when saving the selection fails', async () => {
+    storage.read.mockResolvedValue('org-a');
+    storage.write.mockRejectedValueOnce(new Error('write failed'));
+    const ui = await mount();
+    await waitFor(() => texts(ui).includes('For Acme'));
+    const control = line(ui);
+    if (!control) {
+      throw new Error('the context line is not switchable');
+    }
+    await press(control);
+    const bridge = contextPickerSlot.get(UNFENCED_ROUTE_KEY);
+    if (bridge === undefined) {
+      throw new Error('the account picker route was not handed a bridge');
+    }
+    await act(() => {
+      bridge.onSelect(2);
+    });
+    await waitFor(() => texts(ui).includes('Could not save setting'));
+    expect(texts(ui)).toContain('For Umbrella');
+    const retry = ui.renderer.root.find(node => node.props.accessibilityLabel === 'Retry');
+    await press(retry);
+    await waitFor(() => !texts(ui).includes('Could not save setting'));
+    expect(texts(ui)).toContain('For Umbrella');
+    expect(storage.write).toHaveBeenCalledWith(ORGANIZATION_STORAGE_KEY, 'org-b');
   });
 
   it('shows the instance hint on a second line when given', async () => {

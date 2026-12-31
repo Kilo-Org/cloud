@@ -115,53 +115,27 @@ export function useContextPicker(
 }
 
 /**
- * An explicit `scope` is always read-only; explicit null never inherits global
- * scope. `value` instead keeps the control switchable while it shows the account
- * the caller's screen is scoped to, which may differ from the active account.
- *
- * `variant` picks the shape: `inline` is the compact label-and-chevron a header
- * or a detail row shows, and `field` is the stacked form's full-width trigger.
- *
- * `failurePlacement` decides where the account-list failure goes, so a caller
- * whose own body states it can keep a fixed header one row tall:
- *
- * - `rows` (default) stacks the message and a Retry under the label, for a
- *   screen whose body has no other recovery for that query.
- * - `row` keeps the control one row tall and, while there is no usable list,
- *   makes that row the retry: the label becomes the message and a press
- *   refetches the list. A failed refetch that still has cached memberships
- *   keeps the picker row, because the picker works from them. Nothing is added
- *   below either way, so the header keeps its height in every state.
- * - `none` draws neither, for a surface that states the failure and retries it
- *   elsewhere. Two rows here made a fixed header grow by their combined height,
- *   so the whole body moved down while the list failed and back up when it
- *   recovered (the pending-to-error jump).
- *
- * The provider's own stored-choice read or write failure always renders the
- * `rows` form, whatever the placement: no other surface reaches it.
+ * Derives the account a context surface displays: its resolved state, label,
+ * pending state, failure message, and retry action. ContextControl and
+ * PrReviewContextLine both read this one derivation so their pending and
+ * failure states cannot drift apart.
  */
-export function ContextControl({
+export function useOrganizationDisplay({
   scope,
-  showOrganizationName = true,
-  onSelectionChange,
   value,
-  variant = 'inline',
+  showOrganizationName = true,
   failurePlacement = 'rows',
 }: Readonly<{
   scope?: ContextDisplayScope;
-  showOrganizationName?: boolean;
-  onSelectionChange?: (organizationId: string | null) => void;
   value?: string | null;
-  variant?: 'inline' | 'field';
+  showOrganizationName?: boolean;
   failurePlacement?: 'rows' | 'row' | 'none';
-}>) {
+}> = {}) {
   const context = useOrganization();
   const { hasSession } = useAuth();
   const { t } = useTranslation();
-  const colors = useThemeColors();
   const organizations = useOrganizationsList();
   const orgs = organizations.data;
-  const { openPicker } = useContextPicker(orgs, onSelectionChange, scope ? undefined : value);
   // A caller-supplied `value` (or a read-only scope) is the screen's own
   // account; otherwise the active account drives the label.
   const shownId = value !== undefined ? value : context.organizationId;
@@ -213,6 +187,84 @@ export function ContextControl({
     providerError === 'save' ? context.isSaving : !providerError && organizations.isFetching;
   const disabled = !isResolved || orgs === undefined;
   const pickerBusy = pending || (orgs === undefined && hasSession && organizations.isPending);
+  return {
+    context,
+    organizations,
+    orgs,
+    organizationId,
+    isResolved,
+    pending,
+    label,
+    organizationName,
+    errorMessage,
+    retry,
+    retryBusy,
+    providerError,
+    nameError,
+    unavailable,
+    rowIsRetry,
+    placedMessage,
+    disabled,
+    pickerBusy,
+  };
+}
+
+/**
+ * An explicit `scope` is always read-only; explicit null never inherits global
+ * scope. `value` instead keeps the control switchable while it shows the account
+ * the caller's screen is scoped to, which may differ from the active account.
+ *
+ * `variant` picks the shape: `inline` is the compact label-and-chevron a header
+ * or a detail row shows, and `field` is the stacked form's full-width trigger.
+ *
+ * `failurePlacement` decides where the account-list failure goes, so a caller
+ * whose own body states it can keep a fixed header one row tall:
+ *
+ * - `rows` (default) stacks the message and a Retry under the label, for a
+ *   screen whose body has no other recovery for that query.
+ * - `row` keeps the control one row tall and, while there is no usable list,
+ *   makes that row the retry: the label becomes the message and a press
+ *   refetches the list. A failed refetch that still has cached memberships
+ *   keeps the picker row, because the picker works from them. Nothing is added
+ *   below either way, so the header keeps its height in every state.
+ * - `none` draws neither, for a surface that states the failure and retries it
+ *   elsewhere. Two rows here made a fixed header grow by their combined height,
+ *   so the whole body moved down while the list failed and back up when it
+ *   recovered (the pending-to-error jump).
+ *
+ * The provider's own stored-choice read or write failure always renders the
+ * `rows` form, whatever the placement: no other surface reaches it.
+ */
+export function ContextControl({
+  scope,
+  showOrganizationName = true,
+  onSelectionChange,
+  value,
+  variant = 'inline',
+  failurePlacement = 'rows',
+}: Readonly<{
+  scope?: ContextDisplayScope;
+  showOrganizationName?: boolean;
+  onSelectionChange?: (organizationId: string | null) => void;
+  value?: string | null;
+  variant?: 'inline' | 'field';
+  failurePlacement?: 'rows' | 'row' | 'none';
+}>) {
+  const { t } = useTranslation();
+  const colors = useThemeColors();
+  const {
+    orgs,
+    pending,
+    label,
+    errorMessage,
+    retry,
+    retryBusy,
+    rowIsRetry,
+    placedMessage,
+    disabled,
+    pickerBusy,
+  } = useOrganizationDisplay({ scope, value, showOrganizationName, failurePlacement });
+  const { openPicker } = useContextPicker(orgs, onSelectionChange, scope ? undefined : value);
   const field = variant === 'field';
   const rowLabel = rowIsRetry ? (errorMessage ?? label) : label;
   const content = pending ? (

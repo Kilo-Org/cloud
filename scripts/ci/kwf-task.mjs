@@ -28,6 +28,7 @@ import { isMainModule } from '../validate.mjs';
 import { WIRING_SHARD_COUNT } from '../ci-wiring-suites.mjs';
 import { CAN_TARGETED_TEST_PATTERNS, isValidCloudAgentRows } from './cloud-agent-plan.mjs';
 import { DB_SUITES } from './full-inventory.mjs';
+import { FULL_WEB_SHARDS } from './match-path-filters.mjs';
 import {
   MAX_BINS,
   MAX_MEMBERS_PER_BIN,
@@ -708,7 +709,8 @@ function buildCommands(kind, input, options = {}) {
         if (input.files !== undefined) fail('full web-test-shard must not carry files');
         const shard = requirePositiveInt(input.shard, 'shard');
         const total = requirePositiveInt(input.shardTotal, 'shardTotal');
-        if (total !== 56 || shard > total) fail('full web-test-shard must use 1..56 shards');
+        if (total !== FULL_WEB_SHARDS.length || shard > total)
+          fail(`full web-test-shard must use 1..${FULL_WEB_SHARDS.length} shards`);
         return {
           steps: [
             step('node', [
@@ -722,7 +724,7 @@ function buildCommands(kind, input, options = {}) {
               '--filter',
               'web',
               'test',
-              `--shard=${shard}/56`,
+              `--shard=${shard}/${FULL_WEB_SHARDS.length}`,
             ]),
           ],
         };

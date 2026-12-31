@@ -22,6 +22,15 @@ function platformSchemaRequestBody(): string {
   return MODULE_SOURCE.slice(start, next === -1 ? undefined : next);
 }
 
+/** The body of a top-level `private fun name(...)`, up to the next top-level declaration. */
+function topLevelFunctionBody(name: string): string {
+  const marker = `private fun ${name}(`;
+  const start = MODULE_SOURCE.indexOf(marker);
+  expect(start).toBeGreaterThanOrEqual(0);
+  const next = MODULE_SOURCE.indexOf('\nprivate ', start + marker.length);
+  return MODULE_SOURCE.slice(start, next === -1 ? undefined : next);
+}
+
 /** The body of an `AsyncFunction("name")` declaration. */
 function asyncFunctionBody(name: string): string {
   const marker = `AsyncFunction("${name}")`;
@@ -92,6 +101,55 @@ describe('platformSchemaRequest', () => {
 
   it('skips the grant when the search surface certificate is unavailable', () => {
     expect(body).toContain('globalSearchSurfaceCertificate(context)?.let { certificate ->');
+  });
+});
+
+describe('AppSearch schema descriptor', () => {
+  it('defines the platform and Jetpack schema from one shared field list', () => {
+    expect(MODULE_SOURCE).toMatch(/private val SCHEMA_FIELDS = listOf\(/);
+    expect(topLevelFunctionBody('platformSchema')).toContain(
+      'SCHEMA_FIELDS.forEach { addProperty(platformStringProperty(it)) }'
+    );
+    expect(topLevelFunctionBody('jetpackSchema')).toContain(
+      'SCHEMA_FIELDS.forEach { addProperty(jetpackStringProperty(it)) }'
+    );
+  });
+
+  it('preserves the stored property cardinality and searchability contract', () => {
+    const fields = [
+      ...MODULE_SOURCE.matchAll(
+        /SchemaField\(\s*(PROPERTY_\w+),\s*repeated = (true|false),\s*searchable = (true|false)\s*\)/g
+      ),
+    ].map(([, name, repeated, searchable]) => [name, repeated === 'true', searchable === 'true']);
+    expect(fields).toEqual([
+      ['PROPERTY_ID', false, false],
+      ['PROPERTY_TITLE', false, true],
+      ['PROPERTY_DESCRIPTION', false, true],
+      ['PROPERTY_KEYWORDS', true, true],
+      ['PROPERTY_FINGERPRINT', false, false],
+      ['PROPERTY_ROUTE', false, false],
+    ]);
+    for (const kind of ['platform', 'jetpack']) {
+      const body = topLevelFunctionBody(`${kind}StringProperty`);
+      expect(body).toContain('if (field.searchable)');
+      expect(body).toContain('TOKENIZER_TYPE_PLAIN');
+      expect(body).toContain('CARDINALITY_REPEATED');
+      expect(body).toContain('CARDINALITY_OPTIONAL');
+      expect(body).toContain('INDEXING_TYPE_PREFIXES');
+      expect(body).toContain('INDEXING_TYPE_NONE');
+    }
+  });
+
+  it('writes and reads both stores through the shared document helpers', () => {
+    for (const kind of ['platform', 'jetpack']) {
+      expect(topLevelFunctionBody(`${kind}Document`)).toContain(
+        'setDocumentProperties(document) { name, values -> builder.setPropertyString(name, *values) }'
+      );
+      const storedName = `stored${kind.charAt(0).toUpperCase()}${kind.slice(1)}Document`;
+      expect(topLevelFunctionBody(storedName)).toContain(
+        'storedDocument(document.id) { document.getPropertyString(it) }'
+      );
+    }
   });
 });
 

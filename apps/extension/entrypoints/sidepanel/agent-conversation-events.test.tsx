@@ -2,6 +2,7 @@
 // @vitest-environment jsdom
 
 import { getDefaultStore } from 'jotai';
+import { StrictMode } from 'react';
 import type { ComponentProps } from 'react';
 import type ReactMarkdownType from 'react-markdown';
 import { act, fireEvent, render } from '@testing-library/react';
@@ -847,6 +848,94 @@ describe('incremental streaming markdown', () => {
     streamAssistantWithProps(splitIntoChunks(sample, [1, 3, 2, 5, 4, 9]));
   });
 
+  // eslint-disable-next-line vitest/expect-expect -- streamAssistantWithProps asserts the rendered HTML at every chunk prefix.
+  it('matches the whole-document renderer for HTML declarations, escaped definitions, and loose lists', () => {
+    const samples = [
+      '<!DOCTYPE html\n\nx>',
+      'Read [the guide][foo\\]].\n\n[foo\\]]: https://example.com',
+      '# Title\n- one\n\n- two',
+      '# Title\n    a\n\n    b',
+      'Intro\n- one\n\n- two',
+      'Intro\n\n-- -',
+      'Intro\n\n--- -',
+      'Title\n--',
+      'Title\n==',
+    ];
+
+    for (const sample of samples) {
+      streamAssistantWithProps(splitIntoChunks(sample, [1, 2, 3, 5]));
+    }
+
+    streamAssistantWithProps(['Read [the guide][docs].', '\n\n[docs]: https://example.com']);
+  });
+
+  it('does not fall back for critical HTML or definition syntax inside fences', () => {
+    const assistant = createAssistantMessage('');
+    const view = render(
+      <AgentConversationItemView
+        item={{ event: assistant, type: 'event' }}
+        streamingMessageId={assistant.id}
+      />
+    );
+    let prefix = '```html\n';
+    view.rerender(
+      <AgentConversationItemView
+        item={{ event: { ...assistant, text: prefix }, type: 'event' }}
+        streamingMessageId={assistant.id}
+      />
+    );
+    markdownParseWork.chars = 0;
+    markdownParseWork.renders = 0;
+
+    for (const line of [
+      '<script>',
+      '<!-- comment -->',
+      '[x]: https://example.com',
+      'const x = 1;',
+    ]) {
+      prefix += `${line}\n`;
+      view.rerender(
+        <AgentConversationItemView
+          item={{ event: { ...assistant, text: prefix }, type: 'event' }}
+          streamingMessageId={assistant.id}
+        />
+      );
+    }
+
+    expect(markdownParseWork.chars).toBe(0);
+    expect(markdownParseWork.renders).toBe(0);
+    view.unmount();
+  });
+
+  it('keeps a streamed paragraph mounted when StrictMode replays its mount effects', () => {
+    const assistant = createAssistantMessage('Streaming paragraph');
+    const view = render(
+      <StrictMode>
+        <AgentConversationItemView
+          conversationId="strictmode-conversation"
+          item={{ event: assistant, type: 'event' }}
+          streamingMessageId={assistant.id}
+        />
+      </StrictMode>
+    );
+    const paragraph = view.container.querySelector('.agent-message-markdown p');
+    expect(paragraph?.textContent).toBe('Streaming paragraph');
+
+    const finalized = { ...assistant, text: 'Streaming paragraph finalized' };
+    view.rerender(
+      <StrictMode>
+        <AgentConversationItemView
+          conversationId="strictmode-conversation"
+          item={{ event: finalized, type: 'event' }}
+        />
+      </StrictMode>
+    );
+
+    expect(view.container.querySelector('.agent-message-markdown p')).toBe(paragraph);
+    expect(paragraph?.textContent).toBe('Streaming paragraph finalized');
+    view.unmount();
+  });
+
   it('matches the whole-document renderer through atom updates and thinking rows', () => {
     const store = getDefaultStore();
     const assistant = createAssistantMessage('');
@@ -1060,6 +1149,37 @@ describe('incremental streaming markdown', () => {
     }
 
     expect(markdownParseWork.chars).toBeLessThanOrEqual(prefix.length);
+    view.unmount();
+  });
+
+  it('bounds a growing active paragraph with inline markdown before reparsing it forever', () => {
+    const assistant = createAssistantMessage('');
+    const view = render(
+      <AgentConversationItemView
+        item={{ event: assistant, type: 'event' }}
+        streamingMessageId={assistant.id}
+      />
+    );
+    const committed = 'Intro paragraph.\n\n';
+    const growing = `**bold**\n${'a'.repeat(256 * 1024)}`;
+    view.rerender(
+      <AgentConversationItemView
+        item={{ event: { ...assistant, text: committed + growing }, type: 'event' }}
+        streamingMessageId={assistant.id}
+      />
+    );
+    markdownParseWork.chars = 0;
+    markdownParseWork.renders = 0;
+
+    const finalText = `${committed}${growing}a`;
+    view.rerender(
+      <AgentConversationItemView
+        item={{ event: { ...assistant, text: finalText }, type: 'event' }}
+        streamingMessageId={assistant.id}
+      />
+    );
+
+    expect(markdownParseWork.chars).toBe(finalText.length);
     view.unmount();
   });
 });

@@ -149,8 +149,10 @@ const assistantMarkdownComponentsFinalized = createAssistantMarkdownComponents(f
 const STREAMING_MARKDOWN_CACHE_TTL_MS = 60_000;
 const STREAMING_MARKDOWN_MAX_BLOCKS = 512;
 const STREAMING_MARKDOWN_MAX_BLOCK_CHARS = 256 * 1024;
-const CRITICAL_HTML_PATTERN = /<!--|<!\[CDATA\[|<\?|<(?:pre|script|style|textarea)(?=[\s>/]|$)/iu;
-const DEFINITION_LINE_PATTERN = /(?:^|[\s>])\[[^\]]+\]:/u;
+const CRITICAL_HTML_PATTERN =
+  /<!--|<!\[CDATA\[|<![A-Za-z]|<\?|<(?:pre|script|style|textarea)(?=[\s>/]|$)/iu;
+const DEFINITION_LINE_PATTERN = /(?:^|[\s>])\[(?:\\.|[^\\\]])+\]:/u;
+const PARTIAL_DEFINITION_LINE_PATTERN = /^\[(?:\\.|[^\\\]])*\]:/u;
 const UNSAFE_PLAIN_MARKDOWN_PATTERN = /[\t\r\\`*_[\]<>#~|&{}/@=]/u;
 
 type FenceCharacter = '`' | '~';
@@ -230,6 +232,10 @@ const isBlankMarkdownLine = (line: string): boolean => /^[ \t]*$/u.test(line);
 const isListMarkerLine = (line: string): boolean =>
   /^ {0,3}(?:[-+*](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$))/u.test(line);
 
+// CommonMark thematic breaks allow spaces and tabs between the marker characters.
+const isThematicBreakLine = (line: string): boolean =>
+  /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/u.test(line);
+
 const isTopLevelMarkdownStart = (line: string): boolean => {
   if (line.length === 0 || line.startsWith(' ') || line.startsWith('\t')) {
     return false;
@@ -285,6 +291,29 @@ const isClosingFenceLine = (line: string, fence: OpenFence): boolean => {
   return marker.startsWith(fence.char) && marker.length >= fence.length;
 };
 
+const isParagraphBlockLine = (line: string, lineStart: number): boolean => {
+  if (line.length === 0 || /^[ \t]/u.test(line)) {
+    return false;
+  }
+
+  if (/^ {0,3}(?:>|<|\||#{1,6}(?:[ \t]|$))/u.test(line) || /^ {0,3}(?:=+|-+)[ \t]*$/u.test(line)) {
+    return false;
+  }
+
+  if (isListMarkerLine(line) || isThematicBreakLine(line)) {
+    return false;
+  }
+
+  return parseOpeningFence(line, lineStart) === null;
+};
+
+const enterMarkdownFallback = (state: IncrementalMarkdownState): void => {
+  state.blocks = [];
+  state.committedChars = 0;
+  state.fallback = true;
+  state.inFence = null;
+};
+
 const commitActiveMarkdownBlock = (state: IncrementalMarkdownState, text: string): void => {
   if (state.lastContentEnd <= state.activeStart) {
     return;
@@ -300,10 +329,7 @@ const commitActiveMarkdownBlock = (state: IncrementalMarkdownState, text: string
     state.blocks.length >= STREAMING_MARKDOWN_MAX_BLOCKS ||
     state.committedChars + source.length > STREAMING_MARKDOWN_MAX_BLOCK_CHARS
   ) {
-    state.blocks = [];
-    state.committedChars = 0;
-    state.fallback = true;
-    state.inFence = null;
+    enterMarkdownFallback(state);
     return;
   }
 
@@ -324,14 +350,6 @@ const processMarkdownLine = (
   lineEnd: number,
   nextStart: number
 ): void => {
-  if (DEFINITION_LINE_PATTERN.test(line)) {
-    state.fallback = true;
-    state.blocks = [];
-    state.committedChars = 0;
-    state.inFence = null;
-    return;
-  }
-
   if (state.inFence !== null) {
     if (isClosingFenceLine(line, state.inFence)) {
       const closedFence = state.inFence;
@@ -349,6 +367,16 @@ const processMarkdownLine = (
       state.pendingBlank = false;
     }
 
+    return;
+  }
+
+  const openingFence = parseOpeningFence(line, lineStart);
+
+  if (
+    openingFence === null &&
+    (DEFINITION_LINE_PATTERN.test(line) || CRITICAL_HTML_PATTERN.test(line))
+  ) {
+    enterMarkdownFallback(state);
     return;
   }
 
@@ -383,47 +411,50 @@ const processMarkdownLine = (
   }
 
   if (state.lastContentEnd <= state.activeStart) {
-    state.activeSimpleParagraph =
-      !isListMarkerLine(line) &&
-      !/^ {0,3}(?:>|<|\|)/u.test(line) &&
-      !/^[ \t]/u.test(line) &&
-      parseOpeningFence(line, lineStart) === null;
+    state.activeSimpleParagraph = isParagraphBlockLine(line, lineStart);
+  } else if (state.activeSimpleParagraph && !isParagraphBlockLine(line, lineStart)) {
+    state.activeSimpleParagraph = false;
   }
 
   state.pendingBlank = false;
   state.lastContentEnd = lineEnd;
 
-  const openingFence = parseOpeningFence(line, lineStart);
   if (openingFence !== null) {
     state.inFence = openingFence;
     state.activeSimpleParagraph = false;
   }
 };
 
-const updateMarkdownGlobalSwitch = (
+const checkPartialMarkdownLine = (
   state: IncrementalMarkdownState,
   text: string,
   previousText: string
 ): void => {
-  const overlapStart = Math.max(0, previousText.length - 32);
-  const newlyObserved = text.slice(overlapStart);
-
-  if (CRITICAL_HTML_PATTERN.test(newlyObserved)) {
-    state.fallback = true;
-    state.blocks = [];
-    state.committedChars = 0;
-    state.inFence = null;
+  if (state.inFence !== null) {
     return;
   }
 
   const partialLine = text.slice(state.lineStart);
+
+  if (partialLine.length === 0) {
+    return;
+  }
+
   const trimmedPartial = partialLine.replace(/^ {0,3}/u, '');
 
-  if (trimmedPartial.startsWith('[') && /^\[[^\]]*\]:/u.test(trimmedPartial)) {
-    state.fallback = true;
-    state.blocks = [];
-    state.committedChars = 0;
-    state.inFence = null;
+  if (trimmedPartial.startsWith('[') && PARTIAL_DEFINITION_LINE_PATTERN.test(trimmedPartial)) {
+    enterMarkdownFallback(state);
+    return;
+  }
+
+  if (parseOpeningFence(partialLine, state.lineStart) !== null) {
+    return;
+  }
+
+  const checkStart = Math.max(state.lineStart, previousText.length - 32);
+
+  if (CRITICAL_HTML_PATTERN.test(text.slice(checkStart))) {
+    enterMarkdownFallback(state);
   }
 };
 
@@ -463,7 +494,11 @@ const getSafePlainParagraphText = (text: string): string | undefined => {
       return undefined;
     }
 
-    if (/^([-+])(?:[ \t]|$)|^-+[ \t]*$|^\d{1,9}[.)](?:[ \t]|$)/u.test(line)) {
+    if (
+      /^([-+])(?:[ \t]|$)|^\d{1,9}[.)](?:[ \t]|$)/u.test(line) ||
+      /^[-=]+[ \t]*$/u.test(line) ||
+      isThematicBreakLine(line)
+    ) {
       return undefined;
     }
 
@@ -537,10 +572,27 @@ const advanceIncrementalMarkdownState = (
     return;
   }
 
-  updateMarkdownGlobalSwitch(state, text, previousText);
+  scanIncrementalMarkdownLines(state, text);
 
-  if (!state.fallback) {
-    scanIncrementalMarkdownLines(state, text);
+  if (state.fallback) {
+    return;
+  }
+
+  checkPartialMarkdownLine(state, text, previousText);
+
+  if (state.fallback) {
+    return;
+  }
+
+  const activeText = text.slice(state.activeStart);
+  const openFence = state.inFence;
+  const activeRendersDirectly =
+    openFence === null
+      ? state.activeSimpleParagraph && getSafePlainParagraphText(activeText) !== undefined
+      : openFence.simple && openFence.start === state.activeStart && !state.containsCarriageReturn;
+
+  if (!activeRendersDirectly && activeText.length > STREAMING_MARKDOWN_MAX_BLOCK_CHARS) {
+    enterMarkdownFallback(state);
   }
 };
 
@@ -560,16 +612,15 @@ const IncrementalMarkdown = ({
   const stateRef = useRef<IncrementalMarkdownState | null>(null);
   const lastRenderRef = useRef<LastMarkdownRender | null>(null);
 
-  useEffect(
-    () => () => {
-      stateRef.current = null;
-      lastRenderRef.current = null;
-    },
-    []
-  );
-
   const identity = `${conversationId ?? ''}\u0000${eventId}`;
   const previousRender = lastRenderRef.current;
+
+  // Commit the render record after React commits so StrictMode's double render
+  // Sees the same previous render on both passes and keeps the DOM mounted.
+  useEffect(() => {
+    lastRenderRef.current = { components, eventId: identity, streaming, text };
+  });
+
   const continuesNonStreamingAppend =
     !streaming &&
     previousRender !== null &&
@@ -587,7 +638,6 @@ const IncrementalMarkdown = ({
 
   if (!streaming && !continuesNonStreamingAppend && !finalizesPlainParagraph) {
     stateRef.current = null;
-    lastRenderRef.current = { components, eventId: identity, streaming, text };
 
     return (
       <ReactMarkdown components={components} remarkPlugins={remarkPlugins}>
@@ -596,7 +646,6 @@ const IncrementalMarkdown = ({
     );
   }
 
-  lastRenderRef.current = { components, eventId: identity, streaming, text };
   const now = currentMarkdownTime();
   let state = stateRef.current;
 

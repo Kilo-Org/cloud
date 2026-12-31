@@ -4,6 +4,7 @@ import { type Part, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { getStepFinishRoutedModel } from '@kilocode/cloud-agent-sdk/part-utils';
 
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
+import { modelIdentityKeys, modelOptionIdentityKeys } from '@/lib/session-model-identity';
 
 import {
   type ResolvedModel,
@@ -13,7 +14,6 @@ import {
 import {
   findMatchingOption,
   friendlyModelName,
-  KILO_PROVIDER_ID,
   modelDisplayNameFromMatch,
 } from './session-model-display';
 
@@ -181,14 +181,6 @@ function messageKey(message: StoredMessage): string {
   return `${message.info.sessionID}\u0000${message.info.id}`;
 }
 
-function catalogRefKey(providerID: string, modelID: string): string {
-  return `r:${providerID}\u0000${modelID}`;
-}
-
-function catalogGatewayKey(modelID: string): string {
-  return `g:${modelID}`;
-}
-
 function mapAlignedIndex({
   previousIndex,
   previousLength,
@@ -205,25 +197,13 @@ function mapAlignedIndex({
   return -1;
 }
 
-function catalogKeys(option: SessionModelOption): string[] {
-  const keys: string[] = [];
-  const modelRef = option.modelRef;
-  if (modelRef) {
-    keys.push(catalogRefKey(modelRef.providerID, modelRef.modelID));
-  }
-  if (option.showGatewayMetadata) {
-    keys.push(catalogGatewayKey(option.id));
-  }
-  return keys;
-}
-
 function addCatalogOption({
   index,
   option,
   optionIndex,
   maxCatalogEntries,
 }: AddCatalogOptionInput): boolean {
-  for (const key of catalogKeys(option)) {
+  for (const key of modelOptionIdentityKeys(option)) {
     if (!index.has(key)) {
       if (index.size >= maxCatalogEntries) {
         return false;
@@ -342,16 +322,14 @@ export function createChildSessionModelResolver(
     if (state.index === null) {
       return findMatchingOption(providerID, modelID, state.options);
     }
-    const referenceMatch = state.index.get(catalogRefKey(providerID, modelID));
-    const gatewayMatch =
-      providerID === KILO_PROVIDER_ID ? state.index.get(catalogGatewayKey(modelID)) : undefined;
-    if (!referenceMatch) {
-      return gatewayMatch?.option;
+    let best: CatalogMatch | undefined = undefined;
+    for (const key of modelIdentityKeys(providerID, modelID)) {
+      const match = state.index.get(key);
+      if (match && (!best || match.index < best.index)) {
+        best = match;
+      }
     }
-    if (!gatewayMatch) {
-      return referenceMatch.option;
-    }
-    return referenceMatch.index <= gatewayMatch.index ? referenceMatch.option : gatewayMatch.option;
+    return best?.option;
   }
 
   function labelFor(model: ResolvedModel, state: CatalogState): string {

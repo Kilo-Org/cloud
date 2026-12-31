@@ -8,6 +8,7 @@ import {
 } from '@kilocode/cloud-agent-sdk/model-context-lengths';
 
 import { type SessionModelOption } from './hooks/use-session-model-options';
+import { modelOptionIdentity } from './session-model-identity';
 
 export type SessionContextInfo = {
   contextTokens: number;
@@ -70,13 +71,11 @@ function buildContextLengthIndex(
 
   for (const option of options) {
     if (isRecordable(option)) {
-      const providerID =
-        option.modelRef?.providerID ?? (option.showGatewayMetadata ? 'kilo' : null);
-      const modelID = option.modelRef?.modelID ?? (option.showGatewayMetadata ? option.id : null);
-      if (providerID && modelID) {
+      const identity = modelOptionIdentity(option);
+      if (identity?.providerID && identity.modelID) {
         providers.push({
-          id: providerID,
-          models: [{ id: modelID, limits: { context: option.contextWindow } }],
+          id: identity.providerID,
+          models: [{ id: identity.modelID, limits: { context: option.contextWindow } }],
         });
       }
     }

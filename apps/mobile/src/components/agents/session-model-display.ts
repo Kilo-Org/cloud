@@ -1,7 +1,12 @@
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
+import {
+  KILO_PROVIDER_ID,
+  modelIdentityKeys,
+  modelOptionIdentity,
+  modelOptionIdentityKeys,
+} from '@/lib/session-model-identity';
 
-/** The provider id Kilo's own gateway catalog rows are matched and named by. */
-export const KILO_PROVIDER_ID = 'kilo';
+export { KILO_PROVIDER_ID } from '@/lib/session-model-identity';
 
 /**
  * Name a resolved model from an already-matched catalog option, falling back
@@ -88,8 +93,9 @@ export function resolveSelectionModelDisplay(
   }
   // A gateway row carries no `modelRef`: its model is a Kilo catalog id, which
   // the lookup matches through `showGatewayMetadata` and names 'Kilo'.
-  const providerID = option.modelRef?.providerID ?? KILO_PROVIDER_ID;
-  const modelID = option.modelRef?.modelID ?? option.id;
+  const identity = modelOptionIdentity(option);
+  const providerID = identity?.providerID ?? KILO_PROVIDER_ID;
+  const modelID = identity?.modelID ?? option.id;
   return {
     model: friendlyModelName(providerID, modelID, options) || option.displayId,
     provider: resolveModelProviderName(providerID, modelID, options),
@@ -105,10 +111,9 @@ export function findMatchingOption(
   modelID: string,
   options: readonly SessionModelOption[]
 ): SessionModelOption | undefined {
-  return options.find(
-    option =>
-      (option.modelRef?.providerID === providerID && option.modelRef.modelID === modelID) ||
-      (providerID === KILO_PROVIDER_ID && option.showGatewayMetadata && option.id === modelID)
+  const queryKeys = modelIdentityKeys(providerID, modelID);
+  return options.find(option =>
+    modelOptionIdentityKeys(option).some(key => queryKeys.includes(key))
   );
 }
 

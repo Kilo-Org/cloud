@@ -7,6 +7,7 @@ import {
 
 import { type ModelOption } from '@/lib/hooks/use-available-models';
 import { isModelAllowedWithLimitedAccess } from '@/lib/new-session-eligibility';
+import { KILO_PROVIDER_ID } from '@/lib/session-model-identity';
 import {
   buildSessionModelOptions,
   type SessionModelOption,
@@ -67,14 +68,14 @@ function resolveNewSessionRemoteOverride(
     return {
       source: 'legacy-gateway',
       selection: {
-        model: { providerID: 'kilo', modelID: input.gatewayModel },
+        model: { providerID: KILO_PROVIDER_ID, modelID: input.gatewayModel },
         ...(input.gatewayVariant ? { variant: input.gatewayVariant } : {}),
       },
     };
   }
 
   const kiloModel = input.catalog.providers
-    .find(provider => provider.id === 'kilo')
+    .find(provider => provider.id === KILO_PROVIDER_ID)
     ?.models.find(model => model.id === input.gatewayModel);
   if (!kiloModel) {
     return null;
@@ -82,7 +83,7 @@ function resolveNewSessionRemoteOverride(
   return {
     source: 'cli-catalog',
     selection: {
-      model: { providerID: 'kilo', modelID: input.gatewayModel },
+      model: { providerID: KILO_PROVIDER_ID, modelID: input.gatewayModel },
       ...(kiloModel.variants.includes(input.gatewayVariant)
         ? { variant: input.gatewayVariant }
         : {}),
@@ -91,7 +92,7 @@ function resolveNewSessionRemoteOverride(
 }
 
 function catalogHasKiloModel(catalog: RemoteModelCatalogV1, modelID: string): boolean {
-  const kiloProvider = catalog.providers.find(provider => provider.id === 'kilo');
+  const kiloProvider = catalog.providers.find(provider => provider.id === KILO_PROVIDER_ID);
   return kiloProvider?.models.some(model => model.id === modelID) ?? false;
 }
 

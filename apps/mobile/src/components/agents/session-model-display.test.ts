@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  findMatchingOption,
   friendlyModelName,
   resolveModelDisplay,
   resolveModelProviderName,
   resolveSelectionModelDisplay,
 } from './session-model-display';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
+import { modelOptionIdentity } from '@/lib/session-model-identity';
 
 /**
  * F2 — friendly model name + provider resolution.
@@ -274,5 +276,45 @@ describe('resolveSelectionModelDisplay', () => {
       model: 'deepseek v4.1 flash 1017',
       provider: 'kilo',
     });
+  });
+});
+
+describe('model option identity', () => {
+  const gateway: SessionModelOption = {
+    id: 'kilo-auto/efficient',
+    name: 'Kilo Auto (efficient)',
+    displayId: 'kilo-auto/efficient',
+    variants: [],
+    isPreferred: true,
+    showGatewayMetadata: true,
+  };
+  const cli: SessionModelOption = {
+    id: 'anthropic/claude-sonnet-4',
+    name: 'Claude Sonnet 4',
+    displayId: 'claude-sonnet-4',
+    variants: [],
+    isPreferred: false,
+    showGatewayMetadata: false,
+    provider: { id: 'anthropic', name: 'Anthropic' },
+    modelRef: { providerID: 'anthropic', modelID: 'claude-sonnet-4' },
+  };
+
+  it('derives a Kilo gateway identity only when gateway metadata is shown', () => {
+    expect(modelOptionIdentity(gateway)).toEqual({
+      providerID: 'kilo',
+      modelID: 'kilo-auto/efficient',
+    });
+    expect(modelOptionIdentity({ ...gateway, showGatewayMetadata: false })).toBeNull();
+  });
+
+  it('matches gateway rows for Kilo only and modelRef rows for their provider', () => {
+    expect(findMatchingOption('kilo', 'kilo-auto/efficient', [cli, gateway])).toBe(gateway);
+    expect(findMatchingOption('deepseek', 'kilo-auto/efficient', [cli, gateway])).toBeUndefined();
+    expect(findMatchingOption('anthropic', 'claude-sonnet-4', [cli, gateway])).toBe(cli);
+  });
+
+  it('keeps first-match precedence for overlapping identity keys', () => {
+    const second = { ...gateway };
+    expect(findMatchingOption('kilo', 'kilo-auto/efficient', [gateway, second])).toBe(gateway);
   });
 });

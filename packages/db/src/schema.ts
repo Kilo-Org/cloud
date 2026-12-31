@@ -876,6 +876,9 @@ export const kilocode_users = pgTable(
     index('IDX_kilocode_users_lower_google_user_email')
       .on(sql`lower(${table.google_user_email})`)
       .concurrently(),
+    index('IDX_kilocode_users_lower_google_user_email_c')
+      .on(sql`lower(${table.google_user_email}) COLLATE "C"`)
+      .concurrently(),
     index('IDX_kilocode_users_email_domain').on(table.email_domain),
     index('IDX_kilocode_users_active_non_admin_email_domain_email')
       .on(table.email_domain, table.google_user_email)

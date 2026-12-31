@@ -4,7 +4,7 @@ import { cloudAgentFileLabel } from '@kilocode/app-shared/cloud-agent';
 import { ToolCardShell } from './ToolCardShell';
 import { ToolDiagnostics, ToolDiff, ToolDiffStats, ToolFilePath } from './ToolDiff';
 import { ToolCodeBlock } from './ToolOutput';
-import { getUnifiedPatch, readFileToolMetadata } from './toolDiffUtils';
+import { getUnifiedPatch, readFileToolMetadata, resolveToolFilePath } from './toolDiffUtils';
 import type { ToolPart } from './types';
 
 type WriteToolCardProps = {
@@ -16,14 +16,9 @@ export const WriteToolCard = memo(function WriteToolCard({ toolPart }: WriteTool
   const input = state.input;
   const rawMetadata = state.status === 'pending' ? undefined : state.metadata;
   const metadata = useMemo(() => readFileToolMetadata(rawMetadata), [rawMetadata]);
-  const metadataFilePath = metadata.filediff?.file;
   const filePath = useMemo(
-    () =>
-      [metadataFilePath, input.filePath].find(
-        (path): path is string =>
-          typeof path === 'string' && path.trim().length > 0 && cloudAgentFileLabel(path) !== '.'
-      ) ?? metadataFilePath,
-    [metadataFilePath, input.filePath]
+    () => resolveToolFilePath(metadata, input.filePath),
+    [metadata, input.filePath]
   );
   const displayFilePath = filePath ? cloudAgentFileLabel(filePath) : undefined;
   const content = typeof input.content === 'string' ? input.content : undefined;

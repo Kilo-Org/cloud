@@ -4,7 +4,7 @@ import type { ToolPart } from './types';
 import { ToolCardShell } from './ToolCardShell';
 import { ToolDiagnostics, ToolDiff, ToolDiffStats, ToolFilePath } from './ToolDiff';
 import { ToolCodeBlock } from './ToolOutput';
-import { getUnifiedPatch, readFileToolMetadata } from './toolDiffUtils';
+import { getUnifiedPatch, readFileToolMetadata, resolveToolFilePath } from './toolDiffUtils';
 
 type EditToolCardProps = {
   toolPart: ToolPart;
@@ -14,11 +14,7 @@ export function EditToolCard({ toolPart }: EditToolCardProps) {
   const state = toolPart.state;
   const input = state.input;
   const metadata = readFileToolMetadata(state.status === 'pending' ? undefined : state.metadata);
-  const filePath =
-    [metadata.filediff?.file, input.filePath].find(
-      (path): path is string =>
-        typeof path === 'string' && path.trim().length > 0 && cloudAgentFileLabel(path) !== '.'
-    ) ?? metadata.filediff?.file;
+  const filePath = resolveToolFilePath(metadata, input.filePath);
   const displayFilePath = filePath ? cloudAgentFileLabel(filePath) : undefined;
   const patch = getUnifiedPatch(metadata.filediff?.patch);
   const oldString = typeof input.oldString === 'string' ? input.oldString : undefined;

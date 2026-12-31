@@ -2,6 +2,7 @@ import type { ToolExecutionStatus } from '@kilocode/session-ingest-contracts';
 import type { ToolPart } from '../opencode';
 
 export * from '../web-search-proxy';
+export * from './file-diagnostics';
 
 export type ToolDetailField = { key: string; value: string };
 

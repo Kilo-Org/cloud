@@ -5,6 +5,10 @@ import {
   buildToolDetailSummary,
   clearToolDetailCache,
   formatToolDetailOutput,
+  readToolDiagnostics,
+  readToolPartDiagnostics,
+  resolveToolFilePath,
+  resolveToolPartFilePath,
 } from './index';
 import type { ToolPart } from '../opencode';
 
@@ -686,5 +690,73 @@ describe('tool detail caching', () => {
     detail('custom', state);
 
     expect(reads).toBeGreaterThan(readsAfterFirst);
+  });
+});
+
+describe('file diagnostics', () => {
+  it('keeps up to three valid severity-1 diagnostics and truncates graphemes', () => {
+    const diagnostics = readToolDiagnostics(
+      {
+        'src/a.ts': [
+          { severity: 2, message: 'warning' },
+          { severity: 1, message: '  ' },
+          { severity: 1, message: 'first', range: { start: { line: 1, character: 2 } } },
+          { severity: 1, message: 'second', range: { start: { line: -1, character: 0 } } },
+          { severity: 1, message: `${'a'.repeat(399)}😀more` },
+          { severity: 1, message: 'fourth' },
+        ],
+      },
+      'src/a.ts'
+    );
+
+    expect(diagnostics).toEqual([
+      { severity: 1, message: 'first', range: { start: { line: 1, character: 2 } } },
+      { severity: 1, message: 'second' },
+      { severity: 1, message: `${'a'.repeat(399)}😀…` },
+    ]);
+  });
+
+  it('accepts only plain records and looks paths up without consulting the prototype', () => {
+    const filePath = 'src/a.ts';
+    expect(readToolDiagnostics(new Date(), filePath)).toEqual([]);
+    expect(readToolDiagnostics(new Map(), filePath)).toEqual([]);
+    expect(readToolDiagnostics({}, 'toString')).toEqual([]);
+    expect(
+      readToolDiagnostics(
+        { [String.raw`src\a.ts`]: [{ severity: 1, message: 'exact' }], 'src/a.ts': [] },
+        String.raw`src\a.ts`
+      )
+    ).toEqual([{ severity: 1, message: 'exact' }]);
+    expect(
+      readToolDiagnostics({ 'src/a.ts': [{ severity: 1, message: 'normalized' }] }, 'src\\a.ts')
+    ).toEqual([{ severity: 1, message: 'normalized' }]);
+  });
+
+  it('prefers filediff.file and retains it as the fallback', () => {
+    expect(resolveToolFilePath({ filediff: { file: 'src/metadata.ts' } }, 'src/input.ts')).toBe(
+      'src/metadata.ts'
+    );
+    expect(resolveToolFilePath({ filediff: { file: '   ' } }, 'src/input.ts')).toBe('src/input.ts');
+    expect(resolveToolFilePath({ filediff: { file: '.' } }, '.')).toBe('.');
+  });
+
+  it('ignores metadata on pending parts for paths and diagnostics', () => {
+    const metadata = {
+      filediff: { file: 'src/metadata.ts' },
+      diagnostics: {
+        'src/metadata.ts': [{ severity: 1, message: 'stale' }],
+      },
+    };
+    const part: Pick<ToolPart, 'state'> = {
+      state: {
+        status: 'pending',
+        input: { filePath: 'src/input.ts' },
+        raw: '',
+        metadata,
+      } as unknown as ToolPart['state'],
+    };
+
+    expect(resolveToolPartFilePath(part)).toBe('src/input.ts');
+    expect(readToolPartDiagnostics(part)).toEqual([]);
   });
 });

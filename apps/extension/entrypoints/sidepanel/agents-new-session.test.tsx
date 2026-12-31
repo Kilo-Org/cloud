@@ -1,7 +1,7 @@
 /* eslint-disable id-length, jest/no-untyped-mock-factory, max-lines, sort-keys, vitest/prefer-import-in-mock -- test fixture mocks mirror the sidepanel provider boundary */
 // @vitest-environment jsdom
 
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useInfiniteQuery } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createElement as h } from 'react';
 import { describe, expect, it, vi } from 'vitest';
@@ -170,7 +170,7 @@ const setVirtualWindowStart = (windowStart: number): void => {
 };
 
 describe('new session form', () => {
-  it('invalidates active sessions and marks cached history stale without refetching after cloud creation', async () => {
+  it('invalidates active sessions and resets cached history after cloud creation', async () => {
     setupVirtualizerMock();
     prepareSessionMutate.mockReset();
     prepareSessionMutate.mockResolvedValue({ kiloSessionId: 'session-1' });
@@ -197,6 +197,7 @@ describe('new session form', () => {
     });
 
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    const resetSpy = vi.spyOn(queryClient, 'resetQueries');
     fireEvent.click(screen.getByRole('button', { name: 'Start session' }));
 
     await waitFor(() => {
@@ -205,13 +206,76 @@ describe('new session form', () => {
     const invalidatedKeys = invalidateSpy.mock.calls.map(([filters]) => filters?.queryKey);
     expect(invalidatedKeys).toStrictEqual([
       activeSessionsQueryKey({ organizationId: null, token: 'token-a' }),
-      historyKey,
     ]);
-    expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: historyKey,
-      refetchType: 'none',
+    expect(resetSpy).toHaveBeenCalledWith({ queryKey: historyKey });
+    expect(queryClient.getQueryData(historyKey)).toBeUndefined();
+  });
+
+  it('fetches only the first History page when History mounts after cloud creation', async () => {
+    setupVirtualizerMock();
+    prepareSessionMutate.mockReset();
+    prepareSessionMutate.mockResolvedValue({ kiloSessionId: 'session-1' });
+    repositories = [{ fullName: 'org/repo', id: 1, name: 'repo', private: false }];
+    const queryClient = makeQueryClient();
+    const historyKey = sessionHistoryQueryKey({ organizationId: null, token: 'token-a' });
+    queryClient.setQueryData(historyKey, {
+      pageParams: [undefined, 'cursor-2'],
+      pages: [
+        { cliSessions: [{ id: 'old-1' }], nextCursor: 'cursor-2' },
+        { cliSessions: [{ id: 'old-2' }], nextCursor: null },
+      ],
     });
-    expect(queryClient.getQueryState(historyKey)?.isInvalidated).toBe(true);
+    const onCreated = vi.fn();
+    const { container, unmount } = renderNewSession(queryClient, onCreated);
+
+    await waitFor(() => {
+      expect(container.textContent).toContain('org/repo');
+    });
+    fireEvent.change(screen.getByLabelText('What would you like to do?'), {
+      target: { value: 'Fix the build' },
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: 'Start session' }).getAttribute('disabled')
+      ).toBeNull();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Start session' }));
+    await waitFor(() => {
+      expect(onCreated).toHaveBeenCalledWith('session-1');
+    });
+    unmount();
+
+    const listHistory = vi.fn((cursor: string | undefined) =>
+      Promise.resolve(
+        cursor === undefined
+          ? { cliSessions: [{ id: 'session-1' }], nextCursor: 'cursor-2' }
+          : { cliSessions: [{ id: 'old-2' }], nextCursor: null }
+      )
+    );
+
+    function HistoryConsumer(): null {
+      useInfiniteQuery({
+        getNextPageParam: (lastPage: { nextCursor: string | null }) =>
+          lastPage.nextCursor ?? undefined,
+        initialPageParam: undefined as string | undefined,
+        queryFn: ({ pageParam }: { pageParam: string | undefined }) => listHistory(pageParam),
+        queryKey: historyKey,
+      });
+      return null;
+    }
+
+    render(h(QueryClientProvider, { client: queryClient }, h(HistoryConsumer)));
+
+    await waitFor(() => {
+      expect(listHistory).toHaveBeenCalled();
+    });
+    await waitFor(() => {
+      expect(queryClient.getQueryData(historyKey)).toStrictEqual({
+        pageParams: [undefined],
+        pages: [{ cliSessions: [{ id: 'session-1' }], nextCursor: 'cursor-2' }],
+      });
+    });
+    expect(listHistory.mock.calls).toStrictEqual([[undefined]]);
   });
 
   it('renders a bounded window of repository options and keeps filtering and selection working', async () => {

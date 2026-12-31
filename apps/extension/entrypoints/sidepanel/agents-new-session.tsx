@@ -39,7 +39,7 @@ import {
   activeSessionsQueryKey,
   cliInstancesQueryKey,
   MODEL_PREFERENCES_QUERY_ROOT,
-  sessionHistoryQueryKey,
+  resetSessionHistoryQuery,
   sessionRepositoriesQueryKey,
 } from '@/src/shared/side-panel-query-options';
 import { thinkingEffortLabel } from '@/src/shared/kilo-api-client';
@@ -864,16 +864,14 @@ export const AgentsNewSession = ({
       }
 
       /* Active sessions are excluded from History, so invalidate the active list
-         immediately but only mark cached history stale. A later History mount
-         then picks up the new session without serially refetching loaded pages
-         while the session is still active. */
+         immediately and drop cached History pages for this account scope. The
+         next History mount then fetches only the first page, including the new
+         session once it leaves the active list, instead of serially replaying
+         every previously loaded page. */
       void queryClient.invalidateQueries({
         queryKey: activeSessionsQueryKey({ organizationId, token }),
       });
-      void queryClient.invalidateQueries({
-        queryKey: sessionHistoryQueryKey({ organizationId, token }),
-        refetchType: 'none',
-      });
+      void resetSessionHistoryQuery(queryClient, { organizationId, token });
 
       captureEvent(CONVERSATION_CREATED_EVENT, { mode: 'agents' });
       setIsSubmitting(false);

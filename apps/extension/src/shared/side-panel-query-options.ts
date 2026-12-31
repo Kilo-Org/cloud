@@ -78,6 +78,16 @@ export const sessionRepositoriesQueryKey = ({ organizationId, token }: AgentsQue
 export const cliInstancesQueryKey = ({ token }: Pick<AgentsQueryScope, 'token'>) =>
   [AGENTS_NEW_SESSION_QUERY_ROOT, 'instances', token] as const;
 
+/**
+ * Drops cached History pages for one account scope so the next History mount
+ * starts from the first page instead of replaying every previously loaded
+ * page when the query is invalidated while unmounted.
+ */
+export const resetSessionHistoryQuery = (
+  queryClient: Pick<QueryClient, 'resetQueries'>,
+  scope: AgentsQueryScope
+): Promise<void> => queryClient.resetQueries({ queryKey: sessionHistoryQueryKey(scope) });
+
 /** Clears the agents cache namespaces when the identity changes. */
 export const removeAccountScopedAgentsQueries = (
   queryClient: Pick<QueryClient, 'removeQueries'>

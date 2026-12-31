@@ -12,6 +12,7 @@ import {
   getTabListQueryKey,
   removeAccountScopedAgentsQueries,
   removeAccountScopedSidePanelQueries,
+  resetSessionHistoryQuery,
   sessionHistoryQueryKey,
   sessionRepositoriesQueryKey,
   sessionSearchQueryKey,
@@ -134,6 +135,33 @@ describe('agents query keys', () => {
       expect(queryClient.getQueryData(key)).toBeUndefined();
     }
     expect(queryClient.getQueryData(unrelatedKey)).toStrictEqual({ status: 'signedIn' });
+  });
+
+  it('resets only the session history cache for the targeted account scope', async () => {
+    const queryClient = new QueryClient();
+    const targetKey = sessionHistoryQueryKey(personalFirst);
+    const otherTokenKey = sessionHistoryQueryKey(personalSecond);
+    const otherOrganizationKey = sessionHistoryQueryKey({
+      organizationId: 'org-1',
+      token: 'token-a',
+    });
+    const multiPageHistory = {
+      pageParams: [undefined, 'cursor-2'],
+      pages: [
+        { cliSessions: [{ id: 's-1' }], nextCursor: 'cursor-2' },
+        { cliSessions: [{ id: 's-2' }], nextCursor: null },
+      ],
+    };
+
+    queryClient.setQueryData(targetKey, multiPageHistory);
+    queryClient.setQueryData(otherTokenKey, multiPageHistory);
+    queryClient.setQueryData(otherOrganizationKey, multiPageHistory);
+
+    await resetSessionHistoryQuery(queryClient, personalFirst);
+
+    expect(queryClient.getQueryData(targetKey)).toBeUndefined();
+    expect(queryClient.getQueryData(otherTokenKey)).toBe(multiPageHistory);
+    expect(queryClient.getQueryData(otherOrganizationKey)).toBe(multiPageHistory);
   });
 
   it('clears account-scoped side panel queries while keeping the tab list', () => {

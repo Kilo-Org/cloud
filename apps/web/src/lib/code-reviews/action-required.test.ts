@@ -266,13 +266,25 @@ describe('classifyCodeReviewActionRequiredFailure', () => {
     jest.dontMock('@kilocode/app-shared/code-review');
   });
 
-  it('routes GitLab project access recovery to GitLab integrations', () => {
+  it('routes GitLab project access recovery to Code Reviewer settings', () => {
     expect(getCodeReviewActionRequiredRecoveryHref('gitlab_project_access_required')).toBe(
-      '/integrations/gitlab'
+      '/code-reviews?platform=gitlab'
     );
     expect(getCodeReviewActionRequiredRecoveryHref('gitlab_project_access_required', 'org-1')).toBe(
-      '/organizations/org-1/integrations/gitlab'
+      '/organizations/org-1/code-reviews?platform=gitlab'
     );
+  });
+
+  it('shows the affected GitLab project in recovery copy but not in public check summaries', () => {
+    const copy = getCodeReviewActionRequiredCopy('gitlab_project_access_required', 'group/two');
+
+    expect(copy.recoveryLabel).toBe('Update Code Reviewer settings');
+    expect(copy.description).toContain('for group/two');
+    expect(copy.description).toContain('enable Project Access Tokens in GitLab');
+    expect(copy.emailReason).toContain('for group/two');
+    expect(copy.checkSummary).not.toContain('group/two');
+    expect(copy.checkSummary).toContain('for this project');
+    expect(copy.gitlabDescription).toBe('Code Reviewer disabled: GitLab token setup required');
   });
 
   it('routes selected model recovery to Code Reviewer settings', () => {
@@ -736,10 +748,57 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
     });
 
     const config = await getStoredConfig('gitlab');
+    const state = getCodeReviewActionRequiredState(config);
     expect(config?.is_enabled).toBe(false);
-    expect(getCodeReviewActionRequiredState(config)?.reason).toBe('gitlab_project_access_required');
+    expect(state?.reason).toBe('gitlab_project_access_required');
+    expect(state?.gitlabProjectName).toBe('group/one');
+    expect(state?.lastErrorMessage).toContain('for group/one');
     expect(config?.config).toEqual(expect.objectContaining(selection));
     expect(mockSendCodeReviewDisabledEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('derives the GitLab project name from the stored selection when the failure only names a project id', async () => {
+    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
+    await insertGitLabConfig({
+      selected_repository_ids: [101],
+      manually_added_repositories: [
+        { id: 101, name: 'one', full_name: 'group/one', private: false },
+      ],
+    });
+
+    await disableCodeReviewForActionRequiredFailure({
+      owner,
+      platform: 'gitlab',
+      reviewId: crypto.randomUUID(),
+      platformProjectId: 101,
+      reason: 'gitlab_project_access_required',
+      errorMessage:
+        'Insufficient permissions to create Project Access Token for project 101. Requires Maintainer role or higher.',
+    });
+
+    const state = getCodeReviewActionRequiredState(await getStoredConfig('gitlab'));
+    expect(state?.gitlabProjectName).toBe('group/one');
+    expect(state?.lastErrorMessage).toContain('for group/one');
+  });
+
+  it('parses previously stored GitLab action-required state without a project name', () => {
+    const state = getCodeReviewActionRequiredState({
+      runtime_state: {
+        code_review_action_required: {
+          reason: 'gitlab_project_access_required',
+          detectedAt: '2026-01-01T00:00:00.000Z',
+          lastSeenAt: '2026-01-01T00:00:00.000Z',
+          lastErrorMessage: 'Code Reviewer was disabled',
+        },
+      },
+    });
+
+    expect(state).toEqual({
+      reason: 'gitlab_project_access_required',
+      detectedAt: '2026-01-01T00:00:00.000Z',
+      lastSeenAt: '2026-01-01T00:00:00.000Z',
+      lastErrorMessage: 'Code Reviewer was disabled',
+    });
   });
 
   it('resolves the failing GitLab project from the review when platformProjectId is omitted', async () => {
@@ -783,8 +842,10 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
     });
 
     const config = await getStoredConfig('gitlab');
+    const state = getCodeReviewActionRequiredState(config);
     expect(config?.is_enabled).toBe(false);
-    expect(getCodeReviewActionRequiredState(config)?.reason).toBe('gitlab_project_access_required');
+    expect(state?.reason).toBe('gitlab_project_access_required');
+    expect(state?.gitlabProjectName).toBe('group/one');
     expect(config?.config).toEqual(
       expect.objectContaining({ selected_repository_ids: [404, 505] })
     );

@@ -72,6 +72,7 @@ import {
 } from '@/lib/code-reviews/core/model-variants';
 import {
   getCodeReviewActionRequiredCopy,
+  getGitLabProjectAccessRequiredProjectName,
   getCodeReviewActionRequiredRecoveryHref,
   isCodeReviewActionRequiredReason,
 } from '@/lib/code-reviews/action-required-shared';
@@ -797,7 +798,10 @@ export function CodeReviewJobsCard({
                 ? review.terminal_reason
                 : null;
               const actionRequiredCopy = actionRequiredReason
-                ? getCodeReviewActionRequiredCopy(actionRequiredReason)
+                ? getCodeReviewActionRequiredCopy(
+                    actionRequiredReason,
+                    getGitLabProjectAccessRequiredProjectName(review.error_message)
+                  )
                 : null;
               const actionRequiredRecoveryHref = actionRequiredReason
                 ? getCodeReviewActionRequiredRecoveryHref(
@@ -916,6 +920,13 @@ export function CodeReviewJobsCard({
                           plainly and nothing is broken on our side. Cancelled
                           and interrupted rows get the same treatment. */}
                       {(() => {
+                        if (actionRequiredCopy) {
+                          return (
+                            <div className="text-muted-foreground mt-1 text-xs">
+                              {actionRequiredCopy.title}: {actionRequiredCopy.description}
+                            </div>
+                          );
+                        }
                         if (terminalReasonCopy) {
                           return (
                             <div className="text-muted-foreground mt-1 text-xs">

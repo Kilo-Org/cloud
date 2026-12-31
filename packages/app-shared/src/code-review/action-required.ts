@@ -26,6 +26,8 @@ export type CodeReviewActionRequiredState = {
   triggeringReviewId?: string;
   lastErrorMessage: string;
   emailSentAt?: string;
+  /** Affected GitLab project when it can be derived, shown in recovery guidance. */
+  gitlabProjectName?: string;
 };
 
 export type CodeReviewActionRequiredCopy = {
@@ -234,8 +236,8 @@ const COPY_BY_REASON: Record<CodeReviewActionRequiredReason, CodeReviewActionReq
   gitlab_project_access_required: {
     title: CODE_REVIEW_ACTION_REQUIRED_TITLE,
     description:
-      'Code Reviewer was disabled because Kilo cannot create a GitLab Project Access Token for this project. Grant Maintainer access or enable Project Access Tokens, then enable Code Reviewer again.',
-    recoveryLabel: 'Update GitLab integration',
+      'Code Reviewer was disabled because Kilo cannot create a GitLab Project Access Token for this project. Grant Maintainer access or enable Project Access Tokens in GitLab, then enable Code Reviewer again.',
+    recoveryLabel: 'Update Code Reviewer settings',
   },
   byok_invalid_key: {
     title: CODE_REVIEW_ACTION_REQUIRED_TITLE,
@@ -257,7 +259,16 @@ const COPY_BY_REASON: Record<CodeReviewActionRequiredReason, CodeReviewActionReq
 };
 
 export function getCodeReviewActionRequiredCopy(
-  reason: CodeReviewActionRequiredReason
+  reason: CodeReviewActionRequiredReason,
+  gitlabProjectName?: string
 ): CodeReviewActionRequiredCopy {
-  return COPY_BY_REASON[reason];
+  const copy = COPY_BY_REASON[reason];
+  if (reason !== 'gitlab_project_access_required' || !gitlabProjectName?.trim()) {
+    return copy;
+  }
+
+  return {
+    ...copy,
+    description: `Code Reviewer was disabled because Kilo cannot create a GitLab Project Access Token for ${gitlabProjectName.trim()}. Grant Maintainer access or enable Project Access Tokens in GitLab, then enable Code Reviewer again.`,
+  };
 }

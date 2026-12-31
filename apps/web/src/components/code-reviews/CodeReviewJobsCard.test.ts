@@ -448,6 +448,45 @@ describe('CodeReviewJobsCard', () => {
     expect(findButton(dom.container, 'Retry')).toBeDefined();
   });
 
+  it('renders authored GitLab project access guidance and settings link for a failed review', async () => {
+    await render(
+      'gitlab',
+      {
+        isLoading: false,
+        data: {
+          success: true,
+          reviews: [
+            {
+              ...REVIEW,
+              platform: 'gitlab',
+              status: 'failed',
+              terminal_reason: 'gitlab_project_access_required',
+              error_message:
+                'Dispatch failed: Failed to create Project Access Token for GitLab code review on group/two. Error: GitLab create Project Access Token failed: 400 - {"message":"400 Bad request - User does not have permission"}',
+              pr_title: 'GitLab merge request',
+            },
+          ],
+          total: 1,
+          hasMore: false,
+        },
+      },
+      'org-1'
+    );
+
+    expect(dom.container.textContent).toContain(
+      'Grant Maintainer access or enable Project Access Tokens in GitLab'
+    );
+    expect(dom.container.textContent).toContain('for group/two');
+    expect(dom.container.textContent).not.toContain('400 Bad request');
+    const settingsLink = Array.from(dom.container.querySelectorAll('a')).find(anchor =>
+      anchor.textContent?.includes('Update Code Reviewer settings')
+    );
+    expect(settingsLink?.getAttribute('href')).toBe(
+      '/organizations/org-1/code-reviews?platform=gitlab'
+    );
+    expect(findButton(dom.container, 'Retry')).toBeUndefined();
+  });
+
   it('shows a GitLab reconnect link alongside Retry for a rejected GitLab credential', async () => {
     const errorMessage = new GitLabReviewCredentialRejectedError('integration-1', 'group/project')
       .message;

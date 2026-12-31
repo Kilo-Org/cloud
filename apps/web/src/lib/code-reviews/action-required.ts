@@ -36,6 +36,7 @@ import {
   type CodeReviewActionRequiredState,
   getCodeReviewActionRequiredCopy,
   getCodeReviewActionRequiredRecoveryHref,
+  getGitLabProjectAccessRequiredProjectName,
   isCodeReviewActionRequiredReason,
 } from './action-required-shared';
 
@@ -54,6 +55,7 @@ const CodeReviewActionRequiredStateSchema = z.object({
   triggeringReviewId: z.string().optional(),
   lastErrorMessage: z.string(),
   emailSentAt: z.string().optional(),
+  gitlabProjectName: z.string().optional(),
 });
 
 type AgentConfigWithRuntimeState = {
@@ -89,6 +91,12 @@ type PersistActionRequiredDisableArgs = {
   reviewId?: string;
   platformProjectId?: number | string | null;
   reason: CodeReviewActionRequiredReason;
+  errorMessage?: string;
+};
+
+type PersistActionRequiredDisableResult = {
+  shouldSendEmail: boolean;
+  gitlabProjectName?: string;
 };
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -207,6 +215,29 @@ async function resolveGitLabProjectId(
   return parseLegacyGitLabProjectId(review?.platformProjectId);
 }
 
+function getGitLabProjectNameFromSelection(
+  config: unknown,
+  projectId: number | null
+): string | undefined {
+  if (projectId === null) return undefined;
+  if (typeof config !== 'object' || config === null || Array.isArray(config)) return undefined;
+  const record = config as Record<string, unknown>;
+  const manuallyAdded = Array.isArray(record.manually_added_repositories)
+    ? record.manually_added_repositories
+    : [];
+
+  for (const entry of manuallyAdded) {
+    if (parseGitLabManualRepositoryId(entry) !== projectId) continue;
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue;
+    const fullName = Reflect.get(entry, 'full_name');
+    if (typeof fullName === 'string' && fullName.trim()) return fullName.trim();
+    const name = Reflect.get(entry, 'name');
+    if (typeof name === 'string' && name.trim()) return name.trim();
+  }
+
+  return undefined;
+}
+
 export function getCodeReviewActionRequiredState(
   config: AgentConfigWithRuntimeState | null | undefined
 ): CodeReviewActionRequiredState | null {
@@ -269,7 +300,8 @@ function toEmailRecoveryUrl(href: string): string {
 async function sendActionRequiredEmailNotifications(
   owner: Owner,
   platform: CodeReviewPlatform,
-  reason: CodeReviewActionRequiredReason
+  reason: CodeReviewActionRequiredReason,
+  gitlabProjectName?: string
 ): Promise<boolean> {
   const recipients = await getRecipientEmails(owner);
   if (recipients.length === 0) {
@@ -282,7 +314,7 @@ async function sendActionRequiredEmailNotifications(
     return false;
   }
 
-  const copy = getCodeReviewActionRequiredCopy(reason);
+  const copy = getCodeReviewActionRequiredCopy(reason, gitlabProjectName);
   const recoveryHref = getCodeReviewActionRequiredRecoveryHref(
     reason,
     owner.type === 'org' ? owner.id : undefined
@@ -357,12 +389,11 @@ async function markActionRequiredEmailSent(args: MarkActionRequiredEmailSentArgs
 
 async function persistActionRequiredDisable(
   args: PersistActionRequiredDisableArgs
-): Promise<boolean> {
-  const copy = getCodeReviewActionRequiredCopy(args.reason);
+): Promise<PersistActionRequiredDisableResult> {
   const gitLabProjectId = await resolveGitLabProjectId(args);
   const removedGitLabProjectCleanups: RemovedGitLabProjectCleanup[] = [];
 
-  const shouldSendEmail = await db.transaction(async tx => {
+  const result = await db.transaction(async tx => {
     await lockAgentConfigForOwner(tx, args.owner, 'code_review', args.platform);
 
     const conditions = ownerConditions(args.owner, args.platform);
@@ -415,10 +446,16 @@ async function persistActionRequiredDisable(
             configRevision: nextRevision,
           });
         }
-        return false;
+        return { shouldSendEmail: false };
       }
     }
 
+    const gitlabProjectName =
+      args.platform === 'gitlab' && args.reason === 'gitlab_project_access_required'
+        ? (getGitLabProjectAccessRequiredProjectName(args.errorMessage) ??
+          getGitLabProjectNameFromSelection(config.config, gitLabProjectId))
+        : undefined;
+    const copy = getCodeReviewActionRequiredCopy(args.reason, gitlabProjectName);
     const now = new Date().toISOString();
     const existingState = getCodeReviewActionRequiredState(config);
     const shouldSendEmail =
@@ -433,6 +470,7 @@ async function persistActionRequiredDisable(
       lastSeenAt: now,
       ...(args.reviewId ? { triggeringReviewId: args.reviewId } : {}),
       lastErrorMessage: copy.description,
+      ...(gitlabProjectName ? { gitlabProjectName } : {}),
       ...(!shouldSendEmail && existingState?.emailSentAt
         ? { emailSentAt: existingState.emailSentAt }
         : {}),
@@ -440,7 +478,7 @@ async function persistActionRequiredDisable(
 
     await updateActionRequiredRuntimeState(tx, conditions, nextState);
 
-    return shouldSendEmail;
+    return { shouldSendEmail, ...(gitlabProjectName ? { gitlabProjectName } : {}) };
   });
 
   for (const cleanup of removedGitLabProjectCleanups) {
@@ -462,17 +500,23 @@ async function persistActionRequiredDisable(
     }
   }
 
-  return shouldSendEmail;
+  return result;
 }
 
 async function sendAndMarkActionRequiredEmailNotifications(
   args: PersistActionRequiredDisableArgs,
-  shouldSendEmail: boolean
+  shouldSendEmail: boolean,
+  gitlabProjectName?: string
 ): Promise<void> {
   if (!shouldSendEmail) return;
 
   try {
-    const sent = await sendActionRequiredEmailNotifications(args.owner, args.platform, args.reason);
+    const sent = await sendActionRequiredEmailNotifications(
+      args.owner,
+      args.platform,
+      args.reason,
+      gitlabProjectName
+    );
     if (sent) {
       await markActionRequiredEmailSent({
         owner: args.owner,
@@ -505,8 +549,8 @@ async function sendAndMarkActionRequiredEmailNotifications(
 export async function disableCodeReviewForActionRequiredFailure(
   args: DisableCodeReviewForActionRequiredFailureArgs
 ): Promise<void> {
-  const shouldSendEmail = await persistActionRequiredDisable(args);
-  await sendAndMarkActionRequiredEmailNotifications(args, shouldSendEmail);
+  const { shouldSendEmail, gitlabProjectName } = await persistActionRequiredDisable(args);
+  await sendAndMarkActionRequiredEmailNotifications(args, shouldSendEmail, gitlabProjectName);
 }
 
 export async function disableCodeReviewForRepeatedCloneTimeoutsToday(

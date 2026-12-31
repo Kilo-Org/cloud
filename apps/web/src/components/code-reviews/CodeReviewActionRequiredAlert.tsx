@@ -21,7 +21,10 @@ export function CodeReviewActionRequiredAlert({
   platform,
   compact = false,
 }: CodeReviewActionRequiredAlertProps) {
-  const copy = getCodeReviewActionRequiredCopy(actionRequired.reason);
+  const copy = getCodeReviewActionRequiredCopy(
+    actionRequired.reason,
+    actionRequired.gitlabProjectName
+  );
   const recoveryHref = getCodeReviewActionRequiredRecoveryHref(
     actionRequired.reason,
     organizationId,

@@ -58,6 +58,23 @@ describe('getCodeReviewActionRequiredCopy', () => {
     }
   });
 
+  it('explains GitLab project access recovery and includes the affected project when known', () => {
+    const generic = getCodeReviewActionRequiredCopy('gitlab_project_access_required');
+    expect(generic.description).toContain('for this project');
+    expect(generic.description).toContain('enable Project Access Tokens in GitLab');
+
+    const scoped = getCodeReviewActionRequiredCopy('gitlab_project_access_required', 'group/two');
+    expect(scoped.description).toContain('for group/two');
+    expect(scoped.description).toContain('enable Project Access Tokens in GitLab');
+    expect(scoped.description).not.toContain('for this project');
+    expect(scoped.recoveryLabel).toBe('Update Code Reviewer settings');
+
+    const otherReason = getCodeReviewActionRequiredCopy('selected_model_unavailable', 'group/two');
+    expect(otherReason.description).toBe(
+      getCodeReviewActionRequiredCopy('selected_model_unavailable').description
+    );
+  });
+
   it('maps each reason to its recovery label', () => {
     expect(getCodeReviewActionRequiredCopy('github_installation_required').recoveryLabel).toBe(
       'Update GitHub App'
@@ -66,7 +83,7 @@ describe('getCodeReviewActionRequiredCopy', () => {
       'Contact support'
     );
     expect(getCodeReviewActionRequiredCopy('gitlab_project_access_required').recoveryLabel).toBe(
-      'Update GitLab integration'
+      'Update Code Reviewer settings'
     );
     expect(getCodeReviewActionRequiredCopy('byok_invalid_key').recoveryLabel).toBe(
       'Update BYOK settings'

@@ -60,16 +60,33 @@ const WEB_COPY_BY_REASON: Record<
 };
 
 export function getCodeReviewActionRequiredCopy(
-  reason: CodeReviewActionRequiredReason
+  reason: CodeReviewActionRequiredReason,
+  gitlabProjectName?: string
 ): CodeReviewActionRequiredCopy {
   const shared = getSharedCodeReviewActionRequiredCopy(reason);
+  const sharedWithProject = gitlabProjectName
+    ? getSharedCodeReviewActionRequiredCopy(reason, gitlabProjectName)
+    : shared;
   const web = WEB_COPY_BY_REASON[reason];
   return {
-    ...shared,
-    emailReason: shared.description,
+    ...sharedWithProject,
+    emailReason: sharedWithProject.description,
+    // Check summaries are published to the provider, so they keep the generic
+    // description and never include the affected project name.
     checkSummary: shared.description,
     ...web,
   };
+}
+
+const GITLAB_PROJECT_PATH_PATTERN =
+  /(?:^|[\s(])(?:on|for)(?:\s+the)?(?:\s+project)?\s+([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+)(?=[\s.,;:]|$)/i;
+
+export function getGitLabProjectAccessRequiredProjectName(
+  errorMessage?: string | null
+): string | undefined {
+  if (!errorMessage) return undefined;
+  const match = errorMessage.match(GITLAB_PROJECT_PATH_PATTERN);
+  return match?.[1].replace(/[.,;:]+$/, '');
 }
 
 export function getGitLabIntegrationHref(organizationId?: string): string {
@@ -97,15 +114,12 @@ export function getCodeReviewActionRequiredRecoveryHref(
     return `mailto:${SUPPORT_EMAIL}?subject=Repository%20clone%20timeouts%20for%20Code%20Reviewer`;
   }
 
-  if (reason === 'gitlab_project_access_required') {
-    return getGitLabIntegrationHref(organizationId);
-  }
-
-  if (reason === 'selected_model_unavailable') {
+  if (reason === 'gitlab_project_access_required' || reason === 'selected_model_unavailable') {
     const basePath = organizationId
       ? `/organizations/${organizationId}/code-reviews`
       : '/code-reviews';
-    return platform ? `${basePath}?platform=${platform}` : basePath;
+    const resolvedPlatform = reason === 'gitlab_project_access_required' ? 'gitlab' : platform;
+    return resolvedPlatform ? `${basePath}?platform=${resolvedPlatform}` : basePath;
   }
 
   return organizationId ? `/organizations/${organizationId}/byok` : '/byok';

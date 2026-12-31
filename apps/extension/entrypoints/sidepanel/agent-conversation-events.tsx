@@ -4,7 +4,7 @@ import { atom, useAtomValue } from 'jotai';
 import type { Atom } from 'jotai';
 import { Loader2 } from 'lucide-react';
 import type { JSX, ReactNode } from 'react';
-import { isValidElement, memo } from 'react';
+import { isValidElement, memo, useState } from 'react';
 import type { Components } from 'react-markdown';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -270,16 +270,25 @@ const CompactionSummaryEvent = ({
   </div>
 );
 
-const ThinkingDetails = ({ children }: { children: ReactNode }): JSX.Element => (
-  <details className="group rounded-lg border border-border bg-surface-inset px-3 py-2">
-    <summary className="cursor-pointer list-none text-xs font-semibold text-foreground-muted outline-none transition hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background">
-      thinking
-    </summary>
-    <div className="agent-message-markdown mt-2 text-xs leading-5 text-foreground-muted">
-      {children}
-    </div>
-  </details>
-);
+const ThinkingDetails = ({ children }: { children: () => ReactNode }): JSX.Element => {
+  const [isOpen, setIsOpen] = useState(false);
+
+  return (
+    <details
+      className="group rounded-lg border border-border bg-surface-inset px-3 py-2"
+      onToggle={event => {
+        setIsOpen(event.currentTarget.open);
+      }}
+    >
+      <summary className="cursor-pointer list-none text-xs font-semibold text-foreground-muted outline-none transition hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background">
+        thinking
+      </summary>
+      <div className="agent-message-markdown mt-2 text-xs leading-5 text-foreground-muted">
+        {isOpen ? children() : null}
+      </div>
+    </details>
+  );
+};
 
 const ThinkingMarkdown = ({
   eventId,
@@ -307,22 +316,21 @@ const ThinkingEvent = ({
   conversationId?: string | undefined;
   event: Extract<AgentConversationEvent, { readonly type: 'thinking' }>;
   streamingThinkingMessageId?: string | undefined;
-}): JSX.Element => {
-  const isStreamingThinking =
-    conversationId !== undefined && event.id === streamingThinkingMessageId;
-
-  return (
-    <ThinkingDetails>
+}): JSX.Element => (
+  <ThinkingDetails>
+    {() => (
       <ThinkingMarkdown
         eventId={event.id}
         streamingAtom={
-          isStreamingThinking ? streamingThinkingTextAtomFamily(conversationId) : undefined
+          conversationId !== undefined && event.id === streamingThinkingMessageId
+            ? streamingThinkingTextAtomFamily(conversationId)
+            : undefined
         }
         text={event.text}
       />
-    </ThinkingDetails>
-  );
-};
+    )}
+  </ThinkingDetails>
+);
 
 const ToolExchangePanel = ({
   argumentsText,

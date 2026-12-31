@@ -1,8 +1,9 @@
 /* eslint-disable max-expects, jsx-no-new-object-as-prop, max-lines -- test rendering helpers and fixture assertions */
 // @vitest-environment jsdom
 
+import { getDefaultStore } from 'jotai';
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
 import {
   AgentConversationItemView,
   getConversationItemTabLabel,
@@ -14,6 +15,7 @@ import {
   createAssistantMessage,
   createCompactionSummary,
   createConversationErrorEvent,
+  createThinkingBlock,
   createToolCall,
   createUserMessage,
 } from '@/src/shared/agent-conversation';
@@ -22,6 +24,26 @@ import type {
   AgentConversationEvent,
   GroupedConversationItem,
 } from '@/src/shared/agent-conversation';
+import { streamingThinkingTextAtomFamily } from './agent-chat-atoms';
+import type ReactMarkdownComponent from 'react-markdown';
+
+const markdownState = vi.hoisted(() => ({ renders: 0 }));
+
+// eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
+vi.mock('react-markdown', async () => {
+  const actual = await vi.importActual<{ default: typeof ReactMarkdownComponent }>(
+    'react-markdown'
+  );
+  const { createElement } = await import('react');
+  const ActualMarkdown = actual.default;
+  return {
+    ...actual,
+    default: (props: Parameters<typeof ActualMarkdown>[0]) => {
+      markdownState.renders += 1;
+      return createElement(ActualMarkdown, props);
+    },
+  };
+});
 
 // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
 vi.mock('#imports', () => ({
@@ -576,6 +598,120 @@ describe('markdown links', () => {
 
     const user = renderUserText('![Tracking](https://evil.example/pixel.png)');
     expect(user.container.querySelector('img')).toBeNull();
+  });
+});
+
+describe('thinking details rendering', () => {
+  const longMarkdown = [
+    '**streamed** thought',
+    '',
+    '- first item',
+    '- second item',
+    '',
+    '```ts',
+    'const value = 1;',
+    '```',
+  ].join('\n');
+
+  const renderThinking = (
+    conversationId: string,
+    event: Extract<AgentConversationEvent, { readonly type: 'thinking' }>
+  ): ReturnType<typeof render> =>
+    render(
+      <AgentConversationItemView
+        conversationId={conversationId}
+        item={{ event, type: 'event' }}
+        streamingThinkingMessageId={event.id}
+      />
+    );
+
+  it('renders only the summary while collapsed and subscribes to no streaming text updates', () => {
+    const store = getDefaultStore();
+    const event = createThinkingBlock('finalized thought');
+    const conversationId = 'collapsed-thinking';
+    store.set(streamingThinkingTextAtomFamily(conversationId), {
+      eventId: event.id,
+      text: longMarkdown,
+    });
+    const rendersBefore = markdownState.renders;
+
+    const { container } = renderThinking(conversationId, event);
+
+    expect(container.querySelector('details')?.open).toBe(false);
+    expect(container.textContent).toBe('thinking');
+    expect(container.querySelector('.agent-message-markdown p')).toBeNull();
+    expect(markdownState.renders).toBe(rendersBefore);
+
+    act(() => {
+      store.set(streamingThinkingTextAtomFamily(conversationId), {
+        eventId: event.id,
+        text: 'updated while collapsed',
+      });
+    });
+
+    expect(container.textContent).toBe('thinking');
+    expect(markdownState.renders).toBe(rendersBefore);
+  });
+
+  it('mounts the latest streamed text on open and unmounts markdown on close', () => {
+    const store = getDefaultStore();
+    const event = createThinkingBlock('finalized thought');
+    const conversationId = 'opened-thinking';
+    store.set(streamingThinkingTextAtomFamily(conversationId), {
+      eventId: event.id,
+      text: 'first streamed thought',
+    });
+    const rendersBefore = markdownState.renders;
+    const { container } = renderThinking(conversationId, event);
+    const details = container.querySelector('details');
+    expect(details).not.toBeNull();
+
+    act(() => {
+      details!.open = true;
+      details!.dispatchEvent(new Event('toggle'));
+    });
+
+    expect(markdownState.renders).toBe(rendersBefore + 1);
+    expect(container.querySelector('.agent-message-markdown p')?.textContent).toBe(
+      'first streamed thought'
+    );
+
+    act(() => {
+      store.set(streamingThinkingTextAtomFamily(conversationId), {
+        eventId: event.id,
+        text: 'latest streamed thought',
+      });
+    });
+    expect(container.querySelector('.agent-message-markdown p')?.textContent).toBe(
+      'latest streamed thought'
+    );
+
+    act(() => {
+      details!.open = false;
+      details!.dispatchEvent(new Event('toggle'));
+    });
+
+    expect(container.querySelector('.agent-message-markdown p')).toBeNull();
+    const rendersAfterClose = markdownState.renders;
+
+    act(() => {
+      store.set(streamingThinkingTextAtomFamily(conversationId), {
+        eventId: event.id,
+        text: 'updated after close',
+      });
+    });
+
+    expect(container.querySelector('.agent-message-markdown p')).toBeNull();
+    expect(markdownState.renders).toBe(rendersAfterClose);
+
+    act(() => {
+      details!.open = true;
+      details!.dispatchEvent(new Event('toggle'));
+    });
+
+    expect(container.querySelector('.agent-message-markdown p')?.textContent).toBe(
+      'updated after close'
+    );
   });
 });
 

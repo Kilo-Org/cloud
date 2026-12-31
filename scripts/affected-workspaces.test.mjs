@@ -116,6 +116,21 @@ test('a leaf change selects only the leaf', () => {
 });
 
 test('a canonical EAS targets manifest change selects the mobile app and env-config checks', () => {
+  const references = relativeReferences(['apps/mobile', 'packages/env-config']);
+  assert.ok(
+    references.some(
+      ([file, target, asPath]) =>
+        file === 'apps/mobile/app.config.ts' && target === 'config/env/targets.yaml' && asPath
+    ),
+    'apps/mobile/app.config.ts must reference config/env/targets.yaml'
+  );
+  assert.ok(
+    references.some(
+      ([file, target, asPath]) =>
+        file === 'apps/mobile/vitest.config.ts' && target === 'config/env/targets.yaml' && asPath
+    ),
+    'apps/mobile/vitest.config.ts must reference config/env/targets.yaml'
+  );
   const result = selectAffected({
     items: [
       workspace('kilo-app', 'apps/mobile'),
@@ -123,10 +138,11 @@ test('a canonical EAS targets manifest change selects the mobile app and env-con
     ],
     changedFiles: ['config/env/targets.yaml'],
     dependencyDirs: [],
-    references: [],
+    references,
   });
   assert.equal(result.full, false);
   assert.deepEqual(result.packages, ['@kilocode/env-config', 'kilo-app']);
+  assert.deepEqual(result.dirs, ['apps/mobile', 'packages/env-config']);
 });
 
 test('every EXTRA_TEST_INPUTS test file exists in the repository', () => {

@@ -765,25 +765,12 @@ describe('SessionContextSheet copy row values', () => {
   );
 });
 
-it('marks a known read-only session on the changes route', async () => {
+it('opens the changes route with only the session id', async () => {
   holder.utsUserId = 'fixture-user';
-  const renderer = await mountSheet({ cloudAgentSessionId: null });
-  pressByTestID(renderer, 'session-context-sheet-view-changes');
-  await act(async () => {
-    await Promise.resolve();
+  const renderer = await mountSheet({
+    cloudAgentSessionId: null,
+    organizationId: '00000000-0000-4000-8000-000000000001',
   });
-  expect(routerPush).toHaveBeenCalledWith({
-    pathname: '/(app)/session-changes/[session-id]',
-    params: {
-      'session-id': 'ses-123',
-      readOnly: '1',
-    },
-  });
-});
-
-it('omits the read-only hint while the session row is unresolved', async () => {
-  holder.utsUserId = 'fixture-user';
-  const renderer = await mountSheet({ cloudAgentSessionId: undefined });
   pressByTestID(renderer, 'session-context-sheet-view-changes');
   await act(async () => {
     await Promise.resolve();
@@ -796,12 +783,11 @@ it('omits the read-only hint while the session row is unresolved', async () => {
   });
 });
 
-it('opens the release changes route for the sheet session', async () => {
+it('opens the release changes route without scope params', async () => {
   holder.utsUserId = 'fixture-user';
-  const organizationId = '00000000-0000-4000-8000-000000000001';
   const renderer = await mountSheet({
     cloudAgentSessionId: 'workspace-fixture',
-    organizationId,
+    organizationId: '00000000-0000-4000-8000-000000000001',
   });
   pressByTestID(renderer, 'session-context-sheet-view-changes');
   await act(async () => {
@@ -811,8 +797,6 @@ it('opens the release changes route for the sheet session', async () => {
     pathname: '/(app)/session-changes/[session-id]',
     params: {
       'session-id': 'ses-123',
-      cloudAgentSessionId: 'workspace-fixture',
-      organizationId,
     },
   });
 });

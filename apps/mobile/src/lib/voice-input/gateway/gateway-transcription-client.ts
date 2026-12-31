@@ -54,6 +54,27 @@ export type TranscriptionClassification =
   | 'server'
   | 'invalid-response';
 
+export type TranscriptionFailureClassification = Exclude<TranscriptionClassification, 'success'>;
+
+/**
+ * The canonical mapping from transcription failure classification to the
+ * voice-input error code emitted by the gateway engine and classified by the
+ * controller. Exhaustive over every failure classification.
+ */
+export const TRANSCRIPTION_FAILURE_ERROR_CODES = {
+  'no-speech': 'no-speech',
+  unreachable: 'gateway-unreachable',
+  timeout: 'gateway-timeout',
+  'model-unavailable': 'gateway-model-unavailable',
+  auth: 'gateway-auth',
+  server: 'gateway-server',
+  'invalid-response': 'gateway-invalid-response',
+} as const satisfies Record<TranscriptionFailureClassification, string>;
+
+export type GatewayVoiceInputErrorCode =
+  | (typeof TRANSCRIPTION_FAILURE_ERROR_CODES)[TranscriptionFailureClassification]
+  | 'gateway-no-model';
+
 const MODEL_UNAVAILABLE_STATUSES = new Set([400, 404, 410, 422]);
 const AUTH_STATUSES = new Set([401, 403]);
 

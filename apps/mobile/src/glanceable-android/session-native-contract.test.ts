@@ -818,12 +818,14 @@ describe('ActiveAgentsDeadlineReceiver', () => {
       /if \(!editor\.commit\(\)\) \{\s+Log\.e\([\s\S]*?\n\s+return false\n\s+\}/
     );
     const replace = body(DEADLINE, 'private fun replace(');
-    expect(replace).toContain(
-      'val previousSnapshot = if (snapshot != null) preferences.getString(SNAPSHOT, null) else null'
-    );
-    expect(replace).toContain('restore.remove(SNAPSHOT)');
-    expect(replace).toContain('restore.putString(SNAPSHOT, previousSnapshot)');
-    expect(replace).toContain('restore.apply()');
+    expect(replace).toContain('val previousValues = preferences.all');
+    expect(replace).toContain('restorePreviousValues(preferences, previousValues, touchedKeys)');
+    expect(DEADLINE).toContain('private fun restorePreviousValues(');
+    expect(DEADLINE).toContain('for (key in keys)');
+    expect(DEADLINE).toContain('null -> restore.remove(key)');
+    expect(DEADLINE).toContain('restore.putString(key, value)');
+    expect(DEADLINE).toContain('restore.putBoolean(key, value)');
+    expect(DEADLINE).toContain('restore.apply()');
     expect(body(DEADLINE, 'private fun replace(')).toMatch(
       /redrawTimes: List<Long>\? = null\s*\)\s*:\s*Boolean\s*\{/
     );

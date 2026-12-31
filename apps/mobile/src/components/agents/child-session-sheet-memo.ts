@@ -11,23 +11,6 @@ import { type ResolvedModel } from './message-model-label';
 import { partRendersContent } from './message-visibility';
 
 const EMPTY_MODEL_OPTIONS: SessionModelOption[] = [];
-const fallbackResolvers = new WeakMap<
-  ChildSessionSheetMessageSnapshot,
-  ChildSessionModelResolver
->();
-
-function getFallbackResolver(
-  previous: ChildSessionSheetMessageSnapshot | null,
-  sessionId: string
-): ChildSessionModelResolver {
-  if (previous?.sessionId === sessionId) {
-    const cached = fallbackResolvers.get(previous);
-    if (cached !== undefined) {
-      return cached;
-    }
-  }
-  return createChildSessionModelResolver();
-}
 
 export type ChildSessionSheetMessageInput = {
   sessionId: string;
@@ -46,6 +29,24 @@ export type ChildSessionSheetMessageSnapshot = {
   modelOptions: SessionModelOption[] | undefined;
   modelLabel: string | null;
 };
+
+const fallbackResolvers = new WeakMap<
+  ChildSessionSheetMessageSnapshot,
+  ChildSessionModelResolver
+>();
+
+function getFallbackResolver(
+  previous: ChildSessionSheetMessageSnapshot | null,
+  sessionId: string
+): ChildSessionModelResolver {
+  if (previous?.sessionId === sessionId) {
+    const cached = fallbackResolvers.get(previous);
+    if (cached !== undefined) {
+      return cached;
+    }
+  }
+  return createChildSessionModelResolver();
+}
 
 type MessageSegment = { prevStart: number; nextStart: number; length: number };
 type MessageGap = { start: number; end: number };
@@ -244,6 +245,60 @@ function reuseSnapshot({
   };
 }
 
+type UpdatedSnapshotInput = {
+  previous: ChildSessionSheetMessageSnapshot;
+  sessionId: string;
+  messages: StoredMessage[];
+  modelOptions: SessionModelOption[] | undefined;
+  optionList: readonly SessionModelOption[];
+  resolver: ChildSessionModelResolver;
+};
+
+function createUpdatedSnapshot({
+  previous,
+  sessionId,
+  messages,
+  modelOptions,
+  optionList,
+  resolver,
+}: UpdatedSnapshotInput): ChildSessionSheetMessageSnapshot {
+  if (previous.messages === messages) {
+    return reuseSnapshot({
+      previous,
+      messages,
+      modelOptions,
+      optionList,
+      resolver,
+    });
+  }
+  const diff = diffMessageLists(previous.messages, messages);
+  // The manager's child getter allocates a fresh array on every call, so an
+  // unchanged transcript reaches this function with new array identity. Reuse
+  // the snapshot element-wise so its derived arrays keep their identity.
+  if (diff.fullyEqual) {
+    return reuseSnapshot({
+      previous,
+      messages,
+      modelOptions,
+      optionList,
+      resolver,
+    });
+  }
+  const { visible, rowMessages } = deriveVisibleAndRows(previous, messages, diff.segments);
+  const model = resolver.resolveTranscript(messages, optionList);
+  return {
+    sessionId,
+    messages,
+    visible,
+    rowMessages,
+    modelSource: model.source,
+    modelSourceIndex: model.sourceIndex,
+    modelResolved: model.resolved,
+    modelOptions,
+    modelLabel: model.label,
+  };
+}
+
 export function deriveChildSessionSheetMessageSnapshot(
   previous: ChildSessionSheetMessageSnapshot | null,
   input: ChildSessionSheetMessageInput,
@@ -252,48 +307,11 @@ export function deriveChildSessionSheetMessageSnapshot(
   const { sessionId, messages, modelOptions } = input;
   const optionList = modelOptions ?? EMPTY_MODEL_OPTIONS;
   const activeResolver = resolver ?? getFallbackResolver(previous, sessionId);
-  const snapshot = ((): ChildSessionSheetMessageSnapshot => {
-    if (!previous || previous.sessionId !== sessionId) {
-      const visible = messages.map(message => messageRenders(message));
-      const rowMessages = messages.filter((_, index) => visible[index]);
-      const model = activeResolver.resolveTranscript(messages, optionList);
-      return {
-        sessionId,
-        messages,
-        visible,
-        rowMessages,
-        modelSource: model.source,
-        modelSourceIndex: model.sourceIndex,
-        modelResolved: model.resolved,
-        modelOptions,
-        modelLabel: model.label,
-      };
-    }
-    if (previous.messages === messages) {
-      return reuseSnapshot({
-        previous,
-        messages,
-        modelOptions,
-        optionList,
-        resolver: activeResolver,
-      });
-    }
-    const diff = diffMessageLists(previous.messages, messages);
-    // The manager's child getter allocates a fresh array on every call, so an
-    // unchanged transcript reaches this function with new array identity. Reuse
-    // the snapshot element-wise so its derived arrays keep their identity.
-    if (diff.fullyEqual) {
-      return reuseSnapshot({
-        previous,
-        messages,
-        modelOptions,
-        optionList,
-        resolver: activeResolver,
-      });
-    }
-    const { visible, rowMessages } = deriveVisibleAndRows(previous, messages, diff.segments);
+  if (!previous || previous.sessionId !== sessionId) {
+    const visible = messages.map(message => messageRenders(message));
+    const rowMessages = messages.filter((_, index) => visible[index]);
     const model = activeResolver.resolveTranscript(messages, optionList);
-    return {
+    const snapshot: ChildSessionSheetMessageSnapshot = {
       sessionId,
       messages,
       visible,
@@ -304,7 +322,19 @@ export function deriveChildSessionSheetMessageSnapshot(
       modelOptions,
       modelLabel: model.label,
     };
-  })();
+    if (resolver === undefined) {
+      fallbackResolvers.set(snapshot, activeResolver);
+    }
+    return snapshot;
+  }
+  const snapshot = createUpdatedSnapshot({
+    previous,
+    sessionId,
+    messages,
+    modelOptions,
+    optionList,
+    resolver: activeResolver,
+  });
   if (resolver === undefined) {
     fallbackResolvers.set(snapshot, activeResolver);
   }

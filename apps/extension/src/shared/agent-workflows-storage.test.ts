@@ -1100,20 +1100,20 @@ describe('workflow metadata index and cache', () => {
 
       await loadAgentWorkflows(storage);
       await loadAgentWorkflows(storage);
-      // Cold loads read index and revision together plus the legacy collection.
-      expect(getItem).toHaveBeenCalledTimes(3);
+      // First load reads the missing index and the legacy collection; second load hits the cache.
+      expect(getItem).toHaveBeenCalledTimes(2);
 
       callbacks.get(AGENT_WORKFLOWS_STORAGE_KEY)?.();
       await loadAgentWorkflows(storage);
-      expect(getItem).toHaveBeenCalledTimes(6);
+      expect(getItem).toHaveBeenCalledTimes(4);
 
       invalidateAgentWorkflowsCache(storage);
       await loadAgentWorkflows(storage);
-      expect(getItem).toHaveBeenCalledTimes(9);
+      expect(getItem).toHaveBeenCalledTimes(6);
 
       now.mockReturnValue(1_000_000 + AGENT_WORKFLOWS_CACHE_TTL_MS + 1);
       await loadAgentWorkflows(storage);
-      expect(getItem).toHaveBeenCalledTimes(12);
+      expect(getItem).toHaveBeenCalledTimes(8);
     } finally {
       now.mockRestore();
     }
@@ -1410,7 +1410,7 @@ describe('workflow metadata index and cache', () => {
 
     await expect(pending).resolves.toMatchObject([{ id: 'stale' }]);
     await expect(loadAgentWorkflows(storage)).resolves.toMatchObject([{ id: 'fresh' }]);
-    expect(getItem).toHaveBeenCalledTimes(6);
+    expect(getItem).toHaveBeenCalledTimes(4);
   });
 
   it('keeps workflow settings uncached', async () => {

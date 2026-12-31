@@ -220,6 +220,46 @@ const readWorkflowItems = async (
   return values;
 };
 
+interface WorkflowIndexSnapshot {
+  indexRaw: unknown;
+  indexed: StoredWorkflowMetadataIndex | undefined;
+  revisionRaw: unknown;
+}
+
+// eslint-disable-next-line max-params -- The storage area, index and revision keys, and account generation are separate inputs.
+const readWorkflowIndexSnapshot = async (
+  storageArea: AgentWorkflowsStorageArea,
+  indexKey: AgentWorkflowsStorageKey,
+  revisionKey: AgentWorkflowsStorageKey,
+  accountGeneration: number
+): Promise<WorkflowIndexSnapshot | undefined> => {
+  if (storageArea.getItems !== undefined) {
+    const values = await readWorkflowItems(storageArea, [indexKey, revisionKey]);
+    if (accountScopeGeneration() !== accountGeneration) {
+      return undefined;
+    }
+    const indexRaw = values.get(indexKey);
+    return {
+      indexRaw,
+      indexed: parseMetadataIndex(indexRaw),
+      revisionRaw: values.get(revisionKey),
+    };
+  }
+  const indexRaw = await storageArea.getItem(indexKey);
+  if (accountScopeGeneration() !== accountGeneration) {
+    return undefined;
+  }
+  const indexed = parseMetadataIndex(indexRaw);
+  if (indexed === undefined) {
+    return { indexRaw, indexed, revisionRaw: undefined };
+  }
+  const revisionRaw = await storageArea.getItem(revisionKey);
+  if (accountScopeGeneration() !== accountGeneration) {
+    return undefined;
+  }
+  return { indexRaw, indexed, revisionRaw };
+};
+
 const removeWorkflowItems = async (
   storageArea: AgentWorkflowsStorageArea,
   keys: AgentWorkflowsStorageKey[]
@@ -274,13 +314,16 @@ const loadWorkflowList = async (
   const indexKey = scopedStoreKey(AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
   const revisionKey = scopedStoreKey(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY);
   const legacyKey = scopedStoreKey(AGENT_WORKFLOWS_STORAGE_KEY);
-  const indexValues = await readWorkflowItems(storageArea, [indexKey, revisionKey]);
-  if (accountScopeGeneration() !== accountGeneration) {
+  const snapshot = await readWorkflowIndexSnapshot(
+    storageArea,
+    indexKey,
+    revisionKey,
+    accountGeneration
+  );
+  if (snapshot === undefined) {
     return undefined;
   }
-  const indexRaw = indexValues.get(indexKey);
-  const revisionRaw = indexValues.get(revisionKey);
-  const indexed = parseMetadataIndex(indexRaw);
+  const { indexed, revisionRaw } = snapshot;
   if (indexed !== undefined && revisionRaw === indexed.revision) {
     const keys = indexed.metadata.map(metadata => workflowItemStoreKey(account, metadata.id));
     const items = await readWorkflowItems(storageArea, keys);
@@ -541,13 +584,16 @@ export const loadAgentWorkflowMetadata = async (
   const workflowsKey = scopedStoreKey(AGENT_WORKFLOWS_STORAGE_KEY);
   const accountGeneration = accountScopeGeneration();
   const { generation } = entry;
-  const indexValues = await readWorkflowItems(storageArea, [indexKey, revisionKey]);
-  if (accountScopeGeneration() !== accountGeneration) {
+  const snapshot = await readWorkflowIndexSnapshot(
+    storageArea,
+    indexKey,
+    revisionKey,
+    accountGeneration
+  );
+  if (snapshot === undefined) {
     return [];
   }
-  const indexRaw = indexValues.get(indexKey);
-  const revisionRaw = indexValues.get(revisionKey);
-  const indexed = parseMetadataIndex(indexRaw);
+  const { indexRaw, indexed, revisionRaw } = snapshot;
   if (indexed !== undefined && revisionRaw === indexed.revision) {
     const value =
       fresh &&
@@ -687,13 +733,16 @@ const loadLegacyFallbackRaw = async (
   const indexKey = scopedStoreKey(AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
   const revisionKey = scopedStoreKey(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY);
   const legacyKey = scopedStoreKey(AGENT_WORKFLOWS_STORAGE_KEY);
-  const indexValues = await readWorkflowItems(storageArea, [indexKey, revisionKey]);
-  if (accountScopeGeneration() !== accountGeneration) {
+  const snapshot = await readWorkflowIndexSnapshot(
+    storageArea,
+    indexKey,
+    revisionKey,
+    accountGeneration
+  );
+  if (snapshot === undefined) {
     return undefined;
   }
-  const indexRaw = indexValues.get(indexKey);
-  const revisionRaw = indexValues.get(revisionKey);
-  const indexed = parseMetadataIndex(indexRaw);
+  const { indexed, revisionRaw } = snapshot;
   if (indexed !== undefined && revisionRaw === indexed.revision) {
     if (!indexed.metadata.some(metadata => metadata.id === id)) {
       return undefined;

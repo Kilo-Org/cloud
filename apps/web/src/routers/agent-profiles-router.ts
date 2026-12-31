@@ -186,7 +186,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * profile selector renders.
    */
   listSelectorSummaries: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead, mcpExcluded: true })
     .input(z.object({ organizationId: z.uuid().optional() }))
     .output(z.array(ProfileSelectorSummarySchema))
     .query(async ({ ctx, input }) => {

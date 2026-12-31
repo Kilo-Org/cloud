@@ -152,11 +152,7 @@ describe('ProfileSelector trigger default indicator', () => {
 
   it('uses selector summaries instead of combined profiles for org-only selection', () => {
     mockCombined = {
-      data: {
-        orgProfiles: [ORG_PROFILE],
-        personalProfiles: [PERSONAL_PROFILE],
-        effectiveDefaultId: ORG_PROFILE.id,
-      },
+      data: undefined,
       isLoading: false,
       error: undefined,
       refetch: jest.fn(),
@@ -177,6 +173,48 @@ describe('ProfileSelector trigger default indicator', () => {
     expect(triggerMarkup(markup)).toContain('lucide-star');
     expect(markup).toContain('(2 vars, 1 cmds)');
     expect(markup).not.toContain('My Setup');
+  });
+
+  it('shows the selector-summaries loading state for org-only selection', () => {
+    mockSelectorSummaries = {
+      data: undefined,
+      isLoading: true,
+      error: undefined,
+      refetch: jest.fn(),
+    };
+
+    const markup = renderToStaticMarkup(
+      createElement(ProfileSelector, {
+        organizationId: '00000000-0000-4000-8000-000000000001',
+        selectedProfileId: ORG_PROFILE.id,
+        orgProfilesOnly: true,
+        onProfileSelect: jest.fn(),
+      })
+    );
+
+    expect(selectorSummariesEnabledCalls).toEqual([true]);
+    expect(markup).toContain('Loading...');
+  });
+
+  it('shows the selector-summaries error state for org-only selection', () => {
+    mockSelectorSummaries = {
+      data: undefined,
+      isLoading: false,
+      error: new Error('Failed to load selector summaries'),
+      refetch: jest.fn(),
+    };
+
+    const markup = renderToStaticMarkup(
+      createElement(ProfileSelector, {
+        organizationId: '00000000-0000-4000-8000-000000000001',
+        selectedProfileId: ORG_PROFILE.id,
+        orgProfilesOnly: true,
+        onProfileSelect: jest.fn(),
+      })
+    );
+
+    expect(selectorSummariesEnabledCalls).toEqual([true]);
+    expect(markup).toContain('Failed to load profiles');
   });
 
   it('omits personal profiles when orgProfilesOnly is set with an onProfileApplied handler', () => {
@@ -203,5 +241,31 @@ describe('ProfileSelector trigger default indicator', () => {
 
     expect(triggerMarkup(markup)).toContain('Org Setup');
     expect(markup).not.toContain('My Setup');
+  });
+
+  it('stars the org default for org-only selection with onProfileApplied even when a personal default wins', () => {
+    mockCombined = {
+      data: {
+        orgProfiles: [ORG_PROFILE],
+        personalProfiles: [PERSONAL_DEFAULT],
+        effectiveDefaultId: PERSONAL_DEFAULT.id,
+      },
+      isLoading: false,
+      error: undefined,
+      refetch: jest.fn(),
+    };
+
+    const markup = renderToStaticMarkup(
+      createElement(ProfileSelector, {
+        organizationId: '00000000-0000-4000-8000-000000000001',
+        selectedProfileId: ORG_PROFILE.id,
+        orgProfilesOnly: true,
+        onProfileSelect: jest.fn(),
+        onProfileApplied: jest.fn(),
+      })
+    );
+
+    expect(triggerMarkup(markup)).toContain('lucide-star');
+    expect(markup.match(/lucide-star/g)).toHaveLength(2);
   });
 });

@@ -109,7 +109,7 @@ export const ProfileSelector = memo(function ProfileSelector({
       : (combinedQuery.data?.personalProfiles ?? [])
     : (regularQuery.data ?? []).map(p => ({ ...p, ownerType: 'user' as const }));
   const effectiveDefaultId = organizationId
-    ? useOrgOnlySelectorQuery
+    ? orgProfilesOnly
       ? (orgProfiles.find(p => p.isDefault)?.id ?? null)
       : (combinedQuery.data?.effectiveDefaultId ?? null)
     : null;

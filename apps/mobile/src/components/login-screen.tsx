@@ -15,6 +15,7 @@ import {
   resolveFieldActionReserve,
   resolveLanguagePillLabel,
 } from '@/components/login-screen-state';
+import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Image } from '@/components/ui/image';
 import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
@@ -230,14 +231,10 @@ export function LoginScreen() {
                     {t('login.subtitle')}
                   </Text>
                 </View>
-                {phase.kind === 'failed' && (
-                  <Text
-                    className="text-center text-sm text-destructive"
-                    accessibilityLiveRegion="polite"
-                  >
-                    {t(phase.messageKey)}
-                  </Text>
-                )}
+                <AccessibleStatus
+                  message={phase.kind === 'failed' ? t(phase.messageKey) : null}
+                  className="text-center text-sm"
+                />
               </>
             }
             start={start}

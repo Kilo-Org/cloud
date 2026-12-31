@@ -52,11 +52,11 @@ export async function reportRegistrationFailure(error: unknown, operation: strin
 }
 
 /**
- * Define and register the background notification task where a headless JS
- * start can see it. Called from the app entry (after `expo-router/entry`);
- * `setupNotificationBackgroundHandler` defines the same task name directly for
- * the warm app. Both are safe: `defineTask` overwrites the same name and the
- * native registration is idempotent.
+ * Define and register the background notification task. This is the single
+ * registration path: the app entry calls it for a headless JS start, and
+ * `setupNotificationBackgroundHandler` delegates to it for the warm app. Both
+ * are safe: `defineTask` overwrites the same name and the native registration
+ * is idempotent.
  */
 export async function registerNotificationBackgroundTask(): Promise<void> {
   TaskManager.defineTask<Notifications.NotificationTaskPayload>(

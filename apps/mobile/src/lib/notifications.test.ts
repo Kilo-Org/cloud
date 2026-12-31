@@ -42,7 +42,6 @@ import {
   applyGlanceablePushData,
   type runBackgroundNotificationTask,
   runGlanceableBackgroundRefresh,
-  setupNotificationBackgroundHandler,
 } from './notifications';
 
 import type * as Notifications from '@kilocode/notifications/schemas';
@@ -2208,9 +2207,14 @@ describe('setupNotificationBackgroundHandler', () => {
     return firstCall[1] as HeadlessExecutor;
   }
 
-  beforeEach(() => {
-    _resetGlanceablePersistForTests();
-    _setSecureStoreForTests(secureStoreMock);
+  // Assigned in beforeEach; declared here so all tests share the same instance.
+  // eslint-disable-next-line init-declarations
+  let loaded: Awaited<ReturnType<typeof loadNotifications>>;
+
+  beforeEach(async () => {
+    loaded = await loadNotifications();
+    loaded.persist._resetGlanceablePersistForTests();
+    loaded.persist._setSecureStoreForTests(secureStoreMock);
     secureStore.clear();
     // The restore reads the identity beside the record it adopts, as the one
     // keychain does on the device.
@@ -2222,19 +2226,18 @@ describe('setupNotificationBackgroundHandler', () => {
   });
 
   afterEach(() => {
-    _resetGlanceablePersistForTests();
+    loaded.persist._resetGlanceablePersistForTests();
     secureStore.clear();
   });
 
   it('registers the foreground base sinks without loading platform register files', () => {
     mocks.platform.OS = 'ios';
     const platformLoader = vi.fn<() => void>();
-    _setGlanceableSinksLoaderForTests(platformLoader);
+    loaded._setGlanceableSinksLoaderForTests(platformLoader);
 
-    setupNotificationBackgroundHandler();
+    loaded.setupNotificationBackgroundHandler();
 
     expect(platformLoader).not.toHaveBeenCalled();
-    _setGlanceableSinksLoaderForTests(null);
   });
 
   it('restores the persisted fence then applies a glanceable push via applyGlanceablePushData', async () => {
@@ -2249,12 +2252,12 @@ describe('setupNotificationBackgroundHandler', () => {
     });
     secureStore.set('glanceable-snapshot', JSON.stringify(persisted));
     secureStore.set('glanceable-scope-key', SCOPE_KEY);
-    _setGlanceableSinksLoaderForTests(() => undefined);
+    loaded._setGlanceableSinksLoaderForTests(() => undefined);
 
     const sink = makeFakeSink();
-    registerGlanceableSink(sink);
+    loaded.registry.registerGlanceableSink(sink);
 
-    setupNotificationBackgroundHandler();
+    loaded.setupNotificationBackgroundHandler();
 
     // Exactly one registered task name: the native side hands a notification
     // response to every registered consumer, so a second name would run an
@@ -2301,7 +2304,7 @@ describe('setupNotificationBackgroundHandler', () => {
     });
     expect(mocks.setBadgeCountAsync).toHaveBeenCalledWith(6);
 
-    unregisterGlanceableSink(sink);
+    loaded.registry.unregisterGlanceableSink(sink);
   });
 
   it('keeps the background task alive until a zero-count badge write finishes', async () => {
@@ -2313,14 +2316,14 @@ describe('setupNotificationBackgroundHandler', () => {
     });
     secureStore.set('glanceable-snapshot', JSON.stringify(persisted));
     secureStore.set('glanceable-scope-key', SCOPE_KEY);
-    _setGlanceableSinksLoaderForTests(() => undefined);
+    loaded._setGlanceableSinksLoaderForTests(() => undefined);
     const badgeWrite = deferred();
     mocks.setBadgeCountAsync.mockImplementation(async () => {
       await badgeWrite.promise;
       return true;
     });
 
-    setupNotificationBackgroundHandler();
+    loaded.setupNotificationBackgroundHandler();
     const executor = executorFor(mocks.defineTask);
     let completed = false;
     const apply = async () => {
@@ -2371,15 +2374,15 @@ describe('setupNotificationBackgroundHandler', () => {
     });
     secureStore.set('glanceable-snapshot', JSON.stringify(persisted));
     secureStore.set('glanceable-scope-key', SCOPE_KEY);
-    _setGlanceableSinksLoaderForTests(() => undefined);
+    loaded._setGlanceableSinksLoaderForTests(() => undefined);
     const submission = deferred();
     const sink = makeFakeSink();
     sink.waitForNativeStart.mockImplementation(async () => {
       await submission.promise;
     });
-    registerGlanceableSink(sink);
+    loaded.registry.registerGlanceableSink(sink);
 
-    setupNotificationBackgroundHandler();
+    loaded.setupNotificationBackgroundHandler();
     const executor = executorFor(mocks.defineTask);
     let completed = false;
     const applying = (async () => {
@@ -2408,7 +2411,7 @@ describe('setupNotificationBackgroundHandler', () => {
 
     submission.resolve();
     expect(await applying).toBe(0);
-    unregisterGlanceableSink(sink);
+    loaded.registry.unregisterGlanceableSink(sink);
   });
 
   it('rejects the background task when a sink submission fails so the OS retries', async () => {
@@ -2419,12 +2422,12 @@ describe('setupNotificationBackgroundHandler', () => {
     });
     secureStore.set('glanceable-snapshot', JSON.stringify(persisted));
     secureStore.set('glanceable-scope-key', SCOPE_KEY);
-    _setGlanceableSinksLoaderForTests(() => undefined);
+    loaded._setGlanceableSinksLoaderForTests(() => undefined);
     const sink = makeFakeSink();
     sink.waitForNativeStart.mockRejectedValue(new Error('native start failed'));
-    registerGlanceableSink(sink);
+    loaded.registry.registerGlanceableSink(sink);
 
-    setupNotificationBackgroundHandler();
+    loaded.setupNotificationBackgroundHandler();
     const executor = executorFor(mocks.defineTask);
     await expect(
       executor({
@@ -2441,16 +2444,16 @@ describe('setupNotificationBackgroundHandler', () => {
       })
     ).rejects.toThrow('native start failed');
 
-    unregisterGlanceableSink(sink);
+    loaded.registry.unregisterGlanceableSink(sink);
   });
 
   it('ignores a headless payload that is not a glanceable push', async () => {
-    _setGlanceableSinksLoaderForTests(() => undefined);
+    loaded._setGlanceableSinksLoaderForTests(() => undefined);
 
     const sink = makeFakeSink();
-    registerGlanceableSink(sink);
+    loaded.registry.registerGlanceableSink(sink);
 
-    setupNotificationBackgroundHandler();
+    loaded.setupNotificationBackgroundHandler();
 
     const executor = executorFor(mocks.defineTask);
     await executor({
@@ -2466,16 +2469,14 @@ describe('setupNotificationBackgroundHandler', () => {
 
     expect(sink.publish).not.toHaveBeenCalled();
 
-    unregisterGlanceableSink(sink);
+    loaded.registry.unregisterGlanceableSink(sink);
   });
 
   it('dispatches a headless notification response to the needs-input action handler', async () => {
-    const loaded = await loadNotifications();
-    // The fresh module instance needs its own loader seam: the static-import
-    // seam in the other tests belongs to a different instance.
-    loaded._setGlanceableSinksLoaderForTests(() => undefined);
+    const freshLoaded = await loadNotifications();
+    freshLoaded._setGlanceableSinksLoaderForTests(() => undefined);
     mocks.runNeedsInputInteraction.mockResolvedValue('ok');
-    loaded.setupNotificationBackgroundHandler();
+    freshLoaded.setupNotificationBackgroundHandler();
     const executor = executorFor(mocks.defineTask);
     const result = await executor({
       data: {
@@ -2513,9 +2514,9 @@ describe('setupNotificationBackgroundHandler', () => {
   });
 
   it('reports NoData for a headless body tap so iOS wakes stay throttled', async () => {
-    const loaded = await loadNotifications();
-    loaded._setGlanceableSinksLoaderForTests(() => undefined);
-    loaded.setupNotificationBackgroundHandler();
+    const freshLoaded = await loadNotifications();
+    freshLoaded._setGlanceableSinksLoaderForTests(() => undefined);
+    freshLoaded.setupNotificationBackgroundHandler();
     const executor = executorFor(mocks.defineTask);
     const result = await executor({
       data: {
@@ -2539,7 +2540,9 @@ describe('setupNotificationBackgroundHandler', () => {
     });
 
     expect(result).toBe(1);
-    expect(loaded.pending.getPendingDeepLinkSnapshot()).toBe('/(app)/agent-chat/ses_1?via=push');
+    expect(freshLoaded.pending.getPendingDeepLinkSnapshot()).toBe(
+      '/(app)/agent-chat/ses_1?via=push'
+    );
   });
 });
 
@@ -3841,6 +3844,7 @@ describe('cold iOS background delivery', () => {
     // headless start discovers them through the background runner.
     registry.registerGlanceableSink(persist.persistGlanceableSink);
     registry.registerGlanceableSink(sink.iosSink);
+    notifications._setGlanceableSinksLoaderForTests(() => undefined);
     notifications.setupNotificationBackgroundHandler();
     const executor = mocks.defineTask.mock.calls[0]?.[1] as (body: {
       data: { notification: null; data: { dataString: string } };

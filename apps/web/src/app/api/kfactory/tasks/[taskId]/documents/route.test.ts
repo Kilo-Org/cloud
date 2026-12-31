@@ -737,4 +737,59 @@ describe('KFactory document routes', () => {
     expect(mockDownloadKFactoryDocumentRevisionForOwner).not.toHaveBeenCalled();
     expect(mockGetKFactoryDocumentRevisionDownloadMetadataForOwner).not.toHaveBeenCalled();
   });
+
+  it('only serves executable inline dispositions for images and accepts organization selectors', async () => {
+    const { HEAD, GET: download } = await downloadRoute();
+    const downloadUrl = `https://example.com/api/kfactory/tasks/${taskId}/documents/${documentId}/revisions/${revisionId}/download`;
+
+    mockDownloadKFactoryDocumentRevisionForOwner.mockResolvedValueOnce({
+      stream: new Response('<script>alert(1)</script>').body,
+      fileName: 'page.html',
+      mediaType: 'text/html',
+    });
+    const html = await download(jsonRequest(`${downloadUrl}?inline=1`), params());
+    expect(html.status).toBe(200);
+    expect(html.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(html.headers.get('content-disposition')).toBe('attachment; filename="page.html"');
+
+    const imageBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+    mockDownloadKFactoryDocumentRevisionForOwner.mockResolvedValueOnce({
+      stream: new Response(imageBytes).body,
+      fileName: 'shot.png',
+      mediaType: 'image/png',
+    });
+    const image = await download(jsonRequest(`${downloadUrl}?inline=1`), params());
+    expect(image.status).toBe(200);
+    expect(image.headers.get('content-type')).toBe('image/png');
+    expect(image.headers.get('content-disposition')).toBe('inline; filename="shot.png"');
+    expect(Buffer.from(await image.arrayBuffer())).toEqual(imageBytes);
+
+    mockGetKFactoryDocumentRevisionDownloadMetadataForOwner.mockResolvedValueOnce({
+      fileName: 'page.html',
+      mediaType: 'text/html',
+    });
+    const headed = await HEAD(jsonRequest(`${downloadUrl}?inline=1`, { method: 'HEAD' }), params());
+    expect(headed.headers.get('content-disposition')).toBe('attachment; filename="page.html"');
+
+    const organizationId = '0d3d9b2f-6e4e-4f6c-9c0d-6f8c3a8a8f11';
+    mockGetKFactoryDocumentRevisionDownloadMetadataForOwner.mockResolvedValueOnce({
+      fileName: 'shot.png',
+      mediaType: 'image/png',
+    });
+    const orgHead = await HEAD(
+      jsonRequest(`${downloadUrl}?inline=1&organizationId=${organizationId}`, { method: 'HEAD' }),
+      params()
+    );
+    expect(orgHead.status).toBe(200);
+    expect(orgHead.headers.get('content-disposition')).toBe('inline; filename="shot.png"');
+    const admittedRequest = mockAdmitKFactoryApiRequest.mock.calls.at(-1)?.[0] as Request;
+    expect(admittedRequest.headers.get('X-KiloCode-OrganizationId')).toBe(organizationId);
+
+    const invalidOrg = await HEAD(
+      jsonRequest(`${downloadUrl}?organizationId=bad`, { method: 'HEAD' }),
+      params()
+    );
+    expect(invalidOrg.status).toBe(404);
+    expect(mockAdmitKFactoryApiRequest).toHaveBeenCalledTimes(4);
+  });
 });

@@ -304,7 +304,12 @@ function taskJournalPage(
 function baseMocks() {
   runtimeMock.listKFactoryConfigurationsForOwner.mockResolvedValue([configSummary()]);
   runtimeMock.listKFactoryTaskTreeForOwner.mockResolvedValue([
-    { ...taskSummary(), milestoneIds: [] },
+    {
+      ...taskSummary(),
+      title: 'Current prompt',
+      progress: { total: 0, done: 0, inProgress: 0 },
+      milestones: [],
+    },
   ]);
   handoffRuntimeMock.listKFactoryArtifactsForOwner.mockResolvedValue({
     status: 'ok',

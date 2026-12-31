@@ -13,14 +13,27 @@ import {
 } from './viewer-query';
 import { Notice, ViewerLink, ViewerTimestamp } from './viewer-ui';
 
+function organizationIdFromBasePath(basePath: string) {
+  const match = basePath.match(
+    /^\/organizations\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/kfactory$/
+  );
+  return match?.[1] ?? null;
+}
+
 function documentRevisionUrl(
   taskId: string,
   documentId: string,
   revisionId: string,
-  inline = false
+  inline = false,
+  basePath = '/kfactory'
 ) {
   const path = `/api/kfactory/tasks/${encodeURIComponent(taskId)}/documents/${encodeURIComponent(documentId)}/revisions/${encodeURIComponent(revisionId)}/download`;
-  return inline ? `${path}?inline=1` : path;
+  const params = new URLSearchParams();
+  if (inline) params.set('inline', '1');
+  const organizationId = organizationIdFromBasePath(basePath);
+  if (organizationId) params.set('organizationId', organizationId);
+  const query = params.toString();
+  return query ? `${path}?${query}` : path;
 }
 
 function UpOneLevelIcon() {
@@ -114,13 +127,14 @@ function FilePreview({
   const { document, revision } = selection;
   const path = document.name.split('/');
   const file = path.pop();
-  const markdownLinks: ViewerMarkdownLinks = {};
+  const markdownLinks: ViewerMarkdownLinks = Object.create(null);
   for (const [raw, target] of Object.entries(selection.links)) {
     const href =
       buildKFactoryViewerHref(
         {
           task: document.taskId,
           milestone: target.milestoneId ?? undefined,
+          unit: target.unitId ?? undefined,
           document: target.documentId,
         },
         {},
@@ -134,7 +148,8 @@ function FilePreview({
               document.taskId,
               target.documentId,
               target.revisionId,
-              true
+              true,
+              basePath
             ),
           }
         : {}),
@@ -180,7 +195,13 @@ function FilePreview({
         ) : isKFactoryImageMediaType(revision.revision.mediaType) ? (
           <div aria-label="Document content" className="min-h-0 flex-1 overflow-auto">
             <img
-              src={documentRevisionUrl(document.taskId, document.id, revision.revision.id, true)}
+              src={documentRevisionUrl(
+                document.taskId,
+                document.id,
+                revision.revision.id,
+                true,
+                basePath
+              )}
               alt={file ?? document.name}
               className="max-w-full rounded-md border border-border bg-surface-raised"
             />

@@ -1916,7 +1916,17 @@ export function TaskSection({
             basePath={basePath}
           />
         )}
-        {!milestone ? (
+        {milestone ? (
+          <Disclosure title="Milestone plan and exit criteria" meta="milestone">
+            {milestone.plan && <InertPre label="Milestone plan" text={milestone.plan} />}
+            {milestone.exitCriteria && (
+              <InertPre label="Exit criteria" text={milestone.exitCriteria} />
+            )}
+            {!milestone.plan && !milestone.exitCriteria && (
+              <Notice tone="empty">No plan or exit criteria yet.</Notice>
+            )}
+          </Disclosure>
+        ) : (
           <Disclosure
             title="Task details and prompt history"
             meta={`${task.revisions.length} prompt ${task.revisions.length === 1 ? 'version' : 'versions'}`}
@@ -1924,7 +1934,7 @@ export function TaskSection({
           >
             <TaskRecord task={data} query={query} basePath={basePath} />
           </Disclosure>
-        ) : null}
+        )}
       </ViewerTabs>
     </div>
   );

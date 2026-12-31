@@ -222,15 +222,18 @@ stale access-cache reads and stale URLs show a scoped stale notice.
 
 Select a task or milestone in the explorer. **Documents** groups that scope's logical file paths into
 folders. Omit both scope IDs when creating a task file; set `milestoneId` for a milestone file or
-`unitId` for a unit file. Select a file for its text and version history. **Execution** lists all units
-for the task, or just that milestone's units. The diagram shows dependencies, marking direct
+`unitId` for a unit file. Select a file for its text or image preview and version history. **Tasks** lists all units
+for the task, or just that milestone's units; the **Diagram** view shows dependencies, marking direct
 prerequisites outside the selected milestone. Select a unit in either view to inspect its checklist,
 files and transition evidence. Task execution also exposes publications with consumer drift, handoffs,
 messages and the paged journal. Profile, document, handoff, message and version selections use validated query parameters on the
 active workspace route; saved text is loaded only for the selected item or immutable version.
-Use **Refresh** after API changes to re-read fresh workspace-scoped data. All saved text is rendered
-inertly as text, never as HTML, Markdown, links or fetched references. Viewer reads perform no
-writes, do not append journal entries and do not mutate idempotency or content state. Keep the
+Use **Refresh** after API changes to re-read fresh workspace-scoped data. Markdown documents render
+with raw HTML disabled; links are restricted to safe HTTP(S) destinations, and images are rendered
+inline only when they resolve to KFactory image documents in the workspace. External or `data:`
+images are never fetched automatically and render only as links or labels. Other saved text is
+rendered inertly as text, never as HTML or links. Viewer reads perform no writes, do not append
+journal entries and do not mutate idempotency or content state. Keep the
 account permission flow above for grant and revocation; the viewer adds no alternative
 authorization path.
 

@@ -31,8 +31,19 @@ jest.mock('@/lib/kfactory/workspace', () => ({
 }));
 jest.mock('./viewer-data', () => ({ loadKFactoryViewer: mockLoadKFactoryViewer }));
 jest.mock('@/components/SetPageTitle', () => ({
-  SetPageTitle: ({ title }: { title: string }) => React.createElement('h1', null, title),
+  SetPageTitle: ({ title, children }: { title: string; children?: React.ReactNode }) =>
+    React.createElement('div', null, React.createElement('h1', null, title), children),
 }));
+jest.mock('@/components/SetPageActions', () => ({
+  SetPageActions: ({ children }: { children?: React.ReactNode }) =>
+    React.createElement('div', null, children),
+}));
+jest.mock('react-markdown', () => ({
+  __esModule: true,
+  default: ({ children }: { children?: React.ReactNode }) =>
+    React.createElement('div', null, children),
+}));
+jest.mock('remark-gfm', () => ({ __esModule: true, default: () => undefined }));
 
 const user = { id: 'oauth/factory-user', is_admin: true };
 const personalOwnerId = `user:${user.id}`;
@@ -372,7 +383,20 @@ function buildFullViewerData() {
         updatedAt: now,
       },
     ],
-    tasks: [{ ...taskSummary, milestoneIds: ['m1'] }],
+    tasks: [
+      {
+        ...taskSummary,
+        title: '<script>alert("prompt")</script>',
+        progress: { total: 2, done: 1, inProgress: 0 },
+        milestones: [
+          {
+            id: 'm1',
+            title: '<img src=x onerror=alert(1)>',
+            progress: { total: 1, done: 0, inProgress: 0 },
+          },
+        ],
+      },
+    ],
     configuration: {
       kind: 'ready',
       configuration: {
@@ -464,6 +488,7 @@ function buildFullViewerData() {
       ],
       document: {
         kind: 'ready',
+        links: {},
         document: {
           id: ids.document,
           taskId: ids.task,
@@ -784,7 +809,7 @@ describe('KFactoryPage', () => {
     );
 
     expect(html).toContain('KFactory is temporarily unavailable.');
-    expect(html).toContain(`href="/kfactory?task=${taskId}"`);
+    expect(html).toContain('Refresh');
     expect(html).not.toContain('invalid');
     expect(mockLoadKFactoryViewer).not.toHaveBeenCalled();
   });
@@ -800,7 +825,6 @@ describe('KFactoryPage', () => {
 
     expect(html).toContain('KFactory couldn&#x27;t load this view. Refresh to try again.');
     expect(html).not.toContain('KFactory is temporarily unavailable.');
-    expect(html).toContain(`href="/kfactory?task=${taskId}"`);
     expect(html).toContain('Refresh');
   });
 
@@ -868,7 +892,9 @@ describe('KFactoryPage', () => {
     expect(html).not.toContain('https://provider.example/secret-provider-url');
 
     expect(html).not.toContain('<form');
-    expect(html).not.toMatch(/<button(?![^>]*(role="tab"|aria-controls="task-tree"))/);
+    expect(html).not.toMatch(
+      /<button(?![^>]*(role="tab"|aria-controls="(?:task-tree|milestones-[0-9a-f-]+)"|aria-label="Refresh"|aria-label="Document actions"))/
+    );
     expect(html).not.toContain('method="post"');
 
     expect(mockLoadKFactoryViewer).toHaveBeenCalledWith(
@@ -1083,9 +1109,20 @@ describe('KFactoryPage', () => {
     );
 
     expect(html).toContain('The selected profile is not available.');
-    expect(html).toContain('The selected plan is not available.');
     expect(html).toContain('Clear profile selection');
-    expect(html).toContain('Clear plan selection');
+
+    mockLoadKFactoryViewer.mockResolvedValue({
+      status: 'ready',
+      configurations: [],
+      tasks: [],
+      configuration: { kind: 'none' },
+      task: { kind: 'stale', reason: 'not_available' },
+    } satisfies KFactoryViewerData);
+    const taskHtml = renderToStaticMarkup(
+      await KFactoryPage({ searchParams: searchParamsFromQuery({ task: randomUUID() }) })
+    );
+    expect(taskHtml).toContain('The selected plan is not available.');
+    expect(taskHtml).toContain('Clear plan selection');
   });
 
   it('passes invalid selection parameters to the loader as invalid instead of querying them', async () => {

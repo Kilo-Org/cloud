@@ -38,7 +38,7 @@ export function TaskTreeLinks({ items }: { items: TaskTreeLinkItem[] }) {
   return (
     <ul className="max-h-56 space-y-1 overflow-y-auto py-2 md:max-h-none md:overflow-visible">
       {items.map(item => {
-        const open = overrides[item.id] ?? item.defaultOpen;
+        const open = Object.hasOwn(overrides, item.id) ? overrides[item.id] : item.defaultOpen;
         const hasMilestones = item.milestones.length > 0;
         const listId = `milestones-${item.id}`;
         return (
@@ -51,9 +51,7 @@ export function TaskTreeLinks({ items }: { items: TaskTreeLinkItem[] }) {
                   aria-expanded={open}
                   aria-controls={listId}
                   aria-label={`${open ? 'Collapse' : 'Expand'} milestones for ${item.title}`}
-                  onClick={() =>
-                    setOverrides(current => ({ ...current, [item.id]: !open }))
-                  }
+                  onClick={() => setOverrides(current => ({ ...current, [item.id]: !open }))}
                 >
                   <ChevronRight
                     size={16}
@@ -74,8 +72,8 @@ export function TaskTreeLinks({ items }: { items: TaskTreeLinkItem[] }) {
                 <TaskProgressRange progress={item.progress} className="ml-auto" />
               </Link>
             </div>
-            {hasMilestones && open ? (
-              <ul id={listId} className="ml-4 space-y-0.5 border-l pl-2">
+            {hasMilestones ? (
+              <ul id={listId} hidden={!open} className="ml-4 space-y-0.5 border-l pl-2">
                 {item.milestones.map(milestone => (
                   <li key={milestone.id}>
                     <Link

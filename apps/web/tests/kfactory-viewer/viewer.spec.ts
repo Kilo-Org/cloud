@@ -115,10 +115,10 @@ test('desktop viewer browses both task shapes, old versions, readiness and journ
   await gotoHydratedAppPage(page, '/kfactory');
   await expect(page.locator('header').first()).toContainText('KFactory');
   const tree = page.getByRole('navigation', { name: 'Task explorer' });
-  await expect(tree.getByTitle(scenario.featureTaskV1.id)).toBeVisible();
-  await tree.getByTitle(scenario.quickTaskV1.id).click();
+  await expect(tree.getByRole('link', { name: /Organization permission policy/ })).toBeVisible();
+  await tree.getByRole('link', { name: /Quick prompt v2/ }).click();
   await expect(page).toHaveURL(new RegExp(`task=${scenario.quickTaskV1.id}`));
-  await page.getByRole('tab', { name: 'Execution' }).click();
+  await page.getByRole('tab', { name: /^Tasks/ }).click();
   await page.getByRole('list', { name: 'Work units' }).getByRole('link').click();
   const unit = page.getByRole('region', { name: 'Unit details' });
   await expect(unit).toContainText(viewerText.quickUnitV2);
@@ -157,15 +157,12 @@ test('desktop viewer browses both task shapes, old versions, readiness and journ
   await openSection(page, 'Task details and prompt history');
   await expect(page.getByLabel('Task prompt')).toContainText(viewerText.featurePromptV2);
   expect(await page.evaluate(() => (window as { __kf_xss?: number }).__kf_xss)).toBeUndefined();
-  await page.getByRole('tab', { name: 'Execution' }).click();
+  await page.getByRole('tab', { name: /^Tasks/ }).click();
   await expect(page.getByRole('list', { name: 'Work units' }).getByRole('link')).toHaveCount(4);
-  await expect(page.getByRole('tab', { name: 'Execution' })).toHaveAttribute(
-    'aria-selected',
-    'true'
-  );
+  await expect(page.getByRole('tab', { name: /^Tasks/ })).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByRole('tabpanel')).toHaveAttribute('aria-busy', 'false');
   await captureViewerScreenshot(page, join(screenshotDir, 'desktop-task-list.png'));
-  await page.getByRole('link', { name: 'Diagram' }).click();
+  await page.getByRole('tab', { name: 'Diagram' }).click();
   const diagram = page.getByRole('region', { name: 'Unit dependency diagram' });
   await expect(diagram.locator('path[data-from]')).toHaveCount(4);
   await expect(diagram.locator('path[data-from="B"][data-to="D"]')).toHaveCount(1);
@@ -211,7 +208,7 @@ test('desktop viewer browses both task shapes, old versions, readiness and journ
   );
   await captureViewerScreenshot(page, join(screenshotDir, 'desktop-feature-old-document.png'));
 
-  await page.getByRole('tab', { name: 'Execution' }).click();
+  await page.getByRole('tab', { name: /^Tasks/ }).click();
   await openSection(page, 'Handoffs');
   const handoffsRegion = page.getByRole('region', { name: 'Handoffs' });
   await handoffsRegion.getByRole('link', { name: 'Inspect handoff' }).click();
@@ -309,7 +306,7 @@ test('desktop viewer browses both task shapes, old versions, readiness and journ
       prompt: viewerText.quickPromptRefresh,
     }
   );
-  await page.getByRole('link', { name: 'Refresh' }).click();
+  await page.getByRole('button', { name: 'Refresh' }).click();
   await openSection(page, 'Task details and prompt history');
   await expect(page.getByLabel('Task prompt')).toContainText(viewerText.quickPromptRefresh);
   await expect(page.getByRole('region', { name: 'Task details' })).toContainText(
@@ -353,7 +350,7 @@ test('milestones isolate files and units and identify dependencies across milest
     page.getByText('The selected document is not available in this milestone.')
   ).toBeVisible();
   await expect(page.getByLabel('Document content')).toHaveCount(0);
-  await page.getByRole('tab', { name: 'Execution' }).click();
+  await page.getByRole('tab', { name: /^Tasks/ }).click();
   const units = page.getByRole('list', { name: 'Work units' });
   await expect(units.getByRole('link')).toHaveCount(1);
   await expect(units).toContainText('Verify both branches together.');
@@ -364,7 +361,7 @@ test('milestones isolate files and units and identify dependencies across milest
   await page.getByRole('link', { name: 'Open file evidence.txt' }).click();
   await expect(page.getByLabel('Document content')).toHaveText('Unit D evidence');
   await page.getByRole('link', { name: 'Close unit details' }).click();
-  await page.getByRole('link', { name: 'Diagram' }).click();
+  await page.getByRole('tab', { name: 'Diagram' }).click();
   const graph = page.getByRole('region', { name: 'Unit dependency diagram' });
   await expect(graph.getByText('Outside milestone')).toHaveCount(2);
   await expect(graph.locator('path[data-to="D"]')).toHaveCount(2);
@@ -376,7 +373,7 @@ test('milestones isolate files and units and identify dependencies across milest
   );
   await tree.getByRole('link', { name: 'foundation' }).click();
   await expect(graph.locator('[data-unit-id]')).toHaveCount(3);
-  await page.getByRole('link', { name: 'List', exact: true }).click();
+  await page.getByRole('tab', { name: /^Tasks/ }).click();
   await expect(units.getByRole('link')).toHaveCount(3);
   await expect(units).not.toContainText('Verify both branches together.');
   expect(requests).toEqual([]);
@@ -421,8 +418,8 @@ test('mobile viewer selects plans and old versions without horizontal overflow',
   await browsePriorDocument(page);
   await expectNoHorizontalOverflow(page);
 
-  await page.getByRole('tab', { name: 'Execution' }).click();
-  await page.getByRole('link', { name: 'Diagram' }).click();
+  await page.getByRole('tab', { name: /^Tasks/ }).click();
+  await page.getByRole('tab', { name: 'Diagram' }).click();
   const graph = page.getByRole('region', { name: 'Unit dependency diagram' });
   await expect(graph).toBeVisible();
   await expect
@@ -536,14 +533,11 @@ test('viewer shows a pending status while the next view loads', async ({ browser
     }
     await route.continue();
   });
-  await page.getByRole('tab', { name: 'Execution' }).click();
+  await page.getByRole('tab', { name: /^Tasks/ }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Loading view…' })).toBeVisible();
   await expect(page.getByRole('tabpanel')).toHaveAttribute('aria-busy', 'true');
   release();
-  await expect(page.getByRole('tab', { name: 'Execution' })).toHaveAttribute(
-    'aria-selected',
-    'true'
-  );
+  await expect(page.getByRole('tab', { name: /^Tasks/ })).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByRole('tabpanel')).toHaveAttribute('aria-busy', 'false');
   await expect(page.getByRole('status').filter({ hasText: 'Loading view…' })).toHaveCount(0);
   await context.close();
@@ -675,7 +669,7 @@ test('organization member opens the organization viewer without seeing personal 
   await expect(page.locator('header').first()).toContainText('KFactory');
   await expectKFactorySidebarItem(page, orgPath);
   const tree = page.getByRole('navigation', { name: 'Task explorer' });
-  await expect(tree.getByTitle(task.id)).toBeVisible();
+  await expect(tree.getByRole('link', { name: /Organization viewer prompt/ })).toBeVisible();
   await expect(page).toHaveURL(
     new RegExp(`/organizations/${organizationId}/kfactory\\?task=${task.id}`)
   );
@@ -689,7 +683,9 @@ test('organization member opens the organization viewer without seeing personal 
 
   await gotoHydratedAppPage(page, '/kfactory');
   const personalTree = page.getByRole('navigation', { name: 'Task explorer' });
-  await expect(personalTree.getByTitle(task.id)).toHaveCount(0);
+  await expect(personalTree.getByRole('link', { name: /Organization viewer prompt/ })).toHaveCount(
+    0
+  );
   await expect(page.locator('body')).not.toContainText('Organization viewer prompt.');
 
   const denied = await gotoHydratedAppPage(page, `/organizations/${otherOrganizationId}/kfactory`);
@@ -766,14 +762,18 @@ test('organization teammate sees shared plans and loses access after membership 
 
   await gotoHydratedAppPage(page, `${orgPath}?task=${task.id}`);
   await expect(
-    page.getByRole('navigation', { name: 'Task explorer' }).getByTitle(task.id)
+    page.getByRole('navigation', { name: 'Task explorer' }).getByRole('link', {
+      name: /Shared organization prompt/,
+    })
   ).toBeVisible();
   await expect(page.locator('body')).toContainText('Shared organization prompt.');
   await expectKFactorySidebarItem(page, orgPath);
 
   await gotoHydratedAppPage(page, '/kfactory');
   await expect(
-    page.getByRole('navigation', { name: 'Task explorer' }).getByTitle(task.id)
+    page.getByRole('navigation', { name: 'Task explorer' }).getByRole('link', {
+      name: /Shared organization prompt/,
+    })
   ).toHaveCount(0);
   await expect(page.locator('body')).not.toContainText('Shared organization prompt.');
 

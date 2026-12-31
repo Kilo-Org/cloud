@@ -1848,26 +1848,12 @@ async function loadContentTextsByIds(
 ): Promise<Map<string, string>> {
   const unique = [...new Set(ids)];
   if (!unique.length) return new Map();
-  const versions = await db
-    .select({ id: contentVersions.id, objectKey: contentVersions.objectKey })
-    .from(contentVersions)
-    .where(
-      and(
-        inArray(contentVersions.id, unique),
-        eq(contentVersions.ownerId, ownerId),
-        eq(contentVersions.state, 'ready')
-      )
-    );
-  const keyById = new Map(versions.map(version => [version.id, version.objectKey]));
-  const entries = await Promise.all(
-    unique.map(async id => {
-      const objectKey = keyById.get(id);
-      if (!objectKey) return [id, ''] as const;
-      const stream = await store.get(objectKey);
-      return [id, stream ? await new Response(stream).text() : ''] as const;
-    })
-  );
-  return new Map(entries);
+  try {
+    return await readKFactoryContentTexts(db, store, ownerId, unique);
+  } catch (error) {
+    if (error instanceof KFactoryContentUnavailableError) return new Map();
+    throw error;
+  }
 }
 
 export async function listKFactoryTaskTree(
@@ -1943,10 +1929,7 @@ export async function listKFactoryTaskTree(
         : undefined;
       item.milestones.push({
         id: row.milestoneId,
-        title:
-          treeTitle(planText, '') ||
-          treeTitle(exitText, '') ||
-          'Untitled milestone',
+        title: treeTitle(planText, '') || treeTitle(exitText, '') || 'Untitled milestone',
         progress: {
           ...(milestoneProgress.get(`${row.id}:${row.milestoneId}`) ?? emptyProgress()),
         },

@@ -1,5 +1,8 @@
 import { z } from 'zod';
+import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { admitKFactoryApiRequest } from '@/lib/kfactory/api-access';
+import { isKFactoryImageMediaType } from '@/lib/kfactory/documents';
+import { canonicalKFactoryOrganizationId } from '@/lib/kfactory/workspace';
 import {
   downloadKFactoryDocumentRevisionForOwner,
   getKFactoryDocumentRevisionDownloadMetadataForOwner,
@@ -14,19 +17,35 @@ const noStore = {
 };
 
 function downloadHeaders(mediaType: string, fileName: string, inline: boolean) {
-  const contentType = mediaType.startsWith('image/') ? mediaType : `${mediaType}; charset=utf-8`;
+  const isImage = isKFactoryImageMediaType(mediaType);
+  const contentType = isImage ? mediaType : `${mediaType}; charset=utf-8`;
   return {
     ...noStore,
     'Content-Type': contentType,
-    'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="${fileName}"`,
+    'Content-Disposition': `${inline && isImage ? 'inline' : 'attachment'}; filename="${fileName}"`,
   };
+}
+
+async function admitDownloadRequest(request: Request) {
+  const url = new URL(request.url);
+  const rawOrganizationId = url.searchParams.get('organizationId');
+  if (rawOrganizationId === null) return admitKFactoryApiRequest(request);
+  const organizationId = canonicalKFactoryOrganizationId(rawOrganizationId);
+  if (organizationId === null) return null;
+  if (request.headers.get(ORGANIZATION_ID_HEADER) !== null) {
+    return admitKFactoryApiRequest(request);
+  }
+  const headers = new Headers(request.headers);
+  headers.set(ORGANIZATION_ID_HEADER, organizationId);
+  return admitKFactoryApiRequest(new Request(url, { method: request.method, headers }));
 }
 
 export async function HEAD(
   request: Request,
   { params }: { params: Promise<{ taskId: string; documentId: string; revisionId: string }> }
 ): Promise<Response> {
-  const admission = await admitKFactoryApiRequest(request);
+  const admission = await admitDownloadRequest(request);
+  if (!admission) return new Response(null, { status: 404, headers: noStore });
   if (!admission.allowed) {
     return new Response(null, {
       status: admission.response.status,
@@ -68,7 +87,8 @@ export async function GET(
   request: Request,
   { params }: { params: Promise<{ taskId: string; documentId: string; revisionId: string }> }
 ): Promise<Response> {
-  const admission = await admitKFactoryApiRequest(request);
+  const admission = await admitDownloadRequest(request);
+  if (!admission) return new Response(null, { status: 404, headers: noStore });
   if (!admission.allowed) return admission.response;
 
   const resolved = await params;

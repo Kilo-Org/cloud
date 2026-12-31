@@ -470,15 +470,41 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
     );
     expect(await getKFactoryTaskSummary(db, ownerId, branching.id)).toEqual(branching);
     const expectedTree = [
-      { ...branching, milestoneIds: branchingRead.milestones.map(milestone => milestone.id) },
-      { ...direct, milestoneIds: [] },
-      { ...promptOnly, milestoneIds: [] },
+      {
+        ...branching,
+        title: 'Plan two milestones with a branching join.',
+        progress: { total: 4, done: 0, inProgress: 0 },
+        milestones: [
+          {
+            id: 'foundation',
+            title: 'Build the core task store.',
+            progress: { total: 3, done: 0, inProgress: 0 },
+          },
+          {
+            id: 'proof',
+            title: 'Untitled milestone',
+            progress: { total: 1, done: 0, inProgress: 0 },
+          },
+        ],
+      },
+      {
+        ...direct,
+        title: 'One direct unit with no synthetic group.',
+        progress: { total: 1, done: 0, inProgress: 0 },
+        milestones: [],
+      },
+      {
+        ...promptOnly,
+        title: 'Prompt-only draft without units or milestones.',
+        progress: { total: 0, done: 0, inProgress: 0 },
+        milestones: [],
+      },
     ];
-    const tree = await listKFactoryTaskTree(db, ownerId);
+    const tree = await listKFactoryTaskTree(db, store, ownerId);
     expect(tree).toHaveLength(expectedTree.length);
     expect(tree.map(item => item.id).sort()).toEqual(expectedTree.map(item => item.id).sort());
     expect(tree).toEqual(expect.arrayContaining(expectedTree));
-    expect(await listKFactoryTaskTree(db, `other-${ownerId}`)).toEqual([]);
+    expect(await listKFactoryTaskTree(db, store, `other-${ownerId}`)).toEqual([]);
     expect(await getKFactoryTask(db, store, `other-${ownerId}`, branching.id)).toBeNull();
     expect(
       await readKFactoryTaskRevision(
@@ -505,8 +531,24 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
       units: [{ id: 'unit', milestoneId: 'alpha', description: 'Second milestone unit.' }],
     });
 
-    expect(await listKFactoryTaskTree(db, ownerId)).toEqual([
-      { ...task, milestoneIds: ['zeta', 'alpha'] },
+    expect(await listKFactoryTaskTree(db, store, ownerId)).toEqual([
+      {
+        ...task,
+        title: 'Order milestones by position.',
+        progress: { total: 1, done: 0, inProgress: 0 },
+        milestones: [
+          {
+            id: 'zeta',
+            title: 'Untitled milestone',
+            progress: { total: 0, done: 0, inProgress: 0 },
+          },
+          {
+            id: 'alpha',
+            title: 'Second milestone.',
+            progress: { total: 1, done: 0, inProgress: 0 },
+          },
+        ],
+      },
     ]);
   });
 

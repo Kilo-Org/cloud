@@ -333,7 +333,7 @@ async function loadDocumentLinks({
   if (mediaType !== 'text/markdown' || !content) return {};
   const source = kfactoryDocumentLinkScope(document);
   const targets = resolveKFactoryDocumentTargets(content, source, milestones);
-  const links: KFactoryDocumentLinkMap = {};
+  const links: KFactoryDocumentLinkMap = Object.create(null);
   const crossScope: KFactoryResolvedDocumentTarget[] = [];
   for (const target of targets) {
     const found = findKFactoryDocumentForTarget(documents, target);
@@ -352,7 +352,7 @@ async function loadDocumentLinks({
     }
   }
   for (const { anchor, imageTarget } of extractMarkdownHeadingImageAnchors(content)) {
-    const target = links[imageTarget];
+    const target = Object.hasOwn(links, imageTarget) ? links[imageTarget] : undefined;
     if (target) links[anchor] = { ...target, fragment: '' };
   }
   return links;

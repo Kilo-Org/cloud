@@ -23,6 +23,7 @@ export type KFactoryDocumentLinkTarget = {
   revisionId: string;
   mediaType: string;
   milestoneId: string | null;
+  unitId: string | null;
   fragment: string;
 };
 
@@ -35,6 +36,7 @@ export type KFactoryResolvedDocumentTarget = {
   milestoneId: string | null;
   unitId: string | null;
   name: string;
+  taskScopeName?: string | null;
 };
 
 export type KFactoryMarkdownHeadingImageAnchor = {
@@ -181,6 +183,7 @@ export function resolveKFactoryDocumentTargets(
         milestoneId,
         unitId: null,
         name: segments.slice(1).join('/'),
+        taskScopeName: source.scope === 'task' ? segments.join('/') : null,
       });
       continue;
     }
@@ -224,6 +227,12 @@ export function findKFactoryDocumentForTarget(
   documents: readonly KFactoryDocumentSummary[],
   target: KFactoryResolvedDocumentTarget
 ) {
+  if (target.taskScopeName) {
+    const taskDocument = documents.find(
+      document => document.scope === 'task' && document.name === target.taskScopeName
+    );
+    if (taskDocument) return taskDocument;
+  }
   return (
     documents.find(document => {
       if (document.name !== target.name) return false;
@@ -247,6 +256,7 @@ export function toKFactoryDocumentLinkTarget(
     revisionId: document.currentRevision.id,
     mediaType: document.currentRevision.mediaType,
     milestoneId: document.scope === 'milestone' ? (document.milestoneId ?? null) : null,
+    unitId: document.scope === 'unit' ? document.unitId : null,
     fragment,
   };
 }

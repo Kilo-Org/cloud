@@ -17,6 +17,7 @@ export function ViewerRefreshButton() {
       className={buttonVariants({ variant: 'outline', size: 'sm' })}
       disabled={pending}
       aria-busy={pending}
+      aria-label="Refresh"
       onClick={() => startTransition(() => router.refresh())}
     >
       <RefreshCw size={14} aria-hidden className={pending ? 'animate-spin' : undefined} />

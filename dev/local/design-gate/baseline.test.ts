@@ -1731,6 +1731,28 @@ test('runtime proof refuses unrelated, unbound and multiply matching debugger ta
   assert.equal(closed, true);
 });
 
+/**
+ * Whether a process is still running. A terminated process can remain a zombie
+ * until its parent reaps it, and a container's PID 1 may never do so; reading
+ * the state keeps that from looking alive to the portable signal probe.
+ */
+function processRunning(pid: number): boolean {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const state = stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3);
+    if (state === 'Z' || state === 'X') return false;
+  } catch {
+    // /proc is Linux-only; fall through to the portable signal probe.
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+    throw error;
+  }
+}
+
 // These condition waits observe real child-process/filesystem state; fake time
 // cannot advance the separately executing CLI, Git hooks or kernel signals.
 async function waitForState(predicate: () => boolean, label: string): Promise<void> {
@@ -1833,15 +1855,10 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
       assert.equal(exited.signal, null);
       assert.equal(fs.existsSync(fixture.out), false);
       assert.equal(fixture.git('worktree', 'list', '--porcelain'), registered);
-      await waitForState(() => {
-        try {
-          process.kill(sleeperPid, 0);
-          return false;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true;
-          throw error;
-        }
-      }, 'owned checkout hook descendant termination');
+      await waitForState(
+        () => !processRunning(sleeperPid),
+        'owned checkout hook descendant termination'
+      );
       fs.unlinkSync(hook);
       const retried = await prepareProof(fixture);
       validatePreparedSource(retried, 'head', retried.head.directory);

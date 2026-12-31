@@ -73,14 +73,18 @@ describe('Android native alert title', () => {
   it('is repeatable and retains the existing backup and resource-shrinking resources', async () => {
     await generateResources();
     const first = effectiveTitleLayout();
+    const firstBackup = readFileSync(join(resDir, 'xml/kilo_backup_rules.xml'), 'utf8');
+    const firstExtraction = readFileSync(
+      join(resDir, 'xml/kilo_data_extraction_rules.xml'),
+      'utf8'
+    );
     await generateResources();
 
     expect(effectiveTitleLayout()).toBe(first);
-    for (const name of ['kilo_backup_rules.xml', 'kilo_data_extraction_rules.xml']) {
-      expect(readFileSync(join(resDir, 'xml', name), 'utf8')).toBe(
-        readFileSync(join(projectRoot, 'plugins/backup', name), 'utf8')
-      );
-    }
+    expect(readFileSync(join(resDir, 'xml/kilo_backup_rules.xml'), 'utf8')).toBe(firstBackup);
+    expect(readFileSync(join(resDir, 'xml/kilo_data_extraction_rules.xml'), 'utf8')).toBe(
+      firstExtraction
+    );
     expect(readFileSync(join(resDir, 'raw/zz_unused_shrink_sentinel'), 'utf8')).toBe(
       'resource shrink sentinel'
     );
@@ -102,17 +106,19 @@ describe('Android native alert title', () => {
       '<exclude domain="sharedpref" path="appsflyer-purchase-data.xml"/>',
       '<exclude domain="sharedpref" path="appsflyer-purchase-data.xml.bak"/>',
     ];
+    const expectedPaths = expectedExcludes.map(rule => /path="([^"]+)"/.exec(rule)?.[1] ?? '');
     const assertSharedPrefRulesHaveXmlSuffix = (xml: string) => {
       const paths = [...xml.matchAll(/<exclude\s+domain="sharedpref"\s+path="([^"]+)"\/>/g)].map(
         match => match[1]
       );
-      expect(paths.length).toBeGreaterThanOrEqual(expectedExcludes.length);
+      expect(paths).toEqual(expectedPaths);
       for (const path of paths) {
         expect(path).toMatch(/\.xml(?:\.bak)?$/);
       }
       for (const rule of expectedExcludes) {
         expect(xml).toContain(rule);
       }
+      expect(xml.match(/<include\s+domain="sharedpref"\s+path="\."\/>/g)).toHaveLength(1);
     };
     assertSharedPrefRulesHaveXmlSuffix(full);
     for (const mode of ['cloud-backup', 'device-transfer']) {

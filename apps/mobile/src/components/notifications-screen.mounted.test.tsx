@@ -227,6 +227,7 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
   }),
 }));
 vi.mock('@/lib/notifications', () => ({
+  DEVICE_PUSH_TOKEN_QUERY_KEY: ['devicePushToken'] as const,
   getNotificationPermissionStatus,
   getDevicePushToken,
   getPlatform: () => 'android',
@@ -762,12 +763,16 @@ describe('NotificationsScreen mutation serialization (scope.id + generation guar
     if (!registerOpts?.onSettled) {
       throw new Error('registerPushToken options not captured');
     }
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
     await act(async () => {
       registerOpts.onSettled?.();
       await Promise.resolve();
       await Promise.resolve();
     });
     await waitFor(() => pushTokensQueryFn.mock.calls.length > 1);
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['getMyPushTokens'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['devicePushToken'] });
+    invalidateSpy.mockRestore();
     expect(prefsQueryFn).toHaveBeenCalledTimes(1);
   });
 });

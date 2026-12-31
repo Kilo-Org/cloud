@@ -1994,6 +1994,15 @@ const SECURITY_FINDING_PAGE_SIZE = 250;
 const CLOUD_AGENT_WORKTREES_PAGE_SIZE = 250;
 
 /**
+ * A workspace folder emits seven records per row, and a smart folder's
+ * `manual_worktree_order` can hold 500 worktree IDs (`SMART_FOLDER_WORKTREE_ORDER_LIMIT`),
+ * each up to 45 characters (`cloudAgentWorktreeIdSchema`). A folder name is capped at 200
+ * characters, so a worst-case row serializes to roughly 25 KB and the 4,000-row default
+ * page exceeds the 2 MB page budget. Fifty rows stay comfortably inside it.
+ */
+const CLOUD_AGENT_WORKSPACE_FOLDERS_PAGE_SIZE = 50;
+
+/**
  * Sized from the worst row, not the typical one. A submission is capped at 128 KB
  * (`MAX_FEEDBACK_BYTES` in `apps/web/src/lib/feedback/submit.ts`), so ten rows stay inside the
  * 2 MB page budget. Rows stored before that cap can be wider, which is why this is not raised.
@@ -2930,6 +2939,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
     },
     {
       ...sourceAdapterIdentity('cloud_agent_workspace_folders'),
+      pageSize: CLOUD_AGENT_WORKSPACE_FOLDERS_PAGE_SIZE,
       async readPage(input): Promise<SourcePage> {
         const [after] = keyCursorValues(input.cursor, 1);
         const rows: CloudAgentWorkspaceFolderRow[] = await warehouseQuery(

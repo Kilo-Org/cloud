@@ -4182,6 +4182,49 @@ describe('cloud agent workspace metadata export sources', () => {
       },
     ]);
     expect(page?.nextCursor).toEqual({ key: [FOLDER_ID] });
+
+    const pageSize = requireAdapter(adapters, 'cloud_agent_workspace_folders').pageSize ?? Infinity;
+    expect(pageSize).toBe(50);
+    // Bound the page by the serialized worst case: a 200-character name where every
+    // character needs a JSON escape, plus 500 maximum-length worktree IDs, across the
+    // seven record envelopes each row emits.
+    const worstWorktreeId = `worktree_${'0'.repeat(36)}`;
+    const worstRowRecords = [
+      {
+        source: 'cloud_agent_workspace_folders',
+        id: FOLDER_ID,
+        field: 'name',
+        value: '\u0000'.repeat(200),
+      },
+      { source: 'cloud_agent_workspace_folders', id: FOLDER_ID, field: 'color', value: 'purple' },
+      {
+        source: 'cloud_agent_workspace_folders',
+        id: FOLDER_ID,
+        field: 'position',
+        value: '2147483647',
+      },
+      { source: 'cloud_agent_workspace_folders', id: FOLDER_ID, field: 'kind', value: 'smart' },
+      {
+        source: 'cloud_agent_workspace_folders',
+        id: FOLDER_ID,
+        field: 'smart_preset',
+        value: 'in_review',
+      },
+      {
+        source: 'cloud_agent_workspace_folders',
+        id: FOLDER_ID,
+        field: 'sort_mode',
+        value: 'activity',
+      },
+      {
+        source: 'cloud_agent_workspace_folders',
+        id: FOLDER_ID,
+        field: 'manual_worktree_order',
+        value: JSON.stringify(Array.from({ length: 500 }, () => worstWorktreeId)),
+      },
+    ];
+    const worstRowBytes = Buffer.byteLength(JSON.stringify(worstRowRecords));
+    expect(pageSize * worstRowBytes).toBeLessThanOrEqual(2 * 1024 * 1024);
   });
 
   it('exports workspace worktrees on worktree_id with all metadata and a bounded page', async () => {

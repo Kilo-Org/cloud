@@ -33,6 +33,8 @@ const state = vi.hoisted(() => ({
   loadMode: (): Promise<SidePanelMode> => Promise.resolve('browser'),
   orgGrantCalls: [] as (string | null)[],
   orgGrantState: 'ready' as OrgGrantState,
+  pendingMemoryMounts: 0,
+  pendingWorkflowMounts: 0,
   providerMounts: [] as (string | null)[],
   providerUnmounts: 0,
   savedModes: [] as SidePanelMode[],
@@ -214,13 +216,29 @@ vi.mock('./agents-mode-switch', () => ({
   ),
 }));
 
-vi.mock('./pending-memory-save-card', () => ({
-  PendingMemorySaveCard: () => null,
-}));
+vi.mock('./pending-memory-save-card', async () => {
+  const { useEffect: useEffectMock } = await import('react');
+  return {
+    PendingMemorySaveCard: () => {
+      useEffectMock(() => {
+        state.pendingMemoryMounts += 1;
+      }, []);
+      return null;
+    },
+  };
+});
 
-vi.mock('./pending-workflow-save-card', () => ({
-  PendingWorkflowSaveCard: () => null,
-}));
+vi.mock('./pending-workflow-save-card', async () => {
+  const { useEffect: useEffectMock } = await import('react');
+  return {
+    PendingWorkflowSaveCard: () => {
+      useEffectMock(() => {
+        state.pendingWorkflowMounts += 1;
+      }, []);
+      return null;
+    },
+  };
+});
 
 const credential: AccountCredential = {
   apiBaseUrl: 'https://app.kilo.test',
@@ -260,6 +278,8 @@ beforeEach(() => {
   state.loadMode = () => Promise.resolve('browser');
   state.orgGrantCalls = [];
   state.orgGrantState = 'ready';
+  state.pendingMemoryMounts = 0;
+  state.pendingWorkflowMounts = 0;
   state.providerMounts = [];
   state.providerUnmounts = 0;
   state.savedModes = [];
@@ -306,6 +326,76 @@ describe('SignedInView Agents panel mounting', () => {
     expect(state.providerMounts).toStrictEqual([]);
     expect(state.agentsModeMounts).toBe(0);
     expect(state.orgGrantCalls).toStrictEqual([]);
+  });
+
+  it('does not mount mode-dependent subtrees until persisted mode hydration resolves to Agents', async () => {
+    const modeHydration = Promise.withResolvers<SidePanelMode>();
+    state.loadMode = () => modeHydration.promise;
+    state.storageRead = () => Promise.resolve('org-1');
+    state.fetchOrganizations = () => Promise.resolve([{ id: 'org-1', name: 'Acme' }]);
+
+    renderSignedInView();
+
+    await waitFor(() => {
+      expect(screen.getByTestId('selected-organization').textContent).toBe('org-1');
+    });
+    await flush();
+
+    expect(state.chatMounts).toBe(0);
+    expect(screen.queryByTestId('agent-chat-panel')).toBeNull();
+    expect(screen.queryByTestId('agents-provider')).toBeNull();
+    expect(state.agentsModeMounts).toBe(0);
+    expect(state.orgGrantCalls).toStrictEqual([]);
+    expect(state.pendingMemoryMounts).toBe(0);
+    expect(state.pendingWorkflowMounts).toBe(0);
+    expect(screen.queryByRole('button', { name: 'History' })).toBeNull();
+
+    await act(async () => {
+      modeHydration.resolve('agents');
+      await modeHydration.promise;
+    });
+
+    await waitFor(() => {
+      expect(state.providerMounts).toStrictEqual(['org-1']);
+      expect(state.agentsModeMounts).toBe(1);
+      expect(state.chatMounts).toBe(1);
+    });
+    expect(state.chatVisible).toStrictEqual([false]);
+    expect(state.pendingMemoryMounts).toBe(0);
+    expect(state.pendingWorkflowMounts).toBe(0);
+    expect(screen.queryByRole('button', { name: 'History' })).toBeNull();
+  });
+
+  it('preserves an explicit mode selection made before persisted mode hydration resolves', async () => {
+    const modeHydration = Promise.withResolvers<SidePanelMode>();
+    state.loadMode = () => modeHydration.promise;
+
+    renderSignedInView();
+    await flush();
+
+    await act(async () => {
+      screen.getByTestId('mode-agents').click();
+    });
+
+    await waitFor(() => {
+      expect(state.providerMounts).toStrictEqual([null]);
+      expect(state.agentsModeMounts).toBe(1);
+      expect(state.chatMounts).toBe(1);
+    });
+    expect(state.chatVisible).toStrictEqual([false]);
+
+    await act(async () => {
+      modeHydration.resolve('browser');
+      await modeHydration.promise;
+    });
+    await flush();
+
+    expect(state.agentsModeMounts).toBe(1);
+    expect(state.providerMounts).toStrictEqual([null]);
+    expect(state.chatVisible).toStrictEqual([false]);
+    expect(state.savedModes).toStrictEqual(['agents']);
+    expect(screen.queryByTestId('agents-mode')).not.toBeNull();
+    expect(screen.queryByRole('button', { name: 'History' })).toBeNull();
   });
 
   it('waits for organization hydration before mounting a persisted Agents mode', async () => {

@@ -232,12 +232,20 @@ class ActiveAgentsLiveUpdateModule : Module() {
    * post addressed to a channel the user disabled instead of moving the card,
    * so `post` needs the posted channel to clear the card first.
    *
-   * The module mirrors the channel it posted in its own state instead of
-   * reading the framework's copy: `Notification.channelId` only exists on API
-   * 26+, and notification channels do not exist below it, so a version fork
-   * would buy nothing the mirror does not already hold on every API.
+   * On API 26+ the active notification is authoritative: read its `channelId`
+   * so a persisted mirror that drifted from the shade cannot hide a channel
+   * switch. Below API 26 notification channels do not exist, and when no card
+   * is active the stored marker remains the fallback.
    */
-  private fun postedChannelId(): String? = notificationState.getString(POSTED_CHANNEL, null)
+  private fun postedChannelId(): String? {
+    if (Build.VERSION.SDK_INT >= 26) {
+      val active = notificationManager.activeNotifications.firstOrNull {
+        it.id == ActiveAgentsDeadlineReceiver.NOTIFICATION_ID
+      }
+      active?.notification?.channelId?.let { return it }
+    }
+    return notificationState.getString(POSTED_CHANNEL, null)
+  }
 
   /** The view intent one deep-link record mints, so every copy matches on filterEquals. */
   private fun viewIntent(url: String): Intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {

@@ -28,16 +28,17 @@ function segment(from: string, to: string): string {
 }
 
 describe('ActiveAgentsLiveUpdate channel switch', () => {
-  it('reads the channel the module last posted from its own state', () => {
+  it('reads the active notification channel on API 26+ with the stored marker as fallback', () => {
     const postedChannelId = segment(
       'private fun postedChannelId()',
       'private fun postedChannelOrNull()'
     );
+    // The active notification is authoritative on API 26+; the persisted
+    // marker is only the fallback for older APIs or when no card is active.
+    expect(postedChannelId).toContain('Build.VERSION.SDK_INT >= 26');
+    expect(postedChannelId).toContain('activeNotifications');
+    expect(postedChannelId).toContain('channelId');
     expect(postedChannelId).toContain('notificationState.getString(POSTED_CHANNEL, null)');
-    // No version fork: `Notification.channelId` exists only on API 26+, while
-    // the module's mirror holds the channel on every supported API.
-    expect(postedChannelId).not.toContain('Build.VERSION.SDK_INT');
-    expect(postedChannelId).not.toContain('activeNotifications');
   });
 
   it('mirrors the posted channel on every post', () => {

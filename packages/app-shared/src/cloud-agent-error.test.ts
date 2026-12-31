@@ -86,7 +86,7 @@ describe('isGatewayCreditsRefusal', () => {
   ] as const)('recognizes a refusal body naming %s as %s', (errorType, expected) => {
     const body = JSON.stringify({ error_type: errorType });
     expect(isGatewayCreditsRefusal(402, body)).toBe(expected);
-    expect(isGatewayCreditsRefusal(402, JSON.parse(body) as unknown)).toBe(expected);
+    expect(isGatewayCreditsRefusal(402, JSON.parse(body))).toBe(expected);
   });
 
   it.each([

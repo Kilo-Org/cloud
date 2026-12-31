@@ -98,7 +98,7 @@ export const CLOUD_AGENT_HTTP_STATUS_IS_REFUSAL = {
  * account cannot pay (no balance, no allowance). See
  * `usageLimitExceededResponse` in packages/web-shared (`credits-blocked-responses.ts`).
  */
-export const GATEWAY_CREDITS_HTTP_STATUS = 402;
+const GATEWAY_CREDITS_HTTP_STATUS = 402;
 
 /**
  * What a gateway credit block names in the refusal body. A 402 alone does not
@@ -106,10 +106,7 @@ export const GATEWAY_CREDITS_HTTP_STATUS = 402;
  * from the account's own provider key — passes through the gateway with the
  * same status and names no credit type of its own.
  */
-export const GATEWAY_CREDITS_ERROR_TYPES = [
-  'usage_limit_exceeded',
-  'insufficient_credits',
-] as const;
+const GATEWAY_CREDITS_ERROR_TYPES = new Set(['usage_limit_exceeded', 'insufficient_credits']);
 
 /**
  * Whether a gateway answer is its own block on the account's credits. The
@@ -120,22 +117,20 @@ export function isGatewayCreditsRefusal(status: number | undefined, body: unknow
   if (status !== GATEWAY_CREDITS_HTTP_STATUS) {
     return false;
   }
-  let payload = body;
+  let payload: unknown = body;
   if (typeof body === 'string') {
     try {
-      payload = JSON.parse(body);
+      const parsed: unknown = JSON.parse(body);
+      payload = parsed;
     } catch {
       return false;
     }
   }
-  if (typeof payload !== 'object' || payload === null) {
+  if (typeof payload !== 'object' || payload === null || !('error_type' in payload)) {
     return false;
   }
-  const errorType = (payload as { error_type?: unknown }).error_type;
-  return (
-    typeof errorType === 'string' &&
-    (GATEWAY_CREDITS_ERROR_TYPES as readonly string[]).includes(errorType)
-  );
+  const { error_type: errorType } = payload;
+  return typeof errorType === 'string' && GATEWAY_CREDITS_ERROR_TYPES.has(errorType);
 }
 
 /** Whether a worker HTTP status proves it refused a send before admitting it. */

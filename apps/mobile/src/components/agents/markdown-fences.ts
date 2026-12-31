@@ -2,10 +2,15 @@ import {
   appendToPartialLine,
   emptyPartialLine,
   type FenceOpenState,
+  joinChunks,
+  joinChunkSegments,
   partialClosesFence,
   type PartialLineState,
+  partialLineText,
   partialOpeningFence,
+  pushChunk,
   rawLineOfPartial,
+  type TextChunk,
 } from './markdown-fence-line';
 
 /**
@@ -29,7 +34,7 @@ type RunChain = { run: MarkdownRun; prev: RunChain | null };
 
 type FenceScannerState = {
   runs: RunChain | null;
-  text: string;
+  textChunks: TextChunk | null;
   openFence: FenceOpenState | null;
 };
 
@@ -39,8 +44,9 @@ const ANCHOR_LENGTH = 64;
  * The prefix state `splitMarkdownFencesIncremental` reuses on a streaming
  * append. `stableLength` is the offset just past the last newline in `raw`:
  * everything before it is final, while the trailing partial line is tracked by
- * `partial`. Continuation is verified with bounded head/tail anchors instead
- * of retaining the full previous raw string.
+ * `partial`. The caller's append-only contract makes the unverified interior
+ * fixed, so continuation only needs bounded head/tail anchors instead of
+ * retaining the full previous raw string.
  */
 export type MarkdownFencesSnapshot = {
   rawLength: number;
@@ -65,13 +71,13 @@ type ScanOptions = {
 };
 
 function emptyScannerState(): FenceScannerState {
-  return { runs: null, text: '', openFence: null };
+  return { runs: null, textChunks: null, openFence: null };
 }
 
 function cloneScannerStateForWrite(state: FenceScannerState): FenceScannerState {
   return {
     runs: state.runs,
-    text: state.text,
+    textChunks: state.textChunks,
     openFence: state.openFence === null ? null : { ...state.openFence },
   };
 }
@@ -80,12 +86,44 @@ function pushRun(state: FenceScannerState, run: MarkdownRun): void {
   state.runs = { run, prev: state.runs };
 }
 
+function deferredTextRun(computeRaw: () => string): MarkdownTextRun {
+  let cached: string | undefined = undefined;
+  return {
+    type: 'text',
+    get raw(): string {
+      cached ??= computeRaw();
+      return cached;
+    },
+  };
+}
+
+function deferredCodeRun(
+  language: string | null,
+  closed: boolean,
+  computeCode: () => string
+): MarkdownCodeRun {
+  let cached: string | undefined = undefined;
+  return {
+    type: 'code',
+    language,
+    closed,
+    get code(): string {
+      cached ??= computeCode();
+      return cached;
+    },
+  };
+}
+
 function pushText(state: FenceScannerState): void {
-  if (state.text.length === 0) {
+  if (state.textChunks === null) {
     return;
   }
-  pushRun(state, { type: 'text', raw: state.text });
-  state.text = '';
+  const chunks = state.textChunks;
+  pushRun(
+    state,
+    deferredTextRun(() => joinChunks(chunks))
+  );
+  state.textChunks = null;
 }
 
 /** Applies one completed line whose classification was tracked incrementally. */
@@ -93,10 +131,17 @@ function applyCompletedLine(state: FenceScannerState, partial: PartialLineState)
   const open = state.openFence;
   if (open !== null) {
     if (partialClosesFence(partial, open)) {
-      pushRun(state, { type: 'code', code: open.code, language: open.language, closed: true });
+      const chunks = open.codeChunks;
+      pushRun(
+        state,
+        deferredCodeRun(open.language, true, () => joinChunks(chunks))
+      );
       state.openFence = null;
     } else {
-      open.code = open.hasLines ? `${open.code}\n${partial.text}` : partial.text;
+      if (open.hasLines) {
+        open.codeChunks = pushChunk(open.codeChunks, '\n');
+      }
+      open.codeChunks = pushChunk(open.codeChunks, partialLineText(partial));
       open.hasLines = true;
     }
     return;
@@ -104,10 +149,11 @@ function applyCompletedLine(state: FenceScannerState, partial: PartialLineState)
   const opening = partialOpeningFence(partial);
   if (opening !== null) {
     pushText(state);
-    state.openFence = { ...opening, code: '', hasLines: false };
+    state.openFence = { ...opening, codeChunks: null, hasLines: false };
     return;
   }
-  state.text += `${rawLineOfPartial(partial)}\n`;
+  state.textChunks = pushChunk(state.textChunks, rawLineOfPartial(partial));
+  state.textChunks = pushChunk(state.textChunks, '\n');
 }
 
 function materializeRuns(
@@ -122,30 +168,41 @@ function materializeRuns(
   const open = state.openFence;
   if (open !== null) {
     const closes = partial !== null && partialClosesFence(partial, open);
-    let code = open.code;
-    if (!closes && partial !== null) {
-      code = open.hasLines ? `${open.code}\n${partial.text}` : partial.text;
+    if (closes || partial === null) {
+      const chunks = open.codeChunks;
+      runs.push(deferredCodeRun(open.language, closes, () => joinChunks(chunks)));
+      return runs;
     }
-    runs.push({ type: 'code', code, language: open.language, closed: closes });
+    const chunks = open.codeChunks;
+    const hasLines = open.hasLines;
+    const tail = partial.textChunks;
+    runs.push(
+      deferredCodeRun(open.language, false, () =>
+        joinChunkSegments(chunks, hasLines ? '\n' : '', tail)
+      )
+    );
     return runs;
   }
   if (partial === null) {
-    if (state.text.length > 0) {
-      runs.push({ type: 'text', raw: state.text });
+    if (state.textChunks !== null) {
+      const chunks = state.textChunks;
+      runs.push(deferredTextRun(() => joinChunks(chunks)));
     }
     return runs;
   }
   const opening = partialOpeningFence(partial);
   if (opening !== null) {
-    if (state.text.length > 0) {
-      runs.push({ type: 'text', raw: state.text });
+    if (state.textChunks !== null) {
+      const chunks = state.textChunks;
+      runs.push(deferredTextRun(() => joinChunks(chunks)));
     }
     runs.push({ type: 'code', code: '', language: opening.language, closed: false });
     return runs;
   }
-  const text = state.text + rawLineOfPartial(partial);
-  if (text.length > 0) {
-    runs.push({ type: 'text', raw: text });
+  const head = state.textChunks;
+  const tail = partial.pendingCR ? pushChunk(partial.textChunks, '\r') : partial.textChunks;
+  if (head !== null || tail !== null) {
+    runs.push(deferredTextRun(() => joinChunkSegments(head, '', tail)));
   }
   return runs;
 }
@@ -180,8 +237,8 @@ function scanFences(raw: string, options: ScanOptions) {
   return { state, partial, stableLength, runs: materializeRuns(state, partial) };
 }
 
-function anchorsMatch(raw: string, previous: MarkdownFencesSnapshot): boolean {
-  if (raw.length < previous.rawLength || previous.stableLength > previous.rawLength) {
+function isAppendOnlyExtension(raw: string, previous: MarkdownFencesSnapshot): boolean {
+  if (raw.length <= previous.rawLength || previous.stableLength > previous.rawLength) {
     return false;
   }
   if (!raw.startsWith(previous.headAnchor)) {
@@ -229,17 +286,25 @@ export function splitMarkdownFences(raw: string): MarkdownRun[] {
 }
 
 /**
- * The streaming form of `splitMarkdownFences`: when `raw` extends the previous
- * snapshot's value, only the appended text is scanned, and the completed runs,
- * open-fence state and trailing-line state are reused. The output is
- * byte-for-byte identical to `splitMarkdownFences(raw)`; a non-append
- * replacement starts over from an empty state.
+ * The streaming form of `splitMarkdownFences`: when `raw` is an append-only
+ * extension of the previous snapshot's value, only the appended text is
+ * scanned, and the completed runs, open-fence state and trailing-line state
+ * are reused. The output is byte-for-byte identical to
+ * `splitMarkdownFences(raw)` for such values.
+ *
+ * This is an append-only fast path, not a general change detector. The caller
+ * must only extend the previous value: continuation is confirmed with bounded
+ * head/tail anchors and the scan assumes the unanchored middle is unchanged. A
+ * same-length value, a shorter value, or a value with a changed anchor starts
+ * over from empty state; a longer replacement that preserves both anchors while
+ * rewriting the unverified interior is outside this contract and not detected.
+ * Consumers that may replace content wholesale must pass no snapshot.
  */
 export function splitMarkdownFencesIncremental(
   raw: string,
   previous?: MarkdownFencesSnapshot
 ): MarkdownFencesIncrementalResult {
-  const canAppend = previous !== undefined && anchorsMatch(raw, previous);
+  const canAppend = previous !== undefined && isAppendOnlyExtension(raw, previous);
   let options: ScanOptions = { state: emptyScannerState(), partial: null, from: 0, stable: 0 };
   if (canAppend) {
     options = {

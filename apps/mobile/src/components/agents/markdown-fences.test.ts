@@ -198,6 +198,16 @@ describe('splitMarkdownFencesIncremental', () => {
     );
   });
 
+  it('restarts on a same-length replacement that only changes the middle', () => {
+    const original = `${'a'.repeat(64)}${'b'.repeat(80)}${'c'.repeat(64)}`;
+    const first = splitMarkdownFencesIncremental(original);
+    const middleChanged = `${'a'.repeat(64)}${'d'.repeat(80)}${'c'.repeat(64)}`;
+
+    expect(splitMarkdownFencesIncremental(middleChanged, first.snapshot).runs).toEqual(
+      splitMarkdownFences(middleChanged)
+    );
+  });
+
   it('keeps branch snapshots independent when an earlier snapshot is reused', () => {
     const base = 'Intro\n```ts\none\n```\n\ntrailing';
     const baseSnapshot = splitMarkdownFencesIncremental(base).snapshot;
@@ -279,7 +289,7 @@ describe('splitMarkdownFencesIncremental', () => {
     expect(large.work).toBeLessThan(small.work * 6 + large.characters * 4);
   });
 
-  it('tracks a long streamed trailing line with work bounded by appended characters', () => {
+  it('keeps trailing-line appends free of whole-line copying', () => {
     const stream = (characters: number): number => {
       let value = '```ts\n';
       let previous: MarkdownFencesSnapshot | undefined = undefined;

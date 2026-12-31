@@ -1,6 +1,6 @@
 import * as z from 'zod';
 
-import { USAGE_DIMENSION_FILTER_FIELDS } from '@kilocode/app-shared/utils';
+import { MAX_USAGE_TABLE_LIMIT, USAGE_DIMENSION_FILTER_FIELDS } from '@kilocode/app-shared/utils';
 
 /**
  * Upper bound on the orgs in an "All Organizations" aggregate (a parent plus
@@ -34,7 +34,7 @@ export const DEFAULT_BREAKDOWN_LIMIT = 15;
 export const MAX_TABLE_GROUP_BY = 3;
 
 /** Upper bound on table rows one request can return. */
-export const MAX_TABLE_LIMIT = 10_000;
+export const MAX_TABLE_LIMIT = MAX_USAGE_TABLE_LIMIT;
 
 /** Default table rows returned when the caller does not ask for a limit. */
 export const DEFAULT_TABLE_LIMIT = 1_000;

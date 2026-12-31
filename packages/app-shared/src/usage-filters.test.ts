@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   EMPTY_USAGE_FILTERS,
+  MAX_USAGE_TABLE_LIMIT,
   USAGE_DIMENSION_FILTER_FIELDS,
   USAGE_FILTER_KEYS,
   USAGE_UI_DIMENSIONS,
@@ -10,6 +11,12 @@ import {
   usageFilterKeyFor,
   type UsageFilters,
 } from './usage-filters';
+
+describe('usage table limit', () => {
+  it('publishes the 10,000-row usage analytics table cap', () => {
+    expect(MAX_USAGE_TABLE_LIMIT).toBe(10_000);
+  });
+});
 
 const ROUTER_DIMENSIONS = [
   'feature',

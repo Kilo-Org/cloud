@@ -128,7 +128,13 @@ vi.mock('@tanstack/react-query', () => ({
       },
     ];
   },
-  useQueryClient: () => ({ removeQueries: state.removeQueries }),
+  useQueryClient: () => ({
+    removeQueries: state.removeQueries,
+    getQueryState: (key: unknown) =>
+      Array.isArray(key) && Array.isArray(key[0]) && key[0][1] === 'summaryStatus'
+        ? { error: state.statusError }
+        : undefined,
+  }),
 }));
 vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: announce }));
 // The failed read mark used to raise a bare `sonner-native` toast; spy on it so
@@ -251,16 +257,17 @@ function expectAutomaticRefetchBlocked(error: unknown) {
   if (!options) {
     throw new Error('Summary status query was not configured');
   }
-  for (const guard of [
-    options.refetchOnMount,
-    options.refetchOnWindowFocus,
-    options.refetchOnReconnect,
-  ]) {
-    if (!guard) {
-      throw new Error('Summary status automatic refetch guard was not configured');
-    }
-    expect(guard({ state: { error } })).toBe(false);
-  }
+  // A disabled observer is skipped by foreground reconciliation, and the
+  // global defaults stay in charge of mount/focus/reconnect behavior.
+  expect(options.enabled).toBe(false);
+  expect(options.refetchOnMount).toBeUndefined();
+  expect(options.refetchOnWindowFocus).toBeUndefined();
+  expect(options.refetchOnReconnect).toBeUndefined();
+  expect(
+    options.refetchInterval?.({
+      state: { data: { status: 'pending' }, error },
+    })
+  ).toBe(false);
 }
 
 it('explains a quiet snapshot without rendering an AI error or empty evidence sections', () => {
@@ -424,11 +431,6 @@ it('falls back to polling the full report when the summary status procedure is m
   expect(state.removeQueries).not.toHaveBeenCalled();
   expect(mounted.root.findAllByType('FlashList' as ElementType)).toHaveLength(1);
   expectAutomaticRefetchBlocked(state.statusError);
-  expect(
-    state.statusOptions?.refetchInterval?.({
-      state: { data: { status: 'pending' }, error: state.statusError },
-    })
-  ).toBe(false);
   expect(state.options?.refetchInterval({ state: { data: state.report } })).toBe(15_000);
 });
 
@@ -469,11 +471,6 @@ it('shows denied and invalidates on FORBIDDEN from summary status', () => {
   const queryError = mounted.root.findByType('QueryError' as ElementType);
   expect(queryError.props.variant).toBe('permission');
   expectAutomaticRefetchBlocked(error);
-  expect(
-    state.statusOptions?.refetchInterval?.({
-      state: { data: { status: 'pending' }, error },
-    })
-  ).toBe(false);
 });
 
 it('keeps the cached report rendered on transient summary status errors', () => {
@@ -486,13 +483,10 @@ it('keeps the cached report rendered on transient summary status errors', () => 
   });
   expect(mounted.root.findAllByType('FlashList' as ElementType)).toHaveLength(1);
   expect(mounted.root.findAllByType('QueryError' as ElementType)).toHaveLength(0);
-  for (const guard of [
-    state.statusOptions?.refetchOnMount,
-    state.statusOptions?.refetchOnWindowFocus,
-    state.statusOptions?.refetchOnReconnect,
-  ]) {
-    expect(guard?.({ state: { error: state.statusError } })).toBe(true);
-  }
+  expect(state.statusOptions?.enabled).toBe(true);
+  expect(state.statusOptions?.refetchOnMount).toBeUndefined();
+  expect(state.statusOptions?.refetchOnWindowFocus).toBeUndefined();
+  expect(state.statusOptions?.refetchOnReconnect).toBeUndefined();
   expect(
     state.statusOptions?.refetchInterval?.({
       state: { data: { status: 'pending' }, error: state.statusError },

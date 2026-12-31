@@ -111,6 +111,12 @@ export function BriefingDetailScreen() {
   const summaryStatusSeeds = summaryStatusQueryEnabled
     ? [{ status: loadedReport.summary.status }]
     : [];
+  // A terminal error never clears on its own. Read it from the cache before
+  // configuring the observer so foreground reconciliation skips the query
+  // immediately, without waiting for an effect to re-render.
+  const summaryStatusStopped = stopsSummaryStatusRetries(
+    queryClient.getQueryState(trpc.agentBriefing.summaryStatus.queryKey({ reportId }))?.error
+  );
   // One conditional entry: no summaryStatus observer or cache entry exists
   // before the full report is available with a non-terminal summary.
   const summaryQuery = useQueries({
@@ -118,7 +124,7 @@ export function BriefingDetailScreen() {
       trpc.agentBriefing.summaryStatus.queryOptions(
         { reportId },
         {
-          enabled: true,
+          enabled: !summaryStatusStopped,
           initialData: { status: initialStatus },
           initialDataUpdatedAt: reportDataUpdatedAt,
           staleTime: 15_000,
@@ -130,9 +136,6 @@ export function BriefingDetailScreen() {
             return status === 'pending' || status === 'running' ? 15_000 : false;
           },
           refetchIntervalInBackground: false,
-          refetchOnMount: current => !stopsSummaryStatusRetries(current.state.error),
-          refetchOnWindowFocus: current => !stopsSummaryStatusRetries(current.state.error),
-          refetchOnReconnect: current => !stopsSummaryStatusRetries(current.state.error),
           retry: (failureCount, error) => !stopsSummaryStatusRetries(error) && failureCount < 3,
         }
       )

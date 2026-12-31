@@ -1,8 +1,5 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useRef } from 'react';
 import {
-  type LayoutChangeEvent,
-  type NativeScrollEvent,
-  type NativeSyntheticEvent,
   Platform,
   type ScrollViewInstance,
   type ScrollViewProps,
@@ -11,15 +8,10 @@ import {
 } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 
-import {
-  useKeyboardMotionHeight,
-  useKeyboardMotionTransition,
-} from '@/components/keyboard-motion-provider';
+import { useKeyboardMotionHeight } from '@/components/keyboard-motion-provider';
 import { RefreshProgress } from '@/components/ui/refresh-progress';
-import { scrollFocusedInputAboveKeyboard } from '@/lib/keyboard-reveal';
 import { useDetailScreenBottomPadding, useSideInsetMarginStyle } from '@/lib/screen-insets';
-
-type ScrollEvent = NativeSyntheticEvent<NativeScrollEvent>;
+import { useFocusedInputKeyboardReveal } from '@/lib/use-focused-input-keyboard-reveal';
 
 type DetailScreenScrollViewProps = ScrollViewProps & {
   /**
@@ -63,78 +55,17 @@ export function DetailScreenScrollView({
   const keyboardHeight = useKeyboardMotionHeight();
   const { height: windowHeight } = useWindowDimensions();
   const scrollRef = useRef<ScrollViewInstance | null>(null);
-  const lastFrameRef = useRef<{ width: number; height: number } | null>(null);
-  const revealTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const offsetRef = useRef(0);
-  const occlusionRef = useRef(0);
   const keyboardInsetStyle = useAnimatedStyle(() => ({
     marginBottom: Math.max(keyboardHeight.value, 0),
   }));
-  const scheduleReveal = useCallback(() => {
-    clearTimeout(revealTimerRef.current);
-    revealTimerRef.current = setTimeout(() => {
-      revealTimerRef.current = undefined;
-      occlusionRef.current = Math.max(keyboardHeight.value, 0);
-      scrollFocusedInputAboveKeyboard({
-        current: scrollRef.current,
-        offsetRef,
-        occlusionRef,
-        windowHeight,
-      });
-    }, 400);
-  }, [keyboardHeight, windowHeight]);
-  // The reveal must follow the settled keyboard, including a height-only change
-  // while it stays visible (keyboard type, emoji, QuickType bar, or a slow
-  // interactive hide). The provider reports settled transitions on the JS
-  // thread without notifying per animation frame, so every transition re-arms
-  // the reveal timer while the inset still runs on the UI thread with no React
-  // renders here.
-  const handleKeyboardTransition = useCallback(
-    (settledHeight: number) => {
-      if (settledHeight > 0) {
-        scheduleReveal();
-      } else {
-        clearTimeout(revealTimerRef.current);
-        revealTimerRef.current = undefined;
-      }
-    },
-    [scheduleReveal]
-  );
-  useKeyboardMotionTransition(handleKeyboardTransition, reservesImeNatively);
-  useEffect(
-    () => () => {
-      clearTimeout(revealTimerRef.current);
-      revealTimerRef.current = undefined;
-    },
-    []
-  );
-  const handleFrameLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      const { width, height } = event.nativeEvent.layout;
-      const last = lastFrameRef.current;
-      lastFrameRef.current = { width, height };
-      if (
-        reservesImeNatively &&
-        keyboardHeight.value > 0 &&
-        last != null &&
-        (last.width !== width || last.height !== height)
-      ) {
-        // The layout event fires before the scroll view has re-laid out its
-        // content at the new frame, so revealing synchronously scrolls against
-        // stale geometry. The reveal timer defers past it.
-        scheduleReveal();
-      }
-      onLayout?.(event);
-    },
-    [keyboardHeight, onLayout, reservesImeNatively, scheduleReveal]
-  );
-  const handleScroll = useCallback(
-    (event: ScrollEvent) => {
-      offsetRef.current = event.nativeEvent.contentOffset.y;
-      onScroll?.(event);
-    },
-    [onScroll]
-  );
+  const { handleFrameLayout, handleScroll } = useFocusedInputKeyboardReveal({
+    scrollRef,
+    keyboardHeight,
+    windowHeight,
+    enabled: reservesImeNatively,
+    onLayout,
+    onScroll,
+  });
   // Only the iOS native-inset focused-field reveal reads offsetRef. Leaving
   // onScroll unset on default screens keeps every scroll frame off the JS
   // bridge while caller handlers and the reveal keep their existing path.

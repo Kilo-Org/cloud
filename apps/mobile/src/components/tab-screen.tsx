@@ -1,8 +1,6 @@
-import { type Ref, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { type Ref, useCallback, useImperativeHandle, useRef, useState } from 'react';
 import {
   type LayoutChangeEvent,
-  type NativeScrollEvent,
-  type NativeSyntheticEvent,
   Platform,
   type ScrollViewInstance,
   type ScrollViewProps,
@@ -16,12 +14,10 @@ import {
   useKeyboardMotionProgress,
   useKeyboardMotionTransition,
 } from '@/components/keyboard-motion-provider';
-import { scrollFocusedInputAboveKeyboard } from '@/lib/keyboard-reveal';
 import { MIN_BODY_VIEWPORT } from '@/lib/body-viewport';
 import { useEffectiveTabBarHeight } from '@/lib/tab-bar-clearance';
 import { useSideInsetMarginStyle } from '@/lib/screen-insets';
-
-type ScrollEvent = NativeSyntheticEvent<NativeScrollEvent>;
+import { useFocusedInputKeyboardReveal } from '@/lib/use-focused-input-keyboard-reveal';
 
 /** The breathing room a tab screen keeps below its last row, above the band. */
 export const TAB_SCREEN_TRAILING_GAP = 16;
@@ -223,10 +219,6 @@ export function TabScreenScrollView({
     () => internalRef.current,
     []
   );
-  const onKeyboardOcclusionChangeRef = useRef(onKeyboardOcclusionChange);
-  useEffect(() => {
-    onKeyboardOcclusionChangeRef.current = onKeyboardOcclusionChange;
-  }, [onKeyboardOcclusionChange]);
 
   // Reserve the tab bar's space in the layout: the bar is an absolute blur
   // overlay, and rows parked behind it read as clipped (b911 vr1 spot check,
@@ -270,78 +262,19 @@ export function TabScreenScrollView({
   // - on a frame size change (a rotation while the field stays focused), and
   // - when the IME opens (the keyboard animation re-insets the content but no
   //   layout event fires).
-  const lastFrameRef = useRef<{ width: number; height: number } | null>(null);
-  const revealTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  // The scroll offset the scroll view reports through its own onScroll, so the
-  // reveal scrolls relative to the current position.
-  const offsetRef = useRef(0);
-  const occlusionRef = useRef(0);
   const { height: windowHeight } = useWindowDimensions();
-  const scheduleReveal = useCallback(() => {
-    clearTimeout(revealTimerRef.current);
-    revealTimerRef.current = setTimeout(() => {
-      revealTimerRef.current = undefined;
-      occlusionRef.current = Math.max(keyboardHeight.value, 0);
-      scrollFocusedInputAboveKeyboard({
-        current: internalRef.current,
-        offsetRef,
-        occlusionRef,
-        windowHeight,
-      });
-    }, 400);
-  }, [keyboardHeight, windowHeight]);
   // The settled transition, not an animation frame, reports the occlusion and
   // re-arms the focused-input reveal. A transition back to 0 cancels any timer
   // still waiting to reveal against a keyboard that is already gone.
-  const handleKeyboardTransition = useCallback(
-    (settledHeight: number) => {
-      const occlusion = Math.max(settledHeight, 0);
-      occlusionRef.current = occlusion;
-      onKeyboardOcclusionChangeRef.current?.(occlusion);
-      if (occlusion > 0) {
-        scheduleReveal();
-      } else {
-        clearTimeout(revealTimerRef.current);
-        revealTimerRef.current = undefined;
-      }
-    },
-    [scheduleReveal]
-  );
-  useKeyboardMotionTransition(handleKeyboardTransition);
-  useEffect(
-    () => () => {
-      clearTimeout(revealTimerRef.current);
-      revealTimerRef.current = undefined;
-    },
-    []
-  );
-  const handleFrameLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      const { width, height } = event.nativeEvent.layout;
-      const last = lastFrameRef.current;
-      lastFrameRef.current = { width, height };
-      measureFrame(event);
-      if (
-        keyboardHeight.value > 0 &&
-        last != null &&
-        (last.width !== width || last.height !== height)
-      ) {
-        // The layout event fires before the scroll view has re-laid out its
-        // content at the new frame, so revealing synchronously scrolls against
-        // stale geometry. The reveal timer defers past it.
-        scheduleReveal();
-      }
-      onLayout?.(event);
-    },
-    [keyboardHeight, measureFrame, onLayout, scheduleReveal]
-  );
-  const handleScroll = useCallback(
-    (event: ScrollEvent) => {
-      offsetRef.current = event.nativeEvent.contentOffset.y;
-      onScroll?.(event);
-    },
-    [onScroll]
-  );
+  const { handleFrameLayout, handleScroll } = useFocusedInputKeyboardReveal({
+    scrollRef: internalRef,
+    keyboardHeight,
+    windowHeight,
+    onKeyboardOcclusionChange,
+    onMeasureFrame: measureFrame,
+    onLayout,
+    onScroll,
+  });
   return (
     <Animated.ScrollView
       {...props}

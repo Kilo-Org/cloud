@@ -10,6 +10,13 @@ import { type SessionEnvironment, useSessionEnvironment } from './use-session-en
 
 vi.mock('react-native', () => ({ Text: 'Text' }));
 
+const mockBuildStatusBatchMax = vi.hoisted(() => 2);
+
+vi.mock('@kilocode/cloud-agent-sdk/environment-build-status', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  ENVIRONMENT_BUILD_STATUS_BATCH_MAX: mockBuildStatusBatchMax,
+}));
+
 const ENVIRONMENT: EnvironmentSummaryRow = {
   id: 'env-1',
   name: 'Mobile parity lab',
@@ -461,8 +468,8 @@ describe('useSessionEnvironment build status batching', () => {
     expect(state.individualStatusCalls).toBe(0);
   });
 
-  it('chunks more than 100 matching environments into bounded batch queries', async () => {
-    const environments = Array.from({ length: 150 }, (_, index) => ({
+  it('chunks matching environments by the shared batch limit', async () => {
+    const environments = Array.from({ length: 5 }, (_, index) => ({
       ...ENVIRONMENT,
       id: `env-${index + 1}`,
       name: `Lab ${index + 1}`,
@@ -470,7 +477,7 @@ describe('useSessionEnvironment build status batching', () => {
     state.environments = environments;
 
     mountProbe();
-    await waitFor(() => state.batchStatusCalls >= 2);
+    await waitFor(() => state.batchStatusCalls >= 3);
 
     const serializedInputs = state.batchStatusInputs.map(input => JSON.stringify(input));
     const uniqueInputs = [...new Set(serializedInputs)];
@@ -478,10 +485,15 @@ describe('useSessionEnvironment build status batching', () => {
       serialized => JSON.parse(serialized) as { environmentIds: string[] }
     );
     expect(batches.map(batch => batch.environmentIds)).toEqual([
-      environments.slice(0, 100).map(environment => environment.id),
-      environments.slice(100).map(environment => environment.id),
+      environments.slice(0, mockBuildStatusBatchMax).map(environment => environment.id),
+      environments
+        .slice(mockBuildStatusBatchMax, mockBuildStatusBatchMax * 2)
+        .map(environment => environment.id),
+      environments.slice(mockBuildStatusBatchMax * 2).map(environment => environment.id),
     ]);
-    expect(batches.every(batch => batch.environmentIds.length <= 100)).toBe(true);
+    expect(batches.every(batch => batch.environmentIds.length <= mockBuildStatusBatchMax)).toBe(
+      true
+    );
     expect(state.individualStatusCalls).toBe(0);
   });
 
@@ -528,7 +540,7 @@ describe('useSessionEnvironment build status batching', () => {
   });
 
   it('polls only environments with an active build past the snapshot batch limit', async () => {
-    const environments = Array.from({ length: 150 }, (_, index) => ({
+    const environments = Array.from({ length: 5 }, (_, index) => ({
       ...ENVIRONMENT,
       id: `env-${index + 1}`,
       name: `Lab ${index + 1}`,
@@ -536,20 +548,21 @@ describe('useSessionEnvironment build status batching', () => {
     state.environments = environments;
     state.batchResponse = batchStatuses(
       environments.map(
-        environment => [environment.id, environment.id === 'env-101'] as [string, boolean]
+        environment => [environment.id, environment.id === 'env-3'] as [string, boolean]
       )
     );
 
     mountProbe();
     await waitFor(
-      () => state.batchStatusCalls >= 2 && session?.buildStatusFor('env-101') !== undefined
+      () => state.batchStatusCalls >= 3 && session?.buildStatusFor('env-3') !== undefined
     );
 
     const snapshotInputs = [
-      { environmentIds: environments.slice(0, 100).map(env => env.id) },
-      { environmentIds: environments.slice(100).map(env => env.id) },
+      { environmentIds: environments.slice(0, 2).map(env => env.id) },
+      { environmentIds: environments.slice(2, 4).map(env => env.id) },
+      { environmentIds: environments.slice(4).map(env => env.id) },
     ];
-    const activeInput = { environmentIds: ['env-101'] };
+    const activeInput = { environmentIds: ['env-3'] };
 
     for (const input of snapshotInputs) {
       expect(pollIntervalFor(input, state.batchResponse)).toBeUndefined();

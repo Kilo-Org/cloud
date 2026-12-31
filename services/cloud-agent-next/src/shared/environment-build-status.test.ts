@@ -228,6 +228,13 @@ describe('environment build status contracts', () => {
     expect(shared.ENVIRONMENT_BUILD_TERMINAL_STATES).toBe(
       canonical.ENVIRONMENT_BUILD_TERMINAL_STATES
     );
+    expect(canonical.ENVIRONMENT_BUILD_STATUS_BATCH_MAX).toBe(100);
+    expect(shared.ENVIRONMENT_BUILD_STATUS_BATCH_MAX).toBe(
+      canonical.ENVIRONMENT_BUILD_STATUS_BATCH_MAX
+    );
+    expect(sdk.ENVIRONMENT_BUILD_STATUS_BATCH_MAX).toBe(
+      canonical.ENVIRONMENT_BUILD_STATUS_BATCH_MAX
+    );
     expect(shared.isEnvironmentBuildActive).toBe(canonical.isEnvironmentBuildActive);
     expect(shared.isEnvironmentBuildTerminal).toBe(canonical.isEnvironmentBuildTerminal);
     expect(shared.environmentBuildSummarySchema).toBe(canonical.environmentBuildSummarySchema);

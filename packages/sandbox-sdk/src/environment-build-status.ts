@@ -34,6 +34,9 @@ export type EnvironmentBuildActiveState = (typeof ENVIRONMENT_BUILD_ACTIVE_STATE
 
 export const ENVIRONMENT_BUILD_TERMINAL_STATES = ENVIRONMENT_BUILD_OUTCOMES;
 
+/** Maximum environment ids a single `buildStatuses` request may contain. */
+export const ENVIRONMENT_BUILD_STATUS_BATCH_MAX = 100;
+
 export function isEnvironmentBuildActive(state: EnvironmentBuildPublicState): boolean {
   return (ENVIRONMENT_BUILD_ACTIVE_STATES as readonly string[]).includes(state);
 }

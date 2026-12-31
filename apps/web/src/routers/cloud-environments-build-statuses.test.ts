@@ -22,6 +22,13 @@ jest.mock('@/lib/cloud-agent-next/environment-build-client', () => ({
     (mockClientFor as (...params: unknown[]) => unknown)(...args),
 }));
 
+const mockBuildStatusBatchMax = 25;
+
+jest.mock('@cloud-agent-shared/environment-build-status', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@cloud-agent-shared/environment-build-status'),
+  ENVIRONMENT_BUILD_STATUS_BATCH_MAX: mockBuildStatusBatchMax,
+}));
+
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ...jest.requireActual<Record<string, unknown>>(
     '@kilocode/web-shared/routers/organizations/utils'
@@ -158,10 +165,18 @@ describe('cloudEnvironments.buildStatuses', () => {
     expect(result).toEqual({ statuses: {} });
   });
 
-  test('rejects more than 100 environment ids before reading statuses', async () => {
-    const environmentIds = Array.from({ length: 101 }, (_, index) => environmentId(index + 1));
+  test('accepts the shared batch bound and rejects one more before reading statuses', async () => {
+    const atBound = Array.from({ length: mockBuildStatusBatchMax }, (_, index) =>
+      environmentId(index + 1)
+    );
+    await expect(caller().buildStatuses({ environmentIds: atBound })).resolves.toBeDefined();
+    expect(mockClientFor).toHaveBeenCalledTimes(1);
+    jest.clearAllMocks();
 
-    await expect(caller().buildStatuses({ environmentIds })).rejects.toMatchObject({
+    const overBound = Array.from({ length: mockBuildStatusBatchMax + 1 }, (_, index) =>
+      environmentId(index + 1)
+    );
+    await expect(caller().buildStatuses({ environmentIds: overBound })).rejects.toMatchObject({
       code: 'BAD_REQUEST',
     });
     expect(mockClientFor).not.toHaveBeenCalled();

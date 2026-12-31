@@ -169,6 +169,19 @@ describe('list repository mapping', () => {
     expect(todoListRepoSelection('other/repo', repositories)).toBe('github:other/repo');
   });
 
+  it('ignores rows with non-canonical providers', () => {
+    expect(
+      todoListRepoSelection('owner/repo', [
+        { platform: 'gitea', fullName: 'Owner/Repo' },
+        { platform: 'gitlab', fullName: 'Owner/Repo' },
+      ])
+    ).toBe('gitlab:Owner/Repo');
+  });
+
+  it('retains a GitLab-only matching row', () => {
+    expect(todoListRepoSelection('owner/repo', repositories.slice(0, 1))).toBe('gitlab:Owner/Repo');
+  });
+
   it('is empty without a repository', () => {
     expect(todoListRepoSelection(null, repositories)).toBe('');
   });
@@ -176,5 +189,11 @@ describe('list repository mapping', () => {
   it('stores the full name of a picker value', () => {
     expect(todoListGitUrl('gitlab:group/project')).toBe('group/project');
     expect(todoListGitUrl('')).toBeNull();
+  });
+
+  it('rejects unqualified, empty-name, and unknown-provider values', () => {
+    expect(todoListGitUrl('group/project')).toBeNull();
+    expect(todoListGitUrl('github:')).toBeNull();
+    expect(todoListGitUrl('gitea:group/project')).toBeNull();
   });
 });

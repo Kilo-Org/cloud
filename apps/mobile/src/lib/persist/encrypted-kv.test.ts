@@ -1746,7 +1746,7 @@ describe('kv behavior', () => {
       .prepare(`EXPLAIN QUERY PLAN ${deleteSql}`)
       .all(...(['cache:u1', 'cache:u2'] as const).slice(0, paramCount));
     const plan = rows.map(row => (row as { detail?: string }).detail ?? '').join('\n');
-    expect(plan).toContain('sqlite_autoindex_kv_1');
+    expect(plan).toMatch(/USING INDEX (sqlite_autoindex_kv_1|kv_scope_updated_at)/);
     expect(plan).not.toContain('SCAN');
   });
 
@@ -2265,7 +2265,9 @@ describe('kv behavior', () => {
 
   it('setItems chunks batches below the bind-parameter limit', async () => {
     await setItem('s', 'seed', 'seed');
-    const items = Array.from({ length: 401 }, (_, index) => ({
+    // A full 200-row cache batch binds five parameters per row, so 200 rows
+    // would be 1000 parameters; the chunk must split it into two statements.
+    const items = Array.from({ length: 200 }, (_, index) => ({
       k: `k-${index}`,
       value: `v-${index}`,
     }));
@@ -2273,9 +2275,10 @@ describe('kv behavior', () => {
 
     await setItems('s', items);
 
-    expect(sqlLog).toHaveLength(3);
+    expect(sqlLog).toHaveLength(2);
     await expect(getItem('s', 'k-0')).resolves.toBe('v-0');
-    await expect(getItem('s', 'k-400')).resolves.toBe('v-400');
+    await expect(getItem('s', 'k-198')).resolves.toBe('v-198');
+    await expect(getItem('s', 'k-199')).resolves.toBe('v-199');
   });
 
   it('setItems and removeItems validate and return early for empty input', async () => {
@@ -2429,20 +2432,35 @@ describe('kv behavior', () => {
       await setItem('draft:s', 'corrupt', 'not-json{{{');
       vi.setSystemTime(1700);
       await setItem('draft:s', 'visible-non-ascii', '"é"');
+      vi.setSystemTime(1800);
+      await setItem('draft:s', 'known-blank', JSON.stringify('   '), {
+        hasVisibleText: false,
+      });
+      vi.setSystemTime(1900);
+      await setItem('draft:s', 'known-visible', '"é"', { hasVisibleText: true });
 
       await expect(listBlankStringCandidates('draft:s', null, 2)).resolves.toEqual([
-        { k: 'empty', v: '""', updatedAt: 1000 },
-        { k: 'spaces', v: JSON.stringify('  \t\n '), updatedAt: 1100 },
+        { k: 'empty', v: '""', updatedAt: 1000, hasVisibleText: null },
+        { k: 'spaces', v: JSON.stringify('  \t\n '), updatedAt: 1100, hasVisibleText: null },
       ]);
       const after = { k: 'spaces', updatedAt: 1100 };
       await expect(listBlankStringCandidates('draft:s', after, 2)).resolves.toEqual([
-        { k: 'escaped', v: String.raw`"\n\t"`, updatedAt: 1200 },
-        { k: 'invisible', v: JSON.stringify('\u200B\u0301'), updatedAt: 1300 },
+        { k: 'escaped', v: String.raw`"\n\t"`, updatedAt: 1200, hasVisibleText: null },
+        {
+          k: 'invisible',
+          v: JSON.stringify('\u200B\u0301'),
+          updatedAt: 1300,
+          hasVisibleText: null,
+        },
       ]);
       const afterInvisible = { k: 'invisible', updatedAt: 1300 };
       await expect(listBlankStringCandidates('draft:s', afterInvisible, 2)).resolves.toEqual([
-        { k: 'visible-non-ascii', v: '"é"', updatedAt: 1700 },
+        { k: 'visible-non-ascii', v: '"é"', updatedAt: 1700, hasVisibleText: null },
+        { k: 'known-blank', v: '', updatedAt: 1800, hasVisibleText: false },
       ]);
+      await expect(
+        listBlankStringCandidates('draft:s', { k: 'known-blank', updatedAt: 1800 }, 2)
+      ).resolves.toEqual([]);
     } finally {
       vi.useRealTimers();
     }
@@ -2454,7 +2472,7 @@ describe('kv behavior', () => {
       .prepare(`EXPLAIN QUERY PLAN ${sqlLog[0]}`)
       .all('draft:s', 1100, 'spaces', 2)
       .map(row => String((row as { detail: unknown }).detail));
-    expect(plan.some(line => line.includes('kv_scope_draft_blank_candidate_updated_at'))).toBe(
+    expect(plan.some(line => line.includes('kv_scope_draft_blank_candidate_updated_at_v2'))).toBe(
       true
     );
     expect(plan.some(line => line.includes('(updated_at,k)>(?,?)'))).toBe(true);
@@ -2477,38 +2495,79 @@ describe('kv behavior', () => {
 
   it('creates the blank-candidate partial index with a case-sensitive draft guard', async () => {
     await setItem('draft:s', 'draft-empty', '""');
+    await setItem('draft:s', 'written-blank', '""', { hasVisibleText: false });
+    await setItem('draft:s', 'written-visible', '"é"', { hasVisibleText: true });
     await setItem('s', 'plain-empty', '""');
     await setItem('DRAFT:s', 'upper-empty', '""');
     const index = currentHandle()
       .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")
-      .get('kv_scope_draft_blank_candidate_updated_at') as { sql: string };
+      .get('kv_scope_draft_blank_candidate_updated_at_v2') as { sql: string };
     expect(index.sql).toContain("GLOB 'draft:*'");
+    expect(index.sql).toContain('has_visible_text');
     expect(index.sql).toContain('json_valid');
-    expect(
-      currentHandle()
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?")
-        .get('kv_scope_blank_candidate_updated_at')
-    ).toBeUndefined();
+    for (const legacyIndex of [
+      'kv_scope_blank_candidate_updated_at',
+      'kv_scope_draft_blank_candidate_updated_at',
+    ]) {
+      expect(
+        currentHandle()
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?")
+          .get(legacyIndex)
+      ).toBeUndefined();
+    }
     await expect(listBlankStringCandidates('s', null, 10)).resolves.toEqual([]);
     await expect(listBlankStringCandidates('DRAFT:s', null, 10)).resolves.toEqual([]);
-    await expect(listBlankStringCandidates('draft:s', null, 10)).resolves.toEqual([
-      { k: 'draft-empty', v: '""', updatedAt: expect.any(Number) },
+    const candidates = await listBlankStringCandidates('draft:s', null, 10);
+    expect(candidates).toEqual([
+      { k: 'draft-empty', v: '""', updatedAt: expect.any(Number), hasVisibleText: null },
+      { k: 'written-blank', v: '', updatedAt: expect.any(Number), hasVisibleText: false },
     ]);
   });
 
-  it('migration 0008 adds the guarded index and open drops the legacy 0007 index', async () => {
+  it('resets stale visibility flags when overwrites omit metadata', async () => {
+    await setItem('draft:s', 'visible', JSON.stringify('é'), { hasVisibleText: true });
+    await setItem('draft:s', 'blank', '""', { hasVisibleText: false });
+    await expect(listBlankStringCandidates('draft:s', null, 10)).resolves.toEqual([
+      { k: 'blank', v: '', updatedAt: expect.any(Number), hasVisibleText: false },
+    ]);
+
+    await setItem('draft:s', 'blank', '""');
+    await setItem('draft:s', 'visible', JSON.stringify('é'));
+    const afterOmitted = await listBlankStringCandidates('draft:s', null, 10);
+    expect(afterOmitted).toEqual([
+      { k: 'blank', v: '""', updatedAt: expect.any(Number), hasVisibleText: null },
+      { k: 'visible', v: JSON.stringify('é'), updatedAt: expect.any(Number), hasVisibleText: null },
+    ]);
+
+    await setItem('draft:s', 'batch-flag', '""', { hasVisibleText: false });
+    await setItem('draft:s', 'batch-visible', JSON.stringify('é'), { hasVisibleText: true });
+    await setItems('draft:s', [
+      { k: 'batch-flag', value: '""' },
+      { k: 'batch-visible', value: JSON.stringify('é') },
+    ]);
+    const afterBatch = await listBlankStringCandidates('draft:s', null, 10);
+    expect(afterBatch.find(entry => entry.k === 'batch-flag')).toEqual({
+      k: 'batch-flag',
+      v: '""',
+      updatedAt: expect.any(Number),
+      hasVisibleText: null,
+    });
+    expect(afterBatch.find(entry => entry.k === 'batch-visible')).toEqual({
+      k: 'batch-visible',
+      v: JSON.stringify('é'),
+      updatedAt: expect.any(Number),
+      hasVisibleText: null,
+    });
+  });
+
+  it('open adds the visibility column and index while dropping superseded indexes', async () => {
     const bundle = drizzleMigrations as unknown as {
       journal: { entries: { idx: number; tag: string; when: number }[] };
       migrations: Record<string, string>;
     };
-    const latest = bundle.journal.entries.find(entry => entry.idx === 8);
-    expect(latest?.tag).toBe('0008_kv_blank_candidate_draft_scope');
-    expect(latest?.when).toBeGreaterThan(1798156800000);
-    const migration0008 = bundle.migrations.m0008;
-    expect(migration0008).toContain('CREATE INDEX');
-    expect(migration0008).not.toContain('DROP INDEX');
+    expect(bundle.journal.entries.some(entry => entry.idx >= 9)).toBe(false);
 
-    for (const entry of bundle.journal.entries.filter(item => item.idx < 8)) {
+    for (const entry of bundle.journal.entries) {
       const sql = bundle.migrations[`m${String(entry.idx).padStart(4, '0')}`];
       if (!sql) {
         throw new Error(`Missing migration: ${entry.tag}`);
@@ -2519,36 +2578,50 @@ describe('kv behavior', () => {
         }
       }
     }
+    const columnsBefore = currentHandle().prepare('PRAGMA table_info(kv)').all();
+    expect(columnsBefore.some(column => column.name === 'has_visible_text')).toBe(false);
     currentHandle().exec(
       `CREATE TABLE IF NOT EXISTS "__drizzle_migrations" (
         id SERIAL PRIMARY KEY,
         hash text NOT NULL,
         created_at numeric
       );
-      insert into "__drizzle_migrations" (hash, created_at) values ('legacy', 1798156800000);
+      insert into "__drizzle_migrations" (hash, created_at) values ('legacy', 1798243200000);
       insert into kv (scope, k, v, updated_at) values
         ('draft:s', 'draft-empty', '""', 1000),
-        ('draft:s', 'draft-visible', '"hello"', 1001),
+        ('draft:s', 'draft-visible-non-ascii', '"é"', 1001),
         ('s', 'plain-empty', '""', 1002);`
     );
-    const before = currentHandle()
-      .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")
-      .get('kv_scope_blank_candidate_updated_at') as { sql: string };
-    expect(before.sql).not.toContain("GLOB 'draft:*'");
-
-    await setItem('s', 'written-after-upgrade', '"hello"');
-
     expect(
       currentHandle()
         .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?")
-        .get('kv_scope_blank_candidate_updated_at')
-    ).toBeUndefined();
-    const after = currentHandle()
+        .get('kv_scope_draft_blank_candidate_updated_at')
+    ).toBeDefined();
+
+    await setItem('draft:s', 'written-blank', '""', { hasVisibleText: false });
+    await setItem('draft:s', 'written-visible', '"é"', { hasVisibleText: true });
+
+    const columnsAfter = currentHandle().prepare('PRAGMA table_info(kv)').all();
+    expect(columnsAfter.some(column => column.name === 'has_visible_text')).toBe(true);
+    for (const superseded of [
+      'kv_scope_blank_candidate_updated_at',
+      'kv_scope_draft_blank_candidate_updated_at',
+    ]) {
+      expect(
+        currentHandle()
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?")
+          .get(superseded)
+      ).toBeUndefined();
+    }
+    const index = currentHandle()
       .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")
-      .get('kv_scope_draft_blank_candidate_updated_at') as { sql: string };
-    expect(after.sql).toContain("GLOB 'draft:*'");
+      .get('kv_scope_draft_blank_candidate_updated_at_v2') as { sql: string };
+    expect(index.sql).toContain('has_visible_text');
+    expect(index.sql).toContain("GLOB 'draft:*'");
     await expect(listBlankStringCandidates('draft:s', null, 10)).resolves.toEqual([
-      { k: 'draft-empty', v: '""', updatedAt: 1000 },
+      { k: 'draft-empty', v: '""', updatedAt: 1000, hasVisibleText: null },
+      { k: 'draft-visible-non-ascii', v: '"é"', updatedAt: 1001, hasVisibleText: null },
+      { k: 'written-blank', v: '', updatedAt: expect.any(Number), hasVisibleText: false },
     ]);
   });
 

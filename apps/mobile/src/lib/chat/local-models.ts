@@ -104,18 +104,14 @@ function systemFacts(availability: NativeAvailability | undefined): ModelFacts {
 }
 
 function sameAvailability(a: NativeAvailability, b: NativeAvailability): boolean {
-  return (
-    a.status === b.status &&
-    a.reason === b.reason &&
-    a.modelId === b.modelId &&
-    a.contextWindow === b.contextWindow &&
-    a.maxOutputTokens === b.maxOutputTokens &&
-    a.systemInstructions === b.systemInstructions &&
-    a.tokenCounting === b.tokenCounting &&
-    a.images === b.images &&
-    a.maxImages === b.maxImages &&
-    a.tools === b.tools
-  );
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const key of keys) {
+    const field = key as keyof NativeAvailability;
+    if (a[field] !== b[field]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function systemModelProvider(

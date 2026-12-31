@@ -6,10 +6,11 @@ import { i18n } from '@/i18n';
 
 import { type BackendHttpStatusClass, classifyBackendHttpStatus } from './backend-http-status';
 import { type BackendModel, type StoredChatBackend } from './backend-store';
+import { BACKEND_TARGET_PREFIX, chatTargetKind, LOCAL_TARGET_PREFIX } from './chat-target-kind';
 import { LocalModelError } from './local-model-error';
 
-const PREFIX = 'backend:';
-const LOCAL_PREFIX = 'local:';
+export { chatTargetKind };
+
 const GGUF_PREFIX = 'gguf:';
 /** A system provider serves one model, and the OS chooses its version. */
 const SYSTEM_MODEL = 'system';
@@ -186,24 +187,13 @@ export type ResolvedChatTarget =
     }
   | ({ readonly kind: 'local' } & LocalTarget);
 
-/**
- * Who answers a target, read from its prefix alone. A target that no longer
- * resolves — its backend was deleted — still says who answered it.
- */
-export function chatTargetKind(id: string): ResolvedChatTarget['kind'] {
-  if (id.startsWith(LOCAL_PREFIX)) {
-    return 'local';
-  }
-  return id.startsWith(PREFIX) ? 'custom' : 'kilo';
-}
-
 /** `local:apple`, `local:android`, or `local:gguf:<encodeURIComponent(fileId)>`. */
 export function localTargetId(provider: 'apple' | 'android'): string;
 export function localTargetId(provider: 'gguf', fileId: string): string;
 export function localTargetId(provider: LocalProvider, fileId?: string): string {
   return provider === 'gguf'
-    ? `${LOCAL_PREFIX}${GGUF_PREFIX}${encodeURIComponent(fileId ?? '')}`
-    : `${LOCAL_PREFIX}${provider}`;
+    ? `${LOCAL_TARGET_PREFIX}${GGUF_PREFIX}${encodeURIComponent(fileId ?? '')}`
+    : `${LOCAL_TARGET_PREFIX}${provider}`;
 }
 
 function decodedFileId(encoded: string): string | null {
@@ -217,10 +207,10 @@ function decodedFileId(encoded: string): string | null {
 }
 
 export function decodeLocalTarget(id: string): LocalTarget | null {
-  if (!id.startsWith(LOCAL_PREFIX)) {
+  if (!id.startsWith(LOCAL_TARGET_PREFIX)) {
     return null;
   }
-  const rest = id.slice(LOCAL_PREFIX.length);
+  const rest = id.slice(LOCAL_TARGET_PREFIX.length);
   if (rest === 'apple' || rest === 'android') {
     return { provider: rest, modelId: SYSTEM_MODEL };
   }
@@ -235,14 +225,14 @@ export function decodeLocalTarget(id: string): LocalTarget | null {
 
 /** The SDK persists this opaque identity in its existing model field. */
 export function backendTargetId(backend: StoredChatBackend, modelId: string): string {
-  return `${PREFIX}${encodeURIComponent(backend.id)}:${backend.revision}:${encodeURIComponent(modelId)}`;
+  return `${BACKEND_TARGET_PREFIX}${encodeURIComponent(backend.id)}:${backend.revision}:${encodeURIComponent(modelId)}`;
 }
 
 export function decodeBackendTarget(id: string): BackendTarget | null {
-  if (!id.startsWith(PREFIX)) {
+  if (!id.startsWith(BACKEND_TARGET_PREFIX)) {
     return null;
   }
-  const pieces = id.slice(PREFIX.length).split(':');
+  const pieces = id.slice(BACKEND_TARGET_PREFIX.length).split(':');
   const [backendId, revision, modelId] = pieces;
   if (
     pieces.length !== 3 ||

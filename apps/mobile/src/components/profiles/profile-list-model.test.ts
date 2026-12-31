@@ -4,7 +4,6 @@ import { describe, expect, it } from 'vitest';
 import {
   buildProfileListItems,
   buildProfileSections,
-  isEffectiveDefault,
 } from '@/components/profiles/profile-list-model';
 
 type TestProfile = {
@@ -112,29 +111,6 @@ describe('buildProfileSections', () => {
   });
 });
 
-describe('isEffectiveDefault', () => {
-  it('marks only the profile that matches the resolved effective default', () => {
-    expect(isEffectiveDefault(personalProfile, 'personal-profile')).toBe(true);
-    expect(isEffectiveDefault(orgProfile, 'personal-profile')).toBe(false);
-  });
-
-  it('lets a personal default win over an org default', () => {
-    // The server resolves `effectiveDefaultId` as personal default ?? org
-    // default; both profiles carry `isDefault` locally.
-    const orgDefault = profile({ id: 'org-default', isDefault: true });
-    const personalDefault = profile({ id: 'personal-default', isDefault: true });
-    const effectiveDefaultId = personalDefault.id;
-
-    expect(isEffectiveDefault(personalDefault, effectiveDefaultId)).toBe(true);
-    expect(isEffectiveDefault(orgDefault, effectiveDefaultId)).toBe(false);
-  });
-
-  it('falls back to the profile flag when no default is resolved', () => {
-    expect(isEffectiveDefault(profile({ id: 'a', isDefault: true }), null)).toBe(true);
-    expect(isEffectiveDefault(profile({ id: 'b' }), null)).toBe(false);
-  });
-});
-
 describe('buildProfileListItems', () => {
   it('flattens owner sections, row-group positions, row view models, and the trailing repo entry', () => {
     const sectionOrgProfile = profile({
@@ -161,6 +137,7 @@ describe('buildProfileListItems', () => {
 
     const items = buildProfileListItems({
       sections,
+      organizationId: 'org-1',
       effectiveDefaultId: personalFirst.id,
       t,
       ownerLabel,
@@ -232,6 +209,7 @@ describe('buildProfileListItems', () => {
 
     const items = buildProfileListItems({
       sections,
+      organizationId: undefined,
       effectiveDefaultId: null,
       t,
       ownerLabel,
@@ -258,6 +236,7 @@ describe('buildProfileListItems', () => {
 
     const items = buildProfileListItems({
       sections: [],
+      organizationId: undefined,
       effectiveDefaultId: null,
       t: countingTranslate,
       ownerLabel: () => {
@@ -289,6 +268,7 @@ describe('buildProfileListItems', () => {
 
     const items = buildProfileListItems({
       sections,
+      organizationId: undefined,
       effectiveDefaultId: null,
       t: countingTranslate,
       ownerLabel,
@@ -297,5 +277,46 @@ describe('buildProfileListItems', () => {
     // One formatted count per profile, plus the two trailing repo-entry rows.
     expect(items.filter(item => item.kind === 'profile')).toHaveLength(25);
     expect(countLookups).toBe(25);
+  });
+
+  it('marks no organization profile as default when the server resolves no effective default', () => {
+    const flagged = profile({ id: 'org-flagged', isDefault: true });
+    const sections = buildProfileSections({
+      orgProfiles: [flagged],
+      personalProfiles: [],
+      isOrgContext: true,
+    });
+
+    const items = buildProfileListItems({
+      sections,
+      organizationId: 'org-1',
+      effectiveDefaultId: null,
+      t,
+      ownerLabel,
+    });
+
+    const row = items.find(item => item.kind === 'profile');
+    expect(row).toMatchObject({ isDefault: false });
+  });
+
+  it('uses the profile flag for personal-context defaults', () => {
+    const flagged = profile({ id: 'personal-flagged', isDefault: true });
+    const unflagged = profile({ id: 'personal-unflagged' });
+    const sections = buildProfileSections({
+      orgProfiles: [],
+      personalProfiles: [flagged, unflagged],
+      isOrgContext: false,
+    });
+
+    const items = buildProfileListItems({
+      sections,
+      organizationId: undefined,
+      effectiveDefaultId: null,
+      t,
+      ownerLabel,
+    });
+
+    const rows = items.filter(item => item.kind === 'profile');
+    expect(rows.map(row => row.isDefault)).toEqual([true, false]);
   });
 });

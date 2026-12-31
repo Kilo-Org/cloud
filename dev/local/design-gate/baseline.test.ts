@@ -1834,6 +1834,9 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
       assert.equal(exited.signal, null);
       assert.equal(fs.existsSync(fixture.out), false);
       assert.equal(fixture.git('worktree', 'list', '--porcelain'), registered);
+      // A killed descendant can remain a zombie until its new parent reaps it
+      // when this test runs under an init that does not reap orphans; a zombie
+      // is already terminated, so only a live process keeps this wait open.
       await waitForState(
         () => !isLiveProcess(sleeperPid),
         'owned checkout hook descendant termination'

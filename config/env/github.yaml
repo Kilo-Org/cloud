@@ -66,6 +66,11 @@ vars:
     production: 'shadow'
     targets:
       - github:repo
+  CI_LEGACY_GHA_SHARDS:
+    description: Emergency rollback for the legacy inner-CI shard jobs in ci.yml ('true' re-enables them; unset or 'false' keeps them skipped because native KWF CI runs the shards). The GHA-delegated jobs stay active regardless.
+    production: 'false'
+    targets:
+      - github:repo
   CI_PACK_AGENT_LANES:
     description: Run packed Cloud Agent worker rows as two concurrent lanes on warm pull-request and merge-group jobs ('off' keeps every row sequential).
     production: 'on'

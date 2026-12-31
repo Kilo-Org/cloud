@@ -828,7 +828,12 @@ const EXCEPTIONS = {
       },
       {
         file: 'packages/sts-contracts/src/issuers.ts',
-        contains: 'export const LOCAL_STS_ISSUER = `http://${LOCAL_SERVICE_HOST}:8825`;',
+        contains: 'export const LOCAL_STS_PORT = 8825 + LOCAL_PORT_OFFSET;',
+      },
+      {
+        file: 'packages/sts-contracts/src/issuers.ts',
+        contains:
+          'export const LOCAL_STS_ISSUER = `http://${LOCAL_SERVICE_HOST}:${LOCAL_STS_PORT}`;',
       },
       {
         file: 'packages/sts-contracts/src/issuers.ts',

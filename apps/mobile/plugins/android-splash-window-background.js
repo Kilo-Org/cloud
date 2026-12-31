@@ -1,4 +1,8 @@
-const { setStyleItem: setItem } = require('./android-style-helpers');
+const {
+  APP_THEME_NAME,
+  setStyleItem: setItem,
+  WINDOW_BACKGROUND_ITEM,
+} = require('./android-style-helpers');
 
 /**
  * Native backing-surface adapter for the shared branded splash.
@@ -52,8 +56,6 @@ const { setStyleItem: setItem } = require('./android-style-helpers');
 
 /** The style expo-splash-screen writes for the launch theme. */
 const THEME_NAME = 'Theme.App.SplashScreen';
-/** The window surface attribute Android falls back to before content draws. */
-const WINDOW_BACKGROUND_ITEM = 'android:windowBackground';
 /** Status-bar icon appearance; dark icons are readable on the light brand surface. */
 const LIGHT_STATUS_BAR_ITEM = 'android:windowLightStatusBar';
 const LIGHT_STATUS_BAR_VALUE = 'true';
@@ -71,7 +73,7 @@ const LIGHT_NAVIGATION_BAR_VALUE = 'true';
 const POST_SPLASH_THEME_ITEM = 'postSplashScreenTheme';
 /** The post-splash theme: the app theme with the brand launch surface. */
 const POST_SPLASH_THEME_NAME = 'Theme.App.Launch';
-const POST_SPLASH_THEME_PARENT = '@style/AppTheme';
+const POST_SPLASH_THEME_PARENT = `@style/${APP_THEME_NAME}`;
 /** The splash color expo-splash-screen writes from `app.config.ts`. */
 const SPLASH_BACKGROUND_COLOR = '@color/splashscreen_background';
 /** Brand surface: the splash color with the dark Kilo mark centred on it. */
@@ -181,7 +183,7 @@ function navigationBarRestoreHelperLines() {
  * dark status-bar icons, since they carry the same light drawable and no JS is
  * running to set the appearance. A styles file without the splash theme (an
  * upstream that stopped emitting it, or a different prebuild order) is returned
- * unchanged so the plugin stays inert, matching the rotation-surface plugin.
+ * unchanged so the plugin stays inert.
  */
 function applySplashWindowBackground(styles) {
   const themes = styles?.resources?.style ?? [];

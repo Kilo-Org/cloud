@@ -20,6 +20,9 @@ export const PR_OPERATION_AMBIGUOUS_MESSAGE = PR_AMBIGUOUS_MESSAGE;
 // same key must never be retried: this marker is terminal and rotates the key.
 export const PR_OPERATION_PERSISTENCE_FAILED_MESSAGE = OPERATION_PERSISTENCE_FAILED_MESSAGE;
 
+/** Catalog key for the terminal "action was not recorded" marker copy. */
+export const PR_OPERATION_NOT_RECORDED_COPY_KEY = 'common.actionNotRecorded';
+
 /** The PR mutation surfaces; each has its own existing retryable copy. */
 export type PrMutationSurface =
   | 'create-comment'
@@ -27,11 +30,13 @@ export type PrMutationSurface =
   | 'reply'
   | 'resolve'
   | 'merge'
-  | 'pr-comment';
+  | 'pr-comment'
+  | 'edit-comment'
+  | 'delete-comment';
 
 // Existing retryable fallback copy per surface (mirrors the sheet/composer
 // defaults so an in-progress duplicate reads like a normal retryable failure).
-// Values are catalog keys, translated at the use site.
+// Values are catalog keys, translated through the helpers below.
 const PR_SURFACE_RETRYABLE_COPY = {
   'create-comment': 'prReview.mutationError.couldNotPostComment',
   'submit-review': 'prReview.mutationError.couldNotSubmitReview',
@@ -43,7 +48,19 @@ const PR_SURFACE_RETRYABLE_COPY = {
   resolve: 'prReview.operation.couldNotCompleteAction',
   merge: 'prReview.merge.couldNotMerge',
   'pr-comment': 'prReview.mutationError.couldNotPostComment',
+  'edit-comment': 'prReview.discussion.commentEditFailed',
+  'delete-comment': 'prReview.discussion.commentDeleteFailed',
 } satisfies Record<PrMutationSurface, string>;
+
+/** The catalog key for a surface's retryable failure copy. */
+export function prMutationRetryableCopyKey(surface: PrMutationSurface): string {
+  return PR_SURFACE_RETRYABLE_COPY[surface];
+}
+
+/** The localized retryable failure copy for a surface. */
+export function prMutationRetryableMessage(surface: PrMutationSurface): string {
+  return i18n.t(PR_SURFACE_RETRYABLE_COPY[surface]);
+}
 
 /**
  * A ledger marker re-wrapped for display. The kind travels on the error, not in
@@ -152,13 +169,16 @@ export function isPrMutationRetryable(error: unknown): boolean {
  */
 export function mapPrOperationError<T>(error: T, surface: PrMutationSurface): T | Error {
   if (isOperationInProgress(error)) {
-    return new Error(i18n.t(PR_SURFACE_RETRYABLE_COPY[surface]));
+    return new Error(prMutationRetryableMessage(surface));
   }
   if (isPrOperationAmbiguous(error)) {
     return new PrOperationMarkerError('ambiguous', i18n.t('prReview.operation.ambiguous'));
   }
   if (isPrOperationPersistenceFailed(error)) {
-    return new PrOperationMarkerError('persistence-failed', i18n.t('common.actionNotRecorded'));
+    return new PrOperationMarkerError(
+      'persistence-failed',
+      i18n.t(PR_OPERATION_NOT_RECORDED_COPY_KEY)
+    );
   }
   return error;
 }
@@ -166,7 +186,5 @@ export function mapPrOperationError<T>(error: T, surface: PrMutationSurface): T 
 /** Toast message for a PR mutation error, after ledger-outcome mapping. */
 export function prOperationToastMessage(error: unknown, surface: PrMutationSurface): string {
   const mapped = mapPrOperationError(error, surface);
-  return mapped instanceof Error
-    ? mapped.message
-    : i18n.t('prReview.operation.couldNotCompleteAction');
+  return mapped instanceof Error ? mapped.message : prMutationRetryableMessage('resolve');
 }

@@ -28,7 +28,6 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { announceForA11y } from '@/lib/a11y/announce';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
-import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   canEditKiloCreditsFallback,
   providerKeyAddHref,
@@ -45,9 +44,11 @@ import {
   reconcileList,
 } from '@/lib/hooks/list-reconciliation';
 import {
-  assertCurrentMutationEpoch,
+  ensureMutationEpoch,
+  getMutationEpoch,
   isCurrentMutationEpoch,
-  settleCurrentMutation,
+  recordMutationEpoch,
+  withMutationAuthFence,
 } from '@/lib/hooks/mutation-auth-fence';
 import {
   isLatestMutationGeneration,
@@ -101,10 +102,6 @@ type ToggleTrack = {
    */
   successfulGenerations: Set<number>;
 };
-
-// Keep the epoch beside the original variables, never in the mutation input.
-// Weak keys survive a hook render without retaining completed operations.
-const operationEpochs = new WeakMap<object, number>();
 
 // The screen-reader line for a reorder, announced only once the server accepts
 // the new order instead of before the request leaves the device.
@@ -429,8 +426,7 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
 
   const setEnabledOptions = trpc.byok.setEnabled.mutationOptions({
     onMutate: async input => {
-      const authEpoch = operationEpochs.get(input) ?? currentAuthEpoch();
-      operationEpochs.set(input, authEpoch);
+      const authEpoch = ensureMutationEpoch(input);
       if (!isCurrentMutationEpoch(authEpoch)) {
         return undefined;
       }
@@ -525,7 +521,7 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
           reconcileList(queryClient, listHash, listKey);
         }
       }
-      if (isCurrentMutationEpoch(context?.authEpoch ?? operationEpochs.get(input))) {
+      if (isCurrentMutationEpoch(context?.authEpoch ?? getMutationEpoch(input))) {
         toast.error(error.message);
       }
     },
@@ -533,24 +529,13 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
 
   const setEnabled = useMutation({
     ...setEnabledOptions,
-    mutationFn: async (input, context) => {
-      const epoch = operationEpochs.get(input);
-      assertCurrentMutationEpoch(epoch);
-      if (!setEnabledOptions.mutationFn) {
-        throw new Error('No mutationFn found');
-      }
-      const result = await settleCurrentMutation(
-        epoch,
-        setEnabledOptions.mutationFn(input, context)
-      );
-      return result;
-    },
+    mutationFn: (input, context) =>
+      withMutationAuthFence(input, context, { mutationFn: setEnabledOptions.mutationFn }),
   });
 
   const setCatalogModeOptions = trpc.byok.setCatalogMode.mutationOptions({
     onMutate: async input => {
-      const authEpoch = operationEpochs.get(input) ?? currentAuthEpoch();
-      operationEpochs.set(input, authEpoch);
+      const authEpoch = ensureMutationEpoch(input);
       if (!isCurrentMutationEpoch(authEpoch)) {
         return undefined;
       }
@@ -602,7 +587,7 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
       }
     },
     onError: (error, input, context) => {
-      if (isCurrentMutationEpoch(context?.authEpoch ?? operationEpochs.get(input))) {
+      if (isCurrentMutationEpoch(context?.authEpoch ?? getMutationEpoch(input))) {
         if (context?.stale || isListReconciling(queryClient, listHash)) {
           reconcileList(queryClient, listHash, listKey);
         }
@@ -613,25 +598,14 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
 
   const setCatalogMode = useMutation({
     ...setCatalogModeOptions,
-    mutationFn: async (input, context) => {
-      const epoch = operationEpochs.get(input);
-      assertCurrentMutationEpoch(epoch);
-      if (!setCatalogModeOptions.mutationFn) {
-        throw new Error('No mutationFn found');
-      }
-      const result = await settleCurrentMutation(
-        epoch,
-        setCatalogModeOptions.mutationFn(input, context)
-      );
-      return result;
-    },
+    mutationFn: (input, context) =>
+      withMutationAuthFence(input, context, { mutationFn: setCatalogModeOptions.mutationFn }),
   });
 
   const reorderGenerationKey = `${listHash}:reorder`;
   const reorderOptions = trpc.byok.reorder.mutationOptions({
     onMutate: async input => {
-      const authEpoch = operationEpochs.get(input) ?? currentAuthEpoch();
-      operationEpochs.set(input, authEpoch);
+      const authEpoch = ensureMutationEpoch(input);
       if (!isCurrentMutationEpoch(authEpoch)) {
         return undefined;
       }
@@ -718,7 +692,7 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
           }
         }
       }
-      if (isCurrentMutationEpoch(context?.authEpoch ?? operationEpochs.get(input))) {
+      if (isCurrentMutationEpoch(context?.authEpoch ?? getMutationEpoch(input))) {
         toast.error(error.message);
       }
     },
@@ -726,15 +700,8 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
 
   const reorder = useMutation({
     ...reorderOptions,
-    mutationFn: async (input, context) => {
-      const epoch = operationEpochs.get(input);
-      assertCurrentMutationEpoch(epoch);
-      if (!reorderOptions.mutationFn) {
-        throw new Error('No mutationFn found');
-      }
-      const result = await settleCurrentMutation(epoch, reorderOptions.mutationFn(input, context));
-      return result;
-    },
+    mutationFn: (input, context) =>
+      withMutationAuthFence(input, context, { mutationFn: reorderOptions.mutationFn }),
   });
 
   const test = useMutation(
@@ -749,8 +716,7 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
 
   const removeOptions = trpc.byok.delete.mutationOptions({
     onMutate: async input => {
-      const authEpoch = operationEpochs.get(input) ?? currentAuthEpoch();
-      operationEpochs.set(input, authEpoch);
+      const authEpoch = ensureMutationEpoch(input);
       if (!isCurrentMutationEpoch(authEpoch)) {
         return undefined;
       }
@@ -795,7 +761,7 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
       }
     },
     onError: (error, input, context) => {
-      if (isCurrentMutationEpoch(context?.authEpoch ?? operationEpochs.get(input))) {
+      if (isCurrentMutationEpoch(context?.authEpoch ?? getMutationEpoch(input))) {
         if (context?.stale || isListReconciling(queryClient, listHash)) {
           reconcileList(queryClient, listHash, listKey);
         }
@@ -809,15 +775,8 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
 
   const remove = useMutation({
     ...removeOptions,
-    mutationFn: async (input, context) => {
-      const epoch = operationEpochs.get(input);
-      assertCurrentMutationEpoch(epoch);
-      if (!removeOptions.mutationFn) {
-        throw new Error('No mutationFn found');
-      }
-      const result = await settleCurrentMutation(epoch, removeOptions.mutationFn(input, context));
-      return result;
-    },
+    mutationFn: (input, context) =>
+      withMutationAuthFence(input, context, { mutationFn: removeOptions.mutationFn }),
   });
 
   const confirmRemove = (providerKey: ProviderKey) => {
@@ -829,21 +788,19 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
       confirmLabel: t('common.remove'),
       onConfirm: () => {
         setDeletingId(providerKey.id);
-        const input = { ...scopeInput, id: providerKey.id };
-        operationEpochs.set(input, currentAuthEpoch());
-        remove.mutate(input);
+        remove.mutate(recordMutationEpoch({ ...scopeInput, id: providerKey.id }));
       },
     });
   };
 
   const requestCatalogMode = (providerKey: ProviderKey, serveCatalogModels: boolean) => {
-    const input = {
-      ...scopeInput,
-      id: providerKey.id,
-      serve_catalog_models: serveCatalogModels,
-    };
-    operationEpochs.set(input, currentAuthEpoch());
-    setCatalogMode.mutate(input);
+    setCatalogMode.mutate(
+      recordMutationEpoch({
+        ...scopeInput,
+        id: providerKey.id,
+        serve_catalog_models: serveCatalogModels,
+      })
+    );
   };
 
   const reorderableKeys = (keys.data ?? []).filter(
@@ -885,8 +842,7 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
         total: keyIds.length,
       })
     );
-    operationEpochs.set(input, currentAuthEpoch());
-    reorder.mutate(input);
+    reorder.mutate(recordMutationEpoch(input));
   };
 
   const confirmCatalogMode = (providerKey: ProviderKey, serveCatalogModels: boolean) => {
@@ -1020,9 +976,9 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
                 test.mutate({ ...scopeInput, id: providerKey.id });
               }}
               onToggle={enabled => {
-                const input = { ...scopeInput, id: providerKey.id, is_enabled: enabled };
-                operationEpochs.set(input, currentAuthEpoch());
-                setEnabled.mutate(input);
+                setEnabled.mutate(
+                  recordMutationEpoch({ ...scopeInput, id: providerKey.id, is_enabled: enabled })
+                );
               }}
               onSetCatalogMode={serveCatalogModels => {
                 confirmCatalogMode(providerKey, serveCatalogModels);

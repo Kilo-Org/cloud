@@ -15,7 +15,7 @@ import { E2E_LATENCY_MESSAGES_MS, E2E_LATENCY_SESSION_MS } from '@/lib/config';
 import { createNetworkErrorFetch, readTrpcResponseError } from '@/lib/telemetry/network-errors';
 import { postLatencyBatch } from '@/lib/telemetry/latency-ingest';
 import { createLatencyBuffer, createLatencyFetch } from '@/lib/telemetry/request-latency';
-import { requestUrlString } from '@/lib/telemetry/request-target';
+import { isTrpcResponseErrorStatus, requestUrlString } from '@/lib/telemetry/request-target';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { tagDispatchSessionAt } from '@/lib/auth/dispatch-epoch';
 import { MobileUtsError } from '@/lib/auth/uts-error';
@@ -188,7 +188,7 @@ export const deadlineFetch: typeof fetch = async (url, init) => {
 // error detail is unreadable, or the body cannot be read.
 const observedFetch = createNetworkErrorFetch(deadlineFetch, {
   source: 'trpc',
-  isResponseError: status => status >= 400 || status === 207,
+  isResponseError: isTrpcResponseErrorStatus,
   readResponseError: readTrpcResponseError,
 });
 

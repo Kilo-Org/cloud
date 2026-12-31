@@ -192,47 +192,43 @@ function NotificationHistoryView({
   const now = useRelativeTimeNow();
   const paddingBottom = useTabBarBottomPadding();
   const queryClient = useQueryClient();
+  const input = useMemo(
+    () => ({
+      category: category ?? undefined,
+      excludePushTypes: RETIRED_PUSH_TYPE_LIST,
+      limit: PAGE_SIZE,
+    }),
+    [category]
+  );
   const queryKey = useMemo(
-    () =>
-      trpc.user.getNotificationHistory.infiniteQueryKey({
-        category: category ?? undefined,
-        excludePushTypes: RETIRED_PUSH_TYPE_LIST,
-        limit: PAGE_SIZE,
-      }),
-    [category, trpc]
+    () => trpc.user.getNotificationHistory.infiniteQueryKey(input),
+    [input, trpc]
   );
   const pathKey = useMemo(() => trpc.user.getNotificationHistory.pathKey(), [trpc]);
 
   const query = useInfiniteQuery(
     withInfiniteRetention(
-      trpc.user.getNotificationHistory.infiniteQueryOptions(
-        {
-          category: category ?? undefined,
-          excludePushTypes: RETIRED_PUSH_TYPE_LIST,
-          limit: PAGE_SIZE,
-        },
-        {
-          enabled: hasSession,
-          // A cached entry's reopen reads page one through the reconcile
-          // effect below, not React Query's mount refetch: on an entry that
-          // holds pages, the mount refetch re-requests every retained page (up
-          // to the bound), one after another.
-          refetchOnMount: false,
-          // A newest-first list reaches its retention bound by refusing the
-          // next page: `maxPages` alone would drop index 0, which is the newest
-          // page.
-          getNextPageParam: (lastPage, pages) =>
-            hasRetentionBudget(pages.length, MAX_PAGES)
-              ? (lastPage.nextCursor ?? undefined)
-              : undefined,
-          // A paused first load leaves the skeleton on screen with no retry.
-          ...SETTLE_WHILE_OFFLINE,
-          // Reconnect is owned by the online-manager subscription below, which
-          // reconciles page one instead of letting React Query re-request every
-          // retained page serially.
-          refetchOnReconnect: false,
-        }
-      ),
+      trpc.user.getNotificationHistory.infiniteQueryOptions(input, {
+        enabled: hasSession,
+        // A cached entry's reopen reads page one through the reconcile
+        // effect below, not React Query's mount refetch: on an entry that
+        // holds pages, the mount refetch re-requests every retained page (up
+        // to the bound), one after another.
+        refetchOnMount: false,
+        // A newest-first list reaches its retention bound by refusing the
+        // next page: `maxPages` alone would drop index 0, which is the newest
+        // page.
+        getNextPageParam: (lastPage, pages) =>
+          hasRetentionBudget(pages.length, MAX_PAGES)
+            ? (lastPage.nextCursor ?? undefined)
+            : undefined,
+        // A paused first load leaves the skeleton on screen with no retry.
+        ...SETTLE_WHILE_OFFLINE,
+        // Reconnect is owned by the online-manager subscription below, which
+        // reconciles page one instead of letting React Query re-request every
+        // retained page serially.
+        refetchOnReconnect: false,
+      }),
       MAX_PAGES
     )
   );

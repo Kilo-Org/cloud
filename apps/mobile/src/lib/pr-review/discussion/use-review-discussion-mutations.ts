@@ -96,6 +96,7 @@ import { useHoistedOperationKey } from '@/lib/operation-key';
 import {
   isPrMutationRetryable,
   mapPrOperationError,
+  prMutationRetryableMessage,
   prOperationToastMessage,
 } from '@/lib/pr-review/merge/pr-operation-ledger';
 import { hasInFlightFirstPageFetch, reconcileFirstPage } from '@/lib/query/infinite-retention';
@@ -340,15 +341,6 @@ async function settleOptimisticDiscussionSuccess(params: {
 // The surfaces that own a discussion composer/reply input.
 type DiscussionErrorSurface = 'reply' | 'pr-comment';
 
-// The retryable copy per surface — the same catalog keys the inline boxes
-// show, so the toast and the inline error never disagree (uxs3 spot check,
-// e6-offline-banner: the raw GitHub access/install text is actionable to
-// nobody).
-const DISCUSSION_RETRYABLE_COPY = {
-  reply: 'prReview.operation.couldNotReply',
-  'pr-comment': 'prReview.mutationError.couldNotPostComment',
-} satisfies Record<DiscussionErrorSurface, string>;
-
 /**
  * Toast copy for a discussion mutation failure. The ledger markers and the
  * code-classified rejections keep the existing display mapping; a GENERIC
@@ -360,7 +352,7 @@ function discussionErrorToastMessage(error: unknown, surface: DiscussionErrorSur
     return prOperationToastMessage(error, surface);
   }
   if (classifyPrReviewMutationError(error).kind === 'retryable') {
-    return i18n.t(DISCUSSION_RETRYABLE_COPY[surface]);
+    return prMutationRetryableMessage(surface);
   }
   return prOperationToastMessage(error, surface);
 }
@@ -535,17 +527,32 @@ export function useAddPrCommentMutation(ref?: ProviderPrRef) {
 // ── Resolve / unresolve (optimistic) ──────────────────────────────────
 
 /**
+ * Per-mutation pending tracker for resolve/unresolve writes. `track` is called
+ * when a write starts and its returned release runs once that write settles, so
+ * the provider can reference-count concurrent writes per thread.
+ */
+export type ResolvePendingTracker = {
+  readonly track: (threadId: string) => () => void;
+};
+
+/**
  * The optimistic resolve/unresolve write. The GitHub arm keeps the exact
  * pre-s6 call (no operation key — the GitHub thread procedures are not
  * ledgered); the provider arms ledger the write with the s1 provider
  * fingerprint and flip the provider-shaped cache (`resolved`, not
  * `isResolved`).
  */
-function useResolveToggleMutation(
-  ref: ProviderPrRef | undefined,
-  resolved: boolean,
-  mutateGithub: (vars: { threadId: string }) => Promise<void>
-) {
+function useResolveToggleMutation({
+  ref,
+  resolved,
+  mutateGithub,
+  pendingTracker,
+}: {
+  ref: ProviderPrRef | undefined;
+  resolved: boolean;
+  mutateGithub: (vars: { threadId: string }) => Promise<void>;
+  pendingTracker?: ResolvePendingTracker;
+}) {
   const queryClient = useQueryClient();
   const scope = useDiscussionScope(ref);
   const keys = useDiscussionKeys(scope);
@@ -588,23 +595,31 @@ function useResolveToggleMutation(
         }
       ),
     onMutate: async ({ threadId }) => {
-      await queryClient.cancelQueries(keys.threadsFilter);
-      const generation = nextMutationGeneration(keys.generationKey);
-      const targetGeneration = nextMutationGeneration(
-        discussionTargetGenerationKey(keys.generationKey, 'resolve', threadId)
-      );
-      if (scope.ref.platform === 'github') {
-        const previous = queryClient.getQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter);
-        queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
-          applyResolveToggle(old, threadId, resolved)
+      const releasePending = pendingTracker?.track(threadId);
+      try {
+        await queryClient.cancelQueries(keys.threadsFilter);
+        const generation = nextMutationGeneration(keys.generationKey);
+        const targetGeneration = nextMutationGeneration(
+          discussionTargetGenerationKey(keys.generationKey, 'resolve', threadId)
         );
-        return { previous, generation, targetGeneration };
+        if (scope.ref.platform === 'github') {
+          const previous = queryClient.getQueriesData<ReviewThreadsInfiniteData>(
+            keys.threadsFilter
+          );
+          queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
+            applyResolveToggle(old, threadId, resolved)
+          );
+          return { previous, generation, targetGeneration, releasePending };
+        }
+        const previous = queryClient.getQueriesData<ProviderThreadsCache>(keys.threadsFilter);
+        queryClient.setQueriesData<ProviderThreadsCache>(keys.threadsFilter, old =>
+          applyProviderResolveToggle(old, threadId, resolved)
+        );
+        return { previous, generation, targetGeneration, releasePending };
+      } catch (error) {
+        releasePending?.();
+        throw error;
       }
-      const previous = queryClient.getQueriesData<ProviderThreadsCache>(keys.threadsFilter);
-      queryClient.setQueriesData<ProviderThreadsCache>(keys.threadsFilter, old =>
-        applyProviderResolveToggle(old, threadId, resolved)
-      );
-      return { previous, generation, targetGeneration };
     },
     onError: (error, _input, context) => {
       if (context?.previous && isLatestMutationGeneration(keys.generationKey, context.generation)) {
@@ -641,6 +656,9 @@ function useResolveToggleMutation(
         },
       });
     },
+    onSettled: (...args) => {
+      args[3]?.releasePending?.();
+    },
   });
 }
 
@@ -673,15 +691,31 @@ function providerResolveInput(
   };
 }
 
-export function useResolveThreadMutation(ref?: ProviderPrRef) {
-  return useResolveToggleMutation(ref, true, async vars => {
-    await trpcClient.githubPrReview.resolveThread.mutate(vars);
+export function useResolveThreadMutation(
+  ref?: ProviderPrRef,
+  pendingTracker?: ResolvePendingTracker
+) {
+  return useResolveToggleMutation({
+    ref,
+    resolved: true,
+    mutateGithub: async vars => {
+      await trpcClient.githubPrReview.resolveThread.mutate(vars);
+    },
+    pendingTracker,
   });
 }
 
-export function useUnresolveThreadMutation(ref?: ProviderPrRef) {
-  return useResolveToggleMutation(ref, false, async vars => {
-    await trpcClient.githubPrReview.unresolveThread.mutate(vars);
+export function useUnresolveThreadMutation(
+  ref?: ProviderPrRef,
+  pendingTracker?: ResolvePendingTracker
+) {
+  return useResolveToggleMutation({
+    ref,
+    resolved: false,
+    mutateGithub: async vars => {
+      await trpcClient.githubPrReview.unresolveThread.mutate(vars);
+    },
+    pendingTracker,
   });
 }
 

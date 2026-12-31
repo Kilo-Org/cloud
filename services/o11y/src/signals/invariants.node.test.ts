@@ -262,6 +262,34 @@ describe('monitored jobs match the repository', () => {
     return maxInterval;
   }
 
+  it('monitors the impact attribution touch cleanup at its daily schedule', () => {
+    const slug = 'cleanup-impact-attribution-touches';
+    const entry = scheduledJobs().get(slug);
+    if (entry === undefined) throw new Error(`expected ${slug} to be scheduled`);
+    expect(entry).toEqual({
+      jobName: 'web.cleanup_impact_attribution_touches',
+      schedule: '25 4 * * *',
+    });
+    expect(cronMaxIntervalMinutes(entry.schedule)).toBe(1440);
+    const monitored = MONITORED_JOBS.find(job => job.jobName === entry.jobName);
+    if (monitored === undefined) {
+      throw new Error('expected the impact attribution touch cleanup to be monitored');
+    }
+    expect(monitored).toEqual({
+      jobName: 'web.cleanup_impact_attribution_touches',
+      maxGapMinutes: 2880,
+    });
+
+    const stale = evaluateStuckJobs(
+      completions({ [entry.jobName]: NOW - (monitored.maxGapMinutes + 1) * MINUTE }),
+      NOW
+    );
+    if (stale.kind !== 'ok') throw new Error('expected ok');
+    expect(stale.findings.map(finding => finding.mechanism)).toEqual([
+      `invariant:stuck_job:${entry.jobName}`,
+    ]);
+  });
+
   it('monitors the abandoned KFactory upload cleanup at its hourly schedule', () => {
     const slug = 'reap-abandoned-kfactory-uploads';
     const entry = scheduledJobs().get(slug);

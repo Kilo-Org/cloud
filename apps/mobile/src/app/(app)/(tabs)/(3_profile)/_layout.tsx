@@ -8,7 +8,12 @@ import { getProfileRouteNames } from '@/lib/profile-agent-navigation';
 import { profileStackRepairScreenOptions, TRIGGER_ROUTE_NAMES } from '@/lib/profile-route-stack';
 import { settleTabSwitchInput } from '@/lib/tab-switch-input-gate';
 
+import { CREDIT_TRANSACTIONS_QUERY_KEY } from '@/lib/credit-transactions-query-key';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
+import {
+  ORGANIZATION_INVOICES_QUERY_KEY,
+  PERSONAL_INVOICES_QUERY_KEY,
+} from '@/lib/invoices-query-key';
 
 export const unstable_settings = {
   // The anchor a `withAnchor` navigation into this stack starts from: the tab
@@ -78,9 +83,9 @@ const PROFILE_FOREGROUND_REFRESH_EXCLUDE: readonly (readonly unknown[])[] = [
   [['user', 'getNotificationHistory']],
   [['user', 'getCreditDeductionHistory']],
   [['user', 'getCreditPurchaseHistory']],
-  [['user', 'invoicesPage']],
-  [['organizations', 'creditTransactionsPage']],
-  [['organizations', 'invoicesPage']],
+  PERSONAL_INVOICES_QUERY_KEY,
+  CREDIT_TRANSACTIONS_QUERY_KEY,
+  ORGANIZATION_INVOICES_QUERY_KEY,
   [['organizations', 'groups', 'searchMembers']],
   [['organizations', 'securityAgent']],
   [['kiloPass', 'getBillingHistory']],

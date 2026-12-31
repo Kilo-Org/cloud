@@ -189,12 +189,12 @@ export type StringSettingOptions = Readonly<{
   confirmWhen?: (value: string) => string | undefined;
 }>;
 
-/** A string setting over a synchronous module-store writer. */
+/** A string setting over a module-store writer, sync or server-backed async. */
 // eslint-disable-next-line max-params -- the name, its store's read and write, and the bounds/confirm are the binding's inputs
 export function stringSetting(
   name: string,
   read: () => string,
-  write: (next: string) => void,
+  write: (next: string) => void | Promise<void>,
   opts?: StringSettingOptions
 ): SettingBinding {
   return {
@@ -212,16 +212,30 @@ export function stringSetting(
         );
       }
       const summary = opts?.confirmWhen?.(next);
+      const commit = (): Effect.Effect<string, ToolFailure> =>
+        Effect.suspend(() => {
+          try {
+            const result = write(next);
+            if (result instanceof Promise) {
+              return Effect.tryPromise({
+                try: async () => {
+                  await result;
+                  return changed(name, next);
+                },
+                catch: error => failure(`Could not change ${name}: ${String(error)}`),
+              });
+            }
+            return Effect.succeed(changed(name, next));
+          } catch (error) {
+            return Effect.fail(failure(`Could not change ${name}: ${String(error)}`));
+          }
+        });
       if (summary === undefined) {
-        write(next);
-        return Effect.succeed(changed(name, next));
+        return commit();
       }
       return Effect.flatMap(confirmSettingChange(summary), confirmed =>
         confirmed
-          ? Effect.sync(() => {
-              write(next);
-              return changed(name, next);
-            })
+          ? commit()
           : Effect.fail(
               failure(`The person did not confirm the change to ${name}. Nothing was changed.`)
             )

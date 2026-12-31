@@ -56,6 +56,22 @@ const PNPM_STORE_ENV = 'PNPM_STORE_DIR';
 
 const UNSAFE_DISPOSITION_PROFILES = new Set(['isolated', 'hosted']);
 
+// ci obligations that need GitHub Actions capabilities the native sandbox does
+// not provide: GitHub OIDC, nested Docker/sudo, dual privileged PostgreSQL
+// services, Rust+sshd, or hosted Rust/Chromium runners. ci.yml still enforces
+// them; the native plan stays execute for every other ci obligation.
+export const GHA_DELEGATED_CI_OBLIGATIONS = Object.freeze([
+  'dedicated/vercel-firewall-rules',
+  'dedicated/browser-acl',
+  'dedicated/sts-db-lease-postgres',
+  'uts-postgres/migration-gate',
+  'dedicated/mobile-ssh-rust-integration',
+  'dedicated/mobile-diagram-host',
+  'dedicated/mobile-ssh-rust',
+]);
+
+const GHA_DELEGATED_CI_OBLIGATION_SET = new Set(GHA_DELEGATED_CI_OBLIGATIONS);
+
 const TIMEOUT_SECONDS = Object.freeze({
   repoChecks: 900,
   ciWiring: 600,
@@ -584,7 +600,7 @@ function buildTasksFromObligations({
   filters,
   mobile,
 }) {
-  const rows = doc.obligations;
+  const rows = doc.obligations.filter(row => !GHA_DELEGATED_CI_OBLIGATION_SET.has(row.id));
   const tasks = [];
   const usedKeys = new Set();
   const seenRawKeys = new Set();
@@ -1008,20 +1024,9 @@ function makeExtensionTasks(rows, addTask) {
 
 function makeCatalogTasks({ catalogSelection, event }, addTask) {
   const { catalog, tooling } = catalogSelection;
-  if (event === 'merge_group' || (!catalog && !tooling)) return;
-  if (event === 'push') {
-    if (!catalog) return;
-    addTask({
-      key: 'kilo-mcp-catalog/catalog/main-publish',
-      suite: 'kilo-mcp-catalog',
-      profile: 'hosted',
-      requires: [],
-      obligations: ['catalog/main-publish'],
-      timeoutSeconds: TIMEOUT_SECONDS.catalogMain,
-      input: { kind: 'catalog-main', catalog, tooling },
-    });
-    return;
-  }
+  // catalog/main-publish requires production catalog/Vectorize OIDC credentials
+  // and runs exclusively via GHA kilo-mcp-catalog.yml on push:main.
+  if (event === 'merge_group' || event === 'push' || (!catalog && !tooling)) return;
   addTask({
     key: 'kilo-mcp-catalog/catalog/pr',
     suite: 'kilo-mcp-catalog',

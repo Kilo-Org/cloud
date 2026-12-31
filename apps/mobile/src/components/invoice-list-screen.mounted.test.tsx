@@ -130,7 +130,7 @@ vi.mock('@/lib/utils', () => ({
 
 type PullControl = ReactElement<{ refreshing: boolean; onRefresh: () => void }>;
 
-const REFRESH_KEY = [['organizations', 'invoicesPage']] as const;
+const REFRESH_KEY = [['organizations', 'invoicesPageSentinel']] as const;
 const INVOICES_QUERY_KEY = [
   ...REFRESH_KEY,
   { input: { organizationId: 'org-1', period: 'year' }, type: 'query' },

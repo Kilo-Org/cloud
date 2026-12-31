@@ -13,23 +13,22 @@ import { ListTodo, Play } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
 import { ICON_TARGET_BOX_CLASS } from '@/lib/a11y/tap-target';
 import { NEUTRAL_TINT } from '@/lib/agent-color';
-import { type TodoList, type TodoUpNextItem } from '@/lib/todos/todo-types';
+import {
+  TODO_LIST_DEFAULTS,
+  type TodoListDefaults,
+  type TodoUpNextItem,
+} from '@/lib/todos/todo-types';
 import { useTodoLists, useUpNextTodos } from '@/lib/hooks/use-todos';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { todoItemPath } from '@/lib/todos/todo-routes';
 import { cn } from '@/lib/utils';
 
-const LIST_DEFAULT_KEYS = ['organizationId', 'gitUrl', 'mode', 'model', 'variant'] as const;
-type JoinedListDefaults = Pick<
-  TodoList,
-  'organizationId' | 'gitUrl' | 'mode' | 'model' | 'variant'
->;
 /** A row as returned by an older server, before the joined list defaults existed. */
-type TodoUpNextRow = Omit<TodoUpNextItem, keyof JoinedListDefaults> & Partial<JoinedListDefaults>;
+type TodoUpNextRow = Omit<TodoUpNextItem, keyof TodoListDefaults> & Partial<TodoListDefaults>;
 
 /** Whether an Up Next row carries the joined list defaults, including present nulls. */
-function hasJoinedListDefaults(item: TodoUpNextRow): item is TodoUpNextRow & JoinedListDefaults {
-  return LIST_DEFAULT_KEYS.every(key => key in item);
+function hasJoinedListDefaults(item: TodoUpNextRow): item is TodoUpNextRow & TodoListDefaults {
+  return TODO_LIST_DEFAULTS.every(key => key in item);
 }
 
 /** Open points at the newest linked session once one has run; Start leads otherwise. */

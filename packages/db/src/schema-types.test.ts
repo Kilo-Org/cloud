@@ -47,6 +47,8 @@ import {
   AUTO_ANALYSIS_FAILURE_CODES,
   SECURITY_ANALYSIS_QUEUE_STATUSES,
   AgentConfigSchema,
+  apiRequestLogBlobKey,
+  apiRequestLogBlobSchema,
   BYOK_PRIVATE_PROVIDER_ID_SUFFIX_ALPHABET,
   BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH,
   BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE,
@@ -124,6 +126,7 @@ import {
   TRIAGE_SUGGESTED_ACTIONS,
   TriageConfidenceSchema,
   TriageSuggestedActionSchema,
+  enkryptRequestLogSchema,
 } from './schema-types';
 import type { GatewayModel } from './schema-types';
 
@@ -2272,6 +2275,50 @@ describe('Impact referral product and advocate program mapping', () => {
     expect(resolveImpactReferralProduct({ product: null, programKey: null })).toBe(
       ImpactReferralProduct.KiloPass
     );
+  });
+});
+
+describe('API request log blob contract', () => {
+  const enkryptEntry = {
+    guardrail: 'input',
+    scan: 'blocking',
+    part: 'conversation',
+    request: {
+      text: 'hello',
+      detectors: {},
+      user_metadata: { organization_id: 'org-1' },
+    },
+    response: 'allowed',
+    status_code: 200,
+    error: null,
+  };
+
+  it('keys blobs by the UTC date of created_at', () => {
+    expect(apiRequestLogBlobKey({ id: 'log-1', created_at: '2026-04-29 23:16:12.945123+00' })).toBe(
+      '2026/04/29/log-1.json'
+    );
+    expect(apiRequestLogBlobKey({ id: 'log-2', created_at: '2026-04-30 01:16:12.945+02' })).toBe(
+      '2026/04/29/log-2.json'
+    );
+  });
+
+  it('keeps the Enkrypt request log guardrail enum aligned with the canonical directions', () => {
+    expect(enkryptRequestLogSchema.shape.guardrail.options).toEqual([
+      ...ENKRYPT_GUARDRAIL_DIRECTIONS,
+    ]);
+  });
+
+  it('validates a blob with the shared Enkrypt request log schema', () => {
+    expect(
+      apiRequestLogBlobSchema.safeParse({
+        version: 2,
+        request: { prompt: 'hello' },
+        response: 'ok',
+        error: null,
+        enkrypt: [enkryptEntry],
+      }).success
+    ).toBe(true);
+    expect(enkryptRequestLogSchema.safeParse({ text: 'legacy' }).success).toBe(false);
   });
 });
 

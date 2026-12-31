@@ -76,6 +76,35 @@ export function messageTextParts(parts: readonly Part[]): TextPart[] {
   return humanTextParts(parts);
 }
 
+/** The single per-part eligibility rule shared by collection and visibility. */
+function isCopyablePart(part: Part): boolean {
+  if (isTextPart(part)) {
+    return !isSnapshotProgressPart(part) && part.text.length > 0;
+  }
+  if (isReasoningPart(part)) {
+    return part.text.length > 0;
+  }
+  if (isToolPart(part)) {
+    return (
+      Object.keys(toolPartInput(part)).length > 0 ||
+      (part.state.status === 'completed' && Boolean(part.state.output)) ||
+      (part.state.status === 'error' && Boolean(part.state.error)) ||
+      hasTruncatedCopyPayload(part)
+    );
+  }
+  return false;
+}
+
+function copyablePartText(part: Part): string {
+  if (isTextPart(part)) {
+    return part.text;
+  }
+  if (isReasoningPart(part)) {
+    return part.text;
+  }
+  return isToolPart(part) ? collectToolPartText(part) : '';
+}
+
 /**
  * Collects every copyable part kind of a message: text prose, reasoning text,
  * and tool invocations with their input/output. The Copy message paths read it
@@ -84,19 +113,8 @@ export function messageTextParts(parts: readonly Part[]): TextPart[] {
  */
 export function collectCopyableText(message: CopyableMessage): string {
   return message.parts
-    .map(part => {
-      if (isTextPart(part)) {
-        return isSnapshotProgressPart(part) ? '' : part.text;
-      }
-      if (isReasoningPart(part)) {
-        return part.text;
-      }
-      if (isToolPart(part)) {
-        return collectToolPartText(part);
-      }
-      return '';
-    })
-    .filter(text => text.length > 0)
+    .filter(part => isCopyablePart(part))
+    .map(part => copyablePartText(part))
     .join('\n\n');
 }
 
@@ -110,21 +128,5 @@ export function collectCopyableText(message: CopyableMessage): string {
  * part with copyable content instead of allocating the joined string.
  */
 export function hasCopyableText(message: CopyableMessage): boolean {
-  return message.parts.some(part => {
-    if (isTextPart(part)) {
-      return !isSnapshotProgressPart(part) && part.text.length > 0;
-    }
-    if (isReasoningPart(part)) {
-      return part.text.length > 0;
-    }
-    if (isToolPart(part)) {
-      return (
-        Object.keys(toolPartInput(part)).length > 0 ||
-        (part.state.status === 'completed' && Boolean(part.state.output)) ||
-        (part.state.status === 'error' && Boolean(part.state.error)) ||
-        hasTruncatedCopyPayload(part)
-      );
-    }
-    return false;
-  });
+  return message.parts.some(isCopyablePart);
 }

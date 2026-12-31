@@ -179,10 +179,16 @@ describe('list repository mapping', () => {
     ).toBe('github:owner/repo');
   });
 
-  it('stores the full name of a picker value', () => {
+  it('treats legacy rows without a platform as GitHub', () => {
+    expect(todoListRepoSelection('owner/repo', [{ fullName: 'Owner/Repo' }])).toBe(
+      'github:Owner/Repo'
+    );
+  });
+
+  it('stores the full name of a picker value and keeps a legacy bare selection', () => {
     expect(todoListGitUrl('gitlab:group/project')).toBe('group/project');
     expect(todoListGitUrl('')).toBeNull();
-    expect(todoListGitUrl('owner/repo')).toBeNull();
+    expect(todoListGitUrl('owner/repo')).toBe('owner/repo');
     expect(todoListGitUrl('gitea:owner/repo')).toBeNull();
     expect(todoListGitUrl('github:')).toBeNull();
   });

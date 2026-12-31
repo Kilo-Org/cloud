@@ -9,6 +9,7 @@ import {
 import { projectOptionKey } from '@/components/agents/session-list-helpers';
 import { parseGitHubPrUrl } from '@/lib/github-pr-url';
 import {
+  DEFAULT_REPOSITORY_PLATFORM,
   isRepositoryPlatform,
   parseRepositorySelectionKey,
   toRepositorySelectionKey,
@@ -99,7 +100,7 @@ export function todoFromDraft(draft: string): { title: string; notes: string | n
  */
 export function todoListRepoSelection(
   gitUrl: string | null,
-  repositories: readonly { platform: string; fullName: string }[]
+  repositories: readonly { platform?: string; fullName: string }[]
 ): string {
   if (!gitUrl) {
     return '';
@@ -107,10 +108,11 @@ export function todoListRepoSelection(
   const lower = gitUrl.toLowerCase();
   const matches = repositories.filter(repo => repo.fullName.toLowerCase() === lower);
   const match =
-    matches.find(repo => repo.platform === 'github') ??
+    matches.find(repo => (repo.platform ?? DEFAULT_REPOSITORY_PLATFORM) === 'github') ??
     matches.find(repo => isRepositoryPlatform(repo.platform));
+  const platform = match?.platform ?? DEFAULT_REPOSITORY_PLATFORM;
   return toRepositorySelectionKey({
-    platform: match && isRepositoryPlatform(match.platform) ? match.platform : 'github',
+    platform: isRepositoryPlatform(platform) ? platform : DEFAULT_REPOSITORY_PLATFORM,
     fullName: match?.fullName ?? gitUrl,
   });
 }
@@ -134,7 +136,18 @@ export function todoLinkCandidates<T extends { session_id: string; git_url: stri
   );
 }
 
-/** The `owner/repo` a list stores for a picker `platform:fullName` value. */
+/**
+ * The `owner/repo` a list stores for a picker `platform:fullName` value. A
+ * legacy bare `owner/repo` selection still stores that full name; malformed or
+ * unknown-provider keys do not.
+ */
 export function todoListGitUrl(selection: string): string | null {
-  return parseRepositorySelectionKey(selection)?.fullName ?? null;
+  const parsed = parseRepositorySelectionKey(selection);
+  if (parsed !== null) {
+    return parsed.fullName;
+  }
+  if (selection.length === 0 || selection.includes(':')) {
+    return null;
+  }
+  return selection;
 }

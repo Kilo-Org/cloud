@@ -21,6 +21,7 @@ import {
   isOrganizationAccessView,
   selectPrInboxView,
 } from '@/components/pr-review/pr-review-inbox-view';
+import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
 import { RowChevron } from '@/components/ui/row-chevron';
 import { SectionHeader } from '@/components/ui/section-header';
@@ -249,9 +250,11 @@ function LoadMoreRetry({ onRetry }: Readonly<{ onRetry: () => void }>) {
   const { t } = useTranslation();
   return (
     <View className="items-center gap-2">
-      <Text variant="muted" className="text-center text-xs">
-        {t('common.couldNotLoadMore')}
-      </Text>
+      <AccessibleStatus
+        message={t('common.couldNotLoadMore')}
+        tone="status"
+        className="text-center text-xs"
+      />
       <Button
         size="sm"
         variant="outline"

@@ -36,14 +36,23 @@ const hoisted = vi.hoisted(() => ({
     organizationScopeAccess: 'granted' as 'granted' | 'denied' | 'not-found',
     githubNeedsReconnect: false,
     setOrganizationId: vi.fn(),
+    retryFailedPages: vi.fn(),
   },
+  platform: { OS: 'ios' as 'ios' | 'android' },
+  announceForAccessibility: vi.fn(),
 }));
 
 export const insetsState = hoisted.insets;
 export const inboxState = hoisted.inbox;
+export const platformState = hoisted.platform;
+export const announceForAccessibility = hoisted.announceForAccessibility;
 
 vi.mock('react-native', () => ({
   I18nManager: { isRTL: false, doLeftAndRightSwapInRTL: true },
+  Platform: hoisted.platform,
+  AccessibilityInfo: {
+    announceForAccessibility: hoisted.announceForAccessibility,
+  },
   Pressable: 'Pressable',
   View: 'View',
 }));
@@ -124,7 +133,7 @@ vi.mock('@/lib/pr-review/use-provider-inbox', () => ({
   useProviderInbox: () => ({
     ...inboxState.query,
     githubNeedsReconnect: inboxState.githubNeedsReconnect,
-    retryFailedPages: vi.fn(),
+    retryFailedPages: inboxState.retryFailedPages,
     items: inboxState.items.map(item => ({
       ref: { platform: 'github' as const, owner: item.owner, repo: item.repo, number: item.number },
       key: `${item.owner}/${item.repo}#${item.number}`,

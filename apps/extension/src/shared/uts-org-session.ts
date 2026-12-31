@@ -1,4 +1,5 @@
-/* eslint-disable max-lines -- one module owns the organization grant's store/state machine */
+/* eslint-disable max-lines, promise/avoid-new, promise/no-multiple-resolved -- one module owns the organization grant's store/state machine; each token caller needs a guard-settled promise for its own abort signal */
+import { UTS_MAX_TOKENS_PER_CALL } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { UtsTarget } from './uts-target';
 import {
@@ -16,6 +17,7 @@ import {
   listOrgSessions,
   listRetiringOrgSessions,
   moveOrgSessionToRetiring,
+  onOrgSessionChange,
   orgRecordKey,
   orgSessionChanges,
   readOrgSession,
@@ -40,35 +42,82 @@ export type UtsOrgSessionStatus =
   | { kind: 'signedOut'; reason?: UtsAuthFailure }
   | { kind: 'unavailable' };
 
+type ActiveOrgGrant = Extract<OrgSessionRecord, { kind: 'active' }>;
+
 interface CachedOrgToken {
   readonly expiresAt: number;
   readonly grantId: string;
+  readonly subject: string;
   readonly token: string;
+}
+
+interface VerifiedOrgGrant {
+  readonly account: UtsAccount;
+  readonly keys: CryptoKeyPair;
+  readonly refreshToken: string;
+  readonly verifiedAt: number;
+}
+
+interface OrgBatchWaiter {
+  isPending(): boolean;
+  reject(error: unknown): void;
+  resolve(token: string): void;
+  readonly scope: ExtensionUtsScope;
+}
+
+interface OrgScopeMint {
+  readonly epoch: number;
+  readonly key: string;
+  readonly org: string;
+  readonly scope: ExtensionUtsScope;
+  readonly waiters: Set<OrgBatchWaiter>;
+}
+
+interface PendingOrgBatch {
+  readonly accountId: string;
+  claimed: boolean;
+  readonly controller: AbortController;
+  readonly expected: UtsAccount;
+  readonly key: string;
+  readonly organizationId: string;
+  readonly org: string;
+  readonly target: UtsTarget;
+  readonly waiters: Set<OrgBatchWaiter>;
+}
+
+interface OrgBatchPlan {
+  readonly accountId: string;
+  readonly epoch: number;
+  readonly expected: UtsAccount;
+  readonly keys: CryptoKeyPair;
+  readonly missing: OrgScopeMint[];
+  readonly organizationId: string;
+  readonly org: string;
+  readonly refreshToken: string;
+  readonly target: UtsTarget;
 }
 
 type OrgGrantSnapshot =
   | { readonly kind: 'missing' }
   | { readonly kind: 'revoking' }
   | {
-      readonly current: Extract<OrgSessionRecord, { kind: 'active' }>;
+      readonly current: ActiveOrgGrant;
       readonly epoch: number;
       readonly kind: 'active';
     };
 
-type OrgTokenSnapshot =
-  | { readonly kind: 'cached'; readonly token: string }
-  | {
-      readonly epoch: number;
-      readonly keys: CryptoKeyPair;
-      readonly kind: 'mint';
-      readonly refreshToken: string;
-    };
-
 const orgTokens = new Map<string, CachedOrgToken>();
+const verifiedOrgGrants = new Map<string, VerifiedOrgGrant>();
 const orgCacheEpochs = new Map<string, number>();
 const orgMintsInFlight = new Map<string, number>();
 const orgSessionSubscriptions = new Set<UtsTarget['environment']>();
+const orgVisibilityDocuments = new WeakSet<EventTarget>();
+const pendingOrgBatches = new Map<string, PendingOrgBatch>();
+const activeOrgScopeMints = new Set<OrgScopeMint>();
+const inFlightOrgScopeMints = new Map<string, OrgScopeMint>();
 const MAX_ORG_TOKEN_CACHE_ENTRIES = 512;
+const MAX_VERIFIED_ORG_GRANT_ENTRIES = 512;
+const VERIFIED_ORG_GRANT_TTL_MS = 30_000;
 const orgChangeSchema = z.object({
   accountId: z.string().min(1),
   organizationId: z.string().min(1),
@@ -80,6 +129,16 @@ const orgKey = (
   organizationId: string
 ): string => `${environment}\n${accountId}\n${organizationId}`;
 const cacheKey = (org: string, scope: string): string => `${org}\n${scope}`;
+// eslint-disable-next-line max-params -- target, account, organization and expected grant are separate inputs
+const orgBatchKey = (
+  target: UtsTarget,
+  accountId: string,
+  organizationId: string,
+  expected: UtsAccount
+): string =>
+  `${target.environment}\n${target.issuer}\n${accountId}\n${organizationId}\n${expected.grantId}\n${expected.subject}`;
+const orgScopeMintKey = (batchKey: string, scope: ExtensionUtsScope): string =>
+  `${batchKey}\n${scope}`;
 
 function clearOrgTokens(org: string): void {
   const prefix = `${org}\n`;
@@ -105,7 +164,81 @@ function pruneOrgEpoch(org: string): void {
 function invalidateOrgCache(org: string): void {
   orgCacheEpochs.set(org, (orgCacheEpochs.get(org) ?? 0) + 1);
   clearOrgTokens(org);
+  verifiedOrgGrants.delete(org);
   pruneOrgEpoch(org);
+}
+
+function invalidateAllOrgCaches(): void {
+  const orgs = new Set<string>([
+    ...orgCacheEpochs.keys(),
+    ...orgMintsInFlight.keys(),
+    ...verifiedOrgGrants.keys(),
+  ]);
+  for (const key of orgTokens.keys()) {
+    const index = key.lastIndexOf('\n');
+    if (index > 0) {
+      orgs.add(key.slice(0, index));
+    }
+  }
+  for (const entry of activeOrgScopeMints) {
+    orgs.add(entry.org);
+  }
+  for (const org of orgs) {
+    invalidateOrgCache(org);
+  }
+}
+
+function rememberVerifiedOrgGrant(
+  org: string,
+  record: ActiveOrgGrant,
+  expectedEpoch: number
+): void {
+  if ((orgCacheEpochs.get(org) ?? 0) !== expectedEpoch) {
+    return;
+  }
+  verifiedOrgGrants.delete(org);
+  verifiedOrgGrants.set(org, {
+    account: { grantId: record.account.grantId, subject: record.account.subject },
+    keys: record.keys,
+    refreshToken: record.refreshToken,
+    verifiedAt: Date.now(),
+  });
+  while (verifiedOrgGrants.size > MAX_VERIFIED_ORG_GRANT_ENTRIES) {
+    const oldest = verifiedOrgGrants.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    verifiedOrgGrants.delete(oldest);
+  }
+}
+
+function liveVerifiedOrgGrant(org: string, expected: UtsAccount): VerifiedOrgGrant | undefined {
+  const cached = verifiedOrgGrants.get(org);
+  if (cached === undefined) {
+    return undefined;
+  }
+  if (Date.now() - cached.verifiedAt >= VERIFIED_ORG_GRANT_TTL_MS) {
+    verifiedOrgGrants.delete(org);
+    return undefined;
+  }
+  if (cached.account.grantId !== expected.grantId || cached.account.subject !== expected.subject) {
+    return undefined;
+  }
+  return cached;
+}
+
+function liveOrgToken(
+  org: string,
+  expected: UtsAccount,
+  scope: ExtensionUtsScope
+): string | undefined {
+  const cached = orgTokens.get(cacheKey(org, scope));
+  return cached !== undefined &&
+    cached.grantId === expected.grantId &&
+    cached.subject === expected.subject &&
+    cached.expiresAt - Date.now() > 60_000
+    ? cached.token
+    : undefined;
 }
 
 function captureOrgEpoch(org: string): number {
@@ -137,16 +270,23 @@ function setOrgToken(org: string, scope: string, token: CachedOrgToken): void {
 }
 
 function subscribeOrgSessionChanges(environment: UtsTarget['environment']): void {
-  if (orgSessionSubscriptions.has(environment)) {
-    return;
+  if (!orgSessionSubscriptions.has(environment)) {
+    orgSessionSubscriptions.add(environment);
+    onOrgSessionChange(environment, change => {
+      invalidateOrgCache(orgKey(environment, change.accountId, change.organizationId));
+    });
+    orgSessionChanges(environment).addEventListener('message', event => {
+      const change = orgChangeSchema.safeParse(event.data);
+      if (change.success) {
+        invalidateOrgCache(orgKey(environment, change.data.accountId, change.data.organizationId));
+      }
+    });
   }
-  orgSessionSubscriptions.add(environment);
-  orgSessionChanges(environment).addEventListener('message', event => {
-    const change = orgChangeSchema.safeParse(event.data);
-    if (change.success) {
-      invalidateOrgCache(orgKey(environment, change.data.accountId, change.data.organizationId));
-    }
-  });
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- a service worker has no document to observe visibility.
+  if (typeof document !== 'undefined' && !orgVisibilityDocuments.has(document)) {
+    orgVisibilityDocuments.add(document);
+    document.addEventListener('visibilitychange', invalidateAllOrgCaches);
+  }
 }
 
 function isActiveGrant(
@@ -386,9 +526,11 @@ async function checkOrgGrant(
             setOrgToken(org, scope, {
               expiresAt: token.expiresAt,
               grantId: expected.grantId,
+              subject: expected.subject,
               token: token.token,
             });
           }
+          rememberVerifiedOrgGrant(org, current, snapshot.epoch);
           return true;
         }
       );
@@ -590,27 +732,26 @@ export async function signInUtsOrg(
             });
           }
         }
+        const stored: ActiveOrgGrant = {
+          account: { grantId: minted.account.grantId, subject: minted.account.subject },
+          keys,
+          kind: 'active',
+          organizationId,
+          refreshToken,
+        };
         try {
-          await writeOrgSession(
-            target.environment,
-            recordIdentity,
-            {
-              account: { grantId: minted.account.grantId, subject: minted.account.subject },
-              keys,
-              kind: 'active',
-              organizationId,
-              refreshToken,
-            },
-            signal
-          );
+          await writeOrgSession(target.environment, recordIdentity, stored, signal);
         } catch {
           return { kind: 'writeFailed' };
         }
         invalidateOrgCache(org);
+        const epoch = orgCacheEpochs.get(org) ?? 0;
+        rememberVerifiedOrgGrant(org, stored, epoch);
         for (const [scope, token] of minted.tokens) {
           setOrgToken(org, scope, {
             expiresAt: token.expiresAt,
             grantId: minted.account.grantId,
+            subject: minted.account.subject,
             token: token.token,
           });
         }
@@ -684,9 +825,213 @@ export async function signInUtsOrg(
   return status;
 }
 
+function releaseOrgScopeMint(entry: OrgScopeMint): void {
+  if (!activeOrgScopeMints.delete(entry)) {
+    return;
+  }
+  if (inFlightOrgScopeMints.get(entry.key) === entry) {
+    inFlightOrgScopeMints.delete(entry.key);
+  }
+}
+
+function releaseOrgScopeMints(entries: readonly OrgScopeMint[]): void {
+  for (const entry of entries) {
+    releaseOrgScopeMint(entry);
+  }
+}
+
+function rejectOrgScopeMints(entries: readonly OrgScopeMint[], error: unknown): void {
+  for (const entry of entries) {
+    for (const waiter of entry.waiters) {
+      waiter.reject(error);
+    }
+  }
+}
+
+function failOrgScopeMints(entries: readonly OrgScopeMint[], error: unknown): void {
+  releaseOrgScopeMints(entries);
+  rejectOrgScopeMints(entries, error);
+}
+
+async function claimOrgBatch(batch: PendingOrgBatch): Promise<OrgBatchPlan | undefined> {
+  const { accountId, expected, organizationId, org, target } = batch;
+  batch.claimed = true;
+  if (pendingOrgBatches.get(batch.key) === batch) {
+    pendingOrgBatches.delete(batch.key);
+  }
+  // eslint-disable-next-line init-declarations -- assigned by the verified or stored grant branch.
+  let keys: CryptoKeyPair;
+  // eslint-disable-next-line init-declarations -- assigned by the verified or stored grant branch.
+  let refreshToken: string;
+  // eslint-disable-next-line init-declarations -- assigned by the verified or stored grant branch.
+  let epoch: number;
+  const verified = liveVerifiedOrgGrant(org, expected);
+  if (verified === undefined) {
+    const epochBefore = orgCacheEpochs.get(org) ?? 0;
+    const current = await readOrgSession(target.environment, accountId, organizationId);
+    if (!isActiveGrant(current, expected)) {
+      const expired = new UtsAuthError('expired');
+      for (const waiter of batch.waiters) {
+        waiter.reject(expired);
+      }
+      return undefined;
+    }
+    ({ keys, refreshToken } = current);
+    epoch = captureOrgEpoch(org);
+    rememberVerifiedOrgGrant(org, current, epochBefore);
+  } else {
+    ({ keys, refreshToken } = verified);
+    epoch = captureOrgEpoch(org);
+  }
+  const missing: OrgScopeMint[] = [];
+  for (const waiter of batch.waiters) {
+    if (!waiter.isPending()) {
+      // eslint-disable-next-line no-continue -- a caller that aborted before the claim needs no token.
+      continue;
+    }
+    const cached = liveOrgToken(org, expected, waiter.scope);
+    if (cached !== undefined) {
+      waiter.resolve(cached);
+      // eslint-disable-next-line no-continue -- a cached token settles this waiter without a mint.
+      continue;
+    }
+    const key = orgScopeMintKey(batch.key, waiter.scope);
+    const inFlight = inFlightOrgScopeMints.get(key);
+    if (inFlight === undefined || inFlight.epoch !== epoch) {
+      const entry: OrgScopeMint = {
+        epoch,
+        key,
+        org,
+        scope: waiter.scope,
+        waiters: new Set([waiter]),
+      };
+      activeOrgScopeMints.add(entry);
+      inFlightOrgScopeMints.set(key, entry);
+      missing.push(entry);
+    } else {
+      inFlight.waiters.add(waiter);
+    }
+  }
+  if (missing.length === 0) {
+    releaseOrgMint(org);
+    return undefined;
+  }
+  return { accountId, epoch, expected, keys, missing, org, organizationId, refreshToken, target };
+}
+
+async function mintOrgBatch(plan: OrgBatchPlan): Promise<void> {
+  const { accountId, epoch, expected, keys, missing, organizationId, org, refreshToken, target } =
+    plan;
+  const store = utsOrgSessionStore(target.environment);
+  try {
+    for (let start = 0; start < missing.length; start += UTS_MAX_TOKENS_PER_CALL) {
+      const remaining = missing.slice(start);
+      const chunk = remaining.slice(0, UTS_MAX_TOKENS_PER_CALL);
+      if (!remaining.some(entry => [...entry.waiters].some(waiter => waiter.isPending()))) {
+        releaseOrgScopeMints(remaining);
+        return;
+      }
+      if ((orgCacheEpochs.get(org) ?? 0) !== epoch) {
+        failOrgScopeMints(remaining, new UtsAuthError('expired'));
+        return;
+      }
+      // eslint-disable-next-line init-declarations -- assigned by the mint call before use.
+      let minted: Awaited<ReturnType<typeof mintTokens>>;
+      try {
+        // eslint-disable-next-line no-await-in-loop -- chunks run in order so a failure only rejects the remaining waiters.
+        minted = await mintTokens(target, keys, {
+          fields: { grant_type: 'refresh_token', refresh_token: refreshToken },
+          organizationId,
+          scopes: chunk.map(entry => entry.scope),
+        });
+      } catch (error) {
+        if (error instanceof UtsAuthError && error.reason === 'expired') {
+          // eslint-disable-next-line no-await-in-loop -- expiry cleanup must finish before the batch rejects.
+          await expireOrgGrantIfCurrent(target, accountId, organizationId, expected);
+        }
+        throw error;
+      }
+      if (
+        minted.account.grantId !== expected.grantId ||
+        minted.account.subject !== expected.subject
+      ) {
+        throw new UtsAuthError('issuer');
+      }
+      const resolvedTokens = chunk.map(entry => {
+        const token = minted.tokens.get(entry.scope);
+        if (token === undefined) {
+          throw new UtsAuthError('issuer');
+        }
+        return { entry, token };
+      });
+      // eslint-disable-next-line no-await-in-loop -- each chunk commits before the next mint request.
+      const committed = await navigator.locks.request(
+        store,
+        { mode: 'shared' },
+        async (): Promise<boolean> => {
+          const current = await readOrgSession(target.environment, accountId, organizationId);
+          if (!isActiveGrant(current, expected) || (orgCacheEpochs.get(org) ?? 0) !== epoch) {
+            return false;
+          }
+          for (const { entry, token } of resolvedTokens) {
+            setOrgToken(org, entry.scope, {
+              expiresAt: token.expiresAt,
+              grantId: expected.grantId,
+              subject: expected.subject,
+              token: token.token,
+            });
+          }
+          rememberVerifiedOrgGrant(org, current, epoch);
+          return true;
+        }
+      );
+      if (!committed) {
+        failOrgScopeMints(remaining, new UtsAuthError('expired'));
+        return;
+      }
+      for (const { entry, token } of resolvedTokens) {
+        for (const waiter of entry.waiters) {
+          waiter.resolve(token.token);
+        }
+        releaseOrgScopeMint(entry);
+      }
+    }
+  } catch (error) {
+    failOrgScopeMints(missing, error);
+  } finally {
+    releaseOrgMint(org);
+  }
+}
+
+async function startOrgBatch(batch: PendingOrgBatch): Promise<void> {
+  let plan: OrgBatchPlan | null = null;
+  try {
+    plan =
+      (await navigator.locks.request(
+        utsOrgSessionStore(batch.target.environment),
+        { mode: 'shared', signal: batch.controller.signal },
+        () => claimOrgBatch(batch)
+      )) ?? null;
+    if (plan !== null) {
+      await mintOrgBatch(plan);
+    }
+  } catch (error) {
+    if (pendingOrgBatches.get(batch.key) === batch) {
+      pendingOrgBatches.delete(batch.key);
+    }
+    if (plan === null) {
+      for (const waiter of batch.waiters) {
+        waiter.reject(error);
+      }
+    } else {
+      failOrgScopeMints(plan.missing, error);
+    }
+  }
+}
+
 /** One organization-scoped access token for one receiver, from the stored organization grant. */
 // eslint-disable-next-line max-params -- target, account, organization, scope, expected grant and abort signal are separate inputs
-export async function utsOrgAccessToken(
+export function utsOrgAccessToken(
   target: UtsTarget,
   accountId: string,
   organizationId: string,
@@ -694,87 +1039,83 @@ export async function utsOrgAccessToken(
   expected: UtsAccount,
   signal: AbortSignal
 ): Promise<string> {
-  const store = utsOrgSessionStore(target.environment);
+  if (signal.aborted) {
+    // eslint-disable-next-line typescript/prefer-promise-reject-errors -- propagate the AbortSignal's exact abort reason.
+    return Promise.reject(signal.reason);
+  }
   const org = orgKey(target.environment, accountId, organizationId);
   subscribeOrgSessionChanges(target.environment);
-  const snapshot = await navigator.locks.request(
-    store,
-    { mode: 'shared', signal },
-    async (): Promise<OrgTokenSnapshot> => {
-      const current = await readOrgSession(target.environment, accountId, organizationId);
-      if (!isActiveGrant(current, expected)) {
-        throw new UtsAuthError('expired');
-      }
-      const cached = orgTokens.get(cacheKey(org, scope));
-      if (
-        cached !== undefined &&
-        cached.grantId === expected.grantId &&
-        cached.expiresAt - Date.now() > 60_000
-      ) {
-        return { kind: 'cached', token: cached.token };
-      }
-      return {
-        epoch: captureOrgEpoch(org),
-        keys: current.keys,
-        kind: 'mint',
-        refreshToken: current.refreshToken,
-      };
+  if (liveVerifiedOrgGrant(org, expected) !== undefined) {
+    const cached = liveOrgToken(org, expected, scope);
+    if (cached !== undefined) {
+      return Promise.resolve(cached);
     }
-  );
-  if (snapshot.kind === 'cached') {
-    return snapshot.token;
   }
-  try {
-    // eslint-disable-next-line init-declarations -- assigned inside the nested try before use.
-    let minted: Awaited<ReturnType<typeof mintTokens>>;
-    try {
-      minted = await mintTokens(target, snapshot.keys, {
-        fields: { grant_type: 'refresh_token', refresh_token: snapshot.refreshToken },
+  return new Promise<string>((resolve, reject) => {
+    const key = orgBatchKey(target, accountId, organizationId, expected);
+    let batch = pendingOrgBatches.get(key);
+    let created = false;
+    if (batch === undefined) {
+      batch = {
+        accountId,
+        claimed: false,
+        controller: new AbortController(),
+        expected,
+        key,
+        org,
         organizationId,
-        scopes: [scope],
-      });
-    } catch (error) {
-      if (error instanceof UtsAuthError && error.reason === 'expired') {
-        await expireOrgGrantIfCurrent(target, accountId, organizationId, expected);
-      }
-      throw error;
+        target,
+        waiters: new Set(),
+      };
+      pendingOrgBatches.set(key, batch);
+      created = true;
     }
-    if (
-      minted.account.grantId !== expected.grantId ||
-      minted.account.subject !== expected.subject
-    ) {
-      throw new UtsAuthError('issuer');
-    }
-    const token = minted.tokens.get(scope);
-    if (token === undefined) {
-      throw new UtsAuthError('issuer');
-    }
-    const committed = await navigator.locks.request(
-      store,
-      { mode: 'shared' },
-      async (): Promise<boolean> => {
-        const current = await readOrgSession(target.environment, accountId, organizationId);
-        if (
-          !isActiveGrant(current, expected) ||
-          (orgCacheEpochs.get(org) ?? 0) !== snapshot.epoch
-        ) {
-          return false;
+    const activeBatch = batch;
+    let settled = false;
+    const waiter: OrgBatchWaiter = {
+      isPending() {
+        return !settled;
+      },
+      reject(error) {
+        if (settled) {
+          return;
         }
-        setOrgToken(org, scope, {
-          expiresAt: token.expiresAt,
-          grantId: expected.grantId,
-          token: token.token,
-        });
-        return true;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        activeBatch.waiters.delete(waiter);
+        // eslint-disable-next-line typescript/prefer-promise-reject-errors -- propagate the caller's exact abort reason or auth error.
+        reject(error);
+      },
+      resolve(token) {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        activeBatch.waiters.delete(waiter);
+        resolve(token);
+      },
+      scope,
+    };
+    function onAbort(): void {
+      if (settled) {
+        return;
       }
-    );
-    if (!committed) {
-      throw new UtsAuthError('expired');
+      // eslint-disable-next-line typescript/prefer-promise-reject-errors -- propagate the AbortSignal's exact abort reason.
+      waiter.reject(signal.reason);
+      if (!activeBatch.claimed && activeBatch.waiters.size === 0) {
+        if (pendingOrgBatches.get(key) === activeBatch) {
+          pendingOrgBatches.delete(key);
+        }
+        activeBatch.controller.abort(signal.reason);
+      }
     }
-    return token.token;
-  } finally {
-    releaseOrgMint(org);
-  }
+    signal.addEventListener('abort', onAbort, { once: true });
+    activeBatch.waiters.add(waiter);
+    if (created) {
+      void startOrgBatch(activeBatch);
+    }
+  });
 }
 
 /**

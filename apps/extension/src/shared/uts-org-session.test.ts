@@ -22,7 +22,11 @@ import {
   utsOrgAccessToken,
 } from './uts-org-session';
 import type { ExtensionUtsScope } from './uts-scopes';
-import { EXTENSION_ORG_AGENT_SCOPES, EXTENSION_UTS_SCOPES } from './uts-scopes';
+import {
+  EXTENSION_ORG_AGENT_SCOPES,
+  EXTENSION_UTS_SCOPE_LIST,
+  EXTENSION_UTS_SCOPES,
+} from './uts-scopes';
 import type { readSession } from './uts-session-store';
 import { UTS_TARGETS } from './uts-target';
 
@@ -71,6 +75,7 @@ const harness = vi.hoisted(() => ({
   deleteSawLock: [] as boolean[],
   fetchSawAccountLock: [] as boolean[],
   fetchSawLock: [] as boolean[],
+  lockAttempts: new Map<string, number>(),
   lockCounts: new Map<string, number>(),
   locks: new Set<string>(),
   mintSawAccountLock: [] as boolean[],
@@ -201,6 +206,7 @@ function requestLock(
   input: LockOptions | (() => Promise<unknown>),
   work?: () => Promise<unknown>
 ): Promise<unknown> {
+  harness.lockAttempts.set(name, (harness.lockAttempts.get(name) ?? 0) + 1);
   const callback = typeof input === 'function' ? input : work;
   if (callback === undefined) {
     throw new Error('Expected a lock function');
@@ -302,6 +308,7 @@ beforeEach(() => {
   harness.deleteSawLock = [];
   harness.fetchSawAccountLock = [];
   harness.fetchSawLock = [];
+  harness.lockAttempts.clear();
   harness.lockCounts.clear();
   harness.locks.clear();
   harness.mintSawAccountLock = [];
@@ -835,6 +842,367 @@ describe('utsOrgAccessToken', () => {
     ).rejects.toMatchObject({ reason: 'expired' });
     // eslint-disable-next-line vitest/prefer-called-once -- the installed linter also requires CalledTimes
     expect(authWire.mintTokens).toHaveBeenCalledTimes(1);
+  });
+
+  it('serves repeated cached tokens without store locks or reads', async () => {
+    const grant = syntheticId(20);
+    const org = syntheticId(21);
+    const expected = { grantId: grant, subject: accountId };
+    store.readOrgSession.mockResolvedValue(activeRecord(org, refreshTokenFor('W'), grant));
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) =>
+      mintedResult(grant, options.scopes, 'fast')
+    );
+
+    const first = await utsOrgAccessToken(
+      production,
+      accountId,
+      org,
+      scopeA,
+      expected,
+      new AbortController().signal
+    );
+    expect(first).toBe('fast-0');
+    store.readOrgSession.mockClear();
+    authWire.mintTokens.mockClear();
+    harness.lockAttempts.clear();
+
+    const tokens = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        utsOrgAccessToken(
+          production,
+          accountId,
+          org,
+          scopeA,
+          expected,
+          new AbortController().signal
+        )
+      )
+    );
+
+    expect(tokens).toStrictEqual(Array.from({ length: 5 }, () => 'fast-0'));
+    expect(store.readOrgSession).not.toHaveBeenCalled();
+    expect(harness.lockAttempts.get(storeLock) ?? 0).toBe(0);
+    expect(authWire.mintTokens).not.toHaveBeenCalled();
+  });
+
+  it('revalidates the stored grant under the store lock when the verified cache expires', async () => {
+    const base = Date.now();
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(base);
+    try {
+      const grant = syntheticId(22);
+      const org = syntheticId(23);
+      const expected = { grantId: grant, subject: accountId };
+      store.readOrgSession.mockResolvedValue(activeRecord(org, refreshTokenFor('X'), grant));
+      authWire.mintTokens.mockImplementation(async (_target, _keys, options) =>
+        mintedResult(grant, options.scopes, 'ttl')
+      );
+
+      await expect(
+        utsOrgAccessToken(
+          production,
+          accountId,
+          org,
+          scopeA,
+          expected,
+          new AbortController().signal
+        )
+      ).resolves.toBe('ttl-0');
+      store.readOrgSession.mockClear();
+      authWire.mintTokens.mockClear();
+      harness.lockAttempts.clear();
+      nowSpy.mockReturnValue(base + 30_000);
+
+      await expect(
+        utsOrgAccessToken(
+          production,
+          accountId,
+          org,
+          scopeA,
+          expected,
+          new AbortController().signal
+        )
+      ).resolves.toBe('ttl-0');
+      // eslint-disable-next-line vitest/prefer-called-once -- the installed linter also requires CalledTimes
+      expect(store.readOrgSession).toHaveBeenCalledTimes(1);
+      expect(harness.lockAttempts.get(storeLock) ?? 0).toBeGreaterThan(0);
+      expect(authWire.mintTokens).not.toHaveBeenCalled();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('drops cached tokens and verified grants when the document visibility changes', async () => {
+    const visibility = new EventTarget();
+    vi.stubGlobal('document', visibility);
+    try {
+      const grant = syntheticId(24);
+      const org = syntheticId(25);
+      const expected = { grantId: grant, subject: accountId };
+      store.readOrgSession.mockResolvedValue(activeRecord(org, refreshTokenFor('Y'), grant));
+      let calls = 0;
+      authWire.mintTokens.mockImplementation(async (_target, _keys, options) => {
+        calls += 1;
+        return mintedResult(grant, options.scopes, `vis${String(calls)}`);
+      });
+
+      await expect(
+        utsOrgAccessToken(
+          production,
+          accountId,
+          org,
+          scopeA,
+          expected,
+          new AbortController().signal
+        )
+      ).resolves.toBe('vis1-0');
+      await expect(
+        utsOrgAccessToken(
+          production,
+          accountId,
+          org,
+          scopeA,
+          expected,
+          new AbortController().signal
+        )
+      ).resolves.toBe('vis1-0');
+      store.readOrgSession.mockClear();
+      harness.lockAttempts.clear();
+      visibility.dispatchEvent(new Event('visibilitychange'));
+
+      await expect(
+        utsOrgAccessToken(
+          production,
+          accountId,
+          org,
+          scopeA,
+          expected,
+          new AbortController().signal
+        )
+      ).resolves.toBe('vis2-0');
+      expect(store.readOrgSession).toHaveBeenCalledWith(env, accountId, org);
+      expect(harness.lockAttempts.get(storeLock) ?? 0).toBeGreaterThan(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('drops cached tokens and verified grants on a cross-document change notification', async () => {
+    const grant = syntheticId(26);
+    const org = syntheticId(27);
+    const expected = { grantId: grant, subject: accountId };
+    store.readOrgSession.mockResolvedValue(activeRecord(org, refreshTokenFor('Z'), grant));
+    let calls = 0;
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) => {
+      calls += 1;
+      return mintedResult(grant, options.scopes, `doc${String(calls)}`);
+    });
+
+    await expect(
+      utsOrgAccessToken(production, accountId, org, scopeA, expected, new AbortController().signal)
+    ).resolves.toBe('doc1-0');
+    const delivered = Promise.withResolvers<void>();
+    const relay = (): void => {
+      delivered.resolve();
+    };
+    orgSessionChanges(env).addEventListener('message', relay, { once: true });
+    const otherDocument = new BroadcastChannel(utsOrgSessionStore(env));
+    try {
+      // eslint-disable-next-line unicorn/require-post-message-target-origin -- a BroadcastChannel has no target origin.
+      otherDocument.postMessage({ accountId, organizationId: org });
+      await delivered.promise;
+    } finally {
+      orgSessionChanges(env).removeEventListener('message', relay);
+      otherDocument.close();
+    }
+    store.readOrgSession.mockClear();
+
+    await expect(
+      utsOrgAccessToken(production, accountId, org, scopeA, expected, new AbortController().signal)
+    ).resolves.toBe('doc2-0');
+    expect(store.readOrgSession).toHaveBeenCalledWith(env, accountId, org);
+  });
+
+  it('coalesces concurrent misses into one deduplicated mint', async () => {
+    const grant = syntheticId(28);
+    const org = syntheticId(29);
+    const expected = { grantId: grant, subject: accountId };
+    store.readOrgSession.mockResolvedValue(activeRecord(org, refreshTokenFor('A'), grant));
+    const requested: ExtensionUtsScope[][] = [];
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) => {
+      requested.push([...options.scopes]);
+      return mintedResult(grant, options.scopes, 'coalesced');
+    });
+
+    const [first, second, third] = await Promise.all([
+      utsOrgAccessToken(production, accountId, org, scopeA, expected, new AbortController().signal),
+      utsOrgAccessToken(production, accountId, org, scopeB, expected, new AbortController().signal),
+      utsOrgAccessToken(production, accountId, org, scopeA, expected, new AbortController().signal),
+    ]);
+
+    expect(first).toBe(third);
+    expect(second).not.toBe(first);
+    expect(requested).toStrictEqual([[scopeA, scopeB]]);
+    expect(store.readOrgSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('awaits an in-flight mint for a late caller requesting the same scope', async () => {
+    const grant = syntheticId(30);
+    const org = syntheticId(31);
+    const expected = { grantId: grant, subject: accountId };
+    store.readOrgSession.mockResolvedValue(activeRecord(org, refreshTokenFor('B'), grant));
+    const release = Promise.withResolvers<MintedTokens>();
+    const started = Promise.withResolvers<void>();
+    const requested: ExtensionUtsScope[][] = [];
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) => {
+      requested.push([...options.scopes]);
+      started.resolve();
+      return release.promise;
+    });
+
+    const firstPromise = utsOrgAccessToken(
+      production,
+      accountId,
+      org,
+      scopeA,
+      expected,
+      new AbortController().signal
+    );
+    await started.promise;
+    const secondPromise = utsOrgAccessToken(
+      production,
+      accountId,
+      org,
+      scopeA,
+      expected,
+      new AbortController().signal
+    );
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if ((harness.lockAttempts.get(storeLock) ?? 0) >= 2) {
+        break;
+      }
+      await Promise.resolve();
+    }
+    expect(requested).toStrictEqual([[scopeA]]);
+    release.resolve(mintedResult(grant, [scopeA], 'joined'));
+    const [first, second] = await Promise.all([firstPromise, secondPromise]);
+
+    expect(first).toBe('joined-0');
+    expect(second).toBe('joined-0');
+    expect(requested).toHaveLength(1);
+  });
+
+  it('splits more than eight missing scopes into bounded mint requests', async () => {
+    const grant = syntheticId(32);
+    const org = syntheticId(33);
+    const expected = { grantId: grant, subject: accountId };
+    store.readOrgSession.mockResolvedValue(activeRecord(org, refreshTokenFor('C'), grant));
+    const requested: ExtensionUtsScope[][] = [];
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) => {
+      requested.push([...options.scopes]);
+      return mintedResult(grant, options.scopes, `chunk${String(requested.length)}`);
+    });
+
+    const tokens = await Promise.all(
+      EXTENSION_UTS_SCOPE_LIST.map(scope =>
+        utsOrgAccessToken(production, accountId, org, scope, expected, new AbortController().signal)
+      )
+    );
+
+    expect(tokens).toHaveLength(EXTENSION_UTS_SCOPE_LIST.length);
+    expect(EXTENSION_UTS_SCOPE_LIST.length).toBeGreaterThan(8);
+    expect(requested.map(scopes => scopes.length)).toStrictEqual([
+      8,
+      EXTENSION_UTS_SCOPE_LIST.length - 8,
+    ]);
+    expect(requested.flat().toSorted()).toStrictEqual([...EXTENSION_UTS_SCOPE_LIST].toSorted());
+  });
+
+  it('rejects an aborted caller without aborting or minting for its sibling', async () => {
+    const grant = syntheticId(34);
+    const org = syntheticId(35);
+    const expected = { grantId: grant, subject: accountId };
+    store.readOrgSession.mockResolvedValue(activeRecord(org, refreshTokenFor('D'), grant));
+    const requested: ExtensionUtsScope[][] = [];
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) => {
+      requested.push([...options.scopes]);
+      return mintedResult(grant, options.scopes, 'sibling');
+    });
+    const aborted = new AbortController();
+
+    const first = utsOrgAccessToken(production, accountId, org, scopeA, expected, aborted.signal);
+    const second = utsOrgAccessToken(
+      production,
+      accountId,
+      org,
+      scopeB,
+      expected,
+      new AbortController().signal
+    );
+    aborted.abort();
+
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(second).resolves.toBe('sibling-0');
+    expect(requested).toStrictEqual([[scopeB]]);
+  });
+
+  it('never merges concurrent requests for different expected grants', async () => {
+    const grant = syntheticId(36);
+    const staleGrant = syntheticId(37);
+    const org = syntheticId(38);
+    const activeExpected = { grantId: grant, subject: accountId };
+    store.readOrgSession.mockResolvedValue(activeRecord(org, refreshTokenFor('E'), grant));
+    const requested: ExtensionUtsScope[][] = [];
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) => {
+      requested.push([...options.scopes]);
+      return mintedResult(grant, options.scopes, 'isolated');
+    });
+
+    const active = utsOrgAccessToken(
+      production,
+      accountId,
+      org,
+      scopeA,
+      activeExpected,
+      new AbortController().signal
+    );
+    const stale = utsOrgAccessToken(
+      production,
+      accountId,
+      org,
+      scopeB,
+      { grantId: staleGrant, subject: accountId },
+      new AbortController().signal
+    );
+
+    await expect(stale).rejects.toMatchObject({ reason: 'expired' });
+    await expect(active).resolves.toBe('isolated-0');
+    expect(requested).toStrictEqual([[scopeA]]);
+  });
+
+  it('releases a failed batch so a later caller can mint again', async () => {
+    const grant = syntheticId(39);
+    const org = syntheticId(40);
+    const expected = { grantId: grant, subject: accountId };
+    store.readOrgSession.mockResolvedValue(activeRecord(org, refreshTokenFor('F'), grant));
+    let calls = 0;
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) => {
+      calls += 1;
+      if (calls === 1) {
+        throw new UtsAuthError('issuer');
+      }
+      return mintedResult(grant, options.scopes, 'retry');
+    });
+
+    const failed = await Promise.allSettled([
+      utsOrgAccessToken(production, accountId, org, scopeA, expected, new AbortController().signal),
+      utsOrgAccessToken(production, accountId, org, scopeB, expected, new AbortController().signal),
+    ]);
+
+    expect(failed).toMatchObject([{ status: 'rejected' }, { status: 'rejected' }]);
+    await expect(
+      utsOrgAccessToken(production, accountId, org, scopeA, expected, new AbortController().signal)
+    ).resolves.toBe('retry-0');
+    expect(calls).toBe(2);
   });
 });
 

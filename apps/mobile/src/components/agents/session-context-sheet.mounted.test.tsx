@@ -765,23 +765,23 @@ describe('SessionContextSheet copy row values', () => {
   );
 });
 
-it('marks a known read-only session on the changes route', async () => {
+it('opens the changes route with only the session id', async () => {
   holder.utsUserId = 'fixture-user';
-  const renderer = await mountSheet({ cloudAgentSessionId: null });
+  const renderer = await mountSheet({
+    cloudAgentSessionId: 'workspace-fixture',
+    organizationId: '00000000-0000-4000-8000-000000000001',
+  });
   pressByTestID(renderer, 'session-context-sheet-view-changes');
   await act(async () => {
     await Promise.resolve();
   });
   expect(routerPush).toHaveBeenCalledWith({
     pathname: '/(app)/session-changes/[session-id]',
-    params: {
-      'session-id': 'ses-123',
-      readOnly: '1',
-    },
+    params: { 'session-id': 'ses-123' },
   });
 });
 
-it('omits the read-only hint while the session row is unresolved', async () => {
+it('omits any route scope while the session row is unresolved', async () => {
   holder.utsUserId = 'fixture-user';
   const renderer = await mountSheet({ cloudAgentSessionId: undefined });
   pressByTestID(renderer, 'session-context-sheet-view-changes');
@@ -790,30 +790,7 @@ it('omits the read-only hint while the session row is unresolved', async () => {
   });
   expect(routerPush).toHaveBeenCalledWith({
     pathname: '/(app)/session-changes/[session-id]',
-    params: {
-      'session-id': 'ses-123',
-    },
-  });
-});
-
-it('opens the release changes route for the sheet session', async () => {
-  holder.utsUserId = 'fixture-user';
-  const organizationId = '00000000-0000-4000-8000-000000000001';
-  const renderer = await mountSheet({
-    cloudAgentSessionId: 'workspace-fixture',
-    organizationId,
-  });
-  pressByTestID(renderer, 'session-context-sheet-view-changes');
-  await act(async () => {
-    await Promise.resolve();
-  });
-  expect(routerPush).toHaveBeenCalledWith({
-    pathname: '/(app)/session-changes/[session-id]',
-    params: {
-      'session-id': 'ses-123',
-      cloudAgentSessionId: 'workspace-fixture',
-      organizationId,
-    },
+    params: { 'session-id': 'ses-123' },
   });
 });
 

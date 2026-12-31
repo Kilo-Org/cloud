@@ -58,20 +58,8 @@ vi.mock('react-i18next', () => ({
 
 type HookResult = ReturnType<typeof useSessionChangesData>;
 
-type InitialScope = {
-  initialCloudAgentSessionId?: string | null;
-  initialOrganizationId?: string;
-  initialReadOnly?: boolean;
-};
-
-function Probe({
-  holder,
-  initialScope,
-}: {
-  holder: { current: HookResult | null };
-  initialScope?: InitialScope;
-}) {
-  holder.current = useSessionChangesData('ses-1', initialScope);
+function Probe({ holder }: { holder: { current: HookResult | null } }) {
+  holder.current = useSessionChangesData('ses-1');
   return null;
 }
 
@@ -107,7 +95,7 @@ describe('useSessionChangesData refresh failure', () => {
     });
   });
 
-  it('starts the worktree read with the initial scope while session metadata is pending', async () => {
+  it('waits for settled metadata before reading the worktree capture', async () => {
     const metadata = Promise.withResolvers<{
       cloud_agent_session_id: string | null;
       organization_id: string | null;
@@ -115,50 +103,31 @@ describe('useSessionChangesData refresh failure', () => {
     }>();
     requests.getWithRuntimeState.mockReturnValue(metadata.promise);
     requests.getWorktreeChanges.mockResolvedValue({ snapshot: { revision: 1 } });
-
-    const initialOrganizationId = '00000000-0000-4000-8000-000000000001';
-    const authoritativeOrganizationId = '00000000-0000-4000-8000-000000000002';
+    const organizationId = '00000000-0000-4000-8000-000000000001';
     const holder: { current: HookResult | null } = { current: null };
-    await renderWithProviders(
-      createElement(Probe, {
-        holder,
-        initialScope: {
-          initialCloudAgentSessionId: 'cloud-initial',
-          initialOrganizationId,
-        },
-      })
-    );
+    await renderWithProviders(createElement(Probe, { holder }));
 
-    // The route already knows the Cloud Agent session, so its capture starts
-    // beside the metadata read instead of waiting behind it.
-    await waitFor(() =>
-      requests.getWorktreeChanges.mock.calls.some(
-        ([args]) =>
-          args.cloudAgentSessionId === 'cloud-initial' &&
-          args.organizationId === initialOrganizationId
-      )
-    );
-    expect(requests.getSession).not.toHaveBeenCalled();
+    await Promise.resolve();
+    expect(requests.getWorktreeChanges).not.toHaveBeenCalled();
+    expect(requests.getSessionDiff).not.toHaveBeenCalled();
 
     metadata.resolve({
       cloud_agent_session_id: 'cloud-resolved',
-      organization_id: authoritativeOrganizationId,
+      organization_id: organizationId,
       runtimeState: null,
     });
-    await waitFor(() => holder.current?.cloudAgentSessionId === 'cloud-resolved');
-
-    expect(holder.current?.organizationId).toBe(authoritativeOrganizationId);
     await waitFor(() =>
       requests.getWorktreeChanges.mock.calls.some(
         ([args]) =>
-          args.cloudAgentSessionId === 'cloud-resolved' &&
-          args.organizationId === authoritativeOrganizationId
+          args.cloudAgentSessionId === 'cloud-resolved' && args.organizationId === organizationId
       )
     );
+    expect(holder.current?.cloudAgentSessionId).toBe('cloud-resolved');
+    expect(holder.current?.organizationId).toBe(organizationId);
     expect(requests.getSession).not.toHaveBeenCalled();
   });
 
-  it('starts the web diff while metadata is pending for a hinted read-only session', async () => {
+  it('waits for settled metadata before reading a session diff', async () => {
     const metadata = Promise.withResolvers<{
       cloud_agent_session_id: string | null;
       organization_id: string | null;
@@ -167,108 +136,21 @@ describe('useSessionChangesData refresh failure', () => {
     requests.getWithRuntimeState.mockReturnValue(metadata.promise);
     requests.getWorktreeChanges.mockResolvedValue({ snapshot: null });
     requests.getSessionDiff.mockResolvedValue({ kind: 'files', files: [] });
-
     const holder: { current: HookResult | null } = { current: null };
-    await renderWithProviders(
-      createElement(Probe, { holder, initialScope: { initialReadOnly: true } })
-    );
-    await waitFor(() => requests.getSessionDiff.mock.calls.length === 1);
-    expect(requests.getSessionDiff).toHaveBeenCalledTimes(1);
-    expect(holder.current?.readOnly).toBe(false);
+    await renderWithProviders(createElement(Probe, { holder }));
 
-    metadata.resolve({
-      cloud_agent_session_id: null,
-      organization_id: null,
-      runtimeState: null,
-    });
-    await waitFor(() => holder.current?.readOnly === true);
-    expect(requests.getSessionDiff).toHaveBeenCalledTimes(1);
-  });
-
-  it('discards a speculated diff when settled metadata has a Cloud Agent', async () => {
-    const metadata = Promise.withResolvers<{
-      cloud_agent_session_id: string | null;
-      organization_id: string | null;
-      runtimeState: null;
-    }>();
-    requests.getWithRuntimeState.mockReturnValue(metadata.promise);
-    requests.getWorktreeChanges.mockResolvedValue({ snapshot: null });
-    requests.getSessionDiff.mockResolvedValue({ kind: 'files', files: [{ file: 'src/a.ts' }] });
-
-    const holder: { current: HookResult | null } = { current: null };
-    await renderWithProviders(
-      createElement(Probe, { holder, initialScope: { initialReadOnly: true } })
-    );
-    await waitFor(() => requests.getSessionDiff.mock.calls.length === 1);
-    expect(requests.getSessionDiff).toHaveBeenCalledTimes(1);
-
-    metadata.resolve({
-      cloud_agent_session_id: 'ca-1',
-      organization_id: null,
-      runtimeState: null,
-    });
-    await waitFor(() => holder.current?.cloudAgentSessionId === 'ca-1');
-    expect(holder.current?.readOnly).toBe(false);
-    expect(holder.current?.legacyFiles).toBeNull();
-    expect(requests.getSessionDiff).toHaveBeenCalledTimes(1);
-  });
-
-  it('cancels the speculative diff when settled metadata has a Cloud Agent', async () => {
-    const metadata = Promise.withResolvers<{
-      cloud_agent_session_id: string | null;
-      organization_id: string | null;
-      runtimeState: null;
-    }>();
-    requests.getWithRuntimeState.mockReturnValue(metadata.promise);
-    requests.getWorktreeChanges.mockResolvedValue({ snapshot: null });
-    const captured: { signal: AbortSignal | undefined } = { signal: undefined };
-    requests.getSessionDiff.mockImplementation((nextSignal?: AbortSignal) => {
-      captured.signal = nextSignal;
-      return new Promise(() => undefined);
-    });
-
-    const holder: { current: HookResult | null } = { current: null };
-    await renderWithProviders(
-      createElement(Probe, { holder, initialScope: { initialReadOnly: true } })
-    );
-    await waitFor(() => requests.getSessionDiff.mock.calls.length === 1);
-    expect(captured.signal?.aborted).toBe(false);
-
-    metadata.resolve({
-      cloud_agent_session_id: 'ca-1',
-      organization_id: null,
-      runtimeState: null,
-    });
-    await waitFor(() => holder.current?.cloudAgentSessionId === 'ca-1');
-    await waitFor(() => captured.signal?.aborted === true);
-    expect(holder.current?.readOnly).toBe(false);
-  });
-
-  it('ignores a read-only hint when an initial Cloud Agent id is present', async () => {
-    const metadata = Promise.withResolvers<{
-      cloud_agent_session_id: string | null;
-      organization_id: string | null;
-      runtimeState: null;
-    }>();
-    requests.getWithRuntimeState.mockReturnValue(metadata.promise);
-    requests.getWorktreeChanges.mockResolvedValue({ snapshot: null });
-    requests.getSessionDiff.mockResolvedValue({ kind: 'files', files: [] });
-
-    const holder: { current: HookResult | null } = { current: null };
-    await renderWithProviders(
-      createElement(Probe, {
-        holder,
-        initialScope: { initialCloudAgentSessionId: 'cloud-initial', initialReadOnly: true },
-      })
-    );
     await Promise.resolve();
     expect(requests.getSessionDiff).not.toHaveBeenCalled();
+    expect(holder.current?.readOnly).toBe(false);
+
     metadata.resolve({
       cloud_agent_session_id: null,
       organization_id: null,
       runtimeState: null,
     });
-    await waitFor(() => holder.current?.cloudAgentSessionId === null);
+    await waitFor(() => requests.getSessionDiff.mock.calls.length === 1);
+    await waitFor(() => holder.current?.readOnly === true);
+    expect(requests.getWorktreeChanges).not.toHaveBeenCalled();
   });
 
   it('retires the banner when the non-refreshed response carries a newer saved snapshot', async () => {

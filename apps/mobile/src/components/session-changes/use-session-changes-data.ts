@@ -4,7 +4,7 @@
 // a render tree.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
@@ -23,46 +23,26 @@ type RefreshFailure = {
   readonly atRevision: number | null;
 };
 
-export function useSessionChangesData(
-  sessionId: string,
-  initialScope?: {
-    readonly initialCloudAgentSessionId?: string | null;
-    readonly initialOrganizationId?: string;
-    readonly initialReadOnly?: boolean;
-  }
-) {
+export function useSessionChangesData(sessionId: string) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const { t } = useTranslation();
   const { utsUserId, signInWithUts } = useAuth();
   const personalDiffAvailable = utsUserId !== undefined;
 
-  const initialCloudAgentSessionId = parseCloudAgentSessionId(
-    initialScope?.initialCloudAgentSessionId
-  );
-  const initialOrganizationId = parseOrganizationScope(initialScope?.initialOrganizationId);
-
   const sessionQuery = useQuery(
     trpc.cliSessionsV2.getWithRuntimeState.queryOptions({ session_id: sessionId })
   );
-  // Route params let the worktree capture start beside the metadata read. Once
-  // the session read settles, its scope is authoritative over the route.
+  // The session metadata read is the only source of the change scope. Nothing
+  // reads the capture or the session diff until it settles.
   const cloudAgentSessionId = sessionQuery.isSuccess
     ? parseCloudAgentSessionId(sessionQuery.data.cloud_agent_session_id)
-    : initialCloudAgentSessionId;
+    : null;
   const organizationId = sessionQuery.isSuccess
     ? parseOrganizationScope(sessionQuery.data.organization_id)
-    : initialOrganizationId;
+    : undefined;
   const readOnly = sessionQuery.isSuccess && cloudAgentSessionId === null;
-  // The route may already know a session has no Cloud Agent (the context sheet
-  // sends that hint). While metadata is still pending, the hint lets the
-  // session diff start beside the metadata read; once metadata settles, it is
-  // authoritative and the hint is ignored.
-  const diffEnabled =
-    readOnly ||
-    (sessionQuery.isPending &&
-      initialScope?.initialReadOnly === true &&
-      initialCloudAgentSessionId === null);
+  const diffEnabled = readOnly;
   const cloudSessionQuery = sessionQuery;
   const cloudSession = sessionQuery.data?.runtimeState ?? undefined;
 
@@ -109,21 +89,6 @@ export function useSessionChangesData(
     enabled: diffEnabled && !personalDiffAvailable,
   });
   const legacyDiffQuery = personalDiffAvailable ? directDiffQuery : webDiffQuery;
-  const legacyDiffQueryKey = personalDiffAvailable
-    ? directDiffOptions.queryKey
-    : webDiffOptions.queryKey;
-
-  // Turning `enabled` off stops future retries but does not abandon a request
-  // already in flight. When settled metadata contradicts the route's read-only
-  // hint, cancel the speculative diff so it stops, including its retry loop.
-  const wasDiffEnabled = useRef(diffEnabled);
-  useEffect(() => {
-    const previouslyEnabled = wasDiffEnabled.current;
-    wasDiffEnabled.current = diffEnabled;
-    if (previouslyEnabled && !diffEnabled) {
-      void queryClient.cancelQueries({ queryKey: legacyDiffQueryKey });
-    }
-  }, [diffEnabled, legacyDiffQueryKey, queryClient]);
 
   const refreshMutation = useMutation({
     mutationFn: () => {

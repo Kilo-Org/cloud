@@ -507,30 +507,10 @@ describe('session changes review verification wiring', () => {
     }
   });
 
-  it('forwards the route cloud scope to the changes hook', () => {
-    const organizationId = '00000000-0000-4000-8000-000000000001';
-    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
-    act(() => {
-      ref.current = TestRenderer.create(
-        createElement(SessionChangesScreen, {
-          sessionId: 'ses-1',
-          cloudAgentSessionId: 'workspace-fixture',
-          organizationId,
-        })
-      );
-    });
-    const renderer = ref.current;
-    if (!renderer) {
-      throw new Error('renderer was not created');
-    }
+  it('passes only the session id to the changes hook', () => {
+    const renderer = renderScreen();
     try {
-      expect(state.dataCalls.at(-1)).toEqual([
-        'ses-1',
-        {
-          initialCloudAgentSessionId: 'workspace-fixture',
-          initialOrganizationId: organizationId,
-        },
-      ]);
+      expect(state.dataCalls.at(-1)).toEqual(['ses-1']);
     } finally {
       renderer.unmount();
     }

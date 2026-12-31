@@ -88,6 +88,56 @@ import Foundation
       _ = try ToolSchema.decodeBounded(from: tooManyChoices, rootName: "tool")
     }
 
+    // The converting traversal visits each node once with its full path name
+    // and linked properties, children before their parent.
+    let wrapJson = #"{"type":"object","description":"top","properties":[{"name":"kind","description":"which","optional":true,"schema":{"type":"string","choices":["a","b"]}},{"name":"items","optional":false,"schema":{"type":"array","minItems":1,"maxItems":3,"items":{"type":"integer"}}}]}"#
+    var visited: [String] = []
+    let tree = try! ToolSchema.decodeBounded(from: wrapJson, rootName: "tool") {
+      (node: ToolSchemaNode<String>) -> String in
+      switch node {
+      case .string(let name, _, let choices):
+        visited.append("string:\(name):\(choices?.joined(separator: ",") ?? "")")
+        return name
+      case .integer(let name):
+        visited.append("integer:\(name)")
+        return name
+      case .number(let name):
+        visited.append("number:\(name)")
+        return name
+      case .boolean(let name):
+        visited.append("boolean:\(name)")
+        return name
+      case .array(let name, let items, let minItems, let maxItems):
+        visited.append("array:\(name):\(minItems ?? -1):\(maxItems ?? -1)")
+        return items
+      case .object(let name, let description, let properties):
+        visited.append("object:\(name):\(description ?? "")")
+        return properties.map { "\($0.name):\($0.schema):\($0.optional)" }.joined(separator: ";")
+      }
+    }
+    precondition(visited == [
+      "string:tool_kind:a,b",
+      "integer:tool_items_item",
+      "array:tool_items:1:3",
+      "object:tool:top",
+    ], "unexpected traversal order: \(visited)")
+    precondition(tree == "kind:tool_kind:true;items:tool_items_item:false")
+
+    // Rejected schemas fail with the schema error and never invoke the transform.
+    var rejectedCalls = 0
+    expectError(.unsupportedSchema, "missing array items") {
+      _ = try ToolSchema.decodeBounded(
+        from: #"{"type":"object","properties":[{"name":"x","optional":false,"schema":{"type":"array"}}]}"#,
+        rootName: "tool"
+      ) { (_: ToolSchemaNode<Void>) -> Void in rejectedCalls += 1 }
+    }
+    expectError(.unsupportedSchema, "unknown type") {
+      _ = try ToolSchema.decodeBounded(from: #"{"type":"null"}"#, rootName: "tool") {
+        (_: ToolSchemaNode<Void>) -> Void in rejectedCalls += 1
+      }
+    }
+    precondition(rejectedCalls == 0, "transform ran for a rejected schema")
+
     print("AppleModelToolSchema: all checks passed")
   }
 }

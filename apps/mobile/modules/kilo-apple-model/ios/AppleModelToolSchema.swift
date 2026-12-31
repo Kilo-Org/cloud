@@ -22,6 +22,22 @@ enum AppleModelToolSchemaLimits {
 // what DynamicGenerationSchema cannot express; remote MCP servers can still
 // supply deeply nested, wide, or oversized schemas, so native enforces hard
 // bounds before decoding and during traversal.
+/// One bounded node of a decoded schema, with any children already traversed
+/// and converted by the caller's `transform`. The path `name` keeps nested
+/// names unique across the tree.
+enum ToolSchemaNode<Value> {
+  case string(name: String, description: String?, choices: [String]?)
+  case integer(name: String)
+  case number(name: String)
+  case boolean(name: String)
+  case array(name: String, items: Value, minItems: Int?, maxItems: Int?)
+  case object(
+    name: String,
+    description: String?,
+    properties: [(name: String, description: String?, optional: Bool, schema: Value)]
+  )
+}
+
 final class ToolSchema: Decodable, Sendable {
   let type: String
   let description: String?
@@ -32,18 +48,43 @@ final class ToolSchema: Decodable, Sendable {
   let properties: [ToolProperty]?
 
   static func decodeBounded(from rawParameters: String, rootName: String) throws -> ToolSchema {
+    let schema = try decodeRaw(from: rawParameters)
+    var visitedNodes = 0
+    try schema.traverseBounded(name: rootName, depth: 0, visitedNodes: &visitedNodes) {
+      (_: ToolSchemaNode<Void>) in ()
+    }
+    return schema
+  }
+
+  /// Decodes once, enforces every bound while walking once, and converts each
+  /// accepted node with `transform` in a single pass.
+  static func decodeBounded<Result>(
+    from rawParameters: String,
+    rootName: String,
+    transform: (ToolSchemaNode<Result>) throws -> Result
+  ) throws -> Result {
+    let schema = try decodeRaw(from: rawParameters)
+    var visitedNodes = 0
+    return try schema.traverseBounded(
+      name: rootName, depth: 0, visitedNodes: &visitedNodes, transform: transform
+    )
+  }
+
+  private static func decodeRaw(from rawParameters: String) throws -> ToolSchema {
     let utf8 = rawParameters.utf8
     guard utf8.count <= AppleModelToolSchemaLimits.maxRawBytes else {
       throw AppleModelToolSchemaError.rawSchemaTooLarge
     }
     try validateJsonNesting(utf8, maxNesting: AppleModelToolSchemaLimits.maxJsonNesting)
-    let schema = try JSONDecoder().decode(ToolSchema.self, from: Data(utf8))
-    var visitedNodes = 0
-    try schema.validate(name: rootName, depth: 0, visitedNodes: &visitedNodes)
-    return schema
+    return try JSONDecoder().decode(ToolSchema.self, from: Data(utf8))
   }
 
-  func validate(name: String, depth: Int, visitedNodes: inout Int) throws {
+  private func traverseBounded<Result>(
+    name: String,
+    depth: Int,
+    visitedNodes: inout Int,
+    transform: (ToolSchemaNode<Result>) throws -> Result
+  ) throws -> Result {
     guard depth <= AppleModelToolSchemaLimits.maxDepth else {
       throw AppleModelToolSchemaError.maxDepthExceeded
     }
@@ -60,26 +101,45 @@ final class ToolSchema: Decodable, Sendable {
       if let choices, choices.count > AppleModelToolSchemaLimits.maxChoices {
         throw AppleModelToolSchemaError.maxChoicesExceeded
       }
-    case "integer", "number", "boolean":
-      break
+      return try transform(.string(name: name, description: description, choices: choices))
+    case "integer":
+      return try transform(.integer(name: name))
+    case "number":
+      return try transform(.number(name: name))
+    case "boolean":
+      return try transform(.boolean(name: name))
     case "array":
       guard let items else { throw AppleModelToolSchemaError.unsupportedSchema }
-      try items.validate(name: name + "_item", depth: depth + 1, visitedNodes: &visitedNodes)
+      let item = try items.traverseBounded(
+        name: name + "_item", depth: depth + 1, visitedNodes: &visitedNodes, transform: transform
+      )
+      return try transform(.array(
+        name: name, items: item, minItems: minItems, maxItems: maxItems
+      ))
     case "object":
+      var converted: [(name: String, description: String?, optional: Bool, schema: Result)] = []
       for property in properties ?? [] {
-        try property.schema.validate(
+        let schema = try property.schema.traverseBounded(
           name: name + "_" + property.name,
           depth: depth + 1,
-          visitedNodes: &visitedNodes
+          visitedNodes: &visitedNodes,
+          transform: transform
         )
+        converted.append((
+          name: property.name, description: property.description,
+          optional: property.optional, schema: schema
+        ))
       }
+      return try transform(.object(
+        name: name, description: description, properties: converted
+      ))
     default:
       throw AppleModelToolSchemaError.unsupportedSchema
     }
   }
 
   /// Guards against deeply nested JSON payloads exhausting stack space inside
-  /// `JSONDecoder` before `ToolSchema.validate` ever runs.
+  /// `JSONDecoder` before `ToolSchema.traverseBounded` ever runs.
   private static func validateJsonNesting(_ utf8: String.UTF8View, maxNesting: Int) throws {
     var depth = 0
     var inString = false

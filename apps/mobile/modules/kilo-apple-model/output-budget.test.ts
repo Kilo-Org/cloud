@@ -147,6 +147,8 @@ it('uses the counted transcript budget for generation and reported truncation', 
 
   const toolsSource = swiftFunctionSource('tools');
   expect(toolsSource).toContain('ToolSchema.decodeBounded');
+  expect(toolsSource).not.toContain('.dynamic(');
+  expect(normalizedModuleSource).not.toContain('"unsupported_schema"');
 
   const toolSchemaSource = readFileSync(
     new URL('ios/AppleModelToolSchema.swift', import.meta.url),

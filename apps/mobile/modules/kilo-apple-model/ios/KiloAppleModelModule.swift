@@ -796,8 +796,38 @@ private actor AppleModelEngine {
   ) -> [HarnessTool] {
     records.compactMap { record in
       do {
-        let schema = try ToolSchema.decodeBounded(from: record.parameters, rootName: record.name)
-        let parameters = try GenerationSchema(root: schema.dynamic(name: record.name), dependencies: [])
+        let root = try ToolSchema.decodeBounded(
+          from: record.parameters, rootName: record.name
+        ) { (node: ToolSchemaNode<DynamicGenerationSchema>) -> DynamicGenerationSchema in
+          switch node {
+          case .string(let name, let description, let choices):
+            if let choices {
+              return DynamicGenerationSchema(name: name, description: description, anyOf: choices)
+            }
+            return DynamicGenerationSchema(type: String.self)
+          case .integer:
+            return DynamicGenerationSchema(type: Int.self)
+          case .number:
+            return DynamicGenerationSchema(type: Double.self)
+          case .boolean:
+            return DynamicGenerationSchema(type: Bool.self)
+          case .array(_, let items, let minItems, let maxItems):
+            return DynamicGenerationSchema(
+              arrayOf: items, minimumElements: minItems, maximumElements: maxItems
+            )
+          case .object(let name, let description, let properties):
+            return DynamicGenerationSchema(
+              name: name, description: description,
+              properties: properties.map { property in
+                DynamicGenerationSchema.Property(
+                  name: property.name, description: property.description,
+                  schema: property.schema, isOptional: property.optional
+                )
+              }
+            )
+          }
+        }
+        let parameters = try GenerationSchema(root: root, dependencies: [])
         return HarnessTool(
           name: record.name, description: record.description, parameters: parameters,
           token: token, engine: engine, session: session
@@ -992,73 +1022,3 @@ private struct HarnessTool: Tool {
   }
 }
 
-private extension ToolSchema {
-  // Object and choice schemas need a name; the path keeps nested names unique.
-  @available(iOS 26.0, *)
-  func dynamic(name: String) throws -> DynamicGenerationSchema {
-    var visitedNodes = 0
-    return try dynamic(name: name, depth: 0, visitedNodes: &visitedNodes)
-  }
-
-  @available(iOS 26.0, *)
-  private func dynamic(
-    name: String,
-    depth: Int,
-    visitedNodes: inout Int
-  ) throws -> DynamicGenerationSchema {
-    guard depth <= AppleModelToolSchemaLimits.maxDepth else {
-      throw AppleModelToolSchemaError.maxDepthExceeded
-    }
-    visitedNodes += 1
-    guard visitedNodes <= AppleModelToolSchemaLimits.maxNodes else {
-      throw AppleModelToolSchemaError.maxNodesExceeded
-    }
-    guard name.utf8.count <= AppleModelToolSchemaLimits.maxNameBytes else {
-      throw AppleModelToolSchemaError.maxNameLengthExceeded
-    }
-
-    switch type {
-    case "string":
-      if let choices {
-        guard choices.count <= AppleModelToolSchemaLimits.maxChoices else {
-          throw AppleModelToolSchemaError.maxChoicesExceeded
-        }
-        return DynamicGenerationSchema(name: name, description: description, anyOf: choices)
-      }
-      return DynamicGenerationSchema(type: String.self)
-    case "integer":
-      return DynamicGenerationSchema(type: Int.self)
-    case "number":
-      return DynamicGenerationSchema(type: Double.self)
-    case "boolean":
-      return DynamicGenerationSchema(type: Bool.self)
-    case "array":
-      guard let items else { throw AppleModelFailure(reason: "unsupported_schema") }
-      return DynamicGenerationSchema(
-        arrayOf: try items.dynamic(
-          name: name + "_item",
-          depth: depth + 1,
-          visitedNodes: &visitedNodes
-        ),
-        minimumElements: minItems, maximumElements: maxItems
-      )
-    case "object":
-      return DynamicGenerationSchema(
-        name: name, description: description,
-        properties: try (properties ?? []).map { property in
-          DynamicGenerationSchema.Property(
-            name: property.name, description: property.description,
-            schema: try property.schema.dynamic(
-              name: name + "_" + property.name,
-              depth: depth + 1,
-              visitedNodes: &visitedNodes
-            ),
-            isOptional: property.optional
-          )
-        }
-      )
-    default:
-      throw AppleModelFailure(reason: "unsupported_schema")
-    }
-  }
-}

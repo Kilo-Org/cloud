@@ -129,6 +129,7 @@ type ObserveDomainBackoffEntry = {
   expiresAt: number;
   failures: number;
   unavailableReported: boolean;
+  timeoutReported: boolean;
 };
 type ObserveDomainWaiter = {
   sessionSso: OrgAuthority | null | undefined;
@@ -155,16 +156,22 @@ function observeDomainBackoffDelayMs(failures: number): number {
   );
 }
 
-function recordObserveDomainFailure(domain: string, now: number): number {
-  const previousFailures = observeDomainBackoff.get(domain)?.failures ?? 0;
-  const failures = previousFailures + 1;
-  setBoundedObserveEntry(observeDomainBackoff, domain, {
+function recordObserveDomainFailure(
+  domain: string,
+  now: number,
+  options: { unavailableReported?: boolean; timeoutReported?: boolean } = {}
+): ObserveDomainBackoffEntry {
+  const previous = observeDomainBackoff.get(domain);
+  const failures = (previous?.failures ?? 0) + 1;
+  const entry: ObserveDomainBackoffEntry = {
     expiresAt: now + observeDomainBackoffDelayMs(failures),
     failures,
-    unavailableReported: false,
-  });
+    unavailableReported: options.unavailableReported ?? false,
+    timeoutReported: options.timeoutReported ?? previous?.timeoutReported ?? false,
+  };
+  setBoundedObserveEntry(observeDomainBackoff, domain, entry);
   observeDomainCache.delete(domain);
-  return failures;
+  return entry;
 }
 
 function setBoundedObserveEntry<V>(map: Map<string, V>, key: string, value: V): void {
@@ -190,16 +197,26 @@ function runObservePersonalDomainSsoCheck(
     proof: PersonalProof;
     meta: PersonalGrantSsoMeta;
   }
-): void {
+): boolean {
+  let reportedUnavailable = false;
   try {
     personalGrantSsoAllows(
       { mode: 'observe', sessionSso: input.sessionSso, domainSso },
       input.proof,
-      input.meta
+      input.meta,
+      {
+        telemetry: event => {
+          if (event.event === 'uts.grant.personal_domain_sso_unavailable') {
+            reportedUnavailable = true;
+          }
+          console.warn(JSON.stringify(event));
+        },
+      }
     );
   } catch {
     // Telemetry probes must never reject.
   }
+  return reportedUnavailable;
 }
 
 function reportObservePersonalDomainSsoTimeout(
@@ -314,9 +331,10 @@ export async function observePersonalDomainSso(
       const raced = await Promise.race([lookup, timedOut.promise]);
       if (raced === OBSERVE_TIMEOUT || didTimeOut) {
         if (ownsInFlight()) {
-          const previousFailures = observeDomainBackoff.get(domain)?.failures ?? 0;
-          recordObserveDomainFailure(domain, Date.now());
-          if (previousFailures === 0) reportObservePersonalDomainSsoTimeout(input, timeoutMs);
+          const previous = observeDomainBackoff.get(domain);
+          const shouldReportTimeout = previous?.timeoutReported !== true;
+          recordObserveDomainFailure(domain, Date.now(), { timeoutReported: true });
+          if (shouldReportTimeout) reportObservePersonalDomainSsoTimeout(input, timeoutMs);
         }
         return;
       }
@@ -327,9 +345,10 @@ export async function observePersonalDomainSso(
       clearTimeout(timer);
     }
 
+    let failureEntry: ObserveDomainBackoffEntry | undefined;
     if (ownsInFlight()) {
       if (domainSso.kind === 'unavailable') {
-        recordObserveDomainFailure(domain, Date.now());
+        failureEntry = recordObserveDomainFailure(domain, Date.now());
       } else {
         setBoundedObserveEntry(observeDomainCache, domain, {
           authority: domainSso,
@@ -337,10 +356,14 @@ export async function observePersonalDomainSso(
         });
         observeDomainBackoff.delete(domain);
       }
-      runObservePersonalDomainSsoCheck(domainSso, input);
+      if (runObservePersonalDomainSsoCheck(domainSso, input) && failureEntry !== undefined) {
+        failureEntry.unavailableReported = true;
+      }
     }
     for (const waiter of entry.waiters) {
-      runObservePersonalDomainSsoCheck(domainSso, waiter);
+      if (runObservePersonalDomainSsoCheck(domainSso, waiter) && failureEntry !== undefined) {
+        failureEntry.unavailableReported = true;
+      }
     }
   } finally {
     if (observeDomainInflight.get(domain)?.token === token) observeDomainInflight.delete(domain);

@@ -1062,8 +1062,8 @@ describe('identityStoreWebSessions mint observe-mode domain SSO deferral', () =>
     await observePersonalDomainSso({ sso }, input);
     await observePersonalDomainSso({ sso }, input);
     expect(sso).toHaveBeenCalledTimes(2);
-    expect(warn).toHaveBeenCalledTimes(4);
-    expect(JSON.parse(String(warn.mock.calls[3]?.[0]))).toMatchObject({
+    expect(warn).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(String(warn.mock.calls[2]?.[0]))).toMatchObject({
       event: 'uts.grant.personal_domain_sso_unavailable',
     });
 
@@ -1071,7 +1071,43 @@ describe('identityStoreWebSessions mint observe-mode domain SSO deferral', () =>
     response = ssoAuthority();
     await observePersonalDomainSso({ sso }, input);
     expect(sso).toHaveBeenCalledTimes(3);
-    expect(warn).toHaveBeenCalledTimes(4);
+    expect(warn).toHaveBeenCalledTimes(3);
+  });
+
+  it('reports a timeout that follows an unavailable failure in the same streak', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let now = 5_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const timeout = new Error('authority timed out');
+    timeout.name = 'TimeoutError';
+    let response: UtsSsoResolveResponse | Error = { outcome: 'retry' };
+    const sso = vi.fn(async () => {
+      if (response instanceof Error) throw response;
+      return response;
+    });
+    const input = {
+      primaryEmail: 'alice@target.example',
+      sessionSso: null,
+      proof: { connection: null, organization: null },
+      meta: { flow: 'browser_token' as const, clientKind: 'first_party' as const },
+      timeoutMs: 10,
+    };
+
+    await observePersonalDomainSso({ sso }, input);
+    await observePersonalDomainSso({ sso }, input);
+    expect(sso).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls.map(call => JSON.parse(String(call[0])).event)).toEqual([
+      'uts.grant.personal_domain_sso_unavailable',
+    ]);
+
+    now += OBSERVE_PERSONAL_DOMAIN_SSO_FAILURE_BACKOFF_MS;
+    response = timeout;
+    await observePersonalDomainSso({ sso }, input);
+    expect(sso).toHaveBeenCalledTimes(2);
+    expect(warn.mock.calls.map(call => JSON.parse(String(call[0])).event)).toEqual([
+      'uts.grant.personal_domain_sso_unavailable',
+      'uts.grant.personal_domain_sso_timeout',
+    ]);
   });
 
   it('deduplicates unavailable warnings, backs off exponentially, and resets on observe success', async () => {

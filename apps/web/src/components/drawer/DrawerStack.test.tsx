@@ -8,7 +8,9 @@ import {
   it,
   jest,
 } from '@jest/globals';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { join } from 'node:path';
 import React, { act, createElement, useEffect } from 'react';
 import type { createRoot as createReactRoot, Root } from 'react-dom/client';
 import type * as DrawerStackModule from './DrawerStack';
@@ -22,6 +24,17 @@ import type {
 // Jest compiles JSX with the classic runtime, so component modules loaded after this point need
 // a global React binding even though Next.js compiles them with the automatic runtime.
 globalThis.React = React;
+
+describe('motion dependency', () => {
+  it('resolves the motion version pinned in package.json', () => {
+    const manifest = JSON.parse(readFileSync(join(__dirname, '../../../package.json'), 'utf8')) as {
+      dependencies: Record<string, string>;
+    };
+    const installed = createRequire(__filename)('motion/package.json') as { version: string };
+    expect(manifest.dependencies.motion).toBe('15.0.2');
+    expect(installed.version).toBe(manifest.dependencies.motion);
+  });
+});
 
 jest.mock('motion/react', () => {
   const ReactModule = jest.requireActual<typeof React>('react');

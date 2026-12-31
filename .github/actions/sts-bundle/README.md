@@ -34,10 +34,10 @@ These callers are outside this repository:
   The cron secret reads from `/shared`: the dashboard's Vercel project
   (`community-contributions-dashboard`) reads the same value, so there is no `/ci` copy.
 - `Kilo-Org/bouncer/.github/workflows/deploy.yml` must run directly on protected `main`.
-  The scheduled `bouncer-plan` job can read only the health query token from
-  `/ci/ci-deploy-bouncer-plan`. The scheduled `bouncer-alarm` job can read only the alert
-  webhook from `/shared`. The `production` jobs use `/ci/ci-deploy-bouncer` for health
-  queries and `/shared` for alerts. During the transition only `production` also accepts `push`.
+  The scheduled `bouncer-plan` job reads the health query token from `/shared`. The scheduled
+  `bouncer-alarm` job reads only the alert webhook from `/shared`. The `production` jobs read both
+  the health query token and the alert webhook from `/shared`. During the transition only
+  `production` also accepts `push`.
 - `Kilo-Org/infra/.github/workflows/infra-apply.yml` (`import` job) and
   `Kilo-Org/infra/.github/workflows/infra-drift.yml` (`private` and `notify` jobs) pin this action
   from `Kilo-Org/cloud` at a `main` SHA. Each root step requests only the key of that root:

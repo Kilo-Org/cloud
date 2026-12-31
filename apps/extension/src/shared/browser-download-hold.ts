@@ -1322,6 +1322,8 @@ export const createDownloadHold = ({
       /** When this call's decided set last grew: the gesture's next item restarts the quiet window. */
       let decidedAt: number | undefined = 0;
       let decidedSeen = '';
+      /** The next wait before re-checking a still-pending Document, doubled up to the bounded cap; 0 starts fresh. */
+      let pendingPollMs = 0;
 
       for (;;) {
         let stateCount = 0;
@@ -1368,6 +1370,10 @@ export const createDownloadHold = ({
           }
         }
 
+        if (sign !== 'pending') {
+          pendingPollMs = 0;
+        }
+
         if (at >= until) {
           // A decision this call owns is its answer; an item of its own it could not decide, or a file the browser
           // Announced and never created, may exist; nothing at all is a call that started no download.
@@ -1392,8 +1398,12 @@ export const createDownloadHold = ({
           if (graceUntil > at) {
             delay = Math.min(delay, graceUntil - at);
           } else if (sign === 'pending') {
-            // An external Document is still answering: re-check its sign on a bounded cadence until the deadline.
-            delay = Math.min(delay, timingOf('holdPollMs', HOLD_POLL_MS));
+            // An external Document is still answering: re-check its sign with bounded backoff until it resolves or the
+            // deadline arrives, so a long-pending Document does not rescan downloads and network buffers every poll.
+            const base = timingOf('holdPollMs', HOLD_POLL_MS);
+            const wait = pendingPollMs === 0 ? base : pendingPollMs;
+            pendingPollMs = Math.min(base * 4, wait * 2);
+            delay = Math.min(delay, wait);
           }
         }
 

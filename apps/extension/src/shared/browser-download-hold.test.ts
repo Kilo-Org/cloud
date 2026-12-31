@@ -15,6 +15,7 @@ import type {
   ApprovalNeed,
   DownloadHold,
   DownloadHoldItem,
+  DownloadHoldTimings,
   DownloadSettle,
   DownloadSign,
   DownloadStep,
@@ -302,7 +303,7 @@ const armedNeed = (overrides: {
 });
 
 /** A hold over the fake, with the reports it queued in the order it queued them. */
-const makeHold = (downloads: FakeDownloads) => {
+const makeHold = (downloads: FakeDownloads, timings?: () => DownloadHoldTimings) => {
   const reports: string[] = [];
   const hold = createDownloadHold({
     cancel: downloads.api.cancel,
@@ -310,6 +311,7 @@ const makeHold = (downloads: FakeDownloads) => {
       reports.push(`${report.kept ? 'may-have-saved' : 'stopped'}:${report.filename}`);
     },
     search: async itemId => downloads.api.search({ id: itemId }),
+    timings,
   });
 
   return { hold, reports };
@@ -2060,6 +2062,77 @@ describe('a sign-gated settle', () => {
 
     sign = 'none';
     await vi.advanceTimersByTimeAsync(60);
+    await consuming;
+
+    expect(outcome).toBe('no_sign');
+  });
+
+  it('bounds repeated sign checks for a long-pending Document and settles promptly once it resolves', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+    let sign: DownloadSign = 'pending';
+    let signCalls = 0;
+
+    hold.tab(agentTab());
+
+    const settled = hold.settle('session-1', {
+      graceMs: 10,
+      sign: () => {
+        signCalls += 1;
+
+        return sign;
+      },
+      since: Date.now(),
+      timeoutMs: 1000,
+    });
+    let outcome: DownloadSettle | 'pending' = 'pending';
+    const consuming = (async (): Promise<void> => {
+      outcome = await settled;
+    })();
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(outcome).toBe('pending');
+    // Constant holdPollMs polling would scan roughly once per millisecond; the bounded backoff stays far below that.
+    expect(signCalls).toBeLessThanOrEqual(25);
+
+    sign = 'none';
+    // Resolution is detected within four times the default holdPollMs.
+    await vi.advanceTimersByTimeAsync(40);
+    await consuming;
+
+    expect(outcome).toBe('no_sign');
+  });
+
+  it('honors holdPollMs overrides for the pending-document backoff', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads, () => ({ holdPollMs: 4 }));
+    let sign: DownloadSign = 'pending';
+    let signCalls = 0;
+
+    hold.tab(agentTab());
+
+    const settled = hold.settle('session-1', {
+      graceMs: 0,
+      sign: () => {
+        signCalls += 1;
+
+        return sign;
+      },
+      since: Date.now(),
+      timeoutMs: 500,
+    });
+    let outcome: DownloadSettle | 'pending' = 'pending';
+    const consuming = (async (): Promise<void> => {
+      outcome = await settled;
+    })();
+
+    await vi.advanceTimersByTimeAsync(200);
+    expect(outcome).toBe('pending');
+    // Four times the 4 ms override caps the wait well below constant 4 ms polling.
+    expect(signCalls).toBeLessThanOrEqual(20);
+
+    sign = 'none';
+    await vi.advanceTimersByTimeAsync(16);
     await consuming;
 
     expect(outcome).toBe('no_sign');

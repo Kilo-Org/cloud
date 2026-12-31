@@ -101,6 +101,7 @@ import { ConversationList } from './conversation-list';
 import { ConversationTabs } from './conversation-tabs';
 import { MessageComposer } from './message-composer';
 import { useGatewayModels } from './use-gateway-models';
+import { accountScopeGeneration } from '@/src/shared/account-scope';
 import { loadRemoteMcpStoreSnapshot } from '@/src/shared/remote-mcp-storage';
 import { buildRemoteMcpToolDefinitions } from '@/src/shared/remote-mcp-tools';
 import { refreshRemoteMcpServersOnMount } from './remote-mcp-client';
@@ -755,10 +756,11 @@ export const AgentChatPanel = ({
     }
     let cancelled = false;
     const abort = new AbortController();
+    const generation = accountScopeGeneration();
 
     void (async (): Promise<void> => {
       const snapshot = await loadRemoteMcpStoreSnapshot(storage).catch(() => null);
-      if (cancelled || snapshot === null) {
+      if (cancelled || snapshot === null || accountScopeGeneration() !== generation) {
         return;
       }
       const loaded = snapshot.store;
@@ -771,7 +773,7 @@ export const AgentChatPanel = ({
       const nextServers = await refreshRemoteMcpServersOnMount({
         fetch: globalThis.fetch,
         onProgress: update => {
-          if (cancelled) {
+          if (cancelled || accountScopeGeneration() !== generation) {
             return;
           }
           store.set(remoteMcpStoreAtom, update(store.get(remoteMcpStoreAtom)));
@@ -780,7 +782,7 @@ export const AgentChatPanel = ({
         signal: abort.signal,
         storageArea: storage,
       });
-      if (cancelled) {
+      if (cancelled || accountScopeGeneration() !== generation) {
         return;
       }
       remoteMcpRefreshedRef.current = true;
@@ -788,7 +790,7 @@ export const AgentChatPanel = ({
         return;
       }
       const refreshed = await loadRemoteMcpStoreSnapshot(storage).catch(() => null);
-      if (cancelled) {
+      if (cancelled || accountScopeGeneration() !== generation) {
         return;
       }
       if (refreshed === null) {

@@ -55,7 +55,7 @@ import {
 import { checkUtsSession, signInUts, signOutUts } from '@/src/shared/uts-session';
 import type { UtsSessionStatus } from '@/src/shared/uts-session';
 import type { UtsTarget } from '@/src/shared/uts-target';
-import { clearAccountScopedState } from './account-state';
+import { clearAccountScopedMemory, clearAccountScopedState } from './account-state';
 import { clearPerConversationAtoms } from './agent-chat-atoms';
 import { Shell, ShellHeader, SignedOutHeaderActions } from './auth-shell';
 import { SignedInView } from './auth-views';
@@ -751,9 +751,17 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
           }
           const sameAsPanel = previousGrant?.grantId === grant.grantId;
           if (!sameAsPanel) {
-            // Another side panel may already have cleaned storage and claimed this grant.
-            // No cleanup barrier runs here, so reset shared in-memory account state first.
-            clearPerConversationAtoms();
+            if (previousGrant === null) {
+              // Initial admission migrates storage later; only drop shared per-conversation state.
+              clearPerConversationAtoms();
+            } else {
+              // Another side panel may already have cleaned storage and claimed this grant.
+              // No cleanup barrier runs here: unmount the old grant's consumers and advance the
+              // scope before resetting memory, so old-account work in flight cannot repopulate it.
+              update({ kind: 'checking' });
+              setAccountScope(null);
+              await clearAccountScopedMemory(queryClient);
+            }
           }
           if (sameAsPanel) {
             if (pending !== null) {

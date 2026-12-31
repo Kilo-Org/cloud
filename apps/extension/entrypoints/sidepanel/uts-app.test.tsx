@@ -6,8 +6,13 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { getDefaultStore } from 'jotai';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACCOUNT_MIGRATION_KEY } from '@/src/shared/account-lifecycle';
+import { accountScope } from '@/src/shared/account-scope';
 import { UTS_TARGETS } from '@/src/shared/uts-target';
-import { remoteMcpHydratedAtom, remoteMcpStoreAtom } from './agent-chat-atoms';
+import {
+  clearPerConversationAtoms,
+  remoteMcpHydratedAtom,
+  remoteMcpStoreAtom,
+} from './agent-chat-atoms';
 import { UtsApp } from './uts-app';
 
 const SUBJECT = 'subject-1';
@@ -23,6 +28,7 @@ const signedIn = (grantId: string, email = 'synthetic@example.test', recheckInMs
 
 const state = vi.hoisted(() => ({
   channel: undefined as EventTarget | undefined,
+  clearAccountScopedMemory: vi.fn<(queryClient?: unknown) => Promise<void>>(),
   clearAccountScopedState:
     vi.fn<(queryClient?: unknown, subject?: string | null) => Promise<void>>(),
   corrupt: false,
@@ -92,6 +98,7 @@ vi.mock('#imports', () => ({
 }));
 
 vi.mock('./account-state', () => ({
+  clearAccountScopedMemory: (queryClient: unknown) => state.clearAccountScopedMemory(queryClient),
   clearAccountScopedState: (queryClient: unknown, subject: string | null) =>
     state.clearAccountScopedState(queryClient, subject),
 }));
@@ -197,6 +204,10 @@ beforeEach(() => {
   state.heldLocks = new Set();
   state.lockNames = [];
   state.ops = [];
+  state.clearAccountScopedMemory.mockReset();
+  state.clearAccountScopedMemory.mockImplementation(async () => {
+    clearPerConversationAtoms();
+  });
   state.clearAccountScopedState.mockReset();
   state.clearAccountScopedState.mockResolvedValue();
   state.migrate.mockReset();
@@ -361,8 +372,39 @@ describe('UTS panel account lifecycle', () => {
 
     expect(await screen.findByText('signed in as other@example.test')).toBeTruthy();
     expect(state.clearAccountScopedState).not.toHaveBeenCalled();
+    expect(state.clearAccountScopedMemory).toHaveBeenCalled();
     expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [] });
     expect(store.get(remoteMcpHydratedAtom)).toBe(false);
+  });
+
+  it('unmounts the old panel and advances the account scope before resetting memory on a barrierless switch', async () => {
+    const resetStarted = Promise.withResolvers<void>();
+    const releaseReset = Promise.withResolvers<void>();
+    let scopeDuringReset: string | null | undefined;
+    renderApp();
+    await screen.findByText('signed in as synthetic@example.test');
+    state.clearAccountScopedMemory.mockImplementation(async () => {
+      scopeDuringReset = accountScope();
+      resetStarted.resolve();
+      await releaseReset.promise;
+      clearPerConversationAtoms();
+    });
+    state.nextChecks = [signedIn(GRANT_2, 'other@example.test')];
+    state.stored = activeRecord(GRANT_2);
+    state.storageValues.set(
+      'local:kiloAccountOwner',
+      JSON.stringify({ grantId: GRANT_2, subject: SUBJECT })
+    );
+
+    state.channel?.dispatchEvent(new Event('message'));
+    await resetStarted.promise;
+
+    expect(scopeDuringReset).toBeNull();
+    await waitFor(() => {
+      expect(screen.queryByText('signed in as synthetic@example.test')).toBeNull();
+    });
+    releaseReset.resolve();
+    expect(await screen.findByText('signed in as other@example.test')).toBeTruthy();
   });
 
   it('unmounts the old panel before cleanup and mounts the new grant only afterwards', async () => {

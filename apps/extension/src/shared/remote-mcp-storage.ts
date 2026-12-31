@@ -129,6 +129,8 @@ const legacyServerSchema = z
 const storeSchema = z.object({ servers: z.array(z.unknown()) }).strip();
 const toolsStoreSchema = z.object({ tools: z.record(z.string(), z.unknown()) }).strip();
 const storeRevisionSchema = z.string().min(1);
+/* Sentinel written before any payload key so other documents can detect a write in progress. */
+const STORE_WRITE_IN_PROGRESS = 'in-progress';
 
 const storeUpdateChain = createSerialAsyncChain();
 let storeMutationVersion = 0;
@@ -597,6 +599,21 @@ const readStoreRevision = (value: unknown): string | undefined => {
   const parsed = storeRevisionSchema.safeParse(value);
   return parsed.success ? parsed.data : undefined;
 };
+const isStoreWriteInProgress = (revision: string | undefined): boolean =>
+  revision === STORE_WRITE_IN_PROGRESS;
+const finalizeStoreWrite = async (
+  storageArea: RemoteMcpStorageArea,
+  revisionKey: `local:${string}`
+): Promise<void> => {
+  await storageArea.setItem(revisionKey, createStoreRevision());
+};
+/* Best effort after a rollback: a lingering sentinel makes readers reject rather than trust torn data. */
+const clearStoreWriteInProgress = async (
+  storageArea: RemoteMcpStorageArea,
+  revisionKey: `local:${string}`
+): Promise<void> => {
+  await finalizeStoreWrite(storageArea, revisionKey).catch(() => {});
+};
 
 const loadStoredPair = async (
   storageArea: RemoteMcpStorageArea,
@@ -653,7 +670,9 @@ export const loadRemoteMcpStoreRevision = (
       return;
     }
     const revision = readStoreRevision(await storageArea.getItem(revisionKey));
-    return accountScopeGeneration() === generation ? revision : undefined;
+    return accountScopeGeneration() === generation && !isStoreWriteInProgress(revision)
+      ? revision
+      : undefined;
   });
 };
 
@@ -668,14 +687,16 @@ export const loadRemoteMcpStoreSnapshot = (
     if (accountScopeGeneration() !== generation) {
       return { revision: undefined, store: { servers: [] } };
     }
-    let last: RemoteMcpStoreSnapshot = { revision: undefined, store: { servers: [] } };
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      // The revision is written last.
-      // Equal revision reads around the payload prove one completed persisted snapshot.
+      // Writers stamp an in-progress sentinel before touching payload keys and a final revision
+      // after, so equal non-sentinel revision reads around the payload prove one complete snapshot.
       // eslint-disable-next-line no-await-in-loop -- a concurrent writer retries the snapshot
       const before = readStoreRevision(await storageArea.getItem(revisionKey));
       if (accountScopeGeneration() !== generation) {
         return { revision: undefined, store: { servers: [] } };
+      }
+      if (isStoreWriteInProgress(before)) {
+        continue;
       }
       // eslint-disable-next-line no-await-in-loop -- a concurrent writer retries the snapshot
       const { store } = await loadStoredPair(storageArea, serverKey, toolsKey);
@@ -687,14 +708,15 @@ export const loadRemoteMcpStoreSnapshot = (
       if (accountScopeGeneration() !== generation) {
         return { revision: undefined, store: { servers: [] } };
       }
-      last = { revision: after, store };
+      if (isStoreWriteInProgress(after)) {
+        continue;
+      }
       if (before === after) {
-        return last;
+        return { revision: after, store };
       }
     }
-    // Leave the revision unset when a writer kept changing the store.
-    // Callers then revalidate instead of pinning a torn snapshot.
-    return { revision: undefined, store: last.store };
+    // Never hand callers a torn payload/revision pair after contention: they install the result directly.
+    throw new Error('Remote MCP store changed while loading.');
   });
 };
 
@@ -815,28 +837,41 @@ export const updateRemoteMcpStore = <Result>(
       }
       const shouldWriteTools =
         isMissingStorageValue(toolsValue) || !cachedToolsEqual(store, normalizedNext);
+      await storageArea.setItem(revisionKey, STORE_WRITE_IN_PROGRESS);
+      if (accountScopeGeneration() !== generation) {
+        await clearStoreWriteInProgress(storageArea, revisionKey);
+        return { status: 'superseded' };
+      }
       if (shouldWriteTools) {
-        await storageArea.setItem(toolsKey, toToolsStore(normalizedNext));
-        if (accountScopeGeneration() !== generation) {
-          await restoreToolsEntry(storageArea, toolsKey, toolsValue).catch(() => {});
-          return { status: 'superseded' };
-        }
         try {
+          await storageArea.setItem(toolsKey, toToolsStore(normalizedNext));
+          if (accountScopeGeneration() !== generation) {
+            await restoreToolsEntry(storageArea, toolsKey, toolsValue).catch(() => {});
+            await clearStoreWriteInProgress(storageArea, revisionKey);
+            return { status: 'superseded' };
+          }
           await storageArea.setItem(serverKey, toStoredServerStore(normalizedNext));
         } catch (error) {
           await restoreToolsEntry(storageArea, toolsKey, toolsValue).catch(() => {});
+          await clearStoreWriteInProgress(storageArea, revisionKey);
           throw error;
         }
       } else {
-        await storageArea.setItem(serverKey, toStoredServerStore(normalizedNext));
+        try {
+          await storageArea.setItem(serverKey, toStoredServerStore(normalizedNext));
+        } catch (error) {
+          await clearStoreWriteInProgress(storageArea, revisionKey);
+          throw error;
+        }
       }
       try {
-        await storageArea.setItem(revisionKey, createStoreRevision());
+        await finalizeStoreWrite(storageArea, revisionKey);
       } catch (error) {
         await restoreStoredValue(storageArea, serverKey, serverValue).catch(() => {});
         if (shouldWriteTools) {
           await restoreToolsEntry(storageArea, toolsKey, toolsValue).catch(() => {});
         }
+        await clearStoreWriteInProgress(storageArea, revisionKey);
         throw error;
       }
       storeMutationVersion += 1;
@@ -892,6 +927,7 @@ export const updateRemoteMcpOAuthState = (
       : { ...current, auth };
     const servers = store.servers.map(server => (server === current ? updatedServer : server));
     let restoreTools: (() => Promise<void>) | null = null;
+    let nextToolsToWrite: Record<string, unknown> | null = null;
     if (changedFromOtherAuth) {
       const rawTools = await storageArea.getItem(toolsKey);
       if (accountScopeGeneration() !== generation) {
@@ -904,25 +940,33 @@ export const updateRemoteMcpOAuthState = (
           delete nextTools[serverId];
           const previousToolsValue = rawTools;
           restoreTools = () => restoreToolsEntry(storageArea, toolsKey, previousToolsValue);
-          await storageArea.setItem(toolsKey, { tools: nextTools });
-          if (accountScopeGeneration() !== generation) {
-            await restoreTools().catch(() => {});
-            return { status: 'superseded' };
-          }
+          nextToolsToWrite = nextTools;
         }
       }
     }
     if (accountScopeGeneration() !== generation) {
-      if (restoreTools !== null) {
-        await restoreTools().catch(() => {});
-      }
+      return { status: 'superseded' };
+    }
+    await storageArea.setItem(revisionKey, STORE_WRITE_IN_PROGRESS);
+    if (accountScopeGeneration() !== generation) {
+      await clearStoreWriteInProgress(storageArea, revisionKey);
       return { status: 'superseded' };
     }
     let wroteServer = false;
     try {
+      if (nextToolsToWrite !== null) {
+        await storageArea.setItem(toolsKey, { tools: nextToolsToWrite });
+        if (accountScopeGeneration() !== generation) {
+          if (restoreTools !== null) {
+            await restoreTools().catch(() => {});
+          }
+          await clearStoreWriteInProgress(storageArea, revisionKey);
+          return { status: 'superseded' };
+        }
+      }
       await storageArea.setItem(key, { servers });
       wroteServer = true;
-      await storageArea.setItem(revisionKey, createStoreRevision());
+      await finalizeStoreWrite(storageArea, revisionKey);
     } catch (error) {
       if (wroteServer) {
         await restoreStoredValue(storageArea, key, raw).catch(() => {});
@@ -930,6 +974,7 @@ export const updateRemoteMcpOAuthState = (
       if (restoreTools !== null) {
         await restoreTools().catch(() => {});
       }
+      await clearStoreWriteInProgress(storageArea, revisionKey);
       throw error;
     }
     storeMutationVersion += 1;
@@ -986,15 +1031,21 @@ export const updateRemoteMcpServerStatus = (
       ...(cachedTools === undefined ? {} : { cachedTools }),
     };
     const servers = store.servers.map(server => (server === current ? updatedServer : server));
+    await storageArea.setItem(revisionKey, STORE_WRITE_IN_PROGRESS);
+    if (accountScopeGeneration() !== generation) {
+      await clearStoreWriteInProgress(storageArea, revisionKey);
+      return { status: 'superseded' };
+    }
     let wroteServer = false;
     try {
       await storageArea.setItem(key, { servers });
       wroteServer = true;
-      await storageArea.setItem(revisionKey, createStoreRevision());
+      await finalizeStoreWrite(storageArea, revisionKey);
     } catch (error) {
       if (wroteServer) {
         await restoreStoredValue(storageArea, key, raw).catch(() => {});
       }
+      await clearStoreWriteInProgress(storageArea, revisionKey);
       throw error;
     }
     storeMutationVersion += 1;

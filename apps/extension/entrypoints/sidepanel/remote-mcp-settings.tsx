@@ -4,6 +4,7 @@ import { useAtom, useStore } from 'jotai';
 import { ChevronDown, ChevronRight, KeyRound, Plus, RefreshCw, Server, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { JSX } from 'react';
+import { accountScopeGeneration } from '@/src/shared/account-scope';
 import type { RemoteMcpServer, RemoteMcpStore } from '../../src/shared/remote-mcp';
 import {
   loadRemoteMcpStoreRevision,
@@ -481,6 +482,7 @@ export const RemoteMcpSettings = (): JSX.Element => {
 
   useEffect(() => {
     let cancelled = false;
+    const generation = accountScopeGeneration();
     void (async () => {
       try {
         if (jotaiStore.get(remoteMcpHydratedAtom)) {
@@ -488,6 +490,7 @@ export const RemoteMcpSettings = (): JSX.Element => {
           const currentRevision = await loadRemoteMcpStoreRevision(storage);
           if (
             cancelled ||
+            accountScopeGeneration() !== generation ||
             (currentRevision !== undefined &&
               currentRevision === jotaiStore.get(remoteMcpStoreRevisionAtom))
           ) {
@@ -495,7 +498,7 @@ export const RemoteMcpSettings = (): JSX.Element => {
           }
         }
         const snapshot = await loadRemoteMcpStoreSnapshot(storage);
-        if (cancelled) {
+        if (cancelled || accountScopeGeneration() !== generation) {
           return;
         }
         setStore(snapshot.store);

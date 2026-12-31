@@ -20,7 +20,7 @@ import {
   getOrganizationsQueryKey,
   getTabListQueryKey,
 } from '@/src/shared/side-panel-query-options';
-import { clearAccountScopedState } from './account-state';
+import { clearAccountScopedMemory, clearAccountScopedState } from './account-state';
 import {
   clearAgentConversationCache,
   toAgentConversationItemList,
@@ -219,6 +219,24 @@ describe('account scoped state cleanup', () => {
     expect(queryClient.getQueryData(getOrganizationsQueryKey('token-a'))).toBeUndefined();
     expect(queryClient.getQueryData(['side-panel', 'agent-conversations'])).toBeUndefined();
     expect(queryClient.getQueryData(getTabListQueryKey())).toStrictEqual([{ id: 1 }]);
+  });
+
+  it('clears account-scoped in-memory state without sweeping storage', async () => {
+    harness.localStore.set('local:kiloAgentConversations', { conversations: ['prior-account'] });
+    const { approval, queryClient } = await populateAccountScopedState();
+    const store = getDefaultStore();
+
+    await clearAccountScopedMemory(queryClient);
+
+    expect(store.get(pendingLifecycleAtom)).toStrictEqual({ phase: 'idle' });
+    expect(store.get(pendingApprovalAtom)).toBeUndefined();
+    expect(store.get(pendingLockAtom)).toBe(false);
+    await expect(approval).resolves.toStrictEqual({ status: 'aborted' });
+    expect(store.get(workflowRunRequestAtom)).toBeUndefined();
+    expect(getToolImage('part-1')).toBeUndefined();
+    expect(queryClient.getQueryData(['side-panel', 'agent-conversations'])).toBeUndefined();
+    expect(queryClient.getQueryData(getTabListQueryKey())).toStrictEqual([{ id: 1 }]);
+    expect(harness.localStore.has('local:kiloAgentConversations')).toBe(true);
   });
 
   it('clears cached agent conversation items', async () => {

@@ -14,6 +14,24 @@ import { clearRemoteMcpSessionPool } from './remote-mcp-client';
 import { workflowRunRequestAtom } from './workflow-settings-state';
 
 /*
+ * Drop every in-memory store that belongs to the signed-in account without
+ * touching storage. Account switches whose storage cleanup already ran in
+ * another panel still need this so the previous account's state cannot render
+ * or be read under the new grant.
+ */
+export const clearAccountScopedMemory = async (queryClient: QueryClient): Promise<void> => {
+  await clearPendingApproval();
+  clearRemoteMcpSessionPool();
+  clearPerConversationAtoms();
+  getDefaultStore().set(workflowRunRequestAtom, undefined);
+  clearToolImages();
+  clearAgentConversationCache();
+  invalidateAgentWorkflowsCache();
+  removeAccountScopedSidePanelQueries(queryClient);
+  await clearStoredDrafts();
+};
+
+/*
  * Every store that belongs to the signed-in account: its storage.local keys,
  * per-conversation drafts and usage, the persisted draft mirror, and the cached
  * agents data. Sign-out and session expiry both call this, so a list that grows
@@ -29,13 +47,6 @@ export const clearAccountScopedState = async (
     await clearPendingApproval();
     await clearAccountStorage(storage, subject);
   } finally {
-    clearRemoteMcpSessionPool();
-    clearPerConversationAtoms();
-    getDefaultStore().set(workflowRunRequestAtom, undefined);
-    clearToolImages();
-    clearAgentConversationCache();
-    invalidateAgentWorkflowsCache();
-    removeAccountScopedSidePanelQueries(queryClient);
-    await clearStoredDrafts();
+    await clearAccountScopedMemory(queryClient);
   }
 };

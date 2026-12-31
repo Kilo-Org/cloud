@@ -11,7 +11,7 @@ import {
 
 export { useUserSessionTitlesRevision };
 
-export type TitleOverride = {
+type TitleOverride = {
   title: string;
   serverTitle: string | undefined;
 };

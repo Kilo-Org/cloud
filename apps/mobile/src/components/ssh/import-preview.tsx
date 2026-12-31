@@ -1,29 +1,21 @@
 import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import { type TFunction } from 'i18next';
-import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactElement, useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  type LayoutChangeEvent,
-  type NativeScrollEvent,
-  type NativeSyntheticEvent,
-  useWindowDimensions,
-  View,
-} from 'react-native';
+import { type LayoutChangeEvent, useWindowDimensions, View } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 
 import { clampLiftPad, type LiftFrameMeasurement } from '@/components/agents/owned-keyboard-lift';
-import {
-  useKeyboardMotionHeight,
-  useKeyboardMotionTransition,
-} from '@/components/keyboard-motion-provider';
+import { useKeyboardMotionHeight } from '@/components/keyboard-motion-provider';
 import { ImportPreviewRow } from '@/components/ssh/import-preview-row';
 import { Button } from '@/components/ui/button';
 import { Eyebrow } from '@/components/ui/eyebrow';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
-import { scrollFocusedInputAboveKeyboard } from '@/lib/keyboard-reveal';
+import { type ScrollableTarget } from '@/lib/keyboard-reveal';
 import { SCREEN_GUTTER_DP } from '@/lib/layout';
 import { useDetailScreenBottomPadding, useSideInsetMarginStyle } from '@/lib/screen-insets';
+import { useFocusedInputKeyboardReveal } from '@/lib/use-focused-input-keyboard-reveal';
 import {
   type SshConfigHostDraft,
   type SshConfigPlan,
@@ -47,7 +39,6 @@ const EMPTY_ROWS: readonly PreviewRow[] = [EMPTY_ROW];
 const EMPTY_HOSTS: readonly SshConfigHostDraft[] = [];
 const FRAME_STYLE = { flex: 1 };
 const LIST_STYLE = { flex: 1 };
-const REVEAL_DELAY_MS = 400;
 
 function isHostDraft(row: PreviewRow): row is SshConfigHostDraft {
   return 'alias' in row;
@@ -79,89 +70,47 @@ export function SshConfigImportPreview({
   const { t } = useTranslation();
   const paddingBottom = useDetailScreenBottomPadding();
   const sideInsetMarginStyle = useSideInsetMarginStyle();
-  const listRef = useRef<FlashListRef<PreviewRow>>(null);
   const keyboardHeight = useKeyboardMotionHeight();
   const { height: windowHeight } = useWindowDimensions();
-  const offsetRef = useRef(0);
-  const occlusionRef = useRef(0);
-  const revealTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const lastFrameRef = useRef<{ width: number; height: number } | null>(null);
+  const revealRef = useRef<ScrollableTarget | null>(null);
   const [measuredFrame, setMeasuredFrame] = useState<LiftFrameMeasurement | null>(null);
 
   const keyboardInsetStyle = useAnimatedStyle(() => ({
     paddingBottom: clampLiftPad(Math.max(keyboardHeight.value, 0), measuredFrame, windowHeight),
   }));
 
-  const scheduleReveal = useCallback(() => {
-    clearTimeout(revealTimerRef.current);
-    revealTimerRef.current = setTimeout(() => {
-      revealTimerRef.current = undefined;
-      occlusionRef.current = Math.max(keyboardHeight.value, 0);
-      scrollFocusedInputAboveKeyboard({
-        current:
-          listRef.current === null
-            ? null
-            : {
-                scrollTo: ({ y, animated }) => {
-                  listRef.current?.scrollToOffset({ offset: y, animated: animated ?? true });
-                },
-              },
-        offsetRef,
-        occlusionRef,
-        windowHeight,
-      });
-    }, REVEAL_DELAY_MS);
-  }, [keyboardHeight, windowHeight]);
+  const setListRef = useCallback((node: FlashListRef<PreviewRow> | null) => {
+    revealRef.current =
+      node === null
+        ? null
+        : {
+            scrollTo: ({ y, animated }) => {
+              node.scrollToOffset({ offset: y, animated: animated ?? true });
+            },
+          };
+  }, []);
 
-  // The list's frame reserves the IME itself, so the focused-field reveal runs
-  // only on focus. Re-run it once a settled keyboard transition or rotation has
-  // landed, matching DetailScreenScrollView's frame-inset behavior.
-  const handleKeyboardTransition = useCallback(
-    (settledHeight: number) => {
-      if (settledHeight > 0) {
-        scheduleReveal();
-      } else {
-        clearTimeout(revealTimerRef.current);
-        revealTimerRef.current = undefined;
-      }
-    },
-    [scheduleReveal]
-  );
-  useKeyboardMotionTransition(handleKeyboardTransition);
-  useEffect(
-    () => () => {
-      clearTimeout(revealTimerRef.current);
-      revealTimerRef.current = undefined;
-    },
-    []
-  );
-
-  const handleFrameLayout = useCallback(
+  const handleMeasureFrame = useCallback(
     (event: LayoutChangeEvent) => {
-      const { width, height } = event.nativeEvent.layout;
+      const { height } = event.nativeEvent.layout;
       setMeasuredFrame(previous =>
         previous?.height === height && previous.windowHeight === windowHeight
           ? previous
           : { height, windowHeight }
       );
-      const last = lastFrameRef.current;
-      lastFrameRef.current = { width, height };
-      if (
-        keyboardHeight.value > 0 &&
-        last != null &&
-        (last.width !== width || last.height !== height)
-      ) {
-        // The layout event fires before the list re-lays out its rows at the
-        // new frame; reveal after it lands.
-        scheduleReveal();
-      }
     },
-    [keyboardHeight, scheduleReveal, windowHeight]
+    [windowHeight]
   );
 
-  const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    offsetRef.current = event.nativeEvent.contentOffset.y;
-  }, []);
+  // The list's frame reserves the IME itself, so the focused-field reveal runs
+  // only on focus. Re-run it once a settled keyboard transition or rotation has
+  // landed, matching DetailScreenScrollView's frame-inset behavior.
+  const { handleFrameLayout, handleScroll } = useFocusedInputKeyboardReveal({
+    scrollRef: revealRef,
+    keyboardHeight,
+    windowHeight,
+    onMeasureFrame: handleMeasureFrame,
+  });
 
   const hosts = plan?.hosts ?? EMPTY_HOSTS;
   const rows: readonly PreviewRow[] = hosts.length > 0 ? hosts : EMPTY_ROWS;
@@ -234,7 +183,7 @@ export function SshConfigImportPreview({
       onLayout={handleFrameLayout}
     >
       <FlashList<PreviewRow>
-        ref={listRef}
+        ref={setListRef}
         style={LIST_STYLE}
         contentContainerStyle={contentContainerStyle}
         data={rows}

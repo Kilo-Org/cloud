@@ -3,12 +3,11 @@ import {
   type LayoutChangeEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
-  type ScrollViewInstance,
 } from 'react-native';
 import { type SharedValue } from 'react-native-reanimated';
 
 import { useKeyboardMotionTransition } from '@/components/keyboard-motion-provider';
-import { scrollFocusedInputAboveKeyboard } from '@/lib/keyboard-reveal';
+import { type ScrollableTarget, scrollFocusedInputAboveKeyboard } from '@/lib/keyboard-reveal';
 
 type ScrollEvent = NativeSyntheticEvent<NativeScrollEvent>;
 
@@ -28,7 +27,7 @@ export function useFocusedInputKeyboardReveal({
   onLayout,
   onScroll,
 }: {
-  scrollRef: { current: ScrollViewInstance | null };
+  scrollRef: { current: ScrollableTarget | null };
   keyboardHeight: SharedValue<number>;
   windowHeight: number;
   /**

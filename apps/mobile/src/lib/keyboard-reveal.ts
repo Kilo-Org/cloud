@@ -1,6 +1,6 @@
 import { type MeasureInWindowOnSuccessCallback, TextInput } from 'react-native';
 
-type ScrollableTarget = {
+export type ScrollableTarget = {
   scrollTo: (options: { y: number; animated?: boolean }) => void;
 };
 

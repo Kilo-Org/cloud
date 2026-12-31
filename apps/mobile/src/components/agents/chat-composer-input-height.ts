@@ -69,9 +69,10 @@ export const COMPOSER_INPUT_MAX_HEIGHT = 124;
 /**
  * New-session prompt TextInput geometry, applied through inline styles and
  * shared with the prompt's height, clip-edge, and scroll math so rendered
- * geometry and the height model cannot drift apart. The line height, font size,
- * and vertical inset are unscaled; the component scales them by the live font
- * scale.
+ * geometry and the height model cannot drift apart. The line height and font
+ * size are unscaled constants that the component multiplies by the live font
+ * scale; the vertical inset stays unscaled in the rendered padding and in the
+ * height, clip-edge, and scroll math.
  */
 export const NEW_SESSION_PROMPT_LINE_HEIGHT = 24;
 /** The input's unscaled font size. */

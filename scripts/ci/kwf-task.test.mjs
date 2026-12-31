@@ -1427,6 +1427,24 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     '@kilocode/worker-utils',
     'test:postgres',
   ]);
+  assert.equal(
+    workerUtils.steps.at(-2).env.POSTGRES_URL,
+    'postgresql://postgres:postgres@localhost:5432/postgres'
+  );
+  assert.equal(workerUtils.steps.at(-2).env.NODE_ENV, 'development');
+  assert.equal(
+    workerUtils.steps.at(-1).env.POSTGRES_URL,
+    'postgresql://postgres:postgres@localhost:5432/postgres'
+  );
+  assert.equal(workerUtils.steps.at(-1).env.NODE_ENV, 'test');
+  for (const suite of ['container-usage', 'session-ingest-pg', 'session-ingest-do']) {
+    const resolvedDb = resolveTaskCommand(task({ input: { kind: 'test-scripts-db', suite } }));
+    assert.equal(
+      resolvedDb.steps.at(-1).env.POSTGRES_URL,
+      'postgresql://postgres:postgres@localhost:5432/postgres',
+      `test-scripts-db/${suite} must pass POSTGRES_URL`
+    );
+  }
   const mobileTest = resolveTaskCommand(
     task({ input: { kind: 'mobile-test-shard', shard: 1, total: 16 } })
   );

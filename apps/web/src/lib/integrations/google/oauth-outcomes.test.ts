@@ -57,6 +57,30 @@ describe('google oauth outcomes', () => {
     );
   });
 
+  test('percent-encodes special characters in settings and redirect path builders', () => {
+    const specialValue = 'a/b c?d&e=f';
+
+    expect(buildGoogleOAuthSettingsPath(undefined, 'error', specialValue)).toBe(
+      '/claw/settings?error=a%2Fb%20c%3Fd%26e%3Df'
+    );
+    expect(buildGoogleOAuthSettingsPath('org-1', 'error', specialValue)).toBe(
+      '/organizations/org-1/claw/settings?error=a%2Fb%20c%3Fd%26e%3Df'
+    );
+    expect(
+      buildGoogleOAuthRedirectPath({ owner: { type: 'org', id: 'org-1' } }, 'error', specialValue)
+    ).toBe('/organizations/org-1/claw/settings?error=a%2Fb%20c%3Fd%26e%3Df');
+    expect(
+      buildGoogleOAuthRedirectPath(
+        { owner: { type: 'user', id: 'user-1' }, returnTo: '/claw/new?step=calendar' },
+        'error',
+        specialValue
+      )
+    ).toBe('/claw/new?step=calendar&error=a%2Fb%20c%3Fd%26e%3Df');
+    expect(buildGoogleOAuthRedirectPath({ returnTo: '/claw/new' }, 'error', specialValue)).toBe(
+      '/claw/new?error=a%2Fb%20c%3Fd%26e%3Df'
+    );
+  });
+
   test('defines the complete outcome code union and type guard', () => {
     expect(KNOWN_GOOGLE_OAUTH_ERROR_CODES.has('oauth_error')).toBe(true);
     expect(KNOWN_GOOGLE_OAUTH_ERROR_CODES.has('method_not_allowed')).toBe(true);

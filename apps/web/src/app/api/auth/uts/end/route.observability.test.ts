@@ -267,6 +267,66 @@ test('does not forward raw exception details or crafted error names to error tra
   expect(serialized).not.toContain('canary-extra');
 });
 
+test('reports SQLSTATE codes wrapped in the cause chain without leaking cause details', async () => {
+  const canaryMessage = `canary-driver-${'w'.repeat(32)}`;
+  const driverError = Object.assign(new Error(`driver failure ${canaryMessage}`), {
+    code: '57014',
+    detail: `canary-detail-${canaryMessage}`,
+  });
+  const failure = Object.assign(new Error(`query failed ${canaryMessage}`), {
+    name: 'DrizzleQueryError',
+    cause: driverError,
+    cookie: sessionCookie,
+    receipt: makeLiveReceipt(),
+    userId,
+    origin: APP,
+  });
+  jest.mocked(readBrowserAuthority).mockRejectedValue(failure);
+
+  const response = await post(
+    { action: 'prepare', revokeAllBrowsers: false, expectedUserId },
+    sessionCookie
+  );
+
+  expect(response.status).toBe(503);
+  const events = errorEvents(errorSpy);
+  expect(events).toEqual([
+    {
+      event: 'uts.end.error',
+      route: ROUTE,
+      operation: 'read_authority',
+      errorName: 'DrizzleQueryError',
+      errorCode: '57014',
+    },
+  ]);
+  const logged = String(errorSpy.mock.calls[0]?.[0]);
+  expect(logged).not.toContain(canaryMessage);
+  expect(logged).not.toContain(sessionCookie);
+  expect(logged).not.toContain(userId);
+  expect(logged).not.toContain(APP);
+  const [reported, options] = jest.mocked(captureException).mock.calls[0]!;
+  expect(reported).toBeInstanceOf(Error);
+  expect(reported).not.toBe(failure);
+  expect((reported as Error).name).toBe('DrizzleQueryError');
+  expect((reported as Error).message).toBe('uts.end.error:read_authority:DrizzleQueryError:57014');
+  expect((reported as Error).cause).toBeUndefined();
+  expect(options).toEqual({
+    tags: { route: ROUTE, operation: 'read_authority', errorCode: '57014' },
+  });
+  const serialized = JSON.stringify({
+    name: (reported as Error).name,
+    message: (reported as Error).message,
+    stack: (reported as Error).stack,
+    cause: (reported as Error).cause,
+    options,
+  });
+  expect(serialized).not.toContain(canaryMessage);
+  expect(serialized).not.toContain(sessionCookie);
+  expect(serialized).not.toContain(userId);
+  expect(serialized).not.toContain(APP);
+  expect(serialized).not.toContain(driverError.message);
+});
+
 test('expired commit failures are attributed and still answer 409', async () => {
   const failure = new Error('authority read failed');
   jest.mocked(readBrowserAuthority).mockRejectedValue(failure);

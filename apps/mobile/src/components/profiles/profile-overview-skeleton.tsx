@@ -1,5 +1,6 @@
 import { View } from 'react-native';
 
+import { OVERVIEW_SECTION_CATALOG } from '@/components/profiles/profile-overview-model';
 import { INPUT_BOX_SHAPE_CLASS } from '@/components/ui/input';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
@@ -43,9 +44,10 @@ export function ProfileOverviewSkeleton() {
       <View className="gap-3">
         <SectionHeaderSkeleton />
         <RowGroup>
-          {[0, 1, 2, 3, 4, 5].map(index => (
-            <RowSkeleton key={index} tile subtitle />
+          {OVERVIEW_SECTION_CATALOG.map(section => (
+            <RowSkeleton key={section.key} tile subtitle />
           ))}
+          <RowSkeleton key="import" tile subtitle />
         </RowGroup>
       </View>
       <Skeleton className={cn(INPUT_BOX_SHAPE_CLASS, FIELD_BAR_CLASS)} />

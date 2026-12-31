@@ -1,4 +1,5 @@
 import { blockLines, MARKDOWN_BLOCK_TAGS } from './markdown-html-block';
+import { BREAK_BLOCKED_LINE, PARAGRAPH_ENDING_LINE } from './markdown-html-block-syntax';
 import { type ConvertContext, inlineContent } from './markdown-html-inline';
 import {
   type HtmlElement,
@@ -9,14 +10,6 @@ import {
 import { parseMarkdownHtml } from './markdown-html-tree';
 
 const LINE_END = /[ \t]*(?:\n|$)/y;
-// A line a `<br>` cannot continue: a heading, a quote, a list item, a table
-// row, or indented code. The paragraph-only hard break would change its block.
-// Whitespace here is matched without the newline that ends the line, so the
-// pattern reads the same on the whole value as on the one line.
-const BREAK_BLOCKED_LINE = /(?: {4}|\t|[^\S\n]*(?:#|>|[-+*][^\S\n]|\d{1,9}[.)][^\S\n]))/y;
-// A line that ends the paragraph before it, so a break before it draws nothing.
-const PARAGRAPH_ENDING_LINE =
-  /(?:[ \t]*(?:\n|$)| {0,3}(?:#{1,6}(?:\s|$)|>|[-+*][ \t]|\d{1,9}[.)][ \t]|`{3}|~{3}|<|[=-]+[ \t]*(?:\n|$)|(?:[*_][ \t]*){3,}(?:\n|$)))/y;
 const WHITESPACE = /\s/;
 // A tag still streaming in at the end of a value, whose close is not written
 // yet, so the conversion of the text before it can still change.

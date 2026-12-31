@@ -1,3 +1,4 @@
+import { LINE_START_MARKER, ORDERED_MARKER } from './markdown-html-block-syntax';
 import {
   type ConvertContext,
   decodeEntities,
@@ -29,9 +30,6 @@ type Block = { lines: string[]; list: boolean };
 const SINGLE_LINE: InlineOptions = { allowBreak: false, inLink: false };
 const PARAGRAPH: InlineOptions = { allowBreak: true, inLink: false };
 
-const LINE_START_MARKER =
-  /^(?:#{1,6}(?=\s|$)|[-+*](?=\s|$)|>|[=-]+[ \t]*$|`{3,}|~{3,}|(?:[*_][ \t]*){3,}$)/;
-const ORDERED_MARKER = /^(\d{1,9})([.)])(?=\s|$)/;
 const CODE_LANGUAGE = /^language-([\w+#.-]+)$/;
 /** Sparse HTML tables fall back to HTML once padding would exceed this multiple of their cells. */
 const MAX_TABLE_PADDING_RATIO = 4;

@@ -79,6 +79,19 @@ describe('parseMarkdownHtml', () => {
     expect(partialTagStart('text<1', 0, 6)).toBe(-1);
   });
 
+  it('parses removed void tags as void elements', () => {
+    const nodes = parseMarkdownHtml('<frame>text', []);
+    expect(nodes).toHaveLength(2);
+    const frame = nodes[0];
+    expect(frame?.kind).toBe('element');
+    if (frame?.kind === 'element') {
+      expect(frame.name).toBe('frame');
+      expect(frame.end).toBe('<frame>'.length);
+      expect(frame.children).toEqual([]);
+    }
+    expect(nodes[1]).toEqual({ kind: 'text', start: '<frame>'.length, end: '<frame>text'.length });
+  });
+
   it('closes raw-text elements case-insensitively even when unclosed', () => {
     for (const tag of ['script', 'style', 'textarea', 'title']) {
       const open = `<${tag.toUpperCase()}>`;

@@ -121,6 +121,11 @@ describe('convertHtmlToMarkdown inline tags', () => {
       expect(convertHtmlToMarkdown(value)).toBe(value);
     }
   });
+
+  it('does not treat non-heading text or an ordered marker as a block edge', () => {
+    expect(convertHtmlToMarkdown('#hashtag<br>next')).toBe('#hashtag\\\nnext');
+    expect(convertHtmlToMarkdown('one<br>\n1.')).toBe('one\n1.');
+  });
 });
 
 describe('convertHtmlToMarkdown block tags', () => {
@@ -138,6 +143,7 @@ describe('convertHtmlToMarkdown block tags', () => {
   it('escapes text that would start a markdown block', () => {
     expect(convertHtmlToMarkdown('<p>- not a list</p>')).toBe(String.raw`\- not a list`);
     expect(convertHtmlToMarkdown('<p>1. not a list</p>')).toBe(String.raw`1\. not a list`);
+    expect(convertHtmlToMarkdown('<p>#hashtag</p>')).toBe('#hashtag');
     expect(convertHtmlToMarkdown('<h2>C #</h2>')).toBe(String.raw`## C \#`);
   });
 

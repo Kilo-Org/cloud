@@ -30,6 +30,7 @@ import {
 import { HtmlDetails } from './markdown-html-details';
 import { resolveHtmlImageAspectRatio } from './markdown-html-image';
 import { REMOVED_HTML_TAGS } from './markdown-html-sanitization';
+import { VOID_TAGS } from './markdown-html-tree';
 import { MarkdownImage } from './markdown-image';
 import { classifyMarkdownImageUri } from './markdown-image-src';
 import { confirmAndOpenMarkdownLink } from './markdown-link-confirm';
@@ -43,12 +44,12 @@ import { lexMarkdown } from './markdown-parse-cache';
 
 const REMOVED_HTML_TAG_SET = new Set<string>(REMOVED_HTML_TAGS);
 
-// Ignore only void tags here: the engine drops an ignored tag's whole subtree.
-// The visitor below handles containers — clearing the contents of removed ones,
-// hoisting the children of `picture` so its fallback `<img>` still renders, and
-// reading an unknown tag as a `span`, as a browser does: the engine renders a
-// tag it has no model for as nothing, dropping its text.
-const IGNORED_HTML_TAGS = ['link', 'frame', 'embed', 'source', 'track', 'input', 'base', 'meta'];
+// Ignore only removed void tags here: the engine drops an ignored tag's whole
+// subtree. The visitor below handles containers — clearing the contents of
+// removed ones, hoisting the children of `picture` so its fallback `<img>`
+// still renders, and reading an unknown tag as a `span`, as a browser does:
+// the engine renders a tag it has no model for as nothing, dropping its text.
+const IGNORED_HTML_TAGS = [...VOID_TAGS].filter(tag => REMOVED_HTML_TAG_SET.has(tag));
 const HTML_DOM_VISITORS: DomVisitorCallbacks = {
   onElement(element) {
     if (REMOVED_HTML_TAG_SET.has(element.name)) {

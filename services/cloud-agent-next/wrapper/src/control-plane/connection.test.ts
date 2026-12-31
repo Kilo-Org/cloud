@@ -1503,6 +1503,7 @@ describe('createControlPlaneConnection', () => {
         lastMessageId: 'message-1',
       });
       await waitFor(() => sandbox.attempts() >= 1);
+      await waitFor(() => connection.snapshot().attempt >= 1);
       const snapshot = connection.snapshot();
       expect(snapshot.phase).not.toBe('connected');
       expect(snapshot.attempt).toBeGreaterThanOrEqual(1);

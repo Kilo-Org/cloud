@@ -480,6 +480,19 @@ describe('candidate-scoped hidden text probe', () => {
     ).toBeLessThanOrEqual(2);
   });
 
+  it('reports unproven only when a printed name was found neither hidden nor visible', () => {
+    const page = probePage(
+      '<p>Visible</p><p>Duplicated</p><p style="display: none">Duplicated</p>'
+    );
+
+    expect(
+      JSON.parse(page.run(hiddenTextProbeExpression(['Visible', 'Duplicated'])).answer)
+    ).toMatchObject({ unproven: false });
+    expect(
+      JSON.parse(page.run(hiddenTextProbeExpression(['Visible', 'Absent'])).answer)
+    ).toMatchObject({ unproven: true });
+  });
+
   it('reads each element’s style at most once, however many printed texts share it', () => {
     const page = rowsPage('<b>cell</b><i>cell</i>');
 
@@ -697,7 +710,52 @@ const closedRootSend =
     }
   };
 
+/** The debugger's answers for a page whose probe runs without touching closed roots. */
+const visibleOnlySend = (
+  page: ProbePage
+): {
+  readonly methods: readonly string[];
+  readonly send: (
+    method: string,
+    params?: Record<string, unknown>
+  ) => Promise<Record<string, unknown>>;
+} => {
+  const methods: string[] = [];
+  const send = (
+    method: string,
+    params: Record<string, unknown> = {}
+  ): Promise<Record<string, unknown>> => {
+    methods.push(method);
+
+    switch (method) {
+      case 'Page.createIsolatedWorld': {
+        return Promise.resolve({ executionContextId: 9 });
+      }
+      case 'Runtime.evaluate': {
+        return Promise.resolve({
+          result: { value: page.run(String(params['expression'])).answer },
+        });
+      }
+      default: {
+        return Promise.reject(new Error(`unexpected CDP method ${method}`));
+      }
+    }
+  };
+
+  return { methods, send };
+};
+
 describe('reading a frame’s hidden text', () => {
+  it('does not discover closed roots when every printed name is visible', async () => {
+    const page = probePage('<p>Shown text</p>');
+    const { methods, send } = visibleOnlySend(page);
+
+    await expect(readFrameHiddenText({ send }, 'main', ['Shown text'])).resolves.toStrictEqual(
+      new Set()
+    );
+    expect(methods).toStrictEqual(['Page.createIsolatedWorld', 'Runtime.evaluate']);
+  });
+
   it('hides light text that a closed shadow root shows inside a hidden wrapper', async () => {
     const roots = new WeakMap<Element, ShadowRoot>();
     const page = probePage(
@@ -719,10 +777,38 @@ describe('reading a frame’s hidden text', () => {
     });
 
     try {
-      // The page's own tree shows the slotted text under a visible host, so the first answer calls it visible.
       await expect(
         readFrameHiddenText({ send }, 'main', ['Slotted text', 'Shown text'])
       ).resolves.toStrictEqual(new Set(['Slotted text']));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('finds a name missing from the frame’s own tree in a closed shadow root', async () => {
+    const roots = new WeakMap<Element, ShadowRoot>();
+    const page = probePage(
+      '<x-card></x-card><p>Shown text</p>',
+      {},
+      {
+        setup: document => {
+          for (const host of document.querySelectorAll('x-card')) {
+            const root = host.attachShadow({ mode: 'closed' });
+
+            root.innerHTML = '<p style="display: none">Closed secret</p>';
+            roots.set(host, root);
+          }
+        },
+      }
+    );
+    const send = closedRootSend(page, () => {
+      vi.stubGlobal('__kiloClosedRoots', roots);
+    });
+
+    try {
+      await expect(
+        readFrameHiddenText({ send }, 'main', ['Shown text', 'Closed secret'])
+      ).resolves.toStrictEqual(new Set(['Closed secret']));
     } finally {
       vi.unstubAllGlobals();
     }

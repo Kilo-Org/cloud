@@ -1320,6 +1320,25 @@ describe('isolated-world caching', () => {
     });
   });
 
+  it('skips closed-root discovery when every printed name is proved visible', async () => {
+    const { sends, session } = createSession({
+      'Page.createIsolatedWorld': () => ({ executionContextId: 5 }),
+      'Runtime.evaluate': params =>
+        String(params?.['expression']).includes('CANDIDATES')
+          ? { result: { value: JSON.stringify({ hidden: [], truncated: false, unproven: false }) } }
+          : { result: { value: JSON.stringify({ values: [] }) } },
+    });
+
+    const result = await readFrameAgentProbes(session, 'main', ['shown']);
+
+    expect([...result.hiddenText]).toStrictEqual([]);
+    expect(sends.map(entry => entry.method)).toStrictEqual([
+      'Page.createIsolatedWorld',
+      'Runtime.evaluate',
+      'Runtime.evaluate',
+    ]);
+  });
+
   it('asks again with the closed shadow roots only the debugger can name', async () => {
     const kept: unknown[] = [];
     /** Each tree as a read that does not pierce names it: shadow roots without their content. */

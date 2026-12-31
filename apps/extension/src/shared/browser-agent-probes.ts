@@ -736,6 +736,51 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
   var renderedParentOf = function (node) {
     return node.assignedSlot || closedSlotOf(node) || node.parentElement || (node.parentNode && node.parentNode.host) || null;
   };
+  var ancestorOf = function (element) {
+    return element.parentElement || (element.parentNode && element.parentNode.host) || null;
+  };
+  var closedRootProbe = new Map();
+  var unreadClosedHost = new Map();
+  var readClosedRoot = function (element) {
+    if ('openOrClosedShadowRoot' in element) {
+      try { return element.openOrClosedShadowRoot || null; } catch (error) { return undefined; }
+    }
+    var chromeDom = globalThis.chrome && globalThis.chrome.dom;
+    if (chromeDom && typeof chromeDom.openOrClosedShadowRoot === 'function') {
+      try { return chromeDom.openOrClosedShadowRoot(element) || null; } catch (error) { return undefined; }
+    }
+    return undefined;
+  };
+  var mayHostUnreadClosedRoot = function (element) {
+    var cached = closedRootProbe.get(element);
+    if (cached !== undefined) { return cached; }
+    var result = false;
+    if (!element.shadowRoot && !closedRootOf(element)) {
+      var root = readClosedRoot(element);
+      if (root === undefined) {
+        var name = String(element.localName || '');
+        result = name.indexOf('-') !== -1 || (typeof element.hasAttribute === 'function' && element.hasAttribute('is'));
+      } else {
+        result = root !== null;
+      }
+    }
+    closedRootProbe.set(element, result);
+    return result;
+  };
+  var insideUnreadClosedHost = function (element) {
+    var chain = [];
+    var node = element;
+    var found = false;
+    while (node !== null && node.nodeType === 1) {
+      var cached = unreadClosedHost.get(node);
+      if (cached !== undefined) { found = cached; break; }
+      chain.push(node);
+      if (mayHostUnreadClosedRoot(node)) { found = true; break; }
+      node = ancestorOf(node);
+    }
+    for (var index = 0; index < chain.length; index += 1) { unreadClosedHost.set(chain[index], found); }
+    return found;
+  };
   var styles = new Map();
   var styleOf = function (element) {
     var style = styles.get(element);
@@ -862,7 +907,11 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
       var text = raw === null || raw.length < minCandidateLength ? null : boundedCollapse(raw, maxCandidateLength);
       if (text !== null && CANDIDATES.has(text)) {
         var hidden = rootHidden || isHiddenRoot(element) || styleOf(element).visibility === 'hidden';
-        (hidden ? hiddenLabels : visible).add(text);
+        if (hidden) {
+          hiddenLabels.add(text);
+        } else if (!insideUnreadClosedHost(ancestorOf(element))) {
+          visible.add(text);
+        }
       }
     }
   };
@@ -900,11 +949,12 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
       var parent = renderedParentOf(node);
       if (rootHidden || (parent !== null && isHiddenElement(parent))) {
         if (!seen.has(text)) {
+          visible.delete(text);
           seen.add(text);
           HIDDEN.push(text);
           if (seen.size >= candidateCount) { break; }
         }
-      } else if (!visible.has(text)) {
+      } else if (!visible.has(text) && !seen.has(text) && !insideUnreadClosedHost(parent)) {
         visible.add(text);
       }
     }
@@ -924,7 +974,7 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
       HIDDEN.push(candidate);
     });
   }
-  return JSON.stringify({ hidden: HIDDEN, truncated: HIDDEN.length > found, unproven: seen.size < candidateCount });
+  return JSON.stringify({ hidden: HIDDEN, truncated: HIDDEN.length > found, unproven: seen.size + visible.size < candidateCount });
 })()`;
 
 interface HiddenTextPayload {

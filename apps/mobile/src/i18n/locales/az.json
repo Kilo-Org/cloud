@@ -3980,7 +3980,15 @@
         "mcp": "MCP-dən istifadə et",
         "read": "Faylları oxu"
       },
-      "whenToUseLabel": "Bu rejim nə vaxt istifadə edilməlidir"
+      "whenToUseLabel": "Bu rejim nə vaxt istifadə edilməlidir",
+      "builtInLockedHint": "Daxili rejimlər öz adını və identifikatorunu saxlayır.",
+      "builtInSection": "Daxili rejimlər",
+      "customSection": "Xüsusi təşkilat rejimləri",
+      "revertAction": "Standart vəziyyətə qaytar",
+      "revertMessage": "Daxili ayarlar bu təşkilatdakı hər kəs üçün geri qaytarılır. Xüsusi marşrut saxlanılır.",
+      "revertTitle": "Bu rejim geri qaytarılsın?",
+      "statusDefault": "Daxili standart",
+      "statusOverridden": "Dəyişdirilmiş"
     },
     "groups": {
       "create": "Yeni qrup",

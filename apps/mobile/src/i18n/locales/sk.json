@@ -4124,7 +4124,15 @@
         "mcp": "Používať MCP",
         "read": "Čítať súbory"
       },
-      "whenToUseLabel": "Kedy použiť tento režim"
+      "whenToUseLabel": "Kedy použiť tento režim",
+      "builtInLockedHint": "Vstavané režimy si zachovajú svoj názov a identifikátor.",
+      "builtInSection": "Vstavané režimy",
+      "customSection": "Vlastné režimy organizácie",
+      "revertAction": "Obnoviť predvolené",
+      "revertMessage": "Vstavané nastavenia sa obnovia pre všetkých v tejto organizácii. Vlastná cesta sa zachová.",
+      "revertTitle": "Obnoviť tento režim?",
+      "statusDefault": "Vstavané predvolené",
+      "statusOverridden": "Prepísané"
     },
     "groups": {
       "create": "Nová skupina",

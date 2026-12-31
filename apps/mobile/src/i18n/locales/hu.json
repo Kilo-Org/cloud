@@ -3980,7 +3980,15 @@
         "mcp": "MCP használata",
         "read": "Fájlok olvasása"
       },
-      "whenToUseLabel": "Mikor használja ezt a módot"
+      "whenToUseLabel": "Mikor használja ezt a módot",
+      "builtInLockedHint": "A beépített módok megtartják a nevüket és azonosítójukat.",
+      "builtInSection": "Beépített módok",
+      "customSection": "Egyéni szervezeti módok",
+      "revertAction": "Alapértelmezett visszaállítása",
+      "revertMessage": "A beépített beállítások visszaállnak a szervezet minden tagja számára. Az egyéni útvonal megmarad.",
+      "revertTitle": "Visszaállítja ezt a módot?",
+      "statusDefault": "Beépített alapértelmezett",
+      "statusOverridden": "Felülírva"
     },
     "groups": {
       "create": "Új csoport",

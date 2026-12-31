@@ -3984,7 +3984,15 @@
         "mcp": "MCP gebruiken",
         "read": "Bestanden lezen"
       },
-      "whenToUseLabel": "Wanneer je deze modus gebruikt"
+      "whenToUseLabel": "Wanneer je deze modus gebruikt",
+      "builtInLockedHint": "Ingebouwde modi behouden hun naam en identificatie.",
+      "builtInSection": "Ingebouwde modi",
+      "customSection": "Aangepaste organisatiemodi",
+      "revertAction": "Terugzetten naar standaard",
+      "revertMessage": "De ingebouwde instellingen worden voor iedereen in deze organisatie hersteld. De aangepaste route blijft behouden.",
+      "revertTitle": "Deze modus terugzetten?",
+      "statusDefault": "Ingebouwde standaard",
+      "statusOverridden": "Overschreven"
     },
     "groups": {
       "create": "Nieuwe groep",

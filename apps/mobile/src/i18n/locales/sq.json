@@ -3980,7 +3980,15 @@
         "mcp": "Përdor MCP",
         "read": "Lexo skedarët"
       },
-      "whenToUseLabel": "Kur ta përdorësh këtë mënyrë"
+      "whenToUseLabel": "Kur ta përdorësh këtë mënyrë",
+      "builtInLockedHint": "Mënyrat e integruara mbajnë emrin dhe identifikuesin e tyre.",
+      "builtInSection": "Mënyrat e integruara",
+      "customSection": "Mënyrat e personalizuara të organizatës",
+      "revertAction": "Kthehu te parazgjedhja",
+      "revertMessage": "Cilësimet e integruara kthehen për të gjithë në këtë organizatë. Rruga e personalizuar ruhet.",
+      "revertTitle": "Të kthehet kjo mënyrë?",
+      "statusDefault": "Parazgjedhja e integruar",
+      "statusOverridden": "E mbivendosur"
     },
     "groups": {
       "create": "Grup i ri",

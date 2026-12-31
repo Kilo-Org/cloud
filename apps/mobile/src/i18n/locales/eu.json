@@ -3980,7 +3980,15 @@
         "mcp": "MCP erabili",
         "read": "Fitxategiak irakurri"
       },
-      "whenToUseLabel": "Noiz erabili modu hau"
+      "whenToUseLabel": "Noiz erabili modu hau",
+      "builtInLockedHint": "Modu integratuek beren izena eta identifikatzailea gordetzen dituzte.",
+      "builtInSection": "Modu integratuak",
+      "customSection": "Erakunde-modu pertsonalizatuak",
+      "revertAction": "Berrezarri lehenespenera",
+      "revertMessage": "Ezarpen integratuak erakunde honetako guztientzat leheneratzen dira. Bide pertsonalizatua gordetzen da.",
+      "revertTitle": "Modu hau lehenespenera berrezarri?",
+      "statusDefault": "Lehenetsitako barneratua",
+      "statusOverridden": "Gainidatzita"
     },
     "groups": {
       "create": "Talde berria",

@@ -4124,7 +4124,15 @@
         "mcp": "Utilizar MCP",
         "read": "Ler ficheiros"
       },
-      "whenToUseLabel": "Quando utilizar este modo"
+      "whenToUseLabel": "Quando utilizar este modo",
+      "builtInLockedHint": "Os modos incorporados mantêm o nome e o identificador.",
+      "builtInSection": "Modos incorporados",
+      "customSection": "Modos personalizados da organização",
+      "revertAction": "Reverter para a predefinição",
+      "revertMessage": "As definições incorporadas são repostas para todos nesta organização. A rota personalizada é preservada.",
+      "revertTitle": "Reverter este modo?",
+      "statusDefault": "Predefinição incorporada",
+      "statusOverridden": "Substituído"
     },
     "groups": {
       "create": "Novo grupo",

@@ -3980,7 +3980,15 @@
         "mcp": "Whakamahi MCP",
         "read": "Pānui kōnae"
       },
-      "whenToUseLabel": "Te wā e whakamahia ai tēnei aratau"
+      "whenToUseLabel": "Te wā e whakamahia ai tēnei aratau",
+      "builtInLockedHint": "Ka pupuri ngā aratau whakauru i ō rātou ingoa me ō rātou tohu tautuhi.",
+      "builtInSection": "Ngā aratau whakauru",
+      "customSection": "Ngā aratau rōpū kua whakaritea",
+      "revertAction": "Whakahokia ki te taunoa",
+      "revertMessage": "Ka hoki ngā tautuhinga whakauru mō te katoa o tēnei rōpū. Ka pupuritia te ara ritenga.",
+      "revertTitle": "Whakahokia tēnei aratau?",
+      "statusDefault": "Taunoa ā-roto",
+      "statusOverridden": "Kua turakina"
     },
     "groups": {
       "create": "Kāhui hou",

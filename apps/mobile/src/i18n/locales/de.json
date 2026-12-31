@@ -3984,7 +3984,15 @@
         "mcp": "MCP verwenden",
         "read": "Dateien lesen"
       },
-      "whenToUseLabel": "Wann dieser Modus verwendet wird"
+      "whenToUseLabel": "Wann dieser Modus verwendet wird",
+      "builtInLockedHint": "Integrierte Modi behalten ihren Namen und ihre Kennung.",
+      "builtInSection": "Integrierte Modi",
+      "customSection": "Benutzerdefinierte Organisationsmodi",
+      "revertAction": "Auf Standard zurücksetzen",
+      "revertMessage": "Die integrierten Einstellungen werden für alle in dieser Organisation wiederhergestellt. Die benutzerdefinierte Route bleibt erhalten.",
+      "revertTitle": "Diesen Modus zurücksetzen?",
+      "statusDefault": "Integrierter Standard",
+      "statusOverridden": "Überschrieben"
     },
     "groups": {
       "create": "Neue Gruppe",

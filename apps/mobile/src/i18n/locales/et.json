@@ -3980,7 +3980,15 @@
         "mcp": "Kasuta MCP-d",
         "read": "Loe faile"
       },
-      "whenToUseLabel": "Millal seda režiimi kasutada"
+      "whenToUseLabel": "Millal seda režiimi kasutada",
+      "builtInLockedHint": "Sisseehitatud režiimid säilitavad oma nime ja identifikaatori.",
+      "builtInSection": "Sisseehitatud režiimid",
+      "customSection": "Kohandatud organisatsiooni režiimid",
+      "revertAction": "Taasta vaikeväärtus",
+      "revertMessage": "Sisseehitatud seaded taastuvad kõigile selles organisatsioonis. Kohandatud marsruut säilitatakse.",
+      "revertTitle": "Kas taastada see režiim?",
+      "statusDefault": "Sisseehitatud vaikimisi",
+      "statusOverridden": "Üle kirjutatud"
     },
     "groups": {
       "create": "Uus grupp",

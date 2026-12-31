@@ -3980,7 +3980,15 @@
         "mcp": "Isticmaal MCP",
         "read": "Akhri faylasha"
       },
-      "whenToUseLabel": "Goorta la isticmaalo qaabkan"
+      "whenToUseLabel": "Goorta la isticmaalo qaabkan",
+      "builtInLockedHint": "Qaababka lagu dhex dhisay waxay haystaan magacooda iyo aqoonsigooda.",
+      "builtInSection": "Qaababka lagu dhex dhisay",
+      "customSection": "Qaababka ururka ee gaarka ah",
+      "revertAction": "Ku celi caadiga",
+      "revertMessage": "Dejinta lagu dhex dhisay waxay u soo noqonaysaa qof kasta oo ururkan ku jira. Jidka gaarka ah waa la ilaaliyay.",
+      "revertTitle": "Ma celinayaa qaabkan?",
+      "statusDefault": "Caadi lagu dhex dhisay",
+      "statusOverridden": "La beddelay"
     },
     "groups": {
       "create": "Koox cusub",

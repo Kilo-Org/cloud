@@ -3980,7 +3980,15 @@
         "mcp": "Gebruik MCP",
         "read": "Lees lêers"
       },
-      "whenToUseLabel": "Wanneer om hierdie modus te gebruik"
+      "whenToUseLabel": "Wanneer om hierdie modus te gebruik",
+      "builtInLockedHint": "Ingeboude modusse behou hul naam en identifiseerder.",
+      "builtInSection": "Ingeboude modusse",
+      "customSection": "Pasgemaakte organisasiemodusse",
+      "revertAction": "Stel terug na verstek",
+      "revertMessage": "Die ingeboude instellings keer terug vir almal in hierdie organisasie. Die pasgemaakte roete word behou.",
+      "revertTitle": "Stel hierdie modus terug?",
+      "statusDefault": "Ingeboude verstek",
+      "statusOverridden": "Oorskryf"
     },
     "groups": {
       "create": "Nuwe groep",

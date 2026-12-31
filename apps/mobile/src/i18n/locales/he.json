@@ -4056,7 +4056,15 @@
         "mcp": "שימוש ב-MCP",
         "read": "קריאת קבצים"
       },
-      "whenToUseLabel": "מתי להשתמש במצב הזה"
+      "whenToUseLabel": "מתי להשתמש במצב הזה",
+      "builtInLockedHint": "מצבים מובנים שומרים על השם ועל המזהה שלהם.",
+      "builtInSection": "מצבים מובנים",
+      "customSection": "מצבי ארגון מותאמים אישית",
+      "revertAction": "חזרה לברירת מחדל",
+      "revertMessage": "ההגדרות המובנות חוזרות עבור כולם בארגון הזה. המסלול המותאם נשמר.",
+      "revertTitle": "להחזיר את המצב הזה?",
+      "statusDefault": "ברירת מחדל מובנית",
+      "statusOverridden": "נעקף"
     },
     "groups": {
       "create": "קבוצה חדשה",

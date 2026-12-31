@@ -12,6 +12,7 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import {
+  BUILT_IN_MODE_SLUGS,
   isOrgModeFormDirty,
   isOrgModeFormDraft,
   type OrgMode,
@@ -42,6 +43,7 @@ import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { usePopOnce } from '@/lib/navigation/pop-once';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { orgModeFormDraftKey } from '@/lib/persist/drafts';
+import { contentTextDirection } from '@/lib/rtl-text';
 import { type FormDraftState, useFormDraft } from '@/lib/persist/use-form-draft';
 
 const MODES_LIST_PATH = '/(app)/(tabs)/(3_profile)/organization/modes' as const;
@@ -84,6 +86,10 @@ export type ModeFormProps = Readonly<{
   canManageBilling?: boolean;
   /** The mode being edited, or undefined to create one. */
   mode: OrgMode | undefined;
+  /** Whether the mode is one of the built-in modes, which locks name and slug. */
+  isBuiltIn?: boolean;
+  /** Whether a built-in mode is backed by a stored organization override. */
+  isOverridden?: boolean;
   /** Every mode in the organization, so the form can refuse a taken identifier. */
   existingModes: readonly OrgMode[];
 }>;
@@ -101,6 +107,8 @@ export function ModeForm({
   organizationId,
   canManageBilling = false,
   mode,
+  isBuiltIn = false,
+  isOverridden = false,
   existingModes,
 }: ModeFormProps) {
   const { userId, isLoading: isIdentityLoading } = useCurrentUserId();
@@ -124,6 +132,8 @@ export function ModeForm({
       organizationId={organizationId}
       canManageBilling={canManageBilling}
       mode={mode}
+      isBuiltIn={isBuiltIn}
+      isOverridden={isOverridden}
       existingModes={existingModes}
       draft={{
         kind: 'ready',
@@ -160,6 +170,8 @@ type ModeFormBodyProps = Readonly<{
   /** Whether the reader may change the plan; it picks the refusal's sentence. */
   canManageBilling: boolean;
   mode: OrgMode | undefined;
+  isBuiltIn: boolean;
+  isOverridden: boolean;
   existingModes: readonly OrgMode[];
   draft: FormDraft<OrgModeFormDraft>;
 }>;
@@ -183,6 +195,8 @@ function ModeFormBody({
   organizationId,
   canManageBilling,
   mode,
+  isBuiltIn,
+  isOverridden,
   existingModes,
   draft,
 }: ModeFormBodyProps) {
@@ -218,6 +232,7 @@ function ModeFormBody({
   const saving = mutations.create.isPending || mutations.update.isPending;
   const removing = mutations.remove.isPending;
   const busy = saving || removing;
+  const unstoredBuiltIn = isBuiltIn && !isOverridden;
   const guard = useMetadataLeaveGuard({
     enabled: true,
     isDirty: () => dirty,
@@ -234,8 +249,8 @@ function ModeFormBody({
   // One list for the suggestion and the save, so the placeholder cannot offer
   // an identifier the save would then derive differently: the suggestion below
   // and `save` both read `takenSlugs`, re-derived from the current
-  // `existingModes`.
-  const takenSlugs = existingModes.map(m => m.slug);
+  // `existingModes` plus the built-in slugs every organization reserves.
+  const takenSlugs = [...new Set([...existingModes.map(m => m.slug), ...BUILT_IN_MODE_SLUGS])];
   // Derived every render, not stored: a create route may mount while the modes
   // query is still pending (an empty list) and a later refetch replaces the
   // list, and the placeholder must follow the list the save will actually read.
@@ -301,9 +316,13 @@ function ModeFormBody({
 
   const save = () => {
     // One target for the whole save: the same fact decides the derivation, the
-    // refusal and the mutation, so the three cannot disagree.
+    // refusal and the mutation, so the three cannot disagree. An unstored
+    // built-in has no stored row yet, so its first save creates the override.
+    const builtInTarget = isBuiltIn && mode !== undefined ? { builtInSlug: mode.slug } : {};
     const target: OrgModeFormTarget =
-      mode === undefined ? { kind: 'create' } : { kind: 'update', modeId: mode.id };
+      mode === undefined || unstoredBuiltIn
+        ? { kind: 'create', ...builtInTarget }
+        : { kind: 'update', modeId: mode.id, ...builtInTarget };
     // Slug strings, not the router output records: `orgModeFormSaveValues`
     // takes just the slugs, so the form narrows before the call.
     const next = orgModeFormSaveValues(currentValues(), target.kind, takenSlugs);
@@ -328,7 +347,21 @@ function ModeFormBody({
   };
 
   const remove = () => {
-    if (mode === undefined) {
+    if (mode === undefined || unstoredBuiltIn) {
+      return;
+    }
+    if (isBuiltIn) {
+      confirm({
+        title: t('organization.modes.revertTitle'),
+        message: t('organization.modes.revertMessage'),
+        confirmLabel: t('organization.modes.revertAction'),
+        onConfirm: () => {
+          mutations.remove.mutate(
+            { modeId: mode.id, preserveRoute: true },
+            { onSuccess: leaveAfterSave }
+          );
+        },
+      });
       return;
     }
     confirm({
@@ -340,6 +373,11 @@ function ModeFormBody({
       },
     });
   };
+
+  const existingDeleteLabel = isBuiltIn
+    ? t('organization.modes.revertAction')
+    : t('organization.modes.deleteAction');
+  const deleteLabel = mode === undefined || unstoredBuiltIn ? undefined : existingDeleteLabel;
 
   return (
     <View className="flex-1 bg-background">
@@ -361,9 +399,12 @@ function ModeFormBody({
               required
               defaultValue={values.name}
               maxLength={MODE_NAME_MAX_LENGTH}
-              disabled={busy}
+              disabled={busy || isBuiltIn}
               error={errorFor('name')}
               onChangeText={value => {
+                if (isBuiltIn) {
+                  return;
+                }
                 values.name = value;
                 editValues();
                 if (errors.name !== undefined) {
@@ -384,9 +425,12 @@ function ModeFormBody({
               maxLength={MODE_SLUG_MAX_LENGTH}
               autoCapitalize="none"
               autoCorrect={false}
-              disabled={busy}
+              disabled={busy || isBuiltIn}
               error={errorFor('slug')}
               onChangeText={value => {
+                if (isBuiltIn) {
+                  return;
+                }
                 values.slug = value;
                 editValues();
                 if (errors.slug !== undefined) {
@@ -397,12 +441,19 @@ function ModeFormBody({
                 }
               }}
             />
-            <Text variant="caption">{t('organization.modes.identifierHint')}</Text>
+            <Text variant="caption">
+              {t(
+                isBuiltIn
+                  ? 'organization.modes.builtInLockedHint'
+                  : 'organization.modes.identifierHint'
+              )}
+            </Text>
           </View>
           <FormField
             label={t('organization.modes.roleLabel')}
             required
             defaultValue={values.roleDefinition}
+            style={contentTextDirection(values.roleDefinition)}
             multiline
             textAlignVertical="top"
             className="min-h-28 leading-[1.25rem]"
@@ -462,7 +513,7 @@ function ModeFormBody({
           saving={saving}
           removing={removing}
           disabled={busy || !dirty}
-          deleteLabel={mode === undefined ? undefined : t('organization.modes.deleteAction')}
+          deleteLabel={deleteLabel}
           onSave={save}
           onDelete={remove}
         />

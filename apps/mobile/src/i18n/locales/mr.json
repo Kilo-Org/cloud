@@ -3980,7 +3980,15 @@
         "mcp": "MCP वापरा",
         "read": "फाइल्स वाचा"
       },
-      "whenToUseLabel": "हा मोड कधी वापरायचा"
+      "whenToUseLabel": "हा मोड कधी वापरायचा",
+      "builtInLockedHint": "अंगभूत मोड त्यांचे नाव आणि ओळखकारक ठेवतात.",
+      "builtInSection": "अंगभूत मोड",
+      "customSection": "सानुकूल संस्था मोड",
+      "revertAction": "डीफॉल्टवर परत करा",
+      "revertMessage": "या संस्थेतील प्रत्येकासाठी अंगभूत सेटिंग्ज परत येतात. सानुकूल मार्ग राखला जातो.",
+      "revertTitle": "हा मोड परत करायचा?",
+      "statusDefault": "अंगभूत डीफॉल्ट",
+      "statusOverridden": "ओव्हरराइड केलेला"
     },
     "groups": {
       "create": "नवीन गट",

@@ -3980,7 +3980,15 @@
         "mcp": "Gamitin ang MCP",
         "read": "Basahin ang mga file"
       },
-      "whenToUseLabel": "Kailan gagamitin ang modong ito"
+      "whenToUseLabel": "Kailan gagamitin ang modong ito",
+      "builtInLockedHint": "Pinapanatili ng mga built-in na mode ang kanilang pangalan at identifier.",
+      "builtInSection": "Mga built-in na mode",
+      "customSection": "Mga custom na mode ng organisasyon",
+      "revertAction": "Ibalik sa default",
+      "revertMessage": "Ibabalik ang mga built-in na setting para sa lahat sa organisasyong ito. Mapapanatili ang custom na ruta.",
+      "revertTitle": "Ibalik ang mode na ito?",
+      "statusDefault": "Built-in na default",
+      "statusOverridden": "Na-override"
     },
     "groups": {
       "create": "Bagong grupo",

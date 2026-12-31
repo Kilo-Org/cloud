@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { ModeForm } from '@/components/organization/mode-form';
+import { resolveOrgModeEntry } from '@/components/organization/org-mode-form-model';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
 import { selectOrgListErrorView } from '@/components/organization/org-list-error-view';
 import { QueryError } from '@/components/query-error';
@@ -59,18 +60,22 @@ export function OrganizationModeFormScreen() {
     );
   }
 
-  const mode = modeId === null ? undefined : modesQuery.data?.modes.find(m => m.id === modeId);
-  if (modeId !== null && mode === undefined) {
+  const storedModes = modesQuery.data?.modes ?? [];
+  const entry =
+    modeId === null ? undefined : resolveOrgModeEntry(modeId, storedModes, organizationId);
+  if (modeId !== null && entry === undefined) {
     return <ModeNotFound />;
   }
 
   return (
     <ModeForm
-      key={mode?.id ?? 'new'}
+      key={entry?.mode.id ?? 'new'}
       organizationId={organizationId}
       canManageBilling={isMoneyRole(role)}
-      mode={mode}
-      existingModes={modesQuery.data?.modes ?? []}
+      mode={entry?.mode}
+      isBuiltIn={entry?.isBuiltIn}
+      isOverridden={entry?.isOverridden}
+      existingModes={storedModes}
     />
   );
 }

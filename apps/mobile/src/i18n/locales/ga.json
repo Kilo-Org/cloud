@@ -4196,7 +4196,15 @@
         "mcp": "Úsáid MCP",
         "read": "Léigh comhaid"
       },
-      "whenToUseLabel": "Cathain an mód seo a úsáid"
+      "whenToUseLabel": "Cathain an mód seo a úsáid",
+      "builtInLockedHint": "Coinníonn módanna ionsuite a n-ainm agus a n-aitheantóir.",
+      "builtInSection": "Módanna ionsuite",
+      "customSection": "Módanna saincheaptha eagraíochta",
+      "revertAction": "Fill ar an réamhshocrú",
+      "revertMessage": "Fillfidh na socruithe ionsuite ar ais do gach duine san eagraíocht seo. Caomhnaítear an bealach saincheaptha.",
+      "revertTitle": "An bhfillfear ar an mód seo?",
+      "statusDefault": "Réamhshocrú ionsuite",
+      "statusOverridden": "Sáraithe"
     },
     "groups": {
       "create": "Grúpa nua",

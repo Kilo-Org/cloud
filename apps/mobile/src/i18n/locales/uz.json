@@ -3980,7 +3980,15 @@
         "mcp": "MCPdan foydalanish",
         "read": "Fayllarni o‘qish"
       },
-      "whenToUseLabel": "Bu rejimdan qachon foydalanish kerak"
+      "whenToUseLabel": "Bu rejimdan qachon foydalanish kerak",
+      "builtInLockedHint": "O'rnatilgan rejimlar o'z nomi va identifikatorini saqlaydi.",
+      "builtInSection": "O'rnatilgan rejimlar",
+      "customSection": "Maxsus tashkilot rejimlari",
+      "revertAction": "Standart holatga qaytarish",
+      "revertMessage": "O'rnatilgan sozlamalar ushbu tashkilotdagi barcha uchun qaytadi. Maxsus marshrut saqlanib qoladi.",
+      "revertTitle": "Bu rejimni qaytarasizmi?",
+      "statusDefault": "O'rnatilgan standart",
+      "statusOverridden": "Qayta belgilangan"
     },
     "groups": {
       "create": "Yangi guruh",

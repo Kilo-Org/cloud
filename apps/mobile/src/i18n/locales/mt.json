@@ -4196,7 +4196,15 @@
         "mcp": "Uża MCP",
         "read": "Aqra fajls"
       },
-      "whenToUseLabel": "Meta tuża dan il-mod"
+      "whenToUseLabel": "Meta tuża dan il-mod",
+      "builtInLockedHint": "Il-modi integrati jżommu isimhom u l-identifikatur tagħhom.",
+      "builtInSection": "Modi integrati",
+      "customSection": "Modi personalizzati tal-organizzazzjoni",
+      "revertAction": "Irreġġa' lura għall-default",
+      "revertMessage": "Is-settings integrati jerġgħu lura għal kulħadd f'din l-organizzazzjoni. Ir-rotta personalizzata tinżamm.",
+      "revertTitle": "Irreġġa' lura dan il-mod?",
+      "statusDefault": "Default integrat",
+      "statusOverridden": "Mibdul"
     },
     "groups": {
       "create": "Grupp ġdid",

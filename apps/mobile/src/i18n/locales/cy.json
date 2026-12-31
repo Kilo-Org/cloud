@@ -4268,7 +4268,15 @@
         "mcp": "Defnyddio MCP",
         "read": "Darllen ffeiliau"
       },
-      "whenToUseLabel": "Pryd i ddefnyddio'r modd hwn"
+      "whenToUseLabel": "Pryd i ddefnyddio'r modd hwn",
+      "builtInLockedHint": "Mae moddau adeiledig yn cadw eu henw a'u dynodwr.",
+      "builtInSection": "Moddau adeiledig",
+      "customSection": "Moddau sefydliad personol",
+      "revertAction": "Dychwelyd i'r rhagosodiad",
+      "revertMessage": "Mae'r gosodiadau adeiledig yn dychwelyd ar gyfer pawb yn y sefydliad hwn. Mae'r llwybr personol yn cael ei gadw.",
+      "revertTitle": "Dychwelyd y modd hwn?",
+      "statusDefault": "Rhagosodiad adeiledig",
+      "statusOverridden": "Wedi'i drosysgrifo"
     },
     "groups": {
       "create": "Grŵp newydd",

@@ -3980,7 +3980,15 @@
         "mcp": "MCP ተጠቀም",
         "read": "ፋይሎችን አንብብ"
       },
-      "whenToUseLabel": "ይህን ሁነታ መቼ መጠቀም እንዳለበት"
+      "whenToUseLabel": "ይህን ሁነታ መቼ መጠቀም እንዳለበት",
+      "builtInLockedHint": "አብሮ የተሰሩ ሁነታዎች ስማቸውንና መለያቸውን ይጠብቃሉ።",
+      "builtInSection": "አብሮ የተሰሩ ሁነታዎች",
+      "customSection": "ብጁ የድርጅት ሁነታዎች",
+      "revertAction": "ወደ ነባሪ መመለስ",
+      "revertMessage": "የአብሮ የተሰሩ ቅንብሮች ለዚህ ድርጅት ሁሉም ሰው ይመለሳሉ። ብጁ መንገዱ ይጠበቃል።",
+      "revertTitle": "ይህን ሁነታ ይመልሱ?",
+      "statusDefault": "አብሮ የተሰራ ነባሪ",
+      "statusOverridden": "ተሻርቷል"
     },
     "groups": {
       "create": "አዲስ ቡድን",

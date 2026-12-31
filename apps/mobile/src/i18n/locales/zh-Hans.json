@@ -3917,7 +3917,15 @@
         "mcp": "使用 MCP",
         "read": "读取文件"
       },
-      "whenToUseLabel": "何时使用此模式"
+      "whenToUseLabel": "何时使用此模式",
+      "builtInLockedHint": "内置模式会保留其名称和标识符。",
+      "builtInSection": "内置模式",
+      "customSection": "自定义组织模式",
+      "revertAction": "恢复为默认",
+      "revertMessage": "内置设置将为该组织中的所有人恢复。自定义路由会被保留。",
+      "revertTitle": "恢复此模式？",
+      "statusDefault": "内置默认",
+      "statusOverridden": "已覆盖"
     },
     "groups": {
       "create": "新建群组",

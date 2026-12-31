@@ -4128,7 +4128,15 @@
         "mcp": "Używaj MCP",
         "read": "Czytaj pliki"
       },
-      "whenToUseLabel": "Kiedy używać tego trybu"
+      "whenToUseLabel": "Kiedy używać tego trybu",
+      "builtInLockedHint": "Wbudowane tryby zachowują swoją nazwę i identyfikator.",
+      "builtInSection": "Tryby wbudowane",
+      "customSection": "Niestandardowe tryby organizacji",
+      "revertAction": "Przywróć domyślne",
+      "revertMessage": "Ustawienia wbudowane wracają dla wszystkich w tej organizacji. Niestandardowa trasa zostaje zachowana.",
+      "revertTitle": "Przywrócić ten tryb?",
+      "statusDefault": "Wbudowany domyślny",
+      "statusOverridden": "Nadpisany"
     },
     "groups": {
       "create": "Nowa grupa",

@@ -4056,7 +4056,15 @@
         "mcp": "Utiliser MCP",
         "read": "Lire des fichiers"
       },
-      "whenToUseLabel": "Quand utiliser ce mode"
+      "whenToUseLabel": "Quand utiliser ce mode",
+      "builtInLockedHint": "Les modes intégrés conservent leur nom et leur identifiant.",
+      "builtInSection": "Modes intégrés",
+      "customSection": "Modes d'organisation personnalisés",
+      "revertAction": "Revenir à la valeur par défaut",
+      "revertMessage": "Les paramètres intégrés sont rétablis pour tous les membres de cette organisation. La route personnalisée est conservée.",
+      "revertTitle": "Rétablir ce mode ?",
+      "statusDefault": "Par défaut intégré",
+      "statusOverridden": "Surchargé"
     },
     "groups": {
       "create": "Nouveau groupe",

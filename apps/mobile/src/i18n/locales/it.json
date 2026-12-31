@@ -4056,7 +4056,15 @@
         "mcp": "Usa MCP",
         "read": "Leggi file"
       },
-      "whenToUseLabel": "Quando usare questa modalità"
+      "whenToUseLabel": "Quando usare questa modalità",
+      "builtInLockedHint": "Le modalità integrate mantengono nome e identificatore.",
+      "builtInSection": "Modalità integrate",
+      "customSection": "Modalità personalizzate dell'organizzazione",
+      "revertAction": "Ripristina predefinito",
+      "revertMessage": "Le impostazioni integrate tornano per tutti in questa organizzazione. Il percorso personalizzato viene conservato.",
+      "revertTitle": "Ripristinare questa modalità?",
+      "statusDefault": "Predefinito integrato",
+      "statusOverridden": "Sovrascritto"
     },
     "groups": {
       "create": "Nuovo gruppo",

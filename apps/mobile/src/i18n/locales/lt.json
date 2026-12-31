@@ -4124,7 +4124,15 @@
         "mcp": "Naudoti MCP",
         "read": "Skaityti failus"
       },
-      "whenToUseLabel": "Kada naudoti šį režimą"
+      "whenToUseLabel": "Kada naudoti šį režimą",
+      "builtInLockedHint": "Įtaisytieji režimai išlaiko savo pavadinimą ir identifikatorių.",
+      "builtInSection": "Įtaisytieji režimai",
+      "customSection": "Pasirinktiniai organizacijos režimai",
+      "revertAction": "Grąžinti į numatytąjį",
+      "revertMessage": "Įtaisytieji nustatymai grįžta visiems šios organizacijos nariams. Pasirinktinis maršrutas išsaugomas.",
+      "revertTitle": "Grąžinti šį režimą į numatytąjį?",
+      "statusDefault": "Įtaisytasis numatytasis",
+      "statusOverridden": "Pakeistas"
     },
     "groups": {
       "create": "Nauja grupė",

@@ -3980,7 +3980,15 @@
         "mcp": "Nota MCP",
         "read": "Lesa skrár"
       },
-      "whenToUseLabel": "Hvenær á að nota þennan ham"
+      "whenToUseLabel": "Hvenær á að nota þennan ham",
+      "builtInLockedHint": "Innbyggðir hamir halda nafni og auðkenni.",
+      "builtInSection": "Innbyggðir hamir",
+      "customSection": "Sérsniðnir félagshamir",
+      "revertAction": "Endurstilla á sjálfgefið",
+      "revertMessage": "Innbyggðu stillingarnar koma aftur fyrir alla í þessu félagi. Sérsniðna leiðin er varðveitt.",
+      "revertTitle": "Endurstilla þennan ham?",
+      "statusDefault": "Innbyggt sjálfgefið",
+      "statusOverridden": "Yfirskrifað"
     },
     "groups": {
       "create": "Nýr hópur",

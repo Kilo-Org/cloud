@@ -4272,7 +4272,15 @@
         "mcp": "استخدام MCP",
         "read": "قراءة الملفات"
       },
-      "whenToUseLabel": "متى تستخدم هذا الوضع"
+      "whenToUseLabel": "متى تستخدم هذا الوضع",
+      "builtInLockedHint": "تحتفظ الأوضاع المدمجة باسمها ومعرّفها.",
+      "builtInSection": "الأوضاع المدمجة",
+      "customSection": "أوضاع المؤسسة المخصصة",
+      "revertAction": "العودة إلى الافتراضي",
+      "revertMessage": "تعود الإعدادات المدمجة لجميع أفراد هذه المؤسسة. ويُحتفظ بالمسار المخصص.",
+      "revertTitle": "هل تريد إرجاع هذا الوضع؟",
+      "statusDefault": "الافتراضي المدمج",
+      "statusOverridden": "تم التجاوز"
     },
     "groups": {
       "create": "مجموعة جديدة",

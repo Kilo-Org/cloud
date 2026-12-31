@@ -3984,7 +3984,15 @@
         "mcp": "Dùng MCP",
         "read": "Đọc tệp"
       },
-      "whenToUseLabel": "Khi nào dùng chế độ này"
+      "whenToUseLabel": "Khi nào dùng chế độ này",
+      "builtInLockedHint": "Các chế độ tích hợp sẵn giữ nguyên tên và mã định danh.",
+      "builtInSection": "Chế độ tích hợp sẵn",
+      "customSection": "Chế độ tổ chức tùy chỉnh",
+      "revertAction": "Khôi phục về mặc định",
+      "revertMessage": "Cài đặt tích hợp sẵn sẽ trở lại cho mọi người trong tổ chức này. Tuyến tùy chỉnh được giữ nguyên.",
+      "revertTitle": "Khôi phục chế độ này?",
+      "statusDefault": "Mặc định có sẵn",
+      "statusOverridden": "Đã ghi đè"
     },
     "groups": {
       "create": "Nhóm mới",

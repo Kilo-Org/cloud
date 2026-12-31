@@ -4052,7 +4052,15 @@
         "mcp": "Utilitza MCP",
         "read": "Llegeix fitxers"
       },
-      "whenToUseLabel": "Quan utilitzar aquest mode"
+      "whenToUseLabel": "Quan utilitzar aquest mode",
+      "builtInLockedHint": "Els modes integrats mantenen el nom i l'identificador.",
+      "builtInSection": "Modes integrats",
+      "customSection": "Modes d'organització personalitzats",
+      "revertAction": "Tornar al predeterminat",
+      "revertMessage": "La configuració integrada torna per a tothom en aquesta organització. La ruta personalitzada es conserva.",
+      "revertTitle": "Revertir aquest mode?",
+      "statusDefault": "Predeterminat integrat",
+      "statusOverridden": "Sobreescrit"
     },
     "groups": {
       "create": "Grup nou",

@@ -3919,7 +3919,15 @@
         "mcp": "Jiri MCP",
         "read": "Gụọ faịlụ"
       },
-      "whenToUseLabel": "Mgbe a ga-eji ụdị ọrụ a"
+      "whenToUseLabel": "Mgbe a ga-eji ụdị ọrụ a",
+      "builtInLockedHint": "Ọnọdụ arụnyere n'ime na-edebe aha na njirimara ha.",
+      "builtInSection": "Ọnọdụ arụnyere n'ime",
+      "customSection": "Ọnọdụ òtù ahaziri ahazi",
+      "revertAction": "Lagha na ndabara",
+      "revertMessage": "Ntọala arụnyere n'ime na-alaghachi nye onye ọ bụla n'òtù a. A na-edebe ụzọ ahaziri ahazi.",
+      "revertTitle": "Lagha ọnọdụ a?",
+      "statusDefault": "Ndabara arụnyere n'ime",
+      "statusOverridden": "Emegharịala"
     },
     "groups": {
       "create": "Ìgwè ọhụrụ",

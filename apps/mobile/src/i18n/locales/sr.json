@@ -4052,7 +4052,15 @@
         "mcp": "Koristi MCP",
         "read": "Čitaj datoteke"
       },
-      "whenToUseLabel": "Kada koristiti ovaj režim"
+      "whenToUseLabel": "Kada koristiti ovaj režim",
+      "builtInLockedHint": "Ugrađeni režimi zadržavaju svoj naziv i identifikator.",
+      "builtInSection": "Ugrađeni režimi",
+      "customSection": "Prilagođeni režimi organizacije",
+      "revertAction": "Vrati na podrazumevano",
+      "revertMessage": "Ugrađena podešavanja se vraćaju za sve u ovoj organizaciji. Prilagođena ruta se čuva.",
+      "revertTitle": "Vratiti ovaj režim?",
+      "statusDefault": "Ugrađeno podrazumevano",
+      "statusOverridden": "Nadjačano"
     },
     "groups": {
       "create": "Nova grupa",

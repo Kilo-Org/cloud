@@ -3919,7 +3919,15 @@
         "mcp": "MCP を使用",
         "read": "ファイルを読み取る"
       },
-      "whenToUseLabel": "このモードを使用するタイミング"
+      "whenToUseLabel": "このモードを使用するタイミング",
+      "builtInLockedHint": "組み込みモードは名前と識別子を保持します。",
+      "builtInSection": "組み込みモード",
+      "customSection": "カスタム組織モード",
+      "revertAction": "デフォルトに戻す",
+      "revertMessage": "この組織の全員に組み込みの設定が適用されます。カスタムルートは保持されます。",
+      "revertTitle": "このモードを元に戻しますか？",
+      "statusDefault": "組み込みのデフォルト",
+      "statusOverridden": "オーバーライド済み"
     },
     "groups": {
       "create": "グループを作成",

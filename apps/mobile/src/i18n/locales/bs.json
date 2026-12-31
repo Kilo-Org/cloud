@@ -4052,7 +4052,15 @@
         "mcp": "Koristi MCP",
         "read": "Čitaj datoteke"
       },
-      "whenToUseLabel": "Kada koristiti ovaj način rada"
+      "whenToUseLabel": "Kada koristiti ovaj način rada",
+      "builtInLockedHint": "Ugrađeni načini rada zadržavaju naziv i identifikator.",
+      "builtInSection": "Ugrađeni načini rada",
+      "customSection": "Prilagođeni načini rada organizacije",
+      "revertAction": "Vrati na zadano",
+      "revertMessage": "Ugrađene postavke se vraćaju za sve u ovoj organizaciji. Prilagođena ruta je zadržana.",
+      "revertTitle": "Vratiti ovaj način rada?",
+      "statusDefault": "Ugrađeni zadani",
+      "statusOverridden": "Nadjačano"
     },
     "groups": {
       "create": "Nova grupa",

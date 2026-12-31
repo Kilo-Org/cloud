@@ -5,6 +5,7 @@ const BYOK_KILO_CREDITS_FALLBACK_FIXTURE =
   /(?:^|\/)dev\/byok-kilo-credits-fallback-fixture\/([^/?#]+)\/?$/;
 const CODE_REVIEWER_AUTO_RESOLVE_FIXTURE =
   /(?:^|\/)dev\/code-reviewer-auto-resolve-fixture\/([^/?#]+)\/?$/;
+const ORG_MODES_FIXTURE = /(?:^|\/)dev\/org-modes-fixture\/([^/?#]+)\/?$/;
 const CODE_REVIEW_ATTEMPT_PICKER_FIXTURE =
   /(?:^|\/)dev\/code-review-attempt-picker-fixture\/([^/?#]+)\/?$/;
 const PROVIDERS_GATEWAYS_FIXTURE = /(?:^|\/)dev\/providers-gateways-fixture\/([^/?#]+)\/?$/;
@@ -41,6 +42,10 @@ export function designGateFixtureRoute(path: string): string | null {
   const codeReviewerAutoResolve = CODE_REVIEWER_AUTO_RESOLVE_FIXTURE.exec(path);
   if (codeReviewerAutoResolve) {
     return `/(auth)/code-reviewer-auto-resolve-fixture?state=${codeReviewerAutoResolve[1]}`;
+  }
+  const orgModes = ORG_MODES_FIXTURE.exec(path);
+  if (orgModes) {
+    return `/(auth)/org-modes-fixture?state=${orgModes[1]}`;
   }
   const codeReviewAttemptPicker = CODE_REVIEW_ATTEMPT_PICKER_FIXTURE.exec(path);
   if (codeReviewAttemptPicker) {

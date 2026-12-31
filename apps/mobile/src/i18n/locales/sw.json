@@ -3980,7 +3980,15 @@
         "mcp": "Tumia MCP",
         "read": "Soma faili"
       },
-      "whenToUseLabel": "Wakati wa kutumia hali hii"
+      "whenToUseLabel": "Wakati wa kutumia hali hii",
+      "builtInLockedHint": "Hali zilizojengwa ndani hubaki na jina na kitambulisho chao.",
+      "builtInSection": "Hali zilizojengwa ndani",
+      "customSection": "Hali maalum za shirika",
+      "revertAction": "Rejesha kwenye chaguo-msingi",
+      "revertMessage": "Mipangilio iliyojengwa ndani hurudi kwa kila mtu katika shirika hili. Njia maalum huhifadhiwa.",
+      "revertTitle": "Rejesha hali hii?",
+      "statusDefault": "Chaguo-msingi kilichojengwa ndani",
+      "statusOverridden": "Imebadilishwa"
     },
     "groups": {
       "create": "Kikundi kipya",

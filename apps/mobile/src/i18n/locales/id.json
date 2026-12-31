@@ -3921,7 +3921,15 @@
         "mcp": "Gunakan MCP",
         "read": "Baca file"
       },
-      "whenToUseLabel": "Kapan menggunakan mode ini"
+      "whenToUseLabel": "Kapan menggunakan mode ini",
+      "builtInLockedHint": "Mode bawaan mempertahankan nama dan identifikasinya.",
+      "builtInSection": "Mode bawaan",
+      "customSection": "Mode organisasi kustom",
+      "revertAction": "Kembalikan ke default",
+      "revertMessage": "Pengaturan bawaan dikembalikan untuk semua orang di organisasi ini. Rute kustom dipertahankan.",
+      "revertTitle": "Kembalikan mode ini?",
+      "statusDefault": "Default bawaan",
+      "statusOverridden": "Ditimpa"
     },
     "groups": {
       "create": "Grup baru",

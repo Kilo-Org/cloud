@@ -3980,7 +3980,15 @@
         "mcp": "MCP ਵਰਤੋ",
         "read": "ਫ਼ਾਈਲਾਂ ਪੜ੍ਹੋ"
       },
-      "whenToUseLabel": "ਇਹ ਮੋਡ ਕਦੋਂ ਵਰਤਣਾ ਹੈ"
+      "whenToUseLabel": "ਇਹ ਮੋਡ ਕਦੋਂ ਵਰਤਣਾ ਹੈ",
+      "builtInLockedHint": "ਬਿਲਟ-ਇਨ ਮੋਡ ਆਪਣਾ ਨਾਮ ਅਤੇ ਪਛਾਣਕਰਤਾ ਰੱਖਦੇ ਹਨ।",
+      "builtInSection": "ਬਿਲਟ-ਇਨ ਮੋਡ",
+      "customSection": "ਕਸਟਮ ਸੰਸਥਾ ਮੋਡ",
+      "revertAction": "ਡਿਫ਼ਾਲਟ 'ਤੇ ਵਾਪਸ ਕਰੋ",
+      "revertMessage": "ਇਸ ਸੰਸਥਾ ਵਿੱਚ ਸਾਰਿਆਂ ਲਈ ਬਿਲਟ-ਇਨ ਸੈਟਿੰਗਾਂ ਵਾਪਸ ਆ ਜਾਂਦੀਆਂ ਹਨ। ਕਸਟਮ ਰੂਟ ਸੁਰੱਖਿਅਤ ਰਹਿੰਦਾ ਹੈ।",
+      "revertTitle": "ਇਸ ਮੋਡ ਨੂੰ ਵਾਪਸ ਕਰਨਾ ਹੈ?",
+      "statusDefault": "ਬਿਲਟ-ਇਨ ਡਿਫ਼ਾਲਟ",
+      "statusOverridden": "ਓਵਰਰਾਈਡ ਕੀਤਾ"
     },
     "groups": {
       "create": "ਨਵਾਂ ਗਰੁੱਪ",

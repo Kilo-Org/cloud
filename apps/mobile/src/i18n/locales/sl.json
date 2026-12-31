@@ -4124,7 +4124,15 @@
         "mcp": "Uporabi MCP",
         "read": "Beri datoteke"
       },
-      "whenToUseLabel": "Kdaj uporabiti ta način"
+      "whenToUseLabel": "Kdaj uporabiti ta način",
+      "builtInLockedHint": "Vgrajeni načini ohranijo svoje ime in identifikator.",
+      "builtInSection": "Vgrajeni načini",
+      "customSection": "Načini po meri organizacije",
+      "revertAction": "Povrni na privzeto",
+      "revertMessage": "Vgrajene nastavitve se povrnejo za vse v tej organizaciji. Pot po meri se ohrani.",
+      "revertTitle": "Povrniti ta način?",
+      "statusDefault": "Vgrajeno privzeto",
+      "statusOverridden": "Povozjeno"
     },
     "groups": {
       "create": "Nova skupina",

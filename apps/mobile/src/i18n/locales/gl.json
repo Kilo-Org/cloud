@@ -3980,7 +3980,15 @@
         "mcp": "Usar MCP",
         "read": "Ler ficheiros"
       },
-      "whenToUseLabel": "Cando usar este modo"
+      "whenToUseLabel": "Cando usar este modo",
+      "builtInLockedHint": "Os modos integrados conservan o seu nome e identificador.",
+      "builtInSection": "Modos integrados",
+      "customSection": "Modos personalizados da organización",
+      "revertAction": "Reverter ao predeterminado",
+      "revertMessage": "A configuración integrada volve para todos nesta organización. A ruta personalizada consérvase.",
+      "revertTitle": "Reverter este modo?",
+      "statusDefault": "Predeterminado integrado",
+      "statusOverridden": "Substituído"
     },
     "groups": {
       "create": "Novo grupo",

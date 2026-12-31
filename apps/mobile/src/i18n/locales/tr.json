@@ -3984,7 +3984,15 @@
         "mcp": "MCP kullan",
         "read": "Dosyaları oku"
       },
-      "whenToUseLabel": "Bu mod ne zaman kullanılmalı"
+      "whenToUseLabel": "Bu mod ne zaman kullanılmalı",
+      "builtInLockedHint": "Yerleşik modlar adlarını ve kimliklerini korur.",
+      "builtInSection": "Yerleşik modlar",
+      "customSection": "Özel kuruluş modları",
+      "revertAction": "Varsayılana geri döndür",
+      "revertMessage": "Yerleşik ayarlar bu kuruluştaki herkes için geri gelir. Özel rota korunur.",
+      "revertTitle": "Bu mod geri döndürülsün mü?",
+      "statusDefault": "Yerleşik varsayılan",
+      "statusOverridden": "Üzerine yazıldı"
     },
     "groups": {
       "create": "Yeni grup",

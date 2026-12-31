@@ -3980,7 +3980,15 @@
         "mcp": "Använd MCP",
         "read": "Läs filer"
       },
-      "whenToUseLabel": "När läget ska användas"
+      "whenToUseLabel": "När läget ska användas",
+      "builtInLockedHint": "Inbyggda lägen behåller sitt namn och sin identifierare.",
+      "builtInSection": "Inbyggda lägen",
+      "customSection": "Anpassade organisationslägen",
+      "revertAction": "Återställ till standard",
+      "revertMessage": "De inbyggda inställningarna återställs för alla i den här organisationen. Den anpassade rutten bevaras.",
+      "revertTitle": "Återställ det här läget?",
+      "statusDefault": "Inbyggd standard",
+      "statusOverridden": "Åsidosatt"
     },
     "groups": {
       "create": "Ny grupp",

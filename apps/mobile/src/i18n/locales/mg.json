@@ -3980,7 +3980,15 @@
         "mcp": "Ampiasao ny MCP",
         "read": "Vakio ny rakitra"
       },
-      "whenToUseLabel": "Rahoviana no hampiasaina ity fomba fiasa ity"
+      "whenToUseLabel": "Rahoviana no hampiasaina ity fomba fiasa ity",
+      "builtInLockedHint": "Ny fomba fiasa voarafitra dia mitazona ny anarany sy ny famantarana azy.",
+      "builtInSection": "Fomba fiasa voarafitra",
+      "customSection": "Fomba fiasa manokana amin'ny fikambanana",
+      "revertAction": "Avereno amin'ny mahazatra",
+      "revertMessage": "Miverina ho an'ny rehetra ao amin'ity fikambanana ity ny safidy voarafitra. Voatahiry ny lalana manokana.",
+      "revertTitle": "Avereno ity fomba fiasa ity?",
+      "statusDefault": "Voarafitra mahazatra",
+      "statusOverridden": "Voasolo"
     },
     "groups": {
       "create": "Vondrona vaovao",

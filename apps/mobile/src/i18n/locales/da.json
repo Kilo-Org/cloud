@@ -3980,7 +3980,15 @@
         "mcp": "Brug MCP",
         "read": "Læs filer"
       },
-      "whenToUseLabel": "Hvornår skal denne tilstand bruges"
+      "whenToUseLabel": "Hvornår skal denne tilstand bruges",
+      "builtInLockedHint": "Indbyggede tilstande beholder deres navn og identifikator.",
+      "builtInSection": "Indbyggede tilstande",
+      "customSection": "Brugerdefinerede organisationstilstande",
+      "revertAction": "Gendan standard",
+      "revertMessage": "De indbyggede indstillinger gendannes for alle i denne organisation. Den brugerdefinerede rute bevares.",
+      "revertTitle": "Gendan denne tilstand?",
+      "statusDefault": "Indbygget standard",
+      "statusOverridden": "Tilsidesat"
     },
     "groups": {
       "create": "Ny gruppe",

@@ -3980,7 +3980,15 @@
         "mcp": "Käytä MCP:tä",
         "read": "Lue tiedostoja"
       },
-      "whenToUseLabel": "Milloin tätä tilaa käytetään"
+      "whenToUseLabel": "Milloin tätä tilaa käytetään",
+      "builtInLockedHint": "Sisäänrakennetut tilat säilyttävät nimensä ja tunnisteensa.",
+      "builtInSection": "Sisäänrakennetut tilat",
+      "customSection": "Mukautetut organisaatiotilat",
+      "revertAction": "Palauta oletus",
+      "revertMessage": "Sisäänrakennetut asetukset palautuvat kaikille tässä organisaatiossa. Mukautettu reitti säilytetään.",
+      "revertTitle": "Palautetaanko tämä tila?",
+      "statusDefault": "Sisäänrakennettu oletus",
+      "statusOverridden": "Ohitettu"
     },
     "groups": {
       "create": "Uusi ryhmä",

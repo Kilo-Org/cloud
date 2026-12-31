@@ -3980,7 +3980,15 @@
         "mcp": "MCP fayyadami",
         "read": "Faayiloota dubbisi"
       },
-      "whenToUseLabel": "Yeroo haala kana fayyadamuu"
+      "whenToUseLabel": "Yeroo haala kana fayyadamuu",
+      "builtInLockedHint": "Haalonni of keessaa maqaa fi eenyummaa isaanii ni eegu.",
+      "builtInSection": "Haalota of keessaa",
+      "customSection": "Haalota dhaabbataa addaa",
+      "revertAction": "Gara durtii deebisi",
+      "revertMessage": "Qindaa'inni of keessaa nama hundaaf dhaabbata kana keessatti deebi'a. Karaan addaa ni eegama.",
+      "revertTitle": "Haala kana deebisuu?",
+      "statusDefault": "Durtii of keessaa",
+      "statusOverridden": "Irra jijjiirame"
     },
     "groups": {
       "create": "Garee haaraa",

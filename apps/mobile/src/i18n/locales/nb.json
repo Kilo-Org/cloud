@@ -3980,7 +3980,15 @@
         "mcp": "Bruk MCP",
         "read": "Les filer"
       },
-      "whenToUseLabel": "Når du skal bruke denne modusen"
+      "whenToUseLabel": "Når du skal bruke denne modusen",
+      "builtInLockedHint": "Innebygde moduser beholder navnet og identifikatoren.",
+      "builtInSection": "Innebygde moduser",
+      "customSection": "Egendefinerte organisasjonsmoduser",
+      "revertAction": "Tilbakestill til standard",
+      "revertMessage": "De innebygde innstillingene gjenopprettes for alle i denne organisasjonen. Den egendefinerte ruten bevares.",
+      "revertTitle": "Tilbakestille denne modusen?",
+      "statusDefault": "Innebygd standard",
+      "statusOverridden": "Overstyrt"
     },
     "groups": {
       "create": "Ny gruppe",

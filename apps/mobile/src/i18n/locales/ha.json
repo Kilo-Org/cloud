@@ -3980,7 +3980,15 @@
         "mcp": "Yi amfani da MCP",
         "read": "Karanta fayiloli"
       },
-      "whenToUseLabel": "Lokacin amfani da wannan yanayi"
+      "whenToUseLabel": "Lokacin amfani da wannan yanayi",
+      "builtInLockedHint": "Yanayin da aka gina cikin tsarin suna riƙe sunansu da mai gano su.",
+      "builtInSection": "Yanayin da aka gina cikin tsarin",
+      "customSection": "Yanayin ƙungiya na musamman",
+      "revertAction": "Komawa ga tsoho",
+      "revertMessage": "Saitunan da aka gina cikin tsarin suna komawa ga kowa a wannan ƙungiya. Ana kiyaye hanyar al'ada.",
+      "revertTitle": "A mayar da wannan yanayin?",
+      "statusDefault": "Tsoho na cikin tsarin",
+      "statusOverridden": "An maye gurbinsa"
     },
     "groups": {
       "create": "Sabon rukuni",

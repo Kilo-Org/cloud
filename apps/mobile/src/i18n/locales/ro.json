@@ -4052,7 +4052,15 @@
         "mcp": "Folosește MCP",
         "read": "Citește fișiere"
       },
-      "whenToUseLabel": "Când se folosește acest mod"
+      "whenToUseLabel": "Când se folosește acest mod",
+      "builtInLockedHint": "Modurile predefinite își păstrează numele și identificatorul.",
+      "builtInSection": "Moduri predefinite",
+      "customSection": "Moduri de organizație personalizate",
+      "revertAction": "Revino la implicit",
+      "revertMessage": "Setările predefinite revin pentru toți membrii acestei organizații. Ruta personalizată este păstrată.",
+      "revertTitle": "Revenire la implicit pentru acest mod?",
+      "statusDefault": "Implicit integrat",
+      "statusOverridden": "Suprascris"
     },
     "groups": {
       "create": "Grup nou",

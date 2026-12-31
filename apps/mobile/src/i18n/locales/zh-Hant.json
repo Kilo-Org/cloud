@@ -3919,7 +3919,15 @@
         "mcp": "使用 MCP",
         "read": "讀取檔案"
       },
-      "whenToUseLabel": "何時使用此模式"
+      "whenToUseLabel": "何時使用此模式",
+      "builtInLockedHint": "內建模式會保留其名稱與識別碼。",
+      "builtInSection": "內建模式",
+      "customSection": "自訂組織模式",
+      "revertAction": "還原為預設",
+      "revertMessage": "內建設定會為此組織中的所有人還原。自訂路由會保留。",
+      "revertTitle": "要還原此模式嗎？",
+      "statusDefault": "內建預設",
+      "statusOverridden": "已覆寫"
     },
     "groups": {
       "create": "新增群組",

@@ -1,13 +1,16 @@
 // The collected review: every comment the reader saved, in one place, with the
 // one action that sends them to the agent as a single message.
 
+import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Pressable, ScrollView, View } from 'react-native';
+import { Platform, Pressable, ScrollView, View } from 'react-native';
 
 import { SheetHeader } from '@/components/sheet-header';
 import { Button } from '@/components/ui/button';
 import { Sheet } from '@/components/ui/sheet';
 import { Text } from '@/components/ui/text';
+import { announceForA11y } from '@/lib/a11y/announce';
+import { useStatusAnnouncement } from '@/lib/a11y/status-announcement';
 import { COMPACT_CONTROL_HIT_SLOP_DP } from '@/lib/a11y/tap-target';
 import { isolateLtrBidiText } from '@/lib/bidi';
 import {
@@ -15,6 +18,12 @@ import {
   type SessionChangesDraft,
   type SessionChangesReviewBlock,
 } from '@/lib/session-changes-review';
+
+const COMMENT_STATUS_MESSAGE_KEYS = {
+  verifying: 'agentChat.sessionChanges.commentVerifying',
+  unapplied: 'agentChat.sessionChanges.commentUnapplied',
+  unverified: 'agentChat.sessionChanges.commentUnverified',
+} satisfies Record<SessionChangesCommentStatus, string>;
 
 function CommentRow({
   id,
@@ -67,7 +76,7 @@ function CommentRow({
         <Text
           variant="caption"
           className="text-muted-foreground"
-          accessibilityLiveRegion="polite"
+          accessibilityLiveRegion={Platform.OS === 'android' ? 'polite' : undefined}
           testID={`session-changes-review-${id}-verifying`}
         >
           {t('agentChat.sessionChanges.commentVerifying')}
@@ -77,7 +86,7 @@ function CommentRow({
         <Text
           variant="caption"
           className="text-destructive"
-          accessibilityLiveRegion="polite"
+          accessibilityLiveRegion={Platform.OS === 'android' ? 'polite' : undefined}
           testID={`session-changes-review-${id}-unapplied`}
         >
           {t('agentChat.sessionChanges.commentUnapplied')}
@@ -88,7 +97,7 @@ function CommentRow({
           <Text
             variant="caption"
             className="flex-1 text-warn"
-            accessibilityLiveRegion="polite"
+            accessibilityLiveRegion={Platform.OS === 'android' ? 'polite' : undefined}
             testID={`session-changes-review-${id}-unverified`}
           >
             {t('agentChat.sessionChanges.commentUnverified')}
@@ -137,17 +146,66 @@ export function SessionChangesReviewSheet({
   onRetryVerification: () => void;
 }>) {
   const { t } = useTranslation();
-  let hasUnapplied = false;
-  let hasUnverified = false;
-  for (const status of commentStatuses.values()) {
-    if (status === 'unapplied') {
-      hasUnapplied = true;
-    } else if (status === 'unverified') {
-      hasUnverified = true;
-    }
-  }
+  const statuses = new Set(commentStatuses.values());
+  const hasUnapplied = statuses.has('unapplied');
+  const hasUnverified = statuses.has('unverified');
   const sendDisabled =
     block !== undefined || sending || draft.comments.length === 0 || hasUnapplied || hasUnverified;
+  let blockMessage: string | null = null;
+  if (block !== undefined) {
+    blockMessage = t(
+      block.kind === 'read-only'
+        ? 'agentChat.sessionChanges.readOnlyReason'
+        : 'agentChat.sessionChanges.noAgentModelReason'
+    );
+  }
+  const unappliedMessage = hasUnapplied ? t('agentChat.sessionChanges.commentsNotApplied') : null;
+  const unverifiedMessage = hasUnverified ? t('agentChat.sessionChanges.commentsUnverified') : null;
+  const commentMessages = draft.comments.flatMap(comment => {
+    const status = commentStatuses.get(comment.id);
+    return status === undefined
+      ? []
+      : [{ id: comment.id, message: t(COMMENT_STATUS_MESSAGE_KEYS[status]) }];
+  });
+  const previousAnnouncementsRef = useRef<{
+    visible: boolean;
+    comments: Map<string, string>;
+    unapplied: string | null;
+    unverified: string | null;
+  } | null>(null);
+  useStatusAnnouncement(visible ? blockMessage : null);
+  useStatusAnnouncement(visible ? (error ?? null) : null);
+  useEffect(() => {
+    const previous = previousAnnouncementsRef.current;
+    const current = {
+      visible,
+      comments: new Map(commentMessages.map(comment => [comment.id, comment.message])),
+      unapplied: visible ? unappliedMessage : null,
+      unverified: visible ? unverifiedMessage : null,
+    };
+    previousAnnouncementsRef.current = current;
+    if (!visible || Platform.OS !== 'ios') {
+      return;
+    }
+    const opening = previous === null || !previous.visible;
+    const previousComments = previous?.comments;
+    let announcedCommentChange = false;
+    for (const comment of commentMessages) {
+      if (opening || previousComments?.get(comment.id) !== comment.message) {
+        announceForA11y(comment.message);
+        announcedCommentChange = true;
+      }
+    }
+    // Status changes are already spoken; skip aggregate warnings to avoid duplicates.
+    if (opening || !announcedCommentChange) {
+      if (current.unapplied !== null && current.unapplied !== previous?.unapplied) {
+        announceForA11y(current.unapplied);
+      }
+      if (current.unverified !== null && current.unverified !== previous?.unverified) {
+        announceForA11y(current.unverified);
+      }
+    }
+  }, [commentMessages, t, unappliedMessage, unverifiedMessage, visible]);
   return (
     <Sheet visible={visible} onClose={onClose} dismissGestures={false}>
       <SheetHeader
@@ -170,12 +228,10 @@ export function SessionChangesReviewSheet({
             variant="caption"
             className="text-warn"
             accessibilityRole="alert"
-            accessibilityLiveRegion="polite"
+            accessibilityLiveRegion={Platform.OS === 'android' ? 'polite' : undefined}
             testID="session-changes-review-block"
           >
-            {block.kind === 'read-only'
-              ? t('agentChat.sessionChanges.readOnlyReason')
-              : t('agentChat.sessionChanges.noAgentModelReason')}
+            {blockMessage}
           </Text>
         )}
         <ScrollView className="max-h-96" testID="session-changes-review-comments">
@@ -200,10 +256,10 @@ export function SessionChangesReviewSheet({
             variant="caption"
             className="pt-2 text-warn"
             accessibilityRole="alert"
-            accessibilityLiveRegion="polite"
+            accessibilityLiveRegion={Platform.OS === 'android' ? 'polite' : undefined}
             testID="session-changes-review-blocking-unapplied"
           >
-            {t('agentChat.sessionChanges.commentsNotApplied')}
+            {unappliedMessage}
           </Text>
         ) : null}
         {hasUnverified ? (
@@ -211,10 +267,10 @@ export function SessionChangesReviewSheet({
             variant="caption"
             className="pt-2 text-warn"
             accessibilityRole="alert"
-            accessibilityLiveRegion="polite"
+            accessibilityLiveRegion={Platform.OS === 'android' ? 'polite' : undefined}
             testID="session-changes-review-blocking-unverified"
           >
-            {t('agentChat.sessionChanges.commentsUnverified')}
+            {unverifiedMessage}
           </Text>
         ) : null}
         {error === undefined ? null : (
@@ -222,7 +278,7 @@ export function SessionChangesReviewSheet({
             variant="caption"
             className="pt-2 text-destructive"
             accessibilityRole="alert"
-            accessibilityLiveRegion="polite"
+            accessibilityLiveRegion={Platform.OS === 'android' ? 'polite' : undefined}
             testID="session-changes-review-error"
           >
             {error}

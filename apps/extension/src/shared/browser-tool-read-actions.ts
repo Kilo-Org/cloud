@@ -52,6 +52,7 @@ import type {
   ScreenshotMaskResult,
 } from './browser-screenshot-masking';
 import {
+  MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH,
   redactSensitiveBody,
   redactSensitiveHeaders,
   redactSensitiveUrl,
@@ -59,6 +60,8 @@ import {
 } from './browser-tool-redaction';
 import { compileSearchPattern, UNSAFE_PATTERN_PROBLEM } from './browser-tool-search-pattern';
 import type { SearchPattern } from './browser-tool-search-pattern';
+
+export { MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH };
 
 /**
  * The seven upstream Playwright MCP read-only tools (`readOnlyHint: true`)
@@ -129,8 +132,6 @@ export const BROWSER_TOOL_WAIT_POLL_INTERVAL_MS = 100;
 export const MAX_BROWSER_TOOL_WAIT_SECONDS = 60;
 /** `browser_find` reports at most this many matches. */
 export const MAX_BROWSER_TOOL_FIND_MATCHES = 20;
-/** Characters of `browser_network_request` `response-body` output. */
-export const MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH = 20_000;
 
 const CONSOLE_LEVELS = ['debug', 'info', 'warning', 'error'] as const;
 type ConsoleLevel = (typeof CONSOLE_LEVELS)[number];
@@ -452,11 +453,7 @@ const requestPartText = async (
     throw new Error(`The response body for request #${String(position)} is not available.`);
   }
 
-  const text = renderResponseBody(body, parsed.success && parsed.data.base64Encoded === true);
-
-  return text.length > MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH
-    ? `${text.slice(0, MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH)}... (body truncated)`
-    : text;
+  return renderResponseBody(body, parsed.success && parsed.data.base64Encoded === true);
 };
 
 const formatRequestDetails = (request: BrowserNetworkRequest, position: number): string => {

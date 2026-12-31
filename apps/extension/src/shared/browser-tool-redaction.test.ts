@@ -2,6 +2,7 @@
 /* eslint-disable sort-keys -- the expected string preserves the input JSON key order */
 import { describe, expect, it, vi } from 'vitest';
 import {
+  MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH,
   redactSensitiveBase64Body,
   redactSensitiveBody,
   redactSensitiveHeaders,
@@ -805,6 +806,99 @@ describe('response body rendering', () => {
   it('marks a decoded body', () => {
     expect(renderResponseBody(encode('{"token":"t-1"}'), true)).toBe(
       `(base64, decoded) ${JSON.stringify({ token: '[REDACTED]' }, null, 2)}`
+    );
+  });
+
+  it('bounds an oversized JSON body before parsing and still redacts the prefix', () => {
+    const body = `{"session":"fixture-value","pad":"${'x'.repeat(
+      MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH * 2
+    )}"}`;
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    let rendered = '';
+    let parsedLengths: number[] = [];
+
+    try {
+      rendered = renderResponseBody(body, false);
+      parsedLengths = parseSpy.mock.calls.map(([text]) => text.length);
+    } finally {
+      parseSpy.mockRestore();
+    }
+
+    expect(parsedLengths.length).toBeGreaterThan(0);
+    expect(Math.max(...parsedLengths)).toBeLessThanOrEqual(MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH);
+    expect(rendered).toMatch(/"session":"\[REDACTED\]"[\s\S]*\.\.\. \(body truncated\)$/);
+    expect(rendered).not.toContain('fixture-value');
+    expect(rendered.length).toBeLessThanOrEqual(
+      MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH + '... (body truncated)'.length
+    );
+  });
+
+  it('bounds the text replacement work for an oversized plain body', () => {
+    const body = 'x'.repeat(MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH * 100);
+    const replaceAllSpy = vi.spyOn(String.prototype, 'replaceAll');
+    let rendered = '';
+    let receiverLengths: number[] = [];
+
+    try {
+      rendered = renderResponseBody(body, false);
+      receiverLengths = replaceAllSpy.mock.contexts.map(receiver => String(receiver).length);
+    } finally {
+      replaceAllSpy.mockRestore();
+    }
+
+    expect(receiverLengths.length).toBeGreaterThan(0);
+    expect(Math.max(...receiverLengths)).toBeLessThanOrEqual(MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH);
+    expect(rendered.endsWith('... (body truncated)')).toBe(true);
+    expect(rendered.length).toBeLessThanOrEqual(
+      MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH + '... (body truncated)'.length
+    );
+  });
+
+  it('caps formatting expansion beyond the output length', () => {
+    const entries = Array.from(
+      { length: 900 },
+      (_entry, index) => `"key${String(index)}":"value${String(index)}"`
+    ).join(',');
+    const body = `{${entries}}`;
+
+    expect(body.length).toBeLessThanOrEqual(MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH);
+
+    const rendered = renderResponseBody(body, false);
+
+    expect(rendered.endsWith('... (body truncated)')).toBe(true);
+    expect(rendered.length).toBeLessThanOrEqual(
+      MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH + '... (body truncated)'.length
+    );
+  });
+
+  it('redacts an oversized private-key body and keeps the truncation marker', () => {
+    const header = ['-----', 'BEGIN', ' RSA ', 'PRIVATE', ' KEY-----'].join('');
+    const body = `${header}\n${'A'.repeat(MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH * 2)}`;
+
+    expect(renderResponseBody(body, false)).toBe('[REDACTED]... (body truncated)');
+  });
+
+  it('redacts a private-key label split across the cutoff', () => {
+    const header = ['-----', 'BEGIN', ' RSA ', 'PRIVATE', ' KEY-----'].join('');
+    const prefix = 'a'.repeat(MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH - 8);
+    const body = `${prefix}${header}${'A'.repeat(MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH)}`;
+    const rendered = renderResponseBody(body, false);
+
+    expect(rendered).not.toContain('-----');
+    expect(rendered.endsWith('... (body truncated)')).toBe(true);
+    expect(rendered.length).toBeLessThanOrEqual(
+      MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH + '... (body truncated)'.length
+    );
+  });
+
+  it('caps oversized base64 renderings with the truncation marker', () => {
+    const body = encode('a'.repeat(MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH * 2));
+    const rendered = renderResponseBody(body, true);
+
+    expect(rendered.startsWith('(base64) ')).toBe(true);
+    expect(rendered.endsWith('... (body truncated)')).toBe(true);
+    expect(rendered.length).toBeLessThanOrEqual(
+      MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH + '... (body truncated)'.length
     );
   });
 });

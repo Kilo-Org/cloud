@@ -515,12 +515,66 @@ const decodeBase64Text = (payload: string): string | undefined => {
   }
 };
 
+/** Characters of `browser_network_request` `response-body` output. */
+export const MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH = 20_000;
+
+const RESPONSE_BODY_TRUNCATION_MARKER = '... (body truncated)';
+
+/** How far past the output cap to look for a private-key label split by the cutoff. */
+const PEM_LABEL_LOOKAHEAD_LENGTH = 256;
+
 /**
  * Longest base64 payload decoded for replacement, several times the rendered
  * body cap, so a page-controlled binary payload is never materialized again
  * just to be truncated afterwards.
  */
 const MAX_BASE64_PAYLOAD_LENGTH = 100_000;
+
+const PRIVATE_KEY_LABEL_PATTERN = new RegExp(
+  `${PRIVATE_KEY_MATERIAL_PATTERN.source}(?: BLOCK)?-----`,
+  'gu'
+);
+
+/**
+ * Masks a private-key block whose BEGIN label starts inside the retained prefix
+ * but ends beyond it, so a cutoff in the middle of the label cannot leave the
+ * label's leading fragment behind.
+ */
+const maskStraddlingPrivateKeyLabel = (prefix: string, lookahead: string): string => {
+  if (lookahead === '') {
+    return prefix;
+  }
+
+  const combined = prefix + lookahead;
+
+  for (const match of combined.matchAll(PRIVATE_KEY_LABEL_PATTERN)) {
+    const end = match.index + match[0].length;
+
+    if (match.index < prefix.length && end > prefix.length) {
+      return `${prefix.slice(0, match.index)}${BODY_MASK}`;
+    }
+  }
+
+  return prefix;
+};
+
+/**
+ * Cuts an oversized non-base64 body to the rendered output cap before any
+ * redaction or JSON formatting, and records that the body was truncated.
+ */
+const boundResponseBodyBeforeRedaction = (body: string) => {
+  if (body.length <= MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH) {
+    return { text: body, truncated: false };
+  }
+
+  const prefix = body.slice(0, MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH);
+  const lookahead = body.slice(
+    MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH,
+    MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH + PEM_LABEL_LOOKAHEAD_LENGTH
+  );
+
+  return { text: maskStraddlingPrivateKeyLabel(prefix, lookahead), truncated: true };
+};
 
 /**
  * Returns the decoded text of a base64 payload whose structured form has a
@@ -545,7 +599,17 @@ export const redactSensitiveBase64Body = (payload: string): string | undefined =
  */
 export const renderResponseBody = (body: string, base64Encoded: boolean | undefined): string => {
   if (base64Encoded !== true) {
-    return redactSensitiveBody(body) ?? body;
+    const { text: bounded, truncated } = boundResponseBodyBeforeRedaction(body);
+    const rendered = redactSensitiveBody(bounded) ?? bounded;
+    const expanded = rendered.length > MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH;
+
+    if (!truncated && !expanded) {
+      return rendered;
+    }
+
+    const clipped = expanded ? rendered.slice(0, MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH) : rendered;
+
+    return `${clipped}${RESPONSE_BODY_TRUNCATION_MARKER}`;
   }
 
   if (body.length > MAX_BASE64_PAYLOAD_LENGTH) {
@@ -553,8 +617,15 @@ export const renderResponseBody = (body: string, base64Encoded: boolean | undefi
   }
 
   const decoded = redactSensitiveBase64Body(body);
+  const rendered = decoded === undefined ? `(base64) ${body}` : `(base64, decoded) ${decoded}`;
 
-  return decoded === undefined ? `(base64) ${body}` : `(base64, decoded) ${decoded}`;
+  if (rendered.length <= MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH) {
+    return rendered;
+  }
+
+  const clipped = rendered.slice(0, MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH);
+
+  return `${clipped}${RESPONSE_BODY_TRUNCATION_MARKER}`;
 };
 
 /**

@@ -28,11 +28,10 @@ import { useConfirmDialog } from '@/components/ui/dialog';
 import { Text } from '@/components/ui/text';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useSideInsetStyle } from '@/lib/screen-insets';
-import { ensureTermsAcceptedOutcome } from '@/components/pr-review/discussion/reply-input';
+import { useTermsGate } from '@/components/pr-review/use-terms-gate';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { connectionRefusesWrites } from '@/lib/hooks/use-offline-banner-state';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
-import { type SurfaceAttempt } from '@/lib/surface-feedback';
 import { clearDraft, prCommentDraftKey, saveDraft } from '@/lib/persist/drafts';
 import { useDraftFlushOnBackground } from '@/lib/persist/use-draft-flush';
 import { useFencedDraftLoad } from '@/lib/persist/use-draft-load';
@@ -150,11 +149,8 @@ export function PrReviewCommentComposer(props: PrReviewCommentComposerProps) {
   // The Terms gate runs before the write is dispatched, so it must not lock
   // dismissal: a stalled status read would otherwise leave a dead Cancel behind
   // a spinner. Cancel stays live while the gate is the only work in flight.
-  const [awaitingGate, setAwaitingGate] = useState(false);
+  const { awaitingGate, cancelGate, runGate } = useTermsGate(userId);
   const dismissalLocked = isSubmitting && !awaitingGate;
-  // The attempt admitted for a submit whose Terms gate is still running; a
-  // dismissal abandons it so the continuation leaves nothing to write.
-  const gateAttemptRef = useRef<SurfaceAttempt<PrInlineFailure> | null>(null);
   const lineRangeLabel = composerRangeLabel(line, startLine);
 
   // automaticallyAdjustKeyboardInsets can scroll the focused field under the
@@ -246,30 +242,7 @@ export function PrReviewCommentComposer(props: PrReviewCommentComposerProps) {
       });
       return;
     }
-    setAwaitingGate(true);
-    gateAttemptRef.current = attempt;
-    const outcome = await ensureTermsAcceptedOutcome({ userId });
-    // A newer attempt may own the slot by now (the user cancelled this one and
-    // started another while this gate was pending): only the owner clears it.
-    if (gateAttemptRef.current === attempt) {
-      gateAttemptRef.current = null;
-      setAwaitingGate(false);
-    }
-    if (!attempt.owns()) {
-      // Dismissed (or unmounted) while the gate ran: this token no longer owns
-      // the phase, so it must not dispatch the write.
-      return;
-    }
-    if (outcome.kind === 'dismissed') {
-      attempt.abandon();
-      return;
-    }
-    if (outcome.kind === 'outdated') {
-      attempt.fail({
-        kind: 'bad-request',
-        message: t('prReview.discussion.termsOutdatedCopy'),
-        announce: 'toast',
-      });
+    if (!(await runGate(attempt))) {
       return;
     }
     try {
@@ -338,8 +311,7 @@ export function PrReviewCommentComposer(props: PrReviewCommentComposerProps) {
       return;
     }
     // A pending gate is not a write: leaving abandons the admitted attempt.
-    gateAttemptRef.current?.abandon();
-    gateAttemptRef.current = null;
+    cancelGate();
     const dirty = isEdit
       ? bodyRef.current !== bodyBaselineRef.current
       : bodyRef.current.trim().length > 0;

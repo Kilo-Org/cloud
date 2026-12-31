@@ -11,7 +11,8 @@ import { load } from 'js-yaml';
 // resolves, so a dependency bump reuses an old patch silently. Every entry names
 // the version it was written against and keeps its patch file under the same
 // `name@version`, so a bump leaves the patch behind visibly instead of widening
-// it to every later release.
+// it to every later release. A patch may use `-v` before the version instead of
+// `@` when the canonical path would read as an email address.
 const repoRoot = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const workspacePath = path.join(repoRoot, 'pnpm-workspace.yaml');
 const lockfilePath = path.join(repoRoot, 'pnpm-lock.yaml');
@@ -60,15 +61,20 @@ function resolved(packages: Record<string, unknown>, selector: string): boolean 
   return Object.keys(packages).some(key => key === selector || key.startsWith(`${selector}(`));
 }
 
+function expectedPatchPaths(selector: string): string[] {
+  const encoded = selector.replaceAll('/', '+');
+  return [`patches/${encoded}.patch`, `patches/${encoded.replace(/@(\d[^@]*)$/, '-v$1')}.patch`];
+}
+
 function entryProblems({ selector, patchPath }: PatchEntry): string[] {
   const problems: string[] = [];
   const version = selector.slice(selector.lastIndexOf('@') + 1);
   if (!/^\d/.test(version)) {
     problems.push(`${selector} must name the version it patches, as in ${selector}@1.2.3`);
   }
-  const expected = `patches/${selector.replaceAll('/', '+')}.patch`;
-  if (patchPath !== expected)
-    problems.push(`${selector} must map to ${expected}, not ${patchPath}`);
+  const expected = expectedPatchPaths(selector);
+  if (!expected.includes(patchPath))
+    problems.push(`${selector} must map to ${expected[0]}, not ${patchPath}`);
   return problems;
 }
 
@@ -213,6 +219,12 @@ test('the version check rejects a selector without a version', () => {
     fs.writeFileSync(
       filePath,
       'patchedDependencies:\n  expo-server-sdk@6.1.0: patches/expo-server-sdk@6.1.0.patch\n'
+    );
+    assert.deepEqual(readPatchedDependencies(filePath).flatMap(entryProblems), []);
+
+    fs.writeFileSync(
+      filePath,
+      "patchedDependencies:\n  '@scope/sdk@1.2.3': patches/@scope+sdk-v1.2.3.patch\n"
     );
     assert.deepEqual(readPatchedDependencies(filePath).flatMap(entryProblems), []);
 

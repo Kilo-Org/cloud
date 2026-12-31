@@ -2810,4 +2810,91 @@ describe('personal subscription destroy collapse', () => {
     await expectNoChangeLogsForSubscriptions([fundedSubscriptionId, trialSubscriptionId]);
     expect(console.log).not.toHaveBeenCalled();
   });
+
+  it('re-chains an already-transferred protected predecessor without refusing demotion', async () => {
+    const user = await insertTestUser({
+      google_user_email: 'destroy-collapse-rechain-transferred-protected@example.com',
+    });
+    const olderProtectedInstanceId = crypto.randomUUID();
+    const middleCanceledInstanceId = crypto.randomUUID();
+    const newestCanceledInstanceId = crypto.randomUUID();
+    const olderProtectedSubId = crypto.randomUUID();
+    const middleCanceledSubId = crypto.randomUUID();
+    const newestCanceledSubId = crypto.randomUUID();
+
+    await insertPersonalInstance({
+      id: olderProtectedInstanceId,
+      userId: user.id,
+      createdAt: '2026-05-01T00:00:00.000Z',
+      destroyedAt: '2026-06-01T00:00:00.000Z',
+    });
+    await insertPersonalInstance({
+      id: middleCanceledInstanceId,
+      userId: user.id,
+      createdAt: '2026-05-10T00:00:00.000Z',
+      destroyedAt: '2026-06-02T00:00:00.000Z',
+    });
+    await insertPersonalInstance({
+      id: newestCanceledInstanceId,
+      userId: user.id,
+      createdAt: '2026-05-20T00:00:00.000Z',
+      destroyedAt: null,
+    });
+
+    await insertPersonalSubscription({
+      id: olderProtectedSubId,
+      userId: user.id,
+      instanceId: olderProtectedInstanceId,
+      createdAt: '2026-05-01T00:00:00.000Z',
+      plan: 'standard',
+      status: 'past_due',
+      suspendedAt: '2026-05-15T00:00:00.000Z',
+    });
+    await insertPersonalSubscription({
+      id: middleCanceledSubId,
+      userId: user.id,
+      instanceId: middleCanceledInstanceId,
+      createdAt: '2026-05-10T00:00:00.000Z',
+      plan: 'trial',
+      status: 'canceled',
+    });
+    await insertPersonalSubscription({
+      id: newestCanceledSubId,
+      userId: user.id,
+      instanceId: newestCanceledInstanceId,
+      createdAt: '2026-05-20T00:00:00.000Z',
+      plan: 'trial',
+      status: 'canceled',
+    });
+
+    // Older protected row was already transferred directly to newestCanceledSubId (skipping middleCanceledSubId).
+    await db
+      .update(kiloclaw_subscriptions)
+      .set({ transferred_to_subscription_id: newestCanceledSubId })
+      .where(eq(kiloclaw_subscriptions.id, olderProtectedSubId));
+
+    await db.transaction(async tx => {
+      await markInstanceDestroyedWithPersonalSubscriptionCollapse({
+        actor: TEST_ACTOR,
+        destroyedAt: '2026-06-03T00:00:00.000Z',
+        executor: tx,
+        instanceId: newestCanceledInstanceId,
+        reason: DESTROY_REASON,
+        userId: user.id,
+      });
+    });
+
+    const [destroyed] = await db
+      .select()
+      .from(kiloclaw_instances)
+      .where(eq(kiloclaw_instances.id, newestCanceledInstanceId));
+    expect(destroyed?.destroyed_at).not.toBeNull();
+
+    const subscriptions = await listUserSubscriptions(user.id);
+    expectTransferredToTargets(subscriptions, {
+      [olderProtectedSubId]: middleCanceledSubId,
+      [middleCanceledSubId]: newestCanceledSubId,
+      [newestCanceledSubId]: null,
+    });
+  });
 });

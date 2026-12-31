@@ -569,6 +569,7 @@ export async function collapseOrphanPersonalSubscriptionsOnDestroy(params: {
   const demotionCandidate = updates.find(
     update =>
       attachedPersonalSubscriptionIds.has(update.before.id) &&
+      update.before.transferred_to_subscription_id === null &&
       update.transferredToSubscriptionId !== null &&
       isProtectedPersonalSubscriptionRow(update.before, now)
   );

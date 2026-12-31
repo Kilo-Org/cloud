@@ -43,6 +43,27 @@ export const MANUAL_LABELING_ENABLED = false;
 // read from every classification.
 const CONFIG_CACHE_TTL_MS = 60_000;
 
+// A retired classifier model (HTTP 404) is skipped for this long after the
+// first failure so every request does not pay a doomed upstream call before
+// falling back to the default model.
+const CLASSIFIER_MODEL_UNAVAILABLE_TTL_MS = 10 * 60_000;
+const unavailableClassifierModels = new Map<string, number>();
+
+export function markClassifierModelUnavailable(model: string): void {
+  if (model === DEFAULT_CLASSIFIER_MODEL) return;
+  unavailableClassifierModels.set(model, Date.now() + CLASSIFIER_MODEL_UNAVAILABLE_TTL_MS);
+}
+
+export function isClassifierModelUnavailable(model: string): boolean {
+  const expiresAt = unavailableClassifierModels.get(model);
+  if (expiresAt === undefined) return false;
+  if (Date.now() >= expiresAt) {
+    unavailableClassifierModels.delete(model);
+    return false;
+  }
+  return true;
+}
+
 type ClassifierConfigEnv = Pick<Env, 'AUTO_ROUTING_CONFIG'> & BenchmarkEnv;
 
 export type ClassifierModelInfo = {
@@ -163,6 +184,7 @@ export function getShadowRoutingTable(
 }
 
 export function clearClassifierConfigCache(): void {
+  unavailableClassifierModels.clear();
   classifierModelCache.clear();
   regionalClassifierModelCache.clear();
   decisionLogSampleRateCache.clear();
@@ -191,13 +213,17 @@ const DEFAULT_CLASSIFIER_MODEL_INFO: ClassifierModelInfo = {
 };
 
 /** `ctx` is the invocation reading the model; see `ClassifierModelLoad`. */
-export function getClassifierModelInfo(
+export async function getClassifierModelInfo(
   env: ClassifierConfigEnv,
   ctx?: SecretsExecutionContext
 ): Promise<ClassifierModelInfo> {
-  return classifierModelCache
+  const info = await classifierModelCache
     .get({ env, ctx })
     .catch(failClosed(CLASSIFIER_MODEL_CONFIG_KEY, DEFAULT_CLASSIFIER_MODEL_INFO));
+  if (info.model === DEFAULT_CLASSIFIER_MODEL || !isClassifierModelUnavailable(info.model)) {
+    return info;
+  }
+  return { ...info, model: DEFAULT_CLASSIFIER_MODEL };
 }
 
 export async function getClassifierModel(

@@ -3,12 +3,17 @@ import {
   type ClassifierPolicy,
   type NormalizedClassifierInput,
 } from '@kilocode/auto-routing-contracts';
-import type {
-  ClassifierRequestProvider,
-  RegionalClassifierTarget,
+import {
+  DEFAULT_CLASSIFIER_MODEL,
+  type ClassifierRequestProvider,
+  type RegionalClassifierTarget,
 } from '@kilocode/auto-routing-contracts/classifier';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { getClassifierModel, getRegionalClassifierModel } from './classifier-config';
+import {
+  getClassifierModel,
+  getRegionalClassifierModel,
+  markClassifierModelUnavailable,
+} from './classifier-config';
 import {
   ClassifierRunError,
   classifyNormalizedInput,
@@ -76,30 +81,51 @@ export async function classifyUnderPolicy(
 ): Promise<ClassifierRunResult | null> {
   const permitted = permittedClassifier(policy, classifierModel);
   if (!permitted) return null;
-  const classify = () =>
-    permitted.route === 'region'
-      ? classifyNormalizedInputInRegion(
-          env,
-          input,
-          permitted.target,
-          ctx,
-          policy.classifierProvider,
-          maxTotalMs
-        )
-      : classifyNormalizedInput(env, input, permitted.model, ctx, permitted.provider, maxTotalMs);
-  if (permitted.model === classifierModel) return await classify();
+  const classifyPermitted = async (
+    target: PermittedClassifier,
+    reportedModel: string
+  ): Promise<ClassifierRunResult | null> => {
+    const classify = () =>
+      target.route === 'region'
+        ? classifyNormalizedInputInRegion(
+            env,
+            input,
+            target.target,
+            ctx,
+            policy.classifierProvider,
+            maxTotalMs
+          )
+        : classifyNormalizedInput(env, input, target.model, ctx, target.provider, maxTotalMs);
+    if (target.model === reportedModel) return await classify();
+    try {
+      const result = await classify();
+      return result && { ...result, classifierModel: reportedModel };
+    } catch (error) {
+      if (!(error instanceof ClassifierRunError)) throw error;
+      const { cost, inferenceProvider, failureStage, schemaIssueSummary } = error;
+      throw new ClassifierRunError(error.message, {
+        cost,
+        inferenceProvider,
+        classifierModel: reportedModel,
+        failureStage,
+        schemaIssueSummary,
+      });
+    }
+  };
   try {
-    const result = await classify();
-    return result && { ...result, classifierModel };
+    return await classifyPermitted(permitted, classifierModel);
   } catch (error) {
-    if (!(error instanceof ClassifierRunError)) throw error;
-    const { cost, inferenceProvider, failureStage, schemaIssueSummary } = error;
-    throw new ClassifierRunError(error.message, {
-      cost,
-      inferenceProvider,
-      classifierModel,
-      failureStage,
-      schemaIssueSummary,
-    });
+    if (
+      permitted.route !== 'openrouter' ||
+      classifierModel === DEFAULT_CLASSIFIER_MODEL ||
+      !(error instanceof ClassifierRunError) ||
+      error.failureStage !== 'http_404'
+    ) {
+      throw error;
+    }
+    markClassifierModelUnavailable(classifierModel);
+    const fallback = permittedClassifier(policy, DEFAULT_CLASSIFIER_MODEL);
+    if (!fallback) throw error;
+    return await classifyPermitted(fallback, DEFAULT_CLASSIFIER_MODEL);
   }
 }

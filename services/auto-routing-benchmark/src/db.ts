@@ -2296,7 +2296,6 @@ export async function getRoutingCaseResultsForEntries(
 ): Promise<OfflineSweep['pairs']> {
   if (entries.length === 0) return [];
   const pairs = new Map<string, OfflineSweep['pairs'][number]>();
-  const orm = drizzle(db);
   type RoutingCaseRow = {
     model: string;
     variant: string;
@@ -2308,41 +2307,37 @@ export async function getRoutingCaseResultsForEntries(
     latencyMs: number;
     error: string | null;
   };
-  const queries = [];
+  const queries: D1PreparedStatement[] = [];
+  const selectSql = `SELECT
+      cr.model AS model,
+      cr.variant AS variant,
+      cr.case_id AS caseId,
+      cr.route_key AS routeKey,
+      cr.rep AS rep,
+      cr.score AS score,
+      cr.cost_usd AS costUsd,
+      cr.latency_ms AS latencyMs,
+      cr.error AS error
+    FROM json_each(?) AS requested
+    CROSS JOIN case_results AS cr
+      ON cr.run_id = requested.value ->> 0
+      AND cr.model = requested.value ->> 1
+      AND cr.variant = requested.value ->> 2`;
   for (let offset = 0; offset < entries.length; offset += 30) {
     const chunk = entries.slice(offset, offset + 30);
     queries.push(
-      orm
-        .select({
-          model: caseResults.model,
-          variant: caseResults.variant,
-          caseId: caseResults.case_id,
-          routeKey: caseResults.route_key,
-          rep: caseResults.rep,
-          score: caseResults.score,
-          costUsd: caseResults.cost_usd,
-          latencyMs: caseResults.latency_ms,
-          error: caseResults.error,
-        })
-        .from(caseResults)
-        .where(
-          or(
-            ...chunk.map(({ entry, runId }) =>
-              and(
-                eq(caseResults.run_id, runId),
-                eq(caseResults.model, entry.model),
-                eq(caseResults.variant, variantToStorage(entry.variant))
-              )
-            )
+      db
+        .prepare(selectSql)
+        .bind(
+          JSON.stringify(
+            chunk.map(({ entry, runId }) => [runId, entry.model, variantToStorage(entry.variant)])
           )
         )
     );
   }
-  const resultSets = (await orm.batch(
-    queries as unknown as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]
-  )) as unknown as RoutingCaseRow[][];
-  for (const rows of resultSets) {
-    for (const row of rows) {
+  const resultSets = await db.batch<RoutingCaseRow>(queries);
+  for (const result of resultSets) {
+    for (const row of result.results) {
       if (row.routeKey === null) continue;
       const variant = variantFromStorage(row.variant);
       const key = benchmarkPairKey({ model: row.model, variant });
@@ -2681,9 +2676,11 @@ export async function needsPendingOutputRecovery(
 /** SQL for {@link listPendingOutputRecoveries}; exported for the query-plan test. */
 export const LIST_PENDING_OUTPUT_RECOVERIES_SQL = `
   SELECT p.run_id, p.model, p.variant, p.rep, p.case_id
-  FROM pending_decider_outputs AS p
-  JOIN benchmark_runs AS run ON run.id = p.run_id
-  WHERE run.router = ?1 AND run.engine_identity = ?2
+  FROM benchmark_runs AS run
+  CROSS JOIN pending_decider_outputs AS p ON p.run_id = run.id
+  WHERE run.kind = 'decider'
+    AND run.status IN ('running', 'completed', 'failed')
+    AND run.router = ?1 AND run.engine_identity = ?2
     AND p.grading_lease_until <= ?3
     AND (run.status != 'running' OR EXISTS (
       SELECT 1 FROM run_lane_failures f WHERE f.run_id = p.run_id

@@ -609,4 +609,28 @@ describe('useModelPreferences (generation guard)', () => {
     expect(toastErrorMock).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
     expect(invalidateQueriesMock).not.toHaveBeenCalled();
   });
+
+  it('does not show a failure toast when a queued clear is abandoned by an account change', () => {
+    const clearLastSelected = useSetup()[1];
+    expect(clearLastSelected?.onError).toBeTypeOf('function');
+    toastErrorMock.mockClear();
+    announceErrorMock.mockClear();
+
+    clearLastSelected?.onError?.(new AccountChangedError(), undefined, undefined);
+
+    expect(announcingToast.error).not.toHaveBeenCalled();
+    expect(toastErrorMock).not.toHaveBeenCalled();
+  });
+
+  it('shows a failure toast when a clear fails for another reason', () => {
+    const clearLastSelected = useSetup()[1];
+    expect(clearLastSelected?.onError).toBeTypeOf('function');
+    toastErrorMock.mockClear();
+    announceErrorMock.mockClear();
+
+    clearLastSelected?.onError?.(new Error('boom'), undefined, undefined);
+
+    expect(announcingToast.error).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
+    expect(toastErrorMock).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
+  });
 });

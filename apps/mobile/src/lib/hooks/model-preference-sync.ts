@@ -4,9 +4,14 @@ import { trpcClient } from '@/lib/trpc';
 
 // Last-selected is per user too, so rapid picks in two org scopes still land in
 // the order the user made them. Picker and agent writes share this chain key.
-export const LAST_SELECTED_CHAIN_KEY = 'model-preferences-last-selected';
+const LAST_SELECTED_CHAIN_KEY = 'model-preferences-last-selected';
 
 type LastSelectedMutationResult = { success: boolean };
+
+/** Run an operation serialized with picker and agent last-selected writes. */
+export function chainLastSelectedPreference<T>(run: () => Promise<T>): Promise<T> {
+  return chainAccountSave(LAST_SELECTED_CHAIN_KEY, run);
+}
 
 /** Write the canonical last-selected model preference through the shared queue. */
 export function saveLastSelectedPreference(
@@ -15,14 +20,12 @@ export function saveLastSelectedPreference(
   const payload = selection.variant
     ? { model: selection.model, variant: selection.variant }
     : { model: selection.model };
-  return chainAccountSave(LAST_SELECTED_CHAIN_KEY, () =>
+  return chainLastSelectedPreference(() =>
     trpcClient.modelPreferences.setLastSelected.mutate(payload)
   );
 }
 
 /** Clear the canonical last-selected model preference through the shared queue. */
 export function clearLastSelectedPreference(): Promise<LastSelectedMutationResult> {
-  return chainAccountSave(LAST_SELECTED_CHAIN_KEY, () =>
-    trpcClient.modelPreferences.clearLastSelected.mutate()
-  );
+  return chainLastSelectedPreference(() => trpcClient.modelPreferences.clearLastSelected.mutate());
 }

@@ -8,22 +8,13 @@ import { z } from 'zod';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
-  type LastSelectedModel,
-  type ModelPreferenceEntry,
-} from '@/lib/hooks/agent-model-preference';
-import {
   type NotificationCategoryKey,
   type NotificationPreferences,
 } from '@/lib/hooks/agent-push-preference';
 import {
-  clearLastSelectedPreference,
-  saveLastSelectedPreference,
-} from '@/lib/hooks/model-preference-sync';
-import {
   isLatestMutationGeneration,
   nextMutationGeneration,
 } from '@/lib/hooks/mutation-generations';
-import { setDefaultModelForContext } from '@/lib/hooks/use-persisted-agent-model';
 import { queryClient } from '@/lib/query-client';
 import { trpcClient } from '@/lib/trpc';
 
@@ -47,49 +38,6 @@ type NotificationPreferencesUpdate = Parameters<
 >[0];
 
 type CachedNotificationPreferences = NotificationPreferences & Readonly<{ capabilities?: unknown }>;
-
-type CachedModelPreferences = {
-  favorites: string[];
-  lastSelected: LastSelectedModel | null;
-};
-
-/**
- * Persist a model default for one organization context. Agent writes go
- * through the same serialized server preference path as explicit picker picks:
- * the canonical server mutation must succeed before the local fallback cache
- * and cached reads are updated. `clear` clears the server preference, `local`
- * keeps the legacy local-only behaviour for a variant with no model.
- */
-export async function writeModelPreference(
-  organizationId: string | undefined,
-  entry: ModelPreferenceEntry,
-  action: 'set' | 'clear' | 'local'
-): Promise<void> {
-  if (action === 'set') {
-    await saveLastSelectedPreference({
-      model: entry.model,
-      ...(entry.variant ? { variant: entry.variant } : {}),
-    });
-  } else if (action === 'clear') {
-    await clearLastSelectedPreference();
-  }
-  setDefaultModelForContext(organizationId, entry);
-  if (action === 'local') {
-    return;
-  }
-  const input = organizationId === undefined ? undefined : { organizationId };
-  const queryKey = trpcOptions.modelPreferences.get.queryKey(input);
-  const lastSelected: LastSelectedModel | null =
-    action === 'clear'
-      ? null
-      : { model: entry.model, ...(entry.variant ? { variant: entry.variant } : {}) };
-  queryClient.setQueryData<CachedModelPreferences>(queryKey, previous =>
-    previous === undefined ? previous : { ...previous, lastSelected }
-  );
-  await queryClient.invalidateQueries({
-    queryKey: trpcOptions.modelPreferences.get.queryKey(),
-  });
-}
 
 /**
  * Write notification preferences through tRPC, then update the shared query

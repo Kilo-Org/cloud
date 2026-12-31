@@ -71,15 +71,44 @@ const notificationMutation = vi.hoisted(() => {
   };
 });
 const modelPreferenceMutation = vi.hoisted(() => {
-  const setLastSelected = vi.fn((_input: unknown) => Promise.resolve({ success: true }));
-  const clearLastSelected = vi.fn(() => Promise.resolve({ success: true }));
+  const state: { lastSelected: { model: string; variant?: string } | null } = {
+    lastSelected: null,
+  };
+  const setLastSelected = vi.fn((_input: { model: string; variant?: string }) => {
+    state.lastSelected = { ..._input };
+    return Promise.resolve({ success: true });
+  });
+  const clearLastSelected = vi.fn(() => {
+    state.lastSelected = null;
+    return Promise.resolve({ success: true });
+  });
+  const getQuery = vi.fn(
+    (_input: unknown): Promise<{ favorites: string[]; lastSelected: unknown }> =>
+      Promise.resolve({ favorites: [], lastSelected: state.lastSelected })
+  );
+  const reset = () => {
+    state.lastSelected = null;
+    setLastSelected
+      .mockReset()
+      .mockImplementation((_input: { model: string; variant?: string }) => {
+        state.lastSelected = { ..._input };
+        return Promise.resolve({ success: true });
+      });
+    clearLastSelected.mockReset().mockImplementation(() => {
+      state.lastSelected = null;
+      return Promise.resolve({ success: true });
+    });
+    getQuery
+      .mockReset()
+      .mockImplementation(() =>
+        Promise.resolve({ favorites: [], lastSelected: state.lastSelected })
+      );
+  };
   return {
     setLastSelected,
     clearLastSelected,
-    reset: () => {
-      setLastSelected.mockReset().mockImplementation(() => Promise.resolve({ success: true }));
-      clearLastSelected.mockReset().mockImplementation(() => Promise.resolve({ success: true }));
-    },
+    getQuery,
+    reset,
   };
 });
 vi.mock('@/lib/trpc', () => ({
@@ -93,6 +122,7 @@ vi.mock('@/lib/trpc', () => ({
       setNotificationPreferences: { mutate: notificationMutation.mutate },
     },
     modelPreferences: {
+      get: { query: modelPreferenceMutation.getQuery },
       setLastSelected: { mutate: modelPreferenceMutation.setLastSelected },
       clearLastSelected: { mutate: modelPreferenceMutation.clearLastSelected },
     },

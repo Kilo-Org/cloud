@@ -141,7 +141,11 @@ export function useModelPreferences(
     ...trpc.modelPreferences.clearLastSelected.mutationOptions(),
     mutationFn: () => clearLastSelectedPreference(),
     onSuccess: invalidate,
-    onError,
+    onError: error => {
+      if (!(error instanceof AccountChangedError)) {
+        onError(error);
+      }
+    },
   });
 
   // Rapid favorite taps replace the whole favorites list. When the unfiltered

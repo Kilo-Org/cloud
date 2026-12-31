@@ -1,5 +1,5 @@
 import { Effect, Result } from 'effect';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   confirmSettingChange,
@@ -8,7 +8,10 @@ import {
   resetSettingsTestMocks,
 } from './settings-test-helpers';
 import { i18n } from '@/i18n';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 
+import { nextModelPreferenceGeneration } from './model-preference';
 import { APP_SETTINGS, settingsService } from './registry';
 
 beforeEach(resetSettingsTestMocks);
@@ -161,6 +164,416 @@ describe('agent writes to model and string settings', () => {
     });
     expect(read('defaultVariant')).toBe('high');
   });
+
+  it('uses the canonical server model when the local mirror is empty', async () => {
+    answer(true);
+    await writeResult('defaultModel', '');
+    modelPreferenceMutation.setLastSelected.mockClear();
+    modelPreferenceMutation.getQuery.mockResolvedValueOnce({
+      favorites: [],
+      lastSelected: { model: 'server/model', variant: 'low' },
+    });
+
+    const accepted = await writeResult('defaultVariant', 'high');
+
+    expect(Result.isSuccess(accepted)).toBe(true);
+    expect(modelPreferenceMutation.setLastSelected).toHaveBeenCalledWith({
+      model: 'server/model',
+      variant: 'high',
+    });
+    expect(read('defaultModel')).toBe('server/model');
+    expect(read('defaultVariant')).toBe('high');
+  });
+
+  it('uses the canonical server model instead of a stale local model', async () => {
+    answer(true);
+    await writeResult('defaultModel', 'stale/model');
+    modelPreferenceMutation.setLastSelected.mockClear();
+    modelPreferenceMutation.getQuery.mockResolvedValueOnce({
+      favorites: [],
+      lastSelected: { model: 'canonical/model' },
+    });
+
+    const accepted = await writeResult('defaultVariant', 'high');
+
+    expect(Result.isSuccess(accepted)).toBe(true);
+    expect(modelPreferenceMutation.setLastSelected).toHaveBeenCalledWith({
+      model: 'canonical/model',
+      variant: 'high',
+    });
+    expect(read('defaultModel')).toBe('canonical/model');
+  });
+
+  it('does not carry the previous model variant onto a different model', async () => {
+    answer(true);
+    await writeResult('defaultModel', 'anthropic/claude-sonnet-4');
+    await writeResult('defaultVariant', 'high');
+    modelPreferenceMutation.setLastSelected.mockClear();
+
+    const accepted = await writeResult('defaultModel', 'openai/gpt-4o');
+
+    expect(Result.isSuccess(accepted)).toBe(true);
+    expect(modelPreferenceMutation.setLastSelected).toHaveBeenCalledWith({
+      model: 'openai/gpt-4o',
+    });
+    expect(read('defaultVariant')).toBe('');
+  });
+
+  it('preserves the canonical variant when the default model is unchanged and the local mirror is empty', async () => {
+    answer(true);
+    modelPreferenceMutation.getQuery.mockResolvedValueOnce({
+      favorites: [],
+      lastSelected: { model: 'anthropic/claude-sonnet-4', variant: 'low' },
+    });
+
+    const accepted = await writeResult('defaultModel', 'anthropic/claude-sonnet-4');
+
+    expect(Result.isSuccess(accepted)).toBe(true);
+    expect(modelPreferenceMutation.setLastSelected).toHaveBeenCalledWith({
+      model: 'anthropic/claude-sonnet-4',
+      variant: 'low',
+    });
+    expect(read('defaultVariant')).toBe('low');
+  });
+
+  it('does not carry a stale local variant when the canonical model differs', async () => {
+    answer(true);
+    await writeResult('defaultModel', 'requested/model');
+    await writeResult('defaultVariant', 'high');
+    modelPreferenceMutation.getQuery.mockResolvedValueOnce({
+      favorites: [],
+      lastSelected: { model: 'different/model', variant: 'low' },
+    });
+    modelPreferenceMutation.setLastSelected.mockClear();
+
+    const accepted = await writeResult('defaultModel', 'requested/model');
+
+    expect(Result.isSuccess(accepted)).toBe(true);
+    expect(modelPreferenceMutation.setLastSelected).toHaveBeenCalledWith({
+      model: 'requested/model',
+    });
+    expect(read('defaultVariant')).toBe('');
+  });
+
+  it('keeps a variant-only write local when the canonical preference is empty but the local mirror is stale', async () => {
+    answer(true);
+    await writeResult('defaultModel', 'stale/local-model');
+    modelPreferenceMutation.getQuery.mockResolvedValueOnce({
+      favorites: [],
+      lastSelected: null,
+    });
+    modelPreferenceMutation.setLastSelected.mockClear();
+    modelPreferenceMutation.clearLastSelected.mockClear();
+    queryClientMock.invalidateQueries.mockClear();
+
+    const accepted = await writeResult('defaultVariant', 'high');
+
+    expect(Result.isSuccess(accepted)).toBe(true);
+    expect(modelPreferenceMutation.setLastSelected).not.toHaveBeenCalled();
+    expect(modelPreferenceMutation.clearLastSelected).not.toHaveBeenCalled();
+    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalled();
+    expect(read('defaultModel')).toBe('');
+    expect(read('defaultVariant')).toBe('high');
+  });
+
+  it('does not publish a variant response when a newer write starts while reading the server preference', async () => {
+    answer(true);
+    await writeResult('defaultModel', 'baseline/model');
+    modelPreferenceMutation.getQuery.mockClear();
+    modelPreferenceMutation.setLastSelected.mockClear();
+    queryClientMock.setQueryData.mockClear();
+    queryClientMock.invalidateQueries.mockClear();
+    const deferred = Promise.withResolvers<{
+      favorites: string[];
+      lastSelected: { model: string; variant?: string } | null;
+    }>();
+    modelPreferenceMutation.getQuery.mockImplementationOnce(() => deferred.promise);
+
+    const older = writeResult('defaultVariant', 'high');
+    await vi.waitFor(() => {
+      expect(modelPreferenceMutation.getQuery).toHaveBeenCalled();
+    });
+    nextModelPreferenceGeneration(undefined);
+    deferred.resolve({ favorites: [], lastSelected: { model: 'baseline/model' } });
+    await older;
+
+    expect(modelPreferenceMutation.setLastSelected).not.toHaveBeenCalled();
+    expect(queryClientMock.setQueryData).not.toHaveBeenCalled();
+    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalled();
+    expect(read('defaultModel')).toBe('baseline/model');
+    expect(read('defaultVariant')).toBe('');
+  });
+
+  it('serializes a variant write behind an in-flight model write and publishes both', async () => {
+    answer(true);
+    const modelSaved = Promise.withResolvers<{ success: boolean }>();
+    const variantSaved = Promise.withResolvers<{ success: boolean }>();
+    modelPreferenceMutation.setLastSelected
+      .mockImplementationOnce(() => modelSaved.promise)
+      .mockImplementationOnce(() => variantSaved.promise);
+    modelPreferenceMutation.getQuery.mockResolvedValueOnce({
+      favorites: [],
+      lastSelected: null,
+    });
+
+    const modelWrite = writeResult('defaultModel', 'older/model');
+    await vi.waitFor(() => {
+      expect(modelPreferenceMutation.setLastSelected).toHaveBeenCalledTimes(1);
+    });
+    const variantWrite = writeResult('defaultVariant', 'high');
+    modelPreferenceMutation.getQuery.mockResolvedValueOnce({
+      favorites: [],
+      lastSelected: { model: 'older/model' },
+    });
+    expect(modelPreferenceMutation.getQuery).toHaveBeenCalledTimes(1);
+
+    modelSaved.resolve({ success: true });
+    await vi.waitFor(() => {
+      expect(modelPreferenceMutation.setLastSelected).toHaveBeenCalledTimes(2);
+    });
+
+    expect(modelPreferenceMutation.setLastSelected).toHaveBeenNthCalledWith(1, {
+      model: 'older/model',
+    });
+    expect(modelPreferenceMutation.setLastSelected).toHaveBeenNthCalledWith(2, {
+      model: 'older/model',
+      variant: 'high',
+    });
+    expect(read('defaultModel')).toBe('older/model');
+    expect(queryClientMock.setQueryData).toHaveBeenCalledTimes(1);
+    expect(queryClientMock.invalidateQueries).toHaveBeenCalledTimes(1);
+
+    variantSaved.resolve({ success: true });
+    await Promise.all([modelWrite, variantWrite]);
+
+    expect(read('defaultVariant')).toBe('high');
+    expect(queryClientMock.setQueryData).toHaveBeenCalledTimes(2);
+    expect(queryClientMock.invalidateQueries).toHaveBeenCalledTimes(2);
+  });
+
+  it('serializes a variant write behind an in-flight clear and uses the cleared server state', async () => {
+    answer(true);
+    await writeResult('defaultModel', 'baseline/model');
+    await writeResult('defaultVariant', 'low');
+    modelPreferenceMutation.getQuery.mockClear();
+    modelPreferenceMutation.setLastSelected.mockClear();
+    modelPreferenceMutation.clearLastSelected.mockClear();
+    queryClientMock.setQueryData.mockClear();
+    queryClientMock.invalidateQueries.mockClear();
+    const cleared = Promise.withResolvers<{ success: boolean }>();
+    modelPreferenceMutation.clearLastSelected.mockImplementationOnce(() => cleared.promise);
+
+    const clearWrite = writeResult('defaultModel', '');
+    await vi.waitFor(() => {
+      expect(modelPreferenceMutation.clearLastSelected).toHaveBeenCalledTimes(1);
+    });
+    const variantWrite = writeResult('defaultVariant', 'high');
+    modelPreferenceMutation.getQuery.mockResolvedValueOnce({
+      favorites: [],
+      lastSelected: null,
+    });
+    expect(modelPreferenceMutation.getQuery).toHaveBeenCalledTimes(1);
+
+    cleared.resolve({ success: true });
+    await Promise.all([clearWrite, variantWrite]);
+
+    expect(modelPreferenceMutation.setLastSelected).not.toHaveBeenCalled();
+    expect(read('defaultModel')).toBe('');
+    expect(read('defaultVariant')).toBe('high');
+    expect(queryClientMock.setQueryData).toHaveBeenCalledTimes(1);
+    expect(queryClientMock.invalidateQueries).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a prior in-flight model write published when a queued variant read fails', async () => {
+    answer(true);
+    const modelSaved = Promise.withResolvers<{ success: boolean }>();
+    modelPreferenceMutation.setLastSelected.mockImplementationOnce(() => modelSaved.promise);
+    modelPreferenceMutation.getQuery
+      .mockResolvedValueOnce({ favorites: [], lastSelected: null })
+      .mockRejectedValueOnce(new Error('offline'));
+
+    const modelWrite = writeResult('defaultModel', 'in-flight/model');
+    await vi.waitFor(() => {
+      expect(modelPreferenceMutation.setLastSelected).toHaveBeenCalledTimes(1);
+    });
+    const variantWrite = writeResult('defaultVariant', 'high');
+    modelSaved.resolve({ success: true });
+    const [modelResult, variantResult] = await Promise.all([modelWrite, variantWrite]);
+
+    expect(Result.isSuccess(modelResult)).toBe(true);
+    expect(Result.isFailure(variantResult)).toBe(true);
+    expect(read('defaultModel')).toBe('in-flight/model');
+    expect(read('defaultVariant')).toBe('');
+    expect(modelPreferenceMutation.setLastSelected).toHaveBeenCalledTimes(1);
+    expect(queryClientMock.setQueryData).toHaveBeenCalledTimes(1);
+    expect(queryClientMock.invalidateQueries).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['auth-epoch', 'sign-out'] as const)(
+    'does not publish a variant response when %s changes during the server read',
+    async fence => {
+      answer(true);
+      await writeResult('defaultModel', 'baseline/model');
+      modelPreferenceMutation.getQuery.mockClear();
+      modelPreferenceMutation.setLastSelected.mockClear();
+      queryClientMock.setQueryData.mockClear();
+      queryClientMock.invalidateQueries.mockClear();
+      const deferred = Promise.withResolvers<{
+        favorites: string[];
+        lastSelected: { model: string; variant?: string } | null;
+      }>();
+      modelPreferenceMutation.getQuery.mockImplementationOnce(() => deferred.promise);
+
+      const pending = writeResult('defaultVariant', 'high');
+      await vi.waitFor(() => {
+        expect(modelPreferenceMutation.getQuery).toHaveBeenCalled();
+      });
+      if (fence === 'auth-epoch') {
+        bumpAuthEpoch();
+      } else {
+        setSignOutActive(true);
+      }
+      try {
+        deferred.resolve({ favorites: [], lastSelected: { model: 'baseline/model' } });
+        await pending;
+      } finally {
+        if (fence === 'sign-out') {
+          setSignOutActive(false);
+        }
+      }
+
+      expect(modelPreferenceMutation.setLastSelected).not.toHaveBeenCalled();
+      expect(queryClientMock.setQueryData).not.toHaveBeenCalled();
+      expect(queryClientMock.invalidateQueries).not.toHaveBeenCalled();
+      expect(read('defaultVariant')).toBe('');
+    }
+  );
+
+  it('does not publish a model response after the auth epoch changes', async () => {
+    answer(true);
+    await writeResult('defaultModel', 'baseline/auth-model');
+    modelPreferenceMutation.setLastSelected.mockClear();
+    queryClientMock.setQueryData.mockClear();
+    queryClientMock.invalidateQueries.mockClear();
+    const deferred = Promise.withResolvers<{ success: boolean }>();
+    modelPreferenceMutation.setLastSelected.mockImplementationOnce(() => deferred.promise);
+
+    const pending = writeResult('defaultModel', 'fenced/auth-model');
+    await vi.waitFor(() => {
+      expect(modelPreferenceMutation.setLastSelected).toHaveBeenCalled();
+    });
+    bumpAuthEpoch();
+    deferred.resolve({ success: true });
+    await pending;
+
+    expect(read('defaultModel')).toBe('baseline/auth-model');
+    expect(queryClientMock.setQueryData).not.toHaveBeenCalled();
+    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('does not publish a model response while sign-out is active', async () => {
+    answer(true);
+    await writeResult('defaultModel', 'baseline/signout-model');
+    modelPreferenceMutation.setLastSelected.mockClear();
+    queryClientMock.setQueryData.mockClear();
+    queryClientMock.invalidateQueries.mockClear();
+    const deferred = Promise.withResolvers<{ success: boolean }>();
+    modelPreferenceMutation.setLastSelected.mockImplementationOnce(() => deferred.promise);
+
+    const pending = writeResult('defaultModel', 'fenced/signout-model');
+    await vi.waitFor(() => {
+      expect(modelPreferenceMutation.setLastSelected).toHaveBeenCalled();
+    });
+    setSignOutActive(true);
+    try {
+      deferred.resolve({ success: true });
+      await pending;
+    } finally {
+      setSignOutActive(false);
+    }
+
+    expect(read('defaultModel')).toBe('baseline/signout-model');
+    expect(queryClientMock.setQueryData).not.toHaveBeenCalled();
+    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('serializes newer model writes behind an older in-flight model write', async () => {
+    answer(true);
+    await writeResult('defaultModel', 'baseline/current-model');
+    modelPreferenceMutation.setLastSelected.mockClear();
+    queryClientMock.setQueryData.mockClear();
+    queryClientMock.invalidateQueries.mockClear();
+    const first = Promise.withResolvers<{ success: boolean }>();
+    const second = Promise.withResolvers<{ success: boolean }>();
+    modelPreferenceMutation.setLastSelected
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise);
+    modelPreferenceMutation.getQuery.mockResolvedValueOnce({
+      favorites: [],
+      lastSelected: { model: 'baseline/current-model' },
+    });
+
+    const older = writeResult('defaultModel', 'older/model');
+    await vi.waitFor(() => {
+      expect(modelPreferenceMutation.setLastSelected).toHaveBeenCalledTimes(1);
+    });
+    const newer = writeResult('defaultModel', 'newer/model');
+    first.resolve({ success: true });
+    await vi.waitFor(() => {
+      expect(modelPreferenceMutation.setLastSelected).toHaveBeenCalledTimes(2);
+    });
+
+    expect(read('defaultModel')).toBe('older/model');
+    expect(queryClientMock.setQueryData).toHaveBeenCalledTimes(1);
+    expect(queryClientMock.invalidateQueries).toHaveBeenCalledTimes(1);
+
+    second.resolve({ success: true });
+    await Promise.all([older, newer]);
+
+    expect(read('defaultModel')).toBe('newer/model');
+    expect(queryClientMock.setQueryData).toHaveBeenCalledTimes(2);
+    expect(queryClientMock.invalidateQueries).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['auth-epoch', 'sign-out', 'generation'] as const)(
+    'does not publish a clear response when %s changes during the clear',
+    async fence => {
+      answer(true);
+      await writeResult('defaultModel', 'baseline/clear-model');
+      await writeResult('defaultVariant', 'high');
+      modelPreferenceMutation.getQuery.mockClear();
+      modelPreferenceMutation.clearLastSelected.mockClear();
+      queryClientMock.setQueryData.mockClear();
+      queryClientMock.invalidateQueries.mockClear();
+      const deferred = Promise.withResolvers<{ success: boolean }>();
+      modelPreferenceMutation.clearLastSelected.mockImplementationOnce(() => deferred.promise);
+
+      const pending = writeResult('defaultModel', '');
+      await vi.waitFor(() => {
+        expect(modelPreferenceMutation.clearLastSelected).toHaveBeenCalledTimes(1);
+      });
+      if (fence === 'auth-epoch') {
+        bumpAuthEpoch();
+      } else if (fence === 'sign-out') {
+        setSignOutActive(true);
+      } else {
+        nextModelPreferenceGeneration(undefined);
+      }
+      try {
+        deferred.resolve({ success: true });
+        await pending;
+      } finally {
+        if (fence === 'sign-out') {
+          setSignOutActive(false);
+        }
+      }
+
+      expect(read('defaultModel')).toBe('baseline/clear-model');
+      expect(read('defaultVariant')).toBe('high');
+      expect(queryClientMock.setQueryData).not.toHaveBeenCalled();
+      expect(queryClientMock.invalidateQueries).not.toHaveBeenCalled();
+    }
+  );
 
   it('keeps a variant-only write local when no model is set', async () => {
     answer(true);

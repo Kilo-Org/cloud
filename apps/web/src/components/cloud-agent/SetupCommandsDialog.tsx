@@ -133,7 +133,7 @@ export function SetupCommandsDialog({ value, onChange }: SetupCommandsDialogProp
           </div>
 
           {error && (
-            <div className="text-destructive flex items-start gap-2 text-sm">
+            <div role="alert" className="text-destructive flex items-start gap-2 text-sm">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>{error}</span>
             </div>

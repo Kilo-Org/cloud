@@ -2703,6 +2703,14 @@ describe('source adapters', () => {
     expect(organizationRequirements.get('impact_advocate_reward_redemptions')).not.toContain(
       'beneficiary_user_id'
     );
+    // The owner column belongs to the probe metadata, not the selected fields: export
+    // rows still key on `id` and never expose the beneficiary's user id.
+    expect(WAREHOUSE_SOURCE_COLUMNS.impact_advocate_reward_redemptions).not.toContain(
+      'beneficiary_user_id'
+    );
+    expect(WAREHOUSE_SOURCE_COLUMNS.impact_advocate_reward_redemptions).toEqual(
+      expect.arrayContaining(['id', 'reward_id', 'state'])
+    );
   });
 
   const ORB_ROW = {

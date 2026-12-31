@@ -20,6 +20,24 @@ export function isStripeApiSkipped(): boolean {
 // so 4 retries stretch the window to roughly 4-7.5s while staying bounded.
 const STRIPE_MAX_NETWORK_RETRIES = 4;
 
+/** Optional loopback Stripe-compatible boundary for local isolated environments. */
+function localStripeBoundary(): Pick<Stripe.StripeConfig, 'host' | 'port' | 'protocol'> {
+  const raw = process.env.STRIPE_API_BASE_URL;
+  if (raw === undefined || raw === '') return {};
+  const url = new URL(raw);
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (
+    url.protocol !== 'http:' ||
+    !loopback ||
+    url.username !== '' ||
+    url.password !== '' ||
+    (url.pathname !== '' && url.pathname !== '/')
+  ) {
+    throw new Error('STRIPE_API_BASE_URL must be a loopback http origin');
+  }
+  return { host: url.hostname, port: url.port === '' ? 80 : Number(url.port), protocol: 'http' };
+}
+
 /** One client per key value: a rotated key builds a new client on the next call. */
 let cachedStripeClient: { secretKey: string; stripe: Stripe } | undefined;
 
@@ -28,6 +46,7 @@ function stripeClientFor(secretKey: string): Stripe {
   const stripe = new Stripe(secretKey, {
     apiVersion: '2026-09-30.endive',
     maxNetworkRetries: STRIPE_MAX_NETWORK_RETRIES,
+    ...localStripeBoundary(),
   });
   if (fixtureInvoicesPath) answerInvoiceListsFromFixture(stripe);
   cachedStripeClient = { secretKey, stripe };

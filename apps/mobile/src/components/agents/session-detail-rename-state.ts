@@ -3,9 +3,11 @@ import { i18n } from '@/i18n';
 import { sessionDisplayTitle } from '@/lib/session-display-title';
 
 import {
+  clearPendingUserSessionTitle as clearStoredPendingUserSessionTitle,
   clearUserSessionTitles as clearStoredUserSessionTitles,
-  getUserSessionTitle,
+  matchesUserSessionTitle,
   rememberUserSessionTitle as rememberStoredUserSessionTitle,
+  setPendingUserSessionTitle as setStoredPendingUserSessionTitle,
   useUserSessionTitlesRevision,
 } from './session-user-titles';
 
@@ -110,6 +112,14 @@ export function displaySessionTitle(title: string | null | undefined): string | 
   return sessionDisplayTitle(title);
 }
 
+function placeholderShapedUserTitle(title: string): string | undefined {
+  const trimmed = title.trim();
+  if (trimmed.length === 0 || sessionDisplayTitle(trimmed) !== undefined) {
+    return undefined;
+  }
+  return trimmed;
+}
+
 /**
  * Titles the user set through the app's rename flow, keyed by session id.
  *
@@ -127,11 +137,33 @@ export function displaySessionTitle(title: string | null | undefined): string | 
  * before writing and the record stays tiny.
  */
 export function rememberUserSessionTitle(sessionId: string, title: string): void {
-  const trimmed = title.trim();
-  if (trimmed.length === 0 || sessionDisplayTitle(trimmed) !== undefined) {
+  const trimmed = placeholderShapedUserTitle(title);
+  if (trimmed === undefined) {
     return;
   }
   rememberStoredUserSessionTitle(sessionId, trimmed);
+}
+
+/**
+ * Track an attempted rename title in memory while the request is in flight so
+ * the optimistic cache update keeps a placeholder-shaped title visible until
+ * the rename settles. It is never persisted; a confirmed rename moves it into
+ * the durable record and a rejected one drops it.
+ */
+export function rememberPendingUserSessionTitle(sessionId: string, title: string): void {
+  const trimmed = placeholderShapedUserTitle(title);
+  if (trimmed === undefined) {
+    return;
+  }
+  setStoredPendingUserSessionTitle(sessionId, trimmed);
+}
+
+export function forgetPendingUserSessionTitle(sessionId: string, title: string): void {
+  const trimmed = placeholderShapedUserTitle(title);
+  if (trimmed === undefined) {
+    return;
+  }
+  clearStoredPendingUserSessionTitle(sessionId, trimmed);
 }
 
 /**
@@ -166,7 +198,7 @@ export function namedSessionTitle(
     trimmed !== undefined &&
     trimmed.length > 0 &&
     sessionId !== undefined &&
-    getUserSessionTitle(sessionId) === trimmed
+    matchesUserSessionTitle(sessionId, trimmed)
   ) {
     return trimmed;
   }

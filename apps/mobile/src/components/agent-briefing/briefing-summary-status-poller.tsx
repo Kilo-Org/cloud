@@ -1,19 +1,16 @@
 import { type BriefingSummary as BriefingSummaryPayload } from '@kilocode/app-shared/agent-briefing';
-import { useQuery } from '@tanstack/react-query';
-import { useEffect } from 'react';
+import { useQueries } from '@tanstack/react-query';
 
 import { briefingAccessDenied, briefingReportMissing } from '@/lib/agent-briefing-state';
 import { useTRPC } from '@/lib/trpc';
 
-export type SummaryPollState = {
-  readonly generation: string;
+type SummaryPollState = {
   readonly status: BriefingSummaryPayload['status'] | undefined;
   readonly error: unknown;
   readonly isFetching: boolean;
 };
 
-export const EMPTY_SUMMARY_POLL_STATE: SummaryPollState = {
-  generation: '',
+const EMPTY_SUMMARY_POLL_STATE: SummaryPollState = {
   status: undefined,
   error: undefined,
   isFetching: false,
@@ -21,33 +18,34 @@ export const EMPTY_SUMMARY_POLL_STATE: SummaryPollState = {
 
 /**
  * Polls the narrow summary status only while the loaded report is still
- * generating. Mounting this component only after the full report exists lets
- * the query read `initialData` when its cache entry is first created, so the
- * freshly fetched report status seeds a fresh 15-second poll window.
+ * generating. Creating the query once the full report exists lets it read
+ * `initialData` when its cache entry is first created, so the freshly fetched
+ * report status seeds a fresh 15-second poll window.
  */
-export function SummaryStatusPoller({
+export function useSummaryStatusPoll({
   reportId,
-  generation,
   initialStatus,
   initialUpdatedAt,
+  active,
   enabled,
-  onState,
 }: {
   readonly reportId: string;
-  readonly generation: string;
-  readonly initialStatus: BriefingSummaryPayload['status'];
+  readonly initialStatus: BriefingSummaryPayload['status'] | undefined;
   readonly initialUpdatedAt: number;
+  readonly active: boolean;
   readonly enabled: boolean;
-  readonly onState: (state: SummaryPollState) => void;
-}) {
+}): SummaryPollState {
   const trpc = useTRPC();
-  const query = useQuery({
-    ...trpc.agentBriefing.summaryStatus.queryOptions({ reportId }),
+  const queryOptions = trpc.agentBriefing.summaryStatus.queryOptions({ reportId });
+  const options = {
+    ...queryOptions,
     enabled,
-    initialData: { status: initialStatus },
+    initialData: { status: initialStatus ?? 'unavailable' },
     initialDataUpdatedAt: initialUpdatedAt,
     staleTime: 15_000,
-    refetchInterval: current => {
+    refetchInterval: (current: {
+      state: { data?: { status?: BriefingSummaryPayload['status'] }; error?: unknown };
+    }) => {
       const error = current.state.error;
       if (briefingAccessDenied(error) || briefingReportMissing(error)) {
         return false;
@@ -56,14 +54,18 @@ export function SummaryStatusPoller({
       return status === 'pending' || status === 'running' ? 15_000 : false;
     },
     refetchIntervalInBackground: false,
-    retry: (failureCount, error) =>
+    retry: (failureCount: number, error: unknown) =>
       !briefingReportMissing(error) && !briefingAccessDenied(error) && failureCount < 3,
+  };
+  const [query] = useQueries<(typeof options)[]>({
+    queries: active ? [options] : [],
   });
-  const status = query.data.status;
-  const error = query.error;
-  const isFetching = query.isFetching;
-  useEffect(() => {
-    onState({ generation, status, error, isFetching });
-  }, [error, generation, isFetching, onState, status]);
-  return null;
+  if (!query) {
+    return EMPTY_SUMMARY_POLL_STATE;
+  }
+  return {
+    status: query.data.status,
+    error: query.error,
+    isFetching: query.isFetching,
+  };
 }

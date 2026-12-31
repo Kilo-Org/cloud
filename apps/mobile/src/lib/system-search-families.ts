@@ -10,6 +10,8 @@
  */
 
 import {
+  SYSTEM_SEARCH_APP_GROUP_PREFIX,
+  SYSTEM_SEARCH_APP_SCHEME_PREFIX,
   SYSTEM_SEARCH_FINDING_HREF_PREFIX,
   SYSTEM_SEARCH_MOVED_HREF_PREFIXES,
   SYSTEM_SEARCH_PULL_REQUEST_HREF_PREFIX,
@@ -29,10 +31,14 @@ export const FINDING_HREF_PREFIX = SYSTEM_SEARCH_FINDING_HREF_PREFIX;
  */
 const MOVED_HREF_PREFIXES = SYSTEM_SEARCH_MOVED_HREF_PREFIXES;
 
+function matchesSegmentPrefix(path: string, prefix: string): boolean {
+  return path === prefix || path.startsWith(`${prefix}/`) || path.startsWith(`${prefix}?`);
+}
+
 /** An indexed id at the route the app shows today. */
 export function canonicalSystemSearchId(id: string): string {
   for (const [from, to] of MOVED_HREF_PREFIXES) {
-    if (id.startsWith(from)) {
+    if (matchesSegmentPrefix(id, from)) {
       return `${to}${id.slice(from.length)}`;
     }
   }
@@ -40,7 +46,7 @@ export function canonicalSystemSearchId(id: string): string {
 }
 
 /** The app-scheme prefix every deeplink carries. */
-export const APP_SCHEME = 'kiloapp://';
+export const APP_SCHEME = SYSTEM_SEARCH_APP_SCHEME_PREFIX;
 
 /** Whether a raw link carries the app scheme. A scheme has no case, so the OS can deliver any. */
 export function hasAppScheme(url: string): boolean {
@@ -48,7 +54,7 @@ export function hasAppScheme(url: string): boolean {
 }
 
 /** The group segment a deeplink drops: `(app)`. */
-const APP_GROUP_PREFIX = '/(app)/';
+const APP_GROUP_PREFIX = SYSTEM_SEARCH_APP_GROUP_PREFIX;
 
 /** An in-app href with the app-internal group segment dropped. */
 export function deeplinkPathFromHref(href: string): string {
@@ -80,6 +86,6 @@ export function isSystemSearchFamilyLink(url: string): boolean {
   // An id indexed before its family moved is still delivered at its old route.
   return (
     INDEXED_LINK_PREFIXES.some(prefix => path.startsWith(prefix)) ||
-    MOVED_HREF_PREFIXES.some(([from]) => `/${path}`.startsWith(from))
+    MOVED_HREF_PREFIXES.some(([from]) => matchesSegmentPrefix(`/${path}`, from))
   );
 }

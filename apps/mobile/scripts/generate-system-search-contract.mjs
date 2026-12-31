@@ -67,7 +67,9 @@ export function validateSystemSearchContract(raw, source = displayPath(CATALOG_J
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error(`${source}: expected a JSON object`);
   }
-  const { errorCodes, movedHrefPrefixes } = raw;
+  const { appSchemePrefix, appGroupPrefix, errorCodes, movedHrefPrefixes } = raw;
+  validateString(appSchemePrefix, 'appSchemePrefix', source);
+  validateString(appGroupPrefix, 'appGroupPrefix', source);
   for (const [section, expectedKeys] of [
     ['errorCodes', ['timeout', 'unresolved']],
     ['hrefPrefixes', ['session', 'pullRequest', 'finding']],
@@ -111,9 +113,12 @@ export function readSystemSearchContract() {
 }
 
 export function generateTypeScriptSource(contract) {
-  const { errorCodes, hrefPrefixes, movedHrefPrefixes } = contract;
+  const { appSchemePrefix, appGroupPrefix, errorCodes, hrefPrefixes, movedHrefPrefixes } = contract;
   return [
     '// generated from system-search-contract.json; do not edit by hand.',
+    '',
+    `export const SYSTEM_SEARCH_APP_SCHEME_PREFIX = '${appSchemePrefix}';`,
+    `export const SYSTEM_SEARCH_APP_GROUP_PREFIX = '${appGroupPrefix}';`,
     '',
     `export const SYSTEM_SEARCH_TIMEOUT_ERROR_CODE = '${errorCodes.timeout}';`,
     `export const SYSTEM_SEARCH_UNRESOLVED_ERROR_CODE = '${errorCodes.unresolved}';`,
@@ -130,13 +135,16 @@ export function generateTypeScriptSource(contract) {
 }
 
 export function generateKotlinSource(contract) {
-  const { errorCodes, hrefPrefixes, movedHrefPrefixes } = contract;
+  const { appSchemePrefix, appGroupPrefix, errorCodes, hrefPrefixes, movedHrefPrefixes } = contract;
   return [
     '// generated from system-search-contract.json; do not edit by hand.',
     '',
     'package expo.modules.kilosystemsearch',
     '',
     'internal object SystemSearchContract {',
+    `  const val APP_SCHEME_PREFIX = "${appSchemePrefix}"`,
+    `  const val APP_GROUP_PREFIX = "${appGroupPrefix}"`,
+    '',
     `  const val TIMEOUT_ERROR_CODE = "${errorCodes.timeout}"`,
     `  const val UNRESOLVED_ERROR_CODE = "${errorCodes.unresolved}"`,
     `  const val SESSION_HREF_PREFIX = "${hrefPrefixes.session}"`,
@@ -152,11 +160,14 @@ export function generateKotlinSource(contract) {
 }
 
 export function generateSwiftSource(contract) {
-  const { errorCodes, hrefPrefixes, movedHrefPrefixes } = contract;
+  const { appSchemePrefix, appGroupPrefix, errorCodes, hrefPrefixes, movedHrefPrefixes } = contract;
   return [
     '// generated from system-search-contract.json; do not edit by hand.',
     '',
     'enum SystemSearchContract {',
+    `  static let appSchemePrefix = "${appSchemePrefix}"`,
+    `  static let appGroupPrefix = "${appGroupPrefix}"`,
+    '',
     `  static let timeoutErrorCode = "${errorCodes.timeout}"`,
     `  static let unresolvedErrorCode = "${errorCodes.unresolved}"`,
     `  static let sessionHrefPrefix = "${hrefPrefixes.session}"`,
@@ -216,10 +227,14 @@ function checkKotlinModule(contract, errors) {
     KOTLIN_MODULE_PATH,
     [
       'SystemSearchContract.MOVED_HREF_PREFIXES',
+      'SystemSearchContract.APP_SCHEME_PREFIX',
+      'SystemSearchContract.APP_GROUP_PREFIX',
       'SystemSearchContract.TIMEOUT_ERROR_CODE',
       'SystemSearchContract.UNRESOLVED_ERROR_CODE',
     ],
     [
+      contract.appSchemePrefix,
+      contract.appGroupPrefix,
       contract.errorCodes.timeout,
       contract.errorCodes.unresolved,
       ...contract.movedHrefPrefixes.map(entry => entry.from),
@@ -269,12 +284,18 @@ function checkTypeScriptConsumers(contract, errors) {
       families,
       TYPESCRIPT_FAMILIES_PATH,
       [
+        'SYSTEM_SEARCH_APP_SCHEME_PREFIX',
+        'SYSTEM_SEARCH_APP_GROUP_PREFIX',
         'SYSTEM_SEARCH_SESSION_HREF_PREFIX',
         'SYSTEM_SEARCH_PULL_REQUEST_HREF_PREFIX',
         'SYSTEM_SEARCH_FINDING_HREF_PREFIX',
         'SYSTEM_SEARCH_MOVED_HREF_PREFIXES',
       ],
-      contract.movedHrefPrefixes.map(entry => entry.from),
+      [
+        contract.appSchemePrefix,
+        contract.appGroupPrefix,
+        ...contract.movedHrefPrefixes.map(entry => entry.from),
+      ],
       errors
     );
   }

@@ -1,7 +1,11 @@
 import { hashKey, type QueryKey, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 
-import { rememberUserSessionTitle } from '@/components/agents/session-detail-rename-state';
+import {
+  forgetPendingUserSessionTitle,
+  rememberPendingUserSessionTitle,
+  rememberUserSessionTitle,
+} from '@/components/agents/session-detail-rename-state';
 import { i18n } from '@/i18n';
 import { invalidateAgentSessionQueries } from '@/lib/agent-session-cache';
 import { applyActiveSessionTitle, type CachedActiveSessionsData } from '@/lib/active-sessions-live';
@@ -190,15 +194,26 @@ export function useSessionMutations() {
     async (sessionId: string, title: string) => {
       const epoch = currentAuthEpoch();
       const input = { session_id: sessionId, title };
-      // Record the user's own title before the write so the render paths never
-      // hide it as the backend's unnamed placeholder (the rename API accepts any
-      // nonblank title, including one that looks like the placeholder).
-      rememberUserSessionTitle(sessionId, title);
       recordMutationEpoch(input, epoch);
       await chainSave(sessionId, async () => {
         assertCurrentMutationEpoch(epoch);
-        await renameSessionMutationAsync(input);
-        assertCurrentMutationEpoch(epoch);
+        // Keep a placeholder-shaped title visible over the optimistic cache
+        // update while the request is in flight, without persisting it.
+        rememberPendingUserSessionTitle(sessionId, title);
+        try {
+          await renameSessionMutationAsync(input);
+          assertCurrentMutationEpoch(epoch);
+          // Record the user's own title once the write is confirmed so the
+          // render paths never hide it as the backend's unnamed placeholder
+          // (the rename API accepts any nonblank title, including one that
+          // looks like the placeholder). Recording only after success keeps
+          // rejected attempts out of the durable store, while the epoch check
+          // prevents a stale success from repopulating titles after an account
+          // boundary.
+          rememberUserSessionTitle(sessionId, title);
+        } finally {
+          forgetPendingUserSessionTitle(sessionId, title);
+        }
       });
     },
     [renameSessionMutationAsync]

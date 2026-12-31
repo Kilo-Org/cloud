@@ -68,6 +68,7 @@ import { RequestCookies } from 'next/dist/server/web/spec-extension/cookies';
 import type { ReadonlyRequestCookies } from 'next/dist/server/web/spec-extension/adapters/request-cookies';
 import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import type * as WebBrowserAuthority from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
   createBrowserBinding,
   publishBrowserAuthority,
@@ -2157,6 +2158,232 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+  });
+
+  async function withDeadline<T>(promise: Promise<T>, message: string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(message)), 2000);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  async function expectJa4OverlapsAuthorityWrite(
+    method:
+      | 'createBrowserBindingWithContinuation'
+      | 'storeBrowserContinuation'
+      | 'recoverBrowserAuthority',
+    invoke: () => Promise<Response>
+  ) {
+    const authorityModule = jest.requireMock<typeof WebBrowserAuthority>(
+      '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
+    );
+    const actual = jest.requireActual<typeof WebBrowserAuthority>(
+      '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
+    );
+    const original = actual[method] as (...args: unknown[]) => Promise<unknown>;
+    let releaseWrite!: () => void;
+    const writeGate = new Promise<void>(resolve => {
+      releaseWrite = resolve;
+    });
+    let markWriteEntered!: () => void;
+    const writeEntered = new Promise<void>(resolve => {
+      markWriteEntered = resolve;
+    });
+    const spy = jest.spyOn(authorityModule, method) as jest.SpyInstance;
+    spy.mockImplementation(async (...args: unknown[]) => {
+      markWriteEntered();
+      await writeGate;
+      return original(...args);
+    });
+    let releaseJa4!: () => void;
+    const ja4Gate = new Promise<void>(resolve => {
+      releaseJa4 = resolve;
+    });
+    let markJa4Entered!: () => void;
+    const ja4Entered = new Promise<void>(resolve => {
+      markJa4Entered = resolve;
+    });
+    let ja4Finished = false;
+    const calls: string[] = [];
+    globalThis.fetch = jest.fn(async (input, init) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/internal/signup-ja4')) {
+        calls.push(url);
+        markJa4Entered();
+        await ja4Gate;
+        ja4Finished = true;
+        return new Response(null, { status: 204 });
+      }
+      return originalFetch(input, init);
+    }) as typeof fetch;
+    try {
+      const responsePromise = invoke();
+      // Neither the authority write nor the JA4 POST may wait for the other to finish before
+      // starting, so both must enter while their gates are still held.
+      await withDeadline(
+        Promise.all([writeEntered, ja4Entered]),
+        'JA4 registration did not overlap the authority write'
+      );
+      expect(ja4Finished).toBe(false);
+      expect(calls).toHaveLength(1);
+      // Release the fail-open registration before the real authority write runs, so the
+      // production signup-JA4 deadline cannot race a slow database write.
+      releaseJa4();
+      releaseWrite();
+      const response = await withDeadline(responsePromise, 'start did not answer');
+      expect(response.status).toBe(303);
+      expect(calls).toHaveLength(1);
+    } finally {
+      releaseWrite();
+      releaseJa4();
+      spy.mockRestore();
+    }
+  }
+
+  test('starts signup JA4 registration while a fresh binding write is still pending', async () => {
+    await expectJa4OverlapsAuthorityWrite('createBrowserBindingWithContinuation', () =>
+      start(
+        navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, {
+          'x-vercel-ja4-digest': JA4,
+        })
+      )
+    );
+  });
+
+  test('starts signup JA4 registration while a continuation write is still pending', async () => {
+    const user = await insertTestUser();
+    const { binding } = await signIn(user.id);
+    // A live authority without its credential cookie is the continuation-store path.
+    await expectJa4OverlapsAuthorityWrite('storeBrowserContinuation', () =>
+      start(
+        navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, {
+          cookie: binding,
+          'x-vercel-ja4-digest': JA4,
+        })
+      )
+    );
+  });
+
+  test('starts signup JA4 registration while a recovery write is still pending', async () => {
+    const user = await insertTestUser();
+    const { cookie } = await signIn(user.id);
+    const selected = await readBrowserAuthority(cookie, false);
+    if (selected.kind !== 'current') throw new Error('Expected a current session');
+    await db
+      .update(web_browser_authorities)
+      .set({ expires_at: sql`clock_timestamp() - interval '1 second'` })
+      .where(eq(web_browser_authorities.binding_hash, selected.authority.binding_hash));
+    await expectJa4OverlapsAuthorityWrite('recoverBrowserAuthority', () =>
+      start(
+        navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, {
+          cookie,
+          'x-vercel-ja4-digest': JA4,
+        })
+      )
+    );
+  });
+
+  async function expectJa4CancelledWhenWriteDoesNotAdmit(
+    method:
+      | 'createBrowserBindingWithContinuation'
+      | 'storeBrowserContinuation'
+      | 'recoverBrowserAuthority',
+    expectedStatus: number,
+    invoke: () => Promise<Response>
+  ) {
+    const authorityModule = jest.requireMock<typeof WebBrowserAuthority>(
+      '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
+    );
+    const spy = jest.spyOn(authorityModule, method) as jest.SpyInstance;
+    if (method === 'recoverBrowserAuthority') spy.mockResolvedValue(undefined);
+    else if (method === 'storeBrowserContinuation') spy.mockResolvedValue(false);
+    else spy.mockRejectedValue(new Error('authority write failed'));
+    let releaseMint!: () => void;
+    const mintGate = new Promise<void>(resolve => {
+      releaseMint = resolve;
+    });
+    let markMintEntered!: () => void;
+    const mintEntered = new Promise<void>(resolve => {
+      markMintEntered = resolve;
+    });
+    jest.mocked(stsServiceTokenWithin).mockImplementation(async () => {
+      markMintEntered();
+      await mintGate;
+      return 'sts-ja4-token';
+    });
+    const calls: string[] = [];
+    globalThis.fetch = jest.fn(async (input, init) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/internal/signup-ja4')) {
+        calls.push(url);
+        return new Response(null, { status: 204 });
+      }
+      return originalFetch(input, init);
+    }) as typeof fetch;
+    try {
+      const responsePromise = invoke();
+      await withDeadline(mintEntered, 'JA4 registration did not start');
+      // Let the non-admitting write settle and cancel the registration before its mint returns.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      releaseMint();
+      const response = await withDeadline(responsePromise, 'start did not answer');
+      expect(response.status).toBe(expectedStatus);
+      expect(calls).toHaveLength(0);
+    } finally {
+      releaseMint();
+      spy.mockRestore();
+    }
+  }
+
+  test('cancels signup JA4 registration when a fresh binding write rejects', async () => {
+    await expectJa4CancelledWhenWriteDoesNotAdmit('createBrowserBindingWithContinuation', 503, () =>
+      start(
+        navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, {
+          'x-vercel-ja4-digest': JA4,
+        })
+      )
+    );
+  });
+
+  test('cancels signup JA4 registration when a continuation write is refused', async () => {
+    const user = await insertTestUser();
+    const { binding } = await signIn(user.id);
+    await expectJa4CancelledWhenWriteDoesNotAdmit('storeBrowserContinuation', 429, () =>
+      start(
+        navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, {
+          cookie: binding,
+          'x-vercel-ja4-digest': JA4,
+        })
+      )
+    );
+  });
+
+  test('cancels signup JA4 registration when a recovery write does not admit', async () => {
+    const user = await insertTestUser();
+    const { cookie } = await signIn(user.id);
+    const selected = await readBrowserAuthority(cookie, false);
+    if (selected.kind !== 'current') throw new Error('Expected a current session');
+    await db
+      .update(web_browser_authorities)
+      .set({ expires_at: sql`clock_timestamp() - interval '1 second'` })
+      .where(eq(web_browser_authorities.binding_hash, selected.authority.binding_hash));
+    await expectJa4CancelledWhenWriteDoesNotAdmit('recoverBrowserAuthority', 503, () =>
+      start(
+        navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, {
+          cookie,
+          'x-vercel-ja4-digest': JA4,
+        })
+      )
+    );
   });
 
   test('forwards canonical JA4 with the exact transaction tuple on the final admitted redirect', async () => {

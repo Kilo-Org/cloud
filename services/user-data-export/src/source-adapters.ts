@@ -1,3 +1,7 @@
+import {
+  apiRequestLogBlobKey as apiRequestLogBlobKeyForRow,
+  apiRequestLogBlobSchema as sharedApiRequestLogBlobSchema,
+} from '@kilocode/db/schema-types';
 import type { UserDataExportSessionTranscriptRequest } from '@kilocode/worker-utils';
 import * as z from 'zod';
 import { keyCursorValues, type ExportCursor, type KeyCursor } from './contracts';
@@ -2338,20 +2342,30 @@ const AGENT_BRIEFING_SNAPSHOT_PAGE_SIZE = 5;
  */
 const MICRODOLLAR_JOURNAL_PAGE_SIZE = 8_000;
 
-const apiRequestLogBlobSchema = z.object({
-  version: z.literal(2),
-  request: z.record(z.string(), z.unknown()),
-  response: z.string().nullable(),
-  response_truncated: z.boolean().optional(),
-  error: z.record(z.string(), z.unknown()).nullable(),
+/** `YYYY/MM/DD/<id>.json`, using the UTC date of `created_at`. */
+export function apiRequestLogBlobKey(row: { id: string; created_at: string }): string;
+/** @deprecated Pass the row so callers share the canonical helper signature. */
+export function apiRequestLogBlobKey(createdAt: string, id: string): string;
+export function apiRequestLogBlobKey(
+  rowOrCreatedAt: { id: string; created_at: string } | string,
+  id?: string
+): string {
+  if (typeof rowOrCreatedAt === 'string') {
+    if (id === undefined) {
+      throw new TypeError('apiRequestLogBlobKey requires an id when given a timestamp');
+    }
+    return apiRequestLogBlobKeyForRow({ id, created_at: rowOrCreatedAt });
+  }
+  return apiRequestLogBlobKeyForRow(rowOrCreatedAt);
+}
+
+/**
+ * Older export blobs stored opaque Enkrypt entries before the shared Enkrypt request log schema
+ * existed. Keep accepting them here so existing exports do not lose request/response fields.
+ */
+const apiRequestLogBlobSchema = sharedApiRequestLogBlobSchema.extend({
   enkrypt: z.array(z.unknown()).optional(),
 });
-
-/** `YYYY/MM/DD/<id>.json`, using the UTC date of `created_at`. */
-export function apiRequestLogBlobKey(createdAt: string, id: string): string {
-  const date = new Date(createdAt).toISOString().slice(0, 10).replaceAll('-', '/');
-  return `${date}/${id}.json`;
-}
 
 type ApiRequestLogRow = { id: string } & FieldValues<typeof API_REQUEST_LOG_FIELDS>;
 
@@ -4061,7 +4075,7 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
         );
         const payloads: ApiRequestLogPayload[] = [];
         for (const row of rows) {
-          const key = apiRequestLogBlobKey(row.created_at, row.id);
+          const key = apiRequestLogBlobKey(row);
           const text = readApiRequestLogBlob ? await readApiRequestLogBlob(key) : null;
           payloads.push(parseApiRequestLogPayload(text));
         }

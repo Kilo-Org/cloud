@@ -57,6 +57,10 @@ import {
   providerWriteIdentity,
 } from '@/lib/pr-review/provider-write-identity';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
+import {
+  buildPrOverviewQueryKey,
+  buildPrThreadsQueryKey,
+} from '@/lib/pr-review/provider-pr-queries';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import {
   type ProviderCommentAnchor,
@@ -89,16 +93,9 @@ export function useReviewWriteScope(ref: ReviewWriteRef): ProviderPrScope {
 
 function usePrRefKeys(scope: ProviderPrScope) {
   const trpc = useTRPC();
-  if (scope.ref.platform === 'github') {
-    const triple = providerPrTriple(scope.ref);
-    return {
-      getPullRequest: trpc.githubPrReview.getPullRequest.queryKey(triple),
-      threads: trpc.githubPrReview.listReviewThreads.infiniteQueryKey(triple),
-    };
-  }
   return {
-    getPullRequest: trpc.providerReview.getPullRequest.queryKey(providerWriteIdentity(scope)),
-    threads: trpc.providerReview.listDiscussions.infiniteQueryKey(providerWriteIdentity(scope)),
+    getPullRequest: buildPrOverviewQueryKey(trpc, scope),
+    threads: buildPrThreadsQueryKey(trpc, scope),
   };
 }
 

@@ -325,6 +325,14 @@ for (const [file, paths, filterName] of [
 ]) {
   test(`${file} admits main and stack PRs, keeps main-only pushes and relevant paths`, () => {
     const workflow = readWorkflow(file);
+    if (file === 'kilo-app-ci.yml') {
+      assert.deepEqual(
+        Object.keys(workflow.on).sort(),
+        ['workflow_call', 'workflow_dispatch'],
+        'native KWF CI owns pull-request and push mobile runs'
+      );
+      return;
+    }
     for (const branch of ['main', 'mobile-ux-ad6d-s1', 'mobile-ux-ad6d-s5', 'feature/other']) {
       for (const path of paths) {
         assert.equal(
@@ -348,17 +356,6 @@ for (const [file, paths, filterName] of [
           ];
       for (const path of paths) assert.equal(matchesPatterns(path, patterns), true, path);
       assert.equal(matchesPatterns('docs/unrelated.md', patterns), false);
-    } else {
-      // The mobile workflow admits every PR and every main push: the suite
-      // jobs are required checks and gate their own work on the internal
-      // change-detection step.
-      assert.equal(
-        admitsEvent(workflow.on.pull_request, 'mobile-ux-ad6d-s1', 'docs/unrelated.md'),
-        true,
-        'mobile PR admission must not filter paths'
-      );
-      assert.equal(admitsEvent(workflow.on.push, 'main', 'docs/unrelated.md'), true);
-      assert.ok(Object.hasOwn(workflow.on, 'workflow_call'));
     }
   });
 }

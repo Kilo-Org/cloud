@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { apiRequestLogBlobKey } from '@kilocode/db/schema-types';
 import {
-  apiRequestLogBlobKey,
+  apiRequestLogBlobKey as legacyApiRequestLogBlobKey,
   createSourceAdapters,
   sourceQueryDefinitions,
   sourceQueries,
@@ -3645,8 +3646,13 @@ describe('api request log export', () => {
   });
 
   it('derives the UTC R2 key and exports metadata with payload fields', async () => {
-    const key = apiRequestLogBlobKey(LOG_ROW.created_at, LOG_ID);
+    const key = apiRequestLogBlobKey(LOG_ROW);
     expect(key).toBe(`2026/08/03/${LOG_ID}.json`);
+    expect(legacyApiRequestLogBlobKey(LOG_ROW)).toBe(key);
+    expect(legacyApiRequestLogBlobKey(LOG_ROW.created_at, LOG_ID)).toBe(key);
+    expect(() =>
+      legacyApiRequestLogBlobKey(LOG_ROW.created_at, undefined as unknown as string)
+    ).toThrow(TypeError);
     const canary = {
       requestMarker: 'CANARY_REQUEST_PII',
       responseMarker: 'CANARY_RESPONSE_PII',
@@ -3685,8 +3691,8 @@ describe('api request log export', () => {
 
   it('emits null payload fields when the object is missing or unparseable', async () => {
     const keys = [
-      apiRequestLogBlobKey('2026-08-02T00:00:00.000Z', 'missing-id'),
-      apiRequestLogBlobKey('2026-08-02T00:00:00.000Z', 'malformed-id'),
+      apiRequestLogBlobKey({ id: 'missing-id', created_at: '2026-08-02T00:00:00.000Z' }),
+      apiRequestLogBlobKey({ id: 'malformed-id', created_at: '2026-08-02T00:00:00.000Z' }),
     ];
     const { adapter } = logHarness({
       rows: [

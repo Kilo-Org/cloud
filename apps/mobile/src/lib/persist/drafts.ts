@@ -661,6 +661,8 @@ async function writeDraft({
   if (serialized === null) {
     return false;
   }
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- draft values are caller-supplied unknown JSON, and only string drafts need the text check
+  const hasVisibleText = typeof value !== 'string' || hasVisibleComposerText(value);
   const key = fullKey(userId, entityKey);
   try {
     return await chainSave(key, async () => {
@@ -669,7 +671,7 @@ async function writeDraft({
       if (!isCurrentAuthEpoch(epoch)) {
         return false;
       }
-      await encryptedKv.setItem(draftScope(userId), entityKey, serialized);
+      await encryptedKv.setItem(draftScope(userId), entityKey, serialized, { hasVisibleText });
       // A write replaces whatever could not be read, so the next mismatch on
       // this key is a new value rather than a repeat.
       forgetShapeMismatch(draftScope(userId), entityKey);
@@ -703,6 +705,14 @@ async function writeDraftSafely(payload: DraftWritePayload): Promise<boolean> {
     reportDraftFailure(error, 'write');
     return false;
   }
+}
+
+/** Whether a blank-candidate row holds no visible text, using its write-time flag when known. */
+function isBlankCandidateEntry(entry: { hasVisibleText?: boolean | null; v: string }): boolean {
+  if (entry.hasVisibleText === true) {
+    return false;
+  }
+  return entry.hasVisibleText === false || holdsNoVisibleText(entry.v);
 }
 
 /**
@@ -750,7 +760,7 @@ async function evictOldestBeyondCap(scope: string, userId: string): Promise<void
     }
     for (const entry of candidates) {
       cursor = { k: entry.k, updatedAt: entry.updatedAt };
-      if (holdsNoVisibleText(entry.v)) {
+      if (isBlankCandidateEntry(entry)) {
         evictedKeys.push(entry.k);
         evictedSet.add(entry.k);
         if (evictedKeys.length >= overflow) {

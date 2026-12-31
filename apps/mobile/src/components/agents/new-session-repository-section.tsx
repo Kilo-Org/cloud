@@ -276,9 +276,7 @@ export function NewSessionRepositorySection({
     // The reconnect header names a step the reader cannot take, so it shows
     // only where the card keeps the ask note instead of the action.
     const title =
-      needsReconnect && !offer.offersAction
-        ? t('prReview.connect.reconnectTitleBitbucket')
-        : t(copy.connectTitle);
+      needsReconnect && !offer.offersAction ? t(copy.reconnectTitle) : t(copy.connectTitle);
     return (
       <CollapsibleSection
         className="mt-3"

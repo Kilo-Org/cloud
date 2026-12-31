@@ -8,7 +8,10 @@ import type {
   EnvironmentSetupVerification,
   EnvironmentResponse,
 } from '@kilocode/cloud-agent-profile';
-import { environmentRepositoriesSchema } from '@kilocode/cloud-agent-profile';
+import {
+  environmentRepositoriesSchema,
+  environmentRepositoryMembers,
+} from '@kilocode/cloud-agent-profile';
 import { buildSetupRunDiff, type SetupRunConfigView, type SetupRunDiff } from './diff';
 
 export type SetupRunAgentState =
@@ -49,10 +52,9 @@ export type SetupRunResponse = {
 };
 
 function repositoriesOf(environment: EnvironmentResponse): string[] {
-  if (environment.repositories) {
-    return environment.repositories.map(repository => repository.repoFullName);
-  }
-  return environment.repoFullName ? [environment.repoFullName] : [];
+  return environmentRepositoryMembers(environment)
+    .map(repository => repository.repoFullName)
+    .filter(Boolean);
 }
 
 function configViewOfEnvironment(environment: EnvironmentResponse): SetupRunConfigView {

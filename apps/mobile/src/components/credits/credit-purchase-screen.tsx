@@ -5,7 +5,7 @@ import { useRouter } from 'expo-router';
 import { selectionHaptic } from '@/lib/haptics';
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Pressable, useWindowDimensions, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { toast } from 'sonner-native';
 
 import { DetailScreenScrollView } from '@/components/detail-screen';
@@ -38,7 +38,7 @@ import { useStoreCreditProducts } from '@/lib/credits/use-store-credit-products'
 import { getCreditStorefront } from '@/lib/credits/storefront';
 import { useInlinePurchaseErrorOwnership } from '@/lib/credits/use-store-credit-purchase';
 import { formatPrefixedMoney } from '@/lib/format';
-import { LARGE_FONT_SCALE, useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
+import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { useSideInsetStyle } from '@/lib/screen-insets';
 import { modalSheetSurfaceClass } from '@/lib/form-sheet';
 import { useHideBalancePreference } from '@/lib/hooks/use-hide-balance-preference';
@@ -46,13 +46,13 @@ import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { type LegalDocument } from '@/lib/legal-document';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
-import { isNarrowLayout } from '@/lib/narrow-layout';
+import { useShouldStackRow } from '@/lib/narrow-layout-context';
 import { HIDDEN_BALANCE } from '@/lib/storage-keys';
 import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { type CreditPurchaseWait, useCreditNativeIap } from './credit-native-iap-owner';
 import { CreditUnresolvedPurchaseNotice } from './credit-unresolved-purchase-notice';
-import { CreditExpiryNote } from './credit-expiry-note';
+import { CreditsNoteSlot } from './credits-note-slot';
 
 /**
  * The room the scroller keeps at its end for the floating purchase error.
@@ -81,13 +81,6 @@ const PURCHASE_ERROR_ICON_SIZE = 16;
  * cap, and it scales with the system font size.
  */
 const BALANCE_AMOUNT_LINE_HEIGHT = 28.2;
-const EXPIRY_LINE_HEIGHT = 14.1;
-const EXPIRY_CAPTION_LINES = 2;
-
-/** The caption's floor at a font scale: a raised scale fits fewer characters per line. */
-function expiryCaptionFloor(fontScale: number): number {
-  return Math.ceil(EXPIRY_CAPTION_LINES * fontScale) * EXPIRY_LINE_HEIGHT * fontScale;
-}
 
 /** Reserved pack-row space while the store connects, so rows never jump in. */
 const PACK_SKELETON_ROWS = 4;
@@ -115,11 +108,10 @@ export function CreditPurchaseScreen() {
   const sideInsetStyle = useSideInsetStyle();
   const fontScale = useLiveFontScale();
   const colors = useThemeColors();
-  const { width } = useWindowDimensions();
   // The same presentation `ConfigureRow` picks for the loaded rows: a narrow
   // window or a large Dynamic Type scale hands the copy the row's full width,
   // so the loading placeholder reserves that shape instead of a shorter one.
-  const stackRows = fontScale >= LARGE_FONT_SCALE || isNarrowLayout(width);
+  const stackRows = useShouldStackRow();
   const trpc = useTRPC();
   const {
     connected,
@@ -318,26 +310,6 @@ export function CreditPurchaseScreen() {
     );
   };
 
-  const renderExpirySlot = () => {
-    // Every state paints one caption: the sentence, the "no expiring credits"
-    // line the Profile credits card also shows, "expiry unavailable" when the
-    // read fails, or the skeleton. A longer locale wraps the caption and grows
-    // the card instead of truncating it.
-    if (creditSummaryQuery.isError) {
-      return <Text variant="caption">{t('credits.expiryUnavailable')}</Text>;
-    }
-    if (creditSummaryQuery.isPending) {
-      return <Skeleton className="h-3 w-40 max-w-full rounded" />;
-    }
-    return (
-      <CreditExpiryNote
-        creditBlocks={creditSummaryQuery.data.expiringCreditGroups}
-        hiddenAmount={hideBalanceAmount ? HIDDEN_BALANCE : undefined}
-        emptyMessage={t('credits.noExpiringCredits')}
-      />
-    );
-  };
-
   return (
     <View className={cn('flex-1', surfaceClass)} testID="credit-purchase-screen">
       {/* The route is a modal (an iOS page sheet), so its header is the sheet
@@ -379,19 +351,26 @@ export function CreditPurchaseScreen() {
               >
                 {renderBalanceValue()}
               </View>
-              <View
+              {/* The slot paints text only and holds nothing to press, so it
+                  stays out of touch dispatch: it is the card's later sibling
+                  under the amount, and a view that takes a point back would
+                  swallow the failed read's retry target wherever the two
+                  overlap. */}
+              <CreditsNoteSlot
                 className="justify-center"
-                // The slot paints text only and holds nothing to press, so it
-                // stays out of touch dispatch: it is the card's later sibling
-                // under the amount, and a view that takes a point back would
-                // swallow the failed read's retry target wherever the two
-                // overlap.
                 pointerEvents="none"
-                style={{ minHeight: expiryCaptionFloor(fontScale) }}
-                testID="credit-expiry-slot"
-              >
-                {renderExpirySlot()}
-              </View>
+                slotTestID="credit-expiry-slot"
+                failed={creditSummaryQuery.isError}
+                pending={creditSummaryQuery.isPending}
+                creditBlocks={
+                  creditSummaryQuery.isSuccess
+                    ? creditSummaryQuery.data.expiringCreditGroups
+                    : undefined
+                }
+                hiddenAmount={hideBalanceAmount ? HIDDEN_BALANCE : undefined}
+                emptyMessage={t('credits.noExpiringCredits')}
+                fontScale={fontScale}
+              />
             </Card>
           </Section>
 

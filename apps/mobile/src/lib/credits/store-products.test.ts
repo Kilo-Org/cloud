@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { type useTRPC } from '@/lib/trpc';
 import {
   type BackendStoreCreditProduct,
+  getStoreCreditCatalogQueryOptions,
   getStoreCreditExpiryCaption,
   getStoreCreditExpiryMessageKey,
   getStoreCreditRecoveryCatalog,
@@ -17,6 +18,23 @@ const backendProducts: BackendStoreCreditProduct[] = [
   { amountUsd: 100, appleProductId: 'credits.usd100.v1', googleProductId: 'credits_usd100' },
   { amountUsd: 500, appleProductId: 'credits.usd500.v1', googleProductId: 'credits_usd500' },
 ];
+
+describe('getStoreCreditCatalogQueryOptions', () => {
+  it('requests the mobile store products with credit expiry support', () => {
+    const queryOptions = { queryKey: ['credits', 'store-products'] };
+    const queryOptionsMock = vi.fn().mockReturnValue(queryOptions);
+    const trpc = {
+      credits: {
+        getMobileStoreProducts: {
+          queryOptions: queryOptionsMock,
+        },
+      },
+    } as unknown as ReturnType<typeof useTRPC>;
+
+    expect(getStoreCreditCatalogQueryOptions(trpc)).toBe(queryOptions);
+    expect(queryOptionsMock).toHaveBeenCalledWith({ supportsCreditExpiry: true });
+  });
+});
 
 describe('getStoreCreditRecoveryCatalog', () => {
   it('returns empty defaults when the catalog is undefined', () => {

@@ -2443,8 +2443,8 @@ describe('AgentSessionListScreen live filtering', () => {
     expect(compact()).toBe(false);
     expect(root().findByType(EmptyState).props.compact).toBe(false);
 
-    // The live empty form is a row taller than the single-action no-match form
-    // (the stacked history link), so a band that holds the shorter form must
+    // The live empty form reserves a second action row (conservatively, for a
+    // wrapped action row), so a band that holds the single-action form must
     // still compact it: the decision counts the secondary action.
     const holdsLiveForm = getEmptyStateFullHeight({ secondaryAction: true }) + state.tabBarHeight;
     act(() => {

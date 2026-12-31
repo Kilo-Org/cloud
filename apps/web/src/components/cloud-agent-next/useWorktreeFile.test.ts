@@ -32,7 +32,7 @@ const readFile = jest.fn<
       organizationId?: string;
       path: string;
       scope?: WorktreeFileQuery['scope'];
-      expectedRevision: number;
+      expectedRevision?: number;
     },
     options: ReadOptions
   ) => Promise<GetWorktreeFileOutput>
@@ -215,7 +215,7 @@ describe('worktree-scoped saved changes and file hooks', () => {
     readFile
       .mockReset()
       .mockImplementation(async input =>
-        file(input.expectedRevision, input.path, input.scope as WorktreeFileQuery['scope'])
+        file(input.expectedRevision ?? 3, input.path, input.scope as WorktreeFileQuery['scope'])
       );
   });
 
@@ -459,6 +459,7 @@ describe('worktree-scoped saved changes and file hooks', () => {
     render([first]);
     await settle();
     readChanges.mockResolvedValue(saved(1));
+    readFile.mockResolvedValue(file(1));
     const other = { ...first, ...overrides, cloudAgentSessionId: 'workspace_chat-b' };
     render([first, other]);
     expect(results.get(other.cloudAgentSessionId)?.state).toEqual({ status: 'loading' });
@@ -505,10 +506,119 @@ describe('worktree-scoped saved changes and file hooks', () => {
       render([scope]);
       await settle();
       expect(readChanges).toHaveBeenCalledTimes(reads);
-      expect(readFile).not.toHaveBeenCalled();
+      expect(readFile).toHaveBeenCalledTimes(1);
+      expect(readFile.mock.calls[0]?.[0]).toEqual({
+        cloudAgentSessionId: scope.cloudAgentSessionId,
+        path: scope.path,
+      });
       expect(results.get(scope.cloudAgentSessionId)?.state).toEqual({ status: 'error' });
     }
   );
+
+  it('starts the file read in parallel with the summary on cold load and seeds only the revision cache', async () => {
+    const changes = Promise.withResolvers<GetWorktreeChangesOutput>();
+    const fileResult = Promise.withResolvers<GetWorktreeFileOutput>();
+    readChanges.mockReturnValueOnce(changes.promise);
+    readFile.mockReturnValueOnce(fileResult.promise);
+    render([scope]);
+    await settle();
+    expect(readChanges).toHaveBeenCalledTimes(1);
+    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(readFile.mock.calls[0]?.[0]).toEqual({
+      cloudAgentSessionId: scope.cloudAgentSessionId,
+      path: scope.path,
+    });
+    expect(readFile.mock.calls[0]?.[0].expectedRevision).toBeUndefined();
+
+    fileResult.resolve(file(3));
+    await settle();
+    expect(results.get(scope.cloudAgentSessionId)?.state).toEqual({ status: 'loading' });
+
+    changes.resolve(saved(3));
+    await settle();
+    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(results.get(scope.cloudAgentSessionId)?.state).toEqual(file(3));
+    expect(
+      queryClient.getQueryData(getWorktreeFileQueryKey({ ...scope, expectedRevision: 3 }))
+    ).toEqual(file(3));
+  });
+
+  it('resumes a shared cold file request when switching back to an earlier key', async () => {
+    const changes = Promise.withResolvers<GetWorktreeChangesOutput>();
+    const fileA = Promise.withResolvers<GetWorktreeFileOutput>();
+    const fileB = Promise.withResolvers<GetWorktreeFileOutput>();
+    readChanges.mockReturnValue(changes.promise);
+    readFile.mockReturnValueOnce(fileA.promise).mockReturnValueOnce(fileB.promise);
+    const sibling = { ...scope, cloudAgentSessionId: 'workspace_chat-b' };
+    const otherPath = { ...scope, path: 'src/other.ts' };
+
+    render([scope, sibling]);
+    await settle();
+    expect(readFile).toHaveBeenCalledTimes(1);
+
+    render([otherPath, sibling]);
+    await settle();
+    expect(readFile).toHaveBeenCalledTimes(2);
+
+    render([scope, sibling]);
+    await settle();
+    expect(readFile).toHaveBeenCalledTimes(2);
+
+    fileA.resolve(file(3));
+    changes.resolve(saved(3));
+    await settle();
+    for (const chat of [scope, sibling]) {
+      expect(results.get(chat.cloudAgentSessionId)?.state).toEqual(file(3));
+    }
+    fileB.resolve(file(3, 'src/other.ts'));
+  });
+
+  it.each([
+    { status: 'not_captured' as const, cold: { status: 'not_captured' as const } },
+    {
+      status: 'no_longer_listed' as const,
+      cold: { status: 'no_longer_listed' as const, currentRevision: 2 },
+    },
+  ])(
+    'does not seed a stale cold $status outcome into the newer revision cache',
+    async ({ cold }) => {
+      const changes = Promise.withResolvers<GetWorktreeChangesOutput>();
+      const fileResult = Promise.withResolvers<GetWorktreeFileOutput>();
+      readChanges.mockReturnValueOnce(changes.promise);
+      readFile.mockReturnValueOnce(fileResult.promise).mockResolvedValueOnce(file(3));
+
+      render([scope]);
+      await settle();
+      fileResult.resolve(cold);
+      await settle();
+      changes.resolve(saved(3));
+      await settle();
+
+      expect(readFile).toHaveBeenCalledTimes(2);
+      expect(readFile.mock.calls[1]?.[0]).toEqual({
+        cloudAgentSessionId: scope.cloudAgentSessionId,
+        path: scope.path,
+        expectedRevision: 3,
+      });
+      expect(results.get(scope.cloudAgentSessionId)?.state).toEqual(file(3));
+      expect(
+        queryClient.getQueryData(getWorktreeFileQueryKey({ ...scope, expectedRevision: 3 }))
+      ).toEqual(file(3));
+    }
+  );
+
+  it('stops reporting a pending cold file read after the summary fails', async () => {
+    const pendingFile = Promise.withResolvers<GetWorktreeFileOutput>();
+    readChanges.mockRejectedValue(
+      Object.assign(new Error('Saved read failed'), { data: { httpStatus: 403 } })
+    );
+    readFile.mockReturnValueOnce(pendingFile.promise);
+    render([scope]);
+    await settle();
+    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(results.get(scope.cloudAgentSessionId)?.state).toEqual({ status: 'error' });
+    expect(results.get(scope.cloudAgentSessionId)?.isFetching).toBe(false);
+  });
 
   it('surfaces file errors without automatically retrying', async () => {
     readFile.mockRejectedValue(new Error('File read failed'));
@@ -516,6 +626,100 @@ describe('worktree-scoped saved changes and file hooks', () => {
     await settle();
     expect(readFile).toHaveBeenCalledTimes(1);
     expect(results.get(scope.cloudAgentSessionId)?.state).toEqual({ status: 'error' });
+  });
+
+  it('restarts the exact file read after abandoning a pending cold read', async () => {
+    const pendingCold = Promise.withResolvers<GetWorktreeFileOutput>();
+    readChanges.mockResolvedValue(saved(3));
+    readFile.mockReturnValueOnce(pendingCold.promise).mockResolvedValueOnce(file(3));
+    const select = (props: Scope) => {
+      act(() =>
+        root.render(
+          createElement(QueryClientProvider, { client: queryClient }, createElement(Harness, props))
+        )
+      );
+    };
+
+    select(scope);
+    await settle();
+    expect(readFile).toHaveBeenCalledTimes(1);
+    const coldSignal = readFile.mock.calls[0]?.[1].signal;
+    expect(coldSignal?.aborted).toBe(false);
+
+    const nextSession = { ...scope, cloudAgentSessionId: 'workspace_chat-b' };
+    select(nextSession);
+    await settle();
+
+    expect(coldSignal?.aborted).toBe(true);
+    expect(readFile).toHaveBeenCalledTimes(2);
+    expect(readFile.mock.calls[1]?.[0]).toEqual({
+      cloudAgentSessionId: nextSession.cloudAgentSessionId,
+      path: nextSession.path,
+      expectedRevision: 3,
+    });
+    expect(results.get(nextSession.cloudAgentSessionId)?.state).toEqual(file(3));
+  });
+
+  it('clears a cold file failure when the summary revision advances', async () => {
+    readChanges.mockResolvedValue(saved(3));
+    readFile.mockRejectedValueOnce(new Error('File read failed')).mockResolvedValueOnce(file(4));
+
+    render([scope]);
+    await settle();
+    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(results.get(scope.cloudAgentSessionId)?.state).toEqual({ status: 'error' });
+
+    act(() => {
+      queryClient.setQueryData<GetWorktreeChangesOutput>(
+        getWorktreeChangesQueryKey(scope),
+        saved(4)
+      );
+    });
+    await settle();
+
+    expect(readFile).toHaveBeenCalledTimes(2);
+    expect(readFile.mock.calls[1]?.[0]).toEqual({
+      cloudAgentSessionId: scope.cloudAgentSessionId,
+      path: scope.path,
+      expectedRevision: 4,
+    });
+    expect(results.get(scope.cloudAgentSessionId)?.state).toEqual(file(4));
+  });
+
+  it('allows later revisions to fetch after a successful same-revision reload', async () => {
+    readChanges.mockResolvedValue(saved(3));
+    readFile
+      .mockRejectedValueOnce(new Error('File read failed'))
+      .mockResolvedValueOnce(file(3))
+      .mockResolvedValueOnce(file(4));
+
+    render([scope]);
+    await settle();
+    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(results.get(scope.cloudAgentSessionId)?.state).toEqual({ status: 'error' });
+
+    await act(async () => {
+      await results.get(scope.cloudAgentSessionId)?.reload();
+    });
+    await settle();
+    expect(readFile).toHaveBeenCalledTimes(2);
+    expect(results.get(scope.cloudAgentSessionId)?.state).toEqual(file(3));
+
+    act(() => {
+      queryClient.setQueryData<GetWorktreeChangesOutput>(
+        getWorktreeChangesQueryKey(scope),
+        saved(4)
+      );
+    });
+    await settle();
+
+    expect(readFile).toHaveBeenCalledTimes(3);
+    expect(readFile.mock.calls[2]?.[0]).toEqual({
+      cloudAgentSessionId: scope.cloudAgentSessionId,
+      path: scope.path,
+      expectedRevision: 4,
+    });
+    expect(results.get(scope.cloudAgentSessionId)?.state).toEqual(file(4));
   });
 
   it('keeps uncommitted and against-base-branch layers in separate caches', async () => {
@@ -562,18 +766,22 @@ describe('worktree-scoped saved changes and file hooks', () => {
         3
       )
     );
+    readFile.mockResolvedValue(file(3, 'src/file.ts', 'uncommitted'));
     render([scope]);
     await settle();
     expect(readFile).toHaveBeenCalledTimes(1);
     expect(readFile.mock.calls[0]?.[0]).toEqual({
       cloudAgentSessionId: scope.cloudAgentSessionId,
       path: scope.path,
-      scope: 'uncommitted',
-      expectedRevision: 3,
     });
     expect(results.get(scope.cloudAgentSessionId)?.state).toEqual(
       file(3, 'src/file.ts', 'uncommitted')
     );
+    expect(
+      queryClient.getQueryData(
+        getWorktreeFileQueryKey({ ...scope, scope: 'uncommitted', expectedRevision: 3 })
+      )
+    ).toEqual(file(3, 'src/file.ts', 'uncommitted'));
   });
 
   it('disables an explicit scope that is missing and keeps the unscoped selection', async () => {
@@ -585,8 +793,11 @@ describe('worktree-scoped saved changes and file hooks', () => {
     };
     render([scope, scoped]);
     await settle();
-    expect(readFile).toHaveBeenCalledTimes(1);
-    expect(readFile.mock.calls[0]?.[0].scope).toBeUndefined();
+    expect(readFile).toHaveBeenCalledTimes(2);
+    expect(readFile.mock.calls.map(([input]) => input.scope)).toEqual(
+      expect.arrayContaining([undefined, 'uncommitted'])
+    );
+    expect(readFile.mock.calls.every(([input]) => input.expectedRevision === undefined)).toBe(true);
     expect(results.get(scope.cloudAgentSessionId)?.state).toEqual(file(3));
     expect(results.get(scoped.cloudAgentSessionId)?.state).toEqual({ status: 'no_longer_listed' });
   });

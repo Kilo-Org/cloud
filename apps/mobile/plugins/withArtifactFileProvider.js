@@ -41,17 +41,43 @@ const {
 // its items declare no writing, deleting or renaming capability, so nothing
 // here adds a write phase or a write capability.
 const TARGET_NAME = 'ArtifactsFileProvider';
-const BUNDLE_IDENTIFIER = 'com.kilocode.kiloapp.ArtifactsFileProvider';
 const IOS_APP_CONTRACT = require('./ios-app-contract.json');
+const BUNDLE_IDENTIFIER = `${IOS_APP_CONTRACT.bundleIdentifier}.${TARGET_NAME}`;
+const ARTIFACT_MIRROR_CONTRACT = require('./artifact-mirror-contract.json');
 // The group the app already carries (expo-widgets' withAppGroupEntitlements) and
 // the one `src/lib/artifacts/artifact-mirror-paths.ts` mirrors into.
 const APP_GROUP_IDENTIFIER = IOS_APP_CONTRACT.appGroupIdentifier;
 const FILE_PROVIDER_TESTING_MODE_ENTITLEMENT = IOS_APP_CONTRACT.fileProviderTestingModeEntitlement;
 const FILE_PROVIDER_TESTING_INFO_PLIST_KEY = IOS_APP_CONTRACT.fileProviderTestingInfoPlistKey;
-const isProductionBuild = process.env.EAS_BUILD_PROFILE === 'production';
+const isProductionBuild = config => config.extra?.isProductionBuild === true;
 const unquote = value => String(value ?? '').replaceAll('"', '');
 
 const SOURCE_DIRECTORY = path.join(__dirname, '..', 'targets', TARGET_NAME);
+const CONTRACT_FILE = 'ArtifactMirrorContract.swift';
+
+function generateArtifactMirrorContractSwift(contract = ARTIFACT_MIRROR_CONTRACT) {
+  const { manifestKeys } = contract;
+  return [
+    'import Foundation',
+    '',
+    '/// Generated from plugins/artifact-mirror-contract.json by withArtifactFileProvider.js.',
+    '/// Keep the checked-in copy in sync; prebuild rewrites the extension copy.',
+    'enum ArtifactMirrorContract {',
+    `  static let directoryName = ${JSON.stringify(contract.mirrorDirectoryName)}`,
+    `  static let sessionsDirectoryName = ${JSON.stringify(contract.sessionsDirectoryName)}`,
+    `  static let manifestFileName = ${JSON.stringify(contract.manifestFileName)}`,
+    `  static let supportedManifestVersion = ${contract.manifestVersion}`,
+    '',
+    '  enum ManifestKey: String, CodingKey {',
+    ...Object.entries(manifestKeys).map(
+      ([name, value]) => `    case ${name} = ${JSON.stringify(value)}`
+    ),
+    '  }',
+    '}',
+    '',
+  ].join('\n');
+}
+
 // The shared lock terms live with the app module, whose CocoaPod compiles
 // them; the extension target gets its own copy alongside its committed files.
 const SHARED_SOURCE_DIRECTORY = path.join(__dirname, '..', 'modules', 'artifacts-provider', 'ios');
@@ -91,6 +117,10 @@ function withFileProviderSourceFiles(config) {
       for (const file of sourceFiles()) {
         fs.copyFileSync(file.sourcePath, path.join(targetDirectory, file.name));
       }
+      fs.writeFileSync(
+        path.join(targetDirectory, CONTRACT_FILE),
+        generateArtifactMirrorContractSwift()
+      );
       // Apple does not grant the testing-mode capability on distribution
       // profiles, so production builds never emit it. Both the extension's
       // entitlements and its Info.plist are regenerated from the shared
@@ -98,7 +128,7 @@ function withFileProviderSourceFiles(config) {
       const entitlementsPath = path.join(targetDirectory, `${TARGET_NAME}.entitlements`);
       const entitlements = plist.parse(fs.readFileSync(entitlementsPath, 'utf8'));
       entitlements['com.apple.security.application-groups'] = [APP_GROUP_IDENTIFIER];
-      if (isProductionBuild) {
+      if (isProductionBuild(config)) {
         delete entitlements[FILE_PROVIDER_TESTING_MODE_ENTITLEMENT];
       } else {
         entitlements[FILE_PROVIDER_TESTING_MODE_ENTITLEMENT] = true;
@@ -111,7 +141,7 @@ function withFileProviderSourceFiles(config) {
         ...(info.NSExtension ?? {}),
         NSExtensionFileProviderDocumentGroup: APP_GROUP_IDENTIFIER,
       };
-      if (isProductionBuild) {
+      if (isProductionBuild(config)) {
         delete info[FILE_PROVIDER_TESTING_INFO_PLIST_KEY];
       }
       fs.writeFileSync(infoPath, plist.build(info));
@@ -259,7 +289,7 @@ function withFileProviderEasConfig(config) {
                   bundleIdentifier: BUNDLE_IDENTIFIER,
                   entitlements: {
                     'com.apple.security.application-groups': [APP_GROUP_IDENTIFIER],
-                    ...(isProductionBuild
+                    ...(isProductionBuild(config)
                       ? {}
                       : {
                           // Dev-only: pairs with the domain's testingModes so
@@ -283,3 +313,5 @@ module.exports = function withArtifactFileProvider(config) {
     withFileProviderPodsLinking(withFileProviderSourceFiles(withFileProviderTarget(config)))
   );
 };
+
+module.exports.generateArtifactMirrorContractSwift = generateArtifactMirrorContractSwift;

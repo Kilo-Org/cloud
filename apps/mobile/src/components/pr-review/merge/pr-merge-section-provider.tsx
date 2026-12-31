@@ -15,12 +15,15 @@ import { PrReviewCapabilityBanner } from '@/components/pr-review/pr-review-capab
 import { ClosedChip } from '@/components/pr-review/merge/pr-merge-section-parts';
 import { providerPrMergeTitles } from '@/components/pr-review/merge/pr-merge-titles';
 import { providerPrNounKey } from '@/components/pr-review/pr-review-provider-noun';
-import { providerPrSheetHref } from '@/components/pr-review/pr-review-provider-sheet-href';
 import { Button } from '@/components/ui/button';
 import { GitMerge } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { providerPrCapabilities, type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
+import {
+  providerPrCapabilities,
+  type ProviderPrRef,
+  providerPrSheetHref,
+} from '@/lib/pr-review/provider-pr-ref';
 
 type PrMergeSectionProviderProps = Readonly<{
   /** The provider ref the section pushes its sheet route under. */

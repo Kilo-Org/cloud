@@ -331,6 +331,25 @@ describe('profile-overview-screen.identity', () => {
       expect(h.error).toHaveBeenCalledWith("Couldn't delete profile");
       expect(h.back).not.toHaveBeenCalled();
     });
+
+    it('remounts the metadata form when reusing the screen for another profile with identical metadata', async () => {
+      h.query.data = testProfile();
+      h.query.isPending = false;
+
+      const { renderer, queryClient, unmount } = await mountScreen();
+
+      changeText(renderer.root, 'Profile name', 'Unsaved draft');
+      expect(findField(renderer.root, 'Profile name').props.defaultValue).toBe('Unsaved draft');
+
+      h.query.data = testProfile({ id: 'profile-2' });
+      await act(async () => {
+        rerenderScreen(renderer, queryClient, { profileId: 'profile-2' });
+        await Promise.resolve();
+      });
+
+      expect(findField(renderer.root, 'Profile name').props.defaultValue).toBe('Backend debugging');
+      unmount();
+    });
   });
 });
 

@@ -61,41 +61,35 @@ const inlineImageSchema = z.object({ media: z.string(), data: z.string() });
 const referencedImageSchema = z.object({ ref: z.string(), media: z.string() });
 const storedImageSchema = z.union([referencedImageSchema, inlineImageSchema]);
 const imagesSchema = z.array(inlineImageSchema).default([]);
-const askedSchema = z.object({
+const storedQuestionSchema = z.object({
   text: z.string(),
   model: z.string(),
+  // A question remembered before efforts existed asked with the model's default.
+  effort: z.enum(EFFORTS).nullable().default(null),
+  // A question remembered before failures were kept says nothing about one.
+  failureKey: z.string().nullable().default(null),
+  // The words a stopped or failed answer had reached; absent for every other question.
+  answer: z.string().optional(),
+});
+const askedSchema = storedQuestionSchema.extend({
   // The kept question this one asks again, when it is a retry of one.
   from: z.union([z.string(), z.number()]).transform(String).nullable().optional(),
   /* How many turns the conversation held when this was asked. An answer to it is
      one of the turns after that count, which is how a question repeated later is
      told from the same words answered earlier. */
   after: z.number().int().nonnegative().optional(),
-  // A question remembered before efforts existed asked with the model's default.
-  effort: z.enum(EFFORTS).nullable().default(null),
   // A question remembered before images existed carries none.
   images: imagesSchema,
-  // A question remembered before failures were kept says nothing about one.
-  failureKey: z.string().nullable().default(null),
-  // The words a stopped or failed answer had reached; absent for every other question.
-  answer: z.string().optional(),
 });
-const keptEntrySchema = z.object({
+const keptEntrySchema = storedQuestionSchema.extend({
   /* An identifier made by this version; an entry written while it was still a
      number of the list keeps its number as its name. */
   id: z.union([z.string(), z.number()]).transform(String),
-  text: z.string(),
-  model: z.string(),
-  effort: z.enum(EFFORTS).nullable().default(null),
   // Referenced entries hold the image's row key; legacy entries carry it inline.
   images: z.array(storedImageSchema).default([]),
   afterTurns: z.number().int().nonnegative(),
   // A question kept before the outcome was recorded failed its answer.
   outcome: z.enum(['failed', 'stopped']).default('failed'),
-  /* Why it failed, so its bubble can state the same cause after the slot moved
-     on. A question kept before this was written says nothing about one. */
-  failureKey: z.string().nullable().default(null),
-  // The words its answer had reached when it was stopped or failed.
-  answer: z.string().optional(),
 });
 /** The stored list, before any entry is read: one broken entry is dropped alone. */
 const keptRecordsSchema = z.array(z.unknown());

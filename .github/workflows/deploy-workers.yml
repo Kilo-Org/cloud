@@ -687,6 +687,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REQUESTED_SHA: ${{ inputs.source_sha }}
+          CI_LEGACY_GHA_SHARDS: ${{ vars.CI_LEGACY_GHA_SHARDS }}
         run: |
           set -euo pipefail
           find_latest_successful_main_push() {
@@ -695,7 +696,10 @@ jobs:
             local exact_sha="${3:-}"
             local args=(--repo "$GITHUB_REPOSITORY" --workflow "$workflow_file" --ancestor "$ancestor_ref")
             if [ -n "$exact_sha" ]; then args+=(--exact-sha "$exact_sha"); fi
-            if [ "$workflow_file" = "ci.yml" ]; then args+=(--check-name kwf/ci); fi
+            if [ "$workflow_file" = "ci.yml" ]; then
+              args+=(--check-name kwf/ci)
+              if [ "${CI_LEGACY_GHA_SHARDS:-}" != "true" ]; then args+=(--require-check-name); fi
+            fi
             node scripts/ci/find-green-main-sha.mjs "${args[@]}"
           }
 

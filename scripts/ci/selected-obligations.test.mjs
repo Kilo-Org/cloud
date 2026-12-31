@@ -383,12 +383,17 @@ const DATA_SESSION_INGEST_ENV_EXPR = extractEnvExpr(WORKSPACES_STEP_BLOCK, 'DATA
 
 const REVIEWED_RULES = [
   {
-    rule: 'format-check and repo-guards have no if and no needs, so they run on every run',
+    rule: 'format-check and repo-guards wait for changes and gate on the legacy switch or full mode',
     check: () => {
       for (const job of ['format-check', 'repo-guards']) {
         const block = jobBlock(CI_TEXT, job);
-        assert.doesNotMatch(block, /^ {4}if:/m, `${job} gained an if`);
-        assert.doesNotMatch(block, /^ {4}needs:/m, `${job} gained needs`);
+        assert.match(block, /^ {4}needs: changes$/m, `${job} must wait for changes`);
+        assert.match(
+          block,
+          /^ {4}if: vars\.CI_LEGACY_GHA_SHARDS == 'true' \|\| needs\.changes\.outputs\.force_full == 'true'$/m,
+          `${job} must gate on the legacy switch or full mode`
+        );
+        assert.doesNotMatch(block, /CI_DEPLOY_GATE/i, `${job} must not read CI_DEPLOY_GATE`);
       }
     },
   },
@@ -1193,7 +1198,10 @@ function runCase(fixture, scratchDir, caseDef) {
         },
       },
     },
-    vars: { VERCEL_FIREWALL_PR_OIDC_POLICY_ID: opts.policy ? 'policy-id' : '' },
+    vars: {
+      VERCEL_FIREWALL_PR_OIDC_POLICY_ID: opts.policy ? 'policy-id' : '',
+      CI_LEGACY_GHA_SHARDS: 'true',
+    },
     needs: { changes: { outputs: changesOutputs } },
   };
   const mobileCtx = {
@@ -1233,7 +1241,8 @@ function runCase(fixture, scratchDir, caseDef) {
     (oracle[family] ??= new Map()).set(id, extra);
   };
 
-  // format-check and repo-guards run unconditionally (reviewed table).
+  // format-check and repo-guards gate only on the emergency legacy-shard switch,
+  // which this oracle turns on to evaluate the legacy matrix (reviewed table).
   oracleAdd('dedicated', 'dedicated/format-check');
   oracleAdd('dedicated', 'dedicated/repo-guards');
 

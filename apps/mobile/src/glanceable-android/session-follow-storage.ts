@@ -40,10 +40,11 @@ function dismissForeignSessionCards(ctx: SessionFollowContext | null): void {
  * "not followed".
  */
 export async function restoreFollowedSessionCardsFromStorage(): Promise<boolean> {
-  const ctx = await readStoredContext();
-  if (ctx === 'unavailable') {
+  const scope = await readStoredContext();
+  if (scope.kind === 'unreadable') {
     return false;
   }
+  const ctx = scope.kind === 'account' ? scope.ctx : null;
   // Another account's or scope's card goes first and on its own: it must never be
   // shown again, whatever happens to the channels.
   dismissForeignSessionCards(ctx);

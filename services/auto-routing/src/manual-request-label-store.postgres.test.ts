@@ -18,6 +18,7 @@ import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-re
 import type { ClassifierOutput } from '@kilocode/auto-routing-contracts';
 import { count, eq, inArray, like, sql } from 'drizzle-orm';
 import {
+  beginManualRequest,
   claimManualRequestLabel,
   markManualRequestLabelFailed,
   recordManualRequestLabelAttempt,
@@ -216,6 +217,25 @@ describe('manual request label store', () => {
       task_type: null,
       labelled_at: null,
     });
+  });
+
+  it('keeps one manual label for A1 and A2 and links both attempts exactly once', async () => {
+    const user = await newUser();
+    const first = {
+      ...followUp(newClaim()),
+      kiloUserId: user,
+      stepKind: 'first_step',
+      turnMessageId: 'msg-1',
+    } as const;
+    const retry = { ...first, usageId: usageAt(after) };
+    expect(await beginManualRequest(client.db, first)).toBe(true);
+    expect(await beginManualRequest(client.db, retry)).toBe(false);
+    expect(await beginManualRequest(client.db, retry)).toBe(false);
+    expect(await labelsOf(user)).toHaveLength(1);
+    expect((await attemptsOf(user)).map(row => row.usage_id).sort()).toEqual([
+      first.usageId,
+      retry.usageId,
+    ]);
   });
 
   it('keeps two steps and three attempts across UTC months and ignores exact replays', async () => {

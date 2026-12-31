@@ -8,6 +8,7 @@ const kvStore = new Map<string, { scope: string; k: string; v: string; updatedAt
 let nextUpdatedAt = 1;
 
 const kvMock = vi.hoisted(() => ({
+  getItem: vi.fn(async (_scope: string, _k: string): Promise<string | null> => null),
   setItem: vi.fn(async (_scope: string, _k: string, _v: string): Promise<void> => undefined),
   removeItem: vi.fn(async (_scope: string, _k: string): Promise<void> => undefined),
   listEntries: vi.fn(async (_scope: string): Promise<{ k: string; updatedAt: number }[]> => []),
@@ -56,6 +57,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   kvStore.clear();
   nextUpdatedAt = 1;
+  kvMock.getItem.mockImplementation(
+    async (scope, k) => kvStore.get(storageKey(scope, k))?.v ?? null
+  );
   kvMock.setItem.mockImplementation(async (scope, k, v) => {
     kvStore.set(storageKey(scope, k), { scope, k, v, updatedAt: nextUpdatedAt });
     nextUpdatedAt += 1;
@@ -252,10 +256,42 @@ describe('epoch fence', () => {
   });
 });
 
+describe('durable operation-key preservation', () => {
+  it('preserves the first operationKey across concurrent writes for one fingerprint', async () => {
+    const first = writeOutboxRow(
+      'u1',
+      safeRetryRow({ operationKey: 'first-key', fingerprint: 'fp-1' })
+    );
+    const second = writeOutboxRow(
+      'u1',
+      safeRetryRow({ operationKey: 'second-key', fingerprint: 'fp-1' })
+    );
+
+    await expect(Promise.all([first, second])).resolves.toEqual(['first-key', 'first-key']);
+    await expect(listOutboxRows('u1')).resolves.toMatchObject([
+      { fingerprint: 'fp-1', operationKey: 'first-key' },
+    ]);
+  });
+
+  it('does not reuse a key stored under a different taxonomy', async () => {
+    await writeOutboxRow(
+      'u1',
+      safeRetryRow({
+        operationKey: 'safe-key',
+        fingerprint: 'fp-1',
+        taxonomy: 'reconcile-first',
+      })
+    );
+    await expect(
+      writeOutboxRow('u1', safeRetryRow({ operationKey: 'new-key', fingerprint: 'fp-1' }))
+    ).resolves.toBe('new-key');
+  });
+});
+
 describe('write rejection boundary', () => {
   it('reports and swallows a failed write so the mutation is never blocked', async () => {
     kvMock.setItem.mockRejectedValueOnce(new Error('kv down'));
-    await expect(writeOutboxRow('u1', safeRetryRow())).resolves.toBeUndefined();
+    await expect(writeOutboxRow('u1', safeRetryRow())).resolves.toBe('op-key-1');
     expect(Sentry.captureException).toHaveBeenCalledTimes(1);
     expect(Sentry.captureException).toHaveBeenCalledWith(expect.any(Error), {
       level: 'warning',

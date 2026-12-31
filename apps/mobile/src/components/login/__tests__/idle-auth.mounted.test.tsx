@@ -16,6 +16,7 @@ import {
 } from '@/lib/a11y/tap-target';
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 import { i18n } from '@/i18n';
+import { holdSsoRecovery } from '@/lib/login-draft';
 
 import { IdleAuth } from '../idle-auth';
 
@@ -25,6 +26,11 @@ type SsoRecoveryFixture = { email: string; ssoOrganizationId: string | undefined
 
 const ssoRecovery: { value: SsoRecoveryFixture } = vi.hoisted(() => ({
   value: { email: 'user@example.com', ssoOrganizationId: 'org_1' },
+}));
+
+const loginDraft = vi.hoisted(() => ({
+  email: '',
+  ssoRecovery: null as SsoRecoveryFixture,
 }));
 
 // The native passkey module is absent in the test runtime, so the capability is
@@ -44,6 +50,7 @@ const nativeAuth = vi.hoisted(() => ({
   requestEmailCode: vi.fn(),
   signInWithApple: vi.fn(),
   signInWithPasskey: vi.fn(),
+  handleSsoError: vi.fn(),
 }));
 
 // Live so a case can flip the interface direction before it renders: the
@@ -67,16 +74,23 @@ vi.mock('@/lib/auth/use-native-auth', () => ({
     verifyEmailCode: vi.fn(),
     ssoRecovery: ssoRecovery.value,
     clearSsoRecovery: vi.fn(),
-    handleSsoError: vi.fn(),
+    handleSsoError: nativeAuth.handleSsoError,
     pendingLinkFailure: undefined,
     clearPendingLinkFailure: vi.fn(),
   }),
 }));
 
 vi.mock('@/lib/login-draft', () => ({
-  beginLoginEmail: vi.fn(),
-  holdLoginEmail: vi.fn(),
-  holdSsoRecovery: vi.fn(),
+  beginLoginEmail: vi.fn((email: string) => {
+    loginDraft.email = email;
+  }),
+  holdSsoRecovery: vi.fn((recovery: SsoRecoveryFixture) => {
+    loginDraft.ssoRecovery = recovery;
+  }),
+  readLoginDraft: vi.fn(() => ({
+    email: loginDraft.email,
+    ssoRecovery: loginDraft.ssoRecovery,
+  })),
 }));
 
 vi.mock('expo-apple-authentication', () => ({
@@ -352,6 +366,8 @@ function providerRows(root: I): I[] {
 beforeEach(() => {
   providers.appleAvailable = false;
   providers.googleConfigured = false;
+  loginDraft.email = '';
+  loginDraft.ssoRecovery = null;
 });
 
 describe('IdleAuth provider chrome parity', () => {
@@ -587,6 +603,31 @@ describe('IdleAuth SSO recovery', () => {
     ssoRecovery.value = { email: 'user@example.com', ssoOrganizationId: 'org_1' };
     nativeAuth.busy = undefined;
     passkeySupport.supported = true;
+  });
+
+  it('restores an SSO-recovery draft through the hook before syncing the store', async () => {
+    ssoRecovery.value = null;
+    loginDraft.ssoRecovery = { email: 'invited@example.com', ssoOrganizationId: 'org_2' };
+    nativeAuth.handleSsoError.mockClear();
+    vi.mocked(holdSsoRecovery).mockClear();
+
+    const renderer = await mountIdleAuth(vi.fn<StartFn>());
+
+    expect(nativeAuth.handleSsoError).toHaveBeenCalledWith('invited@example.com', 'org_2');
+    // The hook has not published the restored banner yet, so the sync effect
+    // must not clear the draft store back to null.
+    expect(holdSsoRecovery).not.toHaveBeenCalled();
+
+    ssoRecovery.value = { email: 'invited@example.com', ssoOrganizationId: 'org_2' };
+    await act(async () => {
+      renderer.update(createElement(IdleAuth, { start: vi.fn<StartFn>() }));
+      await Promise.resolve();
+    });
+
+    expect(holdSsoRecovery).toHaveBeenLastCalledWith({
+      email: 'invited@example.com',
+      ssoOrganizationId: 'org_2',
+    });
   });
 
   it('shows the recovery copy and forwards the SSO start', async () => {
@@ -932,9 +973,8 @@ describe('IdleAuth email continue emphasis', () => {
   });
 
   it('promotes Continue when an email draft is restored into the field', async () => {
-    const renderer = await mountIdleAuth(vi.fn<StartFn>(), undefined, {
-      initialEmail: 'draft@example.com',
-    });
+    loginDraft.email = 'draft@example.com';
+    const renderer = await mountIdleAuth(vi.fn<StartFn>());
 
     const field = renderer.root.findByType('FormField');
     expect(field.props.value).toBeUndefined();

@@ -226,12 +226,24 @@ class ActiveAgentsLiveUpdateModule : Module() {
    * post addressed to a channel the user disabled instead of moving the card,
    * so `post` needs the posted channel to clear the card first.
    *
-   * The module mirrors the channel it posted in its own state instead of
-   * reading the framework's copy: `Notification.channelId` only exists on API
-   * 26+, and notification channels do not exist below it, so a version fork
-   * would buy nothing the mirror does not already hold on every API.
+   * On API 26+ the active notification under the module's fixed id is the
+   * canonical source: its `Notification.channelId` reflects what is actually in
+   * the shade even when the stored mirror has drifted. When no matching active
+   * notification exists the stored mirror still answers, and below API 26 it is
+   * the only source because notification channels do not exist there.
    */
-  private fun postedChannelId(): String? = notificationState.getString(POSTED_CHANNEL, null)
+  private fun postedChannelId(): String? {
+    if (Build.VERSION.SDK_INT >= 26) {
+      val activeChannel = notificationManager.activeNotifications
+        .firstOrNull { it.id == ActiveAgentsDeadlineReceiver.NOTIFICATION_ID }
+        ?.notification
+        ?.channelId
+      if (activeChannel != null) {
+        return activeChannel
+      }
+    }
+    return notificationState.getString(POSTED_CHANNEL, null)
+  }
 
   /** The view intent one deep-link record mints, so every copy matches on filterEquals. */
   private fun viewIntent(url: String): Intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
@@ -365,7 +377,9 @@ class ActiveAgentsLiveUpdateModule : Module() {
     // message category, which is what a notification that expects an answer
     // uses. A needs-input card takes both; a progress card keeps the status
     // category and the silent behaviour it had.
-    val needsInput = channelId == NEEDS_INPUT_CHANNEL_ID
+    // Older JS bundles omit the explicit flag; keep channel-id inference as the
+    // fallback for them.
+    val needsInput = card.needsInput ?: (channelId == NEEDS_INPUT_CHANNEL_ID)
     // The system template, coloured with the app's primary (olive by day, yellow
     // by night). The retry line after a failed approve draws in the destructive
     // red; everything else is the template's own text colour.
@@ -717,6 +731,7 @@ class LiveUpdateCard : Record {
   @Field val title: String = ""
   @Field val text: String = ""
   @Field val textIsError: Boolean = false
+  @Field val needsInput: Boolean? = null
   @Field val subText: String? = null
   @Field val compactText: String? = null
   @Field val openLabel: String = ""

@@ -572,7 +572,7 @@
         "schedule"
       ]
     },
-    "localOnlySecrets": [
+    "secrets": [
       "BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN"
     ],
     "dynamic": [
@@ -623,9 +623,7 @@
       ]
     },
     "secrets": [
-      "KWF_SLACK_ALERT_WEBHOOK_URL"
-    ],
-    "localOnlySecrets": [
+      "KWF_SLACK_ALERT_WEBHOOK_URL",
       "BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN"
     ],
     "dynamic": [

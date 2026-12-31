@@ -5,7 +5,7 @@ import { useRouter } from 'expo-router';
 import { selectionHaptic } from '@/lib/haptics';
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Pressable, useWindowDimensions, View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { toast } from 'sonner-native';
 
 import { DetailScreenScrollView } from '@/components/detail-screen';
@@ -38,7 +38,7 @@ import { useStoreCreditProducts } from '@/lib/credits/use-store-credit-products'
 import { getCreditStorefront } from '@/lib/credits/storefront';
 import { useInlinePurchaseErrorOwnership } from '@/lib/credits/use-store-credit-purchase';
 import { formatPrefixedMoney } from '@/lib/format';
-import { LARGE_FONT_SCALE, useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
+import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { useSideInsetStyle } from '@/lib/screen-insets';
 import { modalSheetSurfaceClass } from '@/lib/form-sheet';
 import { useHideBalancePreference } from '@/lib/hooks/use-hide-balance-preference';
@@ -46,7 +46,7 @@ import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { type LegalDocument } from '@/lib/legal-document';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
-import { isNarrowLayout } from '@/lib/narrow-layout';
+import { useShouldStackRow } from '@/lib/narrow-layout-context';
 import { HIDDEN_BALANCE } from '@/lib/storage-keys';
 import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
@@ -108,11 +108,10 @@ export function CreditPurchaseScreen() {
   const sideInsetStyle = useSideInsetStyle();
   const fontScale = useLiveFontScale();
   const colors = useThemeColors();
-  const { width } = useWindowDimensions();
   // The same presentation `ConfigureRow` picks for the loaded rows: a narrow
   // window or a large Dynamic Type scale hands the copy the row's full width,
   // so the loading placeholder reserves that shape instead of a shorter one.
-  const stackRows = fontScale >= LARGE_FONT_SCALE || isNarrowLayout(width);
+  const stackRows = useShouldStackRow();
   const trpc = useTRPC();
   const {
     connected,

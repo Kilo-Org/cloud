@@ -1,6 +1,7 @@
 import { createContext, useContext } from 'react';
 import { useWindowDimensions } from 'react-native';
 
+import { LARGE_FONT_SCALE, useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { isNarrowLayout } from '@/lib/narrow-layout';
 
 /**
@@ -19,9 +20,16 @@ export const NarrowLayoutContext = createContext<boolean | null>(null);
  * subscription. Outside the provider, falls back to React Native's own
  * dimensions so rows rendered standalone still react to width changes.
  */
-export function useIsNarrowLayout(): boolean {
+function useIsNarrowLayout(): boolean {
   const provided = useContext(NarrowLayoutContext);
   // Providers are fixed ancestors, so a consumer never gains or loses one.
   // oxlint-disable-next-line react/rules-of-hooks -- provider presence is fixed per consumer
   return provided ?? isNarrowLayout(useWindowDimensions().width);
+}
+
+/** Whether a fixed side-by-side row stacks its icon above its text block. */
+export function useShouldStackRow(): boolean {
+  const fontScale = useLiveFontScale();
+  const narrowLayout = useIsNarrowLayout();
+  return fontScale >= LARGE_FONT_SCALE || narrowLayout;
 }

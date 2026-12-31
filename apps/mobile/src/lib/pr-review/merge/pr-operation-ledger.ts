@@ -11,7 +11,7 @@ import {
   PR_AMBIGUOUS_MESSAGE,
   PR_CONFLICT_MESSAGE,
 } from '@kilocode/app-shared/pr-review';
-import { isOperationInProgress } from '@/lib/operation-markers';
+import { isOperationInProgress, isOperationKeyReuseMismatch } from '@/lib/operation-markers';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 
@@ -136,7 +136,8 @@ export function isPrMutationRetryable(error: unknown): boolean {
   if (
     isPrOperationPersistenceFailed(error) ||
     isPrOperationNotAdmitted(error) ||
-    staleHeadRejectionMessage(error) !== null
+    staleHeadRejectionMessage(error) !== null ||
+    isOperationKeyReuseMismatch(error)
   ) {
     return false;
   }

@@ -7,7 +7,10 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { OPERATION_IN_PROGRESS_MESSAGE } from '@/lib/operation-markers';
+import {
+  OPERATION_IN_PROGRESS_MESSAGE,
+  OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
+} from '@/lib/operation-markers';
 import {
   isPrMutationRetryable,
   isPrOperationPersistenceFailed,
@@ -174,6 +177,14 @@ describe('isPrMutationRetryable (operation-key rotation policy)', () => {
         trpcError('CONFLICT', 'Head branch was modified. Review and try the merge again.')
       )
     ).toBe(true);
+  });
+
+  it('regenerates the key on a reused key with mismatched intent even though it is CONFLICT', () => {
+    // Both PR routers reject reused keys with CONFLICT and the shared marker;
+    // rotating the key is the only retry that can succeed.
+    expect(isPrMutationRetryable(trpcError('CONFLICT', OPERATION_KEY_REUSE_MISMATCH_MESSAGE))).toBe(
+      false
+    );
   });
 
   it('regenerates the key on a refused admission, which no retry can satisfy', () => {

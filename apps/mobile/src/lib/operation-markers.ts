@@ -30,3 +30,8 @@ export {
 export function isOperationInProgress(error: unknown): boolean {
   return error instanceof Error && error.message === OPERATION_IN_PROGRESS_MESSAGE;
 }
+
+/** True when the failure is a reused operation key paired with a different intent. */
+export function isOperationKeyReuseMismatch(error: unknown): boolean {
+  return error instanceof Error && error.message === OPERATION_KEY_REUSE_MISMATCH_MESSAGE;
+}

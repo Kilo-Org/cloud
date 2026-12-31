@@ -1688,6 +1688,63 @@ LIMIT $3`,
 } as const satisfies SourceQueryDefinition;
 
 /**
+ * Registration attempts are owned through their participant, which in turn belongs to a
+ * Kilo user. Pinned in the closed scope set below like the other child-table predicates.
+ */
+export const IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_SCOPE =
+  'participant_id IN (SELECT id FROM impact_advocate_participants WHERE kilo_user_id = $1)';
+
+/**
+ * Every exported field of an impact advocate registration attempt, paired with its
+ * reader. Internal bookkeeping (`dedupe_key`, `attempt_count`, `next_retry_at`,
+ * `claimed_at`) and row timestamps are deliberately omitted; the request and response
+ * payloads carry the person's email address and are exported as stored.
+ *
+ * Derived from one declaration so the SELECT list, the probe's column requirements and
+ * the emitted records cannot drift apart.
+ */
+const IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_FIELDS: Record<
+  string,
+  (value: unknown) => string | null
+> = {
+  program_key: warehouseText,
+  participant_id: warehouseText,
+  opaque_cookie_value: warehouseText,
+  cookie_value_length: warehouseIntegerText,
+  delivery_state: warehouseText,
+  request_payload: jsonValue,
+  response_payload: jsonValue,
+  response_status_code: warehouseIntegerText,
+};
+
+/** Cursor first, then the declared fields. */
+const IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_COLUMNS = [
+  'id',
+  ...Object.keys(IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_FIELDS),
+];
+
+/**
+ * The registration attempts recorded for the advocate program, including the request
+ * and response payloads and tracking cookie value that carry the person's data.
+ *
+ * User-only: attempts are scoped through their participant and the table has no
+ * organization column. See `USER_ONLY_SOURCES`. The scope subquery reads
+ * `impact_advocate_participants`, hence the declared probe dependency.
+ */
+const impactAdvocateRegistrationAttemptQuery = {
+  query: `SELECT ${IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_COLUMNS.join(', ')}
+FROM impact_advocate_registration_attempts
+WHERE ${IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_SCOPE}
+  AND ($2::text IS NULL OR id::text > $2::text)
+ORDER BY id::text
+LIMIT $3`,
+  scope: IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_SCOPE,
+  table: 'impact_advocate_registration_attempts',
+  columns: IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_COLUMNS,
+  dependencies: [{ table: 'impact_advocate_participants', columns: ['id', 'kilo_user_id'] }],
+} as const satisfies SourceQueryDefinition;
+
+/**
  * The marketing view's copy of a person's email. Two columns in the table, one of which is
  * the scope, so `email` is all this returns.
  *
@@ -2459,6 +2516,9 @@ type ImpactAdvocateParticipantRow = {
 type ImpactAdvocateRewardRedemptionRow = { id: string } & FieldValues<
   typeof IMPACT_ADVOCATE_REWARD_REDEMPTION_FIELDS
 >;
+type ImpactAdvocateRegistrationAttemptRow = { id: string } & FieldValues<
+  typeof IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_FIELDS
+>;
 type ContributorChampionRow = {
   id: string;
   fields: { field: string; value: string | number | boolean | null }[];
@@ -2787,6 +2847,12 @@ export const SOURCE_MANIFEST = {
   impact_advocate_reward_redemptions: {
     warehouseTable: 'impact_advocate_reward_redemptions',
     queries: [['impactAdvocateRewardRedemptionUserQuery', impactAdvocateRewardRedemptionQuery]],
+  },
+  impact_advocate_registration_attempts: {
+    warehouseTable: 'impact_advocate_registration_attempts',
+    queries: [
+      ['impactAdvocateRegistrationAttemptUserQuery', impactAdvocateRegistrationAttemptQuery],
+    ],
   },
   orb_customer: {
     warehouseTable: 'orb_customer',
@@ -3775,6 +3841,38 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
+      ...sourceAdapterIdentity('impact_advocate_registration_attempts'),
+      async readPage(input): Promise<SourcePage> {
+        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
+        // export reaches a read. A throw rather than an empty page, as with the other
+        // user-only sources: this table has no organization scope to answer with.
+        if (input.subject.type !== 'user') {
+          throw new Error('impact_advocate_registration_attempts has no organization scope');
+        }
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows: ImpactAdvocateRegistrationAttemptRow[] = await warehouseQuery(
+          impactAdvocateRegistrationAttemptQuery.query,
+          [subjectScopeValue(input.subject), after, input.limit]
+        ).then(result =>
+          result.map(row => ({
+            id: requiredString(row.id, 'id'),
+            ...readFields(IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_FIELDS, row),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            fieldRecords({
+              source: 'impact_advocate_registration_attempts',
+              fields: IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_FIELDS,
+              id: row.id,
+              row,
+            })
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
+    {
       ...sourceAdapterIdentity('orb_customer'),
       async readPage(input): Promise<SourcePage> {
         // Unreachable: `USER_ONLY_SOURCES` drops this before an organization export
@@ -4399,6 +4497,7 @@ export const SCOPE_PREDICATES = [
   CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE,
   CONTRIBUTOR_CHAMPION_EVENT_SCOPE,
   IMPACT_ADVOCATE_REWARD_REDEMPTION_SCOPE,
+  IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_SCOPE,
   BOT_REQUEST_USER_SCOPE,
   BOT_REQUEST_CLOUD_AGENT_SESSION_SCOPE,
 ] as const;

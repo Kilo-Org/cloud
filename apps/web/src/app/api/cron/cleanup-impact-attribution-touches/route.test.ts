@@ -15,12 +15,16 @@ jest.mock('@kilocode/worker-utils/scheduled-job-observability', () => ({
 }));
 
 import {
+  impact_advocate_participants,
+  impact_advocate_registration_attempts,
   impact_attribution_touch_markers,
   impact_attribution_touches,
   impact_referral_conversions,
   impact_referrals,
 } from '@kilocode/db/schema';
 import {
+  ImpactAdvocateAttemptDeliveryState,
+  ImpactAdvocateRegistrationState,
   ImpactAttributionTouchProvider,
   ImpactAttributionTouchType,
   ImpactReferralProduct,
@@ -274,5 +278,95 @@ describe('GET /api/cron/cleanup-impact-attribution-touches', () => {
     const conversions = await db.select().from(impact_referral_conversions);
     expect(conversions).toHaveLength(1);
     expect(conversions[0].source_touch_id).toBeNull();
+  });
+
+  it('purges expired terminal registration attempts while preserving in-flight, retrying, and recent rows', async () => {
+    const terminalUser = await insertTestUser();
+    const retryingUser = await insertTestUser();
+    const [terminalParticipant, retryingParticipant] = await db
+      .insert(impact_advocate_participants)
+      .values([
+        {
+          user_id: terminalUser.id,
+          advocate_id: 'canary-advocate-one',
+          advocate_account_id: 'canary-advocate-one',
+          registration_state: ImpactAdvocateRegistrationState.Registered,
+        },
+        {
+          user_id: retryingUser.id,
+          advocate_id: 'canary-advocate-two',
+          advocate_account_id: 'canary-advocate-two',
+          registration_state: ImpactAdvocateRegistrationState.Retrying,
+        },
+      ])
+      .returning();
+
+    const buildAttempt = (
+      participantId: string,
+      overrides: Partial<typeof impact_advocate_registration_attempts.$inferInsert>
+    ) => ({
+      participant_id: participantId,
+      dedupe_key: crypto.randomUUID(),
+      cookie_value_length: 21,
+      delivery_state: ImpactAdvocateAttemptDeliveryState.Succeeded,
+      updated_at: isoFromNow(-40 * DAY_MS),
+      ...overrides,
+    });
+
+    const canaryEmail = 'canary-registration@example.com';
+    const canaryCookie = 'canary-registration-cookie';
+
+    await db.insert(impact_advocate_registration_attempts).values([
+      buildAttempt(terminalParticipant.id, {
+        opaque_cookie_value: canaryCookie,
+        request_payload: { email: canaryEmail },
+        response_payload: { email: canaryEmail },
+      }),
+      buildAttempt(terminalParticipant.id, {
+        delivery_state: ImpactAdvocateAttemptDeliveryState.Failed,
+      }),
+      buildAttempt(retryingParticipant.id, {
+        delivery_state: ImpactAdvocateAttemptDeliveryState.Failed,
+      }),
+      buildAttempt(terminalParticipant.id, {
+        delivery_state: ImpactAdvocateAttemptDeliveryState.Queued,
+      }),
+      buildAttempt(terminalParticipant.id, {
+        delivery_state: ImpactAdvocateAttemptDeliveryState.Sending,
+      }),
+      buildAttempt(terminalParticipant.id, { updated_at: isoFromNow(-10 * DAY_MS) }),
+    ]);
+
+    const response = await GET(makeRequest());
+    const body = await response.json();
+    const serializedResponse = JSON.stringify(body);
+    const emittedEvents = JSON.stringify(mockEmitScheduledJobEvent.mock.calls);
+
+    expect(response.status).toBe(200);
+    expect(body.registrationAttempts.deletedCount).toBe(2);
+    expect(body.registrationAttempts.timedOut).toBe(false);
+    expect(serializedResponse).not.toContain(canaryEmail);
+    expect(serializedResponse).not.toContain(canaryCookie);
+    expect(emittedEvents).not.toContain(canaryEmail);
+    expect(emittedEvents).not.toContain(canaryCookie);
+    expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deleted_impact_advocate_registration_attempts_count: 2,
+        registration_attempt_cleanup_has_more: false,
+        registration_attempt_cleanup_timed_out: false,
+      })
+    );
+
+    const remaining = await db
+      .select({ deliveryState: impact_advocate_registration_attempts.delivery_state })
+      .from(impact_advocate_registration_attempts);
+    expect(remaining.map(row => row.deliveryState).sort()).toEqual([
+      ImpactAdvocateAttemptDeliveryState.Failed,
+      ImpactAdvocateAttemptDeliveryState.Queued,
+      ImpactAdvocateAttemptDeliveryState.Sending,
+      ImpactAdvocateAttemptDeliveryState.Succeeded,
+    ]);
+    const participants = await db.select().from(impact_advocate_participants);
+    expect(participants).toHaveLength(2);
   });
 });

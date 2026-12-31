@@ -12,6 +12,7 @@ import {
   CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE,
   CONTRIBUTOR_CHAMPION_EVENT_SCOPE,
   IMPACT_ADVOCATE_REWARD_REDEMPTION_SCOPE,
+  IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_SCOPE,
   BOT_REQUEST_USER_SCOPE,
   BOT_REQUEST_CLOUD_AGENT_SESSION_SCOPE,
   IDENTITY_FIELDS,
@@ -128,6 +129,7 @@ describe('warehouse scoping guard', () => {
     [CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE]: /FROM contributor_champion_contributors\b/,
     [CONTRIBUTOR_CHAMPION_EVENT_SCOPE]: /FROM contributor_champion_events\b/,
     [IMPACT_ADVOCATE_REWARD_REDEMPTION_SCOPE]: /FROM impact_advocate_reward_redemptions\b/,
+    [IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_SCOPE]: /FROM impact_advocate_registration_attempts\b/,
     [BOT_REQUEST_USER_SCOPE]: /FROM bot_requests\b/,
     [BOT_REQUEST_CLOUD_AGENT_SESSION_SCOPE]: /FROM bot_request_cloud_agent_sessions\b/,
   } as const;
@@ -161,6 +163,8 @@ describe('warehouse scoping guard', () => {
           expect(scope).toBe(CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE);
         } else if (name === 'impactAdvocateRewardRedemptionUserQuery') {
           expect(scope).toBe(IMPACT_ADVOCATE_REWARD_REDEMPTION_SCOPE);
+        } else if (name === 'impactAdvocateRegistrationAttemptUserQuery') {
+          expect(scope).toBe(IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_SCOPE);
         } else if (name === 'botRequestUserQuery') {
           expect(scope).toBe(BOT_REQUEST_USER_SCOPE);
         } else if (name === 'botRequestCloudAgentSessionUserQuery') {
@@ -302,6 +306,7 @@ describe('warehouse scoping guard', () => {
     'orbCustomerUserQuery',
     'impactAdvocateParticipantUserQuery',
     'impactAdvocateRewardRedemptionUserQuery',
+    'impactAdvocateRegistrationAttemptUserQuery',
     'userFeedbackUserQuery',
     'appReportedMessageUserQuery',
     'contributorChampionContributorUserQuery',
@@ -542,6 +547,7 @@ describe('warehouse availability probe', () => {
       'microdollar_usage_journal',
       'impact_advocate_participants',
       'impact_advocate_reward_redemptions',
+      'impact_advocate_registration_attempts',
       'orb_customer',
       'int_microdollar_usage_enriched',
       'audiences',
@@ -628,6 +634,7 @@ describe('source adapters', () => {
       'microdollar_usage_journal',
       'impact_advocate_participants',
       'impact_advocate_reward_redemptions',
+      'impact_advocate_registration_attempts',
       'orb_customer',
       'int_microdollar_usage_enriched',
       'audiences',
@@ -2734,6 +2741,165 @@ describe('source adapters', () => {
     expect(WAREHOUSE_SOURCE_COLUMNS.impact_advocate_reward_redemptions).toEqual(
       expect.arrayContaining(['id', 'reward_id', 'state'])
     );
+  });
+
+  const IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_ROW = {
+    id: 'attempt-canary-1',
+    program_key: 'kiloclaw',
+    participant_id: 'participant-canary-1',
+    opaque_cookie_value: 'canary-cookie-value-1',
+    cookie_value_length: 21,
+    delivery_state: 'succeeded',
+    request_payload: { email: 'canary-attempt@example.com', locale: 'en-US' },
+    response_payload: { status: 'created', email: 'canary-attempt@example.com' },
+    response_status_code: 201,
+    dedupe_key: 'canary-dedupe-key',
+    attempt_count: 3,
+    next_retry_at: '2026-03-05T09:15:00.000Z',
+    claimed_at: '2026-03-04T09:20:00.000Z',
+    created_at: '2026-03-04T09:15:00.000Z',
+    updated_at: '2026-03-04T09:21:00.000Z',
+  };
+
+  it('emits every declared registration attempt field without internal bookkeeping', async () => {
+    const { adapters } = harness([IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_ROW]);
+
+    const page = await requireAdapter(adapters, 'impact_advocate_registration_attempts').readPage?.(
+      {
+        ...READ_PAGE_INPUT,
+        limit: 1,
+      }
+    );
+
+    expect(page?.records).toEqual([
+      {
+        source: 'impact_advocate_registration_attempts',
+        id: 'attempt-canary-1',
+        field: 'program_key',
+        value: 'kiloclaw',
+      },
+      {
+        source: 'impact_advocate_registration_attempts',
+        id: 'attempt-canary-1',
+        field: 'participant_id',
+        value: 'participant-canary-1',
+      },
+      {
+        source: 'impact_advocate_registration_attempts',
+        id: 'attempt-canary-1',
+        field: 'opaque_cookie_value',
+        value: 'canary-cookie-value-1',
+      },
+      {
+        source: 'impact_advocate_registration_attempts',
+        id: 'attempt-canary-1',
+        field: 'cookie_value_length',
+        value: '21',
+      },
+      {
+        source: 'impact_advocate_registration_attempts',
+        id: 'attempt-canary-1',
+        field: 'delivery_state',
+        value: 'succeeded',
+      },
+      {
+        source: 'impact_advocate_registration_attempts',
+        id: 'attempt-canary-1',
+        field: 'request_payload',
+        value: JSON.stringify({ email: 'canary-attempt@example.com', locale: 'en-US' }),
+      },
+      {
+        source: 'impact_advocate_registration_attempts',
+        id: 'attempt-canary-1',
+        field: 'response_payload',
+        value: JSON.stringify({ status: 'created', email: 'canary-attempt@example.com' }),
+      },
+      {
+        source: 'impact_advocate_registration_attempts',
+        id: 'attempt-canary-1',
+        field: 'response_status_code',
+        value: '201',
+      },
+    ]);
+    const emittedFields = (page?.records ?? []).map(record => record.field);
+    for (const omitted of [
+      'dedupe_key',
+      'attempt_count',
+      'next_retry_at',
+      'claimed_at',
+      'created_at',
+      'updated_at',
+    ]) {
+      expect(emittedFields).not.toContain(omitted);
+    }
+    expect(page?.nextCursor).toEqual({ key: ['attempt-canary-1'] });
+  });
+
+  it('scopes registration attempts through the participant and pages by id text', async () => {
+    const { adapters, warehouseCalls } = harness([IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_ROW]);
+
+    await requireAdapter(adapters, 'impact_advocate_registration_attempts').readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['attempt-canary-0'] },
+    });
+
+    expect(warehouseCalls[0].text).toContain(
+      'WHERE participant_id IN (SELECT id FROM impact_advocate_participants WHERE kilo_user_id = $1)'
+    );
+    expect(warehouseCalls[0].text).toContain('AND ($2::text IS NULL OR id::text > $2::text)');
+    expect(warehouseCalls[0].text).not.toContain('organization_id');
+    expect(warehouseCalls[0].values).toEqual(['owner-user', 'attempt-canary-0', 100]);
+  });
+
+  it('refuses an organization read of registration attempts rather than returning nothing', async () => {
+    const { adapters } = harness([IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_ROW]);
+
+    await expect(
+      requireAdapter(adapters, 'impact_advocate_registration_attempts').readPage?.(
+        ORG_READ_PAGE_INPUT
+      )
+    ).rejects.toThrow('impact_advocate_registration_attempts has no organization scope');
+  });
+
+  it('registers registration attempts as user-only and probes the participant dependency', () => {
+    expect(USER_ONLY_SOURCES.has('impact_advocate_registration_attempts')).toBe(true);
+    const orgTables = Object.values(sourceQueryDefinitions)
+      .filter(definition => definition.scope === 'organization_id = $1')
+      .map(definition => definition.table);
+    expect(orgTables).not.toContain('impact_advocate_registration_attempts');
+
+    const requirements = new Map(
+      warehouseRequirements(harness().adapters, 'user').map(item => [item.table, item])
+    );
+    const attemptRequirement = requirements.get('impact_advocate_registration_attempts');
+    expect(attemptRequirement?.requiredColumns).toEqual(
+      expect.arrayContaining(['id', 'participant_id', 'opaque_cookie_value', 'request_payload'])
+    );
+    expect(attemptRequirement?.requiredColumns).not.toContain('organization_id');
+    expect(attemptRequirement?.dependencies).toEqual([
+      { table: 'impact_advocate_participants', requiredColumns: ['id', 'kilo_user_id'] },
+    ]);
+  });
+
+  it('keeps canary registration payload values out of sanitized read errors', async () => {
+    const canaryEmail = 'canary-attempt@example.com';
+    const canaryCookie = 'canary-cookie-value-1';
+    const warehouseQuery: ReplicaQuery = async () => {
+      throw new Error(`read failed for ${canaryEmail} ${canaryCookie}`);
+    };
+    const adapters = createSourceAdapters({ warehouseQuery });
+
+    let caught: unknown;
+    try {
+      await requireAdapter(adapters, 'impact_advocate_registration_attempts').readPage?.(
+        READ_PAGE_INPUT
+      );
+    } catch (error) {
+      caught = error;
+    }
+    const serialized = JSON.stringify(safeError(caught));
+    expect(serialized).not.toContain(canaryEmail);
+    expect(serialized).not.toContain(canaryCookie);
   });
 
   const ORB_ROW = {

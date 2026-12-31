@@ -13,6 +13,8 @@ import {
   kilocode_users,
   referral_codes,
 } from '@kilocode/db/schema';
+import { ImpactAdvocateAttemptDeliveryState } from '@kilocode/db/schema-types';
+import type { ImpactAdvocateRegistrationState } from '@kilocode/db/schema-types';
 
 function buildReferralTouch(opaqueTrackingValue: string) {
   return {
@@ -1338,6 +1340,128 @@ describe('impact referral participant registration dispatch', () => {
       const attempts = await db.select().from(impact_advocate_registration_attempts);
       expect(attempts).toHaveLength(0);
       expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('cleanupExpiredImpactAdvocateRegistrationAttempts', () => {
+    const NOW = new Date('2026-06-01T00:00:00.000Z');
+
+    async function insertParticipant(registrationState: ImpactAdvocateRegistrationState) {
+      const user = await insertTestUser();
+      const [participant] = await db
+        .insert(impact_advocate_participants)
+        .values({
+          user_id: user.id,
+          advocate_id: `advocate-${crypto.randomUUID()}`,
+          advocate_account_id: `account-${crypto.randomUUID()}`,
+          registration_state: registrationState,
+        })
+        .returning();
+      return participant;
+    }
+
+    function attemptAt(
+      participantId: string,
+      updatedAt: Date,
+      deliveryState: ImpactAdvocateAttemptDeliveryState,
+      dedupe_key = crypto.randomUUID()
+    ) {
+      return {
+        participant_id: participantId,
+        dedupe_key,
+        cookie_value_length: 5,
+        delivery_state: deliveryState,
+        updated_at: updatedAt.toISOString(),
+      };
+    }
+
+    it('deletes only expired terminal attempts and preserves in-flight, retrying, and recent rows', async () => {
+      const {
+        cleanupExpiredImpactAdvocateRegistrationAttempts,
+        IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_RETENTION_MS,
+      } = await import('@/lib/impact/referral');
+      const terminalParticipant = await insertParticipant('registered');
+      const retryingParticipant = await insertParticipant('retrying');
+      const expired = new Date(
+        NOW.getTime() - IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_RETENTION_MS - 1_000
+      );
+      const recent = new Date(
+        NOW.getTime() - IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_RETENTION_MS + 1_000
+      );
+
+      await db
+        .insert(impact_advocate_registration_attempts)
+        .values([
+          attemptAt(terminalParticipant.id, expired, ImpactAdvocateAttemptDeliveryState.Succeeded),
+          attemptAt(terminalParticipant.id, expired, ImpactAdvocateAttemptDeliveryState.Failed),
+          attemptAt(retryingParticipant.id, expired, ImpactAdvocateAttemptDeliveryState.Failed),
+          attemptAt(terminalParticipant.id, expired, ImpactAdvocateAttemptDeliveryState.Queued),
+          attemptAt(terminalParticipant.id, expired, ImpactAdvocateAttemptDeliveryState.Sending),
+          attemptAt(terminalParticipant.id, recent, ImpactAdvocateAttemptDeliveryState.Succeeded),
+        ]);
+
+      const outcome = await cleanupExpiredImpactAdvocateRegistrationAttempts({ now: NOW });
+
+      expect(outcome).toEqual({
+        deletedCount: 2,
+        batchesRun: 1,
+        hasMore: false,
+        timedOut: false,
+      });
+      const remaining = await db
+        .select({
+          participantId: impact_advocate_registration_attempts.participant_id,
+          deliveryState: impact_advocate_registration_attempts.delivery_state,
+          updatedAt: impact_advocate_registration_attempts.updated_at,
+        })
+        .from(impact_advocate_registration_attempts);
+      expect(remaining).toHaveLength(4);
+      expect(remaining.filter(row => row.participantId === retryingParticipant.id)).toHaveLength(1);
+      expect(remaining.map(row => row.deliveryState).sort()).toEqual([
+        'failed',
+        'queued',
+        'sending',
+        'succeeded',
+      ]);
+      expect(remaining.some(row => new Date(row.updatedAt).getTime() === recent.getTime())).toBe(
+        true
+      );
+    });
+
+    it('reports hasMore when a capped run leaves terminal rows behind', async () => {
+      const {
+        cleanupExpiredImpactAdvocateRegistrationAttempts,
+        IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_CLEANUP_BATCH_SIZE,
+      } = await import('@/lib/impact/referral');
+      const participant = await insertParticipant('registered');
+      const expired = new Date(NOW.getTime() - 40 * 24 * 60 * 60 * 1_000);
+      const total = IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_CLEANUP_BATCH_SIZE + 1;
+
+      await db
+        .insert(impact_advocate_registration_attempts)
+        .values(
+          Array.from({ length: total }, () =>
+            attemptAt(participant.id, expired, ImpactAdvocateAttemptDeliveryState.Succeeded)
+          )
+        );
+
+      const first = await cleanupExpiredImpactAdvocateRegistrationAttempts({
+        now: NOW,
+        maxBatches: 1,
+      });
+      expect(first).toEqual({
+        deletedCount: IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_CLEANUP_BATCH_SIZE,
+        batchesRun: 1,
+        hasMore: true,
+        timedOut: false,
+      });
+
+      const second = await cleanupExpiredImpactAdvocateRegistrationAttempts({
+        now: NOW,
+        maxBatches: 1,
+      });
+      expect(second).toEqual({ deletedCount: 1, batchesRun: 1, hasMore: false, timedOut: false });
+      expect(await db.select().from(impact_advocate_registration_attempts)).toHaveLength(0);
     });
   });
 });

@@ -354,6 +354,83 @@ export async function cleanupExpiredImpactAttributionTouches(
   });
 }
 
+export const IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_CLEANUP_BATCH_SIZE = 2_500;
+
+/**
+ * Retains terminal registration attempts for the same window as attribution touches:
+ * the validity of a referral touch plus the webhook-retry grace period.
+ */
+export const IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_RETENTION_MS =
+  IMPACT_REFERRAL_TOUCH_VALIDITY_MS + IMPACT_ATTRIBUTION_TOUCH_CLEANUP_GRACE_MS;
+
+/**
+ * Deletes terminal registration attempts older than the retention window in bounded,
+ * timeout-protected batches. Rows still in flight (`queued`, `sending`) and failed rows
+ * whose participant is still retrying are retained. `FOR UPDATE OF attempt SKIP LOCKED`
+ * keeps concurrent dispatchers and account-deletion cascades from blocking cleanup, and
+ * vice versa.
+ */
+export async function cleanupExpiredImpactAdvocateRegistrationAttempts(
+  params: {
+    now?: Date;
+    maxBatches?: number;
+    deadline?: number;
+  } = {}
+): Promise<RetentionBatchOutcome> {
+  const nowMs = params.now?.getTime() ?? Date.now();
+  const updatedAtCutoff = new Date(
+    nowMs - IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_RETENTION_MS
+  ).toISOString();
+  const deadline = params.deadline ?? nowMs + RETENTION_TIME_BUDGET_MS;
+
+  return runRetentionBatches({
+    deadline,
+    maxBatches: params.maxBatches,
+    runBatch: async remainingMs => {
+      const timeouts = resolveBatchTimeouts(remainingMs);
+      return db.transaction(async tx => {
+        await tx.execute(batchTimeoutStatement(timeouts));
+
+        const expiredRows = await tx.execute<{ id: string }>(sql`
+          SELECT attempt.id
+          FROM impact_advocate_registration_attempts AS attempt
+          JOIN impact_advocate_participants AS participant
+            ON participant.id = attempt.participant_id
+          WHERE attempt.updated_at < ${updatedAtCutoff}
+            AND (
+              attempt.delivery_state = ${ImpactAdvocateAttemptDeliveryState.Succeeded}
+              OR (
+                attempt.delivery_state = ${ImpactAdvocateAttemptDeliveryState.Failed}
+                AND participant.registration_state <> ${ImpactAdvocateRegistrationState.Retrying}
+              )
+            )
+          ORDER BY attempt.updated_at ASC, attempt.id ASC
+          LIMIT ${IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_CLEANUP_BATCH_SIZE + 1}
+          FOR UPDATE OF attempt SKIP LOCKED
+        `);
+
+        const batchIds = expiredRows.rows
+          .slice(0, IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_CLEANUP_BATCH_SIZE)
+          .map(row => row.id);
+        let deletedCount = 0;
+        if (batchIds.length > 0) {
+          const deletedRows = await tx
+            .delete(impact_advocate_registration_attempts)
+            .where(inArray(impact_advocate_registration_attempts.id, batchIds))
+            .returning({ id: impact_advocate_registration_attempts.id });
+          deletedCount = deletedRows.length;
+        }
+
+        return {
+          deletedCount,
+          hasMore:
+            expiredRows.rows.length > IMPACT_ADVOCATE_REGISTRATION_ATTEMPT_CLEANUP_BATCH_SIZE,
+        };
+      });
+    },
+  });
+}
+
 export async function ensureImpactAdvocateParticipantProfile(params: {
   database?: DatabaseClient;
   programKey?: ImpactAdvocateProgramKey | null;

@@ -7,6 +7,7 @@ import {
   resolveContextWindow,
 } from '@kilocode/cloud-agent-sdk/model-context-lengths';
 
+import { chatTargetKind } from './chat/backend-target';
 import { type SessionModelOption } from './hooks/use-session-model-options';
 
 export type SessionContextInfo = {
@@ -70,9 +71,15 @@ function buildContextLengthIndex(
 
   for (const option of options) {
     if (isRecordable(option)) {
-      const providerID =
-        option.modelRef?.providerID ?? (option.showGatewayMetadata ? 'kilo' : null);
-      const modelID = option.modelRef?.modelID ?? (option.showGatewayMetadata ? option.id : null);
+      const kind = chatTargetKind(option.id);
+      let fallbackProviderID: string | null = kind === 'kilo' ? null : kind;
+      let fallbackModelID: string | null = kind === 'kilo' ? null : option.id;
+      if (option.showGatewayMetadata) {
+        fallbackProviderID = 'kilo';
+        fallbackModelID = option.id;
+      }
+      const providerID = option.modelRef?.providerID ?? fallbackProviderID;
+      const modelID = option.modelRef?.modelID ?? fallbackModelID;
       if (providerID && modelID) {
         providers.push({
           id: providerID,

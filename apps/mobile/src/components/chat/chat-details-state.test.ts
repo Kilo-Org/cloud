@@ -188,4 +188,52 @@ describe('chatContextInfo', () => {
       percentage: undefined,
     });
   });
+
+  it('resolves custom and on-device windows through the shared resolver', () => {
+    expect(
+      chatContextInfo(CUSTOM, 50_000, [
+        option(CUSTOM, { showGatewayMetadata: false, contextWindow: 200_000 }),
+      ])
+    ).toEqual({
+      contextTokens: 50_000,
+      providerID: 'custom',
+      modelID: CUSTOM,
+      contextWindow: 200_000,
+      percentage: 25,
+    });
+    expect(
+      chatContextInfo(LOCAL, 50_000, [
+        option(LOCAL, { showGatewayMetadata: false, contextWindow: 100_000 }),
+      ])
+    ).toEqual({
+      contextTokens: 50_000,
+      providerID: 'local',
+      modelID: LOCAL,
+      contextWindow: 100_000,
+      percentage: 50,
+    });
+  });
+
+  it('ignores unavailable, invalid, and conflicting duplicate Quick Chat options', () => {
+    expect(
+      chatContextInfo(CUSTOM, 10, [
+        option(CUSTOM, {
+          showGatewayMetadata: false,
+          contextWindow: 200_000,
+          unavailable: true,
+        }),
+      ])
+    ).toMatchObject({ contextWindow: undefined, percentage: undefined });
+    expect(
+      chatContextInfo(CUSTOM, 10, [
+        option(CUSTOM, { showGatewayMetadata: false, contextWindow: 0 }),
+      ])
+    ).toMatchObject({ contextWindow: undefined, percentage: undefined });
+    expect(
+      chatContextInfo(CUSTOM, 10, [
+        option(CUSTOM, { showGatewayMetadata: false, contextWindow: 200_000 }),
+        option(CUSTOM, { showGatewayMetadata: false, contextWindow: 80_000 }),
+      ])
+    ).toMatchObject({ contextWindow: undefined, percentage: undefined });
+  });
 });

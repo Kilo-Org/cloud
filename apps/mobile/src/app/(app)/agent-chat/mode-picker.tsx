@@ -1,6 +1,6 @@
 import { FlashList } from '@shopify/flash-list';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ScrollView, View, type ViewStyle } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
@@ -42,7 +42,26 @@ export default function ModePickerScreen() {
   useRouteRegistry(routeKey);
   // Lazy init reads the slot synchronously on first render — no effect, no
   // "No options available" flash before a later effect populates state.
-  const [bridge] = useState(() => modePickerSlot.get(routeKey));
+  const [bridge, setBridge] = useState(() => modePickerSlot.get(routeKey));
+
+  useEffect(() => {
+    const next = modePickerSlot.get(routeKey);
+    setBridge(current => (current === next ? current : next));
+
+    // A deferred custom-mode load can publish its rows after this sheet
+    // mounts, so follow the slot while mounted. Ignore clears: selecting a row
+    // clears the slot just before the route pops, and replacing the bridge
+    // there would flash the expired shell.
+    const unsubscribe = modePickerSlot.subscribe(() => {
+      const nextBridge = modePickerSlot.get(routeKey);
+      if (!nextBridge) {
+        return;
+      }
+      setBridge(current => (current === nextBridge ? current : nextBridge));
+    });
+
+    return unsubscribe;
+  }, [routeKey]);
 
   function close() {
     router.back();

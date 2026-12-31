@@ -109,6 +109,7 @@ vi.mock('@/lib/route-registry', () => ({
   modePickerSlot: {
     get: () => bridge,
     clear: modePickerSlotClear,
+    subscribe: () => () => undefined,
   },
   UNFENCED_ROUTE_KEY: 'unscoped',
   useRouteRegistry: vi.fn(),

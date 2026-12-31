@@ -1681,9 +1681,7 @@ describe('Worker GitHub auth-invalid sync', () => {
           text.includes('/security/dependabot/')
       )
     ).toBe(true);
-    const deletedAudit = auditRows.find(
-      row => row.values.action === 'security.finding.deleted'
-    );
+    const deletedAudit = auditRows.find(row => row.values.action === 'security.finding.deleted');
     expect(deletedAudit).toMatchObject({
       inTransaction: true,
       values: {
@@ -1697,7 +1695,10 @@ describe('Worker GitHub auth-invalid sync', () => {
           repo_full_name: 'acme/widgets',
           merged_into_finding_id: '11111111-1111-4111-8111-111111111111',
         },
-        after_state: { deleted: true, merged_into_finding_id: '11111111-1111-4111-8111-111111111111' },
+        after_state: {
+          deleted: true,
+          merged_into_finding_id: '11111111-1111-4111-8111-111111111111',
+        },
       },
     });
   });
@@ -1757,9 +1758,7 @@ describe('Worker GitHub auth-invalid sync', () => {
     expect(normalizedQueries.some(text => text.startsWith('delete from '))).toBe(false);
     expect(
       normalizedQueries.some(
-        text =>
-          text.startsWith('update ') &&
-          text.includes('security_finding_notifications')
+        text => text.startsWith('update ') && text.includes('security_finding_notifications')
       )
     ).toBe(false);
   });
@@ -1850,9 +1849,9 @@ describe('Worker GitHub auth-invalid sync', () => {
       const normalizedQueries = seen.map(text =>
         text.replace(/"/g, '').replace(/\s+/g, ' ').trim().toLowerCase()
       );
-      expect(
-        seen.some(text => text.includes('"notificationConflict"')) === expectsChildQuery
-      ).toBe(true);
+      expect(seen.some(text => text.includes('"notificationConflict"')) === expectsChildQuery).toBe(
+        true
+      );
       if (childQueueInFlight) {
         expect(
           normalizedQueries.some(text => text.includes("queue_status in ('pending', 'running')"))
@@ -1877,7 +1876,15 @@ describe('Worker GitHub auth-invalid sync', () => {
         };
       }
       if (text.includes('"fieldsMatch"')) {
-        return { rows: [{ provenId: '11111111-1111-4111-8111-111111111111', legacyId: '22222222-2222-4222-8222-222222222222', fieldsMatch: false }] };
+        return {
+          rows: [
+            {
+              provenId: '11111111-1111-4111-8111-111111111111',
+              legacyId: '22222222-2222-4222-8222-222222222222',
+              fieldsMatch: false,
+            },
+          ],
+        };
       }
       const result = await baseExecute(query);
       if (text.includes('wasInserted') && text.includes('FROM upserted')) {

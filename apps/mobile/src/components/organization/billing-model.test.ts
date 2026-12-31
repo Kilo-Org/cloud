@@ -109,7 +109,7 @@ describe('getOrgSubscriptionState', () => {
   });
 
   it('reports the statuses billing has stopped on as ended', () => {
-    for (const status of ['canceled', 'incomplete_expired']) {
+    for (const status of ['canceled', 'incomplete_expired', 'ended']) {
       expect(getOrgSubscriptionState(withStatus(status))).toEqual({
         label: 'Ended',
         tone: 'muted',

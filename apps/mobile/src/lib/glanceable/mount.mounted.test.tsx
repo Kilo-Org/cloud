@@ -131,6 +131,10 @@ vi.mock('@/lib/trpc', () => {
   return { useTRPC: () => trpc };
 });
 vi.mock('@/lib/session-attention', () => ({
+  attentionRaiseId: (
+    statusUpdatedAt: string | null | undefined,
+    status: string | null | undefined
+  ) => statusUpdatedAt ?? status ?? null,
   getHydrationSnapshot: () => attentionPhase.current,
   isAttentionAcked: () => false,
   sessionNeedsInput: (status: string | null | undefined) =>

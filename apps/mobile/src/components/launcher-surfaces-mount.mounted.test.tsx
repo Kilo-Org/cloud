@@ -55,6 +55,10 @@ vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({ organizationId: 'o1', isLoaded: true }),
 }));
 vi.mock('@/lib/session-attention', () => ({
+  attentionRaiseId: (
+    statusUpdatedAt: string | null | undefined,
+    status: string | null | undefined
+  ) => statusUpdatedAt ?? status ?? null,
   batchSessionAttention: (run: () => void) => {
     attentionMock.batchCalls += 1;
     run();

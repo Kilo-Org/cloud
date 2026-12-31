@@ -1,6 +1,7 @@
 import {
   type GatedSecureStore,
-  LOCK_READABLE_METADATA_KEYS,
+  LOCK_READABLE_KEY_SET,
+  LOCK_READABLE_KEYS,
   upgradeGatedValue,
   WIDGET_STORE_CLASS_MARKER,
   widgetSecureStore,
@@ -9,7 +10,6 @@ import {
   writeGatedValue,
 } from '@/lib/auth/secure-store-gated';
 import { chainSave } from '@/lib/hooks/save-chain';
-import { APP_UNLOCK_ENABLED_KEY, LIVE_ACTIVITY_KEY } from '@/lib/storage-keys';
 
 /**
  * The SecureStore items of the Home widget, the glanceable mirror, the followed
@@ -45,25 +45,12 @@ const WIDGET_STORE_KEYS = [
   // The waiting-ask mirror is read by a headless approval and a push wake while
   // the device is locked, so it carries the same lock-readable class.
   GLANCEABLE_WAITING_ASK_KEY,
-  // The App Lock preference is read by a background approval while the device
-  // is locked, so it carries the same lock-readable class as the widget items.
-  APP_UNLOCK_ENABLED_KEY,
-  // The Live Activity switch is read by a background press while the device is
-  // locked, so it carries the same class too.
-  LIVE_ACTIVITY_KEY,
-  // The two identity hints are written by `lib/auth/account-metadata-write` with
-  // this store's class; the upgrade owns that class for every item, so it
-  // upgrades them too.
-  ...LOCK_READABLE_METADATA_KEYS,
+  // The App Lock preference and Live Activity switch are read by a background
+  // approval or press while locked, and the two identity hints are written by
+  // `lib/auth/account-metadata-write` with this store's class; the upgrade owns
+  // that class for every item, so it upgrades all of them too.
+  ...LOCK_READABLE_KEYS,
 ] as const;
-
-// The identity hints, the App Lock preference, and the Live Activity switch
-// have owners with their own per-key serializer.
-const lockReadableKeys: ReadonlySet<string> = new Set([
-  ...LOCK_READABLE_METADATA_KEYS,
-  APP_UNLOCK_ENABLED_KEY,
-  LIVE_ACTIVITY_KEY,
-]);
 
 /**
  * Upgrade one item, on the chain its owner serializes on.
@@ -82,7 +69,7 @@ function upgradeWidgetStoreItem(
   resolveDefaultClassStore: () => GatedSecureStore,
   key: string
 ): Promise<boolean> {
-  if (lockReadableKeys.has(key)) {
+  if (LOCK_READABLE_KEY_SET.has(key)) {
     return chainSave(key, () => upgradeGatedValue(resolveStore, key, resolveDefaultClassStore));
   }
   return upgradeGatedValue(resolveStore, key, resolveDefaultClassStore);

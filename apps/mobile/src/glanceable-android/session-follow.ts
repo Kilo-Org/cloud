@@ -60,6 +60,13 @@ export type FollowResult = 'started' | 'followed' | 'refused';
 type Followed = {
   content: SessionLiveActivityContentState | null;
   ctx: SessionFollowContext;
+  /**
+   * Approval keys of a restored follow this JS runtime already answered. The
+   * native clear is queued on the module queue, so a tray sync can still read
+   * an answered key before that clear commits, and an abandoned post can put
+   * the old card back; only these keys are ignored so a newer ask still shows.
+   */
+  clearedApprovalKeys?: ReadonlySet<string>;
 };
 
 /** The followed sessions this process holds. */
@@ -136,7 +143,13 @@ function render(content: SessionLiveActivityContentState, ctx: SessionFollowCont
     // An out-of-order push must not undo newer content.
     return;
   }
-  followed.set(content.sessionId, { content, ctx });
+  followed.set(content.sessionId, {
+    content,
+    ctx,
+    ...(stored?.clearedApprovalKeys === undefined
+      ? {}
+      : { clearedApprovalKeys: stored.clearedApprovalKeys }),
+  });
   postSessionCard(buildSessionNotificationCard(content, ctx), 0);
   emit();
 }
@@ -338,8 +351,10 @@ export function syncFollowedSessionCards(
       if (stored.content !== null) {
         approvalKey = stored.content.approvalKey;
       } else if (row.status === 'permission') {
-        approvalKey =
+        const storedKey =
           getStoredSessionCards().find(card => card.sessionId === sessionId)?.approvalKey ?? null;
+        approvalKey =
+          storedKey !== null && stored.clearedApprovalKeys?.has(storedKey) ? null : storedKey;
       }
       const content = buildSessionLiveActivityContentState(row, {
         approvalKey,
@@ -365,6 +380,9 @@ export function syncFollowedSessionCards(
                 ? content
                 : { ...content, updatedAt: current.updatedAt },
             ctx: stored.ctx,
+            ...(stored.clearedApprovalKeys === undefined
+              ? {}
+              : { clearedApprovalKeys: stored.clearedApprovalKeys }),
           });
         } else {
           render(content, stored.ctx);
@@ -437,7 +455,11 @@ export async function approveFollowedSession(
       stored.content === null
         ? null
         : { ...stored.content, awaitingPermission: false, approvalKey: null };
-    followed.set(sessionId, { content, ctx: stored.ctx });
+    const clearedApprovalKeys = new Set<string>([
+      ...(stored.clearedApprovalKeys ?? []),
+      approvalKey,
+    ]);
+    followed.set(sessionId, { content, ctx: stored.ctx, clearedApprovalKeys });
     emit();
     if (content === null) {
       clearSessionApproval(sessionId, approvalKey);

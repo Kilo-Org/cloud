@@ -14,6 +14,7 @@ import {
   _peekFollowedContentForTests,
   _resetSessionFollowForTests,
   applySessionLiveUpdate,
+  approveFollowedSession,
   endAllSessionCards,
   followedSessionCounts,
   followSession,
@@ -357,6 +358,101 @@ describe('syncFollowedSessionCards', () => {
       approveLabel: 'Approve',
       approvalKey: 'f'.repeat(64),
     });
+  });
+
+  it('does not revive a just-answered restored approval before the native clear commits', async () => {
+    const clearedKey = 'f'.repeat(64);
+    mocks.getStoredSessionCards.mockReturnValue([
+      {
+        sessionId: 'session-1',
+        userId: 'user-1',
+        organizationId: 'org-1',
+        approvalKey: clearedKey,
+      },
+    ]);
+    restoreFollowedSessionCards(CTX, NOW);
+    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'approved' });
+
+    await approveFollowedSession('session-1', clearedKey);
+    expect(mocks.clearSessionApproval).toHaveBeenCalledExactlyOnceWith('session-1', clearedKey);
+    mocks.postSessionCard.mockClear();
+
+    // The queued native clear has not committed yet: the stored card still
+    // carries the answered key, but the tray sync must not resurrect Approve.
+    syncFollowedSessionCards(
+      [{ id: 'session-1', title: 'Migrate the billing webhooks', status: 'permission' }],
+      NOW + 60_000
+    );
+
+    expect(lastCard()).toMatchObject({ approveLabel: null, approvalKey: null });
+  });
+
+  it('shows a distinct restored approval that arrives after an earlier one was answered', async () => {
+    const clearedKey = 'f'.repeat(64);
+    const nextKey = 'a'.repeat(64);
+    const stored = {
+      sessionId: 'session-1',
+      userId: 'user-1',
+      organizationId: 'org-1',
+      approvalKey: clearedKey,
+    };
+    mocks.getStoredSessionCards.mockReturnValue([stored]);
+    restoreFollowedSessionCards(CTX, NOW);
+    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'approved' });
+
+    await approveFollowedSession('session-1', clearedKey);
+    mocks.getStoredSessionCards.mockReturnValue([{ ...stored, approvalKey: nextKey }]);
+    mocks.postSessionCard.mockClear();
+
+    syncFollowedSessionCards(
+      [{ id: 'session-1', title: 'Migrate the billing webhooks', status: 'permission' }],
+      NOW + 60_000
+    );
+
+    expect(lastCard()).toMatchObject({ approveLabel: 'Approve', approvalKey: nextKey });
+  });
+
+  it('does not revive a cleared approval after a failed repost restores the old card', async () => {
+    const clearedKey = 'c'.repeat(64);
+    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'approved' });
+    followSession({ ...RUNNING, status: 'permission' }, CTX, NOW);
+    await applySessionLiveUpdate('update', {
+      sessionId: 'session-1',
+      title: 'Migrate the billing webhooks',
+      statusKind: 'needsInput',
+      statusSince: '2026-10-12T09:55:00.000Z',
+      scheduledAt: null,
+      awaitingPermission: true,
+      approvalKey: clearedKey,
+      updatedAt: '2026-10-12T10:01:00.000Z',
+    });
+
+    await approveFollowedSession('session-1', clearedKey);
+    expect(lastCard()).toMatchObject({ approveLabel: null, approvalKey: null });
+
+    // The repost failed and abandonPost put the old card back, still carrying
+    // the answered key; the next tray sync must not restore Approve.
+    mocks.getStoredSessionCards.mockReturnValue([
+      {
+        sessionId: 'session-1',
+        userId: 'user-1',
+        organizationId: 'org-1',
+        approvalKey: clearedKey,
+      },
+    ]);
+    mocks.postSessionCard.mockClear();
+    syncFollowedSessionCards(
+      [
+        {
+          id: 'session-1',
+          title: 'Migrate the billing webhooks (updated)',
+          status: 'permission',
+        },
+      ],
+      NOW + 60_000
+    );
+
+    expect(lastCard()).toMatchObject({ approveLabel: null, approvalKey: null });
   });
 
   it('skips reposting and subscriber updates when the tray draws the same facts', () => {

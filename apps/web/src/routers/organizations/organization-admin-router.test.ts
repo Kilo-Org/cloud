@@ -1743,9 +1743,9 @@ describe('organization admin router', () => {
         organizationId: testOrganization.id,
         limit: 20,
       });
-      expect(listWithLegacy.transactions.find(tx => tx.id === legacyKpoBase.id)?.can_edit_expiry).toBe(
-        false
-      );
+      expect(
+        listWithLegacy.transactions.find(tx => tx.id === legacyKpoBase.id)?.can_edit_expiry
+      ).toBe(false);
       expect(
         listWithLegacy.transactions.find(tx => tx.id === legacyTransferIn.id)?.can_edit_expiry
       ).toBe(false);

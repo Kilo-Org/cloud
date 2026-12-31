@@ -217,7 +217,7 @@ describe('OrganizationAppSidebar Request Logs entry', () => {
     expect(html).not.toContain('>KFactory</a>');
   });
 
-  it('renders workspace context label and loading status while organization data loads', async () => {
+  it('renders workspace context label and replaces Account items with loading skeleton while organization data loads', async () => {
     mockUseOrganizationWithMembers.mockReturnValue({ data: undefined, isLoading: true });
 
     const { default: OrganizationAppSidebar } = await import('./OrganizationAppSidebar');
@@ -227,6 +227,8 @@ describe('OrganizationAppSidebar Request Logs entry', () => {
     expect(html).toContain('role="status"');
     expect(html).toContain('Loading account navigation');
     expect(html).not.toContain('/organizations/test-org/subscriptions');
+    expect(html).not.toContain('/organizations/test-org/integrations');
+    expect(html).not.toContain('/organizations/test-org/byok');
   });
 
   it('omits the account loading status once organization data has loaded', async () => {

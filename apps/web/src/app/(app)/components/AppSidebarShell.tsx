@@ -83,18 +83,21 @@ export default function AppSidebarShell({
             {cloudItems.length > 0 && (
               <SidebarMenuList label="Cloud" items={cloudItems} allUrls={allUrls} />
             )}
-            {accountItems.length > 0 && (
-              <SidebarMenuList label="Account" items={accountItems} allUrls={allUrls} />
-            )}
-            {accountLoading && (
+            {accountLoading ? (
               <div
                 role="status"
                 aria-label="Loading account navigation"
-                className="flex flex-col gap-2 px-4 pb-2"
+                className="flex flex-col gap-2 px-4 py-2"
               >
+                <span className="type-eyebrow text-muted-foreground">Account</span>
                 <Skeleton className="h-7 w-full" />
                 <Skeleton className="h-7 w-4/5" />
+                <Skeleton className="h-7 w-3/4" />
               </div>
+            ) : (
+              accountItems.length > 0 && (
+                <SidebarMenuList label="Account" items={accountItems} allUrls={allUrls} />
+              )
             )}
           </>
         )}

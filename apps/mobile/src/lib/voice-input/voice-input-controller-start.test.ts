@@ -90,8 +90,8 @@ describe('createVoiceInputController - start and permission', () => {
   });
 
   it('pins an explicit attempt engine while idle probes follow the live preference', async () => {
-    const os = createVoiceInputNativeHarness();
-    const gateway = createVoiceInputNativeHarness();
+    const os = createVoiceInputNativeHarness({ isAvailable: true, supportsOnDevice: true });
+    const gateway = createVoiceInputNativeHarness({ isAvailable: false, supportsOnDevice: false });
     let preference: VoiceInputEngineName = 'os';
     const controller = createVoiceInputController(
       { os: os.native, gateway: gateway.native },
@@ -99,10 +99,14 @@ describe('createVoiceInputController - start and permission', () => {
     );
 
     controller.refreshAvailability();
-    controller.supportsOnDevice();
+    expect(controller.getSnapshot().availability).toBe('available');
+    expect(controller.supportsOnDevice()).toBe(true);
+
     preference = 'gateway';
     controller.refreshAvailability();
-    controller.supportsOnDevice();
+    expect(controller.getSnapshot().availability).toBe('unavailable');
+    expect(controller.supportsOnDevice()).toBe(false);
+
     expect(os.listenerCount('start')).toBe(0);
     expect(gateway.listenerCount('start')).toBe(0);
 
@@ -116,6 +120,64 @@ describe('createVoiceInputController - start and permission', () => {
     expect(gateway.mocks.abort).not.toHaveBeenCalled();
     os.emit('end', null);
     await expect(aborted).resolves.toBe(true);
+  });
+
+  it('starts, routes events, stops, and aborts on the live gateway engine', async () => {
+    const os = createVoiceInputNativeHarness();
+    const gateway = createVoiceInputNativeHarness();
+    const preference: VoiceInputEngineName = 'gateway';
+    const controller = createVoiceInputController(
+      { os: os.native, gateway: gateway.native },
+      () => preference
+    );
+    const drafts: string[] = [];
+
+    await expect(
+      controller.start(
+        makeStartOptions({
+          owner: 'A',
+          onDraftChange: (transcript): void => {
+            drafts.push(transcript);
+          },
+        })
+      )
+    ).resolves.toBe(true);
+
+    expect(gateway.mocks.getPermissions).toHaveBeenCalledTimes(1);
+    expect(os.mocks.getPermissions).not.toHaveBeenCalled();
+    expect(gateway.mocks.start).toHaveBeenCalledTimes(1);
+    expect(os.mocks.start).not.toHaveBeenCalled();
+    expect(gateway.listenerCount('start')).toBe(1);
+    expect(gateway.listenerCount('result')).toBe(1);
+    expect(gateway.listenerCount('end')).toBe(1);
+    expect(os.listenerCount('start')).toBe(0);
+    expect(os.listenerCount('result')).toBe(0);
+    expect(os.listenerCount('end')).toBe(0);
+
+    gateway.emit('start', null);
+    expect(controller.getSnapshot().status).toBe('listening');
+    os.emitResult('from os', true);
+    gateway.emitResult('from gateway', true);
+    expect(drafts).toEqual(['from gateway']);
+
+    const stopped = controller.stop('A');
+    expect(gateway.mocks.stop).toHaveBeenCalledTimes(1);
+    expect(os.mocks.stop).not.toHaveBeenCalled();
+    gateway.emit('end', null);
+    await expect(stopped).resolves.toBe(true);
+    expect(gateway.listenerCount('start')).toBe(0);
+    expect(gateway.listenerCount('result')).toBe(0);
+    expect(gateway.listenerCount('end')).toBe(0);
+
+    await expect(controller.start(makeStartOptions({ owner: 'A' }))).resolves.toBe(true);
+    const aborted = controller.abort('A');
+    expect(gateway.mocks.abort).toHaveBeenCalledTimes(1);
+    expect(os.mocks.abort).not.toHaveBeenCalled();
+    gateway.emit('end', null);
+    await expect(aborted).resolves.toBe(true);
+    expect(gateway.listenerCount('start')).toBe(0);
+    expect(gateway.listenerCount('result')).toBe(0);
+    expect(gateway.listenerCount('end')).toBe(0);
   });
 
   describe('availability gating', () => {

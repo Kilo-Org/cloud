@@ -25,6 +25,13 @@ export function WorkspaceSelector({ onSelect }: WorkspaceSelectorProps) {
   const { data: organizations, isLoading } = useQuery(trpc.organizations.list.queryOptions());
   const createOrganizationMutation = useCreateOrganization();
 
+  const handleCardKeyDown = (action: () => void) => (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      action();
+    }
+  };
+
   const handleCreateOrganization = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreateError(null);
@@ -77,8 +84,11 @@ export function WorkspaceSelector({ onSelect }: WorkspaceSelectorProps) {
         {/* Personal Account Option */}
         <motion.div whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.99 }}>
           <Card
-            className="cursor-pointer transition-all hover:border-blue-500/50 hover:shadow-md"
+            role="button"
+            tabIndex={0}
+            className="focus-visible:ring-ring/50 cursor-pointer transition-all hover:border-blue-500/50 hover:shadow-md focus-visible:ring-[3px] focus-visible:outline-none"
             onClick={() => onSelect({ type: 'user' })}
+            onKeyDown={handleCardKeyDown(() => onSelect({ type: 'user' }))}
           >
             <CardContent className="flex items-center gap-4 p-4">
               <div className="bg-brand-primary/10 flex h-12 w-12 items-center justify-center rounded-full">
@@ -114,7 +124,9 @@ export function WorkspaceSelector({ onSelect }: WorkspaceSelectorProps) {
                 whileTap={{ scale: 0.99 }}
               >
                 <Card
-                  className="cursor-pointer transition-all hover:border-blue-500/50 hover:shadow-md"
+                  role="button"
+                  tabIndex={0}
+                  className="focus-visible:ring-ring/50 cursor-pointer transition-all hover:border-blue-500/50 hover:shadow-md focus-visible:ring-[3px] focus-visible:outline-none"
                   onClick={() =>
                     onSelect({
                       type: 'org',
@@ -122,6 +134,13 @@ export function WorkspaceSelector({ onSelect }: WorkspaceSelectorProps) {
                       name: org.organizationName,
                     })
                   }
+                  onKeyDown={handleCardKeyDown(() =>
+                    onSelect({
+                      type: 'org',
+                      id: org.organizationId,
+                      name: org.organizationName,
+                    })
+                  )}
                 >
                   <CardContent className="flex items-center gap-4 p-4">
                     <div className="bg-brand-primary/10 flex h-12 w-12 items-center justify-center rounded-full">
@@ -163,8 +182,11 @@ export function WorkspaceSelector({ onSelect }: WorkspaceSelectorProps) {
               exit={{ opacity: 0 }}
             >
               <Card
-                className="cursor-pointer border-dashed transition-all hover:border-blue-500/50 hover:shadow-md"
+                role="button"
+                tabIndex={0}
+                className="focus-visible:ring-ring/50 cursor-pointer border-dashed transition-all hover:border-blue-500/50 hover:shadow-md focus-visible:ring-[3px] focus-visible:outline-none"
                 onClick={() => setShowCreateForm(true)}
+                onKeyDown={handleCardKeyDown(() => setShowCreateForm(true))}
               >
                 <CardContent className="flex items-center gap-4 p-4">
                   <div className="flex h-12 w-12 items-center justify-center rounded-full border-2 border-dashed">

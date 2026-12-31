@@ -128,6 +128,7 @@ interface MemorySearchTokensCacheEntry {
   expiresAt: number;
   note: string | undefined;
   pageUrl: string;
+  prefixIndex: ReadonlySet<string>;
   text: string;
   tokens: string[];
 }
@@ -169,7 +170,20 @@ const memoryTokenMatches = (queryToken: string, storedToken: string): boolean =>
 
 export const parseMemorySearchTokens = (query: string): string[] => tokenizeMemoryText(query);
 
-export const extractMemorySearchTokens = (memory: AgentMemory): string[] => {
+// Matching only depends on each token's first MIN_SHARED_PREFIX_LENGTH characters,
+// So indexing every prefix up to that length answers each query token in O(1).
+const buildMemorySearchPrefixIndex = (tokens: readonly string[]): ReadonlySet<string> => {
+  const prefixIndex = new Set<string>();
+  for (const token of tokens) {
+    const prefixLimit = Math.min(MIN_SHARED_PREFIX_LENGTH, token.length);
+    for (let length = 1; length <= prefixLimit; length += 1) {
+      prefixIndex.add(token.slice(0, length));
+    }
+  }
+  return prefixIndex;
+};
+
+const getMemorySearchTokensCacheEntry = (memory: AgentMemory): MemorySearchTokensCacheEntry => {
   syncSearchTokensCacheAccountScope();
   const now = Date.now();
   const cached = searchTokensCache.get(memory.id);
@@ -184,19 +198,21 @@ export const extractMemorySearchTokens = (memory: AgentMemory): string[] => {
     // Refresh LRU ordering on cache hit.
     searchTokensCache.delete(memory.id);
     searchTokensCache.set(memory.id, cached);
-    return cached.tokens;
+    return cached;
   }
 
   const tokens = tokenizeMemoryText(`${memory.text} ${memory.note ?? ''} ${memory.pageUrl}`);
-  searchTokensCache.delete(memory.id);
-  searchTokensCache.set(memory.id, {
+  const entry: MemorySearchTokensCacheEntry = {
     createdAt: memory.createdAt,
     expiresAt: now + MEMORY_SEARCH_TOKENS_CACHE_TTL_MS,
     note: memory.note,
     pageUrl: memory.pageUrl,
+    prefixIndex: buildMemorySearchPrefixIndex(tokens),
     text: memory.text,
     tokens,
-  });
+  };
+  searchTokensCache.delete(memory.id);
+  searchTokensCache.set(memory.id, entry);
 
   while (searchTokensCache.size > MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE) {
     const oldest = searchTokensCache.keys().next();
@@ -206,8 +222,14 @@ export const extractMemorySearchTokens = (memory: AgentMemory): string[] => {
     searchTokensCache.delete(oldest.value);
   }
 
-  return tokens;
+  return entry;
 };
+
+export const extractMemorySearchTokens = (memory: AgentMemory): string[] =>
+  getMemorySearchTokensCacheEntry(memory).tokens;
+
+export const extractMemorySearchPrefixIndex = (memory: AgentMemory): ReadonlySet<string> =>
+  getMemorySearchTokensCacheEntry(memory).prefixIndex;
 
 export const memoryTokensMatchSearchTokens = (
   tokens: readonly string[],
@@ -222,11 +244,22 @@ export const memoryTokensMatchSearchTokens = (
   );
 };
 
+export const memoryTokensMatchPrefixIndex = (
+  tokens: readonly string[],
+  prefixIndex: ReadonlySet<string>
+): boolean => {
+  if (tokens.length === 0) {
+    return false;
+  }
+
+  return tokens.every(token => prefixIndex.has(token.slice(0, MIN_SHARED_PREFIX_LENGTH)));
+};
+
 /** Token matches, so "reply preferences" finds "replies" and "prefers". */
 export const memoryMatchesSearchTokens = (
   tokens: readonly string[],
   memory: AgentMemory
-): boolean => memoryTokensMatchSearchTokens(tokens, extractMemorySearchTokens(memory));
+): boolean => memoryTokensMatchPrefixIndex(tokens, extractMemorySearchPrefixIndex(memory));
 
 const sortByCreatedAtDesc = <TItem extends { createdAt: number }>(
   items: readonly TItem[]

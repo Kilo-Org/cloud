@@ -1,7 +1,8 @@
 import type { AgentMemory } from '@/src/shared/agent-memories';
 import {
+  extractMemorySearchPrefixIndex,
   extractMemorySearchTokens,
-  memoryTokensMatchSearchTokens,
+  memoryTokensMatchPrefixIndex,
   parseMemorySearchTokens,
   sanitizeMemoryPageTitle,
 } from '@/src/shared/agent-memories';
@@ -60,6 +61,7 @@ export const toMemorySettingsListItem = (memory: AgentMemory): MemorySettingsLis
 
 export interface PreparedMemorySettingsEntry {
   item: MemorySettingsListItem;
+  searchPrefixIndex: ReadonlySet<string>;
   searchTokens: readonly string[];
 }
 
@@ -68,6 +70,7 @@ export const prepareMemorySettingsEntries = (
 ): readonly PreparedMemorySettingsEntry[] =>
   sortByCreatedAtDesc(memories).map(memory => ({
     item: toMemorySettingsListItem(memory),
+    searchPrefixIndex: extractMemorySearchPrefixIndex(memory),
     searchTokens: extractMemorySearchTokens(memory),
   }));
 
@@ -98,7 +101,7 @@ export const deriveMemoriesSettingsViewFromPrepared = ({
   const matches =
     tokens.length === 0
       ? entries
-      : entries.filter(entry => memoryTokensMatchSearchTokens(tokens, entry.searchTokens));
+      : entries.filter(entry => memoryTokensMatchPrefixIndex(tokens, entry.searchPrefixIndex));
 
   if (matches.length === 0) {
     return { kind: 'noMatches' };

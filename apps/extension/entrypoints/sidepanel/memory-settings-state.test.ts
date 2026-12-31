@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+/* eslint-disable max-lines -- Memory settings selection and prepared-entry parity coverage share fixtures. */
+import { describe, expect, it, vi } from 'vitest';
 import type { AgentMemory } from '@/src/shared/agent-memories';
 import { formatLocalListDate } from './format-local-date';
 import {
@@ -186,6 +187,59 @@ describe('memories settings view selection', () => {
     });
   });
 
+  it('matches short and four-character prefixes and rejects longer query tokens', () => {
+    const entry = memory({ id: 'prefixes', pageUrl: '', text: 'replies metric prefers abc' });
+
+    expect(listIdsForQuery(entry, 're')).toStrictEqual(['prefixes']);
+    expect(listIdsForQuery(entry, 'reple')).toStrictEqual(['prefixes']);
+    expect(listIdsForQuery(entry, 'preferences')).toStrictEqual(['prefixes']);
+    expect(listIdsForQuery(entry, 'abcd')).toStrictEqual([]);
+  });
+
+  it('filters warm prepared entries with one prefix probe per query token', () => {
+    const prepared = prepareMemorySettingsEntries([
+      memory({ id: 'reply', pageUrl: '', text: 'User prefers concise replies' }),
+    ]);
+    let startsWithCalls = 0;
+    let hasCalls = 0;
+    // eslint-disable-next-line typescript/unbound-method -- Wrapped below to count prototype calls.
+    const originalStartsWith = String.prototype.startsWith;
+    // eslint-disable-next-line typescript/unbound-method -- Wrapped below to count prototype calls.
+    const originalHas = Set.prototype.has;
+    const startsWith = vi
+      .spyOn(String.prototype, 'startsWith')
+      .mockImplementation(function countStartsWith(
+        this: string,
+        ...args: Parameters<string['startsWith']>
+      ) {
+        startsWithCalls += 1;
+        return originalStartsWith.apply(this, args);
+      });
+    const has = vi.spyOn(Set.prototype, 'has').mockImplementation(function countHas(
+      this: Set<unknown>,
+      value: unknown
+    ) {
+      hasCalls += 1;
+      return originalHas.call(this, value);
+    });
+    let view: MemoriesSettingsView = { kind: 'loading' };
+    try {
+      view = deriveMemoriesSettingsViewFromPrepared({
+        entries: prepared,
+        isLoaded: true,
+        loadError: false,
+        query: 'reply preferences',
+      });
+    } finally {
+      has.mockRestore();
+      startsWith.mockRestore();
+    }
+    const ids = requireListItems(view).map(item => item.id);
+    expect(startsWithCalls).toBe(0);
+    expect(hasCalls).toBe(2);
+    expect(ids).toStrictEqual(['reply']);
+  });
+
   it('reports no matches when the filter excludes every memory', () => {
     expect(
       deriveMemoriesSettingsView({
@@ -204,6 +258,16 @@ const requireListItems = (view: MemoriesSettingsView): readonly MemorySettingsLi
   }
 
   return view.items;
+};
+
+const listIdsForQuery = (entry: AgentMemory, query: string): string[] => {
+  const view = deriveMemoriesSettingsView({
+    isLoaded: true,
+    loadError: false,
+    memories: [entry],
+    query,
+  });
+  return view.kind === 'list' ? view.items.map(item => item.id) : [];
 };
 
 describe('prepared memories settings view parity', () => {

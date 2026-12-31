@@ -315,6 +315,66 @@ describe('agent memory search', () => {
     }
   });
 
+  it('matches short prefixes, four-character prefixes, and rejects longer query tokens', () => {
+    const prefixes = memory({
+      id: 'prefixes',
+      pageUrl: '',
+      text: 'replies metric prefers abc',
+    });
+
+    expect(searchAgentMemories([prefixes], 're').map(item => item.id)).toStrictEqual(['prefixes']);
+    expect(searchAgentMemories([prefixes], 'abc').map(item => item.id)).toStrictEqual(['prefixes']);
+    expect(searchAgentMemories([prefixes], 'reple').map(item => item.id)).toStrictEqual([
+      'prefixes',
+    ]);
+    expect(searchAgentMemories([prefixes], 'preferences').map(item => item.id)).toStrictEqual([
+      'prefixes',
+    ]);
+    expect(searchAgentMemories([prefixes], 'abcd')).toStrictEqual([]);
+  });
+
+  it('matches warm cache entries with one prefix probe per query token and no token scans', () => {
+    invalidateMemorySearchTokenCache();
+    const entry = memory({ id: 'indexed', pageUrl: '', text: 'alpha beta gamma' });
+    extractMemorySearchTokens(entry);
+    let startsWithCalls = 0;
+    let hasCalls = 0;
+    // eslint-disable-next-line typescript/unbound-method -- Wrapped below to count prototype calls.
+    const originalStartsWith = String.prototype.startsWith;
+    // eslint-disable-next-line typescript/unbound-method -- Wrapped below to count prototype calls.
+    const originalHas = Set.prototype.has;
+    const startsWith = vi
+      .spyOn(String.prototype, 'startsWith')
+      .mockImplementation(function countStartsWith(
+        this: string,
+        ...args: Parameters<string['startsWith']>
+      ) {
+        startsWithCalls += 1;
+        return originalStartsWith.apply(this, args);
+      });
+    const has = vi.spyOn(Set.prototype, 'has').mockImplementation(function countHas(
+      this: Set<unknown>,
+      value: unknown
+    ) {
+      hasCalls += 1;
+      return originalHas.call(this, value);
+    });
+    let result: string[] = [];
+    try {
+      result = searchAgentMemories([entry], 'alpha beta').map(item => item.id);
+    } finally {
+      has.mockRestore();
+      startsWith.mockRestore();
+    }
+    try {
+      expect(startsWithCalls).toBe(0);
+      expect(hasCalls).toBe(2);
+      expect(result).toStrictEqual(['indexed']);
+    } finally {
+      invalidateMemorySearchTokenCache();
+    }
+  });
+
   it('matches tokens case-insensitively and by shared prefix', () => {
     const reply = memory({
       id: 'reply',

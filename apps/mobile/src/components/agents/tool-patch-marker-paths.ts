@@ -20,7 +20,7 @@ export function markerPatchFilePaths(
 ): string[] | undefined {
   const summary = readToolDetailMarker(part)?.summary;
   const paths = summary?.paths;
-  if (!paths || paths.length === 0) {
+  if (!summary || !paths || paths.length === 0) {
     return paths;
   }
   if (summary.pathsExcludeMoveTo) {

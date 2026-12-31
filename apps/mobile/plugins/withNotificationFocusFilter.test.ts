@@ -92,4 +92,24 @@ describe('withNotificationFocusFilter', () => {
       /UNNotificationServiceExtension subclass/
     );
   });
+
+  it('ignores declarations inside comments and string literals', async () => {
+    for (const source of [
+      '// final class Commented: UNNotificationServiceExtension {}\nfinal class Other: NSObject {}\n',
+      '/* /* nested */ final class BlockCommented: UNNotificationServiceExtension {} */\n',
+      'let source = "final class InString: UNNotificationServiceExtension {}"\n',
+      'let source = """\nfinal class InMultilineString: UNNotificationServiceExtension {}\n"""\n',
+      'let source = #"final class InRawString: UNNotificationServiceExtension {}"#\n',
+    ]) {
+      await expect(prebuildExtension(source)).rejects.toThrow(
+        /UNNotificationServiceExtension subclass/
+      );
+    }
+
+    const plist = await prebuildExtension(
+      '// final class Commented: UNNotificationServiceExtension {}\nfinal class Real: UNNotificationServiceExtension {}\n'
+    );
+    expect(plist).toContain('<string>$(PRODUCT_MODULE_NAME).Real</string>');
+    expect(plist).not.toContain('Commented');
+  });
 });

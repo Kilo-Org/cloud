@@ -42,8 +42,84 @@ const EXTENSION_SOURCE_FILES = [
   },
 ];
 
+// Remove comments and string literals while preserving line breaks so the
+// principal-class search only sees real Swift declarations.
+function stripSwiftCommentsAndStrings(source) {
+  let output = '';
+  let i = 0;
+  const length = source.length;
+  while (i < length) {
+    const ch = source[i];
+    if (ch === '/' && source[i + 1] === '/') {
+      i += 2;
+      while (i < length && source[i] !== '\n') {
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      let depth = 1;
+      i += 2;
+      while (i < length && depth > 0) {
+        if (source[i] === '/' && source[i + 1] === '*') {
+          depth += 1;
+          i += 2;
+        } else if (source[i] === '*' && source[i + 1] === '/') {
+          depth -= 1;
+          i += 2;
+        } else {
+          if (source[i] === '\n') {
+            output += '\n';
+          }
+          i += 1;
+        }
+      }
+      output += ' ';
+      continue;
+    }
+    if (ch === '"' || ch === '#') {
+      let hashes = 0;
+      while (source[i + hashes] === '#') {
+        hashes += 1;
+      }
+      if (ch === '"' || source[i + hashes] === '"') {
+        const quoteIndex = i + hashes;
+        const triple = source.startsWith('"""', quoteIndex);
+        const quote = triple ? '"""' : '"';
+        const closingHashes = '#'.repeat(hashes);
+        i = quoteIndex + quote.length;
+        while (i < length) {
+          if (source.startsWith(quote, i) && source.startsWith(closingHashes, i + quote.length)) {
+            i += quote.length + hashes;
+            break;
+          }
+          if (source[i] === '\\') {
+            if (hashes === 0) {
+              i += 2;
+              continue;
+            }
+            if (source.startsWith(closingHashes, i + 1)) {
+              i += 1 + hashes + 1;
+              continue;
+            }
+          }
+          if (source[i] === '\n') {
+            output += '\n';
+          }
+          i += 1;
+        }
+        output += ' ';
+        continue;
+      }
+    }
+    output += ch;
+    i += 1;
+  }
+  return output;
+}
+
 function readPrincipalClass(source) {
-  const match = source.match(
+  const match = stripSwiftCommentsAndStrings(source).match(
     /\bclass\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*UNNotificationServiceExtension\b/
   );
   if (!match) {

@@ -18,6 +18,7 @@ import {
   providerPrTriple,
   type ProviderPrTriple,
   useProviderPrScope,
+  useProviderPrScopeOrNull,
 } from '@/lib/pr-review/provider-pr-ref';
 import { parseParam, parsePositiveIntParam } from '@/lib/route-params';
 import { useTRPC } from '@/lib/trpc';
@@ -89,6 +90,24 @@ function resolveProviderPrSheetRoute(
 }
 
 /**
+ * Resolution for a sheet mounted under the provider layout: the published
+ * scope is authoritative, so stale local route params cannot override it.
+ */
+function resolveProviderPrScopeRoute(ref: ProviderPrRef): ResolvedProviderPrSheetRoute {
+  const triple = providerPrTriple(ref);
+  return {
+    providerRef: ref,
+    providerTriple: triple,
+    owner: triple.owner,
+    repo: triple.repo,
+    number: triple.number,
+    identityValid: true,
+    eyebrow: providerPrRefLabel(ref),
+    scopeFallback: triple,
+  };
+}
+
+/**
  * Which sheet route mounted the hook, from the `useSegments()` pattern. The
  * GitHub sheets live under `[owner]/[repo]/[number]` and the provider sheets
  * under `[platform]/[...identity]`; the dev copy fixture mounts the same
@@ -128,6 +147,7 @@ export function useProviderPrSheetRoute(
   params: ProviderPrSheetRouteParams
 ): ResolvedProviderPrSheetRoute {
   const segments = useSegments();
+  const scope = useProviderPrScopeOrNull();
   const shape = sheetRouteShape(segments);
   // The provider route's catch-all `identity` is a fresh array every render;
   // the joined string is the stable dependency, and splitting it back is
@@ -135,25 +155,35 @@ export function useProviderPrSheetRoute(
   const identity = Array.isArray(params.identity)
     ? params.identity.join('/')
     : (parseParam(params.identity) ?? '');
-  return useMemo(
-    () =>
-      resolveProviderPrSheetRoute({
-        // A GitHub sheet must ignore crafted provider query params (and a
-        // provider sheet its GitHub counterparts) so a query string can never
-        // override the identity the route path names.
-        ...(shape === 'provider'
-          ? {}
-          : { owner: params.owner, repo: params.repo, number: params.number }),
-        ...(shape === 'github'
-          ? {}
-          : {
-              platform: params.platform,
-              identity: identity === '' ? [] : identity.split('/'),
-              instance: params.instance,
-            }),
-      }),
-    [shape, identity, params.platform, params.instance, params.owner, params.repo, params.number]
-  );
+  return useMemo(() => {
+    if (scope) {
+      return resolveProviderPrScopeRoute(scope.ref);
+    }
+    return resolveProviderPrSheetRoute({
+      // A GitHub sheet must ignore crafted provider query params (and a
+      // provider sheet its GitHub counterparts) so a query string can never
+      // override the identity the route path names.
+      ...(shape === 'provider'
+        ? {}
+        : { owner: params.owner, repo: params.repo, number: params.number }),
+      ...(shape === 'github'
+        ? {}
+        : {
+            platform: params.platform,
+            identity: identity === '' ? [] : identity.split('/'),
+            instance: params.instance,
+          }),
+    });
+  }, [
+    scope,
+    shape,
+    identity,
+    params.platform,
+    params.instance,
+    params.owner,
+    params.repo,
+    params.number,
+  ]);
 }
 
 /**

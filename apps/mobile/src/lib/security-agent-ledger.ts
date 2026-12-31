@@ -185,7 +185,7 @@ const SECURITY_SYNC_PRECONDITION_COPY_KEYS = {
 } as const satisfies Record<SecuritySyncPrecondition, string>;
 
 /** Stored copy keys whose failure is terminal and never invites a retry. */
-export const SECURITY_DISMISS_TERMINAL_COPY_KEYS: ReadonlySet<string> = new Set([
+const SECURITY_DISMISS_TERMINAL_COPY_KEYS: ReadonlySet<string> = new Set([
   SECURITY_SERVICE_NOT_CONFIGURED_COPY_KEY,
   SECURITY_ACTION_BLOCKED_COPY_KEY,
   'agentChat.newSession.checkOrganizationAccess',

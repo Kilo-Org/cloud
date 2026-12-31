@@ -44,11 +44,12 @@ function mount(children: ReactElement) {
 }
 
 function openFor(slot: { navigator?: NewSessionNavigator }, organizationId: string | null): void {
-  if (!slot.navigator) {
+  const navigator = slot.navigator;
+  if (!navigator) {
     throw new Error('navigator was not captured');
   }
   act(() => {
-    slot.navigator?.openNewSession(organizationId);
+    navigator.openNewSession(organizationId);
   });
 }
 

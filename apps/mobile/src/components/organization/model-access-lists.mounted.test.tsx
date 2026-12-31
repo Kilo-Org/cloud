@@ -419,6 +419,24 @@ describe('ProviderAllowList filters', () => {
     expect(rows(root)).toEqual([{ title: 'Alpha', subtitle: undefined }]);
   });
 
+  it('counts pending auto-enable models in the policy summary', async () => {
+    const root = await mount(
+      ['alpha', 'beta'],
+      { alpha: 'Alpha', beta: 'Beta' },
+      {
+        draft: {
+          providerAllowList: ['alpha', 'beta'],
+          modelAllowList: [],
+          pendingAutoEnable: ['alpha/one'],
+        },
+        providerDetails: PROVIDER_DETAILS,
+      }
+    );
+
+    setFilters(root, { ...NO_PROVIDER_FILTERS, noTraining: 'yes' });
+    expect(rows(root)).toEqual([{ title: 'Alpha', subtitle: undefined }]);
+  });
+
   it('filters by derived training, prompt-retention and headquarters policy', async () => {
     const root = await mount(
       ['alpha', 'beta'],
@@ -440,13 +458,8 @@ describe('ProviderAllowList filters', () => {
   });
 
   it('offers an inline clear action once a filter is active', async () => {
-    const root = await mount(
-      ['alpha'],
-      { alpha: 'Alpha' },
-      {
-        initialFilters: { ...NO_PROVIDER_FILTERS, enabledOnly: true },
-      }
-    );
+    const root = await mount(['alpha'], { alpha: 'Alpha' });
+    setFilters(root, { ...NO_PROVIDER_FILTERS, enabledOnly: true });
 
     const clear = root
       .findAllByType('Button' as never)

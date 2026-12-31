@@ -12,7 +12,11 @@ import {
 
 import { ProviderFilterSheet, type ProviderFilterSheetDataState } from './provider-filter-sheet';
 
-vi.mock('react-native', () => ({ ScrollView: 'ScrollView', View: 'View' }));
+vi.mock('react-native', () => ({
+  ScrollView: 'ScrollView',
+  View: 'View',
+  useWindowDimensions: () => ({ width: 390, height: 800 }),
+}));
 vi.mock('@/components/ui/sheet', async () => {
   const React = await import('react');
   return {
@@ -127,6 +131,16 @@ describe('ProviderFilterSheet states', () => {
     expect(copy).toContain(i18n.t('organizationModelAccess.providerHeadquartersEmpty'));
     expect(root.findAllByType('ChoiceRow' as never)).toHaveLength(0);
     expect(root.findAllByType('FilterChip' as never)).toHaveLength(6);
+  });
+
+  it('bounds the scrolling body so every location and Clear filters stay reachable', async () => {
+    const root = await mount(
+      { status: 'ready', headquartersOptions: ['DE', 'US'] },
+      { ...NO_PROVIDER_FILTERS, enabledOnly: true }
+    );
+
+    const scroll = root.findByType('ScrollView' as never);
+    expect(scroll.props.style).toEqual({ maxHeight: 400 });
   });
 
   it('renders policy choices, locations and enabled-only in the happy state', async () => {

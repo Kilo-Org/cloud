@@ -8,7 +8,8 @@ import {
   ProviderFilterSheet,
   type ProviderFilterSheetDataState,
 } from '@/components/organization/provider-filter-sheet';
-import { ProviderAllowList } from '@/components/organization/model-access-lists';
+import { ProviderAllowListView } from '@/components/organization/model-access-lists';
+import { ProviderDataNotice } from '@/components/organization/provider-data-notice';
 import { ScreenHeader } from '@/components/screen-header';
 import {
   headquartersOptions,
@@ -18,6 +19,7 @@ import {
 } from '@/lib/organization/provider-filters';
 import { type ModelAccessDraft } from '@/lib/organization/model-access';
 import { useSideInsetStyle } from '@/lib/screen-insets';
+import { TabBarLabelContext } from '@/lib/tab-bar-clearance';
 
 const FIXTURE_STATES = [
   'happy',
@@ -141,6 +143,7 @@ function OrgProviderFiltersFixture({ fixtureState }: Readonly<{ fixtureState: Fi
       : NO_PROVIDER_FILTERS
   );
   const noop = () => undefined;
+  const title = t('organization.settingsOnWeb.providersAndModels');
 
   if (
     fixtureState === 'sheet-happy' ||
@@ -160,33 +163,57 @@ function OrgProviderFiltersFixture({ fixtureState }: Readonly<{ fixtureState: Fi
       };
     })();
     return (
-      <View className="flex-1 bg-background">
-        <ScreenHeader title={t('organization.settingsOnWeb.providersAndModels')} />
-        <ProviderFilterSheet
-          visible
-          onClose={noop}
-          filters={filters}
-          onFiltersChange={setFilters}
-          state={sheetState}
-        />
-      </View>
+      <TabBarLabelContext value={null}>
+        <View className="flex-1 bg-background">
+          <ScreenHeader title={title} />
+          <ProviderFilterSheet
+            visible
+            onClose={noop}
+            filters={filters}
+            onFiltersChange={setFilters}
+            state={sheetState}
+          />
+        </View>
+      </TabBarLabelContext>
+    );
+  }
+
+  if (fixtureState === 'empty') {
+    return (
+      <TabBarLabelContext value={null}>
+        <View className="flex-1 bg-background">
+          <ScreenHeader title={title} />
+          <View style={sideInsetStyle}>
+            <View className="px-4 pt-3">
+              <ProviderDataNotice
+                message={t('organizationModelAccess.providersUnavailable')}
+                retrying={false}
+                onRetry={noop}
+              />
+            </View>
+          </View>
+        </View>
+      </TabBarLabelContext>
     );
   }
 
   return (
-    <View className="flex-1 bg-background">
-      <ScreenHeader title={t('organization.settingsOnWeb.providersAndModels')} />
-      <View className="flex-1" style={sideInsetStyle}>
-        <ProviderAllowList
-          providers={fixtureState === 'empty' ? [] : FIXTURE_PROVIDERS}
-          names={fixtureState === 'empty' ? {} : FIXTURE_NAMES}
-          draft={draft}
-          onChange={setDraft}
-          disabled={false}
-          providerDetails={FIXTURE_DETAILS}
-          initialFilters={fixtureState === 'filtered' ? FILTERED_STATE : NO_PROVIDER_FILTERS}
-        />
+    <TabBarLabelContext value={null}>
+      <View className="flex-1 bg-background">
+        <ScreenHeader title={title} />
+        <View className="flex-1">
+          <ProviderAllowListView
+            providers={FIXTURE_PROVIDERS}
+            names={FIXTURE_NAMES}
+            draft={draft}
+            onChange={setDraft}
+            disabled={false}
+            providerDetails={FIXTURE_DETAILS}
+            filters={filters}
+            onFiltersChange={setFilters}
+          />
+        </View>
       </View>
-    </View>
+    </TabBarLabelContext>
   );
 }

@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { ScrollView, View } from 'react-native';
+import { ScrollView, useWindowDimensions, View } from 'react-native';
 
 import { QueryError } from '@/components/query-error';
 import { SheetHeader } from '@/components/sheet-header';
@@ -22,6 +22,7 @@ import {
 import { cn } from '@/lib/utils';
 
 const SKELETON_ROWS = [0, 1, 2, 3] as const;
+const SHEET_BODY_MAX_WINDOW_FRACTION = 0.5;
 
 export type ProviderFilterSheetDataState =
   | Readonly<{ status: 'loading' }>
@@ -87,6 +88,7 @@ export function ProviderFilterSheet({
   state,
 }: ProviderFilterSheetProps) {
   const { t } = useTranslation();
+  const { height: windowHeight } = useWindowDimensions();
   return (
     <Sheet visible={visible} onClose={onClose} dismissGestures={false}>
       <SheetHeader
@@ -97,7 +99,11 @@ export function ProviderFilterSheet({
         underHandle
         surfaceClassName="bg-card"
       />
-      <ScrollView contentContainerClassName={cn(SCREEN_BODY_CLASS, 'pb-6')}>
+      <ScrollView
+        style={{ maxHeight: Math.round(windowHeight * SHEET_BODY_MAX_WINDOW_FRACTION) }}
+        showsVerticalScrollIndicator={false}
+        contentContainerClassName={cn(SCREEN_BODY_CLASS, 'pb-6')}
+      >
         <View className="gap-3">
           <RowGroup>
             <PreferenceRow

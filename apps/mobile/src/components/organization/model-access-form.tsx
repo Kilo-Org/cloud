@@ -5,6 +5,7 @@ import { View } from 'react-native';
 
 import { AutoRoutingHandoffSection } from '@/components/organization/auto-routing-handoff-section';
 import { ModelAllowList, ProviderAllowList } from '@/components/organization/model-access-lists';
+import { ProviderDataNotice } from '@/components/organization/provider-data-notice';
 import { GatewaySettingsSection } from '@/components/organization/providers-gateways-section';
 import { useMetadataLeaveGuard } from '@/components/profiles/use-metadata-leave-guard';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
@@ -392,17 +393,11 @@ export function ModelAccessForm({
           {/* The warning tile marks missing data; the message takes the body
             ink, because the muted neutral fails body-text contrast on it. */}
           {notice === null || tab === 'auto-routing' ? null : (
-            <View className="flex-row items-center gap-3 rounded-xl border border-warn-tile-border bg-warn-tile-bg px-3 py-2">
-              <Text className="flex-1 text-foreground">{notice}</Text>
-              <Button
-                variant="outline"
-                size="sm"
-                loading={catalogIsFetching}
-                onPress={onRetryCatalog}
-              >
-                <Text>{t('common.retry')}</Text>
-              </Button>
-            </View>
+            <ProviderDataNotice
+              message={notice}
+              retrying={catalogIsFetching}
+              onRetry={onRetryCatalog}
+            />
           )}
           <SegmentedControl
             options={[

@@ -147,14 +147,16 @@ const COUNTRY_NAMES = {
 } as const;
 
 function normalizeProviderCountry(code: string): string {
-  return code.trim().toLocaleUpperCase('en-US');
+  const trimmed = code.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  const uppercase = trimmed.toLocaleUpperCase('en-US');
+  return Object.hasOwn(COUNTRY_NAMES, uppercase) ? uppercase : code;
 }
 
 function countryDisplayName(code: string): string {
   const normalized = normalizeProviderCountry(code);
-  if (normalized.length === 0) {
-    return code;
-  }
   if (Object.hasOwn(COUNTRY_NAMES, normalized)) {
     return COUNTRY_NAMES[normalized as keyof typeof COUNTRY_NAMES];
   }
@@ -163,7 +165,7 @@ function countryDisplayName(code: string): string {
 
 function countryFlag(code: string): string {
   const normalized = normalizeProviderCountry(code);
-  if (!/^[A-Z]{2}$/.test(normalized)) {
+  if (!Object.hasOwn(COUNTRY_NAMES, normalized)) {
     return '';
   }
   // U+1F1E6 REGIONAL INDICATOR SYMBOL LETTER A.

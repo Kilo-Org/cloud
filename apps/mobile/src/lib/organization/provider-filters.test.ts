@@ -161,6 +161,19 @@ describe('headquartersOptions', () => {
   it('is empty when the snapshot is unavailable', () => {
     expect(headquartersOptions(undefined)).toEqual([]);
   });
+
+  it('keeps unknown headquarters values verbatim', () => {
+    const details: ModelProviderDetails = {
+      providers: [provider('alpha', [], 'Unknown'), provider('beta', [], 'us')],
+    };
+
+    expect(headquartersOptions(details)).toEqual(['US', 'Unknown']);
+    expect(providerPolicySummaries(details, []).get('alpha')).toEqual({
+      noTraining: false,
+      zdr: false,
+      headquarters: 'Unknown',
+    });
+  });
 });
 
 describe('filter activity', () => {
@@ -182,5 +195,11 @@ describe('country formatting', () => {
   it('normalizes country codes and formats regional-indicator flags', () => {
     expect(countryLabel(' us ')).toBe('\u{1F1FA}\u{1F1F8} United States');
     expect(countryLabel('USA')).toBe('USA');
+  });
+
+  it('preserves unknown locations verbatim without a flag', () => {
+    expect(countryLabel('Unknown')).toBe('Unknown');
+    expect(countryLabel('ZZ')).toBe('ZZ');
+    expect(countryLabel('DE')).toBe('\u{1F1E9}\u{1F1EA} Germany');
   });
 });

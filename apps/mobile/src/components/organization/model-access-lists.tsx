@@ -110,28 +110,7 @@ function NoMatch({ label }: Readonly<{ label: string }>) {
   );
 }
 
-/**
- * The organization's allowed providers: one switch per provider the catalog can
- * route to. An empty allow list would block every model, so the switch row
- * reads the draft's own membership rather than a separate flag.
- *
- * A row is titled with the provider's display name, one line per provider. A
- * provider whose name the gateway does not answer for keeps the slug as its
- * title, with no second line; an empty name counts as no answer.
- */
-export function ProviderAllowList({
-  providers,
-  names,
-  draft,
-  onChange,
-  disabled,
-  providerDetails,
-  providerDetailsIsPending = false,
-  providerDetailsIsError = false,
-  providerDetailsIsFetching = false,
-  onRetryProviderDetails = () => undefined,
-  initialFilters,
-}: Readonly<{
+type ProviderAllowListProps = Readonly<{
   providers: readonly string[];
   names: Readonly<Record<string, string>>;
   draft: ModelAccessDraft;
@@ -143,14 +122,35 @@ export function ProviderAllowList({
   providerDetailsIsError?: boolean;
   providerDetailsIsFetching?: boolean;
   onRetryProviderDetails?: () => void;
-  /** Seeds the filter state for the design-gate fixture without changing production defaults. */
-  initialFilters?: ProviderFiltersState;
-}>) {
+}>;
+
+type ProviderAllowListViewProps = ProviderAllowListProps &
+  Readonly<{
+    filters: ProviderFiltersState;
+    onFiltersChange: (next: ProviderFiltersState) => void;
+  }>;
+
+/**
+ * The organization's allowed providers list and filter sheet against the
+ * filter state its owner holds. Kept separate from the stateful wrapper so the
+ * design-gate fixture renders the same list and sheet against fixed filters.
+ */
+export function ProviderAllowListView({
+  providers,
+  names,
+  draft,
+  onChange,
+  disabled,
+  providerDetails,
+  providerDetailsIsPending = false,
+  providerDetailsIsError = false,
+  providerDetailsIsFetching = false,
+  onRetryProviderDetails = () => undefined,
+  filters,
+  onFiltersChange,
+}: ProviderAllowListViewProps) {
   const { t } = useTranslation();
   const [search, setSearch] = useState('');
-  const [filters, setFilters] = useState<ProviderFiltersState>(
-    () => initialFilters ?? NO_PROVIDER_FILTERS
-  );
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const { frameStyle, measureFrame } = useTabScreenFrame();
   const enabledSlugs = useMemo(
@@ -158,8 +158,12 @@ export function ProviderAllowList({
     [draft.providerAllowList]
   );
   const summaries = useMemo(
-    () => providerPolicySummaries(providerDetails, draft.modelAllowList),
-    [draft.modelAllowList, providerDetails]
+    () =>
+      providerPolicySummaries(providerDetails, [
+        ...draft.modelAllowList,
+        ...(draft.pendingAutoEnable ?? []),
+      ]),
+    [draft.modelAllowList, draft.pendingAutoEnable, providerDetails]
   );
   const providerHeadquartersOptions = useMemo(
     () => headquartersOptions(providerDetails),
@@ -288,7 +292,7 @@ export function ProviderAllowList({
                       variant="outline"
                       size="sm"
                       onPress={() => {
-                        setFilters(NO_PROVIDER_FILTERS);
+                        onFiltersChange(NO_PROVIDER_FILTERS);
                       }}
                     >
                       <Text>{t('common.clearFilters')}</Text>
@@ -331,11 +335,25 @@ export function ProviderAllowList({
           setFilterSheetOpen(false);
         }}
         filters={filters}
-        onFiltersChange={setFilters}
+        onFiltersChange={onFiltersChange}
         state={filterSheetState}
       />
     </>
   );
+}
+
+/**
+ * The organization's allowed providers: one switch per provider the catalog can
+ * route to. An empty allow list would block every model, so the switch row
+ * reads the draft's own membership rather than a separate flag.
+ *
+ * A row is titled with the provider's display name, one line per provider. A
+ * provider whose name the gateway does not answer for keeps the slug as its
+ * title, with no second line; an empty name counts as no answer.
+ */
+export function ProviderAllowList(props: ProviderAllowListProps) {
+  const [filters, setFilters] = useState<ProviderFiltersState>(NO_PROVIDER_FILTERS);
+  return <ProviderAllowListView {...props} filters={filters} onFiltersChange={setFilters} />;
 }
 
 /**

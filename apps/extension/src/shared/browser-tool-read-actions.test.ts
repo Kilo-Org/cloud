@@ -2579,6 +2579,43 @@ describe('browser_wait_for', () => {
     expect(result).toStrictEqual({ error: TAB_TAKEN_ERROR, ok: false });
     expect(sendCalls).toBe(1);
   });
+
+  it('bounds best-effort cache cleanup and reports elapsed time before it runs', async () => {
+    const { session: baseSession } = createSession();
+    let nowMs = 0;
+    let cleanupSent = 0;
+    const session: BrowserToolPageSession = {
+      ...baseSession,
+      send: (method, params) => {
+        if (method === 'Runtime.evaluate') {
+          const expression = String(params?.['expression'] ?? '');
+
+          if (expression.includes('normalized.includes(')) {
+            return Promise.resolve({ result: { value: true } });
+          }
+
+          cleanupSent += 1;
+          nowMs += 5000;
+
+          // eslint-disable-next-line promise/avoid-new -- a page that never answers the cleanup evaluation
+          return new Promise<Record<string, unknown>>(() => {
+            /* never settles */
+          });
+        }
+
+        return baseSession.send(method, params);
+      },
+    };
+    const result = await runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, {
+      now: () => nowMs,
+      pollIntervalMs: 100,
+      sleep: async () => undefined,
+      waitTimeoutMs: 1000,
+    });
+
+    expect(result).toStrictEqual({ ok: true, value: 'Text "Ready" appeared after 0.0 seconds.' });
+    expect(cleanupSent).toBe(1);
+  });
 });
 
 describe('browser_console_messages', () => {

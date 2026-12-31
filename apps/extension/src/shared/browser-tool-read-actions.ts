@@ -262,6 +262,8 @@ const normalizePageText = (value: string): string =>
 const MAX_BROWSER_TOOL_WAIT_CACHE_TEXT_LENGTH = 1_000_000;
 /** Global key of the one-entry in-page wait cache; each wait removes its entry when it exits. */
 const BROWSER_TOOL_WAIT_CACHE_KEY = '__kiloBrowserWaitForTextCache';
+/** Bound on best-effort cache cleanup so a stalled page cannot hold up a settled wait. */
+const BROWSER_TOOL_WAIT_CACHE_CLEANUP_TIMEOUT_MS = 100;
 let nextPageWaitId = 0;
 
 /**
@@ -329,14 +331,30 @@ const clearPageTextCache = async (
   session: BrowserReadActionDeps['session'],
   waitKey: string
 ): Promise<void> => {
+  // eslint-disable-next-line init-declarations -- the timer is cleared after the race settles
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    await session.send('Runtime.evaluate', {
-      awaitPromise: true,
-      expression: pageTextCacheCleanupExpression(waitKey),
-      returnByValue: true,
+    const cleanup = session
+      .send('Runtime.evaluate', {
+        awaitPromise: true,
+        expression: pageTextCacheCleanupExpression(waitKey),
+        returnByValue: true,
+      })
+      .then(
+        () => undefined,
+        () => undefined
+      );
+    // eslint-disable-next-line promise/avoid-new -- a timeout race has no other primitive
+    const timeout = new Promise<void>(resolve => {
+      timer = setTimeout(resolve, BROWSER_TOOL_WAIT_CACHE_CLEANUP_TIMEOUT_MS);
     });
+    await Promise.race([cleanup, timeout]);
   } catch {
     // Best-effort cleanup; the session may have been closed or taken over.
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
   }
 };
 
@@ -371,9 +389,10 @@ const waitForPageText = async (
     }
 
     if (satisfied) {
+      const elapsed = Math.max(0, now() - start);
       // eslint-disable-next-line no-await-in-loop -- cleanup runs once after the last poll
       await clearPageTextCache(deps.session, waitKey);
-      return now() - start;
+      return elapsed;
     }
 
     const elapsed = now() - start;

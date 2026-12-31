@@ -290,6 +290,17 @@ describe('getToolDisplay mapping', () => {
     expect(getDisplay(part)).toEqual({ title: 'patch', subtitle: '2 files' });
   });
 
+  it('keeps a moved file destination that is also an explicit file header', () => {
+    const patchText =
+      '*** Begin Patch\n*** Update File: src/a.ts\n*** Move to: src/b.ts\n@@\n+partial\n' +
+      '*** Add File: src/b.ts\n+x';
+    const part = makeToolPart('apply_patch', completed({ patchText }), {
+      ...previewMarker(['input.patchText']),
+      summary: { paths: ['src/a.ts', 'src/b.ts'] },
+    });
+    expect(getDisplay(part)).toEqual({ title: 'patch', subtitle: '2 files' });
+  });
+
   it('does not count a moved file destination from the marker summary as a second file', () => {
     const patchText =
       '*** Begin Patch\n*** Update File: src/a.ts\n*** Move to: src/b.ts\n@@\n+partial';

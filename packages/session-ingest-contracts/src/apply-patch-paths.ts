@@ -9,6 +9,9 @@ export type ReadApplyPatchPathsOptions = {
   includeMoveTo?: boolean;
   unique?: boolean;
 };
+export function isApplyPatchToolName(tool: unknown): boolean {
+  return tool === 'apply_patch' || tool === 'patch';
+}
 export function readApplyPatchEnvelopeMarker(line: string): 'begin' | 'end' | null {
   const marker = line.trim();
   return marker === '*** Begin Patch' ? 'begin' : marker === '*** End Patch' ? 'end' : null;
@@ -73,4 +76,21 @@ export function readApplyPatchPaths(
       if (path && paths.length < limit) record(path);
     }
   }
+}
+
+/**
+ * Canonical display-path scan: requires a complete Begin/End envelope,
+ * preserves file-header order and duplicate headers, and excludes
+ * `*** Move to:` destinations.
+ */
+export function readApplyPatchDisplayPaths(
+  patchText: string,
+  options: { limit?: number; maxPathLength?: number } = {}
+): string[] {
+  return readApplyPatchPaths(patchText, {
+    ...options,
+    requireEnvelope: true,
+    includeMoveTo: false,
+    unique: false,
+  });
 }

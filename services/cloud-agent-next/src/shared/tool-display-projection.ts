@@ -13,7 +13,8 @@
  */
 
 import {
-  readApplyPatchPaths,
+  isApplyPatchToolName,
+  readApplyPatchDisplayPaths,
   TOOL_DETAIL_MARKER_FIELD,
   TOOL_DISPLAY_PROJECTION_VERSION,
   type ToolDetailMarker,
@@ -174,7 +175,7 @@ function boundStrings(
 }
 
 function applyPatchPaths(patchText: string): string[] {
-  return readApplyPatchPaths(patchText, {
+  return readApplyPatchDisplayPaths(patchText, {
     limit: MAX_SUMMARY_PATHS,
     maxPathLength: MAX_SUMMARY_PATH_LENGTH,
   });
@@ -200,7 +201,7 @@ function patchSummary(
   input: unknown,
   boundedInput: unknown
 ): ToolDetailMarker['summary'] {
-  if (tool !== 'apply_patch' || !isRecord(input) || !isRecord(boundedInput)) return undefined;
+  if (!isApplyPatchToolName(tool) || !isRecord(input) || !isRecord(boundedInput)) return undefined;
   const patchText = input.patchText;
   if (typeof patchText !== 'string' || boundedInput.patchText === patchText) return undefined;
   return { paths: applyPatchPaths(patchText) };

@@ -45,17 +45,17 @@
 
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 import {
+  isApplyPatchToolName,
+  readApplyPatchDisplayPaths,
   readApplyPatchEnvelopeMarker,
   readApplyPatchFileHeader,
   readApplyPatchMoveHeader,
-  readApplyPatchPaths,
 } from '@kilocode/session-ingest-contracts';
 
 import { type ParsedDiffLine } from '@/lib/pr-review/diff/parse-patch';
 import { languageForPath } from '@/lib/pr-review/diff/highlight';
 
 import { toolInputFields } from './tool-input-fields';
-import { getToolPresentationKind } from './tool-presentation';
 
 const PATCH_FILE_CAP = 50;
 const PATCH_FILE_LINE_CAP = 500;
@@ -119,11 +119,7 @@ export function flattenPatchRows(files: readonly ToolPatchFile[]): ToolPatchRow[
  * and a corrupt chunk still names its files.
  */
 export function listPatchFilePaths(patchText: string): string[] {
-  return readApplyPatchPaths(patchText, {
-    requireEnvelope: true,
-    includeMoveTo: false,
-    unique: false,
-  });
+  return readApplyPatchDisplayPaths(patchText);
 }
 
 /**
@@ -135,7 +131,7 @@ export function buildToolPatchModel(
   part: ToolPart,
   patchTextOverride?: string
 ): ToolPatchModel | null {
-  if (getToolPresentationKind(part.tool) !== 'patch') {
+  if (!isApplyPatchToolName(part.tool)) {
     return null;
   }
   const patchText = patchTextOverride ?? toolInputFields(part).patchText ?? '';

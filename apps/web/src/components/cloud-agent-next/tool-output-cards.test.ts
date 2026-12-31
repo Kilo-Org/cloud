@@ -1099,9 +1099,10 @@ describe('apply patch file labels', () => {
       const collapsed = renderToStaticMarkup(card);
       const html = expanded(card);
 
-      for (const path of ['src/old.ts', 'src/new.ts', 'src/deleted.ts', 'src/added.ts']) {
+      for (const path of ['src/old.ts', 'src/deleted.ts', 'src/added.ts']) {
         expect(collapsed).toContain(path);
       }
+      expect(collapsed).not.toContain('src/new.ts');
       expect(collapsed).not.toContain('not-a-header.ts');
       expect(collapsed).not.toContain('ses_test');
       if (status !== 'error') expect(html).toContain('Patch input (not an applied diff)');

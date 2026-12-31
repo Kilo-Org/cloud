@@ -1,39 +1,26 @@
 import { z } from 'zod';
 
-import { SSH_KEY_ALGORITHMS, SSH_KEY_SOURCES } from '@/lib/persist/schema';
+import { SSH_KEY_ALGORITHMS, SSH_KEY_SOURCES, sshKeys } from '@/lib/persist/schema';
 
-import { readRow, readRows, requireAccountId, type SshDatabase, updateRow } from './database';
+import {
+  readRow,
+  readRows,
+  requireAccountId,
+  rowSchemaOf,
+  selectColumns,
+  type SshDatabase,
+  updateRow,
+} from './database';
 import { newId } from './id';
 
-const METADATA_COLUMNS = `
-  id, label, algorithm, source,
-  public_key_openssh as publicKeyOpenssh,
-  fingerprint_sha256 as fingerprintSha256,
-  created_at as createdAt
-`;
+const METADATA_COLUMNS = selectColumns(sshKeys, ['accountId', 'privateKeyOpenssh', 'passphrase']);
+const COLUMNS = selectColumns(sshKeys, ['accountId']);
 
-const COLUMNS = `
-  ${METADATA_COLUMNS},
-  private_key_openssh as privateKeyOpenssh,
-  passphrase
-`;
-
-const keyMetadataSchema = z.object({
-  id: z.string(),
-  label: z.string(),
-  algorithm: z.enum(SSH_KEY_ALGORITHMS),
-  source: z.enum(SSH_KEY_SOURCES),
-  publicKeyOpenssh: z.string(),
-  fingerprintSha256: z.string(),
-  createdAt: z.number(),
-});
+const keyMetadataSchema = rowSchemaOf(sshKeys, ['accountId', 'privateKeyOpenssh', 'passphrase']);
 
 export type SshKeyMetadata = z.infer<typeof keyMetadataSchema>;
 
-const keyRowSchema = keyMetadataSchema.extend({
-  privateKeyOpenssh: z.string(),
-  passphrase: z.string().nullable(),
-});
+const keyRowSchema = rowSchemaOf(sshKeys, ['accountId']);
 
 export type SshKey = z.infer<typeof keyRowSchema>;
 

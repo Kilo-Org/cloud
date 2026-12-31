@@ -1,4 +1,8 @@
+import { getTableColumns, getTableName, type InferSelectModel } from 'drizzle-orm';
+import { type AnySQLiteColumn } from 'drizzle-orm/sqlite-core';
 import { z } from 'zod';
+
+import { sshTablesChildFirst } from '@/lib/persist/schema';
 
 import { isValidPort } from './ports';
 
@@ -17,15 +21,84 @@ export type SshDatabase = {
   readonly isInTransactionSync: () => boolean;
 };
 
-type SshTable = 'ssh_keys' | 'ssh_hosts' | 'ssh_known_hosts' | 'ssh_snippets' | 'ssh_forwards';
+type SshDrizzleTable = (typeof sshTablesChildFirst)[number];
 
-const SSH_TABLES_CHILD_FIRST: readonly SshTable[] = [
-  'ssh_forwards',
-  'ssh_snippets',
-  'ssh_known_hosts',
-  'ssh_hosts',
-  'ssh_keys',
-];
+type TableName<T> = T extends { readonly _: { readonly name: infer N extends string } }
+  ? N
+  : string;
+export type SshTable = TableName<SshDrizzleTable>;
+
+type TableColumnKey<T extends SshDrizzleTable> = Extract<keyof T['_']['columns'], string>;
+
+const SSH_TABLES_CHILD_FIRST = sshTablesChildFirst.map(table =>
+  getTableName(table)
+) as readonly SshTable[];
+
+function tableColumns(table: SshDrizzleTable): Record<string, AnySQLiteColumn> {
+  return getTableColumns(table) as Record<string, AnySQLiteColumn>;
+}
+
+/** The SQL column names of a Drizzle table, in schema order. */
+export function tableColumnNames(table: SshDrizzleTable): readonly string[] {
+  return Object.values(tableColumns(table)).map(column => column.name);
+}
+
+/** A SELECT projection for a Drizzle table, aliasing snake_case to camelCase. */
+export function selectColumns<T extends SshDrizzleTable>(
+  table: T,
+  omit: readonly TableColumnKey<T>[] = []
+): string {
+  const omitted = new Set<string>(omit);
+  return Object.entries(tableColumns(table))
+    .filter(([key]) => !omitted.has(key))
+    .map(([key, column]) => (column.name === key ? column.name : `${column.name} as ${key}`))
+    .join(', ');
+}
+
+export const booleanColumn = z
+  .number()
+  .int()
+  .transform(value => value !== 0);
+
+/* eslint-disable zod-utils/no-inline-zod-schema -- derived schemas are built once at module initialization by the ssh stores */
+function baseColumnSchema(column: AnySQLiteColumn): z.ZodType {
+  const enumValues = (column as { enumValues?: readonly string[] }).enumValues;
+  if (enumValues) {
+    return z.enum(enumValues as [string, ...string[]]);
+  }
+  if (column.dataType === 'boolean') {
+    return booleanColumn;
+  }
+  if (column.dataType === 'number') {
+    return column.columnType === 'SQLiteInteger' ? z.number().int() : z.number();
+  }
+  if (column.dataType === 'string') {
+    return z.string();
+  }
+  throw new Error(`ssh: unsupported column type ${column.columnType}`);
+}
+
+function columnSchema(column: AnySQLiteColumn): z.ZodType {
+  const schema = baseColumnSchema(column);
+  return column.notNull ? schema : schema.nullable();
+}
+
+/** Builds the row Zod schema for a Drizzle table, decoding SQLite booleans. */
+export function rowSchemaOf<
+  T extends SshDrizzleTable,
+  const OmitKeys extends readonly TableColumnKey<T>[] = [],
+>(table: T, omit?: OmitKeys): z.ZodType<Omit<InferSelectModel<T>, OmitKeys[number]>> {
+  const omitted = new Set<string>(omit);
+  const shape: Record<string, z.ZodType> = {};
+  for (const [key, column] of Object.entries(tableColumns(table))) {
+    if (!omitted.has(key)) {
+      shape[key] = columnSchema(column);
+    }
+  }
+  const schema: unknown = z.object(shape);
+  return schema as z.ZodType<Omit<InferSelectModel<T>, OmitKeys[number]>>;
+}
+/* eslint-enable zod-utils/no-inline-zod-schema */
 
 // eslint-disable-next-line unicorn/no-array-reverse -- Hermes lacks toReversed()
 const SSH_TABLES_PARENT_FIRST: readonly SshTable[] = [...SSH_TABLES_CHILD_FIRST].reverse();
@@ -150,10 +223,6 @@ export function claimLegacySshRows(db: SshDatabase, accountId: string | null | u
   });
 }
 
-export const booleanColumn = z
-  .number()
-  .int()
-  .transform(value => value !== 0);
 export const portSchema = z.number().refine(isValidPort);
 
 export function booleanValue(value: boolean | undefined): SqlValue | undefined {

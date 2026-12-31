@@ -185,3 +185,12 @@ export const sshForwards = sqliteTable(
     ),
   ]
 );
+
+/** The SSH tables in foreign-key dependency order: children before parents. */
+export const sshTablesChildFirst = [
+  sshForwards,
+  sshSnippets,
+  sshKnownHosts,
+  sshHosts,
+  sshKeys,
+] as const;

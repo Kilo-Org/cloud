@@ -1,83 +1,24 @@
+import { sshForwards, sshHosts, sshKeys, sshKnownHosts, sshSnippets } from '@/lib/persist/schema';
+
 import { type SshBackup } from './backup-payload';
-import { type SqlValue, type SshDatabase } from './database';
+import { type SqlValue, type SshDatabase, type SshTable, tableColumnNames } from './database';
 import { forwardInputSchema, SshForwardConflictError } from './forwards';
 import { hostInputSchema, type SshHost } from './hosts';
 import { newId } from './id';
 import { keyInputSchema } from './keys';
 import { type SshConfigForwardDraft } from './ssh-config-forward';
 
-export const HOST_COLUMNS = [
-  'id',
-  'account_id',
-  'label',
-  'hostname',
-  'port',
-  'username',
-  'auth_method',
-  'password',
-  'key_id',
-  'jump_host_id',
-  'tmux_attach',
-  'tmux_session_name',
-  'sort_order',
-  'created_at',
-  'updated_at',
-  'last_connected_at',
-] as const;
-
-export const FORWARD_COLUMNS = [
-  'id',
-  'account_id',
-  'host_id',
-  'direction',
-  'bind_host',
-  'bind_port',
-  'destination_host',
-  'destination_port',
-  'auto_start',
-  'label',
-] as const;
-
-export const KEY_COLUMNS = [
-  'id',
-  'account_id',
-  'label',
-  'algorithm',
-  'source',
-  'private_key_openssh',
-  'public_key_openssh',
-  'fingerprint_sha256',
-  'passphrase',
-  'created_at',
-] as const;
-
-export const KNOWN_HOST_COLUMNS = [
-  'id',
-  'account_id',
-  'host_pattern',
-  'key_algorithm',
-  'public_key_base64',
-  'fingerprint_sha256',
-  'added_at',
-] as const;
-
-export const SNIPPET_COLUMNS = [
-  'id',
-  'account_id',
-  'label',
-  'command',
-  'append_newline',
-  'host_id',
-  'sort_order',
-  'created_at',
-  'updated_at',
-] as const;
+export const HOST_COLUMNS = tableColumnNames(sshHosts);
+export const FORWARD_COLUMNS = tableColumnNames(sshForwards);
+export const KEY_COLUMNS = tableColumnNames(sshKeys);
+export const KNOWN_HOST_COLUMNS = tableColumnNames(sshKnownHosts);
+export const SNIPPET_COLUMNS = tableColumnNames(sshSnippets);
 
 /** SQLite binds at most 999 parameters per statement. */
 const MAX_BOUND_PARAMETERS = 999;
 
 export type BatchedInsert = Readonly<{
-  table: 'ssh_keys' | 'ssh_hosts' | 'ssh_known_hosts' | 'ssh_snippets' | 'ssh_forwards';
+  table: SshTable;
   columns: readonly string[];
   rows: readonly (readonly SqlValue[])[];
 }>;

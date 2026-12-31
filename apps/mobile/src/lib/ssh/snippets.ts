@@ -1,11 +1,14 @@
 import { z } from 'zod';
 
+import { sshSnippets } from '@/lib/persist/schema';
+
 import {
-  booleanColumn,
   booleanValue,
   readRow,
   readRows,
   requireAccountId,
+  rowSchemaOf,
+  selectColumns,
   type SqlValue,
   type SshDatabase,
   updateRow,
@@ -13,21 +16,9 @@ import {
 import { getHost } from './hosts';
 import { newId } from './id';
 
-const COLUMNS = `
-  id, label, command, append_newline as appendNewline, host_id as hostId,
-  sort_order as sortOrder, created_at as createdAt, updated_at as updatedAt
-`;
+const COLUMNS = selectColumns(sshSnippets, ['accountId']);
 
-const snippetRowSchema = z.object({
-  id: z.string(),
-  label: z.string(),
-  command: z.string(),
-  appendNewline: booleanColumn,
-  hostId: z.string().nullable(),
-  sortOrder: z.number().int(),
-  createdAt: z.number(),
-  updatedAt: z.number(),
-});
+const snippetRowSchema = rowSchemaOf(sshSnippets, ['accountId']);
 
 export type SshSnippet = z.infer<typeof snippetRowSchema>;
 

@@ -6,6 +6,7 @@
 // signature.
 
 import { createElement } from 'react';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -153,6 +154,16 @@ function isTrackedIdsKey(key: unknown): boolean {
   return Array.isArray(key) && key[0] === 'security-agent-command-ids';
 }
 
+function trackedIdsInStore(scope: string): string[] | undefined {
+  return queryStore.get(storeKey(['security-agent-command-ids', scope])) as string[] | undefined;
+}
+
+function processedIdsInStore(scope: string): string[] | undefined {
+  return queryStore.get(storeKey(['security-agent-processed-command-ids', scope])) as
+    | string[]
+    | undefined;
+}
+
 function isBatchKey(key: unknown, scope: 'personal' | 'org'): boolean {
   if (!Array.isArray(key)) {
     return false;
@@ -258,18 +269,23 @@ beforeEach(() => {
     return next;
   });
   queryClientMock.invalidateQueries.mockClear();
+  vi.mocked(announcingToast.error).mockClear();
+  vi.mocked(announcingToast.success).mockClear();
+  vi.mocked(announcingToast.warning).mockClear();
 
   useQueryMock.mockImplementation((options: QueryOptions) => {
     useQueryOptions.push(options);
     const key = options.queryKey;
     if (isTrackedIdsKey(key)) {
+      const stored = queryStore.get(storeKey(key));
+      const data = stored === undefined ? trackedIdsFixture : (stored as string[]);
       return {
-        data: trackedIdsFixture,
+        data,
         error: null,
         isError: false,
         dataUpdatedAt: 0,
         errorUpdatedAt: 0,
-        state: { data: trackedIdsFixture },
+        state: { data },
       };
     }
     if (isActiveListKey(key, 'personal') || isActiveListKey(key, 'org')) {
@@ -679,6 +695,150 @@ describe('useSecurityAgentCommands (batch observer wiring)', () => {
       syncRunning: false,
       updatedAt: 300,
     });
+  });
+
+  it('does not re-track or re-notify a processed terminal command after remount', () => {
+    trackedIdsFixture = ['cmd-1'];
+    activeListFixture = [makeCommand({ id: 'cmd-1', commandType: 'sync', status: 'running' })];
+    activeListUpdatedAtFixture = 100;
+    batchStatusFixture = [makeCommand({ id: 'cmd-1', commandType: 'sync', status: 'succeeded' })];
+    batchUpdatedAtFixture = 200;
+    const first = { current: null as ReturnType<typeof TestRenderer.create> | null };
+    act(() => {
+      first.current = TestRenderer.create(createElement(Probe, { scope: 'personal' }));
+    });
+
+    expect(processedIdsInStore('personal')).toEqual(['cmd-1']);
+    expect(trackedIdsInStore('personal')).toEqual([]);
+    expect(announcingToast.success).toHaveBeenCalledTimes(1);
+    expect(queryClientMock.invalidateQueries).toHaveBeenCalled();
+
+    vi.mocked(announcingToast.success).mockClear();
+    vi.mocked(announcingToast.error).mockClear();
+    queryClientMock.invalidateQueries.mockClear();
+    act(() => first.current?.unmount());
+
+    trackedIdsFixture = [];
+    batchStatusFixture = undefined;
+    batchUpdatedAtFixture = 0;
+    activeListFixture = [makeCommand({ id: 'cmd-1', commandType: 'sync', status: 'running' })];
+    activeListUpdatedAtFixture = 300;
+    const second = { current: null as ReturnType<typeof TestRenderer.create> | null };
+    act(() => {
+      second.current = TestRenderer.create(createElement(Probe, { scope: 'personal' }));
+    });
+
+    expect(trackedIdsInStore('personal')).toEqual([]);
+    expect(announcingToast.success).not.toHaveBeenCalled();
+    expect(announcingToast.error).not.toHaveBeenCalled();
+    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalled();
+    expect(latestActivity('personal')).toMatchObject({ syncRunning: false, updatedAt: 300 });
+
+    // If a re-merge re-added the id, a cache-driven re-render would poll the
+    // stale terminal status again and repeat the toast/invalidation.
+    trackedIdsFixture = trackedIdsInStore('personal') ?? [];
+    batchStatusFixture = [makeCommand({ id: 'cmd-1', commandType: 'sync', status: 'succeeded' })];
+    batchUpdatedAtFixture = 300;
+    act(() => {
+      second.current?.unmount();
+      TestRenderer.create(createElement(Probe, { scope: 'personal' }));
+    });
+
+    expect(trackedIdsInStore('personal')).toEqual([]);
+    expect(announcingToast.success).not.toHaveBeenCalled();
+    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('does not re-track an unavailable command id after remount', () => {
+    trackedIdsFixture = ['cmd-1'];
+    activeListFixture = [];
+    activeListUpdatedAtFixture = 50;
+    batchStatusFixture = [];
+    batchUpdatedAtFixture = 100;
+    const first = { current: null as ReturnType<typeof TestRenderer.create> | null };
+    act(() => {
+      first.current = TestRenderer.create(createElement(Probe, { scope: 'personal' }));
+    });
+
+    expect(processedIdsInStore('personal')).toEqual(['cmd-1']);
+    expect(trackedIdsInStore('personal')).toEqual([]);
+    expect(announcingToast.error).toHaveBeenCalledTimes(1);
+
+    vi.mocked(announcingToast.error).mockClear();
+    queryClientMock.invalidateQueries.mockClear();
+    act(() => first.current?.unmount());
+
+    trackedIdsFixture = [];
+    activeListFixture = [makeCommand({ id: 'cmd-1', commandType: 'sync', status: 'running' })];
+    activeListUpdatedAtFixture = 200;
+    const second = { current: null as ReturnType<typeof TestRenderer.create> | null };
+    act(() => {
+      second.current = TestRenderer.create(createElement(Probe, { scope: 'personal' }));
+    });
+
+    expect(trackedIdsInStore('personal')).toEqual([]);
+    expect(announcingToast.error).not.toHaveBeenCalled();
+    expect(latestActivity('personal')).toMatchObject({ syncRunning: false, updatedAt: 200 });
+
+    trackedIdsFixture = trackedIdsInStore('personal') ?? [];
+    batchStatusFixture = [];
+    batchUpdatedAtFixture = 250;
+    act(() => {
+      second.current?.unmount();
+      TestRenderer.create(createElement(Probe, { scope: 'personal' }));
+    });
+
+    expect(trackedIdsInStore('personal')).toEqual([]);
+    expect(announcingToast.error).not.toHaveBeenCalled();
+  });
+
+  it('isolates processed terminal ids per scope', () => {
+    trackedIdsFixture = ['cmd-1'];
+    batchStatusFixture = [makeCommand({ id: 'cmd-1', commandType: 'sync', status: 'succeeded' })];
+    batchUpdatedAtFixture = 200;
+    const mounted = { current: null as ReturnType<typeof TestRenderer.create> | null };
+    act(() => {
+      mounted.current = TestRenderer.create(createElement(Probe, { scope: 'personal' }));
+    });
+    expect(processedIdsInStore('personal')).toEqual(['cmd-1']);
+
+    trackedIdsFixture = [];
+    batchStatusFixture = undefined;
+    batchUpdatedAtFixture = 0;
+    activeListFixture = [makeCommand({ id: 'cmd-1', commandType: 'sync', status: 'running' })];
+    activeListUpdatedAtFixture = 300;
+    act(() => {
+      mounted.current?.update(createElement(Probe, { scope: ORG_ID }));
+    });
+
+    expect(processedIdsInStore(ORG_ID)).toBeUndefined();
+    expect(trackedIdsInStore(ORG_ID)).toEqual(['cmd-1']);
+    expect(latestActivity(ORG_ID)).toMatchObject({ syncRunning: true, updatedAt: 300 });
+  });
+
+  it('reprocesses a command id after queryClient.clear()', () => {
+    trackedIdsFixture = ['cmd-1'];
+    batchStatusFixture = [makeCommand({ id: 'cmd-1', commandType: 'sync', status: 'succeeded' })];
+    batchUpdatedAtFixture = 200;
+    const mounted = { current: null as ReturnType<typeof TestRenderer.create> | null };
+    act(() => {
+      mounted.current = TestRenderer.create(createElement(Probe, { scope: 'personal' }));
+    });
+    expect(processedIdsInStore('personal')).toEqual(['cmd-1']);
+
+    queryStore.clear();
+    trackedIdsFixture = [];
+    batchStatusFixture = undefined;
+    batchUpdatedAtFixture = 0;
+    activeListFixture = [makeCommand({ id: 'cmd-1', commandType: 'sync', status: 'running' })];
+    activeListUpdatedAtFixture = 400;
+    act(() => {
+      mounted.current?.update(createElement(Probe, { scope: 'personal' }));
+    });
+
+    expect(processedIdsInStore('personal')).toBeUndefined();
+    expect(trackedIdsInStore('personal')).toEqual(['cmd-1']);
+    expect(latestActivity('personal')).toMatchObject({ syncRunning: true, updatedAt: 400 });
   });
 
   it('returns the previous activity object when the derived snapshot is unchanged', () => {

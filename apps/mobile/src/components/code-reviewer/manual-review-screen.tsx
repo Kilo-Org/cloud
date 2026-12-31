@@ -340,7 +340,7 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
   if (statusErrorState && !isConnected('github') && !isConnected('gitlab')) {
     // A permission/not-found error can't be fixed by retrying — the shared
     // classifier marks it permanent, hiding the retry action.
-    const { permanent, variant, isRetrying } = statusErrorState;
+    const { permanent, variant } = statusErrorState;
     return (
       <View className="flex-1 bg-background">
         <ReviewerHeader title={t('codeReviewer.manualReview.title')} subtitle={scopeTitle} />
@@ -356,7 +356,12 @@ export function ManualReviewScreen({ scope }: Readonly<{ scope: string }>) {
                   void gitlabStatus.refetch();
                 }
           }
-          isRetrying={isRetrying}
+          isRetrying={
+            githubErrorState?.isRetrying === true ||
+            gitlabErrorState?.isRetrying === true ||
+            githubStatus.isFetching ||
+            gitlabStatus.isFetching
+          }
         />
       </View>
     );

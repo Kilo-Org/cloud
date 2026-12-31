@@ -47,6 +47,8 @@ const status = vi.hoisted(() => ({
   githubLoading: null as boolean | null,
   gitlabLoading: null as boolean | null,
   errorCode: null as string | null,
+  githubFetching: false,
+  gitlabFetching: false,
   pendingWithoutData: false,
   pending: false,
   mutate: vi.fn(),
@@ -249,7 +251,7 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
       isLoading: status.githubLoading ?? status.loading,
       isError,
       error: { data: { code: status.errorCode } },
-      isFetching: false,
+      isFetching: status.githubFetching,
       refetch: status.refetch,
     };
   },
@@ -263,7 +265,7 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
       isLoading: status.gitlabLoading ?? status.loading,
       isError,
       error: { data: { code: status.errorCode } },
-      isFetching: false,
+      isFetching: status.gitlabFetching,
       refetch: status.refetch,
     };
   },
@@ -411,6 +413,8 @@ beforeEach(() => {
   status.githubLoading = null;
   status.gitlabLoading = null;
   status.errorCode = null;
+  status.githubFetching = false;
+  status.gitlabFetching = false;
   status.pendingWithoutData = false;
   status.pending = false;
   status.mutate.mockReset();
@@ -597,6 +601,17 @@ describe.each(['android', 'ios'] as const)('ManualReviewScreen primary action on
     }
     expect(findAllOfType(renderer.root, 'ScrollView')).toHaveLength(0);
     expect(findAllOfType(renderer.root, 'Button')).toHaveLength(0);
+    unmount();
+  });
+
+  it('keeps the retry spinner while either provider still refetches', async () => {
+    status.connected = false;
+    status.gitlabConnected = false;
+    status.errorCode = 'INTERNAL_SERVER_ERROR';
+    status.gitlabFetching = true;
+    const { renderer, unmount } = await renderScreen();
+    const error = only(findAllOfType(renderer.root, 'QueryError'), 'provider error');
+    expect((error.props as { isRetrying: boolean }).isRetrying).toBe(true);
     unmount();
   });
 

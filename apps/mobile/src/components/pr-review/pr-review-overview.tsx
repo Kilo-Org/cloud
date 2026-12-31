@@ -18,6 +18,7 @@ import { PrReviewChecksSection } from '@/components/pr-review/pr-review-checks-s
 import { PrReviewOverviewSkeleton } from '@/components/pr-review/pr-review-overview-skeleton';
 import { PrReviewReconnectNotice } from '@/components/pr-review/pr-review-reconnect-notice';
 import { PrReviewUnavailableActions } from '@/components/pr-review/pr-review-unavailable-actions';
+import { usePrDiffStateCopy } from '@/components/pr-review/diff/pr-diff-state-copy';
 import { PrMergeSection } from '@/components/pr-review/merge/pr-merge-section';
 import { PrMergeSectionProvider } from '@/components/pr-review/merge/pr-merge-section-provider';
 import {
@@ -65,6 +66,7 @@ export function PrReviewOverview({
   const router = useRouter();
   const colors = useThemeColors();
   const { t } = useTranslation();
+  const copy = usePrDiffStateCopy({ owner, repo, number });
 
   // GitHub-only affordances: the install/reconnect CTAs and the review-submit
   // sheet are GitHub App flows and GitHub-route siblings. On GitLab and
@@ -137,16 +139,8 @@ export function PrReviewOverview({
         <EmptyState
           refreshControl={refreshControl}
           icon={GitPullRequest}
-          title={
-            isMergeRequest
-              ? t('prReview.terms.mergeRequestUnavailable')
-              : t('prReview.pullRequestUnavailable')
-          }
-          description={
-            isGitHub
-              ? t('prReview.pullRequestUnavailableDescription')
-              : t('prReview.terms.unavailableDescription')
-          }
+          title={copy.unavailableTitle}
+          description={copy.unavailableMessage}
           action={
             hasProviderRecovery ? (
               // GitLab folds its connection failures (no integration, inactive
@@ -175,11 +169,7 @@ export function PrReviewOverview({
           refreshControl={refreshControl}
           icon={GitPullRequest}
           title={t('common.accessDenied')}
-          description={
-            isMergeRequest
-              ? t('prReview.terms.accessDeniedMergeRequest')
-              : t('prReview.accessDeniedDescription')
-          }
+          description={copy.accessDeniedMessage}
         />
       );
     }

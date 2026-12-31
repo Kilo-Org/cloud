@@ -503,6 +503,28 @@ describe('CodeBlock', () => {
     await unmount(renderer);
   });
 
+  it('does not continue a replaced fence from another fence sharing its prefix', async () => {
+    clearFenceWalkCacheForTests();
+    const prefix = Array.from(
+      { length: 400 },
+      (_, index) => `const value${index} = ${index};`
+    ).join('\n');
+    const prefixRenderer = await mount(blockElement({ code: prefix, language: 'typescript' }));
+    await settleChunkMounts(prefixRenderer);
+
+    const left = `${prefix}\nconst left = 1;`;
+    const renderer = await mount(blockElement({ code: left, language: 'typescript' }));
+    await settleChunkMounts(renderer);
+    expect(codeLines(renderer.root).length).toBeGreaterThan(CODE_FIRST_PAINT_CHUNKS);
+
+    const right = `${prefix}\nconst right = 2;`;
+    updateFirstCommit(renderer, blockElement({ code: right, language: 'typescript' }));
+    expect(codeLines(renderer.root)).toHaveLength(CODE_FIRST_PAINT_CHUNKS);
+
+    await unmount(renderer);
+    await unmount(prefixRenderer);
+  });
+
   it('restarts at the bounded first paint when a middle region changes', async () => {
     // Regression: the mount count was retained by a sampled five-anchor
     // fingerprint. Editing a region between the sampled anchors left every

@@ -105,8 +105,10 @@ function splitLineTokens(line: readonly HighlightToken[]): HighlightToken[][] {
 export type CodeChunkPage = {
   chunks: HighlightToken[][][];
   hasMore: boolean;
-  /** Source lineage: an exact extension keeps it; a new or replaced source gets one. */
+  /** Identity of the exact source walk; every distinct source gets its own. */
   generation: number;
+  /** True when this mount continued the exact walk recorded by the caller. */
+  continued: boolean;
 };
 
 /**
@@ -241,7 +243,9 @@ type ChunkWalk = {
   // line being pulled, and the count of lines already pulled.
   source: string | null;
   language: string | null;
-  // Lineage shared by a walk and its exact extensions; 0 for in-memory walks.
+  // Identity of this exact source walk; 0 for in-memory walks. An extension
+  // gets its own generation, so sibling extensions of one prefix never share
+  // it; continuation is checked against the walk that was actually mounted.
   generation: number;
   sourceOffset: number;
   lineIndex: number;
@@ -511,21 +515,15 @@ function indexFenceWalk(id: string, walk: ChunkWalk): void {
   }
   const source = walk.source ?? '';
   const length = source.length;
-  let lengthSet = index.byLength.get(length);
-  if (lengthSet === undefined) {
-    lengthSet = new Set();
-    index.byLength.set(length, lengthSet);
-  }
+  const lengthSet = index.byLength.get(length) ?? new Set<string>();
   lengthSet.add(id);
+  index.byLength.set(length, lengthSet);
   if (length < FENCE_WALK_HEAD_LENGTH) {
     insertSortedWalkId(index.shortWalks, id, length);
   } else {
     const head = source.slice(0, FENCE_WALK_HEAD_LENGTH);
-    let bucket = index.byHead.get(head);
-    if (bucket === undefined) {
-      bucket = [];
-      index.byHead.set(head, bucket);
-    }
+    const bucket = index.byHead.get(head) ?? [];
+    index.byHead.set(head, bucket);
     insertSortedWalkId(bucket, id, length);
   }
 }
@@ -740,7 +738,7 @@ function extendFenceChunkWalk(walk: ChunkWalk, code: string): ChunkWalk {
     done: false,
     source: code,
     language: walk.language,
-    generation: walk.generation,
+    generation: (nextFenceGeneration += 1),
     sourceOffset,
     lineIndex,
     pullSnapshot: null,
@@ -858,15 +856,18 @@ export function chunkCodeLinesForMount(
   const existingId = findExactFenceWalkId(code, language);
   const existing = existingId === undefined ? undefined : fenceWalkCache.get(existingId);
   const found = existing === undefined ? findExtendableFenceWalk(code, language) : undefined;
+  const previousWalk = existing?.walk ?? found;
   const walk =
     existing?.walk ??
     (found !== undefined
       ? extendFenceChunkWalk(found, code)
       : createFenceChunkWalk(code, language));
-  // A mount continuation keeps `chunks` only along its recorded walk lineage;
-  // a replaced or edited fence restarts at the bounded first paint.
+  // A mount continuation keeps `chunks` only when it continues the exact walk
+  // the caller last mounted. A sibling extension of a shared prefix (another
+  // mounted block's shorter fence) has the same prefix but a different walk
+  // identity, so a replaced fence restarts at the bounded first paint.
   const continued =
-    continuationGeneration !== undefined && walk.generation === continuationGeneration;
+    continuationGeneration !== undefined && previousWalk?.generation === continuationGeneration;
   const limitChunks =
     continuationGeneration === undefined || continued ? maxChunks : CODE_FIRST_PAINT_CHUNKS;
   advanceChunkWalk(walk, limitChunks);
@@ -893,6 +894,7 @@ export function chunkCodeLinesForMount(
     chunks,
     hasMore: !walk.done || totalChunkCount(walk) > chunks.length,
     generation: walk.generation,
+    continued,
   };
 }
 

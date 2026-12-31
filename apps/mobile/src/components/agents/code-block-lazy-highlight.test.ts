@@ -4,6 +4,7 @@ import * as HighlightModule from '@/lib/pr-review/diff/highlight';
 
 import {
   chunkCodeLines,
+  chunkCodeLinesForMount,
   chunkTokenLines,
   clearFenceWalkCacheForTests,
   fenceWalkCacheStatsForTests,
@@ -194,6 +195,38 @@ describe('chunkCodeLines lazy highlighting', () => {
 describe('chunkCodeLines streamed fence extension', () => {
   const SOURCE_LINES = SOURCE.split('\n');
   const textOf = (lineCount: number) => SOURCE_LINES.slice(0, lineCount).join('\n');
+
+  it('does not continue a replacement fence from another extension of a shared prefix', () => {
+    const prefix = textOf(800);
+    const first = chunkCodeLinesForMount(prefix, 'typescript', {
+      chunks: CODE_FIRST_PAINT_CHUNKS,
+    });
+    const prefixMounted = chunkCodeLinesForMount(prefix, 'typescript', {
+      chunks: 12,
+      generation: first.generation,
+    });
+    expect(prefixMounted.continued).toBe(true);
+
+    const left = `${prefix}\nconst left = 1;`;
+    const leftMounted = chunkCodeLinesForMount(left, 'typescript', {
+      chunks: 12,
+      generation: prefixMounted.generation,
+    });
+    expect(leftMounted.continued).toBe(true);
+    expect(leftMounted.chunks).toHaveLength(12);
+    // Each exact source has its own walk identity, even when it extends the
+    // same cached prefix.
+    expect(leftMounted.generation).not.toBe(prefixMounted.generation);
+
+    const right = `${prefix}\nconst right = 2;`;
+    const rightMounted = chunkCodeLinesForMount(right, 'typescript', {
+      chunks: 12,
+      generation: leftMounted.generation,
+    });
+    expect(rightMounted.continued).toBe(false);
+    expect(rightMounted.chunks).toHaveLength(CODE_FIRST_PAINT_CHUNKS);
+    expect(rightMounted.generation).not.toBe(leftMounted.generation);
+  });
 
   it('highlights only the appended lines when a stream extends the fence', () => {
     // Regression: a streamed fence published under a new key on every append,

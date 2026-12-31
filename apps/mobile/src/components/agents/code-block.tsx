@@ -233,16 +233,20 @@ function CodeBlockImpl({
     chunks: mountedChunks,
     hasMore: hasMoreChunks,
     generation: mountedGeneration,
+    continued: mountContinued,
   } = useMemo(
     () => chunkCodeLinesForMount(displayText, language, mountProgress),
     [displayText, language, mountProgress]
   );
-  // `chunkCodeLines` capped this frame at the first paint when the lineage did
+  // `chunkCodeLines` capped this frame at the first paint when the mount did
   // not continue, so recording the new generation here keeps the reset frame
-  // bounded; on a streamed append the generation is unchanged and no state
-  // update happens during render.
+  // bounded; on a streamed append the walk is a new exact source but keeps the
+  // mounted count, and only a replaced fence resets to the first paint.
   if (mountProgress.generation !== mountedGeneration) {
-    setMountProgress({ generation: mountedGeneration, chunks: CODE_FIRST_PAINT_CHUNKS });
+    setMountProgress({
+      generation: mountedGeneration,
+      chunks: mountContinued ? mountProgress.chunks : CODE_FIRST_PAINT_CHUNKS,
+    });
   }
   const mountedChunkCount = mountedChunks.length;
   // Drop this fence's resumable walk when the fence unmounts or its text is

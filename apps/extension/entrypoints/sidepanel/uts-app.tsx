@@ -205,16 +205,12 @@ const UNKEYED_ITEM_PREFIXES = [
   AGENT_WORKFLOW_ITEM_STORE_KEY,
 ].map(key => `${key.slice('local:'.length)}::`);
 
-const hasUnkeyedAccountStores = async (): Promise<boolean> => {
-  const snapshot = await storage.snapshot('local');
-  return (
-    ACCOUNT_SCOPED_STORE_KEYS.some(key => isStoredValue(snapshot[key.slice('local:'.length)])) ||
-    Object.entries(snapshot).some(
-      ([name, value]) =>
-        UNKEYED_ITEM_PREFIXES.some(prefix => name.startsWith(prefix)) && isStoredValue(value)
-    )
+const hasUnkeyedAccountStores = (snapshot: Record<string, unknown>): boolean =>
+  ACCOUNT_SCOPED_STORE_KEYS.some(key => isStoredValue(snapshot[key.slice('local:'.length)])) ||
+  Object.keys(snapshot).some(
+    name =>
+      UNKEYED_ITEM_PREFIXES.some(prefix => name.startsWith(prefix)) && isStoredValue(snapshot[name])
   );
-};
 
 const signedInState = (
   status: Extract<UtsSessionStatus, { kind: 'signedIn' }>
@@ -810,15 +806,20 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
               migrationComplete =
                 owner?.subject === grant.subject &&
                 (await isMigrationComplete(storage, grant.subject));
-              if (
-                !migrationComplete &&
-                (owner?.subject !== grant.subject || (await hasUnkeyedAccountStores()))
-              ) {
-                /*
-                 * A completed marker skips the full scan; unkeyed stores from a newly scoped
-                 * key still move to this account's keys and refresh the marker.
-                 */
-                await migrateAccountStorage(storage, grant.subject);
+              if (!migrationComplete) {
+                if (owner?.subject !== grant.subject) {
+                  await migrateAccountStorage(storage, grant.subject);
+                } else {
+                  /*
+                   * A completed marker skips the full scan; unkeyed stores from a newly scoped
+                   * key still move to this account's keys and refresh the marker. The snapshot
+                   * is reused by the migration instead of being read a second time.
+                   */
+                  const snapshot = await storage.snapshot('local');
+                  if (hasUnkeyedAccountStores(snapshot)) {
+                    await migrateAccountStorage(storage, grant.subject, snapshot);
+                  }
+                }
               }
             }
             await claimGrant(storage, grant);

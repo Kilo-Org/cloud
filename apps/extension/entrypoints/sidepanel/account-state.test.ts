@@ -36,12 +36,24 @@ import {
 import { workflowRunRequestAtom } from './workflow-settings-state';
 
 const harness = vi.hoisted(() => ({
-  control: { failRemoveItems: false },
+  control: { failRemoveItems: false, getKeysCalls: 0, snapshotCalls: 0 },
   localStore: new Map<string, unknown>(),
 }));
 
 // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
 vi.mock('#imports', () => ({
+  browser: {
+    storage: {
+      local: {
+        getKeys: () => {
+          harness.control.getKeysCalls += 1;
+          return Promise.resolve(
+            [...harness.localStore.keys()].map(key => key.replace(/^local:/, ''))
+          );
+        },
+      },
+    },
+  },
   storage: {
     getItem: (key: string) => harness.localStore.get(key) ?? null,
     removeItem: (key: string) => {
@@ -59,10 +71,12 @@ vi.mock('#imports', () => ({
     setItem: (key: string, value: unknown) => {
       harness.localStore.set(key, value);
     },
-    snapshot: () =>
-      Object.fromEntries(
+    snapshot: () => {
+      harness.control.snapshotCalls += 1;
+      return Object.fromEntries(
         [...harness.localStore.entries()].map(([key, value]) => [key.replace(/^local:/, ''), value])
-      ),
+      );
+    },
   },
 }));
 
@@ -175,12 +189,26 @@ const populateAccountScopedState = async () => {
 describe('account scoped state cleanup', () => {
   beforeEach(() => {
     harness.control.failRemoveItems = false;
+    harness.control.getKeysCalls = 0;
+    harness.control.snapshotCalls = 0;
     harness.localStore.clear();
     clearAgentConversationCache();
   });
 
   afterEach(async () => {
     await clearPendingApproval();
+  });
+
+  it('enumerates keys during cleanup without snapshotting storage values', async () => {
+    harness.localStore.set('local:kiloAgentDrafts:subject-a', { draft: true });
+    harness.localStore.set('local:kiloAgentDrafts:subject-b', { draft: false });
+
+    await clearAccountScopedState(createSidePanelQueryClient(), 'subject-a');
+
+    expect(harness.control.getKeysCalls).toBe(1);
+    expect(harness.control.snapshotCalls).toBe(0);
+    expect(harness.localStore.has('local:kiloAgentDrafts:subject-a')).toBe(false);
+    expect(harness.localStore.has('local:kiloAgentDrafts:subject-b')).toBe(true);
   });
 
   it('clears every account-scoped in-memory store and query cache', async () => {

@@ -16,14 +16,34 @@ import type { AccountStorageArea } from './account-storage';
 
 /* Mirrors WXT storage: `snapshot('local')` returns unprefixed keys, `removeItems` takes `local:` keys. */
 const createLocalStorage = (
-  initial: Record<string, unknown>
-): { readonly local: Map<string, unknown>; readonly storage: AccountStorageArea } => {
+  initial: Record<string, unknown>,
+  options?: { getKeys?: boolean }
+): {
+  readonly calls: {
+    getKeys: number;
+    removeItems: number;
+    snapshot: number;
+  };
+  readonly local: Map<string, unknown>;
+  readonly storage: AccountStorageArea;
+} => {
   const local = new Map(Object.entries(initial));
+  const calls = { getKeys: 0, removeItems: 0, snapshot: 0 };
 
   return {
+    calls,
     local,
     storage: {
+      ...(options?.getKeys === true
+        ? {
+            getKeys: () => {
+              calls.getKeys += 1;
+              return [...local.keys()];
+            },
+          }
+        : {}),
       removeItems: keys => {
+        calls.removeItems += 1;
         for (const key of keys) {
           local.delete(key.slice('local:'.length));
         }
@@ -33,6 +53,7 @@ const createLocalStorage = (
       },
       snapshot: base => {
         expect(base).toBe('local');
+        calls.snapshot += 1;
         return Object.fromEntries(local);
       },
     },
@@ -231,6 +252,61 @@ describe('account storage on sign-out', () => {
       id: 'wf-1',
     });
     expect(local.has('kiloAgentWorkflowItem::wf-1')).toBe(false);
+  });
+
+  it('enumerates keys without snapshotting values when getKeys is available', async () => {
+    const { calls, local, storage } = createLocalStorage(
+      {
+        'kiloAgentDrafts:user-1': { draft: true },
+        'kiloAgentDrafts:user-2': { draft: false },
+        kiloLocalAgentSettings: { enabled: true },
+      },
+      { getKeys: true }
+    );
+
+    await clearAccountStorage(storage, 'user-1');
+
+    expect(calls.getKeys).toBe(1);
+    expect(calls.snapshot).toBe(0);
+    expect(local.has('kiloAgentDrafts:user-1')).toBe(false);
+    expect(local.get('kiloAgentDrafts:user-2')).toStrictEqual({ draft: false });
+    expect(local.get('kiloLocalAgentSettings')).toStrictEqual({ enabled: true });
+  });
+
+  it('falls back to a snapshot when getKeys is unavailable', async () => {
+    const { calls, local, storage } = createLocalStorage({
+      kiloAgentDrafts: { draft: true },
+    });
+
+    await clearAccountStorage(storage, 'user-1');
+
+    expect(calls.getKeys).toBe(0);
+    expect(calls.snapshot).toBe(1);
+    expect(local.has('kiloAgentDrafts')).toBe(false);
+  });
+
+  it('reuses a preloaded snapshot instead of reading storage again during migration', async () => {
+    const { calls, local, storage } = createLocalStorage({
+      kiloAgentDrafts: { draft: true },
+    });
+    const snapshot = Object.fromEntries(local);
+
+    await migrateAccountStorage(storage, 'user-1', snapshot);
+
+    expect(calls.snapshot).toBe(0);
+    expect(local.get('kiloAgentDrafts:user-1')).toStrictEqual({ draft: true });
+    expect(local.has('kiloAgentDrafts')).toBe(false);
+  });
+
+  it('does not remove anything when migration has no keys to move', async () => {
+    const { calls, local, storage } = createLocalStorage({
+      'kiloAgentDrafts:user-1': { draft: true },
+    });
+
+    await migrateAccountStorage(storage, 'user-1');
+
+    expect(calls.removeItems).toBe(0);
+    expect(local.get('kiloAgentDrafts:user-1')).toStrictEqual({ draft: true });
   });
 
   it('migrates unkeyed stores to the first admitted account exactly once', async () => {

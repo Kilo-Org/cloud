@@ -1,8 +1,9 @@
 /* eslint-disable import/max-dependencies -- one cleanup routine owns every account-scoped store. */
-import { storage } from '#imports';
+import { browser, storage } from '#imports';
 import type { QueryClient } from '@tanstack/react-query';
 import { getDefaultStore } from 'jotai';
 import { clearAccountStorage } from '@/src/shared/account-storage';
+import type { AccountStorageArea } from '@/src/shared/account-storage';
 import { clearToolImages } from '@/src/shared/agent-tool-images';
 import { invalidateAgentWorkflowsCache } from '@/src/shared/agent-workflows-storage';
 import { removeAccountScopedSidePanelQueries } from '@/src/shared/side-panel-query-options';
@@ -20,6 +21,20 @@ import { workflowRunRequestAtom } from './workflow-settings-state';
  * with a new account-scoped store is only ever edited here. The in-memory
  * stores are cleared even when the storage removal fails.
  */
+const accountStorageArea: AccountStorageArea = {
+  snapshot: base => storage.snapshot(base),
+  removeItems: keys => storage.removeItems(keys),
+  setItem: (key, value) => storage.setItem(key, value),
+  getKeys: async () => {
+    const local = browser.storage.local as typeof browser.storage.local & {
+      getKeys?: () => Promise<string[]>;
+    };
+    return typeof local.getKeys === 'function'
+      ? await local.getKeys()
+      : Object.keys(await storage.snapshot('local'));
+  },
+};
+
 export const clearAccountScopedState = async (
   queryClient: QueryClient,
   subject: string | null
@@ -27,7 +42,7 @@ export const clearAccountScopedState = async (
   try {
     // Stop in-flight approval work before sweeping storage so its writes cannot land after the sweep.
     await clearPendingApproval();
-    await clearAccountStorage(storage, subject);
+    await clearAccountStorage(accountStorageArea, subject);
   } finally {
     clearRemoteMcpSessionPool();
     clearPerConversationAtoms();

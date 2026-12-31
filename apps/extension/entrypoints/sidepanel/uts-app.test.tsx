@@ -30,6 +30,7 @@ const state = vi.hoisted(() => ({
   heldLocks: new Set<string>(),
   lockNames: [] as string[],
   migrate: vi.fn<() => Promise<void>>(),
+  migrateArgs: [] as unknown[][],
   nextChecks: [] as unknown[],
   onLockReleased: undefined as ((name: string) => void) | undefined,
   ops: [] as string[],
@@ -97,7 +98,10 @@ vi.mock('./account-state', () => ({
 vi.mock('@/src/shared/account-storage', () => ({
   LEGACY_ACCOUNT_FENCE_KEY: 'local:kiloLegacyAccountFence',
   RETIRED_AUTH_STORAGE_KEY: 'local:kiloAuth',
-  migrateAccountStorage: () => state.migrate(),
+  migrateAccountStorage: (...args: unknown[]) => {
+    state.migrateArgs.push(args);
+    return state.migrate();
+  },
   quarantineAccountStorage: () => state.quarantine(),
 }));
 
@@ -199,6 +203,7 @@ beforeEach(() => {
   state.clearAccountScopedState.mockResolvedValue();
   state.migrate.mockReset();
   state.migrate.mockResolvedValue();
+  state.migrateArgs = [];
   state.nextChecks = [];
   state.onLockReleased = undefined;
   state.quarantine.mockReset();
@@ -522,6 +527,12 @@ describe('UTS panel account lifecycle', () => {
     renderApp();
 
     expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
+    expect(state.snapshotCalls).toBe(1);
+    expect(state.migrateArgs).toHaveLength(1);
+    expect(state.migrateArgs[0]?.[2]).toStrictEqual({
+      kiloAccountOwner: JSON.stringify({ grantId: GRANT_1, subject: SUBJECT }),
+      kiloAgentDrafts: { draft: true },
+    });
     // eslint-disable-next-line vitest/prefer-called-times -- conflicting rules require the explicit count form
     expect(state.migrate).toHaveBeenCalledOnce();
   });

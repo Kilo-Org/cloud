@@ -15,6 +15,7 @@ export interface AccountStorageArea {
   snapshot(base: 'local'): MaybePromise<Record<string, unknown>>;
   removeItems(keys: LocalStorageKey[]): MaybePromise<void>;
   setItem(key: LocalStorageKey, value: unknown): MaybePromise<void>;
+  getKeys?(): MaybePromise<string[]>;
 }
 
 /*
@@ -63,7 +64,11 @@ export const clearAccountStorage = async (
   storageArea: AccountStorageArea,
   subject: string | null
 ): Promise<void> => {
-  const accountKeys = Object.keys(await storageArea.snapshot('local'))
+  const keys =
+    storageArea.getKeys === undefined
+      ? Object.keys(await storageArea.snapshot('local'))
+      : await storageArea.getKeys();
+  const accountKeys = keys
     .map((key): LocalStorageKey => `local:${key}`)
     .filter(key => !DEVICE_OWNED_LOCAL_STORAGE_KEYS.has(key))
     .filter(key => !LIFECYCLE_LOCAL_STORAGE_KEYS.has(key))
@@ -83,9 +88,10 @@ export const clearAccountStorage = async (
  */
 export const migrateAccountStorage = async (
   storageArea: AccountStorageArea,
-  subject: string
+  subject: string,
+  preloadedSnapshot?: Record<string, unknown>
 ): Promise<void> => {
-  const snapshot = await storageArea.snapshot('local');
+  const snapshot = preloadedSnapshot ?? (await storageArea.snapshot('local'));
   const moves = ACCOUNT_SCOPED_STORE_KEYS.flatMap(
     (base): [LocalStorageKey, LocalStorageKey, unknown][] => {
       const name = base.slice('local:'.length);
@@ -120,6 +126,9 @@ export const migrateAccountStorage = async (
     }
   );
   const allMoves = [...moves, ...itemMoves];
+  if (allMoves.length === 0) {
+    return;
+  }
   await Promise.all(
     allMoves.map(async ([, target, value]) => {
       await storageArea.setItem(target, value);

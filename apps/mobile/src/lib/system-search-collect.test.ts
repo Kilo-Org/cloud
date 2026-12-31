@@ -2,6 +2,7 @@
 /* eslint-disable require-await, @typescript-eslint/require-await -- the SecureStore mock and the unused query function settle without await because they resolve immediately */
 import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
 import type * as CodeReviewModule from '@kilocode/app-shared/code-review';
+import { OrganizationMembershipListSchema } from '@kilocode/app-shared/organizations';
 import { SECURITY_FINDING_QUERY_NARROWING_KEYS } from '@kilocode/app-shared/security-agent';
 import { QueryClient } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -310,6 +311,29 @@ describe('collectSystemSearchDocuments', () => {
 
     // The organizations nested under one the account owns are openable too.
     expect(accessibleOrganizations).toEqual(new Set(['org-1', 'org-1-child', 'org-2']));
+  });
+
+  it('decodes the membership list through the shared schema', async () => {
+    const client = new QueryClient();
+    client.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'raw-org' }]);
+    const parseSpy = vi.spyOn(OrganizationMembershipListSchema, 'safeParse').mockReturnValueOnce({
+      success: true,
+      data: [
+        {
+          organizationId: 'schema-org',
+          inheritedChildren: [{ organizationId: 'schema-child' }],
+        },
+      ],
+    } as unknown as ReturnType<typeof OrganizationMembershipListSchema.safeParse>);
+
+    try {
+      const { accessibleOrganizations } = await collectSystemSearchDocuments(client);
+
+      expect(parseSpy).toHaveBeenCalled();
+      expect(accessibleOrganizations).toEqual(new Set(['schema-org', 'schema-child']));
+    } finally {
+      parseSpy.mockRestore();
+    }
   });
 
   it('names no organization while the membership list has not settled', async () => {

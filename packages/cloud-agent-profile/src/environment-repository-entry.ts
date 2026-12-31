@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { repositoryIdentityKey } from '@kilocode/app-shared/git-url-project';
 import {
   ENVIRONMENT_LIMITS,
   isSafeRepositoryLeaf,
@@ -15,11 +16,15 @@ export {
 function identityKey(entry: EnvironmentRepositoryEntry): string {
   switch (entry.platform) {
     case 'github':
-      return `github:${entry.repoFullName}`;
+      return repositoryIdentityKey({ platform: 'github', fullName: entry.repoFullName });
     case 'gitlab':
-      return `gitlab:${entry.gitlabCloneUrl}`;
+      return repositoryIdentityKey({ platform: 'gitlab', fullName: entry.gitlabCloneUrl });
     case 'bitbucket':
-      return `bitbucket:${entry.bitbucketWorkspaceUuid}:${entry.bitbucketRepositoryUuid}`;
+      return repositoryIdentityKey({
+        platform: 'bitbucket',
+        workspaceUuid: entry.bitbucketWorkspaceUuid,
+        repositoryUuid: entry.bitbucketRepositoryUuid,
+      });
   }
 }
 

@@ -3,6 +3,11 @@ import {
   MAX_ENVIRONMENT_KEY_LENGTH,
   MAX_PROFILE_VARS,
 } from '@kilocode/app-shared/agent-profile';
+import {
+  normalizeRepositoryName,
+  normalizeRepositoryUuid,
+  repositoryIdentityKey,
+} from '@kilocode/app-shared/git-url-project';
 export { isReservedEnvironmentKey };
 
 import { SETUP_SCRIPT_LIMITS } from './setup-script';
@@ -405,7 +410,7 @@ const uuidSchema = z.uuid();
 
 /** GitHub repository identity is trimmed and lowercased before comparison. */
 export function normalizeRepoFullName(repoFullName: string): string {
-  return repoFullName.trim().toLowerCase();
+  return normalizeRepositoryName(repoFullName);
 }
 
 /** GitLab identity is the clone URL, trimmed before comparison. */
@@ -413,38 +418,35 @@ export function normalizeGitlabCloneUrl(cloneUrl: string): string {
   return cloneUrl.trim();
 }
 
-/** Bitbucket UUID identity is lowercased before storage and comparison. */
+/** Bitbucket UUID identity is trimmed and lowercased before storage and comparison. */
 export function normalizeBitbucketUuid(uuid: string): string {
-  return uuid.toLowerCase();
+  return normalizeRepositoryUuid(uuid);
 }
 
 /**
  * Whether two repository identities name the same repository, after the
  * normalization the V1 identity columns use.
  */
+function repositoryIdentityKeyFor(identity: EnvironmentRepositoryIdentity): string {
+  switch (identity.platform) {
+    case 'github':
+      return repositoryIdentityKey({ platform: 'github', fullName: identity.repoFullName });
+    case 'gitlab':
+      return repositoryIdentityKey({ platform: 'gitlab', fullName: identity.cloneUrl });
+    case 'bitbucket':
+      return repositoryIdentityKey({
+        platform: 'bitbucket',
+        workspaceUuid: identity.workspaceUuid,
+        repositoryUuid: identity.repositoryUuid,
+      });
+  }
+}
+
 export function sameRepositoryIdentity(
   left: EnvironmentRepositoryIdentity,
   right: EnvironmentRepositoryIdentity
 ): boolean {
-  switch (left.platform) {
-    case 'github':
-      return (
-        right.platform === 'github' &&
-        normalizeRepoFullName(left.repoFullName) === normalizeRepoFullName(right.repoFullName)
-      );
-    case 'gitlab':
-      return (
-        right.platform === 'gitlab' &&
-        normalizeGitlabCloneUrl(left.cloneUrl) === normalizeGitlabCloneUrl(right.cloneUrl)
-      );
-    case 'bitbucket':
-      return (
-        right.platform === 'bitbucket' &&
-        normalizeBitbucketUuid(left.workspaceUuid) ===
-          normalizeBitbucketUuid(right.workspaceUuid) &&
-        normalizeBitbucketUuid(left.repositoryUuid) === normalizeBitbucketUuid(right.repositoryUuid)
-      );
-  }
+  return repositoryIdentityKeyFor(left) === repositoryIdentityKeyFor(right);
 }
 
 /**

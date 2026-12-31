@@ -6,8 +6,44 @@ import {
   extractRepoFromGitUrl,
   formatGitUrlProject,
   parseGitRemoteUrl,
+  repositoryIdentityKey,
   repositoryNameFromGitUrl,
 } from './git-url-project';
+
+describe('repositoryIdentityKey', () => {
+  it('keeps the platform as part of the key', () => {
+    expect(repositoryIdentityKey({ platform: 'github', fullName: 'acme/widgets' })).not.toBe(
+      repositoryIdentityKey({ platform: 'gitlab', fullName: 'acme/widgets' })
+    );
+  });
+
+  it('trims and lowercases GitHub and GitLab names', () => {
+    expect(repositoryIdentityKey({ platform: 'github', fullName: '  Acme/Widgets  ' })).toBe(
+      repositoryIdentityKey({ platform: 'github', fullName: 'acme/widgets' })
+    );
+    expect(repositoryIdentityKey({ platform: 'gitlab', fullName: '  Group/Project  ' })).toBe(
+      repositoryIdentityKey({ platform: 'gitlab', fullName: 'group/project' })
+    );
+  });
+
+  it('uses the trimmed and lowercased Bitbucket UUID pair independent of the name', () => {
+    const workspaceUuid = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA';
+    const repositoryUuid = 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB';
+    expect(
+      repositoryIdentityKey({
+        platform: 'bitbucket',
+        workspaceUuid: `  ${workspaceUuid}  `,
+        repositoryUuid: `  ${repositoryUuid}  `,
+      })
+    ).toBe(
+      repositoryIdentityKey({
+        platform: 'bitbucket',
+        workspaceUuid: workspaceUuid.toLowerCase(),
+        repositoryUuid: repositoryUuid.toLowerCase(),
+      })
+    );
+  });
+});
 
 describe('formatGitUrlProject (percent-decoded segments)', () => {
   it('decodes an encoded CJK repository name in an https URL', () => {

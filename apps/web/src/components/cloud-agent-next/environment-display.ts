@@ -1,11 +1,11 @@
-import { canonicalRepoFullName } from '@kilocode/cloud-agent-profile';
+import { repositoryIdentityKey } from '@kilocode/app-shared/git-url-project';
 import type { EnvironmentSummary } from '@kilocode/cloud-agent-profile';
 import {
   environmentMembers,
   type EnvironmentMemberResponse,
   type EnvironmentRepository,
 } from '@/hooks/useCloudAgentEnvironments';
-import { gitlabProjectPath } from './environment-repositories';
+import { gitlabProjectPath, repositoryName } from './environment-repositories';
 
 /** Whether one environment member is the repository, matched as the server stores it. */
 export function memberMatchesRepository(
@@ -13,21 +13,37 @@ export function memberMatchesRepository(
   repository: EnvironmentRepository
 ): boolean {
   if (repository.platform === 'bitbucket') {
+    if (
+      member.platform !== 'bitbucket' ||
+      !member.bitbucketWorkspaceUuid ||
+      !member.bitbucketRepositoryUuid
+    ) {
+      return false;
+    }
     return (
-      member.platform === 'bitbucket' &&
-      member.bitbucketWorkspaceUuid?.toLowerCase() === repository.workspaceUuid.toLowerCase() &&
-      member.bitbucketRepositoryUuid?.toLowerCase() === repository.repositoryUuid.toLowerCase()
+      repositoryIdentityKey({
+        platform: 'bitbucket',
+        workspaceUuid: member.bitbucketWorkspaceUuid,
+        repositoryUuid: member.bitbucketRepositoryUuid,
+      }) ===
+      repositoryIdentityKey({
+        platform: 'bitbucket',
+        workspaceUuid: repository.workspaceUuid,
+        repositoryUuid: repository.repositoryUuid,
+      })
     );
   }
-  const repositoryName =
-    repository.platform === 'gitlab' ? repository.projectPath : repository.fullName;
+  if (member.platform !== repository.platform) return false;
   const memberName =
     repository.platform === 'gitlab'
       ? gitlabProjectPath(member.repoFullName, member.gitlabCloneUrl)
       : member.repoFullName;
   return (
-    member.platform === repository.platform &&
-    canonicalRepoFullName(memberName) === canonicalRepoFullName(repositoryName)
+    repositoryIdentityKey({ platform: repository.platform, fullName: memberName }) ===
+    repositoryIdentityKey({
+      platform: repository.platform,
+      fullName: repositoryName(repository),
+    })
   );
 }
 

@@ -78,6 +78,17 @@ describe('environment repository list', () => {
     expect(repositoryKey(bitbucket)).toBe(
       repositoryKey({ ...bitbucket, fullName: 'team/new-name' })
     );
+    expect(repositoryKey(bitbucket)).toBe(
+      repositoryKey({
+        ...bitbucket,
+        fullName: 'team/new-name',
+        workspaceUuid: `  ${bitbucket.workspaceUuid.toLowerCase()}  `,
+        repositoryUuid: `  ${bitbucket.repositoryUuid.toLowerCase()}  `,
+      })
+    );
+    expect(repositoryKey({ platform: 'gitlab', projectPath: '  Group/Tool  ' })).toBe(
+      repositoryKey({ platform: 'gitlab', projectPath: 'group/tool' })
+    );
   });
 
   it('derives the GitLab project path from the clone URL even when the saved name is stale', () => {

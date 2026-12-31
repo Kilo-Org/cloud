@@ -196,7 +196,10 @@ describe('sameRepositoryIdentity', () => {
     expect(
       sameRepositoryIdentity(
         left,
-        bitbucket('AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA', 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB')
+        bitbucket(
+          '  AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA  ',
+          '  BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB  '
+        )
       )
     ).toBe(true);
     expect(

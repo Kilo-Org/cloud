@@ -4,6 +4,10 @@
 // several need one, and the server fails a start that names none.
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { type EnvironmentSelection as SharedEnvironmentSelection } from '@kilocode/cloud-agent-sdk/environment-selection';
+import {
+  normalizeRepositoryName,
+  normalizeRepositoryUuid,
+} from '@kilocode/app-shared/git-url-project';
 import { type NewSessionRepository } from '@/components/agents/new-session-repository-state';
 
 /** One row of `cloudEnvironments.list`, scoped to the selected repository. */
@@ -52,11 +56,11 @@ export function environmentChoiceKey(
 ): string {
   const scope = organizationId ?? 'personal';
   if (repository.platform === 'bitbucket') {
-    return `${scope}|bitbucket|${(repository.workspaceUuid ?? '').toLowerCase()}:${(
-      repository.repositoryUuid ?? ''
-    ).toLowerCase()}`;
+    return `${scope}|bitbucket|${normalizeRepositoryUuid(
+      repository.workspaceUuid ?? ''
+    )}:${normalizeRepositoryUuid(repository.repositoryUuid ?? '')}`;
   }
-  return `${scope}|${repository.platform}|${repository.fullName.toLowerCase()}`;
+  return `${scope}|${repository.platform}|${normalizeRepositoryName(repository.fullName)}`;
 }
 
 /**

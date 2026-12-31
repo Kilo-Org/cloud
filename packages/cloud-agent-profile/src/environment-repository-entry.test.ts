@@ -200,6 +200,20 @@ describe('environmentRepositoriesSchema', () => {
     ]);
   });
 
+  it('rejects a GitLab duplicate whose clone URL differs only by case', () => {
+    const gitlab = (repoFullName: string, gitlabCloneUrl: string) => ({
+      platform: 'gitlab' as const,
+      repoFullName,
+      gitlabCloneUrl,
+    });
+    expect(
+      errorMessages([
+        gitlab('group/project', 'https://gitlab.com/Group/Project.git'),
+        gitlab('group/renamed', 'https://gitlab.com/group/project.git'),
+      ])
+    ).toEqual(['Repository group/renamed is listed more than once']);
+  });
+
   it('rejects a Bitbucket duplicate with a different name and names the second', () => {
     const bitbucket = (repoFullName: string) => ({
       platform: 'bitbucket' as const,

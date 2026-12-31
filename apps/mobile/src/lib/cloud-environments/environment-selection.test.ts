@@ -88,6 +88,28 @@ describe('environmentChoiceKey', () => {
     expect(new Set([personal, organization, gitlab]).size).toBe(3);
     expect(personal).toContain('acme/widgets');
   });
+
+  it('keeps the stored key format while normalizing names and Bitbucket UUIDs', () => {
+    expect(
+      environmentChoiceKey(undefined, {
+        ...repository,
+        fullName: '  Acme/Widgets  ',
+      })
+    ).toBe('personal|github|acme/widgets');
+    const workspaceUuid = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA';
+    const repositoryUuid = 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB';
+    expect(
+      environmentChoiceKey('org-1', {
+        platform: 'bitbucket',
+        fullName: 'Team/Old-Name',
+        isPrivate: true,
+        workspaceUuid: `  ${workspaceUuid}  `,
+        repositoryUuid: `  ${repositoryUuid}  `,
+      })
+    ).toBe(
+      'org-1|bitbucket|aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    );
+  });
 });
 
 describe('chosenEnvironmentId', () => {

@@ -1,5 +1,4 @@
-import { canonicalRepoFullName } from '@kilocode/cloud-agent-profile';
-import { gitUrlHost } from '@kilocode/app-shared/git-url-project';
+import { gitUrlHost, repositoryIdentityKey } from '@kilocode/app-shared/git-url-project';
 import { parseGitLabCloneUrl } from '@kilocode/worker-utils/gitlab-url';
 import type {
   EnvironmentIdentityResponse,
@@ -14,9 +13,17 @@ export function repositoryName(repository: EnvironmentRepository): string {
 
 /** Identity of a repository as the server compares it: the UUID pair for Bitbucket, else the path. */
 export function repositoryKey(repository: EnvironmentRepository): string {
-  return repository.platform === 'bitbucket'
-    ? `bitbucket:${repository.workspaceUuid.toLowerCase()}:${repository.repositoryUuid.toLowerCase()}`
-    : `${repository.platform}:${canonicalRepoFullName(repositoryName(repository))}`;
+  if (repository.platform === 'bitbucket') {
+    return repositoryIdentityKey({
+      platform: 'bitbucket',
+      workspaceUuid: repository.workspaceUuid,
+      repositoryUuid: repository.repositoryUuid,
+    });
+  }
+  return repositoryIdentityKey({
+    platform: repository.platform,
+    fullName: repositoryName(repository),
+  });
 }
 
 function gitlabSaaSInstance(hostname: string): boolean {

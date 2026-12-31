@@ -16,6 +16,7 @@
  * applying the same profile twice.
  */
 
+import { normalizeRepositoryName } from '@kilocode/app-shared/git-url-project';
 import type { RepositoryPlatform } from './types';
 
 export {
@@ -41,7 +42,7 @@ export function appliesRepoBindings(
 
 /** Canonical form used to compare repository full names across stored and live values. */
 export function canonicalRepoFullName(repoFullName: string): string {
-  return repoFullName.trim().toLowerCase();
+  return normalizeRepositoryName(repoFullName);
 }
 
 /** Only GitHub and GitLab repositories can have profile bindings. */

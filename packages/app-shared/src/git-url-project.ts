@@ -31,6 +31,35 @@ export function stripGitSuffix(value: string): string {
   return value.toLowerCase().endsWith('.git') ? value.slice(0, -4) : value;
 }
 
+/** Canonical comparison form for a GitHub or GitLab repository name. */
+export function normalizeRepositoryName(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+/** Canonical comparison form for a Bitbucket UUID. */
+export function normalizeRepositoryUuid(uuid: string): string {
+  return uuid.trim().toLowerCase();
+}
+
+/**
+ * Canonical identity key for a repository across provider surfaces. The
+ * platform is part of the key, GitHub/GitLab names are trimmed and lowercased,
+ * and Bitbucket uses its trimmed/lowercased UUID pair independent of the
+ * display name.
+ */
+export function repositoryIdentityKey(
+  repository:
+    | { platform: 'github' | 'gitlab'; fullName: string }
+    | { platform: 'bitbucket'; workspaceUuid: string; repositoryUuid: string }
+): string {
+  if (repository.platform === 'bitbucket') {
+    const workspaceUuid = normalizeRepositoryUuid(repository.workspaceUuid);
+    const repositoryUuid = normalizeRepositoryUuid(repository.repositoryUuid);
+    return `bitbucket:${workspaceUuid}:${repositoryUuid}`;
+  }
+  return `${repository.platform}:${normalizeRepositoryName(repository.fullName)}`;
+}
+
 function decodeSegment(segment: string): string {
   try {
     return decodeURIComponent(segment);

@@ -2650,8 +2650,10 @@ export const createBrowserRuntime = ({
       return { disposed: true, sequence: undefined, tabId, url: '' };
     }
 
-    if (lookupFailed) {
-      return { sequence: undefined, tabId, url: watch.latestUrl ?? '' };
+    // An update-triggered read that failed left the snapshot stale; leave the sequence undefined so the
+    // registration re-reads the page instead of adopting the pre-update URL as current.
+    if (lookupFailed || watch.latestSequence !== sequence) {
+      return { sequence: undefined, tabId, url: watch.latestUrl ?? url };
     }
 
     return { sequence, tabId, url };

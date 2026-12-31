@@ -13523,6 +13523,114 @@ describe('guard-optimization', () => {
     });
   });
 
+  it('retries the page read when an update-triggered lookup fails during the guard snapshot', async () => {
+    const downloads = createFakeDownloads();
+    const { hold } = holdFor(downloads);
+    const oldPage = `${MAIN_ORIGIN}/old`;
+    const freshPage = `${MAIN_ORIGIN}/fresh`;
+    const dashboard = `${MAIN_ORIGIN}/dashboard`;
+    const snapshot = Promise.withResolvers<BrowserTabInfo>();
+    const snapshotRequested = Promise.withResolvers<void>();
+    const registrations: string[] = [];
+    const wrappedHold: DownloadHold = {
+      ...hold,
+      tab: input => {
+        if ('tabId' in input) {
+          registrations.push(input.page);
+        }
+
+        hold.tab(input);
+      },
+    };
+    let holdTabLookup = false;
+    let lookups = 0;
+    const listeners = new Set<
+      Parameters<NonNullable<BrowserTabsApi['onUpdated']>['addListener']>[0]
+    >();
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => {
+        if (tabId !== TAB_ID) {
+          return { id: tabId, title: '', url: '' };
+        }
+
+        if (holdTabLookup) {
+          lookups += 1;
+
+          if (lookups === 2) {
+            snapshotRequested.resolve();
+
+            return snapshot.promise;
+          }
+
+          if (lookups === 3) {
+            return Promise.reject(new Error('update lookup failed'));
+          }
+
+          if (lookups >= 4) {
+            return { id: TAB_ID, title: 'Example', url: freshPage };
+          }
+        }
+
+        return { id: TAB_ID, title: 'Example', url: dashboard };
+      },
+      onUpdated: {
+        addListener: listener => {
+          listeners.add(listener);
+        },
+        removeListener: () => {
+          listeners.clear();
+        },
+      },
+      query: async () => [{ active: true, id: TAB_ID, title: 'Example', url: dashboard }],
+    };
+    const { cdp, runtime } = await createHarness({
+      downloadHold: wrappedHold,
+      downloadsApi: downloads.api,
+      tabsApi,
+    });
+
+    // Warm the tab's debugger session so its attach lookup is not the deferred snapshot.
+    await runtime.runTool({
+      agent: { authorized: [readGrant] },
+      arguments: {},
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_snapshot',
+    });
+    holdTabLookup = true;
+    cdp.setHandlers({ 'Input.dispatchMouseEvent': () => ({}) });
+    const clicked = runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+
+    await snapshotRequested.promise;
+    for (const listener of listeners) {
+      listener(TAB_ID, { status: 'complete' }, { url: 'about:blank' });
+    }
+    await flushMicrotasks();
+    snapshot.resolve({ id: TAB_ID, title: 'Example', url: oldPage });
+    await expect(clicked).resolves.toMatchObject({ kind: 'result', result: { ok: true } });
+    await fastWaitFor(() => {
+      expect(registrations.at(-1)).toBe(freshPage);
+    });
+
+    hold.handle(
+      {
+        id: 123,
+        referrer: freshPage,
+        url: `${MAIN_ORIGIN}/fresh-report.txt`,
+      },
+      () => {}
+    );
+    await fastWaitFor(() => {
+      expect(downloads.cancelled).toStrictEqual([123]);
+    });
+  });
+
   it('does not resurrect the page watch or hold registration for a tab disposed during the snapshot', async () => {
     const downloads = createFakeDownloads();
     const { hold } = holdFor(downloads);

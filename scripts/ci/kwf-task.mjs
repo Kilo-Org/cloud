@@ -1433,16 +1433,24 @@ export function parseFailureAnnotations(output, cwd = process.cwd(), repoRoot = 
       add(match[1], Number(match[2]), Number(match[3]), match[4] ?? 'error', match[5]);
       continue;
     }
-    match = /^\s*([x!])\s+(\S.*)$/.exec(line);
+    match = /^\s*(×|✗|✖)\s+(.+)$/.exec(line);
+    if (match) {
+      const target = /([A-Za-z0-9_.@()[\]/-]+\.(?:ts|tsx|js|jsx|mjs|cjs)):(\d+):(\d+)/.exec(line);
+      if (target) {
+        add(target[1], Number(target[2]), Number(target[3]), 'error', match[2]);
+        continue;
+      }
+    }
+    match = /^\s*([x×!⚠])\s+(\S.*)$/.exec(line);
     if (match) {
       oxlintDiagnostic = {
-        level: match[1] === '!' ? 'warning' : 'error',
+        level: match[1] === '!' || match[1] === '⚠' ? 'warning' : 'error',
         message: match[2],
       };
       continue;
     }
     if (oxlintDiagnostic) {
-      const location = /^\s*,-\[(.+):(\d+):(\d+)\]$/.exec(line);
+      const location = /^\s*(?:,-|╭─)\[(.+):(\d+):(\d+)\]$/.exec(line);
       if (location) {
         add(
           location[1],
@@ -1473,11 +1481,6 @@ export function parseFailureAnnotations(output, cwd = process.cwd(), repoRoot = 
       const path = match[1].split(/\s+/)[0];
       add(path, 1, 1, 'error', 'test suite failed');
       continue;
-    }
-    match = /^\s*(×|✗|✖)\s+(.+)$/.exec(line);
-    if (match) {
-      const target = /([A-Za-z0-9_.@()[\]/-]+\.(?:ts|tsx|js|jsx|mjs|cjs)):(\d+):(\d+)/.exec(line);
-      if (target) add(target[1], Number(target[2]), Number(target[3]), 'error', match[2]);
     }
   }
   return annotations.slice(0, MAX_ANNOTATIONS);

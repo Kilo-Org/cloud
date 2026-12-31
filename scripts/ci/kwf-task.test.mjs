@@ -732,6 +732,7 @@ function writeFakeMobileOxlint(workDir, options = {}) {
     failDiscoveryAfterFiles = false,
     emptyDiscovery = false,
     failFile = null,
+    killFile = null,
     barrier = 0,
   } = options;
   const binPath = join(workDir, 'node_modules', '.bin', 'oxlint');
@@ -744,6 +745,7 @@ const path = require('node:path');
 const args = process.argv.slice(2);
 const files = ${JSON.stringify(files)};
 const failFile = ${JSON.stringify(failFile)};
+const killFile = ${JSON.stringify(killFile)};
 const logPath = ${JSON.stringify(logPath)};
 const markerDir = ${JSON.stringify(markerDir)};
 const barrier = ${JSON.stringify(barrier)};
@@ -789,6 +791,9 @@ while (!concurrent && Date.now() < deadline) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
 }
 record({ kind: 'chunk', config, threads, files: lintFiles, concurrent, pid: process.pid });
+if (killFile !== null && lintFiles.includes(killFile)) {
+  process.kill(process.pid, 'SIGKILL');
+}
 const failed = failFile !== null && lintFiles.includes(failFile);
 const target = lintFiles[0];
 if (target) {
@@ -841,6 +846,33 @@ test('parseFailureAnnotations parses oxlint default diagnostics', () => {
     ]
   );
   assert.match(annotations[0].message, /no-undef/);
+  assert.match(annotations[2].message, /Unexpected token/);
+});
+
+test('parseFailureAnnotations parses CI=true Unicode oxlint diagnostics', () => {
+  const output = [
+    "  \u001b[38;2;225;80;80;1m×\u001b[0m eslint(no-unused-vars): Variable 'unused' is declared but never used.",
+    '   ╭─[\u001b[38;2;92;157;255;1mapps/mobile/src/foo.ts\u001b[0m:12:5]',
+    "  ⚠ eslint(no-unused-vars): Variable 'unused' is declared but never used.",
+    '   ╭─[apps/mobile/src/warn.ts:3:9]',
+    '  × Unexpected token',
+    '   ╭─[apps/mobile/src/syntax.ts:5:1]',
+  ].join('\n');
+  const annotations = parseFailureAnnotations(output, '/workspace/repo');
+  assert.deepEqual(
+    annotations.map(annotation => ({
+      path: annotation.path,
+      line: annotation.line,
+      column: annotation.column,
+      level: annotation.level,
+    })),
+    [
+      { path: 'apps/mobile/src/foo.ts', line: 12, column: 5, level: 'error' },
+      { path: 'apps/mobile/src/warn.ts', line: 3, column: 9, level: 'warning' },
+      { path: 'apps/mobile/src/syntax.ts', line: 5, column: 1, level: 'error' },
+    ]
+  );
+  assert.match(annotations[0].message, /no-unused-vars/);
   assert.match(annotations[2].message, /Unexpected token/);
 });
 
@@ -1049,6 +1081,36 @@ test('mobile lint parallel oxlint fails when discovery lists files and exits non
   assert.ok(captured.includes('oxlint file discovery failed'));
   assert.ok(captured.includes('discovery failed after listing'));
   assert.equal(fake.readLog().filter(entry => entry.kind === 'chunk').length, 0);
+});
+
+test('mobile lint parallel oxlint reports signal when a chunk is killed', async () => {
+  const workDir = join(rootDir, 'oxlint-parallel-signal');
+  mkdirSync(workDir, { recursive: true });
+  const files = [
+    'apps/mobile/src/a.ts',
+    'apps/mobile/src/b.ts',
+    'apps/mobile/src/c.ts',
+    'apps/mobile/src/d.ts',
+  ];
+  const killFile = 'apps/mobile/src/c.ts';
+  writeFakeMobileOxlint(workDir, { files, killFile });
+  let captured = '';
+  const result = await runOxlintParallel({
+    cwd: workDir,
+    configPath: 'apps/mobile/.oxlintrc.json',
+    targets: ['apps/mobile/src'],
+    cpus: 8,
+    writeOut: text => {
+      captured += text;
+    },
+  });
+  assert.equal(result.status, 1);
+  assert.equal(result.exitCode, 1);
+  const killed = result.chunks.find(chunk => chunk.files.includes(killFile));
+  assert.ok(killed);
+  assert.equal(killed.signal, 'SIGKILL');
+  assert.match(captured, /::error::oxlint chunk \d+ failed: signal SIGKILL\n/);
+  assert.ok(!captured.includes('failed: exit code 1'));
 });
 
 test('parseFailureAnnotations resolves frame paths against repoRoot', () => {

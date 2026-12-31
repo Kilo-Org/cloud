@@ -156,7 +156,7 @@ export async function runOxlintParallel({
       chunks.map(async (chunkFiles, index) => {
         const logPath = join(tempDir, `lint-${index}.log`);
         if (chunkFiles.length === 0) {
-          return { index, files: chunkFiles, code: 0, logPath, spawned: false };
+          return { index, files: chunkFiles, code: 0, signal: null, logPath, spawned: false };
         }
         const result = await runOxlintToFiles(
           oxlintPath,
@@ -169,6 +169,7 @@ export async function runOxlintParallel({
           index,
           files: chunkFiles,
           code: result.code,
+          signal: result.signal ?? null,
           error: result.error,
           logPath,
           spawned: true,
@@ -177,14 +178,22 @@ export async function runOxlintParallel({
     );
     let status = 0;
     for (const run of runs) {
-      if (run.code !== 0) status = 1;
-      if (run.spawned && fileSize(run.logPath) > 0) {
+      if (run.code !== 0 || run.signal) status = 1;
+      const hasLog = run.spawned && fileSize(run.logPath) > 0;
+      if (hasLog) {
         writeOut(`::group::oxlint chunk ${run.index}\n`);
         const last = streamFileTo(run.logPath, writeOut);
         if (last !== '' && last !== '\n') writeOut('\n');
         writeOut('::endgroup::\n');
-      } else if (run.code !== 0) {
-        const reason = run.error ? run.error : run.code ? `exit code ${run.code}` : 'terminated';
+      }
+      if (run.signal || (run.code !== 0 && !hasLog)) {
+        const reason = run.error
+          ? run.error
+          : run.signal
+            ? `signal ${run.signal}`
+            : run.code
+              ? `exit code ${run.code}`
+              : 'terminated';
         writeOut(`::error::oxlint chunk ${run.index} failed: ${reason}\n`);
       }
     }
@@ -194,10 +203,11 @@ export async function runOxlintParallel({
       procs,
       threads,
       files,
-      chunks: runs.map(({ index, files: chunkFiles, code, error, spawned }) => ({
+      chunks: runs.map(({ index, files: chunkFiles, code, signal, error, spawned }) => ({
         index,
         files: chunkFiles,
         code,
+        signal,
         error,
         spawned,
       })),

@@ -257,7 +257,7 @@ describe('PatchToolCardBody — fallback routing', () => {
     expect(errorInputs).toHaveLength(1);
   });
 
-  it('lists one row for a moved file named by marker summary paths', () => {
+  it('renders one row per marker summary path including repeated paths', () => {
     const part = makePatchPart({
       patchText: '*** Begin Patch\n*** Update File: src/a.ts\n*** Move to: src/b.ts\n@@\n+partial',
     });
@@ -268,14 +268,14 @@ describe('PatchToolCardBody — fallback routing', () => {
         omitted: ['input.patchText'],
         omittedCount: 1,
         omittedBytes: 4096,
-        summary: { paths: ['src/a.ts', 'src/b.ts'] },
+        summary: { paths: ['src/a.ts', 'src/a.ts'] },
       },
       enumerable: true,
     });
     // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
     const root = PatchToolCardBody({ part }) as unknown as React.ReactElement;
     const texts = findByType(root, 'Text').map(el => (el.props as { children?: unknown }).children);
-    expect(texts).toContain('src/a.ts');
+    expect(texts.filter(child => child === 'src/a.ts')).toHaveLength(2);
     expect(texts).not.toContain('src/b.ts');
   });
 

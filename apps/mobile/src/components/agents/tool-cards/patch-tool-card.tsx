@@ -7,8 +7,6 @@ import { useTranslation } from 'react-i18next';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 
 import { Text } from '@/components/ui/text';
-import { markerPatchFilePaths } from '../tool-patch-marker-paths';
-import { toolInputFields } from '../tool-input-fields';
 import { GenericToolCardBody } from './generic-tool-card';
 import { ToolCardRow } from './tool-card-row';
 import { ToolErrorText } from './tool-error-text';
@@ -33,20 +31,8 @@ const PATCH_FALLBACK_CHARACTER_CAP = 100_000;
  * here, the generic fallback leaves it to `GenericToolCardBody`.
  */
 export function PatchToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
-  const isPatchTool = part.tool === 'patch' || part.tool === 'apply_patch';
-  const input = part.state.input;
-  const patchText = useMemo(
-    () => {
-      if (!isPatchTool) {
-        return '';
-      }
-      return toolInputFields(part).patchText ?? '';
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- toolInputFields reads only the part input tracked here
-    [isPatchTool, input]
-  );
   const marker = useMemo(() => readToolDetailMarker(part), [part]);
-  const markerPaths = markerPatchFilePaths(part, patchText) ?? [];
+  const markerPaths = marker?.summary?.paths ?? [];
   const inputTruncated =
     marker?.omitted.some(path => path === 'input' || path.startsWith('input.')) ?? false;
   if (markerPaths.length > 0) {

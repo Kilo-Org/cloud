@@ -17,6 +17,7 @@ import { WebFetchToolCard } from './WebFetchToolCard';
 import { ToolErrorCard } from './ToolErrorCard';
 import { getToolArguments, getToolInputPath } from './toolCardUtils';
 import { readApplyPatchInputPaths } from './toolDiffUtils';
+import { isApplyPatchToolName } from '@kilocode/session-ingest-contracts';
 import { cloudAgentFileLabel } from '@kilocode/app-shared/cloud-agent';
 import { ToolMarkdown } from './ToolOutput';
 import { shouldRenderToolPart } from './message-presentation';
@@ -127,7 +128,7 @@ function ToolPartCard({ part }: { part: Extract<Part, { type: 'tool' }> }) {
         toolName={part.tool}
         error={part.state.error}
         context={
-          part.tool === 'apply_patch'
+          isApplyPatchToolName(part.tool)
             ? readApplyPatchInputPaths(part.state.input?.patchText)
                 .map(cloudAgentFileLabel)
                 .join(', ')

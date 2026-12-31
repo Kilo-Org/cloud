@@ -107,7 +107,7 @@ describe('file tool metadata', () => {
 });
 
 describe('apply patch input paths', () => {
-  it('extracts first-seen trimmed paths from apply-patch file headers only', () => {
+  it('extracts trimmed display paths from apply-patch file headers in order', () => {
     const patchText = [
       '*** Begin Patch',
       '*** Update File:  src/a.ts  ',
@@ -118,7 +118,7 @@ describe('apply patch input paths', () => {
       '+*** Add File: not-a-header.ts',
       '*** End Patch',
     ].join('\r\n');
-    expect(readApplyPatchInputPaths(patchText)).toEqual(['src/a.ts', 'src/b.ts', 'src/deleted.ts']);
+    expect(readApplyPatchInputPaths(patchText)).toEqual(['src/a.ts', 'src/deleted.ts', 'src/a.ts']);
   });
 
   it('returns no paths for non-string input', () => {

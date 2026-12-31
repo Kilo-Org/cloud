@@ -10,7 +10,6 @@ import { toolInputFields } from './tool-input-fields';
 import { TOOL_LABEL_KEYS } from './tool-label-keys';
 import { countResultRows } from './tool-list-model';
 import { toolPartInput } from './tool-part-input';
-import { markerPatchFilePaths } from './tool-patch-marker-paths';
 import { listPatchFilePaths } from './tool-patch-model';
 import { suggestionToolMetadataSchema } from './suggestion-card-state';
 import {
@@ -193,7 +192,7 @@ export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolea
       const patchText = fields.patchText ?? '';
       // A preview keeps every patched path in the marker summary even when a
       // large patchText is shortened before its closing envelope line.
-      const markerPaths = markerPatchFilePaths(part);
+      const markerPaths = readToolDetailMarker(part)?.summary?.paths;
       const files = markerPaths ?? (patchText ? listPatchFilePaths(patchText) : []);
       let subtitle = i18n.t(TOOL_LABEL_KEYS.patch);
       if (files.length === 1) {

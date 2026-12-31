@@ -290,14 +290,23 @@ describe('getToolDisplay mapping', () => {
     expect(getDisplay(part)).toEqual({ title: 'patch', subtitle: '2 files' });
   });
 
-  it('does not count a moved file destination from the marker summary as a second file', () => {
+  it('labels a moved file from the marker summary without counting the destination', () => {
     const patchText =
       '*** Begin Patch\n*** Update File: src/a.ts\n*** Move to: src/b.ts\n@@\n+partial';
     const part = makeToolPart('apply_patch', completed({ patchText }), {
       ...previewMarker(['input.patchText']),
-      summary: { paths: ['src/a.ts', 'src/b.ts'] },
+      summary: { paths: ['src/a.ts'] },
     });
     expect(getDisplay(part)).toEqual({ title: 'patch', subtitle: 'a.ts' });
+  });
+
+  it('keeps repeated marker summary paths for the same file', () => {
+    const patchText = '*** Begin Patch\n*** Update File: src/a.ts\n@@\n+partial';
+    const part = makeToolPart('apply_patch', completed({ patchText }), {
+      ...previewMarker(['input.patchText']),
+      summary: { paths: ['src/a.ts', 'src/a.ts'] },
+    });
+    expect(getDisplay(part)).toEqual({ title: 'patch', subtitle: '2 files' });
   });
 
   it('maps websearch, codesearch, and webfetch from query or url', () => {

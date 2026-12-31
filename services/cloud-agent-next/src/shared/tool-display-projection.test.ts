@@ -216,6 +216,24 @@ describe('projectToolPartForDisplay', () => {
     expect(markerOf(projected)?.summary).toEqual({ paths: ['src/a.ts', 'src/b.ts', 'src/c.ts'] });
   });
 
+  it('uses display paths and recognizes the patch alias in summaries', () => {
+    const body = '+'.repeat(TOOL_FIELD_PREVIEW_BYTES);
+    const patchText = [
+      '*** Begin Patch',
+      '*** Update File: src/a.ts',
+      '*** Move to: src/b.ts',
+      body,
+      '*** Add File: src/a.ts',
+      body,
+      '*** End Patch',
+    ].join('\n');
+    const projected = projectToolPartForDisplay(
+      toolPart({ tool: 'patch', toolInput: { patchText }, output: 'Done' }),
+      3
+    );
+    expect(markerOf(projected)?.summary).toEqual({ paths: ['src/a.ts', 'src/a.ts'] });
+  });
+
   it('skips overlong apply_patch paths without consuming the summary limit', () => {
     const overlong = `src/${'x'.repeat(512)}.ts`;
     const headers = [

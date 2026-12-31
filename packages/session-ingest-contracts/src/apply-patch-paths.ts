@@ -9,6 +9,13 @@ export type ReadApplyPatchPathsOptions = {
   includeMoveTo?: boolean;
   unique?: boolean;
 };
+export type ReadApplyPatchDisplayPathsOptions = Pick<
+  ReadApplyPatchPathsOptions,
+  'limit' | 'maxPathLength'
+>;
+export function isApplyPatchToolName(tool: unknown): tool is 'apply_patch' | 'patch' {
+  return tool === 'apply_patch' || tool === 'patch';
+}
 export function readApplyPatchEnvelopeMarker(line: string): 'begin' | 'end' | null {
   const marker = line.trim();
   return marker === '*** Begin Patch' ? 'begin' : marker === '*** End Patch' ? 'end' : null;
@@ -70,7 +77,18 @@ export function readApplyPatchPaths(
       if (marker === 'end') return paths;
       const headerPath = readApplyPatchFileHeader(line)?.path;
       const path = headerPath ?? (includeMoveTo ? readApplyPatchMoveHeader(line) : null);
-      if (path && paths.length < limit) record(path);
+      if (path && record(path)) return paths;
     }
   }
+}
+export function readApplyPatchDisplayPaths(
+  patchText: string,
+  options: ReadApplyPatchDisplayPathsOptions = {}
+): string[] {
+  return readApplyPatchPaths(patchText, {
+    ...options,
+    requireEnvelope: true,
+    includeMoveTo: false,
+    unique: false,
+  });
 }

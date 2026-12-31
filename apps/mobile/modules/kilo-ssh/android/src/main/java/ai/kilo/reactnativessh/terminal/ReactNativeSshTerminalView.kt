@@ -306,6 +306,10 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
         TRANSCRIPT_ROWS,
         theme.defaultColors(),
       )
+      // Drop the previous emulator reference before attaching the replacement:
+      // if attachSession cannot create the emulator yet (for example while the
+      // view has zero size), the old transcript must still be collectable.
+      themedEmulator = null
       terminal.attachSession(session)
       appliedColumns = 0
       appliedRows = 0

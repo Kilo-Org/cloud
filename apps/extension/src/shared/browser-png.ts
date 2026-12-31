@@ -28,17 +28,19 @@ const BYTE_MASK = 255;
 const CRC_POLYNOMIAL = 3_988_292_384;
 const CRC_ALL_ONES = 4_294_967_295;
 
+/**
+ * Synchronous work is bounded by these slice sizes, with explicit event-loop
+ * yields between slices so a large screenshot does not monopolize a worker.
+ */
+const COPY_SLICE_BYTES = 256 * 1024;
+const BASE64_ENCODE_SLICE_BYTES = 3 * 128 * 1024;
+const BASE64_DECODE_SLICE_CHARS = 4 * 96 * 1024;
+const BINARY_STRING_CHUNK_BYTES = 8 * 1024;
+const BASE64_WHITESPACE_PATTERN = /[ \t\n\f\r]+/g;
+const IDAT_TYPE_BYTES = new Uint8Array([73, 68, 65, 84]);
+
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const BASE64_PAD = 61;
-const BASE64_ENCODE_TABLE = (() => {
-  const table = new Uint8Array(BASE64_ALPHABET.length);
-
-  for (let index = 0; index < BASE64_ALPHABET.length; index += 1) {
-    table[index] = BASE64_ALPHABET.codePointAt(index) ?? 0;
-  }
-
-  return table;
-})();
 const BASE64_DECODE_TABLE = (() => {
   const table = new Int16Array(128).fill(-1);
 
@@ -48,7 +50,6 @@ const BASE64_DECODE_TABLE = (() => {
 
   return table;
 })();
-const TEXT_DECODER = new TextDecoder();
 
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -66,14 +67,45 @@ const CRC_TABLE = (() => {
   return table;
 })();
 
-const crc32 = (bytes: Uint8Array): number => {
-  let crc = CRC_ALL_ONES;
+/** Updates a running CRC-32 register over more bytes, so callers never re-read an assembled buffer. */
+const updateCrc32 = (crc: number, bytes: Uint8Array): number => {
+  let state = crc;
 
-  for (const byte of bytes) {
-    crc = (CRC_TABLE[(crc ^ byte) & BYTE_MASK] ?? 0) ^ (crc >>> 8);
+  for (let index = 0; index < bytes.length; index += 1) {
+    const byte = bytes[index] ?? 0;
+
+    state = (CRC_TABLE[(state ^ byte) & BYTE_MASK] ?? 0) ^ (state >>> 8);
   }
 
-  return (crc ^ CRC_ALL_ONES) >>> 0;
+  return state;
+};
+
+interface EventLoopHost {
+  setImmediate?: (callback: () => void) => void;
+  scheduler?: { yield?: () => Promise<unknown> };
+}
+
+const EVENT_LOOP_HOST: EventLoopHost = globalThis;
+
+/** Yields a macrotask between bounded work slices, preferring browser scheduler.yield. */
+const yieldToEventLoop = (): Promise<void> => {
+  const scheduler = EVENT_LOOP_HOST.scheduler;
+
+  if (scheduler?.yield !== undefined) {
+    return scheduler.yield().then(() => undefined);
+  }
+
+  const immediate = EVENT_LOOP_HOST.setImmediate;
+
+  if (immediate !== undefined) {
+    return new Promise(resolve => {
+      immediate(resolve);
+    });
+  }
+
+  return new Promise(resolve => {
+    setTimeout(resolve, 0);
+  });
 };
 
 /** Inflates and re-deflates IDAT payload views in one pass, without materializing scanlines. */
@@ -224,17 +256,56 @@ export const recompressPng = async (
     const dataEnd = dataStart + dataLength;
     let offset = dataStart;
 
-    recompressed.set(image.before, 0);
-    view.setUint32(beforeLength, dataLength);
-    recompressed.set([73, 68, 65, 84], beforeLength + 4);
+    for (let start = 0; start < image.before.length; start += COPY_SLICE_BYTES) {
+      const end = Math.min(start + COPY_SLICE_BYTES, image.before.length);
 
-    for (const part of parts) {
-      recompressed.set(part, offset);
-      offset += part.length;
+      recompressed.set(image.before.subarray(start, end), start);
+
+      if (end < image.before.length) {
+        // eslint-disable-next-line no-await-in-loop -- yields between bounded copy slices.
+        await yieldToEventLoop();
+      }
     }
 
-    view.setUint32(dataEnd, crc32(recompressed.subarray(beforeLength + 4, dataEnd)));
-    recompressed.set(image.after, dataEnd + 4);
+    view.setUint32(beforeLength, dataLength);
+    recompressed.set(IDAT_TYPE_BYTES, beforeLength + 4);
+
+    let crc = updateCrc32(CRC_ALL_ONES, IDAT_TYPE_BYTES);
+    let sliceBytes = 0;
+
+    for (const part of parts) {
+      let start = 0;
+
+      while (start < part.length) {
+        const take = Math.min(COPY_SLICE_BYTES - sliceBytes, part.length - start);
+        const slice = part.subarray(start, start + take);
+
+        recompressed.set(slice, offset);
+        crc = updateCrc32(crc, slice);
+        offset = offset + take;
+        sliceBytes = sliceBytes + take;
+        start = start + take;
+
+        if (sliceBytes >= COPY_SLICE_BYTES && offset < dataEnd) {
+          sliceBytes = 0;
+          // eslint-disable-next-line no-await-in-loop -- yields between bounded copy and CRC slices.
+          await yieldToEventLoop();
+        }
+      }
+    }
+
+    view.setUint32(dataEnd, (crc ^ CRC_ALL_ONES) >>> 0);
+
+    for (let start = 0; start < image.after.length; start += COPY_SLICE_BYTES) {
+      const end = Math.min(start + COPY_SLICE_BYTES, image.after.length);
+
+      recompressed.set(image.after.subarray(start, end), dataEnd + 4 + start);
+
+      if (end < image.after.length) {
+        // eslint-disable-next-line no-await-in-loop -- yields between bounded copy slices.
+        await yieldToEventLoop();
+      }
+    }
 
     return recompressed;
   } catch {
@@ -243,52 +314,101 @@ export const recompressPng = async (
   }
 };
 
-const encodeBase64 = (bytes: Uint8Array): string => {
-  const encoded = new Uint8Array(Math.ceil(bytes.length / 3) * 4);
-  let output = 0;
-  let index = 0;
+/** Converts a bounded byte slice to a latin1 string for native btoa without an intermediate encoded buffer. */
+const bytesToBinaryString = (bytes: Uint8Array): string => {
+  const pieces: string[] = [];
+  const codes = Array.from({ length: BINARY_STRING_CHUNK_BYTES }, () => 0);
 
-  for (; index + 2 < bytes.length; index += 3) {
-    const triple =
-      ((bytes[index] ?? 0) << 16) | ((bytes[index + 1] ?? 0) << 8) | (bytes[index + 2] ?? 0);
+  for (let start = 0; start < bytes.length; start += BINARY_STRING_CHUNK_BYTES) {
+    const length = Math.min(BINARY_STRING_CHUNK_BYTES, bytes.length - start);
 
-    encoded[output] = BASE64_ENCODE_TABLE[(triple >>> 18) & 63] ?? 0;
-    encoded[output + 1] = BASE64_ENCODE_TABLE[(triple >>> 12) & 63] ?? 0;
-    encoded[output + 2] = BASE64_ENCODE_TABLE[(triple >>> 6) & 63] ?? 0;
-    encoded[output + 3] = BASE64_ENCODE_TABLE[triple & 63] ?? 0;
-    output += 4;
+    for (let index = 0; index < length; index += 1) {
+      codes[index] = bytes[start + index] ?? 0;
+    }
+
+    const chunkCodes = length === BINARY_STRING_CHUNK_BYTES ? codes : codes.slice(0, length);
+
+    pieces.push(String.fromCharCode(...chunkCodes));
   }
 
-  const remaining = bytes.length - index;
-
-  if (remaining === 1) {
-    const triple = (bytes[index] ?? 0) << 16;
-
-    encoded[output] = BASE64_ENCODE_TABLE[(triple >>> 18) & 63] ?? 0;
-    encoded[output + 1] = BASE64_ENCODE_TABLE[(triple >>> 12) & 63] ?? 0;
-    encoded[output + 2] = BASE64_PAD;
-    encoded[output + 3] = BASE64_PAD;
-  } else if (remaining === 2) {
-    const triple = ((bytes[index] ?? 0) << 16) | ((bytes[index + 1] ?? 0) << 8);
-
-    encoded[output] = BASE64_ENCODE_TABLE[(triple >>> 18) & 63] ?? 0;
-    encoded[output + 1] = BASE64_ENCODE_TABLE[(triple >>> 12) & 63] ?? 0;
-    encoded[output + 2] = BASE64_ENCODE_TABLE[(triple >>> 6) & 63] ?? 0;
-    encoded[output + 3] = BASE64_PAD;
-  }
-
-  return TEXT_DECODER.decode(encoded);
+  return pieces.join('');
 };
 
-const decodeBase64 = (base64: string): Uint8Array<ArrayBuffer> => {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
+const encodeBase64 = async (bytes: Uint8Array): Promise<string> => {
+  const pieces: string[] = [];
 
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.codePointAt(index) ?? 0;
+  for (let start = 0; start < bytes.length; start += BASE64_ENCODE_SLICE_BYTES) {
+    const end = Math.min(start + BASE64_ENCODE_SLICE_BYTES, bytes.length);
+
+    pieces.push(btoa(bytesToBinaryString(bytes.subarray(start, end))));
+
+    if (end < bytes.length) {
+      // eslint-disable-next-line no-await-in-loop -- yields between bounded base64 slices.
+      await yieldToEventLoop();
+    }
   }
 
-  return bytes;
+  return pieces.join('');
+};
+
+const decodeBase64 = async (base64: string): Promise<Uint8Array<ArrayBuffer>> => {
+  // Valid base64 never decodes to more bytes than three quarters of its string length.
+  const bytes = new Uint8Array(Math.floor((base64.length * 3) / 4));
+  let output = 0;
+  let charIndex = 0;
+  let pending = '';
+  let paddingDecoded = false;
+
+  const decodeChunk = (chunk: string): void => {
+    const binary = atob(chunk);
+
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[output] = binary.charCodeAt(index);
+      output += 1;
+    }
+
+    if (chunk.includes('=')) {
+      paddingDecoded = true;
+    }
+  };
+
+  while (charIndex < base64.length) {
+    const end = Math.min(charIndex + BASE64_DECODE_SLICE_CHARS, base64.length);
+    const piece = base64.slice(charIndex, end).replace(BASE64_WHITESPACE_PATTERN, '');
+
+    charIndex = end;
+
+    if (piece.length > 0) {
+      if (paddingDecoded) {
+        throw new Error('Invalid base64 padding');
+      }
+
+      pending = pending.length === 0 ? piece : pending + piece;
+    }
+
+    if (pending.length >= BASE64_DECODE_SLICE_CHARS) {
+      const decodeLength = Math.min(Math.floor(pending.length / 4) * 4, BASE64_DECODE_SLICE_CHARS);
+      const chunk = pending.slice(0, decodeLength);
+
+      pending = pending.slice(decodeLength);
+      decodeChunk(chunk);
+    }
+
+    if (charIndex < base64.length) {
+      // eslint-disable-next-line no-await-in-loop -- yields between bounded base64 slices.
+      await yieldToEventLoop();
+    }
+  }
+
+  if (pending.length > 0) {
+    if (paddingDecoded) {
+      throw new Error('Invalid base64 padding');
+    }
+
+    decodeChunk(pending);
+  }
+
+  return bytes.subarray(0, output);
 };
 
 const isBase64Whitespace = (code: number): boolean =>
@@ -442,10 +562,10 @@ export const recompressPngBase64 = async (base64: string): Promise<string> => {
   }
 
   try {
-    const png = decodeBase64(base64);
+    const png = await decodeBase64(base64);
     const recompressed = await recompressPng(png);
 
-    return recompressed === png ? base64 : encodeBase64(recompressed);
+    return recompressed === png ? base64 : await encodeBase64(recompressed);
   } catch {
     // Not base64: there is nothing to re-encode.
     return base64;

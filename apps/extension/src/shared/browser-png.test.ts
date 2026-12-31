@@ -175,6 +175,78 @@ const withAdvertisedSpeedHeader = (png: Uint8Array): Uint8Array<ArrayBuffer> => 
   return new Uint8Array(Buffer.concat(chunks));
 };
 
+const concatBytes = (parts: readonly Uint8Array[]): Uint8Array<ArrayBuffer> =>
+  new Uint8Array(Buffer.concat(parts.map(part => Buffer.from(part))));
+
+/** A valid stored-block zlib stream, so a large raw image stays cheap to build in tests. */
+const storedZlibStream = (data: Uint8Array): Uint8Array => {
+  const parts: Uint8Array[] = [new Uint8Array([0x78, 0x01])];
+  let offset = 0;
+
+  do {
+    const length = Math.min(65_535, data.length - offset);
+    const header = new Uint8Array(5);
+
+    header[0] = offset + length >= data.length ? 1 : 0;
+    header[1] = length & 255;
+    header[2] = length >>> 8;
+
+    const inverse = ~length & 0xffff;
+
+    header[3] = inverse & 255;
+    header[4] = inverse >>> 8;
+    parts.push(header, data.subarray(offset, offset + length));
+    offset += length;
+  } while (offset < data.length);
+
+  let low = 1;
+  let high = 0;
+
+  for (const byte of data) {
+    low = (low + byte) % 65_521;
+    high = (high + low) % 65_521;
+  }
+
+  parts.push(new Uint8Array([high >>> 8, high & 255, low >>> 8, low & 255]));
+
+  return concatBytes(parts);
+};
+
+/** A large speed-compressed PNG whose recompressed IDAT spans several bounded work slices. */
+const largeStoredPng = (): Uint8Array<ArrayBuffer> => {
+  const scanlines = new Uint8Array(800 * 1024);
+  let state = 1;
+
+  for (let index = 0; index < scanlines.length; index += 1) {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+    scanlines[index] = index % 10 < 3 ? 0 : state >>> 24;
+  }
+
+  const header = new Uint8Array(13);
+
+  header[8] = 8;
+  header[9] = 2;
+
+  return concatBytes([
+    new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk('IHDR', header),
+    pngChunk('IDAT', storedZlibStream(scanlines)),
+    pngChunk('IEND', new Uint8Array(0)),
+  ]);
+};
+
+const countEventLoopYields = (): (() => number) => {
+  const originalSetImmediate = globalThis.setImmediate;
+  let yields = 0;
+
+  vi.stubGlobal('setImmediate', (callback: () => void) => {
+    yields += 1;
+    return originalSetImmediate(callback);
+  });
+
+  return () => yields;
+};
+
 const withNonConsecutiveIdat = (png: Uint8Array): Uint8Array<ArrayBuffer> => {
   const bytes = Buffer.from(png);
   const chunks: Buffer[] = [bytes.subarray(0, 8)];
@@ -309,6 +381,23 @@ describe('png re-deflate', () => {
     expectSameImage(recompressed, fast);
   });
 
+  it('yields between bounded IDAT copy and CRC32 slices for large recompressed data', async () => {
+    const png = largeStoredPng();
+    const stopYields = countEventLoopYields();
+
+    try {
+      const recompressed = await recompressPng(png);
+      const yields = stopYields();
+
+      expect(pngCompressionLevelOf(recompressed)).toBe(2);
+      expect(recompressed.length).toBeLessThan(png.length);
+      expectSameImage(recompressed, png);
+      expect(yields).toBeGreaterThanOrEqual(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('streams IDAT views from a non-zero byteOffset input without copying', async () => {
     const fast = writeRgbPng({ idatChunks: 3, level: 0 });
     const ranges = idatRangesOf(fast);
@@ -439,6 +528,43 @@ describe('base64 png re-deflate', () => {
 
     expect(recompressed.length).toBeLessThan(base64.length);
     expectSameImage(bytes, fast);
+  });
+
+  it('yields between bounded base64 conversion and copy slices for large screenshots', async () => {
+    const png = largeStoredPng();
+    const base64 = Buffer.from(png).toString('base64');
+    const originalAtob = globalThis.atob;
+    const originalBtoa = globalThis.btoa;
+    const atobLengths: number[] = [];
+    const btoaLengths: number[] = [];
+    const atobSpy = vi.spyOn(globalThis, 'atob').mockImplementation(input => {
+      atobLengths.push(input.length);
+      return originalAtob(input);
+    });
+    const btoaSpy = vi.spyOn(globalThis, 'btoa').mockImplementation(input => {
+      btoaLengths.push(input.length);
+      return originalBtoa(input);
+    });
+    const stopYields = countEventLoopYields();
+
+    try {
+      const recompressedBase64 = await recompressPngBase64(base64);
+      const yields = stopYields();
+      const bytes = new Uint8Array(Buffer.from(recompressedBase64, 'base64'));
+
+      expect(recompressedBase64.length).toBeLessThan(base64.length);
+      expect(pngCompressionLevelOf(bytes)).toBe(2);
+      expectSameImage(bytes, png);
+      expect(atobLengths.length).toBeGreaterThan(1);
+      expect(btoaLengths.length).toBeGreaterThan(1);
+      expect(Math.max(...atobLengths)).toBeLessThan(base64.length / 2);
+      expect(Math.max(...btoaLengths)).toBeLessThan(base64.length / 2);
+      expect(yields).toBeGreaterThan(0);
+    } finally {
+      atobSpy.mockRestore();
+      btoaSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('encodes re-deflated PNGs like standard base64 for every byte remainder', async () => {

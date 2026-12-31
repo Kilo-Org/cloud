@@ -1,8 +1,8 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { toast } from 'sonner-native';
 
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
@@ -112,7 +112,7 @@ export function useReviewerRepositoriesResync(
       // a list the user can still select from, and only a current refresh
       // reports its failure.
       if (isRepoSelectionEpochCurrent(epoch)) {
-        toast.error(t('common.couldNotRefresh'));
+        announcingToast.error(t('common.couldNotRefresh'));
       }
     } finally {
       inFlight.current = false;

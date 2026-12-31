@@ -12,7 +12,7 @@ export type BackendStoreCreditProductsResponse = RouterOutputs['credits']['getMo
 export type BackendStoreCreditProduct = BackendStoreCreditProductsResponse['products'][number];
 
 /** The recovery inputs both credit-pack purchase owners derive from the catalog. */
-export type StoreCreditRecoveryCatalog = {
+type StoreCreditRecoveryCatalog = {
   appAccountToken: string;
   appleProductIds: string[];
   googleProductIds: string[];

@@ -62,7 +62,9 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 }));
 vi.mock('@/lib/picker-bridge', () => ({}));
 vi.mock('@/lib/route-registry', () => ({
+  modePickerSlot: { get: () => undefined, set: vi.fn() },
   modelPickerSlot: { set: vi.fn() },
+  UNFENCED_ROUTE_KEY: 'unfenced',
 }));
 vi.mock('@/lib/utils', () => ({
   cn: (...parts: unknown[]) => parts.filter(Boolean).join(' '),

@@ -1,6 +1,6 @@
 import { FlashList } from '@shopify/flash-list';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useState } from 'react';
+import { useRef, useSyncExternalStore } from 'react';
 import { ScrollView, View, type ViewStyle } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
@@ -40,9 +40,18 @@ export default function ModePickerScreen() {
   const { routeKey: rawRouteKey } = useLocalSearchParams<{ routeKey?: string }>();
   const routeKey = parseParam(rawRouteKey) ?? UNFENCED_ROUTE_KEY;
   useRouteRegistry(routeKey);
-  // Lazy init reads the slot synchronously on first render — no effect, no
-  // "No options available" flash before a later effect populates state.
-  const [bridge] = useState(() => modePickerSlot.get(routeKey));
+  const slotBridge = useSyncExternalStore(
+    modePickerSlot.subscribe,
+    () => modePickerSlot.get(routeKey),
+    () => modePickerSlot.get(routeKey)
+  );
+  // Keep the last bridge rendered after a pick clears the slot so the sheet
+  // does not flash the expired shell while navigation is still unmounting it.
+  const lastBridgeRef = useRef(slotBridge);
+  if (slotBridge) {
+    lastBridgeRef.current = slotBridge;
+  }
+  const bridge = slotBridge ?? lastBridgeRef.current;
 
   function close() {
     router.back();

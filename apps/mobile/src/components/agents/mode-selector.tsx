@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { Pressable, View } from 'react-native';
 import { type Href, useLocalSearchParams } from 'expo-router';
 import { useTranslation } from 'react-i18next';
@@ -20,8 +21,26 @@ import {
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { parseParam } from '@/lib/route-params';
+import { type ModePickerBridge } from '@/lib/picker-bridge';
 import { modePickerSlot, UNFENCED_ROUTE_KEY } from '@/lib/route-registry';
 import { cn } from '@/lib/utils';
+
+function sameModeOption(left: ModeOption, right: ModeOption | undefined): boolean {
+  return (
+    right !== undefined &&
+    left.value === right.value &&
+    left.label === right.label &&
+    left.description === right.description
+  );
+}
+
+function sameModeOptions(left: ModeOption[], right: ModeOption[]): boolean {
+  return (
+    left === right ||
+    (left.length === right.length &&
+      left.every((option, index) => sameModeOption(option, right[index])))
+  );
+}
 
 export type { AgentMode };
 
@@ -59,17 +78,44 @@ export function ModeSelector({
     ? t(getBuiltinModeLabelKey(selectedValue) ?? '')
     : customLabel || t('agentChat.modeSelector.customMode');
   const ModeIcon = getModeIcon(selectedValue);
+  const routeKey = parseParam(rawSessionId) ?? UNFENCED_ROUTE_KEY;
+  const publishedBridgeRef = useRef<ModePickerBridge | null>(null);
+
+  // Refresh the already-open picker's bridge when the selector's inputs change
+  // while this selector still owns the route slot. A newer bridge published by
+  // another selector is left untouched.
+  useEffect(() => {
+    const published = publishedBridgeRef.current;
+    if (!published || modePickerSlot.get(routeKey) !== published) {
+      return;
+    }
+    if (
+      published.currentValue === selectedValue &&
+      published.onSelect === onChange &&
+      sameModeOptions(published.customOptions ?? [], customOptions)
+    ) {
+      return;
+    }
+    const nextBridge: ModePickerBridge = {
+      currentValue: selectedValue,
+      onSelect: onChange,
+      customOptions,
+    };
+    publishedBridgeRef.current = nextBridge;
+    modePickerSlot.set(routeKey, nextBridge);
+  }, [routeKey, selectedValue, onChange, customOptions]);
 
   function handlePress() {
     if (disabled) {
       return;
     }
-    const routeKey = parseParam(rawSessionId) ?? UNFENCED_ROUTE_KEY;
-    modePickerSlot.set(routeKey, {
+    const bridge: ModePickerBridge = {
       currentValue: selectedValue,
       onSelect: onChange,
       customOptions,
-    });
+    };
+    publishedBridgeRef.current = bridge;
+    modePickerSlot.set(routeKey, bridge);
     pushOnce(`/(app)/agent-chat/mode-picker?routeKey=${encodeURIComponent(routeKey)}` as Href);
   }
 

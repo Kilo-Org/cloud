@@ -6,6 +6,7 @@ import {
   MAX_MEMORY_NOTE_LENGTH,
   MAX_MEMORY_PAGE_TITLE_LENGTH,
   agentMemoryInputSchema,
+  extractMemorySearchTokens,
   sanitizeMemoryPageTitle,
   storedAgentMemoriesSchema,
 } from './agent-memories';
@@ -384,6 +385,28 @@ describe('agent memories storage', () => {
     const replacement: AgentMemory = { ...baseInput, id: 'replacement' };
     await saveAgentMemories(storage, [replacement]);
     await expect(loadAgentMemoryById(storage, 'replacement')).resolves.toStrictEqual(replacement);
+  });
+
+  it('reuses cached search tokens for untouched memories after local add and delete', async () => {
+    const storage = createStorage();
+    const untouched: AgentMemory = { ...baseInput, id: 'untouched' };
+    await saveAgentMemories(storage, [untouched]);
+
+    const initialTokens = extractMemorySearchTokens(untouched);
+    expect(extractMemorySearchTokens(untouched)).toBe(initialTokens);
+
+    const added = await addAgentMemory(storage, { ...baseInput, text: 'added text' });
+    expect(extractMemorySearchTokens(untouched)).toBe(initialTokens);
+
+    const addedTokens = extractMemorySearchTokens(added);
+    expect(extractMemorySearchTokens(added)).toBe(addedTokens);
+
+    await deleteAgentMemory(storage, added.id);
+    expect(extractMemorySearchTokens(untouched)).toBe(initialTokens);
+    expect(extractMemorySearchTokens(added)).not.toBe(addedTokens);
+
+    invalidateAgentMemoriesCache(storage);
+    expect(extractMemorySearchTokens(untouched)).not.toBe(initialTokens);
   });
 
   it('does not commit a stale in-flight snapshot read after invalidation', async () => {

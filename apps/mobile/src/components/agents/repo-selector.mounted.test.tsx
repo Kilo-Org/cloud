@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { act, TestRenderer } from '@/test/renderer';
-import { type RepoPlatform } from '@/lib/picker-bridge';
+import { type RepoOption } from '@/lib/picker-bridge';
 import { RepoSelector } from './repo-selector';
 
 const push = vi.hoisted(() => vi.fn());
@@ -26,7 +26,7 @@ type MountOptions = {
   value?: string;
   isLoading?: boolean;
   disabled?: boolean;
-  repositories?: { fullName: string; isPrivate: boolean; platform?: RepoPlatform }[];
+  repositories?: RepoOption[];
 };
 
 function mountSelector(options: MountOptions = {}): {

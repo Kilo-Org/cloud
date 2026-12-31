@@ -7,25 +7,14 @@ import {
   isBitbucketRepositoryFailureStatus,
   isBitbucketRepositoryUnlistedStatus,
 } from '@kilocode/app-shared/integrations-errors';
-import { type RepoPlatform } from '@/lib/picker-bridge';
+import { type RepoOption, type RepoPlatform } from '@/lib/picker-bridge';
 import { dedupeBy } from '@/lib/query/dedupe-by-id';
 import { parseRepositorySelectionKey, toRepositoryLookupKey } from '@/lib/repo-key';
 
 export type RepositoryPlatform = RepoPlatform;
 
-/**
- * One selectable repository row. `platform` is required so two rows with the
- * same `fullName` on different providers stay distinct in the picker and in
- * the create payload. `workspaceUuid`/`repositoryUuid` are only present on
- * Bitbucket rows (`repositoryUuid` = the Bitbucket repository `id`).
- */
-export type NewSessionRepository = {
-  platform: RepositoryPlatform;
-  fullName: string;
-  isPrivate: boolean;
-  workspaceUuid?: string;
-  repositoryUuid?: string;
-};
+/** One selectable repository row; the canonical shape lives in the picker bridge. */
+export type NewSessionRepository = RepoOption;
 
 export type RepositoryProviderStatus =
   | 'loading'

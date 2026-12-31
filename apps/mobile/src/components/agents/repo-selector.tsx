@@ -8,12 +8,12 @@ import { Text } from '@/components/ui/text';
 import { FIELD_TRIGGER_BODY_CLASS, FIELD_TRIGGER_FRAME_CLASS } from '@/lib/a11y/tap-target';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { REPO_PLATFORM_LABEL_KEYS, type RepoPlatform } from '@/lib/picker-bridge';
+import { REPO_PLATFORM_LABEL_KEYS, type RepoOption, type RepoPlatform } from '@/lib/picker-bridge';
 import { parseRepositorySelectionKey } from '@/lib/repo-key';
 import { repoPickerSlot, UNFENCED_ROUTE_KEY } from '@/lib/route-registry';
 import { cn } from '@/lib/utils';
 
-import { buildRepoSections, type RepoOption } from './repo-sections';
+import { buildRepoSections } from './repo-sections';
 
 type RepoSelectorProps = {
   value: string;

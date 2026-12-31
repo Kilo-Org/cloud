@@ -1,5 +1,6 @@
 import { type ModeOption } from '@/components/agents/mode-normalize';
-import { buildRepoSections, type RepoOption } from '@/components/agents/repo-sections';
+import { buildRepoSections } from '@/components/agents/repo-sections';
+import { type RepoOption } from '@/lib/picker-bridge';
 import {
   branchPickerSlot,
   folderPickerSlot,

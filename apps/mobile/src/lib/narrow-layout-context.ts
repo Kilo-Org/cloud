@@ -20,7 +20,7 @@ export const NarrowLayoutContext = createContext<boolean | null>(null);
  * subscription. Outside the provider, falls back to React Native's own
  * dimensions so rows rendered standalone still react to width changes.
  */
-export function useIsNarrowLayout(): boolean {
+function useIsNarrowLayout(): boolean {
   const provided = useContext(NarrowLayoutContext);
   // Providers are fixed ancestors, so a consumer never gains or loses one.
   // oxlint-disable-next-line react/rules-of-hooks -- provider presence is fixed per consumer

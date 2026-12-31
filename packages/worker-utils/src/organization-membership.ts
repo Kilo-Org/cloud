@@ -9,7 +9,7 @@ import {
   membershipCondition,
   type OrganizationColumns,
   type OrganizationMembershipColumns,
-} from '@kilocode/db';
+} from '@kilocode/db/organization-export-access';
 import type { WorkerDb } from '@kilocode/db/client';
 import { organization_memberships, organizations } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/db/schema-types';

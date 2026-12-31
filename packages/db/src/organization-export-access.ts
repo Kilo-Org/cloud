@@ -9,6 +9,17 @@ import {
 } from './organization-membership';
 import { organization_memberships, organizations } from './schema';
 
+// Re-export the shared membership predicates through this lightweight entrypoint so
+// Workers can use them without importing the package root and its Node `pg` client.
+export {
+  activeMembershipAccountCondition,
+  inheritedParentMembershipJoinCondition,
+  liveOrganizationCondition,
+  membershipCondition,
+  type OrganizationColumns,
+  type OrganizationMembershipColumns,
+} from './organization-membership';
+
 /**
  * Who may export an organization's data, as one predicate shared by everything that
  * has to agree on the answer.

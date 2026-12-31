@@ -42,39 +42,165 @@ const EXTENSION_SOURCE_FILES = [
   },
 ];
 
-// Remove comments and string literals while preserving line breaks so the
-// principal-class search only sees real Swift declarations.
+// Remove comments, string literals, and extended regex literals while preserving
+// line breaks so the principal-class search only sees real Swift declarations.
 function stripSwiftCommentsAndStrings(source) {
   let output = '';
   let i = 0;
   const length = source.length;
+
+  function skipLineComment(start) {
+    let index = start + 2;
+    while (index < length && source[index] !== '\n') {
+      index += 1;
+    }
+    return index;
+  }
+
+  function skipBlockComment(start) {
+    let depth = 1;
+    let index = start + 2;
+    while (index < length && depth > 0) {
+      if (source[index] === '/' && source[index + 1] === '*') {
+        depth += 1;
+        index += 2;
+      } else if (source[index] === '*' && source[index + 1] === '/') {
+        depth -= 1;
+        index += 2;
+      } else {
+        if (source[index] === '\n') {
+          output += '\n';
+        }
+        index += 1;
+      }
+    }
+    output += ' ';
+    return index;
+  }
+
+  function skipExtendedRegex(start, hashes) {
+    const closingHashes = '#'.repeat(hashes);
+    let index = start + hashes + 1;
+    while (index < length) {
+      if (source[index] === '/' && source.startsWith(closingHashes, index + 1)) {
+        return index + 1 + hashes;
+      }
+      if (source[index] === '\\' && source.startsWith(closingHashes, index + 1)) {
+        const afterHashes = index + 1 + hashes;
+        if (source[afterHashes] === '\n') {
+          output += '\n';
+        }
+        index = afterHashes + 1;
+        continue;
+      }
+      if (source[index] === '\n') {
+        output += '\n';
+      }
+      index += 1;
+    }
+    return index;
+  }
+
+  function skipInterpolation(start) {
+    let depth = 1;
+    let index = start;
+    while (index < length && depth > 0) {
+      const ch = source[index];
+      if (ch === '/' && source[index + 1] === '/') {
+        index = skipLineComment(index);
+        continue;
+      }
+      if (ch === '/' && source[index + 1] === '*') {
+        index = skipBlockComment(index);
+        continue;
+      }
+      if (ch === '"' || ch === '#') {
+        let hashes = 0;
+        while (source[index + hashes] === '#') {
+          hashes += 1;
+        }
+        if (ch === '"' || source[index + hashes] === '"') {
+          index = skipString(index + hashes, hashes);
+          output += ' ';
+          continue;
+        }
+        if (ch === '#' && hashes > 0 && source[index + hashes] === '/') {
+          index = skipExtendedRegex(index, hashes);
+          output += ' ';
+          continue;
+        }
+      }
+      if (ch === '\n') {
+        output += '\n';
+      }
+      if (ch === '(') {
+        depth += 1;
+      } else if (ch === ')') {
+        depth -= 1;
+      }
+      index += 1;
+    }
+    return index;
+  }
+
+  function skipString(quoteIndex, hashes) {
+    const triple = source.startsWith('"""', quoteIndex);
+    const quote = triple ? '"""' : '"';
+    const closingHashes = '#'.repeat(hashes);
+    let index = quoteIndex + quote.length;
+    while (index < length) {
+      if (
+        source.startsWith(quote, index) &&
+        source.startsWith(closingHashes, index + quote.length)
+      ) {
+        return index + quote.length + hashes;
+      }
+      if (source[index] === '\\') {
+        if (hashes === 0) {
+          if (source[index + 1] === '(') {
+            index = skipInterpolation(index + 2);
+            continue;
+          }
+          if (index + 1 < length) {
+            if (source[index + 1] === '\n') {
+              output += '\n';
+            }
+            index += 2;
+            continue;
+          }
+        } else if (source.startsWith(closingHashes, index + 1)) {
+          const afterHashes = index + 1 + hashes;
+          if (source[afterHashes] === '(') {
+            index = skipInterpolation(afterHashes + 1);
+            continue;
+          }
+          if (afterHashes < length) {
+            if (source[afterHashes] === '\n') {
+              output += '\n';
+            }
+            index = afterHashes + 1;
+            continue;
+          }
+          index = afterHashes;
+          continue;
+        }
+      }
+      if (source[index] === '\n') {
+        output += '\n';
+      }
+      index += 1;
+    }
+    return index;
+  }
+
   while (i < length) {
     const ch = source[i];
     if (ch === '/' && source[i + 1] === '/') {
-      i += 2;
-      while (i < length && source[i] !== '\n') {
-        i += 1;
-      }
+      i = skipLineComment(i);
       continue;
     }
     if (ch === '/' && source[i + 1] === '*') {
-      let depth = 1;
-      i += 2;
-      while (i < length && depth > 0) {
-        if (source[i] === '/' && source[i + 1] === '*') {
-          depth += 1;
-          i += 2;
-        } else if (source[i] === '*' && source[i + 1] === '/') {
-          depth -= 1;
-          i += 2;
-        } else {
-          if (source[i] === '\n') {
-            output += '\n';
-          }
-          i += 1;
-        }
-      }
-      output += ' ';
+      i = skipBlockComment(i);
       continue;
     }
     if (ch === '"' || ch === '#') {
@@ -83,31 +209,12 @@ function stripSwiftCommentsAndStrings(source) {
         hashes += 1;
       }
       if (ch === '"' || source[i + hashes] === '"') {
-        const quoteIndex = i + hashes;
-        const triple = source.startsWith('"""', quoteIndex);
-        const quote = triple ? '"""' : '"';
-        const closingHashes = '#'.repeat(hashes);
-        i = quoteIndex + quote.length;
-        while (i < length) {
-          if (source.startsWith(quote, i) && source.startsWith(closingHashes, i + quote.length)) {
-            i += quote.length + hashes;
-            break;
-          }
-          if (source[i] === '\\') {
-            if (hashes === 0) {
-              i += 2;
-              continue;
-            }
-            if (source.startsWith(closingHashes, i + 1)) {
-              i += 1 + hashes + 1;
-              continue;
-            }
-          }
-          if (source[i] === '\n') {
-            output += '\n';
-          }
-          i += 1;
-        }
+        i = skipString(i + hashes, hashes);
+        output += ' ';
+        continue;
+      }
+      if (ch === '#' && hashes > 0 && source[i + hashes] === '/') {
+        i = skipExtendedRegex(i, hashes);
         output += ' ';
         continue;
       }

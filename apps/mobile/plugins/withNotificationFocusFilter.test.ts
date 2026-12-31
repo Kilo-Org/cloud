@@ -100,6 +100,12 @@ describe('withNotificationFocusFilter', () => {
       'let source = "final class InString: UNNotificationServiceExtension {}"\n',
       'let source = """\nfinal class InMultilineString: UNNotificationServiceExtension {}\n"""\n',
       'let source = #"final class InRawString: UNNotificationServiceExtension {}"#\n',
+      'let source = "before \\" final class InEscapedString: UNNotificationServiceExtension {}"\n',
+      'let source = #"before \\#" final class InEscapedRawString: UNNotificationServiceExtension {}"#\n',
+      'let source = "\\(foo("final class InInterpolation: UNNotificationServiceExtension {}"))"\n',
+      'let source = #"\\(foo("final class InRawInterpolation: UNNotificationServiceExtension {}"))"#\n',
+      'let source = #/final class InExtendedRegex: UNNotificationServiceExtension {}/#\n',
+      'let source = ##/final class InExtendedRegexDelimiter: UNNotificationServiceExtension {}/##\n',
     ]) {
       await expect(prebuildExtension(source)).rejects.toThrow(
         /UNNotificationServiceExtension subclass/
@@ -111,5 +117,11 @@ describe('withNotificationFocusFilter', () => {
     );
     expect(plist).toContain('<string>$(PRODUCT_MODULE_NAME).Real</string>');
     expect(plist).not.toContain('Commented');
+
+    const interpolated = await prebuildExtension(
+      'let source = "\\(foo("class Fake: UNNotificationServiceExtension {}"))"\nfinal class Real: UNNotificationServiceExtension {}\n'
+    );
+    expect(interpolated).toContain('<string>$(PRODUCT_MODULE_NAME).Real</string>');
+    expect(interpolated).not.toContain('Fake');
   });
 });

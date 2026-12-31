@@ -224,6 +224,25 @@ describe('FolderPickerScreen hardware Back', () => {
     });
   });
 
+  it('pops Windows-separated paths to their parent and titles them by leaf', async () => {
+    bridge.currentPath = 'src\\app';
+    listFn.mockResolvedValueOnce({
+      ok: true,
+      path: 'src\\app',
+      directories: [],
+    });
+    listFn.mockResolvedValueOnce({ ok: true, path: 'src', directories: [] });
+    const renderer = await mount();
+
+    expect(propOf(findByType(renderer.root, 'SheetHeader')[0], 'title')).toBe('app');
+    expect(backHandlers.press()).toEqual([true]);
+    await settle();
+    expect(listFn.mock.calls.map(call => call[2])).toEqual(['src\\app', 'src']);
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
   it('at a nested frame pops the drill first and keeps the sheet open', async () => {
     listFn.mockResolvedValueOnce({
       ok: true,

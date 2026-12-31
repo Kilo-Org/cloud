@@ -27,12 +27,17 @@ const SKELETON_ROW_COUNT = 5;
 // (`scrollable={false}`), so the list fills the sheet's body.
 const listStyle = { flex: 1 } satisfies ViewStyle;
 
+/** The last path separator, accepting both POSIX and Windows relative paths. */
+function lastSeparator(path: string): number {
+  return Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+}
+
 /** The last path segment, or the project name for the launch directory. */
 function titleForPath(path: string, projectName: string): string {
   if (!path) {
     return projectName;
   }
-  const slash = path.lastIndexOf('/');
+  const slash = lastSeparator(path);
   return slash === -1 ? path : path.slice(slash + 1);
 }
 
@@ -90,7 +95,7 @@ export default function FolderPickerScreen() {
     if (!path) {
       return false;
     }
-    const slash = path.lastIndexOf('/');
+    const slash = lastSeparator(path);
     // Restores the cached parent in-sheet and advances the requested path so
     // any in-flight child listing is ignored. Never `router.back`.
     list(slash === -1 ? '' : path.slice(0, slash));

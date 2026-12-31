@@ -183,6 +183,25 @@ function parseXml(xml: string): XmlElement {
   return root;
 }
 
+/** The braced block opened by `opening`, with balanced braces included. */
+function kotlinBlock(source: string, opening: string): string {
+  const start = source.indexOf(opening);
+  expect(start, `${opening} is not declared`).toBeGreaterThanOrEqual(0);
+  const open = source.indexOf('{', start);
+  let depth = 0;
+  for (let index = open; index < source.length; index += 1) {
+    if (source[index] === '{') {
+      depth += 1;
+    } else if (source[index] === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return source.slice(open, index + 1);
+      }
+    }
+  }
+  throw new Error(`${opening} is never closed`);
+}
+
 const DECLARATIONS = [{ file: 'shortcuts.xml', xml: SHORTCUTS_XML, root: 'shortcuts' }] as const;
 
 describe('the capability declarations', () => {
@@ -239,6 +258,19 @@ describe('the module hand-off', () => {
     // the app from the `Boolean` outcome of `dispatch`.
     expect(MODULE_SOURCE).toMatch(/fun register\([\s\S]*?\): List<String>/);
     expect(MODULE_SOURCE).toMatch(/fun dispatch\(payload: String\): Boolean/);
+  });
+
+  it('checks registration and buffers in the same lock acquisition', () => {
+    // If `dispatch` releases the lock between observing a missing dispatcher
+    // and appending to `buffered`, a concurrent `register` can drain the
+    // buffer between the two and strand the payload. The check and append
+    // must share one synchronized block.
+    const body = kotlinBlock(MODULE_SOURCE, 'fun dispatch(payload: String): Boolean');
+    expect(body.match(/synchronized\(lock\)/g) ?? []).toHaveLength(1);
+    const lockStart = body.indexOf('synchronized(lock)');
+    const critical = kotlinBlock(body.slice(lockStart), 'synchronized(lock)');
+    expect(critical).toContain('registration');
+    expect(critical).toContain('buffered.add(payload)');
   });
 
   it('hands the action over instead of answering the caller', () => {

@@ -50,6 +50,7 @@ import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import { clearUsageDimensionCacheForTests } from '@kilocode/db/usage-dimension-resolver';
 import { organizationBotUsageUserId } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import {
   bouncer_usage_event_outbox,
@@ -2450,6 +2451,155 @@ describe('logMicrodollarUsage', () => {
         parent_session_id: secondary,
         metadata_matches: true,
       });
+    }
+  });
+
+  test('concurrent full dictionary misses resolve non-null legacy and v2 lookup ids', async () => {
+    clearUsageDimensionCacheForTests();
+    const suffix = crypto.randomUUID();
+    const fresh = (label: string) => `concurrent-full-${label}-${suffix}`;
+    const ipA = (Number.parseInt(suffix.slice(0, 2), 16) % 254) + 1;
+    const ipB = (Number.parseInt(suffix.slice(2, 4), 16) % 254) + 1;
+    const shared = {
+      model: fresh('model'),
+      requested_model: fresh('requested-model'),
+      provider: fresh('provider'),
+      inference_provider: fresh('inference-provider'),
+      project_id: fresh('project'),
+      finish_reason: fresh('finish-reason'),
+      editor_name: fresh('editor-name'),
+      feature: fresh('feature'),
+      mode: fresh('mode'),
+      auto_model: fresh('auto-model'),
+      reasoning_setting: fresh('reasoning-setting'),
+      inference_region: fresh('inference-region'),
+      system_prompt_kind: fresh('system-prompt-kind'),
+      http_user_agent: fresh('user-agent'),
+      http_ip: `8.8.${ipA}.${ipB}`,
+      http_city: fresh('vercel-city'),
+      http_country: fresh('vercel-country'),
+      ja4: fresh('ja4'),
+      picked_model: fresh('picked-model'),
+      fresh_pick_model: fresh('fresh-pick-model'),
+      picked_variant: fresh('picked-variant'),
+      fresh_pick_variant: fresh('fresh-pick-variant'),
+      routing_table_version: fresh('routing-version'),
+      parent_session_id: fresh('parent-session'),
+      session_id: fresh('session'),
+      machine_id: fresh('machine'),
+      client_request_id: fresh('client-request'),
+    };
+    const users = await Promise.all(
+      Array.from({ length: 6 }, (_, index) =>
+        insertTestUser({
+          id: `test-concurrent-full-${suffix}-${index}`,
+          microdollars_used: 1_000,
+          google_user_email: `concurrent-full-${suffix}-${index}@example.com`,
+        })
+      )
+    );
+    const records = await Promise.all(
+      users.map(async user => {
+        const { core, metadata } = await defineMicrodollarUsage();
+        return {
+          core: {
+            ...core,
+            kilo_user_id: user.id,
+            cost: 50,
+            model: shared.model,
+            requested_model: shared.requested_model,
+            provider: shared.provider,
+            inference_provider: shared.inference_provider,
+            project_id: shared.project_id,
+          },
+          metadata: {
+            ...metadata,
+            id: core.id,
+            http_user_agent: shared.http_user_agent,
+            http_x_forwarded_for: shared.http_ip,
+            http_x_vercel_ip_city: shared.http_city,
+            http_x_vercel_ip_country: shared.http_country,
+            http_x_vercel_ja4_digest: shared.ja4,
+            finish_reason: shared.finish_reason,
+            editor_name: shared.editor_name,
+            api_kind: 'audio_transcriptions' as const,
+            feature: shared.feature,
+            mode: shared.mode,
+            auto_model: shared.auto_model,
+            reasoning_setting: shared.reasoning_setting,
+            inference_region: shared.inference_region,
+            system_prompt_kind: shared.system_prompt_kind,
+            picked_model: shared.picked_model,
+            fresh_pick_model: shared.fresh_pick_model,
+            picked_variant: shared.picked_variant,
+            fresh_pick_variant: shared.fresh_pick_variant,
+            routing_table_version: shared.routing_table_version,
+            parent_session_id: shared.parent_session_id,
+            session_id: shared.session_id,
+            machine_id: shared.machine_id,
+            client_request_id: shared.client_request_id,
+          },
+        };
+      })
+    );
+    const outcomes = await Promise.all(
+      records.map(record => insertUsageRecord(record.core, record.metadata))
+    );
+    expect(outcomes.every(outcome => outcome && !outcome.wasRedelivery)).toBe(true);
+    const usageIds = records.map(record => record.core.id);
+
+    const legacyRows = await db
+      .select()
+      .from(microdollar_usage_metadata)
+      .where(inArray(microdollar_usage_metadata.id, usageIds));
+    const v2Rows = await db
+      .select()
+      .from(microdollar_usage_v2)
+      .where(inArray(microdollar_usage_v2.id, usageIds));
+    expect(legacyRows.map(row => row.id).sort()).toEqual([...usageIds].sort());
+    expect(v2Rows.map(row => row.id).sort()).toEqual([...usageIds].sort());
+
+    const legacyDictionaryIdColumns = [
+      'http_user_agent_id',
+      'http_ip_id',
+      'vercel_ip_city_id',
+      'vercel_ip_country_id',
+      'ja4_digest_id',
+      'finish_reason_id',
+      'editor_name_id',
+      'api_kind_id',
+      'feature_id',
+      'mode_id',
+      'auto_model_id',
+      'reasoning_setting_id',
+      'inference_region_id',
+      'system_prompt_kind_id',
+      'fresh_pick_model_id',
+      'fresh_pick_variant_id',
+      'picked_model_id',
+      'picked_variant_id',
+      'routing_table_version_id',
+    ] as const;
+    for (const column of legacyDictionaryIdColumns) {
+      const values = legacyRows.map(row => row[column]);
+      expect(values.every(value => value !== null)).toBe(true);
+      expect(new Set(values).size).toBe(1);
+    }
+    const v2DictionaryIdColumns = [
+      ...legacyDictionaryIdColumns,
+      'provider_id',
+      'model_id',
+      'requested_model_id',
+      'inference_provider_id',
+      'project_id',
+      'session_numeric_id',
+      'parent_session_numeric_id',
+      'machine_numeric_id',
+    ] as const;
+    for (const column of v2DictionaryIdColumns) {
+      const values = v2Rows.map(row => row[column]);
+      expect(values.every(value => value !== null)).toBe(true);
+      expect(new Set(values).size).toBe(1);
     }
   });
 

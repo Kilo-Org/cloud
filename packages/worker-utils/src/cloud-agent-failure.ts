@@ -641,6 +641,14 @@ export const CallbackTextTruncationSchema = z
 
 export type CallbackTextTruncation = z.infer<typeof CallbackTextTruncationSchema>;
 
+export const MAX_CALLBACK_TEXT_LENGTH = 12_000;
+
+export type TerminalCallbackStatus = 'completed' | 'failed' | 'interrupted';
+
+export function parseTerminalCallbackStatus(status: string): TerminalCallbackStatus {
+  return status === 'completed' || status === 'interrupted' ? status : 'failed';
+}
+
 const ModelNotFoundRuntimeDiagnosticsSchema = z.object({
   requestedModel: z.string(),
   availableModelCount: z.number().int().nonnegative(),
@@ -672,9 +680,9 @@ export const ExecutionCallbackPayloadSchema = z.object({
    * Concatenated text of the latest assistant message at the time of callback.
    * Undefined when no assistant message has been recorded yet.
    */
-  lastAssistantMessageText: z.string().optional(),
+  lastAssistantMessageText: z.string().optional().catch(undefined),
   /** Partial chronological activity, at most 12,000 JS chars: assistant text and tool names/statuses only. */
-  recentActivity: z.string().optional(),
+  recentActivity: z.string().max(MAX_CALLBACK_TEXT_LENGTH).optional().catch(undefined),
   /** Present when lastAssistantMessageText was omitted to fit the callback queue. */
   lastAssistantMessageTextTruncation: CallbackTextTruncationSchema.optional(),
   /**

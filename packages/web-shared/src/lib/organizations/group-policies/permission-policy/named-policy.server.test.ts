@@ -189,9 +189,9 @@ describe('named organization policy storage', () => {
       policyRevision: 1,
     });
     await expect(getNamedPolicyV2MemberSnapshot(input)).resolves.toEqual({
-      schema_version: 2,
+      schema_version: 1,
       organization_id: organizationId,
-      managed: true,
+      managed: false,
       revision: 1,
       max_age_seconds: 300,
       policy: {},
@@ -768,9 +768,9 @@ describe('named organization policy storage', () => {
       },
     });
     const postCommitEnvelope = (fixture: ConcurrentFixture) => ({
-      schema_version: 2,
+      schema_version: 1,
       organization_id: fixture.organizationId,
-      managed: true,
+      managed: false,
       revision: fixture.policyRevision + 1,
       max_age_seconds: 300,
       policy: {},
@@ -1387,14 +1387,265 @@ describe('named policy v2 member snapshot', () => {
     ).rejects.toThrow();
   });
 
-  it('returns an empty managed v2 envelope for an enrolled organization with no attachments', async () => {
-    const { organizationId } = await createOrganization();
+  it('returns a neutral v1 envelope for an enabled organization with no applicable assignments', async () => {
+    const access = await createOrganization();
+    const { organizationId } = access;
     await enableFor(organizationId);
     await expect(
       getNamedPolicyV2MemberSnapshot({ organizationId, kiloUserId: member })
     ).resolves.toEqual({
+      schema_version: 1,
+      organization_id: organizationId,
+      managed: false,
+      revision: 0,
+      max_age_seconds: 300,
+      policy: {},
+    });
+    await expect(getNamedPolicyDiagnostics(access, { kiloUserId: member })).resolves.toMatchObject({
+      response: {
+        schema_version: 1,
+        managed: false,
+        revision: 0,
+        policy: {},
+      },
+      organizationLocksEnabled: true,
+      restrictsToOrganization: false,
+      sources: { defaultPolicies: [], groups: [] },
+    });
+  });
+
+  it('keeps empty, lock-only, and agent-only assignments managed and returns neutral after the last unlink', async () => {
+    const access = await createOrganization();
+    const { organizationId } = access;
+    await enableFor(organizationId);
+    const [emptyAgent, emptyClient, lockOnly] = await seedPolicies(
+      organizationId,
+      { kind: 'agent_permissions', name: 'Empty agent', document: {} },
+      { kind: 'client_configuration', name: 'Empty client', document: {} },
+      {
+        kind: 'client_configuration',
+        name: 'Lock only',
+        document: {},
+        restrict_to_organization: true,
+      }
+    );
+    const group = await createGroup(organizationId, 'Assignment group');
+    const input = { organizationId, kiloUserId: member };
+    const neutral = {
+      schema_version: 1,
+      organization_id: organizationId,
+      managed: false,
+      revision: 0,
+      max_age_seconds: 300,
+      policy: {},
+    };
+
+    await expect(getNamedPolicyV2MemberSnapshot(input)).resolves.toEqual(neutral);
+
+    await db.insert(organization_default_policy_links).values(policyLink(emptyClient));
+    await expect(getNamedPolicyV2MemberSnapshot(input)).resolves.toEqual({
       ...managedEnvelope(organizationId),
       policy: {},
+    });
+    await expect(getNamedPolicyDiagnostics(access, { kiloUserId: member })).resolves.toMatchObject({
+      response: { schema_version: 2, managed: true, policy: {} },
+      organizationLocksEnabled: true,
+      restrictsToOrganization: false,
+      sources: {
+        defaultPolicies: [{ id: emptyClient.id, kind: 'client_configuration' }],
+      },
+    });
+
+    await db
+      .delete(organization_default_policy_links)
+      .where(eq(organization_default_policy_links.policy_id, emptyClient.id));
+    await db.insert(organization_default_policy_links).values(policyLink(emptyAgent));
+    await expect(getNamedPolicyV2MemberSnapshot(input)).resolves.toEqual({
+      ...managedEnvelope(organizationId),
+      policy: { agent_permissions: { layers: [{ schema_version: 2 }] } },
+    });
+
+    await db
+      .delete(organization_default_policy_links)
+      .where(eq(organization_default_policy_links.policy_id, emptyAgent.id));
+    await db.insert(organization_default_policy_links).values(policyLink(lockOnly));
+    await expect(getNamedPolicyV2MemberSnapshot(input)).resolves.toEqual({
+      ...managedEnvelope(organizationId),
+      policy: {},
+    });
+    await expect(getNamedPolicyDiagnostics(access, { kiloUserId: member })).resolves.toMatchObject({
+      restrictsToOrganization: true,
+      sources: { defaultPolicies: [{ id: lockOnly.id, kind: 'client_configuration' }] },
+    });
+
+    await db
+      .delete(organization_default_policy_links)
+      .where(eq(organization_default_policy_links.policy_id, lockOnly.id));
+    await expect(getNamedPolicyV2MemberSnapshot(input)).resolves.toEqual(neutral);
+
+    await db
+      .insert(organization_group_policy_links)
+      .values({ ...policyLink(emptyClient), group_id: group.groupId });
+    await expect(getNamedPolicyV2MemberSnapshot(input)).resolves.toEqual(neutral);
+    await db.insert(organization_group_memberships).values({
+      organization_id: organizationId,
+      group_id: group.groupId,
+      kilo_user_id: member,
+    });
+    await expect(getNamedPolicyV2MemberSnapshot(input)).resolves.toEqual({
+      ...managedEnvelope(organizationId),
+      policy: {},
+    });
+    await db
+      .delete(organization_group_memberships)
+      .where(eq(organization_group_memberships.group_id, group.groupId));
+    await expect(getNamedPolicyV2MemberSnapshot(input)).resolves.toEqual(neutral);
+  });
+
+  it.each([
+    {
+      label: 'a directly attached legacy v1 policy',
+      kind: 'agent_permissions' as const,
+      schemaVersion: 1,
+      document: {},
+    },
+    {
+      label: 'a directly attached future v3 policy',
+      kind: 'agent_permissions' as const,
+      schemaVersion: 3,
+      document: {},
+    },
+    {
+      label: 'a directly attached invalid client configuration document',
+      kind: 'client_configuration' as const,
+      schemaVersion: 2,
+      document: { unknown_flag: true },
+    },
+  ])('fails closed instead of neutral for $label', async ({ kind, schemaVersion, document }) => {
+    const access = await createOrganization();
+    const { organizationId } = access;
+    await enableFor(organizationId);
+    const [policy] = await seedPolicies(organizationId, {
+      kind,
+      name: 'Broken attachment',
+      schema_version: schemaVersion,
+      document,
+    });
+    await db.insert(organization_default_policy_links).values(policyLink(policy));
+    await expect(
+      getNamedPolicyV2MemberSnapshot({ organizationId, kiloUserId: member })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    await expect(getNamedPolicyDiagnostics(access, { kiloUserId: member })).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+    });
+  });
+
+  it('fails closed instead of neutral when an applicable link has no readable policy row', async () => {
+    const access = await createOrganization();
+    const { organizationId } = access;
+    await enableFor(organizationId);
+    await db.transaction(async tx => {
+      await tx.execute(sql`SET LOCAL session_replication_role = replica`);
+      await tx.insert(organization_default_policy_links).values({
+        organization_id: organizationId,
+        kind: 'agent_permissions',
+        policy_id: '00000000-0000-4000-8000-000000000461',
+      });
+    });
+    await expect(
+      getNamedPolicyV2MemberSnapshot({ organizationId, kiloUserId: member })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    await expect(getNamedPolicyDiagnostics(access, { kiloUserId: member })).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+    });
+  });
+
+  it('returns neutral for inherited members without applicable child assignments', async () => {
+    const { organizationId: childId } = await createOrganization();
+    const [parent] = await db
+      .insert(organizations)
+      .values({ name: 'Inherited neutral parent', plan: 'enterprise' })
+      .returning({ id: organizations.id });
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, childId));
+    await enableFor(childId);
+    await db.insert(organization_memberships).values({
+      organization_id: parent.id,
+      kilo_user_id: 'inherited-neutral-admin',
+      role: 'admin',
+    });
+    const input = {
+      organizationId: childId,
+      kiloUserId: 'inherited-neutral-admin',
+      membershipAccess: 'effective' as const,
+    };
+    await expect(getNamedPolicyV2MemberSnapshot(input)).resolves.toEqual({
+      schema_version: 1,
+      organization_id: childId,
+      managed: false,
+      revision: 0,
+      max_age_seconds: 300,
+      policy: {},
+    });
+    const [policy] = await seedPolicies(childId, {
+      ...agentPermissions,
+      name: 'Child default',
+    });
+    await db.insert(organization_default_policy_links).values(policyLink(policy));
+    await expect(getNamedPolicyV2MemberSnapshot(input)).resolves.toEqual({
+      ...managedEnvelope(childId),
+      policy: {
+        agent_permissions: { layers: [{ schema_version: 2, ...agentPermissions.document }] },
+      },
+    });
+    await expect(
+      getNamedPolicyV2MemberSnapshot({
+        organizationId: childId,
+        kiloUserId: 'inherited-neutral-admin',
+      })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+
+  it('does not enroll a member from another organization assignments or groups', async () => {
+    const { organizationId } = await createOrganization();
+    const { organizationId: foreignOrganizationId } = await createOrganization();
+    await enableFor(organizationId, foreignOrganizationId);
+    const [foreignDefault] = await seedPolicies(foreignOrganizationId, {
+      ...agentPermissions,
+      name: 'Foreign default',
+    });
+    await db.insert(organization_default_policy_links).values(policyLink(foreignDefault));
+    const foreignGroup = await createGroup(foreignOrganizationId, 'Foreign assignment group');
+    await db
+      .insert(organization_group_policy_links)
+      .values({ ...policyLink(foreignDefault), group_id: foreignGroup.groupId });
+    await db.insert(organization_group_memberships).values({
+      organization_id: foreignOrganizationId,
+      group_id: foreignGroup.groupId,
+      kilo_user_id: member,
+    });
+    await expect(
+      getNamedPolicyV2MemberSnapshot({ organizationId, kiloUserId: member })
+    ).resolves.toEqual({
+      schema_version: 1,
+      organization_id: organizationId,
+      managed: false,
+      revision: 0,
+      max_age_seconds: 300,
+      policy: {},
+    });
+    await expect(
+      getNamedPolicyV2MemberSnapshot({
+        organizationId: foreignOrganizationId,
+        kiloUserId: member,
+      })
+    ).resolves.toEqual({
+      ...managedEnvelope(foreignOrganizationId),
+      policy: {
+        agent_permissions: { layers: [{ schema_version: 2, ...agentPermissions.document }] },
+      },
     });
   });
 

@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, test } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  ai_gateway_config,
   kilocode_users,
+  organization_default_policy_links,
   organization_memberships,
+  organization_named_policies,
   organization_seats_purchases,
   organizations,
 } from '@kilocode/db/schema';
@@ -147,9 +150,13 @@ describe('getProfileOrganizations', () => {
     expect(lower).toContain('org_permission_policy');
     expect(lower).toContain('jsonb_array_elements');
     expect(lower).toContain("'invalid'");
-    expect(lower).toContain("'managed'");
-    expect(lower).toContain("'unmanaged'");
+    expect(lower).toContain("'enabled'");
+    expect(lower).toContain("'disabled'");
+    expect(lower).toContain('"organization_default_policy_links"');
+    expect(lower).toContain('"organization_group_policy_links"');
+    expect(lower).toContain('"organization_group_memberships"');
     expect(lower).toContain('policies.restrict_to_organization = true');
+    expect(lower).toContain("where links.kind = 'client_configuration'");
     expect(lower).not.toContain('then (select "ai_gateway_config"."config"');
   });
 
@@ -366,6 +373,118 @@ describe('getProfileOrganizations', () => {
   });
 });
 
+describe('readClientProfileOrganizationRows enrollment', () => {
+  test('resolves allowlisted Enterprise enrollment from applicable links including agent-only and lock policies', async () => {
+    const user = await insertTestUser();
+    let organizationId: string | undefined;
+    try {
+      const [organization] = await db
+        .insert(organizations)
+        .values({ name: 'Enrollment profile organization', plan: 'enterprise' })
+        .returning();
+      organizationId = organization.id;
+      await db.insert(organization_memberships).values({
+        organization_id: organizationId,
+        kilo_user_id: user.id,
+        role: 'member',
+      });
+      const [agentPolicy] = await db
+        .insert(organization_named_policies)
+        .values({
+          organization_id: organizationId,
+          kind: 'agent_permissions',
+          name: 'Empty agent policy',
+          schema_version: 2,
+          document: {},
+        })
+        .returning();
+      const allowlisted = { organization_features: { org_permission_policy: [organizationId] } };
+      await db
+        .insert(ai_gateway_config)
+        .values({ config: allowlisted })
+        .onConflictDoUpdate({
+          target: ai_gateway_config.id,
+          set: { config: allowlisted },
+        });
+
+      const readRow = async () => {
+        const rows = await readClientProfileOrganizationRows(user.id, {
+          excludeAccessBlocked: true,
+        });
+        return rows.find(row => row.organization.id === organizationId);
+      };
+
+      await expect(readRow()).resolves.toMatchObject({
+        permissionPolicyGate: 'enabled',
+        hasApplicableNamedPolicy: false,
+        attachedClientConfigurationPolicies: [],
+      });
+
+      await db.insert(organization_default_policy_links).values({
+        organization_id: organizationId,
+        kind: 'agent_permissions',
+        policy_id: agentPolicy.id,
+      });
+      await expect(readRow()).resolves.toMatchObject({
+        permissionPolicyGate: 'enabled',
+        hasApplicableNamedPolicy: true,
+        attachedClientConfigurationPolicies: [],
+      });
+
+      await db
+        .delete(organization_default_policy_links)
+        .where(eq(organization_default_policy_links.organization_id, organizationId));
+      const [lockPolicy] = await db
+        .insert(organization_named_policies)
+        .values({
+          organization_id: organizationId,
+          kind: 'client_configuration',
+          name: 'Lock only policy',
+          schema_version: 2,
+          document: {},
+          restrict_to_organization: true,
+        })
+        .returning();
+      await db.insert(organization_default_policy_links).values({
+        organization_id: organizationId,
+        kind: 'client_configuration',
+        policy_id: lockPolicy.id,
+      });
+      const lockedRow = await readRow();
+      expect(lockedRow).toMatchObject({
+        permissionPolicyGate: 'enabled',
+        hasApplicableNamedPolicy: true,
+      });
+      expect(lockedRow?.attachedClientConfigurationPolicies).toEqual([
+        expect.objectContaining({
+          policy_id: lockPolicy.id,
+          restrict_to_organization: true,
+        }),
+      ]);
+
+      const unlisted = { organization_features: { org_permission_policy: [] } };
+      await db
+        .update(ai_gateway_config)
+        .set({ config: unlisted })
+        .where(eq(ai_gateway_config.id, 1));
+      const disabledRow = await readRow();
+      expect(disabledRow).toMatchObject({
+        permissionPolicyGate: 'disabled',
+        hasApplicableNamedPolicy: true,
+      });
+      expect(resolveNamedPolicyClientContext(disabledRow ? [disabledRow] : []).enrollment).toEqual([
+        { id: organizationId, managed: false },
+      ]);
+    } finally {
+      await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
+      if (organizationId) {
+        await db.delete(organizations).where(eq(organizations.id, organizationId));
+      }
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    }
+  });
+});
+
 describe('parsedOrganizationLock', () => {
   const lock = {
     kind: 'client_configuration' as const,
@@ -438,18 +557,57 @@ describe('resolveNamedPolicyClientContext', () => {
       resolveNamedPolicyClientContext([
         {
           organization: { id: 'org-invalid', plan: 'enterprise' },
-          permissionPolicyState: 'invalid',
+          permissionPolicyGate: 'invalid',
+          hasApplicableNamedPolicy: false,
           attachedClientConfigurationPolicies: [],
         },
       ])
     ).toThrow('Gateway organization features configuration is invalid.');
   });
 
+  test('enrolls only eligible enterprise rows with an applicable assignment', () => {
+    const rows = [
+      {
+        organization: { id: 'org-assigned', plan: 'enterprise' as const },
+        permissionPolicyGate: 'enabled' as const,
+        hasApplicableNamedPolicy: true,
+        attachedClientConfigurationPolicies: [lock],
+      },
+      {
+        organization: { id: 'org-absent', plan: 'enterprise' as const },
+        permissionPolicyGate: 'enabled' as const,
+        hasApplicableNamedPolicy: false,
+        attachedClientConfigurationPolicies: [lock],
+      },
+      {
+        organization: { id: 'org-unlisted', plan: 'enterprise' as const },
+        permissionPolicyGate: 'disabled' as const,
+        hasApplicableNamedPolicy: true,
+        attachedClientConfigurationPolicies: [],
+      },
+      {
+        organization: { id: 'org-teams', plan: 'teams' as const },
+        permissionPolicyGate: 'enabled' as const,
+        hasApplicableNamedPolicy: true,
+        attachedClientConfigurationPolicies: [],
+      },
+    ];
+    const resolved = resolveNamedPolicyClientContext(rows);
+    expect(resolved.enrollment).toEqual([
+      { id: 'org-assigned', managed: true },
+      { id: 'org-absent', managed: false },
+      { id: 'org-unlisted', managed: false },
+      { id: 'org-teams', managed: false },
+    ]);
+    expect([...resolved.lockedOrganizationIds]).toEqual(['org-assigned']);
+  });
+
   test('validates attached locks only for managed enterprise rows', () => {
     const managed = resolveNamedPolicyClientContext([
       {
         organization: { id: 'org-managed', plan: 'enterprise' },
-        permissionPolicyState: 'managed',
+        permissionPolicyGate: 'enabled',
+        hasApplicableNamedPolicy: true,
         attachedClientConfigurationPolicies: [lock],
       },
     ]);
@@ -459,20 +617,33 @@ describe('resolveNamedPolicyClientContext', () => {
     const unmanaged = resolveNamedPolicyClientContext([
       {
         organization: { id: 'org-unmanaged', plan: 'enterprise' },
-        permissionPolicyState: 'unmanaged',
+        permissionPolicyGate: 'disabled',
+        hasApplicableNamedPolicy: true,
+        attachedClientConfigurationPolicies: [
+          { ...lock, document: { disable_telemetry: 'invalid' } },
+        ],
+      },
+      {
+        organization: { id: 'org-absent', plan: 'enterprise' },
+        permissionPolicyGate: 'enabled',
+        hasApplicableNamedPolicy: false,
         attachedClientConfigurationPolicies: [
           { ...lock, document: { disable_telemetry: 'invalid' } },
         ],
       },
     ]);
-    expect(unmanaged.enrollment).toEqual([{ id: 'org-unmanaged', managed: false }]);
+    expect(unmanaged.enrollment).toEqual([
+      { id: 'org-unmanaged', managed: false },
+      { id: 'org-absent', managed: false },
+    ]);
     expect([...unmanaged.lockedOrganizationIds]).toEqual([]);
 
     expect(() =>
       resolveNamedPolicyClientContext([
         {
           organization: { id: 'org-managed', plan: 'enterprise' },
-          permissionPolicyState: 'managed',
+          permissionPolicyGate: 'enabled',
+          hasApplicableNamedPolicy: true,
           attachedClientConfigurationPolicies: [{ ...lock, document: { unknown_flag: true } }],
         },
       ])

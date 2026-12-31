@@ -48,6 +48,7 @@ import {
   setNamedOrganizationPolicyLink,
   updateNamedOrganizationPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.server';
+import { setOrganizationGroupMembers } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   UTS_FIXTURE_ISSUER,
@@ -58,7 +59,7 @@ import {
 import { KILO_API_UTS_SCOPES, UTS_ENDPOINTS, utsScopeEntry } from '@kilocode/uts-contracts';
 import { httpJwksSource } from '@kilocode/verify';
 import { createKiloApiUserVerifier } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, SignJWT } from 'jose';
@@ -1223,7 +1224,7 @@ test('scopes the validator to the execution OS even for identical responses', as
   expect((await request({ token, query: '?os=windows', tag: windowsTag })).status).toBe(304);
 });
 
-test('only opted-in profiles report enrollment and only allowlisted Enterprise organizations are managed', async () => {
+test('enrolls only allowlisted Enterprise profiles with an applicable assignment', async () => {
   const unlisted = await createOrganization();
   const teams = await createOrganization('teams');
   await addMember(member, unlisted);
@@ -1256,6 +1257,21 @@ test('only opted-in profiles report enrollment and only allowlisted Enterprise o
       status: 'available',
       lockedOrganizationId: null,
       organizations: expect.arrayContaining([
+        { id: organizationId, managed: false },
+        { id: unlisted, managed: false },
+        { id: teams, managed: false },
+      ]),
+    },
+  });
+
+  const emptyAgent = await seed('agent_permissions', 'Empty agent enrollment', {});
+  await link({ type: 'default' }, 'agent_permissions', emptyAgent);
+  const enrolled = await requestProfile({ token });
+  expect(enrolled.status).toBe(200);
+  expect(await enrolled.json()).toMatchObject({
+    clientContext: {
+      status: 'available',
+      organizations: expect.arrayContaining([
         { id: organizationId, managed: true },
         { id: unlisted, managed: false },
         { id: teams, managed: false },
@@ -1268,6 +1284,272 @@ test('only opted-in profiles report enrollment and only allowlisted Enterprise o
   expect(bound.status).toBe(200);
   expect(await bound.json()).toMatchObject({
     clientContext: { organizations: [{ id: organizationId, managed: true }] },
+  });
+});
+
+test('serves neutral v1 with 200/304 without applicable links and rotates the ETag across first link and last unlink', async () => {
+  await setAllowlist();
+  const token = await accountToken(member);
+  const first = await request({ token });
+  expect(first.status).toBe(200);
+  expect(first.headers.get('Content-Type')).toBe('application/vnd.kilo.permission-policy+json');
+  expect(first.headers.get('Cache-Control')).toBe('private, no-store, no-transform');
+  expect(await first.json()).toEqual({
+    schema_version: 1,
+    organization_id: organizationId,
+    revision: 0,
+    max_age_seconds: 300,
+    managed: false,
+    policy: {},
+  });
+  const neutralTag = requireTag(first);
+  const neutralRevalidated = await request({ token, tag: neutralTag });
+  expect(neutralRevalidated.status).toBe(304);
+  expect(await neutralRevalidated.text()).toBe('');
+
+  expect(await (await requestProfile({ token })).json()).toMatchObject({
+    clientContext: {
+      status: 'available',
+      lockedOrganizationId: null,
+      organizations: expect.arrayContaining([{ id: organizationId, managed: false }]),
+    },
+  });
+
+  const emptyAgent = await seed('agent_permissions', 'Empty agent enrollment', {});
+  const unlinked = await request({ token, tag: neutralTag });
+  expect(unlinked.status).toBe(200);
+  expect(await unlinked.json()).toEqual({
+    schema_version: 1,
+    organization_id: organizationId,
+    revision: 1,
+    max_age_seconds: 300,
+    managed: false,
+    policy: {},
+  });
+  const unlinkedTag = requireTag(unlinked);
+  expect(unlinkedTag).not.toBe(neutralTag);
+  expect((await request({ token, tag: unlinkedTag })).status).toBe(304);
+
+  await link({ type: 'default' }, 'agent_permissions', emptyAgent);
+  const managed = await request({ token, tag: unlinkedTag });
+  expect(managed.status).toBe(200);
+  expect(await managed.json()).toEqual({
+    schema_version: 2,
+    organization_id: organizationId,
+    revision: 2,
+    max_age_seconds: 300,
+    managed: true,
+    policy: { agent_permissions: { layers: [{ schema_version: 2 }] } },
+  });
+  const managedTag = requireTag(managed);
+  expect(managedTag).not.toBe(unlinkedTag);
+  expect((await request({ token, tag: managedTag })).status).toBe(304);
+  expect((await request({ token, tag: neutralTag })).status).toBe(200);
+  expect(await (await requestProfile({ token })).json()).toMatchObject({
+    clientContext: {
+      status: 'available',
+      organizations: expect.arrayContaining([{ id: organizationId, managed: true }]),
+    },
+  });
+
+  await link({ type: 'default' }, 'agent_permissions', null);
+  const neutralAgain = await request({ token, tag: managedTag });
+  expect(neutralAgain.status).toBe(200);
+  expect(await neutralAgain.json()).toEqual({
+    schema_version: 1,
+    organization_id: organizationId,
+    revision: 3,
+    max_age_seconds: 300,
+    managed: false,
+    policy: {},
+  });
+  const finalNeutralTag = requireTag(neutralAgain);
+  expect(finalNeutralTag).not.toBe(neutralTag);
+  expect(finalNeutralTag).not.toBe(managedTag);
+  expect((await request({ token, tag: finalNeutralTag })).status).toBe(304);
+  expect(await (await requestProfile({ token })).json()).toMatchObject({
+    clientContext: {
+      status: 'available',
+      lockedOrganizationId: null,
+      organizations: expect.arrayContaining([{ id: organizationId, managed: false }]),
+    },
+  });
+});
+
+test('enrolls on group join and lock-only configuration and returns neutral after group leave and lock clear', async () => {
+  await setAllowlist();
+  const token = await accountToken(member);
+  const emptyClient = await seed('client_configuration', 'Empty client enrollment', {});
+  const lockOnly = await seed(
+    'client_configuration',
+    'Lock only enrollment',
+    {},
+    organizationId,
+    true
+  );
+  const [{ id: groupId }] = await db
+    .insert(organization_groups)
+    .values({ organization_id: organizationId, name: 'Enrollment group' })
+    .returning({ id: organization_groups.id });
+  await link({ type: 'group', groupId }, 'client_configuration', emptyClient);
+
+  const groupNeutral = await request({ token });
+  expect(groupNeutral.status).toBe(200);
+  const groupNeutralBody = await groupNeutral.json();
+  expect(groupNeutralBody).toMatchObject({
+    schema_version: 1,
+    managed: false,
+    policy: {},
+  });
+  expect(await (await requestProfile({ token })).json()).toMatchObject({
+    clientContext: {
+      status: 'available',
+      lockedOrganizationId: null,
+      organizations: expect.arrayContaining([{ id: organizationId, managed: false }]),
+    },
+  });
+
+  const actor = { id: owner.id, email: 'owner@example.test', name: 'Owner' };
+  await setOrganizationGroupMembers({
+    organizationId,
+    groupId,
+    actor,
+    userIds: [member.id],
+    permissionPolicyAdmin: true,
+  });
+  const joined = await request({ token });
+  expect(joined.status).toBe(200);
+  const joinedBody = await joined.json();
+  expect(joinedBody).toMatchObject({
+    schema_version: 2,
+    managed: true,
+    policy: {},
+  });
+  expect(joinedBody.revision).toBe(groupNeutralBody.revision + 1);
+  const joinedTag = requireTag(joined);
+  expect((await request({ token, tag: joinedTag })).status).toBe(304);
+  expect(await (await requestProfile({ token })).json()).toMatchObject({
+    clientContext: {
+      status: 'available',
+      lockedOrganizationId: null,
+      organizations: expect.arrayContaining([{ id: organizationId, managed: true }]),
+    },
+  });
+
+  await setOrganizationGroupMembers({
+    organizationId,
+    groupId,
+    actor,
+    userIds: [],
+    permissionPolicyAdmin: true,
+  });
+  const left = await request({ token, tag: joinedTag });
+  expect(left.status).toBe(200);
+  const leftBody = await left.json();
+  expect(leftBody).toMatchObject({
+    schema_version: 1,
+    managed: false,
+    policy: {},
+  });
+  expect(leftBody.revision).toBe(joinedBody.revision + 1);
+  const leftTag = requireTag(left);
+  expect((await request({ token, tag: leftTag })).status).toBe(304);
+  expect(await (await requestProfile({ token })).json()).toMatchObject({
+    clientContext: {
+      status: 'available',
+      lockedOrganizationId: null,
+      organizations: expect.arrayContaining([{ id: organizationId, managed: false }]),
+    },
+  });
+
+  await link({ type: 'default' }, 'client_configuration', lockOnly);
+  const locked = await request({ token });
+  expect(locked.status).toBe(200);
+  const lockedBody = await locked.json();
+  expect(lockedBody).toMatchObject({
+    schema_version: 2,
+    managed: true,
+    policy: {},
+  });
+  expect(lockedBody.revision).toBe(leftBody.revision + 1);
+  const lockedTag = requireTag(locked);
+  expect((await request({ token, tag: lockedTag })).status).toBe(304);
+  expect(await (await requestProfile({ token })).json()).toMatchObject({
+    clientContext: {
+      status: 'available',
+      lockedOrganizationId: organizationId,
+      organizations: expect.arrayContaining([{ id: organizationId, managed: true }]),
+    },
+  });
+
+  await link({ type: 'default' }, 'client_configuration', null);
+  const unlocked = await request({ token, tag: lockedTag });
+  expect(unlocked.status).toBe(200);
+  const unlockedBody = await unlocked.json();
+  expect(unlockedBody).toMatchObject({
+    schema_version: 1,
+    managed: false,
+    policy: {},
+  });
+  expect(unlockedBody.revision).toBe(lockedBody.revision + 1);
+  const unlockedTag = requireTag(unlocked);
+  expect((await request({ token, tag: unlockedTag })).status).toBe(304);
+  expect(await (await requestProfile({ token })).json()).toMatchObject({
+    clientContext: {
+      status: 'available',
+      lockedOrganizationId: null,
+      organizations: expect.arrayContaining([{ id: organizationId, managed: false }]),
+    },
+  });
+});
+
+test('keeps invalid and missing attachments non-neutral across profile and policy delivery', async () => {
+  await setAllowlist();
+  const token = await accountToken(member);
+  const [invalidPolicy] = await db
+    .insert(organization_named_policies)
+    .values({
+      organization_id: organizationId,
+      kind: 'client_configuration',
+      name: 'Invalid client policy',
+      schema_version: 2,
+      document: { unknown_flag: true },
+    })
+    .returning();
+  await linkStored({ type: 'default' }, 'client_configuration', invalidPolicy.id);
+
+  const invalidPolicyResponse = await request({ token });
+  expect(invalidPolicyResponse.status).toBe(500);
+  expect(invalidPolicyResponse.headers.get('ETag')).toBeNull();
+  expect(await (await requestProfile({ token })).json()).toMatchObject({
+    clientContext: {
+      status: 'available',
+      lockedOrganizationId: null,
+      organizations: expect.arrayContaining([{ id: organizationId, managed: true }]),
+    },
+  });
+
+  await db
+    .delete(organization_default_policy_links)
+    .where(eq(organization_default_policy_links.organization_id, organizationId));
+  await db.transaction(async tx => {
+    await tx.execute(sql`SET LOCAL session_replication_role = replica`);
+    await tx.insert(organization_default_policy_links).values({
+      organization_id: organizationId,
+      kind: 'agent_permissions',
+      policy_id: '00000000-0000-4000-8000-000000000461',
+    });
+  });
+
+  const missingPolicyResponse = await request({ token });
+  expect(missingPolicyResponse.status).toBe(500);
+  expect(missingPolicyResponse.headers.get('ETag')).toBeNull();
+  expect(await (await requestProfile({ token })).json()).toMatchObject({
+    clientContext: {
+      status: 'available',
+      lockedOrganizationId: null,
+      organizations: expect.arrayContaining([{ id: organizationId, managed: true }]),
+    },
   });
 });
 
@@ -1552,6 +1834,9 @@ test('rejects malformed, unknown, duplicate, and unexpected OS selectors with no
 });
 
 test('refuses legacy bearers when the organization requires SSO before resolving policy or ETag', async () => {
+  await setAllowlist();
+  const policy = await seed('agent_permissions', 'SSO enrollment', {});
+  await link({ type: 'default' }, 'agent_permissions', policy);
   await requireOrganizationSso(organizationId, 'legacy-policy-sso.example.test');
   const personal = await accountToken(member);
   const bound = await accountToken(member, organizationId);

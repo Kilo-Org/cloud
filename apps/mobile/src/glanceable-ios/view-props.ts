@@ -1,7 +1,6 @@
 /* eslint-disable max-lines -- one props boundary: the surface props, the widget timeline frames, the Live Activity state, and the neutral placeholder share the same Home-only data and copy */
 import {
   buildGlanceableSnapshot,
-  GLANCEABLE_STALE_MS,
   type GlanceableAgentsSnapshot,
   type GlanceableStatusKind,
   isTerminalGlanceableStatus,
@@ -13,10 +12,9 @@ import {
   glanceableSessionTitle,
   type HomeWidgetData,
   type HomeWidgetPresentation,
-  homeWidgetPresentationTimelineBoundaries,
+  homeWidgetRedrawBoundaries,
   type HomeWidgetSessionRow,
 } from '@kilocode/app-shared/home-widget';
-import { parseTimestamp } from '@kilocode/app-shared/utils';
 import { type GlanceableLiveActivityContentState } from '@kilocode/notifications/schemas';
 
 import { formatGlanceableCount } from '@/lib/glanceable/count-format';
@@ -256,19 +254,6 @@ export function toWidgetProps(props: GlanceableViewProps): Partial<GlanceableVie
 }
 
 /**
- * The widget's stale frame: the same counts under the delayed copy, for the
- * timeline entry that lands once a whole stale window has passed with no
- * refresh. The counts stay — they are still the last thing the device knew —
- * and only the claim that they are current is dropped.
- */
-function buildStaleWidgetProps(
-  snapshot: GlanceableAgentsSnapshot,
-  translate: (key: string) => string
-): Partial<GlanceableViewProps> {
-  return toWidgetProps(buildGlanceableViewProps({ ...snapshot, status: 'stale' }, {}, translate));
-}
-
-/**
  * The sample the widget gallery draws: the approved Needs input layout with
  * two waiting agents and others working, scheduled and idle, checked at 9:41.
  * The gallery is inside the unlocked app, so sample titles are allowed; no
@@ -332,29 +317,6 @@ export function buildWidgetPlaceholderProps(
   };
 }
 
-function staleTimelineBoundary(snapshot: GlanceableAgentsSnapshot): number | null {
-  if (snapshot.status !== 'happy') {
-    return null;
-  }
-  const staleAt = parseTimestamp(snapshot.updatedAt).getTime() + GLANCEABLE_STALE_MS;
-  return staleAt >= parseTimestamp(snapshot.expiresAt).getTime() ? null : staleAt;
-}
-
-/**
- * The delayed frame, when there is a claim worth retracting. Counts only: an
- * empty or waiting surface asserts nothing that can go out of date, and a
- * `stale` frame after `expiresAt` would only undo the expiry frame behind it.
- */
-export function staleTimelineFrame(
-  snapshot: GlanceableAgentsSnapshot,
-  translate: (key: string) => string
-): { date: Date; props: Partial<GlanceableViewProps> }[] {
-  const staleAt: number | null = staleTimelineBoundary(snapshot);
-  return staleAt === null
-    ? []
-    : [{ date: new Date(staleAt), props: buildStaleWidgetProps(snapshot, translate) }];
-}
-
 /**
  * The Live Activity content-state plus the two facts the widget extension
  * cannot derive: whether the recorded ask is one Approve can answer, and the
@@ -391,22 +353,12 @@ export function widgetTimelineFrames(
   // a frame whose date has already passed sits behind the current one and only
   // leaves the timeline unsorted. A press on a widget whose last snapshot
   // lapsed while the app was away therefore keeps the single current frame.
-  const staleBoundary = staleTimelineBoundary(snapshot);
-  const boundaries = [
-    ...(staleBoundary === null ? [] : [staleBoundary]),
-    ...homeWidgetPresentationTimelineBoundaries(data, now),
-    parseTimestamp(snapshot.expiresAt).getTime(),
-  ];
-  const later = [...new Set(boundaries)]
-    .filter(time => Number.isFinite(time) && time > now)
-    // eslint-disable-next-line unicorn/no-array-sort -- Hermes does not implement Array.prototype.toSorted; filter already copies so nothing shared is mutated
-    .sort((left, right) => left - right)
-    .map(time => ({
-      date: new Date(time),
-      props: toWidgetProps(
-        buildGlanceableViewProps(ageGlanceableSnapshot(snapshot, time), {}, translate, data, time)
-      ),
-    }));
+  const later = homeWidgetRedrawBoundaries(snapshot, data, now).map(time => ({
+    date: new Date(time),
+    props: toWidgetProps(
+      buildGlanceableViewProps(ageGlanceableSnapshot(snapshot, time), {}, translate, data, time)
+    ),
+  }));
   return [{ date: new Date(now), props }, ...later];
 }
 

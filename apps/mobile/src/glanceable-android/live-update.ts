@@ -4,6 +4,7 @@ import {
   isEligibleGlanceableWork,
   isTerminalGlanceableStatus,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { homeWidgetRedrawBoundaries } from '@kilocode/app-shared/home-widget';
 import { type AndroidNotificationChannelId } from '@kilocode/notifications/schemas';
 import { requireOptionalNativeModule } from 'expo';
 
@@ -11,8 +12,6 @@ import { getHomeWidgetDataForSnapshot } from '@/lib/glanceable/home-widget-data'
 import { type WaitingAsk } from '@/lib/glanceable/waiting-ask';
 import { LAUNCHER_SESSION_URL_PREFIX, launcherSessionUrl } from '@/lib/launcher-surfaces';
 import { parseTimestamp } from '@/lib/utils';
-
-import { widgetRedrawBoundaries } from './widget-boundaries';
 
 /**
  * JS wrapper over the local `ActiveAgentsLiveUpdate` native module. The native
@@ -194,7 +193,7 @@ function widgetRedrawTimes(
   if (!showsClock) {
     return [];
   }
-  return widgetRedrawBoundaries(snapshot, homeData, now).filter(
+  return homeWidgetRedrawBoundaries(snapshot, homeData, now).filter(
     at => expiresAt <= 0 || at !== expiresAt
   );
 }

@@ -65,8 +65,8 @@ import {
   buildGlanceableLiveActivityContentState,
   buildGlanceableViewProps,
   type GlanceableViewProps,
-  staleTimelineFrame,
   toWidgetProps,
+  widgetTimelineFrames,
 } from './view-props';
 
 // Native surfaces are unreachable under vitest: expo-widgets factories, the
@@ -1503,8 +1503,9 @@ describe('iosSink widget publish', () => {
         primaryCount: 1,
         primaryKind: 'running',
       });
-      const expired = mockState.timeline.at(-1);
-      expect(expired?.date.getTime()).toBe(Date.parse(snapshot.expiresAt));
+      const expired = mockState.timeline.find(
+        entry => entry.date.getTime() === Date.parse(snapshot.expiresAt)
+      );
 
       const expiredProps = expired?.props as GlanceableViewProps;
       expect(expiredProps.countLines).toEqual([]);
@@ -1531,12 +1532,16 @@ describe('iosSink widget publish', () => {
 
     // WidgetKit owns this clock: the app may be force quit, and then no
     // background wake ever arrives to correct the frame it is showing.
-    expect(mockState.timeline.map(entry => entry.date.getTime())).toEqual([
-      NOW,
-      NOW + GLANCEABLE_STALE_MS,
-      Date.parse(snapshot.expiresAt),
-    ]);
-    expect(mockState.timeline[1]?.props).toMatchObject({
+    const date = new Date(NOW);
+    const midnight = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime();
+    expect(mockState.timeline.map(entry => entry.date.getTime())).toEqual(
+      [NOW, NOW + GLANCEABLE_STALE_MS, Date.parse(snapshot.expiresAt), midnight].sort(
+        (left, right) => left - right
+      )
+    );
+    expect(
+      mockState.timeline.find(entry => entry.date.getTime() === NOW + GLANCEABLE_STALE_MS)?.props
+    ).toMatchObject({
       statusLine: "Can't update now",
       primaryCount: 1,
       primaryKind: 'running',
@@ -2724,13 +2729,22 @@ describe('buildGlanceableViewProps', () => {
   });
 
   it('keeps the title on the stale frame and off the expired and terminal frames', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
     setSurfaceExtras({ newestSessionTitle: 'Fix the flaky test', actionFeedback: null });
     const happy = snapshotFor([{ status: 'busy' }], 0);
+    const props = toWidgetProps(buildGlanceableViewProps(happy, {}, translateCopy));
+    const frames =
+      widgetTimelineFrames(happy, props, translateCopy, {
+        snapshot: happy,
+        details: emptyHomeWidgetDetails(),
+      }) ?? [];
     // Stale still draws rows, so the reserved slot keeps its line; the expired
     // and terminal frames assert no work at all, title included.
-    expect(staleTimelineFrame(happy, translateCopy)[0]?.props.newestTitle).toBe(
-      'Newest: Fix the flaky test'
+    const stale = frames.find(
+      frame => frame.props.statusLine === translateCopy('glanceable.stale')
     );
+    expect(stale?.props.newestTitle).toBe('Newest: Fix the flaky test');
     const expired = buildGlanceableViewProps(
       snapshotFor([{ status: 'busy' }], 0, 'expired'),
       {},

@@ -12,6 +12,7 @@ import {
   glanceableAgentsSnapshotSchema,
   glanceableNeedsInputKind,
   GLANCEABLE_NEEDS_INPUT_STATUSES,
+  GLANCEABLE_STALE_MS,
   GLANCEABLE_STATUS_KIND_RANK,
   GLANCEABLE_STATUS_KINDS,
   GLANCEABLE_TITLE_LIMIT,
@@ -30,7 +31,7 @@ import {
   type GlanceableTerminalStatus,
   compareSessionInstant,
 } from './glanceable-agents-snapshot';
-import { epochMsToIso, timestampMs, timestampToIso } from './utils';
+import { epochMsToIso, parseTimestamp, timestampMs, timestampToIso } from './utils';
 
 export const HOME_WIDGET_DETAIL_LIMIT = 3;
 const titleSchema = z.string().max(GLANCEABLE_TITLE_LIMIT);
@@ -458,4 +459,48 @@ export function buildHomeWidgetPresentationTimeline(
     at,
     home: buildHomeWidgetPresentation(data, at),
   }));
+}
+
+function nextLocalMidnight(at: number): number {
+  const date = new Date(at);
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime();
+}
+
+/**
+ * The one offline redraw-boundary policy for every widget surface: activity
+ * expiry and happy staleness, shared presentation timeline boundaries, each
+ * retained scheduled agent's wake, and the next local midnight. Returns finite
+ * instants strictly after `now`, deduplicated and sorted ascending.
+ */
+export function homeWidgetRedrawBoundaries(
+  snapshot: GlanceableAgentsSnapshot,
+  data: HomeWidgetData,
+  now: number
+): number[] {
+  const boundaries: number[] = [];
+  const add = (boundary: number): void => {
+    if (Number.isFinite(boundary) && boundary > now && !boundaries.includes(boundary)) {
+      boundaries.push(boundary);
+    }
+  };
+  if (snapshot.status === 'happy' || snapshot.status === 'stale') {
+    add(parseTimestamp(snapshot.expiresAt).getTime());
+    if (snapshot.status === 'happy') {
+      const updatedAt = parseTimestamp(snapshot.updatedAt).getTime();
+      if (Number.isFinite(updatedAt)) {
+        add(updatedAt + GLANCEABLE_STALE_MS);
+      }
+    }
+  }
+  for (const boundary of homeWidgetPresentationTimelineBoundaries(data, now)) {
+    add(boundary);
+  }
+  for (const agent of data.details.scheduledAgents) {
+    if (agent.scheduledAt !== null) {
+      add(parseTimestamp(agent.scheduledAt).getTime());
+    }
+  }
+  add(nextLocalMidnight(now));
+  // eslint-disable-next-line unicorn/no-array-sort -- the local array is owned by this call and Hermes lacks Array.prototype.toSorted
+  return boundaries.sort((a, b) => a - b);
 }

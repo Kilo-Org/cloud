@@ -6,6 +6,7 @@ import {
   buildHomeWidgetPresentationTimeline,
   emptyHomeWidgetDetails,
   homeWidgetPresentationTimelineBoundaries,
+  homeWidgetRedrawBoundaries,
   glanceableSessionTitle,
   homeWidgetRefreshAt,
   homeWidgetDataSchema,
@@ -721,6 +722,31 @@ describe('native Home presentation timeline', () => {
         presentationTimeline: timeline,
       }).success
     ).toBe(true);
+  });
+
+  it('computes one shared offline redraw boundary list with scheduled agents and local midnight', () => {
+    const data = buildHomeWidgetData({
+      ...scope,
+      sessions: [{ status: 'scheduled', title: 'Wake', scheduledAt: '2026-10-09T11:00:00Z' }],
+    });
+    data.details.scheduledAgents = [
+      { title: 'No wake', scheduledAt: 'invalid' },
+      { title: 'Later', scheduledAt: '2026-10-09T12:30:00Z' },
+    ];
+    const date = new Date(now);
+    const midnight = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime();
+    const boundaries = homeWidgetRedrawBoundaries(data.snapshot, data, now);
+    const expected = [
+      now + 30 * 60 * 1000,
+      Date.parse('2026-10-09T11:00:00Z'),
+      Date.parse('2026-10-09T11:15:00Z'),
+      Date.parse('2026-10-09T12:30:00Z'),
+      midnight,
+      Date.parse(data.snapshot.expiresAt),
+    ].sort((a, b) => a - b);
+    expect(boundaries).toEqual(expected);
+    expect(new Set(boundaries).size).toBe(boundaries.length);
+    expect(boundaries.every(at => Number.isFinite(at) && at > now)).toBe(true);
   });
 
   it('flips the stale flag exactly at the boundary the timeline publishes', () => {

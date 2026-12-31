@@ -8,6 +8,7 @@ import {
   type RepoOption,
   type RepoPickerProviders,
 } from '@/components/profiles/repo-bindings-model';
+import { repositoryProviderQueryOptions } from '@/lib/cloud-agent-repository-query';
 import { withOrganization } from '@/lib/hooks/agent-profile-mutation-helpers';
 import { type AgentRepoBinding } from '@/lib/hooks/agent-profile-types';
 import { keepPreviousDataForQueryKey } from '@/lib/hooks/use-agent-profiles';
@@ -101,21 +102,21 @@ export function useRepoOptions(organizationId: string | undefined, enabled: bool
   const trpc = useTRPC();
 
   const github = useQuery({
-    ...(organizationId === undefined
-      ? trpc.cloudAgentNext.listGitHubRepositories.queryOptions({ forceRefresh: false })
-      : trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions({
-          organizationId,
-          forceRefresh: false,
-        })),
+    ...repositoryProviderQueryOptions({
+      trpc,
+      provider: 'github',
+      organizationId,
+      forceRefresh: false,
+    }),
     enabled,
   });
   const gitlab = useQuery({
-    ...(organizationId === undefined
-      ? trpc.cloudAgentNext.listGitLabRepositories.queryOptions({ forceRefresh: false })
-      : trpc.organizations.cloudAgentNext.listGitLabRepositories.queryOptions({
-          organizationId,
-          forceRefresh: false,
-        })),
+    ...repositoryProviderQueryOptions({
+      trpc,
+      provider: 'gitlab',
+      organizationId,
+      forceRefresh: false,
+    }),
     enabled,
   });
 

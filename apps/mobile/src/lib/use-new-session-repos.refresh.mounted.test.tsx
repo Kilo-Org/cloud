@@ -7,6 +7,8 @@ import { toast } from 'sonner-native';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { act, TestRenderer } from '@/test/renderer';
 
 import { useNewSessionRepos } from './use-new-session-repos';
@@ -15,6 +17,7 @@ type QueryOptions = { queryKey: string[] };
 
 const world = vi.hoisted(() => ({
   query: vi.fn<(options: QueryOptions) => Promise<unknown>>(),
+  setQueryData: vi.fn(),
   announceForAccessibility: vi.fn(),
   refresh: null as (() => Promise<void>) | null,
 }));
@@ -38,7 +41,7 @@ vi.mock('@tanstack/react-query', () => ({
     isError: false,
     isRefetching: false,
   }),
-  useQueryClient: () => ({ query: world.query, setQueryData: vi.fn() }),
+  useQueryClient: () => ({ query: world.query, setQueryData: world.setQueryData }),
 }));
 
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://app.example.com' }));
@@ -92,15 +95,15 @@ function failProviders(failures: Record<string, Error>): void {
   });
 }
 
-function Harness() {
-  world.refresh = useNewSessionRepos({ organizationId: undefined }).refreshReposForceFresh;
+function Harness({ organizationId }: { organizationId?: string }) {
+  world.refresh = useNewSessionRepos({ organizationId }).refreshReposForceFresh;
   return null;
 }
 
-async function refreshRepositories(): Promise<void> {
+async function refreshRepositories(organizationId?: string): Promise<void> {
   let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
   act(() => {
-    renderer = TestRenderer.create(createElement(Harness));
+    renderer = TestRenderer.create(createElement(Harness, { organizationId }));
   });
   await act(async () => {
     await world.refresh?.();
@@ -110,10 +113,21 @@ async function refreshRepositories(): Promise<void> {
   });
 }
 
+function deferred<T>() {
+  let resolve: (value: T) => void = () => undefined;
+  const promise = new Promise<T>(_resolve => {
+    resolve = _resolve;
+  });
+  return { promise, resolve };
+}
+
 beforeEach(() => {
   vi.mocked(toast.error).mockClear();
   world.announceForAccessibility.mockClear();
   world.query.mockReset();
+  world.setQueryData.mockReset();
+  setSignOutActive(false);
+  bumpAuthEpoch();
 });
 
 describe('useNewSessionRepos refreshReposForceFresh', () => {
@@ -153,5 +167,45 @@ describe('useNewSessionRepos refreshReposForceFresh', () => {
     await refreshRepositories();
     expect(toast.error).not.toHaveBeenCalled();
     expect(world.announceForAccessibility).not.toHaveBeenCalled();
+  });
+
+  it('skips every provider cache write when sign-out starts in flight', async () => {
+    const pending = deferred<unknown>();
+    world.query.mockReturnValue(pending.promise);
+    let refreshPromise: Promise<void> | undefined = undefined;
+    let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
+    act(() => {
+      renderer = TestRenderer.create(createElement(Harness, { organizationId: 'org-1' }));
+      refreshPromise = world.refresh?.();
+    });
+    await act(async () => {
+      setSignOutActive(true);
+      pending.resolve({ status: 'available', repositories: [] });
+      await refreshPromise;
+    });
+    expect(world.setQueryData).not.toHaveBeenCalled();
+    act(() => {
+      renderer?.unmount();
+    });
+  });
+
+  it('skips every provider cache write when the account switches in flight', async () => {
+    const pending = deferred<unknown>();
+    world.query.mockReturnValue(pending.promise);
+    let refreshPromise: Promise<void> | undefined = undefined;
+    let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
+    act(() => {
+      renderer = TestRenderer.create(createElement(Harness, { organizationId: 'org-1' }));
+      refreshPromise = world.refresh?.();
+    });
+    await act(async () => {
+      bumpAuthEpoch();
+      pending.resolve({ status: 'available', repositories: [] });
+      await refreshPromise;
+    });
+    expect(world.setQueryData).not.toHaveBeenCalled();
+    act(() => {
+      renderer?.unmount();
+    });
   });
 });

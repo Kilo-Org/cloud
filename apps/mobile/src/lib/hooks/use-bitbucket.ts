@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
+import { repositoryProviderQueryKey } from '@/lib/cloud-agent-repository-query';
 import { isPersonal } from '@/lib/code-reviewer-config';
 import {
   organizationBitbucketReadinessQueryOptions,
@@ -27,11 +28,15 @@ export function bitbucketInvalidationKeys(
 ) {
   return [
     trpc.organizations.reviewAgent.getBitbucketReadiness.queryKey({ organizationId }),
-    trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryKey({
+    repositoryProviderQueryKey({
+      trpc,
+      provider: 'bitbucket',
       organizationId,
       forceRefresh: false,
     }),
-    trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryKey({
+    repositoryProviderQueryKey({
+      trpc,
+      provider: 'bitbucket',
       organizationId,
       forceRefresh: true,
     }),

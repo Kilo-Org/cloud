@@ -7,6 +7,7 @@ import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { isExpectedAuthFailure } from '@/lib/auth/trpc-unauthorized';
+import { refreshRepositoryProvider } from '@/lib/cloud-agent-repository-query';
 import {
   openAuthorizationAndWaitForReturn,
   reportLateLaunchFailure,
@@ -51,36 +52,13 @@ export function useGitHubReposRefresh({
       }
       setIsRefreshingRepos(true);
       try {
-        const fresh = await queryClient.query({
-          ...(organizationId
-            ? trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions({
-                organizationId,
-                forceRefresh: true,
-              })
-            : trpc.cloudAgentNext.listGitHubRepositories.queryOptions({
-                forceRefresh: true,
-              })),
-          staleTime: 0,
+        await refreshRepositoryProvider({
+          queryClient,
+          trpc,
+          provider: 'github',
+          organizationId,
+          epoch,
         });
-        if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
-          return;
-        }
-        queryClient.setQueryData(
-          organizationId
-            ? trpc.organizations.cloudAgentNext.listGitHubRepositories.queryKey({
-                organizationId,
-                forceRefresh: false,
-              })
-            : trpc.cloudAgentNext.listGitHubRepositories.queryKey({
-                forceRefresh: false,
-              }),
-          fresh
-        );
-      } catch (error: unknown) {
-        if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
-          return;
-        }
-        throw error;
       } finally {
         setIsRefreshingRepos(false);
       }

@@ -22,16 +22,23 @@ import {
 import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { isExpectedAuthFailure } from '@/lib/auth/trpc-unauthorized';
-import { useRecentAgentRepositories } from '@/lib/hooks/use-agent-sessions';
-import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { bitbucketConnectHref } from '@/lib/bitbucket-connect-navigation';
+import {
+  refreshRepositoryProvider,
+  repositoryProviderQueryOptions,
+} from '@/lib/cloud-agent-repository-query';
+import { classifyProviderErrorCode } from '@/lib/code-reviewer-status';
+import { useRecentAgentRepositories } from '@/lib/hooks/use-agent-sessions';
+import { providerStatusOrganizationId } from '@/lib/hooks/provider-status-query';
+import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import {
   openAuthorizationAndWaitForReturn,
   reportLateLaunchFailure,
 } from '@/lib/pr-review/connect-gate-platform';
 import { toRepositoryLookupKey } from '@/lib/repo-key';
-import { classifyProviderErrorCode } from '@/lib/code-reviewer-status';
 import { useGitHubReposRefresh } from '@/lib/use-github-repos-refresh';
 import { shouldToastRepositoryRefreshFailure } from '@/lib/use-github-repos-refresh-helpers';
 import { trpcClient, useTRPC } from '@/lib/trpc';
@@ -124,51 +131,37 @@ export function useNewSessionRepos({
   const pushOnce = useSinglePushRoute();
 
   const githubQuery = useQuery({
-    ...(organizationId
-      ? trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions(
-          {
-            organizationId,
-            forceRefresh: false,
-          },
-          { staleTime: NEW_SESSION_REPOS_STALE_TIME_MS }
-        )
-      : trpc.cloudAgentNext.listGitHubRepositories.queryOptions(
-          {
-            forceRefresh: false,
-          },
-          { staleTime: NEW_SESSION_REPOS_STALE_TIME_MS }
-        )),
+    ...repositoryProviderQueryOptions({
+      trpc,
+      provider: 'github',
+      organizationId,
+      forceRefresh: false,
+      requestOptions: { staleTime: NEW_SESSION_REPOS_STALE_TIME_MS },
+    }),
     enabled,
   });
 
   const gitlabQuery = useQuery({
-    ...(organizationId
-      ? trpc.organizations.cloudAgentNext.listGitLabRepositories.queryOptions(
-          {
-            organizationId,
-            forceRefresh: false,
-          },
-          { staleTime: NEW_SESSION_REPOS_STALE_TIME_MS }
-        )
-      : trpc.cloudAgentNext.listGitLabRepositories.queryOptions(
-          {
-            forceRefresh: false,
-          },
-          { staleTime: NEW_SESSION_REPOS_STALE_TIME_MS }
-        )),
+    ...repositoryProviderQueryOptions({
+      trpc,
+      provider: 'gitlab',
+      organizationId,
+      forceRefresh: false,
+      requestOptions: { staleTime: NEW_SESSION_REPOS_STALE_TIME_MS },
+    }),
     enabled,
   });
 
   // Bitbucket is organization-only: the query is disabled without an org.
   const bitbucketQuery = useQuery({
-    ...trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryOptions(
-      {
-        organizationId: organizationId ?? '',
-        forceRefresh: false,
-      },
-      { staleTime: NEW_SESSION_REPOS_STALE_TIME_MS }
-    ),
-    enabled: Boolean(organizationId) && enabled,
+    ...repositoryProviderQueryOptions({
+      trpc,
+      provider: 'bitbucket',
+      organizationId,
+      forceRefresh: false,
+      requestOptions: { staleTime: NEW_SESSION_REPOS_STALE_TIME_MS },
+    }),
+    enabled: providerStatusOrganizationId(organizationId) !== null && enabled,
   });
 
   const { data: recentRepoData } = useRecentAgentRepositories({ organizationId, enabled });
@@ -311,57 +304,37 @@ export function useNewSessionRepos({
   // ── Force-fresh per-provider refresh ──────────────────────────────
   const [isRefreshingProviders, setIsRefreshingProviders] = useState(false);
 
-  const forceFreshGitLab = useCallback(async () => {
-    const fresh = await queryClient.query({
-      ...(organizationId
-        ? trpc.organizations.cloudAgentNext.listGitLabRepositories.queryOptions({
-            organizationId,
-            forceRefresh: true,
-          })
-        : trpc.cloudAgentNext.listGitLabRepositories.queryOptions({
-            forceRefresh: true,
-          })),
-      staleTime: 0,
-    });
-    queryClient.setQueryData(
-      organizationId
-        ? trpc.organizations.cloudAgentNext.listGitLabRepositories.queryKey({
-            organizationId,
-            forceRefresh: false,
-          })
-        : trpc.cloudAgentNext.listGitLabRepositories.queryKey({
-            forceRefresh: false,
-          }),
-      fresh
-    );
-  }, [organizationId, trpc, queryClient]);
+  const forceFreshGitLab = useCallback(
+    (epoch: number = currentAuthEpoch()) =>
+      refreshRepositoryProvider({
+        queryClient,
+        trpc,
+        provider: 'gitlab',
+        organizationId,
+        epoch,
+      }),
+    [organizationId, trpc, queryClient]
+  );
 
-  const forceFreshBitbucket = useCallback(async () => {
-    if (!organizationId) {
-      return;
-    }
-    const fresh = await queryClient.query({
-      ...trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryOptions({
+  const forceFreshBitbucket = useCallback(
+    () =>
+      refreshRepositoryProvider({
+        queryClient,
+        trpc,
+        provider: 'bitbucket',
         organizationId,
-        forceRefresh: true,
+        // A non-`available` force-fresh result is a refresh failure, not a
+        // cacheable snapshot: writing it over an existing `available` cache
+        // would clear good rows on a transient Bitbucket outage. Throw so
+        // `refreshReposForceFresh` toasts `couldNotRefreshRepositories`.
+        validate: fresh => {
+          if (fresh.status !== 'available') {
+            throw new Error('Bitbucket repositories are not available');
+          }
+        },
       }),
-      staleTime: 0,
-    });
-    // A non-`available` force-fresh result is a refresh failure, not a
-    // cacheable snapshot: writing it over an existing `available` cache would
-    // clear good rows on a transient Bitbucket outage. Throw so
-    // `refreshReposForceFresh` toasts `couldNotRefreshRepositories`.
-    if (fresh.status !== 'available') {
-      throw new Error('Bitbucket repositories are not available');
-    }
-    queryClient.setQueryData(
-      trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryKey({
-        organizationId,
-        forceRefresh: false,
-      }),
-      fresh
-    );
-  }, [organizationId, trpc, queryClient]);
+    [organizationId, trpc, queryClient]
+  );
 
   const refreshReposForceFresh = useCallback(async () => {
     setIsRefreshingProviders(true);
@@ -399,22 +372,35 @@ export function useNewSessionRepos({
   const connectingProviderRef = useRef<RepositoryPlatform | null>(null);
 
   const openGitLabIntegration = useCallback(async () => {
+    const epoch = currentAuthEpoch();
+    if (isSignOutActive()) {
+      return;
+    }
     try {
       const url = await appShellHandoffUrl({
         page: 'integration',
         platform: 'gitlab',
         ...(organizationId ? { organizationId } : {}),
       });
+      if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+        return;
+      }
       const wait = await openAuthorizationAndWaitForReturn(url);
+      if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+        return;
+      }
       reportLateLaunchFailure(wait, {
         onFailure: () => {
+          if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+            return;
+          }
           announcingToast.error(i18n.t('codeReviewer.providerConnect.gitlabError'));
         },
       });
-      await forceFreshGitLab();
+      await forceFreshGitLab(epoch);
     } catch (error: unknown) {
       // An ended session shows its own toast over the login screen.
-      if (!isExpectedAuthFailure(error)) {
+      if (isCurrentAuthEpoch(epoch) && !isSignOutActive() && !isExpectedAuthFailure(error)) {
         announcingToast.error(i18n.t('codeReviewer.providerConnect.gitlabError'));
       }
     }

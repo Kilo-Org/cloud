@@ -13,6 +13,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
 import { mergeRepositoryOptions, type RepoOption } from '@/components/profiles/repo-bindings-model';
+import { repositoryProviderQueryOptions } from '@/lib/cloud-agent-repository-query';
 import { type EnvironmentSummaryRow } from '@/lib/cloud-environments/environment-selection';
 import { useTRPC } from '@/lib/trpc';
 
@@ -22,12 +23,12 @@ import { type TriggerCapabilities } from './trigger-sandbox';
 export function useTriggerRepositories(organizationId: string | undefined, enabled: boolean) {
   const trpc = useTRPC();
   const query = useQuery({
-    ...(organizationId === undefined
-      ? trpc.cloudAgentNext.listGitHubRepositories.queryOptions({ forceRefresh: false })
-      : trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions({
-          organizationId,
-          forceRefresh: false,
-        })),
+    ...repositoryProviderQueryOptions({
+      trpc,
+      provider: 'github',
+      organizationId,
+      forceRefresh: false,
+    }),
     enabled,
   });
   const repositories = useMemo<RepoOption[]>(

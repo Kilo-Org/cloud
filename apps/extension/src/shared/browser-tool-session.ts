@@ -2988,8 +2988,8 @@ export const createBrowserToolSession = ({
     }
 
     if (method === 'DOM.shadowRootPushed') {
-      // Attaching a shadow root leaves no DOM mutation record, so this is the
-      // signal that a frame's cached closed-root absence is stale.
+      // Attaching a shadow root leaves no DOM mutation record.
+      // This is the signal that a frame's cached closed-root absence is stale.
       probeWorlds.forgetClosedRootsAbsence(source.sessionId);
       return;
     }

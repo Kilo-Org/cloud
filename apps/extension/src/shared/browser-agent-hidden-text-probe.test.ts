@@ -733,6 +733,44 @@ const closedRootDiscoveryCalls = (sends: readonly string[]): number =>
     ['DOM.describeNode', 'DOM.resolveNode', 'Runtime.callFunctionOn'].includes(method)
   ).length;
 
+type TestSend = (
+  method: string,
+  params?: Record<string, unknown>
+) => Promise<Record<string, unknown>>;
+
+/** Pauses the first `DOM.describeNode` until `gate` resolves, then delegates normally. */
+const pauseFirstDescribeNode = (
+  rawSend: TestSend,
+  started: PromiseWithResolvers<void>,
+  gate: PromiseWithResolvers<void>
+): TestSend => {
+  let pending = true;
+
+  return async (method, params = {}) => {
+    if (method === 'DOM.describeNode' && pending) {
+      pending = false;
+      started.resolve();
+      await gate.promise;
+    }
+
+    return rawSend(method, params);
+  };
+};
+
+/** Rejects the first `DOM.resolveNode` with `error`, then delegates normally. */
+const failFirstResolveNode = (rawSend: TestSend, error: Error): TestSend => {
+  let pending = true;
+
+  return (method, params = {}) => {
+    if (method === 'DOM.resolveNode' && pending) {
+      pending = false;
+      return Promise.reject(error);
+    }
+
+    return rawSend(method, params);
+  };
+};
+
 describe('reading a frame’s hidden text', () => {
   it('hides light text that a closed shadow root shows inside a hidden wrapper', async () => {
     const roots = new WeakMap<Element, ShadowRoot>();
@@ -841,6 +879,30 @@ describe('reading a frame’s hidden text', () => {
 
     added.textContent = 'Added';
     page.document.body.append(added);
+    await Promise.resolve();
+
+    await expect(
+      readFrameHiddenText({ probeWorlds, send }, 'main', ['Visible one'])
+    ).resolves.toStrictEqual(new Set());
+    expect(closedRootDiscoveryCalls(sends)).toBe(2);
+  });
+
+  it('does not cache closed-root absence when a shadow root attaches during the scan', async () => {
+    const page = probePage('<p>Visible one</p>');
+    const sends: string[] = [];
+    const rawSend = noClosedRootsSend(page, sends);
+    const probeWorlds = createIsolatedWorldCache();
+    const scanStarted = Promise.withResolvers<void>();
+    const scanGate = Promise.withResolvers<void>();
+    const send = pauseFirstDescribeNode(rawSend, scanStarted, scanGate);
+
+    const firstRead = readFrameHiddenText({ probeWorlds, send }, 'main', ['Visible one']);
+    await scanStarted.promise;
+    // A shadow root attaching mid-scan invalidates the absence this scan is about to record.
+    probeWorlds.forgetClosedRootsAbsence();
+    scanGate.resolve();
+    await expect(firstRead).resolves.toStrictEqual(new Set());
+    expect(closedRootDiscoveryCalls(sends)).toBe(1);
 
     await expect(
       readFrameHiddenText({ probeWorlds, send }, 'main', ['Visible one'])
@@ -889,17 +951,11 @@ describe('reading a frame’s hidden text', () => {
     const page = probePage('<p>Visible one</p>');
     const sends: string[] = [];
     const rootSend = closedRootSend(page, () => {});
-    let failResolve = true;
-    const send = (method: string, params: Record<string, unknown> = {}) => {
+    const send = failFirstResolveNode((method, params = {}) => {
       sends.push(method);
 
-      if (method === 'DOM.resolveNode' && failResolve) {
-        failResolve = false;
-        return Promise.reject(new Error('transient debugger failure'));
-      }
-
       return rootSend(method, params);
-    };
+    }, new Error('transient debugger failure'));
     const probeWorlds = createIsolatedWorldCache();
 
     await expect(

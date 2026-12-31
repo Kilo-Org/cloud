@@ -119,6 +119,11 @@ export interface IsolatedWorldCache {
   ) => void;
   /** Drops cached closed-root absence for every frame in `sessionId`, e.g. after a shadow root attaches. */
   readonly forgetClosedRootsAbsence: (sessionId?: string) => void;
+  /**
+   * A counter bumped whenever cached closed-root absence is forgotten. A scan
+   * that started before an invalidation must not cache its stale absence after.
+   */
+  readonly closedRootsAbsenceEpoch: () => number;
   /** Remembers the tab's main frame id from a `Page.getFrameTree` reply. */
   readonly rememberMainFrameId: (frameId: string) => void;
   /**
@@ -172,6 +177,7 @@ export const createIsolatedWorldCache = ({
 } = {}): IsolatedWorldCache => {
   const entries = new Map<string, CachedWorldEntry>();
   const inFlight = new Map<string, InFlightWorldEntry>();
+  let closedRootsAbsenceEpoch = 0;
   // eslint-disable-next-line init-declarations -- filled by the frame-tree probe and cleared by invalidation
   let mainFrame: { readonly id: string; readonly expiresAt: number } | undefined;
   // eslint-disable-next-line init-declarations -- filled by the in-flight frame-tree lookup and cleared when it settles
@@ -360,6 +366,7 @@ export const createIsolatedWorldCache = ({
   };
 
   return {
+    closedRootsAbsenceEpoch: () => closedRootsAbsenceEpoch,
     closedRootsAbsent: (frameId, revision, sessionId) => {
       const entry = liveEntry(frameId, sessionId);
 
@@ -368,14 +375,6 @@ export const createIsolatedWorldCache = ({
         entry.closedRootsAbsentUntil > now() &&
         entry.closedRootsAbsentRevision === revision
       );
-    },
-    forgetClosedRootsAbsence: sessionId => {
-      for (const entry of entries.values()) {
-        if (entry.sessionId === sessionId) {
-          entry.closedRootsAbsentRevision = undefined;
-          entry.closedRootsAbsentUntil = undefined;
-        }
-      }
     },
     evict: (frameId, sessionId, executionContextId) => {
       const key = keyOf(frameId, sessionId);
@@ -389,6 +388,16 @@ export const createIsolatedWorldCache = ({
       }
 
       entries.delete(key);
+    },
+    forgetClosedRootsAbsence: sessionId => {
+      closedRootsAbsenceEpoch += 1;
+
+      for (const entry of entries.values()) {
+        if (entry.sessionId === sessionId) {
+          entry.closedRootsAbsentRevision = undefined;
+          entry.closedRootsAbsentUntil = undefined;
+        }
+      }
     },
     invalidate: (frameId, sessionId) => {
       if (
@@ -786,7 +795,7 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
       if (documentState !== undefined) { documentState.observer.disconnect(); }
       documentState = {
         document: document,
-        observer: new Observer(function () {}),
+        observer: new Observer(function () { documentState.revision += 1; }),
         revision: 0
       };
       documentState.observer.observe(document, {
@@ -1297,6 +1306,7 @@ const hiddenNamesOf = async ({
   const cache = isolatedWorldCacheOf(session);
   const contextId = first?.unproven === true ? cache.peek(frameId, sessionId) : undefined;
   const revision = first?.revision;
+  const absenceEpoch = cache.closedRootsAbsenceEpoch();
 
   if (
     contextId === undefined ||
@@ -1320,7 +1330,11 @@ const hiddenNamesOf = async ({
       return { names: new Set(candidates), unchecked: true };
     }
 
-    if (roots === 'none' && revision !== undefined) {
+    if (
+      roots === 'none' &&
+      revision !== undefined &&
+      cache.closedRootsAbsenceEpoch() === absenceEpoch
+    ) {
       cache.rememberClosedRootsAbsent(frameId, revision, sessionId);
     }
 

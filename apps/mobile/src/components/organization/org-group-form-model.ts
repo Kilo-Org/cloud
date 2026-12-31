@@ -8,6 +8,7 @@
 import {
   getOrganizationGroupNameError,
   ORGANIZATION_GROUP_DESCRIPTION_MAX_LENGTH,
+  ORGANIZATION_GROUP_MEMBER_SEARCH_MAX_LENGTH,
   ORGANIZATION_GROUP_NAME_MAX_LENGTH,
   type OrganizationGroupNameError,
 } from '@kilocode/app-shared/organizations';
@@ -20,7 +21,7 @@ export const ORG_GROUP_NAME_MAX_LENGTH = ORGANIZATION_GROUP_NAME_MAX_LENGTH;
 export const ORG_GROUP_DESCRIPTION_MAX_LENGTH = ORGANIZATION_GROUP_DESCRIPTION_MAX_LENGTH;
 
 /** The longest member search query the server accepts. */
-export const ORG_GROUP_MEMBER_SEARCH_MAX_LENGTH = 100;
+export const ORG_GROUP_MEMBER_SEARCH_MAX_LENGTH = ORGANIZATION_GROUP_MEMBER_SEARCH_MAX_LENGTH;
 
 /** How long a typed member search waits before asking the server. */
 export const ORG_GROUP_MEMBER_SEARCH_DEBOUNCE_MS = 300;

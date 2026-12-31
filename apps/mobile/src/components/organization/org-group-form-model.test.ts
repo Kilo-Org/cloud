@@ -1,3 +1,4 @@
+import { ORGANIZATION_GROUP_MEMBER_SEARCH_MAX_LENGTH } from '@kilocode/app-shared/organizations';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -32,6 +33,7 @@ describe('orgGroupNameError', () => {
   it('keeps the name inside the server bound', () => {
     expect(ORG_GROUP_NAME_MAX_LENGTH).toBe(80);
     expect(ORG_GROUP_DESCRIPTION_MAX_LENGTH).toBe(500);
+    expect(ORG_GROUP_MEMBER_SEARCH_MAX_LENGTH).toBe(ORGANIZATION_GROUP_MEMBER_SEARCH_MAX_LENGTH);
     expect(orgGroupNameError('Engineering')).toBeNull();
     expect(orgGroupNameError('a'.repeat(80))).toBeNull();
     expect(orgGroupNameError('a'.repeat(81))).toBe('tooLong');

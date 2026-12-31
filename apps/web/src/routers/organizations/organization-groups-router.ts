@@ -2,6 +2,7 @@ import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   canManageOrganization,
   canManageOrganizationBilling,
+  ORGANIZATION_GROUP_MEMBER_SEARCH_MAX_LENGTH,
 } from '@kilocode/app-shared/organizations';
 import { MAX_ORGANIZATION_GROUP_ASSIGNMENTS } from '@kilocode/db/schema-types';
 import {
@@ -131,7 +132,7 @@ const SetDefaultPolicyInputSchema = OrganizationIdInputSchema.extend({
 }).strict();
 
 const SearchMembersInputSchema = OrganizationIdInputSchema.extend({
-  query: z.string().trim().max(100).default(''),
+  query: z.string().trim().max(ORGANIZATION_GROUP_MEMBER_SEARCH_MAX_LENGTH).default(''),
   limit: z.number().int().min(1).max(ORG_GROUP_MEMBER_SEARCH_MAX_LIMIT).optional(),
   offset: z.number().int().min(0).nullish(),
 }).strict();

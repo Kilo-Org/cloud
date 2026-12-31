@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   applyViewedFilesToggle,
+  clearViewedFilesStore,
   getViewedFilesSnapshot,
   isViewedFileSnapshot,
   resetViewedFilesStoreForTests,
@@ -366,6 +367,35 @@ describe('viewed-files-store', () => {
     expect(getViewedFilesSnapshot(REF, SHA1)).toEqual({ paths: [], isLoading: false });
     expect(storeMocks.getViewedFiles).toHaveBeenCalledWith(REF, SHA1);
     expect(storeMocks.getViewedFiles).toHaveBeenCalledWith(OTHER_REF, SHA1);
+  });
+
+  it('clearViewedFilesStore resets subscribers to pending and notifies them', async () => {
+    storeMocks.getViewedFiles.mockResolvedValue(['a.ts']);
+    const listener = listenerStub();
+    subscribeViewedFiles(REF, SHA1, listener);
+    await waitFor(() => !getViewedFilesSnapshot(REF, SHA1).isLoading);
+    expect(isViewedFileSnapshot(REF, SHA1, 'a.ts')).toBe(true);
+    listener.mockClear();
+
+    clearViewedFilesStore();
+
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(getViewedFilesSnapshot(REF, SHA1)).toEqual({ paths: [], isLoading: true });
+    expect(isViewedFileSnapshot(REF, SHA1, 'a.ts')).toBe(false);
+  });
+
+  it('clearViewedFilesStore prevents an in-flight read from resurrecting stale paths', async () => {
+    const readGate = Promise.withResolvers<string[]>();
+    storeMocks.getViewedFiles.mockReturnValue(readGate.promise);
+    const listener = listenerStub();
+    subscribeViewedFiles(REF, SHA1, listener);
+
+    clearViewedFilesStore();
+    readGate.resolve(['a.ts']);
+    await flushTurn();
+
+    expect(getViewedFilesSnapshot(REF, SHA1)).toEqual({ paths: [], isLoading: true });
+    expect(isViewedFileSnapshot(REF, SHA1, 'a.ts')).toBe(false);
   });
 
   it('resetViewedFilesStoreForTests clears every entry', async () => {

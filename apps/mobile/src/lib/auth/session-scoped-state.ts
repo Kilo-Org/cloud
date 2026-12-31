@@ -43,6 +43,7 @@ import { clearReplyDraftCache } from '@/lib/persist/reply-draft-cache';
 import { clearConversationRetention } from '@/lib/pr-review/discussion/conversation-retention';
 import { clearHighlightCache } from '@/lib/pr-review/diff/highlight';
 import { clearDiffFileSliceCache } from '@/lib/pr-review/diff/pr-diff-file-slice-cache';
+import { clearViewedFilesStore } from '@/lib/pr-review/diff/viewed-files-store';
 import { clearSideBySideRowCache } from '@/lib/pr-review/diff/side-by-side';
 import { clearAllMergePartialSuccess } from '@/lib/pr-review/merge/merge-result-banner-store';
 import { clearMergeOperationKeys } from '@/lib/pr-review/merge/pr-merge-operation-key';
@@ -145,6 +146,7 @@ export function clearSystemSearchIndexOnSignedOutLaunch(): void {
     // even when the durable delete is behind a locked keychain.
     clearRecentPrsCollectionCache,
     clearViewedFiles,
+    clearViewedFilesStore,
     // Native SSH connections can outlive a JavaScript runtime on Android via the
     // foreground service; a signed-out launch must disconnect any survivors.
     clearSshSessionsBestEffort,
@@ -303,6 +305,7 @@ export async function clearSessionScopedState(): Promise<void> {
     // even when the durable delete is behind a locked keychain.
     clearRecentPrsCollectionCache,
     clearViewedFiles,
+    clearViewedFilesStore,
     // An in-flight to-do start must not keep its admission or publish a stale
     // toast, haptic, or navigation to the next account or a signing-out user.
     clearTodoStarts,

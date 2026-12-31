@@ -153,6 +153,12 @@ import {
 } from '@/components/agents/session-preview-state';
 import { getViewedFiles, toggleViewedFile } from '@/lib/pr-review/viewed-files';
 import {
+  getViewedFilesSnapshot,
+  isViewedFileSnapshot,
+  resetViewedFilesStoreForTests,
+  subscribeViewedFiles,
+} from '@/lib/pr-review/diff/viewed-files-store';
+import {
   getCodeReviewerAnalyticsSelection,
   setCodeReviewerAnalyticsPeriod,
   setCodeReviewerAnalyticsPlatform,
@@ -467,6 +473,7 @@ beforeEach(async () => {
   clearSideBySideRowCache();
   clearHighlightCacheForTests();
   clearUgcTermsAcceptanceCache();
+  resetViewedFilesStoreForTests();
   _resetNeedsInputReplyDraftForTests();
   resetSelectedBranchOverrides();
   clearAllMergePartialSuccess();
@@ -722,11 +729,20 @@ describe('clearSessionScopedState', () => {
     const ref = { owner: 'octocat', repo: 'hello', number: 1 };
     await toggleViewedFile({ ...ref, headSha: 'sha', path: 'secret.ts' });
     await expect(getViewedFiles(ref, 'sha')).resolves.toEqual(['secret.ts']);
+    const listener = vi.fn<() => void>();
+    subscribeViewedFiles(ref, 'sha', listener);
+    await vi.waitFor(() => {
+      expect(isViewedFileSnapshot(ref, 'sha', 'secret.ts')).toBe(true);
+    });
+    listener.mockClear();
 
     await clearSessionScopedState();
 
     await expect(getViewedFiles(ref, 'sha')).resolves.toEqual([]);
     expect([...secureStoreMock.items.values()].join('')).not.toContain('secret.ts');
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(getViewedFilesSnapshot(ref, 'sha')).toEqual({ paths: [], isLoading: true });
+    expect(isViewedFileSnapshot(ref, 'sha', 'secret.ts')).toBe(false);
   });
 
   it('settles only after the device-wide clears settle', async () => {
@@ -980,6 +996,22 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
     clearSystemSearchIndexOnSignedOutLaunch();
 
     expect(recentPrsMock.clearRecentPrs).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates the in-memory viewed-files store on a signed-out launch', async () => {
+    const ref = { owner: 'octocat', repo: 'hello', number: 1 };
+    await toggleViewedFile({ ...ref, headSha: 'sha', path: 'secret.ts' });
+    const listener = vi.fn<() => void>();
+    subscribeViewedFiles(ref, 'sha', listener);
+    await vi.waitFor(() => {
+      expect(isViewedFileSnapshot(ref, 'sha', 'secret.ts')).toBe(true);
+    });
+    listener.mockClear();
+
+    clearSystemSearchIndexOnSignedOutLaunch();
+
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(getViewedFilesSnapshot(ref, 'sha')).toEqual({ paths: [], isLoading: true });
   });
 
   it('deletes the mirror root once, then signals the provider', () => {

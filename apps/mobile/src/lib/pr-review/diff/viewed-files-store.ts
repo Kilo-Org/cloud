@@ -235,6 +235,27 @@ export function countViewedFiles(
   return count;
 }
 
+/**
+ * Invalidate every cached entry at an account boundary: bump each entry's read
+ * sequence and drop its pending writes, clear the map, then notify every
+ * previously subscribed listener so mounted consumers render the pending
+ * snapshot and in-flight reads cannot publish stale paths.
+ */
+export function clearViewedFilesStore(): void {
+  const listeners = new Set<() => void>();
+  for (const entry of entries.values()) {
+    entry.readSeq += 1;
+    entry.writes = 0;
+    for (const listener of entry.listeners) {
+      listeners.add(listener);
+    }
+  }
+  entries.clear();
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
 /** For tests: drop every entry so a swapped fake store gets a fresh read. */
 export function resetViewedFilesStoreForTests(): void {
   entries.clear();

@@ -55,8 +55,8 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
   },
 }));
 
-vi.mock('@/lib/ssh/session/owner', () => ({
-  getActiveSshAccountUserId: () => storeBoundary.activeAccount,
+vi.mock('@/lib/auth/active-account-state', () => ({
+  getActiveAccountUserId: () => storeBoundary.activeAccount,
 }));
 
 const { clearSshRowsForSignOut, sshDatabase } = await import('./store');

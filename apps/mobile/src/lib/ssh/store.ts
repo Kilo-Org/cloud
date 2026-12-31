@@ -9,7 +9,7 @@ import {
   type SshDatabase,
   wipeSshRows,
 } from './database';
-import { getActiveSshAccountUserId } from './session/owner';
+import { getActiveAccountUserId } from '@/lib/auth/active-account-state';
 
 type EncryptedClient = Awaited<ReturnType<typeof encryptedDatabase>>;
 
@@ -48,11 +48,11 @@ function bindDatabase(
 
 function requireActiveAccount(accountId: string | null | undefined): string {
   const expected =
-    accountId === undefined ? getActiveSshAccountUserId() : normalizeAccountId(accountId);
+    accountId === undefined ? getActiveAccountUserId() : normalizeAccountId(accountId);
   if (expected === null) {
     throw new Error('ssh: no authenticated account is active');
   }
-  if (getActiveSshAccountUserId() !== expected) {
+  if (getActiveAccountUserId() !== expected) {
     throw new Error('ssh: the authenticated account changed');
   }
   return expected;
@@ -72,7 +72,7 @@ function requireActiveAccount(accountId: string | null | undefined): string {
 export async function sshDatabase(expectedAccountId?: string | null): Promise<SshDatabase> {
   const accountId = requireActiveAccount(expectedAccountId);
   const assertActive = () => {
-    if (getActiveSshAccountUserId() !== accountId) {
+    if (getActiveAccountUserId() !== accountId) {
       throw new Error('ssh: the authenticated account changed');
     }
   };

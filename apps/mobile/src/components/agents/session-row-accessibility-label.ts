@@ -2,7 +2,10 @@ import { type GlanceableStatusKind } from '@kilocode/app-shared/glanceable-agent
 
 import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
-import { selectSessionRowStatusKind } from '@/lib/session-row-status';
+import {
+  selectSessionRowLivePresentation,
+  selectSessionRowStatusKind,
+} from '@/lib/session-row-status';
 import { listFormat } from '@/lib/intl-cache';
 import { platformLabel } from '@/lib/platform-label';
 import { parseTimestamp, timeAgo } from '@/lib/utils';
@@ -179,14 +182,7 @@ export function sessionRowAccessibilityLabel({
     // `meta` and is appended below.
     parts.push(i18n.t('common.scheduled'));
   } else if (status === 'live') {
-    if (statusKind != null) {
-      // Name the state the glyph draws. The ui row renders the running glyph
-      // for any set kind but idle, so a `needsInput` kind with the attention
-      // flag down (acked, or `retry`) draws running and is spoken as working.
-      parts.push(i18n.t(statusKind === 'idle' ? 'common.idle' : 'common.working'));
-    } else {
-      parts.push(i18n.t('agents.sessionList.live'));
-    }
+    parts.push(i18n.t(selectSessionRowLivePresentation(statusKind).labelKey));
   }
   if (subtitle) {
     parts.push(subtitle);

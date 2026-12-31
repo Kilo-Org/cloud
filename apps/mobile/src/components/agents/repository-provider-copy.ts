@@ -16,6 +16,8 @@ export const PROVIDER_COPY = {
     connectedTitle: 'agentChat.newSession.githubConnected',
     errorTitle: 'agentChat.newSession.couldNotLoadGithubRepositories',
     emptyDescription: 'agentChat.newSession.noRepositoriesVisible',
+    reconnectTitle: 'prReview.connect.reconnectTitle',
+    organizationOnly: null,
   },
   gitlab: {
     connectTitle: 'common.connectGitlab',
@@ -24,6 +26,8 @@ export const PROVIDER_COPY = {
     connectedTitle: 'agentChat.newSession.gitlabConnected',
     errorTitle: 'agentChat.newSession.couldNotLoadGitlabRepositories',
     emptyDescription: 'agentChat.newSession.noRepositoriesVisibleGitlab',
+    reconnectTitle: 'prReview.connect.reconnectTitleGitLab',
+    organizationOnly: null,
   },
   bitbucket: {
     connectTitle: 'common.connectBitbucket',
@@ -37,6 +41,12 @@ export const PROVIDER_COPY = {
     connectedTitle: 'common.bitbucketConnected',
     errorTitle: 'agentChat.newSession.couldNotLoadBitbucketRepositories',
     emptyDescription: 'agentChat.newSession.noRepositoriesVisibleBitbucket',
+    reconnectTitle: 'prReview.connect.reconnectTitleBitbucket',
+    organizationOnly: {
+      note: 'agentChat.newSession.bitbucketOrganizationsOnly',
+      adminOnlyDescription: 'prReview.connect.bitbucketAdminOnlyDescription',
+      notConnectedTitle: 'prReview.connect.bitbucketNotConnectedTitle',
+    },
   },
 } satisfies Record<
   RepositoryPlatform,
@@ -48,6 +58,14 @@ export const PROVIDER_COPY = {
     connectedTitle: string;
     errorTitle: string;
     emptyDescription: string;
+    /** Header for a connected workspace that still needs a reconnect. */
+    reconnectTitle: string;
+    /** Copy for a provider the shared catalog restricts to organizations. */
+    organizationOnly: {
+      note: string;
+      adminOnlyDescription: string;
+      notConnectedTitle: string;
+    } | null;
   }
 >;
 
@@ -101,7 +119,8 @@ export function connectCardOffer(
   role: OrganizationRole | undefined,
   needsReconnect = false
 ): ConnectCardOffer {
-  if (CODE_REVIEW_PLATFORM_CAPABILITIES[platform].scopes !== 'org') {
+  const organizationOnly = PROVIDER_COPY[platform].organizationOnly;
+  if (CODE_REVIEW_PLATFORM_CAPABILITIES[platform].scopes !== 'org' || organizationOnly === null) {
     return {
       offersAction: true,
       noteKey: undefined,
@@ -131,22 +150,22 @@ export function connectCardOffer(
         offersAction: false,
         noteKey: 'prReview.connect.reconnectAdminOnlyDescription',
         compactNoteKey: 'prReview.connect.reconnectAdminOnlyDescription',
-        compactContextKey: 'prReview.connect.reconnectTitleBitbucket',
+        compactContextKey: PROVIDER_COPY[platform].reconnectTitle,
       };
     }
     return {
       offersAction: false,
-      noteKey: 'prReview.connect.bitbucketAdminOnlyDescription',
+      noteKey: organizationOnly.adminOnlyDescription,
       // The compact row carries no header, so the subject line above the note
-      // states Bitbucket and the note stays the provider-neutral role sentence.
-      compactNoteKey: 'prReview.connect.bitbucketAdminOnlyDescription',
-      compactContextKey: 'prReview.connect.bitbucketNotConnectedTitle',
+      // states the provider and the note stays the provider-neutral role sentence.
+      compactNoteKey: organizationOnly.adminOnlyDescription,
+      compactContextKey: organizationOnly.notConnectedTitle,
     };
   }
   return {
     offersAction: true,
-    noteKey: 'agentChat.newSession.bitbucketOrganizationsOnly',
-    compactNoteKey: 'agentChat.newSession.bitbucketOrganizationsOnly',
+    noteKey: organizationOnly.note,
+    compactNoteKey: organizationOnly.note,
     compactContextKey: undefined,
   };
 }

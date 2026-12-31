@@ -39,13 +39,15 @@ describe('connectCardOffer', () => {
     mocks.canManage.mockReturnValue(true);
   });
 
-  it('derives the organization-only restriction from the platform capability scopes', () => {
+  it('derives organization-only gating only where the catalog and provider copy both support it', () => {
     mocks.capabilities.github.scopes = 'org';
     mocks.capabilities.bitbucket.scopes = 'all';
 
-    expect(connectCardOffer('github', 'owner')).toMatchObject({
+    expect(connectCardOffer('github', 'owner')).toEqual({
       offersAction: true,
-      noteKey: 'agentChat.newSession.bitbucketOrganizationsOnly',
+      noteKey: undefined,
+      compactNoteKey: undefined,
+      compactContextKey: undefined,
     });
     expect(connectCardOffer('bitbucket', 'owner')).toEqual({
       offersAction: true,

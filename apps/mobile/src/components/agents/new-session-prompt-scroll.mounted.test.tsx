@@ -6,7 +6,9 @@ import { act, type ReactTestRenderer } from '@/test/renderer';
 
 import {
   NEW_SESSION_PROMPT_DEFAULT_LINES,
+  NEW_SESSION_PROMPT_FONT_SIZE,
   NEW_SESSION_PROMPT_LINE_HEIGHT,
+  NEW_SESSION_PROMPT_VERTICAL_INSET,
   resolveNewSessionPromptHeight,
 } from '@/components/agents/chat-composer-input-height';
 import {
@@ -202,6 +204,25 @@ describe('NewSessionPrompt input scroll gate', () => {
     platform.OS = 'ios';
   });
 
+  it('renders the input geometry from shared inline constants', async () => {
+    const renderer = await mountPrompt();
+    const input = findPromptInput(renderer);
+    const rawStyle = input.props.style;
+    const style: Record<string, unknown> = {};
+    for (const entry of Array.isArray(rawStyle) ? rawStyle : [rawStyle]) {
+      if (entry && typeof entry === 'object') {
+        Object.assign(style, entry);
+      }
+    }
+
+    expect(String(input.props.className)).not.toMatch(/\b(py-2|text-base|leading-\[)/);
+    expect(style.paddingVertical).toBe(NEW_SESSION_PROMPT_VERTICAL_INSET);
+    expect(style.lineHeight).toBe(NEW_SESSION_PROMPT_LINE_HEIGHT);
+    expect(style.fontSize).toBe(NEW_SESSION_PROMPT_FONT_SIZE);
+
+    renderer.unmount();
+  });
+
   it('scrolls the iOS field before any content size report', async () => {
     const renderer = await mountPrompt();
 
@@ -288,8 +309,8 @@ describe('NewSessionPrompt input scroll gate', () => {
   });
 });
 
-/** The input's `py-2` in dp: NativeWind's native rem is 14, so the utility is 7. */
-const PROMPT_INPUT_INSET = 7;
+/** The input's vertical padding per side in unscaled points. */
+const PROMPT_INPUT_INSET = NEW_SESSION_PROMPT_VERTICAL_INSET;
 /**
  * A scroll offset where the two platforms' cut lines differ: 10 points into the
  * line under iOS's field top, which is 17 points into the line under Android's

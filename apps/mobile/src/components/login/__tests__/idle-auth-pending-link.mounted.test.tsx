@@ -46,10 +46,20 @@ vi.mock('@/lib/login-draft', () => ({
 vi.mock('expo-apple-authentication', () => ({
   isAvailableAsync: vi.fn().mockResolvedValue(false),
 }));
+const a11y = vi.hoisted(() => ({
+  announceForAccessibility: vi.fn(),
+  platform: 'ios' as 'ios' | 'android',
+}));
+
 vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: a11y.announceForAccessibility },
   ActivityIndicator: 'ActivityIndicator',
   I18nManager: { isRTL: false },
-  Platform: { OS: 'ios' },
+  Platform: {
+    get OS() {
+      return a11y.platform;
+    },
+  },
   Pressable: 'Pressable',
   useColorScheme: () => 'light',
   View: 'View',
@@ -149,6 +159,8 @@ beforeEach(() => {
   vi.setSystemTime(NOW);
   nativeAuth.busy = undefined;
   nativeAuth.pendingLinkFailure = undefined;
+  a11y.platform = 'ios';
+  a11y.announceForAccessibility.mockClear();
 });
 
 afterEach(() => {
@@ -281,6 +293,48 @@ describe('IdleAuth pending account link', () => {
 
     expect(texts(renderer.root)).toContain('This request to add GitHub has expired.');
     expect(buttonLabels(renderer.root)).toEqual(['Start again']);
+  });
+
+  it('announces the expired notice through iOS VoiceOver without a live region', async () => {
+    const renderer = await mount({ pendingLink: offer({ expiresAt: NOW - 1 }) });
+
+    expect(a11y.announceForAccessibility).toHaveBeenCalledTimes(1);
+    expect(a11y.announceForAccessibility).toHaveBeenCalledWith(
+      'This request to add GitHub has expired.'
+    );
+    const notice = renderer.root.find(
+      n => isHost(n, 'Text') && n.props.children === 'This request to add GitHub has expired.'
+    );
+    expect(notice.props.accessibilityLiveRegion).toBeUndefined();
+  });
+
+  it('announces a retryable refusal through iOS VoiceOver without a live region', async () => {
+    nativeAuth.pendingLinkFailure = {
+      message: 'Passkey sign-in was cancelled. Please try again.',
+      retryable: true,
+    };
+    const renderer = await mount({ pendingLink: offer() });
+
+    expect(a11y.announceForAccessibility).toHaveBeenCalledTimes(1);
+    expect(a11y.announceForAccessibility).toHaveBeenCalledWith(
+      'Passkey sign-in was cancelled. Please try again.'
+    );
+    const error = renderer.root.find(
+      n =>
+        isHost(n, 'Text') && n.props.children === 'Passkey sign-in was cancelled. Please try again.'
+    );
+    expect(error.props.accessibilityLiveRegion).toBeUndefined();
+  });
+
+  it('uses a polite live region without imperative announcements on Android', async () => {
+    a11y.platform = 'android';
+    const renderer = await mount({ pendingLink: offer({ expiresAt: NOW - 1 }) });
+
+    expect(a11y.announceForAccessibility).not.toHaveBeenCalled();
+    const notice = renderer.root.find(
+      n => isHost(n, 'Text') && n.props.children === 'This request to add GitHub has expired.'
+    );
+    expect(notice.props.accessibilityLiveRegion).toBe('polite');
   });
 
   it('keeps the plain landing without a pending link', async () => {

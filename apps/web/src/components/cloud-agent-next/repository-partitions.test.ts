@@ -210,6 +210,20 @@ describe('repository picker partitions, search, and window', () => {
     expect(scrolled.range.start).toBeGreaterThan(window.start);
   });
 
+  it('matches separator-stripped subsequence queries ignoring case', () => {
+    const repositories = [
+      repo({ id: '1', fullName: 'Kilo-Org/Cloud' }),
+      repo({ id: '2', fullName: 'acme/other' }),
+    ];
+    const groups = buildRepositoryPickerGroups(partitionRepositories(repositories, []), [], false);
+    const index = createRepositorySearchIndex(repositories);
+
+    const filtered = filterRepositoryPickerGroups(groups, index, 'kiloorgcloud');
+    expect(
+      filtered.flatMap(group => group.repositories).map(repository => repository.fullName)
+    ).toEqual(['Kilo-Org/Cloud']);
+  });
+
   it('reads repository keys only for the mounted window of a large layout', () => {
     let idReads = 0;
     const repositories = Array.from({ length: 2000 }, (_, index) => ({

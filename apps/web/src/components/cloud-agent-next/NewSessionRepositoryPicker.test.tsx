@@ -140,4 +140,45 @@ describe('NewSessionRepositoryPicker', () => {
       cleanup();
     }
   });
+
+  it('clears the active row when the repository layout changes', () => {
+    const initial = createRepositories(3);
+    const refreshed = createRepositories(3).map((repository, index) => ({
+      ...repository,
+      id: index + 101,
+      fullName: `other/repository-${index}`,
+    }));
+    const onSelect = jest.fn();
+    const renderElement = (repositories: RepositoryOption[]) =>
+      createElement(NewSessionRepositoryPicker, {
+        repositories,
+        recentRepositories: [],
+        partitions: partitionRepositories(repositories, []),
+        hasMultiplePlatforms: false,
+        isSelected: () => false,
+        onSelect,
+        onRefresh: () => {},
+        isRefreshing: false,
+      });
+    const { container, rerender, cleanup } = mount(renderElement(initial));
+    try {
+      pressKey(container, 'ArrowDown');
+      const active = container.querySelector<HTMLElement>('[role="option"][aria-selected="true"]');
+      expect(active?.textContent).toContain('acme/repository-0');
+
+      rerender(renderElement(refreshed));
+      expect(container.querySelector('[role="option"][aria-selected="true"]')).toBeNull();
+
+      pressKey(container, 'Enter');
+      expect(onSelect).not.toHaveBeenCalled();
+
+      pressKey(container, 'ArrowDown');
+      const nextActive = container.querySelector<HTMLElement>(
+        '[role="option"][aria-selected="true"]'
+      );
+      expect(nextActive?.textContent).toContain('other/repository-0');
+    } finally {
+      cleanup();
+    }
+  });
 });

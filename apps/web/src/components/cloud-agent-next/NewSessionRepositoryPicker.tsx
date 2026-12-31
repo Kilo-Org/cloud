@@ -70,7 +70,6 @@ export function NewSessionRepositoryPicker({
   const scrollFrameRef = useRef<number | null>(null);
   const [search, setSearch] = useState('');
   const [scrollTop, setScrollTop] = useState(0);
-  const [activeEntryIndex, setActiveEntryIndex] = useState(-1);
 
   const searchIndex = useMemo(() => createRepositorySearchIndex(repositories), [repositories]);
   const groups = useMemo(
@@ -82,6 +81,14 @@ export function NewSessionRepositoryPicker({
     [groups, searchIndex, search]
   );
   const layout = useMemo(() => buildRepositoryPickerLayout(filteredGroups), [filteredGroups]);
+  // Drop the active row whenever the layout changes so keyboard navigation
+  // and Enter always target the row the user sees highlighted.
+  const [activeLayout, setActiveLayout] = useState(layout);
+  const [activeEntryIndex, setActiveEntryIndex] = useState(-1);
+  if (activeLayout !== layout) {
+    setActiveLayout(layout);
+    setActiveEntryIndex(-1);
+  }
   const visibleRange = computeRepositoryPickerWindow(
     layout,
     scrollTop,

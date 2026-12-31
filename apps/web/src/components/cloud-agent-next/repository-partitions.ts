@@ -187,8 +187,8 @@ function createSearchIndexEntry(repository: RepositoryOption): RepositorySearchI
     repository,
     searchText,
     normalizedSearchTexts: [
-      normalizeSearchText(`${repository.platform ?? ''}:${repository.fullName}`),
-      normalizeSearchText(repository.fullName),
+      normalizeSearchText(`${repository.platform ?? ''}:${repository.fullName}`.toLowerCase()),
+      normalizeSearchText(repository.fullName.toLowerCase()),
     ],
   };
 }

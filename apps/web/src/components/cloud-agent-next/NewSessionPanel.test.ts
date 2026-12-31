@@ -1135,6 +1135,51 @@ describe('NewSessionPanel compute price', () => {
     }
   });
 
+  it('treats an invalid stacked worktree id as resolved when requesting sandbox options', async () => {
+    jest.clearAllMocks();
+    mockBillingMode = 'paid';
+    mockRepositories = [mockRepository];
+    mockEnvironments = [];
+    mockEnvironmentListFailed = false;
+    const store = createStore();
+    store.set(stackedWorkspaceTargetAtom, {
+      worktreeId: 'not-a-worktree-id',
+      organizationId: 'org-123',
+    });
+    const queryClient = new QueryClient();
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+    try {
+      act(() => {
+        root.render(
+          createElement(
+            Provider,
+            { store },
+            createElement(
+              QueryClientProvider,
+              { client: queryClient },
+              createElement(NewSessionPanel, { organizationId: 'org-123' })
+            )
+          )
+        );
+      });
+      await waitForStartButton(dom.container);
+      const sandboxOptions = mockQueryOptions.mock.calls
+        .map(([options]) => options as Record<string, unknown>)
+        .filter(options => String(options.__testKind ?? '').endsWith('getSandboxSelectionOptions'));
+      expect(sandboxOptions).toContainEqual(
+        expect.objectContaining({
+          enabled: true,
+          input: expect.objectContaining({ repositoryFullName: 'acme/repo' }),
+        })
+      );
+    } finally {
+      act(() => root.unmount());
+      queryClient.clear();
+      dom.cleanup();
+    }
+  });
+
   it('requests the default sandbox options once selection resolves without a repository', async () => {
     jest.clearAllMocks();
     mockBillingMode = 'paid';

@@ -878,8 +878,13 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     isLoadingGitHubRepos ||
     isLoadingGitLabRepos ||
     (Boolean(organizationId) && isLoadingBitbucketRepos);
+  const stackedWorktreeIdInvalid =
+    parsedStackedWorktreeId !== null && !parsedStackedWorktreeId.success;
   const stackedSelectionPending =
-    Boolean(stackedTarget) && !stackedSource && !stackedSourceQuery.isError;
+    Boolean(stackedTarget) &&
+    !stackedWorktreeIdInvalid &&
+    !stackedSource &&
+    !stackedSourceQuery.isError;
   const initialRepositorySelectionPending =
     !hasPublicRepo &&
     (stackedSelectionPending ||
@@ -889,6 +894,11 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
           initialPreferredRepo !== undefined ||
           (isLoadingRecentRepos && unifiedRepositories.length > 0))));
   const sandboxSelectionReady = !initialRepositorySelectionPending;
+
+  useEffect(() => {
+    if (!stackedWorktreeIdInvalid) return;
+    setStackedWorkspaceTarget(null);
+  }, [setStackedWorkspaceTarget, stackedWorktreeIdInvalid]);
 
   const repoError =
     githubRepoError || gitlabRepoError || (organizationId ? bitbucketRepoError : null);
@@ -1318,6 +1328,13 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
       guard.end();
       return;
     }
+    if (parsedStackedWorktreeId && !parsedStackedWorktreeId.success) {
+      commitStackedSelection();
+      toast.error('That workspace is no longer available to stack on.');
+      setStackedWorkspaceTarget(null);
+      guard.end();
+      return;
+    }
     if (stackedTarget && !stackedSource) {
       toast.error('Cannot load the repository of the workspace you are stacking on.', {
         description: 'Open that workspace again, or start a normal session instead.',
@@ -1328,13 +1345,6 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     if (stackedTarget && stackedSourceQuery.isError) {
       commitStackedSelection();
       toast.error(stackRefusalMessage ?? 'That workspace is no longer available to stack on.');
-      setStackedWorkspaceTarget(null);
-      guard.end();
-      return;
-    }
-    if (parsedStackedWorktreeId && !parsedStackedWorktreeId.success) {
-      commitStackedSelection();
-      toast.error('That workspace is no longer available to stack on.');
       setStackedWorkspaceTarget(null);
       guard.end();
       return;

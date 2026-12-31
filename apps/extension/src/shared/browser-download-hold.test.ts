@@ -2096,6 +2096,46 @@ describe('a sign-gated settle', () => {
     expect(signCalls).toBeLessThanOrEqual(40);
   });
 
+  it('keeps the pending backoff interval when an unrelated wake arrives between checks', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+    const startedAt = Date.now();
+    const signTimes: number[] = [];
+
+    hold.tab(agentTab());
+
+    const settled = hold.settle('session-1', {
+      graceMs: 40,
+      sign: () => {
+        signTimes.push(Date.now() - startedAt);
+
+        return 'pending';
+      },
+      since: Date.now(),
+      timeoutMs: 1500,
+    });
+    let outcome: DownloadSettle | 'pending' = 'pending';
+    const consuming = (async (): Promise<void> => {
+      outcome = await settled;
+    })();
+
+    // The first pending recheck is due at 50 ms; an unrelated wake at 45 ms must not double the interval early.
+    await vi.advanceTimersByTimeAsync(45);
+    hold.announce({
+      suggestedFilename: 'other.pdf',
+      tabId: 7,
+      url: 'https://files.example/other.pdf',
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(5);
+
+    expect(signTimes).toContain(50);
+
+    await vi.advanceTimersByTimeAsync(1550);
+    await consuming;
+    expect(outcome).toBe('no_sign');
+  });
+
   it('hears the announcement that lands after the tool answered, on that same call', async () => {
     const downloads = makeDownloads();
     const { hold } = makeHold(downloads);

@@ -1324,6 +1324,8 @@ export const createDownloadHold = ({
       let decidedSeen = '';
       /** Next recheck interval while an unsigned Document is pending; zero once it is not. */
       let pendingRecheckMs = 0;
+      /** When the next pending recheck is due; zero while none is scheduled. */
+      let pendingRecheckAt = 0;
 
       for (;;) {
         let stateCount = 0;
@@ -1397,15 +1399,21 @@ export const createDownloadHold = ({
           } else if (sign === 'pending') {
             // An external Document is still answering: re-check its sign with bounded backoff until the deadline.
             awaitingPendingSign = true;
-            const holdPollMs = timingOf('holdPollMs', HOLD_POLL_MS);
-            pendingRecheckMs =
-              pendingRecheckMs === 0 ? holdPollMs : Math.min(pendingRecheckMs * 2, holdPollMs * 5);
-            delay = Math.min(delay, pendingRecheckMs);
+            if (pendingRecheckMs === 0) {
+              pendingRecheckMs = timingOf('holdPollMs', HOLD_POLL_MS);
+              pendingRecheckAt = at + pendingRecheckMs;
+            } else if (at >= pendingRecheckAt) {
+              const maxPendingRecheckMs = timingOf('holdPollMs', HOLD_POLL_MS) * 5;
+              pendingRecheckMs = Math.min(pendingRecheckMs * 2, maxPendingRecheckMs);
+              pendingRecheckAt = at + pendingRecheckMs;
+            }
+            delay = Math.min(delay, Math.max(0, pendingRecheckAt - at));
           }
         }
 
         if (!awaitingPendingSign) {
           pendingRecheckMs = 0;
+          pendingRecheckAt = 0;
         }
 
         // eslint-disable-next-line no-await-in-loop -- decisions and announcements wake this; the timer is the next deadline

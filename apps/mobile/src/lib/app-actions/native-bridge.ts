@@ -8,10 +8,10 @@
 
 import { type NativeModule, requireOptionalNativeModule } from 'expo';
 
-import { type AppActionResult } from './app-action-contract';
+import { type NativeAppActionResult } from './app-action-contract';
 
 /** The JS handler native code invokes for one payload, and awaits the result of. */
-export type NativeAppActionHandler = (payload: unknown) => Promise<AppActionResult>;
+export type NativeAppActionHandler = (payload: unknown) => Promise<NativeAppActionResult>;
 
 /** What registering the JS dispatcher yields. */
 export type NativeAppActionRegistration = {

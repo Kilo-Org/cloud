@@ -7,7 +7,6 @@ import {
   captureBrowserAriaSnapshot,
   caughtMessage,
   describeUnsupportedFilename,
-  readPageBoolean,
   renderBrowserAriaSnapshotLine,
   resolveTargetBackendNodeId,
 } from './browser-tool-snapshot';
@@ -258,48 +257,355 @@ const formatSeconds = (milliseconds: number): string => (milliseconds / 1000).to
 const normalizePageText = (value: string): string =>
   value.replaceAll(/\s+/gu, ' ').trim().toLowerCase();
 
-/**
- * The in-page predicate for a normalized needle. Evaluating it in the page
- * returns only a boolean over CDP instead of the whole page text on every poll.
- */
-const pageTextPredicateExpression = (normalizedNeedle: string): string =>
-  `(() => {
-    const text = (document.body && document.body.innerText) || (document.body && document.body.textContent) || "";
-    const normalized = text.replace(/\\s+/gu, " ").trim().toLowerCase();
-    return normalized.includes(${JSON.stringify(normalizedNeedle)});
+const PAGE_TEXT_WAIT_REGISTRY_KEY = '__kiloBrowserTextWaitRegistry';
+let pageTextWaitSequence = 0;
+
+const pageTextWaitExpression = (options: {
+  readonly normalizedNeedle: string;
+  readonly pollIntervalMs: number;
+  readonly timeoutMs: number;
+  readonly waitId: string;
+  readonly wantPresent: boolean;
+}): string => {
+  const { normalizedNeedle, pollIntervalMs, timeoutMs, waitId, wantPresent } = options;
+
+  return `(async () => {
+    const registryKey = ${JSON.stringify(PAGE_TEXT_WAIT_REGISTRY_KEY)};
+    const waitId = ${JSON.stringify(waitId)};
+    const needle = ${JSON.stringify(normalizedNeedle)};
+    const pollIntervalMs = ${JSON.stringify(pollIntervalMs)};
+    const timeoutMs = ${JSON.stringify(timeoutMs)};
+    const wantPresent = ${JSON.stringify(wantPresent)};
+    const root = typeof globalThis !== "undefined" ? globalThis : window;
+    const readBodyText = () => {
+      const body = document.body;
+      return (body && body.innerText) || (body && body.textContent) || "";
+    };
+    const normalize = value => value.replace(/\\s+/gu, " ").trim().toLowerCase();
+    let lastRaw;
+    let lastMatched;
+    const check = () => {
+      const raw = readBodyText();
+      if (raw === lastRaw) return lastMatched;
+      lastRaw = raw;
+      const normalized = normalize(raw);
+      lastMatched = normalized.includes(needle);
+      return lastMatched;
+    };
+    if (check() === wantPresent) return { status: "satisfied" };
+    return await new Promise(resolve => {
+      const registry = root[registryKey] || (root[registryKey] = {});
+      let settled = false;
+      let observer;
+      let pollTimer;
+      let deadlineTimer;
+      let pageHideListener;
+      const cleanup = () => {
+        if (observer) {
+          observer.disconnect();
+          observer = undefined;
+        }
+        if (pollTimer !== undefined) clearInterval(pollTimer);
+        if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
+        const win = document.defaultView || root;
+        if (pageHideListener && win && win.removeEventListener) {
+          win.removeEventListener("pagehide", pageHideListener);
+        }
+        const active = root[registryKey];
+        if (active && active[waitId]) {
+          delete active[waitId];
+          if (Object.keys(active).length === 0) delete root[registryKey];
+        }
+      };
+      const finish = status => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve({ status });
+      };
+      registry[waitId] = {
+        cancel: () => finish("timeout"),
+      };
+      const recheck = () => {
+        try {
+          if (check() === wantPresent) finish("satisfied");
+        } catch {
+          finish("stale");
+        }
+      };
+      if (typeof MutationObserver === "function") {
+        observer = new MutationObserver(recheck);
+        try {
+          observer.observe(document, {
+            attributes: true,
+            characterData: true,
+            childList: true,
+            subtree: true,
+          });
+        } catch {
+          observer.disconnect();
+          observer = undefined;
+        }
+      }
+      const win = document.defaultView || root;
+      if (win && win.addEventListener) {
+        pageHideListener = () => finish("stale");
+        win.addEventListener("pagehide", pageHideListener);
+      }
+      pollTimer = setInterval(recheck, pollIntervalMs);
+      deadlineTimer = setTimeout(() => finish("timeout"), timeoutMs);
+    });
   })()`;
+};
 
 const filenameNote = (filename: string | undefined): string =>
   filename === undefined ? '' : `\n\n${describeUnsupportedFilename(filename)}`;
 
-/**
- * Poll `condition` until it is true or the deadline passes. Returns the elapsed
- * milliseconds when the condition held, undefined on timeout.
- */
-const waitForCondition = async (
+const cancelPageTextWaitExpression = (waitId: string): string =>
+  `(() => {
+    const root = typeof globalThis !== "undefined" ? globalThis : window;
+    const registry = root[${JSON.stringify(PAGE_TEXT_WAIT_REGISTRY_KEY)}];
+    const entry = registry && registry[${JSON.stringify(waitId)}];
+    if (entry) entry.cancel();
+  })()`;
+
+const pageTextWaitStatusValueSchema = z.object({
+  status: z.enum(['satisfied', 'timeout', 'stale']),
+});
+const pageTextWaitBooleanSchema = z.boolean();
+const pageTextWaitResponseSchema = z.object({
+  exceptionDetails: z
+    .object({
+      exception: z.object({ description: z.string().optional() }).optional(),
+      text: z.string().optional(),
+    })
+    .optional(),
+  result: z.object({ value: z.unknown().optional() }).optional(),
+});
+
+type PageTextWaitOutcome =
+  | { readonly kind: 'satisfied' }
+  | { readonly kind: 'timeout' }
+  | { readonly kind: 'stale' }
+  | { readonly kind: 'fallback' }
+  | { readonly kind: 'matched'; readonly matched: boolean };
+
+const isNavigationFailureMessage = (message: string): boolean => {
+  const lower = message.toLowerCase();
+
+  return (
+    lower.includes('execution context was destroyed') ||
+    lower.includes('execution context is not available') ||
+    lower.includes('cannot find context') ||
+    lower.includes('inspected target navigated') ||
+    lower.includes('target navigated') ||
+    lower.includes('frame was removed')
+  );
+};
+
+const isNavigationFailure = (error: unknown): boolean =>
+  error instanceof Error && isNavigationFailureMessage(error.message);
+
+const parsePageTextWaitResponse = (response: unknown): PageTextWaitOutcome => {
+  const parsed = pageTextWaitResponseSchema.safeParse(response);
+
+  if (!parsed.success) {
+    return { kind: 'fallback' };
+  }
+
+  if (parsed.data.exceptionDetails !== undefined) {
+    const message =
+      parsed.data.exceptionDetails.exception?.description ??
+      parsed.data.exceptionDetails.text ??
+      '';
+
+    return isNavigationFailureMessage(message) ? { kind: 'stale' } : { kind: 'fallback' };
+  }
+
+  const value = parsed.data.result?.value;
+  const status = pageTextWaitStatusValueSchema.safeParse(value);
+
+  if (status.success) {
+    return { kind: status.data.status };
+  }
+
+  const booleanValue = pageTextWaitBooleanSchema.safeParse(value);
+
+  if (booleanValue.success) {
+    return { kind: 'matched', matched: booleanValue.data };
+  }
+
+  return { kind: 'fallback' };
+};
+
+const readPageTextWaitOutcome = async (
+  session: BrowserToolPageSession,
+  expression: string
+): Promise<PageTextWaitOutcome> => {
+  const response = await session.send('Runtime.evaluate', {
+    awaitPromise: true,
+    expression,
+    returnByValue: true,
+  });
+
+  return parsePageTextWaitResponse(response);
+};
+
+const cancelPageTextWait = (session: BrowserToolPageSession, waitId: string): void => {
+  void (async () => {
+    try {
+      await session.send('Runtime.evaluate', {
+        expression: cancelPageTextWaitExpression(waitId),
+        returnByValue: true,
+      });
+    } catch {
+      // The wait is already over; its page-side deadline releases any remaining state.
+    }
+  })();
+};
+
+const WAIT_DEADLINE = Symbol('browser-wait-deadline');
+
+const raceWithDeadline = async <Value>(
   deps: BrowserReadActionDeps,
-  condition: () => Promise<boolean>,
+  promise: Promise<Value>,
+  remainingMs: number
+): Promise<Value | typeof WAIT_DEADLINE> => {
+  const delay = Math.max(0, remainingMs);
+
+  if (deps.sleep === undefined) {
+    const { promise: deadline, resolve } = Promise.withResolvers<typeof WAIT_DEADLINE>();
+    const timer = setTimeout(() => {
+      resolve(WAIT_DEADLINE);
+    }, delay);
+
+    try {
+      return await Promise.race([promise, deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const pause = deps.sleep;
+  const deadline = (async (): Promise<typeof WAIT_DEADLINE> => {
+    await pause(delay);
+    return WAIT_DEADLINE;
+  })();
+  return Promise.race([promise, deadline]);
+};
+
+/**
+ * Wait in the page until the body text contains (or no longer contains) the
+ * normalized needle. The page observes mutations and also checks at the poll
+ * cadence for rendered-text changes without DOM mutations; its cached body
+ * text and match result are discarded when the wait settles. Each attempt is
+ * bounded by the host deadline as well, so throttled page timers, navigation
+ * and debugger failures cannot hang past it.
+ */
+// eslint-disable-next-line max-params -- the wait parameters mirror the handler's text, presence and timeout
+const waitForPageText = async (
+  deps: BrowserReadActionDeps,
+  normalizedNeedle: string,
+  wantPresent: boolean,
   timeoutMs: number
 ): Promise<number | undefined> => {
   const now = getNow(deps);
   const pause = getPause(deps);
   const pollInterval = deps.pollIntervalMs ?? BROWSER_TOOL_WAIT_POLL_INTERVAL_MS;
   const start = now();
+  const deadline = start + timeoutMs;
 
   for (;;) {
-    // eslint-disable-next-line no-await-in-loop -- polling a page condition is inherently sequential
-    if (await condition()) {
-      return now() - start;
-    }
+    const remaining = deadline - now();
 
-    const elapsed = now() - start;
-
-    if (elapsed >= timeoutMs) {
+    if (remaining < 0) {
       return undefined;
     }
 
-    // eslint-disable-next-line no-await-in-loop -- polling a page condition is inherently sequential
-    await pause(Math.max(1, Math.min(pollInterval, timeoutMs - elapsed)));
+    pageTextWaitSequence += 1;
+    const waitId = `wait-${String(pageTextWaitSequence)}`;
+    const expression = pageTextWaitExpression({
+      normalizedNeedle,
+      pollIntervalMs: Math.max(1, Math.min(pollInterval, Math.max(1, remaining))),
+      timeoutMs: Math.max(0, remaining),
+      waitId,
+      wantPresent,
+    });
+
+    let outcome: PageTextWaitOutcome | typeof WAIT_DEADLINE = { kind: 'fallback' };
+
+    try {
+      // eslint-disable-next-line no-await-in-loop -- re-establishing after navigation is inherently sequential
+      outcome = await raceWithDeadline(
+        deps,
+        readPageTextWaitOutcome(deps.session, expression),
+        remaining
+      );
+    } catch (error) {
+      if (isNavigationFailure(error)) {
+        if (now() >= deadline) {
+          return undefined;
+        }
+        // eslint-disable-next-line no-await-in-loop -- a short pause prevents a tight navigation-error loop
+        await pause(1);
+        // eslint-disable-next-line no-continue -- re-establish the wait after the navigation error
+        continue;
+      }
+
+      cancelPageTextWait(deps.session, waitId);
+      throw error;
+    }
+
+    if (outcome === WAIT_DEADLINE) {
+      cancelPageTextWait(deps.session, waitId);
+      return undefined;
+    }
+
+    if (outcome.kind === 'satisfied') {
+      return now() - start;
+    }
+
+    if (outcome.kind === 'timeout') {
+      return undefined;
+    }
+
+    if (outcome.kind === 'stale') {
+      if (now() >= deadline) {
+        return undefined;
+      }
+      // eslint-disable-next-line no-continue -- a stale document result re-establishes against the current document
+      continue;
+    }
+
+    if (outcome.kind === 'matched') {
+      if (outcome.matched === wantPresent) {
+        return now() - start;
+      }
+
+      if (now() >= deadline) {
+        return undefined;
+      }
+
+      // eslint-disable-next-line no-await-in-loop -- retrying a non-standard predicate result keeps the wait alive
+      await pause(Math.max(1, Math.min(pollInterval, deadline - now())));
+      // eslint-disable-next-line no-continue -- retry the predicate after the bounded pause
+      continue;
+    }
+
+    const fallbackMatched = normalizedNeedle.length === 0;
+
+    if (fallbackMatched === wantPresent) {
+      return now() - start;
+    }
+
+    const fallbackRemaining = deadline - now();
+
+    if (fallbackRemaining > 0) {
+      // eslint-disable-next-line no-await-in-loop -- preserves the deadline when the page returns no predicate result
+      await pause(fallbackRemaining);
+    }
+
+    return undefined;
   }
 };
 
@@ -1447,12 +1753,7 @@ const browserWaitForHandler: BrowserReadActionHandler = async (arguments_, deps)
 
   if (text !== undefined) {
     const normalizedText = normalizePageText(text);
-    const expression = pageTextPredicateExpression(normalizedText);
-    const elapsed = await waitForCondition(
-      deps,
-      async () => (await readPageBoolean(deps.session, expression)) ?? normalizedText.length === 0,
-      timeoutMs
-    );
+    const elapsed = await waitForPageText(deps, normalizedText, true, timeoutMs);
 
     if (elapsed === undefined) {
       return fail(
@@ -1465,13 +1766,7 @@ const browserWaitForHandler: BrowserReadActionHandler = async (arguments_, deps)
 
   if (textGone !== undefined) {
     const normalizedTextGone = normalizePageText(textGone);
-    const expression = pageTextPredicateExpression(normalizedTextGone);
-    const elapsed = await waitForCondition(
-      deps,
-      async () =>
-        !((await readPageBoolean(deps.session, expression)) ?? normalizedTextGone.length === 0),
-      timeoutMs
-    );
+    const elapsed = await waitForPageText(deps, normalizedTextGone, false, timeoutMs);
 
     if (elapsed === undefined) {
       return fail(

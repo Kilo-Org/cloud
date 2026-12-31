@@ -1,4 +1,4 @@
-/* eslint-disable id-length, jest/no-conditional-in-test, jest/max-expects, max-lines, require-await, sort-keys, typescript-eslint/no-base-to-string, typescript-eslint/no-unsafe-assignment, typescript-eslint/no-unsafe-type-assertion, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake CDP session returns verbatim responses for assertions; masked-output tests assert many unrelated fields at once. */
+/* eslint-disable anti-slop/no-chained-type-assertions, func-names, id-length, init-declarations, jest/no-conditional-in-test, jest/max-expects, max-classes-per-file, max-lines, max-params, no-extend-native, no-shadow-restricted-names, no-unmodified-loop-condition, promise/always-return, promise/avoid-new, promise/prefer-await-to-callbacks, promise/prefer-await-to-then, require-await, sort-keys, typescript/only-throw-error, typescript/unbound-method, typescript/no-confusing-void-expression, typescript-eslint/no-base-to-string, typescript-eslint/no-unsafe-assignment, typescript-eslint/no-unsafe-type-assertion, typescript-eslint/require-await, unicorn/no-useless-spread, unicorn/no-useless-undefined -- Fake CDP session returns verbatim responses for assertions; masked-output tests assert many unrelated fields at once. */
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
@@ -8,6 +8,7 @@ import {
   isReadBrowserToolName,
   runReadBrowserTool,
 } from './browser-tool-read-actions';
+import type { BrowserReadToolOptions } from './browser-tool-read-actions';
 import { captureBrowserAriaSnapshot } from './browser-tool-snapshot';
 import type { BrowserAriaNode, BrowserToolPageSession } from './browser-tool-snapshot';
 import { UNCHECKED_TEXT_NOTE, captureAgentSnapshotView } from './browser-agent-frames';
@@ -1925,62 +1926,462 @@ describe('browser_take_screenshot', () => {
   });
 });
 
+interface FakeWaitTimer {
+  readonly callback: () => void;
+  readonly due: number;
+  readonly id: number;
+  readonly interval: number | undefined;
+}
+
+class FakeWaitClock {
+  now = 0;
+  private nextId = 1;
+  private readonly timers = new Map<number, FakeWaitTimer>();
+
+  readonly setTimeout = (callback: () => void, delay = 0): number => {
+    const id = this.nextId;
+    this.nextId += 1;
+    this.timers.set(id, {
+      callback,
+      due: this.now + Math.max(0, Number(delay) || 0),
+      id,
+      interval: undefined,
+    });
+
+    return id;
+  };
+
+  readonly setInterval = (callback: () => void, delay = 0): number => {
+    const id = this.nextId;
+    this.nextId += 1;
+    const interval = Math.max(1, Number(delay) || 0);
+    this.timers.set(id, { callback, due: this.now + interval, id, interval });
+
+    return id;
+  };
+
+  readonly clearTimeout = (id: number): void => {
+    this.timers.delete(id);
+  };
+
+  readonly clearInterval = (id: number): void => {
+    this.timers.delete(id);
+  };
+
+  advanceNext(): boolean {
+    let next: FakeWaitTimer | undefined;
+
+    for (const timer of this.timers.values()) {
+      if (
+        next === undefined ||
+        timer.due < next.due ||
+        (timer.due === next.due && timer.id < next.id)
+      ) {
+        next = timer;
+      }
+    }
+
+    if (next === undefined) {
+      return false;
+    }
+
+    this.now = Math.max(this.now, next.due);
+
+    if (next.interval === undefined) {
+      this.timers.delete(next.id);
+    } else {
+      this.timers.set(next.id, { ...next, due: next.due + next.interval });
+    }
+
+    next.callback();
+
+    return true;
+  }
+}
+
+interface FakeWaitBody {
+  readonly innerText?: string | null;
+  readonly textContent?: string | null;
+}
+
+class FakeWaitWindow {
+  private readonly pageHideListeners = new Set<() => void>();
+
+  addEventListener(type: string, listener: () => void): void {
+    if (type === 'pagehide') {
+      this.pageHideListeners.add(listener);
+    }
+  }
+
+  removeEventListener(type: string, listener: () => void): void {
+    if (type === 'pagehide') {
+      this.pageHideListeners.delete(listener);
+    }
+  }
+
+  dispatchPageHide(): void {
+    for (const listener of [...this.pageHideListeners]) {
+      listener();
+    }
+  }
+
+  pageHideListenerCount(): number {
+    return this.pageHideListeners.size;
+  }
+}
+
+class FakeWaitMutationObserver {
+  private readonly callback: () => void;
+  private target: FakeWaitDocument | undefined;
+
+  constructor(callback: () => void) {
+    this.callback = callback;
+  }
+
+  observe(target: FakeWaitDocument): void {
+    this.target = target;
+    target.addObserver(this);
+  }
+
+  disconnect(): void {
+    this.target?.removeObserver(this);
+    this.target = undefined;
+  }
+
+  notify(): void {
+    this.callback();
+  }
+}
+
+class FakeWaitDocument {
+  body: FakeWaitBody | null;
+  readonly defaultView: FakeWaitWindow;
+  readonly documentElement: FakeWaitBody = {};
+  private readonly observers = new Set<FakeWaitMutationObserver>();
+
+  constructor(text: string, window: FakeWaitWindow) {
+    this.body = { innerText: text };
+    this.defaultView = window;
+  }
+
+  addObserver(observer: FakeWaitMutationObserver): void {
+    this.observers.add(observer);
+  }
+
+  removeObserver(observer: FakeWaitMutationObserver): void {
+    this.observers.delete(observer);
+  }
+
+  notifyMutations(): void {
+    for (const observer of [...this.observers]) {
+      observer.notify();
+    }
+  }
+
+  observerCount(): number {
+    return this.observers.size;
+  }
+}
+
+class FakeWaitPage {
+  readonly clock = new FakeWaitClock();
+  readonly commands: RecordedCommand[] = [];
+  readonly window = new FakeWaitWindow();
+  document: FakeWaitDocument;
+  root: Record<string, unknown> = {};
+  readonly session: BrowserToolPageSession;
+  private throttlePageTimers = false;
+  private readonly nextEvaluationErrors: Error[] = [];
+
+  constructor(
+    initialText: string,
+    options: {
+      readonly fallbackResult?: (expression: string) => Record<string, unknown>;
+      readonly sendError?: Error;
+    } = {}
+  ) {
+    this.document = new FakeWaitDocument(initialText, this.window);
+
+    const pageSetTimeout = (callback: () => void, delay?: number): number =>
+      this.throttlePageTimers ? -1 : this.clock.setTimeout(callback, delay ?? 0);
+    const pageSetInterval = (callback: () => void, delay?: number): number =>
+      this.throttlePageTimers ? -1 : this.clock.setInterval(callback, delay ?? 0);
+    const pageClearTimeout = (id: number): void => {
+      this.clock.clearTimeout(id);
+    };
+    const pageClearInterval = (id: number): void => {
+      this.clock.clearInterval(id);
+    };
+    const evaluate = (expression: string): unknown => {
+      // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval -- evaluates the generated in-page wait expression against deterministic page globals
+      const run = new Function(
+        'document',
+        'globalThis',
+        'window',
+        'MutationObserver',
+        'setTimeout',
+        'setInterval',
+        'clearTimeout',
+        'clearInterval',
+        `return (${expression});`
+      ) as (
+        document: FakeWaitDocument,
+        globalThis: Record<string, unknown>,
+        window: FakeWaitWindow,
+        MutationObserver: typeof FakeWaitMutationObserver,
+        setTimeout: (callback: () => void, delay?: number) => number,
+        setInterval: (callback: () => void, delay?: number) => number,
+        clearTimeout: (id: number) => void,
+        clearInterval: (id: number) => void
+      ) => unknown;
+
+      return run(
+        this.document,
+        this.root,
+        this.window,
+        FakeWaitMutationObserver,
+        pageSetTimeout,
+        pageSetInterval,
+        pageClearTimeout,
+        pageClearInterval
+      );
+    };
+
+    this.session = {
+      attach: async () => undefined,
+      captureViewportImage: async () => undefined,
+      consoleMessages: () => [],
+      networkRequestsSinceLoad: () => [],
+      registerRefs: () => undefined,
+      resolveTarget: async () => undefined,
+      send: async (method, params) => {
+        this.commands.push({ method, params });
+
+        if (method !== 'Runtime.evaluate') {
+          return {};
+        }
+
+        if (options.sendError !== undefined) {
+          throw options.sendError;
+        }
+
+        const queuedError = this.nextEvaluationErrors.shift();
+
+        if (queuedError !== undefined) {
+          throw queuedError;
+        }
+
+        if (options.fallbackResult !== undefined) {
+          return options.fallbackResult(String(params?.['expression'] ?? ''));
+        }
+
+        const expression = String(params?.['expression'] ?? '');
+        const value = evaluate(expression);
+
+        return { result: { value: await Promise.resolve(value) } };
+      },
+    };
+  }
+
+  hostSleep(milliseconds: number): Promise<void> {
+    return new Promise(resolve => {
+      this.clock.setTimeout(() => {
+        resolve();
+      }, milliseconds);
+    });
+  }
+
+  setPageTimersThrottled(throttled: boolean): void {
+    this.throttlePageTimers = throttled;
+  }
+
+  failNextEvaluation(error: Error): void {
+    this.nextEvaluationErrors.push(error);
+  }
+
+  setBody(body: FakeWaitBody | null, notify = true): void {
+    this.document.body = body;
+
+    if (notify) {
+      this.document.notifyMutations();
+    }
+  }
+
+  setText(text: string, notify = true): void {
+    this.setBody({ innerText: text }, notify);
+  }
+
+  replaceBody(text: string): void {
+    this.document.body = { innerText: text };
+    this.document.notifyMutations();
+  }
+
+  navigate(text: string): void {
+    this.window.dispatchPageHide();
+    this.document = new FakeWaitDocument(text, this.window);
+    this.root = {};
+  }
+
+  observerCount(): number {
+    return this.document.observerCount();
+  }
+
+  pageHideListenerCount(): number {
+    return this.window.pageHideListenerCount();
+  }
+
+  rootRegistrySize(): number {
+    const registry = this.root['__kiloBrowserTextWaitRegistry'];
+
+    if (registry === undefined || registry === null) {
+      return 0;
+    }
+
+    return Object.keys(registry as Record<string, unknown>).length;
+  }
+}
+
+const waitOptions = (
+  page: FakeWaitPage,
+  overrides: Partial<BrowserReadToolOptions> = {}
+): BrowserReadToolOptions => ({
+  now: () => page.clock.now,
+  pollIntervalMs: 100,
+  sleep: (milliseconds: number) => page.hostSleep(milliseconds),
+  waitTimeoutMs: 1000,
+  ...overrides,
+});
+
+const runFakeWait = async <Value>(
+  page: FakeWaitPage,
+  start: () => Promise<Value>
+): Promise<Value> => {
+  let settled = false;
+  let result: Value | undefined;
+  let failure: unknown;
+  const tracked = start().then(
+    value => {
+      settled = true;
+      result = value;
+    },
+    error => {
+      settled = true;
+      failure = error;
+    }
+  );
+  void tracked;
+
+  while (!settled) {
+    // eslint-disable-next-line no-await-in-loop -- drains the handler's microtasks before advancing the fake clock
+    await flushMicrotasks();
+
+    if (settled) {
+      break;
+    }
+
+    if (!page.clock.advanceNext()) {
+      // eslint-disable-next-line no-await-in-loop -- one last microtask drain can settle a handler without timers
+      await flushMicrotasks();
+
+      if (settled) {
+        break;
+      }
+
+      throw new Error('Wait did not settle and has no pending timers.');
+    }
+  }
+
+  if (failure !== undefined) {
+    throw failure;
+  }
+
+  return result as Value;
+};
+
+const countPageNormalizations = async <Value>(
+  operation: () => Promise<Value>
+): Promise<{ readonly count: number; readonly result: Value }> => {
+  const originalReplace = String.prototype.replace as (
+    this: string,
+    pattern: string | RegExp,
+    replacement: string
+  ) => string;
+  let count = 0;
+
+  // eslint-disable-next-line no-extend-native -- counts body-text normalization work inside the generated in-page wait
+  String.prototype.replace = function countedReplace(
+    this: string,
+    pattern: string | RegExp,
+    replacement: string
+  ): string {
+    if (
+      pattern instanceof RegExp &&
+      pattern.source === '\\s+' &&
+      pattern.flags.includes('g') &&
+      String(this).length > 1000
+    ) {
+      count += 1;
+    }
+
+    return originalReplace.call(this, pattern, replacement);
+  } as unknown as typeof String.prototype.replace;
+
+  try {
+    const result = await operation();
+
+    return { count, result };
+  } finally {
+    String.prototype.replace = originalReplace as unknown as typeof String.prototype.replace;
+  }
+};
+
 describe('browser_wait_for', () => {
   it('waits the requested time', async () => {
-    let nowMs = 0;
-    const { session } = createSession();
-    const result = await runReadBrowserTool('browser_wait_for', { time: 2 }, session, {
-      now: () => nowMs,
-      sleep: async milliseconds => {
-        nowMs += milliseconds;
-      },
-    });
+    const page = new FakeWaitPage('');
+    const result = await runFakeWait(page, () =>
+      runReadBrowserTool('browser_wait_for', { time: 2 }, page.session, waitOptions(page))
+    );
 
     expect(result).toMatchObject({ ok: true, value: 'Waited 2.0 seconds.' });
   });
 
   it('returns when the text appears', async () => {
-    let nowMs = 0;
-    let text = '';
-    const { session, commands } = createSession({ pageBody: () => ({ innerText: text }) });
-    const result = await runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, {
-      now: () => nowMs,
-      pollIntervalMs: 100,
-      sleep: async milliseconds => {
-        nowMs += milliseconds;
-        text = 'Ready';
-      },
-      waitTimeoutMs: 5000,
-    });
+    const page = new FakeWaitPage('');
+    page.clock.setTimeout(() => page.setText('Ready'), 100);
+    const result = await runFakeWait(page, () =>
+      runReadBrowserTool(
+        'browser_wait_for',
+        { text: 'Ready' },
+        page.session,
+        waitOptions(page, { waitTimeoutMs: 5000 })
+      )
+    );
 
     expect(result.ok).toBe(true);
     expect(result.ok ? result.value : '').toBe('Text "Ready" appeared after 0.1 seconds.');
 
-    const evaluations = commands.filter(command => command.method === 'Runtime.evaluate');
+    const evaluations = page.commands.filter(command => command.method === 'Runtime.evaluate');
 
     expect(evaluations.length).toBeGreaterThan(0);
     for (const evaluation of evaluations) {
       expect(evaluation.params?.['returnByValue']).toBe(true);
       expect(String(evaluation.params?.['expression'])).toContain('normalized.includes(');
-      expect(String(evaluation.params?.['expression'])).not.toContain(text);
+      expect(String(evaluation.params?.['expression'])).not.toContain('Ready');
     }
+    expect(page.observerCount()).toBe(0);
+    expect(page.pageHideListenerCount()).toBe(0);
+    expect(page.rootRegistrySize()).toBe(0);
   });
 
   it('matches text case-insensitively and across whitespace, like the scripting backend', async () => {
-    let nowMs = 0;
-    const { session } = createSession({ pageBody: () => ({ innerText: 'READY   to\nstart' }) });
-    const result = await runReadBrowserTool(
-      'browser_wait_for',
-      { text: 'ready to start' },
-      session,
-      {
-        now: () => nowMs,
-        pollIntervalMs: 100,
-        sleep: async milliseconds => {
-          nowMs += milliseconds;
-        },
-        waitTimeoutMs: 5000,
-      }
+    const page = new FakeWaitPage('READY   to\nstart');
+    const result = await runFakeWait(page, () =>
+      runReadBrowserTool(
+        'browser_wait_for',
+        { text: 'ready to start' },
+        page.session,
+        waitOptions(page, { waitTimeoutMs: 5000 })
+      )
     );
 
     expect(result.ok).toBe(true);
@@ -1988,16 +2389,15 @@ describe('browser_wait_for', () => {
   });
 
   it('matches textGone case-insensitively too', async () => {
-    let nowMs = 0;
-    const { session } = createSession({ pageBody: () => ({ innerText: 'Loading' }) });
-    const result = await runReadBrowserTool('browser_wait_for', { textGone: 'LOADING' }, session, {
-      now: () => nowMs,
-      pollIntervalMs: 100,
-      sleep: async milliseconds => {
-        nowMs += milliseconds;
-      },
-      waitTimeoutMs: 1000,
-    });
+    const page = new FakeWaitPage('Loading');
+    const result = await runFakeWait(page, () =>
+      runReadBrowserTool(
+        'browser_wait_for',
+        { textGone: 'LOADING' },
+        page.session,
+        waitOptions(page)
+      )
+    );
 
     expect(result.ok).toBe(false);
     expect(result).toMatchObject({
@@ -2006,16 +2406,15 @@ describe('browser_wait_for', () => {
   });
 
   it('names the text and the elapsed seconds on a timeout', async () => {
-    let nowMs = 0;
-    const { session } = createSession();
-    const result = await runReadBrowserTool('browser_wait_for', { text: 'Never' }, session, {
-      now: () => nowMs,
-      pollIntervalMs: 100,
-      sleep: async milliseconds => {
-        nowMs += milliseconds;
-      },
-      waitTimeoutMs: 5000,
-    });
+    const page = new FakeWaitPage('');
+    const result = await runFakeWait(page, () =>
+      runReadBrowserTool(
+        'browser_wait_for',
+        { text: 'Never' },
+        page.session,
+        waitOptions(page, { waitTimeoutMs: 5000 })
+      )
+    );
 
     expect(result.ok).toBe(false);
     expect(result).toMatchObject({
@@ -2024,20 +2423,14 @@ describe('browser_wait_for', () => {
   });
 
   it('reports a timed-out disappearance too', async () => {
-    let nowMs = 0;
-    const { session } = createSession({ pageBody: () => ({ innerText: 'Still here' }) });
-    const result = await runReadBrowserTool(
-      'browser_wait_for',
-      { textGone: 'Still here' },
-      session,
-      {
-        now: () => nowMs,
-        pollIntervalMs: 100,
-        sleep: async milliseconds => {
-          nowMs += milliseconds;
-        },
-        waitTimeoutMs: 1000,
-      }
+    const page = new FakeWaitPage('Still here');
+    const result = await runFakeWait(page, () =>
+      runReadBrowserTool(
+        'browser_wait_for',
+        { textGone: 'Still here' },
+        page.session,
+        waitOptions(page)
+      )
     );
 
     expect(result.ok).toBe(false);
@@ -2047,105 +2440,273 @@ describe('browser_wait_for', () => {
   });
 
   it('matches special characters literally via the escaped in-page needle', async () => {
-    let nowMs = 0;
     const needle = String.raw`She said "a\b".* [x]+ (y)`;
-    const { session } = createSession({ pageBody: () => ({ innerText: needle }) });
-    const result = await runReadBrowserTool('browser_wait_for', { text: needle }, session, {
-      now: () => nowMs,
-      pollIntervalMs: 100,
-      sleep: async milliseconds => {
-        nowMs += milliseconds;
-      },
-      waitTimeoutMs: 5000,
-    });
+    const page = new FakeWaitPage(needle);
+    const result = await runFakeWait(page, () =>
+      runReadBrowserTool(
+        'browser_wait_for',
+        { text: needle },
+        page.session,
+        waitOptions(page, { waitTimeoutMs: 5000 })
+      )
+    );
 
     expect(result.ok).toBe(true);
   });
 
   it('matches an empty or whitespace-only text immediately and never waits for its disappearance', async () => {
-    let nowMs = 0;
-    const { session } = createSession({ pageBody: () => ({ innerText: 'content' }) });
-    const appeared = await runReadBrowserTool('browser_wait_for', { text: '   ' }, session, {
-      now: () => nowMs,
-      pollIntervalMs: 100,
-      sleep: async milliseconds => {
-        nowMs += milliseconds;
-      },
-      waitTimeoutMs: 1000,
-    });
+    const appearedPage = new FakeWaitPage('content');
+    const appeared = await runFakeWait(appearedPage, () =>
+      runReadBrowserTool(
+        'browser_wait_for',
+        { text: '   ' },
+        appearedPage.session,
+        waitOptions(appearedPage)
+      )
+    );
 
     expect(appeared.ok).toBe(true);
 
-    const stillThere = await runReadBrowserTool('browser_wait_for', { textGone: '' }, session, {
-      now: () => nowMs,
-      pollIntervalMs: 100,
-      sleep: async milliseconds => {
-        nowMs += milliseconds;
-      },
-      waitTimeoutMs: 1000,
-    });
+    const stillTherePage = new FakeWaitPage('content');
+    const stillThere = await runFakeWait(stillTherePage, () =>
+      runReadBrowserTool(
+        'browser_wait_for',
+        { textGone: '' },
+        stillTherePage.session,
+        waitOptions(stillTherePage)
+      )
+    );
 
     expect(stillThere.ok).toBe(false);
   });
 
   it('falls back to textContent when innerText is empty and tolerates a missing body', async () => {
-    let nowMs = 0;
-    const { session } = createSession({
-      pageBody: () => ({ innerText: '', textContent: 'Ready' }),
-    });
-    const fallback = await runReadBrowserTool('browser_wait_for', { text: 'ready' }, session, {
-      now: () => nowMs,
-      pollIntervalMs: 100,
-      sleep: async milliseconds => {
-        nowMs += milliseconds;
-      },
-      waitTimeoutMs: 1000,
-    });
+    const fallbackPage = new FakeWaitPage('');
+    fallbackPage.setBody({ innerText: '', textContent: 'Ready' }, false);
+    const fallback = await runFakeWait(fallbackPage, () =>
+      runReadBrowserTool(
+        'browser_wait_for',
+        { text: 'ready' },
+        fallbackPage.session,
+        waitOptions(fallbackPage)
+      )
+    );
 
     expect(fallback.ok).toBe(true);
 
-    const { session: noBodySession } = createSession({ pageBody: () => null });
-    const emptyWithNoBody = await runReadBrowserTool(
-      'browser_wait_for',
-      { text: '' },
-      noBodySession,
-      {
-        now: () => nowMs,
-        pollIntervalMs: 100,
-        sleep: async milliseconds => {
-          nowMs += milliseconds;
-        },
-        waitTimeoutMs: 1000,
-      }
+    const noBodyPage = new FakeWaitPage('');
+    noBodyPage.setBody(null, false);
+    const emptyWithNoBody = await runFakeWait(noBodyPage, () =>
+      runReadBrowserTool(
+        'browser_wait_for',
+        { text: '' },
+        noBodyPage.session,
+        waitOptions(noBodyPage)
+      )
     );
 
     expect(emptyWithNoBody.ok).toBe(true);
   });
 
   it('treats a non-boolean CDP evaluation result as the old empty-string fallback', async () => {
-    let nowMs = 0;
-    const { session } = createSession({ runtimeResult: () => ({ result: { value: 'Ready' } }) });
-    const notMatched = await runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, {
-      now: () => nowMs,
-      pollIntervalMs: 100,
-      sleep: async milliseconds => {
-        nowMs += milliseconds;
-      },
-      waitTimeoutMs: 1000,
+    const notMatchedPage = new FakeWaitPage('', {
+      fallbackResult: () => ({ result: { value: 'Ready' } }),
     });
+    const notMatched = await runFakeWait(notMatchedPage, () =>
+      runReadBrowserTool(
+        'browser_wait_for',
+        { text: 'Ready' },
+        notMatchedPage.session,
+        waitOptions(notMatchedPage)
+      )
+    );
 
     expect(notMatched.ok).toBe(false);
 
-    const emptyMatched = await runReadBrowserTool('browser_wait_for', { text: '' }, session, {
-      now: () => nowMs,
-      pollIntervalMs: 100,
-      sleep: async milliseconds => {
-        nowMs += milliseconds;
-      },
-      waitTimeoutMs: 1000,
+    const emptyMatchedPage = new FakeWaitPage('', {
+      fallbackResult: () => ({ result: { value: 'Ready' } }),
     });
+    const emptyMatched = await runFakeWait(emptyMatchedPage, () =>
+      runReadBrowserTool(
+        'browser_wait_for',
+        { text: '' },
+        emptyMatchedPage.session,
+        waitOptions(emptyMatchedPage)
+      )
+    );
 
     expect(emptyMatched.ok).toBe(true);
+  });
+
+  it('does not re-normalize unchanged body text and bounds CDP evaluations on an unchanged page', async () => {
+    const page = new FakeWaitPage('x'.repeat(5000));
+    const { count, result } = await countPageNormalizations(() =>
+      runFakeWait(page, () =>
+        runReadBrowserTool(
+          'browser_wait_for',
+          { text: 'missing' },
+          page.session,
+          waitOptions(page, { pollIntervalMs: 100, waitTimeoutMs: 500 })
+        )
+      )
+    );
+
+    expect(result.ok).toBe(false);
+    expect(result).toMatchObject({
+      error: 'Timed out waiting for text "missing" after 0.5 seconds.',
+    });
+    expect(count).toBe(1);
+    expect(
+      page.commands.filter(command => command.method === 'Runtime.evaluate').length
+    ).toBeLessThanOrEqual(2);
+    expect(page.observerCount()).toBe(0);
+    expect(page.pageHideListenerCount()).toBe(0);
+    expect(page.rootRegistrySize()).toBe(0);
+  });
+
+  it('checks rendered-text changes without DOM mutations at the poll cadence', async () => {
+    const page = new FakeWaitPage('Loading');
+    page.clock.setTimeout(() => page.setText('Ready', false), 150);
+    const result = await runFakeWait(page, () =>
+      runReadBrowserTool('browser_wait_for', { text: 'Ready' }, page.session, waitOptions(page))
+    );
+
+    expect(result).toMatchObject({
+      ok: true,
+      value: 'Text "Ready" appeared after 0.2 seconds.',
+    });
+    expect(page.clock.now).toBe(200);
+  });
+
+  it('rechecks immediately after a text mutation before the next poll', async () => {
+    const page = new FakeWaitPage('Loading');
+    page.clock.setTimeout(() => page.setText('Ready'), 120);
+    const result = await runFakeWait(page, () =>
+      runReadBrowserTool('browser_wait_for', { text: 'Ready' }, page.session, waitOptions(page))
+    );
+
+    expect(result).toMatchObject({
+      ok: true,
+      value: 'Text "Ready" appeared after 0.1 seconds.',
+    });
+    expect(page.clock.now).toBe(120);
+  });
+
+  it('rechecks immediately after an attribute mutation before the next poll', async () => {
+    const page = new FakeWaitPage('Loading');
+    page.clock.setTimeout(() => {
+      page.setBody({ innerText: 'Ready' }, false);
+      page.document.notifyMutations();
+    }, 120);
+    const result = await runFakeWait(page, () =>
+      runReadBrowserTool('browser_wait_for', { text: 'Ready' }, page.session, waitOptions(page))
+    );
+
+    expect(result.ok).toBe(true);
+    expect(page.clock.now).toBe(120);
+  });
+
+  it('detects body replacement on document-level mutations', async () => {
+    const page = new FakeWaitPage('Loading');
+    page.clock.setTimeout(() => page.replaceBody('Ready'), 120);
+    const result = await runFakeWait(page, () =>
+      runReadBrowserTool('browser_wait_for', { text: 'Ready' }, page.session, waitOptions(page))
+    );
+
+    expect(result.ok).toBe(true);
+    expect(page.clock.now).toBe(120);
+  });
+
+  it('returns when text disappears on a mutation', async () => {
+    const page = new FakeWaitPage('Loading');
+    page.clock.setTimeout(() => page.setText('Done'), 200);
+    const result = await runFakeWait(page, () =>
+      runReadBrowserTool(
+        'browser_wait_for',
+        { textGone: 'LOADING' },
+        page.session,
+        waitOptions(page)
+      )
+    );
+
+    expect(result).toMatchObject({
+      ok: true,
+      value: 'Text "LOADING" disappeared after 0.2 seconds.',
+    });
+    expect(page.clock.now).toBe(200);
+  });
+
+  it('re-establishes a wait after navigation', async () => {
+    const page = new FakeWaitPage('Old');
+    page.clock.setTimeout(() => page.navigate('Ready'), 200);
+    const result = await runFakeWait(page, () =>
+      runReadBrowserTool('browser_wait_for', { text: 'Ready' }, page.session, waitOptions(page))
+    );
+
+    expect(result).toMatchObject({
+      ok: true,
+      value: 'Text "Ready" appeared after 0.2 seconds.',
+    });
+    expect(page.commands.filter(command => command.method === 'Runtime.evaluate')).toHaveLength(2);
+  });
+
+  it('retains the remaining timeout when re-establishing after navigation', async () => {
+    const page = new FakeWaitPage('Old');
+    page.clock.setTimeout(() => page.navigate('Still nothing'), 800);
+    const result = await runFakeWait(page, () =>
+      runReadBrowserTool('browser_wait_for', { text: 'Ready' }, page.session, waitOptions(page))
+    );
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: 'Timed out waiting for text "Ready" after 1.0 seconds.',
+    });
+    expect(page.clock.now).toBe(1000);
+  });
+
+  it('retries after a navigation error without resetting the deadline', async () => {
+    const page = new FakeWaitPage('Ready');
+    page.failNextEvaluation(new Error('Execution context was destroyed.'));
+    const result = await runFakeWait(page, () =>
+      runReadBrowserTool('browser_wait_for', { text: 'Ready' }, page.session, waitOptions(page))
+    );
+
+    expect(result.ok).toBe(true);
+    expect(page.commands.filter(command => command.method === 'Runtime.evaluate')).toHaveLength(2);
+    expect(page.clock.now).toBe(1);
+  });
+
+  it('does not hang past the host deadline when page timers are throttled and cleans up', async () => {
+    const page = new FakeWaitPage('Loading');
+    page.setPageTimersThrottled(true);
+    const result = await runFakeWait(page, () =>
+      runReadBrowserTool(
+        'browser_wait_for',
+        { text: 'Ready' },
+        page.session,
+        waitOptions(page, { pollIntervalMs: 100, waitTimeoutMs: 300 })
+      )
+    );
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: 'Timed out waiting for text "Ready" after 0.3 seconds.',
+    });
+    expect(page.clock.now).toBe(300);
+    expect(page.commands.filter(command => command.method === 'Runtime.evaluate')).toHaveLength(2);
+    expect(page.observerCount()).toBe(0);
+    expect(page.pageHideListenerCount()).toBe(0);
+    expect(page.rootRegistrySize()).toBe(0);
+  });
+
+  it('fails fast on non-navigation debugger errors', async () => {
+    const page = new FakeWaitPage('Loading', { sendError: new Error('Debugger detached') });
+    const result = await runFakeWait(page, () =>
+      runReadBrowserTool('browser_wait_for', { text: 'Ready' }, page.session, waitOptions(page))
+    );
+
+    expect(result).toMatchObject({ ok: false, error: 'Debugger detached' });
+    expect(page.clock.now).toBe(0);
   });
 });
 

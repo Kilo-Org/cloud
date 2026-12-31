@@ -41,7 +41,7 @@ import {
 } from './gcp-kms-errors';
 import { decryptKeyedEnvelope, encryptKeyedEnvelope } from './keyed-envelope';
 import { assertEncryptedEnvelope, decryptWithPrivateKey, encryptWithPublicKey } from './encryption';
-import type * as EncryptionModule from './encryption';
+import type * as EnvelopeConstantsModule from './envelope-constants';
 
 const KEY_NAME =
   'projects/kilo-test/locations/europe-west3/keyRings/kilo-envelopes/cryptoKeys/scm-oauth';
@@ -2067,10 +2067,10 @@ describe('Kilo Cloud KMS key catalog', () => {
   });
 });
 
-test('derives legacy envelope algorithm and version from ./encryption', async () => {
+test('derives legacy envelope algorithm and version from ./envelope-constants', async () => {
   vi.resetModules();
-  vi.doMock('./encryption', async importOriginal => {
-    const actual = await importOriginal<typeof EncryptionModule>();
+  vi.doMock('./envelope-constants', async importOriginal => {
+    const actual = await importOriginal<typeof EnvelopeConstantsModule>();
     return {
       ...actual,
       ENCRYPTED_ENVELOPE_ALGORITHM: 'test-envelope-algorithm',
@@ -2109,7 +2109,7 @@ test('derives legacy envelope algorithm and version from ./encryption', async ()
       }).success
     ).toBe(false);
   } finally {
-    vi.doUnmock('./encryption');
+    vi.doUnmock('./envelope-constants');
     vi.resetModules();
   }
 });

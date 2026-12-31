@@ -242,10 +242,12 @@ export type ProviderPrSheetRoute =
   | 'merge';
 
 /**
- * The href for one write sheet under the ref's own route. A GitLab
- * `instanceHint` rides as the `instance` query param so the sheet stays on
- * the instance the reader opened; extra params (composer position, merge
- * mode) ride as encoded query params.
+ * The href for one write sheet under the ref's own route: GitHub keeps its
+ * installed three-segment `[owner]/[repo]/[number]/<sheet>` path, while
+ * GitLab and Bitbucket use the provider route and carry a GitLab
+ * `instanceHint` as the `instance` query param so the sheet stays on the
+ * instance the reader opened. Extra params (composer position, merge mode)
+ * ride as encoded query params.
  */
 export function providerPrSheetHref(
   ref: ProviderPrRef,

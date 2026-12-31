@@ -276,7 +276,16 @@ describe('providerPrChildRoutePath', () => {
 });
 
 describe('providerPrSheetHref', () => {
-  it('keeps a GitHub ref on the installed three-segment sheet path', () => {
+  it.each(['comment-composer', 'conversation-comment', 'review-submit', 'merge'] as const)(
+    'keeps a GitHub ref on the installed three-segment %s sheet path',
+    sheet => {
+      expect(providerPrSheetHref(githubPrRef('octocat', 'hello', 7), sheet)).toBe(
+        `/(app)/pr-review/octocat/hello/7/${sheet}`
+      );
+    }
+  );
+
+  it('keeps GitHub sheet params on the installed three-segment path', () => {
     expect(
       providerPrSheetHref(githubPrRef('octocat', 'hello', 7), 'comment-composer', {
         path: 'src/a.ts',

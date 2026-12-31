@@ -82,7 +82,6 @@ export function useSessionListAutoScroll<ItemT>({
   const [isAtBottom, setIsAtBottom] = useState<boolean>(
     getInitialSessionListAutoScrollVisibility().isAtBottom
   );
-  const isAutoScrollingRef = useRef(false);
   // Who owns the transcript's position right now — the drag, the user's
   // settled position, or a send's take-over. One value for the three flags
   // this replaced: they could disagree (a live fling beside a send), and a
@@ -99,15 +98,10 @@ export function useSessionListAutoScroll<ItemT>({
   const timeouts = useSessionListScrollTimeouts();
 
   const scrollToLatestMessage = useCallback(() => {
-    isAutoScrollingRef.current = true;
-    timeouts.clearReset();
     // FlashList in v2 supports `scrollToEnd` directly. The list is rendered
     // in chronological order, so the end is the newest message.
     listRef.current?.scrollToEnd({ animated: false });
-    timeouts.resetRef.current = setTimeout(() => {
-      isAutoScrollingRef.current = false;
-      timeouts.resetRef.current = null;
-    }, 150);
+    timeouts.suppressAutoFollow(150);
   }, [timeouts]);
 
   const tailRepin = useSessionTailRepin(
@@ -183,12 +177,7 @@ export function useSessionListAutoScroll<ItemT>({
    */
   const suppressAutoFollow = useCallback(
     (ms: number) => {
-      isAutoScrollingRef.current = true;
-      timeouts.clearReset();
-      timeouts.resetRef.current = setTimeout(() => {
-        isAutoScrollingRef.current = false;
-        timeouts.resetRef.current = null;
-      }, ms);
+      timeouts.suppressAutoFollow(ms);
     },
     [timeouts]
   );
@@ -197,7 +186,7 @@ export function useSessionListAutoScroll<ItemT>({
     (newestKeyChanged = true) => {
       if (
         !shouldScheduleSessionAutoScroll({
-          isAutoScrolling: isAutoScrollingRef.current,
+          isAutoScrolling: timeouts.isAutoScrollingRef.current,
           isUserScrolling: claimIsDragging(claimRef.current),
           shouldAutoScroll: shouldAutoScrollRef.current,
           newestKeyChanged,
@@ -244,9 +233,11 @@ export function useSessionListAutoScroll<ItemT>({
     const sessionChanged = resetKeyRef.current !== resetKey;
     resetKeyRef.current = resetKey;
     if (sessionChanged) {
-      // A session reset is not a new anchor: whatever was moving belonged to the
-      // conversation being left, and nothing will report its end.
-      timeouts.endMotion();
+      // A session reset is not a new anchor: whatever was moving, suppressed,
+      // or retrying belonged to the conversation being left, and nothing will
+      // report its end. Clear all of it before the new session's initial follow
+      // is evaluated.
+      timeouts.reset();
     }
     const resumeChanged = resumeKeyRef.current !== resumeKey;
     resumeKeyRef.current = resumeKey;
@@ -292,19 +283,18 @@ export function useSessionListAutoScroll<ItemT>({
 
   const handleScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-      if (isAutoScrollingRef.current) {
+      if (timeouts.isAutoScrollingRef.current) {
         return;
       }
       updateAutoScrollFromEvent(event);
     },
-    [updateAutoScrollFromEvent]
+    [updateAutoScrollFromEvent, timeouts]
   );
 
   const handleScrollBeginDrag = useCallback(() => {
     // The user's own drag is the current claim on the position: it replaces a
     // send's claim, which a later link is allowed to release (a drag's is not).
     claimRef.current = claimAfterDragBegin(claimRef.current);
-    isAutoScrollingRef.current = false;
     timeouts.beginDrag();
     timeouts.clearReset();
     timeouts.clearRetry();
@@ -394,7 +384,7 @@ export function useSessionListAutoScroll<ItemT>({
       }
       if (
         shouldScheduleSessionAutoScroll({
-          isAutoScrolling: isAutoScrollingRef.current,
+          isAutoScrolling: timeouts.isAutoScrollingRef.current,
           isUserScrolling: claimIsDragging(claimRef.current),
           shouldAutoScroll: shouldAutoScrollRef.current,
         })
@@ -402,7 +392,7 @@ export function useSessionListAutoScroll<ItemT>({
         scheduleScrollToLatestMessage();
       }
     },
-    [scheduleScrollToLatestMessage, tailRepin]
+    [scheduleScrollToLatestMessage, tailRepin, timeouts]
   );
 
   return {

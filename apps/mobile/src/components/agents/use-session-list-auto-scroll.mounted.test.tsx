@@ -41,21 +41,24 @@ function scrollEvent(
 
 function mountAutoScroll(itemCount: number) {
   const probe: { current: AutoScrollApi | null } = { current: null };
+  const mounted: { current?: TestRenderer.ReactTestRenderer } = {};
 
-  function Probe({ count }: Readonly<{ count: number }>) {
+  function Probe({ count, session }: Readonly<{ count: number; session: string }>) {
     probe.current = useSessionListAutoScroll<string>({
       itemCount: count,
       // The hook gates the item-count follow on the newest key changing. This
       // test only exercises viewport resize, but the param is required and a
       // constant list has a constant newest key.
-      newestItemKey: `item-${count}`,
-      resetKey: 'session-1',
+      newestItemKey: `item-${session}-${count}`,
+      resetKey: session,
     });
     return createElement('View', null);
   }
 
   act(() => {
-    TestRenderer.create(createElement(Probe, { count: itemCount }));
+    mounted.current = TestRenderer.create(
+      createElement(Probe, { count: itemCount, session: 'session-1' })
+    );
   });
 
   const api = probe.current;
@@ -66,7 +69,12 @@ function mountAutoScroll(itemCount: number) {
   const scrollToEnd = vi.fn();
   const handle: { scrollToEnd: typeof scrollToEnd } = { scrollToEnd };
   api.listRef.current = handle as unknown as FlashListRef<string>;
-  return { scrollToEnd, api };
+  const update = (next: { count: number; session: string }) => {
+    act(() => {
+      mounted.current?.update(createElement(Probe, next));
+    });
+  };
+  return { scrollToEnd, api, update };
 }
 
 function closeProgrammaticScrollWindow() {
@@ -76,6 +84,28 @@ function closeProgrammaticScrollWindow() {
     vi.advanceTimersByTime(500);
   });
 }
+
+describe('useSessionListAutoScroll session reset', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('clears programmatic-scroll suppression so the new session follows immediately', () => {
+    vi.useFakeTimers();
+    const { scrollToEnd, update } = mountAutoScroll(1);
+    closeProgrammaticScrollWindow();
+    // A content update in the first session arms the 150ms suppression window
+    // and its 80ms retry timer against the attached list.
+    update({ count: 2, session: 'session-1' });
+    expect(scrollToEnd).toHaveBeenCalled();
+    scrollToEnd.mockClear();
+
+    // Switch sessions while the suppression window is still active.
+    update({ count: 3, session: 'session-2' });
+
+    expect(scrollToEnd).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('useSessionListAutoScroll viewport resize', () => {
   afterEach(() => {

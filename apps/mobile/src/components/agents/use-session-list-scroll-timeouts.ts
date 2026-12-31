@@ -61,6 +61,9 @@ function clearMotionTimer(state: MotionState): void {
 export function useSessionListScrollTimeouts() {
   const resetRef = useRef<Timeout | null>(null);
   const retryRef = useRef<Timeout | null>(null);
+  // Programmatic-scroll suppression lives beside the timer that clears it so
+  // the flag cannot outlive the timer or vice versa.
+  const isAutoScrollingRef = useRef(false);
   const motionRef = useRef<MotionState>(IDLE);
   const clear = useCallback((ref: RefObject<Timeout | null>) => {
     const timeout = ref.current;
@@ -71,10 +74,24 @@ export function useSessionListScrollTimeouts() {
   }, []);
   const clearReset = useCallback(() => {
     clear(resetRef);
+    isAutoScrollingRef.current = false;
   }, [clear, resetRef]);
   const clearRetry = useCallback(() => {
     clear(retryRef);
   }, [clear, retryRef]);
+
+  /** Suppresses programmatic-scroll scroll events for `ms`, clearing on expiry. */
+  const suppressAutoFollow = useCallback(
+    (ms: number) => {
+      clearReset();
+      isAutoScrollingRef.current = true;
+      resetRef.current = setTimeout(() => {
+        isAutoScrollingRef.current = false;
+        resetRef.current = null;
+      }, ms);
+    },
+    [clearReset, resetRef]
+  );
 
   /** Ends motion without settling anything: a reset, or an unmount. */
   const endMotion = useCallback(() => {
@@ -134,28 +151,47 @@ export function useSessionListScrollTimeouts() {
     [motionRef]
   );
 
+  /** Ends all transient scroll state: suppression, timers, and motion. */
+  const reset = useCallback(() => {
+    clearReset();
+    clearRetry();
+    endMotion();
+  }, [clearReset, clearRetry, endMotion]);
+
   useEffect(
     () => () => {
-      clearReset();
-      clearRetry();
-      endMotion();
+      reset();
     },
-    [clearReset, clearRetry, endMotion]
+    [reset]
   );
 
   return useMemo(
     () => ({
       resetRef,
       retryRef,
+      isAutoScrollingRef,
       motionRef,
       clearReset,
       clearRetry,
+      suppressAutoFollow,
       beginDrag,
       endDrag,
       beginMomentum,
       endMomentum,
       endMotion,
+      reset,
     }),
-    [clearReset, clearRetry, beginDrag, endDrag, beginMomentum, endMomentum, endMotion, motionRef]
+    [
+      clearReset,
+      clearRetry,
+      suppressAutoFollow,
+      beginDrag,
+      endDrag,
+      beginMomentum,
+      endMomentum,
+      endMotion,
+      reset,
+      motionRef,
+    ]
   );
 }

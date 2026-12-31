@@ -10,12 +10,17 @@ const remarkPlugins = [remarkGfm];
 
 export const STREAMING_MARKDOWN_CACHE_MAX_BYTES = 256 * 1024;
 export const STREAMING_MARKDOWN_CACHE_TTL_MS = 5 * 60 * 1000;
+export const STREAMING_MARKDOWN_CACHE_MAX_SEGMENTS = 128;
 
 type BlockType = 'none' | 'paragraph' | 'list' | 'indented-code' | 'blockquote';
 
+type FenceContainer =
+  | { readonly type: 'quote' }
+  | { readonly indent: number; readonly type: 'list' };
+
 interface FenceState {
   readonly char: '`' | '~';
-  readonly indent: number;
+  readonly containers: readonly FenceContainer[];
   readonly length: number;
 }
 
@@ -65,30 +70,20 @@ const stripQuotePrefixes = (content: string): QuoteStripped => {
   }
 };
 
-const stripContainerPrefixes = (content: string): string => {
-  let { rest } = stripQuotePrefixes(content);
+interface ListMarkerInfo {
+  readonly contentIndent: number;
+  readonly length: number;
+}
 
-  for (;;) {
-    const listMarker = /^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+/u.exec(rest);
+const textWidth = (text: string): number => {
+  let width = 0;
 
-    if (listMarker === null) {
-      return rest;
-    }
-
-    rest = rest.slice(listMarker[0].length);
+  for (const character of text) {
+    width += character === '\t' ? 4 - (width % 4) : 1;
   }
+
+  return width;
 };
-
-const isDefinitionLine = (content: string): boolean =>
-  /^[ \t]*\[[^\n]+\]:/u.test(stripContainerPrefixes(content));
-
-const isHtmlBlockStart = (content: string): boolean =>
-  /^ {0,3}<(?:!--|\?|![A-Z]|!\[CDATA\[|\/?[A-Za-z][A-Za-z0-9-]*(?:[\s/>]|$))/u.test(
-    stripContainerPrefixes(content)
-  );
-
-const isListMarker = (content: string): boolean =>
-  /^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)/u.test(content);
 
 const leadingWhitespaceWidth = (content: string): number => {
   let width = 0;
@@ -97,7 +92,7 @@ const leadingWhitespaceWidth = (content: string): number => {
     if (character === ' ') {
       width += 1;
     } else if (character === '\t') {
-      width += 4;
+      width += 4 - (width % 4);
     } else {
       break;
     }
@@ -106,52 +101,311 @@ const leadingWhitespaceWidth = (content: string): number => {
   return width;
 };
 
-const matchFenceOpen = (content: string, blockType: BlockType): FenceState | null => {
-  let { rest } = stripQuotePrefixes(content);
+const parseListMarker = (content: string): ListMarkerInfo | null => {
+  const match = /^( {0,3})((?:[-*+]|\d{1,9}[.)]))(?:([ \t]+)|$)/u.exec(content);
 
-  if (blockType === 'list') {
-    const listMarker = /^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+/u.exec(rest);
+  if (match === null) {
+    return null;
+  }
 
-    if (listMarker !== null) {
-      rest = rest.slice(listMarker[0].length);
+  const [fullMatch, indent, marker, spaces] = match;
+  const prefix = `${indent ?? ''}${marker ?? ''}${spaces ?? ''}`;
+
+  return {
+    contentIndent: spaces === undefined ? textWidth(`${prefix} `) : textWidth(prefix),
+    length: fullMatch.length,
+  };
+};
+
+const isListMarker = (content: string): boolean => parseListMarker(content) !== null;
+
+const stripContainerPrefixes = (content: string): string => {
+  let rest = content;
+
+  for (;;) {
+    const quote = /^ {0,3}> ?/u.exec(rest);
+
+    if (quote === null) {
+      const listMarker = parseListMarker(rest);
+
+      if (listMarker === null) {
+        return rest;
+      }
+
+      rest = rest.slice(listMarker.length);
+    } else {
+      rest = rest.slice(quote[0].length);
+    }
+  }
+};
+
+const isDefinitionLabel = (text: string): boolean =>
+  /^[ \t]*\[[^\]\n]+(?:\n[^\]\n]*)*\]:/u.test(text);
+
+const isDefinitionLabelStart = (text: string): boolean => /^[ \t]*\[[^\]\n]*$/u.test(text);
+
+const isAtxHeading = (content: string): boolean => /^ {0,3}#{1,6}(?:[ \t]|$)/u.test(content);
+
+const htmlBlockTagNames = new Set([
+  'address',
+  'article',
+  'aside',
+  'base',
+  'basefont',
+  'blockquote',
+  'body',
+  'caption',
+  'center',
+  'col',
+  'colgroup',
+  'dd',
+  'details',
+  'dialog',
+  'dir',
+  'div',
+  'dl',
+  'dt',
+  'fieldset',
+  'figcaption',
+  'figure',
+  'footer',
+  'form',
+  'frame',
+  'frameset',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'head',
+  'header',
+  'hr',
+  'html',
+  'iframe',
+  'legend',
+  'li',
+  'link',
+  'main',
+  'menu',
+  'menuitem',
+  'nav',
+  'noframes',
+  'ol',
+  'optgroup',
+  'option',
+  'p',
+  'param',
+  'search',
+  'section',
+  'summary',
+  'table',
+  'tbody',
+  'td',
+  'tfoot',
+  'th',
+  'thead',
+  'title',
+  'tr',
+  'track',
+  'ul',
+]);
+
+const isHtmlBlockConstructStart = (stripped: string): boolean =>
+  /^ {0,3}<(?:!--|\?|![A-Z]|!\[CDATA\[)/u.test(stripped);
+
+const type1HtmlBlockStartPattern = /^ {0,3}<(?:script|pre|style|textarea)(?:[\s>]|$)/iu;
+const type1HtmlBlockPartialPattern = /^ {0,3}<(?:script|pre|style|textarea)[\s>]/iu;
+const type6HtmlBlockStartPattern = /^ {0,3}<\/?([A-Za-z][A-Za-z0-9-]*)(?:[\s>]|\/>|$)/u;
+const type6HtmlBlockPartialPattern = /^ {0,3}<\/?([A-Za-z][A-Za-z0-9-]*)(?:[\s>]|\/>)/u;
+const completeHtmlTagLinePattern = /^ {0,3}<\/?[A-Za-z][A-Za-z0-9-]*(?:\s+[^<>]*)?\/?>\s*$/u;
+
+const isType6HtmlBlockMatch = (match: RegExpExecArray | null): boolean =>
+  match !== null && htmlBlockTagNames.has((match[1] ?? '').toLowerCase());
+
+const isHtmlBlockStart = (content: string): boolean => {
+  const stripped = stripContainerPrefixes(content);
+
+  return (
+    isHtmlBlockConstructStart(stripped) ||
+    type1HtmlBlockStartPattern.test(stripped) ||
+    isType6HtmlBlockMatch(type6HtmlBlockStartPattern.exec(stripped)) ||
+    completeHtmlTagLinePattern.test(stripped)
+  );
+};
+
+const isPartialHtmlBlockStart = (content: string): boolean => {
+  const stripped = stripContainerPrefixes(content);
+
+  return (
+    isHtmlBlockConstructStart(stripped) ||
+    type1HtmlBlockPartialPattern.test(stripped) ||
+    isType6HtmlBlockMatch(type6HtmlBlockPartialPattern.exec(stripped))
+  );
+};
+
+const consumeIndentColumns = (content: string, columns: number): string | null => {
+  if (columns === 0) {
+    return content;
+  }
+
+  let width = 0;
+  let index = 0;
+
+  while (index < content.length && width < columns) {
+    const character = content[index];
+
+    if (character === ' ') {
+      width += 1;
+      index += 1;
+    } else if (character === '\t') {
+      const nextStop = width + (4 - (width % 4));
+
+      if (nextStop > columns) {
+        return `${' '.repeat(nextStop - columns)}${content.slice(index + 1)}`;
+      }
+
+      width = nextStop;
+      index += 1;
+    } else {
+      return null;
     }
   }
 
-  const match = /^( *)(`{3,}|~{3,})(.*)$/u.exec(rest);
-
-  if (match === null) {
-    return null;
-  }
-
-  const indent = match[1]?.length ?? 0;
-
-  if (blockType !== 'list' && indent > 3) {
-    return null;
-  }
-
-  const run = match[2] ?? '';
-  const info = match[3] ?? '';
-  const char = run.startsWith('`') ? '`' : '~';
-
-  if (char === '`' && info.includes('`')) {
-    return null;
-  }
-
-  return { char, indent, length: run.length };
+  return width >= columns ? content.slice(index) : null;
 };
 
-const isClosingFence = (content: string, fence: FenceState): boolean => {
-  const { rest } = stripQuotePrefixes(content);
-  const match = /^( *)(`+|~+)[ \t]*$/u.exec(rest);
+const parseFenceRun = (
+  content: string
+): { readonly char: '`' | '~'; readonly info: string; readonly length: number } | null => {
+  let width = 0;
+  let index = 0;
 
-  if (match === null) {
-    return false;
+  while (index < content.length) {
+    const character = content[index];
+
+    if (character === ' ') {
+      width += 1;
+      index += 1;
+    } else if (character === '\t') {
+      width += 4 - (width % 4);
+      index += 1;
+    } else {
+      break;
+    }
   }
 
-  const run = match[2] ?? '';
-  const indent = match[1]?.length ?? 0;
+  if (width > 3) {
+    return null;
+  }
 
-  return run.startsWith(fence.char) && run.length >= fence.length && indent <= fence.indent + 3;
+  const match = /^(`{3,}|~{3,})(.*)$/u.exec(content.slice(index));
+
+  if (match === null) {
+    return null;
+  }
+
+  const run = match[1] ?? '';
+
+  return {
+    char: run.startsWith('`') ? '`' : '~',
+    info: match[2] ?? '',
+    length: run.length,
+  };
+};
+
+const parseFenceContainers = (content: string, existingListIndent: number) => {
+  const containers: FenceContainer[] = [];
+  let rest = content;
+
+  if (existingListIndent > 0) {
+    const consumed = consumeIndentColumns(rest, existingListIndent);
+
+    if (consumed !== null) {
+      containers.push({ indent: existingListIndent, type: 'list' });
+      rest = consumed;
+    }
+  }
+
+  for (;;) {
+    const quote = /^ {0,3}> ?/u.exec(rest);
+
+    if (quote === null) {
+      const listMarker = parseListMarker(rest);
+
+      if (listMarker === null) {
+        return { containers, rest };
+      }
+
+      containers.push({ indent: listMarker.contentIndent, type: 'list' });
+      rest = rest.slice(listMarker.length);
+    } else {
+      containers.push({ type: 'quote' });
+      rest = rest.slice(quote[0].length);
+    }
+  }
+};
+
+const matchFenceOpen = (
+  content: string,
+  blockType: BlockType,
+  listIndent: number
+): FenceState | null => {
+  const { containers, rest } = parseFenceContainers(content, blockType === 'list' ? listIndent : 0);
+  const run = parseFenceRun(rest);
+
+  if (run === null) {
+    return null;
+  }
+
+  if (run.char === '`' && run.info.includes('`')) {
+    return null;
+  }
+
+  return { char: run.char, containers, length: run.length };
+};
+
+type FenceLineResult = 'closing' | 'container-ended' | 'content';
+
+const classifyFenceLine = (content: string, fence: FenceState): FenceLineResult => {
+  if (isBlankContent(content) && fence.containers.every(container => container.type === 'list')) {
+    return 'content';
+  }
+
+  let rest = content;
+
+  for (const container of fence.containers) {
+    if (container.type === 'quote') {
+      const quote = /^ {0,3}> ?/u.exec(rest);
+
+      if (quote === null) {
+        return 'container-ended';
+      }
+
+      rest = rest.slice(quote[0].length);
+    } else {
+      const consumed = consumeIndentColumns(rest, container.indent);
+
+      if (consumed === null) {
+        return 'container-ended';
+      }
+
+      rest = consumed;
+    }
+  }
+
+  const run = parseFenceRun(rest);
+
+  if (
+    run !== null &&
+    run.char === fence.char &&
+    run.length >= fence.length &&
+    /^[ \t]*$/u.test(run.info)
+  ) {
+    return 'closing';
+  }
+
+  return 'content';
 };
 
 const continuesBlockAfterBlank = (blockType: BlockType, content: string): boolean => {
@@ -160,7 +414,7 @@ const continuesBlockAfterBlank = (blockType: BlockType, content: string): boolea
   }
 
   if (blockType === 'indented-code') {
-    return /^(?: {4}|\t)/u.test(content);
+    return leadingWhitespaceWidth(content) >= 4;
   }
 
   return false;
@@ -199,12 +453,14 @@ const createMonotonicGeneration = (): (() => number) => {
 export class StreamingMarkdownController {
   private readonly allocateGeneration: () => number;
   private blockType: BlockType = 'none';
+  private definitionLabel: string | null = null;
   private eventId: string | undefined;
   private fence: FenceState | null = null;
   private fullRender = false;
   private generation: number;
   private lastNonBlankLineEnd = 0;
   private lastText = '';
+  private listIndent = 0;
   private nextSegmentId = 0;
   private pending: PendingBoundary | null = null;
   private scannedEnd = 0;
@@ -260,7 +516,16 @@ export class StreamingMarkdownController {
 
     const content = lineContent(text.slice(this.scannedEnd));
 
-    if (!isBlankContent(content) && (isDefinitionLine(content) || isHtmlBlockStart(content))) {
+    if (isBlankContent(content)) {
+      return;
+    }
+
+    const stripped = stripContainerPrefixes(content);
+    const completesDefinition =
+      isDefinitionLabel(stripped) ||
+      (this.definitionLabel !== null && isDefinitionLabel(`${this.definitionLabel}\n${stripped}`));
+
+    if (completesDefinition || isPartialHtmlBlockStart(content)) {
       this.enableFullRender();
     }
   }
@@ -277,7 +542,10 @@ export class StreamingMarkdownController {
         this.nextSegmentId += 1;
         this.segmentBytes += utf8ByteLength(segmentText);
 
-        if (this.segmentBytes > STREAMING_MARKDOWN_CACHE_MAX_BYTES) {
+        if (
+          this.segmentBytes > STREAMING_MARKDOWN_CACHE_MAX_BYTES ||
+          this.segments.length > STREAMING_MARKDOWN_CACHE_MAX_SEGMENTS
+        ) {
           this.enableFullRender();
           return;
         }
@@ -287,41 +555,100 @@ export class StreamingMarkdownController {
     this.segmentStart = end;
     this.pending = null;
     this.blockType = 'none';
+    this.listIndent = 0;
   }
 
   private enableFullRender(): void {
     this.fullRender = true;
+    this.definitionLabel = null;
     this.segments = [];
     this.segmentBytes = 0;
     this.pending = null;
+  }
+
+  private trackDefinitionLine(content: string): boolean {
+    const stripped = stripContainerPrefixes(content);
+
+    if (isDefinitionLabel(stripped)) {
+      this.definitionLabel = null;
+      return true;
+    }
+
+    if (this.definitionLabel !== null) {
+      const combined = `${this.definitionLabel}\n${stripped}`;
+
+      if (isDefinitionLabel(combined)) {
+        this.definitionLabel = null;
+        return true;
+      }
+
+      if (!combined.includes(']') && combined.length <= 999) {
+        this.definitionLabel = combined;
+        return false;
+      }
+
+      this.definitionLabel = null;
+    }
+
+    if (isDefinitionLabelStart(stripped)) {
+      this.definitionLabel = stripped;
+    }
+
+    return false;
   }
 
   private processLine(line: string, lineEnd: number, text: string): void {
     const content = lineContent(line);
 
     if (this.fence !== null) {
-      if (isClosingFence(content, this.fence)) {
-        this.fence = null;
+      const fenceResult = classifyFenceLine(content, this.fence);
 
-        if (this.blockType === 'none') {
-          this.blockType = 'paragraph';
+      if (fenceResult === 'content') {
+        if (!isBlankContent(content)) {
+          this.lastNonBlankLineEnd = lineEnd;
+        }
+
+        return;
+      }
+
+      if (fenceResult === 'closing') {
+        const listIndent = this.fence.containers.reduce(
+          (total, container) => (container.type === 'list' ? total + container.indent : total),
+          0
+        );
+
+        this.fence = null;
+        this.definitionLabel = null;
+
+        if (listIndent > 0) {
+          this.blockType = 'list';
+          this.listIndent = listIndent;
+        } else {
+          this.blockType = 'none';
+          this.listIndent = 0;
         }
 
         this.lastNonBlankLineEnd = lineEnd;
+        return;
       }
 
-      return;
+      this.fence = null;
+      this.definitionLabel = null;
+      this.blockType = 'none';
+      this.listIndent = 0;
     }
 
     if (isBlankContent(content)) {
-      if (this.blockType !== 'none' && this.pending === null) {
+      this.definitionLabel = null;
+
+      if (this.pending === null && this.lastNonBlankLineEnd > this.segmentStart) {
         this.pending = { blockType: this.blockType, end: this.lastNonBlankLineEnd };
       }
 
       return;
     }
 
-    if (isDefinitionLine(content) || isHtmlBlockStart(content)) {
+    if (this.trackDefinitionLine(content) || isHtmlBlockStart(content)) {
       this.enableFullRender();
       return;
     }
@@ -341,19 +668,11 @@ export class StreamingMarkdownController {
       }
     }
 
-    const fence = matchFenceOpen(content, this.blockType);
+    const fence = matchFenceOpen(content, this.blockType, this.listIndent);
 
     if (fence !== null) {
+      this.definitionLabel = null;
       this.fence = fence;
-
-      if (
-        this.blockType === 'none' ||
-        this.blockType === 'indented-code' ||
-        this.blockType === 'paragraph'
-      ) {
-        this.blockType = 'paragraph';
-      }
-
       this.lastNonBlankLineEnd = lineEnd;
       return;
     }
@@ -368,10 +687,12 @@ export class StreamingMarkdownController {
     }
 
     this.blockType = 'none';
+    this.definitionLabel = null;
     this.fence = null;
     this.fullRender = false;
     this.lastNonBlankLineEnd = 0;
     this.lastText = '';
+    this.listIndent = 0;
     this.nextSegmentId = 0;
     this.pending = null;
     this.scannedEnd = 0;
@@ -395,25 +716,40 @@ export class StreamingMarkdownController {
   }
 
   private updateBlockType(content: string): void {
-    if (this.blockType === 'list') {
-      // Unindented lines without a blank separator are lazy list continuations.
-      return;
-    }
-
     const leading = leadingWhitespaceWidth(content);
 
     if (this.blockType === 'indented-code') {
-      if (leading >= 4 || content.startsWith('\t')) {
+      if (leading >= 4) {
         return;
       }
 
       this.blockType = 'none';
     }
 
-    const { depth, rest } = stripQuotePrefixes(content);
+    if (this.blockType === 'list') {
+      const { rest } = stripQuotePrefixes(content);
+      const marker = parseListMarker(rest);
 
-    if (isListMarker(rest)) {
+      if (marker !== null) {
+        this.listIndent = marker.contentIndent;
+      }
+
+      // Unindented lines without a blank separator are lazy list continuations.
+      return;
+    }
+
+    const { depth, rest } = stripQuotePrefixes(content);
+    const marker = parseListMarker(rest);
+
+    if (marker !== null) {
       this.blockType = 'list';
+      this.listIndent = marker.contentIndent;
+      return;
+    }
+
+    if (isAtxHeading(rest)) {
+      this.blockType = 'none';
+      this.listIndent = 0;
       return;
     }
 
@@ -448,28 +784,36 @@ const useStreamingMarkdownView = (
   const controllerRef = useRef<StreamingMarkdownController | undefined>(undefined);
   const generationRef = useRef(0);
 
+  let controller = controllerRef.current;
+
   if (isStreaming) {
-    controllerRef.current ??= new StreamingMarkdownController(() => {
-      generationRef.current += 1;
-      return generationRef.current;
-    });
+    if (controller === undefined) {
+      controller = new StreamingMarkdownController(() => {
+        generationRef.current += 1;
+        return generationRef.current;
+      });
+      controllerRef.current = controller;
+    }
   } else {
     controllerRef.current = undefined;
+    controller = undefined;
   }
 
   useEffect(() => {
-    if (!isStreaming) {
+    if (!isStreaming || controller === undefined) {
       return;
     }
 
     const timeout = setTimeout(() => {
-      controllerRef.current = undefined;
+      if (controllerRef.current === controller) {
+        controllerRef.current = undefined;
+      }
     }, STREAMING_MARKDOWN_CACHE_TTL_MS);
 
     return () => {
       clearTimeout(timeout);
     };
-  }, [isStreaming, text]);
+  }, [controller, eventId, isStreaming, text]);
 
   useEffect(
     () => () => {
@@ -478,11 +822,11 @@ const useStreamingMarkdownView = (
     []
   );
 
-  if (!isStreaming || controllerRef.current === undefined) {
+  if (!isStreaming || controller === undefined) {
     return { mode: 'full' };
   }
 
-  return controllerRef.current.update(eventId, text);
+  return controller.update(eventId, text);
 };
 
 export const StreamingMarkdown = ({

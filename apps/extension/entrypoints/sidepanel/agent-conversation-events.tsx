@@ -37,15 +37,22 @@ interface RenderedStreamingText {
   readonly text: string;
 }
 
-const useRenderedStreamingText = (
-  eventId: string,
-  fallbackText: string,
-  streamingAtom: Atom<StreamingTextState | undefined> | undefined
-): RenderedStreamingText => {
+const useRenderedStreamingText = ({
+  eventId,
+  fallbackIsStreaming,
+  fallbackText,
+  streamingAtom,
+}: {
+  eventId: string;
+  fallbackIsStreaming: boolean;
+  fallbackText: string;
+  streamingAtom: Atom<StreamingTextState | undefined> | undefined;
+}): RenderedStreamingText => {
   const streaming = useAtomValue(streamingAtom ?? emptyStreamingTextAtom);
-  const isStreaming = streaming !== undefined && streaming.eventId === eventId;
+  const atomIsStreaming = streaming !== undefined && streaming.eventId === eventId;
+  const isStreaming = streamingAtom === undefined ? fallbackIsStreaming : atomIsStreaming;
 
-  return { isStreaming, text: isStreaming ? streaming.text : fallbackText };
+  return { isStreaming, text: atomIsStreaming ? streaming.text : fallbackText };
 };
 
 /*
@@ -208,15 +215,22 @@ const MessageFrame = ({
 const MessageMarkdown = ({
   components,
   eventId,
+  isStreaming,
   streamingAtom,
   text,
 }: {
   components: Components;
   eventId: string;
+  isStreaming: boolean;
   streamingAtom?: Atom<StreamingTextState | undefined> | undefined;
   text: string;
 }): JSX.Element => {
-  const rendered = useRenderedStreamingText(eventId, text, streamingAtom);
+  const rendered = useRenderedStreamingText({
+    eventId,
+    fallbackIsStreaming: isStreaming,
+    fallbackText: text,
+    streamingAtom,
+  });
 
   return (
     <div className="agent-message-markdown">
@@ -252,6 +266,7 @@ const MessageEvent = ({
       <MessageMarkdown
         components={components}
         eventId={event.id}
+        isStreaming={!isUser && isStreaming}
         streamingAtom={
           isStreamingAssistant ? streamingAssistantTextAtomFamily(conversationId) : undefined
         }
@@ -293,14 +308,21 @@ const ThinkingDetails = ({ children }: { children: ReactNode }): JSX.Element => 
 
 const ThinkingMarkdown = ({
   eventId,
+  isStreaming,
   streamingAtom,
   text,
 }: {
   eventId: string;
+  isStreaming: boolean;
   streamingAtom?: Atom<StreamingTextState | undefined> | undefined;
   text: string;
 }): JSX.Element => {
-  const rendered = useRenderedStreamingText(eventId, text, streamingAtom);
+  const rendered = useRenderedStreamingText({
+    eventId,
+    fallbackIsStreaming: isStreaming,
+    fallbackText: text,
+    streamingAtom,
+  });
 
   return (
     <StreamingMarkdown
@@ -328,6 +350,7 @@ const ThinkingEvent = ({
     <ThinkingDetails>
       <ThinkingMarkdown
         eventId={event.id}
+        isStreaming={isStreamingThinking}
         streamingAtom={
           isStreamingThinking ? streamingThinkingTextAtomFamily(conversationId) : undefined
         }

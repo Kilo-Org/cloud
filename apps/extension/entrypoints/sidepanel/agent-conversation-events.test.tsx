@@ -30,7 +30,10 @@ import type {
   AgentConversationEvent,
   GroupedConversationItem,
 } from '@/src/shared/agent-conversation';
-import { STREAMING_MARKDOWN_CACHE_TTL_MS } from './streaming-markdown';
+import {
+  STREAMING_MARKDOWN_CACHE_MAX_SEGMENTS,
+  STREAMING_MARKDOWN_CACHE_TTL_MS,
+} from './streaming-markdown';
 
 const markdownProbe = vi.hoisted(() => ({ inputs: [] as string[] }));
 
@@ -731,6 +734,17 @@ describe('streaming markdown rendering', () => {
       'Visit [Example](https://example.test/path) and ![Image](https://example.test/pixel.png).\n\nNext paragraph.\n',
       'See [the docs][docs].\n\nOther paragraph.\n\n[docs]: https://example.test/docs\n',
       'Claim[^1].\n\nMore text.\n\n[^1]: Footnote detail.\n',
+      '- ```ts\n  const value = 1;\n  ```\n\nAfter list code.\n',
+      '10. ```ts\n    const value = 1;\n    ```\n\nAfter longer marker.\n',
+      '```\n> ```\nstill code\n```\n\nAfter quoted-looking line.\n',
+      '> ```\n> code\n> ```\n\nAfter blockquote code.\n',
+      '- item\n\n      ```\n      code\n      ```\n\nAfter indented list content.\n',
+      '    first\n\n \tsecond\n\nAfter tab continuation.\n',
+      '# Heading\n    code\n\n    more\n\nAfter heading code.\n',
+      'Paragraph.\n```\ncode\n```\n    indented\n\n    more\n\nAfter fence code.\n',
+      '- > [nested]: https://example.test/nested\n\nSee [nested].\n',
+      'See [multi].\n\n[multi\nline]: https://example.test/multi\n',
+      '<https://example.test/autolink>\n\nAfter autolink.\n',
     ];
 
     for (const text of cases) {
@@ -846,8 +860,8 @@ describe('streaming markdown rendering', () => {
 
       const updatedText = `${firstText}More content after inactivity.\n`;
       view.setText(updatedText);
-      expect(getStreamingHtml(view.container)).toBe(renderBaseline(updatedText));
       expect(markdownProbe.inputs.some(input => input.includes('Completed preface.'))).toBe(true);
+      expect(getStreamingHtml(view.container)).toBe(renderBaseline(updatedText));
       view.unmount();
     } finally {
       vi.useRealTimers();
@@ -865,6 +879,73 @@ describe('streaming markdown rendering', () => {
     view.setText(updatedText);
     expect(view.container.textContent).toContain('Final tail marker.');
     expect(view.container.textContent?.length).toBeGreaterThan(270_000);
+    view.unmount();
+  });
+
+  it('bounds the number of committed segments while preserving complete output', () => {
+    const text = Array.from(
+      { length: STREAMING_MARKDOWN_CACHE_MAX_SEGMENTS + 5 },
+      (_unused, index) => `Block ${index}.\n\n`
+    ).join('');
+    const view = renderStreamingAssistant('');
+    markdownProbe.inputs.length = 0;
+
+    view.setText(text);
+
+    expect(view.container.textContent).toContain(
+      `Block ${STREAMING_MARKDOWN_CACHE_MAX_SEGMENTS + 4}.`
+    );
+    expect(markdownProbe.inputs.some(input => input === text)).toBe(true);
+    view.unmount();
+  });
+
+  it('uses incremental rendering when event text streams without a conversation atom', () => {
+    const firstBlock = 'Completed cloud preface.';
+    const event = createAssistantMessage(`${firstBlock}\n`);
+    const view = render(
+      <AgentConversationItemView item={{ event, type: 'event' }} streamingMessageId={event.id} />
+    );
+    const secondText = `${firstBlock}\n\nSecond cloud block.\n`;
+
+    view.rerender(
+      <AgentConversationItemView
+        item={{ event: { ...event, text: secondText }, type: 'event' }}
+        streamingMessageId={event.id}
+      />
+    );
+    markdownProbe.inputs.length = 0;
+    view.rerender(
+      <AgentConversationItemView
+        item={{
+          event: { ...event, text: `${secondText}Second cloud block continues.\n` },
+          type: 'event',
+        }}
+        streamingMessageId={event.id}
+      />
+    );
+
+    expect(markdownProbe.inputs.every(input => !input.includes(firstBlock))).toBe(true);
+    expect(containerText(view.container)).toContain('Second cloud block continues.');
+    view.unmount();
+  });
+
+  it('keeps incremental rendering after partial autolinks and inline HTML', () => {
+    const firstBlock = 'Completed prefix.';
+    const autolink = '<https://example.test/autolink>';
+    const inlineHtml = '<a href="https://example.test">inline</a>';
+    const view = renderStreamingAssistant('');
+    view.setText(`${firstBlock}\n\n<https`);
+    view.setText(`${firstBlock}\n\n${autolink}\n\n<a`);
+    const completed = `${firstBlock}\n\n${autolink}\n\n${inlineHtml}\n\nSecond block.\n`;
+    view.setText(completed);
+    markdownProbe.inputs.length = 0;
+
+    view.setText(`${completed}Second block continues.\n`);
+
+    expect(markdownProbe.inputs.length).toBeGreaterThan(0);
+    expect(markdownProbe.inputs.every(input => !input.includes(firstBlock))).toBe(true);
+    expect(markdownProbe.inputs.every(input => !input.includes(autolink))).toBe(true);
+    expect(containerText(view.container)).toContain('Second block continues.');
     view.unmount();
   });
 

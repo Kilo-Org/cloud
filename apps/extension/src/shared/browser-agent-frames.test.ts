@@ -208,6 +208,10 @@ const snapshotHandlers = (childTree: Record<string, unknown>): Record<string, Cd
   'Runtime.evaluate': () => ({ result: { value: '{"hidden":[],"values":[]}' } }),
 });
 
+/** Answers only the unparameterized tab-session AX read with the main frame's tree. */
+const unparameterizedMainTree: CdpHandler = params =>
+  params?.['frameId'] === undefined ? MAIN_TREE : undefined;
+
 /** The probes of a page past the node bound: its document is not handed out, and no name is proven visible. */
 const evaluateInTooLargePage: CdpHandler = params => ({
   result:
@@ -475,8 +479,7 @@ describe('scoped snapshot', () => {
 
   it('tags refs from an unparameterized fallback with the main frame', async () => {
     const session = createFakeSession({
-      'Accessibility.getFullAXTree': params =>
-        params?.['frameId'] === undefined ? MAIN_TREE : undefined,
+      'Accessibility.getFullAXTree': unparameterizedMainTree,
       'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
       'Page.createIsolatedWorld': () => ({ executionContextId: 5 }),
       'Page.getFrameTree': () => frameTreePayload(FRAMES),

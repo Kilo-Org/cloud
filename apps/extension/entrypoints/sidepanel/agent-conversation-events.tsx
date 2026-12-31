@@ -4,7 +4,7 @@ import { atom, useAtomValue } from 'jotai';
 import type { Atom } from 'jotai';
 import { Loader2 } from 'lucide-react';
 import type { JSX, ReactNode } from 'react';
-import { isValidElement, memo } from 'react';
+import { isValidElement, memo, useState } from 'react';
 import type { Components } from 'react-markdown';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -325,25 +325,27 @@ const ThinkingEvent = ({
 };
 
 const ToolExchangePanel = ({
-  argumentsText,
-  imageDataUrl,
+  arguments: toolArguments,
+  getImageDataUrl,
   imageAlt,
-  resultText,
+  result,
   status,
   subtitle,
   title,
 }: {
-  /** Rendered under "Arguments". Omit to hide the block. */
-  argumentsText?: string | undefined;
-  imageDataUrl?: string | undefined;
+  /** Raw call arguments, formatted only while the details body is mounted. */
+  arguments?: Record<string, unknown> | undefined;
+  /** Resolves the result image lazily so collapsed rows skip screenshot parsing. */
+  getImageDataUrl?: (() => string | undefined) | undefined;
   imageAlt: string;
-  /** Rendered under "Result" or "Error". Omit while the tool still runs. */
-  resultText?: string | undefined;
+  /** Raw tool result, formatted only while the details body is mounted. */
+  result?: ToolResultEvent | undefined;
   status: 'completed' | 'failed' | 'running';
   /** The tab or server the call acted on. Omit when it says nothing the user needs. */
   subtitle?: string | undefined;
   title: string;
 }): JSX.Element => {
+  const [isExpanded, setIsExpanded] = useState(false);
   const isSuccessful = status !== 'failed';
 
   const panelClassName = isSuccessful
@@ -368,9 +370,24 @@ const ToolExchangePanel = ({
     ? 'mt-1 max-h-28 min-w-0 overflow-x-hidden overflow-y-auto whitespace-pre-wrap break-words font-mono text-xs leading-4 text-foreground-muted'
     : 'mt-1 max-h-28 min-w-0 overflow-x-hidden overflow-y-auto whitespace-pre-wrap break-words font-mono text-xs leading-4 text-status-red-300/80';
 
+  let argumentsText: string | undefined;
+  let imageDataUrl: string | undefined;
+  let resultText: string | undefined;
+
+  if (isExpanded) {
+    argumentsText = toolArguments === undefined ? undefined : formatToolArguments(toolArguments);
+    imageDataUrl = getImageDataUrl?.();
+    resultText = getToolExchangeResultText(result, imageDataUrl !== undefined);
+  }
+
   return (
     <details className={panelClassName}>
-      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 outline-none transition focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background">
+      <summary
+        className="flex cursor-pointer list-none items-center justify-between gap-2 outline-none transition focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background"
+        onClick={() => {
+          setIsExpanded(expanded => !expanded);
+        }}
+      >
         <span className={titleClassName}>
           {status === 'running' ? (
             <Loader2 aria-hidden="true" className="mr-1 inline size-3 animate-spin align-[-2px]" />
@@ -381,28 +398,30 @@ const ToolExchangePanel = ({
           <span className={tabClassName}>{subtitle}</span>
         )}
       </summary>
-      <div className="mt-2 grid min-w-0 gap-2">
-        {argumentsText === undefined ? null : (
-          <div className="min-w-0">
-            <p className={codeLabelClassName}>Arguments</p>
-            <pre className={codeBlockClassName}>{argumentsText}</pre>
-          </div>
-        )}
-        {resultText === undefined && imageDataUrl === undefined ? null : (
-          <div className="min-w-0">
-            <p className={resultLabelClassName}>{status === 'failed' ? 'Error' : 'Result'}</p>
-            {imageDataUrl === undefined ? (
-              <pre className={resultBlockClassName}>{resultText}</pre>
-            ) : (
-              <img
-                alt={imageAlt}
-                className="mt-1 max-h-40 max-w-full rounded-md border border-border object-contain"
-                src={imageDataUrl}
-              />
-            )}
-          </div>
-        )}
-      </div>
+      {isExpanded ? (
+        <div className="mt-2 grid min-w-0 gap-2">
+          {argumentsText === undefined ? null : (
+            <div className="min-w-0">
+              <p className={codeLabelClassName}>Arguments</p>
+              <pre className={codeBlockClassName}>{argumentsText}</pre>
+            </div>
+          )}
+          {resultText === undefined && imageDataUrl === undefined ? null : (
+            <div className="min-w-0">
+              <p className={resultLabelClassName}>{status === 'failed' ? 'Error' : 'Result'}</p>
+              {imageDataUrl === undefined ? (
+                <pre className={resultBlockClassName}>{resultText}</pre>
+              ) : (
+                <img
+                  alt={imageAlt}
+                  className="mt-1 max-h-40 max-w-full rounded-md border border-border object-contain"
+                  src={imageDataUrl}
+                />
+              )}
+            </div>
+          )}
+        </div>
+      ) : null}
     </details>
   );
 };
@@ -442,10 +461,10 @@ const ToolExchangeEvent = ({
   if ('source' in toolCall) {
     return (
       <ToolExchangePanel
-        argumentsText={formatToolArguments(toolCall.arguments)}
+        arguments={toolCall.arguments}
+        getImageDataUrl={result === undefined ? undefined : () => result.imageDataUrl}
         imageAlt={`Image produced by ${toolCall.name}`}
-        imageDataUrl={result?.imageDataUrl}
-        resultText={getToolExchangeResultText(result, result?.imageDataUrl !== undefined)}
+        result={result}
         status={getToolExchangeStatus(result)}
         subtitle={toolCall.title}
         title={toolCall.name}
@@ -456,9 +475,9 @@ const ToolExchangeEvent = ({
   if ('webMcpOrigin' in toolCall) {
     return (
       <ToolExchangePanel
-        argumentsText={formatToolArguments(toolCall.arguments)}
+        arguments={toolCall.arguments}
         imageAlt={`Image produced by ${toolCall.name}`}
-        resultText={getToolExchangeResultText(result, false)}
+        result={result}
         status={getToolExchangeStatus(result)}
         subtitle={toolCall.webMcpOrigin}
         title={toolCall.name}
@@ -466,15 +485,14 @@ const ToolExchangeEvent = ({
     );
   }
 
-  const screenshotDataUrl =
-    result?.ok === true ? getViewportScreenshotDataUrl(toolCall.name, result.value) : undefined;
-
   return (
     <ToolExchangePanel
-      argumentsText={'arguments' in toolCall ? formatToolArguments(toolCall.arguments) : undefined}
+      arguments={'arguments' in toolCall ? toolCall.arguments : undefined}
+      getImageDataUrl={() =>
+        result?.ok === true ? getViewportScreenshotDataUrl(toolCall.name, result.value) : undefined
+      }
       imageAlt={`Image produced by ${toolCall.name}`}
-      imageDataUrl={screenshotDataUrl}
-      resultText={getToolExchangeResultText(result, screenshotDataUrl !== undefined)}
+      result={result}
       status={getToolExchangeStatus(result)}
       subtitle={'serverName' in toolCall ? toolCall.serverName : tabLabel}
       title={getToolTitle(toolCall.name)}

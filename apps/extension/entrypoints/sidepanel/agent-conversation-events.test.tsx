@@ -38,6 +38,16 @@ vi.mock('#imports', () => ({
 type ToolCallEvent = Extract<AgentConversationEvent, { type: 'tool-call' }>;
 type ToolResultEvent = Extract<AgentConversationEvent, { type: 'tool-result' }>;
 
+const expandToolDetails = (container: HTMLElement): void => {
+  const summary = container.querySelector('summary');
+
+  if (summary === null) {
+    throw new Error('Expected a tool exchange summary to expand');
+  }
+
+  fireEvent.click(summary);
+};
+
 describe('conversation item memoization', () => {
   const createScreenshotExchange = (): Extract<
     GroupedConversationItem,
@@ -95,6 +105,7 @@ describe('conversation item memoization', () => {
         tabLabels={tabLabels}
       />
     );
+    expandToolDetails(view.container);
 
     const jsonStringify = vi.spyOn(JSON, 'stringify');
     view.rerender(
@@ -142,7 +153,9 @@ describe('workflow tool exchange rendering', () => {
       type: 'tool-exchange',
     };
 
-    return render(<AgentConversationItemView item={item} tabLabels={tabLabels} />);
+    const view = render(<AgentConversationItemView item={item} tabLabels={tabLabels} />);
+    expandToolDetails(view.container);
+    return view;
   };
 
   it('renders a successful run_workflow with result and pages visited', () => {
@@ -295,6 +308,57 @@ describe('workflow tool exchange rendering', () => {
   });
 });
 
+describe('collapsed tool exchange rendering', () => {
+  it('defers formatting and mounting details until expanded', () => {
+    const toolCall = {
+      arguments: { filePath: 'src/auth.ts' },
+      id: 'tc-defer-1',
+      name: 'read',
+      source: 'agent' as const,
+      title: 'src/auth.ts',
+      type: 'tool-call' as const,
+    };
+    const result = {
+      id: 'tr-defer-1',
+      ok: true,
+      toolCallId: 'tc-defer-1',
+      type: 'tool-result' as const,
+      value: { content: 'export const guard = () => true;' },
+    };
+    const item: GroupedConversationItem = {
+      result,
+      toolCall,
+      type: 'tool-exchange',
+    };
+    const jsonStringify = vi.spyOn(JSON, 'stringify');
+
+    try {
+      const { container } = render(<AgentConversationItemView item={item} />);
+
+      expect(container.querySelector('details')).not.toBeNull();
+      expect(container.textContent).toContain('read');
+      expect(container.textContent).toContain('completed');
+      expect(container.textContent).toContain('src/auth.ts');
+      expect(container.textContent).not.toContain('Arguments');
+      expect(container.textContent).not.toContain('Result');
+      expect(container.textContent).not.toContain('filePath');
+      expect(container.textContent).not.toContain('export const guard');
+      expect(container.querySelector('pre')).toBeNull();
+      expect(jsonStringify).not.toHaveBeenCalled();
+
+      expandToolDetails(container);
+
+      expect(jsonStringify).toHaveBeenCalled();
+      expect(container.textContent).toContain('Arguments');
+      expect(container.textContent).toContain('filePath');
+      expect(container.textContent).toContain('Result');
+      expect(container.textContent).toContain('export const guard = () => true;');
+    } finally {
+      jsonStringify.mockRestore();
+    }
+  });
+});
+
 describe('playwright browser tool exchange rendering', () => {
   it('renders the Playwright title for a kilo_browser_ call', () => {
     const toolCall = createToolCall({
@@ -323,6 +387,8 @@ describe('playwright browser tool exchange rendering', () => {
     expect(container.textContent).toContain('completed');
     expect(container.textContent).toContain('Example Domain');
     expect(container.textContent).not.toContain('tab 7');
+    expect(container.textContent).not.toContain('Arguments');
+    expandToolDetails(container);
     expect(container.textContent).toContain('Arguments');
     expect(container.textContent).toContain('https://example.com');
     expect(container.textContent).toContain('Example Domain');
@@ -351,6 +417,9 @@ describe('playwright browser tool exchange rendering', () => {
     };
 
     const { container } = render(<AgentConversationItemView item={item} />);
+
+    expect(container.querySelector('img')).toBeNull();
+    expandToolDetails(container);
 
     const image = container.querySelector('img');
     expect(image).not.toBeNull();
@@ -392,6 +461,7 @@ describe('web MCP tool exchange rendering', () => {
     expect(container.textContent).toContain('search');
     expect(container.textContent).toContain('https://example.com');
     expect(container.textContent).toContain('completed');
+    expandToolDetails(container);
     expect(container.textContent).toContain('Arguments');
     expect(container.textContent).toContain('query');
     expect(container.textContent).not.toContain('tab 7');
@@ -426,6 +496,7 @@ describe('agent tool exchange rendering', () => {
     expect(container.textContent).toContain('read');
     expect(container.textContent).toContain('completed');
     expect(container.textContent).toContain('src/auth.ts');
+    expandToolDetails(container);
     expect(container.textContent).toContain('Arguments');
     expect(container.textContent).toContain('filePath');
     expect(container.textContent).toContain('Result');
@@ -458,6 +529,7 @@ describe('agent tool exchange rendering', () => {
 
     expect(container.textContent).toContain('read');
     expect(container.textContent).toContain('failed');
+    expandToolDetails(container);
     expect(container.textContent).toContain('Error');
     expect(container.textContent).toContain('File not found.');
   });
@@ -480,6 +552,7 @@ describe('agent tool exchange rendering', () => {
 
     expect(container.textContent).toContain('read');
     expect(container.textContent).toContain('running');
+    expandToolDetails(container);
     expect(container.textContent).toContain('Arguments');
     expect(container.textContent).not.toContain('Result');
   });
@@ -509,6 +582,9 @@ describe('agent tool exchange rendering', () => {
     };
 
     const { container } = render(<AgentConversationItemView item={item} />);
+
+    expect(container.querySelector('img')).toBeNull();
+    expandToolDetails(container);
 
     const image = container.querySelector('img');
     expect(image).not.toBeNull();
@@ -590,6 +666,7 @@ describe('running tool call rendering', () => {
     expect(container.querySelector('details')).not.toBeNull();
     expect(container.textContent).toContain('Page snapshot');
     expect(container.textContent).toContain('running');
+    expandToolDetails(container);
     // Nothing to report yet, and no empty Arguments block for a call that takes none.
     expect(container.textContent).not.toContain('Arguments');
     expect(container.textContent).not.toContain('Result');
@@ -611,6 +688,7 @@ describe('running tool call rendering', () => {
     );
 
     expect(container.textContent).toContain('completed');
+    expandToolDetails(container);
     expect(container.textContent).not.toContain('Arguments');
     expect(container.textContent).toContain('Snapshot text');
   });

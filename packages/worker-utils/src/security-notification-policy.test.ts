@@ -278,6 +278,20 @@ describe('security notification policy', () => {
       classifySecurityNotificationEligibility({
         ...base,
         configState: enabled,
+        findingStatus: 'fixed',
+      })
+    ).toEqual({ outcome: 'cancelled', reason: 'finding_ineligible' });
+    expect(
+      classifySecurityNotificationEligibility({
+        ...base,
+        configState: enabled,
+        findingStatus: 'ignored',
+      })
+    ).toEqual({ outcome: 'cancelled', reason: 'finding_ineligible' });
+    expect(
+      classifySecurityNotificationEligibility({
+        ...base,
+        configState: enabled,
       })
     ).toEqual({ outcome: 'eligible' });
   });

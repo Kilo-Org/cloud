@@ -356,17 +356,16 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
     'mobile-i18n-catalogs',
     'mobile-check-unused',
     'extension-verify',
-    'extension-e2e-shard',
   ]) {
     assert.ok(kinds.has(kind), `full plan emits ${kind}`);
   }
   assert.ok(!kinds.has('catalog-main'), 'catalog-main is delegated to GHA kilo-mcp-catalog.yml');
-  const hosted = [...resolvedFull.values()].filter(command => !command.supported);
-  assert.ok(hosted.length > 0, 'hosted/isolated obligations are explicit and unsupported');
   assert.ok(
-    hosted.some(command => command.kind === 'extension-e2e-shard'),
-    'extension e2e is unsupported on the native sandbox'
+    !kinds.has('extension-e2e-shard'),
+    'extension Chrome e2e shards are delegated to GHA extension-ci.yml'
   );
+  const unsupported = [...resolvedFull.values()].filter(command => !command.supported);
+  assert.deepEqual(unsupported, [], 'native full plan leaves only executable tasks');
   const pythonTask = fullPlan.tasks.find(task =>
     task.input.members?.some(
       member => member.name === 'auto-routing-benchmark' && member.suite === 'python'

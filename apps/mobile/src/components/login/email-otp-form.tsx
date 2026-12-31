@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { type TextInput, View } from 'react-native';
+import { Platform, type TextInput, View } from 'react-native';
 import {
   EMAIL_VERIFICATION_CODE_LENGTH,
   EMAIL_VERIFICATION_CODE_PATTERN,
@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { formFieldA11y } from '@/components/ui/form-field-a11y';
 import { Input } from '@/components/ui/input';
 import { Text } from '@/components/ui/text';
+import { useStatusAnnouncement } from '@/lib/a11y/status-announcement';
 import { ICON_TARGET_DP } from '@/lib/a11y/tap-target';
 import { type BusyAction } from '@/lib/auth/use-native-auth';
 import { foldDecimalDigits } from '@/lib/format';
@@ -93,6 +94,7 @@ export function EmailOtpForm({
 }>) {
   const colors = useThemeColors();
   const { t } = useTranslation();
+  useStatusAnnouncement(error ?? null);
   const codeRef = useRef('');
   const inputRef = useRef<TextInput>(null);
   const [hasCompleteCode, setHasCompleteCode] = useState(false);
@@ -167,7 +169,7 @@ export function EmailOtpForm({
           <Text
             variant="muted"
             className="text-center text-destructive"
-            accessibilityLiveRegion="polite"
+            accessibilityLiveRegion={Platform.OS === 'android' ? 'polite' : undefined}
           >
             {error}
           </Text>

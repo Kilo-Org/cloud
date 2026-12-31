@@ -7,9 +7,15 @@ import { act, TestRenderer } from '@/test/renderer';
 import { EmailOtpForm } from '../email-otp-form';
 
 const i18nManager = vi.hoisted(() => ({ isRTL: false }));
+const reactNativeMock = vi.hoisted(() => ({
+  Platform: { OS: 'ios' as 'ios' | 'android' },
+  AccessibilityInfo: { announceForAccessibility: vi.fn() },
+}));
 
 vi.mock('react-native', () => ({
   I18nManager: i18nManager,
+  Platform: reactNativeMock.Platform,
+  AccessibilityInfo: reactNativeMock.AccessibilityInfo,
   TextInput: 'TextInput',
   View: 'View',
 }));
@@ -84,8 +90,25 @@ afterEach(async () => {
   act(() => renderer?.unmount());
   renderer = undefined;
   i18nManager.isRTL = false;
+  reactNativeMock.Platform.OS = 'ios';
+  reactNativeMock.AccessibilityInfo.announceForAccessibility.mockClear();
   await i18n.changeLanguage('en');
 });
+
+function announcements(): string[] {
+  return reactNativeMock.AccessibilityInfo.announceForAccessibility.mock.calls.map(
+    call => call[0] as string
+  );
+}
+
+function errorText(root: TestRenderer.ReactTestInstance, message: string) {
+  return root.find(
+    node =>
+      typeof node.type === 'string' &&
+      (node.type as string) === 'Text' &&
+      node.props.children === message
+  );
+}
 
 describe('EmailOtpForm destination layout', () => {
   it.each(SUPPORTED_LANGUAGES)(
@@ -312,6 +335,58 @@ describe('EmailOtpForm action labels', () => {
     expect(mounted.root.findAllByType('ActivityIndicator')).toHaveLength(0);
     expect(actionLabel(mounted.root, i18n.t('login.verifyCode')).props.numberOfLines).toBe(1);
     expect(actionLabel(mounted.root, i18n.t('login.resendCode')).props.numberOfLines).toBe(1);
+  });
+});
+
+describe('EmailOtpForm verification error announcements', () => {
+  it('announces new, changed, and re-appearing iOS errors without repeating or clearing', () => {
+    reactNativeMock.Platform.OS = 'ios';
+    const { mounted, props } = mount();
+    expect(announcements()).toEqual([]);
+
+    act(() => {
+      mounted.update(createElement(EmailOtpForm, { ...props, error: 'Invalid code' }));
+    });
+    expect(announcements()).toEqual(['Invalid code']);
+    expect(errorText(mounted.root, 'Invalid code').props.accessibilityLiveRegion).toBeUndefined();
+
+    act(() => {
+      mounted.update(createElement(EmailOtpForm, { ...props, error: 'Invalid code' }));
+    });
+    expect(announcements()).toEqual(['Invalid code']);
+
+    act(() => {
+      mounted.update(createElement(EmailOtpForm, { ...props, error: 'Code expired' }));
+    });
+    expect(announcements()).toEqual(['Invalid code', 'Code expired']);
+
+    act(() => {
+      mounted.update(createElement(EmailOtpForm, { ...props, error: undefined }));
+    });
+    expect(announcements()).toEqual(['Invalid code', 'Code expired']);
+
+    act(() => {
+      mounted.update(createElement(EmailOtpForm, { ...props, error: 'Code expired' }));
+    });
+    expect(announcements()).toEqual(['Invalid code', 'Code expired', 'Code expired']);
+  });
+
+  it('leaves announcements to the polite live region on Android', () => {
+    reactNativeMock.Platform.OS = 'android';
+    const { mounted, props } = mount({ error: 'Invalid code' });
+
+    expect(announcements()).toEqual([]);
+    expect(errorText(mounted.root, 'Invalid code').props.accessibilityLiveRegion).toBe('polite');
+
+    act(() => {
+      mounted.update(createElement(EmailOtpForm, { ...props, error: 'Code expired' }));
+    });
+    expect(announcements()).toEqual([]);
+
+    act(() => {
+      mounted.update(createElement(EmailOtpForm, { ...props, error: undefined }));
+    });
+    expect(announcements()).toEqual([]);
   });
 });
 

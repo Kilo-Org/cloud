@@ -24,6 +24,8 @@ vi.mock('react-native', async () => {
   MockTextInput.displayName = 'MockTextInput';
   return {
     I18nManager: i18nManager,
+    Platform: { OS: 'ios' },
+    AccessibilityInfo: { announceForAccessibility: vi.fn() },
     TextInput: MockTextInput,
     View: 'View',
   };

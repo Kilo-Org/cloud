@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { GLANCEABLE_STATUS_KIND_RANK } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { SESSION_CARD_QUIET_AFTER_MS } from '@kilocode/notifications/schemas';
 
 import { i18n } from '@/i18n';
@@ -12,11 +13,12 @@ import { formatPrefixedMoney } from '@/lib/format';
 import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
 
 import { GLANCEABLE_APPROVE_TARGET } from './approve-target';
-import { glanceableLayoutCopy, withGlanceableCopy } from './layout-copy';
-
-const PLACEHOLDER = '__KILO_GLANCEABLE_COPY__';
-const LAYOUT_FILE = 'active-agents-live-activity.tsx';
-const LAYOUT_FILES = [LAYOUT_FILE, 'active-agents-widget.tsx'];
+import {
+  glanceableLayoutCopy,
+  COPY_PLACEHOLDER as PLACEHOLDER,
+  withGlanceableCopy,
+} from './layout-copy';
+import { GLANCEABLE_WIDGET_LAYOUTS } from './swift-ui-test-utils';
 
 const read = (file: string) => readFileSync(join(__dirname, file), 'utf8');
 
@@ -35,7 +37,7 @@ describe('glanceable layout copy placeholder', () => {
     expect(read('layout-copy.ts')).toContain(`= '${PLACEHOLDER}'`);
   });
 
-  for (const file of LAYOUT_FILES) {
+  for (const { file } of GLANCEABLE_WIDGET_LAYOUTS) {
     it(`is a literal in ${file}`, () => {
       expect(read(file)).toContain(`= '${PLACEHOLDER}'`);
     });
@@ -138,6 +140,10 @@ describe('withGlanceableCopy', () => {
 
   it('bakes the Live Activity Approve target from the shared constant', () => {
     expect(glanceableLayoutCopy().approveTarget).toBe(GLANCEABLE_APPROVE_TARGET);
+  });
+
+  it('bakes the canonical Live Activity status rank from the shared constant', () => {
+    expect(glanceableLayoutCopy().statusRank).toBe(GLANCEABLE_STATUS_KIND_RANK.join(','));
   });
 
   it('bakes the plan-progress and finished-in templates, not bare separators', () => {

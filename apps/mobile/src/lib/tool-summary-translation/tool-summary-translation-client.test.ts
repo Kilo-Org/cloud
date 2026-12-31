@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { FEATURE_HEADER } from '@kilocode/app-shared/platforms';
 import { MobileUtsError } from '@/lib/auth/uts-error';
+import { writeOrganizationSelection } from '@/lib/organization-selection-storage';
+import { ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
 import {
   requestToolSummaryTranslations,
@@ -14,15 +16,27 @@ vi.mock('@/lib/config', () => ({
   WEB_BASE_URL: 'https://api.example.com',
 }));
 
-const { gatewayAccessToken, getItemAsync, reportSecureStoreFailure } = vi.hoisted(() => ({
+const {
+  gatewayAccessToken,
+  getItemAsync,
+  reportSecureStoreFailure,
+  setAccountMetadata,
+  deleteAccountMetadata,
+} = vi.hoisted(() => ({
   gatewayAccessToken: vi.fn<(epoch?: number) => Promise<string>>(),
   getItemAsync: vi.fn(),
   reportSecureStoreFailure: vi.fn(),
+  setAccountMetadata: vi.fn(),
+  deleteAccountMetadata: vi.fn(),
 }));
 
 vi.mock('@/lib/auth/uts-api', () => ({
   gatewayAccessToken,
   gatewayOrigin: () => 'https://api.example.com',
+}));
+vi.mock('@/lib/auth/account-metadata-write', () => ({
+  setAccountMetadata,
+  deleteAccountMetadata,
 }));
 vi.mock('expo-secure-store', () => ({ getItemAsync }));
 vi.mock('@/lib/telemetry/secure-store-events', () => ({ reportSecureStoreFailure }));
@@ -115,8 +129,12 @@ beforeEach(() => {
   gatewayAccessToken.mockReset();
   getItemAsync.mockReset();
   reportSecureStoreFailure.mockReset();
+  setAccountMetadata.mockReset();
+  deleteAccountMetadata.mockReset();
   gatewayAccessToken.mockResolvedValue('token-1');
   getItemAsync.mockResolvedValue('org-1');
+  setAccountMetadata.mockResolvedValue(undefined);
+  deleteAccountMetadata.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -248,6 +266,39 @@ describe('requestToolSummaryTranslations', () => {
     ]);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(reportSecureStoreFailure).toHaveBeenCalledExactlyOnceWith('read', error);
+  });
+
+  it('waits for an in-flight organization selection write before reading the scope', async () => {
+    const stored = new Map<string, string>([[ORGANIZATION_STORAGE_KEY, 'org-old']]);
+    const gate = Promise.withResolvers<undefined>();
+    getItemAsync.mockImplementation((key: string) => Promise.resolve(stored.get(key) ?? null));
+    setAccountMetadata.mockImplementation(async (key: string, value: string) => {
+      await gate.promise;
+      stored.set(key, value);
+    });
+    deleteAccountMetadata.mockImplementation((key: string) => {
+      stored.delete(key);
+      return Promise.resolve();
+    });
+    fetchMock.mockResolvedValue(arrayContent(['ok']));
+
+    const write = writeOrganizationSelection('org-new', () => true);
+    await vi.waitFor(() => {
+      expect(setAccountMetadata).toHaveBeenCalledWith(ORGANIZATION_STORAGE_KEY, 'org-new');
+    });
+    const pending = requestToolSummaryTranslations(INPUT);
+    for (let index = 0; index < 10; index += 1) {
+      // eslint-disable-next-line no-await-in-loop -- let the client reach its selection read
+      await Promise.resolve();
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    gate.resolve(undefined);
+    await write;
+
+    expect(await pending).toEqual(['ok']);
+    expect(lastFetchCall().init.headers).toMatchObject({
+      'X-KiloCode-OrganizationId': 'org-new',
+    });
   });
 
   it('returns one null per text on non-2xx responses', async () => {

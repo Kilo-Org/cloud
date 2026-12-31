@@ -12,6 +12,12 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner-native';
 import * as z from 'zod';
 
+import {
+  organizationBitbucketReadinessQueryOptions,
+  organizationGitLabStatusQueryOptions,
+  personalGitLabStatusQueryOptions,
+  providerStatusOrganizationId,
+} from '@/lib/hooks/provider-status-query';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { useTRPC } from '@/lib/trpc';
 
@@ -64,12 +70,14 @@ export function useCheckProviderConnection() {
   const fetchProviderStatus = async (
     input: CheckProviderConnectionInput
   ): Promise<ProviderConnectionStatus> => {
+    const organizationId = providerStatusOrganizationId(input.organizationId);
     if (input.platform === 'gitlab') {
-      if (input.organizationId) {
+      // Personal and organization procedures resolve to nominally distinct
+      // tRPC option types even when structurally identical, so the branches
+      // stay separate instead of spreading a ternary into one query call.
+      if (organizationId === null) {
         const status = await queryClient.query({
-          ...trpc.organizations.reviewAgent.getGitLabStatus.queryOptions({
-            organizationId: input.organizationId,
-          }),
+          ...personalGitLabStatusQueryOptions(trpc),
           staleTime: 0,
         });
         return {
@@ -78,7 +86,7 @@ export function useCheckProviderConnection() {
         };
       }
       const status = await queryClient.query({
-        ...trpc.personalReviewAgent.getGitLabStatus.queryOptions(),
+        ...organizationGitLabStatusQueryOptions(trpc, organizationId),
         staleTime: 0,
       });
       return {
@@ -86,13 +94,11 @@ export function useCheckProviderConnection() {
         instanceUrl: status.integration?.instanceUrl ?? null,
       };
     }
-    if (!input.organizationId) {
+    if (organizationId === null) {
       return { connected: false, instanceUrl: null };
     }
     const status = await queryClient.query({
-      ...trpc.organizations.reviewAgent.getBitbucketReadiness.queryOptions({
-        organizationId: input.organizationId,
-      }),
+      ...organizationBitbucketReadinessQueryOptions(trpc, organizationId),
       staleTime: 0,
     });
     // Bitbucket Cloud is a single host, so there is no instance to name.

@@ -234,6 +234,21 @@ describe('ImageViewer mounted', () => {
     renderer.unmount();
   });
 
+  it('pads the Android header by the window top inset and tells the sheet its content owns it', async () => {
+    safeArea.top = 24;
+    const renderer = await mountViewer({ onShare: () => undefined });
+
+    const header = findHeaderContainer(renderer.root);
+    expect(header.props.style).toEqual({ paddingTop: 24, height: 80 });
+    const sheet = findByType(renderer.root, 'BottomSheet')[0];
+    if (!sheet) {
+      throw new Error('BottomSheet missing');
+    }
+    expect(sheet.props.contentOwnsTopInset).toBe(true);
+
+    renderer.unmount();
+  });
+
   it('keeps the header geometry keys and a styleless row wrapper at zero side insets', async () => {
     const renderer = await mountViewer({ onShare: () => undefined });
 

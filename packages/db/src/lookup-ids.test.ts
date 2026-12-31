@@ -1,7 +1,19 @@
 import { describe, expect, it } from '@jest/globals';
+import type { jest as JestGlobal } from '@jest/globals';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { resolveUsageSessionId } from './lookup-ids';
+
+declare const jest: typeof JestGlobal;
+
+const MOCKED_HEADER_VALUE_MAX_LENGTH = 432;
+
+jest.mock('@kilocode/usage-contracts', () => ({
+  GATEWAY_HEADER_VALUE_MAX_LENGTH: 432,
+  USAGE_DIMENSION_MAX_LENGTH: 200,
+}));
+
+import { USAGE_SESSION_MAX_LENGTH, resolveUsageSessionId } from './lookup-ids';
+import { microdollarUsageV2CTEs } from './microdollar-usage-v2';
 
 const dialect = new PgDialect();
 
@@ -61,5 +73,17 @@ describe('resolveUsageSessionId', () => {
       'usage_session lookup resolution failed'
     );
     expect(statements).toHaveLength(4);
+  });
+});
+
+describe('usage header key limit', () => {
+  it('derives the session cap from the canonical gateway header limit', () => {
+    expect(USAGE_SESSION_MAX_LENGTH).toBe(MOCKED_HEADER_VALUE_MAX_LENGTH);
+  });
+
+  it('binds the canonical gateway header limit at all six header key sites', () => {
+    const { sql, params } = dialect.sqlToQuery(microdollarUsageV2CTEs);
+    expect(sql).not.toContain(', 500)');
+    expect(params.filter(value => value === MOCKED_HEADER_VALUE_MAX_LENGTH)).toHaveLength(6);
   });
 });

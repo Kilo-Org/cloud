@@ -342,6 +342,44 @@ it.each([
   }
 );
 
+it('keeps the passphrase field mounted while retrying with a retained passphrase', async () => {
+  state.parsePrivateKey.mockRejectedValueOnce(
+    Object.assign(new Error('wrong passphrase'), { code: 'WrongPassphrase' })
+  );
+  const retryParse = deferred<ParsedKey>();
+  state.parsePrivateKey.mockReturnValueOnce(retryParse.promise);
+  const renderer = mountScreen();
+  await typeKey(renderer, 'synthetic imported key');
+  await pressButton(renderer, 1);
+
+  const passphraseField = () =>
+    renderer.root
+      .findAll(node => (node.type as string) === 'FormField')
+      .find(node => node.props.label === 'ssh.session.passphrase');
+  const field = passphraseField();
+  expect(field).toBeDefined();
+  if (!field) {
+    throw new Error('expected passphrase field');
+  }
+  act(() => {
+    (field.props.onChangeText as (value: string) => void)('synthetic passphrase');
+  });
+
+  await pressButton(renderer, 1);
+  expect(state.parsePrivateKey).toHaveBeenCalledTimes(2);
+  expect(state.parsePrivateKey).toHaveBeenLastCalledWith(
+    'synthetic imported key',
+    'synthetic passphrase'
+  );
+  expect(passphraseField()).toBeDefined();
+
+  await act(async () => {
+    retryParse.reject(Object.assign(new Error('wrong passphrase'), { code: 'WrongPassphrase' }));
+    await flush();
+  });
+  expect(passphraseField()).toBeDefined();
+});
+
 it('does not start a second file picker while one is pending', async () => {
   const pick = deferred<PickerResult>();
   state.getDocumentAsync.mockReturnValueOnce(pick.promise);

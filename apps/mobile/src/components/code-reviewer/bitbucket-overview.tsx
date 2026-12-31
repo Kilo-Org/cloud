@@ -13,10 +13,7 @@ import {
   CodeReviewComputeNoticeCard,
   useCodeReviewComputeNotice,
 } from '@/components/code-reviewer/code-review-compute-notice';
-import {
-  BitbucketOAuthSheet,
-  isBitbucketOAuthAttentionStatus,
-} from '@/components/code-reviewer/bitbucket-oauth-management';
+import { BitbucketOAuthSheet } from '@/components/code-reviewer/bitbucket-oauth-management';
 import {
   buildOverviewRows,
   resolveRowOnPress,
@@ -33,7 +30,11 @@ import { renderRowTrailing } from '@/components/ui/row-trailing';
 import { Text } from '@/components/ui/text';
 import { PlatformOverviewSkeleton } from '@/components/code-reviewer/platform-overview-skeleton';
 import { TabScreenScrollView } from '@/components/tab-screen';
-import { bitbucketRepair, classifyBitbucketConnection } from '@/lib/code-reviewer-bitbucket';
+import {
+  bitbucketRepair,
+  classifyBitbucketConnection,
+  isBitbucketOAuthAttentionStatus,
+} from '@/lib/code-reviewer-bitbucket';
 import { bitbucketConnectHref } from '@/lib/bitbucket-connect-navigation';
 import { useBitbucketIntegrationStatus } from '@/lib/hooks/use-bitbucket';
 import { PLATFORM_CAPABILITIES } from '@/lib/code-reviewer-config';

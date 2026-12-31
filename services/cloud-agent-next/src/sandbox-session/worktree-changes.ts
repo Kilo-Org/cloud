@@ -7,6 +7,7 @@ import {
   worktreeChangesRevisionSchema,
   worktreeFileQuerySchema,
   worktreeFileIdentity,
+  selectWorktreeChangesFile,
   worktreeFileRecordSchema,
   type GetWorktreeChangesOutput,
   type GetWorktreeFileOutput,
@@ -537,10 +538,17 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
       return deps.storage.transactionSync((): GetWorktreeFileOutput => {
         const snapshot = readSnapshot();
         if (!snapshot) return { status: 'not_captured' };
-        const identity = worktreeFileIdentity(query.data);
-        const listed = snapshot.files.find(file => worktreeFileIdentity(file) === identity);
+        const listed =
+          query.data.expectedRevision !== undefined
+            ? snapshot.files.find(
+                file => worktreeFileIdentity(file) === worktreeFileIdentity(query.data)
+              )
+            : selectWorktreeChangesFile(snapshot, query.data.path, query.data.scope);
         if (!listed) return { status: 'no_longer_listed', currentRevision: snapshot.revision };
-        if (listed.revision !== query.data.expectedRevision)
+        if (
+          query.data.expectedRevision !== undefined &&
+          listed.revision !== query.data.expectedRevision
+        )
           return { status: 'stale', currentRevision: listed.revision };
         const record = readRecord(listed);
         if (!record) return { status: 'not_captured' };

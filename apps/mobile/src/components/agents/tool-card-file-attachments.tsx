@@ -8,7 +8,7 @@ import { Text } from '@/components/ui/text';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { cn } from '@/lib/utils';
 import { getShareFailureKind, shareLocalFile } from '@/lib/share-remote-file';
-import { assertSurfaceFailureHandled } from '@/lib/surface-feedback';
+import { selectFilePartShareFailureMessage } from '@/lib/share-failure-message';
 
 import { getToolFileAttachments } from './tool-card-attachments';
 import { isToolCardImagePending, useToolCardImageUri } from './tool-card-image-cache';
@@ -102,28 +102,7 @@ function FileChip({
     try {
       await shareLocalFile(fileUri, { mimeType: mime });
     } catch (error: unknown) {
-      const kind = getShareFailureKind(error);
-      switch (kind) {
-        case 'sharing-unavailable': {
-          toast.error(t('agentChat.filePart.sharingUnavailable'));
-          return;
-        }
-        case 'file-unavailable': {
-          toast.error(t('common.fileUnavailable'));
-          return;
-        }
-        case 'retry': {
-          toast.error(t('agentChat.filePart.shareFailedRetry'));
-          return;
-        }
-        case 'general': {
-          toast.error(t('agentChat.filePart.shareFailed'));
-          return;
-        }
-        default: {
-          assertSurfaceFailureHandled(kind);
-        }
-      }
+      toast.error(selectFilePartShareFailureMessage(getShareFailureKind(error), t));
     }
   }
 

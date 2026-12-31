@@ -7,6 +7,7 @@ import { i18n } from '@/i18n';
 import type * as SessionAttentionModule from '@/lib/session-attention';
 
 import { SessionPreviewOverlay } from './session-preview-overlay';
+import { type SessionPreviewLiveRow } from './session-preview-polling';
 import {
   closeSessionPreviewStore,
   getSessionPreviewSnapshot,
@@ -30,15 +31,7 @@ type TranscriptState = {
 type LiveRowQueryStatus = 'pending' | 'error' | 'success';
 
 type LiveRowState = {
-  data:
-    | {
-        status: string | null;
-        status_updated_at: string | null;
-        last_activity_at?: string | null;
-        updated_at?: string | null;
-        total_cost_microdollars: number | null;
-      }
-    | undefined;
+  data: SessionPreviewLiveRow | undefined;
   status: LiveRowQueryStatus;
 };
 

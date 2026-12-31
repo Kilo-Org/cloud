@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- the controller owns the full start/stop/abort lifecycle and session state machine. */
 import { type ExpoSpeechRecognitionResultEvent } from 'expo-speech-recognition';
 
+import { type VoiceInputEngineName } from './voice-input-engine-mode';
 import {
   classifyVoiceInputError,
   createVoiceTranscriptState,
@@ -81,6 +82,8 @@ export type VoiceInputControllerSnapshot = {
 
 export type VoiceInputStartOptions = {
   languageTag: string;
+  /** Pin the attempt to one engine; omitted means resolve the live preference once. */
+  engine?: VoiceInputEngineName;
   /** Receives the cumulative session transcript for each non-empty result. */
   onDraftChange: (transcript: string) => void;
   onFeedback: (feedback: VoiceInputFeedback) => void;
@@ -100,8 +103,19 @@ export type VoiceInputStartOptions = {
  */
 const VOICE_INPUT_TERMINAL_TIMEOUT_MS = 60_000;
 
-export function createVoiceInputController(native: VoiceInputNative) {
-  let availability: VoiceInputAvailability = native.isRecognitionAvailable()
+export function createVoiceInputController(
+  enginesOrNative: Record<VoiceInputEngineName, VoiceInputNative> | VoiceInputNative,
+  getEngineArg?: () => VoiceInputEngineName
+) {
+  const engines: Record<VoiceInputEngineName, VoiceInputNative> =
+    'os' in enginesOrNative && 'gateway' in enginesOrNative
+      ? (enginesOrNative as Record<VoiceInputEngineName, VoiceInputNative>)
+      : {
+          os: enginesOrNative as VoiceInputNative,
+          gateway: enginesOrNative as VoiceInputNative,
+        };
+  const getEngine = getEngineArg ?? ((): VoiceInputEngineName => 'os');
+  let availability: VoiceInputAvailability = engines[getEngine()].isRecognitionAvailable()
     ? 'available'
     : 'unavailable';
   let phase: VoiceInputPhase = { kind: 'idle' };
@@ -148,8 +162,8 @@ export function createVoiceInputController(native: VoiceInputNative) {
    * on for a device whose OS recognizer is unavailable) is invisible until
    * this runs.
    */
-  const refreshAvailability = (): void => {
-    const next: VoiceInputAvailability = native.isRecognitionAvailable()
+  const refreshAvailability = (engine?: VoiceInputEngineName): void => {
+    const next: VoiceInputAvailability = engines[engine ?? getEngine()].isRecognitionAvailable()
       ? 'available'
       : 'unavailable';
     if (next !== availability) {
@@ -182,7 +196,15 @@ export function createVoiceInputController(native: VoiceInputNative) {
     terminalize(current, true);
   };
 
+  const removeSessionSubscriptions = (current: VoiceInputSession): void => {
+    for (const subscription of current.subscriptions) {
+      subscription.remove();
+    }
+    current.subscriptions = [];
+  };
+
   const terminalize = (current: VoiceInputSession, failed: boolean): void => {
+    removeSessionSubscriptions(current);
     if (phase.kind === 'idle' || phase.session !== current) {
       return;
     }
@@ -198,8 +220,6 @@ export function createVoiceInputController(native: VoiceInputNative) {
     terminalize,
   };
 
-  const subscriptions: { remove(): void }[] = installVoiceInputListeners(native, sessionController);
-
   const abortActive = (current: VoiceInputSession): void => {
     if (phase.kind === 'idle' || phase.session !== current) {
       return;
@@ -212,7 +232,7 @@ export function createVoiceInputController(native: VoiceInputNative) {
       cancellation: 'abort',
     });
     try {
-      native.abort();
+      engines[current.engine].abort();
     } catch {
       reportClientAndTerminalize(current);
     }
@@ -231,7 +251,7 @@ export function createVoiceInputController(native: VoiceInputNative) {
       reportFeedback(classifyVoiceInputError('client'), current.onFeedback);
     }
     try {
-      native.abort();
+      engines[current.engine].abort();
     } catch {
       // Best-effort: releasing the recognizer must not stop the release below.
     }
@@ -259,14 +279,16 @@ export function createVoiceInputController(native: VoiceInputNative) {
     if (isDisposed(lifecycle)) {
       return false;
     }
-    if (!native.isRecognitionAvailable()) {
+    const engineName = options.engine ?? getEngine();
+    const engine = engines[engineName];
+    if (!engine.isRecognitionAvailable()) {
       reportFeedback(classifyVoiceInputError('service-not-allowed'), options.onFeedback);
       return false;
     }
     if (!(await serializeOwnership()) || isPendingStartCancelled(request)) {
       return false;
     }
-    const permission = await acquirePermission(native);
+    const permission = await acquirePermission(engine);
     if (isDisposed(lifecycle) || isPendingStartCancelled(request)) {
       return false;
     }
@@ -283,6 +305,8 @@ export function createVoiceInputController(native: VoiceInputNative) {
     }
     const terminal = createTerminal();
     const next: VoiceInputSession = {
+      engine: engineName,
+      subscriptions: [],
       onDraftChange: options.onDraftChange,
       onFeedback: options.onFeedback,
       owner: options.owner,
@@ -292,10 +316,11 @@ export function createVoiceInputController(native: VoiceInputNative) {
       transcriptState: createVoiceTranscriptState(),
     };
     setPhase({ kind: 'starting', session: next, failed: false });
+    next.subscriptions = installVoiceInputListeners(engine, sessionController, next);
 
     try {
-      native.start({
-        continuous: native.supportsContinuousRecognition(),
+      engine.start({
+        continuous: engine.supportsContinuousRecognition(),
         interimResults: true,
         lang: options.languageTag,
         maxAlternatives: 1,
@@ -343,7 +368,7 @@ export function createVoiceInputController(native: VoiceInputNative) {
       cancellation,
     });
     try {
-      native.stop();
+      engines[current.engine].stop();
     } catch {
       const failedPhase = sessionController.getPhase();
       if (failedPhase.kind !== 'idle' && failedPhase.session === current) {
@@ -357,7 +382,7 @@ export function createVoiceInputController(native: VoiceInputNative) {
       }
       reportFeedback(classifyVoiceInputError('client'), current.onFeedback);
       try {
-        native.abort();
+        engines[current.engine].abort();
       } catch {
         // abort may also throw; terminalize below
       }
@@ -391,7 +416,7 @@ export function createVoiceInputController(native: VoiceInputNative) {
       cancellation: 'abort',
     });
     try {
-      native.abort();
+      engines[current.engine].abort();
     } catch {
       terminalize(current, true);
       return false;
@@ -421,14 +446,11 @@ export function createVoiceInputController(native: VoiceInputNative) {
         cancellation: 'abort',
       };
       try {
-        native.abort();
+        engines[current.engine].abort();
       } catch {
         // abort may throw; force terminalize below
       }
       terminalize(current, true);
-    }
-    for (const subscription of subscriptions) {
-      subscription.remove();
     }
     subscribers.clear();
   };
@@ -448,6 +470,7 @@ export function createVoiceInputController(native: VoiceInputNative) {
     start,
     stop,
     subscribe,
-    supportsOnDevice: () => native.supportsOnDevice(),
+    supportsOnDevice: (engine?: VoiceInputEngineName) =>
+      engines[engine ?? getEngine()].supportsOnDevice(),
   };
 }

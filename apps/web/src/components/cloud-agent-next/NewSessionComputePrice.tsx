@@ -15,10 +15,13 @@ export function NewSessionComputePrice({
   organizationId,
   repository,
   environment,
+  enabled = true,
 }: {
   organizationId?: string;
   repository: EnvironmentRepository | undefined;
   environment: EnvironmentSummary | null | undefined;
+  /** Defer the sandbox options query while initial repository selection is unresolved. */
+  enabled?: boolean;
 }) {
   const trpc = useTRPC();
   const input = repository
@@ -31,9 +34,13 @@ export function NewSessionComputePrice({
           ...input,
         })
       : trpc.cloudAgentNext.getSandboxSelectionOptions.queryOptions(input)),
+    enabled,
     retry: false,
   });
-  const destination = newSessionSandboxDestination(environment?.sandboxAllocation, selection.data);
+  const destination = newSessionSandboxDestination(
+    environment?.sandboxAllocation,
+    enabled ? selection.data : undefined
+  );
   const instance = kiloContainersInstance(destination);
   const presentationOf = useComputeRatePresentation(organizationId, { instance });
   const presentation = presentationOf(destination);

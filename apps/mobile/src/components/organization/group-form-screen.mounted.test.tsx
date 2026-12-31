@@ -132,6 +132,10 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
   useOrgBoundary: () => boundary.current,
 }));
 
+vi.mock('@/lib/hooks/use-leave-stale-organization-scope', () => ({
+  useLeaveStaleOrganizationScope: () => false,
+}));
+
 vi.mock('@/lib/hooks/use-repair-organization-route-stack', () => ({
   useRepairOrganizationRouteStack: ({ self }: { self: unknown }) => {
     repair.current = self;

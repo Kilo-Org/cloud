@@ -274,6 +274,93 @@ describe('GET /api/cron/reap-abandoned-kfactory-uploads', () => {
     }
   });
 
+  it('preserves accumulated deletion counts and has_more after a mid-run content failure', async () => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockCleanContent
+      .mockResolvedValueOnce(25)
+      .mockRejectedValueOnce(
+        new Error('canary-content-failure owner-canary-2 content/canary-object-key')
+      );
+    mockCleanInstructions.mockResolvedValueOnce(7);
+
+    try {
+      const response = await GET(makeRequest());
+      const body = await response.json();
+      const serialized = JSON.stringify({
+        body,
+        telemetry: mockEmitScheduledJobEvent.mock.calls,
+        logs: consoleError.mock.calls,
+      });
+
+      expect(response.status).toBe(500);
+      expect(body).toEqual({
+        success: false,
+        error: 'Abandoned KFactory upload cleanup failed',
+      });
+      expect(mockCleanContent).toHaveBeenCalledTimes(2);
+      expect(mockCleanInstructions).toHaveBeenCalledTimes(1);
+      expect(mockEmitScheduledJobEvent).toHaveBeenCalledTimes(1);
+      expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          outcome: 'failed',
+          error_name: 'Error',
+          deleted_content_count: 25,
+          deleted_instruction_count: 7,
+          has_more: true,
+        })
+      );
+      expect(serialized).not.toContain('canary');
+      expect(serialized).not.toContain('canary-object-key');
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it('returns 500 with sanitized telemetry when only instructions cleanup fails', async () => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockCleanContent.mockResolvedValueOnce(4);
+    mockCleanInstructions
+      .mockResolvedValueOnce(25)
+      .mockRejectedValueOnce(
+        new Error('canary-instructions-failure owner-canary-3 instructions/canary-object-key')
+      );
+
+    try {
+      const response = await GET(makeRequest());
+      const body = await response.json();
+      const serialized = JSON.stringify({
+        body,
+        telemetry: mockEmitScheduledJobEvent.mock.calls,
+        logs: consoleError.mock.calls,
+      });
+
+      expect(response.status).toBe(500);
+      expect(body).toEqual({
+        success: false,
+        error: 'Abandoned KFactory upload cleanup failed',
+      });
+      expect(mockCleanContent).toHaveBeenCalledTimes(1);
+      expect(mockCleanInstructions).toHaveBeenCalledTimes(2);
+      expect(mockEmitScheduledJobEvent).toHaveBeenCalledTimes(1);
+      expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          outcome: 'failed',
+          error_name: 'Error',
+          deleted_content_count: 4,
+          deleted_instruction_count: 25,
+          has_more: true,
+        })
+      );
+      expect(mockEmitScheduledJobEvent).not.toHaveBeenCalledWith(
+        expect.objectContaining({ outcome: 'succeeded' })
+      );
+      expect(serialized).not.toContain('canary');
+      expect(serialized).not.toContain('canary-object-key');
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
   it('reports failure metadata with has_more when both cleanups fail', async () => {
     const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
     mockCleanContent.mockRejectedValueOnce(new Error('canary-content-failure'));

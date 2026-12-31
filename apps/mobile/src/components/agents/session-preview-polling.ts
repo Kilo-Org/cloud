@@ -1,18 +1,18 @@
+import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
+
 /** Cadence for the lightweight live row poll while the preview is visible. */
 export const LIVE_PREVIEW_POLL_INTERVAL_MS = 2500;
 
+type PreviewStatusOutput = inferRouterOutputs<MobileRouter>['cliSessionsV2']['getPreviewStatus'];
+
 /**
  * The fields of the polled session row that can change its header or signal
- * that the transcript has new activity. Every other field is either static or
- * unrelated to the preview.
+ * that the transcript has new activity, derived from the API contract. Every
+ * other field is either static or unrelated to the preview. Fields beyond
+ * `status` stay optional so helpers accept partial rows.
  */
-export type SessionPreviewLiveRow = {
-  status: string | null;
-  status_updated_at?: string | null;
-  last_activity_at?: string | null;
-  updated_at?: string | null;
-  total_cost_microdollars?: number | null;
-};
+export type SessionPreviewLiveRow = Pick<PreviewStatusOutput, 'status'> &
+  Partial<Omit<PreviewStatusOutput, 'status'>>;
 
 const TERMINAL_SESSION_STATUSES = new Set([
   'completed',

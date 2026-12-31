@@ -7,6 +7,7 @@ import {
 import {
   FORWARD_COLUMNS,
   HOST_COLUMNS,
+  hostIdentity,
   insertRows,
   KEY_COLUMNS,
   KNOWN_HOST_COLUMNS,
@@ -28,15 +29,6 @@ export type SshBackupPlan = {
   additions: SshBackup;
   conflicts: SshBackupConflict[];
 };
-
-type HostIdentityFields = Pick<
-  SshBackup['hosts'][number],
-  'label' | 'hostname' | 'port' | 'username'
->;
-
-function hostIdentity(host: HostIdentityFields): string {
-  return JSON.stringify([host.label, host.hostname, host.port, host.username]);
-}
 
 export function planSshBackupMerge(incoming: SshBackup, existing: SshBackup): SshBackupPlan {
   const conflicts: SshBackupConflict[] = [];

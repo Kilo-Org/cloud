@@ -7,7 +7,7 @@ import {
   resolveContextWindow,
 } from '@kilocode/cloud-agent-sdk/model-context-lengths';
 
-import { chatTargetKind } from './chat/backend-target';
+import { chatTargetKind } from './chat/chat-target-kind';
 import { type SessionModelOption } from './hooks/use-session-model-options';
 
 export type SessionContextInfo = {

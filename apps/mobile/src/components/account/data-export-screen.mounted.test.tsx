@@ -61,6 +61,54 @@ describe('DataExportScreen', () => {
     expect(texts(root)).toEqual(expect.arrayContaining(['Preparing', 'Ready to download']));
   });
 
+  it('shows an expired ready export as expired without offering the download code', async () => {
+    state.exports = [
+      {
+        id: 'export-2',
+        status: 'ready',
+        requestedAt: '2026-11-11T10:00:00Z',
+        failureMessage: null,
+        expiresAt: new Date(Date.now() - 60_000).toISOString(),
+      },
+    ];
+    const root = await mount();
+
+    expect(texts(root)).toContain('Download expired');
+    expect(texts(root)).not.toContain('Ready to download');
+    expect(() => button(root, 'Get code')).toThrow();
+  });
+
+  it('offers the download code for a ready export that has not expired', async () => {
+    state.exports = [
+      {
+        id: 'export-2',
+        status: 'ready',
+        requestedAt: '2026-11-11T10:00:00Z',
+        failureMessage: null,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+    ];
+    const root = await mount();
+
+    expect(texts(root)).toContain('Ready to download');
+    expect(button(root, 'Get code')).toBeDefined();
+  });
+
+  it('shows a finalizing export as finishing without offering the download code', async () => {
+    state.exports = [
+      {
+        id: 'export-2',
+        status: 'finalizing',
+        requestedAt: '2026-11-11T10:00:00Z',
+        failureMessage: null,
+      },
+    ];
+    const root = await mount();
+
+    expect(texts(root)).toContain('Finishing');
+    expect(() => button(root, 'Get code')).toThrow();
+  });
+
   it('shows a rejected code request under the list while no challenge is open', async () => {
     state.exports = readyExport();
     const root = await mount();

@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest';
 
 import {
   exportIdFromUserDataExportObjectKey,
+  getUserDataExportDisplayStatus,
   USER_DATA_EXPORT_ARCHIVE_CONTENT_DISPOSITION,
   USER_DATA_EXPORT_ARCHIVE_CONTENT_TYPE,
   USER_DATA_EXPORT_ARCHIVE_FILENAME,
   USER_DATA_EXPORT_OBJECT_KEY_PREFIX,
   userDataExportObjectKey,
+  type UserDataExportStatus,
 } from './user-data-export';
 
 const EXPORT_ID = '00000000-0000-4000-8000-000000000001';
@@ -42,5 +44,37 @@ describe('user data export archive contract', () => {
     ['trailing path segment', `exports/${EXPORT_ID}/kilo-data-export.jsonl.gz/extra`],
   ])('rejects %s', (_label, value) => {
     expect(exportIdFromUserDataExportObjectKey(value)).toBeUndefined();
+  });
+});
+
+describe('getUserDataExportDisplayStatus', () => {
+  const now = new Date('2026-08-05T12:00:00.000Z');
+
+  it.each([
+    ['queued', 'queued'],
+    ['processing', 'processing'],
+    ['finalizing', 'processing'],
+    ['ready', 'ready'],
+    ['failed', 'failed'],
+    ['expired', 'expired'],
+  ] as const)('maps %s to %s', (status, expected) => {
+    expect(getUserDataExportDisplayStatus({ status }, now)).toBe(expected);
+  });
+
+  it.each([
+    ['future', '2026-08-05T12:00:01.000Z', 'ready'],
+    ['at now', '2026-08-05T12:00:00.000Z', 'expired'],
+    ['past', '2026-08-05T11:59:59.000Z', 'expired'],
+    ['null', null, 'ready'],
+    ['unparseable', 'not-a-date', 'ready'],
+  ] as const)('maps ready with %s expiresAt to %s', (_label, expiresAt, expected) => {
+    expect(getUserDataExportDisplayStatus({ status: 'ready', expiresAt }, now)).toBe(expected);
+  });
+
+  it('does not treat a non-ready status as expired', () => {
+    const status: UserDataExportStatus = 'processing';
+    expect(
+      getUserDataExportDisplayStatus({ status, expiresAt: '2020-01-01T00:00:00.000Z' }, now)
+    ).toBe('processing');
   });
 });

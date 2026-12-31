@@ -16,6 +16,7 @@ export type Export = {
   status: string;
   requestedAt: string;
   failureMessage: string | null;
+  expiresAt?: string | null;
 };
 
 type ScreenState = {

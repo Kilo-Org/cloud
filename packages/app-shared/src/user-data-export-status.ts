@@ -63,3 +63,29 @@ export const USER_DATA_EXPORT_ACTIVE_STATUS_SQL = statusSqlList(USER_DATA_EXPORT
  * in Worker queries, admin health checks, and partial indexes stay identical.
  */
 export const USER_DATA_EXPORT_LEASED_STATUS_SQL = statusSqlList(USER_DATA_EXPORT_LEASED_STATUSES);
+
+/**
+ * Statuses the UI renders. `finalizing` is an internal lifecycle step between
+ * processing and ready; the UI presents it as "Processing".
+ */
+export type UserDataExportDisplayStatus = Exclude<UserDataExportStatus, 'finalizing'>;
+
+/**
+ * Derive what the user sees. A ready export past its download deadline is shown
+ * as expired even when cleanup has not yet updated the stored status.
+ */
+export function getUserDataExportDisplayStatus(
+  record: { status: UserDataExportStatus; expiresAt?: string | null },
+  now: Date = new Date()
+): UserDataExportDisplayStatus {
+  if (record.status === 'ready' && record.expiresAt != null) {
+    const expiresAtMs = Date.parse(record.expiresAt);
+    if (!Number.isNaN(expiresAtMs) && expiresAtMs <= now.getTime()) {
+      return 'expired';
+    }
+  }
+  if (record.status === 'finalizing') {
+    return 'processing';
+  }
+  return record.status;
+}

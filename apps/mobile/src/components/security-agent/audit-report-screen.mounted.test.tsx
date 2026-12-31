@@ -262,6 +262,7 @@ describe('audit-report-screen.report', () => {
           startDate: '2026-01-01',
           endDate: '2026-01-01',
           findingId: 'f1',
+          snapshot: '100:100:',
           dataThrough: '2026-01-02T00:00:00.000000Z',
           limit: 20,
         },

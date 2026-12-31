@@ -18,6 +18,7 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 export const SECURITY_AGENT_AUDIT_REPORT_VERSION = 1;
 export const SECURITY_AGENT_AUDIT_REPORT_PAGE_SIZE = 1000;
 export const SECURITY_AGENT_AUDIT_REPORT_MAX_EVENTS = 10_000;
+const SECURITY_AGENT_AUDIT_REPORT_MAX_FINDINGS = 10_000;
 export const SECURITY_AGENT_AUDIT_REPORT_MAX_SERIALIZED_BYTES = 8 * 1024 * 1024;
 export const SECURITY_AGENT_AUDIT_REPORT_REQUEST_TIMEOUT_MS = 25_000;
 export const SECURITY_AGENT_AUDIT_REPORT_QUERY_TIMEOUT_MS = 8_000;
@@ -158,6 +159,7 @@ export type SecurityAgentAuditReportFindingHeader = Omit<SecurityFindingAuditSec
 };
 
 export type SecurityAgentAuditReportSummary = Omit<SecurityAgentAuditReport, 'findings'> & {
+  snapshot: string;
   findings: SecurityAgentAuditReportFindingHeader[];
 };
 
@@ -169,6 +171,7 @@ export type SecurityAgentAuditReportFindingEventsCursor = {
 export type SecurityAgentAuditReportFindingEventsPage = {
   reportVersion: typeof SECURITY_AGENT_AUDIT_REPORT_VERSION;
   findingId: string;
+  snapshot: string;
   dataThrough: string;
   events: SecurityAgentAuditReportEvent[];
   nextCursor: SecurityAgentAuditReportFindingEventsCursor | null;
@@ -440,6 +443,10 @@ export const SecurityAgentAuditReportFindingEventsInputSchema = z.object({
   endDate: DateOnlySchema.optional(),
   findingId: z.string().regex(UUID_PATTERN),
   dataThrough: z.string().min(1).optional(),
+  snapshot: z
+    .string()
+    .regex(/^\d+:\d+:(?:\d+(?:,\d+)*)?$/)
+    .optional(),
   cursor: z
     .object({
       effectiveAt: z.string().min(1),
@@ -1219,17 +1226,11 @@ async function assembleSecurityAgentAuditReportSummary(params: {
   isRequestingUserKiloAdmin: boolean;
   budget: AuditReportBudget;
 }): Promise<SecurityAgentAuditReportSummary> {
-  const { dataThrough, rows } = await db.transaction(
+  const { dataThrough, snapshot, rows } = await db.transaction(
     async tx => {
-      const dataThrough = await getDatabaseNowMicrosecond(tx, params.budget);
-      const rows = await scanReportSummaryRows(
-        tx,
-        params.owner,
-        params.period,
-        params.budget,
-        params.filters.state !== undefined
-      );
-      return { dataThrough, rows };
+      const cutoff = await getDatabaseNowAndSnapshot(tx, params.budget);
+      const rows = await scanReportSummaryRows(tx, params.owner, params.period, params.budget);
+      return { ...cutoff, rows };
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' }
   );
@@ -1300,12 +1301,13 @@ async function assembleSecurityAgentAuditReportSummary(params: {
     )
   ).sort((left, right) => left.localeCompare(right));
 
-  return {
+  const summary: SecurityAgentAuditReportSummary = {
     reportVersion: SECURITY_AGENT_AUDIT_REPORT_VERSION,
     owner: params.owner,
     period: params.period,
     generatedAt: params.generatedAt,
     dataThrough,
+    snapshot,
     reliableCoverageStart: SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START,
     evidenceBasis: 'recorded_by_kilo',
     hasLegacySupplementalActivity: findings.some(finding => finding.hasLegacySupplementalActivity),
@@ -1319,6 +1321,8 @@ async function assembleSecurityAgentAuditReportSummary(params: {
     },
     findings,
   };
+  assertSecurityAgentAuditReportSerializedByteBudget(summary);
+  return summary;
 }
 
 function describeAuditReportSummaryRow(
@@ -1363,8 +1367,7 @@ async function scanReportSummaryRows(
   tx: DrizzleTransaction,
   owner: SecurityAgentAuditReportOwner,
   period: NormalizedAuditReportPeriod,
-  budget: AuditReportBudget,
-  includeCutoff: boolean
+  budget: AuditReportBudget
 ): Promise<AuditReportSummaryRow[]> {
   const effectiveAt = reportEffectiveAtSql();
   const findingId = reportFindingIdSql();
@@ -1383,8 +1386,10 @@ async function scanReportSummaryRows(
     throw new SecurityAgentAuditReportQueryError('Report finding identity query failed', 'scan');
   }
 
-  const cutoffCte = includeCutoff
-    ? sql`,
+  // Always load each finding's state through `dataThrough`: the header's
+  // status, deleted, canonicalFindingId, and SLA evidence all describe the
+  // audit cutoff, not just the requested period, regardless of filters.
+  const cutoffCte = sql`,
       cutoff AS (
         SELECT
           ${findingId} AS finding_id,
@@ -1399,14 +1404,9 @@ async function scanReportSummaryRows(
           sql`${findingId} IN (SELECT finding_id FROM grouped)`
         )}
         GROUP BY 1
-      )`
-    : sql``;
-  const cutoffJoin = includeCutoff
-    ? sql`LEFT JOIN cutoff ON cutoff.finding_id = grouped.finding_id`
-    : sql``;
-  const cutoffSelect = includeCutoff
-    ? sql`cutoff.snapshot AS cutoff_snapshot, coalesce(cutoff.deleted, false) AS cutoff_deleted`
-    : sql`NULL::jsonb AS cutoff_snapshot, false AS cutoff_deleted`;
+      )`;
+  const cutoffJoin = sql`LEFT JOIN cutoff ON cutoff.finding_id = grouped.finding_id`;
+  const cutoffSelect = sql`cutoff.snapshot AS cutoff_snapshot, coalesce(cutoff.deleted, false) AS cutoff_deleted`;
 
   const result = await runAuditReportQuery(tx, budget, 'scan', () =>
     tx.execute<AuditReportSummaryRow>(sql`
@@ -1503,9 +1503,16 @@ async function scanReportSummaryRows(
       LEFT JOIN action_counts ON action_counts.finding_id = grouped.finding_id
       ${cutoffJoin}
       LEFT JOIN current_findings ON current_findings.id = grouped.finding_id
+      LIMIT ${SECURITY_AGENT_AUDIT_REPORT_MAX_FINDINGS + 1}
     `)
   );
 
+  if (result.rows.length > SECURITY_AGENT_AUDIT_REPORT_MAX_FINDINGS) {
+    throw new SecurityAgentAuditReportQueryError(
+      'Report finding count exceeds v1 tested budget',
+      'budget'
+    );
+  }
   return result.rows;
 }
 
@@ -1543,10 +1550,10 @@ async function assembleSecurityAgentAuditReportFindingEvents(params: {
   isRequestingUserKiloAdmin: boolean;
   budget: AuditReportBudget;
 }): Promise<SecurityAgentAuditReportFindingEventsPage> {
-  const { dataThrough, rows } = await db.transaction(
+  const { dataThrough, snapshot, rows } = await db.transaction(
     async tx => {
-      const dataThrough =
-        params.input.dataThrough ?? (await getDatabaseNowMicrosecond(tx, params.budget));
+      const cutoff = await resolveAuditReportCutoff(tx, params.budget, params.input);
+      const { dataThrough, snapshot } = cutoff;
       const effectiveAt = reportEffectiveAtSql();
       const findingCondition = or(
         eq(security_audit_log.finding_id, params.input.findingId),
@@ -1567,6 +1574,7 @@ async function assembleSecurityAgentAuditReportFindingEvents(params: {
         : undefined;
       const conditions = [
         ...baseReportConditions(params.owner, params.period, sql`${dataThrough}::timestamptz`),
+        sql`pg_visible_in_snapshot(${security_audit_log}.xmin::text::xid8, ${snapshot}::pg_snapshot)`,
         findingCondition,
         ...(cursorCondition ? [cursorCondition] : []),
       ];
@@ -1594,7 +1602,7 @@ async function assembleSecurityAgentAuditReportFindingEvents(params: {
           .orderBy(asc(effectiveAt), sql`${security_audit_log.id}::uuid`)
           .limit(params.limit + 1)
       );
-      return { dataThrough, rows };
+      return { dataThrough, snapshot, rows };
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' }
   );
@@ -1609,6 +1617,7 @@ async function assembleSecurityAgentAuditReportFindingEvents(params: {
   return {
     reportVersion: SECURITY_AGENT_AUDIT_REPORT_VERSION,
     findingId: params.input.findingId,
+    snapshot,
     dataThrough,
     events: pageRows.map(row => buildReportEvent(row, params.isRequestingUserKiloAdmin)),
     nextCursor: hasMore && lastRow ? { effectiveAt: lastRow.effective_at, id: lastRow.id } : null,
@@ -1616,16 +1625,31 @@ async function assembleSecurityAgentAuditReportFindingEvents(params: {
   };
 }
 
-async function getDatabaseNowMicrosecond(
+async function resolveAuditReportCutoff(
+  tx: DrizzleTransaction,
+  budget: AuditReportBudget,
+  input: Pick<SecurityAgentAuditReportFindingEventsInput, 'dataThrough' | 'snapshot'>
+): Promise<{ dataThrough: string; snapshot: string }> {
+  if (input.dataThrough !== undefined && input.snapshot !== undefined) {
+    return { dataThrough: input.dataThrough, snapshot: input.snapshot };
+  }
+  const current = await getDatabaseNowAndSnapshot(tx, budget);
+  return {
+    dataThrough: input.dataThrough ?? current.dataThrough,
+    snapshot: input.snapshot ?? current.snapshot,
+  };
+}
+
+async function getDatabaseNowAndSnapshot(
   tx: DrizzleTransaction,
   budget: AuditReportBudget
-): Promise<string> {
+): Promise<{ dataThrough: string; snapshot: string }> {
   const { rows } = await runAuditReportQuery(tx, budget, 'data_through', () =>
-    tx.execute<{ data_through: string }>(
-      sql`SELECT to_char(transaction_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS data_through`
+    tx.execute<{ data_through: string; snapshot: string }>(
+      sql`SELECT to_char(transaction_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS data_through, pg_current_snapshot()::text AS snapshot`
     )
   );
-  return rows[0].data_through;
+  return { dataThrough: rows[0].data_through, snapshot: rows[0].snapshot };
 }
 
 function reportOwnerCondition(owner: SecurityAgentAuditReportOwner) {
@@ -1782,13 +1806,13 @@ function walkJsonByteLength(value: unknown, stopAt: number): JsonByteLengthWalk 
 }
 
 export function securityAgentAuditReportSerializedByteLength(
-  report: SecurityAgentAuditReport
+  report: SecurityAgentAuditReport | SecurityAgentAuditReportSummary
 ): number {
   return walkJsonByteLength(report, Number.POSITIVE_INFINITY).bytes;
 }
 
 export function assertSecurityAgentAuditReportSerializedByteBudget(
-  report: SecurityAgentAuditReport
+  report: SecurityAgentAuditReport | SecurityAgentAuditReportSummary
 ): void {
   const walk = walkJsonByteLength(report, SECURITY_AGENT_AUDIT_REPORT_MAX_SERIALIZED_BYTES);
   if (walk.exceeded) {

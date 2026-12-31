@@ -33,6 +33,19 @@ const hoisted = vi.hoisted(() => ({
     __input: input,
     __options: options,
   })),
+  queryClient: {
+    getQueryCache: () => ({ find: () => undefined }),
+    cancelQueries: vi.fn(() => Promise.resolve()),
+    query: vi.fn(() => Promise.resolve()),
+  },
+  personalEventsInfiniteKey: vi.fn((input: unknown) => [
+    ['securityAgent', 'getAuditReportFindingEvents'],
+    { input, type: 'infinite' },
+  ]),
+  orgEventsInfiniteKey: vi.fn((input: unknown) => [
+    ['organizations', 'securityAgent', 'getAuditReportFindingEvents'],
+    { input, type: 'infinite' },
+  ]),
   useQuery: vi.fn(),
   useInfiniteQuery: vi.fn(),
   formatDate: vi.fn(String),
@@ -71,6 +84,8 @@ export const orgQueryOptions = hoisted.orgQueryOptions;
 export const personalEventsInfiniteOptions = hoisted.personalEventsInfiniteOptions;
 export const orgEventsInfiniteOptions = hoisted.orgEventsInfiniteOptions;
 export const formatDate = hoisted.formatDate;
+const personalEventsInfiniteKey = hoisted.personalEventsInfiniteKey;
+const orgEventsInfiniteKey = hoisted.orgEventsInfiniteKey;
 const useQuery = hoisted.useQuery;
 const useInfiniteQuery = hoisted.useInfiniteQuery;
 
@@ -89,6 +104,7 @@ vi.mock('@/lib/trpc', () => ({
       getAuditReportSummary: { queryOptions: personalQueryOptions },
       getAuditReportFindingEvents: {
         infiniteQueryOptions: personalEventsInfiniteOptions,
+        infiniteQueryKey: personalEventsInfiniteKey,
       },
     },
     organizations: {
@@ -96,6 +112,7 @@ vi.mock('@/lib/trpc', () => ({
         getAuditReportSummary: { queryOptions: orgQueryOptions },
         getAuditReportFindingEvents: {
           infiniteQueryOptions: orgEventsInfiniteOptions,
+          infiniteQueryKey: orgEventsInfiniteKey,
         },
       },
     },
@@ -104,6 +121,10 @@ vi.mock('@/lib/trpc', () => ({
 vi.mock('@tanstack/react-query', () => ({
   useQuery: hoisted.useQuery,
   useInfiniteQuery: hoisted.useInfiniteQuery,
+  useQueryClient: () => hoisted.queryClient,
+}));
+vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
+  useCommittedConnectivityStatus: () => 'online',
 }));
 // Faithful mirror of the real classifier (covered by its own suite): only the
 // literal 'personal' scope is personal.
@@ -243,6 +264,7 @@ export function makeFindingEventsPage(
     report: {
       reportVersion: 1,
       findingId,
+      snapshot: '100:100:',
       dataThrough: '2026-01-02T00:00:00.000000Z',
       events,
       nextCursor: null,
@@ -279,6 +301,7 @@ export function makeReport(overrides: Record<string, unknown> = {}) {
     },
     generatedAt: '2026-01-02T00:00:00.000Z',
     dataThrough: '2026-01-02T00:00:00.000000Z',
+    snapshot: '100:100:',
     reliableCoverageStart: '2025-01-01T00:00:00.000Z',
     evidenceBasis: 'recorded_by_kilo',
     hasLegacySupplementalActivity: false,
@@ -300,6 +323,8 @@ export type FindingEventsInfiniteState = {
   isPending?: boolean;
   isError?: boolean;
   isPaused?: boolean;
+  isFetchNextPageError?: boolean;
+  fetchStatus?: 'fetching' | 'paused' | 'idle';
   error?: unknown;
   pages?: unknown[];
   hasNextPage?: boolean;
@@ -325,6 +350,8 @@ function defaultInfiniteQueryResult(options: Record<string, unknown>) {
     isPending: false,
     isError: false,
     isPaused: false,
+    isFetchNextPageError: false,
+    fetchStatus: 'idle',
     error: null,
     data: { pages },
     hasNextPage: false,
@@ -417,6 +444,8 @@ export function resetQueryMocks(): void {
   orgQueryOptions.mockClear();
   personalEventsInfiniteOptions.mockClear();
   orgEventsInfiniteOptions.mockClear();
+  personalEventsInfiniteKey.mockClear();
+  orgEventsInfiniteKey.mockClear();
   useQuery.mockClear();
   useQuery.mockReset();
   useInfiniteQuery.mockClear();

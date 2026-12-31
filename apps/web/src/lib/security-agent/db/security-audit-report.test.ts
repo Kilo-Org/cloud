@@ -609,12 +609,18 @@ describe('getSecurityAgentAuditReport', () => {
       },
     ]);
 
+    const reportInput = {
+      startDate: dateOnly(inPeriodAt.toISOString()),
+      endDate: dateOnly(inPeriodAt.toISOString()),
+    };
     const report = await getSecurityAgentAuditReport({
       owner,
-      input: {
-        startDate: dateOnly(inPeriodAt.toISOString()),
-        endDate: dateOnly(inPeriodAt.toISOString()),
-      },
+      input: reportInput,
+      isRequestingUserKiloAdmin: false,
+    });
+    const summary = await getSecurityAgentAuditReportSummary({
+      owner,
+      input: reportInput,
       isRequestingUserKiloAdmin: false,
     });
     const fixedFinding = report.findings.find(finding => finding.findingId === fixedFindingId);
@@ -656,6 +662,17 @@ describe('getSecurityAgentAuditReport', () => {
     expect(nullSnapshotDeletedFinding?.events.map(event => event.id)).toEqual([
       nullSnapshotDeletedInitialEventId,
     ]);
+    for (const reportFinding of report.findings) {
+      const summaryFinding = summary.findings.find(
+        finding => finding.findingId === reportFinding.findingId
+      );
+      const { events, ...reportHeader } = reportFinding;
+      expect(summaryFinding).toEqual({
+        ...reportHeader,
+        eventCount: events.length,
+        firstOccurredAt: expect.stringMatching(/Z$/),
+      });
+    }
   });
 
   it('excludes an event committed after its snapshot and includes it in a fresh report', async () => {
@@ -2089,6 +2106,7 @@ describe('getSecurityAgentAuditReportSummary', () => {
     });
 
     expect(summary.dataThrough).toMatch(/\.\d{6}Z$/);
+    expect(summary.snapshot).toMatch(/^\d+:\d+:/);
     expect(summary.owner).toEqual(report.owner);
     expect(summary.period).toEqual(report.period);
     expect(summary.totalFindingCount).toBe(report.totalFindingCount);
@@ -2116,7 +2134,7 @@ describe('getSecurityAgentAuditReportSummary', () => {
     });
   }, 20_000);
 
-  it('aggregates without full-row columns, skips the cutoff CTE without state, and runs it for state', async () => {
+  it('aggregates without full-row columns, always loads cutoff state, and caps finding rows', async () => {
     const owner = await createIntegrationOwner();
     const findingId = randomUUID();
     const occurredAt = new Date(Date.now() - 1_000).toISOString();
@@ -2160,11 +2178,11 @@ describe('getSecurityAgentAuditReportSummary', () => {
     expect(selectsWithoutState).toHaveLength(2);
     const summarySql = selectsWithoutState.find(statement => /security_audit_log/i.test(statement));
     expect(summarySql).toBeDefined();
-    expect(summarySql).not.toMatch(/\bcutoff\s+as\s*\(/i);
+    expect(summarySql).toMatch(/\bcutoff\s+as\s*\(/i);
     expect(summarySql).not.toMatch(
       /\bbefore_state\b|\bafter_state\b|\bmetadata\b|\bactor_id\b|\bsource_occurred_at\b/i
     );
-    expect(summarySql).not.toMatch(/\blimit\s+\d+\s*\+\s*1\b/i);
+    expect(summarySql).toMatch(/\blimit\b/i);
 
     const selectsWithState = withStateStatements.filter(statement =>
       /^\s*(select|with)\b/i.test(statement)
@@ -2398,5 +2416,102 @@ describe('getSecurityAgentAuditReportFindingEvents', () => {
         isRequestingUserKiloAdmin: false,
       })
     ).rejects.toThrow();
+  }, 20_000);
+
+  it('anchors finding events to the summary snapshot across a late commit', async () => {
+    const owner = await createIntegrationOwner();
+    const findingId = randomUUID();
+    const initialEventId = randomUUID();
+    const lateEventId = randomUUID();
+    const occurredAt = new Date(Date.now() - 1_000).toISOString();
+    const input = { startDate: dateOnly(occurredAt), endDate: dateOnly(occurredAt) };
+
+    await db.insert(security_audit_log).values({
+      id: initialEventId,
+      owned_by_user_id: owner.id,
+      actor_type: SecurityAuditLogActorType.System,
+      action: SecurityAuditLogAction.FindingCreated,
+      resource_type: 'security_finding',
+      resource_id: findingId,
+      finding_id: findingId,
+      occurred_at: occurredAt,
+      finding_snapshot: findingSnapshot(findingId),
+    });
+
+    const lockClient = await pool.connect();
+    let summaryPromise: ReturnType<typeof getSecurityAgentAuditReportSummary> | null = null;
+    try {
+      await lockClient.query('BEGIN');
+      await lockClient.query('LOCK TABLE security_audit_log IN ACCESS EXCLUSIVE MODE');
+      const pidResult = await lockClient.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      const lockingPid = pidResult.rows[0]?.pid;
+      if (lockingPid === undefined) throw new Error('Could not determine locking database process');
+
+      await lockClient.query(
+        `INSERT INTO security_audit_log (
+          id,
+          owned_by_user_id,
+          actor_type,
+          action,
+          resource_type,
+          resource_id,
+          finding_id,
+          occurred_at,
+          finding_snapshot
+        ) VALUES ($1, $2, $3, $4, 'security_finding', $5::text, $5::uuid, $6, $7::jsonb)`,
+        [
+          lateEventId,
+          owner.id,
+          SecurityAuditLogActorType.System,
+          SecurityAuditLogAction.FindingCreated,
+          findingId,
+          occurredAt,
+          JSON.stringify(findingSnapshot(findingId)),
+        ]
+      );
+
+      summaryPromise = getSecurityAgentAuditReportSummary({
+        owner,
+        input,
+        isRequestingUserKiloAdmin: false,
+      });
+      await waitForAuditReportReadBlockedBy(pool, lockingPid);
+      await lockClient.query('COMMIT');
+
+      const summary = await summaryPromise;
+      expect(summary.summary.activityCount).toBe(1);
+
+      const anchoredPage = await getSecurityAgentAuditReportFindingEvents({
+        owner,
+        input: {
+          startDate: input.startDate,
+          endDate: input.endDate,
+          findingId,
+          dataThrough: summary.dataThrough,
+          snapshot: summary.snapshot,
+        },
+        isRequestingUserKiloAdmin: false,
+      });
+      expect(anchoredPage.events.map(event => event.id)).toEqual([initialEventId]);
+      expect(anchoredPage.snapshot).toBe(summary.snapshot);
+
+      const freshPage = await getSecurityAgentAuditReportFindingEvents({
+        owner,
+        input: {
+          startDate: input.startDate,
+          endDate: input.endDate,
+          findingId,
+          dataThrough: summary.dataThrough,
+        },
+        isRequestingUserKiloAdmin: false,
+      });
+      expect(freshPage.events.map(event => event.id).sort()).toEqual(
+        [initialEventId, lateEventId].sort()
+      );
+    } finally {
+      await lockClient.query('ROLLBACK').catch(() => undefined);
+      lockClient.release();
+      if (summaryPromise) await summaryPromise.catch(() => undefined);
+    }
   }, 20_000);
 });

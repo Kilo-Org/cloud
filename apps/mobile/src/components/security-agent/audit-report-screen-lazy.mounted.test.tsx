@@ -22,6 +22,19 @@ const orgEventsOptions = vi.hoisted(() =>
 );
 const useQuery = vi.hoisted(() => vi.fn());
 const useInfiniteQuery = vi.hoisted(() => vi.fn());
+const personalEventsKey = vi.hoisted(() =>
+  vi.fn((input: unknown) => [
+    ['securityAgent', 'getAuditReportFindingEvents'],
+    { input, type: 'infinite' },
+  ])
+);
+const orgEventsKey = vi.hoisted(() =>
+  vi.fn((input: unknown) => [
+    ['organizations', 'securityAgent', 'getAuditReportFindingEvents'],
+    { input, type: 'infinite' },
+  ])
+);
+const connectivity = vi.hoisted(() => ({ status: 'online' as 'online' | 'offline' | 'unknown' }));
 const formatDateOptions = vi.hoisted(() => vi.fn<(options?: Intl.DateTimeFormatOptions) => void>());
 
 const flashListMock = vi.hoisted(() => {
@@ -70,12 +83,18 @@ vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     securityAgent: {
       getAuditReportSummary: { queryOptions: personalQueryOptions },
-      getAuditReportFindingEvents: { infiniteQueryOptions: personalEventsOptions },
+      getAuditReportFindingEvents: {
+        infiniteQueryOptions: personalEventsOptions,
+        infiniteQueryKey: personalEventsKey,
+      },
     },
     organizations: {
       securityAgent: {
         getAuditReportSummary: { queryOptions: orgQueryOptions },
-        getAuditReportFindingEvents: { infiniteQueryOptions: orgEventsOptions },
+        getAuditReportFindingEvents: {
+          infiniteQueryOptions: orgEventsOptions,
+          infiniteQueryKey: orgEventsKey,
+        },
       },
     },
   }),
@@ -83,6 +102,14 @@ vi.mock('@/lib/trpc', () => ({
 vi.mock('@tanstack/react-query', () => ({
   useQuery,
   useInfiniteQuery,
+  useQueryClient: () => ({
+    getQueryCache: () => ({ find: () => undefined }),
+    cancelQueries: () => Promise.resolve(),
+    query: () => Promise.resolve(),
+  }),
+}));
+vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
+  useCommittedConnectivityStatus: () => connectivity.status,
 }));
 vi.mock('@kilocode/app-shared/security-agent', async importOriginal => {
   const actual = await importOriginal<typeof SecurityAgentModule>();
@@ -241,6 +268,7 @@ function makeSummary(findings: ReturnType<typeof finding>[]) {
     },
     generatedAt: '2026-01-02T00:00:00.000Z',
     dataThrough: '2026-01-02T00:00:00.123456Z',
+    snapshot: '100:100:',
     reliableCoverageStart: '2025-01-01T00:00:00.000Z',
     evidenceBasis: 'recorded_by_kilo',
     hasLegacySupplementalActivity: false,
@@ -282,6 +310,8 @@ function useEventsQueryMock(options: Record<string, unknown>) {
       isPending: false,
       isError: false,
       isPaused: false,
+      isFetchNextPageError: false,
+      fetchStatus: 'idle',
       error: null,
       data: { pages: [] },
       hasNextPage: false,
@@ -293,31 +323,34 @@ function useEventsQueryMock(options: Record<string, unknown>) {
   const all = eventsByFinding.get(input.findingId) ?? [];
   const limit = input.limit ?? 20;
   const pageCount = pageCounts.get(input.findingId) ?? 1;
-  const visible = all.slice(0, pageCount * limit);
-  const hasNextPage = visible.length < all.length;
-  const events = visible;
-  const pages = [
-    {
+  const pages = Array.from({ length: pageCount }, (_, pageIndex) => {
+    const pageEvents = all.slice(pageIndex * limit, (pageIndex + 1) * limit);
+    const pageHasMore = (pageIndex + 1) * limit < all.length;
+    return {
       status: 'ok',
       report: {
         reportVersion: 1,
         findingId: input.findingId,
+        snapshot: currentSummary.snapshot,
         dataThrough: currentSummary.dataThrough,
-        events,
-        nextCursor: hasNextPage
+        events: pageEvents,
+        nextCursor: pageHasMore
           ? {
-              effectiveAt: events.at(-1)?.occurredAt ?? currentSummary.dataThrough,
-              id: events.at(-1)?.id ?? '',
+              effectiveAt: pageEvents.at(-1)?.occurredAt ?? currentSummary.dataThrough,
+              id: pageEvents.at(-1)?.id ?? '',
             }
           : null,
-        hasMore: hasNextPage,
+        hasMore: pageHasMore,
       },
-    },
-  ];
+    };
+  });
+  const hasNextPage = pageCount * limit < all.length;
   return {
     isPending: false,
     isError: false,
     isPaused: false,
+    isFetchNextPageError: false,
+    fetchStatus: 'idle',
     error: null,
     data: { pages },
     hasNextPage,
@@ -428,6 +461,9 @@ beforeEach(() => {
   personalEventsOptions.mockClear();
   orgEventsOptions.mockClear();
   formatDateOptions.mockClear();
+  personalEventsKey.mockClear();
+  orgEventsKey.mockClear();
+  connectivity.status = 'online';
   eventsByFinding = new Map();
   pageCounts = new Map();
   eventsOverride = undefined;
@@ -465,6 +501,7 @@ describe('AuditReportScreen event laziness and server pagination', () => {
         startDate: '2026-01-01',
         endDate: '2026-01-01',
         findingId: 'f1',
+        snapshot: '100:100:',
         dataThrough: '2026-01-02T00:00:00.123456Z',
         limit: 20,
       },
@@ -540,8 +577,14 @@ describe('AuditReportScreen event laziness and server pagination', () => {
     const loading = renderExpandedWith(() => ({ isPending: true }));
     expect(textStrings(loading.root)).toContain(i18n.t('common.loading'));
 
-    const offline = renderExpandedWith(() => ({ isPending: true, isPaused: true }));
+    connectivity.status = 'offline';
+    const offline = renderExpandedWith(() => ({
+      isPending: true,
+      isPaused: true,
+      fetchStatus: 'paused',
+    }));
     expect(queryErrorNodes(offline.root).some(node => node.props.variant === 'offline')).toBe(true);
+    connectivity.status = 'online';
 
     const failed = renderExpandedWith(() => ({
       isError: true,
@@ -568,6 +611,102 @@ describe('AuditReportScreen event laziness and server pagination', () => {
         node => node.props.message === 'Report query did not finish. Try again.'
       )
     ).toBe(true);
+  });
+
+  it('stops loading at the retention bound and shows the capped state', () => {
+    setEvents('f1', paginatedEvents('p', 200));
+    const root = renderScreen();
+    press(root.root, 'Finding A');
+    for (let page = 1; page < 5; page += 1) {
+      press(root.root, i18n.t('common.loadMore'));
+    }
+
+    expect(textStrings(root.root)).toContain('p event 99');
+    expect(textStrings(root.root)).not.toContain('p event 100');
+    expect(loadMoreButtons(root.root)).toHaveLength(0);
+    expect(textStrings(root.root)).toContain(i18n.t('organization.auditLog.truncated'));
+  });
+
+  it('keeps loaded events when a later page fails and retries that page', () => {
+    setEvents('f1', EVENTS);
+    const fetchNextPage = vi.fn();
+    const refetch = vi.fn();
+    eventsOverride = () => ({
+      isError: true,
+      isFetchNextPageError: true,
+      error: { data: { code: 'INTERNAL_SERVER_ERROR' } },
+      data: {
+        pages: [
+          {
+            status: 'ok',
+            report: {
+              reportVersion: 1,
+              findingId: 'f1',
+              snapshot: currentSummary.snapshot,
+              dataThrough: currentSummary.dataThrough,
+              events: EVENTS,
+              nextCursor: { effectiveAt: EVENTS[0]?.occurredAt ?? '', id: EVENTS[0]?.id ?? '' },
+              hasMore: true,
+            },
+          },
+        ],
+      },
+      hasNextPage: true,
+      fetchNextPage,
+      refetch,
+    });
+    const root = renderScreen();
+    press(root.root, 'Finding A');
+
+    expect(textStrings(root.root)).toContain('Reason: Vulnerable code is not used');
+    const eventErrors = queryErrorNodes(root.root).filter(
+      node => node.props.message === i18n.t('common.couldNotLoadMore')
+    );
+    expect(eventErrors).toHaveLength(1);
+    act(() => {
+      (eventErrors[0]?.props.onRetry as (() => void) | undefined)?.();
+    });
+    expect(fetchNextPage).toHaveBeenCalledTimes(1);
+    expect(refetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps loaded events when a later query_failed page arrives', () => {
+    setEvents('f1', EVENTS);
+    const refetch = vi.fn();
+    eventsOverride = () => ({
+      data: {
+        pages: [
+          {
+            status: 'ok',
+            report: {
+              reportVersion: 1,
+              findingId: 'f1',
+              snapshot: currentSummary.snapshot,
+              dataThrough: currentSummary.dataThrough,
+              events: EVENTS,
+              nextCursor: { effectiveAt: EVENTS[0]?.occurredAt ?? '', id: EVENTS[0]?.id ?? '' },
+              hasMore: true,
+            },
+          },
+          { status: 'query_failed', message: 'Report query did not finish' },
+        ],
+      },
+      hasNextPage: false,
+      fetchNextPage: vi.fn(),
+      refetch,
+    });
+    const root = renderScreen();
+    press(root.root, 'Finding A');
+
+    expect(textStrings(root.root)).toContain('Reason: Vulnerable code is not used');
+    const failures = queryErrorNodes(root.root).filter(
+      node => node.props.message === i18n.t('securityAgent.auditReport.queryFailed')
+    );
+    expect(failures).toHaveLength(1);
+    act(() => {
+      (failures[0]?.props.onRetry as (() => void) | undefined)?.();
+    });
+    expect(refetch).toHaveBeenCalledTimes(1);
   });
 
   it('relabels mounted event rows when the language changes', async () => {

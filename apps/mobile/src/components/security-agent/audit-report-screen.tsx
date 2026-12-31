@@ -28,7 +28,15 @@ import { Text } from '@/components/ui/text';
 import { TabScreenScrollView, useTabBarBottomPadding } from '@/components/tab-screen';
 import { i18n } from '@/i18n';
 import { formatCalendarDate, formatDate } from '@/lib/format';
+import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { SCREEN_BODY_CLASS, SCREEN_GUTTER_DP } from '@/lib/layout';
+import {
+  hasRetentionBudget,
+  stoppedAtRetentionBound,
+  withInfiniteRetention,
+} from '@/lib/query/infinite-retention';
+import { isReadPausedBeforeData } from '@/lib/query/read-failure-variant';
+import { usePausedReadRetry } from '@/lib/query/retry-paused-read';
 import { useSideInsetMarginStyle } from '@/lib/screen-insets';
 import { useTRPC } from '@/lib/trpc';
 import { cn, parseTimestamp } from '@/lib/utils';
@@ -50,8 +58,10 @@ type SecurityFindingAuditEvent = AuditReportFindingEventsPage['events'][number];
 type SecurityAgentAuditReportActor = SecurityFindingAuditEvent['actor'];
 
 // Event rows load one server page at a time so an expanded finding mounts at
-// most one page of events, and a collapsed finding fetches none.
+// most one page of events, and a collapsed finding fetches none. Retention keeps
+// a long finding bounded to a fixed number of pages.
 const FINDING_EVENTS_PAGE_SIZE = 20;
+const FINDING_EVENTS_MAX_PAGES = 5;
 
 const MASKED_ACTOR_LABEL_KEYS = {
   kilo_admin: 'securityAgent.auditReport.actorMaskedKiloAdmin',
@@ -157,6 +167,7 @@ function findingEventsInput(summary: SecurityAgentAuditReportSummary, findingId:
     startDate: summary.period.start.slice(0, 10),
     endDate: summary.period.displayEnd,
     findingId,
+    snapshot: summary.snapshot,
     dataThrough: summary.dataThrough,
     limit: FINDING_EVENTS_PAGE_SIZE,
   };
@@ -164,6 +175,15 @@ function findingEventsInput(summary: SecurityAgentAuditReportSummary, findingId:
 
 function nextFindingEventsPage(lastPage: AuditReportFindingEventsResponse) {
   return lastPage.status === 'ok' ? (lastPage.report.nextCursor ?? undefined) : undefined;
+}
+
+function nextFindingEventsPageParam(
+  lastPage: AuditReportFindingEventsResponse,
+  pages: readonly AuditReportFindingEventsResponse[]
+) {
+  return hasRetentionBudget(pages.length, FINDING_EVENTS_MAX_PAGES)
+    ? nextFindingEventsPage(lastPage)
+    : undefined;
 }
 
 function useSecurityAgentAuditReportFindingEvents(
@@ -174,19 +194,38 @@ function useSecurityAgentAuditReportFindingEvents(
   const trpc = useTRPC();
   const input = findingEventsInput(summary, findingId);
   const personal = useInfiniteQuery({
-    ...trpc.securityAgent.getAuditReportFindingEvents.infiniteQueryOptions(input, {
-      getNextPageParam: nextFindingEventsPage,
-    }),
+    ...withInfiniteRetention(
+      trpc.securityAgent.getAuditReportFindingEvents.infiniteQueryOptions(input, {
+        getNextPageParam: nextFindingEventsPageParam,
+      }),
+      FINDING_EVENTS_MAX_PAGES
+    ),
     enabled: isPersonalSecurityScope(scope),
   });
   const organization = useInfiniteQuery({
-    ...trpc.organizations.securityAgent.getAuditReportFindingEvents.infiniteQueryOptions(
-      { organizationId: scope, ...input },
-      { getNextPageParam: nextFindingEventsPage }
+    ...withInfiniteRetention(
+      trpc.organizations.securityAgent.getAuditReportFindingEvents.infiniteQueryOptions(
+        { organizationId: scope, ...input },
+        { getNextPageParam: nextFindingEventsPageParam }
+      ),
+      FINDING_EVENTS_MAX_PAGES
     ),
     enabled: !isPersonalSecurityScope(scope),
   });
   return isPersonalSecurityScope(scope) ? personal : organization;
+}
+
+function findingEventsQueryKey(
+  trpc: ReturnType<typeof useTRPC>,
+  scope: string,
+  input: ReturnType<typeof findingEventsInput>
+) {
+  return isPersonalSecurityScope(scope)
+    ? trpc.securityAgent.getAuditReportFindingEvents.infiniteQueryKey(input)
+    : trpc.organizations.securityAgent.getAuditReportFindingEvents.infiniteQueryKey({
+        organizationId: scope,
+        ...input,
+      });
 }
 
 function AuditReportSkeleton() {
@@ -263,12 +302,35 @@ const FindingEventsCard = memo(function FindingEventsCard({
   summary: SecurityAgentAuditReportSummary;
 }>) {
   const { t } = useTranslation();
+  const trpc = useTRPC();
+  const connectivity = useCommittedConnectivityStatus();
   const query = useSecurityAgentAuditReportFindingEvents(scope, summary, finding.findingId);
+  const queryKey = useMemo(
+    () => findingEventsQueryKey(trpc, scope, findingEventsInput(summary, finding.findingId)),
+    [trpc, scope, summary, finding.findingId]
+  );
+  const pausedRetry = usePausedReadRetry(queryKey);
   const pages = query.data?.pages ?? [];
   const events = pages.flatMap(page => (page.status === 'ok' ? page.report.events : []));
-  const queryFailed = pages.some(page => page.status === 'query_failed');
+  const firstPageQueryFailed = pages[0]?.status === 'query_failed';
+  const laterPageQueryFailed =
+    !firstPageQueryFailed && pages.some(page => page.status === 'query_failed');
+  const lastPage = pages.at(-1);
+  const capped = stoppedAtRetentionBound(
+    pages.length,
+    lastPage?.status === 'ok' && lastPage.report.hasMore,
+    FINDING_EVENTS_MAX_PAGES
+  );
+  const fetchFailed = query.isFetchNextPageError || laterPageQueryFailed;
   const loadMore = useCallback(() => {
     void query.fetchNextPage();
+  }, [query]);
+  const retryNextPage = useCallback(() => {
+    if (query.isFetchNextPageError) {
+      void query.fetchNextPage();
+      return;
+    }
+    void query.refetch();
   }, [query]);
 
   let body: ReactNode = (
@@ -276,19 +338,42 @@ const FindingEventsCard = memo(function FindingEventsCard({
       {events.map(event => (
         <AuditEventRow key={event.id} event={event} />
       ))}
-      {query.hasNextPage ? (
+      {fetchFailed ? (
+        <QueryError
+          compact
+          message={t(
+            laterPageQueryFailed
+              ? 'securityAgent.auditReport.queryFailed'
+              : 'common.couldNotLoadMore'
+          )}
+          onRetry={retryNextPage}
+        />
+      ) : null}
+      {capped ? (
+        <Text variant="muted" className="text-xs">
+          {t('organization.auditLog.truncated')}
+        </Text>
+      ) : null}
+      {query.hasNextPage && !fetchFailed && !capped ? (
         <Button variant="secondary" accessibilityLabel={t('common.loadMore')} onPress={loadMore}>
           <Text>{t('common.loadMore')}</Text>
         </Button>
       ) : null}
     </View>
   );
-  if (query.isPending && query.isPaused) {
+  if (
+    isReadPausedBeforeData({
+      isPending: query.isPending,
+      fetchStatus: query.fetchStatus,
+      connectivity,
+    })
+  ) {
     body = (
       <QueryError
         variant="offline"
         message={t('organization.boundary.loadErrorMessage')}
-        onRetry={() => void query.refetch()}
+        onRetry={() => void pausedRetry.retry()}
+        isRetrying={pausedRetry.isRetrying}
       />
     );
   } else if (query.isPending) {
@@ -297,14 +382,14 @@ const FindingEventsCard = memo(function FindingEventsCard({
         {t('common.loading')}
       </Text>
     );
-  } else if (query.isError) {
+  } else if (query.isError && !query.isFetchNextPageError) {
     body = (
       <QueryError
         message={t('securityAgent.auditReport.couldNotLoad')}
         onRetry={() => void query.refetch()}
       />
     );
-  } else if (queryFailed) {
+  } else if (firstPageQueryFailed) {
     body = (
       <QueryError
         message={t('securityAgent.auditReport.queryFailed')}

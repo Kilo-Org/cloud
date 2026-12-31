@@ -73,6 +73,13 @@ function orgKey(name: string) {
       : ['organizations', 'securityAgent', name];
 }
 
+function orgInfiniteKey(name: string) {
+  return (input?: { organizationId: string }) => [
+    ['organizations', 'securityAgent', name],
+    input ? { input, type: 'infinite' } : { type: 'infinite' },
+  ];
+}
+
 function makeTrpcStub() {
   return {
     securityAgent: {
@@ -94,7 +101,10 @@ function makeTrpcStub() {
       getAuditReport: { queryKey: () => ['securityAgent', 'getAuditReport'] },
       getAuditReportSummary: { queryKey: () => ['securityAgent', 'getAuditReportSummary'] },
       getAuditReportFindingEvents: {
-        queryKey: () => ['securityAgent', 'getAuditReportFindingEvents'],
+        infiniteQueryKey: () => [
+          ['securityAgent', 'getAuditReportFindingEvents'],
+          { type: 'infinite' },
+        ],
       },
     },
     organizations: {
@@ -116,7 +126,9 @@ function makeTrpcStub() {
         getOrphanedRepositories: { queryKey: orgKey('getOrphanedRepositories') },
         getAuditReport: { queryKey: orgKey('getAuditReport') },
         getAuditReportSummary: { queryKey: orgKey('getAuditReportSummary') },
-        getAuditReportFindingEvents: { queryKey: orgKey('getAuditReportFindingEvents') },
+        getAuditReportFindingEvents: {
+          infiniteQueryKey: orgInfiniteKey('getAuditReportFindingEvents'),
+        },
       },
     },
   };
@@ -202,7 +214,7 @@ describe('invalidateAllSecurityLifecycleScopes', () => {
       ['securityAgent', 'getOrphanedRepositories'],
       ['securityAgent', 'getAuditReport'],
       ['securityAgent', 'getAuditReportSummary'],
-      ['securityAgent', 'getAuditReportFindingEvents'],
+      [['securityAgent', 'getAuditReportFindingEvents'], { type: 'infinite' }],
       ['organizations', 'securityAgent', 'getFinding'],
       ['organizations', 'securityAgent', 'getAnalysis'],
       ['organizations', 'securityAgent', 'getAnalysisCapacity'],
@@ -219,7 +231,7 @@ describe('invalidateAllSecurityLifecycleScopes', () => {
       ['organizations', 'securityAgent', 'getOrphanedRepositories'],
       ['organizations', 'securityAgent', 'getAuditReport'],
       ['organizations', 'securityAgent', 'getAuditReportSummary'],
-      ['organizations', 'securityAgent', 'getAuditReportFindingEvents'],
+      [['organizations', 'securityAgent', 'getAuditReportFindingEvents'], { type: 'infinite' }],
     ]) {
       expect(queryClient.invalidateQueries).toHaveBeenCalledWith({ queryKey });
     }
@@ -335,7 +347,7 @@ describe('subscribeToSecurityLifecycleInvalidation', () => {
       ['securityAgent', 'getOrphanedRepositories'],
       ['securityAgent', 'getAuditReport'],
       ['securityAgent', 'getAuditReportSummary'],
-      ['securityAgent', 'getAuditReportFindingEvents'],
+      [['securityAgent', 'getAuditReportFindingEvents'], { type: 'infinite' }],
       ['organizations', 'securityAgent', 'getStats'],
       ['organizations', 'securityAgent', 'getDashboardStats'],
       ['organizations', 'securityAgent', 'getLastSyncTime'],
@@ -346,7 +358,7 @@ describe('subscribeToSecurityLifecycleInvalidation', () => {
       ['organizations', 'securityAgent', 'getOrphanedRepositories'],
       ['organizations', 'securityAgent', 'getAuditReport'],
       ['organizations', 'securityAgent', 'getAuditReportSummary'],
-      ['organizations', 'securityAgent', 'getAuditReportFindingEvents'],
+      [['organizations', 'securityAgent', 'getAuditReportFindingEvents'], { type: 'infinite' }],
     ];
 
     listeners.appState('active');
@@ -566,10 +578,27 @@ describe('scope-aware refresh coalescing', () => {
     expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
       queryKey: ['securityAgent', 'getCommandStatuses'],
     });
+    expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: [['securityAgent', 'getAuditReportFindingEvents'], { type: 'infinite' }],
+    });
     expect(mocks.reconcileFirstPage).toHaveBeenCalledWith(queryClient, [
       'securityAgent',
       'listFindings',
     ]);
+  });
+
+  it('invalidates the organization event pages with the organization infinite key', () => {
+    const queryClient = makeQueryClient();
+    const deps = { trpc: makeTrpcStub(), queryClient };
+
+    expect(refreshSecurityScope(deps as never, 'org_a')).toBe(true);
+
+    expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: [
+        ['organizations', 'securityAgent', 'getAuditReportFindingEvents'],
+        { input: { organizationId: 'org_a' }, type: 'infinite' },
+      ],
+    });
   });
 
   it('skips a scope a route refresh just covered when the app-wide trigger runs', () => {

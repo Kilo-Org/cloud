@@ -223,6 +223,9 @@ export async function settleCodeReviewLedgerRows(
       reviewIds: params.map(param => param.reviewId),
       error: error instanceof Error ? error.message : String(error),
     });
+    for (const param of params) {
+      await settleCodeReviewLedgerRow(param);
+    }
   }
 }
 

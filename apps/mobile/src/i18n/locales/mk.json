@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Достапни бесплатни модели",
       "eligibilityLimitedDescription": "Твоето салдо е {{balance}}. На Cloud Agent му е потребно минимум {{minimum}} за да ги користи сите модели; бесплатните модели и моделите со сопствен клуч остануваат достапни.",
       "limitedAccessModelBlocked": "Избраниот модел бара кредити. Избери бесплатен или BYOK модел за да започнеш.",
-      "limitedAccessPinnedModelBlocked": "Овој агент користи платен модел. Избери бесплатен или BYOK модел или друг агент за да започнеш."
+      "limitedAccessPinnedModelBlocked": "Овој агент користи платен модел. Избери бесплатен или BYOK модел или друг агент за да започнеш.",
+      "githubIdentityHintBody": "Комитирај како себе наместо како ботот на Kilo.",
+      "githubIdentityHintConnect": "Постави идентитет",
+      "githubIdentityHintDismiss": "Отфрли го советот за идентитет"
     },
     "environment": {
       "loadingEnvironments": "Се вчитуваат околините",

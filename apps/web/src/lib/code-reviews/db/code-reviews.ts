@@ -1281,7 +1281,9 @@ function isInfraCodeReviewRetryAttempt(attempt: CloudAgentCodeReviewAttempt): bo
 }
 
 const CODE_REVIEW_ATTEMPT_COLUMNS = getTableColumns(cloud_agent_code_review_attempts);
-const CODE_REVIEW_ATTEMPT_COLUMN_NAMES = Object.keys(CODE_REVIEW_ATTEMPT_COLUMNS);
+const CODE_REVIEW_ATTEMPT_COLUMN_NAMES = Object.values(CODE_REVIEW_ATTEMPT_COLUMNS).map(
+  column => column.name
+);
 
 /** Maps a raw `execute()` row with the same column decoders as a Drizzle query. */
 function mapSqlCodeReviewAttemptRow(row: Record<string, unknown>): CloudAgentCodeReviewAttempt {
@@ -1298,11 +1300,18 @@ function mapSqlCodeReviewAttemptRow(row: Record<string, unknown>): CloudAgentCod
   return mapped as CloudAgentCodeReviewAttempt;
 }
 
+function sessionIdMismatch(
+  previousSessionId: string | null,
+  sessionId: string | undefined
+): boolean {
+  return sessionId !== undefined && previousSessionId !== null && previousSessionId !== sessionId;
+}
+
 function attemptSessionMismatch(
   attempt: CloudAgentCodeReviewAttempt,
   sessionId: string | undefined
 ): boolean {
-  return sessionId !== undefined && attempt.session_id !== null && attempt.session_id !== sessionId;
+  return sessionIdMismatch(attempt.session_id, sessionId);
 }
 
 async function insertAttemptForCallbackOn(
@@ -1432,10 +1441,7 @@ async function claimAttemptForCallbackOn(
       attempt,
       claimed,
       ...(retryAttemptDeferred ? { retryAttemptDeferred: true } : {}),
-      sessionMismatch:
-        params.sessionId !== undefined &&
-        previousSessionId !== null &&
-        previousSessionId !== params.sessionId,
+      sessionMismatch: sessionIdMismatch(previousSessionId, params.sessionId),
       previousSessionId,
     };
   }

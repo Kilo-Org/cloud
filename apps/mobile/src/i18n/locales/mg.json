@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Misy modely maimaim-poana",
       "eligibilityLimitedDescription": "Ny fifandanjan'ny kaontinao dia {{balance}}. Mila farafahakeliny {{minimum}} ny Cloud Agent hampiasana modely rehetra; mbola azo ampiasaina ihany ny modely maimaim-poana sy ireo modely BYOK.",
       "limitedAccessModelBlocked": "Mila kireditra ny modely voafantina. Misafidiana modely maimaim-poana na BYOK hanombohana.",
-      "limitedAccessPinnedModelBlocked": "Mampiasa modely andoavam-bola ity agent ity. Misafidiana modely maimaim-poana na BYOK na agent hafa hanombohana."
+      "limitedAccessPinnedModelBlocked": "Mampiasa modely andoavam-bola ity agent ity. Misafidiana modely maimaim-poana na BYOK na agent hafa hanombohana.",
+      "githubIdentityHintBody": "Mandraketra amin'ny maha-ianao fa tsy amin'ny Kilo bot.",
+      "githubIdentityHintConnect": "Apetraho ny maha-izy",
+      "githubIdentityHintDismiss": "Ario ny fanondroana ny maha-izy"
     },
     "environment": {
       "loadingEnvironments": "Mampiditra ny tontolo fiasana",

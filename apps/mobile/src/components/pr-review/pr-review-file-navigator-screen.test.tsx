@@ -14,6 +14,11 @@ const queryState = vi.hoisted(() => ({
   isFetching: false,
   error: null as unknown,
   refetch: vi.fn(),
+  queryOptions: null as { enabled?: boolean } | null,
+}));
+
+const routeParams = vi.hoisted((): { current: Record<string, string | string[] | undefined> } => ({
+  current: {},
 }));
 
 const scopeState: { ref: ProviderPrRef; isReady: boolean } = vi.hoisted(() => ({
@@ -26,10 +31,16 @@ const providerScopeState = vi.hoisted(() => ({
 }));
 
 vi.mock('react-native', () => ({ View: 'View', ActivityIndicator: 'ActivityIndicator' }));
-vi.mock('@tanstack/react-query', () => ({ useQuery: () => queryState }));
+vi.mock('@tanstack/react-query', () => ({
+  useQuery: (options: { enabled?: boolean }) => {
+    queryState.queryOptions = options;
+    return queryState;
+  },
+}));
 vi.mock('expo-router', () => ({
-  useLocalSearchParams: () => ({}),
+  useLocalSearchParams: () => routeParams.current,
   useRouter: () => ({ back: vi.fn() }),
+  useSegments: () => ['(app)', 'pr-review', '[platform]', '[...identity]', 'file-navigator'],
 }));
 vi.mock('@/lib/pr-review/provider-pr-queries', () => ({
   useProviderPrQueries: () => ({ ...scopeState, overviewOptions: () => ({}) }),
@@ -85,6 +96,11 @@ describe('PrReviewFileNavigatorScreen states', () => {
     queryState.isFetching = false;
     queryState.error = null;
     queryState.refetch.mockClear();
+    queryState.queryOptions = null;
+    routeParams.current = {
+      platform: 'gitlab',
+      identity: ['group', 'sub', 'repo', '12'],
+    };
     scopeState.ref = { platform: 'gitlab', projectPath: 'group/sub/repo', mrIid: 12 };
     scopeState.isReady = true;
     providerScopeState.current = null;
@@ -92,6 +108,16 @@ describe('PrReviewFileNavigatorScreen states', () => {
 
   it('titles the sheet with the provider ref, not a GitHub triple', () => {
     expect(find(mountScreen(), 'ScreenHeader').props.eyebrow).toBe('group/sub/repo!12');
+  });
+
+  it.each([
+    ['a non-numeric id', ['group', 'sub', 'repo', '12abc']],
+    ['a malformed path segment', ['group', '..', 'repo', '12']],
+  ])('rejects a provider route with %s instead of querying', (_label, identity) => {
+    routeParams.current = { platform: 'gitlab', identity };
+    const renderer = mountScreen();
+    expect(find(renderer, 'ScreenHeader').props.eyebrow).toBeUndefined();
+    expect(queryState.queryOptions?.enabled).toBe(false);
   });
 
   it('shows one loading indicator while the first load is in flight', () => {

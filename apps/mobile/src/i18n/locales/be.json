@@ -2602,7 +2602,10 @@
       "eligibilityLimitedTitle": "Даступныя бясплатныя мадэлі",
       "eligibilityLimitedDescription": "Ваш баланс — {{balance}}. Cloud Agent патрабуе мінімум {{minimum}}, каб выкарыстоўваць усе мадэлі; бясплатныя мадэлі і мадэлі BYOK застаюцца даступнымі.",
       "limitedAccessModelBlocked": "Выбраная мадэль патрабуе крэдытаў. Выберыце бясплатную мадэль або мадэль BYOK, каб пачаць.",
-      "limitedAccessPinnedModelBlocked": "Гэты агент выкарыстоўвае платную мадэль. Выберыце бясплатную мадэль або мадэль BYOK ці іншага агента, каб пачаць."
+      "limitedAccessPinnedModelBlocked": "Гэты агент выкарыстоўвае платную мадэль. Выберыце бясплатную мадэль або мадэль BYOK ці іншага агента, каб пачаць.",
+      "githubIdentityHintBody": "Стварайце каміты ад свайго імя замест бота Kilo.",
+      "githubIdentityHintConnect": "Наладзіць ідэнтычнасць",
+      "githubIdentityHintDismiss": "Адхіліць падказку ідэнтычнасці"
     },
     "environment": {
       "loadingEnvironments": "Загрузка асяроддзяў",

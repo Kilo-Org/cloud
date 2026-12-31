@@ -2549,7 +2549,10 @@
       "eligibilityLimitedTitle": "Modele gratuite disponibile",
       "eligibilityLimitedDescription": "Soldul tău este {{balance}}. Cloud Agent necesită minimum {{minimum}} pentru a folosi toate modelele; modelele gratuite și cele cu propria cheie (BYOK) rămân disponibile.",
       "limitedAccessModelBlocked": "Modelul selectat necesită credite. Alege un model gratuit sau BYOK pentru a începe.",
-      "limitedAccessPinnedModelBlocked": "Acest agent folosește un model plătit. Alege un model gratuit sau BYOK sau alt agent pentru a începe."
+      "limitedAccessPinnedModelBlocked": "Acest agent folosește un model plătit. Alege un model gratuit sau BYOK sau alt agent pentru a începe.",
+      "githubIdentityHintBody": "Fă commit în numele tău, nu al botului Kilo.",
+      "githubIdentityHintConnect": "Configurează identitatea",
+      "githubIdentityHintDismiss": "Închide sugestia privind identitatea"
     },
     "environment": {
       "loadingEnvironments": "Se încarcă mediile",

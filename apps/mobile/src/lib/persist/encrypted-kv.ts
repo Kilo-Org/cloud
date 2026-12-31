@@ -105,6 +105,8 @@ export type KVValuePair = {
   k: string;
   v: string;
   updatedAt: number;
+  /** Write-time blank-text classification; absent/null for legacy rows. */
+  hasVisibleText?: boolean | null;
 };
 
 // The empty check is load-bearing, not a type duplicate: an empty scope
@@ -419,10 +421,21 @@ async function migrateSchema(db: KVDatabase): Promise<void> {
   // rejection is tagged below, and the open classifies the tagged cause.
   try {
     await migrate(db, migrations);
-    // Migration 0008 adds the guarded draft-only blank-candidate index under a
-    // new name so its SQL stays additive; drop the legacy index from 0007 here
-    // so upgraded installs stop paying its JSON validation cost on every write.
+    // Add the write-time visibility flag in place so generated migrations stay
+    // index-only, then add the guarded draft-only blank-candidate index under a
+    // new name and drop the superseded indexes so upgraded installs stop paying
+    // their JSON validation cost on every write.
+    const visibilityColumn = db.get<{ name: string } | undefined>(
+      sql`SELECT name FROM pragma_table_info('kv') WHERE name = 'has_visible_text'`
+    );
+    if (!visibilityColumn) {
+      db.run(sql`ALTER TABLE \`kv\` ADD \`has_visible_text\` integer`);
+    }
+    db.run(
+      sql`CREATE INDEX IF NOT EXISTS \`kv_scope_draft_blank_candidate_updated_at_v2\` ON \`kv\` (\`scope\`,\`updated_at\`,\`k\`) WHERE (CASE WHEN \`scope\` GLOB 'draft:*' THEN (CASE WHEN \`has_visible_text\` IS NULL THEN (CASE WHEN json_valid(\`v\`) THEN json_type(\`v\`) = 'text' AND json_extract(\`v\`, '$') NOT GLOB '*[!-~]*' ELSE 0 END) ELSE \`has_visible_text\` = 0 END) ELSE 0 END)`
+    );
     db.run(sql`DROP INDEX IF EXISTS \`kv_scope_blank_candidate_updated_at\``);
+    db.run(sql`DROP INDEX IF EXISTS \`kv_scope_draft_blank_candidate_updated_at\``);
   } catch (error) {
     // Tag every rejection, including a non-Error throw: the open must route
     // each one through the migration branch, never into the destructive reset.
@@ -862,17 +875,35 @@ export async function getItems(
   return found;
 }
 
-type KvWrite = { readonly value: string; readonly signal?: AbortSignal };
+export type KvWriteOptions = {
+  /** Write-time blank-text classification; omitted/null marks the row legacy. */
+  readonly hasVisibleText?: boolean | null;
+};
+
+type KvWrite = {
+  readonly value: string;
+  readonly signal?: AbortSignal;
+  readonly hasVisibleText?: boolean | null;
+};
 
 /** Writes or overwrites one value, recording `Date.now()`. */
-export async function setItem(scope: string, k: string, value: string): Promise<void> {
-  await setItemWithSignal(scope, k, { value });
+// eslint-disable-next-line max-params -- optional visibility metadata extends the existing public setItem signature
+export async function setItem(
+  scope: string,
+  k: string,
+  value: string,
+  options?: KvWriteOptions
+): Promise<void> {
+  await setItemWithSignal(scope, k, {
+    value,
+    hasVisibleText: options?.hasVisibleText ?? null,
+  });
 }
 
 export async function setItemWithSignal(
   scope: string,
   k: string,
-  { value: v, signal }: KvWrite
+  { value: v, signal, hasVisibleText = null }: KvWrite
 ): Promise<void> {
   validateItemKey(scope, k);
   validateValue(v);
@@ -881,19 +912,26 @@ export async function setItemWithSignal(
     throw new Error('The storage operation was cancelled');
   }
   const updatedAt = Date.now();
+  let hasVisibleTextFlag: number | null = null;
+  if (hasVisibleText !== null) {
+    hasVisibleTextFlag = hasVisibleText ? 1 : 0;
+  }
   db.insert(kv)
-    .values({ scope, k, v, updatedAt })
-    .onConflictDoUpdate({ target: [kv.scope, kv.k], set: { v, updatedAt } })
+    .values({ scope, k, v, updatedAt, hasVisibleText: hasVisibleTextFlag })
+    .onConflictDoUpdate({
+      target: [kv.scope, kv.k],
+      set: { v, updatedAt, hasVisibleText: hasVisibleTextFlag },
+    })
     .run();
 }
 
 type KvBatchItem = { readonly k: string; readonly value: string };
 
-// Each row binds four parameters (scope, k, v, updated_at). Chunking at 200
-// rows keeps a statement at 800 parameters, safely below SQLite's historical
-// 999 parameter limit while still writing a full translation batch in one
-// statement.
-const SET_ITEMS_CHUNK_SIZE = 200;
+// Each row binds five parameters (scope, k, v, updated_at, has_visible_text;
+// Drizzle renders the null flag as a bound parameter). Chunking at 199 rows
+// keeps a statement at 995 parameters, safely below SQLite's historical 999
+// parameter limit while still writing a 200-row cache batch in two statements.
+const SET_ITEMS_CHUNK_SIZE = 199;
 // Each delete chunk binds one scope parameter plus one key per entry.
 const REMOVE_ITEMS_CHUNK_SIZE = 500;
 
@@ -916,13 +954,23 @@ export async function setItems(scope: string, items: readonly KvBatchItem[]): Pr
   }
   const db = await openDatabase();
   const updatedAt = Date.now();
-  const rows = [...deduped].map(([k, v]) => ({ scope, k, v, updatedAt }));
+  const rows = [...deduped].map(([k, v]) => ({
+    scope,
+    k,
+    v,
+    updatedAt,
+    hasVisibleText: null,
+  }));
   for (let start = 0; start < rows.length; start += SET_ITEMS_CHUNK_SIZE) {
     db.insert(kv)
       .values(rows.slice(start, start + SET_ITEMS_CHUNK_SIZE))
       .onConflictDoUpdate({
         target: [kv.scope, kv.k],
-        set: { v: sql`excluded.v`, updatedAt: sql`excluded.updated_at` },
+        set: {
+          v: sql`excluded.v`,
+          updatedAt: sql`excluded.updated_at`,
+          hasVisibleText: sql`NULL`,
+        },
       })
       .run();
   }
@@ -1264,16 +1312,15 @@ export async function listEntries(scope: string): Promise<KVPair[]> {
 }
 
 /**
- * The partial-index predicate for string drafts with no visible ASCII text.
- * It is a sound superset of the draft layer's blank-text check: every JSON
- * string that holds no visible text also holds no printable ASCII character,
- * while structured objects/arrays, corrupt JSON, and ordinary text drafts are
- * excluded so eviction never reads or decrypts them. Only `draft:*` scopes can
- * hold draft candidates, so the outer case-sensitive guard skips JSON parsing
- * on every other scope's writes while still matching the partial index.
+ * The partial-index predicate for string drafts with no visible text. A row
+ * written with metadata short-circuits on `has_visible_text` (`0` = candidate,
+ * `1` = excluded); only legacy rows with `has_visible_text IS NULL` fall back
+ * to the ASCII-only JSON predicate. Only `draft:*` scopes can hold draft
+ * candidates, so the outer case-sensitive guard skips the check on every other
+ * scope's writes while still matching the partial index.
  */
 function blankStringCandidatePredicate() {
-  return sql`(CASE WHEN ${kv.scope} GLOB 'draft:*' THEN (CASE WHEN json_valid(${kv.v}) THEN json_type(${kv.v}) = 'text' AND json_extract(${kv.v}, '$') NOT GLOB '*[!-~]*' ELSE 0 END) ELSE 0 END)`;
+  return sql`(CASE WHEN ${kv.scope} GLOB 'draft:*' THEN (CASE WHEN ${kv.hasVisibleText} IS NULL THEN (CASE WHEN json_valid(${kv.v}) THEN json_type(${kv.v}) = 'text' AND json_extract(${kv.v}, '$') NOT GLOB '*[!-~]*' ELSE 0 END) ELSE ${kv.hasVisibleText} = 0 END) ELSE 0 END)`;
 }
 
 /**
@@ -1297,13 +1344,25 @@ export async function listBlankStringCandidates(
   const cursor = after
     ? sql`AND (${kv.updatedAt}, ${kv.k}) > (${after.updatedAt}, ${after.k})`
     : sql``;
-  return db
-    .select({ k: kv.k, v: kv.v, updatedAt: kv.updatedAt })
+  const rows = db
+    .select({
+      k: kv.k,
+      // Known-blank rows carry no payload worth transferring across the bridge.
+      v: sql<string>`CASE WHEN ${kv.hasVisibleText} = 0 THEN '' ELSE ${kv.v} END`,
+      updatedAt: kv.updatedAt,
+      hasVisibleText: kv.hasVisibleText,
+    })
     .from(kv)
     .where(sql`${kv.scope} = ${scope} AND ${predicate} ${cursor}`)
     .orderBy(asc(kv.updatedAt), asc(kv.k))
     .limit(limit)
     .all();
+  return rows.map(row => ({
+    k: row.k,
+    v: row.v,
+    updatedAt: row.updatedAt,
+    hasVisibleText: row.hasVisibleText === null ? null : row.hasVisibleText !== 0,
+  }));
 }
 
 /** Reads one scope's values oldest-first in one statement, for cache hydration. */

@@ -212,7 +212,6 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
       theme.applyTo(emulator)
       themedEmulator = emulator
     }
-    emulator.setCursorStyle()
     terminal.invalidate()
 
     if (emulator.mColumns != appliedColumns || emulator.mRows != appliedRows) {

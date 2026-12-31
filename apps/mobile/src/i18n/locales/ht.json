@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Modèl gratis disponib",
       "eligibilityLimitedDescription": "Balans ou se {{balance}}. Cloud Agent bezwen omwen {{minimum}} pou itilize tout modèl yo; modèl gratis ak modèl BYOK (pote kle pa ou) rete disponib.",
       "limitedAccessModelBlocked": "Modèl ou chwazi a bezwen kredi. Chwazi yon modèl gratis oswa yon modèl BYOK pou kòmanse.",
-      "limitedAccessPinnedModelBlocked": "Ajan sa a itilize yon modèl peye. Chwazi yon modèl gratis oswa yon modèl BYOK, oswa yon lòt ajan pou kòmanse."
+      "limitedAccessPinnedModelBlocked": "Ajan sa a itilize yon modèl peye. Chwazi yon modèl gratis oswa yon modèl BYOK, oswa yon lòt ajan pou kòmanse.",
+      "githubIdentityHintBody": "Anrejistre kòm tèt ou olye de bot Kilo a.",
+      "githubIdentityHintConnect": "Konfigire idantite",
+      "githubIdentityHintDismiss": "Fèmen endikasyon idantite a"
     },
     "environment": {
       "loadingEnvironments": "Ap chaje anviwònman yo",

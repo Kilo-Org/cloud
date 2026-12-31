@@ -3666,18 +3666,21 @@ describe('listCodeReviews narrows the list DTO', () => {
     await db.delete(kilocode_users).where(eq(kilocode_users.id, testUser.id));
   });
 
-  async function createReviewWithHeavyFields() {
+  async function createReviewWithHeavyFields(
+    identity: { prNumber?: number; headSha?: string } = {}
+  ) {
+    const prNumber = identity.prNumber ?? 61;
     const reviewId = await createCodeReview({
       owner: { type: 'user', id: testUser.id, userId: testUser.id },
       platformIntegrationId: integrationId,
       repoFullName: `${REPO}-narrow-list`,
-      prNumber: 61,
-      prUrl: `https://github.com/${REPO}-narrow-list/pull/61`,
+      prNumber,
+      prUrl: `https://github.com/${REPO}-narrow-list/pull/${prNumber}`,
       prTitle: 'narrow list DTO',
       prAuthor: 'octocat',
       baseRef: 'main',
       headRef: 'feature/narrow-list',
-      headSha: sha('narrow-list-head-sha'),
+      headSha: identity.headSha ?? sha('narrow-list-head-sha'),
       platform: 'github',
     });
     createdReviewIds.push(reviewId);
@@ -3763,16 +3766,17 @@ describe('listCodeReviews narrows the list DTO', () => {
   });
 
   it('omits heavy fields from existing-review lookups and returns them as null', async () => {
-    const reviewId = await createReviewWithHeavyFields();
+    const headSha = sha('narrow-list-existing-lookup-head-sha');
+    const reviewId = await createReviewWithHeavyFields({ prNumber: 62, headSha });
 
     const review = await findExistingReview(
       {
         owner: { type: 'user', id: testUser.id, userId: testUser.id },
         platform: 'github',
         repoFullName: `${REPO}-narrow-list`,
-        prNumber: 61,
+        prNumber: 62,
       },
-      sha('narrow-list-head-sha')
+      headSha
     );
 
     expect(review?.id).toBe(reviewId);

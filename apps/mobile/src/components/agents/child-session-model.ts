@@ -4,13 +4,10 @@ import { type Part, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { getStepFinishRoutedModel } from '@kilocode/cloud-agent-sdk/part-utils';
 
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
+import { buildCatalogIndex, findIndexedModelOption, findMatchingModelOption } from '@/lib/model-id';
 
 import { type ResolvedModel, resolveMessageInfoModel } from './message-model-label';
-import {
-  findMatchingOption,
-  KILO_PROVIDER_ID,
-  modelDisplayNameFromMatch,
-} from './session-model-display';
+import { modelDisplayNameFromMatch } from './session-model-display';
 
 const DEFAULT_TTL_MS = 30_000;
 const DEFAULT_MAX_ENTRIES = 512;
@@ -71,11 +68,10 @@ type MessageSummary = {
   lastRoutedPartIndex: number;
   expiresAt: number;
 };
-type CatalogMatch = { option: SessionModelOption; index: number };
 type CatalogState = {
   options: readonly SessionModelOption[];
   length: number;
-  index: Map<string, CatalogMatch> | null;
+  index: ReturnType<typeof buildCatalogIndex> | null;
   expiresAt: number;
 };
 type TranscriptState = {
@@ -100,12 +96,6 @@ type WriteEntryInput<K, V extends { expiresAt: number }> = {
   maxEntries: number;
 };
 type PartRange = { start: number; end: number };
-type AddCatalogOptionInput = {
-  index: Map<string, CatalogMatch>;
-  option: SessionModelOption;
-  optionIndex: number;
-  maxCatalogEntries: number;
-};
 type RoutedScan = { lastRouted: ResolvedModel | null; lastRoutedPartIndex: number };
 type AlignedIndexInput = {
   previousIndex: number;
@@ -191,14 +181,6 @@ function messageKey(message: StoredMessage): string {
   return `${message.info.sessionID}\u0000${message.info.id}`;
 }
 
-function catalogRefKey(providerID: string, modelID: string): string {
-  return `r:${providerID}\u0000${modelID}`;
-}
-
-function catalogGatewayKey(modelID: string): string {
-  return `g:${modelID}`;
-}
-
 function mapAlignedIndex({
   previousIndex,
   previousLength,
@@ -213,52 +195,6 @@ function mapAlignedIndex({
     return nextLength - alignment.suffix + (previousIndex - previousSuffixStart);
   }
   return -1;
-}
-
-function catalogKeys(option: SessionModelOption): string[] {
-  const keys: string[] = [];
-  const modelRef = option.modelRef;
-  if (modelRef) {
-    keys.push(catalogRefKey(modelRef.providerID, modelRef.modelID));
-  }
-  if (option.showGatewayMetadata) {
-    keys.push(catalogGatewayKey(option.id));
-  }
-  return keys;
-}
-
-function addCatalogOption({
-  index,
-  option,
-  optionIndex,
-  maxCatalogEntries,
-}: AddCatalogOptionInput): boolean {
-  for (const key of catalogKeys(option)) {
-    if (!index.has(key)) {
-      if (index.size >= maxCatalogEntries) {
-        return false;
-      }
-      index.set(key, { option, index: optionIndex });
-    }
-  }
-  return true;
-}
-
-function buildCatalogIndex(
-  options: readonly SessionModelOption[],
-  maxCatalogEntries: number
-): Map<string, CatalogMatch> | null {
-  if (options.length > maxCatalogEntries) {
-    return null;
-  }
-  const index = new Map<string, CatalogMatch>();
-  for (let optionIndex = 0; optionIndex < options.length; optionIndex += 1) {
-    const option = options[optionIndex];
-    if (option && !addCatalogOption({ index, option, optionIndex, maxCatalogEntries })) {
-      return null;
-    }
-  }
-  return index;
 }
 
 export function createChildSessionModelResolver(
@@ -350,18 +286,9 @@ export function createChildSessionModelResolver(
     state: CatalogState
   ): SessionModelOption | undefined {
     if (state.index === null) {
-      return findMatchingOption(providerID, modelID, state.options);
+      return findMatchingModelOption(providerID, modelID, state.options);
     }
-    const referenceMatch = state.index.get(catalogRefKey(providerID, modelID));
-    const gatewayMatch =
-      providerID === KILO_PROVIDER_ID ? state.index.get(catalogGatewayKey(modelID)) : undefined;
-    if (!referenceMatch) {
-      return gatewayMatch?.option;
-    }
-    if (!gatewayMatch) {
-      return referenceMatch.option;
-    }
-    return referenceMatch.index <= gatewayMatch.index ? referenceMatch.option : gatewayMatch.option;
+    return findIndexedModelOption(state.index, providerID, modelID);
   }
 
   function labelFor(model: ResolvedModel, state: CatalogState): string {

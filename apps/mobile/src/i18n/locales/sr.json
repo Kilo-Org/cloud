@@ -2549,7 +2549,10 @@
       "eligibilityLimitedTitle": "Besplatni modeli su dostupni",
       "eligibilityLimitedDescription": "Tvoje stanje je {{balance}}. Cloud Agent zahteva minimum od {{minimum}} da bi koristio sve modele; besplatni i BYOK modeli ostaju dostupni.",
       "limitedAccessModelBlocked": "Izabrani model zahteva kredite. Izaberi besplatan ili BYOK model da započneš.",
-      "limitedAccessPinnedModelBlocked": "Ovaj agent koristi plaćeni model. Izaberi besplatan ili BYOK model ili drugog agenta da započneš."
+      "limitedAccessPinnedModelBlocked": "Ovaj agent koristi plaćeni model. Izaberi besplatan ili BYOK model ili drugog agenta da započneš.",
+      "githubIdentityHintBody": "Komituj u svoje ime umesto Kilo bota.",
+      "githubIdentityHintConnect": "Podesi identitet",
+      "githubIdentityHintDismiss": "Odbaci nagoveštaj identiteta"
     },
     "environment": {
       "loadingEnvironments": "Učitavanje okruženja",

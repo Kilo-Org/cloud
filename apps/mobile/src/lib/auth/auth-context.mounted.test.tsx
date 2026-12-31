@@ -19,6 +19,7 @@ import {
   setPendingDeepLink,
 } from '@/lib/deep-link-launch';
 import { chainSave } from '@/lib/hooks/save-chain';
+import { clearGitHubIdentityHintDismissed } from '@/lib/hooks/use-github-identity-hint-dismissed';
 import { clearToolSummaryTranslationsForSignOut } from '@/lib/persist/tool-summary-translation-cache';
 import { discardPostHog } from '@/lib/analytics/posthog';
 import { clearPendingConsentOutcome } from '@/lib/consent';
@@ -185,6 +186,9 @@ vi.mock('@/lib/hooks/use-live-activity-preference', () => ({
 }));
 vi.mock('@/lib/hooks/use-tracking-permission-prompt', () => ({
   clearTrackingPromptDismissed: vi.fn(),
+}));
+vi.mock('@/lib/hooks/use-github-identity-hint-dismissed', () => ({
+  clearGitHubIdentityHintDismissed: vi.fn(),
 }));
 vi.mock('@/lib/hooks/use-pr-review-footer-preference', () => ({
   clearPrReviewFooterPreference: vi.fn(),
@@ -608,6 +612,7 @@ describe('AuthProvider organization-selection cleanup', () => {
     expect(getActiveAccountUserId()).toBeNull();
     expect(hoisted.clearGatewayTranscriptionPreference).toHaveBeenCalledTimes(1);
     expect(hoisted.clearVoiceNetworkConsentCache).toHaveBeenCalledTimes(1);
+    expect(clearGitHubIdentityHintDismissed).toHaveBeenCalledTimes(1);
   });
 
   it('starts SSH session teardown before awaiting optional analytics flush on sign-out', async () => {

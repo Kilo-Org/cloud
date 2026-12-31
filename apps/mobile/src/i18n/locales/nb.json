@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Gratis modeller tilgjengelig",
       "eligibilityLimitedDescription": "Saldoen din er {{balance}}. Cloud Agent trenger minst {{minimum}} for å bruke alle modeller; gratis- og BYOK-modeller forblir tilgjengelige.",
       "limitedAccessModelBlocked": "Den valgte modellen krever kreditter. Velg en gratis- eller BYOK-modell for å starte.",
-      "limitedAccessPinnedModelBlocked": "Denne agenten bruker en betalt modell. Velg en gratis- eller BYOK-modell eller en annen agent for å starte."
+      "limitedAccessPinnedModelBlocked": "Denne agenten bruker en betalt modell. Velg en gratis- eller BYOK-modell eller en annen agent for å starte.",
+      "githubIdentityHintBody": "Lagre endringer som deg selv i stedet for Kilo-boten.",
+      "githubIdentityHintConnect": "Sett opp identitet",
+      "githubIdentityHintDismiss": "Avvis identitetstipset"
     },
     "environment": {
       "loadingEnvironments": "Laster inn miljøer",

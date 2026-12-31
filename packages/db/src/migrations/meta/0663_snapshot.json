@@ -9054,34 +9054,6 @@
           "method": "btree",
           "with": {}
         },
-        "idx_cloud_agent_code_reviews_org_created_at_id": {
-          "name": "idx_cloud_agent_code_reviews_org_created_at_id",
-          "columns": [
-            {
-              "expression": "owned_by_organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"cloud_agent_code_reviews\".\"owned_by_organization_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "idx_cloud_agent_code_reviews_org_platform_status": {
           "name": "idx_cloud_agent_code_reviews_org_platform_status",
           "columns": [
@@ -9124,34 +9096,6 @@
               "isExpression": false,
               "asc": false,
               "nulls": "first"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"cloud_agent_code_reviews\".\"owned_by_user_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_cloud_agent_code_reviews_user_created_at_id": {
-          "name": "idx_cloud_agent_code_reviews_user_created_at_id",
-          "columns": [
-            {
-              "expression": "owned_by_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
             }
           ],
           "isUnique": false,
@@ -20991,6 +20935,28 @@
           ],
           "isUnique": false,
           "where": "\"impact_advocate_registration_attempts\".\"delivery_state\" IN ('queued', 'sending', 'failed')",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_impact_advocate_registration_attempts_retention_updated_id": {
+          "name": "IDX_impact_advocate_registration_attempts_retention_updated_id",
+          "columns": [
+            {
+              "expression": "updated_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"impact_advocate_registration_attempts\".\"delivery_state\" IN ('succeeded', 'failed')",
           "concurrently": true,
           "method": "btree",
           "with": {}

@@ -1246,7 +1246,10 @@ async function settleOperationInTransaction(
  * Outbox rows are inserted in the same statement for rows that were actually
  * settled with `ON CONFLICT (event_uuid) DO NOTHING`, preserving the
  * settle-plus-outbox atomicity of `settleOperation`. Inputs that require a
- * locked single-row path fall back to `settleOperation` sequentially.
+ * locked single-row path, or rows already locked and non-terminal that are
+ * rejected by the conservative canonical-result guards, fall back to
+ * `settleOperation` sequentially for the whole batch before any row is
+ * written, preserving single-row eligibility, validation, and error order.
  */
 export async function settleOperationsBatch(
   database: LedgerDatabase,
@@ -1284,7 +1287,6 @@ export async function settleOperationsBatch(
 
     let outbox: PreparedOutboxInsert | null = null;
     if (input.outboxEvent) {
-      validateOutboxEvent(input.outboxEvent);
       outbox = await prepareFastOutboxInsert(input.rowId, input.outboxEvent);
       if (!outbox) {
         needsFallback = true;
@@ -1371,12 +1373,26 @@ export async function settleOperationsBatch(
       )
     ),
     locked AS MATERIALIZED (
-      SELECT ol.id
+      SELECT ol.id, ol.status, ol.canonical_result
       FROM operation_ledgers AS ol
       JOIN batch_input AS input ON input.row_id = ol.id
       WHERE ol.domain <> 'sandbox_v1'
       ORDER BY ol.id
       FOR UPDATE OF ol
+    ),
+    needs_fallback AS MATERIALIZED (
+      SELECT EXISTS (
+        SELECT 1
+        FROM locked
+        JOIN batch_input AS input ON input.row_id = locked.id
+        WHERE locked.status IN (${nonTerminalStatusListSql()})
+          AND (
+            (locked.canonical_result IS NOT NULL
+              AND jsonb_typeof(locked.canonical_result) <> 'object')
+            OR octet_length(coalesce(locked.canonical_result, '{}'::jsonb)::text)
+              + input.patch_bytes > ${MAX_CANONICAL_RESULT_BYTES}::integer
+          )
+      ) AS needed
     ),
     updated AS (
       UPDATE operation_ledgers AS ol
@@ -1393,6 +1409,7 @@ export async function settleOperationsBatch(
         AND (ol.canonical_result IS NULL OR jsonb_typeof(ol.canonical_result) = 'object')
         AND octet_length(coalesce(ol.canonical_result, '{}'::jsonb)::text) + input.patch_bytes
           <= ${MAX_CANONICAL_RESULT_BYTES}::integer
+        AND NOT (SELECT needed FROM needs_fallback)
       RETURNING
         ol.id,
         ol.operation_key,
@@ -1411,9 +1428,61 @@ export async function settleOperationsBatch(
         ol.lease_expires_at,
         ol.expires_at
     )${outboxCte}
-    SELECT * FROM updated
+    SELECT
+      true AS batch_updated,
+      updated.id,
+      updated.operation_key,
+      updated.domain,
+      updated.intent,
+      updated.kilo_user_id,
+      updated.organization_id,
+      updated.resource_key,
+      updated.provider_ref,
+      updated.taxonomy,
+      updated.status,
+      updated.outcome_code,
+      updated.canonical_result,
+      updated.admitted_at,
+      updated.settled_at,
+      updated.lease_expires_at,
+      updated.expires_at,
+      (SELECT needed FROM needs_fallback) AS batch_fallback_needed
+    FROM updated
+    UNION ALL
+    SELECT
+      false AS batch_updated,
+      NULL::uuid,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      NULL::text,
+      NULL::jsonb,
+      NULL::timestamptz,
+      NULL::timestamptz,
+      NULL::timestamptz,
+      NULL::timestamptz,
+      (SELECT needed FROM needs_fallback)
+    WHERE NOT EXISTS (SELECT 1 FROM updated)
+      AND (SELECT needed FROM needs_fallback)
   `);
-  return result.rows.map(row => mapSqlOperationLedgerRow(row));
+  const needsLockedFallback = result.rows.some(row => row.batch_fallback_needed === true);
+  if (needsLockedFallback) {
+    const rows: OperationLedgerRow[] = [];
+    for (const input of inputs) {
+      const settled = await settleOperation(database, input);
+      if (settled.settled) rows.push(settled.row);
+    }
+    return rows;
+  }
+  return result.rows
+    .filter(row => row.batch_updated === true)
+    .map(row => mapSqlOperationLedgerRow(row));
 }
 
 /**

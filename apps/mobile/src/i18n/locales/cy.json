@@ -2708,7 +2708,10 @@
       "eligibilityLimitedTitle": "Modelau am ddim ar gael",
       "eligibilityLimitedDescription": "Eich balans yw {{balance}}. Mae angen o leiaf {{minimum}} ar Cloud Agent i ddefnyddio'r holl fodelau; bydd modelau am ddim a modelau dod â'ch allwedd eich hun yn parhau ar gael.",
       "limitedAccessModelBlocked": "Mae angen credydau ar y model a ddewiswyd. Dewiswch fodel am ddim neu fodel BYOK i ddechrau.",
-      "limitedAccessPinnedModelBlocked": "Mae'r asiant hwn yn defnyddio model taledig. Dewiswch fodel am ddim neu fodel BYOK neu asiant arall i ddechrau."
+      "limitedAccessPinnedModelBlocked": "Mae'r asiant hwn yn defnyddio model taledig. Dewiswch fodel am ddim neu fodel BYOK neu asiant arall i ddechrau.",
+      "githubIdentityHintBody": "Cyflwynwch fel chi eich hun yn lle bot Kilo.",
+      "githubIdentityHintConnect": "Sefydlu hunaniaeth",
+      "githubIdentityHintDismiss": "Diystyru'r awgrym hunaniaeth"
     },
     "environment": {
       "loadingEnvironments": "Wrthi'n llwytho amgylcheddau",

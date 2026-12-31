@@ -111,4 +111,20 @@ describe('parseMarkdownHtml', () => {
       ]);
     }
   });
+
+  it('parses frame as a void element so following siblings stay outside it', () => {
+    const nodes = parseMarkdownHtml('<frame><b>x</b>', []);
+    expect(nodes).toHaveLength(2);
+    const frame = nodes[0];
+    expect(frame?.kind).toBe('element');
+    if (frame?.kind === 'element') {
+      expect(frame.name).toBe('frame');
+      expect(frame.children).toEqual([]);
+    }
+    const bold = nodes[1];
+    expect(bold?.kind).toBe('element');
+    if (bold?.kind === 'element') {
+      expect(bold.name).toBe('b');
+    }
+  });
 });

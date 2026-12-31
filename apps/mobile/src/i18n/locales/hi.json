@@ -1934,7 +1934,10 @@
       "eligibilityLimitedTitle": "मुफ़्त मॉडल उपलब्ध हैं",
       "eligibilityLimitedDescription": "आपका बैलेंस {{balance}} है। सभी मॉडल उपयोग करने के लिए Cloud Agent को कम से कम {{minimum}} चाहिए; मुफ़्त और BYOK मॉडल उपलब्ध रहते हैं।",
       "limitedAccessModelBlocked": "चुने गए मॉडल के लिए क्रेडिट चाहिए। शुरू करने के लिए मुफ़्त या BYOK मॉडल चुनें।",
-      "limitedAccessPinnedModelBlocked": "यह एजेंट एक सशुल्क मॉडल का उपयोग करता है। शुरू करने के लिए मुफ़्त या BYOK मॉडल या दूसरा एजेंट चुनें।"
+      "limitedAccessPinnedModelBlocked": "यह एजेंट एक सशुल्क मॉडल का उपयोग करता है। शुरू करने के लिए मुफ़्त या BYOK मॉडल या दूसरा एजेंट चुनें।",
+      "githubIdentityHintBody": "Kilo बॉट के बजाय खुद के रूप में कमिट करें।",
+      "githubIdentityHintConnect": "पहचान सेट करें",
+      "githubIdentityHintDismiss": "पहचान संकेत हटाएँ"
     },
     "environment": {
       "loadingEnvironments": "एनवायरनमेंट लोड हो रहे हैं",

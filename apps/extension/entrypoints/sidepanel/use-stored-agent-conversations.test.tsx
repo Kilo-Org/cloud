@@ -1270,15 +1270,12 @@ describe('useStoredAgentConversations persistence', () => {
     });
     mockGetItem.mockClear();
     mockGetItems.mockClear();
-    const storageWithOptionalBatch = storageMocks as {
-      getItems?: typeof storageMocks.getItems;
-    };
     const originalGetItems = storageMocks.getItems;
 
     const conversationById = (id: string) =>
       hook?.[0].conversations.find(conversation => conversation.id === id);
     vi.useFakeTimers({ toFake: ['clearTimeout', 'setTimeout'] });
-    delete storageWithOptionalBatch.getItems;
+    Reflect.deleteProperty(storageMocks, 'getItems');
     try {
       await act(async () => {
         hook![1](current =>
@@ -1336,7 +1333,7 @@ describe('useStoredAgentConversations persistence', () => {
       });
       expect(mockGetItems).not.toHaveBeenCalled();
     } finally {
-      storageWithOptionalBatch.getItems = originalGetItems;
+      storageMocks.getItems = originalGetItems;
       vi.useRealTimers();
     }
   });

@@ -33,6 +33,8 @@ const storedLoginDraftSchema = z.discriminatedUnion('state', [
 
 type StoredLoginDraft = z.infer<typeof storedLoginDraftSchema>;
 
+type LoginDraftSnapshot = { email: string; ssoRecovery: SsoRecoveryDraft | null };
+
 /** One sign-in attempt: what the form holds, or the retirement the sign-in left behind. */
 type LoginDraftPhase =
   | {
@@ -119,12 +121,12 @@ export function beginLoginEmail(email: string): void {
   };
 }
 
-/** Seed the address a restore handed the form. A passive write, so it never reopens a retired attempt. */
-export function holdLoginEmail(email: string): void {
+/** Read the live attempt draft, or empty values when the attempt is retired. */
+export function readLoginDraft(): LoginDraftSnapshot {
   if (phase.kind === 'retired') {
-    return;
+    return { email: '', ssoRecovery: null };
   }
-  phase = { kind: 'attempt', email, ssoRecovery: phase.ssoRecovery };
+  return { email: phase.email, ssoRecovery: phase.ssoRecovery };
 }
 
 /**
@@ -139,7 +141,7 @@ export function holdSsoRecovery(recovery: SsoRecoveryDraft | null): void {
     writeOpen = true;
     phase = {
       kind: 'attempt',
-      email: phase.kind === 'attempt' ? phase.email : recovery.email,
+      email: phase.kind === 'attempt' && phase.email.length > 0 ? phase.email : recovery.email,
       ssoRecovery: recovery,
     };
     return;
@@ -196,10 +198,7 @@ async function deleteLegacyDrafts(): Promise<void> {
  * a language change causes, must not drop what the person already typed. A
  * retired attempt restores nothing, whatever the record says.
  */
-export async function restoreLoginDrafts(): Promise<{
-  email: string;
-  ssoRecovery: SsoRecoveryDraft | null;
-}> {
+export async function restoreLoginDrafts(): Promise<LoginDraftSnapshot> {
   await deleteLegacyDrafts();
   if (phase.kind === 'retired') {
     /* The screen about to draw is signed out, which is the last safe point for

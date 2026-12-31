@@ -40,8 +40,8 @@ vi.mock('@/lib/auth/use-native-auth', () => ({
 vi.mock('@/lib/auth/passkey-client', () => ({ passkeysSupported: () => true }));
 vi.mock('@/lib/login-draft', () => ({
   beginLoginEmail: vi.fn(),
-  holdLoginEmail: vi.fn(),
   holdSsoRecovery: vi.fn(),
+  readLoginDraft: vi.fn(() => ({ email: '', ssoRecovery: null })),
 }));
 vi.mock('expo-apple-authentication', () => ({
   isAvailableAsync: vi.fn().mockResolvedValue(false),

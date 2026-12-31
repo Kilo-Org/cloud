@@ -809,7 +809,7 @@ describe('artifacts File Provider target plugin contract', () => {
     }
     expect(addSourceFile).toHaveBeenCalledOnce();
     expect(addSourceFile).toHaveBeenCalledWith(
-      'ArtifactsFileProvider/ArtifactLockTerms.swift',
+      'ArtifactLockTerms.swift',
       { target: 'target-uuid' },
       'group-uuid'
     );

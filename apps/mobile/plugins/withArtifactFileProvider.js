@@ -160,11 +160,9 @@ function withFileProviderTarget(config) {
       // requiring a clean prebuild.
       for (const fileName of sourceFileNames().filter(name => name.endsWith('.swift'))) {
         if (!projectHasSourceFile(xcodeProject, fileName)) {
-          xcodeProject.addSourceFile(
-            `${TARGET_NAME}/${fileName}`,
-            { target: targetUuid },
-            groupKey
-          );
+          // The group already carries the target directory as its path, so
+          // the reference path is the basename, as in the creation path.
+          xcodeProject.addSourceFile(fileName, { target: targetUuid }, groupKey);
         }
       }
       return projectConfig;

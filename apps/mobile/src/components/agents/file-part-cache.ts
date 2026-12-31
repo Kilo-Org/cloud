@@ -30,7 +30,7 @@ const FILE_PART_CACHE_TTL_MS = 30 * 60 * 1000;
 /** Renewal window before a presigned URL's expiry. The renewal deadline index
  *  stores expiry timestamps, so a retry deadline is shifted by this window to
  *  make the entry eligible exactly when its backoff expires. */
-export const FILE_PART_RENEW_THRESHOLD_MS = 120_000;
+const FILE_PART_RENEW_THRESHOLD_MS = 120_000;
 
 /** A captured FilePart URL. `data:` URLs are written to disk and stored as a
  *  small `file://` URI; `http(s)` URLs are stored as-is. No bytes are
@@ -82,10 +82,6 @@ const subscriptions = createPartSubscriptions();
 /** Part ids whose `data:` body is still being written; keeps first write wins
  *  while the bytes land instead of publishing an entry with no file behind it. */
 const pendingPartIds = new Set<string>();
-/** Part ids with at least one mounted `useFilePartCache` subscriber. Such
- *  entries stay hot: eviction refreshes their recency instead of dropping an
- *  attachment a component is still rendering. */
-const activeSubscriberCounts = new Map<string, number>();
 /** Bumped by every reset; a write that started before a reset never publishes
  *  its entry into the next account's map. */
 let cacheGeneration = 0;
@@ -102,8 +98,19 @@ function isPending(partId: string, record: CachedFilePart): boolean {
   return !isSettled(record) || pendingPartIds.has(partId);
 }
 
-function hasActiveSubscribers(partId: string): boolean {
-  return (activeSubscriberCounts.get(partId) ?? 0) > 0;
+function isRenewableEntry(entry: FilePartCacheEntry): boolean {
+  return entry.attachmentRef !== undefined && entry.url !== undefined;
+}
+
+export function getFilePartRenewDueInMs(deadlineMs: number, now: number): number {
+  if (!Number.isFinite(deadlineMs)) {
+    return 0;
+  }
+  return Math.max(0, deadlineMs - now - FILE_PART_RENEW_THRESHOLD_MS);
+}
+
+export function isFilePartRenewDue(entry: FilePartCacheEntry, now: number): boolean {
+  return isRenewableEntry(entry) && renewableDeadline(entry) <= now + FILE_PART_RENEW_THRESHOLD_MS;
 }
 
 function deleteDiskFile(file: File | undefined): void {
@@ -156,7 +163,7 @@ function pruneExpired(now = Date.now()): void {
     }
     // Pending writes are protected from eviction; subscribed entries are still
     // on screen, so refresh their recency instead of evicting them.
-    if (hasActiveSubscribers(partId)) {
+    if (subscriptions.hasSubscribers(partId)) {
       hotPartIds.push(partId);
     } else if (!isPending(partId, record)) {
       evictRecord(partId, record);
@@ -183,7 +190,7 @@ function enforceCapacity(now = Date.now(), protectedPartId?: string): void {
     if (!overEntries && !overBytes) {
       break;
     }
-    if (hasActiveSubscribers(partId)) {
+    if (subscriptions.hasSubscribers(partId)) {
       hotPartIds.push(partId);
     } else if (
       !isPending(partId, record) &&
@@ -477,11 +484,7 @@ function renewableDeadline(entry: FilePartCacheEntry): number {
 }
 
 function syncRenewableDeadline(partId: string, entry: FilePartCacheEntry): void {
-  if (
-    entry.attachmentRef !== undefined &&
-    entry.url !== undefined &&
-    hasActiveSubscribers(partId)
-  ) {
+  if (isRenewableEntry(entry) && subscriptions.hasSubscribers(partId)) {
     renewableDeadlines.set(partId, renewableDeadline(entry));
   } else {
     renewableDeadlines.delete(partId);
@@ -610,7 +613,12 @@ export function markFilePartRenewFailed(
 
 /** True while this part has at least one mounted cache subscriber. */
 export function hasActiveFilePartSubscribers(partId: string): boolean {
-  return hasActiveSubscribers(partId);
+  return subscriptions.hasSubscribers(partId);
+}
+
+/** True while any part has at least one mounted cache subscriber. */
+export function hasAnyActiveFilePartSubscribers(): boolean {
+  return subscriptions.hasAnySubscribers();
 }
 
 /** Synchronous lookup used by tests. */
@@ -662,6 +670,16 @@ export function listDueFilePartCacheEntries(cutoffMs: number): readonly {
   return due;
 }
 
+/** Renewable entries due for a renew at `now`, honoring any failure backoff. */
+export function listDueFilePartRenewals(now: number): readonly {
+  partId: string;
+  entry: FilePartCacheEntry;
+}[] {
+  return listDueFilePartCacheEntries(now + FILE_PART_RENEW_THRESHOLD_MS).filter(({ entry }) =>
+    isFilePartRenewDue(entry, now)
+  );
+}
+
 /**
  * Reactive lookup of a captured FilePart entry. Returns `undefined` until a
  * write is recorded for `partId`. The snapshot is the entry object itself so
@@ -676,15 +694,14 @@ export function useFilePartCache(partId: string, enabled = true): FilePartCacheE
       }
       // Evict entries that were already stale before subscribing, so mounting
       // does not resurrect an expired record; entries with a live subscriber
-      // stay hot once the count is recorded below.
+      // stay hot while the listener remains registered.
       pruneExpired();
-      activeSubscriberCounts.set(partId, (activeSubscriberCounts.get(partId) ?? 0) + 1);
+      const unsubscribe = subscriptions.subscribe(partId, listener);
       const record = entriesByPartId.get(partId);
       if (record) {
         touchRecord(partId, record);
         syncRenewableDeadline(partId, record.entry);
       }
-      const unsubscribe = subscriptions.subscribe(partId, listener);
       let subscribed = true;
       return () => {
         if (!subscribed) {
@@ -692,12 +709,9 @@ export function useFilePartCache(partId: string, enabled = true): FilePartCacheE
         }
         subscribed = false;
         unsubscribe();
-        const remaining = (activeSubscriberCounts.get(partId) ?? 1) - 1;
-        if (remaining > 0) {
-          activeSubscriberCounts.set(partId, remaining);
+        if (subscriptions.hasSubscribers(partId)) {
           return;
         }
-        activeSubscriberCounts.delete(partId);
         renewableDeadlines.delete(partId);
         pruneExpired();
         enforceCapacity();
@@ -749,7 +763,6 @@ export function __resetFilePartCacheForTests(): void {
   __resetPreviewCopyCacheForTests();
   __resetFilePartCacheStorageForTests();
   cacheGeneration += 1;
-  activeSubscriberCounts.clear();
   pendingPartIds.clear();
   entriesByPartId.clear();
   settledEntryCount = 0;

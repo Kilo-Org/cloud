@@ -215,6 +215,23 @@ type MarkerFlight = {
 let markerCache: { readonly store: GatedReadStore; readonly expiresAt: number } | null = null;
 let markerCacheGeneration = 0;
 let markerChecksInFlight = new WeakMap<GatedReadStore, MarkerFlight>();
+const markerAppliedListeners = new Set<() => void>();
+
+/** Calls `listener` when the widget-store upgrade marker lands, so readers that
+ *  treated an absence as unreadable can confirm it now. */
+export function subscribeToWidgetStoreClassApplied(listener: () => void): () => void {
+  markerAppliedListeners.add(listener);
+  return () => {
+    markerAppliedListeners.delete(listener);
+  };
+}
+
+function notifyMarkerApplied(): void {
+  const notified = [...markerAppliedListeners];
+  for (const listener of notified) {
+    listener();
+  }
+}
 
 function isMarkerFlightExpired(flight: MarkerFlight, now: number): boolean {
   return now < flight.startedAt || now - flight.startedAt >= MARKER_CHECK_IN_FLIGHT_TTL_MS;
@@ -390,6 +407,9 @@ async function setGatedValue(
   }
   try {
     await resolveStore().setItemAsync(key, value);
+    if (isMarker) {
+      notifyMarkerApplied();
+    }
     return true;
   } catch (error) {
     reportSecureStoreFailure('write', error);

@@ -2,6 +2,7 @@ import {
   isOrganizationBot,
   resolveGatewayPrincipalUserId,
 } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
+import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import { after, type NextResponse } from 'next/server';
 import {
   AUTO_DECISION_HEADER,
@@ -707,7 +708,10 @@ async function resolveAutoModelId(
           openRouterDisabled: gatewayOpenRouterDisabled,
         },
         async () => routingProvider
-      ),
+      ).catch(error => {
+        if (error instanceof GatewayRoutingConfigUnavailableError) return false;
+        throw error;
+      }),
     ]);
     return { openRouter, vercel };
   };

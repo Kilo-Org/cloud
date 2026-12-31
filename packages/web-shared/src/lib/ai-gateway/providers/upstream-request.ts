@@ -523,6 +523,7 @@ async function sendUpstreamFetch({
   };
   const armStreamHeadersTimer = () => {
     if (!streamHeadersController) return;
+    clearStreamHeadersTimer();
     streamHeadersTimer = setTimeout(() => {
       streamHeadersTimeoutReached = true;
       const reason = new UpstreamTimeoutError(STREAM_HEADERS_TIMEOUT_MS, null);
@@ -718,21 +719,24 @@ async function sendUpstreamFetch({
         notInvoked: true,
       };
     }
-    armStreamHeadersTimer();
-    let response: Response;
-    try {
-      response =
-        provider.type === 'claude-billing'
-          ? await fetchClaudeWithRetry(
-              outgoing.url,
-              async () => requestOptions,
-              status => status === 503,
-              combinedSignal
-            )
-          : await fetch(outgoing.url, requestOptions);
-    } finally {
-      clearStreamHeadersTimer();
-    }
+    const runTimedFetch: typeof fetch = async (input, init) => {
+      armStreamHeadersTimer();
+      try {
+        return await fetch(input, init);
+      } finally {
+        clearStreamHeadersTimer();
+      }
+    };
+    const response =
+      provider.type === 'claude-billing'
+        ? await fetchClaudeWithRetry(
+            outgoing.url,
+            async () => requestOptions,
+            status => status === 503,
+            combinedSignal,
+            runTimedFetch
+          )
+        : await runTimedFetch(outgoing.url, requestOptions);
     headersReceivedAfterMs = performance.now() - fetchStartedAt;
     const redirectRejection = enforceUrlPolicy
       ? await rejectUpstreamRedirect({

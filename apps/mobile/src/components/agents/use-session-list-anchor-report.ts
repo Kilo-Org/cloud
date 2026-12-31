@@ -108,9 +108,7 @@ export function useSessionListAnchorReport<T>({
   }).current;
 
   // A new session must not inherit the previous one's report state, and a
-  // trailing report must not outlive the list. A new resume link adopted by an
-  // already-mounted list must cancel any pending pre-link report too, so the
-  // stale viewport position is not published after the host adopts the link.
+  // trailing report must not outlive the list.
   useEffect(() => {
     lastAnchorIdRef.current = null;
     lastAnchorReportAtRef.current = 0;
@@ -119,7 +117,19 @@ export function useSessionListAnchorReport<T>({
       clearTimeout(anchorReportTimerRef.current);
       anchorReportTimerRef.current = null;
     }
-  }, [sessionId, resumeAt]);
+  }, [sessionId]);
+  // A new resume link adopted by an already-mounted list must cancel any
+  // pending pre-link report so the stale viewport position is not published
+  // after the host adopts the link. The last reported anchor and timestamp are
+  // kept: the still-unchanged pre-link viewport must not be re-reported as a
+  // fresh change and overwrite the adopted link.
+  useEffect(() => {
+    pendingAnchorIdRef.current = null;
+    if (anchorReportTimerRef.current !== null) {
+      clearTimeout(anchorReportTimerRef.current);
+      anchorReportTimerRef.current = null;
+    }
+  }, [resumeAt]);
   useEffect(
     () => () => {
       if (anchorReportTimerRef.current !== null) {

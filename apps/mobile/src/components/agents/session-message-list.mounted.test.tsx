@@ -1005,6 +1005,42 @@ describe('SessionMessageList anchor reporting', () => {
     });
     expect(onAnchorChange).toHaveBeenCalledTimes(1);
   });
+
+  it('does not re-report the pre-link viewport after a resume link is adopted', () => {
+    vi.useFakeTimers();
+    const onAnchorChange = vi.fn<(messageId: string) => void>();
+    const first = resumeItem('msg-1');
+    const second = resumeItem('msg-2');
+    const renderer = mountAnchorList({
+      items: [first, second],
+      resumeAt: null,
+      onAnchorChange,
+    });
+
+    fireViewability([{ item: first, index: 0 }]);
+    expect(onAnchorChange).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      renderer.update(
+        createElement(SessionMessageList<SessionTranscriptItem>, {
+          ...anchorBaseProps,
+          items: [first, second],
+          resumeAt: 'msg-2',
+          onAnchorChange,
+        })
+      );
+    });
+
+    // A layout/data update after the link is adopted can make FlashList emit a
+    // viewability callback for the still-unchanged pre-link viewport. The
+    // last reported anchor is retained, so this must neither flush immediately
+    // nor schedule a trailing report that overwrites the adopted link.
+    fireViewability([{ item: first, index: 0 }]);
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(onAnchorChange).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('SessionMessageList chrome ride-up', () => {

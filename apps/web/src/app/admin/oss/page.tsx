@@ -183,6 +183,7 @@ function CsvUploadSection() {
           <Input
             type="file"
             accept=".csv,text/csv"
+            aria-label="Upload OSS CSV file"
             onChange={handleInputChange}
             className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
           />

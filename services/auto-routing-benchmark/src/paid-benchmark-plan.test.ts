@@ -1649,14 +1649,22 @@ describe('D1 batching and parallel reads', () => {
         .join('\n');
     const drawsPlan = explain(evidenceQueries.draws!);
     expect(drawsPlan).toMatch(
-      /^SEARCH source USING INDEX IX_case_results_slot \(model=\? AND variant=\? AND rep<\?\)$/m
+      /^SEARCH run USING (?:COVERING )?INDEX IX_benchmark_runs_decider_settled_engine_started \(router=\? AND engine_identity=\?\)$/m
     );
-    expect(drawsPlan).not.toMatch(/^SCAN source\b/m);
+    expect(drawsPlan).toMatch(
+      /^SEARCH source USING (?:COVERING )?INDEX sqlite_autoindex_case_results_1 \(run_id=\? AND model=\? AND variant=\?\)$/m
+    );
+    expect(drawsPlan).not.toMatch(/^SCAN (?:source|run)\b/m);
+    expect(drawsPlan).not.toContain('IX_case_results_slot');
     const pendingsPlan = explain(evidenceQueries.pendings!);
     expect(pendingsPlan).toMatch(
-      /^SEARCH source USING INDEX IX_pending_decider_outputs_slot \(model=\? AND variant=\? AND rep<\?\)$/m
+      /^SEARCH run USING (?:COVERING )?INDEX IX_benchmark_runs_decider_settled_engine_started \(router=\? AND engine_identity=\?\)$/m
     );
-    expect(pendingsPlan).not.toMatch(/^SCAN source\b/m);
+    expect(pendingsPlan).toMatch(
+      /^SEARCH source USING (?:COVERING )?INDEX sqlite_autoindex_pending_decider_outputs_1 \(run_id=\? AND model=\? AND variant=\?\)$/m
+    );
+    expect(pendingsPlan).not.toMatch(/^SCAN (?:source|run)\b/m);
+    expect(pendingsPlan).not.toContain('IX_pending_decider_outputs_slot');
     const runsPlan = explain(evidenceQueries.runs!);
     expect(runsPlan).toMatch(
       /^SEARCH run USING (?:PRIMARY KEY|INDEX sqlite_autoindex_benchmark_case_runs_1) \(engine_identity=\? AND model=\? AND variant=\? AND rep<\?\)$/m

@@ -130,6 +130,28 @@ function CustomTooltip({ active, payload }: CustomTooltipProps) {
   );
 }
 
+function MetricInfoTooltip({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          aria-label={`About ${label}`}
+          className="cursor-help rounded-sm text-gray-500 hover:text-gray-400 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          onClick={event => event.stopPropagation()}
+          onKeyDown={event => {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            event.stopPropagation();
+          }}
+        >
+          <Info className="h-3 w-3" aria-hidden="true" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="top">{children}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 export function AIAdoptionChart({
   adoption: { timeseries, weeklyTrends, userScores, isNewOrganization, isLoading, unavailable },
   organizationId,
@@ -398,14 +420,9 @@ export function AIAdoptionChart({
                       <span className="text-sm font-medium tracking-tight whitespace-nowrap">
                         Total
                       </span>
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Info className="h-3 w-3 cursor-help text-gray-500 hover:text-gray-400" />
-                        </TooltipTrigger>
-                        <TooltipContent side="top">
-                          Combined score of frequency, depth, and coverage metrics.
-                        </TooltipContent>
-                      </Tooltip>
+                      <MetricInfoTooltip label="Total">
+                        Combined score of frequency, depth, and coverage metrics.
+                      </MetricInfoTooltip>
                     </div>
                     <div
                       className={cn(
@@ -442,14 +459,9 @@ export function AIAdoptionChart({
                       <span className="text-sm font-medium tracking-tight whitespace-nowrap">
                         Frequency
                       </span>
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Info className="h-3 w-3 cursor-help text-gray-500 hover:text-gray-400" />
-                        </TooltipTrigger>
-                        <TooltipContent side="top">
-                          How often team members use AI tools in their workflow.
-                        </TooltipContent>
-                      </Tooltip>
+                      <MetricInfoTooltip label="Frequency">
+                        How often team members use AI tools in their workflow.
+                      </MetricInfoTooltip>
                     </div>
                     <div
                       className={cn(
@@ -488,14 +500,9 @@ export function AIAdoptionChart({
                       <span className="text-sm font-medium tracking-tight whitespace-nowrap">
                         Depth
                       </span>
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Info className="h-3 w-3 cursor-help text-gray-500 hover:text-gray-400" />
-                        </TooltipTrigger>
-                        <TooltipContent side="top">
-                          How extensively AI is integrated into each coding session.
-                        </TooltipContent>
-                      </Tooltip>
+                      <MetricInfoTooltip label="Depth">
+                        How extensively AI is integrated into each coding session.
+                      </MetricInfoTooltip>
                     </div>
                     <div
                       className={cn(
@@ -532,14 +539,9 @@ export function AIAdoptionChart({
                       <span className="text-sm font-medium tracking-tight whitespace-nowrap">
                         Coverage
                       </span>
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Info className="h-3 w-3 cursor-help text-gray-500 hover:text-gray-400" />
-                        </TooltipTrigger>
-                        <TooltipContent side="top">
-                          Percentage of team members actively using AI tools.
-                        </TooltipContent>
-                      </Tooltip>
+                      <MetricInfoTooltip label="Coverage">
+                        Percentage of team members actively using AI tools.
+                      </MetricInfoTooltip>
                     </div>
                     <div
                       className={cn(

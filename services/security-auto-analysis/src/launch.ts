@@ -14,6 +14,8 @@ import {
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 import {
   SECURITY_AGENT_PLATFORM,
+  TRIAGE_SERVICE_USER_AGENT,
+  TRIAGE_SERVICE_VERSION,
   isFallbackTriage,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import {
@@ -42,6 +44,12 @@ import {
 import { errorChain, firstBoundedErrorCode, logger, sanitizedExceptionName } from './logger.js';
 import { generateControlToken, generateTriageToken } from './token.js';
 import { triageSecurityFinding } from './triage.js';
+import {
+  DEFAULT_SECURITY_MODEL,
+  resolveGatewayModelSlug,
+  resolveGatewayModelWithCatalog,
+  type GatewayCatalog,
+} from './gateway-model.js';
 import { readAnalysisCreditAdmission } from './credit-admission.js';
 import { securityBindingTarget } from './callback-credential.js';
 import {
@@ -271,22 +279,23 @@ export async function startSecurityAnalysis(
     finding.analysis?.manualTriageCommandId === params.manualCommandId;
   const analysis = finding.analysis;
   const persistedTriage = SecurityFindingTriageSchema.safeParse(analysis?.triage);
-  const replayingScheduledTriage =
+  const scheduledTriageCandidate =
     params.lifecycleClaim.source === 'scheduled' &&
     finding.analysis_status === null &&
     !finding.analysis_completed_at &&
     analysis != null &&
     analysis.sandboxAnalysis === undefined &&
     analysis.manualTriageCommandId === undefined &&
-    analysis.triageModel === params.triageModel &&
     persistedTriage.success &&
     !isFallbackTriage(persistedTriage.data) &&
     analysis.findingDataSnapshot !== undefined &&
     securityFindingAnalysisInputMatches(analysis.findingDataSnapshot, finding);
-  const existingTriage =
+  const replayingScheduledTriageDirect =
+    scheduledTriageCandidate && analysis.triageModel === params.triageModel;
+  let existingTriage =
     params.retrySandboxOnly || replayingManualTriage
       ? finding.analysis?.triage
-      : replayingScheduledTriage && persistedTriage.success
+      : replayingScheduledTriageDirect && persistedTriage.success
         ? persistedTriage.data
         : undefined;
 
@@ -295,6 +304,16 @@ export async function startSecurityAnalysis(
 
   try {
     const environment = resolveRuntimeEnvironment(params.env.ENVIRONMENT);
+    let triageTokenPromise: Promise<string> | undefined;
+    const getTriageToken = () => {
+      triageTokenPromise ??= generateTriageToken(
+        params.actorUser,
+        params.nextAuthSecret,
+        environment,
+        finding.owned_by_organization_id ?? undefined
+      );
+      return triageTokenPromise;
+    };
     // The control token is minted first because the credit admission read and
     // any cleanup interrupt authenticate with it.
     controlToken = await generateControlToken(
@@ -336,6 +355,37 @@ export async function startSecurityAnalysis(
       };
     }
 
+    let triageModelUsed =
+      existingTriage !== undefined && analysis?.triageModel
+        ? analysis.triageModel
+        : params.triageModel;
+    let triageCatalog: GatewayCatalog | null | undefined;
+    if (
+      existingTriage === undefined &&
+      scheduledTriageCandidate &&
+      persistedTriage.success &&
+      analysis.triageModel === DEFAULT_SECURITY_MODEL &&
+      params.triageModel !== DEFAULT_SECURITY_MODEL
+    ) {
+      const resolved = await resolveGatewayModelWithCatalog(params.triageModel, {
+        backendBaseUrl: params.env.KILOCODE_BACKEND_BASE_URL,
+        authToken: await getTriageToken(),
+        headers: {
+          'X-KiloCode-Version': TRIAGE_SERVICE_VERSION,
+          'User-Agent': TRIAGE_SERVICE_USER_AGENT,
+          ...(finding.owned_by_organization_id && {
+            'X-KiloCode-OrganizationId': finding.owned_by_organization_id,
+          }),
+          ...traceHeaders(params.trace),
+        },
+      });
+      triageCatalog = resolved.catalog;
+      if (resolved.model === analysis.triageModel) {
+        existingTriage = persistedTriage.data;
+        triageModelUsed = resolved.model;
+      }
+    }
+
     // The pending write follows admission, and the caller's start-failed
     // transition releases the reservation this write records.
     const selector = params.env.ENVIRONMENT === 'production' ? 'sts' : undefined;
@@ -357,21 +407,20 @@ export async function startSecurityAnalysis(
         failureCode: 'PERMISSION_DENIED_PERMANENT',
       };
     }
-
     const triage =
       existingTriage ??
       (await triageSecurityFinding({
         finding,
-        authToken: await generateTriageToken(
-          params.actorUser,
-          params.nextAuthSecret,
-          environment,
-          finding.owned_by_organization_id ?? undefined
-        ),
+        authToken: await getTriageToken(),
         model: params.triageModel,
         backendBaseUrl: params.env.KILOCODE_BACKEND_BASE_URL,
         organizationId: finding.owned_by_organization_id ?? undefined,
         trace: params.trace,
+        prefetchedCatalog: triageCatalog,
+        onModelResolved: (resolved, catalog) => {
+          triageModelUsed = resolved;
+          triageCatalog = catalog;
+        },
       }));
 
     const runSandbox =
@@ -385,8 +434,8 @@ export async function startSecurityAnalysis(
         triage,
         findingDataSnapshot,
         analyzedAt: new Date().toISOString(),
-        modelUsed: params.triageModel,
-        triageModel: params.triageModel,
+        modelUsed: triageModelUsed,
+        triageModel: triageModelUsed,
         analysisModel: params.analysisModel,
         triggeredByUserId: params.actorUser.id,
         correlationId,
@@ -424,13 +473,33 @@ export async function startSecurityAnalysis(
       };
     }
 
+    let analysisModelUsed = params.analysisModel;
+    if (runSandbox) {
+      analysisModelUsed = await resolveGatewayModelSlug(
+        params.analysisModel,
+        {
+          backendBaseUrl: params.env.KILOCODE_BACKEND_BASE_URL,
+          authToken: await getTriageToken(),
+          headers: {
+            'X-KiloCode-Version': TRIAGE_SERVICE_VERSION,
+            'User-Agent': TRIAGE_SERVICE_USER_AGENT,
+            ...(finding.owned_by_organization_id && {
+              'X-KiloCode-OrganizationId': finding.owned_by_organization_id,
+            }),
+            ...traceHeaders(params.trace),
+          },
+        },
+        triageCatalog
+      );
+    }
+
     const partialAnalysis: NonNullable<SecurityFindingRecord['analysis']> = {
       triage,
       findingDataSnapshot,
       analyzedAt: new Date().toISOString(),
-      modelUsed: params.analysisModel,
-      triageModel: params.triageModel,
-      analysisModel: params.analysisModel,
+      modelUsed: analysisModelUsed,
+      triageModel: triageModelUsed,
+      analysisModel: analysisModelUsed,
       triggeredByUserId: params.actorUser.id,
       manualTriageCommandId: params.manualCommandId,
       correlationId,
@@ -458,7 +527,7 @@ export async function startSecurityAnalysis(
     const prepareInput = {
       prompt: buildAnalysisPrompt(finding),
       mode: 'code',
-      model: params.analysisModel,
+      model: analysisModelUsed,
       githubRepo: params.githubRepo ?? finding.repo_full_name,
       githubToken: params.githubToken,
       kilocodeOrganizationId: finding.owned_by_organization_id ?? undefined,

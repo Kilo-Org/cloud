@@ -218,6 +218,7 @@ export function VarsTab({
                 <button
                   type="button"
                   className="text-muted-foreground hover:text-foreground absolute top-1/2 right-3 -translate-y-1/2"
+                  aria-label={showEditValue ? 'Hide value' : 'Show value'}
                   onClick={() => setShowEditValue(!showEditValue)}
                 >
                   {showEditValue ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}

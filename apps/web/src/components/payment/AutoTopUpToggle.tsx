@@ -311,7 +311,7 @@ export function AutoTopUpToggle({ showExpiryNotice = true }: { showExpiryNotice?
           onValueChange={handleAmountChange}
           disabled={isPending}
         >
-          <SelectTrigger className="w-24">
+          <SelectTrigger className="w-24" aria-label="Top up amount">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

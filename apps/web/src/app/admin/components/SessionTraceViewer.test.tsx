@@ -604,6 +604,52 @@ describe('SessionTraceViewer', () => {
     expect(dom.container.textContent).toContain('Searched Trace');
   });
 
+  it('gives the session ID input a programmatic accessible name and submits on Enter', async () => {
+    mockTracesById[UUID_ONE] = traceData('Keyboard Trace');
+
+    await renderAt('');
+    const input = dom.container.querySelector<HTMLInputElement>('input');
+    if (!input) throw new Error('Session ID input missing');
+
+    const ariaLabel = input.getAttribute('aria-label')?.trim();
+    const labelledBy = input.getAttribute('aria-labelledby');
+    const labelledByText = labelledBy
+      ? labelledBy
+          .split(/\s+/)
+          .map(id => dom.window.document.getElementById(id)?.textContent?.trim())
+          .filter(Boolean)
+          .join(' ')
+      : '';
+    const labelForText = input.id
+      ? [...dom.window.document.querySelectorAll('label')]
+          .filter(label => label.getAttribute('for') === input.id)
+          .map(label => label.textContent?.trim())
+          .filter(Boolean)
+          .join(' ')
+      : '';
+    const wrappingLabelText = input.closest('label')?.textContent?.trim() ?? '';
+    expect(
+      [ariaLabel, labelledByText, labelForText, wrappingLabelText].some(
+        value => value && value.length > 0
+      )
+    ).toBe(true);
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set;
+      if (!setter) throw new Error('Input value setter missing');
+      setter.call(input, UUID_ONE);
+      input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      const event = new dom.window.Event('keydown', { bubbles: true });
+      Object.defineProperty(event, 'key', { value: 'Enter' });
+      input.dispatchEvent(event);
+      await Promise.resolve();
+    });
+
+    expect(mockReplace).toHaveBeenCalledWith(`/admin/session-traces?sessionId=${UUID_ONE}`);
+  });
+
   it('writes encoded cloud agent session searches to the URL instead of local state', async () => {
     await renderAt('');
     await setInputAndSearch('workspace_team/id');

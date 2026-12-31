@@ -70,6 +70,31 @@ describe('routing case results provenance read', () => {
     }
   });
 
+  it('returns each row once when an entry is repeated', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec(`
+      CREATE TABLE case_results (
+        run_id TEXT, model TEXT, variant TEXT, case_id TEXT, route_key TEXT,
+        rep INTEGER, score REAL, cost_usd REAL, latency_ms INTEGER, error TEXT
+      );
+      INSERT INTO case_results VALUES
+        ('run-a', 'shared/model', 'low', 'case-a', 'implementation/code_generation', 0, 1, 0.01, 100, NULL);
+    `);
+    const db = sqliteD1(sqlite);
+    try {
+      const repeated = {
+        entry: { model: 'shared/model', variant: 'low' as const },
+        runId: 'run-a',
+      };
+      const results = await getRoutingCaseResultsForEntries(db, [repeated, repeated]);
+      expect(results).toHaveLength(1);
+      expect(results[0]?.results).toHaveLength(1);
+      expect(results[0]?.results[0]?.caseId).toBe('case-a');
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('reads more than 30 entries in one batched round trip', async () => {
     const sqlite = new DatabaseSync(':memory:');
     sqlite.exec(`

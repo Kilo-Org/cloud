@@ -151,6 +151,7 @@ export function ModelDetailsDialog({
                     <TableRow key={offering.providerSlug}>
                       <TableCell>
                         <Checkbox
+                          aria-label={`${offering.providerDisplayName} enabled`}
                           className="block"
                           checked={isProviderEnabled}
                           disabled={!canEdit}

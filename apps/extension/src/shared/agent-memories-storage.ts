@@ -224,15 +224,9 @@ const isEntryCurrent = (
 
 export const invalidateAgentMemoriesCache = (
   storageArea?: AgentMemoriesStorageArea,
-  memoryIds?: readonly string[]
+  memoryId?: string
 ): void => {
-  if (memoryIds === undefined) {
-    invalidateMemorySearchTokenCache();
-  } else {
-    for (const memoryId of memoryIds) {
-      invalidateMemorySearchTokenCache(memoryId);
-    }
-  }
+  invalidateMemorySearchTokenCache(memoryId);
   if (storageArea !== undefined) {
     const entry = cacheEntries.get(storageArea);
     if (entry !== undefined) {
@@ -345,9 +339,9 @@ export const addAgentMemory = async (
 
   const memory = toAgentMemory(agentMemorySchema.parse(candidate));
   if (isScopeCurrent(scope)) {
-    invalidateAgentMemoriesCache(storageArea, [memory.id]);
+    invalidateAgentMemoriesCache(storageArea, memory.id);
     await storageArea.setItem(scope.memoriesKey, [...memories, memory]);
-    invalidateAgentMemoriesCache(storageArea, [memory.id]);
+    invalidateAgentMemoriesCache(storageArea, memory.id);
   }
   return memory;
 };
@@ -361,12 +355,12 @@ export const deleteAgentMemory = async (
   if (!isScopeCurrent(scope)) {
     return;
   }
-  invalidateAgentMemoriesCache(storageArea, [id]);
+  invalidateAgentMemoriesCache(storageArea, id);
   await storageArea.setItem(
     scope.memoriesKey,
     memories.filter(memory => memory.id !== id)
   );
-  invalidateAgentMemoriesCache(storageArea, [id]);
+  invalidateAgentMemoriesCache(storageArea, id);
 };
 
 export const savePendingAgentMemoryDraft = async (

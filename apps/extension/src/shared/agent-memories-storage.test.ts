@@ -405,6 +405,42 @@ describe('agent memories storage', () => {
     }
   });
 
+  it('invalidates only the targeted memory tokens when clearing a single cache entry', () => {
+    const storage = createStorage();
+    const target: AgentMemory = {
+      ...baseInput,
+      id: 'target-memory',
+      text: 'targettexttoken',
+    };
+    const sibling: AgentMemory = {
+      ...baseInput,
+      id: 'sibling-memory',
+      text: 'siblingtexttoken',
+    };
+    storage.values.set(AGENT_MEMORIES_STORAGE_KEY, [target, sibling]);
+
+    invalidateAgentMemoriesCache(storage);
+    extractMemorySearchTokens(target);
+    extractMemorySearchTokens(sibling);
+
+    const toLowerCase = vi.spyOn(String.prototype, 'toLowerCase');
+    try {
+      invalidateAgentMemoriesCache(storage, target.id);
+      const afterTargetInvalidation = toLowerCase.mock.calls.length;
+      extractMemorySearchTokens(sibling);
+      expect(toLowerCase).toHaveBeenCalledTimes(afterTargetInvalidation);
+      extractMemorySearchTokens(target);
+      expect(toLowerCase).toHaveBeenCalledTimes(afterTargetInvalidation + 1);
+
+      invalidateAgentMemoriesCache(storage);
+      const afterFullInvalidation = toLowerCase.mock.calls.length;
+      extractMemorySearchTokens(sibling);
+      expect(toLowerCase).toHaveBeenCalledTimes(afterFullInvalidation + 1);
+    } finally {
+      toLowerCase.mockRestore();
+    }
+  });
+
   it('invalidates snapshot cache on local memory mutations', async () => {
     // Watchable storage would serve the cached snapshot without local invalidation because setItem does not fire watchers.
     const { storage } = createWatchableStorage(new Map<string, unknown>());

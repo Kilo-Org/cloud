@@ -3734,7 +3734,6 @@ describe('instance destruction sweep', () => {
           destroyedAt: null,
         },
       ],
-      [],
       [{ id: 'sub-1', user_id: 'user-1', instance_id: instanceId }],
     ]);
     mockGetWorkerDb.mockReturnValue(db);
@@ -3826,7 +3825,6 @@ describe('instance destruction sweep', () => {
           destroyedAt: null,
         },
       ],
-      [],
       [{ id: 'sub-1', user_id: 'user-1', instance_id: firstInstanceId }],
       [secondCandidate],
       [],
@@ -3841,7 +3839,6 @@ describe('instance destruction sweep', () => {
           destroyedAt: null,
         },
       ],
-      [],
       [{ id: 'sub-2', user_id: 'user-2', instance_id: secondInstanceId }],
     ]);
     mockGetWorkerDb.mockReturnValue(db);
@@ -3930,7 +3927,6 @@ describe('instance destruction sweep', () => {
           destroyedAt: null,
         },
       ],
-      [],
       [{ id: 'sub-1', user_id: 'user-1', instance_id: instanceId }],
     ]);
     mockGetWorkerDb.mockReturnValue(db);
@@ -4014,7 +4010,6 @@ describe('instance destruction sweep', () => {
           destroyedAt: null,
         },
       ],
-      [],
       [{ id: 'sub-1', user_id: 'user-1', instance_id: instanceId }],
     ]);
     mockGetWorkerDb.mockReturnValue(db);
@@ -4112,6 +4107,7 @@ describe('instance destruction sweep', () => {
     const { db, updates, txUpdates, inserts, deletes } = createMockDb([
       [row],
       [row],
+      [],
       [
         {
           id: row.instance_id,

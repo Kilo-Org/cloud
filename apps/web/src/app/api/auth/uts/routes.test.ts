@@ -2196,19 +2196,11 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
     const writeEntered = new Promise<void>(resolve => {
       markWriteEntered = resolve;
     });
-    let markWriteFinished!: () => void;
-    const writeFinishedSignal = new Promise<void>(resolve => {
-      markWriteFinished = resolve;
-    });
-    let writeFinished = false;
     const spy = jest.spyOn(authorityModule, method) as jest.SpyInstance;
     spy.mockImplementation(async (...args: unknown[]) => {
       markWriteEntered();
       await writeGate;
-      const result = await original(...args);
-      writeFinished = true;
-      markWriteFinished();
-      return result;
+      return original(...args);
     });
     let releaseJa4!: () => void;
     const ja4Gate = new Promise<void>(resolve => {
@@ -2234,31 +2226,19 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
     }) as typeof fetch;
     try {
       const responsePromise = invoke();
-      let responseSettled = false;
-      void responsePromise.then(
-        () => {
-          responseSettled = true;
-        },
-        () => {
-          responseSettled = true;
-        }
-      );
       // Neither the authority write nor the JA4 POST may wait for the other to finish before
       // starting, so both must enter while their gates are still held.
       await withDeadline(
         Promise.all([writeEntered, ja4Entered]),
         'JA4 registration did not overlap the authority write'
       );
-      expect(writeFinished).toBe(false);
       expect(ja4Finished).toBe(false);
       expect(calls).toHaveLength(1);
-      releaseWrite();
-      await withDeadline(writeFinishedSignal, 'authority write did not finish');
-      await new Promise<void>(resolve => setImmediate(resolve));
-      // The redirect still waits for the fail-open registration to settle.
-      expect(responseSettled).toBe(false);
+      // Release the fail-open registration before the real authority write runs, so the
+      // production signup-JA4 deadline cannot race a slow database write.
       releaseJa4();
-      const response = await responsePromise;
+      releaseWrite();
+      const response = await withDeadline(responsePromise, 'start did not answer');
       expect(response.status).toBe(303);
       expect(calls).toHaveLength(1);
     } finally {

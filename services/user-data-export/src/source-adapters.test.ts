@@ -11,6 +11,8 @@ import {
   CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE,
   CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE,
   CONTRIBUTOR_CHAMPION_EVENT_SCOPE,
+  BOT_REQUEST_USER_SCOPE,
+  BOT_REQUEST_CLOUD_AGENT_SESSION_SCOPE,
   IDENTITY_FIELDS,
   LEGACY_SOURCE_FIELDS,
   SOURCE_MANIFEST,
@@ -124,6 +126,8 @@ describe('warehouse scoping guard', () => {
     [CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE]: /FROM contributor_champion_memberships\b/,
     [CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE]: /FROM contributor_champion_contributors\b/,
     [CONTRIBUTOR_CHAMPION_EVENT_SCOPE]: /FROM contributor_champion_events\b/,
+    [BOT_REQUEST_USER_SCOPE]: /FROM bot_requests\b/,
+    [BOT_REQUEST_CLOUD_AGENT_SESSION_SCOPE]: /FROM bot_request_cloud_agent_sessions\b/,
   } as const;
 
   it.each(Object.entries(sourceQueries))('%s pairs its predicate with its table', (name, query) => {
@@ -153,6 +157,10 @@ describe('warehouse scoping guard', () => {
           expect(scope).toBe(CONTRIBUTOR_CHAMPION_EVENT_SCOPE);
         } else if (name === 'contributorChampionMembershipUserQuery') {
           expect(scope).toBe(CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE);
+        } else if (name === 'botRequestUserQuery') {
+          expect(scope).toBe(BOT_REQUEST_USER_SCOPE);
+        } else if (name === 'botRequestCloudAgentSessionUserQuery') {
+          expect(scope).toBe(BOT_REQUEST_CLOUD_AGENT_SESSION_SCOPE);
         } else {
           expect(scope).toBe('kilo_user_id = $1');
         }
@@ -297,6 +305,9 @@ describe('warehouse scoping guard', () => {
     'todoListUserQuery',
     'todoItemUserQuery',
     'todoItemSessionUserQuery',
+    'botRequestUserQuery',
+    'botRequestCloudAgentSessionUserQuery',
+    'agentBriefingSnapshotUserQuery',
   ];
   it('pairs every warehouse source with both subject variants', () => {
     const names = Object.keys(warehouseQueries).filter(
@@ -535,6 +546,9 @@ describe('warehouse availability probe', () => {
       'todo_lists',
       'todo_items',
       'todo_item_sessions',
+      'bot_requests',
+      'bot_request_cloud_agent_sessions',
+      'agent_briefing_snapshots',
     ]);
   });
 
@@ -615,6 +629,9 @@ describe('source adapters', () => {
       'todo_lists',
       'todo_items',
       'todo_item_sessions',
+      'bot_requests',
+      'bot_request_cloud_agent_sessions',
+      'agent_briefing_snapshots',
     ]);
   });
 
@@ -4078,4 +4095,349 @@ describe('todo export sources', () => {
     expect(serialized).not.toContain(canary);
     expect(serialized).not.toContain('query');
   });
+});
+
+describe('bot request and briefing export sources', () => {
+  const BOT_REQUEST_ROW = {
+    id: '00000000-0000-4000-8000-000000000001',
+    created_by: 'owner-user',
+    organization_id: '00000000-0000-4000-8000-000000000002',
+    platform_integration_id: '00000000-0000-4000-8000-000000000003',
+    platform: 'synthetic-platform',
+    platform_thread_id: 'thread-canary-1',
+    platform_message_id: 'message-canary-1',
+    user_message: 'Synthetic bot prompt canary',
+    status: 'completed',
+    error_message: 'Synthetic bot error canary',
+    model_used: 'synthetic/model',
+    steps: [{ step: 'synthetic step canary' }],
+    cloud_agent_session_id: 'cloud-session-canary-1',
+    response_time_ms: 1234,
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-02T00:00:00.000Z',
+  };
+
+  const BOT_REQUEST_CLOUD_AGENT_SESSION_ROW = {
+    id: '00000000-0000-4000-8000-000000000004',
+    bot_request_id: '00000000-0000-4000-8000-000000000001',
+    spawn_group_id: '00000000-0000-4000-8000-000000000005',
+    cloud_agent_session_id: 'cloud-session-canary-1',
+    kilo_session_id: 'kilo-session-canary-1',
+    execution_id: 'execution-canary-1',
+    status: 'completed',
+    mode: 'code',
+    github_repo: 'acme/synthetic-repo',
+    gitlab_project: 'acme/synthetic-project',
+    callback_step: 2,
+    error_message: 'Synthetic session error canary',
+    final_message: 'Synthetic final message canary',
+    final_message_fetched_at: '2026-01-03T00:00:00.000Z',
+    final_message_error: 'Synthetic final message error canary',
+    terminal_at: '2026-01-04T00:00:00.000Z',
+    continuation_started_at: '2026-01-05T00:00:00.000Z',
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-02T00:00:00.000Z',
+  };
+
+  const AGENT_BRIEFING_SNAPSHOT_ROW = {
+    id: '00000000-0000-4000-8000-000000000006',
+    kilo_user_id: 'owner-user',
+    context_key: 'synthetic-context',
+    organization_id: '00000000-0000-4000-8000-000000000002',
+    timezone: 'Europe/Berlin',
+    language: 'en',
+    local_date: '2026-01-06',
+    captured_at: '2026-01-06T04:00:00.000Z',
+    night_start_at: '2026-01-05T21:00:00.000Z',
+    cutoff_at: '2026-01-06T04:00:00.000Z',
+    morning_end_at: '2026-01-06T11:00:00.000Z',
+    published_at: '2026-01-06T04:05:00.000Z',
+    read_at: '2026-01-06T06:00:00.000Z',
+    dismissed_at: '2026-01-06T07:00:00.000Z',
+    facts: { summary: 'Synthetic facts canary' },
+    summary: { status: 'ready', text: 'Synthetic summary canary' },
+    notification_sent_at: '2026-01-06T04:06:00.000Z',
+    expires_at: '2026-02-05T04:00:00.000Z',
+    created_at: '2026-01-06T04:00:00.000Z',
+    updated_at: '2026-01-06T04:00:00.000Z',
+    job_due_at: null,
+    next_charge_check_at: null,
+  };
+
+  it('exports bot requests scoped by created_by with cursor pagination and no owner field', async () => {
+    const { adapters, warehouseCalls } = harness([BOT_REQUEST_ROW]);
+
+    const page = await requireAdapter(adapters, 'bot_requests').readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['bot-request-canary-0'] },
+      limit: 1,
+    });
+
+    expect(warehouseCalls).toEqual([
+      {
+        text: expect.stringContaining('FROM bot_requests'),
+        values: ['owner-user', 'bot-request-canary-0', 1],
+      },
+    ]);
+    const query = warehouseCalls[0].text;
+    expect(query).toContain('WHERE created_by = $1');
+    expect(query).toContain('id::text > $2::text');
+    expect(query).toContain('ORDER BY id::text');
+    expect(query).not.toContain('organization_id');
+    expect(query).not.toContain('created_at');
+    expect(query).not.toContain('updated_at');
+    expect(query.slice('SELECT '.length, query.indexOf('\nFROM'))).not.toContain('created_by');
+    expect(
+      Object.fromEntries(page?.records.map(record => [record.field, record.value]) ?? [])
+    ).toEqual({
+      platform: 'synthetic-platform',
+      platform_thread_id: 'thread-canary-1',
+      platform_message_id: 'message-canary-1',
+      user_message: 'Synthetic bot prompt canary',
+      status: 'completed',
+      error_message: 'Synthetic bot error canary',
+      model_used: 'synthetic/model',
+      steps: '[{"step":"synthetic step canary"}]',
+      cloud_agent_session_id: 'cloud-session-canary-1',
+      response_time_ms: '1234',
+    });
+    expect(page?.nextCursor).toEqual({ key: ['00000000-0000-4000-8000-000000000001'] });
+    expect(requireAdapter(adapters, 'bot_requests').pageSize).toBe(10);
+  });
+
+  it('exports bot request cloud agent sessions through the parent request scope', async () => {
+    const { adapters, warehouseCalls } = harness([BOT_REQUEST_CLOUD_AGENT_SESSION_ROW]);
+
+    const page = await requireAdapter(adapters, 'bot_request_cloud_agent_sessions').readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['session-canary-0'] },
+      limit: 1,
+    });
+
+    expect(warehouseCalls).toEqual([
+      {
+        text: expect.stringContaining('FROM bot_request_cloud_agent_sessions'),
+        values: ['owner-user', 'session-canary-0', 1],
+      },
+    ]);
+    const query = warehouseCalls[0].text;
+    expect(query).toContain(
+      'WHERE bot_request_id IN (SELECT id FROM bot_requests WHERE created_by = $1)'
+    );
+    expect(query).toContain('id::text > $2::text');
+    expect(query).toContain('ORDER BY id::text');
+    expect(query).not.toContain('organization_id');
+    expect(query).not.toContain('created_at');
+    expect(query).not.toContain('updated_at');
+    expect(
+      Object.fromEntries(page?.records.map(record => [record.field, record.value]) ?? [])
+    ).toEqual({
+      bot_request_id: '00000000-0000-4000-8000-000000000001',
+      spawn_group_id: '00000000-0000-4000-8000-000000000005',
+      cloud_agent_session_id: 'cloud-session-canary-1',
+      kilo_session_id: 'kilo-session-canary-1',
+      execution_id: 'execution-canary-1',
+      status: 'completed',
+      mode: 'code',
+      github_repo: 'acme/synthetic-repo',
+      gitlab_project: 'acme/synthetic-project',
+      callback_step: '2',
+      error_message: 'Synthetic session error canary',
+      final_message: 'Synthetic final message canary',
+      final_message_fetched_at: '2026-01-03T00:00:00.000Z',
+      final_message_error: 'Synthetic final message error canary',
+      terminal_at: '2026-01-04T00:00:00.000Z',
+      continuation_started_at: '2026-01-05T00:00:00.000Z',
+    });
+    expect(page?.nextCursor).toEqual({ key: ['00000000-0000-4000-8000-000000000004'] });
+    expect(requireAdapter(adapters, 'bot_request_cloud_agent_sessions').pageSize).toBe(10);
+  });
+
+  it('exports agent briefing snapshots without internal scheduling columns', async () => {
+    const { adapters, warehouseCalls } = harness([AGENT_BRIEFING_SNAPSHOT_ROW]);
+
+    const page = await requireAdapter(adapters, 'agent_briefing_snapshots').readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['briefing-canary-0'] },
+      limit: 1,
+    });
+
+    expect(warehouseCalls).toEqual([
+      {
+        text: expect.stringContaining('FROM agent_briefing_snapshots'),
+        values: ['owner-user', 'briefing-canary-0', 1],
+      },
+    ]);
+    const query = warehouseCalls[0].text;
+    expect(query).toContain('WHERE kilo_user_id = $1');
+    expect(query).toContain('id::text > $2::text');
+    expect(query).toContain('ORDER BY id::text');
+    expect(query).not.toContain('organization_id');
+    expect(query).not.toContain('created_at');
+    expect(query).not.toContain('updated_at');
+    expect(query).not.toContain('job_due_at');
+    expect(query).not.toContain('next_charge_check_at');
+    expect(
+      Object.fromEntries(page?.records.map(record => [record.field, record.value]) ?? [])
+    ).toEqual({
+      context_key: 'synthetic-context',
+      timezone: 'Europe/Berlin',
+      language: 'en',
+      local_date: '2026-01-06',
+      captured_at: '2026-01-06T04:00:00.000Z',
+      night_start_at: '2026-01-05T21:00:00.000Z',
+      cutoff_at: '2026-01-06T04:00:00.000Z',
+      morning_end_at: '2026-01-06T11:00:00.000Z',
+      published_at: '2026-01-06T04:05:00.000Z',
+      read_at: '2026-01-06T06:00:00.000Z',
+      dismissed_at: '2026-01-06T07:00:00.000Z',
+      facts: '{"summary":"Synthetic facts canary"}',
+      summary: '{"status":"ready","text":"Synthetic summary canary"}',
+      notification_sent_at: '2026-01-06T04:06:00.000Z',
+      expires_at: '2026-02-05T04:00:00.000Z',
+    });
+    expect(page?.nextCursor).toEqual({ key: ['00000000-0000-4000-8000-000000000006'] });
+    expect(requireAdapter(adapters, 'agent_briefing_snapshots').pageSize).toBe(5);
+  });
+
+  it.each(['bot_requests', 'bot_request_cloud_agent_sessions', 'agent_briefing_snapshots'])(
+    'refuses an organization read of %s',
+    async name => {
+      const { adapters, warehouseCalls } = harness();
+
+      await expect(requireAdapter(adapters, name).readPage?.(ORG_READ_PAGE_INPUT)).rejects.toThrow(
+        'no organization scope'
+      );
+      expect(warehouseCalls).toEqual([]);
+    }
+  );
+
+  it('registers all three sources as user-only with no organization query', () => {
+    const orgTables = Object.values(sourceQueryDefinitions)
+      .filter(definition => definition.scope === 'organization_id = $1')
+      .map(definition => definition.table);
+    for (const name of [
+      'bot_requests',
+      'bot_request_cloud_agent_sessions',
+      'agent_briefing_snapshots',
+    ]) {
+      expect(USER_ONLY_SOURCES.has(name)).toBe(true);
+      expect(orgTables).not.toContain(name);
+    }
+  });
+
+  it('probes the new sources and the bot_requests dependency without organization_id', () => {
+    const { adapters } = harness();
+    const requirements = warehouseRequirements(adapters, 'user');
+    const byTable = new Map(requirements.map(item => [item.table, item]));
+
+    expect(byTable.get('bot_requests')?.requiredColumns).toEqual(
+      expect.arrayContaining([
+        'id',
+        'created_by',
+        'platform',
+        'platform_thread_id',
+        'platform_message_id',
+        'user_message',
+        'status',
+        'error_message',
+        'model_used',
+        'steps',
+        'cloud_agent_session_id',
+        'response_time_ms',
+      ])
+    );
+    expect(byTable.get('bot_requests')?.requiredColumns).not.toContain('organization_id');
+
+    expect(byTable.get('bot_request_cloud_agent_sessions')?.requiredColumns).toEqual(
+      expect.arrayContaining([
+        'id',
+        'bot_request_id',
+        'spawn_group_id',
+        'cloud_agent_session_id',
+        'kilo_session_id',
+        'execution_id',
+        'status',
+        'mode',
+        'github_repo',
+        'gitlab_project',
+        'callback_step',
+        'error_message',
+        'final_message',
+        'final_message_fetched_at',
+        'final_message_error',
+        'terminal_at',
+        'continuation_started_at',
+      ])
+    );
+    expect(byTable.get('bot_request_cloud_agent_sessions')?.requiredColumns).not.toContain(
+      'organization_id'
+    );
+    expect(byTable.get('bot_request_cloud_agent_sessions')?.dependencies).toEqual([
+      { table: 'bot_requests', requiredColumns: ['id', 'created_by'] },
+    ]);
+
+    expect(byTable.get('agent_briefing_snapshots')?.requiredColumns).toEqual(
+      expect.arrayContaining([
+        'id',
+        'kilo_user_id',
+        'context_key',
+        'timezone',
+        'language',
+        'local_date',
+        'captured_at',
+        'night_start_at',
+        'cutoff_at',
+        'morning_end_at',
+        'published_at',
+        'read_at',
+        'dismissed_at',
+        'facts',
+        'summary',
+        'notification_sent_at',
+        'expires_at',
+      ])
+    );
+    expect(byTable.get('agent_briefing_snapshots')?.requiredColumns).not.toContain(
+      'organization_id'
+    );
+  });
+
+  it('keeps briefing snapshot pages within the 2 MB serialized page budget', () => {
+    const id = '00000000-0000-4000-8000-000000000000';
+    const largeJson = JSON.stringify({ text: 'x'.repeat(48 * 1024) });
+    const worstRowRecords = [
+      { source: 'agent_briefing_snapshots', id, field: 'context_key', value: 'context' },
+      { source: 'agent_briefing_snapshots', id, field: 'facts', value: largeJson },
+      { source: 'agent_briefing_snapshots', id, field: 'summary', value: largeJson },
+    ];
+    const worstRowBytes = Buffer.byteLength(JSON.stringify({ records: worstRowRecords }));
+    const pageSize = requireAdapter(harness().adapters, 'agent_briefing_snapshots').pageSize;
+    expect(pageSize).toBe(5);
+    expect((pageSize ?? Infinity) * worstRowBytes).toBeLessThanOrEqual(2 * 1024 * 1024);
+  });
+
+  it.each(['bot_requests', 'bot_request_cloud_agent_sessions', 'agent_briefing_snapshots'])(
+    'sanitizes %s read errors without leaking canary values',
+    async name => {
+      const canary = 'CANARY_BOT_BRIEFING_READ_ERROR_PII';
+      const warehouseQuery: ReplicaQuery = async () => {
+        throw new Error(`query failed: ${canary}`);
+      };
+      const adapters = createSourceAdapters({ warehouseQuery });
+
+      let caught: unknown;
+      try {
+        await requireAdapter(adapters, name).readPage?.(READ_PAGE_INPUT);
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught).toBeInstanceOf(Error);
+      expect(String((caught as Error).message)).toContain(canary);
+      const serialized = JSON.stringify(safeError(caught));
+      expect(serialized).not.toContain(canary);
+      expect(serialized).not.toContain('query');
+    }
+  );
 });

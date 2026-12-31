@@ -194,12 +194,22 @@
  *                                 with their origin and link timestamp
  *
  *      One entry for the three, because they ship in the same change.
+ *  17  three new personal-export-only sources for bot requests and agent briefings. All
+ *      are scoped strictly to the exporting Kilo user and have no organization reading:
+ *        `bot_requests`                  bot request metadata, the user message and steps
+ *        `bot_request_cloud_agent_sessions`
+ *                                        session links, status, final message and result
+ *                                        timestamps/errors for a person's bot requests
+ *        `agent_briefing_snapshots`      briefing window metadata, facts, summary and
+ *                                        read/dismissal/notification/expiry timestamps
+ *
+ *      One entry for the three, because they ship in the same change.
  *
  * The column's database default stays at 1 deliberately. Every insert sets this value
  * explicitly, so bumping the format never needs a migration, and a row written without it
  * is visibly stale rather than quietly wrong.
  */
-export const EXPORT_FILE_SCHEMA_VERSION = 16;
+export const EXPORT_FILE_SCHEMA_VERSION = 17;
 
 /**
  * Canonical export queue/download message contract, re-exported through this existing

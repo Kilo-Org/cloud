@@ -476,6 +476,132 @@ describe('AgentFormSheet parity fields', () => {
     });
   });
 
+  it('clears a stored stale effort on mount when the model offers other variants', async () => {
+    h.useAvailableModels.mockReturnValue({
+      models: [modelOption('anthropic/claude', ['low'])],
+    });
+    const stale = agentSource({
+      config: {
+        description: 'Reviews code',
+        mode: 'primary',
+        model: 'anthropic/claude',
+        prompt: 'You review',
+        variant: 'high',
+      },
+    });
+
+    const { renderer, unmount } = await mountSheet(stale);
+    pressDone(renderer.root);
+
+    expect(h.onSave.mock.calls[0]?.[0]).toMatchObject({
+      config: { model: 'anthropic/claude' },
+    });
+    expect(h.onSave.mock.calls[0]?.[0].config).not.toHaveProperty('variant');
+
+    unmount();
+  });
+
+  it('keeps a selected effort when the catalog temporarily becomes unavailable', () => {
+    h.useAvailableModels.mockReturnValue({
+      models: [modelOption('anthropic/claude', ['low', 'high'])],
+    });
+    const base = agentSource();
+    function SheetHost() {
+      return createElement(AgentFormSheet, {
+        agent: base,
+        existingSlugs: [],
+        organizationId: undefined,
+        isSaving: false,
+        onFieldEdited: () => undefined,
+        onClose: () => {
+          h.onClose();
+        },
+        onSave: payload => {
+          h.onSave(payload);
+          return Promise.resolve();
+        },
+      });
+    }
+    const mounted: { renderer?: TestRenderer.ReactTestRenderer } = {};
+    act(() => {
+      mounted.renderer = TestRenderer.create(createElement(SheetHost));
+    });
+    const renderer = mounted.renderer;
+    if (!renderer) {
+      throw new Error('the sheet did not mount');
+    }
+    pressVariant(renderer.root, 'high');
+
+    h.useAvailableModels.mockReturnValue({ models: [] });
+    act(() => {
+      renderer.update(createElement(SheetHost));
+    });
+
+    pressDone(renderer.root);
+    expect(h.onSave.mock.calls[0]?.[0]).toMatchObject({
+      config: { model: 'anthropic/claude', variant: 'high' },
+    });
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('clears a stale effort after a draft rebind exposes the same variant list', () => {
+    h.useAvailableModels.mockReturnValue({
+      models: [modelOption('anthropic/claude', ['low']), modelOption('openai/gpt', ['low'])],
+    });
+    writeFormDraft('profiles:agents:rebound', 'model', 'openai/gpt');
+    const agent = agentSource({
+      config: {
+        description: 'Reviews code',
+        mode: 'primary',
+        model: 'anthropic/claude',
+        prompt: 'You review',
+        variant: 'high',
+      },
+    });
+    function ScopedSheet({ scope }: Readonly<{ scope: string }>) {
+      return createElement(AgentFormSheet, {
+        agent,
+        draftScope: scope,
+        existingSlugs: [],
+        organizationId: undefined,
+        isSaving: false,
+        onFieldEdited: () => undefined,
+        onClose: () => {
+          h.onClose();
+        },
+        onSave: payload => {
+          h.onSave(payload);
+          return Promise.resolve();
+        },
+      });
+    }
+    const mounted: { renderer?: TestRenderer.ReactTestRenderer } = {};
+    act(() => {
+      mounted.renderer = TestRenderer.create(
+        createElement(ScopedSheet, { scope: 'profiles:agents:current' })
+      );
+    });
+    const renderer = mounted.renderer;
+    if (!renderer) {
+      throw new Error('the sheet did not mount');
+    }
+
+    act(() => {
+      renderer.update(createElement(ScopedSheet, { scope: 'profiles:agents:rebound' }));
+    });
+
+    pressDone(renderer.root);
+    expect(h.onSave.mock.calls[0]?.[0]).toMatchObject({
+      config: { model: 'openai/gpt' },
+    });
+    expect(h.onSave.mock.calls[0]?.[0].config).not.toHaveProperty('variant');
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
   it('clears a stale effort when the draft scope rebinds to another model', () => {
     h.useAvailableModels.mockReturnValue({
       models: [

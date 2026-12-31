@@ -176,11 +176,13 @@ export function AgentFormSheet({
   const resolvedVariants = lookupVariants(modelRef.current);
   if (!sameVariants(resolvedVariants, variants)) {
     setVariants(resolvedVariants);
-    // A catalogue refresh or draft rebind can remove the selected variant
-    // without the model input's handler running; clear it before Save.
-    if (variant !== '' && !resolvedVariants.includes(variant)) {
-      setVariant('');
-    }
+  }
+  // A mount, catalogue refresh, or draft rebind can leave a variant the model
+  // does not offer without the model input's handler running. Only an offered
+  // (non-empty) list proves the selection stale; an empty list means the
+  // catalogue is unavailable, so keep the selection until options load.
+  if (variant !== '' && resolvedVariants.length > 0 && !resolvedVariants.includes(variant)) {
+    setVariant('');
   }
 
   const hasUnsavedEdits = () =>

@@ -1322,6 +1322,8 @@ export const createDownloadHold = ({
       /** When this call's decided set last grew: the gesture's next item restarts the quiet window. */
       let decidedAt: number | undefined = 0;
       let decidedSeen = '';
+      /** Next recheck interval while an unsigned Document is pending; zero once it is not. */
+      let pendingRecheckMs = 0;
 
       for (;;) {
         let stateCount = 0;
@@ -1385,6 +1387,7 @@ export const createDownloadHold = ({
         }
 
         let delay = until - at;
+        let awaitingPendingSign = false;
 
         if (decidedCount > 0 && decidedCount === stateCount && decidedAt !== undefined) {
           delay = Math.min(delay, decidedAt + timingOf('settleQuietMs', SETTLE_QUIET_MS) - at);
@@ -1392,9 +1395,17 @@ export const createDownloadHold = ({
           if (graceUntil > at) {
             delay = Math.min(delay, graceUntil - at);
           } else if (sign === 'pending') {
-            // An external Document is still answering: re-check its sign on a bounded cadence until the deadline.
-            delay = Math.min(delay, timingOf('holdPollMs', HOLD_POLL_MS));
+            // An external Document is still answering: re-check its sign with bounded backoff until the deadline.
+            awaitingPendingSign = true;
+            const holdPollMs = timingOf('holdPollMs', HOLD_POLL_MS);
+            pendingRecheckMs =
+              pendingRecheckMs === 0 ? holdPollMs : Math.min(pendingRecheckMs * 2, holdPollMs * 5);
+            delay = Math.min(delay, pendingRecheckMs);
           }
+        }
+
+        if (!awaitingPendingSign) {
+          pendingRecheckMs = 0;
         }
 
         // eslint-disable-next-line no-await-in-loop -- decisions and announcements wake this; the timer is the next deadline

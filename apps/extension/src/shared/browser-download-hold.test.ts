@@ -2065,6 +2065,37 @@ describe('a sign-gated settle', () => {
     expect(outcome).toBe('no_sign');
   });
 
+  it('backs off repeated sign checks while a Document stays pending through the deadline', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+    let signCalls = 0;
+
+    hold.tab(agentTab());
+
+    const settled = hold.settle('session-1', {
+      graceMs: 40,
+      sign: () => {
+        signCalls += 1;
+
+        return 'pending';
+      },
+      since: Date.now(),
+      timeoutMs: 1500,
+    });
+    let outcome: DownloadSettle | 'pending' = 'pending';
+    const consuming = (async (): Promise<void> => {
+      outcome = await settled;
+    })();
+
+    await vi.advanceTimersByTimeAsync(1600);
+    await consuming;
+
+    // A still-pending Document reaches the deadline as no_sign with bounded rechecks, not a 10 ms poll.
+    expect(outcome).toBe('no_sign');
+    expect(signCalls).toBeGreaterThan(0);
+    expect(signCalls).toBeLessThanOrEqual(40);
+  });
+
   it('hears the announcement that lands after the tool answered, on that same call', async () => {
     const downloads = makeDownloads();
     const { hold } = makeHold(downloads);

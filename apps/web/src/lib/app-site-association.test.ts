@@ -5,10 +5,14 @@ import {
   ANDROID_PACKAGE_NAME,
   ANDROID_PLAY_INTEGRITY_CERT_FINGERPRINTS,
   ANDROID_RELEASE_CERT_FINGERPRINTS,
+  IOS_APP_ID,
+  IOS_BUNDLE_ID,
+  IOS_TEAM_ID,
   aasaComponents,
   androidAssetLinksDocument,
   androidPlayIntegrityCertDigestsBase64Url,
   androidReleaseWebAuthnOrigins,
+  appleAppSiteAssociationDocument,
 } from '@kilocode/app-shared/universal-links';
 import type { AasaComponent } from '@kilocode/app-shared/universal-links';
 import { load as loadYaml } from 'js-yaml';
@@ -58,7 +62,12 @@ describe('apple-app-site-association', () => {
 
   it('targets the Kilo iOS app ID', async () => {
     const { parsed } = await fetchAssociation();
-    expect(parsed.applinks.details[0]?.appIDs).toEqual(['X96D76J65Z.com.kilocode.kiloapp']);
+    expect(parsed.applinks.details[0]?.appIDs).toEqual([IOS_APP_ID]);
+  });
+
+  it('matches appleAppSiteAssociationDocument() from app-shared', async () => {
+    const { parsed } = await fetchAssociation();
+    expect(parsed).toEqual(appleAppSiteAssociationDocument());
   });
 
   it('components match aasaComponents() from app-shared', async () => {
@@ -68,7 +77,7 @@ describe('apple-app-site-association', () => {
 
   it('declares webcredentials for the Kilo iOS app ID', async () => {
     const { parsed } = await fetchAssociation();
-    expect(parsed.webcredentials?.apps).toEqual(['X96D76J65Z.com.kilocode.kiloapp']);
+    expect(parsed.webcredentials?.apps).toEqual([IOS_APP_ID]);
   });
 
   it('answers HEAD with the same headers and an empty body', async () => {
@@ -135,6 +144,23 @@ describe('assetlinks.json', () => {
 
   it('does not ship a static assetlinks.json copy', () => {
     expect(existsSync(join(repoRoot, 'apps/web/public/.well-known/assetlinks.json'))).toBe(false);
+  });
+});
+
+describe('deployment iOS identity parity', () => {
+  it('keeps Vercel env manifest Apple team and bundle IDs in sync', () => {
+    const vercel = readEnvManifest('config/env/vercel.yaml');
+    expect(vercel.vars.APPLE_TEAM_ID?.production).toBe(IOS_TEAM_ID);
+    expect(vercel.vars.APPLE_APP_BUNDLE_ID?.production).toBe(IOS_BUNDLE_ID);
+  });
+
+  it('keeps Worker env manifest Apple team and bundle IDs in sync', () => {
+    const workers = readEnvManifest('config/env/workers.yaml');
+    expect(workers.vars.APNS_TEAM_ID?.production).toBe(IOS_TEAM_ID);
+    expect(workers.vars.APNS_TOPIC?.production).toBe(IOS_BUNDLE_ID);
+    expect(workers.vars.ATTEST_APPLE_TEAM_ID?.production).toBe(IOS_TEAM_ID);
+    expect(workers.vars.ATTEST_APPLE_BUNDLE_ID?.production).toBe(IOS_BUNDLE_ID);
+    expect(workers.vars.SIGNIN_APPLE_TEAM_ID?.production).toBe(IOS_TEAM_ID);
   });
 });
 

@@ -2623,6 +2623,31 @@ describe('cloudAgentNextRouter session id validation', () => {
       expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
     }
   );
+
+  it.each(['getAgentBoard', 'getBackgroundActivity'] as const)(
+    'accepts a canonical workspace_<uuid> session id on %s',
+    async procedure => {
+      const cloudAgentSessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
+      mockVerifiedBrowserReadToken.mockResolvedValue(null);
+      mockVerifyUserOwnsSessionV2ByCloudAgentId.mockResolvedValue({
+        kiloSessionId: 'ses_12345678901234567890123456',
+      });
+      mockComputeCloudAgentNextBalanceCheckEligibility.mockResolvedValue({
+        isFree: false,
+        hasUserByokAvailable: false,
+      });
+      mockGetSession.mockResolvedValue({ model: 'kilo/paid-model' });
+      mockGetBackgroundActivity.mockResolvedValue(null);
+      mockGetAgentBoard.mockResolvedValue(null);
+
+      await expect(createCaller({ user })[procedure]({ cloudAgentSessionId })).resolves.toBeNull();
+      expect(mockVerifyUserOwnsSessionV2ByCloudAgentId).toHaveBeenCalledWith(
+        expect.anything(),
+        user.id,
+        cloudAgentSessionId
+      );
+    }
+  );
 });
 
 describe('cloudAgentNextRouter.getSandboxStatus', () => {

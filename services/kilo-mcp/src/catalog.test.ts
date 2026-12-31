@@ -99,6 +99,30 @@ describe.each([
   );
 });
 
+describe.each([
+  { prefix: 'cloudAgentNext', scope: {} },
+  { prefix: 'organizations.cloudAgentNext', scope: { organizationId } },
+])('$prefix session read catalog schema', ({ prefix, scope }) => {
+  it.each(['getAgentBoard', 'getBackgroundActivity'])(
+    'pre-validates workspace_<uuid> session ids on %s',
+    async procedure => {
+      const validator = new Validator(
+        catalog[`${prefix}.${procedure}`].inputSchema as Schema,
+        '2020-12'
+      );
+
+      expect(validator.validate({ ...scope, cloudAgentSessionId }).valid).toBe(true);
+      for (const invalid of [
+        'workspace_pending',
+        'workspace_12345678-1234-4234-9234-123456789abz',
+        'sess_123',
+      ]) {
+        expect(validator.validate({ ...scope, cloudAgentSessionId: invalid }).valid).toBe(false);
+      }
+    }
+  );
+});
+
 describe('instruction name catalog schema', () => {
   const profileId = '00000000-0000-4000-8000-000000000001';
 

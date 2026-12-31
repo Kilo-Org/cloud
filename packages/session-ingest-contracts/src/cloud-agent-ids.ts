@@ -55,6 +55,16 @@ export const CLOUD_AGENT_SESSION_ID_PATTERN = `${WORKSPACE_SESSION_ID_PREFIX_PAT
 export const cloudAgentSessionIdSchema = workspaceAnchorSessionIdSchema;
 export type CloudAgentSessionId = z.infer<typeof cloudAgentSessionIdSchema>;
 
+/**
+ * The canonical session id schema with its input side widened to `string`.
+ * tRPC infers procedure inputs from the schema's input type, while callers
+ * often hold a branded `CloudAgentSessionId` (a `string` intersection) or a
+ * plain string. Runtime validation and the generated JSON Schema pattern stay
+ * canonical because this is the same schema object.
+ */
+export const cloudAgentSessionIdInputSchema: z.ZodType<CloudAgentSessionId, string> =
+  cloudAgentSessionIdSchema;
+
 export type CloudAgentWorktreeId = z.infer<typeof cloudAgentWorktreeIdSchema>;
 
 /**

@@ -869,10 +869,20 @@ vi.mock('@/lib/trpc', () => ({
         }),
       },
       agents: {
-        queryOptions: (input: { profileId?: string } = {}) => {
-          const agents = profileRowsState.agentsById[input.profileId ?? ''] ?? [];
+        queryOptions: (input: { profileId?: string; organizationId?: string } = {}) => {
+          const resolvedProfileId =
+            input.profileId ??
+            (input.organizationId
+              ? profileRowsState.combined.effectiveDefaultId
+              : ((
+                  profileRowsState.personal.find(
+                    profile => (profile as { isDefault?: boolean }).isDefault
+                  ) as { id?: string } | undefined
+                )?.id ?? null)) ??
+            '';
+          const agents = profileRowsState.agentsById[resolvedProfileId] ?? [];
           return {
-            queryKey: ['agentProfiles', 'agents', input.profileId ?? ''],
+            queryKey: ['agentProfiles', 'agents', resolvedProfileId],
             queryFn: () => agents,
             initialData: agents,
           };

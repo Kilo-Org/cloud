@@ -141,6 +141,7 @@ export {
   applyDefaultProfile,
   clearDefaultProfile,
   getDefaultProfile,
+  getDefaultProfileId,
   getEffectiveDefaultProfileId,
   resolveEffectiveDefaultProfileId,
   type EffectiveDefaultProfileInput,

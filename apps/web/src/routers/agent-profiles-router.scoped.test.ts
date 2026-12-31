@@ -204,4 +204,100 @@ describe('agentProfilesRouter signed organization scope', () => {
       signedCaller.get({ profileId: orgProfile.id, organizationId: organization.id })
     ).resolves.toMatchObject({ id: orgProfile.id });
   });
+
+  test('resolves the personal default when profileId is omitted', async () => {
+    const user = await insertTestUser();
+    const caller = callerFor(user, {});
+    const profile = (await caller.create({ name: 'Personal default' })) as { id: string };
+    await caller.createAgent({
+      profileId: profile.id,
+      slug: 'personal-role',
+      name: 'Personal role',
+      config: { mode: 'subagent' },
+    });
+    await caller.setAsDefault({ profileId: profile.id });
+
+    await expect(caller.agents({})).resolves.toEqual([
+      expect.objectContaining({ slug: 'personal-role' }),
+    ]);
+  });
+
+  test('resolves the organization effective default with personal precedence', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization('Default scope org', user.id, 0);
+    const caller = callerFor(user, {});
+    const personal = (await caller.create({ name: 'Personal default' })) as { id: string };
+    await caller.createAgent({
+      profileId: personal.id,
+      slug: 'personal-role',
+      name: 'Personal role',
+      config: { mode: 'subagent' },
+    });
+    await caller.setAsDefault({ profileId: personal.id });
+
+    const orgProfile = (await caller.create({
+      name: 'Org default',
+      organizationId: organization.id,
+    })) as { id: string };
+    await caller.createAgent({
+      organizationId: organization.id,
+      profileId: orgProfile.id,
+      slug: 'org-role',
+      name: 'Org role',
+      config: { mode: 'subagent' },
+    });
+    await caller.setAsDefault({
+      organizationId: organization.id,
+      profileId: orgProfile.id,
+    });
+
+    await expect(
+      caller.agents({ organizationId: organization.id, includePersonal: true })
+    ).resolves.toEqual([expect.objectContaining({ slug: 'personal-role' })]);
+
+    await expect(
+      caller.agents({ organizationId: organization.id, includePersonal: false })
+    ).resolves.toEqual([expect.objectContaining({ slug: 'org-role' })]);
+  });
+
+  test('organization-delegated credentials ignore the personal default', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization('Delegated scope org', user.id, 0);
+    const caller = callerFor(user, {});
+    const personal = (await caller.create({ name: 'Personal default' })) as { id: string };
+    await caller.setAsDefault({ profileId: personal.id });
+
+    const orgProfile = (await caller.create({
+      name: 'Org default',
+      organizationId: organization.id,
+    })) as { id: string };
+    await caller.createAgent({
+      organizationId: organization.id,
+      profileId: orgProfile.id,
+      slug: 'org-role',
+      name: 'Org role',
+      config: { mode: 'subagent' },
+    });
+    await caller.setAsDefault({
+      organizationId: organization.id,
+      profileId: orgProfile.id,
+    });
+
+    const delegated = callerFor(user, { signedOrganizationId: organization.id });
+    await expect(
+      delegated.agents({
+        organizationId: organization.id,
+        includePersonal: true,
+      })
+    ).resolves.toEqual([expect.objectContaining({ slug: 'org-role' })]);
+  });
+
+  test('returns an empty list when no default profile exists', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization('Empty default org', user.id, 0);
+    const caller = callerFor(user, {});
+
+    await expect(caller.agents({})).resolves.toEqual([]);
+    await expect(caller.agents({ organizationId: organization.id })).resolves.toEqual([]);
+  });
 });

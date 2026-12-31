@@ -272,18 +272,23 @@ export function useAgentProfileInstruction(
  * key used by callers that stay within one owner.
  */
 export function useAgentProfileAgents(
-  profileId: string,
+  profileId: string | undefined,
   organizationId: string | undefined,
   options: { enabled?: boolean; includePersonal?: boolean } = {}
 ) {
   const trpc = useTRPC();
-  const enabled = options.enabled ?? true;
   const includePersonal = options.includePersonal ?? false;
-  const input = includePersonal
-    ? { profileId, organizationId, includePersonal: true }
-    : { profileId, organizationId };
+  const baseInput = includePersonal
+    ? { organizationId, includePersonal: true }
+    : { organizationId };
+  // Omitting `profileId` asks the server to resolve the context's default
+  // profile in the same request; the empty string keeps the query disabled for
+  // callers that have no profile selected yet.
+  const input = profileId === undefined ? baseInput : { ...baseInput, profileId };
   return useQuery({
-    ...trpc.agentProfiles.agents.queryOptions(input, { enabled: enabled && Boolean(profileId) }),
+    ...trpc.agentProfiles.agents.queryOptions(input, {
+      enabled: (options.enabled ?? true) && profileId !== '',
+    }),
     ...PROFILE_READ_OPTIONS,
   });
 }

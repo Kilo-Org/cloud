@@ -180,8 +180,11 @@ vi.mock('@/lib/hooks/use-agent-profiles', () => ({
     isRefetching: false,
     refetch: vi.fn(),
   }),
-  useAgentProfileAgents: (profileId: string) => ({
-    data: fixture.agentsByProfile[profileId] ?? [],
+  useAgentProfileAgents: (profileId?: string) => ({
+    data:
+      fixture.agentsByProfile[
+        profileId ?? fixture.profiles.find(profile => profile.isDefault)?.id ?? ''
+      ] ?? [],
     isLoading: false,
     isSuccess: true,
   }),

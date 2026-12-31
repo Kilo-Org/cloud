@@ -1923,6 +1923,52 @@ export interface AgentSnapshotView extends AgentSnapshotCapture {
 }
 
 /**
+ * Selects the snapshot lines whose names can affect a caller's output. Hidden
+ * text is still removed from every line by name, but only the names of
+ * matching lines, their ancestor path and the following context lines need to
+ * be probed.
+ */
+export interface AgentHiddenTextScope {
+  /** Whether a line (as the caller sees it) can be one of the caller's matches. */
+  readonly matches: (line: AgentSnapshotLine) => boolean;
+  /** How many lines after each match the caller renders. */
+  readonly followingLines: number;
+}
+
+const scopedProbeIndices = (
+  lines: readonly AgentSnapshotLine[],
+  scope: AgentHiddenTextScope
+): readonly number[] => {
+  const indices = new Set<number>();
+
+  for (const [index, line] of lines.entries()) {
+    if (!scope.matches(line)) {
+      continue;
+    }
+
+    indices.add(index);
+    let { depth } = line;
+
+    for (let cursor = index - 1; cursor >= 0 && depth > 0; cursor--) {
+      const ancestor = lines[cursor];
+
+      if (ancestor !== undefined && ancestor.depth < depth) {
+        indices.add(cursor);
+        depth = ancestor.depth;
+      }
+    }
+
+    const lastFollowing = Math.min(index + scope.followingLines, lines.length - 1);
+
+    for (let cursor = index + 1; cursor <= lastFollowing; cursor++) {
+      indices.add(cursor);
+    }
+  }
+
+  return [...indices].toSorted((left, right) => left - right);
+};
+
+/**
  * The snapshot an agent caller sees: frame-scoped, with the page's hidden text
  * dropped and every password/one-time-code/payment value masked. Registering
  * the refs here keeps a ref from a readable frame resolvable by the next call.
@@ -1939,6 +1985,8 @@ export const captureAgentSnapshotView = async (
     readonly rootFrameId?: string | undefined;
     /** The call's shared frame inventory reader; falls back to reading the tab's frames once. */
     readonly readFrames?: (() => Promise<AgentFrameInventory>) | undefined;
+    /** Restricts hidden-text probing to the names that can affect the caller's output. */
+    readonly hiddenTextScope?: AgentHiddenTextScope | undefined;
   } = {}
 ): Promise<AgentSnapshotView> => {
   let inventoryPromise: Promise<AgentFrameInventory> | undefined = undefined;
@@ -1956,27 +2004,76 @@ export const captureAgentSnapshotView = async (
   });
   const inventory = await readFrames();
   const parents = frameParentMap(inventory.frames);
-  // The hidden-text filter only ever asks about the names these lines print, so the probe checks those and no other text.
-  const candidates = [
-    ...new Set(capture.lines.map(line => line.name.trim()).filter(name => name !== '')),
-  ];
   const hiddenText = new Set<string>();
   const sensitiveValues = new Set<string>();
-  const frameProbes = await Promise.all(
-    capture.readableFrameIds.map(frameId => {
-      const sessionId = frameSessionIdOf(parents, capture.childSessions, frameId);
+  let unchecked = false;
+  const probeFrames = async (candidates: readonly string[]): Promise<void> => {
+    const frameProbes = await Promise.all(
+      capture.readableFrameIds.map(frameId => {
+        const sessionId = frameSessionIdOf(parents, capture.childSessions, frameId);
 
-      return readFrameAgentProbes(session, frameId, candidates, sessionId);
-    })
-  );
+        return readFrameAgentProbes(session, frameId, candidates, sessionId);
+      })
+    );
 
-  for (const probe of frameProbes) {
-    for (const text of probe.hiddenText) {
-      hiddenText.add(text);
+    for (const probe of frameProbes) {
+      for (const text of probe.hiddenText) {
+        hiddenText.add(text);
+      }
+
+      for (const value of probe.sensitiveValues) {
+        sensitiveValues.add(value);
+      }
+
+      if (probe.hiddenTextUnchecked === true) {
+        unchecked = true;
+      }
     }
+  };
 
-    for (const value of probe.sensitiveValues) {
-      sensitiveValues.add(value);
+  if (options.hiddenTextScope === undefined) {
+    // The hidden-text filter only ever asks about the names these lines print, so the probe checks those and no other text.
+    const candidates = [
+      ...new Set(capture.lines.map(line => line.name.trim()).filter(name => name !== '')),
+    ];
+
+    await probeFrames(candidates);
+  } else {
+    const { hiddenTextScope } = options;
+    const probedNames = new Set<string>();
+    let firstRound = true;
+
+    for (;;) {
+      const mask = createSensitiveValueMasker([...sensitiveValues]);
+      const processed = capture.lines.flatMap(original => {
+        const kept = applyAgentSnapshotLine(original, { hiddenText, sensitiveValues });
+
+        return kept === undefined
+          ? []
+          : [{ line: { ...kept, name: maskSnapshotLineName(kept, mask) }, original }];
+      });
+      const visibleLines = processed.map(entry => entry.line);
+      const newCandidates: string[] = [];
+
+      for (const index of scopedProbeIndices(visibleLines, hiddenTextScope)) {
+        const original = processed[index]?.original;
+        const name = original?.name.trim() ?? '';
+
+        if (name === '' || probedNames.has(name)) {
+          continue;
+        }
+
+        probedNames.add(name);
+        newCandidates.push(name);
+      }
+
+      if (!firstRound && newCandidates.length === 0) {
+        break;
+      }
+
+      firstRound = false;
+      // eslint-disable-next-line no-await-in-loop -- each probe round uses the previous round's hidden names to choose the next candidates.
+      await probeFrames(newCandidates);
     }
   }
 
@@ -1997,7 +2094,6 @@ export const captureAgentSnapshotView = async (
     lines.length === 0
       ? '(no accessibility nodes)'
       : lines.map(line => renderLine(line)).join('\n');
-  const unchecked = frameProbes.some(probe => probe.hiddenTextUnchecked === true);
   const checked = unchecked ? `${body}\n${UNCHECKED_TEXT_NOTE}` : body;
   const text = capture.truncated
     ? `${checked}\n... (snapshot truncated at ${String(options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`

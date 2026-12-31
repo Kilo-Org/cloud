@@ -26,6 +26,7 @@ import type {
 } from './browser-tool-session';
 import type {
   AgentFrameInventory,
+  AgentHiddenTextScope,
   AgentReadScope,
   AgentScreenshotGeometry,
   BrowserAgentFrame,
@@ -586,8 +587,13 @@ const snapshotRootFrameId = async (
 const captureScopedSnapshot = async (
   deps: BrowserReadActionDeps,
   options: BrowserSnapshotCaptureOptions,
-  mergeRefs = false
+  snapshotOptions: {
+    readonly hiddenTextScope?: AgentHiddenTextScope;
+    readonly mergeRefs?: boolean;
+  } = {}
 ): Promise<BrowserAriaSnapshotCapture> => {
+  const mergeRefs = snapshotOptions.mergeRefs === true;
+
   if (deps.agentScope === undefined) {
     return captureBrowserAriaSnapshot(deps.session, options, { mergeRefs });
   }
@@ -601,6 +607,9 @@ const captureScopedSnapshot = async (
   return captureAgentSnapshotView(deps.session, deps.agentScope, {
     ...(options.depth === undefined ? {} : { depth: options.depth }),
     ...(options.maxLines === undefined ? {} : { maxLines: options.maxLines }),
+    ...(snapshotOptions.hiddenTextScope === undefined
+      ? {}
+      : { hiddenTextScope: snapshotOptions.hiddenTextScope }),
     mergeRefs: mergeRefs || target !== '',
     ...(rootFrameId === undefined ? {} : { rootFrameId }),
     readFrames,
@@ -939,7 +948,13 @@ const browserFindHandler: BrowserReadActionHandler = async (arguments_, deps) =>
   const capture = await captureScopedSnapshot(
     deps,
     { maxLines: MAX_BROWSER_TOOL_FIND_LINES },
-    true
+    {
+      hiddenTextScope: {
+        followingLines: MAX_BROWSER_TOOL_FIND_CONTEXT_LINES,
+        matches: line => pattern.test(findableLineText(line)),
+      },
+      mergeRefs: true,
+    }
   );
   const matches: number[] = [];
 

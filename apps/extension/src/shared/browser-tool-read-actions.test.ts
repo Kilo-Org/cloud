@@ -856,6 +856,178 @@ describe('browser_find', () => {
     ).resolves.toMatchObject({ ok: false });
   });
 
+  const MAIN_ONLY_FRAME_TREE = {
+    frameTree: {
+      frame: {
+        id: 'main',
+        securityOrigin: 'https://app.example.com',
+        url: 'https://app.example.com/dashboard',
+      },
+    },
+  };
+
+  const agentFindSession = (input: Parameters<typeof createSession>[0] = {}) => {
+    const { session } = createSession({
+      frameTree: MAIN_ONLY_FRAME_TREE,
+      ...input,
+    });
+    const agentSession: BrowserToolPageSession = {
+      ...session,
+      send: (method, params) =>
+        method === 'Page.createIsolatedWorld'
+          ? Promise.resolve({ executionContextId: 5 })
+          : session.send(method, params),
+    };
+
+    return { agentSession };
+  };
+
+  it('removes hidden text that matches the query before matching', async () => {
+    const { agentSession } = agentFindSession({
+      axNodes: [
+        axNode({ childIds: ['2', '3'], nodeId: '1', role: 'generic' }),
+        axNode({ backendDOMNodeId: 11, name: 'hidden banner', nodeId: '2', role: 'StaticText' }),
+        axNode({ backendDOMNodeId: 12, name: 'visible banner', nodeId: '3', role: 'StaticText' }),
+      ],
+      runtimeResult: expression => ({
+        result: {
+          value: expression.includes('CANDIDATES')
+            ? JSON.stringify({ hidden: ['hidden banner'], values: [] })
+            : JSON.stringify({ values: [] }),
+        },
+      }),
+    });
+
+    const result = await runReadBrowserTool('browser_find', { text: 'banner' }, agentSession, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+    });
+    const text = String(result.ok ? result.value : '');
+
+    expect(text).toContain('Found 1 match(es)');
+    expect(text).toContain('- text: visible banner');
+    expect(text).not.toContain('hidden banner');
+  });
+
+  it('keeps hidden lines out of snippets even when their removal pulls later lines into context', async () => {
+    const hidden = ['hidden 1', 'hidden 2', 'hidden 3', 'hidden 4'];
+    const { agentSession } = agentFindSession({
+      axNodes: [
+        axNode({ childIds: ['2', '3', '4', '5', '6', '7', '8'], nodeId: '1', role: 'generic' }),
+        axNode({ backendDOMNodeId: 11, name: 'Needle', nodeId: '2', role: 'button' }),
+        ...hidden.slice(0, 3).map((name, index) =>
+          axNode({
+            backendDOMNodeId: 12 + index,
+            name,
+            nodeId: String(index + 3),
+            role: 'StaticText',
+          })
+        ),
+        axNode({ backendDOMNodeId: 15, name: 'Later visible', nodeId: '6', role: 'StaticText' }),
+        axNode({ backendDOMNodeId: 16, name: 'hidden 4', nodeId: '7', role: 'StaticText' }),
+        axNode({
+          backendDOMNodeId: 17,
+          name: 'Even later visible',
+          nodeId: '8',
+          role: 'StaticText',
+        }),
+      ],
+      runtimeResult: expression => ({
+        result: {
+          value: expression.includes('CANDIDATES')
+            ? JSON.stringify({ hidden, values: [] })
+            : JSON.stringify({ values: [] }),
+        },
+      }),
+    });
+
+    const result = await runReadBrowserTool('browser_find', { text: 'Needle' }, agentSession, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+    });
+    const text = String(result.ok ? result.value : '');
+
+    expect(text).toContain('Found 1 match(es) for "Needle"');
+    expect(text).toContain('Later visible');
+    expect(text).toContain('Even later visible');
+    for (const name of hidden) {
+      expect(text).not.toContain(name);
+    }
+  });
+
+  it('still masks sensitive values in find snippets', async () => {
+    const { agentSession } = agentFindSession({
+      axNodes: [
+        axNode({ childIds: ['2', '3'], nodeId: '1', role: 'generic' }),
+        axNode({ backendDOMNodeId: 11, name: 'Needle', nodeId: '2', role: 'button' }),
+        axNode({ backendDOMNodeId: 12, name: 'hunter2', nodeId: '3', role: 'StaticText' }),
+      ],
+      runtimeResult: expression => ({
+        result: {
+          value: expression.includes('CANDIDATES')
+            ? JSON.stringify({ hidden: [], values: [] })
+            : JSON.stringify({ values: ['hunter2'] }),
+        },
+      }),
+    });
+
+    const result = await runReadBrowserTool('browser_find', { text: 'Needle' }, agentSession, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+    });
+    const text = String(result.ok ? result.value : '');
+
+    expect(text).toContain('- text: [masked]');
+    expect(text).not.toContain('hunter2');
+  });
+
+  it('probes only snapshot names that can affect an agent browser_find', async () => {
+    const unrelated = Array.from({ length: 20 }, (_, index) => `Unrelated ${String(index)}`);
+    const nodes: BrowserAriaNode[] = [
+      axNode({
+        childIds: [...unrelated.map((_, index) => `u${String(index)}`), 'group'],
+        nodeId: '1',
+        role: 'generic',
+      }),
+      ...unrelated.map((name, index) =>
+        axNode({
+          backendDOMNodeId: 100 + index,
+          name,
+          nodeId: `u${String(index)}`,
+          role: 'StaticText',
+        })
+      ),
+      axNode({ childIds: ['match', 'after'], name: 'Toolbar', nodeId: 'group', role: 'group' }),
+      axNode({ backendDOMNodeId: 11, name: 'Needle', nodeId: 'match', role: 'button' }),
+      axNode({ backendDOMNodeId: 12, name: 'After context', nodeId: 'after', role: 'StaticText' }),
+    ];
+    const expressions: string[] = [];
+    const { agentSession } = agentFindSession({
+      axNodes: nodes,
+      runtimeResult: expression => {
+        expressions.push(expression);
+
+        return {
+          result: {
+            value: expression.includes('CANDIDATES')
+              ? JSON.stringify({ hidden: [], values: [] })
+              : JSON.stringify({ values: [] }),
+          },
+        };
+      },
+    });
+
+    const result = await runReadBrowserTool('browser_find', { text: 'Needle' }, agentSession, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+    });
+
+    expect(result.ok).toBe(true);
+    const hiddenProbes = expressions.filter(expression => expression.includes('CANDIDATES'));
+
+    expect(hiddenProbes).toHaveLength(1);
+    expect(hiddenProbes[0]).toContain('new Set(["Toolbar","Needle","After context"])');
+    for (const name of unrelated) {
+      expect(hiddenProbes[0]).not.toContain(name);
+    }
+  });
+
   // More printed lines than one snapshot shows, short enough that all of them fit one result: the needle is the 2,102nd line.
   const LONG_TREE: BrowserAriaNode[] = [
     axNode({
@@ -876,16 +1048,6 @@ describe('browser_find', () => {
     ),
     axNode({ backendDOMNodeId: 99_999, name: 'Needle 777', nodeId: 'n', role: 'button' }),
   ];
-  const MAIN_ONLY_FRAME_TREE = {
-    frameTree: {
-      frame: {
-        id: 'main',
-        securityOrigin: 'https://app.example.com',
-        url: 'https://app.example.com/dashboard',
-      },
-    },
-  };
-
   it('finds a match past the lines one snapshot prints, with its ref', async () => {
     const { session } = createSession({ axNodes: LONG_TREE });
     const result = await runReadBrowserTool('browser_find', { text: 'Needle 777' }, session);

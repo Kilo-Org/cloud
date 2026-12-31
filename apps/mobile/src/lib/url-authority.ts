@@ -130,7 +130,7 @@ export function formatHttpUrlHost(authority: HttpUrlAuthority): string {
 
 /**
  * Optional development-only origin accepted for attachment downloads. Release
- * builds ignore it and accept only the pinned storage origin above.
+ * builds ignore it and accept only the pinned storage origin below.
  */
 function isAllowedDevOrigin(authority: HttpUrlAuthority): boolean {
   if (!__DEV__) {

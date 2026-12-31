@@ -1,5 +1,7 @@
 {
   "widgetName": "ActiveAgentsWidget",
+  "androidRefreshTaskKey": "HomeWidgetRefresh",
+  "keychainAccessGroupInfoPlistKey": "HomeWidgetKeychainAccessGroup",
   "press": {
     "keys": {
       "action": "pendingAction",

@@ -13,6 +13,7 @@ const HOME_WIDGET_CONTRACT = require('./home-widget-contract.json');
 const TARGET = 'ExpoWidgetsTarget';
 const GROUP = IOS_APP_CONTRACT.appGroupIdentifier;
 const KEYCHAIN = '$(AppIdentifierPrefix)com.kilocode.kiloapp.home-widget-refresh';
+const KEYCHAIN_INFO_PLIST_KEY = HOME_WIDGET_CONTRACT.keychainAccessGroupInfoPlistKey;
 const CONTRACT_FILE = 'HomeWidgetContract.swift';
 const MODULE_FILES = [
   'HomeWidgetRefreshStore.swift',
@@ -26,7 +27,7 @@ const MODULE_FILES = [
 const PROVIDER_FILE = 'HomeWidgetTimelineProvider.swift';
 
 function generateHomeWidgetContractSwift(contract = HOME_WIDGET_CONTRACT) {
-  const { widgetName, press } = contract;
+  const { widgetName, keychainAccessGroupInfoPlistKey, press } = contract;
   return [
     'import Foundation',
     '',
@@ -34,6 +35,7 @@ function generateHomeWidgetContractSwift(contract = HOME_WIDGET_CONTRACT) {
     '/// Keep the checked-in copy in sync; prebuild rewrites the widget target copy.',
     'enum HomeWidgetContract {',
     `  static let widgetName = ${JSON.stringify(widgetName)}`,
+    `  static let keychainAccessGroupInfoPlistKey = ${JSON.stringify(keychainAccessGroupInfoPlistKey)}`,
     `  static let pendingActionKey = ${JSON.stringify(press.keys.action)}`,
     `  static let pendingApprovalKey = ${JSON.stringify(press.keys.approval)}`,
     `  static let pendingActionAtKey = ${JSON.stringify(press.keys.at)}`,
@@ -110,7 +112,7 @@ module.exports = function withHomeWidgetRefresh(config) {
     return cfg;
   });
   config = withInfoPlist(config, cfg => {
-    cfg.modResults.HomeWidgetKeychainAccessGroup = KEYCHAIN;
+    cfg.modResults[KEYCHAIN_INFO_PLIST_KEY] = KEYCHAIN;
     return cfg;
   });
   config = withDangerousMod(config, [
@@ -135,7 +137,7 @@ module.exports = function withHomeWidgetRefresh(config) {
       fs.writeFileSync(widgetPath, integrateProvider(fs.readFileSync(widgetPath, 'utf8')));
       const infoPath = path.join(root, 'Info.plist');
       const info = plist.parse(fs.readFileSync(infoPath, 'utf8'));
-      info.HomeWidgetKeychainAccessGroup = KEYCHAIN;
+      info[KEYCHAIN_INFO_PLIST_KEY] = KEYCHAIN;
       fs.writeFileSync(infoPath, plist.build(info));
       const entitlementPath = path.join(root, `${TARGET}.entitlements`);
       const entitlements = plist.parse(fs.readFileSync(entitlementPath, 'utf8'));

@@ -35,8 +35,9 @@ if (Platform.OS === 'android') {
     await handleWidgetTask(task);
   });
 
+  const HOME_WIDGET_CONTRACT = require('./plugins/home-widget-contract.json');
   AppRegistry.registerHeadlessTask(
-    'HomeWidgetRefresh',
+    HOME_WIDGET_CONTRACT.androidRefreshTaskKey,
     () => require('./src/glanceable-android/register').handleHomeWidgetRefresh
   );
 

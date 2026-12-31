@@ -15,7 +15,7 @@ enum HomeWidgetRefreshStore {
   static let lockURL = group.flatMap {
     FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0)
   }?.appendingPathComponent("home-widget-refresh.lock")
-  static let accessGroup = Bundle.main.object(forInfoDictionaryKey: "HomeWidgetKeychainAccessGroup") as? String
+  static let accessGroup = Bundle.main.object(forInfoDictionaryKey: HomeWidgetContract.keychainAccessGroupInfoPlistKey) as? String
   static let session: URLSession = {
     let config = URLSessionConfiguration.ephemeral
     config.timeoutIntervalForRequest = 15

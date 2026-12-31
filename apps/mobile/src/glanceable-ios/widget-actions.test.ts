@@ -1,4 +1,7 @@
 /* eslint-disable max-lines -- one cohesive sweep suite sharing the expo-widgets mock harness */
+// eslint-disable-next-line import/no-nodejs-modules -- vitest-only contract check, runs in node, never bundled into the app
+import { readFileSync } from 'node:fs';
+
 import { mockComponent, mockModifier } from './swift-ui-test-utils';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -152,6 +155,12 @@ const APPROVAL_KEY = 'a'.repeat(64);
 const APPROVABLE: HomeWidgetDetails = { ...emptyHomeWidgetDetails(), approvalKey: APPROVAL_KEY };
 
 // ── marker mapping ──────────────────────────────────────────────────────────
+
+it('dispatches the New agent action through the shared contract constant', () => {
+  const source = readFileSync(new URL('widget-actions.ts', import.meta.url), 'utf8');
+  expect(source).toContain('action === PRESS_ACTIONS.newAgent');
+  expect(source).not.toContain("action === 'new-agent'");
+});
 
 describe('pendingActionOf', () => {
   it('reads the two press markers', () => {

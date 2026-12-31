@@ -24,6 +24,8 @@ const CONTRACT = JSON.parse(
   readFileSync(new URL('../../plugins/home-widget-contract.json', import.meta.url), 'utf8')
 ) as {
   widgetName: string;
+  androidRefreshTaskKey: string;
+  keychainAccessGroupInfoPlistKey: string;
   press: {
     keys: { action: string; approval: string; at: string };
     actions: { approve: string; newAgent: string };
@@ -31,6 +33,12 @@ const CONTRACT = JSON.parse(
   };
 };
 const require = createRequire(import.meta.url);
+const PLUGIN_SOURCE = readFileSync(
+  new URL('../../plugins/withHomeWidgetRefresh.js', import.meta.url),
+  'utf8'
+);
+const ANDROID_BUILD_SOURCE = readFileSync(new URL('android/build.gradle', import.meta.url), 'utf8');
+const ENTRY_SOURCE = readFileSync(new URL('../../index.js', import.meta.url), 'utf8');
 const { generateHomeWidgetContractSwift } = require('../../plugins/withHomeWidgetRefresh.js') as {
   generateHomeWidgetContractSwift: () => string;
 };
@@ -126,6 +134,8 @@ const refreshSnapshotBody = swiftBlock(
 it('pins the shared widget press-marker wire contract', () => {
   expect(CONTRACT).toEqual({
     widgetName: 'ActiveAgentsWidget',
+    androidRefreshTaskKey: 'HomeWidgetRefresh',
+    keychainAccessGroupInfoPlistKey: 'HomeWidgetKeychainAccessGroup',
     press: {
       keys: {
         action: 'pendingAction',
@@ -142,12 +152,32 @@ it('keeps the checked-in Swift contract in sync with the shared JSON contract', 
   expect(CONTRACT_SOURCE).toBe(generateHomeWidgetContractSwift());
   expect(STORE_SOURCE).toContain('HomeWidgetContract.widgetName');
   expect(STORE_SOURCE).not.toContain('"ActiveAgentsWidget"');
+  expect(STORE_SOURCE).toContain('HomeWidgetContract.keychainAccessGroupInfoPlistKey');
+  expect(STORE_SOURCE).not.toContain('"HomeWidgetKeychainAccessGroup"');
   expect(STORE_SOURCE).toContain('HomeWidgetContract.pendingActionKey');
   expect(STORE_SOURCE).toContain('HomeWidgetContract.pendingApprovalKey');
   expect(STORE_SOURCE).toContain('HomeWidgetContract.pendingActionAtKey');
   expect(STORE_SOURCE).toContain('HomeWidgetContract.approveAction');
   expect(STORE_SOURCE).toContain('HomeWidgetContract.newAgentAction');
   expect(STORE_SOURCE).toContain('HomeWidgetContract.pendingActionTTL');
+});
+
+it('derives the Android refresh task key and keychain plist key from the shared contract', () => {
+  expect(PLUGIN_SOURCE).toContain('HOME_WIDGET_CONTRACT.keychainAccessGroupInfoPlistKey');
+  expect(PLUGIN_SOURCE).not.toContain('modResults.HomeWidgetKeychainAccessGroup');
+  expect(PLUGIN_SOURCE).not.toContain('info.HomeWidgetKeychainAccessGroup');
+
+  expect(ANDROID_BUILD_SOURCE).toContain(
+    "new File(projectDir, '../../../plugins/home-widget-contract.json')"
+  );
+  expect(ANDROID_BUILD_SOURCE).toContain('homeWidgetContract?.androidRefreshTaskKey');
+  expect(ANDROID_BUILD_SOURCE).toContain("'ANDROID_REFRESH_TASK_KEY'");
+  expect(ANDROID_WORKER_SOURCE).toContain('BuildConfig.ANDROID_REFRESH_TASK_KEY');
+  expect(ANDROID_WORKER_SOURCE).not.toContain('"HomeWidgetRefresh"');
+
+  expect(ENTRY_SOURCE).toContain("require('./plugins/home-widget-contract.json')");
+  expect(ENTRY_SOURCE).toContain('HOME_WIDGET_CONTRACT.androidRefreshTaskKey');
+  expect(ENTRY_SOURCE).not.toContain("'HomeWidgetRefresh'");
 });
 
 it('speaks stale status in the native label without changing the visual status line', () => {
@@ -655,7 +685,7 @@ it('validates and converts the widget payload off the Android UI thread', () => 
     'private fun startTask(tasks: HeadlessJsTaskContext, events: HeadlessJsTaskEventListener, payload: WritableMap)'
   );
   expect(startTaskBody).toContain(
-    'HeadlessJsTaskConfig("HomeWidgetRefresh", payload, 45_000, true)'
+    'HeadlessJsTaskConfig(BuildConfig.ANDROID_REFRESH_TASK_KEY, payload, 45_000, true)'
   );
   expect(startTaskBody).not.toContain('HomeWidgetStore.current');
   expect(startTaskBody).not.toContain('writableMap');

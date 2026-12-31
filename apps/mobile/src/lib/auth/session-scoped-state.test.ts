@@ -295,7 +295,6 @@ const mocks = vi.hoisted(() => ({
   clearClipboardImages: vi.fn(),
   clearLiveSessionFilterCache: vi.fn(),
   clearProjectOptionCache: vi.fn(),
-  clearChatBackends: vi.fn(),
   forgetMcpState: vi.fn(),
   waitForMcpStateClears: vi.fn<() => Promise<void>>(),
   clearFilePartCache: vi.fn(),
@@ -305,8 +304,6 @@ const mocks = vi.hoisted(() => ({
   clearSessionAutoApprove: vi.fn(),
   clearUserSessionTitles: vi.fn(),
   clearToolCardImageCache: vi.fn(),
-  clearRemoteMcpServers: vi.fn(),
-  clearSettingsToolsEnabled: vi.fn(),
   clearTrustedHosts: vi.fn(),
   waitForTrustedHostsClear: vi.fn<() => Promise<void>>(),
   clearTrustedImageHosts: vi.fn(),
@@ -380,21 +377,10 @@ vi.mock('@/lib/hooks/use-trusted-image-hosts', () => ({
 vi.mock('@/lib/temp-file-registry', () => ({ reapTempFiles: mocks.reapTempFiles }));
 // Account-boundary MCP teardown is centralized in sign-out; its own suite pins
 // the full set of caches and stores it clears, while the cold-launch test below
-// still observes the individual durable clears it re-runs.
+// observes the shared durable clears it re-runs.
 vi.mock('@/lib/chat/sign-out', () => ({
   forgetMcpState: mocks.forgetMcpState,
   waitForMcpStateClears: mocks.waitForMcpStateClears,
-}));
-vi.mock('@/lib/chat/remote-mcp-store', () => ({
-  clearRemoteMcpServers: mocks.clearRemoteMcpServers,
-}));
-// The backend store reaches native crypto and SecureStore. Its own tests cover
-// credential removal across account changes.
-vi.mock('@/lib/chat/backend-store', () => ({
-  clearChatBackends: mocks.clearChatBackends,
-}));
-vi.mock('@/lib/chat/settings-tools-switch', () => ({
-  clearSettingsToolsEnabled: mocks.clearSettingsToolsEnabled,
 }));
 // The unified debounced review-config send registry owns general config,
 // repository-selection, and council state, so the boundary suite observes one
@@ -914,13 +900,21 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
     for (const clear of [
       mocks.clearTrustedHosts,
       mocks.clearTrustedImageHosts,
-      mocks.clearRemoteMcpServers,
-      mocks.clearChatBackends,
-      mocks.clearSettingsToolsEnabled,
+      mocks.forgetMcpState,
+      mocks.clearUserSessionTitles,
       mocks.clearLastOpenedSession,
       mocks.clearLastRoute,
     ]) {
       expect(clear).toHaveBeenCalledTimes(1);
+    }
+    for (const wait of [
+      mocks.waitForTrustedHostsClear,
+      mocks.waitForTrustedImageHostsClear,
+      mocks.waitForMcpStateClears,
+      mocks.waitForLastOpenedSessionClear,
+      mocks.waitForLastRouteClear,
+    ]) {
+      expect(wait).toHaveBeenCalledTimes(1);
     }
   });
 

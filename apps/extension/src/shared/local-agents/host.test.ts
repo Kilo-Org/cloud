@@ -681,6 +681,86 @@ describe('local agents host over a loopback endpoint', () => {
     host.stop();
   });
 
+  it('does not rewrite status while an offline endpoint retries with new attempts', async () => {
+    const harness = createHarness();
+    seedEnabledWithEndpoint(harness.storage);
+    let statusWrites = 0;
+    const baseStorage = { ...harness.storage };
+    harness.storage.setItem = (key, value) => {
+      if (key === LOCAL_AGENT_STATUS_STORAGE_KEY) {
+        statusWrites += 1;
+      }
+
+      return baseStorage.setItem(key, value);
+    };
+    const host = startHost(harness);
+    await host.ready;
+    const socket = await connectSocketIfNeeded(harness);
+    await completeHandshake(socket);
+
+    const expectLoopbackState = async (kind: string) => {
+      await vi.waitFor(async () => {
+        const status = await loadLocalAgentStatus(harness.storage);
+        expect(
+          status.some(endpoint => endpoint.transport === 'loopback' && endpoint.state.kind === kind)
+        ).toBe(true);
+      });
+    };
+
+    await expectLoopbackState('connected');
+    await flushTasks();
+    const connectedWrites = statusWrites;
+
+    // The hub drops: entering the not-connected class publishes once.
+    harness.clock.now = 9000;
+    socket.handlers.onClose();
+    await expectLoopbackState('backoff');
+    await flushTasks();
+    const offlineWrites = statusWrites;
+    expect(offlineWrites).toBe(connectedWrites + 1);
+
+    // Each watchdog retry gets a new attempt number and deadline across
+    // Connecting/handshaking/backoff, but the panel sees the same state.
+    harness.clock.now = 11_000;
+    harness.listeners.alarm?.({ name: 'kilo-local-agents-watchdog' });
+    await vi.waitFor(() => {
+      expect(harness.sockets).toHaveLength(2);
+    });
+    harness.sockets[1]?.handlers.onError();
+    await flushTasks();
+    expect(statusWrites).toBe(offlineWrites);
+
+    harness.clock.now = 14_000;
+    harness.listeners.alarm?.({ name: 'kilo-local-agents-watchdog' });
+    await vi.waitFor(() => {
+      expect(harness.sockets).toHaveLength(3);
+    });
+    harness.sockets[2]?.handlers.onError();
+    await flushTasks();
+    expect(statusWrites).toBe(offlineWrites);
+
+    harness.clock.now = 19_000;
+    harness.listeners.alarm?.({ name: 'kilo-local-agents-watchdog' });
+    await vi.waitFor(() => {
+      expect(harness.sockets).toHaveLength(4);
+    });
+    await flushTasks();
+    expect(statusWrites).toBe(offlineWrites);
+
+    // Reconnecting is a genuine presentation change and publishes once.
+    const reconnected = harness.sockets.at(-1);
+
+    if (reconnected === undefined) {
+      throw new Error('expected the retry socket');
+    }
+
+    await completeHandshake(reconnected);
+    await expectLoopbackState('connected');
+    await flushTasks();
+    expect(statusWrites).toBe(offlineWrites + 1);
+    host.stop();
+  });
+
   it('serves steady-state session RPCs without rereading the controller registry', async () => {
     const harness = createHarness();
     seedEnabledWithEndpoint(harness.storage);

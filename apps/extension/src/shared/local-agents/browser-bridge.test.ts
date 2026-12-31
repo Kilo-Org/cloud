@@ -1047,6 +1047,17 @@ describe('local agent browser bridge', () => {
     });
   });
 
+  it('does not construct the runtime when ending an empty session list', async () => {
+    const fake = createFakeRuntime();
+    const runtimeFactory = vi.fn(() => fake.runtime);
+    const bridge = createRuntimeBrowserBridge({ runtime: runtimeFactory });
+
+    await bridge.endSessions([]);
+
+    expect(runtimeFactory).not.toHaveBeenCalled();
+    expect(fake.closed).toStrictEqual([]);
+  });
+
   it('forgets a stopped handle after its time to live', async () => {
     let clock = 1000;
     const fake = createFakeRuntime();

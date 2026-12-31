@@ -5,6 +5,7 @@ import {
   BROWSER_TOOL_MESSAGE,
   DISPOSE_BROWSER_CALLER_MESSAGE,
   EVAL_TAB_MESSAGE,
+  RELEASE_BROWSER_CALLER_MESSAGE,
   TAB_NOT_INSPECTABLE_ERROR,
   WEB_MCP_DISCOVER_MESSAGE,
 } from '@/src/shared/tab-debugger';
@@ -673,6 +674,84 @@ describe('the cached browser runtime', () => {
 
     expect(response).toMatchObject({ ok: true, type: DISPOSE_BROWSER_CALLER_MESSAGE });
     expect(closed).toStrictEqual(['session-1']);
+  });
+
+  it('answers release and non-agent dispose from a cache miss without constructing a runtime', async () => {
+    const { api: debuggerApi } = createFakeDebuggerApi();
+    const tabs = new Map([[60, { id: 60, title: 'Example', url: 'https://example.com/' }]]);
+    const panelCaller = {
+      conversationId: 'conversation-1',
+      kind: 'panel',
+      panelId: 'panel-1',
+    } as const;
+    const listenerAdds: string[] = [];
+    const createTabsApi = (): BrowserTabsApi => {
+      const { api } = createFakeTabsApi(tabs);
+
+      return {
+        ...api,
+        onCreated: {
+          addListener: () => {
+            listenerAdds.push('created');
+          },
+          removeListener: () => undefined,
+        },
+        onRemoved: {
+          addListener: () => {
+            listenerAdds.push('removed');
+          },
+          removeListener: () => undefined,
+        },
+        onUpdated: {
+          addListener: () => {
+            listenerAdds.push('updated');
+          },
+          removeListener: () => undefined,
+        },
+      };
+    };
+    const tabGroupsApi: BrowserTabGroupsApi = {
+      onRemoved: {
+        addListener: () => {
+          listenerAdds.push('group-removed');
+        },
+        removeListener: () => undefined,
+      },
+      update: async () => undefined,
+    };
+
+    const releaseResponse = await handleTabDebuggerRequest({
+      debuggerApi,
+      request: {
+        caller: panelCaller,
+        type: RELEASE_BROWSER_CALLER_MESSAGE,
+      },
+      scriptingApi: undefined,
+      tabGroupsApi,
+      tabsApi: createTabsApi(),
+    });
+    const disposeResponse = await handleTabDebuggerRequest({
+      debuggerApi,
+      request: {
+        caller: panelCaller,
+        type: DISPOSE_BROWSER_CALLER_MESSAGE,
+      },
+      scriptingApi: undefined,
+      tabGroupsApi,
+      tabsApi: createTabsApi(),
+    });
+
+    expect(releaseResponse).toStrictEqual({
+      ok: true,
+      released: 0,
+      type: RELEASE_BROWSER_CALLER_MESSAGE,
+    });
+    expect(disposeResponse).toStrictEqual({
+      ok: true,
+      released: 0,
+      type: DISPOSE_BROWSER_CALLER_MESSAGE,
+    });
+    expect(listenerAdds).toStrictEqual([]);
   });
 });
 

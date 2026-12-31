@@ -320,6 +320,27 @@ const statusOf = (
   return statuses;
 };
 
+/**
+ * What the side panel can observe in one endpoint's connection state. Attempt
+ * counters and backoff deadlines change on every retry without changing any
+ * presentation, and the panel treats every non-connected state the same
+ * (except the `host_missing` reason).
+ */
+const presentationStateOf = (state: LocalAgentEndpointStatus['state']): string => {
+  if (state.kind === 'connected') {
+    return 'connected';
+  }
+
+  if (state.kind === 'host_missing') {
+    return `host_missing:${state.reason}`;
+  }
+
+  return 'disconnected';
+};
+
+const presentationOf = (endpoints: LocalAgentEndpointStatus[]): unknown[] =>
+  endpoints.map(endpoint => ({ ...endpoint, state: presentationStateOf(endpoint.state) }));
+
 export const startLocalAgentsHost = (
   options: LocalAgentsHostApis = readLocalAgentsHostApis()
 ): LocalAgentsHost => {
@@ -389,7 +410,7 @@ export const startLocalAgentsHost = (
   const publishStatus = (): Promise<void> =>
     publish.enqueue(async () => {
       const endpoints = statusOf(connections, lastConnectedAt);
-      const serialized = JSON.stringify(endpoints);
+      const serialized = JSON.stringify(presentationOf(endpoints));
 
       if (serialized === publishedStatus) {
         return;

@@ -375,7 +375,9 @@ export const handleTabDebuggerRequest = async ({
     }
 
     if (request.type === RELEASE_BROWSER_CALLER_MESSAGE) {
-      const runtime = tabsApi === undefined ? undefined : runtimeFor(tabsApi);
+      // A cache miss has no leases to release, so skip runtime construction and
+      // Listener registration for a zero answer.
+      const runtime = tabsApi === undefined ? undefined : browserRuntimes.get(tabsApi);
 
       return {
         ok: true,
@@ -385,7 +387,13 @@ export const handleTabDebuggerRequest = async ({
     }
 
     if (request.type === DISPOSE_BROWSER_CALLER_MESSAGE) {
-      const runtime = tabsApi === undefined ? undefined : runtimeFor(tabsApi);
+      // Agent sessions settle their download hold in disposeCaller and still need
+      // The runtime. Other callers have nothing to settle on a cache miss.
+      const cachedRuntime = tabsApi === undefined ? undefined : browserRuntimes.get(tabsApi);
+      const runtime =
+        tabsApi !== undefined && request.caller.kind === 'agent'
+          ? runtimeFor(tabsApi)
+          : cachedRuntime;
       const released = runtime?.disposeCaller(request.caller) ?? 0;
 
       // The session's storage deletion lands before the dispose answers, so a reader never sees the closed session.

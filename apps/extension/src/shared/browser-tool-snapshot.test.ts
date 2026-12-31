@@ -384,9 +384,15 @@ describe('captureBrowserAriaSnapshot', () => {
       renderText: false,
     });
 
-    expect(rendered.text).not.toBe('');
-    expect(rendered.truncated).toBe(true);
-    expect(rendered.refs).toStrictEqual([{ backendNodeId: 12, ref: 'e12' }]);
+    expect({
+      refs: rendered.refs,
+      text: rendered.text,
+      truncated: rendered.truncated,
+    }).toStrictEqual({
+      refs: [{ backendNodeId: 12, ref: 'e12' }],
+      text: '- button "Submit" [ref=e12]\n... (snapshot truncated at 1 lines)',
+      truncated: true,
+    });
     expect(unrendered.text).toBe('');
     expect({
       lines: unrendered.lines,
@@ -397,11 +403,10 @@ describe('captureBrowserAriaSnapshot', () => {
       refs: rendered.refs,
       truncated: true,
     });
-    expect(registerOptions).toHaveLength(2);
-    expect(registeredRefs).toStrictEqual([
-      [{ backendNodeId: 12, ref: 'e12' }],
-      [{ backendNodeId: 12, ref: 'e12' }],
-    ]);
+    expect({ registerOptions, registeredRefs }).toStrictEqual({
+      registerOptions: [{ merge: false }, { merge: false }],
+      registeredRefs: [[{ backendNodeId: 12, ref: 'e12' }], [{ backendNodeId: 12, ref: 'e12' }]],
+    });
   });
 
   it('resolves every box in one DOMSnapshot call with viewport-relative coordinates', async () => {

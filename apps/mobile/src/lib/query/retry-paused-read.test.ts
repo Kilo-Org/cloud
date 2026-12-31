@@ -3,7 +3,13 @@ import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { describe, expect, it, vi } from 'vitest';
 
-import { type PausedReadRetry, retryPausedRead, usePausedReadRetry } from './retry-paused-read';
+import {
+  type PausedReadRetry,
+  type PausedReadsRetry,
+  retryPausedRead,
+  usePausedReadRetry,
+  usePausedReadsRetry,
+} from './retry-paused-read';
 
 describe('retryPausedRead', () => {
   it('cancels the paused query first, then refetches it forced and raw keyed', async () => {
@@ -118,5 +124,112 @@ describe('usePausedReadRetry', () => {
     act(() => {
       ref.current?.unmount();
     });
+  });
+});
+
+describe('usePausedReadsRetry', () => {
+  function renderHook<T>(queryClient: QueryClient, useHook: () => T) {
+    const observed: T[] = [];
+    function Probe() {
+      observed.push(useHook());
+      return null;
+    }
+    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      ref.current = TestRenderer.create(
+        createElement(QueryClientProvider, { client: queryClient }, createElement(Probe))
+      );
+    });
+    const latest = () => {
+      const value = observed.at(-1);
+      if (!value) {
+        throw new Error('the hook did not render');
+      }
+      return value;
+    };
+    return { latest, unmount: () => act(() => ref.current?.unmount()) };
+  }
+
+  it('admits only one retry batch for two calls in the same tick', async () => {
+    const queryClient = new QueryClient();
+    const keys = [
+      ['securityAgent', 'getPermissionStatus'],
+      ['securityAgent', 'getConfig'],
+    ];
+    for (const queryKey of keys) {
+      queryClient.setQueryData(queryKey, { value: true });
+    }
+    vi.spyOn(queryClient, 'cancelQueries').mockResolvedValue(undefined);
+    const attempt = Promise.withResolvers<undefined>();
+    const querySpy = vi.spyOn(queryClient, 'query').mockReturnValue(attempt.promise);
+
+    const { latest, unmount } = renderHook(queryClient, () => usePausedReadsRetry(() => keys));
+
+    let first: Promise<void> = Promise.resolve();
+    let second: Promise<void> = Promise.resolve();
+    act(() => {
+      first = latest().retry();
+      second = latest().retry();
+    });
+    expect(latest().isRetrying).toBe(true);
+    // Let cancelQueries settle so the admitted batch reaches queryClient.query.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(querySpy).toHaveBeenCalledTimes(keys.length);
+
+    attempt.resolve(undefined);
+    await act(async () => {
+      await Promise.all([first, second]);
+    });
+    expect(latest().isRetrying).toBe(false);
+    expect(latest().lastAttemptFailed).toBe(false);
+
+    unmount();
+  });
+
+  it('reports a failed batch, suppresses unhandled rejections, and clears the flag', async () => {
+    const queryClient = new QueryClient();
+    const goodKey = ['securityAgent', 'getPermissionStatus'];
+    const badKey = ['securityAgent', 'getConfig'];
+    queryClient.setQueryData(goodKey, { value: true });
+    queryClient.setQueryData(badKey, { value: true });
+    vi.spyOn(queryClient, 'cancelQueries').mockResolvedValue(undefined);
+    vi.spyOn(queryClient, 'query').mockImplementation(options =>
+      JSON.stringify(options.queryKey).includes('getConfig')
+        ? Promise.reject(new Error('still offline'))
+        : Promise.resolve(undefined)
+    );
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    const { latest, unmount } = renderHook<PausedReadsRetry>(queryClient, () =>
+      usePausedReadsRetry(() => [goodKey, badKey])
+    );
+
+    try {
+      let settled: Promise<void> = Promise.resolve();
+      act(() => {
+        settled = latest().retry();
+      });
+      await act(async () => {
+        await settled;
+      });
+
+      expect(unhandled).toEqual([]);
+      expect(latest().isRetrying).toBe(false);
+      expect(latest().lastAttemptFailed).toBe(true);
+
+      act(() => {
+        latest().clearLastAttemptFailed();
+      });
+      expect(latest().lastAttemptFailed).toBe(false);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+
+    unmount();
   });
 });

@@ -32,7 +32,13 @@ type RunResult = {
   legacyStalePath: string;
 };
 
-function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunResult {
+function runBuild({
+  cargoNdkInstalled,
+  abis = ['arm64-v8a'],
+}: {
+  cargoNdkInstalled: boolean;
+  abis?: string[];
+}): RunResult {
   const root = mkdtempSync(join(tmpdir(), 'build-android-'));
   directories.push(root);
   const home = join(root, 'home');
@@ -95,7 +101,7 @@ function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunRes
     chmodSync(join(binDir, 'cargo-ndk'), 0o755);
   }
 
-  execFileSync('bash', [join(scriptsDir, 'build-android.sh'), 'arm64-v8a'], {
+  execFileSync('bash', [join(scriptsDir, 'build-android.sh'), ...abis], {
     env: {
       ...process.env,
       HOME: home,
@@ -129,4 +135,22 @@ it('pins cargo-ndk to an exact version when installing it', () => {
 it('skips installing cargo-ndk when it is already on PATH', () => {
   const { log } = runBuild({ cargoNdkInstalled: true });
   expect(log).not.toContain('cargo install');
+});
+
+it('builds all four default ABIs when invoked with no ABI arguments', () => {
+  const { log } = runBuild({ cargoNdkInstalled: true, abis: [] });
+  expect(log).toContain(
+    'rustup target add armv7-linux-androideabi aarch64-linux-android i686-linux-android x86_64-linux-android'
+  );
+  const cargoNdk = log.split('\n').find(line => line.startsWith('cargo ndk '));
+  expect(cargoNdk).toBeDefined();
+  for (const abi of ['armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64']) {
+    expect(cargoNdk).toContain(`--target ${abi}`);
+  }
+});
+
+it('delegates the default ABI list to build-android.sh instead of duplicating it in Gradle', () => {
+  const gradle = readFileSync(join(moduleDir, 'android', 'build.gradle'), 'utf8');
+  expect(gradle).not.toContain('armeabi-v7a,arm64-v8a,x86,x86_64');
+  expect(gradle).toContain("commandLine(['bash', 'scripts/build-android.sh'] + rustAbis)");
 });

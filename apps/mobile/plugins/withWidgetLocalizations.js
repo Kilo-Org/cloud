@@ -3,6 +3,8 @@ const path = require('path');
 const plist = require('@expo/plist').default;
 const { withDangerousMod, withXcodeProject } = require('expo/config-plugins');
 
+const IOS_APP_CONTRACT = require('./ios-app-contract.json');
+
 // Localizes the widget extension.
 //
 // expo-widgets writes the extension's Info.plist with four keys and no
@@ -23,7 +25,7 @@ const { withDangerousMod, withXcodeProject } = require('expo/config-plugins');
 // Both mods must run after the `expo-widgets` plugin, which rewrites the
 // Info.plist and creates the target. Mods run in reverse registration order, so
 // this plugin is registered BEFORE 'expo-widgets' in app.config.ts.
-const TARGET_NAME = 'ExpoWidgetsTarget';
+const TARGET_NAME = IOS_APP_CONTRACT.widgetTargetName;
 
 /** One `.strings` entry. Only the quote and the backslash need escaping. */
 const stringsLine = (key, value) =>

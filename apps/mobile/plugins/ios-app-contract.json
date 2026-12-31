@@ -1,5 +1,9 @@
 {
   "appGroupIdentifier": "group.com.kilocode.kiloapp",
+  "appGroupIdentifierInfoPlistKey": "KiloAppGroupIdentifier",
+  "bundleIdentifier": "com.kilocode.kiloapp",
   "fileProviderTestingModeEntitlement": "com.apple.developer.fileprovider.testing-mode",
-  "fileProviderTestingInfoPlistKey": "KiloArtifactsFileProviderTesting"
+  "fileProviderTestingInfoPlistKey": "KiloArtifactsFileProviderTesting",
+  "widgetKeychainAccessGroupSuffix": "home-widget-refresh",
+  "widgetTargetName": "ExpoWidgetsTarget"
 }

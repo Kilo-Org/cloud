@@ -37,8 +37,11 @@ const PROVIDER_MODULE_JS_NAME = 'ArtifactsProvider';
 // The domain identifier the app process registers (`ArtifactsProviderModule.swift`).
 const FILE_PROVIDER_DOMAIN_IDENTIFIER = 'com.kilocode.kiloapp.artifacts';
 const EXPECTED_APP_GROUP_IDENTIFIER = 'group.com.kilocode.kiloapp';
+const EXPECTED_APP_GROUP_IDENTIFIER_INFO_PLIST_KEY = 'KiloAppGroupIdentifier';
 const EXPECTED_TESTING_MODE_ENTITLEMENT = 'com.apple.developer.fileprovider.testing-mode';
 const EXPECTED_TESTING_INFO_PLIST_KEY = 'KiloArtifactsFileProviderTesting';
+const EXPECTED_WIDGET_TARGET_NAME = 'ExpoWidgetsTarget';
+const EXPECTED_WIDGET_KEYCHAIN_ACCESS_GROUP_SUFFIX = 'home-widget-refresh';
 // Read-only: no write, delete or rename capability, and no write entry point.
 const REFUSED_ENTRY_POINTS = ['createItem(', 'modifyItem(', 'deleteItem('];
 const WRITE_CAPABILITIES = ['allowsWriting', 'allowsDeleting', 'allowsRenaming'];
@@ -60,8 +63,12 @@ const readMobileFile = (relativePath: string): string =>
 
 const IOS_APP_CONTRACT: {
   appGroupIdentifier: string;
+  appGroupIdentifierInfoPlistKey: string;
+  bundleIdentifier: string;
   fileProviderTestingModeEntitlement: string;
   fileProviderTestingInfoPlistKey: string;
+  widgetKeychainAccessGroupSuffix: string;
+  widgetTargetName: string;
 } = JSON.parse(readMobileFile('plugins/ios-app-contract.json'));
 const APP_GROUP_IDENTIFIER = IOS_APP_CONTRACT.appGroupIdentifier;
 const FILE_PROVIDER_TESTING_MODE_ENTITLEMENT = IOS_APP_CONTRACT.fileProviderTestingModeEntitlement;
@@ -89,6 +96,10 @@ const plist = (
 const providerModuleSource = readMobileFile(
   'modules/artifacts-provider/ios/ArtifactsProviderModule.swift'
 );
+const focusFilterStorageSource = readMobileFile(
+  'modules/notification-focus-filter/ios/NotificationFocusFilterStorage.swift'
+);
+const widgetLocalizationsPluginSource = readMobileFile('plugins/withWidgetLocalizations.js');
 const providerBridgeSource = readMobileFile('src/lib/artifacts/artifact-provider-native.ts');
 const mirrorPathsSource = readMobileFile('src/lib/artifacts/artifact-mirror-paths.ts');
 const mirrorSource = readMobileFile('src/lib/artifacts/artifact-mirror.ts');
@@ -438,12 +449,25 @@ describe('artifacts File Provider extension contract', () => {
   it('keeps the app-group contract in one shared build-time file', () => {
     expect(IOS_APP_CONTRACT).toEqual({
       appGroupIdentifier: EXPECTED_APP_GROUP_IDENTIFIER,
+      appGroupIdentifierInfoPlistKey: EXPECTED_APP_GROUP_IDENTIFIER_INFO_PLIST_KEY,
+      bundleIdentifier: APP_BUNDLE_IDENTIFIER,
       fileProviderTestingModeEntitlement: EXPECTED_TESTING_MODE_ENTITLEMENT,
       fileProviderTestingInfoPlistKey: EXPECTED_TESTING_INFO_PLIST_KEY,
+      widgetKeychainAccessGroupSuffix: EXPECTED_WIDGET_KEYCHAIN_ACCESS_GROUP_SUFFIX,
+      widgetTargetName: EXPECTED_WIDGET_TARGET_NAME,
     });
     expect(APP_GROUP_IDENTIFIER).toBe(EXPECTED_APP_GROUP_IDENTIFIER);
     expect(FILE_PROVIDER_TESTING_MODE_ENTITLEMENT).toBe(EXPECTED_TESTING_MODE_ENTITLEMENT);
     expect(FILE_PROVIDER_TESTING_INFO_PLIST_KEY).toBe(EXPECTED_TESTING_INFO_PLIST_KEY);
+    expect(providerModuleSource).toContain(
+      `forInfoDictionaryKey: "${IOS_APP_CONTRACT.appGroupIdentifierInfoPlistKey}"`
+    );
+    expect(focusFilterStorageSource).toContain(
+      `forInfoDictionaryKey: "${IOS_APP_CONTRACT.appGroupIdentifierInfoPlistKey}"`
+    );
+    expect(notificationFocusFilterPluginSource).toContain(
+      'IOS_APP_CONTRACT.appGroupIdentifierInfoPlistKey'
+    );
 
     for (const source of [
       appConfigSource,
@@ -455,7 +479,17 @@ describe('artifacts File Provider extension contract', () => {
       expect(source).toContain('ios-app-contract.json');
     }
     expect(appConfigSource).toContain('IOS_APP_CONTRACT.appGroupIdentifier');
+    expect(appConfigSource).toContain('IOS_APP_CONTRACT.bundleIdentifier');
+    expect(appConfigSource).toContain('IOS_APP_CONTRACT.widgetTargetName');
+    expect(appConfigSource).toContain('IOS_APP_CONTRACT.appGroupIdentifierInfoPlistKey');
     expect(homeWidgetRefreshPluginSource).toContain('GROUP = IOS_APP_CONTRACT.appGroupIdentifier');
+    expect(homeWidgetRefreshPluginSource).toContain('TARGET = IOS_APP_CONTRACT.widgetTargetName');
+    expect(homeWidgetRefreshPluginSource).toContain(
+      'KEYCHAIN_SUFFIX = IOS_APP_CONTRACT.widgetKeychainAccessGroupSuffix'
+    );
+    expect(widgetLocalizationsPluginSource).toContain(
+      'TARGET_NAME = IOS_APP_CONTRACT.widgetTargetName'
+    );
     expect(notificationFocusFilterPluginSource).toContain(
       'DEFAULT_APP_GROUP_IDENTIFIER = IOS_APP_CONTRACT.appGroupIdentifier'
     );
@@ -543,10 +577,10 @@ describe('artifacts File Provider extension contract', () => {
 
 describe('artifacts File Provider target plugin contract', () => {
   const targetName = /const TARGET_NAME = '([^']+)'/.exec(pluginSource)?.[1];
-  const bundleIdentifier = /const BUNDLE_IDENTIFIER = '([^']+)'/.exec(pluginSource)?.[1];
   const appGroupIdentifier = IOS_APP_CONTRACT.appGroupIdentifier;
 
   type FileProviderPluginConfig = {
+    ios?: { bundleIdentifier?: string };
     modRequest?: { platformProjectRoot: string; projectRoot: string };
     modResults?: Record<string, unknown>;
     extra?: {
@@ -605,6 +639,7 @@ describe('artifacts File Provider target plugin contract', () => {
     };
     const dangerousMods: ((config: FileProviderPluginConfig) => Promise<unknown> | unknown)[] = [];
     const config: FileProviderPluginConfig = {
+      ios: { bundleIdentifier: APP_BUNDLE_IDENTIFIER },
       modResults: {},
       extra: { eas: { build: { experimental: { ios: { appExtensions: [] } } } } },
     };
@@ -677,6 +712,7 @@ describe('artifacts File Provider target plugin contract', () => {
       }
     );
     const config = {
+      ios: { bundleIdentifier: APP_BUNDLE_IDENTIFIER },
       modResults: {
         pbxTargetByName: (name: string) => targets.get(name),
         generateUuid: vi.fn(() => 'target-uuid'),
@@ -727,12 +763,16 @@ describe('artifacts File Provider target plugin contract', () => {
 
   it('targets the extension the plist and the entitlements describe', () => {
     expect(targetName).toBe(TARGET_NAME);
-    const appBundleIdentifier = /bundleIdentifier: '([^']+)'/.exec(appConfigSource)?.[1];
-    expect(appBundleIdentifier).toBe(APP_BUNDLE_IDENTIFIER);
+    expect(appConfigSource).toContain('bundleIdentifier: IOS_APP_CONTRACT.bundleIdentifier');
+    expect(IOS_APP_CONTRACT.bundleIdentifier).toBe(APP_BUNDLE_IDENTIFIER);
     // The extension bundle id is the app's plus the target name, which is what
     // EAS signs and what the product bundle identifier build setting holds.
-    expect(bundleIdentifier).toBe(`${appBundleIdentifier}.${targetName}`);
-    expect(bundleIdentifier).toBe(EXTENSION_BUNDLE_IDENTIFIER);
+    expect(pluginSource).toContain('bundleIdentifier: extensionBundleIdentifier(projectConfig)');
+    expect(pluginSource).toContain('bundleIdentifier: extensionBundleIdentifier(config)');
+    expect(pluginSource).toContain(
+      ['return `$', '{appBundleIdentifier}.$', '{TARGET_NAME}`'].join('')
+    );
+    expect(pluginSource).not.toContain('.ArtifactsFileProvider');
     expect(appGroupIdentifier).toBe(APP_GROUP_IDENTIFIER);
     expect(pluginSource).toContain(
       'const APP_GROUP_IDENTIFIER = IOS_APP_CONTRACT.appGroupIdentifier;'
@@ -817,7 +857,32 @@ describe('artifacts File Provider target plugin contract', () => {
     expect(pluginSource).toContain(
       "'com.apple.security.application-groups': [APP_GROUP_IDENTIFIER]"
     );
-    expect(pluginSource).toContain('bundleIdentifier: BUNDLE_IDENTIFIER');
+    expect(pluginSource).toContain('bundleIdentifier: extensionBundleIdentifier(config)');
+  });
+
+  it('rejects a missing app bundle identifier', () => {
+    const pluginModule = { exports: (input: FileProviderPluginConfig) => input };
+    runInNewContext(pluginSource, {
+      __dirname: '/mobile/plugins',
+      module: pluginModule,
+      process: { env: {} },
+      require: (id: string) => {
+        if (id === 'path') {
+          return { join: (...parts: string[]) => parts.join('/') };
+        }
+        if (id === './ios-app-contract.json') {
+          return IOS_APP_CONTRACT;
+        }
+        if (id === 'expo/config-plugins') {
+          return {
+            withDangerousMod: (input: FileProviderPluginConfig) => input,
+            withXcodeProject: (input: FileProviderPluginConfig) => input,
+          };
+        }
+        return {};
+      },
+    });
+    expect(() => pluginModule.exports({ extra: {} })).toThrow('ios.bundleIdentifier is required');
   });
 
   it('adds no write capability to the target', () => {

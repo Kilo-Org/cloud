@@ -10,9 +10,9 @@ const {
 
 const IOS_APP_CONTRACT = require('./ios-app-contract.json');
 const HOME_WIDGET_CONTRACT = require('./home-widget-contract.json');
-const TARGET = 'ExpoWidgetsTarget';
+const TARGET = IOS_APP_CONTRACT.widgetTargetName;
 const GROUP = IOS_APP_CONTRACT.appGroupIdentifier;
-const KEYCHAIN = '$(AppIdentifierPrefix)com.kilocode.kiloapp.home-widget-refresh';
+const KEYCHAIN_SUFFIX = IOS_APP_CONTRACT.widgetKeychainAccessGroupSuffix;
 const CONTRACT_FILE = 'HomeWidgetContract.swift';
 const MODULE_FILES = [
   'HomeWidgetRefreshStore.swift',
@@ -81,6 +81,11 @@ function integrateProvider(source) {
 
 // Register BEFORE expo-widgets: dangerous/Xcode mods run in reverse order.
 module.exports = function withHomeWidgetRefresh(config) {
+  const bundleIdentifier = config.ios?.bundleIdentifier;
+  if (!bundleIdentifier) {
+    throw new Error(`ios.bundleIdentifier is required so ${TARGET} can be attached to the app`);
+  }
+  const keychain = `$(AppIdentifierPrefix)${bundleIdentifier}.${KEYCHAIN_SUFFIX}`;
   const extensions = config.extra?.eas?.build?.experimental?.ios?.appExtensions ?? [];
   const previous = extensions.find(entry => entry.targetName === TARGET);
   config.extra ??= {};
@@ -93,11 +98,11 @@ module.exports = function withHomeWidgetRefresh(config) {
     {
       ...previous,
       targetName: TARGET,
-      bundleIdentifier: `${config.ios.bundleIdentifier}.${TARGET}`,
+      bundleIdentifier: `${bundleIdentifier}.${TARGET}`,
       entitlements: {
         ...previous?.entitlements,
         'com.apple.security.application-groups': [GROUP],
-        'keychain-access-groups': [KEYCHAIN],
+        'keychain-access-groups': [keychain],
         'aps-environment': 'production',
       },
     },
@@ -106,11 +111,11 @@ module.exports = function withHomeWidgetRefresh(config) {
     const groups = cfg.modResults['keychain-access-groups'] ?? [];
     // SecureStore's default must remain first; the extension may access only the widget group.
     const defaultGroup = `$(AppIdentifierPrefix)${cfg.ios.bundleIdentifier}`;
-    cfg.modResults['keychain-access-groups'] = [...new Set([defaultGroup, ...groups, KEYCHAIN])];
+    cfg.modResults['keychain-access-groups'] = [...new Set([defaultGroup, ...groups, keychain])];
     return cfg;
   });
   config = withInfoPlist(config, cfg => {
-    cfg.modResults.HomeWidgetKeychainAccessGroup = KEYCHAIN;
+    cfg.modResults.HomeWidgetKeychainAccessGroup = keychain;
     return cfg;
   });
   config = withDangerousMod(config, [
@@ -135,11 +140,11 @@ module.exports = function withHomeWidgetRefresh(config) {
       fs.writeFileSync(widgetPath, integrateProvider(fs.readFileSync(widgetPath, 'utf8')));
       const infoPath = path.join(root, 'Info.plist');
       const info = plist.parse(fs.readFileSync(infoPath, 'utf8'));
-      info.HomeWidgetKeychainAccessGroup = KEYCHAIN;
+      info.HomeWidgetKeychainAccessGroup = keychain;
       fs.writeFileSync(infoPath, plist.build(info));
       const entitlementPath = path.join(root, `${TARGET}.entitlements`);
       const entitlements = plist.parse(fs.readFileSync(entitlementPath, 'utf8'));
-      entitlements['keychain-access-groups'] = [KEYCHAIN];
+      entitlements['keychain-access-groups'] = [keychain];
       entitlements['aps-environment'] = 'production';
       fs.writeFileSync(entitlementPath, plist.build(entitlements));
       return cfg;

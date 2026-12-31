@@ -41,7 +41,6 @@ const {
 // its items declare no writing, deleting or renaming capability, so nothing
 // here adds a write phase or a write capability.
 const TARGET_NAME = 'ArtifactsFileProvider';
-const BUNDLE_IDENTIFIER = 'com.kilocode.kiloapp.ArtifactsFileProvider';
 const IOS_APP_CONTRACT = require('./ios-app-contract.json');
 // The group the app already carries (expo-widgets' withAppGroupEntitlements) and
 // the one `src/lib/artifacts/artifact-mirror-paths.ts` mirrors into.
@@ -51,6 +50,16 @@ const FILE_PROVIDER_TESTING_INFO_PLIST_KEY = IOS_APP_CONTRACT.fileProviderTestin
 const isProductionBuild = process.env.EAS_BUILD_PROFILE === 'production';
 
 const SOURCE_DIRECTORY = path.join(__dirname, '..', 'targets', TARGET_NAME);
+
+function extensionBundleIdentifier(config) {
+  const appBundleIdentifier = config.ios?.bundleIdentifier;
+  if (!appBundleIdentifier) {
+    throw new Error(
+      `ios.bundleIdentifier is required so ${TARGET_NAME} can be embedded in the app`
+    );
+  }
+  return `${appBundleIdentifier}.${TARGET_NAME}`;
+}
 
 /** The extension's own files, copied into the project at prebuild. */
 function sourceFileNames() {
@@ -119,7 +128,7 @@ function withFileProviderTarget(config) {
 
     const xCConfigurationList = addXCConfigurationList(xcodeProject, {
       targetName: TARGET_NAME,
-      bundleIdentifier: BUNDLE_IDENTIFIER,
+      bundleIdentifier: extensionBundleIdentifier(projectConfig),
       deploymentTarget,
       appleTeamId: projectConfig.ios?.appleTeamId,
       marketingVersion,
@@ -201,7 +210,7 @@ function withFileProviderEasConfig(config) {
                 ...appExtensions,
                 {
                   targetName: TARGET_NAME,
-                  bundleIdentifier: BUNDLE_IDENTIFIER,
+                  bundleIdentifier: extensionBundleIdentifier(config),
                   entitlements: {
                     'com.apple.security.application-groups': [APP_GROUP_IDENTIFIER],
                     ...(isProductionBuild

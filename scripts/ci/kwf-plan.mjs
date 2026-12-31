@@ -567,6 +567,12 @@ function workspaceMember(input) {
     }
     member.suite = input.suite;
   }
+  if (input.heartbeatResponsible !== undefined) {
+    if (typeof input.heartbeatResponsible !== 'boolean') {
+      fail(`workspace member ${input.name} has invalid heartbeatResponsible`);
+    }
+    if (input.heartbeatResponsible) member.heartbeatResponsible = true;
+  }
   return member;
 }
 
@@ -679,6 +685,9 @@ function buildTasksFromObligations({
                 name: row.name,
                 dir: row.dir,
                 ...(row.suite ? { suite: row.suite } : {}),
+                ...(row.name === 'cloudflare-session-ingest' && heartbeatResponsible
+                  ? { heartbeatResponsible: true }
+                  : {}),
               }),
             ],
           },

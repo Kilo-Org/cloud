@@ -465,6 +465,84 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
   });
 });
 
+test('workspace-packed-bin preserves the extra workflow steps for standalone workspaces', () => {
+  const resolveMembers = members =>
+    resolveTaskCommand({
+      version: 1,
+      taskKey: 'ci/workspace-tests/extra-steps',
+      suite: 'ci',
+      profile: 'normal',
+      input: { kind: 'workspace-packed-bin', bin: null, members },
+    });
+  const stepsAfterInstall = command => command.steps.slice(1);
+  assert.deepEqual(
+    stepsAfterInstall(resolveMembers([{ name: 'kilo-mcp', dir: 'services/kilo-mcp' }])),
+    [
+      { command: 'pnpm', args: ['--filter', 'kilo-mcp', 'test'] },
+      { command: 'pnpm', args: ['--filter', 'kilo-mcp', 'conformance'] },
+    ]
+  );
+  assert.deepEqual(
+    stepsAfterInstall(
+      resolveMembers([{ name: '@kilocode/github-egress', dir: 'services/github-egress' }])
+    ),
+    [
+      { command: 'pnpm', args: ['--filter', '@kilocode/github-egress', 'test'] },
+      {
+        command: 'pnpm',
+        args: ['--filter', '@kilocode/github-egress', 'test:aws-templates'],
+      },
+    ]
+  );
+  assert.deepEqual(
+    stepsAfterInstall(
+      resolveMembers([
+        {
+          name: 'cloudflare-session-ingest',
+          dir: 'services/session-ingest',
+          heartbeatResponsible: true,
+        },
+      ])
+    ),
+    [
+      { command: 'pnpm', args: ['--filter', 'cloudflare-session-ingest', 'test'] },
+      {
+        command: 'pnpm',
+        args: [
+          '--filter',
+          'cloudflare-session-ingest',
+          'run',
+          'test:integration',
+          'test/integration/user-connection-attachment.test.ts',
+        ],
+      },
+    ]
+  );
+  for (const member of [
+    {
+      name: 'cloudflare-session-ingest',
+      dir: 'services/session-ingest',
+      heartbeatResponsible: false,
+    },
+    { name: 'cloudflare-session-ingest', dir: 'services/session-ingest' },
+  ]) {
+    assert.deepEqual(stepsAfterInstall(resolveMembers([member])), [
+      { command: 'pnpm', args: ['--filter', 'cloudflare-session-ingest', 'test'] },
+    ]);
+  }
+  assert.throws(
+    () =>
+      resolveMembers([
+        {
+          name: 'cloudflare-session-ingest',
+          dir: 'services/session-ingest',
+          heartbeatResponsible: 'yes',
+        },
+      ]),
+    /heartbeatResponsible must be a boolean/
+  );
+});
+
 test('resolveTaskCommand rejects unknown kinds, shell strings and invalid shard indices', () => {
   const base = { version: 1, taskKey: 'k', suite: 'ci', profile: 'normal' };
   const affected = {

@@ -116,6 +116,7 @@ const FIXTURE_WORKSPACES = [
   ['services/sts', 'cloudflare-sts', []],
   ['services/uts', 'cloudflare-uts', []],
   ['services/kilo-mcp', 'kilo-mcp', []],
+  ['services/github-egress', '@kilocode/github-egress', []],
   ['services/auto-routing-benchmark', 'auto-routing-benchmark', []],
 ];
 
@@ -887,11 +888,74 @@ test('standalone workspaces stay native unless they need the host Python venv', 
     );
     assert.ok(mcpTask, 'kilo-mcp workspace task exists');
     assert.equal(mcpTask.profile, 'normal');
-    assert.equal(resolveTaskCommand(mcpTask).supported, true);
+    const mcpCommand = resolveTaskCommand(mcpTask);
+    assert.equal(mcpCommand.supported, true);
+    assert.deepEqual(mcpCommand.steps.at(-1), {
+      command: 'pnpm',
+      args: ['--filter', 'kilo-mcp', 'conformance'],
+    });
     assert.equal(
       normalizeSuites(mcpPlan).ci.disposition,
       'execute',
       'kilo-mcp does not poison suite ci as unsupported'
+    );
+
+    const egressPlan = planFor('github-egress change', {
+      'services/github-egress/src/index.ts': 'export const egress = 2;\n',
+    });
+    const egressTask = egressPlan.tasks.find(task =>
+      task.input.members?.some(member => member.name === '@kilocode/github-egress')
+    );
+    assert.ok(egressTask, '@kilocode/github-egress workspace task exists');
+    const egressCommand = resolveTaskCommand(egressTask);
+    assert.equal(egressCommand.supported, true);
+    assert.deepEqual(egressCommand.steps.at(-1), {
+      command: 'pnpm',
+      args: ['--filter', '@kilocode/github-egress', 'test:aws-templates'],
+    });
+
+    const heartbeatPlan = planFor('root tsconfig change', {
+      'tsconfig.json': `${JSON.stringify({ files: [], compilerOptions: { strict: true } })}\n`,
+    });
+    const heartbeatTask = heartbeatPlan.tasks.find(task =>
+      task.input.members?.some(member => member.name === 'cloudflare-session-ingest')
+    );
+    assert.ok(heartbeatTask, 'heartbeat-responsible session-ingest task exists');
+    assert.equal(
+      heartbeatTask.input.members.find(member => member.name === 'cloudflare-session-ingest')
+        .heartbeatResponsible,
+      true
+    );
+    const heartbeatCommand = resolveTaskCommand(heartbeatTask);
+    assert.equal(heartbeatCommand.supported, true);
+    assert.deepEqual(heartbeatCommand.steps.at(-1), {
+      command: 'pnpm',
+      args: [
+        '--filter',
+        'cloudflare-session-ingest',
+        'run',
+        'test:integration',
+        'test/integration/user-connection-attachment.test.ts',
+      ],
+    });
+
+    const noHeartbeatPlan = planFor('session-ingest change', {
+      'services/session-ingest/src/index.ts': 'export const ingest = 2;\n',
+    });
+    const noHeartbeatTask = noHeartbeatPlan.tasks.find(task =>
+      task.input.members?.some(member => member.name === 'cloudflare-session-ingest')
+    );
+    assert.ok(noHeartbeatTask, 'session-ingest task exists');
+    assert.equal(
+      noHeartbeatTask.input.members.find(member => member.name === 'cloudflare-session-ingest')
+        .heartbeatResponsible,
+      undefined
+    );
+    assert.ok(
+      !resolveTaskCommand(noHeartbeatTask).steps.some(step =>
+        step.args.includes('test/integration/user-connection-attachment.test.ts')
+      ),
+      'heartbeat integration test is omitted when not heartbeat-responsible'
     );
 
     const utsPlan = planFor('cloudflare-uts repo-script change', {

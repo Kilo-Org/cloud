@@ -307,8 +307,29 @@ function restoreTtscPlugins(workDir, cacheDir, key) {
   if (stats.isSymbolicLink() || !stats.isDirectory()) {
     throw new Error('cached plugins is not a real directory');
   }
-  const destination = ensureSafeDirectory(workDir, ['node_modules', '.cache', 'ttsc', 'plugins']);
-  copyTreeSafely(cachedPlugins, destination);
+  const ttscDir = ensureSafeDirectory(workDir, ['node_modules', '.cache', 'ttsc']);
+  const targetDir = resolve(ttscDir, 'plugins');
+  const stagingDir = resolve(
+    ttscDir,
+    `.plugins-restore-${process.pid}-${randomBytes(6).toString('hex')}`
+  );
+  try {
+    copyTreeSafely(cachedPlugins, stagingDir);
+    const targetStats = safeLstat(targetDir);
+    if (targetStats !== null) {
+      if (targetStats.isSymbolicLink() || !targetStats.isDirectory()) {
+        throw new Error('plugins target is not a real directory');
+      }
+      rmSync(targetDir, { recursive: true, force: true });
+    }
+    renameSync(stagingDir, targetDir);
+  } finally {
+    try {
+      rmSync(stagingDir, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup of a failed restore staging directory.
+    }
+  }
 }
 
 function publishTtscPlugins(workDir, cacheDir, key) {
@@ -578,7 +599,7 @@ function requireMembers(value) {
   return value.map((raw, index) => {
     const member = requireObject(raw, `members[${index}]`);
     for (const key of Object.keys(member)) {
-      if (!['name', 'dir', 'suite'].includes(key)) {
+      if (!['name', 'dir', 'suite', 'heartbeatResponsible'].includes(key)) {
         fail(`members[${index}] has unexpected field ${key}`);
       }
     }
@@ -590,6 +611,12 @@ function requireMembers(value) {
       const suite = requireString(member.suite, `members[${index}].suite`);
       if (!/^[a-z0-9-]+$/.test(suite)) fail(`members[${index}].suite is invalid`);
       out.suite = suite;
+    }
+    if (member.heartbeatResponsible !== undefined) {
+      out.heartbeatResponsible = requireBoolean(
+        member.heartbeatResponsible,
+        `members[${index}].heartbeatResponsible`
+      );
     }
     return out;
   });
@@ -921,6 +948,23 @@ function buildCommands(kind, input, options = {}) {
           fail(`workspace ${member.name} produced no argv`);
         }
         steps.push(step(argv[0], argv.slice(1)));
+        if (member.name === '@kilocode/github-egress') {
+          steps.push(step('pnpm', ['--filter', '@kilocode/github-egress', 'test:aws-templates']));
+        }
+        if (member.name === 'kilo-mcp') {
+          steps.push(step('pnpm', ['--filter', 'kilo-mcp', 'conformance']));
+        }
+        if (member.name === 'cloudflare-session-ingest' && member.heartbeatResponsible === true) {
+          steps.push(
+            step('pnpm', [
+              '--filter',
+              'cloudflare-session-ingest',
+              'run',
+              'test:integration',
+              'test/integration/user-connection-attachment.test.ts',
+            ])
+          );
+        }
       }
       return reason ? { steps, reason } : { steps };
     }

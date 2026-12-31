@@ -37,15 +37,35 @@ vi.mock('expo-crypto', () => {
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     githubPrReview: {
-      getPullRequest: { queryKey: (input: unknown) => ['githubPrReview', 'getPullRequest', input] },
-      listChecks: { queryKey: (input: unknown) => ['githubPrReview', 'listChecks', input] },
-      listFiles: { infiniteQueryKey: (input: unknown) => ['githubPrReview', 'listFiles', input] },
+      getPullRequest: {
+        queryOptions: (input: unknown) => ({
+          queryKey: ['githubPrReview', 'getPullRequest', input],
+        }),
+      },
+      listChecks: {
+        queryOptions: (input: unknown) => ({ queryKey: ['githubPrReview', 'listChecks', input] }),
+      },
+      listFiles: {
+        infiniteQueryOptions: (input: unknown) => ({
+          queryKey: ['githubPrReview', 'listFiles', input],
+        }),
+      },
       updateBranch: { mutationOptions: () => ({}) },
     },
     providerReview: {
-      getPullRequest: { queryKey: (input: unknown) => ['providerReview', 'getPullRequest', input] },
-      listChecks: { queryKey: (input: unknown) => ['providerReview', 'listChecks', input] },
-      listFiles: { infiniteQueryKey: (input: unknown) => ['providerReview', 'listFiles', input] },
+      getPullRequest: {
+        queryOptions: (input: unknown) => ({
+          queryKey: ['providerReview', 'getPullRequest', input],
+        }),
+      },
+      listChecks: {
+        queryOptions: (input: unknown) => ({ queryKey: ['providerReview', 'listChecks', input] }),
+      },
+      listFiles: {
+        infiniteQueryOptions: (input: unknown) => ({
+          queryKey: ['providerReview', 'listFiles', input],
+        }),
+      },
     },
   }),
   trpcClient: {

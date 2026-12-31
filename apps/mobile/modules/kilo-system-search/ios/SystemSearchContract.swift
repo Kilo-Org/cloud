@@ -8,6 +8,6 @@ enum SystemSearchContract {
   static let findingHrefPrefix = "/(app)/security-agent/"
 
   static let movedHrefPrefixes: [(String, String)] = [
-    ("/(app)/(tabs)/(3_profile)/security-agent/", "/(app)/security-agent/"),
+    ("/(app)/(tabs)/(3_profile)/security-agent", "/(app)/security-agent"),
   ]
 }

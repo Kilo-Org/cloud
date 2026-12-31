@@ -15,6 +15,7 @@ import {
   cleanupExpiredImpactAttributionTouches,
 } from '@/lib/impact/referral';
 import { IMPACT_REFERRAL_TOUCH_VALIDITY_MS } from '@/lib/impact/referral-utils';
+import { RETENTION_TIME_BUDGET_MS } from '@/lib/retention-batch';
 
 export const maxDuration = 300;
 
@@ -29,9 +30,14 @@ export async function GET(request: Request) {
 
   try {
     const now = new Date();
-    const touchOutcome = await cleanupExpiredImpactAttributionTouches({ now });
+    const runStartedAt = now.getTime();
+    const touchOutcome = await cleanupExpiredImpactAttributionTouches({
+      now,
+      deadline: runStartedAt + RETENTION_TIME_BUDGET_MS,
+    });
     const registrationAttemptOutcome = await cleanupExpiredImpactAdvocateRegistrationAttempts({
       now,
+      deadline: runStartedAt + 2 * RETENTION_TIME_BUDGET_MS,
     });
     const hasMore = touchOutcome.hasMore || registrationAttemptOutcome.hasMore;
     const timedOut = touchOutcome.timedOut || registrationAttemptOutcome.timedOut;

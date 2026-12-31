@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import type * as ImpactReferral from '@/lib/impact/referral';
 
 jest.mock('@/lib/cron-auth', () => ({
   cronAuthorizationRefusal: jest.fn(),
@@ -13,6 +14,17 @@ jest.mock('@kilocode/worker-utils/scheduled-job-observability', () => ({
   })),
   emitScheduledJobEvent: jest.fn(),
 }));
+
+jest.mock('@/lib/impact/referral', () => {
+  const actual = jest.requireActual<typeof ImpactReferral>('@/lib/impact/referral');
+  return {
+    ...actual,
+    cleanupExpiredImpactAttributionTouches: jest.fn(actual.cleanupExpiredImpactAttributionTouches),
+    cleanupExpiredImpactAdvocateRegistrationAttempts: jest.fn(
+      actual.cleanupExpiredImpactAdvocateRegistrationAttempts
+    ),
+  };
+});
 
 import {
   impact_advocate_participants,
@@ -31,10 +43,19 @@ import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { db, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { emitScheduledJobEvent } from '@kilocode/worker-utils/scheduled-job-observability';
+import {
+  cleanupExpiredImpactAdvocateRegistrationAttempts,
+  cleanupExpiredImpactAttributionTouches,
+} from '@/lib/impact/referral';
+import { RETENTION_TIME_BUDGET_MS } from '@/lib/retention-batch';
 import { GET, maxDuration } from './route';
 
 const mockCronAuthorizationRefusal = jest.mocked(cronAuthorizationRefusal);
 const mockEmitScheduledJobEvent = jest.mocked(emitScheduledJobEvent);
+const mockCleanupTouches = jest.mocked(cleanupExpiredImpactAttributionTouches);
+const mockCleanupRegistrationAttempts = jest.mocked(
+  cleanupExpiredImpactAdvocateRegistrationAttempts
+);
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
@@ -234,6 +255,35 @@ describe('GET /api/cron/cleanup-impact-attribution-touches', () => {
     const remaining = await db.select().from(impact_attribution_touches);
     expect(remaining).toHaveLength(1);
     expect(remaining[0].opaque_tracking_value).toBe('recently-expired-within-grace');
+  });
+
+  it('gives each retention cleanup its own time budget', async () => {
+    mockCleanupTouches.mockResolvedValueOnce({
+      deletedCount: 0,
+      batchesRun: 1,
+      hasMore: false,
+      timedOut: false,
+    });
+    mockCleanupRegistrationAttempts.mockResolvedValueOnce({
+      deletedCount: 0,
+      batchesRun: 1,
+      hasMore: false,
+      timedOut: false,
+    });
+
+    const response = await GET(makeRequest());
+
+    expect(response.status).toBe(200);
+    const touchParams = mockCleanupTouches.mock.calls[0]?.[0];
+    const registrationParams = mockCleanupRegistrationAttempts.mock.calls[0]?.[0];
+    expect(touchParams?.now).toBeInstanceOf(Date);
+    expect(registrationParams?.now).toBe(touchParams?.now);
+    expect(touchParams?.deadline).toBe(
+      (touchParams?.now?.getTime() ?? 0) + RETENTION_TIME_BUDGET_MS
+    );
+    expect(registrationParams?.deadline).toBe(
+      (touchParams?.now?.getTime() ?? 0) + 2 * RETENTION_TIME_BUDGET_MS
+    );
   });
 
   it('deletes expired completed registration attempts while preserving active attempts', async () => {

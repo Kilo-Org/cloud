@@ -1444,37 +1444,48 @@ describe('impact referral participant registration dispatch', () => {
     });
 
     it('does not emit registration attempt payloads or cookies to debug logs', async () => {
+      const previousDebugFlag = process.env.IMPACT_REFERRAL_DEBUG;
       process.env.IMPACT_REFERRAL_DEBUG = 'true';
       const logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined);
       const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
-      const fetchMock = jest
-        .fn<typeof fetch>()
-        .mockResolvedValue(new Response('{"error":"canary"}', { status: 400 }));
-      global.fetch = fetchMock;
+      try {
+        const fetchMock = jest
+          .fn<typeof fetch>()
+          .mockResolvedValue(new Response('{"error":"canary"}', { status: 400 }));
+        global.fetch = fetchMock;
 
-      const canaryEmail = 'canary-registration@example.test';
-      const canaryCookie = 'canary-tracking-cookie-value';
-      const user = await insertTestUser({
-        google_user_email: canaryEmail,
-        normalized_email: canaryEmail,
-      });
+        const canaryEmail = 'canary-registration@example.test';
+        const canaryCookie = 'canary-tracking-cookie-value';
+        const user = await insertTestUser({
+          google_user_email: canaryEmail,
+          normalized_email: canaryEmail,
+        });
 
-      const {
-        dispatchQueuedImpactAdvocateRegistrationAttempts,
-        queueImpactAdvocateParticipantRegistration,
-      } = await import('@/lib/impact/referral');
-      await queueImpactAdvocateParticipantRegistration({
-        user,
-        referralTouch: buildReferralTouch(canaryCookie),
-        locale: 'en-US',
-        countryCode: 'US',
-      });
-      await dispatchQueuedImpactAdvocateRegistrationAttempts();
+        const {
+          dispatchQueuedImpactAdvocateRegistrationAttempts,
+          queueImpactAdvocateParticipantRegistration,
+        } = await import('@/lib/impact/referral');
+        await queueImpactAdvocateParticipantRegistration({
+          user,
+          referralTouch: buildReferralTouch(canaryCookie),
+          locale: 'en-US',
+          countryCode: 'US',
+        });
+        await dispatchQueuedImpactAdvocateRegistrationAttempts();
 
-      const emitted = JSON.stringify([...logSpy.mock.calls, ...errorSpy.mock.calls]);
-      expect(emitted).not.toContain(canaryEmail);
-      expect(emitted).not.toContain(canaryCookie);
-      delete process.env.IMPACT_REFERRAL_DEBUG;
+        expect(logSpy.mock.calls.some(call => call[0] === '[impact-referral-debug]')).toBe(true);
+        const emitted = JSON.stringify([...logSpy.mock.calls, ...errorSpy.mock.calls]);
+        expect(emitted).not.toContain(canaryEmail);
+        expect(emitted).not.toContain(canaryCookie);
+      } finally {
+        logSpy.mockRestore();
+        errorSpy.mockRestore();
+        if (previousDebugFlag === undefined) {
+          delete process.env.IMPACT_REFERRAL_DEBUG;
+        } else {
+          process.env.IMPACT_REFERRAL_DEBUG = previousDebugFlag;
+        }
+      }
     });
   });
 });

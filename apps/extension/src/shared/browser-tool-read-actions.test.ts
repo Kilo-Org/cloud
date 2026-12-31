@@ -1,5 +1,5 @@
 /* eslint-disable id-length, jest/no-conditional-in-test, jest/max-expects, max-lines, require-await, sort-keys, typescript-eslint/no-base-to-string, typescript-eslint/no-unsafe-assignment, typescript-eslint/no-unsafe-type-assertion, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake CDP session returns verbatim responses for assertions; masked-output tests assert many unrelated fields at once. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import { pngScanlinesOf, writeRgbPng } from './browser-png-test-images';
@@ -939,6 +939,73 @@ describe('browser_find', () => {
     expect(probes.length).toBeGreaterThan(1);
     expect(probes.flat()).toContain('Visible slide one');
     expect(probes.flat()).not.toContain('Visible slide four');
+  });
+
+  it('gives each hidden-text selection scan its own regex time budget', async () => {
+    let clock = 0;
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    let advanced = false;
+
+    try {
+      const { session: baseSession } = createSession({
+        axNodes: [
+          axNode({ childIds: ['2'], nodeId: '1', role: 'generic' }),
+          axNode({
+            childIds: ['3', '4', '5'],
+            name: 'Panel',
+            nodeId: '2',
+            role: 'generic',
+          }),
+          axNode({ backendDOMNodeId: 11, name: 'Find me', nodeId: '3', role: 'button' }),
+          axNode({ backendDOMNodeId: 12, name: 'Hidden one', nodeId: '4', role: 'StaticText' }),
+          axNode({
+            backendDOMNodeId: 13,
+            name: 'Visible after',
+            nodeId: '5',
+            role: 'StaticText',
+          }),
+        ],
+        frameTree: MAIN_ONLY_FRAME_TREE,
+        runtimeResult: expression => {
+          const match = /var CANDIDATES = new Set\((\[.*?\])\);/u.exec(expression);
+          const candidates = match === null ? [] : (JSON.parse(match[1] ?? '[]') as string[]);
+
+          if (match !== null && !advanced) {
+            advanced = true;
+            clock += 1500;
+          }
+
+          return {
+            result: {
+              value: JSON.stringify({
+                hidden: candidates.filter(name => name === 'Hidden one'),
+                values: [],
+              }),
+            },
+          };
+        },
+      });
+      const session: BrowserToolPageSession = {
+        ...baseSession,
+        send: (method, params) =>
+          method === 'Page.createIsolatedWorld'
+            ? Promise.resolve({ executionContextId: 5 })
+            : baseSession.send(method, params),
+      };
+      const result = await runReadBrowserTool(
+        'browser_find',
+        { regex: '/Find me|Visible after/u' },
+        session,
+        { agentScope: { readableOrigins: ['https://app.example.com'] } }
+      );
+      const text = result.ok ? String(result.value) : '';
+
+      expect(result.ok).toBe(true);
+      expect(text).toContain('Found 2 match(es)');
+      expect(text).not.toContain('Hidden one');
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('returns a successful no-match result', async () => {

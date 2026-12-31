@@ -545,10 +545,12 @@ const describeFindLine = (line: BrowserAriaSnapshotLine): string => {
  * match from displacing a later one into the result unchecked.
  */
 const findHiddenTextCandidates =
-  (matches: (text: string) => boolean) =>
+  (createMatches: () => (text: string) => boolean) =>
   (lines: readonly BrowserAriaSnapshotLine[], truncated: boolean): readonly string[] => {
+    const matches = createMatches();
     const names: string[] = [];
     const seen = new Set<string>();
+    const ancestors: BrowserAriaSnapshotLine[] = [];
     const add = (line: BrowserAriaSnapshotLine | undefined): void => {
       if (line === undefined) {
         return;
@@ -565,10 +567,18 @@ const findHiddenTextCandidates =
     for (let index = 0; index < lines.length; index += 1) {
       const line = lines[index];
 
-      if (line !== undefined && matches(findableLineText(line))) {
+      if (line === undefined) {
+        continue;
+      }
+
+      while (ancestors.length > 0 && (ancestors.at(-1)?.depth ?? -1) >= line.depth) {
+        ancestors.pop();
+      }
+
+      if (matches(findableLineText(line))) {
         add(line);
 
-        for (const ancestor of collectAncestors(lines, index)) {
+        for (const ancestor of ancestors) {
           add(ancestor);
         }
 
@@ -576,6 +586,8 @@ const findHiddenTextCandidates =
           add(lines[index + offset]);
         }
       }
+
+      ancestors.push(line);
     }
 
     if (truncated) {
@@ -990,15 +1002,19 @@ const browserFindHandler: BrowserReadActionHandler = async (arguments_, deps) =>
     );
   }
 
-  // Candidate selection gets its own matcher so it cannot spend the search's own time budget or pattern state.
-  const selectionPattern = compilePattern();
+  // Candidate selection gets a fresh matcher per scan so it cannot spend the search's own time budget or pattern state.
+  const selectionMatches = (): ((text: string) => boolean) => {
+    const selectionPattern = compilePattern();
+
+    return selectionPattern.ok ? selectionPattern.test : pattern.test;
+  };
 
   // A search reads far more of the tree than one snapshot prints: a match past those lines still needs its ref, and its refs merge into the registry whatever the target.
   const capture = await captureScopedSnapshot(
     deps,
     { maxLines: MAX_BROWSER_TOOL_FIND_LINES },
     true,
-    findHiddenTextCandidates(selectionPattern.ok ? selectionPattern.test : pattern.test)
+    findHiddenTextCandidates(selectionMatches)
   );
   const matches: number[] = [];
 

@@ -741,6 +741,150 @@ describe('scoped snapshot', () => {
     expect(view.text).not.toContain('slid-in context');
   });
 
+  it('passes raw names to later selector rounds and hides a quoted name', async () => {
+    const selectorLines: string[][] = [];
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'Accessibility.getFullAXTree': () => ({
+        nodes: [
+          { childIds: ['2', '3', '4'], nodeId: '1', role: { value: 'RootWebArea' } },
+          {
+            backendDOMNodeId: 31,
+            name: { value: 'Find me' },
+            nodeId: '2',
+            role: { value: 'button' },
+          },
+          {
+            backendDOMNodeId: 32,
+            name: { value: 'hidden context' },
+            nodeId: '3',
+            role: { value: 'StaticText' },
+          },
+          {
+            backendDOMNodeId: 33,
+            name: { value: 'Say "hi"' },
+            nodeId: '4',
+            role: { value: 'button' },
+          },
+        ],
+      }),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Page.getFrameTree': () => frameTreePayload(FRAMES.slice(0, 1)),
+      'Runtime.evaluate': params => {
+        const expression = String(params?.['expression']);
+        const match = /var CANDIDATES = new Set\((\[.*?\])\);/u.exec(expression);
+        const candidates = match === null ? [] : (JSON.parse(match[1] ?? '[]') as string[]);
+
+        return {
+          result: {
+            value: JSON.stringify({
+              hidden: candidates.filter(name => name === 'hidden context' || name === 'Say "hi"'),
+              values: [],
+            }),
+          },
+        };
+      },
+    });
+
+    const view = await captureAgentSnapshotView(
+      session,
+      { readableOrigins: ['https://app.example.com'] },
+      {
+        hiddenTextCandidates: lines => {
+          selectorLines.push(lines.map(line => line.name));
+
+          return selectorLines.length === 1
+            ? ['hidden context']
+            : lines.map(line => line.name).filter(name => name.startsWith('Say'));
+        },
+      }
+    );
+
+    expect(selectorLines[1]).toContain('Say "hi"');
+    expect(view.text).toContain('Find me');
+    expect(view.text).not.toContain('Say');
+  });
+
+  it('runs the selector once when filtering changed no lines', async () => {
+    let selectorCalls = 0;
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Runtime.evaluate': () => ({
+        result: { value: JSON.stringify({ hidden: [], values: [] }) },
+      }),
+    });
+
+    await captureAgentSnapshotView(
+      session,
+      { readableOrigins: ['https://app.example.com'] },
+      {
+        hiddenTextCandidates: () => {
+          selectorCalls += 1;
+
+          return ['Submit'];
+        },
+      }
+    );
+
+    expect(selectorCalls).toBe(1);
+  });
+
+  it('bounds hidden-text expansion rounds when every last line is hidden', async () => {
+    const count = 60;
+    const names = Array.from({ length: count }, (_, index) => `Line ${String(index)}`);
+    const probeCandidates: string[][] = [];
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'Accessibility.getFullAXTree': () => ({
+        nodes: [
+          {
+            childIds: names.map((_, index) => String(index + 2)),
+            nodeId: '1',
+            role: { value: 'RootWebArea' },
+          },
+          ...names.map((name, index) => ({
+            backendDOMNodeId: 100 + index,
+            name: { value: name },
+            nodeId: String(index + 2),
+            role: { value: 'StaticText' },
+          })),
+        ],
+      }),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Page.getFrameTree': () => frameTreePayload(FRAMES.slice(0, 1)),
+      'Runtime.evaluate': params => {
+        const expression = String(params?.['expression']);
+        const match = /var CANDIDATES = new Set\((\[.*?\])\);/u.exec(expression);
+        const candidates = match === null ? [] : (JSON.parse(match[1] ?? '[]') as string[]);
+
+        if (match !== null) {
+          probeCandidates.push(candidates);
+        }
+
+        return {
+          result: { value: JSON.stringify({ hidden: candidates, values: [] }) },
+        };
+      },
+    });
+
+    await captureAgentSnapshotView(
+      session,
+      { readableOrigins: ['https://app.example.com'] },
+      {
+        maxLines: count + 2,
+        hiddenTextCandidates: lines => {
+          const last = lines.at(-1);
+
+          return last === undefined ? [] : [last.name];
+        },
+      }
+    );
+
+    expect(probeCandidates.length).toBeGreaterThan(1);
+    expect(probeCandidates.length).toBeLessThan(count);
+  });
+
   it('runs no hidden-text probe or unchecked note when a selector returns no candidates', async () => {
     const expressions: string[] = [];
     const session = createFakeSession({

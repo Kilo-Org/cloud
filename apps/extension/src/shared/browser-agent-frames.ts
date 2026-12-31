@@ -1922,6 +1922,9 @@ export interface AgentSnapshotView extends AgentSnapshotCapture {
   readonly uncheckedTextNote?: string;
 }
 
+/** Bounds the hidden-text expansion rounds so a page of hidden lines cannot loop indefinitely. */
+const MAX_HIDDEN_TEXT_PROBE_ROUNDS = 32;
+
 /**
  * Names a caller needs checked for hidden text, given the lines it may print.
  * Receives the lines and whether the capture is truncated, and is called again
@@ -1994,19 +1997,25 @@ export const captureAgentSnapshotView = async (
   const sensitiveValues = new Set<string>();
   const probedCandidates = new Set<string>();
   let unchecked = false;
-  const filterLines = (): AgentSnapshotLine[] => {
-    const lines: AgentSnapshotLine[] = [];
+  const filterLines = (): {
+    readonly raw: readonly AgentSnapshotLine[];
+    readonly display: AgentSnapshotLine[];
+  } => {
+    const raw: AgentSnapshotLine[] = [];
+    const display: AgentSnapshotLine[] = [];
     const lineMask = createSensitiveValueMasker([...sensitiveValues]);
 
     for (const line of capture.lines) {
       const kept = applyAgentSnapshotLine(line, { hiddenText, sensitiveValues });
 
       if (kept !== undefined) {
-        lines.push({ ...kept, name: maskSnapshotLineName(kept, lineMask) });
+        // Probe selection needs the page's own names: the rendered name strips quotes and masks values.
+        raw.push(line);
+        display.push({ ...kept, name: maskSnapshotLineName(kept, lineMask) });
       }
     }
 
-    return lines;
+    return { display, raw };
   };
   const probeFrames = (names: readonly string[]): Promise<FrameAgentProbes[]> =>
     Promise.all(
@@ -2016,11 +2025,17 @@ export const captureAgentSnapshotView = async (
         return readFrameAgentProbes(session, frameId, names, sessionId);
       })
     );
+  const linesUnchanged = (
+    before: readonly AgentSnapshotLine[],
+    after: readonly AgentSnapshotLine[]
+  ): boolean =>
+    before.length === after.length && before.every((line, index) => line === after[index]);
   // The hidden-text filter only ever asks about names a caller may display, so the probe checks those and no other text.
-  let candidates = normalizeCandidates(selector(capture.lines, capture.truncated));
+  let selectedLines: readonly AgentSnapshotLine[] = capture.lines;
+  let candidates = normalizeCandidates(selector(selectedLines, capture.truncated));
   let lines: readonly AgentSnapshotLine[] = [];
 
-  for (;;) {
+  for (let round = 0; ; round += 1) {
     for (const candidate of candidates) {
       probedCandidates.add(candidate);
     }
@@ -2041,13 +2056,19 @@ export const captureAgentSnapshotView = async (
       unchecked ||= probe.hiddenTextUnchecked === true;
     }
 
-    lines = filterLines();
+    const filtered = filterLines();
+    lines = filtered.display;
 
-    if (options.hiddenTextCandidates === undefined) {
+    if (
+      options.hiddenTextCandidates === undefined ||
+      round >= MAX_HIDDEN_TEXT_PROBE_ROUNDS ||
+      linesUnchanged(selectedLines, filtered.raw)
+    ) {
       break;
     }
 
-    candidates = normalizeCandidates(selector(lines, capture.truncated)).filter(
+    selectedLines = filtered.raw;
+    candidates = normalizeCandidates(selector(selectedLines, capture.truncated)).filter(
       name => !probedCandidates.has(name)
     );
 

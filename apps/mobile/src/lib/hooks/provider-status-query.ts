@@ -16,10 +16,14 @@ type ProviderStatusTrpc = ReturnType<typeof useTRPC>;
  * organization query with an invalid id.
  */
 export function providerStatusOrganizationId(scope: string | null | undefined): string | null {
-  if (scope === null || scope === undefined || scope === '' || scope === PERSONAL_SCOPE) {
+  if (scope === null || scope === undefined) {
     return null;
   }
-  return scope;
+  const trimmed = scope.trim();
+  if (trimmed === '' || trimmed === PERSONAL_SCOPE) {
+    return null;
+  }
+  return trimmed;
 }
 
 export function personalGitLabStatusQueryOptions(trpc: ProviderStatusTrpc) {

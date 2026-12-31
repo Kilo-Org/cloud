@@ -5,7 +5,11 @@ import { View } from 'react-native';
 import { toast } from 'sonner-native';
 
 import { EmptyState } from '@/components/empty-state';
-import { AgentFormSheet, type AgentSaveFailure } from '@/components/profiles/agent-form-sheet';
+import { AgentFormSheet } from '@/components/profiles/agent-form-sheet';
+import {
+  type AgentSaveFailure,
+  classifyProfileSaveFailure,
+} from '@/components/profiles/profile-save-failure';
 import { AgentRowView, AgentsSkeleton } from '@/components/profiles/profile-agents-row';
 import { agentRows, type AgentSource } from '@/components/profiles/profile-agents-model';
 import { ProfileManageSlot } from '@/components/profiles/profile-manage-slot';
@@ -32,7 +36,6 @@ import { isolateBidiText } from '@/lib/bidi';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useSheetRowTapGuard } from '@/lib/hooks/use-sheet-row-tap-guard';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { readTrpcErrorField } from '@/lib/trpc-error';
 import { hasUsableMessage } from '@/lib/usable-error-message';
 
 /** Stable empty fallback so the derived list is not a new array each render. */
@@ -107,18 +110,7 @@ export function ProfileAgentsScreen({
       if (!form.isCurrent(generation)) {
         return;
       }
-      // A CONFLICT from the agent mutations is the per-profile slug index.
-      if (readTrpcErrorField(error, 'code') === 'CONFLICT') {
-        form.setNotes({ kind: 'slug-conflict' });
-        return;
-      }
-      // Only a create can pass the per-profile cap, and its service refuses it
-      // with this code and no other meaning on that path.
-      if (target === null && readTrpcErrorField(error, 'code') === 'PRECONDITION_FAILED') {
-        form.setNotes({ kind: 'limit' });
-        return;
-      }
-      form.setNotes({ kind: 'refused' });
+      form.setNotes(classifyProfileSaveFailure(error, target === null, 'slug-conflict'));
       return;
     }
     if (form.isCurrent(generation)) {

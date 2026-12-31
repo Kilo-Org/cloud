@@ -1,14 +1,16 @@
 import { useCallback } from 'react';
 
 import { useKeyedSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
-import { readTrpcErrorField } from '@/lib/trpc-error';
 
 import {
   type KiloCommandCreatePayload,
   type KiloCommandSource,
   type KiloCommandUpdatePayload,
 } from '@/components/profiles/profile-kilo-commands-model';
-import { type KiloCommandSaveFailure } from '@/components/profiles/kilo-command-form-sheet';
+import {
+  classifyProfileSaveFailure,
+  type KiloCommandSaveFailure,
+} from '@/components/profiles/profile-save-failure';
 
 /** The admission and failure key of the add form: no command exists yet to name it. */
 export const ADD_FORM_KEY = 'new';
@@ -74,17 +76,11 @@ export function useCommandSavePhase(owner: SaveOwner, runners: SaveRunners): Com
           ? runners.create(intent.payload)
           : runners.update(intent.target.id, intent.payload));
       } catch (error) {
-        const code = readTrpcErrorField(error, 'code');
-        // The create path raises PRECONDITION_FAILED only for the per-profile
-        // command cap: ownership answers NOT_FOUND, organization access answers
-        // UNAUTHORIZED, the name index answers CONFLICT, and input validation
-        // answers BAD_REQUEST. Update has no cap, so it never maps this kind.
-        let failure: KiloCommandSaveFailure = { kind: 'refused' };
-        if (intent.kind === 'create' && code === 'PRECONDITION_FAILED') {
-          failure = { kind: 'limit' };
-        } else if (code === 'CONFLICT') {
-          failure = { kind: 'name-conflict' };
-        }
+        const failure = classifyProfileSaveFailure(
+          error,
+          intent.kind === 'create',
+          'name-conflict'
+        );
         // A refusal belongs to the form that sent it: once a later open or a
         // close replaced that form, publishing would show the error on a form
         // that never sent the save.

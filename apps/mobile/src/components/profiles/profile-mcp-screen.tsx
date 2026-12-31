@@ -6,7 +6,11 @@ import { toast } from 'sonner-native';
 
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { McpServerRowView } from '@/components/profiles/mcp-server-row';
-import { McpFormSheet, type McpSaveFailure } from '@/components/profiles/mcp-form-sheet';
+import { McpFormSheet } from '@/components/profiles/mcp-form-sheet';
+import {
+  classifyProfileSaveFailure,
+  type McpSaveFailure,
+} from '@/components/profiles/profile-save-failure';
 import {
   type McpServerPayload,
   mcpServerRows,
@@ -37,7 +41,6 @@ import { MAX_PROFILE_MCP_SERVERS } from '@/lib/agent-profile-forms';
 import { isolateLtrBidiText } from '@/lib/bidi';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useSheetRowTapGuard } from '@/lib/hooks/use-sheet-row-tap-guard';
-import { readTrpcErrorField } from '@/lib/trpc-error';
 import { hasUsableMessage } from '@/lib/usable-error-message';
 
 /** Stable empty fallback so the derived list is not a new array each render. */
@@ -120,17 +123,7 @@ export function ProfileMcpScreen({
       if (!form.isCurrent(generation)) {
         return;
       }
-      if (readTrpcErrorField(error, 'code') === 'CONFLICT') {
-        form.setNotes({ kind: 'name-conflict' });
-        return;
-      }
-      // Only a create can pass the per-profile cap, and its service refuses it
-      // with this code and no other meaning on that path.
-      if (target === null && readTrpcErrorField(error, 'code') === 'PRECONDITION_FAILED') {
-        form.setNotes({ kind: 'limit' });
-        return;
-      }
-      form.setNotes({ kind: 'refused' });
+      form.setNotes(classifyProfileSaveFailure(error, target === null, 'name-conflict'));
       return;
     }
     if (form.isCurrent(generation)) {

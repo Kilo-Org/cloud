@@ -4,6 +4,7 @@ import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
+import { type KiloCommandSaveFailure } from '@/components/profiles/profile-save-failure';
 import {
   buildKiloCommandCreatePayload,
   buildKiloCommandUpdatePayload,
@@ -67,14 +68,7 @@ function nameErrorMessage(
   return undefined;
 }
 
-/**
- * The save's refusal: the per-profile command cap, a name the server already
- * has, or any other refusal.
- */
-export type KiloCommandSaveFailure =
-  | { readonly kind: 'limit' }
-  | { readonly kind: 'name-conflict' }
-  | { readonly kind: 'refused' };
+export type { KiloCommandSaveFailure } from '@/components/profiles/profile-save-failure';
 
 type KiloCommandFormSheetProps = Readonly<{
   /**

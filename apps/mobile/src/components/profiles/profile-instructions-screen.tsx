@@ -16,6 +16,7 @@ import {
 } from '@/components/profiles/instruction-view-sheet';
 import { ProfileManageSlot } from '@/components/profiles/profile-manage-slot';
 import { selectProfileReadErrorView } from '@/components/profiles/profile-read-error-view';
+import { classifyProfileSaveFailure } from '@/components/profiles/profile-save-failure';
 import { ProfileSectionHeader } from '@/components/profiles/profile-section-header';
 import { QueryError } from '@/components/query-error';
 import { TabScreenScrollView } from '@/components/tab-screen';
@@ -47,7 +48,6 @@ import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-s
 import { useProfileFormDraft } from '@/lib/hooks/use-profile-form-draft';
 import { useSheetRowTapGuard } from '@/lib/hooks/use-sheet-row-tap-guard';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { readTrpcErrorField } from '@/lib/trpc-error';
 import { hasUsableMessage } from '@/lib/usable-error-message';
 
 /** Stable empty fallback so the derived list is not a new array each render. */
@@ -341,12 +341,12 @@ export function ProfileInstructionsScreen({
         // A create the server refused at the cap, e.g. the list was stale; an
         // update never hits the cap, so its PRECONDITION_FAILED (a name the
         // server reserves) keeps the generic message.
-        const limited =
-          target === null && readTrpcErrorField(error, 'code') === 'PRECONDITION_FAILED';
+        const failure = classifyProfileSaveFailure(error, target === null);
         formDraft.setNotes({
-          saveFailure: limited
-            ? instructionLimitFailure()
-            : { message: translate('profiles.instructionSaveFailed'), tone: 'error' },
+          saveFailure:
+            failure.kind === 'limit'
+              ? instructionLimitFailure()
+              : { message: translate('profiles.instructionSaveFailed'), tone: 'error' },
         });
         return;
       }

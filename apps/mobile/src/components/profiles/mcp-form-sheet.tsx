@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
 import { ERROR_KEYS, errorKeyFor, FIELD_FOR_ERROR } from '@/components/profiles/mcp-form-errors';
+import { type McpSaveFailure } from '@/components/profiles/profile-save-failure';
 import {
   buildMcpServerPayload,
   initialMcpFormState,
@@ -31,14 +32,7 @@ import { useFormDraftRef, useFormDraftState } from '@/lib/form-draft';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { settleSaveAttempt } from '@/lib/surface-feedback';
 
-/**
- * The save's refusal: the per-profile server cap, a name the server already
- * has, or any other refusal.
- */
-export type McpSaveFailure =
-  | { readonly kind: 'limit' }
-  | { readonly kind: 'name-conflict' }
-  | { readonly kind: 'refused' };
+export type { McpSaveFailure } from '@/components/profiles/profile-save-failure';
 
 type McpFormSheetProps = Readonly<{
   /**

@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
 import { agentErrorText, slugFieldError } from '@/components/profiles/agent-form-errors';
 import { AgentVariantPicker } from '@/components/profiles/agent-variant-picker';
+import { type AgentSaveFailure } from '@/components/profiles/profile-save-failure';
 import {
   AGENT_VISIBILITY_OPTIONS,
   type AgentFormError,
@@ -53,14 +54,7 @@ const ERROR_FIELDS = {
   'description-too-long': 'description',
 } as const satisfies Record<AgentFormError, string>;
 
-/**
- * The save's refusal: the per-profile agent cap, a slug the server already
- * has, or any other refusal.
- */
-export type AgentSaveFailure =
-  | { readonly kind: 'limit' }
-  | { readonly kind: 'slug-conflict' }
-  | { readonly kind: 'refused' };
+export type { AgentSaveFailure } from '@/components/profiles/profile-save-failure';
 
 type AgentFormSheetProps = Readonly<{
   /**

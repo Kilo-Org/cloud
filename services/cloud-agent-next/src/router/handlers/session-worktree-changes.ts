@@ -75,7 +75,9 @@ export function createSessionWorktreeChangesHandlers() {
               readWorktreeFile(getStub(), {
                 path: input.path,
                 ...(input.scope === undefined ? {} : { scope: input.scope }),
-                expectedRevision: input.expectedRevision,
+                ...(input.expectedRevision === undefined
+                  ? {}
+                  : { expectedRevision: input.expectedRevision }),
               })
           );
         })

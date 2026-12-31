@@ -2,13 +2,16 @@
 import { createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { formatCost } from '@/components/agents/context-usage-display';
 import { Row } from '@/components/agents/session-detail-rows';
+import { type ChatCost, type ChatModelUsage } from '@/components/chat/chat-details-state';
 import { ChatDetailsSheet } from '@/components/chat/chat-details-sheet';
 import { type McpSettings } from '@/components/chat/mcp-settings-sheet';
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
 import { i18n } from '@/i18n';
 import { type ChatRecord } from '@/lib/chat/store';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
+import { type SessionContextInfo } from '@/lib/session-context-info';
 import { isSheetTouchHeld, SHEET_TOUCH_SETTLE_MS } from '@/lib/sheet-touch-guard';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
@@ -153,11 +156,24 @@ function collectText(node: unknown): string[] {
   return [];
 }
 
+type DerivedDetails = {
+  info: SessionContextInfo | undefined;
+  usages: readonly ChatModelUsage[];
+  cost: ChatCost;
+};
+
+const NO_DERIVED: DerivedDetails = {
+  info: undefined,
+  usages: [],
+  cost: { kind: 'none' },
+};
+
 let shown: ReactTestRenderer | undefined = undefined;
 
 async function mount(
   effort: string | null,
-  models: readonly SessionModelOption[] = [MODEL]
+  models: readonly SessionModelOption[] = [MODEL],
+  derived: DerivedDetails = NO_DERIVED
 ): Promise<string[]> {
   await act(async () => {
     await Promise.resolve();
@@ -170,6 +186,7 @@ async function mount(
         modelOptions: models,
         backends: [],
         mcp: NO_TOOLS,
+        ...derived,
       })
     );
   });
@@ -225,6 +242,28 @@ describe('the thinking effort of the chat details', () => {
     expect(texts).not.toContain(i18n.t('agentChat.contextUsage.tokens'));
   });
 
+  it('renders the context and cost derived by the hook, not the empty record', async () => {
+    const texts = await mount('high', [MODEL], {
+      info: {
+        contextTokens: 500,
+        providerID: 'kilo',
+        modelID: MODEL.id,
+        contextWindow: 1000,
+        percentage: 50,
+      },
+      usages: [],
+      cost: { kind: 'known', usd: 1.5, estimated: false, partial: false },
+    });
+    const usedRows =
+      shown?.root.findAll(
+        node => node.type === Row && node.props.label === i18n.t('agentChat.contextUsage.used')
+      ) ?? [];
+
+    expect(usedRows).toHaveLength(1);
+    expect(collectText(usedRows[0]?.props.children).join('')).toContain('500');
+    expect(texts).toContain(formatCost(1.5));
+  });
+
   it('keeps the sheet mounted through the settle window after dismiss, then unmounts', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
@@ -237,6 +276,7 @@ describe('the thinking effort of the chat details', () => {
           modelOptions: [MODEL],
           backends: [],
           mcp: NO_TOOLS,
+          ...NO_DERIVED,
         });
       const sheetNodes = () => shown?.root.findAll(node => node.type === SessionPageSheet) ?? [];
       const bottomSheet = () =>

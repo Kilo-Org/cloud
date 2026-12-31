@@ -13,6 +13,10 @@ const corePath = new URL(
   '../../../targets/ArtifactsFileProvider/ArtifactMirrorCore.swift',
   import.meta.url
 );
+const contractPath = new URL(
+  '../../../targets/ArtifactsFileProvider/ArtifactMirrorContract.swift',
+  import.meta.url
+);
 const extensionPath = new URL(
   '../../../targets/ArtifactsFileProvider/ArtifactsFileProviderExtension.swift',
   import.meta.url
@@ -33,6 +37,7 @@ function runSwiftChecks([command, ...compilerArgs]: SwiftToolchain): void {
     execFileSync(command, [
       ...compilerArgs,
       '-parse-as-library',
+      fileURLToPath(contractPath),
       fileURLToPath(corePath),
       fileURLToPath(testsPath),
       '-o',

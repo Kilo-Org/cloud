@@ -857,7 +857,7 @@ describe('concurrent index migrations', () => {
   });
 
   it('keeps the organization audit log org/created composite index concurrent and additive', () => {
-    const migrationTag = '0660_organization_audit_logs_org_created_index';
+    const migrationTag = '0662_organization_audit_logs_org_created_index';
     const migration = readJournalEntries().find(entry => entry.tag === migrationTag);
     if (!migration) throw new Error(`migration journal entry not found: ${migrationTag}`);
     const snapshotPath = path.join(

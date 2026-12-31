@@ -311,8 +311,6 @@ const mocks = vi.hoisted(() => ({
   waitForTrustedHostsClear: vi.fn<() => Promise<void>>(),
   clearTrustedImageHosts: vi.fn(),
   waitForTrustedImageHostsClear: vi.fn<() => Promise<void>>(),
-  clearRepoSelectionSenders: vi.fn(),
-  clearCouncilSaveSenders: vi.fn(),
   clearReviewConfigSaveSenders: vi.fn(),
   clearLauncherSurfaces: vi.fn(),
   clearLastOpenedSession: vi.fn(),
@@ -398,14 +396,9 @@ vi.mock('@/lib/chat/backend-store', () => ({
 vi.mock('@/lib/chat/settings-tools-switch', () => ({
   clearSettingsToolsEnabled: mocks.clearSettingsToolsEnabled,
 }));
-// The debounced repository-selection send state is a separate module, so the
-// boundary suite observes the clear through this spy.
-vi.mock('@/lib/hooks/repo-selection-senders', () => ({
-  clearRepoSelectionSenders: mocks.clearRepoSelectionSenders,
-}));
-vi.mock('@/lib/hooks/council-save-senders', () => ({
-  clearCouncilSaveSenders: mocks.clearCouncilSaveSenders,
-}));
+// The unified debounced review-config send registry owns general config,
+// repository-selection, and council state, so the boundary suite observes one
+// clear through this spy.
 vi.mock('@/lib/hooks/review-config-save-senders', () => ({
   clearReviewConfigSaveSenders: mocks.clearReviewConfigSaveSenders,
 }));
@@ -449,8 +442,6 @@ const SESSION_MEMBERS = [
   mocks.clearSessionAutoApprove,
   mocks.clearUserSessionTitles,
   mocks.forgetMcpState,
-  mocks.clearRepoSelectionSenders,
-  mocks.clearCouncilSaveSenders,
   mocks.clearReviewConfigSaveSenders,
   shareMock.clearAccountStagedSharePayloads,
   shareMock.clearAccountStagedShareNavigation,

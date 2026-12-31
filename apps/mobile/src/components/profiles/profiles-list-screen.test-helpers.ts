@@ -4,6 +4,7 @@
  * hosts), so the profile fixture and the tree readers live here once.
  */
 
+import { type AgentProfileOwnerType } from '@/lib/hooks/agent-profile-types';
 import { findAll, findOne } from '@/test/mounted-tree.test-helpers';
 import { type ReactTestInstance } from '@/test/renderer';
 
@@ -26,7 +27,7 @@ export type ProfileSummary = {
   skillCount: number;
   kiloCommandCount: number;
   agentCount: number;
-  ownerType?: 'organization' | 'user';
+  ownerType?: AgentProfileOwnerType;
 };
 
 export function profile(overrides: Partial<ProfileSummary> & { id: string }): ProfileSummary {

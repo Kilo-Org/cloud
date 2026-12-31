@@ -212,12 +212,22 @@
  *      are truncated to explicit caps with a truncation marker; the page sizes are
  *      derived from those caps to keep each serialized page inside the export budget.
  *      One entry for the five, because they ship in the same change.
+ *  18  a new personal-export-only source:
+ *        `impact_advocate_reward_redemptions`
+ *                                 the advocate program reward redemption attempts: the
+ *                                 reward id, state, upstream reward id, request and
+ *                                 lookup/redemption response payloads, and the final
+ *                                 response status code. The source has no organization
+ *                                 reading
+ *
+ *      One entry, following the same rule as 5, 8, 10, 11, 12, 15 and 17: 17 has shipped,
+ *      so the shape change gets its own version rather than extending a released one.
  *
  * The column's database default stays at 1 deliberately. Every insert sets this value
  * explicitly, so bumping the format never needs a migration, and a row written without it
  * is visibly stale rather than quietly wrong.
  */
-export const EXPORT_FILE_SCHEMA_VERSION = 17;
+export const EXPORT_FILE_SCHEMA_VERSION = 18;
 
 /**
  * Canonical export queue/download message contract, re-exported through this existing

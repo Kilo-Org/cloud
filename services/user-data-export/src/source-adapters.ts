@@ -1635,6 +1635,59 @@ const impactAdvocateParticipantQuery = singleKeyPageQuery({
 });
 
 /**
+ * The owner column on the reward redemption table is `beneficiary_user_id`, not the
+ * warehouse's usual `kilo_user_id` alias. Pinned in the closed scope set below like the
+ * contributor-champion predicates.
+ */
+export const IMPACT_ADVOCATE_REWARD_REDEMPTION_SCOPE = 'beneficiary_user_id = $1';
+
+/**
+ * Every exported field of an impact advocate reward redemption, paired with the reader
+ * for its column. `beneficiary_user_id`, bookkeeping (`dedupe_key`, `attempt_count`,
+ * `next_retry_at`) and timestamps are deliberately omitted: the subject already implies
+ * the owner, and the rest is operational state rather than the person's stored data.
+ *
+ * Derived from one declaration so the SELECT list, the probe's column requirements and
+ * the emitted records cannot drift apart.
+ */
+const IMPACT_ADVOCATE_REWARD_REDEMPTION_FIELDS: Record<string, (value: unknown) => string | null> =
+  {
+    reward_id: warehouseText,
+    state: warehouseText,
+    impact_reward_id: warehouseText,
+    request_payload: jsonValue,
+    lookup_response_payload: jsonValue,
+    redeem_response_payload: jsonValue,
+    response_status_code: warehouseIntegerText,
+  };
+
+/** Cursor first, then the declared fields. */
+const IMPACT_ADVOCATE_REWARD_REDEMPTION_COLUMNS = [
+  'id',
+  ...Object.keys(IMPACT_ADVOCATE_REWARD_REDEMPTION_FIELDS),
+];
+
+/**
+ * The reward redemption attempts recorded for the advocate program, including the
+ * request and response payloads that carry the beneficiary's email address.
+ *
+ * User-only: the table has no organization column, so an organization export never asks
+ * for it. See `USER_ONLY_SOURCES`. Keyset-paginated by `id` like every other single-key
+ * source.
+ */
+const impactAdvocateRewardRedemptionQuery = {
+  query: `SELECT ${IMPACT_ADVOCATE_REWARD_REDEMPTION_COLUMNS.join(', ')}
+FROM impact_advocate_reward_redemptions
+WHERE ${IMPACT_ADVOCATE_REWARD_REDEMPTION_SCOPE}
+  AND ($2::text IS NULL OR id > $2::text)
+ORDER BY id
+LIMIT $3`,
+  scope: IMPACT_ADVOCATE_REWARD_REDEMPTION_SCOPE,
+  table: 'impact_advocate_reward_redemptions',
+  columns: IMPACT_ADVOCATE_REWARD_REDEMPTION_COLUMNS,
+} as const satisfies SourceQueryDefinition;
+
+/**
  * The marketing view's copy of a person's email. Two columns in the table, one of which is
  * the scope, so `email` is all this returns.
  *
@@ -2403,6 +2456,9 @@ type ImpactAdvocateParticipantRow = {
   id: string;
   fields: { field: string; value: string | null }[];
 };
+type ImpactAdvocateRewardRedemptionRow = { id: string } & FieldValues<
+  typeof IMPACT_ADVOCATE_REWARD_REDEMPTION_FIELDS
+>;
 type ContributorChampionRow = {
   id: string;
   fields: { field: string; value: string | number | boolean | null }[];
@@ -2728,6 +2784,10 @@ export const SOURCE_MANIFEST = {
     warehouseTable: 'impact_advocate_participants',
     queries: [['impactAdvocateParticipantUserQuery', impactAdvocateParticipantQuery]],
   },
+  impact_advocate_reward_redemptions: {
+    warehouseTable: 'impact_advocate_reward_redemptions',
+    queries: [['impactAdvocateRewardRedemptionUserQuery', impactAdvocateRewardRedemptionQuery]],
+  },
   orb_customer: {
     warehouseTable: 'orb_customer',
     queries: [['orbCustomerUserQuery', orbCustomerQuery]],
@@ -2853,6 +2913,8 @@ const { warehouseProfileQuery: profileQueryDefinition, ...warehouseSourceDefinit
  * a Kilo organization and reaches a person only through a derived user id.
  * `impact_advocate_participants` likewise scopes only to a Kilo user, carrying the
  * referral and contact details that person supplied to the advocate program.
+ * `impact_advocate_reward_redemptions` likewise scopes only to a Kilo user, carrying the
+ * reward redemption attempts and their payloads, which include the beneficiary's email.
  * `user_feedback` likewise scopes only to a Kilo user: the feedback they submitted, with
  * no organization column. `app_reported_messages` is the same shape: reported chat
  * messages owned only by the submitting Kilo user.
@@ -3681,6 +3743,38 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
       },
     },
     {
+      ...sourceAdapterIdentity('impact_advocate_reward_redemptions'),
+      async readPage(input): Promise<SourcePage> {
+        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
+        // export reaches a read. A throw rather than an empty page, as with the other
+        // user-only sources: this table has no organization scope to answer with.
+        if (input.subject.type !== 'user') {
+          throw new Error('impact_advocate_reward_redemptions has no organization scope');
+        }
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows: ImpactAdvocateRewardRedemptionRow[] = await warehouseQuery(
+          impactAdvocateRewardRedemptionQuery.query,
+          [subjectScopeValue(input.subject), after, input.limit]
+        ).then(result =>
+          result.map(row => ({
+            id: requiredString(row.id, 'id'),
+            ...readFields(IMPACT_ADVOCATE_REWARD_REDEMPTION_FIELDS, row),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            fieldRecords({
+              source: 'impact_advocate_reward_redemptions',
+              fields: IMPACT_ADVOCATE_REWARD_REDEMPTION_FIELDS,
+              id: row.id,
+              row,
+            })
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
+    {
       ...sourceAdapterIdentity('orb_customer'),
       async readPage(input): Promise<SourcePage> {
         // Unreachable: `USER_ONLY_SOURCES` drops this before an organization export
@@ -4304,6 +4398,7 @@ export const SCOPE_PREDICATES = [
   CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE,
   CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE,
   CONTRIBUTOR_CHAMPION_EVENT_SCOPE,
+  IMPACT_ADVOCATE_REWARD_REDEMPTION_SCOPE,
   BOT_REQUEST_USER_SCOPE,
   BOT_REQUEST_CLOUD_AGENT_SESSION_SCOPE,
 ] as const;
@@ -4400,11 +4495,30 @@ export type WarehouseTableRequirement = {
   dependencies?: readonly { table: string; requiredColumns: readonly string[] }[];
 };
 
-const OWNER_SCOPE_COLUMNS: ReadonlySet<string> = new Set(Object.values(SCOPE_COLUMNS));
+/**
+ * The owner column each single-subject predicate filters on, and which subject it
+ * belongs to. Most predicates use the standard user/organization owner columns; a
+ * source whose table names its owner column differently (such as reward redemptions'
+ * `beneficiary_user_id`) declares it here so the probe requires it for the right subject
+ * without listing it in the SELECT list.
+ */
+const SCOPE_PREDICATE_OWNER_COLUMNS: Partial<
+  Record<ScopePredicate, { subject: keyof typeof SCOPE_COLUMNS; column: string }>
+> = {
+  [ownerScopePredicate('user')]: { subject: 'user', column: SCOPE_COLUMNS.user },
+  [ownerScopePredicate('organization')]: {
+    subject: 'organization',
+    column: SCOPE_COLUMNS.organization,
+  },
+  [IMPACT_ADVOCATE_REWARD_REDEMPTION_SCOPE]: {
+    subject: 'user',
+    column: 'beneficiary_user_id',
+  },
+};
 
-const SUBJECT_SCOPE_PREDICATES: ReadonlySet<ScopePredicate> = new Set([
-  ownerScopePredicate('user'),
-  ownerScopePredicate('organization'),
+const OWNER_SCOPE_COLUMNS: ReadonlySet<string> = new Set([
+  ...Object.values(SCOPE_COLUMNS),
+  ...Object.values(SCOPE_PREDICATE_OWNER_COLUMNS).flatMap(owner => (owner ? [owner.column] : [])),
 ]);
 
 function uniqueColumns(columns: readonly string[]): string[] {
@@ -4420,6 +4534,14 @@ for (const definition of Object.values(sourceQueryDefinitions)) {
 
 const warehouseTableMetadata = [...sourceDefinitionsByTable].map(([table, definitions]) => {
   const columns = uniqueColumns(definitions.flatMap(definition => definition.columns));
+  const ownerColumnsBySubject: Record<keyof typeof SCOPE_COLUMNS, Set<string>> = {
+    user: new Set(),
+    organization: new Set(),
+  };
+  for (const definition of definitions) {
+    const owner = SCOPE_PREDICATE_OWNER_COLUMNS[definition.scope];
+    if (owner) ownerColumnsBySubject[owner.subject].add(owner.column);
+  }
   const dependencyColumns = new Map<string, Set<string>>();
   for (const definition of definitions) {
     for (const dependency of definition.dependencies ?? []) {
@@ -4432,7 +4554,13 @@ const warehouseTableMetadata = [...sourceDefinitionsByTable].map(([table, defini
     table,
     ownerColumns: columns.filter(column => OWNER_SCOPE_COLUMNS.has(column)),
     nonOwnerColumns: columns.filter(column => !OWNER_SCOPE_COLUMNS.has(column)),
-    subjectScoped: definitions.some(definition => SUBJECT_SCOPE_PREDICATES.has(definition.scope)),
+    ownerColumnsBySubject: {
+      user: [...ownerColumnsBySubject.user],
+      organization: [...ownerColumnsBySubject.organization],
+    },
+    subjectScoped: definitions.some(
+      definition => SCOPE_PREDICATE_OWNER_COLUMNS[definition.scope] !== undefined
+    ),
     dependencies: [...dependencyColumns].map(([dependencyTable, required]) => ({
       table: dependencyTable,
       requiredColumns: [...required],
@@ -4493,10 +4621,7 @@ export function warehouseRequirements(
       const metadata = warehouseTableMetadataByTable.get(table);
       if (!metadata) return { table, requiredColumns: [] };
       const ownerColumns = metadata.subjectScoped
-        ? [SCOPE_COLUMNS.user, SCOPE_COLUMNS.organization].filter(
-            column =>
-              column === SCOPE_COLUMNS[subjectType] || metadata.ownerColumns.includes(column)
-          )
+        ? uniqueColumns([...metadata.ownerColumnsBySubject[subjectType], ...metadata.ownerColumns])
         : metadata.ownerColumns;
       return {
         table,

@@ -1,4 +1,8 @@
-import { attentionRaiseId, isAttentionAcked, sessionNeedsInput } from '@/lib/session-attention';
+import {
+  isAttentionAcked,
+  sessionAttentionRaiseId,
+  sessionNeedsInput,
+} from '@/lib/session-attention';
 
 /**
  * The rows the glanceable surfaces derive their counts from, after the
@@ -22,8 +26,8 @@ import { attentionRaiseId, isAttentionAcked, sessionNeedsInput } from '@/lib/ses
  * and `reconcileSessionAttention` drops the ack once the server status leaves
  * attention (or the raise is replaced), so a re-raise counts again.
  *
- * Raise identity is `statusUpdatedAt ?? status` (see `session-attention`). A
- * tray row carries the server `statusUpdatedAt`, so the ack is read against
+ * Raise identity comes from `sessionAttentionRaiseId` (see `session-attention`).
+ * A tray row carries the server `statusUpdatedAt`, so the ack is read against
  * that identity and the row's status: an answered raise counts as idle, while a
  * re-raise under the same status counts as waiting again.
  */
@@ -46,7 +50,7 @@ export function isAnsweredAttentionRow(row: AttentionRow): boolean {
     return false;
   }
   return isAttentionAcked(row.id, {
-    raiseId: attentionRaiseId(row.statusUpdatedAt, row.status),
+    raiseId: sessionAttentionRaiseId(row.statusUpdatedAt, row.status),
     status: row.status,
   });
 }

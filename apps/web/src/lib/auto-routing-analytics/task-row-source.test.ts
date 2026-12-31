@@ -87,13 +87,20 @@ describe('taskRowSource column projections', () => {
         if (liveText.includes(column)) return `NULL::text AS ${column}`;
         return `r.${column}`;
       }),
-      ...AUTO_ROUTING_TASK_DIMENSIONS.map(column => `r.${column}`),
+      ...AUTO_ROUTING_TASK_DIMENSIONS.map(
+        column => `CASE WHEN blank_alias.auto_model_id IS NULL THEN r.${column} END AS ${column}`
+      ),
     ].join(', ');
 
-    expect(occurrences(text, generalProjection)).toBe(3);
-    expect(
-      occurrences(text, `SELECT ${routingProjection} FROM "auto_routing_usage_hourly" r`)
-    ).toBe(2);
+    const normalized = text.replace(/\s+/g, ' ');
+    const routingBranch = [
+      `SELECT ${routingProjection} FROM "auto_routing_usage_hourly" r`,
+      'LEFT JOIN auto_model blank_alias',
+      "ON blank_alias.auto_model_id = r.auto_model_id AND btrim(blank_alias.auto_model) = ''",
+    ].join(' ');
+
+    expect(occurrences(normalized, `SELECT ${generalProjection} FROM`)).toBe(3);
+    expect(occurrences(normalized, routingBranch)).toBe(2);
   });
 });
 

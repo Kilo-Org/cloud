@@ -145,15 +145,18 @@ export function SessionChangesFileView({
   const patch = patchState?.status === 'available' ? patchState.patch : null;
   const parsed = useMemo(() => (patch === null ? null : parsePatch(patch)), [patch]);
   const rows = useMemo(() => (parsed === null ? [] : buildFileRows(parsed)), [parsed]);
-  const commentedLines = useMemo(
+  const commentMarkers = useMemo(
     () =>
-      new Set(
-        comments.map(comment =>
-          sessionChangesReviewLineKey(comment.anchor.range.side, comment.anchor.range.startLine)
-        )
-      ),
+      [
+        ...new Set(
+          comments.map(comment =>
+            sessionChangesReviewLineKey(comment.anchor.range.side, comment.anchor.range.startLine)
+          )
+        ),
+      ].sort(),
     [comments]
   );
+  const commentedLines = useMemo(() => new Set(commentMarkers), [commentMarkers]);
   // `DiffLine` is memoized on `onTap` identity, so each row keeps one handler
   // for the component's lifetime while the handler itself reads the latest
   // prop through a ref. Otherwise every state change re-renders every row.
@@ -241,7 +244,7 @@ export function SessionChangesFileView({
           data={rows}
           keyExtractor={row => row.key}
           getItemType={row => row.kind}
-          extraData={`${diffFontMetrics.scale}:${commentsDisabledReason === undefined ? 'on' : 'off'}:${comments.length}`}
+          extraData={`${diffFontMetrics.scale}:${commentsDisabledReason === undefined ? 'on' : 'off'}:${commentMarkers.join(',')}`}
           contentContainerStyle={{ paddingBottom: bottomPadding }}
           refreshControl={refreshControl}
           renderItem={({ item }) => {

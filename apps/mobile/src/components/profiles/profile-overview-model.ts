@@ -75,14 +75,21 @@ export type OverviewSectionRow = Readonly<{
 }>;
 
 /**
- * Remount key for the uncontrolled metadata form. It changes only when the
- * metadata the form seeds changes, so a refetch triggered by something else —
- * the default toggle invalidates the detail query — keeps the mounted form and
- * the user's unsaved name/description edits. `updatedAt` is unusable here: the
- * server bumps it on every write, including the default toggle.
+ * Remount key for the uncontrolled metadata form. It changes when the profile
+ * identity or the metadata the form seeds changes, so a refetch triggered by
+ * something else — the default toggle invalidates the detail query — keeps the
+ * mounted form and the user's unsaved name/description edits. `updatedAt` is
+ * unusable here: the server bumps it on every write, including the default
+ * toggle. Name and description are trimmed the way `ProfileMetadataForm`
+ * compares saved metadata, so whitespace-only server differences do not
+ * discard the draft.
  */
-export function metadataFormKey(profile: { name: string; description: string | null }): string {
-  return JSON.stringify([profile.name, profile.description ?? '']);
+export function metadataFormKey(profile: {
+  id: string;
+  name: string;
+  description: string | null;
+}): string {
+  return JSON.stringify([profile.id, profile.name.trim(), (profile.description ?? '').trim()]);
 }
 
 /**

@@ -120,7 +120,9 @@ export type StartAgentOutbox = {
     input: unknown;
   }) => Promise<string>;
   removeOutboxRow: (fingerprint: string) => Promise<boolean>;
-  /** Releases the shared store once the intent settles. */
+  /** Releases the store lifecycle pin acquired for this intent. Idempotent. */
+  dispose: () => void;
+  /** Back-compatible alias for `dispose`. */
   release: () => void;
 };
 
@@ -293,23 +295,20 @@ function updatedSinceIso(days: number): string {
 // ── Safe-retry outbox ─────────────────────────────────────────────────
 
 /**
- * The persisted safe-retry outbox for one user, backed by the shared per-user
- * store so concurrent in-app and headless writers serialize per fingerprint
- * and observe the same live rows. `whenLoaded` refreshes the durable rows for
- * each intent and reports a failed read instead of treating it as empty.
+ * The persisted safe-retry outbox for one user, read once per intent through
+ * the canonical per-user store shared with `useMutationOutbox`. The returned
+ * outbox pins the store until its caller invokes `dispose`.
  */
 export function createOutbox(userId: string): StartAgentOutbox {
   const store = getMutationOutboxStore(userId);
-  // Pin the shared store for this intent and start (or revive) it so the
-  // unused-store retire microtask does not drop it before the intent reads it.
-  store.retain();
-  store.syncIdentity(false);
+  // Pin the canonical store for the intent: a mounted hook unmounting while
+  // the launch read is in flight must not retire and fence this load.
+  const releaseStore = store.pin();
 
   return {
     async whenLoaded(): Promise<boolean> {
       store.syncIdentity(false);
-      const outcome = await store.reload();
-      return outcome === 'loaded';
+      return (await store.reload()) === 'loaded';
     },
     getStoredOperationKey(fingerprint: string): string | null {
       return store.getStoredOperationKey(fingerprint);
@@ -320,8 +319,7 @@ export function createOutbox(userId: string): StartAgentOutbox {
     removeOutboxRow(fingerprint: string): Promise<boolean> {
       return store.remove(fingerprint);
     },
-    release(): void {
-      store.release();
-    },
+    dispose: releaseStore,
+    release: releaseStore,
   };
 }

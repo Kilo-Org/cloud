@@ -16,7 +16,7 @@ import {
   shouldAnnounceListeningTransition,
 } from './voice-input-feedback';
 import {
-  invalidateVoiceRecognitionLocalesCache,
+  clearVoiceRecognitionLocalesCache,
   isVoiceInputLanguageInstalledOnDevice,
   resolveVoiceInputSessionLanguageTag,
   voiceInputLanguageDisplayName,
@@ -392,14 +392,14 @@ export function createVoiceInputActions(config: VoiceInputActionsConfig): VoiceI
                   // The gate memoizes the installed-locale list; drop it so
                   // the next toggle re-queries the service instead of
                   // re-offering a download that already ran.
-                  invalidateVoiceRecognitionLocalesCache();
+                  clearVoiceRecognitionLocalesCache();
                   if (result.status === 'download_scheduled') {
                     // A scheduled download is the accepted outcome of the
                     // user's tap, not a failure — render it as one.
                     announcingToast.success(i18n.t('voiceInput.offlineModelDownloadScheduled'));
                   }
                 } catch {
-                  invalidateVoiceRecognitionLocalesCache();
+                  clearVoiceRecognitionLocalesCache();
                   announcingToast.error(i18n.t('voiceInput.unavailableLanguage'));
                 }
               })();

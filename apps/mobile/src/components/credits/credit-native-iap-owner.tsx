@@ -39,6 +39,7 @@ import {
   settleCreditPurchaseDispatch,
 } from '@/lib/credits/credit-purchase-authority';
 import {
+  getStoreCreditCatalogQueryOptions,
   getStoreCreditRecoveryCatalog,
   invalidateCreditPurchaseQueries,
   type StoreCreditProduct,
@@ -395,9 +396,7 @@ export function CreditNativeIapOwner({ children }: { children: ReactNode }) {
 
   // Server-backed catalog: its account token is the one the store purchase must
   // carry, and its product ids drive recovery even when the store fetch failed.
-  const serverProductsQuery = useQuery(
-    trpc.credits.getMobileStoreProducts.queryOptions({ supportsCreditExpiry: true })
-  );
+  const serverProductsQuery = useQuery(getStoreCreditCatalogQueryOptions(trpc));
   const recoveryCatalog = useMemo(
     () => getStoreCreditRecoveryCatalog(serverProductsQuery.data),
     [serverProductsQuery.data]

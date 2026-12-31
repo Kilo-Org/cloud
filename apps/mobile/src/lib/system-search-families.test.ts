@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { currentRouteHref } from './current-route-href';
 import {
   APP_SCHEME,
   canonicalSystemSearchId,
@@ -47,6 +48,36 @@ describe('isSystemSearchFamilyLink', () => {
       deeplinkPathFromHref(PULL_REQUEST_HREF_PREFIX),
       deeplinkPathFromHref(FINDING_HREF_PREFIX),
     ]);
+  });
+
+  it('shares the retired security-agent mapping with currentRouteHref', () => {
+    expect(currentRouteHref('/(app)/(tabs)/(3_profile)/security-agent')).toBe(
+      '/(app)/security-agent'
+    );
+    expect(currentRouteHref('/(app)/(tabs)/(3_profile)/security-agent?tab=findings')).toBe(
+      '/(app)/security-agent?tab=findings'
+    );
+    expect(currentRouteHref('/(app)/(tabs)/(3_profile)/security-agent-extra')).toBe(
+      '/(app)/(tabs)/(3_profile)/security-agent-extra'
+    );
+  });
+
+  it('rewrites retired routes from the shared system-search contract', async () => {
+    vi.resetModules();
+    vi.doMock('../../modules/kilo-system-search/src/system-search-contract', () => ({
+      SYSTEM_SEARCH_MOVED_HREF_PREFIXES: [
+        ['/(app)/(tabs)/(3_profile)/shared-probe', '/(app)/shared-probe'],
+      ],
+    }));
+    try {
+      const shared = await import('./current-route-href');
+      expect(shared.currentRouteHref('/(app)/(tabs)/(3_profile)/shared-probe?tab=1')).toBe(
+        '/(app)/shared-probe?tab=1'
+      );
+    } finally {
+      vi.doUnmock('../../modules/kilo-system-search/src/system-search-contract');
+      vi.resetModules();
+    }
   });
 
   it('maps an id indexed before a route moved to the current prefix', () => {

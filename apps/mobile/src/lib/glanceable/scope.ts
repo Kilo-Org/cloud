@@ -80,6 +80,12 @@ export async function getActiveUserId(): Promise<string | null> {
 export type ScopeKeychain = GatedReadStore;
 
 /**
+ * The account and organization a followed session card belongs to. One shape
+ * shared by restores, follow contexts, and the persisted card-scope records.
+ */
+export type FollowScope = { userId: string; organizationId: string | null };
+
+/**
  * The signed-in scope as the snapshot fence needs it. Three outcomes, not two:
  * `absent` is a device with no account signed in, `unavailable` is a read that
  * did not complete (a keychain that has not been unlocked since boot, a failed
@@ -88,7 +94,7 @@ export type ScopeKeychain = GatedReadStore;
  * either.
  */
 export type SignedInScope =
-  | { readonly status: 'known'; readonly userId: string; readonly organizationId: string | null }
+  | ({ readonly status: 'known' } & FollowScope)
   | { readonly status: 'absent' }
   | { readonly status: 'unavailable' };
 
@@ -99,7 +105,7 @@ export type SignedInScope =
  * cards as they are.
  */
 export type SessionRestoreScope =
-  | { kind: 'account'; ctx: { userId: string; organizationId: string | null } }
+  | { kind: 'account'; ctx: FollowScope }
   | { kind: 'signedOut' }
   | { kind: 'unreadable' };
 

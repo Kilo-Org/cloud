@@ -32,6 +32,7 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
   private var fontSizePx = dpSize(DEFAULT_FONT_SIZE_DP)
   private var appliedFontFamily: String? = null
   private var theme = TerminalTheme()
+  private var themedEmulator: TerminalEmulator? = null
   private var appliedColumns = 0
   private var appliedRows = 0
   private var scaleAccumulator = 1f
@@ -99,6 +100,7 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
     transport,
     TerminalSessionClientBridge(this),
     TRANSCRIPT_ROWS,
+    theme.defaultColors(),
   )
 
   init {
@@ -109,9 +111,8 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
     terminal.setTerminalViewClient(TerminalViewClientBridge(this))
     addView(terminal)
     terminal.setTextSize(fontSizePx)
-    terminal.setBackgroundColor(theme.background)
-    terminal.setSelectionColor(theme.selection)
     terminal.attachSession(session)
+    applyTheme(theme)
   }
 
   override fun onAttachedToWindow() {
@@ -156,9 +157,9 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
 
   fun applyTheme(theme: TerminalTheme) {
     this.theme = theme
-    terminal.setBackgroundColor(theme.background)
     terminal.setSelectionColor(theme.selection)
     session.emulator?.let { theme.applyTo(it) }
+    themedEmulator = session.emulator
     terminal.invalidate()
   }
 
@@ -207,7 +208,10 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
 
   internal fun onEmulatorReady() {
     val emulator = session.emulator ?: return
-    theme.applyTo(emulator)
+    if (emulator !== themedEmulator) {
+      theme.applyTo(emulator)
+      themedEmulator = emulator
+    }
     emulator.setCursorStyle()
     terminal.invalidate()
 
@@ -296,7 +300,16 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
 
     if (next != null && transportClosed) {
       transportClosed = false
-      session = TerminalSession(transport, TerminalSessionClientBridge(this), TRANSCRIPT_ROWS)
+      session = TerminalSession(
+        transport,
+        TerminalSessionClientBridge(this),
+        TRANSCRIPT_ROWS,
+        theme.defaultColors(),
+      )
+      // Drop the previous emulator reference before attaching the replacement:
+      // if attachSession cannot create the emulator yet (for example while the
+      // view has zero size), the old transcript must still be collectable.
+      themedEmulator = null
       terminal.attachSession(session)
       appliedColumns = 0
       appliedRows = 0

@@ -65,6 +65,7 @@ import {
   markPersonalKiloPassReferralPaymentAdverse,
   processPersonalKiloPassStripePaidConversion,
 } from '@/lib/impact/kilo-pass-referrals';
+import { cleanupExpiredImpactAttributionTouches } from '@/lib/impact/referral';
 import {
   dispatchQueuedImpactAdvocateRewardRedemptions,
   dispatchQueuedImpactConversionReports,
@@ -75,6 +76,7 @@ import {
   deleted_user_email_tombstones,
   impact_advocate_participants,
   impact_advocate_reward_redemptions,
+  impact_attribution_touch_markers,
   impact_attribution_touches,
   impact_conversion_reports,
   impact_referral_conversions,
@@ -206,6 +208,7 @@ async function insertTouch(params: {
   referralCode?: string;
   touchedAt?: string;
   saleAttributedAt?: string | null;
+  isTrackingValueAccepted?: boolean;
 }) {
   const touchedAt = params.touchedAt ?? '2026-01-01T00:00:00.000Z';
   const [touch] = await db
@@ -226,7 +229,7 @@ async function insertTouch(params: {
       opaque_tracking_value:
         params.type === 'referral' ? 'opaque-referral-cookie' : 'impact-click-id',
       tracking_value_length: 20,
-      is_tracking_value_accepted: true,
+      is_tracking_value_accepted: params.isTrackingValueAccepted ?? true,
       rs_code: params.type === 'referral' ? params.referralCode : null,
       im_ref: params.type === 'affiliate' ? 'impact-click-id' : null,
       touched_at: touchedAt,
@@ -668,6 +671,8 @@ describe('Kilo Pass Impact referral conversions', () => {
       type: 'affiliate',
       touchedAt: '2025-12-01T00:00:00.000Z',
     });
+    await cleanupExpiredImpactAttributionTouches({ now: new Date('2026-02-10T00:00:00.000Z') });
+    expect(await db.select().from(impact_attribution_touches)).toHaveLength(0);
     const expiredAffiliateSubscriptionId = await insertKiloPassSubscription({
       userId: expiredAffiliateReferee.id,
     });
@@ -713,6 +718,88 @@ describe('Kilo Pass Impact referral conversions', () => {
         shouldEnqueueAffiliateSale: false,
         winningTouchType: ImpactReferralWinningTouchType.None,
         disqualificationReason: 'referral_no_valid_attribution',
+      })
+    );
+  });
+
+  test('unaccepted expired touches do not suppress affiliate SALE before cleanup', async () => {
+    const referee = await insertTestUser({ created_at: '2026-01-02T00:00:00.000Z' });
+    await db.insert(user_affiliate_attributions).values({
+      user_id: referee.id,
+      provider: 'impact',
+      tracking_id: '',
+    });
+    await insertTouch({
+      userId: referee.id,
+      type: 'affiliate',
+      touchedAt: '2025-12-01T00:00:00.000Z',
+      isTrackingValueAccepted: false,
+    });
+
+    const subscriptionId = await insertKiloPassSubscription({ userId: referee.id });
+    const disposition = await processInvoice({ refereeId: referee.id, subscriptionId });
+
+    expect(disposition).toEqual(
+      expect.objectContaining({
+        shouldEnqueueAffiliateSale: true,
+        winningTouchType: ImpactReferralWinningTouchType.Affiliate,
+        disqualificationReason: 'referral_affiliate_won',
+      })
+    );
+  });
+
+  test('cleanup of unaccepted expired touches does not create markers or suppress affiliate SALE', async () => {
+    const referee = await insertTestUser({ created_at: '2026-01-02T00:00:00.000Z' });
+    await db.insert(user_affiliate_attributions).values({
+      user_id: referee.id,
+      provider: 'impact',
+      tracking_id: '',
+    });
+    await insertTouch({
+      userId: referee.id,
+      type: 'affiliate',
+      touchedAt: '2025-12-01T00:00:00.000Z',
+      isTrackingValueAccepted: false,
+    });
+
+    await cleanupExpiredImpactAttributionTouches({ now: new Date('2026-02-10T00:00:00.000Z') });
+
+    expect(await db.select().from(impact_attribution_touches)).toHaveLength(0);
+    expect(await db.select().from(impact_attribution_touch_markers)).toHaveLength(0);
+
+    const subscriptionId = await insertKiloPassSubscription({ userId: referee.id });
+    const disposition = await processInvoice({ refereeId: referee.id, subscriptionId });
+
+    expect(disposition).toEqual(
+      expect.objectContaining({
+        shouldEnqueueAffiliateSale: true,
+        winningTouchType: ImpactReferralWinningTouchType.Affiliate,
+        disqualificationReason: 'referral_affiliate_won',
+      })
+    );
+  });
+
+  test('marker first touched after conversion does not suppress affiliate SALE', async () => {
+    const referee = await insertTestUser({ created_at: '2026-01-02T00:00:00.000Z' });
+    await db.insert(user_affiliate_attributions).values({
+      user_id: referee.id,
+      provider: 'impact',
+      tracking_id: 'historical-affiliate-click',
+    });
+    await db.insert(impact_attribution_touch_markers).values({
+      user_id: referee.id,
+      product: ImpactReferralProduct.KiloPass,
+      first_touched_at: '2026-01-04T00:00:00.000Z',
+    });
+    const subscriptionId = await insertKiloPassSubscription({ userId: referee.id });
+
+    const disposition = await processInvoice({ refereeId: referee.id, subscriptionId });
+
+    expect(disposition).toEqual(
+      expect.objectContaining({
+        shouldEnqueueAffiliateSale: true,
+        winningTouchType: ImpactReferralWinningTouchType.Affiliate,
+        disqualificationReason: 'referral_affiliate_won',
       })
     );
   });

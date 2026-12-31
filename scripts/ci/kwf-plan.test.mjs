@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { EXTENSION_IDENTITIES, MOBILE_IDENTITIES } from './full-inventory.mjs';
 import { evaluateFilters, matchesFilterPattern } from './match-path-filters.mjs';
 import { buildSelectedObligations, rowsByFamily } from './selected-obligations.mjs';
-import { buildNativePlan, validateNativePlan } from './kwf-plan.mjs';
+import { GHA_DELEGATED_CI_OBLIGATIONS, buildNativePlan, validateNativePlan } from './kwf-plan.mjs';
 import { resolveTaskCommand } from './kwf-task.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -401,7 +401,14 @@ const CASES = [
           `conservative full web shard ${shard}`
         );
       }
-      assert.ok(suites.ci.obligations.includes('dedicated/sts-db-lease-postgres'));
+      for (const obligation of GHA_DELEGATED_CI_OBLIGATIONS) {
+        assert.ok(
+          !suites.ci.obligations.includes(obligation),
+          `delegated obligation ${obligation} stays enforced by GHA`
+        );
+      }
+      assert.ok(suites.ci.obligations.includes('uts-postgres/identity-store-1'));
+      assert.equal(suites.ci.disposition, 'execute');
       assert.equal(suites['extension-ci'].disposition, 'unsupported');
       assert.equal(suites['kilo-mcp-catalog'].disposition, 'execute');
       assert.deepEqual(suites['kilo-mcp-catalog'].obligations, ['catalog/pr']);
@@ -437,14 +444,14 @@ const CASES = [
     event: 'push',
     forceFull: true,
     mutate: { 'packages/db/src/index.ts': 'export const db = 3;\n' },
-    catalog: ['catalog/main-publish'],
+    catalog: [],
     spot: plan => {
       const suites = normalizeSuites(plan);
       assert.equal(suites['kilo-app-ci'].obligations.length, MOBILE_IDENTITIES.length);
       assert.equal(suites['extension-ci'].obligations.length, EXTENSION_IDENTITIES.length);
       assert.equal(suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length, 56);
-      assert.equal(suites['kilo-mcp-catalog'].disposition, 'unsupported');
-      assert.deepEqual(suites['kilo-mcp-catalog'].obligations, ['catalog/main-publish']);
+      assert.equal(suites['kilo-mcp-catalog'].disposition, 'not_applicable');
+      assert.deepEqual(suites['kilo-mcp-catalog'].obligations, []);
     },
   },
   {
@@ -593,6 +600,7 @@ for (const caseDef of CASES) {
     const expectedCi = expectedDoc.obligations
       .filter(row => row.family !== 'mobile' && row.family !== 'extension')
       .map(row => row.id)
+      .filter(id => !GHA_DELEGATED_CI_OBLIGATIONS.includes(id))
       .sort();
     const expectedMobile = rowsByFamily(expectedDoc, 'mobile').sort();
     const expectedExtension = rowsByFamily(expectedDoc, 'extension').sort();
@@ -625,6 +633,12 @@ for (const caseDef of CASES) {
         suites[suiteName].disposition,
         expectedDisposition,
         `${caseDef.name}: suite ${suiteName} disposition`
+      );
+    }
+    for (const obligation of GHA_DELEGATED_CI_OBLIGATIONS) {
+      assert.ok(
+        !plan.tasks.some(task => task.obligations.includes(obligation)),
+        `${caseDef.name}: delegated obligation ${obligation} has no native task`
       );
     }
     const allTaskObligations = plan.tasks.flatMap(task => task.obligations);
@@ -991,6 +1005,158 @@ test('standalone workspaces stay native and never poison suite ci', () => {
       'execute',
       'the auto-routing-benchmark Python suite no longer poisons suite ci as unsupported'
     );
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('GHA-delegated CI obligations stay on GHA without poisoning suite ci', () => {
+  const { dir, base, git } = fixture;
+  try {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    const mutate = {
+      '.github/workflows/ci.yml': '# delegated workflow change\n',
+      'services/uts/migrations/0001_delegated.sql': 'select 1;\n',
+      'services/sts/sql/browser-acl/check.sql': 'select 1;\n',
+      'apps/mobile/modules/kilo-ssh/rust/src/lib.rs': 'pub fn delegated() {}\n',
+    };
+    for (const [rel, body] of Object.entries(mutate)) {
+      const target = join(dir, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, body);
+    }
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'delegated ci obligations']);
+    const headSha = git(['rev-parse', 'HEAD']).trim();
+    const plan = buildNativePlan(
+      {
+        version: 1,
+        event: 'pull_request',
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: base,
+        policySha: base,
+        prNumber: 21,
+      },
+      { cwd: dir, policyRoot: repoRoot }
+    );
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    const suites = normalizeSuites(plan);
+    assert.equal(suites.ci.disposition, 'execute');
+    const ciTasks = plan.tasks.filter(task => task.suite === 'ci');
+    assert.deepEqual(
+      ciTasks
+        .filter(task => ['isolated', 'hosted'].includes(task.profile))
+        .map(task => `${task.key} ${task.profile}`),
+      [],
+      'no isolated or hosted task remains in suite ci'
+    );
+    for (const obligation of GHA_DELEGATED_CI_OBLIGATIONS) {
+      assert.ok(!suites.ci.obligations.includes(obligation), `${obligation} stays on GHA`);
+      assert.ok(
+        !ciTasks.some(task => task.obligations.includes(obligation)),
+        `${obligation} has no native task`
+      );
+    }
+    for (const obligation of [
+      'dedicated/format-check',
+      'dedicated/repo-guards',
+      'uts-postgres/identity-store-1',
+      'web-test/shard-1',
+    ]) {
+      assert.ok(
+        suites.ci.obligations.includes(obligation),
+        `native obligation ${obligation} remains`
+      );
+    }
+    assert.ok(
+      suites.ci.obligations.some(id => id.startsWith('workspace-tests/')),
+      'native workspace tasks remain'
+    );
+    const filters = evaluateFilters({
+      changedFiles: Object.keys(mutate),
+      baseValid: true,
+      mainReused: false,
+      full: false,
+      eventName: 'pull_request',
+    });
+    for (const name of [
+      'vercel_firewall_rules',
+      'browser_acl',
+      'sts_db_lease',
+      'uts_migration_gate',
+      'mobile_ssh_rust',
+      'mobile_diagram_host',
+    ]) {
+      assert.equal(filters[name], 'true', `${name} triggers delegated GHA obligations`);
+    }
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('extension-ci stays unsupported while kilo-mcp-catalog main publish is delegated to GHA', () => {
+  const { dir, base, git } = fixture;
+  const buildFor = ({ name, mutate, event, forceFull = false }) => {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    for (const [rel, body] of Object.entries(mutate)) {
+      const target = join(dir, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, body);
+    }
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', name]);
+    const headSha = git(['rev-parse', 'HEAD']).trim();
+    return buildNativePlan(
+      {
+        version: 1,
+        event,
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: base,
+        policySha: base,
+        ...(event === 'pull_request' ? { prNumber: 22 } : {}),
+        ...(event === 'merge_group' ? { mergeGroupBaseSha: 'c'.repeat(40) } : {}),
+        ...(forceFull ? { forceFull: true } : {}),
+      },
+      { cwd: dir, policyRoot: repoRoot }
+    );
+  };
+  try {
+    const extensionPlan = buildFor({
+      name: 'extension change',
+      event: 'pull_request',
+      mutate: { 'apps/extension/src/index.ts': 'export const ext = 2;\n' },
+    });
+    assert.deepEqual(validateNativePlan(extensionPlan), { ok: true, problems: [] });
+    const extensionSuites = normalizeSuites(extensionPlan);
+    assert.equal(extensionSuites['extension-ci'].disposition, 'unsupported');
+    assert.equal(
+      extensionPlan.tasks.filter(
+        task =>
+          task.suite === 'extension-ci' &&
+          task.profile === 'hosted' &&
+          task.input.kind === 'extension-e2e-shard'
+      ).length,
+      4
+    );
+    assert.equal(extensionSuites.ci.disposition, 'execute');
+
+    const mainPlan = buildFor({
+      name: 'main push',
+      event: 'push',
+      forceFull: true,
+      mutate: { 'packages/db/src/index.ts': 'export const db = 3;\n' },
+    });
+    assert.deepEqual(validateNativePlan(mainPlan), { ok: true, problems: [] });
+    const mainSuites = normalizeSuites(mainPlan);
+    assert.equal(mainSuites['kilo-mcp-catalog'].disposition, 'not_applicable');
+    assert.deepEqual(mainSuites['kilo-mcp-catalog'].obligations, []);
+    assert.equal(mainSuites.ci.disposition, 'execute');
   } finally {
     git(['reset', '--quiet', '--hard', base]);
     git(['clean', '--quiet', '-f']);

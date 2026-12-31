@@ -332,6 +332,7 @@ export { ttlCached } from './ttl-cache';
 export type { TtlCache } from './ttl-cache';
 
 export {
+  CLOUD_AGENT_RUN_RETENTION_DAYS,
   CloudAgentFailedRunDiagnosticSchema,
   CloudAgentQueueReportSchema,
   CloudAgentRunStatuses,

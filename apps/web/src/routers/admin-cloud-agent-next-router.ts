@@ -7,6 +7,7 @@ import {
   type CloudAgentFailureReason,
   type CloudAgentFailureResponsibility,
 } from '@kilocode/worker-utils/cloud-agent-failure';
+import { CLOUD_AGENT_RUN_RETENTION_DAYS } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import {
   HEALTH_ERROR_NULL_DEFAULTS,
   HealthErrorSessionsFilterSchema,
@@ -87,7 +88,7 @@ function diagnosticKey(
 }
 
 function gtCreatedAtRetentionWindow(): SQL {
-  return sql`${cloud_agent_sessions.created_at} > now() - interval '90 days'`;
+  return sql`${cloud_agent_sessions.created_at} > now() - make_interval(days => ${CLOUD_AGENT_RUN_RETENTION_DAYS})`;
 }
 
 function terminalRunIntervalConditions(input: CloudAgentHealthInterval): SQL[] {

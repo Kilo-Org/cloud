@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/app-shared/cloud-agent';
+import { CLOUD_AGENT_RUN_RETENTION_DAYS } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import type { MCPServerConfig } from './persistence/types.js';
 
 export * from './agent-modes.js';
@@ -23,8 +24,8 @@ export const Limits = {
   MAX_ENV_VAR_VALUE_LENGTH: 4096, // Env var values can be longer (connection strings, etc.)
   MAX_MCP_SERVERS,
   ...RuntimeProfileLimits,
-  SESSION_TTL_DAYS: 90,
-  SESSION_TTL_MS: 90 * 24 * 60 * 60 * 1000, // 90 days in milliseconds
+  SESSION_TTL_DAYS: CLOUD_AGENT_RUN_RETENTION_DAYS,
+  SESSION_TTL_MS: CLOUD_AGENT_RUN_RETENTION_DAYS * 24 * 60 * 60 * 1000,
   /** Maximum source sessions in one local-worktree-to-cloud continuation. */
   MAX_CONTINUE_SESSIONS: 10,
 } as const;

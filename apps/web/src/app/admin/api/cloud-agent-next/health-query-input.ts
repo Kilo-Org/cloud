@@ -6,8 +6,10 @@ import {
   type CloudAgentFailureReason,
   type CloudAgentFailureResponsibility,
 } from '@kilocode/worker-utils/cloud-agent-failure';
+import { CLOUD_AGENT_RUN_RETENTION_DAYS } from '@kilocode/worker-utils/cloud-agent-queue-report';
 
-export const MAX_HEALTH_INTERVAL_MS = 90 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+export const MAX_HEALTH_INTERVAL_MS = CLOUD_AGENT_RUN_RETENTION_DAYS * DAY_MS;
 
 export const HEALTH_ERROR_NULL_DEFAULTS = {
   setup: {
@@ -61,7 +63,7 @@ export const HealthIntervalFilterSchema = HealthIntervalBaseSchema.refine(
     path: ['endDate'],
   }
 ).refine(input => hasBoundedInterval(input), {
-  message: 'Date interval cannot exceed 90 days',
+  message: `Date interval cannot exceed ${CLOUD_AGENT_RUN_RETENTION_DAYS} days`,
   path: ['endDate'],
 });
 
@@ -73,7 +75,7 @@ export const HealthOverviewFilterSchema = HealthIntervalBaseSchema.extend({
     path: ['endDate'],
   })
   .refine(input => hasBoundedInterval(input), {
-    message: 'Date interval cannot exceed 90 days',
+    message: `Date interval cannot exceed ${CLOUD_AGENT_RUN_RETENTION_DAYS} days`,
     path: ['endDate'],
   });
 
@@ -91,7 +93,7 @@ export const HealthErrorSessionsFilterSchema = z
     path: ['endDate'],
   })
   .refine(input => hasBoundedInterval(input), {
-    message: 'Date interval cannot exceed 90 days',
+    message: `Date interval cannot exceed ${CLOUD_AGENT_RUN_RETENTION_DAYS} days`,
     path: ['endDate'],
   });
 

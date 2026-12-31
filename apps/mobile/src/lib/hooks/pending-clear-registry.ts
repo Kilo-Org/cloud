@@ -19,6 +19,12 @@ export const PENDING_CLEAR_REGISTRY_MAX_CACHED_KEYS = 64;
  * pin every preference load to the same unresolved promise.
  */
 export const PENDING_CLEAR_REGISTRY_IN_FLIGHT_TTL_MS = 10_000;
+/**
+ * Bound one legacy per-key marker read inside a cold-start wave so a stalled
+ * keychain call resolves only its own key as unreadable instead of pinning the
+ * other preference loads.
+ */
+export const PENDING_CLEAR_LEGACY_MARKER_READ_TIMEOUT_MS = PENDING_CLEAR_REGISTRY_IN_FLIGHT_TTL_MS;
 
 /**
  * The outcome of reading the pending-clear registry. `retried` records whether
@@ -280,79 +286,126 @@ function recordLegacyChecked(keys: ReadonlySet<string>): Promise<void> {
   });
 }
 
+type LegacyMarkerRead = Awaited<ReturnType<typeof readPendingClearMarker>>;
+
+type SnapshotValue = Extract<RegistrySnapshot, { status: 'value' }>;
+
+type PendingKeyBatch = {
+  readonly registry: SnapshotValue;
+  readonly keysToRecord: Set<string>;
+  remaining: number;
+};
+
+async function readLegacyMarkerWithin(key: string, timeoutMs: number): Promise<LegacyMarkerRead> {
+  const markerKey = pendingClearMarkerKey(key);
+  const timeout = { timer: undefined as ReturnType<typeof setTimeout> | undefined };
+  try {
+    return await Promise.race([
+      readPendingClearMarker(markerKey),
+      new Promise<LegacyMarkerRead>(resolve => {
+        timeout.timer = setTimeout(() => {
+          resolve({ status: 'unreadable' });
+        }, timeoutMs);
+      }),
+    ]);
+  } catch {
+    return { status: 'unreadable' };
+  } finally {
+    if (timeout.timer !== undefined) {
+      clearTimeout(timeout.timer);
+    }
+  }
+}
+
+async function settlePendingKeyRequest(
+  request: PendingClearKeyRequest,
+  batch: PendingKeyBatch
+): Promise<void> {
+  const { registry } = batch;
+  const legacy = await readLegacyMarkerWithin(
+    request.key,
+    PENDING_CLEAR_LEGACY_MARKER_READ_TIMEOUT_MS
+  );
+  let result: PendingClearRegistryRead = { status: 'unreadable' };
+  let needsRecord = false;
+  if (legacy.status === 'unreadable') {
+    result = { status: 'unreadable' };
+  } else {
+    const retried = registry.retried || legacy.retried;
+    if (legacy.value === PENDING_CLEAR_MARKER_VALUE) {
+      result = {
+        status: 'value',
+        keys: new Set([...registry.keys, request.key]),
+        retried,
+      };
+    } else if (registry.stale === true) {
+      result = { status: 'value', keys: registry.keys, retried };
+    } else {
+      batch.keysToRecord.add(request.key);
+      needsRecord = true;
+      result = { status: 'value', keys: registry.keys, retried };
+    }
+  }
+  batch.remaining -= 1;
+  if (batch.remaining > 0) {
+    // Resolve healthy keys independently while another marker read is
+    // still outstanding, so one stalled read cannot hold the other
+    // preference loads. The last marker read to settle flushes the batch.
+    request.resolve(result);
+    return;
+  }
+  if (batch.keysToRecord.size > 0) {
+    try {
+      await recordLegacyChecked(batch.keysToRecord);
+    } catch (error) {
+      if (needsRecord) {
+        request.reject(error);
+        return;
+      }
+    }
+  }
+  request.resolve(result);
+}
+
 async function processPendingKeyWave(wave: PendingClearKeyWave): Promise<void> {
   const { requests } = wave;
+  let registry: RegistrySnapshot = { status: 'unreadable' };
   try {
-    const registry = await wave.registry;
-    if (registry.status === 'unreadable') {
-      for (const request of requests) {
-        request.resolve({ status: 'unreadable' });
-      }
-      return;
-    }
-    const unchecked: PendingClearKeyRequest[] = [];
-    for (const request of requests) {
-      if (registry.keys.has(request.key) || registry.legacyChecked.has(request.key)) {
-        request.resolve({
-          status: 'value',
-          keys: registry.keys,
-          retried: registry.retried,
-        });
-      } else {
-        unchecked.push(request);
-      }
-    }
-    if (unchecked.length === 0) {
-      return;
-    }
-    const checks = await Promise.all(
-      unchecked.map(async request => ({
-        request,
-        legacy: await readPendingClearMarker(pendingClearMarkerKey(request.key)),
-      }))
-    );
-    const keysToRecord = new Set<string>();
-    const awaitingRecord: {
-      readonly request: PendingClearKeyRequest;
-      readonly retried: boolean;
-    }[] = [];
-    for (const { request, legacy } of checks) {
-      if (legacy.status === 'unreadable') {
-        request.resolve({ status: 'unreadable' });
-      } else {
-        const retried = registry.retried || legacy.retried;
-        if (legacy.value === PENDING_CLEAR_MARKER_VALUE) {
-          request.resolve({
-            status: 'value',
-            keys: new Set([...registry.keys, request.key]),
-            retried,
-          });
-        } else if (registry.stale === true) {
-          request.resolve({ status: 'value', keys: registry.keys, retried });
-        } else {
-          keysToRecord.add(request.key);
-          awaitingRecord.push({ request, retried });
-        }
-      }
-    }
-    if (awaitingRecord.length === 0) {
-      return;
-    }
-    try {
-      await recordLegacyChecked(keysToRecord);
-    } catch (error) {
-      for (const { request } of awaitingRecord) {
-        request.reject(error);
-      }
-      return;
-    }
-    for (const { request, retried } of awaitingRecord) {
-      request.resolve({ status: 'value', keys: registry.keys, retried });
-    }
+    registry = await wave.registry;
   } catch (error) {
     for (const request of requests) {
       request.reject(error);
     }
+    return;
+  }
+  if (registry.status === 'unreadable') {
+    for (const request of requests) {
+      request.resolve({ status: 'unreadable' });
+    }
+    return;
+  }
+  const unchecked: PendingClearKeyRequest[] = [];
+  for (const request of requests) {
+    if (registry.keys.has(request.key) || registry.legacyChecked.has(request.key)) {
+      request.resolve({
+        status: 'value',
+        keys: registry.keys,
+        retried: registry.retried,
+      });
+    } else {
+      unchecked.push(request);
+    }
+  }
+  if (unchecked.length === 0) {
+    return;
+  }
+  const batch: PendingKeyBatch = {
+    registry,
+    keysToRecord: new Set<string>(),
+    remaining: unchecked.length,
+  };
+  for (const request of unchecked) {
+    void settlePendingKeyRequest(request, batch);
   }
 }
 

@@ -12,6 +12,7 @@ import {
 import { PENDING_CLEAR_REGISTRY_KEY, pendingClearMarkerKey } from '@/lib/storage-keys';
 import {
   addPendingClearKey,
+  PENDING_CLEAR_LEGACY_MARKER_READ_TIMEOUT_MS,
   PENDING_CLEAR_REGISTRY_CACHE_TTL_MS,
   PENDING_CLEAR_REGISTRY_IN_FLIGHT_TTL_MS,
   PENDING_CLEAR_REGISTRY_MAX_CACHED_KEYS,
@@ -1987,6 +1988,75 @@ describe('createSecureStorePreference', () => {
     const saveSpy = vi.spyOn(saveChain, 'chainSave').mockRejectedValueOnce(flushError);
     try {
       await expect(readPendingClearRegistryForKey('k')).rejects.toBe(flushError);
+    } finally {
+      saveSpy.mockRestore();
+    }
+  });
+
+  it('resolves healthy legacy checks while a stalled marker read is still bounded', async () => {
+    const disk = useMemoryDisk();
+    disk.delete(REGISTRY);
+    const stalledMarker = Promise.withResolvers<string | null>();
+    const stalledKey = pendingClearMarkerKey('stalled');
+    getItemAsync.mockImplementation(async (key: string) => {
+      if (key === stalledKey) {
+        return stalledMarker.promise;
+      }
+      await Promise.resolve();
+      return disk.get(key) ?? null;
+    });
+
+    vi.useFakeTimers();
+    try {
+      const stalled = readPendingClearRegistryForKey('stalled');
+      const healthy = readPendingClearRegistryForKey('healthy');
+
+      await expect(healthy).resolves.toEqual({
+        status: 'value',
+        keys: new Set(),
+        retried: false,
+      });
+      expect(setItemAsync).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(PENDING_CLEAR_LEGACY_MARKER_READ_TIMEOUT_MS);
+      await expect(stalled).resolves.toEqual({ status: 'unreadable' });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(setItemAsync).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(disk.get(REGISTRY) ?? 'null')).toEqual({
+      v: 2,
+      keys: [],
+      legacyChecked: ['healthy'],
+    });
+  });
+
+  it('does not reject already resolved legacy checks when the batch flush fails', async () => {
+    const disk = useMemoryDisk();
+    disk.delete(REGISTRY);
+    const stalledMarker = Promise.withResolvers<string | null>();
+    const stalledKey = pendingClearMarkerKey('stalled');
+    getItemAsync.mockImplementation(async (key: string) => {
+      if (key === stalledKey) {
+        return stalledMarker.promise;
+      }
+      await Promise.resolve();
+      return disk.get(key) ?? null;
+    });
+    const flushError = new Error('registry save chain refused');
+    const saveSpy = vi.spyOn(saveChain, 'chainSave').mockRejectedValueOnce(flushError);
+    try {
+      const stalled = readPendingClearRegistryForKey('stalled');
+      const healthy = readPendingClearRegistryForKey('healthy');
+
+      await expect(healthy).resolves.toEqual({
+        status: 'value',
+        keys: new Set(),
+        retried: false,
+      });
+      stalledMarker.resolve(null);
+      await expect(stalled).rejects.toBe(flushError);
     } finally {
       saveSpy.mockRestore();
     }

@@ -27,6 +27,9 @@ export function codingPlanDetailHref(subscriptionId: string): Href {
   return `/(app)/(tabs)/(3_profile)/coding-plans/${encodeRouteSegment(subscriptionId)}` as Href;
 }
 
+/** The Connected services screen in the Profile tab's Stack. */
+export const CONNECTED_SERVICES_PATH = '/(app)/(tabs)/(3_profile)/integrations' as const;
+
 /**
  * The Connected services screen in the Profile tab's Stack, where a person
  * connects the GitHub or GitLab account that lists repositories. The scope
@@ -36,7 +39,7 @@ export function codingPlanDetailHref(subscriptionId: string): Href {
 export function connectedServicesHref(organizationId?: string): Href {
   return (
     organizationId === undefined
-      ? '/(app)/(tabs)/(3_profile)/integrations'
-      : `/(app)/(tabs)/(3_profile)/integrations?org=${organizationId}`
+      ? CONNECTED_SERVICES_PATH
+      : `${CONNECTED_SERVICES_PATH}?org=${encodeURIComponent(organizationId)}`
   ) as Href;
 }

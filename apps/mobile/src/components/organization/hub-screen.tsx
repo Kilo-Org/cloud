@@ -72,7 +72,7 @@ import {
 } from '@/lib/hooks/use-organization-queries';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useOrganization } from '@/lib/organization-context';
-import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
+import { connectedServicesHref, PROFILE_TAB_HREF } from '@/lib/profile-navigation';
 import { organizationErrorMessage } from '@/lib/server-error-copy';
 import { HIDDEN_BALANCE } from '@/lib/storage-keys';
 import { billingHrefFor } from '@/lib/trial-refusal';
@@ -444,7 +444,7 @@ export function OrganizationHubScreen({ organizationIdOverride }: OrganizationHu
             icon={Plug}
             title={t('integrations.title')}
             onPress={() => {
-              router.push(`/(app)/(tabs)/(3_profile)/integrations?org=${organizationId}` as Href);
+              router.push(connectedServicesHref(organizationId));
             }}
           />
           {showMoney && (

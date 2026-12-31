@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { getWorkerDb } from '@kilocode/db/client';
 import { InstallationLookupService } from './installation-lookup-service.js';
 
@@ -451,5 +453,36 @@ describe('InstallationLookupService', () => {
       service.findActiveAssociationById('00000000-0000-4000-8000-000000000002', owner)
     ).resolves.toEqual({ success: false });
     expect(getWorkerDb).not.toHaveBeenCalled();
+  });
+
+  it('excludes auth-invalid associations unless the call is an authorized recovery', async () => {
+    const dialect = new PgDialect();
+    const conditions: SQL[] = [];
+    const query = {
+      from: vi.fn(() => query),
+      leftJoin: vi.fn(() => query),
+      where: vi.fn((condition: SQL) => {
+        conditions.push(condition);
+        return query;
+      }),
+      limit: vi.fn(async () => [{ id: 'integration-1' }]),
+    };
+    const db = { select: vi.fn(() => query) };
+    const service = new InstallationLookupService(
+      { HYPERDRIVE: { connectionString: 'test-connection' } } as CloudflareEnv,
+      db as never
+    );
+
+    await service.assertActiveAssociationForInstallation('100', 'standard');
+    await service.assertActiveAssociationForInstallation('100', 'standard', undefined, true);
+
+    expect(conditions).toHaveLength(2);
+    const activeSql = dialect.sqlToQuery(conditions[0]).sql;
+    expect(activeSql).toContain('"platform_integrations"."auth_invalid_at" is null');
+    expect(activeSql).toContain('"github_app_installations"."auth_invalid_at" is null');
+
+    const recoverySql = dialect.sqlToQuery(conditions[1]).sql;
+    expect(recoverySql).not.toContain('"platform_integrations"."auth_invalid_at" is null');
+    expect(recoverySql).not.toContain('"github_app_installations"."auth_invalid_at" is null');
   });
 });

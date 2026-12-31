@@ -12,9 +12,12 @@ import {
   briefingScorecardSchema,
   briefingSourceSchema,
   briefingSummarySchema,
+  briefingSummaryStatusSchema,
   briefingTimezoneSchema,
   briefingTimesRefusal,
   briefingWallClockSchema,
+  isBriefingSummaryInProgress,
+  isBriefingSummaryTerminal,
   isBriefingTimezoneValid,
   redactBriefingExcerpt,
   redactBriefingExcerptOrDrop,
@@ -301,6 +304,17 @@ describe('scheduled briefing contracts', () => {
     const title = redactBriefingTitle('é'.repeat(200));
     expect(title).toBe('é'.repeat(80));
     expect(utf8ByteLength(title ?? '')).toBe(BRIEFING_MAX_TITLE_BYTES);
+  });
+
+  it('classifies every summary status as in-progress or terminal', () => {
+    for (const status of briefingSummaryStatusSchema.shape.status.options) {
+      const inProgress = isBriefingSummaryInProgress(status);
+      const terminal = isBriefingSummaryTerminal(status);
+      expect(inProgress !== terminal).toBe(true);
+      expect(inProgress).toBe(status === 'pending' || status === 'running');
+    }
+    expect(isBriefingSummaryInProgress(undefined)).toBe(false);
+    expect(isBriefingSummaryTerminal(undefined)).toBe(false);
   });
 
   it('derives active briefing facts from the canonical scorecard schema', () => {

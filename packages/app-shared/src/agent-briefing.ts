@@ -253,6 +253,29 @@ export type BriefingSource = z.infer<typeof briefingSourceSchema>;
 export type BriefingSourceMetadata = z.infer<typeof briefingSourceMetadataSchema>;
 export type BriefingSummary = z.infer<typeof briefingSummarySchema>;
 export type BriefingSummaryStatus = z.infer<typeof briefingSummaryStatusSchema>;
+type BriefingSummaryPhase = 'in-progress' | 'terminal';
+type BriefingSummaryStatusValue = BriefingSummaryStatus['status'];
+/**
+ * Every summary status classified as still generating or settled. Typed as an
+ * exhaustive record over the schema status enum so adding a status must place it
+ * in exactly one phase.
+ */
+const BRIEFING_SUMMARY_STATUS_PHASE: Record<BriefingSummaryStatusValue, BriefingSummaryPhase> = {
+  pending: 'in-progress',
+  running: 'in-progress',
+  ready: 'terminal',
+  failed: 'terminal',
+  unavailable: 'terminal',
+  disabled: 'terminal',
+};
+export function isBriefingSummaryInProgress(
+  status: BriefingSummaryStatusValue | undefined
+): boolean {
+  return status !== undefined && BRIEFING_SUMMARY_STATUS_PHASE[status] === 'in-progress';
+}
+export function isBriefingSummaryTerminal(status: BriefingSummaryStatusValue | undefined): boolean {
+  return status !== undefined && BRIEFING_SUMMARY_STATUS_PHASE[status] === 'terminal';
+}
 export type BriefingScorecard = z.infer<typeof briefingScorecardSchema>;
 export type BriefingCoverage = z.infer<typeof briefingCoverageSchema>;
 export type BriefingReport = z.infer<typeof briefingReportSchema>;

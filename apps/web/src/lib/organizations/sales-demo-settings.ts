@@ -26,5 +26,5 @@ export { isSalesDemoOrganizationSettings } from './sales-demo-sort';
  * The accepted tokens are the truthy inputs PostgreSQL's boolean parser accepts.
  */
 export function isLegacyTruthySalesDemoSettings(settings: SQL): SQL<boolean> {
-  return sql<boolean>`COALESCE(lower(btrim(${settings}->>'is_sales_demo')) IN ('true', 't', 'tr', 'tru', 'yes', 'ye', 'y', 'on', '1'), false)`;
+  return sql<boolean>`COALESCE(lower(btrim(${settings}->>'is_sales_demo', chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))) IN ('true', 't', 'tr', 'tru', 'yes', 'ye', 'y', 'on', '1'), false)`;
 }

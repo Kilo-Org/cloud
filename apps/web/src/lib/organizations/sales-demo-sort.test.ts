@@ -58,6 +58,7 @@ describe('sales demo SQL helpers', () => {
           ('text-yes', '{"is_sales_demo": "yes"}'),
           ('text-one', '{"is_sales_demo": "1"}'),
           ('text-padded-yes', '{"is_sales_demo": " YES "}'),
+          ('text-tab-padded-true', E'{"is_sales_demo": "\\\\ttrue\\\\n"}'),
           ('text-false', '{"is_sales_demo": "false"}'),
           ('malformed-text', '{"is_sales_demo": "invalid"}'),
           ('empty-text', '{"is_sales_demo": ""}'),
@@ -73,6 +74,7 @@ describe('sales demo SQL helpers', () => {
         'json-true',
         'text-one',
         'text-padded-yes',
+        'text-tab-padded-true',
         'text-true',
         'text-yes',
       ]);

@@ -29,11 +29,11 @@ export type ReportedSessionTitleResult =
   | { kind: 'unavailable' }
   | { kind: 'applied'; row: SessionEventDbRow };
 
-// Matches the whitespace set removed by JavaScript `String.prototype.trim`,
-// so the SQL placeholder predicate agrees with `isDefaultSessionTitle`.
-const JS_TRIM_WHITESPACE_CLASS =
-  '[\\u0009\\u000A\\u000B\\u000C\\u000D\\u0020\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]';
-const JS_TRIM_PATTERN = `^${JS_TRIM_WHITESPACE_CLASS}+|${JS_TRIM_WHITESPACE_CLASS}+$`;
+// Characters removed by JavaScript `String.prototype.trim`, so the SQL
+// placeholder predicate agrees with `isDefaultSessionTitle`. Kept as literal
+// characters because PostgreSQL regexes do not interpret `\uXXXX` escapes.
+const JS_TRIM_CHARACTERS =
+  '\u0009\u000A\u000B\u000C\u000D\u0020\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF';
 
 export async function applyReportedSessionTitle(
   db: Pick<WorkerDb, 'select' | 'update'>,
@@ -116,7 +116,7 @@ export async function applyReportedSessionTitle(
   // placeholder report would overwrite it via the ownership-only WHERE clause.
   // Trim the stored title with JavaScript's whitespace set to mirror
   // `isDefaultSessionTitle`, not just ASCII spaces.
-  const placeholderOnly = sql`(${cli_sessions_v2.title} is null or regexp_replace(${cli_sessions_v2.title}, ${JS_TRIM_PATTERN}, '', 'g') ~ ${DEFAULT_SESSION_TITLE_PATTERN.source})`;
+  const placeholderOnly = sql`(${cli_sessions_v2.title} is null or btrim(${cli_sessions_v2.title}, ${JS_TRIM_CHARACTERS}) ~ ${DEFAULT_SESSION_TITLE_PATTERN.source})`;
 
   const writeWhere = generated
     ? and(

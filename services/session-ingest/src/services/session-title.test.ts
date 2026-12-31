@@ -195,9 +195,7 @@ describe('applyReportedSessionTitle', () => {
       applyReportedSessionTitle(db, { ...baseParams, input: input('Generated title', true) })
     ).resolves.toEqual({ kind: 'applied', row: generatedRow });
     expect(queries).toHaveLength(2);
-    expect(queries[1]!.sql).toMatch(
-      /regexp_replace\("cli_sessions_v2"\."title",\s*\$\d+,\s*''\s*,\s*'g'\)\s*~\s*\$\d+/
-    );
+    expect(queries[1]!.sql).toMatch(/btrim\("cli_sessions_v2"\."title",\s*\$\d+\)\s*~\s*\$\d+/);
   });
 
   it('matches padded placeholders in the atomic update predicate for placeholder reports', async () => {
@@ -212,14 +210,40 @@ describe('applyReportedSessionTitle', () => {
       })
     ).resolves.toEqual({ kind: 'applied', row: RETURNED_ROW });
     expect(queries).toHaveLength(2);
-    expect(queries[1]!.sql).toMatch(
-      /regexp_replace\("cli_sessions_v2"\."title",\s*\$\d+,\s*''\s*,\s*'g'\)\s*~\s*\$\d+/
-    );
+    expect(queries[1]!.sql).toMatch(/btrim\("cli_sessions_v2"\."title",\s*\$\d+\)\s*~\s*\$\d+/);
   });
 
   it('trims the full JavaScript whitespace set in the SQL placeholder predicate', async () => {
+    const javascriptWhitespace = [
+      '\u0009',
+      '\u000A',
+      '\u000B',
+      '\u000C',
+      '\u000D',
+      '\u0020',
+      '\u00A0',
+      '\u1680',
+      '\u2000',
+      '\u2001',
+      '\u2002',
+      '\u2003',
+      '\u2004',
+      '\u2005',
+      '\u2006',
+      '\u2007',
+      '\u2008',
+      '\u2009',
+      '\u200A',
+      '\u2028',
+      '\u2029',
+      '\u202F',
+      '\u205F',
+      '\u3000',
+      '\uFEFF',
+    ];
+    const padding = javascriptWhitespace.join('');
     const { db, queries } = makeDb({
-      existing: { title: `\t\n${PLACEHOLDER}\r\v\f`, updated_at: EXISTING_UPDATED_AT },
+      existing: { title: `${padding}${PLACEHOLDER}${padding}`, updated_at: EXISTING_UPDATED_AT },
     });
 
     await expect(
@@ -230,12 +254,20 @@ describe('applyReportedSessionTitle', () => {
     ).resolves.toEqual({ kind: 'applied', row: RETURNED_ROW });
     expect(queries).toHaveLength(2);
 
-    const params = queries[1]!.params;
-    const trimPattern = params.find(
-      param => typeof param === 'string' && param.includes('\\u0009')
+    const trimCharacters = queries[1]!.params.find(
+      param => typeof param === 'string' && param.includes('\u0009')
     );
-    expect(trimPattern).toBeDefined();
-    const trimmed = `\t\n${PLACEHOLDER}\r\v\f`.replace(new RegExp(trimPattern as string, 'g'), '');
+    expect(trimCharacters).toBeDefined();
+    const trimSet = new Set(Array.from(trimCharacters as string));
+    for (const whitespace of javascriptWhitespace) {
+      expect(trimSet.has(whitespace)).toBe(true);
+    }
+    let start = 0;
+    let end = padding.length + PLACEHOLDER.length + padding.length;
+    const padded = `${padding}${PLACEHOLDER}${padding}`;
+    while (start < end && trimSet.has(padded[start]!)) start++;
+    while (end > start && trimSet.has(padded[end - 1]!)) end--;
+    const trimmed = padded.slice(start, end);
     expect(trimmed).toBe(PLACEHOLDER);
     expect(DEFAULT_SESSION_TITLE_PATTERN.test(trimmed)).toBe(true);
   });

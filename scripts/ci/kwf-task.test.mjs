@@ -1143,10 +1143,10 @@ test('SIGTERM cancels a one-step task and repeated signals still clean the group
       [
         "const { writeFileSync } = require('node:fs');",
         "writeFileSync('child.pid', String(process.pid));",
-        "writeFileSync('ready', '');",
         ignoreTerm
           ? "process.on('SIGTERM', () => {});"
           : "process.on('SIGTERM', () => process.exit(0));",
+        "writeFileSync('ready', '');",
         'setInterval(() => {}, 1000);',
         '',
       ].join('\n')

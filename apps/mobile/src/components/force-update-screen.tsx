@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Linking, Platform, View } from 'react-native';
 
 import { CenteredState } from '@/components/centered-state';
+import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
 import { openExternalUrl } from '@/lib/external-link';
@@ -43,9 +44,11 @@ export function ForceUpdateScreen() {
 
         {storeOpenFailed && (
           <View className="mt-4 w-full gap-3">
-            <Text className="text-center text-sm text-destructive">
-              {t('forceUpdate.couldNotOpenStore')}
-            </Text>
+            <AccessibleStatus
+              tone="error"
+              className="text-center text-sm"
+              message={t('forceUpdate.couldNotOpenStore')}
+            />
             <Button variant="outline" className="w-full" onPress={() => void openStore()}>
               <Text>{t('common.tryAgain')}</Text>
             </Button>

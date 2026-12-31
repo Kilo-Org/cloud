@@ -4,7 +4,8 @@
 import { createElement as h, StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
+import type * as React from 'react';
 import type { ReactElement } from 'react';
 import type { StandalonePermission, StandaloneQuestion } from '@kilocode/cloud-agent-sdk';
 import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
@@ -660,6 +661,16 @@ describe('question card error handling', () => {
 });
 
 const atomMap = new Map<object, string>();
+const atomListeners = new Map<string, Set<() => void>>();
+
+function publishAtomValues(updates: Record<string, unknown>): void {
+  Object.assign(storedAtomValues, updates);
+  for (const [label] of Object.entries(updates)) {
+    for (const listener of atomListeners.get(label) ?? []) {
+      listener();
+    }
+  }
+}
 
 function createAtom(label: string) {
   const a = {};
@@ -742,6 +753,12 @@ let storedAtomValues: Record<string, unknown> = {};
 let storedOrganizationId: string | null = null;
 
 const mockGetKiloApiBaseUrl = vi.fn(() => 'https://app.kilocode.com');
+const mockUseGatewayModels = vi.fn(() => ({
+  isLoading: false,
+  modelLoadError: undefined,
+  modelOptions: storedModelOptions,
+  refetchModels: () => resolved(),
+}));
 const mockUseModelPreferences = vi.fn(() => ({
   favorites: new Set<string>(),
   lastSelected: null,
@@ -763,12 +780,7 @@ vi.mock('@/src/shared/kilo-api-url', () => ({
 
 // eslint-disable-next-line jest/no-untyped-mock-factory, vitest/prefer-import-in-mock -- mock type inference is sufficient; dynamic import changes factory signature
 vi.mock('./use-gateway-models', () => ({
-  useGatewayModels: () => ({
-    isLoading: false,
-    modelLoadError: undefined,
-    modelOptions: storedModelOptions,
-    refetchModels: () => resolved(),
-  }),
+  useGatewayModels: () => mockUseGatewayModels(),
 }));
 
 // The embedded picker's favorites query would otherwise hit the network.
@@ -800,14 +812,34 @@ vi.mock('./agents-provider', () => ({
 // eslint-disable-next-line jest/no-untyped-mock-factory, vitest/prefer-import-in-mock -- mock type inference is sufficient; dynamic import changes factory signature
 vi.mock('jotai', async () => {
   const actual = await vi.importActual('jotai');
+  const react = await vi.importActual<typeof React>('react');
+  const { useCallback, useSyncExternalStore } = react;
   return {
     ...(actual as object),
     useAtomValue: (atom: object) => {
       const label = atomMap.get(atom);
-      if (label !== undefined && label in storedAtomValues) {
-        return storedAtomValues[label];
-      }
-      return null;
+      const subscribe = useCallback(
+        (listener: () => void) => {
+          if (label === undefined) {
+            return () => {};
+          }
+          let listeners = atomListeners.get(label);
+          if (listeners === undefined) {
+            listeners = new Set();
+            atomListeners.set(label, listeners);
+          }
+          listeners.add(listener);
+          return () => {
+            listeners.delete(listener);
+          };
+        },
+        [label]
+      );
+      const getSnapshot = useCallback(
+        () => (label !== undefined && label in storedAtomValues ? storedAtomValues[label] : null),
+        [label]
+      );
+      return useSyncExternalStore(subscribe, getSnapshot);
     },
   };
 });
@@ -1831,6 +1863,37 @@ describe('agents session view integration', () => {
       b => b.textContent === 'Compact now'
     );
     expect(compactBtn?.getAttribute('disabled')).not.toBeNull();
+  });
+
+  it('updates transcript, usage, and cost atoms without re-rendering the session shell', () => {
+    storedModelOptions = [gatewayModel];
+    const { container } = renderView();
+    const shellRenders = mockUseGatewayModels.mock.calls.length;
+    expect(shellRenders).toBeGreaterThan(0);
+    expect(container.querySelector('[aria-label^="Context usage"]')).toBeNull();
+
+    act(() => {
+      publishAtomValues({ contextUsage: usageAtom });
+    });
+
+    const summary = container.querySelector('[aria-label^="Context usage"]');
+    expect(summary?.getAttribute('aria-label')).toBe('Context usage: 12,000 / 200,000 tokens (6%)');
+    expect(mockUseGatewayModels).toHaveBeenCalledTimes(shellRenders);
+
+    act(() => {
+      publishAtomValues({
+        contextUsage: { ...usageAtom, contextTokens: 24_000 },
+        dynamicMessages: [],
+        staticMessages: [],
+        totalCost: 1.25,
+      });
+    });
+
+    expect(
+      container.querySelector('[aria-label^="Context usage"]')?.getAttribute('aria-label')
+    ).toBe('Context usage: 24,000 / 200,000 tokens (12%)');
+    expect(container.textContent).toContain('Session cost $1.2500');
+    expect(mockUseGatewayModels).toHaveBeenCalledTimes(shellRenders);
   });
 
   const originalScrollIntoView = Object.getOwnPropertyDescriptor(

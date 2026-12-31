@@ -2,7 +2,7 @@
 /* eslint-disable max-lines -- Cohesive single view component; splitting would reduce clarity */
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useAtomValue } from 'jotai';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import type { KiloSessionId, SdkStatusMessageCode } from '@kilocode/cloud-agent-sdk';
 import { AlertTriangle, ArrowLeft, GitPullRequest } from 'lucide-react';
@@ -12,6 +12,7 @@ import { isGatewayModelId } from '@/src/shared/model-picker-rows';
 import { MODEL_PREFERENCES_QUERY_ROOT } from '@/src/shared/side-panel-query-options';
 import { displayRepoName } from './agents-format';
 import type { SignedInAccount } from '@/src/shared/account-credential';
+import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
 import { useAccountCredential } from './account-credential-context';
 import { useExtensionAgents } from './agents-provider';
 import { AgentsMessageList } from './agents-message-list';
@@ -97,6 +98,72 @@ const RetryButton = ({
   </button>
 );
 
+type SessionAtoms = ReturnType<typeof useExtensionAgents>['manager']['atoms'];
+
+/* Owns the transcript atom subscriptions so streaming deltas only re-render
+   the transcript instead of the whole session shell. */
+const SessionTranscriptImpl = ({
+  atoms,
+  isSending,
+  isStreaming,
+}: {
+  atoms: SessionAtoms;
+  isSending: boolean;
+  isStreaming: boolean;
+}): JSX.Element => {
+  const staticMessages = useAtomValue(atoms.staticMessages);
+  const dynamicMessages = useAtomValue(atoms.dynamicMessages);
+
+  return (
+    <AgentsMessageList
+      isStreaming={isStreaming || isSending}
+      messages={staticMessages}
+      tailMessages={dynamicMessages}
+    />
+  );
+};
+
+const SessionTranscript = memo(SessionTranscriptImpl);
+
+/* Owns the context-usage and live-cost subscriptions so usage/cost updates do
+   not re-render the session shell. */
+const SessionContextMetricsImpl = ({
+  atoms,
+  isLoading,
+  modelOptions,
+  persistedCostMicrodollars,
+}: {
+  atoms: SessionAtoms;
+  isLoading: boolean;
+  modelOptions: readonly KiloGatewayModelOption[];
+  persistedCostMicrodollars: number | null | undefined;
+}): JSX.Element => {
+  const contextUsage = useAtomValue(atoms.contextUsage);
+  const liveCostUsd = useAtomValue(atoms.totalCost);
+  const contextWindow = useMemo(
+    () => resolveSessionContextWindow(contextUsage, modelOptions),
+    [contextUsage, modelOptions]
+  );
+  const sessionCostUsd = selectSessionCostUsd(persistedCostMicrodollars, liveCostUsd);
+  const showContextMetrics = shouldShowContextMetrics(isLoading, contextUsage);
+
+  if (!showContextMetrics) {
+    // Reserve the slot so the title does not reflow when the first reply lands.
+    return <span aria-hidden="true" className="size-8 shrink-0" />;
+  }
+
+  return (
+    <ContextDonut
+      contextLength={contextWindow}
+      placement="below"
+      promptTokens={contextUsage?.contextTokens ?? 0}
+      sessionCostUsd={sessionCostUsd}
+    />
+  );
+};
+
+const SessionContextMetrics = memo(SessionContextMetricsImpl);
+
 // eslint-disable-next-line max-lines -- Single cohesive view component; splitting would reduce clarity
 export const AgentsSessionView = ({
   kiloSessionId,
@@ -110,8 +177,6 @@ export const AgentsSessionView = ({
 }): JSX.Element => {
   const { manager, organizationId, store, trpcClient, userWebConnection } = useExtensionAgents();
   const { atoms } = manager;
-  const staticMessages = useAtomValue(atoms.staticMessages);
-  const dynamicMessages = useAtomValue(atoms.dynamicMessages);
   const isLoading = useAtomValue(atoms.isLoading);
   const isReadOnly = useAtomValue(atoms.isReadOnly);
   const canSend = useAtomValue(atoms.canSend);
@@ -127,8 +192,6 @@ export const AgentsSessionView = ({
   const hasOlderMessages = useAtomValue(atoms.hasOlderMessages);
   const isLoadingOlderMessages = useAtomValue(atoms.isLoadingOlderMessages);
   const olderMessagesError = useAtomValue(atoms.olderMessagesError);
-  const contextUsage = useAtomValue(atoms.contextUsage);
-  const liveCostUsd = useAtomValue(atoms.totalCost);
   const activeSessionType = useAtomValue(atoms.activeSessionType);
   const remoteModelState = useAtomValue(atoms.remoteModelState);
   const remoteModelOverride = useAtomValue(atoms.remoteModelOverride);
@@ -365,16 +428,6 @@ export const AgentsSessionView = ({
     auth,
     organizationId: organizationId ?? undefined,
   });
-  const contextWindow = useMemo(
-    () => resolveSessionContextWindow(contextUsage, modelOptions),
-    [contextUsage, modelOptions]
-  );
-  const sessionCostUsd = selectSessionCostUsd(
-    fetchedSessionData?.totalCostMicrodollars,
-    liveCostUsd
-  );
-  const showContextMetrics = shouldShowContextMetrics(isLoading, contextUsage);
-
   const picker = useMemo(
     () =>
       selectSessionModelPicker({
@@ -568,17 +621,12 @@ export const AgentsSessionView = ({
           </div>
           {/* The donut sits in the header here, so its popover opens downward. Agent
               sessions never compact, so no compaction handler is passed. */}
-          {showContextMetrics ? (
-            <ContextDonut
-              contextLength={contextWindow}
-              placement="below"
-              promptTokens={contextUsage?.contextTokens ?? 0}
-              sessionCostUsd={sessionCostUsd}
-            />
-          ) : (
-            // Reserve the slot so the title does not reflow when the first reply lands.
-            <span aria-hidden="true" className="size-8 shrink-0" />
-          )}
+          <SessionContextMetrics
+            atoms={atoms}
+            isLoading={isLoading}
+            modelOptions={modelOptions}
+            persistedCostMicrodollars={fetchedSessionData?.totalCostMicrodollars}
+          />
           {associatedPr === null ? null : (
             <a
               aria-label={`Open pull request #${associatedPr.number}`}
@@ -723,11 +771,7 @@ export const AgentsSessionView = ({
         </div>
       ) : (
         <>
-          <AgentsMessageList
-            isStreaming={isStreaming || isSending}
-            messages={staticMessages}
-            tailMessages={dynamicMessages}
-          />
+          <SessionTranscript atoms={atoms} isSending={isSending} isStreaming={isStreaming} />
           <AgentsComposer
             canSend={canSend}
             canInterrupt={canInterrupt}

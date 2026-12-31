@@ -243,12 +243,16 @@ const getExceptionMessage = (exceptionDetails: unknown): string => {
 };
 
 /**
- * Carries over the old eval guard: a string longer than the guard is returned
- * truncated with its original length so the model can see how much it did not
- * receive. Non-string values come from CDP with `returnByValue: true`, so they
- * already crossed the JSON wire boundary and are forwarded directly.
+ * Carries over the old eval guard: a value that cannot survive JSON is an
+ * error, and a string longer than the guard is returned truncated with its
+ * original length so the model can see how much it did not receive. CDP
+ * responses with `returnByValue: true` already crossed the JSON wire boundary,
+ * so their callers skip the redundant serializability check.
  */
-export const serializeBrowserEvaluateResult = (value: unknown): EvalTabResult => {
+export const serializeBrowserEvaluateResult = (
+  value: unknown,
+  { skipSerializabilityCheck = false }: { readonly skipSerializabilityCheck?: boolean } = {}
+): EvalTabResult => {
   const stringValue = stringSchema.safeParse(value);
 
   if (stringValue.success) {
@@ -266,6 +270,14 @@ export const serializeBrowserEvaluateResult = (value: unknown): EvalTabResult =>
 
   if (value === undefined) {
     return { ok: true };
+  }
+
+  if (!skipSerializabilityCheck) {
+    try {
+      JSON.stringify(value);
+    } catch {
+      return fail('Eval result was not JSON-serializable.');
+    }
   }
 
   return done(value);
@@ -289,7 +301,7 @@ const readEvaluateResponse = (response: Record<string, unknown> | undefined): Ev
   }
 
   return Object.hasOwn(result, 'value')
-    ? serializeBrowserEvaluateResult(result.value)
+    ? serializeBrowserEvaluateResult(result.value, { skipSerializabilityCheck: true })
     : { ok: true };
 };
 

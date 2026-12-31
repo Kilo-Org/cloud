@@ -1800,7 +1800,42 @@ describe('browser-tool-page-actions', () => {
       expect(stringifyCalls).toBe(0);
     });
 
-    it('returns non-string results unchanged without calling JSON.stringify', () => {
+    it('keeps JSON serializability validation for non-string results', () => {
+      const circular: Record<string, unknown> = {};
+      circular['self'] = circular;
+      const throwingToJson = {
+        toJSON: () => {
+          throw new Error('not serializable');
+        },
+      };
+
+      expect(serializeBrowserEvaluateResult({ value: 1 })).toStrictEqual({
+        ok: true,
+        value: { value: 1 },
+      });
+      expect(serializeBrowserEvaluateResult(42)).toStrictEqual({ ok: true, value: 42 });
+      expect(serializeBrowserEvaluateResult(circular)).toStrictEqual({
+        error: 'Eval result was not JSON-serializable.',
+        ok: false,
+      });
+      expect(serializeBrowserEvaluateResult({ nested: 1n })).toStrictEqual({
+        error: 'Eval result was not JSON-serializable.',
+        ok: false,
+      });
+      expect(serializeBrowserEvaluateResult(throwingToJson)).toStrictEqual({
+        error: 'Eval result was not JSON-serializable.',
+        ok: false,
+      });
+    });
+
+    it('rejects a non-serializable result', () => {
+      expect(serializeBrowserEvaluateResult(1n)).toStrictEqual({
+        error: 'Eval result was not JSON-serializable.',
+        ok: false,
+      });
+    });
+
+    it('forwards non-string results unchanged when the check is skipped', () => {
       const objectResult = { nested: [1, 2, 3], value: 'x' };
       const arrayResult = [{ id: 1 }, { id: 2 }];
       const spy = vi.spyOn(JSON, 'stringify');
@@ -1809,11 +1844,11 @@ describe('browser-tool-page-actions', () => {
 
       try {
         results = [
-          serializeBrowserEvaluateResult(objectResult),
-          serializeBrowserEvaluateResult(arrayResult),
-          serializeBrowserEvaluateResult(42),
-          serializeBrowserEvaluateResult(true),
-          serializeBrowserEvaluateResult(null),
+          serializeBrowserEvaluateResult(objectResult, { skipSerializabilityCheck: true }),
+          serializeBrowserEvaluateResult(arrayResult, { skipSerializabilityCheck: true }),
+          serializeBrowserEvaluateResult(42, { skipSerializabilityCheck: true }),
+          serializeBrowserEvaluateResult(true, { skipSerializabilityCheck: true }),
+          serializeBrowserEvaluateResult(null, { skipSerializabilityCheck: true }),
         ];
         stringifyCalls = spy.mock.calls.length;
       } finally {
@@ -1832,7 +1867,7 @@ describe('browser-tool-page-actions', () => {
       expect(stringifyCalls).toBe(0);
     });
 
-    it('passes circular objects through without calling JSON.stringify', () => {
+    it('passes circular objects through when the check is skipped', () => {
       const circular: Record<string, unknown> = {};
       circular['self'] = circular;
       const spy = vi.spyOn(JSON, 'stringify');
@@ -1840,13 +1875,39 @@ describe('browser-tool-page-actions', () => {
       let stringifyCalls = 0;
 
       try {
-        result = serializeBrowserEvaluateResult(circular);
+        result = serializeBrowserEvaluateResult(circular, { skipSerializabilityCheck: true });
         stringifyCalls = spy.mock.calls.length;
       } finally {
         spy.mockRestore();
       }
 
       expect(result).toHaveProperty('value', circular);
+      expect(stringifyCalls).toBe(0);
+    });
+
+    it('forwards a CDP object result without calling JSON.stringify', async () => {
+      const tabs = tabsWithOnePage();
+      const { handlers, session } = createFakeSession();
+      const objectResult = { nested: [1, 2, 3], value: 'x' };
+      handlers.set('Runtime.evaluate', () => ({ result: { value: objectResult } }));
+      const spy = vi.spyOn(JSON, 'stringify');
+      let result: EvalTabResult | null = null;
+      let stringifyCalls = 0;
+
+      try {
+        result = await runPageBrowserTool(
+          'kilo_browser_evaluate',
+          { function: '() => ({ nested: [1, 2, 3], value: "x" })' },
+          session,
+          { tabId: 1, tabsApi: tabs.tabsApi }
+        );
+        stringifyCalls = spy.mock.calls.length;
+      } finally {
+        spy.mockRestore();
+      }
+
+      expect(result).toStrictEqual({ ok: true, value: objectResult });
+      expect(result).toHaveProperty('value', objectResult);
       expect(stringifyCalls).toBe(0);
     });
   });

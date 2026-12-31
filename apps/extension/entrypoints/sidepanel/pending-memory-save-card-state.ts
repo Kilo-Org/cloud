@@ -1,5 +1,5 @@
-import type { AgentMemory, PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
-import { MAX_MEMORY_COUNT, MAX_MEMORY_NOTE_LENGTH } from '@/src/shared/agent-memories';
+import type { AgentMemory, PendingAgentMemoryDraft } from '../../src/shared/agent-memories';
+import { MAX_MEMORY_COUNT, MAX_MEMORY_NOTE_LENGTH } from '../../src/shared/agent-memories';
 
 export const MEMORY_DELETE_PREVIEW_LENGTH = 40;
 export const MEMORY_DRAFT_PREVIEW_LINE_COUNT = 3;
@@ -84,6 +84,20 @@ export const deriveNoteCharacterCount = (note: string) => ({
   count: note.length,
   max: MAX_MEMORY_NOTE_LENGTH,
 });
+
+export interface MemoryCardSubscriptionState {
+  readonly hasMemoryApproval: boolean;
+  readonly hasRecoveredDraft: boolean;
+  readonly hasObservedDraft: boolean;
+}
+
+/** The card only subscribes to the full memory store once a draft needs presenting. */
+export const shouldEnableMemorySubscription = ({
+  hasMemoryApproval,
+  hasRecoveredDraft,
+  hasObservedDraft,
+}: MemoryCardSubscriptionState): boolean =>
+  hasMemoryApproval || hasRecoveredDraft || hasObservedDraft;
 
 export const deriveSaveCardState = ({
   isLoaded,

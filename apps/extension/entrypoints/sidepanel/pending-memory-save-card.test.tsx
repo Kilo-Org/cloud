@@ -35,6 +35,7 @@ vi.mock('@/src/shared/agent-memories-storage', () => ({
     pendingDraftKey: 'local:kiloPendingAgentMemoryDraft',
   }),
   clearPendingAgentMemoryDraft: vi.fn().mockResolvedValue(void 0),
+  loadPendingAgentMemoryDraft: vi.fn(),
   savePendingAgentMemoryDraft: vi.fn().mockResolvedValue(void 0),
 }));
 
@@ -42,7 +43,11 @@ vi.mock('./use-agent-memories', () => ({
   useAgentMemories: vi.fn(),
 }));
 
-import { addAgentMemory, clearPendingAgentMemoryDraft } from '@/src/shared/agent-memories-storage';
+import {
+  addAgentMemory,
+  clearPendingAgentMemoryDraft,
+  loadPendingAgentMemoryDraft,
+} from '@/src/shared/agent-memories-storage';
 import { useAgentMemories } from './use-agent-memories';
 import { pendingApprovalAtom, pendingLifecycleAtom } from './pending-approval';
 import { PendingMemorySaveCard } from './pending-memory-save-card';
@@ -50,6 +55,7 @@ import { PendingMemorySaveCard } from './pending-memory-save-card';
 const mockUseAgentMemories = vi.mocked(useAgentMemories);
 const mockAddAgentMemory = vi.mocked(addAgentMemory);
 const mockClearPendingAgentMemoryDraft = vi.mocked(clearPendingAgentMemoryDraft);
+const mockLoadPendingAgentMemoryDraft = vi.mocked(loadPendingAgentMemoryDraft);
 
 const memoryDraft = (
   overrides: Partial<PendingAgentMemoryDraft> = {}
@@ -67,6 +73,110 @@ const createWrapper = (store: ReturnType<typeof createStore>) =>
   function Wrapper({ children }: { children: React.ReactNode }) {
     return createElement(Provider, { store }, children);
   };
+
+describe('memory save card subscription gating', () => {
+  let store = createStore();
+
+  beforeEach(() => {
+    cleanup();
+    store = createStore();
+    vi.clearAllMocks();
+    mockLoadPendingAgentMemoryDraft.mockResolvedValue(void 0);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('stays hidden and leaves the memory subscription disabled when no approval or stored draft exists', async () => {
+    mockUseAgentMemories.mockReturnValue({
+      isLoaded: false,
+      loadError: false,
+      memories: emptyMemories,
+      pendingDraft: undefined,
+      reload: vi.fn(),
+    });
+
+    const { container } = render(createElement(PendingMemorySaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    await waitFor(() => {
+      // eslint-disable-next-line vitest/prefer-called-once, vitest/prefer-called-times -- conflicting rules
+      expect(mockLoadPendingAgentMemoryDraft).toHaveBeenCalledTimes(1);
+    });
+    expect(mockUseAgentMemories).toHaveBeenCalledWith({ enabled: false });
+    expect(container.querySelector('[aria-label="Add to memory"]')).toBeNull();
+  });
+
+  it('enables the memory subscription when a memory approval is active', () => {
+    mockUseAgentMemories.mockReturnValue({
+      isLoaded: true,
+      loadError: false,
+      memories: emptyMemories,
+      pendingDraft: memoryDraft(),
+      reload: vi.fn(),
+    });
+    store.set(pendingApprovalAtom, {
+      draft: memoryDraft(),
+      kind: 'memory',
+      settle: vi.fn(),
+    });
+
+    const { getByText } = render(createElement(PendingMemorySaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    expect(mockUseAgentMemories).toHaveBeenCalledWith({ enabled: true });
+    expect(getByText('Save memory')).toBeDefined();
+  });
+
+  it('recovers a persisted draft on reload and enables the subscription', async () => {
+    mockLoadPendingAgentMemoryDraft.mockResolvedValue(memoryDraft());
+    mockUseAgentMemories.mockImplementation(({ enabled } = {}) => ({
+      isLoaded: enabled === true,
+      loadError: false,
+      memories: emptyMemories,
+      // eslint-disable-next-line no-conditional-in-test -- mock mirrors the hook's enabled contract
+      pendingDraft: enabled === true ? memoryDraft() : undefined,
+      reload: vi.fn(),
+    }));
+
+    const { getByText } = render(createElement(PendingMemorySaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    await waitFor(() => {
+      expect(getByText('Save memory')).toBeDefined();
+    });
+    expect(mockUseAgentMemories).toHaveBeenCalledWith({ enabled: true });
+    // eslint-disable-next-line vitest/prefer-called-once, vitest/prefer-called-times -- conflicting rules
+    expect(mockLoadPendingAgentMemoryDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays hidden without throwing when the persisted-draft check fails', async () => {
+    mockLoadPendingAgentMemoryDraft.mockRejectedValue(new Error('storage broke'));
+    mockUseAgentMemories.mockReturnValue({
+      isLoaded: false,
+      loadError: false,
+      memories: emptyMemories,
+      pendingDraft: undefined,
+      reload: vi.fn(),
+    });
+
+    const { container } = render(createElement(PendingMemorySaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    await waitFor(() => {
+      // eslint-disable-next-line vitest/prefer-called-once, vitest/prefer-called-times -- conflicting rules
+      expect(mockLoadPendingAgentMemoryDraft).toHaveBeenCalledTimes(1);
+    });
+    expect(mockUseAgentMemories).toHaveBeenCalledWith({ enabled: false });
+    expect(mockUseAgentMemories).not.toHaveBeenCalledWith({ enabled: true });
+    expect(container.querySelector('[aria-label="Add to memory"]')).toBeNull();
+  });
+});
 
 describe('memory save card selection preview', () => {
   let store = createStore();

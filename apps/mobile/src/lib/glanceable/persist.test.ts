@@ -605,6 +605,28 @@ describe('restorePersistedGlanceable', () => {
     expect(getLastHomeWidgetData()).toBeNull();
   });
 
+  it('prefers a canonical terminal snapshot over a newer-timestamped legacy record', async () => {
+    const legacy = snapshotFor([{ status: 'busy' }]);
+    const aheadLegacy = { ...legacy, updatedAt: new Date(NOW + 1_000_000).toISOString() };
+    const terminal = buildGlanceableSnapshot({
+      sessions: [],
+      userId: 'u1',
+      organizationId: null,
+      now: NOW,
+      status: 'privacy',
+    });
+    store.set(SNAPSHOT_KEY, JSON.stringify(aheadLegacy));
+    store.set(SCOPE_KEY, aheadLegacy.scopeKey);
+    store.set(HOME_WIDGET_DATA_KEY, JSON.stringify({ snapshot: terminal, details }));
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+
+    await restorePersistedGlanceable();
+
+    expect(getLastGlanceableSnapshot()).toEqual(terminal);
+    expect(getLocalScopeKey()).toBeNull();
+    expect(getLastHomeWidgetData()).toBeNull();
+  });
+
   it('does not restore Home data after a cold start on a terminal snapshot', async () => {
     const stale = snapshotFor([{ status: 'busy' }]);
     const terminal = buildGlanceableSnapshot({
@@ -989,6 +1011,25 @@ describe('mirror writes', () => {
     // scope this process may act for: the surfaces draw its blank copy only
     // while it is the frame this process published.
     expect(restarted.getLocalScopeKey()).toBeNull();
+  });
+
+  it('ignores a stale generic replay for a newer Home record the persist sink never saw', async () => {
+    const newer = buildGlanceableSnapshot({
+      sessions: [{ status: 'busy' }],
+      userId: 'u1',
+      organizationId: null,
+      now: NOW + 1_000,
+    });
+    rememberHomeWidgetData({ snapshot: newer, details });
+    const stale = snapshotFor([{ status: 'idle' }]);
+
+    persistGlanceableSink.publish(stale);
+    await _flushGlanceableMirrorForTests();
+
+    expect(JSON.parse(store.get(HOME_WIDGET_DATA_KEY) ?? 'null')).toEqual({
+      snapshot: newer,
+      details,
+    });
   });
 
   it('stores a non-Home stale snapshot beside the retained Home record', async () => {

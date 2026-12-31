@@ -280,11 +280,25 @@ function genericSnapshotOf(record: StoredHomeWidgetRecord): GlanceableAgentsSnap
   return record.glanceableSnapshot ?? record.snapshot;
 }
 
-/** Choose the newer valid snapshot; an exact tie keeps the legacy record's answer. */
+function isTerminalSnapshot(snapshot: GlanceableAgentsSnapshot): boolean {
+  return isTerminalGlanceableStatus(snapshot.status) || snapshot.scopeKey.startsWith('terminal:');
+}
+
+/**
+ * A terminal canonical record always supersedes the read-only legacy snapshot:
+ * the legacy key is never updated or cleared after the migration, so a legacy
+ * frame whose timestamp is ahead (built on a server clock or before the device
+ * clock moved back) must not resurrect after a privacy or sign-out blank.
+ * Otherwise choose the newer valid snapshot; an exact tie keeps the legacy
+ * record's answer.
+ */
 function selectRestoredSnapshot(
   legacy: GlanceableAgentsSnapshot | null,
   canonical: GlanceableAgentsSnapshot | null
 ): GlanceableAgentsSnapshot | null {
+  if (canonical !== null && isTerminalSnapshot(canonical)) {
+    return canonical;
+  }
   if (legacy === null) {
     return canonical;
   }

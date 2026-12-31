@@ -4,6 +4,7 @@ import {
   type GlanceableAgentsSnapshot,
   glanceableAgentsSnapshotSchema,
   isTerminalGlanceableStatus,
+  shouldDiscardGlanceableRevision,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   emptyHomeWidgetDetails,
@@ -386,6 +387,15 @@ export function persistGlanceableSnapshot(snapshot: GlanceableAgentsSnapshot): v
     }
     const sameScope =
       lastData !== null && lastData.snapshot.scopeKey === snapshot.scopeKey && !terminal;
+    if (
+      sameScope &&
+      lastData !== null &&
+      shouldDiscardGlanceableRevision(snapshot, lastData.snapshot)
+    ) {
+      // A stale generic replay must not replace a newer Home record recorded by
+      // a native refresh the persist sink never saw.
+      return;
+    }
     mirror({
       snapshot,
       details: sameScope && lastData !== null ? lastData.details : emptyHomeWidgetDetails(),
@@ -394,6 +404,14 @@ export function persistGlanceableSnapshot(snapshot: GlanceableAgentsSnapshot): v
   }
   if (lastData === null) {
     mirror({ snapshot, details: emptyHomeWidgetDetails() });
+    return;
+  }
+  if (
+    lastData.snapshot.scopeKey === snapshot.scopeKey &&
+    shouldDiscardGlanceableRevision(snapshot, lastData.snapshot)
+  ) {
+    // Keep the newer retained Home snapshot rather than attaching an older
+    // generic frame that the next restore would prefer.
     return;
   }
   mirror(

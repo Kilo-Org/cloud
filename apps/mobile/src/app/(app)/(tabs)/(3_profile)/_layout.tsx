@@ -49,10 +49,12 @@ const KILO_PASS_STATE_QUERY_KEY: readonly unknown[] = [['kiloPass', 'getState']]
  * The reads the screens under this stack render that are not refreshed on
  * foreground regain: the code-reviewer, profile-management (including its
  * GitHub and GitLab repository reads), security-agent, spend-alert, Cloud Agent
- * trigger, moderation, data-export and BYOK screens. They are still part of
- * the route's render-recovery scope.
+ * trigger, moderation, data-export, integrations and BYOK screens. They are
+ * still part of the route's render-recovery scope.
  */
 const PROFILE_RECOVERY_ONLY_QUERY_PREFIXES: readonly (readonly unknown[])[] = [
+  [['platformIntegrations']],
+  [['githubApps']],
   [['codingPlans']],
   [['securityAgent']],
   [['codeReviews']],

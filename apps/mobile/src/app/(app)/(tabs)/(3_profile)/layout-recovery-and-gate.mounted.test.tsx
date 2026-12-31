@@ -335,6 +335,8 @@ it('includes every profile root in the recovery boundary query prefixes', () => 
       'personalReviewAgent',
       'kiloPass',
       'agentProfiles',
+      'platformIntegrations',
+      'githubApps',
       'codingPlans',
       'securityAgent',
       'codeReviews',

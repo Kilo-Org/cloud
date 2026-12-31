@@ -488,12 +488,14 @@ export function TriggerForm({
 
   // Copy webhook URL to clipboard
   const handleCopyUrl = useCallback(async () => {
-    if (!inboundUrl) return;
+    if (!inboundUrl) return false;
     try {
       await navigator.clipboard.writeText(inboundUrl);
       toast.success('Webhook URL copied to clipboard');
+      return true;
     } catch {
       toast.error('Failed to copy URL');
+      return false;
     }
   }, [inboundUrl]);
 
@@ -1577,17 +1579,44 @@ const TriggerIdField = memo(function TriggerIdField({
  */
 type WebhookUrlDisplayProps = {
   url: string;
-  onCopy: () => void;
+  onCopy: () => Promise<boolean>;
 };
 
 const WebhookUrlDisplay = memo(function WebhookUrlDisplay({ url, onCopy }: WebhookUrlDisplayProps) {
   const [copied, setCopied] = useState(false);
+  const resetTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const mounted = useRef(true);
 
-  const handleCopy = useCallback(() => {
-    onCopy();
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (resetTimer.current !== undefined) {
+        clearTimeout(resetTimer.current);
+        resetTimer.current = undefined;
+      }
+    };
+  }, []);
+
+  const handleCopy = useCallback(async () => {
+    if (resetTimer.current !== undefined) {
+      clearTimeout(resetTimer.current);
+      resetTimer.current = undefined;
+    }
+    const succeeded = await onCopy();
+    if (!mounted.current) return;
+    if (!succeeded) {
+      setCopied(false);
+      return;
+    }
     setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    resetTimer.current = setTimeout(() => {
+      resetTimer.current = undefined;
+      setCopied(false);
+    }, 2000);
   }, [onCopy]);
+
+  const copyLabel = copied ? 'Webhook URL copied' : 'Copy webhook URL';
 
   return (
     <div className="space-y-2">
@@ -1596,13 +1625,27 @@ const WebhookUrlDisplay = memo(function WebhookUrlDisplay({ url, onCopy }: Webho
         <div className="bg-muted flex-1 truncate rounded-md border px-3 py-2 font-mono text-sm">
           {url}
         </div>
-        <Button type="button" variant="outline" size="sm" onClick={handleCopy}>
-          {copied ? <Check className="h-4 w-4 text-green-500" /> : <Copy className="h-4 w-4" />}
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={handleCopy}
+          aria-label={copyLabel}
+          title={copyLabel}
+        >
+          {copied ? (
+            <Check className="h-4 w-4 text-green-500" aria-hidden="true" />
+          ) : (
+            <Copy className="h-4 w-4" aria-hidden="true" />
+          )}
         </Button>
       </div>
       <p className="text-muted-foreground text-xs">
         Send HTTP requests to this URL to invoke the trigger.
       </p>
+      <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {copied ? 'Webhook URL copied to clipboard' : ''}
+      </span>
     </div>
   );
 });

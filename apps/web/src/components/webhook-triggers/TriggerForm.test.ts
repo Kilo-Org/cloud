@@ -37,7 +37,11 @@ jest.mock('@/components/auth/UtsSessionProvider', () => ({
     email: 'creator@example.com',
   }),
 }));
-jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }));
+jest.mock(
+  'lucide-react',
+  () =>
+    new Proxy({}, { get: () => (props: Record<string, unknown>) => createElement('svg', props) })
+);
 jest.mock('@/components/ui/card', () => ({
   Card: ({ children }: { children: React.ReactNode }) => createElement('div', {}, children),
   CardContent: ({ children }: { children: React.ReactNode }) => createElement('div', {}, children),
@@ -1849,5 +1853,170 @@ describe('TriggerForm save and invoke', () => {
 
     expect(mounted.onSubmit).not.toHaveBeenCalled();
     expect(toast.error).toHaveBeenCalledWith('Please fix form errors before submitting');
+  });
+});
+
+describe('TriggerForm webhook URL copy accessibility', () => {
+  const inboundUrl = 'https://example.com/api/webhooks/daily-report';
+  let root: Root | undefined;
+  let cleanup: (() => void) | undefined;
+  let originalNavigator: PropertyDescriptor | undefined;
+
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['queueMicrotask'] });
+    originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  });
+
+  afterEach(() => {
+    if (root) act(() => root?.unmount());
+    root = undefined;
+    cleanup?.();
+    cleanup = undefined;
+    jest.useRealTimers();
+    if (originalNavigator) {
+      Object.defineProperty(globalThis, 'navigator', originalNavigator);
+    }
+  });
+
+  function installClipboard(writeText: jest.Mock<(url: string) => Promise<void>>) {
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { clipboard: { writeText } },
+    });
+  }
+
+  function render() {
+    const dom = installDom();
+    cleanup = dom.cleanup;
+    root = createRoot(dom.container);
+    const onSubmit = jest.fn<TriggerFormProps['onSubmit']>();
+    onSubmit.mockResolvedValue(undefined);
+    const props: TriggerFormProps = {
+      mode: 'edit',
+      initialData: initialData('high', 'webhook'),
+      repositories: [],
+      models,
+      inboundUrl,
+      onSubmit,
+    };
+    act(() => root?.render(createElement(TriggerForm, props)));
+    return { container: dom.container };
+  }
+
+  function getCopyButton(container: HTMLElement) {
+    const button = container.querySelector<HTMLButtonElement>('button[title="Copy webhook URL"]');
+    if (!button) throw new Error('webhook URL copy button missing');
+    return button;
+  }
+
+  function getStatus(container: HTMLElement) {
+    const status = container.querySelector<HTMLElement>('[role="status"]');
+    if (!status) throw new Error('copy status live region missing');
+    return status;
+  }
+
+  it('exposes an accessible name, decorative hidden icons, and a persistent polite status region', () => {
+    const { container } = render();
+    const button = getCopyButton(container);
+
+    expect(button.getAttribute('type')).toBe('button');
+    expect(button.getAttribute('aria-label')).toBe('Copy webhook URL');
+    expect(button.disabled).toBe(false);
+    expect(button.getAttribute('tabindex')).toBeNull();
+    expect(button.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+
+    const status = getStatus(container);
+    expect(status.getAttribute('aria-live')).toBe('polite');
+    expect(status.getAttribute('aria-atomic')).toBe('true');
+    expect(status.textContent).toBe('');
+  });
+
+  it('announces a successful copy and resets after 2000ms', async () => {
+    const writeText = jest.fn<(url: string) => Promise<void>>().mockResolvedValue(undefined);
+    installClipboard(writeText);
+    const { container } = render();
+    const button = getCopyButton(container);
+
+    await act(async () => {
+      button.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(writeText).toHaveBeenCalledWith(inboundUrl);
+    expect(button.getAttribute('aria-label')).toBe('Webhook URL copied');
+    expect(button.getAttribute('title')).toBe('Webhook URL copied');
+    expect(button.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+    expect(getStatus(container).textContent).toBe('Webhook URL copied to clipboard');
+
+    act(() => {
+      jest.advanceTimersByTime(2000);
+    });
+
+    expect(button.getAttribute('aria-label')).toBe('Copy webhook URL');
+    expect(getStatus(container).textContent).toBe('');
+  });
+
+  it('does not show or announce copied state when the clipboard write fails', async () => {
+    const writeText = jest
+      .fn<(url: string) => Promise<void>>()
+      .mockRejectedValue(new Error('clipboard unavailable'));
+    installClipboard(writeText);
+    jest.mocked(toast.error).mockClear();
+    const { container } = render();
+    const button = getCopyButton(container);
+
+    await act(async () => {
+      button.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(button.getAttribute('aria-label')).toBe('Copy webhook URL');
+    expect(getStatus(container).textContent).toBe('');
+    expect(toast.error).toHaveBeenCalledWith('Failed to copy URL');
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('clears a pending reset timer when a later copy fails and on unmount', async () => {
+    const writeText = jest
+      .fn<(url: string) => Promise<void>>()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('clipboard unavailable'));
+    installClipboard(writeText);
+    const { container } = render();
+    const button = getCopyButton(container);
+
+    await act(async () => {
+      button.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getStatus(container).textContent).toBe('Webhook URL copied to clipboard');
+
+    await act(async () => {
+      button.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(button.getAttribute('aria-label')).toBe('Copy webhook URL');
+    expect(getStatus(container).textContent).toBe('');
+    expect(jest.getTimerCount()).toBe(0);
+
+    writeText.mockResolvedValueOnce(undefined);
+    await act(async () => {
+      button.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(jest.getTimerCount()).toBe(1);
+    act(() => root?.unmount());
+    root = undefined;
+    expect(jest.getTimerCount()).toBe(0);
   });
 });

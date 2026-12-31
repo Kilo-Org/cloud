@@ -8,6 +8,7 @@
  */
 
 import {
+  isRetryableSessionSnapshotFailure,
   type SessionSnapshotFailureKind,
   sessionSnapshotFailureMessage,
 } from '@kilocode/cloud-agent-sdk/snapshot-page';
@@ -87,7 +88,7 @@ export function sessionHistoryFailureCopy(kind: SessionHistoryFailureKind): {
   copyKey: string;
   retryable: boolean;
 } {
-  return kind === 'retryable_failure'
+  return isRetryableSessionSnapshotFailure(kind)
     ? { copyKey: 'agentChat.session.historyTemporarilyUnavailable', retryable: true }
     : { copyKey: sessionHistoryFailureCopyKey(kind), retryable: false };
 }
@@ -113,7 +114,7 @@ export class SessionHistoryFailureError extends Error {
     this.name = 'SessionHistoryFailureError';
     this.code = failure.code;
     this[TELEMETRY_DESCRIPTION_KEY] = {
-      level: failure.kind === 'retryable_failure' ? 'warning' : 'error',
+      level: isRetryableSessionSnapshotFailure(failure.kind) ? 'warning' : 'error',
       fingerprint: ['session-history-page', failure.kind],
       tags: { 'error.subsystem': 'session-history', 'error.operation': 'read-page' },
     };

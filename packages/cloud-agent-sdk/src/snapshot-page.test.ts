@@ -2,6 +2,7 @@ import type { ChatEvent } from './normalizer';
 import {
   replaySnapshotPage,
   replayStoredMessages,
+  isRetryableSessionSnapshotFailure,
   SESSION_HISTORY_UNAVAILABLE_MESSAGE,
   sessionSnapshotFailureMessage,
   sessionSnapshotPageOutcomeFromMessagesPage,
@@ -266,6 +267,16 @@ describe('sessionSnapshotPageOutcomeFromMessagesPage', () => {
       nextCursor: null,
       omittedItemCount: 0,
     });
+  });
+});
+
+describe('isRetryableSessionSnapshotFailure', () => {
+  it.each([
+    ['retryable_failure', true],
+    ['too_large', false],
+    ['invalid_data', false],
+  ] as const)('classifies %s as retryable=%s', (kind, retryable) => {
+    expect(isRetryableSessionSnapshotFailure(kind)).toBe(retryable);
   });
 });
 

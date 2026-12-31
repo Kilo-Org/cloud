@@ -1,4 +1,7 @@
-import { type SessionSnapshotFailureKind } from '@kilocode/cloud-agent-sdk';
+import {
+  isRetryableSessionSnapshotFailure,
+  type SessionSnapshotFailureKind,
+} from '@kilocode/cloud-agent-sdk';
 
 import { i18n } from '@/i18n';
 
@@ -41,11 +44,11 @@ export function describeChildHistoryFailure(state: {
     variant: 'server',
     title: i18n.t('agentChat.session.couldNotLoadThisSession'),
     message: i18n.t(
-      kind === 'retryable_failure'
+      isRetryableSessionSnapshotFailure(kind)
         ? 'agentChat.childSessionSheet.historyTemporarilyUnavailable'
         : TERMINAL_HISTORY_COPY[kind]
     ),
-    retryable: kind === 'retryable_failure',
+    retryable: isRetryableSessionSnapshotFailure(kind),
     retryWith: 'session',
     detail: message,
   };

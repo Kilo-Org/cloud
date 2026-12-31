@@ -17,6 +17,23 @@ import type { TransportSink } from './transport';
 export type SessionSnapshotFailureKind = Exclude<SessionSnapshotPageOutcome['kind'], 'success'>;
 
 /**
+ * Whether a typed session-history read failure can be recovered by retrying.
+ * Keyed exhaustively by the failure kind so a new kind must be classified
+ * before it typechecks.
+ */
+const SESSION_SNAPSHOT_FAILURE_RETRYABILITY = {
+  retryable_failure: true,
+  too_large: false,
+  invalid_data: false,
+} as const satisfies Record<SessionSnapshotFailureKind, boolean>;
+
+export function isRetryableSessionSnapshotFailure(
+  kind: SessionSnapshotFailureKind
+): kind is 'retryable_failure' {
+  return SESSION_SNAPSHOT_FAILURE_RETRYABILITY[kind];
+}
+
+/**
  * Callers that still read the whole transcript in one call hand back a
  * `SessionSnapshot`; the replay path only understands pages, so present the
  * bounded-read shape with no older items behind it.

@@ -1,6 +1,7 @@
-import type {
-  ChildSessionHydrationState,
-  SessionSnapshotFailureKind,
+import {
+  isRetryableSessionSnapshotFailure,
+  type ChildSessionHydrationState,
+  type SessionSnapshotFailureKind,
 } from '@kilocode/cloud-agent-sdk';
 
 type ChildDrawerHistoryFailureState = Extract<ChildSessionHydrationState, { status: 'error' }>;
@@ -26,7 +27,7 @@ const TERMINAL_FAILURE_MESSAGES = {
 export function describeChildDrawerHistoryFailure(
   state: ChildDrawerHistoryFailureState
 ): ChildDrawerHistoryFailure {
-  if (state.kind === 'too_large' || state.kind === 'invalid_data') {
+  if (state.kind !== null && !isRetryableSessionSnapshotFailure(state.kind)) {
     return { message: TERMINAL_FAILURE_MESSAGES[state.kind], canRetry: false };
   }
   return { message: state.message, canRetry: true };

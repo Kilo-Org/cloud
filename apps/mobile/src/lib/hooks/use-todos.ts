@@ -11,6 +11,7 @@ import { useCallback, useMemo } from 'react';
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
+import { announceForA11y } from '@/lib/a11y/announce';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
@@ -729,10 +730,13 @@ export function useTodoItemMutations(listId: string) {
         settled = true;
         void commit();
       }, TODO_UNDO_WINDOW_MS);
-      toast(i18n.t('todos.item.deleted'), {
+      const deletedMessage = i18n.t('todos.item.deleted');
+      const undoLabel = i18n.t('todos.item.undo');
+      announceForA11y([deletedMessage, undoLabel].join('. '));
+      toast(deletedMessage, {
         duration: TODO_UNDO_WINDOW_MS,
         action: {
-          label: i18n.t('todos.item.undo'),
+          label: undoLabel,
           onClick: () => {
             if (settled) {
               return;

@@ -106,31 +106,18 @@ export function useMetadataLeaveGuard({
   const { confirm, dialog } = useConfirmDialog();
   const navigationFocusRead = useNavigationFocusRead();
   const queueSettled = useNavigationQueueSettled();
-  const [dirty, setDirty] = useState(false);
+  const [manualDirty, setManualDirty] = useState(false);
   // One source of truth for the guard being disarmed: caller-driven leaves and
   // Discard replays both set it, and neither releases it until the dispatch
   // has settled and the route still reads focused.
   const [leaving, setLeaving] = useState(false);
-  // A derived dirty screen reports its flag during render, the way React state
-  // derivations work: the comparison keys on the state value, so a discarded
-  // render pass leaves no stranded flag, and the state update still runs when
-  // this render commits. A screen that is leaving stops recomputing — the draft
-  // the create just saved still differs from a fresh form, and the recompute
-  // would re-arm the guard in the render after the clear, turning the route's
-  // removal into a prompt about a save that already landed. The latch clears
-  // again once the leave has settled and the route is still focused: the
-  // push-then-retire hand-off drops the retire when the source becomes focused
-  // again, so the create screen can survive its own leave and must keep asking
-  // about a later edit.
-  if (isDirty !== undefined && !leaving) {
-    const next = isDirty();
-    if (next !== dirty) {
-      setDirty(next);
-    }
-  }
+  // Derived callers read their live predicate, disarmed only while leaving: the
+  // draft the create just saved still differs from a fresh form, and recomputing
+  // during the leave would re-arm the guard in the render after the clear.
+  const dirty = isDirty !== undefined ? !leaving && isDirty() : manualDirty;
   const pendingLeaveRef = useRef<(() => void) | null>(null);
   const replayRef = useRef<(() => void) | null>(null);
-  const [leaveCount, setLeaveCount] = useState(0);
+  const [, setLeaveCount] = useState(0);
   // Set by the pass that dispatches a leave, so the following pass judges the
   // dispatch against state that includes its queued intent.
   const [leaveDraining, setLeaveDraining] = useState(false);
@@ -152,7 +139,7 @@ export function useMetadataLeaveGuard({
     if (next) {
       setLeaving(false);
     }
-    setDirty(next);
+    setManualDirty(next);
   }, []);
 
   const leaveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -163,11 +150,7 @@ export function useMetadataLeaveGuard({
     []
   );
   const leaveWithoutAsking = useCallback((leave: () => void) => {
-    // A derived `isDirty` screen stops recomputing while it is leaving: the
-    // draft the create just saved still differs from a fresh form, and the
-    // recompute would re-arm the guard in the render after this clear, turning
-    // the route's removal into a prompt about a save that already landed.
-    setDirty(false);
+    setManualDirty(false);
     setLeaving(true);
     // The leave waits one task for the render that disarms the guard. Clearing
     // the edit flag and leaving in one turn asks the native stack to change this
@@ -237,8 +220,8 @@ export function useMetadataLeaveGuard({
           // and the replay effect dispatches the removal after that render and
           // then takes the disarm back once the queue that carries it has
           // drained: a screen that survives the replay (its retire was refused)
-          // is guarded again on its next edit.
-          setDirty(false);
+          // re-arms from the form's live dirty state.
+          setManualDirty(false);
           // The person confirmed Discard, so the draft they no longer want goes
           // with the screen. Cancel keeps it.
           onDiscardRef.current?.();
@@ -255,6 +238,7 @@ export function useMetadataLeaveGuard({
     }
   );
 
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on every commit so a screen buried or blurred during a leave releases `leaving` on its next focused render; the early return keeps idle renders free of state updates
   useEffect(() => {
     const replay = replayRef.current;
     replayRef.current = null;
@@ -279,21 +263,14 @@ export function useMetadataLeaveGuard({
     // screen in the drain commit, so the latch dies with the mount, while a
     // refused replay or a caller-driven leave that survived settles with this
     // screen still mounted and focused and re-arms here. A screen a pop buried
-    // stays latched until it renders focused again — its next edit runs this
-    // effect and releases the latch then. Every consumer releases with that
-    // focus evidence — a manual-dirty screen edits again after a refused leave
-    // just as a derived one does — and only the derived screen's dirty test
-    // syncs that to the form's own computation.
+    // stays latched until it renders focused again, and this effect releases it
+    // on that pass.
     if (!leaveDraining || !queueSettled || !navigationFocusRead()) {
       return;
     }
     setLeaveDraining(false);
     setLeaving(false);
-    if (isDirty !== undefined) {
-      const next = isDirty();
-      setDirty(next);
-    }
-  }, [leaveCount, isDirty, navigationFocusRead, queueSettled, leaveDraining]);
+  });
 
   return { handleDirtyChange, leaveWithoutAsking, dialog };
 }

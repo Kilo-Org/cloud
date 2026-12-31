@@ -11,6 +11,7 @@ import {
   extractMemorySearchTokens,
   formatAgentMemoryIndex,
   invalidateMemorySearchTokenCache,
+  memoryTokensMatchSearchTokens,
   sanitizeMemoryPageTitle,
   searchAgentMemories,
   toAgentMemorySnippet,
@@ -335,6 +336,76 @@ describe('agent memory search', () => {
     expect(searchAgentMemories([reply, unrelated], 'deploy').map(item => item.id)).toStrictEqual([
       'unrelated',
     ]);
+  });
+
+  it('matches query tokens of every prefix length against stored tokens of any length', () => {
+    invalidateMemorySearchTokenCache();
+    try {
+      const entry = memory({
+        id: 'prefix-lengths',
+        pageUrl: '',
+        text: 'ab abc abcd abcde',
+      });
+      expect(extractMemorySearchTokens(entry)).toStrictEqual(['ab', 'abc', 'abcd', 'abcde']);
+
+      for (const query of ['a', 'ab', 'abc', 'abcd', 'abcde', 'abcdef']) {
+        expect(searchAgentMemories([entry], query).map(item => item.id)).toStrictEqual([
+          'prefix-lengths',
+        ]);
+      }
+      for (const query of ['ac', 'abd', 'abcx']) {
+        expect(searchAgentMemories([entry], query)).toStrictEqual([]);
+      }
+
+      const shorter = memory({ id: 'short-token', pageUrl: '', text: 'ab' });
+      expect(searchAgentMemories([shorter], 'ab').map(item => item.id)).toStrictEqual([
+        'short-token',
+      ]);
+      expect(searchAgentMemories([shorter], 'abc')).toStrictEqual([]);
+      expect(searchAgentMemories([shorter], 'abcd')).toStrictEqual([]);
+    } finally {
+      invalidateMemorySearchTokenCache();
+    }
+  });
+
+  it('keeps direct token matching for arrays outside the cache', () => {
+    expect(memoryTokensMatchSearchTokens(['reply'], ['replies'])).toBe(true);
+    expect(memoryTokensMatchSearchTokens(['concis'], ['concise'])).toBe(true);
+    expect(memoryTokensMatchSearchTokens(['deploy'], ['replies'])).toBe(false);
+    expect(memoryTokensMatchSearchTokens([], ['replies'])).toBe(false);
+  });
+
+  it('resolves cached token arrays with one prefix lookup per query token', () => {
+    invalidateMemorySearchTokenCache();
+    try {
+      const entry = memory({
+        id: 'indexed-prefix',
+        pageUrl: '',
+        text: Array.from({ length: 50 }, (_unused, index) => `token${index}`).join(' '),
+      });
+      const storedTokens = extractMemorySearchTokens(entry);
+      const queryTokens = ['t', 'tok', 'toke', 'token', 'token49'];
+
+      const startsWith = vi.spyOn(String.prototype, 'startsWith');
+      const setHas = vi.spyOn(Set.prototype, 'has');
+      let matched = false;
+      let startsWithCalls = 0;
+      let setHasCalls = 0;
+      try {
+        matched = memoryTokensMatchSearchTokens(queryTokens, storedTokens);
+        startsWithCalls = startsWith.mock.calls.length;
+        setHasCalls = setHas.mock.calls.length;
+      } finally {
+        startsWith.mockRestore();
+        setHas.mockRestore();
+      }
+
+      expect(matched).toBe(true);
+      expect(startsWithCalls).toBe(0);
+      expect(setHasCalls).toBe(queryTokens.length);
+    } finally {
+      invalidateMemorySearchTokenCache();
+    }
   });
 });
 

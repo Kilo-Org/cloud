@@ -133,22 +133,32 @@ interface MemorySearchTokensCacheEntry {
 }
 
 const searchTokensCache = new Map<string, MemorySearchTokensCacheEntry>();
+let searchTokensPrefixIndexes = new WeakMap<readonly string[], ReadonlySet<string>>();
 let searchTokensCacheAccountGeneration = accountScopeGeneration();
+
+const clearSearchTokensCache = (): void => {
+  searchTokensCache.clear();
+  searchTokensPrefixIndexes = new WeakMap<readonly string[], ReadonlySet<string>>();
+};
 
 const syncSearchTokensCacheAccountScope = (): void => {
   const current = accountScopeGeneration();
   if (current !== searchTokensCacheAccountGeneration) {
     searchTokensCacheAccountGeneration = current;
-    searchTokensCache.clear();
+    clearSearchTokensCache();
   }
 };
 
 export const invalidateMemorySearchTokenCache = (memoryId?: string): void => {
   if (memoryId !== undefined) {
+    const entry = searchTokensCache.get(memoryId);
+    if (entry !== undefined) {
+      searchTokensPrefixIndexes.delete(entry.tokens);
+    }
     searchTokensCache.delete(memoryId);
     return;
   }
-  searchTokensCache.clear();
+  clearSearchTokensCache();
 };
 
 const sharedPrefixLength = (left: string, right: string): number => {
@@ -166,6 +176,22 @@ const memoryTokenMatches = (queryToken: string, storedToken: string): boolean =>
   storedToken.startsWith(queryToken) ||
   (queryToken.length >= MIN_SHARED_PREFIX_LENGTH &&
     sharedPrefixLength(queryToken, storedToken) >= MIN_SHARED_PREFIX_LENGTH);
+
+const buildSearchTokenPrefixIndex = (tokens: readonly string[]): ReadonlySet<string> => {
+  const prefixes = new Set<string>();
+  for (const token of tokens) {
+    const limit = Math.min(token.length, MIN_SHARED_PREFIX_LENGTH);
+    for (let length = 1; length <= limit; length += 1) {
+      prefixes.add(token.slice(0, length));
+    }
+  }
+  return prefixes;
+};
+
+const searchTokenLookupKey = (queryToken: string): string =>
+  queryToken.length >= MIN_SHARED_PREFIX_LENGTH
+    ? queryToken.slice(0, MIN_SHARED_PREFIX_LENGTH)
+    : queryToken;
 
 export const parseMemorySearchTokens = (query: string): string[] => tokenizeMemoryText(query);
 
@@ -188,6 +214,10 @@ export const extractMemorySearchTokens = (memory: AgentMemory): string[] => {
   }
 
   const tokens = tokenizeMemoryText(`${memory.text} ${memory.note ?? ''} ${memory.pageUrl}`);
+  if (cached !== undefined) {
+    searchTokensPrefixIndexes.delete(cached.tokens);
+  }
+  searchTokensPrefixIndexes.set(tokens, buildSearchTokenPrefixIndex(tokens));
   searchTokensCache.delete(memory.id);
   searchTokensCache.set(memory.id, {
     createdAt: memory.createdAt,
@@ -203,6 +233,10 @@ export const extractMemorySearchTokens = (memory: AgentMemory): string[] => {
     if (oldest.done === true) {
       break;
     }
+    const oldestEntry = searchTokensCache.get(oldest.value);
+    if (oldestEntry !== undefined) {
+      searchTokensPrefixIndexes.delete(oldestEntry.tokens);
+    }
     searchTokensCache.delete(oldest.value);
   }
 
@@ -215,6 +249,11 @@ export const memoryTokensMatchSearchTokens = (
 ): boolean => {
   if (tokens.length === 0) {
     return false;
+  }
+
+  const prefixIndex = searchTokensPrefixIndexes.get(storedTokens);
+  if (prefixIndex !== undefined) {
+    return tokens.every(token => prefixIndex.has(searchTokenLookupKey(token)));
   }
 
   return tokens.every(token =>

@@ -46,7 +46,7 @@ export function assertCurrentMutationEpoch(epoch: number | undefined): asserts e
  * rejects after an account switch or sign-out must not reach the mutation's
  * success cache writes or surface its stale error.
  */
-export async function settleCurrentMutation<T>(
+async function settleCurrentMutation<T>(
   epoch: number | undefined,
   operation: Promise<T>
 ): Promise<T> {

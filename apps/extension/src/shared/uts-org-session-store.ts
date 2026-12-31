@@ -50,6 +50,10 @@ export function orgRecordKey(accountId: string, organizationId: string): string 
   return `${accountId}:${organizationId}`;
 }
 
+function primaryKeyPrefixRange(prefix: string): IDBKeyRange {
+  return IDBKeyRange.bound(prefix, `${prefix}\uffff`);
+}
+
 export interface OrgSessionChange {
   readonly accountId: string;
   readonly organizationId: string;
@@ -208,7 +212,12 @@ export function listRetiringOrgSessions(
   identity: OrgRecordIdentity
 ): Promise<readonly { key: string; record: Extract<OrgSessionRecord, { kind: 'revoking' }> }[]> {
   return storePool.withStore(environment, async database => {
-    const { keys, values } = await readAllStoreRecords(database, objectStore);
+    const prefix = `${orgRecordKey(identity.accountId, identity.organizationId)}:revoking:`;
+    const { keys, values } = await readAllStoreRecords(
+      database,
+      objectStore,
+      primaryKeyPrefixRange(prefix)
+    );
     const found: { key: string; record: Extract<OrgSessionRecord, { kind: 'revoking' }> }[] = [];
     for (const [index, key] of keys.entries()) {
       const record = recordSchema.safeParse(values[index]);
@@ -241,7 +250,11 @@ export function listOrgSessions(
   accountId: string
 ): Promise<readonly KeyedOrgSession[]> {
   return storePool.withStore(environment, async database => {
-    const { keys, values } = await readAllStoreRecords(database, objectStore);
+    const { keys, values } = await readAllStoreRecords(
+      database,
+      objectStore,
+      primaryKeyPrefixRange(`${accountId}:`)
+    );
     const entryAt = (key: IDBValidKey, index: number): KeyedOrgSession | undefined => {
       const parsed = recordSchema.safeParse(values[index]);
       if (!parsed.success) {

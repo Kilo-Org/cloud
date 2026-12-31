@@ -6,8 +6,10 @@ import {
   listRetiringOrgSessions,
   moveOrgSessionToRetiring,
   onOrgSessionChange,
+  orgRecordKey,
   orgSessionChanges,
   readOrgSession,
+  retiringRecordKey,
   utsOrgSessionStore,
   writeOrgSession,
   writeRetiringOrgSession,
@@ -38,14 +40,53 @@ class FakeRequest extends EventTarget {
   }
 }
 
+class FakeKeyRange {
+  private readonly lower: string;
+  private readonly upper: string;
+  private readonly lowerOpen: boolean;
+  private readonly upperOpen: boolean;
+  constructor(lower: string, upper: string, lowerOpen: boolean, upperOpen: boolean) {
+    this.lower = lower;
+    this.upper = upper;
+    this.lowerOpen = lowerOpen;
+    this.upperOpen = upperOpen;
+  }
+  static bound(
+    lower: IDBValidKey,
+    upper: IDBValidKey,
+    lowerOpen = false,
+    upperOpen = false
+  ): FakeKeyRange {
+    return new FakeKeyRange(String(lower), String(upper), lowerOpen, upperOpen);
+  }
+  includes(key: string): boolean {
+    const aboveLower = this.lowerOpen ? key > this.lower : key >= this.lower;
+    const belowUpper = this.upperOpen ? key < this.upper : key <= this.upper;
+    return aboveLower && belowUpper;
+  }
+}
+
 class FakeObjectStore {
   readonly name: string;
   private readonly data: Map<string, unknown>;
   private readonly tx: FakeTransaction;
-  constructor(name: string, data: Map<string, unknown>, tx: FakeTransaction) {
+  private readonly onScan: (count: number) => void;
+  constructor(
+    name: string,
+    data: Map<string, unknown>,
+    tx: FakeTransaction,
+    onScan: (count: number) => void
+  ) {
     this.name = name;
     this.data = data;
     this.tx = tx;
+    this.onScan = onScan;
+  }
+  private entries(range?: FakeKeyRange): [string, unknown][] {
+    return [...this.data.keys()]
+      .sort()
+      .filter(key => range === undefined || range.includes(key))
+      .map(key => [key, this.data.get(key)]);
   }
   get(key: string): FakeRequest {
     const request = new FakeRequest(() => this.data.get(key), this.tx);
@@ -60,14 +101,18 @@ class FakeObjectStore {
     this.data.delete(key);
     this.tx.scheduleComplete();
   }
-  getAllKeys(): FakeRequest {
-    const request = new FakeRequest(() => [...this.data.keys()], this.tx);
+  getAllKeys(range?: FakeKeyRange): FakeRequest {
+    const keys = this.entries(range).map(([key]) => key);
+    this.onScan(keys.length);
+    const request = new FakeRequest(() => keys, this.tx);
     request.start();
     this.tx.scheduleComplete();
     return request;
   }
-  getAll(): FakeRequest {
-    const request = new FakeRequest(() => [...this.data.values()], this.tx);
+  getAll(range?: FakeKeyRange): FakeRequest {
+    const values = this.entries(range).map(([, value]) => value);
+    this.onScan(values.length);
+    const request = new FakeRequest(() => values, this.tx);
     request.start();
     this.tx.scheduleComplete();
     return request;
@@ -80,9 +125,9 @@ class FakeTransaction extends EventTarget {
   private done = false;
   private pending = 0;
   private active = false;
-  constructor(name: string, data: Map<string, unknown>) {
+  constructor(name: string, data: Map<string, unknown>, onScan: (count: number) => void) {
     super();
-    this.store = new FakeObjectStore(name, data, this);
+    this.store = new FakeObjectStore(name, data, this, onScan);
   }
   objectStore(name: string): FakeObjectStore {
     if (name !== this.store.name) {
@@ -124,10 +169,16 @@ class FakeDatabase extends EventTarget {
   closed = false;
   failNextTransaction = false;
   private readonly stores: Map<string, Map<string, unknown>>;
-  constructor(name: string, stores: Map<string, Map<string, unknown>>) {
+  private readonly onScan: (count: number) => void;
+  constructor(
+    name: string,
+    stores: Map<string, Map<string, unknown>>,
+    onScan: (count: number) => void
+  ) {
     super();
     this.name = name;
     this.stores = stores;
+    this.onScan = onScan;
   }
   createObjectStore(name: string): void {
     if (!this.stores.has(name)) {
@@ -146,7 +197,7 @@ class FakeDatabase extends EventTarget {
     if (data === undefined) {
       throw new DOMException('missing store', 'NotFoundError');
     }
-    return new FakeTransaction(name, data);
+    return new FakeTransaction(name, data, this.onScan);
   }
   close(): void {
     if (this.closed) {
@@ -189,6 +240,7 @@ class FakeIndexedDB {
   readonly databases = new Map<string, Map<string, Map<string, unknown>>>();
   readonly openCalls: string[] = [];
   readonly created: FakeDatabase[] = [];
+  scannedRecords = 0;
   failNextOpen = 0;
   throwNextOpen = false;
   staleNextTransaction = false;
@@ -200,14 +252,16 @@ class FakeIndexedDB {
     }
     if (this.failNextOpen > 0) {
       this.failNextOpen--;
-      const request = new FakeOpenRequest(new FakeDatabase(name, new Map()), false, true);
+      const request = new FakeOpenRequest(new FakeDatabase(name, new Map(), () => {}), false, true);
       request.start();
       return request;
     }
     const existing = this.databases.get(name);
     const stores = existing ?? new Map<string, Map<string, unknown>>();
     this.databases.set(name, stores);
-    const db = new FakeDatabase(name, stores);
+    const db = new FakeDatabase(name, stores, count => {
+      this.scannedRecords += count;
+    });
     if (this.staleNextTransaction) {
       this.staleNextTransaction = false;
       db.failNextTransaction = true;
@@ -236,6 +290,7 @@ describe('environment-separated organization storage', () => {
   beforeEach(() => {
     fake = new FakeIndexedDB();
     vi.stubGlobal('indexedDB', fake);
+    vi.stubGlobal('IDBKeyRange', FakeKeyRange);
   });
   afterEach(() => {
     for (const db of fake.created) {
@@ -259,7 +314,7 @@ describe('environment-separated organization storage', () => {
       kind: 'revoking',
     });
     await writeRetiringOrgSession('development', identity, revoking);
-    await expect(listRetiringOrgSessions('development', identity)).resolves.toHaveLength(2);
+    await expect(listRetiringOrgSessions('development', identity)).resolves.toHaveLength(1);
     await expect(listOrgSessions('development', accountId)).resolves.toHaveLength(2);
     await moveOrgSessionToRetiring('development', identity, revoking);
     await expect(readOrgSession('development', accountId, organizationId)).resolves.toBeUndefined();
@@ -267,6 +322,46 @@ describe('environment-separated organization storage', () => {
       created: [{ closed: false }],
       openCalls: ['kilo-uts-org-development'],
     });
+  });
+
+  it('bounds org session listings to the relevant primary-key prefixes', async () => {
+    for (let index = 0; index < 8; index++) {
+      const suffix = String(index).padStart(12, '0');
+      const unrelatedIdentity = {
+        accountId: `account-unrelated-${index}`,
+        organizationId: `44444444-0000-4000-8000-${suffix}`,
+      };
+      const unrelatedRecord = {
+        ...revoking,
+        accountId: unrelatedIdentity.accountId,
+        grantId: `55555555-0000-4000-8000-${suffix}`,
+        organizationId: unrelatedIdentity.organizationId,
+      };
+      await writeOrgSession('development', unrelatedIdentity, unrelatedRecord);
+      await writeRetiringOrgSession('development', unrelatedIdentity, unrelatedRecord);
+    }
+    await writeOrgSession('development', identity, revoking);
+    await writeRetiringOrgSession('development', identity, revoking);
+
+    fake.scannedRecords = 0;
+    await expect(listRetiringOrgSessions('development', identity)).resolves.toStrictEqual([
+      {
+        key: retiringRecordKey(identity, revoking.grantId),
+        record: revoking,
+      },
+    ]);
+    expect(fake.scannedRecords).toBe(2);
+
+    fake.scannedRecords = 0;
+    const sessions = await listOrgSessions('development', accountId);
+    expect(sessions).toHaveLength(2);
+    expect(sessions.map(session => session.key).sort()).toStrictEqual(
+      [
+        orgRecordKey(accountId, organizationId),
+        retiringRecordKey(identity, revoking.grantId),
+      ].sort()
+    );
+    expect(fake.scannedRecords).toBe(4);
   });
 
   it('deduplicates concurrent open requests', async () => {

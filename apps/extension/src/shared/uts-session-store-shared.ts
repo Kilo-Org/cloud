@@ -52,7 +52,8 @@ export function readStoreRecord(
 
 export function readAllStoreRecords(
   database: IDBDatabase,
-  objectStore: string
+  objectStore: string,
+  range?: IDBKeyRange
 ): Promise<{ keys: IDBValidKey[]; values: unknown[] }> {
   const { promise, resolve, reject } = Promise.withResolvers<{
     keys: IDBValidKey[];
@@ -60,8 +61,8 @@ export function readAllStoreRecords(
   }>();
   const transaction = database.transaction(objectStore);
   const store = transaction.objectStore(objectStore);
-  const keysRequest = store.getAllKeys();
-  const valuesRequest = store.getAll();
+  const keysRequest = range === undefined ? store.getAllKeys() : store.getAllKeys(range);
+  const valuesRequest = range === undefined ? store.getAll() : store.getAll(range);
   transaction.addEventListener(
     'complete',
     () => {

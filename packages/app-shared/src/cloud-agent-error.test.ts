@@ -9,6 +9,7 @@ import {
   CLOUD_AGENT_USER_FAILURE_MESSAGES,
   CLOUD_AGENT_WORKSPACE_FAILURE_MESSAGES,
   isCloudAgentModelCatalogUnavailableMessage,
+  isGatewayCreditRefusal,
   isCloudAgentRefusalStatus,
   isTerminalCloudAgentAccessError,
   readCloudAgentErrorFields,
@@ -44,6 +45,24 @@ describe('CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE', () => {
     expect(
       (CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE as Record<number, string | undefined>)[418]
     ).toBeUndefined();
+  });
+});
+
+describe('isGatewayCreditRefusal', () => {
+  it.each(['usage_limit_exceeded', 'insufficient_credits'])(
+    'recognizes %s on a 402 JSON body',
+    errorType => {
+      expect(isGatewayCreditRefusal(402, JSON.stringify({ error_type: errorType }))).toBe(true);
+    }
+  );
+
+  it('does not classify a bare 402 or another status as a credit refusal', () => {
+    expect(isGatewayCreditRefusal(402, undefined)).toBe(false);
+    expect(isGatewayCreditRefusal(402, 'not json')).toBe(false);
+    expect(isGatewayCreditRefusal(402, JSON.stringify({ error_type: 'byok_error' }))).toBe(false);
+    expect(
+      isGatewayCreditRefusal(403, JSON.stringify({ error_type: 'insufficient_credits' }))
+    ).toBe(false);
   });
 });
 

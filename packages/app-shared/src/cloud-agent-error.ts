@@ -57,6 +57,43 @@ export const CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE = {
 export type CloudAgentTrpcErrorCode =
   (typeof CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE)[keyof typeof CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE];
 
+/** The HTTP status the Kilo AI gateway answers a paid request with when the account cannot pay. */
+export const GATEWAY_CREDIT_REFUSAL_HTTP_STATUS = 402;
+
+/**
+ * The `error_type` names the gateway writes in its own credit refusal. A bare
+ * 402 does not say whose bill it is: a provider or BYOK payment refusal passes
+ * through with the same status and names no gateway credit type.
+ */
+export const GATEWAY_CREDIT_REFUSAL_ERROR_TYPES = [
+  'usage_limit_exceeded',
+  'insufficient_credits',
+] as const;
+
+const GATEWAY_CREDIT_REFUSAL_ERROR_TYPE_SET: ReadonlySet<string> = new Set(
+  GATEWAY_CREDIT_REFUSAL_ERROR_TYPES
+);
+
+/** Whether a status and refusal body name the gateway's own credit block. */
+export function isGatewayCreditRefusal(status: number | undefined, body: unknown): boolean {
+  if (status !== GATEWAY_CREDIT_REFUSAL_HTTP_STATUS || body === undefined) {
+    return false;
+  }
+  let payload: unknown = body;
+  if (typeof body === 'string') {
+    try {
+      payload = JSON.parse(body) as unknown;
+    } catch {
+      return false;
+    }
+  }
+  if (typeof payload !== 'object' || payload === null || !('error_type' in payload)) {
+    return false;
+  }
+  const errorType = (payload as { error_type?: unknown }).error_type;
+  return typeof errorType === 'string' && GATEWAY_CREDIT_REFUSAL_ERROR_TYPE_SET.has(errorType);
+}
+
 /**
  * The worker statuses that prove it refused a send before admitting it,
  * classified explicitly per status so a change to the shared map cannot leave

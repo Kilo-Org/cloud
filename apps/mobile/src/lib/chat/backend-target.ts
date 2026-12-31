@@ -1,6 +1,6 @@
+import { isGatewayCreditRefusal } from '@kilocode/app-shared/cloud-agent-error';
 import { ModelError } from '@kilocode/harness-sdk';
 import { onlineManager } from '@tanstack/react-query';
-import { z } from 'zod';
 
 import { i18n } from '@/i18n';
 
@@ -36,17 +36,6 @@ class BackendTargetError extends Error {
 /** The copy a send blocked by the account's balance says instead of a generic failure. */
 export const CREDITS_FAILURE_KEY = 'modelChat.creditsRequired';
 
-/** The gateway's answer when the account cannot pay for the request. */
-const PAYMENT_REQUIRED = 402;
-
-/**
- * What the gateway names its own credit block. A 402 alone does not say whose
- * bill it is: an account that spends its own provider key has that provider's
- * payment refusal passed through with the same status, and Kilo cannot settle
- * it. Only the gateway's credit block carries this name.
- */
-const CREDITS_ERROR_TYPE = 'usage_limit_exceeded';
-
 /** The provider answers a status class stands for, named by what the person can change. */
 const PROVIDER_STATUS_KEYS = {
   unauthorized: 'modelChat.providerKeyRefused',
@@ -54,26 +43,6 @@ const PROVIDER_STATUS_KEYS = {
   rateLimited: 'modelChat.providerRateLimited',
   unavailable: 'modelChat.providerUnavailable',
 } as const satisfies Record<BackendHttpStatusClass, string>;
-
-/** What a gateway refusal body names, which is how its cause is told apart. */
-const errorBodySchema = z.object({ error_type: z.string() });
-/** The same body as the call keeps it: the raw text of the reply. */
-const bodyTextSchema = z.string();
-
-/** The `error_type` a JSON body names, when it names one. */
-function errorTypeOf(body: unknown): string | undefined {
-  const asText = bodyTextSchema.safeParse(body);
-  let payload: unknown = body;
-  if (asText.success) {
-    try {
-      payload = JSON.parse(asText.data);
-    } catch {
-      return undefined;
-    }
-  }
-  const named = errorBodySchema.safeParse(payload);
-  return named.success ? named.data.error_type : undefined;
-}
 
 /**
  * Whether a call failed because the account could not pay for it.
@@ -91,8 +60,7 @@ function paymentRequired(error: unknown, model: string | undefined): boolean {
     if (
       failure instanceof ModelError &&
       failure.reason === 'status' &&
-      failure.status === PAYMENT_REQUIRED &&
-      errorTypeOf(failure.cause) === CREDITS_ERROR_TYPE
+      isGatewayCreditRefusal(failure.status, failure.cause)
     ) {
       return true;
     }

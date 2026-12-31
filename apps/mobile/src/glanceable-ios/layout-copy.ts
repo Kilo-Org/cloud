@@ -1,3 +1,4 @@
+import { GLANCEABLE_STATUS_KIND_RANK } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { SESSION_CARD_QUIET_AFTER_MS } from '@kilocode/notifications/schemas';
 
 import { i18n } from '@/i18n';
@@ -132,6 +133,7 @@ export function glanceableLayoutCopy() {
     widgetApproveAction: HOME_WIDGET_CONTRACT.press.actions.approve,
     widgetNewAgentAction: HOME_WIDGET_CONTRACT.press.actions.newAgent,
     quietAfterMs: SESSION_CARD_QUIET_AFTER_MS,
+    statusOrder: GLANCEABLE_STATUS_KIND_RANK,
   };
 }
 

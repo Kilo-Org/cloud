@@ -75,7 +75,11 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   // quotes included, with the translated copy as a JSON source literal.
   // eslint-disable-next-line typescript-eslint/no-inferrable-types -- see above
   const copySource: string = '__KILO_GLANCEABLE_COPY__';
-  const COPY = JSON.parse(copySource.startsWith('{') ? copySource : '{}') as Record<string, string>;
+  const parsedCopy = JSON.parse(copySource.startsWith('{') ? copySource : '{}') as Record<
+    string,
+    unknown
+  >;
+  const COPY = parsedCopy as Record<string, string>;
   const locale = COPY.locale ?? 'en';
   const approveTarget = COPY.approveTarget ?? 'approve';
   const WidgetButton = Button as (props: WidgetButtonProps) => React.JSX.Element;
@@ -159,27 +163,30 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
         secondary: '#F0EEE6',
       };
 
-  // Rank order: what the user must act on, then what is making progress, then
-  // what will wake, then what is only connected. One number leads every
-  // presentation, so this ranking decides what a glance says.
-  const countLines = [
-    {
-      kind: 'needsInput',
-      label: COPY.needsInput ?? 'Needs input',
-      count: props.needsInput ?? 0,
-    },
-    {
-      kind: 'running',
-      label: COPY.running ?? 'Working',
-      count: props.running ?? 0,
-    },
-    {
-      kind: 'scheduled',
-      label: COPY.scheduled ?? 'Scheduled',
-      count: props.scheduled ?? 0,
-    },
-    { kind: 'idle', label: COPY.idle ?? 'Idle', count: props.idle ?? 0 },
-  ] as const;
+  // Rank order comes from the baked copy, which `layout-copy.ts` sources from
+  // `GLANCEABLE_STATUS_KIND_RANK`. One number leads every presentation, so
+  // this ranking decides what a glance says.
+  type StatusKind = 'needsInput' | 'running' | 'scheduled' | 'idle';
+  const statusOrder = (
+    Array.isArray(parsedCopy.statusOrder) ? parsedCopy.statusOrder : []
+  ) as StatusKind[];
+  const statusLabels = {
+    needsInput: COPY.needsInput ?? 'Needs input',
+    running: COPY.running ?? 'Working',
+    scheduled: COPY.scheduled ?? 'Scheduled',
+    idle: COPY.idle ?? 'Idle',
+  } satisfies Record<StatusKind, string>;
+  const statusCounts = {
+    needsInput: props.needsInput ?? 0,
+    running: props.running ?? 0,
+    scheduled: props.scheduled ?? 0,
+    idle: props.idle ?? 0,
+  } satisfies Record<StatusKind, number>;
+  const countLines = statusOrder.map(kind => ({
+    kind,
+    label: statusLabels[kind],
+    count: statusCounts[kind],
+  }));
   const primary = countLines.find(line => line.count > 0) ?? null;
   const others = countLines
     .filter(line => line.count > 0 && line !== primary)

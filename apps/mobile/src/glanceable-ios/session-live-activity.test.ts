@@ -78,7 +78,7 @@ function render(state: State, environment: LiveActivityEnvironment = ENVIRONMENT
  * placeholder stays a literal and the layout parses the empty fallback; this
  * hands the layout `copy` for that one parse instead.
  */
-function renderWithCopy(copy: Record<string, string | number>) {
+function renderWithCopy(copy: Record<string, unknown>) {
   return (state: State) => {
     const parse = JSON.parse.bind(JSON);
     const spy = vi

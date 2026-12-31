@@ -7,7 +7,10 @@ import {
   texts,
 } from './swift-ui-test-utils';
 
-import { buildGlanceableSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import {
+  buildGlanceableSnapshot,
+  GLANCEABLE_STATUS_KIND_RANK,
+} from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { describe, expect, it, vi } from 'vitest';
 
 import { type LiveActivityEnvironment } from 'expo-widgets';
@@ -63,7 +66,7 @@ const UPDATED_AT = new Date().toISOString();
 const ENVIRONMENT: LiveActivityEnvironment = { colorScheme: 'light' };
 
 function render(state: State, environment: LiveActivityEnvironment = ENVIRONMENT) {
-  return activeAgentsLiveActivityLayout(state, environment);
+  return renderWithCopy({ statusOrder: GLANCEABLE_STATUS_KIND_RANK }, environment)(state);
 }
 
 /**
@@ -71,7 +74,10 @@ function render(state: State, environment: LiveActivityEnvironment = ENVIRONMENT
  * placeholder stays a literal and the layout parses the empty fallback; this
  * hands the layout `copy` for that one parse instead.
  */
-function renderWithCopy(copy: Record<string, string>) {
+function renderWithCopy(
+  copy: Record<string, unknown>,
+  environment: LiveActivityEnvironment = ENVIRONMENT
+) {
   return (state: State) => {
     const parse = JSON.parse.bind(JSON);
     const spy = vi
@@ -80,7 +86,7 @@ function renderWithCopy(copy: Record<string, string>) {
         text === '{}' ? { ...copy } : parse(text, reviver)
       );
     try {
-      return activeAgentsLiveActivityLayout(state, ENVIRONMENT);
+      return activeAgentsLiveActivityLayout(state, environment);
     } finally {
       spy.mockRestore();
     }
@@ -140,6 +146,26 @@ describe('Live Activity Lock Screen card (round 7)', () => {
     // Either count alone is not enough: a permission row with no wait behind it
     // offers no control either.
     expect(offered({ ...PERMISSION, needsInput: 0 })).toBe(false);
+  });
+
+  it('orders count lines from the baked status rank rather than a local order', () => {
+    const { banner } = renderWithCopy({
+      statusOrder: ['idle', 'scheduled', 'running', 'needsInput'],
+    })({
+      status: 'happy',
+      needsInput: 2,
+      needsApproval: 0,
+      running: 3,
+      scheduled: 1,
+      idle: 4,
+      updatedAt: UPDATED_AT,
+    });
+    expect(texts(banner)).toEqual([
+      'Checked',
+      '4',
+      'Idle',
+      '1 Scheduled · 3 Working · 2 Needs input',
+    ]);
   });
 
   it('drops the bottom line for a lone question and prints Next run for scheduled only', () => {
@@ -290,7 +316,10 @@ describe('Live Activity Dynamic Island (round 7)', () => {
 describe('Live Activity press target', () => {
   it('renders the baked approve target on every Approve button', () => {
     const approveTarget = 'approve-from-copy';
-    const layout = renderWithCopy({ approveTarget })(PERMISSION);
+    const layout = renderWithCopy({
+      approveTarget,
+      statusOrder: GLANCEABLE_STATUS_KIND_RANK,
+    })(PERMISSION);
     for (const surface of [layout.banner, layout.bannerSmall, layout.expandedBottom]) {
       expect(buttons(surface).map(button => button.props)).toMatchObject([
         { target: approveTarget, openAppWhenRun: true },

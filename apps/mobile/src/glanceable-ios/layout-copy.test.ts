@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { GLANCEABLE_STATUS_KIND_RANK } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { SESSION_CARD_QUIET_AFTER_MS } from '@kilocode/notifications/schemas';
 
 import { i18n } from '@/i18n';
@@ -156,6 +157,10 @@ describe('withGlanceableCopy', () => {
 
   it('bakes the session card quiet window from the shared constant', () => {
     expect(glanceableLayoutCopy().quietAfterMs).toBe(SESSION_CARD_QUIET_AFTER_MS);
+  });
+
+  it('bakes the glanceable status rank order from the shared constant', () => {
+    expect(glanceableLayoutCopy().statusOrder).toBe(GLANCEABLE_STATUS_KIND_RANK);
   });
 
   it('bakes the scheduled row label from the reviewed key', () => {

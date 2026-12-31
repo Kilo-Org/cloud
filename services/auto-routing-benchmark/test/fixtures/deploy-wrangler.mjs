@@ -125,18 +125,22 @@ try {
     else if (sql.includes('FROM scheduler_chunks')) kind = 'drain';
     else if (sql === 'SELECT name FROM d1_migrations') kind = 'applied_migrations';
     else throw new Error('Unexpected fixture SQL');
-    event(kind);
     if (kind === 'drain') {
-      pauseAction('drain');
       const after = Number(process.env.BENCHMARK_DEPLOY_FIXTURE_DRAIN_AFTER ?? 0);
       const gate = process.env.BENCHMARK_DEPLOY_FIXTURE_DRAIN_UNTIL;
-      if ((after > 0 && count('drain') >= after) || (gate && reached(gate, 0))) {
+      const drainNumber = count('drain') + 1;
+      const shouldClear = (after > 0 && drainNumber >= after) || (gate && reached(gate, 0));
+      event(kind);
+      pauseAction('drain');
+      if (shouldClear) {
         db.exec(
           "UPDATE scheduler_chunks SET status = 'completed', slot = NULL, lease_until = 0 WHERE status IN ('queued', 'active')"
         );
       }
       const lock = db.prepare('SELECT lease_until FROM scheduler_dispatch_lock WHERE id = 1').get();
       if (!lock || lock.lease_until <= Date.now()) event('drain_without_lease');
+    } else {
+      event(kind);
     }
     if (
       kind === 'verify_pause' &&

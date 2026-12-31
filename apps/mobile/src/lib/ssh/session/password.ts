@@ -1,6 +1,6 @@
 import { type SshHost } from '../hosts';
 
-export type ResolvedPassword = Readonly<{
+type ResolvedPassword = Readonly<{
   source: 'prompted' | 'stored';
   value: string;
 }>;

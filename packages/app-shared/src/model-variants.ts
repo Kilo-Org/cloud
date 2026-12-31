@@ -23,6 +23,7 @@ export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
 
 export * from './model-catalog-schemas';
 export * from './model-favorites';
+export { formatShortModelDisplayName } from './model-display-name';
 export { modelNameWithRetirement, retirementNoteSuffix } from './model-retirement-note';
 
 export type ModelVariant = {

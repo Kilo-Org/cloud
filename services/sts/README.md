@@ -2084,8 +2084,7 @@ identity:
   requireRefProtected: true
   directWorkflow: true
   events: [push, schedule]
-secrets: [KWF_SLACK_ALERT_WEBHOOK_URL]
-localOnlySecrets: [BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN]
+secrets: [KWF_SLACK_ALERT_WEBHOOK_URL, BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN]
 dynamic:
   - grant: cloudflare-deploy
     permissionSet: bouncer-deploy
@@ -2107,7 +2106,7 @@ dynamic:
 
 Bouncer's `deploy.yml` can run on push while the scheduled controller rolls out. Both events
 require the same direct workflow on protected `main` in `production`. The health check reads
-`BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN` only from `/ci/ci-deploy-bouncer`; alerts use
+`BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN` from `/shared`; alerts use
 `KWF_SLACK_ALERT_WEBHOOK_URL` from `/shared`. The scheduled `bouncer-alarm` job uses
 `ci-bouncer-alarm` to read only that webhook, without a deploy grant or service-token scope.
 
@@ -2128,8 +2127,8 @@ gate when adding `schedule`, removing `push` or rolling STS back across either c
 **Bouncer look-only job.** Create the GitHub environment `bouncer-plan` on `Kilo-Org/bouncer`
 for `main` only, without required reviewers. Only a scheduled, direct `deploy.yml` job on
 protected `main` in that environment matches `ci-deploy-bouncer-plan`. Its only secret is
-`BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN`, a query-only token in `/ci/ci-deploy-bouncer-plan` with
-no shared fallback. The plan accepts only `{}` and grants no alert webhook, account-wide
+`BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN`, the same query-only token in `/shared` used by deploy.
+The plan accepts only `{}` and grants no alert webhook, account-wide
 permission or zone permission.
 
 The plan gets `Individual Workers Content Read-Only` on exactly the two script tags held by

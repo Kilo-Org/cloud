@@ -19,6 +19,7 @@ import {
   writeGatedValue,
 } from '@/lib/auth/secure-store-gated';
 
+import { sameGlanceableSnapshot } from './snapshot-transforms';
 import { HOME_WIDGET_DATA_KEY } from './widget-store';
 
 let storeForTests: GatedSecureStore | null = null;
@@ -91,32 +92,8 @@ function sameDetails(a: HomeWidgetDetails, b: HomeWidgetDetails): boolean {
   );
 }
 
-function sameSnapshot(a: GlanceableAgentsSnapshot, b: GlanceableAgentsSnapshot): boolean {
-  return (
-    // Widen the literal schema version so a future bump is compared instead of
-    // being elided as an unnecessary literal-to-literal check.
-    (a.schemaVersion as number) === (b.schemaVersion as number) &&
-    a.revision === b.revision &&
-    a.updatedAt === b.updatedAt &&
-    a.expiresAt === b.expiresAt &&
-    a.scopeKey === b.scopeKey &&
-    a.accountEpoch === b.accountEpoch &&
-    a.organizationBound === b.organizationBound &&
-    a.status === b.status &&
-    a.running === b.running &&
-    a.needsInput === b.needsInput &&
-    a.needsApproval === b.needsApproval &&
-    a.idle === b.idle &&
-    a.scheduled === b.scheduled &&
-    a.needsInputSince === b.needsInputSince &&
-    (a.scheduledAt ?? null) === (b.scheduledAt ?? null) &&
-    (a.newestResultKind ?? null) === (b.newestResultKind ?? null) &&
-    (a.newestResultAt ?? null) === (b.newestResultAt ?? null)
-  );
-}
-
 function sameData(a: HomeWidgetData, b: HomeWidgetData): boolean {
-  return sameSnapshot(a.snapshot, b.snapshot) && sameDetails(a.details, b.details);
+  return sameGlanceableSnapshot(a.snapshot, b.snapshot) && sameDetails(a.details, b.details);
 }
 
 function changed(): void {

@@ -1,6 +1,7 @@
 import {
   GLANCEABLE_SNAPSHOT_EXPIRY_MS,
   type GlanceableAgentsSnapshot,
+  glanceableAgentsSnapshotShape,
   type GlanceableAgentsSnapshotStatus,
   isTerminalGlanceableStatus,
   NO_GLANCEABLE_WORK,
@@ -42,11 +43,41 @@ export function withStatus(
   };
 }
 
+type SnapshotKey = keyof GlanceableAgentsSnapshot;
+
+const SNAPSHOT_KEYS = Object.keys(glanceableAgentsSnapshotShape) as SnapshotKey[];
+const SNAPSHOT_FRAME_KEYS: ReadonlySet<SnapshotKey> = new Set<SnapshotKey>([
+  'schemaVersion',
+  'revision',
+  'updatedAt',
+  'expiresAt',
+  'scopeKey',
+  'accountEpoch',
+  'organizationBound',
+]);
+
+const GLANCEABLE_CONTENT_KEYS = SNAPSHOT_KEYS.filter(key => !SNAPSHOT_FRAME_KEYS.has(key));
+
+function sameSnapshotFields(
+  a: GlanceableAgentsSnapshot,
+  b: GlanceableAgentsSnapshot,
+  keys: readonly SnapshotKey[]
+): boolean {
+  return keys.every(key => ((a[key] ?? null) as unknown) === ((b[key] ?? null) as unknown));
+}
+// Covers every field of the shared schema; absent optional fields compare as null.
+export function sameGlanceableSnapshot(
+  a: GlanceableAgentsSnapshot,
+  b: GlanceableAgentsSnapshot
+): boolean {
+  return sameSnapshotFields(a, b, SNAPSHOT_KEYS);
+}
+
 /**
  * True when two snapshot + newest-title pairs would draw the same native
- * surface. Compares the user-visible fields only — `status`, the counts, the
- * wait anchor, and the title the widget draws from the surface extras — so a
- * tray write whose only difference is `revision`/`updatedAt` does not
+ * surface. Compares the user-visible fields only — every schema field except
+ * the frame fields, plus the title the widget draws from the surface extras —
+ * so a tray write whose only difference is `revision`/`updatedAt` does not
  * re-render the widget or update the ongoing notification / Live Activity.
  */
 export function hasSameGlanceableContent(
@@ -54,16 +85,7 @@ export function hasSameGlanceableContent(
   b: { snapshot: GlanceableAgentsSnapshot; newestSessionTitle: string | null }
 ): boolean {
   return (
-    a.snapshot.status === b.snapshot.status &&
-    a.snapshot.running === b.snapshot.running &&
-    a.snapshot.needsInput === b.snapshot.needsInput &&
-    a.snapshot.needsApproval === b.snapshot.needsApproval &&
-    a.snapshot.idle === b.snapshot.idle &&
-    a.snapshot.scheduled === b.snapshot.scheduled &&
-    a.snapshot.needsInputSince === b.snapshot.needsInputSince &&
-    a.snapshot.scheduledAt === b.snapshot.scheduledAt &&
-    a.snapshot.newestResultKind === b.snapshot.newestResultKind &&
-    a.snapshot.newestResultAt === b.snapshot.newestResultAt &&
+    sameSnapshotFields(a.snapshot, b.snapshot, GLANCEABLE_CONTENT_KEYS) &&
     a.newestSessionTitle === b.newestSessionTitle
   );
 }

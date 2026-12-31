@@ -61,7 +61,7 @@ async function settleCurrentMutation<T>(
 }
 
 /** Options for `withMutationAuthFence`. */
-export type MutationAuthFenceOptions<TVariables extends WeakKey, TContext, TResult> = {
+type MutationAuthFenceOptions<TVariables extends WeakKey, TContext, TResult> = {
   mutationFn: ((variables: TVariables, context: TContext) => Promise<TResult>) | undefined;
   transform?: (operation: Promise<TResult>) => Promise<TResult>;
 };

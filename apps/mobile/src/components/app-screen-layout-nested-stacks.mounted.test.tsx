@@ -47,6 +47,12 @@ const invoicesQueryKeysSentinel = vi.hoisted(() => ({
   PERSONAL_INVOICES_QUERY_KEY: [['user', 'invoicesPageSentinel']] as const,
 }));
 vi.mock('@/lib/invoices-query-key', () => invoicesQueryKeysSentinel);
+const creditTransactionsQueryKeySentinel = vi.hoisted(
+  () => [['organizations', 'creditTransactionsPageSentinel']] as const
+);
+vi.mock('@/lib/credit-transactions-query-key', () => ({
+  CREDIT_TRANSACTIONS_QUERY_KEY: creditTransactionsQueryKeySentinel,
+}));
 // The code-reviewer layouts validate the pair once and publish it to the
 // screens below; the shared shape stands in for both halves so each layout
 // reaches its Stack.

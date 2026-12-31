@@ -17,6 +17,7 @@ import { renderWithProviders } from '@/test/render-with-providers';
 
 import { i18n } from '@/i18n';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
+import { CREDIT_TRANSACTIONS_QUERY_KEY } from '@/lib/credit-transactions-query-key';
 import { OrganizationCreditActivityScreen } from './credit-activity-screen';
 import CreditActivityRoute from '@/app/(app)/(tabs)/(3_profile)/organization/credit-activity';
 
@@ -101,6 +102,10 @@ vi.mock('@/components/tab-screen', () => ({
 
 vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
   useRouteForegroundRefresh: vi.fn(),
+}));
+
+vi.mock('@/lib/credit-transactions-query-key', () => ({
+  CREDIT_TRANSACTIONS_QUERY_KEY: [['organizations', 'creditTransactionsPageSentinel']] as const,
 }));
 
 // The account provider as the screen sees it: the selection, and a writer whose
@@ -302,7 +307,7 @@ describe('OrganizationCreditActivityScreen foreground refresh', () => {
 
     expect(useRouteForegroundRefresh).toHaveBeenCalledTimes(1);
     const [keys, options] = vi.mocked(useRouteForegroundRefresh).mock.calls[0] ?? [];
-    expect(keys).toEqual([[['organizations', 'creditTransactionsPage']]]);
+    expect(keys).toEqual([CREDIT_TRANSACTIONS_QUERY_KEY]);
     const onRefresh = options?.onRefresh;
     if (!onRefresh) {
       throw new Error('foreground refresh onRefresh handler not registered');
@@ -325,7 +330,7 @@ describe('OrganizationCreditActivityScreen foreground refresh', () => {
     // page-one reconcile asks for the start cursor once; a plain invalidation
     // over the cached page count would replay every retained page, and a no-op
     // handler would request nothing at all.
-    const creditPrefix = [['organizations', 'creditTransactionsPage']] as const;
+    const creditPrefix = CREDIT_TRANSACTIONS_QUERY_KEY;
     const creditQueryKey = [...creditPrefix, { input: { organizationId: 'org-1' } }] as const;
     const calls: number[] = [];
     const gate: { release?: () => void } = {};

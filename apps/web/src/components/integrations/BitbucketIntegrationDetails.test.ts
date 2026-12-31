@@ -153,7 +153,7 @@ describe('Bitbucket integration UI state', () => {
       renderDetails();
 
       expect(mockGetStatusQueryOptions).toHaveBeenCalledWith(
-        { organizationId: 'org-1', includeRepositoriesPreview: true },
+        { organizationId: 'org-1', includeRepositories: false },
         {
           trpc: { context: { skipBatch: true } },
           retry: retryTransientAccountQuery,

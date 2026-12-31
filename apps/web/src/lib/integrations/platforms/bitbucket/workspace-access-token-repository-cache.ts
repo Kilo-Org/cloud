@@ -54,10 +54,13 @@ import {
 } from './workspace-access-token-organization-authorization';
 import {
   belongsToBitbucketWorkspace as belongsToWorkspace,
+  buildBitbucketCachedRepositoryPage,
   getCachedBitbucketRepositories,
   invalidateBitbucketRepositoryCache,
   parseCachedBitbucketRepositories,
+  projectCachedBitbucketRepositoryMetadata,
   setCachedBitbucketRepositories,
+  type BitbucketCachedRepositoryPage,
   type BitbucketRepositoryCacheKey,
   type ParsedCachedBitbucketRepositories,
 } from './workspace-access-token-repository-cache-parse';
@@ -383,14 +386,16 @@ async function loadParsedIntegration(
   connection: DrizzleConnection = db,
   options?: {
     includeRepositoryCache?: boolean;
+    includeRepositoryCount?: boolean;
     expectedIntegrationId?: string;
     expectedWorkspaceSlug?: string;
   }
 ) {
+  const includeRepositoryCache = options?.includeRepositoryCache !== false;
   const row = await loadIntegration(organizationId, connection, undefined, {
     expectedIntegrationId: options?.expectedIntegrationId,
     expectedWorkspaceSlug: options?.expectedWorkspaceSlug,
-    includeRepositoryCount: options?.includeRepositoryCache !== false,
+    includeRepositoryCount: options?.includeRepositoryCount ?? includeRepositoryCache,
   });
   return row ? parseIntegration(row, organizationId, connection, options) : null;
 }
@@ -425,10 +430,17 @@ function notConnectedStatus() {
   };
 }
 
-export async function getBitbucketWorkspaceAccessTokenStatus(organizationId: string) {
+export async function getBitbucketWorkspaceAccessTokenStatus(
+  organizationId: string,
+  options: { includeRepositories?: boolean } = {}
+) {
   const canonicalOrganizationId = canonicalizeUuid(organizationId);
   if (!canonicalOrganizationId) return notConnectedStatus();
-  const integration = await loadParsedIntegration(canonicalOrganizationId);
+  const includeRepositories = options.includeRepositories !== false;
+  const integration = await loadParsedIntegration(canonicalOrganizationId, db, {
+    includeRepositoryCache: includeRepositories,
+    includeRepositoryCount: true,
+  });
   if (!integration) return notConnectedStatus();
 
   const invalidationReason = InvalidationReasonSchema.safeParse(integration.row.authInvalidReason);
@@ -443,11 +455,17 @@ export async function getBitbucketWorkspaceAccessTokenStatus(organizationId: str
     unexpectedScopes: getUnexpectedBitbucketWorkspaceAccessTokenScopes(
       integration.credentialProfile?.provider_scopes ?? []
     ),
-    repositoryCache: integration.cache ?? {
-      status: 'uninitialized' as const,
-      repositories: [],
-      syncedAt: null,
-    },
+    repositoryCache: includeRepositories
+      ? (integration.cache ?? {
+          status: 'uninitialized' as const,
+          repositories: [],
+          syncedAt: null,
+        })
+      : projectCachedBitbucketRepositoryMetadata({
+          repositoryCount: integration.row.repositoryCount,
+          repositoriesSyncedAt: integration.row.repositoriesSyncedAt,
+          workspace: integration.workspace,
+        }),
   };
   if (integration.state === 'usable') {
     return { status: 'connected' as const, recoveryAction: null, ...statusDetails };
@@ -485,6 +503,18 @@ export async function readCachedBitbucketWorkspaceAccessTokenRepositories({
     return { status: 'reconnect_required' };
   }
   return integration.cache ?? { status: 'temporarily_unavailable' };
+}
+
+export async function listBitbucketWorkspaceAccessTokenCachedRepositories(input: {
+  organizationId: string;
+  offset: number;
+  limit: number;
+}): Promise<BitbucketCachedRepositoryPage | null> {
+  const canonicalOrganizationId = canonicalizeUuid(input.organizationId);
+  if (!canonicalOrganizationId) return null;
+  const integration = await loadParsedIntegration(canonicalOrganizationId);
+  if (!integration) return null;
+  return buildBitbucketCachedRepositoryPage(integration.cache, input.offset, input.limit);
 }
 
 export type BitbucketWorkspaceGrantSnapshotRow = {

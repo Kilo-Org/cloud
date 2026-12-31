@@ -11,7 +11,11 @@ const mockGetBitbucketStatus = jest.fn<(signal?: AbortSignal) => Promise<unknown
 const mockBitbucketIntegrationDetails = jest.fn((_props: unknown) => null);
 const mockQueryOptions = jest.fn(
   (
-    input: { organizationId: string; includeRepositoriesPreview?: boolean },
+    input: {
+      organizationId: string;
+      includeRepositoriesPreview?: boolean;
+      includeRepositories?: boolean;
+    },
     _options?: { trpc?: { abortOnUnmount?: boolean } }
   ) => ({
     queryKey: ['organizations', 'bitbucket', 'getStatus', input],
@@ -32,7 +36,7 @@ const STATUS_QUERY_KEY = [
   'organizations',
   'bitbucket',
   'getStatus',
-  { organizationId: 'org-1', includeRepositoriesPreview: true },
+  { organizationId: 'org-1', includeRepositories: false },
 ];
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
@@ -120,7 +124,7 @@ describe('PrefetchedBitbucketIntegrationDetails', () => {
       })
     );
     expect(mockQueryOptions).toHaveBeenCalledWith(
-      { organizationId: 'org-1', includeRepositoriesPreview: true },
+      { organizationId: 'org-1', includeRepositories: false },
       { trpc: { abortOnUnmount: true } }
     );
     expect(hydratedQueryData(node, STATUS_QUERY_KEY)).toEqual(status);
@@ -166,7 +170,7 @@ describe('PrefetchedBitbucketIntegrationDetails', () => {
 
       expect(statusSignal?.aborted).toBe(true);
       expect(mockQueryOptions).toHaveBeenCalledWith(
-        { organizationId: 'org-1', includeRepositoriesPreview: true },
+        { organizationId: 'org-1', includeRepositories: false },
         { trpc: { abortOnUnmount: true } }
       );
       expect(mockCaptureException).not.toHaveBeenCalled();

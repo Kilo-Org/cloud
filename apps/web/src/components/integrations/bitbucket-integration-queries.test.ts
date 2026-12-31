@@ -15,6 +15,26 @@ function mockTrpc() {
             'getStatus',
           ]),
         },
+        listCachedRepositories: {
+          queryKey: jest.fn(
+            ({
+              organizationId,
+              offset,
+              limit,
+            }: {
+              organizationId: string;
+              offset?: number;
+              limit?: number;
+            }) => [
+              'organizations',
+              organizationId,
+              'bitbucket',
+              'listCachedRepositories',
+              ...(offset === undefined ? [] : [offset]),
+              ...(limit === undefined ? [] : [limit]),
+            ]
+          ),
+        },
       },
       cloudAgentNext: {
         listBitbucketRepositories: {
@@ -50,16 +70,20 @@ describe('bitbucket integration queries', () => {
 
     expect(keys).toEqual({
       status: ['organizations', 'org-1', 'bitbucket', 'getStatus'],
+      cachedRepositories: ['organizations', 'org-1', 'bitbucket', 'listCachedRepositories'],
       repositories: ['organizations', 'org-1', 'cloudAgentNext', 'listBitbucketRepositories'],
       readiness: ['organizations', 'org-1', 'reviewAgent', 'getBitbucketReadiness'],
     });
     expect(trpc.organizations.bitbucket.getStatus.queryKey).toHaveBeenCalledWith({
       organizationId: 'org-1',
-      includeRepositoriesPreview: true,
+      includeRepositories: false,
+    });
+    expect(trpc.organizations.bitbucket.listCachedRepositories.queryKey).toHaveBeenCalledWith({
+      organizationId: 'org-1',
     });
   });
 
-  it('invalidates status, repository-list, and readiness keys by default', async () => {
+  it('invalidates status, repository-list, readiness, and cached repository pages by default', async () => {
     const trpc = mockTrpc();
     const keys = getBitbucketIntegrationQueryKeys(
       trpc as unknown as Parameters<typeof getBitbucketIntegrationQueryKeys>[0],
@@ -69,13 +93,14 @@ describe('bitbucket integration queries', () => {
 
     await invalidateBitbucketIntegrationQueries({ invalidateQueries }, keys);
 
-    expect(invalidateQueries).toHaveBeenCalledTimes(3);
+    expect(invalidateQueries).toHaveBeenCalledTimes(4);
     expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: keys.status });
     expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: keys.repositories });
     expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: keys.readiness });
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: keys.cachedRepositories });
   });
 
-  it('supports invalidating only status and readiness for repository refresh', async () => {
+  it('supports invalidating status, readiness, and cached pages for repository refresh', async () => {
     const trpc = mockTrpc();
     const keys = getBitbucketIntegrationQueryKeys(
       trpc as unknown as Parameters<typeof getBitbucketIntegrationQueryKeys>[0],
@@ -86,10 +111,12 @@ describe('bitbucket integration queries', () => {
     await invalidateBitbucketIntegrationQueries({ invalidateQueries }, keys, [
       'status',
       'readiness',
+      'cachedRepositories',
     ]);
 
-    expect(invalidateQueries).toHaveBeenCalledTimes(2);
+    expect(invalidateQueries).toHaveBeenCalledTimes(3);
     expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: keys.status });
     expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: keys.readiness });
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: keys.cachedRepositories });
   });
 });

@@ -32,7 +32,7 @@ export async function PrefetchedBitbucketIntegrationDetails({
       if (isTimedOut() || Date.now() >= deadlineAt) return;
       await queryClient.query(
         trpc.organizations.bitbucket.getStatus.queryOptions(
-          { organizationId, includeRepositoriesPreview: true },
+          { organizationId, includeRepositories: false },
           { trpc: { abortOnUnmount: true } }
         )
       );

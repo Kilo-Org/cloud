@@ -12,6 +12,7 @@ import { PLATFORM } from '@/lib/integrations/core/constants';
 import {
   disconnectBitbucketOAuthIntegration,
   getBitbucketOAuthIntegrationStatus,
+  listBitbucketOAuthCachedRepositoriesPage,
   refreshBitbucketOAuthRepositories,
   selectBitbucketOAuthWorkspace,
 } from '@/lib/integrations/platforms/bitbucket/oauth-integration';
@@ -23,6 +24,7 @@ import {
 import {
   BitbucketWorkspaceAccessTokenRepositoryCacheAuthorizationError,
   getBitbucketWorkspaceAccessTokenStatus,
+  listBitbucketWorkspaceAccessTokenCachedRepositories,
   refreshBitbucketWorkspaceAccessTokenRepositories,
 } from '@/lib/integrations/platforms/bitbucket/workspace-access-token-repository-cache';
 import {
@@ -212,29 +214,47 @@ function bitbucketWorkspaceGrantHooks(ctx: { user: { id: string }; headersList?:
 }
 
 const BITBUCKET_STATUS_REPOSITORY_PREVIEW_LIMIT = 50;
+const BITBUCKET_CACHED_REPOSITORY_DEFAULT_LIMIT = 25;
 
 const GetStatusInputSchema = OrganizationIdInputSchema.extend({
   includeRepositoriesPreview: z.boolean().optional(),
+  includeRepositories: z.boolean().optional(),
+});
+
+const ListCachedRepositoriesInputSchema = OrganizationIdInputSchema.extend({
+  offset: z.number().int().min(0).optional(),
+  limit: z.number().int().min(1).max(100).optional(),
 });
 
 type BoundedRepositoryCacheStatus<
-  T extends { repositoryCache: { repositories: readonly unknown[] } },
+  T extends { repositoryCache: { repositories: readonly unknown[]; totalCount?: number } },
 > = T & {
   repositoryCache: T['repositoryCache'] & { totalCount: number };
 };
 
 function shapeRepositoryCacheForStatus<
-  T extends { repositoryCache: { repositories: readonly unknown[] } },
->(status: T, includeRepositoriesPreview: boolean): BoundedRepositoryCacheStatus<T> {
+  T extends { repositoryCache: { repositories: readonly unknown[]; totalCount?: number } },
+>(
+  status: T,
+  includeRepositoriesPreview: boolean,
+  includeRepositories: boolean
+): BoundedRepositoryCacheStatus<T> {
   const { repositoryCache } = status;
+  const totalCount =
+    typeof repositoryCache.totalCount === 'number'
+      ? repositoryCache.totalCount
+      : repositoryCache.repositories.length;
+  const repositories = includeRepositories
+    ? includeRepositoriesPreview
+      ? repositoryCache.repositories.slice(0, BITBUCKET_STATUS_REPOSITORY_PREVIEW_LIMIT)
+      : repositoryCache.repositories
+    : [];
   return {
     ...status,
     repositoryCache: {
       ...repositoryCache,
-      repositories: includeRepositoriesPreview
-        ? repositoryCache.repositories.slice(0, BITBUCKET_STATUS_REPOSITORY_PREVIEW_LIMIT)
-        : repositoryCache.repositories,
-      totalCount: repositoryCache.repositories.length,
+      repositories,
+      totalCount,
     },
   };
 }
@@ -247,8 +267,10 @@ export const organizationBitbucketRouter = createTRPCRouter({
       const role = await ensureOrganizationAccess(ctx, input.organizationId);
       const canManage = role === 'owner' || role === 'billing_manager';
       const includeRepositoriesPreview = input.includeRepositoriesPreview === true;
+      const includeRepositories = input.includeRepositories !== false;
       const workspaceAccessTokenStatus = await getBitbucketWorkspaceAccessTokenStatus(
-        input.organizationId
+        input.organizationId,
+        { includeRepositories }
       );
       if (workspaceAccessTokenStatus.integrationId) {
         return shapeRepositoryCacheForStatus(
@@ -256,19 +278,50 @@ export const organizationBitbucketRouter = createTRPCRouter({
             ...workspaceAccessTokenStatus,
             canManage,
           },
-          includeRepositoriesPreview
+          includeRepositoriesPreview,
+          includeRepositories
         );
       }
 
       const oauthStatus = await getBitbucketOAuthIntegrationStatus(
         { type: 'org', id: input.organizationId },
         canManage,
-        ctx.user.id
+        ctx.user.id,
+        { includeRepositories }
       );
       return shapeRepositoryCacheForStatus(
         oauthStatus ?? { ...workspaceAccessTokenStatus, canManage },
-        includeRepositoriesPreview
+        includeRepositoriesPreview,
+        includeRepositories
       );
+    }),
+
+  listCachedRepositories: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .input(ListCachedRepositoriesInputSchema)
+    .query(async ({ ctx, input }) => {
+      await ensureOrganizationAccess(ctx, input.organizationId);
+      const offset = input.offset ?? 0;
+      const limit = input.limit ?? BITBUCKET_CACHED_REPOSITORY_DEFAULT_LIMIT;
+      const workspacePage = await listBitbucketWorkspaceAccessTokenCachedRepositories({
+        organizationId: input.organizationId,
+        offset,
+        limit,
+      });
+      if (workspacePage) return workspacePage;
+      const oauthPage = await listBitbucketOAuthCachedRepositoriesPage({
+        owner: { type: 'org', id: input.organizationId },
+        offset,
+        limit,
+      });
+      if (oauthPage) return oauthPage;
+      return {
+        status: 'not_connected' as const,
+        items: [],
+        totalCount: 0,
+        nextOffset: null,
+        syncedAt: null,
+      };
     }),
 
   connect: organizationBillingMemberProcedure

@@ -22,6 +22,7 @@ jest.mock('@/lib/trpc/utils', () => ({
     organizations: {
       bitbucket: {
         getStatus: { queryKey: () => ['status'] },
+        listCachedRepositories: { queryKey: () => ['cachedRepositories'] },
         selectWorkspace: { mutationOptions: (options: unknown) => options },
       },
       cloudAgentNext: {
@@ -118,7 +119,7 @@ describe('BitbucketConnectedManagement workspace selection', () => {
     expect(html).toContain('Disconnect Bitbucket, then connect OAuth again');
   });
 
-  it('invalidates status, repository-list, and readiness queries after workspace selection', () => {
+  it('invalidates status, repository-list, readiness, and cached repository queries after workspace selection', () => {
     renderManagement(
       workspaceSelectionStatus({
         authorizingNickname: 'bucket-admin',
@@ -135,9 +136,10 @@ describe('BitbucketConnectedManagement workspace selection', () => {
 
     mockSelectWorkspaceOptions?.onSuccess?.();
 
-    expect(mockInvalidateQueries).toHaveBeenCalledTimes(3);
+    expect(mockInvalidateQueries).toHaveBeenCalledTimes(4);
     expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['status'] });
     expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['repositories'] });
     expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['readiness'] });
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['cachedRepositories'] });
   });
 });

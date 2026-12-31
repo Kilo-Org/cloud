@@ -28,6 +28,7 @@ jest.mock('@/lib/trpc/utils', () => ({
     organizations: {
       bitbucket: {
         getStatus: { queryKey: () => ['status'] },
+        listCachedRepositories: { queryKey: () => ['cachedRepositories'] },
         connect: { mutationOptions: (options: unknown) => options },
       },
       cloudAgentNext: {

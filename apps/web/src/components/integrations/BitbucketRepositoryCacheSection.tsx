@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { inferRouterOutputs } from '@trpc/server';
 import { AlertCircle, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
@@ -103,7 +103,20 @@ export function RefreshFeedback({
   );
 }
 
-export function BitbucketRepositoryCacheSection({
+export function BitbucketRepositoryCacheSection(props: BitbucketRepositoryCacheSectionProps) {
+  const { organizationId, status } = props;
+  const cache = status.repositoryCache;
+  const paginationKey = [
+    organizationId,
+    cache.status,
+    cache.syncedAt ?? '',
+    cache.totalCount ?? cache.repositories.length,
+    cache.repositories.length,
+  ].join('\u0000');
+  return <BitbucketRepositoryCacheSectionContent key={paginationKey} {...props} />;
+}
+
+function BitbucketRepositoryCacheSectionContent({
   organizationId,
   status,
 }: BitbucketRepositoryCacheSectionProps) {
@@ -113,17 +126,75 @@ export function BitbucketRepositoryCacheSection({
   const [visibleRepositoryCount, setVisibleRepositoryCount] = useState(
     BITBUCKET_INITIAL_VISIBLE_REPOSITORIES
   );
+  const [loadedRepositories, setLoadedRepositories] = useState<
+    BitbucketStatus['repositoryCache']['repositories']
+  >([]);
+  const [requestedOffset, setRequestedOffset] = useState<number | null>(null);
+  const [nextOffset, setNextOffset] = useState<number | null>(null);
   const repositoryListId = useId();
   const previousValidation = useRef(status.lastValidatedAt);
   const queryKeys = getBitbucketIntegrationQueryKeys(trpc, organizationId);
   const repositoryQueryKey = queryKeys.repositories;
   const cache = status.repositoryCache;
-  const totalRepositoryCount = cache.totalCount ?? cache.repositories.length;
-  const visibleRepositories = cache.repositories.slice(0, visibleRepositoryCount);
-  const hasLoadedMore = visibleRepositories.length < cache.repositories.length;
+  const embeddedRepositories = cache.repositories;
+  const usesEmbeddedRepositories = embeddedRepositories.length > 0;
+  const totalRepositoryCount = cache.totalCount ?? embeddedRepositories.length;
+  const canPageFromServer =
+    !usesEmbeddedRepositories && cache.status === 'available' && totalRepositoryCount > 0;
+  const repositoryPageQuery = useQuery({
+    ...trpc.organizations.bitbucket.listCachedRepositories.queryOptions({
+      organizationId,
+      offset: requestedOffset ?? 0,
+      limit: BITBUCKET_REPOSITORY_PAGE_SIZE,
+    }),
+    enabled: canPageFromServer,
+  });
+  const activePageOffset = requestedOffset ?? 0;
+  const pageStatus = repositoryPageQuery.data?.status;
+  const pageUnavailableStatus =
+    !usesEmbeddedRepositories && pageStatus && pageStatus !== 'available' ? pageStatus : null;
+  const repositoryPageFailed =
+    !usesEmbeddedRepositories && repositoryPageQuery.isError && !pageUnavailableStatus;
+  const sourceRepositories = usesEmbeddedRepositories
+    ? embeddedRepositories
+    : pageUnavailableStatus
+      ? []
+      : loadedRepositories;
+  const visibleRepositories = sourceRepositories.slice(0, visibleRepositoryCount);
+  const hasMoreRepositories = visibleRepositories.length < totalRepositoryCount;
+  const hasLoadedMore =
+    hasMoreRepositories &&
+    (usesEmbeddedRepositories ||
+      nextOffset !== null ||
+      visibleRepositories.length < loadedRepositories.length);
   const canCollapse =
-    visibleRepositoryCount > BITBUCKET_INITIAL_VISIBLE_REPOSITORIES &&
-    cache.repositories.length > BITBUCKET_INITIAL_VISIBLE_REPOSITORIES;
+    visibleRepositories.length > BITBUCKET_INITIAL_VISIBLE_REPOSITORIES &&
+    totalRepositoryCount > BITBUCKET_INITIAL_VISIBLE_REPOSITORIES;
+  const isInitialPageLoading =
+    canPageFromServer &&
+    repositoryPageQuery.isFetching &&
+    visibleRepositories.length === 0 &&
+    !repositoryPageFailed &&
+    !pageUnavailableStatus;
+
+  useEffect(() => {
+    const page = repositoryPageQuery.data;
+    if (!page) return;
+    if (page.status === 'available') {
+      setLoadedRepositories(previous => {
+        const base = activePageOffset === 0 ? [] : previous;
+        const existingIds = new Set(base.map(repository => repository.id));
+        return [...base, ...page.items.filter(repository => !existingIds.has(repository.id))];
+      });
+      setNextOffset(page.nextOffset);
+      setVisibleRepositoryCount(count =>
+        Math.max(count, Math.min(activePageOffset + page.items.length, totalRepositoryCount))
+      );
+    } else {
+      setLoadedRepositories([]);
+      setNextOffset(null);
+    }
+  }, [activePageOffset, repositoryPageQuery.data, totalRepositoryCount]);
 
   useEffect(() => {
     if (previousValidation.current === status.lastValidatedAt) return;
@@ -143,7 +214,11 @@ export function BitbucketRepositoryCacheSection({
         } else {
           setRefreshFeedback(result.status);
         }
-        void invalidateBitbucketIntegrationQueries(queryClient, queryKeys, ['status', 'readiness']);
+        void invalidateBitbucketIntegrationQueries(queryClient, queryKeys, [
+          'status',
+          'readiness',
+          'cachedRepositories',
+        ]);
       },
       onError: error => {
         toast.error("Couldn't refresh Bitbucket repositories", { description: error.message });
@@ -167,7 +242,10 @@ export function BitbucketRepositoryCacheSection({
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="space-y-1">
             <h2 id="bitbucket-repository-cache-heading" className="type-heading">
-              Repository cache{cache.status === 'available' && ` (${totalRepositoryCount})`}
+              Repository cache
+              {cache.status === 'available' &&
+                !pageUnavailableStatus &&
+                ` (${totalRepositoryCount})`}
             </h2>
             <p className="text-muted-foreground text-xs">
               Last successful sync:{' '}
@@ -199,46 +277,107 @@ export function BitbucketRepositoryCacheSection({
               ? ' Refresh repositories to try again.'
               : ' An organization owner or billing manager can initialize it.'}
           </p>
-        ) : cache.repositories.length === 0 ? (
+        ) : totalRepositoryCount === 0 ? (
           <p className="text-muted-foreground text-sm">
             The repository cache is initialized and contains no repositories.
           </p>
         ) : (
           <div className="space-y-3">
-            <ul
-              id={repositoryListId}
-              className="border-border max-h-72 divide-y overflow-y-auto border-y"
-            >
-              {visibleRepositories.map(repository => (
-                <li
-                  key={repository.id}
-                  className="flex min-w-0 flex-col gap-1 py-3 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <span className="font-mono text-sm break-all">{repository.fullName}</span>
-                  <Badge variant="secondary" className="shrink-0">
-                    {repository.private ? 'Private' : 'Public'}
-                  </Badge>
-                </li>
-              ))}
-            </ul>
-            {(hasLoadedMore || canCollapse) && (
+            {pageUnavailableStatus && (
+              <Alert>
+                <AlertCircle />
+                <AlertTitle>Cached repositories are unavailable</AlertTitle>
+                <AlertDescription>
+                  <p>
+                    {pageUnavailableStatus === 'uninitialized'
+                      ? 'The repository cache is no longer initialized. Refresh repositories to reload it.'
+                      : 'Bitbucket is no longer connected. Reconnect the workspace or refresh repositories to reload the cache.'}
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={repositoryPageQuery.isFetching}
+                    onClick={() => void repositoryPageQuery.refetch()}
+                  >
+                    Try again
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            )}
+            {isInitialPageLoading && (
+              <p className="text-muted-foreground text-sm" role="status">
+                Loading cached repositories...
+              </p>
+            )}
+            {repositoryPageFailed && (
+              <Alert>
+                <AlertCircle />
+                <AlertTitle>Couldn&apos;t load cached repositories</AlertTitle>
+                <AlertDescription>
+                  <p>
+                    {repositoryPageQuery.error?.message ??
+                      'An error occurred while loading cached repositories.'}
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={repositoryPageQuery.isFetching}
+                    onClick={() => void repositoryPageQuery.refetch()}
+                  >
+                    Try again
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            )}
+            {visibleRepositories.length > 0 && (
+              <ul
+                id={repositoryListId}
+                className="border-border max-h-72 divide-y overflow-y-auto border-y"
+              >
+                {visibleRepositories.map(repository => (
+                  <li
+                    key={repository.id}
+                    className="flex min-w-0 flex-col gap-1 py-3 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <span className="font-mono text-sm break-all">{repository.fullName}</span>
+                    <Badge variant="secondary" className="shrink-0">
+                      {repository.private ? 'Private' : 'Public'}
+                    </Badge>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {((hasLoadedMore && !repositoryPageFailed && !pageUnavailableStatus) ||
+              canCollapse) && (
               <div className="flex flex-wrap items-center gap-2">
-                {hasLoadedMore ? (
+                {hasLoadedMore && !repositoryPageFailed && !pageUnavailableStatus && (
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
                     aria-expanded="false"
                     aria-controls={repositoryListId}
-                    onClick={() =>
+                    disabled={repositoryPageQuery.isFetching}
+                    onClick={() => {
+                      if (
+                        !usesEmbeddedRepositories &&
+                        nextOffset !== null &&
+                        visibleRepositories.length >= loadedRepositories.length
+                      ) {
+                        setRequestedOffset(nextOffset);
+                        return;
+                      }
                       setVisibleRepositoryCount(count =>
-                        Math.min(count + BITBUCKET_REPOSITORY_PAGE_SIZE, cache.repositories.length)
-                      )
-                    }
+                        Math.min(count + BITBUCKET_REPOSITORY_PAGE_SIZE, totalRepositoryCount)
+                      );
+                    }}
                   >
-                    +{cache.repositories.length - visibleRepositories.length} more
+                    +{totalRepositoryCount - visibleRepositories.length} more
                   </Button>
-                ) : (
+                )}
+                {canCollapse && (
                   <Button
                     type="button"
                     variant="outline"
@@ -254,11 +393,13 @@ export function BitbucketRepositoryCacheSection({
                 )}
               </div>
             )}
-            {totalRepositoryCount > visibleRepositories.length && (
-              <p className="text-muted-foreground text-xs">
-                Showing {visibleRepositories.length} of {totalRepositoryCount} cached repositories.
-              </p>
-            )}
+            {visibleRepositories.length > 0 &&
+              totalRepositoryCount > visibleRepositories.length && (
+                <p className="text-muted-foreground text-xs">
+                  Showing {visibleRepositories.length} of {totalRepositoryCount} cached
+                  repositories.
+                </p>
+              )}
           </div>
         )}
       </section>

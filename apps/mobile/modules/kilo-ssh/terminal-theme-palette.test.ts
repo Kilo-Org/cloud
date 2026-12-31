@@ -239,12 +239,16 @@ describe('TerminalColors default palette', () => {
     const colors = buildTerminalColors(scheme);
     const before = colors.mCurrentColors.slice();
 
+    const defaultsBefore = colors.mDefaultColors.slice();
+
     colors.reset(-1);
     colors.reset(NUM_COLORS);
     colors.setDefaultColor(-1, 0xabcdef);
     colors.setDefaultColor(NUM_COLORS, 0xabcdef);
 
     expect(colors.mCurrentColors).toEqual(before);
+    expect(colors.mDefaultColors).toEqual(defaultsBefore);
+    expect(colors.mDefaultColors).toHaveLength(NUM_COLORS);
     colors.reset();
     expect(colors.mCurrentColors).toEqual(schemeColors);
   });
@@ -332,7 +336,11 @@ const hasSameColors = new Function(
   `'use strict'; return (${hasSameColorsExpression
     .replaceAll('==', '===')
     .replace('other != null', '(other !== null && other !== undefined)')
-    .replace(/(?<!\.)\b(foreground|background|cursor|selection|ansi)\b/g, 'this.$1')});`
+    .replace(/(?<!\.)\b(foreground|background|cursor|selection|ansi)\b/g, 'this.$1')
+    .replace(
+      'this.ansi === other.ansi',
+      'this.ansi.length === other.ansi.length && this.ansi.every((color, index) => color === other.ansi[index])'
+    )});`
 ) as (this: TerminalThemeShape, other: TerminalThemeShape | null) => boolean;
 
 type TerminalThemeShape = {
@@ -411,15 +419,21 @@ describe('terminal view theme application', () => {
     applyThemeToEmulator.call(state, emulatorB);
     expect(emulatorB.mColors.mCurrentColors[FOREGROUND_INDEX]).toBe(themeA.foreground);
 
-    // Changing the theme property installs the new palette.
+    // Changing the theme property on the same emulator installs the new palette.
+    emulatorB.mColors.mCurrentColors[1] = 0xabcdef;
     state.theme = themeB;
-    applyThemeToEmulator.call(state, emulatorA);
-    expect(emulatorA.mColors.mCurrentColors[FOREGROUND_INDEX]).toBe(themeB.foreground);
-    expect(emulatorA.mColors.mCurrentColors[1]).toBe(themeB.ansi[1]);
+    applyThemeToEmulator.call(state, emulatorB);
+    expect(emulatorB.mColors.mCurrentColors[FOREGROUND_INDEX]).toBe(themeB.foreground);
+    expect(emulatorB.mColors.mCurrentColors[1]).toBe(themeB.ansi[1]);
 
     // Reapplying the same unchanged theme still preserves shell overrides.
-    emulatorA.mColors.mCurrentColors[2] = 0x13579b;
-    applyThemeToEmulator.call(state, emulatorA);
-    expect(emulatorA.mColors.mCurrentColors[2]).toBe(0x13579b);
+    emulatorB.mColors.mCurrentColors[2] = 0x13579b;
+    applyThemeToEmulator.call(state, emulatorB);
+    expect(emulatorB.mColors.mCurrentColors[2]).toBe(0x13579b);
+
+    // A distinct theme instance with equal palette values does not reset overrides.
+    state.theme = createTheme({ foreground: themeB.foreground });
+    applyThemeToEmulator.call(state, emulatorB);
+    expect(emulatorB.mColors.mCurrentColors[2]).toBe(0x13579b);
   });
 });

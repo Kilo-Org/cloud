@@ -308,6 +308,10 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
 
     if (next != null && transportClosed) {
       transportClosed = false
+      // A replacement session gets a fresh emulator on its next layout. Drop
+      // the previous emulator so the old transcript is not retained through it.
+      themedEmulator = null
+      appliedTheme = null
       session = TerminalSession(transport, TerminalSessionClientBridge(this), TRANSCRIPT_ROWS)
       terminal.attachSession(session)
       appliedColumns = 0

@@ -170,6 +170,7 @@ describe('SessionChangesReviewSheet accessibility announcements', () => {
       const node = byTestId(renderer, `session-changes-review-comment-${status}-${status}`);
       expect(node.props.accessibilityLiveRegion).toBeUndefined();
     }
+    expect(announceForA11y).toHaveBeenCalledTimes(3);
     expect(announceForA11y).toHaveBeenCalledWith('agentChat.sessionChanges.commentVerifying');
     expect(announceForA11y).toHaveBeenCalledWith('agentChat.sessionChanges.commentUnapplied');
     expect(announceForA11y).toHaveBeenCalledWith('agentChat.sessionChanges.commentUnverified');
@@ -228,7 +229,12 @@ describe('SessionChangesReviewSheet accessibility announcements', () => {
 
   it('announces blocking warnings imperatively on iOS', async () => {
     platform.os = 'ios';
-    const renderer = await renderSheet({ commentStatuses: BLOCKING_STATUSES });
+    const renderer = await renderSheet({
+      commentStatuses: new Map<string, SessionChangesCommentStatus>([
+        ['missing-comment-a', 'unapplied'],
+        ['missing-comment-b', 'unverified'],
+      ]),
+    });
 
     for (const testID of [
       'session-changes-review-blocking-unapplied',
@@ -238,8 +244,20 @@ describe('SessionChangesReviewSheet accessibility announcements', () => {
       expect(node.props.accessibilityRole).toBe('alert');
       expect(node.props.accessibilityLiveRegion).toBeUndefined();
     }
+    expect(announceForA11y).toHaveBeenCalledTimes(2);
     expect(announceForA11y).toHaveBeenCalledWith('agentChat.sessionChanges.commentsNotApplied');
     expect(announceForA11y).toHaveBeenCalledWith('agentChat.sessionChanges.commentsUnverified');
+  });
+
+  it('does not repeat aggregate blocking warnings when opening with comment statuses on iOS', async () => {
+    platform.os = 'ios';
+    await renderSheet({ commentStatuses: BLOCKING_STATUSES });
+
+    expect(announceForA11y).toHaveBeenCalledTimes(2);
+    expect(announceForA11y).toHaveBeenCalledWith('agentChat.sessionChanges.commentUnapplied');
+    expect(announceForA11y).toHaveBeenCalledWith('agentChat.sessionChanges.commentUnverified');
+    expect(announceForA11y).not.toHaveBeenCalledWith('agentChat.sessionChanges.commentsNotApplied');
+    expect(announceForA11y).not.toHaveBeenCalledWith('agentChat.sessionChanges.commentsUnverified');
   });
 
   it('announces the block reason and send error as alerts on Android', async () => {

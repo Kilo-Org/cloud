@@ -197,7 +197,7 @@ export function SessionChangesReviewSheet({
       }
     }
     // Status changes are already spoken; skip aggregate warnings to avoid duplicates.
-    if (opening || !announcedCommentChange) {
+    if (!announcedCommentChange) {
       if (current.unapplied !== null && current.unapplied !== previous?.unapplied) {
         announceForA11y(current.unapplied);
       }

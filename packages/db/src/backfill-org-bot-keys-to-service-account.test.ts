@@ -13,7 +13,23 @@ jest.mock('pg', () => {
 
 import { Pool } from 'pg';
 import { main } from './backfill-org-bot-keys-to-service-account';
-import { serviceAccountEmail } from '../../uts-contracts/src/bot-identities';
+import {
+  buildOrganizationServiceAccountUserValues,
+  organizationServiceAccountsLockKey,
+} from './organization-service-account';
+import { serviceAccountEmail, serviceAccountUserId } from '../../uts-contracts/src/bot-identities';
+
+const PROVIDER_HASH_SALT = 'd20250815';
+const computeHash = (salt: string, pepper: string, payload: string) =>
+  crypto
+    .createHash('sha256')
+    .update(salt + pepper + payload)
+    .digest('base64');
+const openRouterDownstreamHash = (userId: string) =>
+  computeHash(PROVIDER_HASH_SALT, 'henk is a boss', userId);
+const vercelDownstreamHash = (userId: string) => computeHash(PROVIDER_HASH_SALT, 'vercel', userId);
+const openRouterUpstreamHash = (organizationId: string, userHash: string) =>
+  crypto.createHash('sha256').update(`${organizationId}-${userHash}-${userHash}`).digest('hex');
 
 const APP_URL = 'postgres://app.example/db';
 const UTS_URL = 'postgres://uts.example/db';
@@ -278,16 +294,16 @@ describe('backfill-org-bot-keys-to-service-account', () => {
     expect(userInsert?.params).toHaveLength(12);
     const expectedEmail = serviceAccountEmail(String(saId));
     expect(userInsert?.params?.[1]).toBe(expectedEmail);
-    expect(userInsert?.params?.[2]).toBe(expectedEmail.toLowerCase());
+    expect(userInsert?.params?.[2]).toBe(expectedEmail);
     expect(userInsert?.params?.[3]).toBe('kilocode.internal');
     expect(userInsert?.params?.[4]).toBe('Default Service Account');
     expect(userInsert?.params?.[5]).toBe('');
     expect(userInsert?.params?.[6]).toBe(true);
-    expect(userInsert?.params?.[7]).toEqual(expect.any(String));
+    expect(userInsert?.params?.[7]).toMatch(/^[0-9a-f]{64}$/);
     expect(userInsert?.params?.[8]).toBe(`bot_stripe_${String(botUserId)}`);
     expect(userInsert?.params?.[9]).toBeNull();
-    expect(userInsert?.params?.[10]).toEqual(expect.any(String));
-    expect(userInsert?.params?.[11]).toEqual(expect.any(String));
+    expect(userInsert?.params?.[10]).toBe(openRouterDownstreamHash(String(botUserId)));
+    expect(userInsert?.params?.[11]).toBe(vercelDownstreamHash(String(botUserId)));
     expect(membershipInsert?.params).toEqual([ORG_ID, botUserId]);
     expect(accountInsert?.params?.slice(1, 3)).toEqual([ORG_ID, botUserId]);
     expect(logs).toContain(
@@ -316,15 +332,38 @@ describe('backfill-org-bot-keys-to-service-account', () => {
 
     const appQueries = pools.app.clients[0]!.queries;
     const userInsert = appQueries.find(record => record.sql.includes('INSERT INTO kilocode_users'));
-    const downstream = userInsert?.params?.[10];
-    const expectedUpstream = crypto
-      .createHash('sha256')
-      .update(`synthetic-upstream-org-${String(downstream)}-${String(downstream)}`)
-      .digest('hex');
-    expect(typeof downstream).toBe('string');
-    expect(userInsert?.params?.[9]).toBe(expectedUpstream);
-    expect(userInsert?.params?.[11]).toEqual(expect.any(String));
-    expect(userInsert?.params?.[11]).not.toBe(downstream);
+    const botUserId = String(userInsert?.params?.[0]);
+    const expectedDownstream = openRouterDownstreamHash(botUserId);
+    expect(userInsert?.params?.[9]).toBe(
+      openRouterUpstreamHash('synthetic-upstream-org', expectedDownstream)
+    );
+    expect(userInsert?.params?.[10]).toBe(expectedDownstream);
+    expect(userInsert?.params?.[11]).toBe(vercelDownstreamHash(botUserId));
+  });
+
+  it('generates a distinct 64-hex api token pepper for each service account', () => {
+    const firstSaId = '00000000-0000-4000-8000-000000000001';
+    const secondSaId = '00000000-0000-4000-8000-000000000002';
+    const first = buildOrganizationServiceAccountUserValues({
+      kiloUserId: serviceAccountUserId(firstSaId),
+      email: serviceAccountEmail(firstSaId),
+      googleUserName: 'Default Service Account',
+    });
+    const second = buildOrganizationServiceAccountUserValues({
+      kiloUserId: serviceAccountUserId(secondSaId),
+      email: serviceAccountEmail(secondSaId),
+      googleUserName: 'Default Service Account',
+    });
+
+    expect(first.api_token_pepper).toMatch(/^[0-9a-f]{64}$/);
+    expect(second.api_token_pepper).toMatch(/^[0-9a-f]{64}$/);
+    expect(first.api_token_pepper).not.toBe(second.api_token_pepper);
+  });
+
+  it('lowercases organization ids in advisory lock keys', () => {
+    expect(organizationServiceAccountsLockKey('ORG-UPPERCASE-ID')).toBe(
+      'org_service_accounts:org-uppercase-id'
+    );
   });
 
   it('skips a missing or deleted organization in apply mode without account queries or UTS writes', async () => {

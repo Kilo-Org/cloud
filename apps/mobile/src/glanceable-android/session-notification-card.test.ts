@@ -69,16 +69,17 @@ describe('buildSessionNotificationCard', () => {
     expect(card.text.startsWith(i18n.t('glanceable.failure.other'))).toBe(true);
   });
 
-  it('shows the quiet warning once the quiet window has passed, timed from the last activity', () => {
+  it('keeps the armed quiet form after the window passes so native owns the swap', () => {
     const lastActivityAt = new Date(NOW - SESSION_CARD_QUIET_AFTER_MS - 60_000).toISOString();
     const card = buildSessionNotificationCard(content({ lastActivityAt }), SCOPE, NOW);
 
-    expect(card.text).toBe(`${i18n.t('common.working')} · ${i18n.t('glanceable.noActivityFor')}`);
     expect(card).toMatchObject({
+      text: i18n.t('common.working'),
       chronometer: true,
-      whenMs: Date.parse(lastActivityAt),
-      quietAtMs: 0,
-      quietText: null,
+      whenMs: Date.parse('2026-10-12T10:00:00.000Z'),
+      quietAtMs: Date.parse(lastActivityAt) + SESSION_CARD_QUIET_AFTER_MS,
+      quietWhenMs: Date.parse(lastActivityAt),
+      quietText: `${i18n.t('common.working')} · ${i18n.t('glanceable.noActivityFor')}`,
     });
   });
 

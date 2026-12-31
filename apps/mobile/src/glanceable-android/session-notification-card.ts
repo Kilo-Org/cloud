@@ -123,11 +123,11 @@ type QuietFields = Pick<
  * system timer. Until the quiet window passes it counts the time since the
  * last status change; once the agent has reported no activity for the window,
  * the text names the warning and the timer counts the quiet time from the last
- * activity, so the warning stays right while no process runs. A card that is
- * not quiet yet carries the quiet form and the moment it applies, and the
- * native side swaps to it at that moment without a push.
+ * activity, so the warning stays right while no process runs. The native side
+ * owns that swap because the quiet alarm fires without JS, so the armed form
+ * and the moment it applies are emitted regardless of the current clock.
  */
-function quietFields(content: SessionLiveActivityContentState, now: number): QuietFields {
+function quietFields(content: SessionLiveActivityContentState): QuietFields {
   const text = statusText(content);
   const plain = {
     text,
@@ -144,18 +144,19 @@ function quietFields(content: SessionLiveActivityContentState, now: number): Qui
     return plain;
   }
   const quietText = `${text}${SEPARATOR}${translate('glanceable.noActivityFor')}`;
-  const quietAt = lastActivity + SESSION_CARD_QUIET_AFTER_MS;
-  if (now >= quietAt) {
-    return { ...plain, text: quietText, whenMs: lastActivity };
-  }
-  return { ...plain, quietAtMs: quietAt, quietWhenMs: lastActivity, quietText };
+  return {
+    ...plain,
+    quietAtMs: lastActivity + SESSION_CARD_QUIET_AFTER_MS,
+    quietWhenMs: lastActivity,
+    quietText,
+  };
 }
 
 /** The system-notification card for one content state. */
 export function buildSessionNotificationCard(
   content: SessionLiveActivityContentState,
   scope: SessionCardScope,
-  now: number = Date.now()
+  _now: number = Date.now()
 ): SessionNotificationCard {
   const title = (content.title ?? '').trim();
   const statusSince = parseTimestamp(content.statusSince).getTime();
@@ -182,7 +183,7 @@ export function buildSessionNotificationCard(
     approveLabel: canApprove ? translate('common.approve') : null,
     approvalKey: content.approvalKey,
     ...(timed
-      ? quietFields(content, now)
+      ? quietFields(content)
       : {
           text: statusText(content),
           whenMs: Number.isFinite(stateAt) ? stateAt : 0,

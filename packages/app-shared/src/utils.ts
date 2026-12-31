@@ -1,3 +1,9 @@
+/** Kilo's Cloudflare R2 storage hostname, shared by artifact URL and CSP allowlists. */
+export const KILO_R2_STORAGE_HOSTNAME = 'e115e769bcdd4c3d66af59d3332cb394.r2.cloudflarestorage.com';
+
+/** The HTTPS origin for {@link KILO_R2_STORAGE_HOSTNAME}. */
+export const KILO_R2_STORAGE_ORIGIN = `https://${KILO_R2_STORAGE_HOSTNAME}`;
+
 /**
  * Parse a backend date or timestamp string, or an epoch-millisecond timestamp,
  * into a Date.

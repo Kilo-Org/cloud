@@ -391,15 +391,15 @@ describe('agent memories storage', () => {
       await addAgentMemory(storage, { ...baseInput, text: 'added text' });
       const afterAdd = toLowerCase.mock.calls.length;
       extractMemorySearchTokens(unchanged);
-      expect(toLowerCase.mock.calls.length).toBe(afterAdd);
+      expect(toLowerCase).toHaveBeenCalledTimes(afterAdd);
 
       await deleteAgentMemory(storage, deleted.id);
       const afterDelete = toLowerCase.mock.calls.length;
       extractMemorySearchTokens(unchanged);
-      expect(toLowerCase.mock.calls.length).toBe(afterDelete);
+      expect(toLowerCase).toHaveBeenCalledTimes(afterDelete);
 
       extractMemorySearchTokens(deleted);
-      expect(toLowerCase.mock.calls.length).toBe(afterDelete + 1);
+      expect(toLowerCase).toHaveBeenCalledTimes(afterDelete + 1);
     } finally {
       toLowerCase.mockRestore();
     }

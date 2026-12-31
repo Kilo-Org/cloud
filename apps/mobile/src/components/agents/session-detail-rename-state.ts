@@ -166,11 +166,10 @@ export function namedSessionTitle(
  * either would otherwise show a raw timestamp. The server title — the fetched
  * title, or a live `session.updated` title the hook folds into `serverTitle` —
  * passes through `namedSessionTitle`, and a missing or placeholder fallback
- * becomes the generic `Session` label here as well; the screen also routes the
- * cached list title through `namedSessionTitle` before passing it here
- * (`session-detail-content.tsx`), so a placeholder cached in the list cannot
- * reach the header either. The user's `optimisticTitle` is their own input and
- * is never filtered.
+ * becomes the generic `Session` label here as well. The session id lets both
+ * the server title and the cached fallback survive when the user's own rename
+ * flow wrote a placeholder-shaped title. The user's `optimisticTitle` is their
+ * own input and is never filtered.
  */
 export function getSessionDetailRenameState(input: {
   sessionId?: string;
@@ -180,7 +179,7 @@ export function getSessionDetailRenameState(input: {
   renameState: RenameState;
 }): SessionDetailRenameState {
   const fallbackTitle =
-    sessionDisplayTitle(input.fallbackTitle) ?? i18n.t('agentChat.session.title');
+    namedSessionTitle(input.fallbackTitle, input.sessionId) ?? i18n.t('agentChat.session.title');
   // A placeholder title (`New session - <ISO>`) is the ingest service's "no
   // title yet" marker, not a name the user wrote. Count it as absent so the
   // header falls back to the same localized label a title-less session shows;

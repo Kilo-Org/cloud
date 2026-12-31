@@ -34,7 +34,6 @@ import { isAddressableStoredSessionId } from '@/lib/session-id-shape';
 import { useRestoredRouteOpen } from '@/lib/hooks/use-restored-route-open';
 import { useSessionHeaderBack } from '@/lib/navigation/back-to-agents-sessions';
 import { useSessionRouteBack } from '@/lib/navigation/session-route-back';
-import { sessionDisplayTitle } from '@/lib/session-display-title';
 import { parseResumeAnchor } from '@/lib/session-resume';
 import { useRestoredAccountId } from '@/lib/hooks/use-restored-account-id';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
@@ -640,7 +639,7 @@ export default function SessionDetailScreen() {
     >
       <SessionDetailContent
         sessionId={sessionId as KiloSessionId}
-        cachedTitle={sessionDisplayTitle(sessionQuery.data?.title)}
+        cachedTitle={sessionQuery.data?.title ?? undefined}
         displayScope={displayScope}
         refreshSessionMetadata={refreshSessionMetadata}
         subscribeSessionMetadata={subscribeSessionMetadata}

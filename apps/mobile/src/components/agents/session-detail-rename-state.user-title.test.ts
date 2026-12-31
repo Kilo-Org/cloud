@@ -51,6 +51,19 @@ describe('a user title that looks like the backend placeholder', () => {
     ).toBe(PLACEHOLDER);
   });
 
+  it('survives as the cached fallback title while the session record loads', () => {
+    rememberUserSessionTitle('ses-renamed', PLACEHOLDER);
+    expect(
+      getSessionDetailRenameState({
+        sessionId: 'ses-renamed',
+        fallbackTitle: PLACEHOLDER,
+        isLoaded: false,
+        serverTitle: undefined,
+        renameState: initialRenameState(),
+      }).title
+    ).toBe(PLACEHOLDER);
+  });
+
   it('is accepted from the session.updated event the rename produced', () => {
     rememberUserSessionTitle('ses-renamed', PLACEHOLDER);
     expect(

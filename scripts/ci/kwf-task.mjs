@@ -43,6 +43,7 @@ const SUITE_NAMES = new Set(['ci', 'kilo-app-ci', 'extension-ci', 'kilo-mcp-cata
 const PROFILES = new Set(['fast', 'normal', 'postgres', 'isolated', 'hosted']);
 const TASK_KEY_RE = /^[a-zA-Z0-9._:/-]{1,256}$/;
 const POSTGRES_BASE_URL = 'postgresql://postgres:postgres@localhost:5432/postgres';
+const DEFAULT_UPSTASH_REDIS_REST_URL = `http://${new URL(POSTGRES_BASE_URL).hostname}:8079`;
 const POSTGRES_LABEL_URL =
   'postgresql://postgres:postgres@localhost:5432/manual_request_labels_test';
 const TIMEOUT_GRACE_MS = 5000;
@@ -778,7 +779,8 @@ function buildCommands(kind, input, options = {}) {
         NODE_ENV: 'test',
         POSTGRES_URL: POSTGRES_BASE_URL,
         POSTGRES_CONNECT_TIMEOUT: '30000',
-        UPSTASH_REDIS_REST_URL: process.env.UPSTASH_REDIS_REST_URL || 'https://example.test',
+        UPSTASH_REDIS_REST_URL:
+          process.env.UPSTASH_REDIS_REST_URL?.trim() || DEFAULT_UPSTASH_REDIS_REST_URL,
         UPSTASH_REDIS_REST_TOKEN: 'example_token',
         JEST_MAX_WORKERS: '2',
       };

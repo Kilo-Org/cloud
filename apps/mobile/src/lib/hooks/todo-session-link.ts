@@ -1,11 +1,11 @@
 import { type QueryClient } from '@tanstack/react-query';
-import { toast } from 'sonner-native';
 
 import {
   rememberUserSessionTitle,
   SESSION_TITLE_MAX_LENGTH,
 } from '@/components/agents/session-detail-rename-state';
 import { i18n } from '@/i18n';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { invalidateAgentSessionQueries } from '@/lib/agent-session-cache';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
@@ -56,7 +56,7 @@ export async function linkStartedTodoSession(input: {
       listId = await linkSession();
     } catch {
       if (isCurrent()) {
-        toast.error(i18n.t('todos.item.linkFailed'));
+        announcingToast.error(i18n.t('todos.item.linkFailed'));
       }
       return;
     }
@@ -73,7 +73,7 @@ export async function linkStartedTodoSession(input: {
       await trpcClient.cliSessionsV2.rename.mutate({ session_id: sessionId, title: sessionTitle });
     } catch (error) {
       if (isCurrent()) {
-        toast.error(
+        announcingToast.error(
           error instanceof Error && error.message
             ? error.message
             : i18n.t('common.somethingWentWrong')

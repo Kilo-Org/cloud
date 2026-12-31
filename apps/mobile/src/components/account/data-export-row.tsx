@@ -11,6 +11,7 @@ import { Archive } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { formatDate } from '@/lib/format';
+import { useNowTicker } from '@/lib/hooks/use-now-ticker';
 import { parseTimestamp } from '@/lib/utils';
 import { i18n } from '@/i18n';
 
@@ -36,7 +37,11 @@ export function ExportRow({
   onRequestCode: () => void;
 }>) {
   const { t } = useTranslation();
-  const displayStatus = getUserDataExportDisplayStatus(dataExport);
+  // Read the clock through a tracked ticker so a ready export flips to
+  // expired while its row stays mounted, and the memoized render re-evaluates
+  // against the current instant instead of a stale `Date.now()`.
+  const now = useNowTicker(10_000);
+  const displayStatus = getUserDataExportDisplayStatus(dataExport, new Date(now));
   // Only a ready artifact has anything to fetch; expired exports keep their
   // stored ready status until cleanup runs but are not downloadable.
   const ready = displayStatus === 'ready';

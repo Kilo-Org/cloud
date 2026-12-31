@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { resetNowTickersForTests } from '@/lib/hooks/now-ticker-store';
 import { act } from '@/test/renderer';
 
 import {
@@ -92,6 +93,39 @@ describe('DataExportScreen', () => {
 
     expect(texts(root)).toContain('Ready to download');
     expect(button(root, 'Get code')).toBeDefined();
+  });
+
+  it('turns a ready export expired when its deadline passes while mounted', async () => {
+    const baseTime = Date.parse('2026-11-11T10:00:00.000Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(baseTime);
+    try {
+      state.exports = [
+        {
+          id: 'export-2',
+          status: 'ready',
+          requestedAt: '2026-11-11T09:59:00Z',
+          failureMessage: null,
+          expiresAt: new Date(baseTime + 15_000).toISOString(),
+        },
+      ];
+      const root = await mount();
+
+      expect(texts(root)).toContain('Ready to download');
+      expect(button(root, 'Get code')).toBeDefined();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+
+      expect(texts(root)).toContain('Download expired');
+      expect(texts(root)).not.toContain('Ready to download');
+      expect(() => button(root, 'Get code')).toThrow();
+    } finally {
+      unmount();
+      resetNowTickersForTests();
+      vi.useRealTimers();
+    }
   });
 
   it('shows a finalizing export as finishing without offering the download code', async () => {

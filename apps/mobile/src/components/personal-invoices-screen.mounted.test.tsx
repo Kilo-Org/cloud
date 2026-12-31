@@ -3,8 +3,8 @@
 // a membership's name into the title. The scope reads are mocked, the same way
 // the organization suite drives its states.
 
-import { createElement, type ReactElement } from 'react';
-import { InfiniteQueryObserver, type QueryClient } from '@tanstack/react-query';
+import { createElement, type ElementType, type ReactElement } from 'react';
+import { InfiniteQueryObserver, type QueryClient, QueryObserver } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, type ReactTestInstance } from '@/test/renderer';
@@ -43,6 +43,20 @@ const screenHeaders = vi.hoisted(() => ({
 }));
 
 const navigation = vi.hoisted(() => ({ push: vi.fn() }));
+
+const invoicesPageKey = vi.hoisted(() => ({
+  value: [['user', 'invoicesPage']] as readonly (readonly unknown[])[],
+}));
+
+const trpc = vi.hoisted(() => ({
+  user: {
+    invoicesPage: {
+      pathFilter: () => ({ queryKey: invoicesPageKey.value }),
+    },
+  },
+}));
+
+vi.mock('@/lib/trpc', () => ({ useTRPC: () => trpc }));
 
 const emptyStates = vi.hoisted(() => ({
   rendered: [] as {
@@ -175,6 +189,12 @@ vi.mock('@/components/tab-screen', () => ({
   useTabBarBottomPadding: () => 0,
 }));
 
+const PERSONAL_INVOICES_KEY = [['user', 'invoicesPage']] as const;
+const PERSONAL_INVOICES_QUERY_KEY = [
+  ...PERSONAL_INVOICES_KEY,
+  { input: { period: 'year' }, type: 'query' },
+] as const;
+
 const INVOICE = {
   id: 'inv-1',
   number: 'INV-0001',
@@ -195,13 +215,8 @@ beforeEach(() => {
   emptyStates.rendered = [];
   navigation.push.mockClear();
   useRouteForegroundRefreshMock.mockClear();
+  invoicesPageKey.value = PERSONAL_INVOICES_KEY;
 });
-
-const PERSONAL_INVOICES_KEY = [['user', 'invoicesPage']] as const;
-const PERSONAL_INVOICES_QUERY_KEY = [
-  ...PERSONAL_INVOICES_KEY,
-  { input: { period: 'year' }, type: 'query' },
-] as const;
 
 type InvoicePage = { entries: readonly unknown[]; nextCursor: string | null; hasMore: boolean };
 
@@ -290,6 +305,57 @@ describe('PersonalInvoicesScreen foreground refresh', () => {
     expect(observed.requests).toEqual([undefined]);
     observed.unsubscribe();
     view.unmount();
+  });
+
+  it('follows the query-key prefix returned by the typed invoices procedure', async () => {
+    const derivedKey = [['user', 'invoicesPageDerived']] as const;
+    const derivedQueryKey = [...derivedKey, { input: { period: 'year' }, type: 'query' }];
+    invoicesPageKey.value = derivedKey;
+    const queryClient = createTestQueryClient();
+    const derivedRequests = vi.fn(() => Promise.resolve({ ok: true }));
+    const hardcodedRequests = vi.fn(() => Promise.resolve({ ok: true }));
+    queryClient.setQueryData(derivedQueryKey, { ok: true });
+    queryClient.setQueryData(PERSONAL_INVOICES_QUERY_KEY, { ok: true });
+    const derivedObserver = new QueryObserver(queryClient, {
+      queryKey: derivedQueryKey,
+      queryFn: derivedRequests,
+      staleTime: Infinity,
+    });
+    const hardcodedObserver = new QueryObserver(queryClient, {
+      queryKey: PERSONAL_INVOICES_QUERY_KEY,
+      queryFn: hardcodedRequests,
+      staleTime: Infinity,
+    });
+    const unsubscribeDerived = derivedObserver.subscribe(() => undefined);
+    const unsubscribeHardcoded = hardcodedObserver.subscribe(() => undefined);
+    pageQuery.data = { pages: [{ entries: [INVOICE], nextCursor: null, hasMore: false }] };
+    pageHook.entries = [INVOICE];
+
+    const { renderer, unmount } = await renderWithProviders(createElement(PersonalInvoicesScreen), {
+      queryClient,
+    });
+    expect(useRouteForegroundRefreshMock).toHaveBeenCalledWith([derivedKey], {
+      onRefresh: expect.any(Function),
+    });
+
+    await act(async () => {
+      await registeredPersonalOnRefresh()();
+    });
+    expect(derivedRequests).toHaveBeenCalledTimes(1);
+    expect(hardcodedRequests).not.toHaveBeenCalled();
+
+    const list = renderer.root.findByType('FlashList' as ElementType);
+    const refreshControl = list.props.refreshControl as { props: { onRefresh: () => void } };
+    await act(async () => {
+      refreshControl.props.onRefresh();
+      await Promise.resolve();
+    });
+    await waitFor(() => derivedRequests.mock.calls.length === 2);
+    expect(hardcodedRequests).not.toHaveBeenCalled();
+
+    unsubscribeDerived();
+    unsubscribeHardcoded();
+    unmount();
   });
 });
 

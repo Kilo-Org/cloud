@@ -878,6 +878,35 @@ export const runIsolatedAgentProbe = (
     const visible = new Set<string>();
     const hiddenLabels = new Set<string>();
     const roots: Node[] = [root];
+    const skippedValueRoots: Element[] = [];
+    const collectValue = (element: Element): void => {
+      if (isSensitiveField(element)) {
+        // eslint-disable-next-line typescript/no-unsafe-type-assertion -- input, textarea and select all carry value
+        const value = String((element as HTMLInputElement).value);
+
+        if (value !== '') {
+          values.push(value);
+        }
+      }
+    };
+    const collectValuesIn = (element: Element): void => {
+      collectValue(element);
+
+      const shadow = shadowRootOf(element);
+
+      if (shadow !== null) {
+        for (const child of shadow.querySelectorAll('*')) {
+          collectValuesIn(child);
+        }
+      }
+    };
+    const collectValuesInSubtree = (subtreeRoot: Element): void => {
+      collectValuesIn(subtreeRoot);
+
+      for (const element of subtreeRoot.querySelectorAll('*')) {
+        collectValuesIn(element);
+      }
+    };
     // An attribute names an element without painting text, so only the element's own visibility decides it, never its colour.
     const visitElement = (element: Element): void => {
       const shadow = shadowRootOf(element);
@@ -886,13 +915,8 @@ export const runIsolatedAgentProbe = (
         roots.push(shadow);
       }
 
-      if (combined && isSensitiveField(element)) {
-        // eslint-disable-next-line typescript/no-unsafe-type-assertion -- input, textarea and select all carry value
-        const value = String((element as HTMLInputElement).value);
-
-        if (value !== '') {
-          values.push(value);
-        }
+      if (combined) {
+        collectValue(element);
       }
 
       if (!done) {
@@ -919,6 +943,11 @@ export const runIsolatedAgentProbe = (
         }
 
         if (nonRendered.has(String(node.nodeName).toUpperCase())) {
+          if (combined) {
+            // eslint-disable-next-line typescript/no-unsafe-type-assertion -- nodeType 1 is an Element
+            skippedValueRoots.push(node as Element);
+          }
+
           return 2;
         }
 
@@ -986,6 +1015,20 @@ export const runIsolatedAgentProbe = (
         }
 
         node = done && !combined ? null : walker.nextNode();
+      }
+    }
+
+    if (combined) {
+      const outsideRoots =
+        root === document.documentElement
+          ? []
+          : [...document.documentElement.children].filter(
+              child => child !== root && !child.contains(root)
+            );
+
+      // The hidden-text walk starts at the body and skips non-rendered subtrees, so collect sensitive field values from the parts of the document it does not visit.
+      for (const subtreeRoot of [...outsideRoots, ...skippedValueRoots]) {
+        collectValuesInSubtree(subtreeRoot);
       }
     }
 

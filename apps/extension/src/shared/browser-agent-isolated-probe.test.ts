@@ -498,9 +498,9 @@ describe('isolated agent probe in the page', () => {
 
   it('keeps collecting sensitive values after the text-node cap and still hides unchecked candidates', () => {
     const text = 'aaaaaaaa';
-    const page =
-      Array.from({ length: 5001 }, () => `<span>${text}</span>`).join('') +
-      '<input type="password" value="after-cap">';
+    const page = `${Array.from({ length: 5001 }, () => `<span>${text}</span>`).join(
+      ''
+    )}<input type="password" value="after-cap">`;
     const answer = runInPage(page, 'snapshot', {
       selector: JSON.stringify(['Missing']),
       setup: window => {
@@ -522,6 +522,37 @@ describe('isolated agent probe in the page', () => {
     });
 
     expect(answer).toStrictEqual({ hidden: [], values: ['only-secret'] });
+  });
+
+  it('collects sensitive values outside the body and inside skipped subtrees', () => {
+    const answer = runInPage('<input type="password" value="body-secret">', 'snapshot', {
+      selector: '[]',
+      setup: window => {
+        const headField = window.document.createElement('input');
+        headField.type = 'password';
+        headField.value = 'head-secret';
+        window.document.head.append(headField);
+
+        const headHost = window.document.createElement('div');
+        window.document.head.append(headHost);
+        const shadow = headHost.attachShadow({ mode: 'open' });
+        shadow.innerHTML = '<input type="password" value="head-shadow-secret">';
+
+        const style = window.document.createElement('style');
+        const styleField = window.document.createElement('input');
+        styleField.autocomplete = 'cc-number';
+        styleField.value = 'style-secret';
+        style.append(styleField);
+        window.document.body.append(style);
+        window.Element.prototype.getClientRects = () =>
+          [{ height: 20, left: 0, top: 0, width: 100 } as DOMRect] as unknown as DOMRectList;
+      },
+    });
+
+    expect(answer).toStrictEqual({
+      hidden: [],
+      values: ['body-secret', 'head-secret', 'head-shadow-secret', 'style-secret'],
+    });
   });
 
   it('reads sensitive values inside open and readable closed shadow roots', () => {

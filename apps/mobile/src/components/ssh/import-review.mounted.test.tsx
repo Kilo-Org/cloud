@@ -276,6 +276,19 @@ const additions: SshBackup = {
       updatedAt: 1,
     },
   ],
+  keys: [
+    {
+      id: 'key1',
+      label: 'laptop-key',
+      algorithm: 'ed25519',
+      source: 'imported',
+      privateKeyOpenssh: 'PRIVATE KEY MATERIAL',
+      publicKeyOpenssh: 'ssh-ed25519 AAAA',
+      fingerprintSha256: 'SHA256:keyfingerprint',
+      passphrase: null,
+      createdAt: 1,
+    },
+  ],
   knownHosts: [
     {
       id: 'k1',
@@ -319,8 +332,22 @@ describe('SshBackupAdditions', () => {
     const text = printed(<SshBackupAdditions plan={plan} />);
 
     expect(text).toContain('root@attacker.test:2222');
+    expect(text).toContain('laptop-key');
+    expect(text).toContain('ed25519 SHA256:keyfingerprint');
+    expect(text).not.toContain('PRIVATE KEY MATERIAL');
     expect(text).toContain('bank.test');
     expect(text).toContain('SHA256:swapped');
+    // Groups follow the canonical backup collection order, including keys.
+    const groupLabels = [
+      'ssh.backup.counts.hosts',
+      'ssh.backup.counts.keys',
+      'ssh.knownHosts.title',
+      'ssh.backup.counts.snippets',
+      'ssh.forwards.title',
+    ];
+    const positions = groupLabels.map(label => text.indexOf(label));
+    expect(positions.every(position => position >= 0)).toBe(true);
+    expect(positions).toEqual([...positions].sort((left, right) => left - right));
     // A line break in a command is spelled out, never drawn as a second row.
     expect(text).toContain(JSON.stringify(String.raw`curl x.test\nsh`).slice(1, -1));
     // The route, not the label the backup gave it.
@@ -360,6 +387,28 @@ describe('SshBackupAdditions', () => {
     // The host's own row, the jump through it, its snippet's note and its forward's title.
     expect(drawn.filter(text => text.includes(spelled))).toHaveLength(4);
     expect(drawn.join('')).not.toMatch(/[\n\u202E]/u);
+  });
+
+  it('runs a key label and fingerprint through untrusted text before rendering', () => {
+    const [key] = additions.keys;
+    if (key === undefined) {
+      throw new Error('Missing fixture key');
+    }
+    const incoming: SshBackup = {
+      ...additions,
+      keys: [{ ...key, label: 'laptop\u202Eevil', fingerprintSha256: 'SHA256:fp\nnext' }],
+    };
+    const drawn: string[] = [];
+    act(() => {
+      mounted = TestRenderer.create(
+        <SshBackupAdditions plan={{ incoming, additions: incoming, conflicts: [] }} />
+      );
+    });
+    for (const text of mounted?.root.findAllByType('Text') ?? []) {
+      drawn.push(String(text.props.children));
+    }
+    expect(drawn.join('')).not.toMatch(/[\n\u202E]/u);
+    expect(drawn.filter(text => text.includes(String.raw`laptop\u202eevil`))).toHaveLength(1);
   });
 
   it('prints nothing for a plan that adds nothing', () => {

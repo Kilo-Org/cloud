@@ -77,7 +77,7 @@ export const WEIGHTS = {};
     put('cloudflare-uts', `shard-${i + 1}`, s)
   );
   put('cloudflare-uts', 'repo-script', 90);
-  [54, 48, 63, 21].forEach((s, i) => put('auto-routing-benchmark', `vitest-${i + 1}`, s));
+  [54, 48, 63, 30].forEach((s, i) => put('auto-routing-benchmark', `vitest-${i + 1}`, s));
   put('auto-routing-benchmark', 'deploy', 59);
   [50, 55, 34].forEach((s, i) => put('kilo-chat', `shard-${i + 1}`, s));
   put('cloudflare-session-sync', 'shard-1', 48);
@@ -93,7 +93,6 @@ export const WEIGHTS = {};
     'kilo-code-review-worker': 12,
     'container-usage-meter': 5,
     'auto-routing': 21,
-    'auto-routing-benchmark': 48,
     'cloudflare-gmail-push': 6,
     'cloudflare-git-token-service': 22,
     'cloudflare-internal-read-proxy#shard-1': 20,
@@ -373,7 +372,8 @@ export function packMatrix(
     maxSameWorkspaceBins = Math.max(maxSameWorkspaceBins, count + lightBinsForWorkspace);
   }
   const lightTotal = light.reduce((a, m) => a + memberWeight(m), 0);
-  const lightLanes = Math.ceil(lightTotal / TARGET_LANE_SECONDS);
+  const overHalfCount = light.filter(m => memberWeight(m) > TARGET_LANE_SECONDS / 2).length;
+  const lightLanes = Math.max(Math.ceil(lightTotal / TARGET_LANE_SECONDS), overHalfCount);
   const binsForLanes = Math.ceil((heavyCount + lightLanes) / 2);
   let maxLightWorkspaceBins = 0;
   for (const list of lightWeightsByWorkspace.values())

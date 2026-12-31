@@ -14,7 +14,7 @@ type SequencerModule = (new (options: unknown) => {
 
 const sequencerModule = jest.requireActual<SequencerModule>('./setup/timing-sequencer.cjs');
 
-function buildFiftySixShardCorpus(fixtureRoot: string): TestEntry[] {
+function buildSeventyTwoShardCorpus(fixtureRoot: string): TestEntry[] {
   const largeDir = join(fixtureRoot, 'apps', 'web', 'src', 'routers');
   const kfactoryDir = join(fixtureRoot, 'apps', 'web', 'src', 'lib', 'kfactory');
   mkdirSync(largeDir, { recursive: true });
@@ -175,16 +175,16 @@ describe('timing-sequencer', () => {
     expect(sequencerModule.testWeight('/repo/apps/web/src/lib/foo/x.integration.test.ts')).toBe(8);
   });
 
-  it('keeps 56-shard partitioning deterministic, disjoint, and complete across DB and pure suites', () => {
-    const fixtureRoot = mkdtempSync(join(tmpdir(), 'timing-sequencer-56-'));
+  it('keeps 72-shard partitioning deterministic, disjoint, and complete across DB and pure suites', () => {
+    const fixtureRoot = mkdtempSync(join(tmpdir(), 'timing-sequencer-72-'));
     try {
-      const corpus = buildFiftySixShardCorpus(fixtureRoot);
+      const corpus = buildSeventyTwoShardCorpus(fixtureRoot);
 
       const partition = (tests: TestEntry[]) => {
         const seen = new Set<string>();
         const mapping = new Map<string, number>();
-        for (let shardIndex = 1; shardIndex <= 56; shardIndex++) {
-          const slice = sequencerModule.shardTests(tests, { shardIndex, shardCount: 56 });
+        for (let shardIndex = 1; shardIndex <= 72; shardIndex++) {
+          const slice = sequencerModule.shardTests(tests, { shardIndex, shardCount: 72 });
           expect(slice.length).toBeGreaterThan(0);
           for (const test of slice) {
             expect(seen.has(test.path)).toBe(false);

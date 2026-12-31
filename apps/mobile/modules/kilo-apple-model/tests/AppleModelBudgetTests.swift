@@ -97,9 +97,11 @@ private struct RequestIdentityContract: Decodable {
       )
       precondition(identity == vector.identity, "vector \(vector.name): \(identity)")
       for other in vector.distinctFrom ?? [] {
+        precondition(contractIdentities[other] != nil, "vector \(vector.name) references missing \(other)")
         precondition(contractIdentities[other] != identity, "vector \(vector.name) matches \(other)")
       }
       for other in vector.sameAs ?? [] {
+        precondition(contractIdentities[other] != nil, "vector \(vector.name) references missing \(other)")
         precondition(contractIdentities[other] == identity, "vector \(vector.name) differs from \(other)")
       }
     }

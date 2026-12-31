@@ -131,9 +131,11 @@ describe('the native request identity', () => {
       const identity = nativeRequestAccounting(toNativeRequest(vector));
       expect(identity, vector.name).toBe(vector.identity);
       for (const other of vector.distinctFrom ?? []) {
+        expect(identities.has(other), `${vector.name} references missing ${other}`).toBe(true);
         expect(identity, `${vector.name} != ${other}`).not.toBe(identities.get(other));
       }
       for (const other of vector.sameAs ?? []) {
+        expect(identities.has(other), `${vector.name} references missing ${other}`).toBe(true);
         expect(identity, `${vector.name} == ${other}`).toBe(identities.get(other));
       }
     }

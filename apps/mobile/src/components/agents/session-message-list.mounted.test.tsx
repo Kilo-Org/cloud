@@ -799,7 +799,7 @@ describe('SessionMessageList anchor reporting', () => {
 
   type AnchorProps = Parameters<typeof SessionMessageList<SessionTranscriptItem>>[0];
 
-  function mountAnchorList(overrides: Partial<AnchorProps>): void {
+  function mountAnchorList(overrides: Partial<AnchorProps>): TestRenderer.ReactTestRenderer {
     const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
     act(() => {
       ref.current = TestRenderer.create(
@@ -815,6 +815,7 @@ describe('SessionMessageList anchor reporting', () => {
       throw new Error('renderer was not created');
     }
     mounted.push(renderer);
+    return renderer;
   }
 
   function anchorViewabilityHandler() {
@@ -963,6 +964,42 @@ describe('SessionMessageList anchor reporting', () => {
     // `msg-2` would tell the host the user is looking at a row they scrolled
     // away from and put that stale position in the resume link.
     fireViewability([{ item: first, index: 0 }]);
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(onAnchorChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a pending report when a new resume link is adopted', () => {
+    vi.useFakeTimers();
+    const onAnchorChange = vi.fn<(messageId: string) => void>();
+    const first = resumeItem('msg-1');
+    const second = resumeItem('msg-2');
+    const renderer = mountAnchorList({
+      items: [first, second],
+      resumeAt: null,
+      onAnchorChange,
+    });
+
+    // An initial report establishes the coalescing window, then the viewport
+    // moves on and schedules a trailing report for `msg-2`.
+    fireViewability([{ item: first, index: 0 }]);
+    fireViewability([{ item: second, index: 1 }]);
+    expect(onAnchorChange).toHaveBeenCalledTimes(1);
+
+    // A resume link arrives for the already-mounted list while the stale
+    // report is still pending. It must be cancelled, not published after the
+    // host adopts the new anchor.
+    act(() => {
+      renderer.update(
+        createElement(SessionMessageList<SessionTranscriptItem>, {
+          ...anchorBaseProps,
+          items: [first, second],
+          resumeAt: 'msg-2',
+          onAnchorChange,
+        })
+      );
+    });
     act(() => {
       vi.advanceTimersByTime(1000);
     });

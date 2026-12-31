@@ -127,7 +127,7 @@ function FilePreview({
   const { document, revision } = selection;
   const path = document.name.split('/');
   const file = path.pop();
-  const markdownLinks: ViewerMarkdownLinks = Object.create(null);
+  const markdownLinks: ViewerMarkdownLinks = {};
   for (const [raw, target] of Object.entries(selection.links)) {
     const href =
       buildKFactoryViewerHref(

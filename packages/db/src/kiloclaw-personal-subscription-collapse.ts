@@ -230,28 +230,26 @@ function isProtectedPersonalSubscriptionRow(
 }
 
 function getHeadSelectionPriority(
-  row: Pick<
-    KiloClawSubscription,
-    'plan' | 'status' | 'stripe_subscription_id' | 'suspended_at' | 'trial_ends_at'
-  >,
+  row: Pick<KiloClawSubscription, 'plan'> & PersonalSubscriptionCollapseProtectionShape,
   now: Date
 ): number {
+  const protectedBonus = isProtectedPersonalSubscriptionRow(row, now) ? 5 : 0;
   if (row.stripe_subscription_id !== null) {
-    return 4;
+    return protectedBonus + 4;
   }
   if (row.plan === 'commit' && row.status === 'active') {
-    return 3;
+    return protectedBonus + 3;
   }
   if (row.plan === 'standard' && row.status === 'active') {
-    return 2;
+    return protectedBonus + 2;
   }
   if (
     (row.status === 'trialing' && row.suspended_at === null && row.trial_ends_at === null) ||
     (row.status !== 'active' && isAccessGrantingSubscription(row, now))
   ) {
-    return 1;
+    return protectedBonus + 1;
   }
-  return 0;
+  return protectedBonus;
 }
 
 function compareRowsByHeadSelectionPriority(
@@ -513,18 +511,25 @@ export async function collapseOrphanPersonalSubscriptionsOnDestroy(params: {
   const conflictingAliveRows = aliveCurrentRows.filter(row =>
     isProtectedPersonalSubscriptionRow(row.subscription, now)
   );
+  const aliveRowsAfterDestroy = aliveCurrentRows.filter(
+    row => row.instance?.id !== params.destroyedInstanceId
+  );
+  const destroyedInstanceHasProtectedCurrentRow = currentRows.some(
+    row =>
+      row.instance?.id === params.destroyedInstanceId &&
+      isProtectedPersonalSubscriptionRow(row.subscription, now)
+  );
 
-  if (conflictingAliveRows.length > 1) {
+  if (
+    conflictingAliveRows.length > 1 ||
+    (destroyedInstanceHasProtectedCurrentRow && aliveRowsAfterDestroy.length > 0)
+  ) {
     throw new PersonalSubscriptionDestroyConflictError({
       userId: params.userId,
       instanceId: params.destroyedInstanceId,
       aliveCount: aliveCurrentRows.length,
     });
   }
-
-  const aliveRowsAfterDestroy = aliveCurrentRows.filter(
-    row => row.instance?.id !== params.destroyedInstanceId
-  );
 
   if (aliveRowsAfterDestroy.length > 0) {
     return { updatedSubscriptionIds: [] };
@@ -634,13 +639,20 @@ export async function markInstanceDestroyedWithPersonalSubscriptionCollapse(para
   }
 
   if (instanceBefore.organizationId === null) {
+    const now = new Date();
     const aliveCurrentRows = getAliveCurrentRows(
       await listPersonalSubscriptionRows(params.executor, params.userId)
     );
     const conflictingAliveRows = aliveCurrentRows.filter(row =>
-      isProtectedPersonalSubscriptionRow(row.subscription, new Date())
+      isProtectedPersonalSubscriptionRow(row.subscription, now)
     );
-    if (conflictingAliveRows.length > 1) {
+    const targetInstanceHasProtectedRow = aliveCurrentRows.some(
+      row =>
+        row.instance?.id === params.instanceId &&
+        isProtectedPersonalSubscriptionRow(row.subscription, now)
+    );
+    const hasOtherAliveRow = aliveCurrentRows.some(row => row.instance?.id !== params.instanceId);
+    if (conflictingAliveRows.length > 1 || (targetInstanceHasProtectedRow && hasOtherAliveRow)) {
       throw new PersonalSubscriptionDestroyConflictError({
         userId: params.userId,
         instanceId: params.instanceId,

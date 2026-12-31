@@ -317,6 +317,8 @@ describe('login-screen language globe', () => {
     expect(className).toContain('border-border');
     expect(className).toContain('bg-secondary');
     expect(className).toContain('px-3');
+    expect(className).toContain('min-w-0');
+    expect(className).toContain('shrink');
     expect(className).toContain('flex-row');
     expect(className).toContain('items-center');
     expect(className).toContain('justify-center');

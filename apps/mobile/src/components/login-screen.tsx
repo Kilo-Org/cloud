@@ -191,7 +191,7 @@ export function LoginScreen() {
             accessibilityState={{ disabled: globeDisabled }}
             className={cn(
               TOUCH_TARGET_CLASS,
-              'flex-row items-center justify-center gap-1.5 rounded-full border border-border bg-secondary px-3 active:opacity-70 disabled:opacity-50'
+              'min-w-0 shrink flex-row items-center justify-center gap-1.5 rounded-full border border-border bg-secondary px-3 active:opacity-70 disabled:opacity-50'
             )}
           >
             <Globe size={16} color={colors.foreground} />

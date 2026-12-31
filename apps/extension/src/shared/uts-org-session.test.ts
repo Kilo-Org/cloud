@@ -986,6 +986,73 @@ describe('utsOrgAccessToken', () => {
     }
   });
 
+  it('keeps an in-flight token mint when the document visibility changes', async () => {
+    const visibility = new EventTarget();
+    vi.stubGlobal('document', visibility);
+    try {
+      const grant = syntheticId(1);
+      const org = syntheticId(41);
+      const expected = { grantId: grant, subject: accountId };
+      store.readOrgSession.mockResolvedValue(activeRecord(org, refreshTokenFor('V'), grant));
+      const releaseMint = Promise.withResolvers<MintedTokens>();
+      const mintStarted = Promise.withResolvers<void>();
+      authWire.mintTokens.mockImplementation(async () => {
+        harness.mintSawLock.push(harness.locks.has(storeLock));
+        mintStarted.resolve();
+        return releaseMint.promise;
+      });
+
+      const pending = utsOrgAccessToken(
+        production,
+        accountId,
+        org,
+        scopeA,
+        expected,
+        new AbortController().signal
+      );
+      await mintStarted.promise;
+      visibility.dispatchEvent(new Event('visibilitychange'));
+      releaseMint.resolve(mintedResult(grant, [scopeA], 'visible'));
+
+      await expect(pending).resolves.toBe('visible-0');
+      expect(harness.mintSawLock).toStrictEqual([false]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps an in-flight session check when the document visibility changes', async () => {
+    const visibility = new EventTarget();
+    vi.stubGlobal('document', visibility);
+    try {
+      const grant = syntheticId(1);
+      const org = syntheticId(42);
+      store.readOrgSession.mockResolvedValue(activeRecord(org, refreshTokenFor('W'), grant));
+      const releaseMint = Promise.withResolvers<MintedTokens>();
+      const mintStarted = Promise.withResolvers<void>();
+      authWire.mintTokens.mockImplementation(async () => {
+        mintStarted.resolve();
+        return releaseMint.promise;
+      });
+
+      const pending = checkUtsOrgSession(production, accountId, org, new AbortController().signal);
+      await mintStarted.promise;
+      visibility.dispatchEvent(new Event('visibilitychange'));
+      releaseMint.resolve(mintedResult(grant, EXTENSION_ORG_AGENT_SCOPES, 'checked'));
+
+      const status = await pending;
+      expect(status).toMatchObject({
+        grantId: grant,
+        kind: 'signedIn',
+        organizationId: org,
+        subject: accountId,
+      });
+      expect(status.kind === 'signedIn' && Number.isFinite(status.recheckAt)).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('drops cached tokens and verified grants on a cross-document change notification', async () => {
     const grant = syntheticId(26);
     const org = syntheticId(27);

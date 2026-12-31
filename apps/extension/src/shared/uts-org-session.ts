@@ -168,24 +168,15 @@ function invalidateOrgCache(org: string): void {
   pruneOrgEpoch(org);
 }
 
-function invalidateAllOrgCaches(): void {
-  const orgs = new Set<string>([
-    ...orgCacheEpochs.keys(),
-    ...orgMintsInFlight.keys(),
-    ...verifiedOrgGrants.keys(),
-  ]);
-  for (const key of orgTokens.keys()) {
-    const index = key.lastIndexOf('\n');
-    if (index > 0) {
-      orgs.add(key.slice(0, index));
-    }
-  }
-  for (const entry of activeOrgScopeMints) {
-    orgs.add(entry.org);
-  }
-  for (const org of orgs) {
-    invalidateOrgCache(org);
-  }
+/*
+ * Document visibility is only a freshness hint: hiding or showing a document does not change the
+ * stored grant. Drop cached tokens and verifications so the next read revalidates, but leave
+ * epochs untouched so an in-flight mint or check whose commit still matches the live grant can
+ * finish instead of rejecting as expired.
+ */
+function clearOrgCaches(): void {
+  orgTokens.clear();
+  verifiedOrgGrants.clear();
 }
 
 function rememberVerifiedOrgGrant(
@@ -285,7 +276,7 @@ function subscribeOrgSessionChanges(environment: UtsTarget['environment']): void
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- a service worker has no document to observe visibility.
   if (typeof document !== 'undefined' && !orgVisibilityDocuments.has(document)) {
     orgVisibilityDocuments.add(document);
-    document.addEventListener('visibilitychange', invalidateAllOrgCaches);
+    document.addEventListener('visibilitychange', clearOrgCaches);
   }
 }
 

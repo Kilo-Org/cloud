@@ -96,8 +96,8 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
 }));
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: (options: Record<string, unknown>) => {
-    if (options.__query === 'summaryStatus') {
+  useQueries: ({ queries }: { queries: Record<string, unknown>[] }) =>
+    queries.map(options => {
       state.statusOptions = options as unknown as typeof state.statusOptions;
       return {
         data: state.statusData ?? options.initialData,
@@ -107,7 +107,8 @@ vi.mock('@tanstack/react-query', () => ({
         isFetching: state.statusFetching,
         refetch: vi.fn(),
       };
-    }
+    }),
+  useQuery: (options: Record<string, unknown>) => {
     state.options = options as unknown as typeof state.options;
     return {
       data: state.report,
@@ -119,7 +120,16 @@ vi.mock('@tanstack/react-query', () => ({
       dataUpdatedAt: state.dataUpdatedAt,
     };
   },
-  useQueryClient: () => ({ removeQueries: state.removeQueries }),
+  useQueryClient: () => ({
+    removeQueries: state.removeQueries,
+    getQueryState: (queryKey: unknown) =>
+      Array.isArray(queryKey) &&
+      Array.isArray(queryKey[0]) &&
+      queryKey[0][0] === 'agentBriefing' &&
+      queryKey[0][1] === 'summaryStatus'
+        ? { error: state.statusError }
+        : undefined,
+  }),
 }));
 vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: announce }));
 // The failed read mark used to raise a bare `sonner-native` toast; spy on it so
@@ -137,7 +147,10 @@ vi.mock('@/lib/trpc', () => ({
     agentBriefing: {
       get: { queryKey: openReport.queryKey },
       summaryStatus: {
-        queryOptions: () => ({ __query: 'summaryStatus' }),
+        queryOptions: (_input: unknown, options: Record<string, unknown>) => ({
+          __query: 'summaryStatus',
+          ...options,
+        }),
         queryKey: ({ reportId }: { reportId: string }) => [
           ['agentBriefing', 'summaryStatus'],
           { input: { reportId }, type: 'query' },

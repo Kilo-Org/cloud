@@ -1,8 +1,8 @@
 import { briefingHasActivity } from '@kilocode/app-shared/agent-briefing';
 import { FlashList } from '@shopify/flash-list';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -12,11 +12,6 @@ import { BriefingSourceRow } from './briefing-source-row';
 import { BriefingSummary } from './briefing-summary';
 import { BriefingPeriodLabel } from './briefing-period-label';
 import { useBriefingLocale } from './briefing-locale';
-import {
-  EMPTY_SUMMARY_POLL_STATE,
-  type SummaryPollState,
-  SummaryStatusPoller,
-} from './briefing-summary-status-poller';
 import { useBriefingCompletionRefetch } from './use-briefing-completion-refetch';
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
@@ -108,38 +103,48 @@ export function BriefingDetailScreen() {
       : undefined;
   const summaryPolling =
     loadedReport?.summary.status === 'pending' || loadedReport?.summary.status === 'running';
-  const summaryGeneration =
-    loadedReport && summaryPolling ? `${reportId}:${reportDataUpdatedAt}` : '';
-  const [summaryPollState, setSummaryPollState] = useState<SummaryPollState>({
-    ...EMPTY_SUMMARY_POLL_STATE,
-    generation: summaryGeneration,
+  const summaryStatusError = queryClient.getQueryState(
+    trpc.agentBriefing.summaryStatus.queryKey({ reportId })
+  )?.error;
+  // Create the observer only while the loaded report is still generating so it
+  // can seed from the report it just loaded, and never create a cache entry for
+  // missing, terminal, or not-yet-loaded reports.
+  const summaryQueryReports = loadedReport && summaryPolling ? [loadedReport] : [];
+  const summaryQueries = useQueries({
+    queries: summaryQueryReports.map(report =>
+      trpc.agentBriefing.summaryStatus.queryOptions(
+        { reportId },
+        {
+          enabled:
+            access.enabled &&
+            Boolean(reportId) &&
+            !gone &&
+            !briefingAccessDenied(summaryStatusError) &&
+            !isMissingQueryProcedureError(summaryStatusError) &&
+            !briefingReportMissing(summaryStatusError),
+          initialData: { status: report.summary.status },
+          initialDataUpdatedAt: reportDataUpdatedAt,
+          staleTime: 15_000,
+          refetchInterval: current => {
+            const error = current.state.error;
+            if (briefingAccessDenied(error) || briefingReportMissing(error)) {
+              return false;
+            }
+            const status = current.state.data?.status;
+            return status === 'pending' || status === 'running' ? 15_000 : false;
+          },
+          refetchIntervalInBackground: false,
+          retry: (failureCount, error) =>
+            !briefingReportMissing(error) && !briefingAccessDenied(error) && failureCount < 3,
+        }
+      )
+    ),
   });
-  const handleSummaryPollState = useCallback((next: SummaryPollState) => {
-    setSummaryPollState(previous =>
-      previous.generation === next.generation &&
-      previous.status === next.status &&
-      previous.isFetching === next.isFetching &&
-      previous.error === next.error
-        ? previous
-        : next
-    );
-  }, []);
-  const pollState =
-    summaryPollState.generation === summaryGeneration
-      ? summaryPollState
-      : { ...EMPTY_SUMMARY_POLL_STATE, generation: summaryGeneration };
-  const statusError = pollState.error;
+  const summaryQuery = summaryQueries.at(0);
+  const statusError = summaryQuery?.error;
   const statusAccessDenied = briefingAccessDenied(statusError);
   const summaryStatusUnsupported = isMissingQueryProcedureError(statusError);
   summaryStatusUnsupportedRef.current = summaryStatusUnsupported;
-  const summaryPollEnabled =
-    access.enabled &&
-    Boolean(reportId) &&
-    !gone &&
-    summaryPolling &&
-    !statusAccessDenied &&
-    !summaryStatusUnsupported &&
-    !briefingReportMissing(statusError);
   const invalidationError =
     statusAccessDenied && !briefingAccessDenied(query.error) ? statusError : query.error;
   useBriefingInvalidation(invalidationError);
@@ -161,7 +166,7 @@ export function BriefingDetailScreen() {
     });
   }, [gone, queryClient, reportId, reportMissing, trpc]);
   const report = !missing && loadedReport && !statusAccessDenied ? loadedReport : undefined;
-  const summaryStatus = pollState.status;
+  const summaryStatus = summaryQuery?.data.status;
   const summaryStatusTerminal =
     summaryStatus === 'ready' ||
     summaryStatus === 'failed' ||
@@ -172,7 +177,7 @@ export function BriefingDetailScreen() {
     reportDataUpdatedAt,
     active: report !== undefined && summaryPolling && summaryStatusTerminal,
     offline,
-    isFetching: pollState.isFetching,
+    isFetching: summaryQuery?.isFetching ?? false,
     reportFetching,
     refetchReport,
   });
@@ -188,16 +193,6 @@ export function BriefingDetailScreen() {
 
   return (
     <View className="flex-1 bg-background">
-      {summaryGeneration !== '' && loadedReport && summaryPolling ? (
-        <SummaryStatusPoller
-          reportId={reportId}
-          generation={summaryGeneration}
-          initialStatus={loadedReport.summary.status}
-          initialUpdatedAt={reportDataUpdatedAt}
-          enabled={summaryPollEnabled}
-          onState={handleSummaryPollState}
-        />
-      ) : null}
       <ScreenHeader
         title={t('agentBriefing.title')}
         showBackButton

@@ -49,6 +49,7 @@ const TIMEOUT_GRACE_MS = 5000;
 const FORCE_SETTLE_MS = 250;
 const EXIT_CLOSE_GRACE_MS = 250;
 const SIGNAL_GRACE_MS = 250;
+const SIGNAL_EXIT_CODES = { SIGTERM: 143, SIGINT: 130, SIGHUP: 129 };
 let externalTerminationSignal = null;
 const AFFECTED_STRING_FIELDS = [
   'reasons',
@@ -1570,6 +1571,10 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
       clearTimeout(killTimer);
       clearTimeout(forceTimer);
       clearTimeout(exitTimer);
+      if (signalEscalationTimer !== null) {
+        clearTimeout(signalEscalationTimer);
+        signalEscalationTimer = null;
+      }
       cleanupSignals();
       resolvePromise(outcome);
     };
@@ -1723,11 +1728,7 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
         settleExit();
       }, EXIT_CLOSE_GRACE_MS);
     };
-    const signalHandlers = [
-      ['SIGTERM', 143],
-      ['SIGINT', 130],
-      ['SIGHUP', 129],
-    ].map(([signal, exitCode]) => {
+    const signalHandlers = Object.entries(SIGNAL_EXIT_CODES).map(([signal, exitCode]) => {
       const handler = () => {
         externalTerminationSignal = signal;
         if (!signaled) {
@@ -2025,7 +2026,12 @@ if (isMainModule(import.meta.url, process.argv[1])) {
     const serialized = serializeResult(result);
     if (resultOut) writeFileSync(resultOut, serialized);
     else process.stdout.write(serialized);
-    process.exitCode = result.status === 'success' ? 0 : 1;
+    process.exitCode =
+      externalTerminationSignal === null
+        ? result.status === 'success'
+          ? 0
+          : 1
+        : (SIGNAL_EXIT_CODES[externalTerminationSignal] ?? 1);
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exit(1);

@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { Writable } from 'node:stream';
 import test, { after, before } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { buildNativePlan } from './kwf-plan.mjs';
 import { isLiveProcess } from './process-liveness.mjs';
@@ -1242,6 +1242,70 @@ test('SIGTERM cancels a one-step task and repeated signals still clean the group
     if (escalate.child.exitCode === null) escalate.child.kill('SIGKILL');
     if (escalatePid !== null) killPid(escalatePid);
   }
+});
+
+test('SIGTERM cleanup does not leave a delayed process exit timer', () => {
+  const workDir = join(rootDir, 'signal-timer');
+  mkdirSync(workDir, { recursive: true });
+  writeFileSync(
+    join(workDir, 'package.json'),
+    `${JSON.stringify(
+      {
+        name: 'signal-timer',
+        private: true,
+        scripts: { 'format:check': 'node run.js' },
+      },
+      null,
+      2
+    )}\n`
+  );
+  writeFileSync(
+    join(workDir, 'run.js'),
+    [
+      "const { writeFileSync } = require('node:fs');",
+      "writeFileSync('ready', '');",
+      "process.on('SIGTERM', () => process.exit(0));",
+      'setInterval(() => {}, 1000);',
+      '',
+    ].join('\n')
+  );
+  const driver = join(workDir, 'driver.mjs');
+  writeFileSync(
+    driver,
+    [
+      "import { existsSync, writeFileSync } from 'node:fs';",
+      "import { join } from 'node:path';",
+      "import { setTimeout as sleep } from 'node:timers/promises';",
+      `import { executeTask } from ${JSON.stringify(pathToFileURL(taskScript).href)};`,
+      'const cwd = process.argv[2];',
+      'const pending = executeTask(',
+      '  {',
+      '    version: 1,',
+      "    taskKey: 'ci/dedicated/format-check',",
+      "    suite: 'ci',",
+      "    profile: 'normal',",
+      "    input: { kind: 'format-check' },",
+      '  },',
+      '  { cwd, stream: false }',
+      ');',
+      'const started = Date.now();',
+      "while (!existsSync(join(cwd, 'ready'))) {",
+      "  if (Date.now() - started > 4000) throw new Error('fixture did not become ready');",
+      '  await sleep(10);',
+      '}',
+      "process.kill(process.pid, 'SIGTERM');",
+      'const result = await pending;',
+      'await sleep(400);',
+      "writeFileSync(join(cwd, 'survived'), result.summary);",
+      '',
+    ].join('\n')
+  );
+  const run = spawnSync(process.execPath, [driver, workDir], {
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(readFileSync(join(workDir, 'survived'), 'utf8'), /terminated by SIGTERM/);
 });
 
 test('kwf-task CLI bounds annotations and output for a failing task', () => {

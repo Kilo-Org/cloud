@@ -1,3 +1,4 @@
+import { GUARDRAILS_UNAVAILABLE_MESSAGE } from '@kilocode/app-shared/organizations';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { createCallerForRouter } from '@/routers/router-test-caller';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -173,7 +174,7 @@ describe('organization guardrails router', () => {
       const caller = await createCallerForRouter(testRouter, owner.id);
       await expect(
         caller.organizations.mcpGuardrails.list({ organizationId: plainOrganizationId })
-      ).rejects.toThrow('AI Guardrails is not available for this organization.');
+      ).rejects.toThrow(GUARDRAILS_UNAVAILABLE_MESSAGE);
       await expect(
         caller.organizations.mcpGuardrails.add({
           organizationId: plainOrganizationId,
@@ -181,7 +182,7 @@ describe('organization guardrails router', () => {
           source: 'custom',
           target: { kind: 'remote', url: 'https://mcp.example.com/mcp' },
         })
-      ).rejects.toThrow('AI Guardrails is not available for this organization.');
+      ).rejects.toThrow(GUARDRAILS_UNAVAILABLE_MESSAGE);
       await expect(
         caller.organizations.mcpGuardrails.addMany({
           organizationId: plainOrganizationId,
@@ -193,7 +194,7 @@ describe('organization guardrails router', () => {
             },
           ],
         })
-      ).rejects.toThrow('AI Guardrails is not available for this organization.');
+      ).rejects.toThrow(GUARDRAILS_UNAVAILABLE_MESSAGE);
     });
   });
 

@@ -1,3 +1,4 @@
+import { GUARDRAILS_UNAVAILABLE_MESSAGE } from '@kilocode/app-shared/organizations';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { createCallerForRouter, createSessionCallerForRouter } from '@/routers/router-test-caller';
 import { organizationAdminRouter } from './organization-admin-router';
@@ -625,10 +626,10 @@ describe('organization guardrails router', () => {
 
     await expect(
       caller.organizations.guardrails.get({ organizationId: ungranted.id })
-    ).rejects.toThrow('AI Guardrails is not available for this organization.');
+    ).rejects.toThrow(GUARDRAILS_UNAVAILABLE_MESSAGE);
     await expect(
       caller.organizations.guardrails.update({ organizationId: ungranted.id, ...savedConfig() })
-    ).rejects.toThrow('AI Guardrails is not available for this organization.');
+    ).rejects.toThrow(GUARDRAILS_UNAVAILABLE_MESSAGE);
   });
 
   it('lets only Kilo admins turn kilo_encrypt on and off, with an admin audit entry', async () => {

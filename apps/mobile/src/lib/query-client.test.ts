@@ -1,4 +1,5 @@
 /* oxlint-disable max-lines -- one query-client suite; the cache-behavior and app-error-reporting cases share the client scaffold */
+import { GUARDRAILS_UNAVAILABLE_MESSAGE } from '@kilocode/app-shared/organizations';
 import { CancelledError, type QueryClient, QueryObserver } from '@tanstack/react-query';
 
 import {
@@ -529,16 +530,13 @@ describe('organizations.list refresh on permission loss', () => {
       ['organizations', 'guardrails', 'get'],
       { type: 'query', input: { organizationId: 'org-1' } },
     ];
-    const error = Object.assign(
-      new Error('AI Guardrails is not available for this organization.'),
-      {
-        data: {
-          code: 'FORBIDDEN',
-          httpStatus: 403,
-          path: 'organizations.guardrails.get',
-        },
-      }
-    );
+    const error = Object.assign(new Error(GUARDRAILS_UNAVAILABLE_MESSAGE), {
+      data: {
+        code: 'FORBIDDEN',
+        httpStatus: 403,
+        path: 'organizations.guardrails.get',
+      },
+    });
 
     await expect(
       queryClient.query({

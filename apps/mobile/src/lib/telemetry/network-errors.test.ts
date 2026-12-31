@@ -1,6 +1,7 @@
 /* oxlint-disable max-lines -- one network-error suite; splitting the fetch and unit cases would duplicate the fake-sink scaffold */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { GUARDRAILS_UNAVAILABLE_MESSAGE } from '@kilocode/app-shared/organizations';
 import { SECURITY_SYNC_PRECONDITION_CODES } from '@kilocode/app-shared/security-agent';
 import {
   setBreadcrumbSink,
@@ -1375,7 +1376,7 @@ describe('createNetworkErrorFetch status policy', () => {
 
     await respond(
       `https://example.com/api/trpc/${procedure}`,
-      Response.json(responseBody('AI Guardrails is not available for this organization.'), {
+      Response.json(responseBody(GUARDRAILS_UNAVAILABLE_MESSAGE), {
         status: 403,
       })
     );

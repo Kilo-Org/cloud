@@ -14,6 +14,7 @@ import { act } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { OrganizationGuardrailsScreen } from '@/components/organization/guardrails-screen';
+import { GUARDRAILS_UNAVAILABLE_MESSAGE } from '@kilocode/app-shared/organizations';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 
@@ -166,7 +167,7 @@ function collectText(node: unknown): string[] {
   return [];
 }
 
-function forbiddenError(message = 'AI Guardrails is not available for this organization.'): Error {
+function forbiddenError(message = GUARDRAILS_UNAVAILABLE_MESSAGE): Error {
   return Object.assign(new Error(message), { data: { code: 'FORBIDDEN', message } });
 }
 

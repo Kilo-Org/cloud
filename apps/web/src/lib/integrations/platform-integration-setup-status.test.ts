@@ -141,6 +141,46 @@ describe('summarizePlatformIntegrationsForSetupStatus', () => {
     ).toEqual([]);
   });
 
+  it('marks a non-GitHub row installed only when its status is active and it is not suspended', () => {
+    const linearRow = (
+      overrides: Partial<PlatformIntegrationSetupStatusSource> = {}
+    ): PlatformIntegrationSetupStatusSource => ({
+      platform: 'linear',
+      integration_status: 'active',
+      platform_account_login: 'synthetic-workspace',
+      suspended_at: null,
+      ...overrides,
+    });
+
+    expect(summarizePlatformIntegrationsForSetupStatus([linearRow()])).toEqual([
+      {
+        platform: 'linear',
+        installed: true,
+        installation: { workspaceName: 'synthetic-workspace' },
+      },
+    ]);
+    expect(
+      summarizePlatformIntegrationsForSetupStatus([
+        linearRow({ suspended_at: '2026-09-04T00:00:00.000Z' }),
+      ])
+    ).toEqual([
+      {
+        platform: 'linear',
+        installed: false,
+        installation: { workspaceName: 'synthetic-workspace' },
+      },
+    ]);
+    expect(
+      summarizePlatformIntegrationsForSetupStatus([linearRow({ integration_status: 'suspended' })])
+    ).toEqual([
+      {
+        platform: 'linear',
+        installed: false,
+        installation: { workspaceName: 'synthetic-workspace' },
+      },
+    ]);
+  });
+
   it('prefers a healthy workflow row over an unavailable sibling', () => {
     expect(
       summarizePlatformIntegrationsForSetupStatus(

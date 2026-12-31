@@ -97,6 +97,11 @@ test('emits wildcard CORS headers on public gateway routes and excludes internal
     );
     assert.match(headers['access-control-expose-headers'] ?? '', /WWW-Authenticate/, pathname);
     assert.match(headers['access-control-expose-headers'] ?? '', /x-kilo-resolved-model/, pathname);
+    assert.match(
+      headers['access-control-expose-headers'] ?? '',
+      /x-kilo-credits-fallback/,
+      pathname
+    );
     assert.match(headers['access-control-expose-headers'] ?? '', /retry-after-ms/, pathname);
     assert.match(headers['access-control-expose-headers'] ?? '', /request-id/, pathname);
     assert.equal(headers['access-control-allow-credentials'], undefined, pathname);

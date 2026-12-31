@@ -9,6 +9,7 @@ import {
   isOssTier,
   normalizeOssCreditsForTier,
   ossTierAllowsCredits,
+  parseOssSponsorshipListFilters,
   serializeOssSponsorshipListFilters,
 } from './constants';
 
@@ -96,5 +97,71 @@ describe('OSS sponsorship list filters', () => {
       unexpected: 'ignored',
     } as Parameters<typeof serializeOssSponsorshipListFilters>[0];
     expect(serializeOssSponsorshipListFilters(extra).toString()).toBe('search=acme');
+  });
+
+  it('parses serialized filters and applies defaults', () => {
+    expect(parseOssSponsorshipListFilters(new URLSearchParams())).toEqual({
+      ok: true,
+      filters: { sortField: 'createdAt', sortDirection: 'desc' },
+    });
+    const serialized = serializeOssSponsorshipListFilters({
+      search: 'acme',
+      tier: 2,
+      hasKiloAccount: 'yes',
+      hasGitHubIntegration: 'no',
+      hasCodeReviewsEnabled: 'yes',
+      isOnboardingComplete: 'no',
+      sortField: 'organizationName',
+      sortDirection: 'asc',
+    });
+    expect(parseOssSponsorshipListFilters(serialized)).toEqual({
+      ok: true,
+      filters: {
+        search: 'acme',
+        tier: 2,
+        hasKiloAccount: 'yes',
+        hasGitHubIntegration: 'no',
+        hasCodeReviewsEnabled: 'yes',
+        isOnboardingComplete: 'no',
+        sortField: 'organizationName',
+        sortDirection: 'asc',
+      },
+    });
+  });
+
+  it('treats empty values as absent and trims search', () => {
+    const params = new URLSearchParams({
+      search: '  acme  ',
+      tier: '',
+      hasKiloAccount: '',
+      sortField: '',
+      sortDirection: '',
+      unexpected: 'ignored',
+    });
+    expect(parseOssSponsorshipListFilters(params)).toEqual({
+      ok: true,
+      filters: { search: 'acme', sortField: 'createdAt', sortDirection: 'desc' },
+    });
+    expect(parseOssSponsorshipListFilters(new URLSearchParams({ search: '   ' }))).toEqual({
+      ok: true,
+      filters: { sortField: 'createdAt', sortDirection: 'desc' },
+    });
+  });
+
+  it('rejects invalid filter values', () => {
+    const invalid: Record<string, string>[] = [
+      { tier: '9' },
+      { sortField: 'unknown' },
+      { sortDirection: 'sideways' },
+      { hasKiloAccount: 'maybe' },
+      { hasGitHubIntegration: 'maybe' },
+      { hasCodeReviewsEnabled: 'maybe' },
+      { isOnboardingComplete: 'maybe' },
+    ];
+    for (const params of invalid) {
+      const result = parseOssSponsorshipListFilters(new URLSearchParams(params));
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error.length).toBeGreaterThan(0);
+    }
   });
 });

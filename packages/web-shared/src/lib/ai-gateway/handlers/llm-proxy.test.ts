@@ -72,7 +72,10 @@ import {
 import { getVercelModelIdOverrides } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { emitApiMetricsForResponse } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
 import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
-import { RESOLVED_MODEL_HEADER } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
+import {
+  KILO_CREDITS_FALLBACK_HEADER,
+  RESOLVED_MODEL_HEADER,
+} from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
 import { accountForMicrodollarUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
 import {
   ReasoningDetailsTransform,
@@ -14269,10 +14272,108 @@ describe('BYOK failover', () => {
       const response = await handleLlmProxyRequest(makeRequest(makeBody()));
 
       expect(response.status).toBe(502);
+      expect(response.headers.get(KILO_CREDITS_FALLBACK_HEADER)).toBeNull();
       expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
         user_byok: false,
         status_code: 502,
       });
+    });
+
+    it.each([false, true])(
+      'marks an upstream failover to Kilo credits (stream: %s)',
+      async stream => {
+        setOwner({ userSetting: true });
+        mockedGetProvider.mockResolvedValue({
+          kind: 'provider',
+          routes: [
+            async () => byokRoute('openai', byokProvider('primary-byok-key')),
+            async () => kiloFallbackRoute(),
+          ],
+        });
+        mockedUpstreamRequest
+          .mockReset()
+          .mockResolvedValueOnce(upstreamWithStatus(429))
+          .mockResolvedValueOnce({
+            type: 'success',
+            response: stream
+              ? new Response('data: {}\n\n', {
+                  headers: { 'content-type': 'text/event-stream' },
+                })
+              : upstreamWithStatus(200).response,
+          });
+
+        const response = await handleLlmProxyRequest(
+          makeRequest({ ...makeBody(), ...(stream ? { stream: true } : {}) })
+        );
+
+        expect(response.status).toBe(200);
+        expect(response.headers.get(KILO_CREDITS_FALLBACK_HEADER)).toBe('true');
+      }
+    );
+
+    it.each([false, true])(
+      'marks a selection-time fallback to Kilo credits (stream: %s)',
+      async stream => {
+        setOwner({ userSetting: true });
+        mockedGetProvider.mockResolvedValue({
+          kind: 'provider',
+          routes: [async () => kiloFallbackRoute()],
+        });
+        mockedUpstreamRequest.mockReset().mockResolvedValueOnce({
+          type: 'success',
+          response: stream
+            ? new Response('data: {}\n\n', {
+                headers: { 'content-type': 'text/event-stream' },
+              })
+            : upstreamWithStatus(200).response,
+        });
+
+        const response = await handleLlmProxyRequest(
+          makeRequest({ ...makeBody(), ...(stream ? { stream: true } : {}) })
+        );
+
+        expect(response.status).toBe(200);
+        expect(response.headers.get(KILO_CREDITS_FALLBACK_HEADER)).toBe('true');
+      }
+    );
+
+    it('omits the Kilo-credits fallback header when a customer credential serves', async () => {
+      setOwner({ userSetting: true });
+      mockedGetProvider.mockResolvedValue({
+        kind: 'provider',
+        routes: [async () => byokRoute('openai', byokProvider('primary-byok-key'))],
+      });
+      mockedUpstreamRequest.mockReset().mockResolvedValueOnce(upstreamWithStatus(200));
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get(KILO_CREDITS_FALLBACK_HEADER)).toBeNull();
+    });
+
+    it.each([
+      ['a normal Kilo-paid route', false],
+      ['a free model route', true],
+    ])('omits the Kilo-credits fallback header on %s', async (_label, isFree) => {
+      setOwner({ userSetting: true });
+      mockedGetProvider.mockResolvedValue({
+        kind: 'provider',
+        routes: [
+          async () => ({
+            provider: byokProvider('kilo-key'),
+            userByok: null,
+            isFree,
+            bypassAccessCheck: false,
+            ...(isFree ? { kiloCreditsFallback: true as const } : {}),
+          }),
+        ],
+      });
+      mockedUpstreamRequest.mockReset().mockResolvedValueOnce(upstreamWithStatus(200));
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get(KILO_CREDITS_FALLBACK_HEADER)).toBeNull();
     });
 
     describe('when routing refuses a BYOK route that cannot serve', () => {

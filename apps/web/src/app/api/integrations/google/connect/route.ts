@@ -19,18 +19,14 @@ import {
   isSafeGoogleOAuthReturnTo,
 } from '@/lib/integrations/google/oauth-state';
 import { DEFAULT_GOOGLE_CAPABILITIES } from '@/lib/integrations/google/capabilities';
+import {
+  buildGoogleOAuthSettingsPath,
+  GOOGLE_OAUTH_ERROR_CODE,
+} from '@/lib/integrations/google/oauth-outcomes';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import type { Owner } from '@/lib/integrations/core/types';
 
 const OrganizationIdSchema = z.string().uuid();
-
-function buildConnectErrorPath(organizationId: string | undefined, errorCode: string): string {
-  if (organizationId) {
-    return `/organizations/${organizationId}/claw/settings?error=${encodeURIComponent(errorCode)}`;
-  }
-
-  return `/claw/settings?error=${encodeURIComponent(errorCode)}`;
-}
 
 /**
  * Google OAuth Connect
@@ -61,7 +57,16 @@ export async function GET(request: NextRequest) {
     if (organizationIdParam) {
       const parsedOrgId = OrganizationIdSchema.safeParse(organizationIdParam);
       if (!parsedOrgId.success) {
-        return NextResponse.redirect(new URL('/claw/settings?error=invalid_organization', APP_URL));
+        return NextResponse.redirect(
+          new URL(
+            buildGoogleOAuthSettingsPath(
+              undefined,
+              'error',
+              GOOGLE_OAUTH_ERROR_CODE.INVALID_ORGANIZATION
+            ),
+            APP_URL
+          )
+        );
       }
       organizationId = parsedOrgId.data;
       await ensureMemberOrganizationAccess(user, organizationId);
@@ -72,7 +77,11 @@ export async function GET(request: NextRequest) {
         );
       } catch (error) {
         if (error instanceof OrganizationSsoRequiredError) {
-          const redirectPath = buildConnectErrorPath(organizationId, 'unauthorized');
+          const redirectPath = buildGoogleOAuthSettingsPath(
+            organizationId,
+            'error',
+            GOOGLE_OAUTH_ERROR_CODE.UNAUTHORIZED
+          );
           return NextResponse.redirect(new URL(redirectPath, APP_URL));
         }
         throw error;
@@ -101,7 +110,11 @@ export async function GET(request: NextRequest) {
         },
       });
 
-      const redirectPath = buildConnectErrorPath(organizationId, 'missing_instance');
+      const redirectPath = buildGoogleOAuthSettingsPath(
+        organizationId,
+        'error',
+        GOOGLE_OAUTH_ERROR_CODE.MISSING_INSTANCE
+      );
       return NextResponse.redirect(new URL(redirectPath, APP_URL));
     }
 
@@ -134,7 +147,11 @@ export async function GET(request: NextRequest) {
       },
     });
 
-    const redirectPath = buildConnectErrorPath(organizationId, 'oauth_init_failed');
+    const redirectPath = buildGoogleOAuthSettingsPath(
+      organizationId,
+      'error',
+      GOOGLE_OAUTH_ERROR_CODE.OAUTH_INIT_FAILED
+    );
     return NextResponse.redirect(new URL(redirectPath, APP_URL));
   }
 }

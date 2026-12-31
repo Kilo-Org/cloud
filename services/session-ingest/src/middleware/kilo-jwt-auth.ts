@@ -67,7 +67,9 @@ import {
 import { webRouteCredentialMetadata } from '../web-route-auth';
 import type { RuntimeIngestSession } from '../runtime-ingest';
 import {
+  ACTIVE_SESSIONS_PATH,
   CLI_WEBSOCKET_PATH,
+  INSTANCES_ACTIVE_PATH,
   RELAY_TICKET_MINT_PATHS,
   SESSION_RENAME_NOTIFY_PATH,
   WEB_WEBSOCKET_PATH,
@@ -883,8 +885,8 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     if (
       (c.req.method === 'POST' && RELAY_TICKET_MINT_PATHS.includes(c.req.path)) ||
       ((c.req.method === 'GET' || c.req.method === 'HEAD') &&
-        (c.req.path === '/api/sessions/active' ||
-          c.req.path === '/api/instances/active' ||
+        (c.req.path === ACTIVE_SESSIONS_PATH ||
+          c.req.path === INSTANCES_ACTIVE_PATH ||
           c.req.path === CLI_WEBSOCKET_PATH)) ||
       (c.req.method === 'DELETE' && /^\/api\/session\/[^/]+\/managed-personal$/.test(c.req.path))
     ) {

@@ -46,6 +46,7 @@ import {
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   filterOrganizationIdsBySso,
+  ssoProofFromContext,
   type OrganizationSsoProofContext,
 } from '@/lib/organizations/organization-sso-admission';
 
@@ -190,13 +191,9 @@ async function filterOrganizationsBySsoPolicy(
 ): Promise<{ id: string; name: string }[]> {
   if (organizations.length === 0) return organizations;
 
-  // Mirrors assertOrganizationSso / assertOrganizationsSso: an interactive UTS bearer
-  // proves SSO through its own provenance; a browser session through its browser
-  // provenance; credentials with neither carry no SSO proof and are not filtered here.
-  const hasSsoProof =
-    (ctx.userBearerFamily === 'uts' && ctx.utsInteractiveSso !== undefined) ||
-    ctx.browserSso !== undefined;
-  if (!hasSsoProof) return organizations;
+  // Credentials without verified SSO proof are not filtered here. Proof derivation is
+  // shared with assertOrganizationSso so the two cannot disagree.
+  if (ssoProofFromContext(ctx).kind === 'none') return organizations;
 
   const admitted = new Set(
     await filterOrganizationIdsBySso(

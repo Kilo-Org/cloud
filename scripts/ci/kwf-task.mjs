@@ -3,7 +3,7 @@
 // an allowlisted task kind and validated scalar fields; every command is built
 // here as an explicit argv array and spawned with shell: false.
 import { spawn } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { relative, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -13,7 +13,12 @@ import { isMainModule } from '../validate.mjs';
 import { WIRING_SHARD_COUNT } from '../ci-wiring-suites.mjs';
 import { CAN_TARGETED_TEST_PATTERNS, isValidCloudAgentRows } from './cloud-agent-plan.mjs';
 import { DB_SUITES } from './full-inventory.mjs';
-import { MAX_BINS, MAX_MEMBERS_PER_BIN, commandFor } from './pack-selected-tests.mjs';
+import {
+  MAX_BINS,
+  MAX_MEMBERS_PER_BIN,
+  commandFor,
+  installFiltersFor,
+} from './pack-selected-tests.mjs';
 
 export const MAX_RESULT_BYTES = 64 * 1024;
 export const MAX_ANNOTATIONS = 50;
@@ -57,6 +62,222 @@ const KIND_REASONS = Object.freeze({
 
 const TYPE_CHECK_GROUPS = new Set(['web', 'storybook', 'trpc', ...PACKAGE_TYPECHECK_GROUPS]);
 const LINT_GROUP_SET = new Set(LINT_GROUPS);
+const NO_INSTALL_KINDS = new Set([
+  'repo-guards',
+  'browser-acl',
+  'vercel-firewall-rules',
+  'extension-e2e-shard',
+]);
+const SEED_MANIFEST_ENV = 'KWF_SEED_MANIFEST_PATH';
+const SEED_STORE_ENV = 'KWF_SEED_STORE_DIR';
+const DEFAULT_SEED_MANIFEST_PATH = '/run/kwf-seed/manifest.json';
+const DEFAULT_SEED_STORE_DIR = '/run/kwf-seed/store';
+const ROOT_PROJECT = 'kilocode-monorepo';
+const WEB_INSTALL_FILTERS = Object.freeze(['web...', ROOT_PROJECT]);
+const MOBILE_INSTALL_FILTERS = Object.freeze(['kilo-app...', ROOT_PROJECT]);
+const MOBILE_TRPC_INSTALL_FILTERS = Object.freeze([
+  'kilo-app...',
+  '@kilocode/trpc...',
+  'web...',
+  ROOT_PROJECT,
+]);
+const EXTENSION_INSTALL_FILTERS = Object.freeze(['kilo-extension...', 'web...', ROOT_PROJECT]);
+const CLOUD_AGENT_INSTALL_FILTERS = Object.freeze([
+  'cloud-agent-next...',
+  '@kilocode/cloud-agent-wrapper...',
+  'notifications...',
+  'cloudflare-git-token-service...',
+  'web...',
+  'cloudflare-session-ingest...',
+  'cloudflare-uts-feed...',
+  ROOT_PROJECT,
+]);
+
+function seedStatus(options = {}) {
+  const manifestPath =
+    options.seedManifestPath ?? process.env[SEED_MANIFEST_ENV] ?? DEFAULT_SEED_MANIFEST_PATH;
+  const storeDir = options.seedStoreDir ?? process.env[SEED_STORE_ENV] ?? DEFAULT_SEED_STORE_DIR;
+  try {
+    if (!statSync(storeDir).isDirectory()) return { available: false };
+    accessSync(storeDir, constants.R_OK | constants.W_OK | constants.X_OK);
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    if (typeof manifest !== 'object' || manifest === null || Array.isArray(manifest)) {
+      return { available: false };
+    }
+    if (Object.hasOwn(manifest, 'available') && manifest.available !== true) {
+      return { available: false };
+    }
+    const storeVersion = manifest.storeVersion;
+    if (
+      typeof storeVersion !== 'string' ||
+      !/^[A-Za-z0-9._-]+$/.test(storeVersion) ||
+      storeVersion === '.' ||
+      storeVersion === '..'
+    ) {
+      return { available: false };
+    }
+    const versionDir = resolve(storeDir, storeVersion);
+    accessSync(versionDir, constants.R_OK | constants.W_OK | constants.X_OK);
+    if (!statSync(resolve(versionDir, 'files')).isDirectory()) return { available: false };
+    if (!statSync(resolve(versionDir, 'index.db')).isFile()) return { available: false };
+    return { available: true, storeDir };
+  } catch {
+    return { available: false };
+  }
+}
+
+function trpcInstallFilters(kind, input) {
+  const filters = ['@kilocode/trpc...', 'kilo-extension...', 'web...', '@kilocode/harness-sdk...'];
+  if (kind === 'lint-group') {
+    const affected = input.affected;
+    const full = affected.full === true || affected.full_checks.includes('lint');
+    if (full) filters.push('kilo-app...');
+  }
+  filters.push(ROOT_PROJECT);
+  return filters;
+}
+
+function installPlanFor(kind, input) {
+  switch (kind) {
+    case 'format-check':
+    case 'dependency-cycle-check':
+      return { filters: [ROOT_PROJECT], ignoreScripts: true };
+    case 'ci-wiring-shard':
+      return {
+        filters: ['cloudflare-usage-ingest', '@kilocode/env-config', ROOT_PROJECT],
+        ignoreScripts: true,
+      };
+    case 'test-scripts-shard':
+    case 'sts-db-lease-postgres':
+      return { filters: [], ignoreScripts: true };
+    case 'mobile-i18n-leftover':
+    case 'mobile-check-unused':
+      return { filters: MOBILE_INSTALL_FILTERS, ignoreScripts: true };
+    case 'web-build':
+      return { filters: WEB_INSTALL_FILTERS, ignoreScripts: false };
+    case 'lint-group':
+      if (input.group === 'web' || input.group === 'web-1' || input.group === 'web-2') {
+        return { filters: [], ignoreScripts: true };
+      }
+      if (input.group === 'trpc') {
+        return { filters: trpcInstallFilters(kind, input), ignoreScripts: true };
+      }
+      return { filters: [], ignoreScripts: true };
+    case 'typecheck-group':
+      if (input.group === 'web') return { filters: [], ignoreScripts: true };
+      if (input.group === 'storybook') {
+        return {
+          filters: ['@kilocode/storybook...', 'web...', ROOT_PROJECT],
+          ignoreScripts: true,
+        };
+      }
+      if (input.group === 'trpc') {
+        return { filters: trpcInstallFilters(kind, input), ignoreScripts: true };
+      }
+      return { filters: [], ignoreScripts: true };
+    case 'web-test-shard':
+      return { filters: ['web...', 'ai-gateway...', ROOT_PROJECT], ignoreScripts: true };
+    case 'test-scripts-db':
+      if (input.suite === 'container-usage') {
+        return {
+          filters: ['container-usage-meter...', '@kilocode/db...', ROOT_PROJECT],
+          ignoreScripts: true,
+        };
+      }
+      if (input.suite === 'session-ingest-do') {
+        return {
+          filters: [
+            'cloudflare-session-ingest...',
+            'notifications...',
+            'cloudflare-security-auto-analysis...',
+          ],
+          ignoreScripts: true,
+        };
+      }
+      if (input.suite === 'session-ingest-pg') {
+        return {
+          filters: [
+            'cloudflare-session-ingest...',
+            'notifications...',
+            'cloudflare-security-auto-analysis...',
+            '@kilocode/db...',
+            ROOT_PROJECT,
+          ],
+          ignoreScripts: true,
+        };
+      }
+      return {
+        filters: ['@kilocode/worker-utils...', '@kilocode/db...', ROOT_PROJECT],
+        ignoreScripts: true,
+      };
+    case 'uts-postgres':
+      return { filters: ['cloudflare-uts...'], ignoreScripts: false };
+    case 'cloud-agent-row':
+      return { filters: CLOUD_AGENT_INSTALL_FILTERS, ignoreScripts: true };
+    case 'workspace-packed-bin':
+      return {
+        filters: installFiltersFor(input.members.map(member => member.name)),
+        ignoreScripts: !input.members.some(member => member.name === 'kilo-extension'),
+      };
+    case 'mobile-typecheck':
+    case 'mobile-lint':
+      return { filters: MOBILE_TRPC_INSTALL_FILTERS, ignoreScripts: true };
+    case 'mobile-test-shard':
+    case 'mobile-i18n-catalogs':
+    case 'mobile-ssh-rust':
+    case 'mobile-ssh-rust-integration':
+      return { filters: MOBILE_INSTALL_FILTERS, ignoreScripts: true };
+    case 'extension-verify':
+      return { filters: EXTENSION_INSTALL_FILTERS, ignoreScripts: false };
+    case 'catalog-pr':
+    case 'catalog-main':
+      return {
+        filters: ['web...', 'cloud-agent-next', ROOT_PROJECT],
+        ignoreScripts: false,
+      };
+    case 'harness-sdk':
+      return { filters: ['@kilocode/harness-sdk...', ROOT_PROJECT], ignoreScripts: false };
+    case 'mobile-diagram-host':
+      return { filters: WEB_INSTALL_FILTERS, ignoreScripts: false };
+    case 'session-sync-postgres':
+      return {
+        filters: ['cloudflare-session-sync...', 'auto-routing...', '@kilocode/db...', ROOT_PROJECT],
+        ignoreScripts: false,
+      };
+    case 'webhook-execution-callbacks':
+      return {
+        filters: ['cloud-agent-next...', 'cloudflare-webhook-agent-ingest...', ROOT_PROJECT],
+        ignoreScripts: true,
+      };
+    case 'build-ai-gateway':
+      return { filters: ['ai-gateway...', ROOT_PROJECT], ignoreScripts: false };
+    case 'build-ai-gateway-secure-proxy':
+      return { filters: ['ai-gateway-secure-proxy...', ROOT_PROJECT], ignoreScripts: false };
+    case 'drizzle-check':
+      return { filters: ['@kilocode/db...', ROOT_PROJECT], ignoreScripts: false };
+    default:
+      return { filters: [], ignoreScripts: true };
+  }
+}
+
+function installStepFor(kind, input, options = {}) {
+  const plan = installPlanFor(kind, input);
+  const seed = seedStatus(options);
+  const args = ['install', '--frozen-lockfile'];
+  if (plan.ignoreScripts) args.push('--ignore-scripts');
+  for (const filter of plan.filters) args.push('--filter', filter);
+  args.push('--prefer-offline');
+  if (!seed.available) return step('pnpm', args);
+  const offlineArgs = [
+    ...args.slice(0, -1),
+    `--config.store-dir=${seed.storeDir}`,
+    '--offline',
+    '--prefer-offline',
+  ];
+  return step('pnpm', offlineArgs, {
+    fallback: { command: 'pnpm', args: [...args] },
+  });
+}
 
 function fail(message) {
   throw new TypeError(`kwf task: ${message}`);
@@ -579,18 +800,6 @@ function buildCommands(kind, input, options = {}) {
       const steps = [];
       if (catalog) {
         steps.push(
-          step('pnpm', [
-            'install',
-            '--frozen-lockfile',
-            '--filter',
-            'web...',
-            '--filter',
-            'cloud-agent-next',
-            '--filter',
-            'kilocode-monorepo',
-          ])
-        );
-        steps.push(
           step('node', ['--test', 'scripts/kilo-mcp-catalog.test.mjs'], {
             env: { CATALOG_TOOLING: String(tooling) },
           })
@@ -891,6 +1100,9 @@ export function resolveTaskCommand(task, options = {}) {
   }
   const built = buildCommands(kind, input, options);
   const unsupportedReason = built.reason ?? KIND_REASONS[kind] ?? null;
+  const steps = NO_INSTALL_KINDS.has(kind)
+    ? built.steps
+    : [installStepFor(kind, input, options), ...built.steps];
   return {
     taskKey,
     suite,
@@ -898,7 +1110,7 @@ export function resolveTaskCommand(task, options = {}) {
     kind,
     supported: unsupportedReason === null,
     unsupportedReason,
-    steps: built.steps,
+    steps,
   };
 }
 
@@ -1406,6 +1618,14 @@ export async function executeTask(
   let status = 'success';
   let exitCode = 0;
   let errorMessage = null;
+  const workDir = resolve(cwd);
+  const binDir = resolve(workDir, 'node_modules', '.bin');
+  const inheritedPath = process.env.PATH ?? '';
+  const baseEnv = {
+    PATH: inheritedPath ? `${binDir}:${inheritedPath}` : binDir,
+    CI: 'true',
+    COREPACK_ENABLE_STRICT: process.env.COREPACK_ENABLE_STRICT ?? '0',
+  };
   for (const current of resolved.steps) {
     if (externalTerminationSignal !== null) {
       status = 'error';
@@ -1422,9 +1642,10 @@ export async function executeTask(
       failureOutput = '';
       break;
     }
-    const outcome = await runStep(current.command, current.args, {
+    const stepEnv = { ...baseEnv, ...(current.env ?? {}) };
+    let outcome = await runStep(current.command, current.args, {
       cwd: stepCwd,
-      env: current.env ?? {},
+      env: stepEnv,
       streamOut: stream ? streamOut : null,
       streamErr: stream ? streamErr : null,
       timeoutMs: remaining,
@@ -1433,6 +1654,35 @@ export async function executeTask(
     combined += outcome.output;
     if (Buffer.byteLength(combined, 'utf8') > MAX_CAPTURE_BYTES) {
       combined = truncateUtf8Tail(combined, MAX_CAPTURE_BYTES);
+    }
+    if (
+      current.fallback &&
+      externalTerminationSignal === null &&
+      outcome.signal === null &&
+      !outcome.timedOut &&
+      !outcome.error &&
+      outcome.code !== 0
+    ) {
+      const fallbackRemaining = deadline === null ? undefined : deadline - Date.now();
+      if (fallbackRemaining !== undefined && fallbackRemaining <= 0) {
+        status = 'timed_out';
+        exitCode = 124;
+        failureCwd = stepCwd;
+        failureOutput = '';
+        break;
+      }
+      outcome = await runStep(current.fallback.command, current.fallback.args, {
+        cwd: stepCwd,
+        env: stepEnv,
+        streamOut: stream ? streamOut : null,
+        streamErr: stream ? streamErr : null,
+        timeoutMs: fallbackRemaining,
+        timeoutGraceMs,
+      });
+      combined += outcome.output;
+      if (Buffer.byteLength(combined, 'utf8') > MAX_CAPTURE_BYTES) {
+        combined = truncateUtf8Tail(combined, MAX_CAPTURE_BYTES);
+      }
     }
     if (externalTerminationSignal !== null) {
       status = 'error';

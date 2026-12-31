@@ -37,12 +37,12 @@ import { TRPCError } from '@trpc/server';
 import { creditManagerProcedure } from '@/lib/trpc/admin-procedures';
 import {
   extractOssRepoNameFromUrl as extractRepoNameFromUrl,
-  OSS_SPONSORSHIP_SORT_FIELDS,
   isSafeOssGitHubUrl,
-  isOssTier,
   MAX_OSS_CSV_ROWS,
   MAX_OSS_MONTHLY_CREDITS_DOLLARS,
   normalizeOssCreditsForTier,
+  ossSponsorshipListFiltersSchema,
+  ossTierSchema,
   type OssCsvRow,
   type OssTier,
 } from '@/lib/oss-sponsorship/constants';
@@ -54,8 +54,6 @@ import { escapeLikePattern } from '@/lib/sql-like';
 import { fetchOssSponsorshipListPage } from '@/lib/oss-sponsorship/list-query';
 
 export { extractRepoNameFromUrl };
-
-const ossTierSchema = z.custom<OssTier>(isOssTier, { message: 'Invalid OSS tier' });
 
 const OssCsvRowSchema = z.object({
   githubUrl: z.string().url().refine(isSafeOssGitHubUrl, {
@@ -326,38 +324,16 @@ export const ossSponsorshipRouter = createTRPCRouter({
 
   listOssSponsorships: adminProcedure
     .input(
-      z
-        .object({
+      ossSponsorshipListFiltersSchema
+        .extend({
           limit: z.number().int().min(1).max(200).default(50),
           offset: z.number().int().min(0).default(0),
-          search: z.string().trim().optional(),
-          tier: ossTierSchema.optional(),
-          hasKiloAccount: z.enum(['yes', 'no']).optional(),
-          hasGitHubIntegration: z.enum(['yes', 'no']).optional(),
-          hasCodeReviewsEnabled: z.enum(['yes', 'no']).optional(),
-          isOnboardingComplete: z.enum(['yes', 'no']).optional(),
-          sortField: z.enum(OSS_SPONSORSHIP_SORT_FIELDS).default('createdAt'),
-          sortDirection: z.enum(['asc', 'desc']).default('desc'),
         })
         .optional()
     )
     .query(async ({ input }) => {
-      const limit = input?.limit ?? 50;
-      const offset = input?.offset ?? 0;
-      return fetchOssSponsorshipListPage({
-        limit,
-        offset,
-        filters: {
-          search: input?.search,
-          tier: input?.tier,
-          hasKiloAccount: input?.hasKiloAccount,
-          hasGitHubIntegration: input?.hasGitHubIntegration,
-          hasCodeReviewsEnabled: input?.hasCodeReviewsEnabled,
-          isOnboardingComplete: input?.isOnboardingComplete,
-          sortField: input?.sortField,
-          sortDirection: input?.sortDirection,
-        },
-      });
+      const { limit = 50, offset = 0, ...filters } = input ?? {};
+      return fetchOssSponsorshipListPage({ limit, offset, filters });
     }),
 
   searchOrganizations: adminProcedure

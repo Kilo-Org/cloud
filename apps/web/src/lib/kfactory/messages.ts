@@ -17,13 +17,13 @@ import {
 import { resolveKFactoryActorUserId } from './actor';
 import { appendKFactoryJournalEntry } from './journal';
 import { documentRevisions, documents, kfactoryMessages, taskRevisionUnits, tasks } from './schema';
+import { stableIdSchema } from './tasks';
 
 export const MAX_KFACTORY_MESSAGE_REQUEST_BYTES = 1024 * 1024;
 export const MAX_KFACTORY_MESSAGE_BODY_CHARS = 100_000;
 export const MAX_KFACTORY_MESSAGE_LIST_LIMIT = 100;
 export const DEFAULT_KFACTORY_MESSAGE_LIST_LIMIT = 20;
 
-const unitIdPattern = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
@@ -50,14 +50,7 @@ export const kfactoryMessageKindSchema = z.enum([
 ]);
 export type KFactoryMessageKind = z.infer<typeof kfactoryMessageKindSchema>;
 
-export const kfactoryMessageUnitIdSchema = z
-  .string()
-  .min(1)
-  .max(100)
-  .regex(
-    unitIdPattern,
-    'Unit IDs must start with a letter or digit and contain only letters, digits, dots, underscores and dashes'
-  );
+export const kfactoryMessageUnitIdSchema = stableIdSchema;
 
 const messageBodySchema = z
   .string()

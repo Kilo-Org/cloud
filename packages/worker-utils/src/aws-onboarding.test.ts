@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { AWS_SETUP_UNAVAILABLE_CODE } from '@kilocode/app-shared/cloud-agent-error';
 import { awsEc2ByocConfigurationSchema, sameAwsEc2StackIdentity } from './aws-ec2';
 import {
+  AWS_EC2_BYOC_PROVIDER,
   AWS_SETUP_ERRORS,
+  awsByocConnectionQuerySchema,
+  awsByocConnectionSchema,
+  awsEc2ByocProviderSchema,
   awsEc2ByocReleaseSchema,
   awsEc2ConfigurationEnvelope,
   awsEc2SetupEnvelope,
@@ -39,6 +43,50 @@ function intent() {
     },
   };
 }
+describe('BYOC connection contract', () => {
+  const ownerId = '00000000-0000-4000-8000-000000000001';
+  const credentialId = '00000000-0000-4000-8000-000000000002';
+
+  it('uses one canonical provider literal', () => {
+    expect(AWS_EC2_BYOC_PROVIDER).toBe('aws-ec2');
+    expect(awsEc2ByocProviderSchema.parse('aws-ec2')).toBe('aws-ec2');
+    expect(awsEc2ByocProviderSchema.safeParse('gcp').success).toBe(false);
+  });
+
+  it('accepts valid queries and rejects invalid ones', () => {
+    expect(
+      awsByocConnectionQuerySchema.parse({
+        provider: 'aws-ec2',
+        organizationId: ownerId,
+        credentialId,
+      })
+    ).toEqual({ provider: 'aws-ec2', organizationId: ownerId, credentialId });
+    expect(
+      awsByocConnectionQuerySchema.safeParse({ provider: 'gcp', organizationId: ownerId }).success
+    ).toBe(false);
+  });
+
+  it('accepts valid connection payloads and remains non-strict', () => {
+    expect(
+      awsByocConnectionSchema.parse({
+        credentialId,
+        setupStatus: 'ready',
+        credentialsEncrypted: 'value',
+        organizationId: ownerId,
+        extra: true,
+      })
+    ).toMatchObject({ credentialId, setupStatus: 'ready', organizationId: ownerId });
+    expect(
+      awsByocConnectionSchema.safeParse({
+        credentialId,
+        setupStatus: 'invalid',
+        credentialsEncrypted: 'value',
+        organizationId: ownerId,
+      }).success
+    ).toBe(false);
+  });
+});
+
 describe('EC2 onboarding contract', () => {
   it('requires an immutable EC2 host image', () => {
     const value = intent();

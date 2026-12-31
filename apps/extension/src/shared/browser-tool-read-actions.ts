@@ -7,6 +7,7 @@ import {
   captureBrowserAriaSnapshot,
   caughtMessage,
   describeUnsupportedFilename,
+  readPageBoolean,
   renderBrowserAriaSnapshotLine,
   resolveTargetBackendNodeId,
 } from './browser-tool-snapshot';
@@ -225,18 +226,6 @@ const responseBodySchema = z.object({
 const fail = (error: string): BrowserToolCallResult => ({ error, ok: false });
 const done = (text: string): BrowserToolCallResult => ({ ok: true, value: text });
 
-const pageWaitBooleanResultSchema = z.object({
-  result: z.object({ value: z.boolean().optional() }).optional(),
-});
-
-const pageWaitBooleanFromResponse = (
-  response: Record<string, unknown> | undefined
-): boolean | undefined => {
-  const parsed = pageWaitBooleanResultSchema.safeParse(response);
-
-  return parsed.success ? parsed.data.result?.value : undefined;
-};
-
 const invalidArguments = (name: string, error: z.ZodError): BrowserToolCallResult =>
   fail(
     `Invalid arguments for ${name}: ${error.issues
@@ -271,153 +260,83 @@ const normalizePageText = (value: string): string =>
 
 /** Largest raw body text kept in the one-entry in-page wait cache; larger text is normalized fresh. */
 const MAX_BROWSER_TOOL_WAIT_CACHE_TEXT_LENGTH = 1_000_000;
-/** The extension stops waiting shortly after the in-page deadline in case the page never answers. */
-const BROWSER_TOOL_WAIT_EXTENSION_GRACE_MS = 500;
-/** Bound on best-effort in-page cancellation after a timeout or failed evaluation. */
-const BROWSER_TOOL_WAIT_CANCEL_TIMEOUT_MS = 100;
-const PAGE_WAIT_REGISTRY_KEY = '__kiloBrowserWaitForTextCancels';
+/** Global key of the one-entry in-page wait cache; each wait removes its entry when it exits. */
+const BROWSER_TOOL_WAIT_CACHE_KEY = '__kiloBrowserWaitForTextCache';
 let nextPageWaitId = 0;
 
 /**
- * Wait for a normalized needle in the page. The in-page loop rereads the raw
- * body text at the existing cadence (so CSSOM and viewport changes are seen
- * without a DOM mutation) but reuses the last match result while that raw text
- * is unchanged, and returns only a boolean over a single CDP evaluation.
+ * One poll of the normalized needle in the page. The extension drives the
+ * cadence, so hidden-tab timer throttling cannot delay a wait; the page only
+ * rereads the raw body text and reuses the last match result while that raw
+ * text is unchanged. The one-entry cache is bounded by raw length, expires
+ * with the wait deadline, is keyed by the wait and needle, and is removed when
+ * the wait exits.
  */
-const pageTextWaitExpression = (options: {
-  readonly gone: boolean;
+const pageTextMatchExpression = (options: {
+  readonly cacheTtlMs: number;
   readonly needle: string;
-  readonly pollIntervalMs: number;
-  readonly timeoutMs: number;
   readonly waitKey: string;
-}): string => `(async () => {
+}): string => `(() => {
   const needle = ${JSON.stringify(options.needle)};
-  const gone = ${JSON.stringify(options.gone)};
-  const timeoutMs = ${JSON.stringify(options.timeoutMs)};
-  const pollIntervalMs = ${JSON.stringify(options.pollIntervalMs)};
   const waitKey = ${JSON.stringify(options.waitKey)};
+  const cacheTtlMs = ${JSON.stringify(options.cacheTtlMs)};
   const maxCachedLength = ${String(MAX_BROWSER_TOOL_WAIT_CACHE_TEXT_LENGTH)};
-  const startedAt = Date.now();
-  const cacheExpiresAt = startedAt + timeoutMs;
-  let timer = null;
-  let lastRaw = null;
-  let lastMatched = false;
-  let hasCache = false;
-  let settled = false;
-  let cancel = () => {};
-  const registry = globalThis.${PAGE_WAIT_REGISTRY_KEY} || (globalThis.${PAGE_WAIT_REGISTRY_KEY} = {});
-  const clearCache = () => {
-    lastRaw = null;
-    lastMatched = false;
-    hasCache = false;
-  };
-  const cleanup = () => {
-    if (timer !== null) {
-      clearTimeout(timer);
-      timer = null;
+  const cacheKey = ${JSON.stringify(BROWSER_TOOL_WAIT_CACHE_KEY)};
+  const raw = (document.body && document.body.innerText) || (document.body && document.body.textContent) || "";
+  const now = Date.now();
+  try {
+    const cached = globalThis[cacheKey];
+    if (
+      cached &&
+      cached.waitKey === waitKey &&
+      cached.needle === needle &&
+      cached.raw === raw &&
+      now <= cached.expiresAt
+    ) {
+      return cached.matched;
     }
-    clearCache();
-    if (registry[waitKey] === cancel) {
-      delete registry[waitKey];
-      if (Object.keys(registry).length === 0) {
-        delete globalThis.${PAGE_WAIT_REGISTRY_KEY};
-      }
+  } catch {
+    // A page that refuses the cache property is checked without it.
+  }
+  const normalized = raw.replace(/\\s+/gu, " ").trim().toLowerCase();
+  const matched = normalized.includes(needle);
+  try {
+    if (raw.length <= maxCachedLength) {
+      globalThis[cacheKey] = { expiresAt: now + cacheTtlMs, matched, needle, raw, waitKey };
+    } else {
+      delete globalThis[cacheKey];
     }
-  };
-  return await new Promise(resolve => {
-    const finish = value => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(value);
-    };
-    cancel = () => finish(false);
-    registry[waitKey] = cancel;
-    const rawText = () =>
-      (document.body && document.body.innerText) || (document.body && document.body.textContent) || "";
-    const matches = () => {
-      const raw = rawText();
-      const now = Date.now();
-      if (hasCache && raw === lastRaw && now < cacheExpiresAt) {
-        return lastMatched;
-      }
-      if (hasCache) {
-        clearCache();
-      }
-      const normalized = raw.replace(/\\s+/gu, " ").trim().toLowerCase();
-      const matched = normalized.includes(needle);
-      if (raw.length <= maxCachedLength && now < cacheExpiresAt) {
-        lastRaw = raw;
-        lastMatched = matched;
-        hasCache = true;
-      } else {
-        clearCache();
-      }
-      return matched;
-    };
-    const check = () => {
-      if (settled) return;
-      const matched = matches();
-      if (gone ? !matched : matched) {
-        finish(true);
-        return;
-      }
-      const elapsed = Date.now() - startedAt;
-      if (elapsed >= timeoutMs) {
-        finish(false);
-        return;
-      }
-      const delay = Math.max(1, Math.min(pollIntervalMs, timeoutMs - elapsed));
-      timer = setTimeout(() => {
-        timer = null;
-        check();
-      }, delay);
-    };
-    check();
-  });
+  } catch {
+    // A page that refuses the cache property still gets a correct match result.
+  }
+  return matched;
 })()`;
 
-const pageWaitCancelExpression = (waitKey: string): string => `(() => {
-  const registry = globalThis.${PAGE_WAIT_REGISTRY_KEY};
-  const cancel = registry && registry[${JSON.stringify(waitKey)}];
-  if (typeof cancel === "function") {
-    cancel();
+const pageTextCacheCleanupExpression = (waitKey: string): string => `(() => {
+  const cacheKey = ${JSON.stringify(BROWSER_TOOL_WAIT_CACHE_KEY)};
+  try {
+    const cached = globalThis[cacheKey];
+    if (cached && cached.waitKey === ${JSON.stringify(waitKey)}) {
+      delete globalThis[cacheKey];
+    }
+  } catch {
+    // A page that refuses the cache property has no entry to clear.
   }
   return true;
 })()`;
 
-const cancelPageTextWait = async (
+const clearPageTextCache = async (
   session: BrowserReadActionDeps['session'],
   waitKey: string
 ): Promise<void> => {
-  const pending = (() => {
-    try {
-      return Promise.resolve(
-        session.send('Runtime.evaluate', {
-          expression: pageWaitCancelExpression(waitKey),
-          returnByValue: true,
-        })
-      );
-    } catch {
-      return null;
-    }
-  })();
-
-  if (pending === null) {
-    return;
-  }
-  const { promise: timedOut, resolve } = Promise.withResolvers<void>();
-  const timer = setTimeout(resolve, BROWSER_TOOL_WAIT_CANCEL_TIMEOUT_MS);
   try {
-    await Promise.race([
-      pending.then(
-        () => true,
-        () => true
-      ),
-      timedOut,
-    ]);
-  } finally {
-    clearTimeout(timer);
+    await session.send('Runtime.evaluate', {
+      awaitPromise: true,
+      expression: pageTextCacheCleanupExpression(waitKey),
+      returnByValue: true,
+    });
+  } catch {
+    // Best-effort cleanup; the session may have been closed or taken over.
   }
 };
 
@@ -429,68 +348,45 @@ const waitForPageText = async (
   timeoutMs: number
 ): Promise<number | undefined> => {
   const now = getNow(deps);
+  const pause = getPause(deps);
   const start = now();
-  const pollIntervalMs = deps.pollIntervalMs ?? BROWSER_TOOL_WAIT_POLL_INTERVAL_MS;
+  const pollInterval = deps.pollIntervalMs ?? BROWSER_TOOL_WAIT_POLL_INTERVAL_MS;
   const waitKey = `wait-${String(++nextPageWaitId)}`;
-  const expression = pageTextWaitExpression({
-    gone,
-    needle: normalizedNeedle,
-    pollIntervalMs,
-    timeoutMs,
-    waitKey,
-  });
-  const extensionTimeoutMs =
-    timeoutMs + Math.max(100, Math.min(BROWSER_TOOL_WAIT_EXTENSION_GRACE_MS, timeoutMs));
-  const { promise: expired, resolve: expire } = Promise.withResolvers<{
-    readonly kind: 'expired';
-  }>();
-  const timer = setTimeout(() => {
-    expire({ kind: 'expired' });
-  }, extensionTimeoutMs);
-  const sent = (() => {
-    try {
-      return {
-        ok: true as const,
-        pending: deps.session.send('Runtime.evaluate', {
-          awaitPromise: true,
-          expression,
-          returnByValue: true,
-        }),
-      };
-    } catch (error) {
-      return { error, ok: false as const };
+
+  for (;;) {
+    const elapsedBeforePoll = Math.max(0, now() - start);
+    const expression = pageTextMatchExpression({
+      cacheTtlMs: Math.max(0, timeoutMs - elapsedBeforePoll),
+      needle: normalizedNeedle,
+      waitKey,
+    });
+    // eslint-disable-next-line no-await-in-loop -- polling a page condition is inherently sequential
+    const matched = await readPageBoolean(deps.session, expression);
+    let satisfied = false;
+
+    if (matched === undefined) {
+      satisfied = !gone && normalizedNeedle.length === 0;
+    } else {
+      satisfied = gone ? !matched : matched;
     }
-  })();
-  if (!sent.ok) {
-    clearTimeout(timer);
-    throw sent.error;
-  }
-  const runWait = async (): Promise<
-    { readonly kind: 'expired' } | { readonly kind: 'value'; readonly value: boolean | undefined }
-  > => {
-    try {
-      return await Promise.race([
-        Promise.resolve(sent.pending).then(response => ({
-          kind: 'value' as const,
-          value: pageWaitBooleanFromResponse(response),
-        })),
-        expired,
-      ]);
-    } catch (error) {
-      await cancelPageTextWait(deps.session, waitKey);
-      throw error;
-    } finally {
-      clearTimeout(timer);
+
+    if (satisfied) {
+      // eslint-disable-next-line no-await-in-loop -- cleanup runs once after the last poll
+      await clearPageTextCache(deps.session, waitKey);
+      return now() - start;
     }
-  };
-  const outcome = await runWait();
-  if (outcome.kind === 'expired') {
-    await cancelPageTextWait(deps.session, waitKey);
-    return undefined;
+
+    const elapsed = now() - start;
+
+    if (elapsed >= timeoutMs) {
+      // eslint-disable-next-line no-await-in-loop -- cleanup runs once after the last poll
+      await clearPageTextCache(deps.session, waitKey);
+      return undefined;
+    }
+
+    // eslint-disable-next-line no-await-in-loop -- polling a page condition is inherently sequential
+    await pause(Math.max(1, Math.min(pollInterval, timeoutMs - elapsed)));
   }
-  const satisfied =
-    outcome.value ?? (gone ? normalizedNeedle.length > 0 : normalizedNeedle.length === 0);
-  return satisfied ? now() - start : undefined;
 };
 
 const filenameNote = (filename: string | undefined): string =>

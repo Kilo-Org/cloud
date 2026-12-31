@@ -10,6 +10,7 @@ import {
   isReadBrowserToolName,
   runReadBrowserTool,
 } from './browser-tool-read-actions';
+import type { BrowserReadToolOptions } from './browser-tool-read-actions';
 import { captureBrowserAriaSnapshot } from './browser-tool-snapshot';
 import type { BrowserAriaNode, BrowserToolPageSession } from './browser-tool-snapshot';
 import { UNCHECKED_TEXT_NOTE, captureAgentSnapshotView } from './browser-agent-frames';
@@ -33,10 +34,11 @@ interface FakePageBody {
 }
 
 interface FakePageRealm {
+  readonly advance: (delayMs: number) => void;
+  readonly cache: () => Record<string, unknown> | undefined;
   readonly now: () => number;
   readonly pendingTimerCount: () => number;
-  readonly registry: () => Record<string, unknown> | undefined;
-  readonly runExpression: (expression: string) => Promise<unknown>;
+  readonly runExpression: (expression: string) => unknown;
   readonly schedule: (delayMs: number, callback: () => void) => number;
 }
 
@@ -66,13 +68,41 @@ const createFakePageRealm = (getBody: () => FakePageBody | null): FakePageRealm 
       timers.splice(index, 1);
     }
   };
-  const flush = async (): Promise<void> => {
-    for (let turn = 0; turn < 10; turn += 1) {
-      // eslint-disable-next-line no-await-in-loop -- each await drains one microtask turn of the page promise
-      await Promise.resolve();
+  const advance = (delayMs: number): void => {
+    const target = nowMs + Math.max(0, delayMs);
+
+    for (;;) {
+      let nextIndex = -1;
+
+      for (let index = 0; index < timers.length; index += 1) {
+        const candidate = timers[index];
+
+        if (
+          candidate !== undefined &&
+          candidate.due <= target &&
+          (nextIndex === -1 || candidate.due < (timers[nextIndex]?.due ?? Number.POSITIVE_INFINITY))
+        ) {
+          nextIndex = index;
+        }
+      }
+
+      if (nextIndex === -1) {
+        break;
+      }
+
+      const [next] = timers.splice(nextIndex, 1);
+
+      if (next === undefined) {
+        break;
+      }
+
+      nowMs = Math.max(nowMs, next.due);
+      next.callback();
     }
+
+    nowMs = Math.max(nowMs, target);
   };
-  const runExpression = async (expression: string): Promise<unknown> => {
+  const runExpression = (expression: string): unknown => {
     // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval -- evaluates the generated in-page wait against a controlled realm
     const run = new Function(
       'env',
@@ -85,100 +115,25 @@ const createFakePageRealm = (getBody: () => FakePageBody | null): FakePageRealm 
       readonly globalThis: Record<string, unknown>;
       readonly setTimeout: (callback: () => void, delayMs?: number) => number;
     }) => unknown;
-    const result = run({
+
+    return run({
       Date: { now: () => nowMs },
       clearTimeout: fakeClearTimeout,
       document: { body: getBody() },
       globalThis: globals,
       setTimeout: fakeSetTimeout,
     });
-
-    if (typeof result !== 'object' || result === null) {
-      return result;
-    }
-
-    const { then } = result as { readonly then?: unknown };
-
-    if (typeof then !== 'function') {
-      return result;
-    }
-
-    const promise = result as Promise<unknown>;
-    const state: {
-      rejected: boolean;
-      rejection?: unknown;
-      settled: boolean;
-      value?: unknown;
-    } = { rejected: false, settled: false };
-    const track = async (): Promise<void> => {
-      try {
-        state.value = await promise;
-      } catch (error) {
-        state.rejected = true;
-        state.rejection = error;
-      } finally {
-        state.settled = true;
-      }
-    };
-
-    void track();
-
-    for (let iterations = 0; iterations < 100_000; iterations += 1) {
-      // eslint-disable-next-line no-await-in-loop -- draining the fake page clock is sequential
-      await flush();
-
-      if (state.settled) {
-        break;
-      }
-
-      if (timers.length === 0) {
-        throw new Error('page wait has no pending timer');
-      }
-
-      let nextIndex = 0;
-
-      for (let index = 1; index < timers.length; index += 1) {
-        const candidate = timers[index];
-        const current = timers[nextIndex];
-
-        if (candidate !== undefined && current !== undefined && candidate.due < current.due) {
-          nextIndex = index;
-        }
-      }
-
-      const [next] = timers.splice(nextIndex, 1);
-
-      if (next === undefined) {
-        throw new Error('page wait timer disappeared');
-      }
-
-      nowMs = Math.max(nowMs, next.due);
-      next.callback();
-    }
-
-    if (!state.settled) {
-      throw new Error('page wait did not settle');
-    }
-
-    if (state.rejected) {
-      throw state.rejection instanceof Error ? state.rejection : new Error(String(state.rejection));
-    }
-
-    return state.value;
   };
 
   return {
+    advance,
+    cache: () => globals['__kiloBrowserWaitForTextCache'] as Record<string, unknown> | undefined,
     now: () => nowMs,
     pendingTimerCount: () => timers.length,
-    registry: () =>
-      globals['__kiloBrowserWaitForTextCancels'] as Record<string, unknown> | undefined,
     runExpression,
     schedule: (delayMs, onDue) => fakeSetTimeout(onDue, delayMs),
   };
 };
-
-const isPageWaitCancelExpression = (expression: string): boolean =>
-  expression.includes('const cancel = registry && registry[');
 
 const evaluatePageExpression = (expression: string, body: FakePageBody | null): unknown => {
   // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval -- evaluates the generated in-page predicate against a mock document
@@ -361,11 +316,8 @@ const createSession = ({
           return runtimeResult(expression);
         }
 
-        if (
-          expression.startsWith('(async () =>') ||
-          expression.includes('__kiloBrowserWaitForTextCancels')
-        ) {
-          return { result: { value: await realm.runExpression(expression) } };
+        if (expression.includes('__kiloBrowserWaitForTextCache')) {
+          return { result: { value: realm.runExpression(expression) } };
         }
 
         return { result: { value: evaluatePageExpression(expression, pageBody()) } };
@@ -2121,6 +2073,22 @@ describe('browser_take_screenshot', () => {
   });
 });
 
+const waitOptions = (
+  realm: FakePageRealm,
+  overrides: BrowserReadToolOptions = {}
+): BrowserReadToolOptions => {
+  const sleep = async (milliseconds: number): Promise<void> => {
+    realm.advance(milliseconds);
+  };
+
+  return {
+    now: overrides.now ?? (() => realm.now()),
+    pollIntervalMs: overrides.pollIntervalMs ?? 100,
+    sleep: overrides.sleep ?? sleep,
+    waitTimeoutMs: overrides.waitTimeoutMs ?? 1000,
+  };
+};
+
 describe('browser_wait_for', () => {
   it('waits the requested time', async () => {
     let nowMs = 0;
@@ -2135,36 +2103,47 @@ describe('browser_wait_for', () => {
     expect(result).toMatchObject({ ok: true, value: 'Waited 2.0 seconds.' });
   });
 
-  it('returns when the text appears with one serialized CDP evaluation', async () => {
+  it('polls from the extension and keeps page text in the page', async () => {
     let text = '';
+    let slept = 0;
     const { body, counts } = createCountingPageBody(() => text);
     const { commands, realm, session } = createSession({ pageBody: () => body });
-
-    realm.schedule(100, () => {
-      text = 'Ready';
-    });
-    const result = await runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, {
-      now: () => realm.now(),
-      pollIntervalMs: 100,
-      waitTimeoutMs: 5000,
-    });
+    const result = await runReadBrowserTool(
+      'browser_wait_for',
+      { text: 'Ready' },
+      session,
+      waitOptions(realm, {
+        sleep: async milliseconds => {
+          realm.advance(milliseconds);
+          slept += milliseconds;
+          text = 'Ready';
+        },
+        waitTimeoutMs: 5000,
+      })
+    );
 
     expect(result).toStrictEqual({ ok: true, value: 'Text "Ready" appeared after 0.1 seconds.' });
+    expect(slept).toBe(100);
 
     const evaluations = commands.filter(command => command.method === 'Runtime.evaluate');
+    const pollEvaluations = evaluations.filter(command =>
+      String(command.params?.['expression']).includes('normalized.includes(')
+    );
 
-    expect(evaluations).toHaveLength(1);
+    expect(pollEvaluations).toHaveLength(2);
+    expect(evaluations).toHaveLength(3);
     for (const evaluation of evaluations) {
       expect(evaluation.params?.['awaitPromise']).toBe(true);
       expect(evaluation.params?.['returnByValue']).toBe(true);
-      expect(String(evaluation.params?.['expression'])).toContain('normalized.includes(');
+      expect(String(evaluation.params?.['expression'])).not.toContain('setTimeout');
+    }
+    for (const evaluation of pollEvaluations) {
       expect(String(evaluation.params?.['expression'])).not.toContain(text);
     }
 
     expect(counts.normalizations).toBe(2);
     expect(counts.rawReads).toBe(2);
     expect(realm.pendingTimerCount()).toBe(0);
-    expect(realm.registry()).toBeUndefined();
   });
 
   it('matches text case-insensitively and across whitespace, like the scripting backend', async () => {
@@ -2175,11 +2154,7 @@ describe('browser_wait_for', () => {
       'browser_wait_for',
       { text: 'ready to start' },
       session,
-      {
-        now: () => realm.now(),
-        pollIntervalMs: 100,
-        waitTimeoutMs: 5000,
-      }
+      waitOptions(realm, { waitTimeoutMs: 5000 })
     );
 
     expect(result.ok).toBe(true);
@@ -2190,11 +2165,12 @@ describe('browser_wait_for', () => {
 
   it('matches textGone case-insensitively too', async () => {
     const { realm, session } = createSession({ pageBody: () => ({ innerText: 'Loading' }) });
-    const result = await runReadBrowserTool('browser_wait_for', { textGone: 'LOADING' }, session, {
-      now: () => realm.now(),
-      pollIntervalMs: 100,
-      waitTimeoutMs: 1000,
-    });
+    const result = await runReadBrowserTool(
+      'browser_wait_for',
+      { textGone: 'LOADING' },
+      session,
+      waitOptions(realm)
+    );
 
     expect(result.ok).toBe(false);
     expect(result).toMatchObject({
@@ -2204,11 +2180,12 @@ describe('browser_wait_for', () => {
 
   it('names the text and the elapsed seconds on a timeout', async () => {
     const { realm, session } = createSession();
-    const result = await runReadBrowserTool('browser_wait_for', { text: 'Never' }, session, {
-      now: () => realm.now(),
-      pollIntervalMs: 100,
-      waitTimeoutMs: 5000,
-    });
+    const result = await runReadBrowserTool(
+      'browser_wait_for',
+      { text: 'Never' },
+      session,
+      waitOptions(realm, { waitTimeoutMs: 5000 })
+    );
 
     expect(result.ok).toBe(false);
     expect(result).toMatchObject({
@@ -2222,11 +2199,7 @@ describe('browser_wait_for', () => {
       'browser_wait_for',
       { textGone: 'Still here' },
       session,
-      {
-        now: () => realm.now(),
-        pollIntervalMs: 100,
-        waitTimeoutMs: 1000,
-      }
+      waitOptions(realm)
     );
 
     expect(result.ok).toBe(false);
@@ -2239,15 +2212,22 @@ describe('browser_wait_for', () => {
     let text = 'Ready';
     const { body, counts } = createCountingPageBody(() => text);
     const { realm, session } = createSession({ pageBody: () => body });
+    let elapsed = 0;
+    const result = await runReadBrowserTool(
+      'browser_wait_for',
+      { textGone: 'Ready' },
+      session,
+      waitOptions(realm, {
+        sleep: async milliseconds => {
+          realm.advance(milliseconds);
+          elapsed += milliseconds;
 
-    realm.schedule(250, () => {
-      text = 'Gone';
-    });
-    const result = await runReadBrowserTool('browser_wait_for', { textGone: 'Ready' }, session, {
-      now: () => realm.now(),
-      pollIntervalMs: 100,
-      waitTimeoutMs: 1000,
-    });
+          if (elapsed >= 250) {
+            text = 'Gone';
+          }
+        },
+      })
+    );
 
     expect(result).toStrictEqual({
       ok: true,
@@ -2261,30 +2241,33 @@ describe('browser_wait_for', () => {
   it('matches special characters literally via the escaped in-page needle', async () => {
     const needle = String.raw`She said "a\b".* [x]+ (y)`;
     const { realm, session } = createSession({ pageBody: () => ({ innerText: needle }) });
-    const result = await runReadBrowserTool('browser_wait_for', { text: needle }, session, {
-      now: () => realm.now(),
-      pollIntervalMs: 100,
-      waitTimeoutMs: 5000,
-    });
+    const result = await runReadBrowserTool(
+      'browser_wait_for',
+      { text: needle },
+      session,
+      waitOptions(realm, { waitTimeoutMs: 5000 })
+    );
 
     expect(result.ok).toBe(true);
   });
 
   it('matches an empty or whitespace-only text immediately and never waits for its disappearance', async () => {
     const { realm, session } = createSession({ pageBody: () => ({ innerText: 'content' }) });
-    const appeared = await runReadBrowserTool('browser_wait_for', { text: '   ' }, session, {
-      now: () => realm.now(),
-      pollIntervalMs: 100,
-      waitTimeoutMs: 1000,
-    });
+    const appeared = await runReadBrowserTool(
+      'browser_wait_for',
+      { text: '   ' },
+      session,
+      waitOptions(realm)
+    );
 
     expect(appeared.ok).toBe(true);
 
-    const stillThere = await runReadBrowserTool('browser_wait_for', { textGone: '' }, session, {
-      now: () => realm.now(),
-      pollIntervalMs: 100,
-      waitTimeoutMs: 1000,
-    });
+    const stillThere = await runReadBrowserTool(
+      'browser_wait_for',
+      { textGone: '' },
+      session,
+      waitOptions(realm)
+    );
 
     expect(stillThere.ok).toBe(false);
   });
@@ -2293,11 +2276,12 @@ describe('browser_wait_for', () => {
     const { realm, session } = createSession({
       pageBody: () => ({ innerText: '', textContent: 'Ready' }),
     });
-    const fallback = await runReadBrowserTool('browser_wait_for', { text: 'ready' }, session, {
-      now: () => realm.now(),
-      pollIntervalMs: 100,
-      waitTimeoutMs: 1000,
-    });
+    const fallback = await runReadBrowserTool(
+      'browser_wait_for',
+      { text: 'ready' },
+      session,
+      waitOptions(realm)
+    );
 
     expect(fallback.ok).toBe(true);
 
@@ -2308,44 +2292,80 @@ describe('browser_wait_for', () => {
       'browser_wait_for',
       { text: '' },
       noBodySession,
-      {
-        now: () => noBodyRealm.now(),
-        pollIntervalMs: 100,
-        waitTimeoutMs: 1000,
-      }
+      waitOptions(noBodyRealm)
     );
 
     expect(emptyWithNoBody.ok).toBe(true);
   });
 
-  it('treats a non-boolean CDP evaluation result as the old empty-string fallback', async () => {
-    const nowMs = 0;
-    const { session } = createSession({ runtimeResult: () => ({ result: { value: 'Ready' } }) });
+  it('retries a malformed CDP evaluation result until the deadline and keeps the empty-string fallback', async () => {
+    let nowMs = 0;
+    const { commands, session } = createSession({
+      runtimeResult: () => ({ result: { value: 'Ready' } }),
+    });
     const notMatched = await runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, {
       now: () => nowMs,
       pollIntervalMs: 100,
+      sleep: async milliseconds => {
+        nowMs += milliseconds;
+      },
       waitTimeoutMs: 1000,
     });
 
-    expect(notMatched.ok).toBe(false);
+    expect(notMatched).toStrictEqual({
+      error: 'Timed out waiting for text "Ready" after 1.0 seconds.',
+      ok: false,
+    });
+    expect(nowMs).toBe(1000);
+
+    const evaluations = commands.filter(command => command.method === 'Runtime.evaluate');
+
+    expect(evaluations.length).toBeGreaterThan(1);
 
     const emptyMatched = await runReadBrowserTool('browser_wait_for', { text: '' }, session, {
       now: () => nowMs,
       pollIntervalMs: 100,
+      sleep: async milliseconds => {
+        nowMs += milliseconds;
+      },
       waitTimeoutMs: 1000,
     });
 
     expect(emptyMatched.ok).toBe(true);
+
+    const goneTimedOut = await runReadBrowserTool(
+      'browser_wait_for',
+      { textGone: 'Ready' },
+      session,
+      {
+        now: () => nowMs,
+        pollIntervalMs: 100,
+        sleep: async milliseconds => {
+          nowMs += milliseconds;
+        },
+        waitTimeoutMs: 1000,
+      }
+    );
+
+    expect(goneTimedOut).toStrictEqual({
+      error: 'Timed out waiting for text "Ready" to disappear after 1.0 seconds.',
+      ok: false,
+    });
+    expect(nowMs).toBe(2000);
+    expect(
+      commands.filter(command => command.method === 'Runtime.evaluate').length
+    ).toBeGreaterThan(1);
   });
 
-  it('reuses the match result on an unchanged page and releases the page timer', async () => {
+  it('reuses the match result on an unchanged page and expires the cache with the deadline', async () => {
     const { body, counts } = createCountingPageBody(() => 'still loading '.repeat(100));
     const { commands, realm, session } = createSession({ pageBody: () => body });
-    const result = await runReadBrowserTool('browser_wait_for', { text: 'Never' }, session, {
-      now: () => realm.now(),
-      pollIntervalMs: 100,
-      waitTimeoutMs: 1000,
-    });
+    const result = await runReadBrowserTool(
+      'browser_wait_for',
+      { text: 'Never' },
+      session,
+      waitOptions(realm)
+    );
 
     expect(result).toMatchObject({
       ok: false,
@@ -2354,11 +2374,11 @@ describe('browser_wait_for', () => {
 
     const evaluations = commands.filter(command => command.method === 'Runtime.evaluate');
 
-    expect(evaluations).toHaveLength(1);
+    expect(evaluations).toHaveLength(12);
     expect(counts.rawReads).toBe(11);
-    expect(counts.normalizations).toBeLessThanOrEqual(2);
+    expect(counts.normalizations).toBe(1);
     expect(realm.pendingTimerCount()).toBe(0);
-    expect(realm.registry()).toBeUndefined();
+    expect(realm.cache()).toBeUndefined();
   });
 
   it('rechecks raw text at the cadence so changes without DOM mutations are seen', async () => {
@@ -2369,11 +2389,12 @@ describe('browser_wait_for', () => {
     realm.schedule(150, () => {
       text = 'Ready';
     });
-    const result = await runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, {
-      now: () => realm.now(),
-      pollIntervalMs: 100,
-      waitTimeoutMs: 1000,
-    });
+    const result = await runReadBrowserTool(
+      'browser_wait_for',
+      { text: 'Ready' },
+      session,
+      waitOptions(realm)
+    );
 
     expect(result).toStrictEqual({ ok: true, value: 'Text "Ready" appeared after 0.2 seconds.' });
     expect(counts.rawReads).toBe(3);
@@ -2384,54 +2405,85 @@ describe('browser_wait_for', () => {
   it('does not cache oversized raw text', async () => {
     const { body, counts } = createCountingPageBody(() => 'x'.repeat(1_000_001));
     const { realm, session } = createSession({ pageBody: () => body });
-    const result = await runReadBrowserTool('browser_wait_for', { text: 'Never' }, session, {
-      now: () => realm.now(),
-      pollIntervalMs: 100,
-      waitTimeoutMs: 200,
-    });
+    const result = await runReadBrowserTool(
+      'browser_wait_for',
+      { text: 'Never' },
+      session,
+      waitOptions(realm, { waitTimeoutMs: 200 })
+    );
 
     expect(result.ok).toBe(false);
     expect(counts.rawReads).toBe(3);
     expect(counts.normalizations).toBe(3);
     expect(realm.pendingTimerCount()).toBe(0);
+    expect(realm.cache()).toBeUndefined();
   });
 
-  it('bounds the wait from the extension and cancels a page that never answers', async () => {
-    const { commands, session: baseSession } = createSession();
-    const session: BrowserToolPageSession = {
-      ...baseSession,
-      send: async (method, params) => {
-        commands.push({ method, params });
-        const expression = String(params?.['expression'] ?? '');
-
-        if (isPageWaitCancelExpression(expression)) {
-          return { result: { value: true } };
-        }
-
-        return Promise.withResolvers<Record<string, unknown>>().promise;
-      },
-    };
-    const result = await runReadBrowserTool('browser_wait_for', { text: 'Never' }, session, {
-      now: () => 0,
-      pollIntervalMs: 5,
-      waitTimeoutMs: 20,
-    });
-
-    expect(result).toMatchObject({
-      ok: false,
-      error: 'Timed out waiting for text "Never" after 0.0 seconds.',
-    });
-
-    const evaluations = commands.filter(command => command.method === 'Runtime.evaluate');
-
-    expect(evaluations).toHaveLength(2);
-    expect(String(evaluations[0]?.params?.['expression'])).toContain('normalized.includes(');
-    expect(String(evaluations[1]?.params?.['expression'])).toContain(
-      '__kiloBrowserWaitForTextCancels'
+  it('does not reuse the in-page cache for a later wait', async () => {
+    const { realm, session } = createSession({ pageBody: () => ({ innerText: 'Ready' }) });
+    const never = await runReadBrowserTool(
+      'browser_wait_for',
+      { text: 'Never' },
+      session,
+      waitOptions(realm, { waitTimeoutMs: 200 })
     );
+
+    expect(never.ok).toBe(false);
+
+    const ready = await runReadBrowserTool(
+      'browser_wait_for',
+      { text: 'Ready' },
+      session,
+      waitOptions(realm, { waitTimeoutMs: 200 })
+    );
+
+    expect(ready.ok).toBe(true);
+    expect(String(ready.ok ? ready.value : '')).toContain('appeared after 0.0 seconds.');
+    expect(realm.cache()).toBeUndefined();
   });
 
-  it('propagates navigation, dialog and tab-takeover failures and cancels the wait', async () => {
+  it('does not trust a stale cache entry for a different needle with a colliding wait key', async () => {
+    const { commands, realm, session } = createSession({
+      pageBody: () => ({ innerText: 'Ready' }),
+    });
+
+    await runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, waitOptions(realm));
+
+    const probeExpression = String(
+      commands.find(command => command.method === 'Runtime.evaluate')?.params?.['expression'] ?? ''
+    );
+    const match = /waitKey = "([^"]+)"/u.exec(probeExpression);
+
+    expect(match).not.toBeNull();
+
+    const nextWaitKey = (match?.[1] ?? '').replace(/\d+$/u, digits => String(Number(digits) + 1));
+
+    realm.runExpression(`(() => {
+      globalThis['__kiloBrowserWaitForTextCache'] = {
+        expiresAt: Date.now() + 60000,
+        matched: false,
+        needle: 'never',
+        raw: 'Ready',
+        waitKey: ${JSON.stringify(nextWaitKey)},
+      };
+      return true;
+    })()`);
+
+    const result = await runReadBrowserTool(
+      'browser_wait_for',
+      { text: 'Ready' },
+      session,
+      waitOptions(realm)
+    );
+
+    expect(result).toStrictEqual({
+      ok: true,
+      value: 'Text "Ready" appeared after 0.0 seconds.',
+    });
+    expect(realm.cache()).toBeUndefined();
+  });
+
+  it('propagates navigation, dialog and tab-takeover failures from a poll', async () => {
     for (const message of [
       'Execution context was destroyed.',
       BROWSER_TOOL_DIALOG_OPEN_ERROR,
@@ -2442,32 +2494,72 @@ describe('browser_wait_for', () => {
         ...baseSession,
         send: async (method, params) => {
           commands.push({ method, params });
-          const expression = String(params?.['expression'] ?? '');
 
-          if (isPageWaitCancelExpression(expression)) {
-            return { result: { value: true } };
+          if (method === 'Runtime.evaluate') {
+            throw new Error(message);
           }
 
-          throw new Error(message);
+          return baseSession.send(method, params);
         },
       };
       // eslint-disable-next-line no-await-in-loop -- each failure mode exercises one independent call
       const result = await runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, {
         now: () => 0,
         pollIntervalMs: 100,
+        sleep: async () => undefined,
         waitTimeoutMs: 1000,
       });
 
       expect(result).toStrictEqual({ error: message, ok: false });
-      expect(
-        commands.some(command =>
-          isPageWaitCancelExpression(String(command.params?.['expression'] ?? ''))
-        )
-      ).toBe(true);
+      expect(commands).toHaveLength(1);
     }
   });
 
-  it('fails fast without a cancel evaluation when the caller was already cancelled', async () => {
+  it('stops polling on a mid-wait dialog or takeover and sends no cancel command', async () => {
+    for (const message of [BROWSER_TOOL_DIALOG_OPEN_ERROR, TAB_TAKEN_ERROR]) {
+      const { realm, session: baseSession } = createSession({
+        pageBody: () => ({ innerText: 'Loading' }),
+      });
+      const commands: RecordedCommand[] = [];
+      let sendCalls = 0;
+      const session: BrowserToolPageSession = {
+        ...baseSession,
+        send: async (method, params) => {
+          commands.push({ method, params });
+
+          if (method === 'Runtime.evaluate') {
+            sendCalls += 1;
+
+            if (sendCalls === 1) {
+              return { result: { value: false } };
+            }
+
+            throw new Error(message);
+          }
+
+          return baseSession.send(method, params);
+        },
+      };
+      // eslint-disable-next-line no-await-in-loop -- each failure mode exercises one independent call
+      const result = await runReadBrowserTool(
+        'browser_wait_for',
+        { text: 'Ready' },
+        session,
+        waitOptions(realm)
+      );
+
+      expect(result).toStrictEqual({ error: message, ok: false });
+      expect(sendCalls).toBe(2);
+      expect(commands).toHaveLength(2);
+      for (const command of commands) {
+        expect(String(command.params?.['expression'] ?? '')).toContain(
+          '__kiloBrowserWaitForTextCache'
+        );
+      }
+    }
+  });
+
+  it('fails fast without sending more polls when the caller was already cancelled', async () => {
     const { session: baseSession } = createSession();
     let sendCalls = 0;
     const session: BrowserToolPageSession = {
@@ -2480,6 +2572,7 @@ describe('browser_wait_for', () => {
     const result = await runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, {
       now: () => 0,
       pollIntervalMs: 100,
+      sleep: async () => undefined,
       waitTimeoutMs: 1000,
     });
 

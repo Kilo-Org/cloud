@@ -196,4 +196,33 @@ describe('VarsTab bulk save', () => {
     expect(tab.querySelector('button[aria-label="Show value"]')).not.toBeNull();
     expect(input?.type).toBe('password');
   });
+
+  it('exposes an accessible, tabbable visibility toggle on drafted secret rows', async () => {
+    const tab = await renderTab();
+    await click(tab, 'Add Variable');
+    const secretToggle = tab.querySelector<HTMLButtonElement>(
+      'button[aria-label="Visible value — click to hide"]'
+    );
+    expect(secretToggle).not.toBeNull();
+
+    await act(async () => {
+      secretToggle?.click();
+    });
+
+    const valueInput = tab.querySelector<HTMLInputElement>('input[aria-label="Variable value"]');
+    expect(valueInput?.type).toBe('password');
+    const toggle = tab.querySelector<HTMLButtonElement>('button[aria-label="Show value"]');
+    expect(toggle).not.toBeNull();
+    expect(toggle?.hasAttribute('tabindex')).toBe(false);
+
+    await act(async () => {
+      toggle?.click();
+    });
+
+    expect(tab.querySelector('button[aria-label="Show value"]')).toBeNull();
+    const hideToggle = tab.querySelector<HTMLButtonElement>('button[aria-label="Hide value"]');
+    expect(hideToggle).not.toBeNull();
+    expect(hideToggle?.hasAttribute('tabindex')).toBe(false);
+    expect(valueInput?.type).toBe('text');
+  });
 });

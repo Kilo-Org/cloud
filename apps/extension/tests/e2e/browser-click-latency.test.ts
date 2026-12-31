@@ -21,7 +21,11 @@ import type { LocalAgentToolResponse } from './local-agents-fixture';
  */
 
 const CYCLES = 20;
-/** A mixed cycle's click may not pay more than this: the guard's start grace plus one search. */
+/**
+ * A mixed cycle's click may not pay more than this above the non-download
+ * controls: the guard's start grace plus one search. Measure against the
+ * controls so a slower CI runner raises the baseline instead of the guard.
+ */
 const CLICK_BUDGET_MS = 120;
 
 const median = (values: readonly number[]): number => {
@@ -132,16 +136,21 @@ test('the mixed navigate, snapshot, click and screenshot cycle stays inside the 
     }
 
     const clickMedian = median(clicks);
+    const snapshotMedian = median(snapshots);
+    const screenshotMedian = median(screenshots);
+    const controlMedian = Math.max(snapshotMedian, screenshotMedian);
+    const clickOverhead = clickMedian - controlMedian;
 
     console.log(
       `latency probe (${String(CYCLES)} cycles): click median ${clickMedian.toFixed(0)} ms, ` +
-        `snapshot median ${median(snapshots).toFixed(0)} ms, ` +
-        `screenshot median ${median(screenshots).toFixed(0)} ms, ` +
+        `click overhead ${clickOverhead.toFixed(0)} ms, ` +
+        `snapshot median ${snapshotMedian.toFixed(0)} ms, ` +
+        `screenshot median ${screenshotMedian.toFixed(0)} ms, ` +
         `navigate median ${median(navigates).toFixed(0)} ms`
     );
     console.log(`click samples: ${clicks.map(value => value.toFixed(0)).join(' ')}`);
 
-    expect(clickMedian).toBeLessThan(CLICK_BUDGET_MS);
+    expect(clickOverhead).toBeLessThan(CLICK_BUDGET_MS);
   } finally {
     await context.close();
     await hub.close();

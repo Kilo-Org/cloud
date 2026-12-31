@@ -217,6 +217,31 @@ describe('OrganizationAppSidebar Request Logs entry', () => {
     expect(html).not.toContain('>KFactory</a>');
   });
 
+  it('renders workspace context label and loading status while organization data loads', async () => {
+    mockUseOrganizationWithMembers.mockReturnValue({ data: undefined, isLoading: true });
+
+    const { default: OrganizationAppSidebar } = await import('./OrganizationAppSidebar');
+    const html = renderSidebar(OrganizationAppSidebar);
+
+    expect(html).toContain('Organization workspace');
+    expect(html).toContain('role="status"');
+    expect(html).toContain('Loading account navigation');
+    expect(html).not.toContain('/organizations/test-org/subscriptions');
+  });
+
+  it('omits the account loading status once organization data has loaded', async () => {
+    mockUseOrganizationWithMembers.mockReturnValue({
+      data: { callerRole: 'owner', plan: 'teams' },
+      isLoading: false,
+    });
+
+    const { default: OrganizationAppSidebar } = await import('./OrganizationAppSidebar');
+    const html = renderSidebar(OrganizationAppSidebar);
+
+    expect(html).toContain('Organization workspace');
+    expect(html).not.toContain('Loading account navigation');
+  });
+
   it('keeps owner-level links for an assumed KILO ADMIN override', async () => {
     mockAssumedRole = 'KILO ADMIN';
     mockUseOrganizationWithMembers.mockReturnValue({

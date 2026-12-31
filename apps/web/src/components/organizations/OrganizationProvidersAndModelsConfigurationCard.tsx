@@ -34,7 +34,13 @@ export function OrganizationProvidersAndModelsConfigurationCard({
   const summary = useOrganizationProvidersAndModelsSummary(organizationId);
 
   if (organization.isLoading || summary.isLoading) {
-    return <LoadingCard title="" description="Loading providers and models..." rowCount={3} />;
+    return (
+      <LoadingCard
+        title="Providers and models"
+        description="Loading providers and models..."
+        rowCount={3}
+      />
+    );
   }
 
   if (!organizationData) {

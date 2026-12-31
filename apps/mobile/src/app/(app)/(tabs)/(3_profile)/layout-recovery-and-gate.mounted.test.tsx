@@ -183,6 +183,10 @@ it('foreground-refreshes its prefixes except infinite and security-owned reads',
     trpcQueryKey(['kiloPass', 'getBillingHistory']),
     trpcQueryKey(['kiloPass', 'getCreditHistory']),
     trpcQueryKey(['kiloPass', 'getState']),
+    trpcQueryKey(['platformIntegrations', 'listSetupStatus']),
+    trpcQueryKey(['githubApps', 'listIntegrations']),
+    trpcQueryKey(['usageAnalytics', 'getDashboard']),
+    trpcQueryKey(['computeBilling', 'charges']),
   ];
   const securityKey = trpcQueryKey(['securityAgent', 'list']);
   for (const key of [...refreshedKeys, ...excludedKeys, securityKey]) {
@@ -329,6 +333,10 @@ it('keeps the recovery boundary around the navigator that the gate covers', () =
       [['moderation']],
       [['userExports']],
       [['byok']],
+      [['platformIntegrations']],
+      [['githubApps']],
+      [['usageAnalytics']],
+      [['computeBilling']],
     ])
   );
   expect(boundary.findAllByType('TabStack' as never).length).toBe(1);

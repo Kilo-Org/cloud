@@ -55,6 +55,10 @@ const PROFILE_QUERY_ROOTS: readonly {
   { queryKey: [['moderation']], foregroundRefresh: false },
   { queryKey: [['userExports']], foregroundRefresh: false },
   { queryKey: [['byok']], foregroundRefresh: false },
+  { queryKey: [['platformIntegrations']], foregroundRefresh: false },
+  { queryKey: [['githubApps']], foregroundRefresh: false },
+  { queryKey: [['usageAnalytics']], foregroundRefresh: false },
+  { queryKey: [['computeBilling']], foregroundRefresh: false },
 ];
 
 /** The render-recovery scope covers every profile query root. */

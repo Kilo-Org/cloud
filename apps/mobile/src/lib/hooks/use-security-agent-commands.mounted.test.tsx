@@ -217,6 +217,9 @@ function mount(scope: string): void {
 
 beforeEach(() => {
   _resetBatchProcedureAvailabilityForTests();
+  vi.mocked(announcingToast.success).mockClear();
+  vi.mocked(announcingToast.error).mockClear();
+  vi.mocked(announcingToast.warning).mockClear();
   trackedIdsFixture = [];
   batchErrorFixture = null;
   overflowBatchErrorFixture = null;
@@ -742,5 +745,19 @@ describe('useSecurityAgentCommands (batch observer wiring)', () => {
     mount(ORG_ID);
     expect(announcingToast.success).toHaveBeenCalledTimes(1);
     expect(queryClientMock.invalidateQueries).toHaveBeenCalled();
+  });
+
+  it('bounds the processed-id cache and keeps the newest ids', () => {
+    const processedKey = ['security-agent-processed-command-ids', 'personal'];
+    const oldIds = makeIds(500);
+    queryStore.set(storeKey(processedKey), oldIds);
+    trackedIdsFixture = ['cmd-new'];
+    batchStatusFixture = [];
+    mount('personal');
+
+    const stored = queryStore.get(storeKey(processedKey)) as string[];
+    expect(stored).toHaveLength(500);
+    expect(stored).not.toContain('id-0');
+    expect(stored).toContain('cmd-new');
   });
 });

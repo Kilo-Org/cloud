@@ -28,6 +28,9 @@ import { isMissingQueryProcedureError } from '@/lib/trpc-error';
 
 const COMMAND_POLL_INTERVAL_MS = 3000;
 const EMPTY_COMMANDS: readonly SecurityCommand[] = [];
+// Bound the session-pinned processed-id cache: only recent terminal/untracked
+// ids need to be remembered while the active list catches up.
+const MAX_PROCESSED_COMMAND_IDS = 500;
 
 export type SecuritySyncActivity = {
   syncRunning: boolean;
@@ -60,7 +63,7 @@ function recordProcessedTerminalIds(
   ids: readonly string[]
 ): void {
   queryClient.setQueryData<string[]>(securityProcessedCommandIdsKey(scope), previous =>
-    mergeTrackedCommandIds(previous ?? [], ids)
+    mergeTrackedCommandIds(previous ?? [], ids).slice(-MAX_PROCESSED_COMMAND_IDS)
   );
 }
 

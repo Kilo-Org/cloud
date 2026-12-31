@@ -46,8 +46,8 @@ import Animated, {
 } from 'react-native-reanimated';
 import { usePreventRemove } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { toast } from 'sonner-native';
 
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { i18n } from '@/i18n';
 import { AttachmentPreviewStrip } from '@/components/agents/attachment-preview-strip';
@@ -1054,7 +1054,9 @@ export function ChatComposer({
       });
     },
     onFailure: reason => {
-      toast.error(clipboardPasteFailureMessage(reason) ?? describeClassificationFailure(reason));
+      announcingToast.error(
+        clipboardPasteFailureMessage(reason) ?? describeClassificationFailure(reason)
+      );
     },
     maxBytes: AGENT_ATTACHMENT_MAX_BYTES,
   });
@@ -1266,12 +1268,12 @@ export function ChatComposer({
       return;
     }
     if (upload.hasFailedAttachments) {
-      toast.error(i18n.t('agentChat.composer.removeFailedAttachments'));
+      announcingToast.error(i18n.t('agentChat.composer.removeFailedAttachments'));
       return;
     }
     // The model changed after the images were attached, to one that reads none.
     if (!attachmentsEnabled && attachmentDelivery === 'local' && upload.attachments.length > 0) {
-      toast.error(i18n.t('agentChat.composer.modelCannotReadImages'));
+      announcingToast.error(i18n.t('agentChat.composer.modelCannotReadImages'));
       return;
     }
 
@@ -1331,7 +1333,7 @@ export function ChatComposer({
           // by `hasFailedAttachments`, and an upload failure already toasted in
           // `startUpload`.
           if (upload.isUploading) {
-            toast.error(i18n.t('agentChat.composer.waitForUploads'));
+            announcingToast.error(i18n.t('agentChat.composer.waitForUploads'));
           }
           return;
         }

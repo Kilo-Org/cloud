@@ -14,6 +14,7 @@ import {
 } from './markdown-image-occurrences';
 import { classifyMarkdownImageUri } from './markdown-image-src';
 import { lexMarkdown, registerMarkdownParseCacheClearer } from './markdown-parse-cache';
+import { tailBoundaryIndex } from './markdown-tail-boundary';
 
 export type MarkdownImageRef = {
   href: string;
@@ -167,60 +168,6 @@ type MarkdownImagesDiscovery = {
   images: MarkdownImageRef[];
   snapshot: MarkdownImagesSnapshot;
 };
-
-// Block types that absorb a following block across a blank line. A stable head
-// cannot include one that the next append might still pull into the tail.
-const ABSORBING_BLOCK_TYPES = new Set(['list', 'blockquote']);
-
-// A space token ends the block before it only when it holds nothing but spaces
-// and newlines; a tab can still be pulled back into the preceding paragraph.
-const STABLE_SEPARATOR = /^ *\n+$/;
-
-function isStableSeparator(token: Token | undefined): boolean {
-  return token?.type === 'space' && STABLE_SEPARATOR.test(token.raw);
-}
-
-/**
- * The index of the first token a later append can still change. The last block
- * run stays in the tail, and so does a list or blockquote that only a stable
- * separator divides from that run, because it can absorb the run once more
- * text arrives. The returned boundary is 0 or directly preceded by a stable
- * separator.
- */
-function tailBoundaryIndex(tokens: readonly Token[]): number {
-  let lastNonSpace = -1;
-  for (let index = tokens.length - 1; index >= 0; index -= 1) {
-    if (tokens[index]?.type !== 'space') {
-      lastNonSpace = index;
-      break;
-    }
-  }
-  if (lastNonSpace === -1) {
-    return 0;
-  }
-  let start = 0;
-  for (let index = lastNonSpace - 1; index >= 0; index -= 1) {
-    if (isStableSeparator(tokens[index])) {
-      start = index + 1;
-      break;
-    }
-  }
-  let backedUp = true;
-  while (backedUp) {
-    while (start > 0 && !isStableSeparator(tokens[start - 1])) {
-      start -= 1;
-    }
-    const absorbed =
-      start >= 2 &&
-      isStableSeparator(tokens[start - 1]) &&
-      ABSORBING_BLOCK_TYPES.has(tokens[start - 2]?.type ?? '');
-    backedUp = absorbed;
-    if (absorbed) {
-      start -= 2;
-    }
-  }
-  return Math.min(start, lastNonSpace);
-}
 
 /**
  * Source offset after committing the first `boundary` tokens, or null when

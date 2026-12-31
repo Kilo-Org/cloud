@@ -21,7 +21,6 @@ const IOS_APP_CONTRACT = require('./ios-app-contract.json');
 // build target with its own Info.plist and entitlements.
 const MODULE_IOS_DIRECTORY = path.join('modules', 'notification-focus-filter', 'ios');
 const TARGET_NAME = 'NotificationServiceExtension';
-const PRINCIPAL_CLASS = 'NotificationService';
 // The app's other extensions use this phase so their products land in PlugIns;
 // the same name keeps one "Embed Foundation Extensions" phase on the app target.
 const EMBED_PHASE_NAME = 'Embed Foundation Extensions';
@@ -43,7 +42,19 @@ const EXTENSION_SOURCE_FILES = [
   },
 ];
 
-function infoPlist(marketingVersion, currentProjectVersion, appGroupIdentifier) {
+function readPrincipalClass(source) {
+  const match = source.match(
+    /\bclass\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*UNNotificationServiceExtension\b/
+  );
+  if (!match) {
+    throw new Error(
+      `${EXTENSION_SOURCE_FILES[0].relativeSource} does not declare a UNNotificationServiceExtension subclass; cannot derive NSExtensionPrincipalClass for ${TARGET_NAME}`
+    );
+  }
+  return match[1];
+}
+
+function infoPlist(marketingVersion, currentProjectVersion, appGroupIdentifier, principalClass) {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -61,7 +72,7 @@ function infoPlist(marketingVersion, currentProjectVersion, appGroupIdentifier) 
 \t\t<key>NSExtensionPointIdentifier</key>
 \t\t<string>com.apple.usernotifications.service</string>
 \t\t<key>NSExtensionPrincipalClass</key>
-\t\t<string>$(PRODUCT_MODULE_NAME).${PRINCIPAL_CLASS}</string>
+\t\t<string>$(PRODUCT_MODULE_NAME).${principalClass}</string>
 \t</dict>
 </dict>
 </plist>
@@ -88,6 +99,12 @@ function writeExtensionFiles(config, appGroupIdentifier) {
     async config => {
       const moduleDirectory = path.join(config.modRequest.projectRoot, MODULE_IOS_DIRECTORY);
       const targetDirectory = path.join(config.modRequest.platformProjectRoot, TARGET_NAME);
+      const principalClass = readPrincipalClass(
+        fs.readFileSync(
+          path.join(moduleDirectory, EXTENSION_SOURCE_FILES[0].relativeSource),
+          'utf8'
+        )
+      );
       fs.mkdirSync(targetDirectory, { recursive: true });
 
       for (const file of EXTENSION_SOURCE_FILES) {
@@ -101,7 +118,7 @@ function writeExtensionFiles(config, appGroupIdentifier) {
       const currentProjectVersion = config.ios?.buildNumber ?? '1';
       fs.writeFileSync(
         path.join(targetDirectory, 'Info.plist'),
-        infoPlist(marketingVersion, currentProjectVersion, appGroupIdentifier)
+        infoPlist(marketingVersion, currentProjectVersion, appGroupIdentifier, principalClass)
       );
       fs.writeFileSync(
         path.join(targetDirectory, `${TARGET_NAME}.entitlements`),

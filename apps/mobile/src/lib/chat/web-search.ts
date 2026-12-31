@@ -7,6 +7,7 @@ import {
   webSearchProxyErrorSchema,
   webSearchProxyResponseSchema,
 } from '@kilocode/app-shared/tool-detail';
+import { ORGANIZATION_ID_HEADER } from '@kilocode/uts-contracts';
 import { onlineManager } from '@tanstack/react-query';
 import { z } from 'zod';
 
@@ -198,7 +199,7 @@ async function postSearch({
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
-        ...(organizationId === undefined ? {} : { 'x-kilocode-organizationid': organizationId }),
+        ...(organizationId === undefined ? {} : { [ORGANIZATION_ID_HEADER]: organizationId }),
       },
       body: JSON.stringify(buildWebSearchProxyRequestBody(query)),
       signal,

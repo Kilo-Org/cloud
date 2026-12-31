@@ -37,6 +37,10 @@ vi.mock('@/lib/config', () => ({
   API_BASE_URL: 'http://localhost:3000',
   WEB_BASE_URL: 'http://localhost:3000',
 }));
+vi.mock('@kilocode/uts-contracts', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  ORGANIZATION_ID_HEADER: 'x-test-organization-id',
+}));
 // A search mints its own credential from the grant. The fake answers the suite's `world.token`: a
 // keystore failure is the non-grant error, and a signed-out grant is the missing token.
 vi.mock('@/lib/auth/uts-api', async () => {
@@ -184,7 +188,7 @@ describe('a web search', () => {
     const [request] = world.requests;
     expect(request?.url).toBe('http://localhost:3000/api/exa/search');
     expect(request?.headers.Authorization).toBe('Bearer token-one');
-    expect(request?.headers['x-kilocode-organizationid']).toBe('org-1');
+    expect(request?.headers['x-test-organization-id']).toBe('org-1');
     expect(JSON.parse(request?.body ?? '')).toEqual({
       query: 'who won the match last night',
       numResults: 5,

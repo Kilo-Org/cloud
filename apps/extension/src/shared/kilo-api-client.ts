@@ -4,6 +4,7 @@ import {
   modelNameWithRetirement,
   OpenRouterClientCatalogModelSchema,
 } from '@kilocode/app-shared/model-variants';
+import { ORGANIZATION_ID_HEADER } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { FetchLike } from './kilo-api-url';
 export {
@@ -85,15 +86,13 @@ const organizationsResponseSchema = z.object({
   organizations: z.array(z.unknown()),
 });
 
-const organizationHeaderName = 'x-kilocode-organizationid';
-
 const withOrganizationHeader = (
   headers: Record<string, string>,
   organizationId: string | undefined
 ): Record<string, string> =>
   organizationId === undefined || organizationId === ''
     ? headers
-    : { ...headers, [organizationHeaderName]: organizationId };
+    : { ...headers, [ORGANIZATION_ID_HEADER]: organizationId };
 
 const compareModelOptions = (
   left: ParsedGatewayModelOption,

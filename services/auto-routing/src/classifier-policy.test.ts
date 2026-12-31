@@ -3,10 +3,7 @@ import { CLASSIFIER_WINNER_KV_KEY } from '@kilocode/auto-routing-contracts';
 import { DEFAULT_CLASSIFIER_MODEL } from '@kilocode/auto-routing-contracts/classifier';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { classifyUnderPolicy, getClassifierModelUnderPolicy } from './classifier-policy';
-import {
-  clearClassifierConfigCache,
-  markClassifierModelUnavailable,
-} from './classifier-config';
+import { clearClassifierConfigCache, markClassifierModelUnavailable } from './classifier-config';
 import { ClassifierRunError } from './model-classifier';
 import { stsBinding } from './test-support/sts-bundle';
 import type * as ModelClassifierModule from './model-classifier';
@@ -216,9 +213,7 @@ describe('classifyUnderPolicy', () => {
     await expect(
       classifyUnderPolicy(workerEnv, input, winner.model, ctx, unconstrainedPolicy)
     ).resolves.toMatchObject({ classifierModel: DEFAULT_CLASSIFIER_MODEL });
-    await expect(getClassifierModelUnderPolicy(kvEnv, {})).resolves.toBe(
-      DEFAULT_CLASSIFIER_MODEL
-    );
+    await expect(getClassifierModelUnderPolicy(kvEnv, {})).resolves.toBe(DEFAULT_CLASSIFIER_MODEL);
   });
 
   it('does not loop when the default classifier model itself returns 404', async () => {

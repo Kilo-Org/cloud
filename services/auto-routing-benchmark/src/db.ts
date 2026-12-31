@@ -2333,11 +2333,7 @@ export async function getRoutingCaseResultsForEntries(
       AND cr.model = requested.value ->> 1
       AND cr.variant = requested.value ->> 2`;
   for (let offset = 0; offset < tuples.length; offset += 30) {
-    queries.push(
-      db
-        .prepare(selectSql)
-        .bind(JSON.stringify(tuples.slice(offset, offset + 30)))
-    );
+    queries.push(db.prepare(selectSql).bind(JSON.stringify(tuples.slice(offset, offset + 30))));
   }
   const resultSets = await db.batch<RoutingCaseRow>(queries);
   for (const result of resultSets) {

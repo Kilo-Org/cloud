@@ -1055,8 +1055,12 @@ export const captureAgentAriaSnapshot = async (
     readonly rootFrameId?: string | undefined;
     /** The call's shared frame inventory reader; falls back to reading the tab's frames once. */
     readonly readFrames?: (() => Promise<AgentFrameInventory>) | undefined;
+    /** Whether to render the full snapshot text; defaults to true. `captureAgentSnapshotView` renders its own. */
+    readonly renderText?: boolean | undefined;
   } = {}
 ): Promise<AgentSnapshotCapture> => {
+  const renderText = options.renderText !== false;
+  const emptyText = renderText ? '(no accessibility nodes)' : '';
   const inventory =
     options.readFrames === undefined ? await readAgentFrames(session) : await options.readFrames();
   const { frames } = inventory;
@@ -1081,7 +1085,7 @@ export const captureAgentAriaSnapshot = async (
         lines: [],
         readableFrameIds: [],
         refs: [],
-        text: '(no accessibility nodes)',
+        text: emptyText,
         truncated: false,
         withheldFrames: [],
       };
@@ -1100,7 +1104,7 @@ export const captureAgentAriaSnapshot = async (
       lines: unframed.lines,
       readableFrameIds: [],
       refs: unframed.refs,
-      text: unframed.lines.map(renderLine).join('\n'),
+      text: renderText ? unframed.lines.map(renderLine).join('\n') : '',
       truncated: unframed.truncated,
       withheldFrames: [],
     };
@@ -1116,7 +1120,7 @@ export const captureAgentAriaSnapshot = async (
       lines: [],
       readableFrameIds: [],
       refs: [],
-      text: '(no accessibility nodes)',
+      text: emptyText,
       truncated: false,
       withheldFrames: withheld.map(frame => frame.origin),
     };
@@ -1145,7 +1149,7 @@ export const captureAgentAriaSnapshot = async (
       lines: [],
       readableFrameIds: [],
       refs: [],
-      text: '(no accessibility nodes)',
+      text: emptyText,
       truncated: false,
       withheldFrames: withheld.map(frame => frame.origin),
     };
@@ -1189,7 +1193,7 @@ export const captureAgentAriaSnapshot = async (
       lines: [],
       readableFrameIds: [],
       refs: [],
-      text: '(no accessibility nodes)',
+      text: emptyText,
       truncated: false,
       withheldFrames: [currentOrigins.get(root.id) ?? root.origin],
     };
@@ -1229,7 +1233,7 @@ export const captureAgentAriaSnapshot = async (
       lines: [],
       readableFrameIds: [],
       refs: [],
-      text: '(no accessibility nodes)',
+      text: emptyText,
       truncated: false,
       withheldFrames: frames
         .filter(frame => withheldByFrameId.has(frame.id))
@@ -1303,13 +1307,18 @@ export const captureAgentAriaSnapshot = async (
     );
   }
 
-  const body =
-    lines.length === 0
-      ? '(no accessibility nodes)'
-      : lines.map(line => renderLine(line)).join('\n');
-  const text = snapshot.truncated
-    ? `${body}\n... (snapshot truncated at ${String(options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
-    : body;
+  let text = '';
+
+  if (renderText) {
+    const body =
+      lines.length === 0
+        ? '(no accessibility nodes)'
+        : lines.map(line => renderLine(line)).join('\n');
+
+    text = snapshot.truncated
+      ? `${body}\n... (snapshot truncated at ${String(options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
+      : body;
+  }
 
   return {
     childSessions: inventory.childSessions,
@@ -1939,8 +1948,11 @@ export const captureAgentSnapshotView = async (
     readonly rootFrameId?: string | undefined;
     /** The call's shared frame inventory reader; falls back to reading the tab's frames once. */
     readonly readFrames?: (() => Promise<AgentFrameInventory>) | undefined;
+    /** Whether to render the full snapshot text; defaults to true. Callers that only read `lines` can skip it. */
+    readonly renderText?: boolean | undefined;
   } = {}
 ): Promise<AgentSnapshotView> => {
+  const renderText = options.renderText !== false;
   let inventoryPromise: Promise<AgentFrameInventory> | undefined = undefined;
   const readFrames = (): Promise<AgentFrameInventory> => {
     inventoryPromise ??=
@@ -1953,6 +1965,8 @@ export const captureAgentSnapshotView = async (
     maxLines: options.maxLines,
     ...(options.rootFrameId === undefined ? {} : { rootFrameId: options.rootFrameId }),
     readFrames,
+    // The filtered lines below are the only text this view can return, so the unfiltered provisional text is never rendered.
+    renderText: false,
   });
   const inventory = await readFrames();
   const parents = frameParentMap(inventory.frames);
@@ -1993,15 +2007,21 @@ export const captureAgentSnapshotView = async (
 
   session.registerRefs(capture.refs, { merge: options.mergeRefs === true });
 
-  const body =
-    lines.length === 0
-      ? '(no accessibility nodes)'
-      : lines.map(line => renderLine(line)).join('\n');
   const unchecked = frameProbes.some(probe => probe.hiddenTextUnchecked === true);
-  const checked = unchecked ? `${body}\n${UNCHECKED_TEXT_NOTE}` : body;
-  const text = capture.truncated
-    ? `${checked}\n... (snapshot truncated at ${String(options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
-    : checked;
+  let text = '';
+
+  if (renderText) {
+    const body =
+      lines.length === 0
+        ? '(no accessibility nodes)'
+        : lines.map(line => renderLine(line)).join('\n');
+    const checked = unchecked ? `${body}\n${UNCHECKED_TEXT_NOTE}` : body;
+    const rendered = capture.truncated
+      ? `${checked}\n... (snapshot truncated at ${String(options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
+      : checked;
+
+    text = mask(rendered);
+  }
 
   return {
     ...(capture.childSessions === undefined ? {} : { childSessions: capture.childSessions }),
@@ -2009,7 +2029,7 @@ export const captureAgentSnapshotView = async (
     lines,
     readableFrameIds: capture.readableFrameIds,
     refs: capture.refs,
-    text: mask(text),
+    text,
     truncated: capture.truncated,
     ...(unchecked ? { uncheckedTextNote: UNCHECKED_TEXT_NOTE } : {}),
     withheldFrames: capture.withheldFrames,

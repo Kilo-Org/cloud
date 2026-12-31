@@ -371,6 +371,29 @@ describe('captureBrowserAriaSnapshot', () => {
     expect(capture.text).toContain('- button "Submit" [ref=e12] [box=5,10,100,20]');
   });
 
+  it('skips rendering text when renderText is false while keeping lines, refs and truncation', async () => {
+    const { registerOptions, session } = createFakeSession({ axNodes: SAMPLE_TREE });
+    const rendered = await captureBrowserAriaSnapshot(session, { maxLines: 1 });
+    const unrendered = await captureBrowserAriaSnapshot(session, {
+      maxLines: 1,
+      renderText: false,
+    });
+
+    expect(rendered.text).not.toBe('');
+    expect(rendered.truncated).toBe(true);
+    expect(unrendered.text).toBe('');
+    expect({
+      lines: unrendered.lines,
+      refs: unrendered.refs,
+      truncated: unrendered.truncated,
+    }).toStrictEqual({
+      lines: rendered.lines,
+      refs: rendered.refs,
+      truncated: true,
+    });
+    expect(registerOptions).toHaveLength(2);
+  });
+
   it('resolves every box in one DOMSnapshot call with viewport-relative coordinates', async () => {
     const { commands, session } = createFakeSession({
       axNodes: [

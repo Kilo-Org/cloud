@@ -1,5 +1,5 @@
 /* eslint-disable id-length, jest/no-conditional-in-test, jest/max-expects, max-lines, require-await, sort-keys, typescript-eslint/no-base-to-string, typescript-eslint/no-unsafe-assignment, typescript-eslint/no-unsafe-type-assertion, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake CDP session returns verbatim responses for assertions; masked-output tests assert many unrelated fields at once. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import { pngScanlinesOf, writeRgbPng } from './browser-png-test-images';
@@ -911,6 +911,29 @@ describe('browser_find', () => {
 
     expect(String(result.ok ? result.value : '')).toContain('- button "Needle 777" [ref=e99999]');
     expect(registered.at(-1)).toContain('e99999');
+  });
+
+  it('renders only match snippets during browser_find, not every captured line', async () => {
+    const { session } = createSession({ axNodes: LONG_TREE, frameTree: MAIN_ONLY_FRAME_TREE });
+    const repeat = vi.spyOn(String.prototype, 'repeat');
+    let renderedLineCount = 0;
+
+    try {
+      const panel = await runReadBrowserTool('browser_find', { text: 'Needle 777' }, session);
+      const agent = await runReadBrowserTool('browser_find', { text: 'Needle 777' }, session, {
+        agentScope: { readableOrigins: ['https://app.example.com'] },
+      });
+
+      expect(panel.ok).toBe(true);
+      expect(agent.ok).toBe(true);
+      renderedLineCount = repeat.mock.calls.length;
+    } finally {
+      repeat.mockRestore();
+    }
+
+    // One indentation call per rendered snippet line; the 2,101 captured lines are not rendered.
+    expect(renderedLineCount).toBeGreaterThan(0);
+    expect(renderedLineCount).toBeLessThanOrEqual(10);
   });
 
   it('leaves browser_snapshot capped at the printed-line limit', async () => {

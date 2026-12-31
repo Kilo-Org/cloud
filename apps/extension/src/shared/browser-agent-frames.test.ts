@@ -539,6 +539,63 @@ describe('scoped snapshot', () => {
     expect(session.refs.at(-1)?.map(entry => entry.ref)).toStrictEqual(['e2']);
   });
 
+  it('keeps hidden-text filtering, per-line masking and ref registration when renderText is false', async () => {
+    const createMaskedSession = (): FakeSession =>
+      createFakeSession({
+        ...snapshotHandlers({
+          nodes: [
+            { childIds: ['2', '3'], nodeId: '1', role: { value: 'RootWebArea' } },
+            {
+              backendDOMNodeId: 31,
+              name: { value: 'hidden banner' },
+              nodeId: '2',
+              role: { value: 'StaticText' },
+            },
+            {
+              backendDOMNodeId: 32,
+              name: { value: 'hunter2' },
+              nodeId: '3',
+              role: { value: 'StaticText' },
+            },
+          ],
+        }),
+        'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+        'Runtime.evaluate': () => ({
+          result: { value: JSON.stringify({ hidden: ['hidden banner'], values: ['hunter2'] }) },
+        }),
+      });
+    const grants = { readableOrigins: ['https://app.example.com', 'https://pay.example.com'] };
+    const renderedSession = createMaskedSession();
+    const unrenderedSession = createMaskedSession();
+    const rendered = await captureAgentSnapshotView(renderedSession, grants);
+    const unrendered = await captureAgentSnapshotView(unrenderedSession, grants, {
+      renderText: false,
+    });
+
+    expect(rendered.text).toContain('- text: [masked]');
+    expect(unrendered.text).toBe('');
+    expect(unrendered).toMatchObject({ lines: rendered.lines, refs: rendered.refs });
+    expect(JSON.stringify(unrendered.lines)).not.toMatch(/hidden banner|hunter2/);
+    expect(unrenderedSession.refs.at(-1)?.map(entry => entry.ref)).toStrictEqual(['e2']);
+  });
+
+  it('keeps the unchecked-text note when renderText is false', async () => {
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Runtime.evaluate': evaluateInTooLargePage,
+    });
+    const view = await captureAgentSnapshotView(
+      session,
+      { readableOrigins: ['https://app.example.com', 'https://pay.example.com'] },
+      { renderText: false }
+    );
+
+    expect(view.text).toBe('');
+    expect(view.lines.map(line => line.name)).not.toContain('card marker-42');
+    expect(view.uncheckedTextNote).toBe(UNCHECKED_TEXT_NOTE);
+  });
+
   it('leaves out the text of a page too large to check, and says so', async () => {
     const session = createFakeSession({
       ...snapshotHandlers(CHILD_TREE),

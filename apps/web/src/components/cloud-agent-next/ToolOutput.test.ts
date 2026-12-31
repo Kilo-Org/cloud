@@ -88,15 +88,6 @@ jest.mock('react-markdown', () => {
 jest.mock('remark-gfm', () =>
   process.getBuiltinModule('module').createRequire(__filename)('remark-gfm')
 );
-jest.mock('@/lib/stripAnsi', () => {
-  const actual = jest.requireActual('@/lib/stripAnsi');
-  return {
-    ...actual,
-    stripAnsi: jest.fn((value: string) => actual.stripAnsi(value)),
-  };
-});
-
-import { stripAnsi } from '@/lib/stripAnsi';
 import {
   clearNormalizeTerminalOutputCache,
   normalizeTerminalOutput,
@@ -110,15 +101,16 @@ function markdown(content: string): string {
 }
 
 describe('normalizeTerminalOutput', () => {
-  const stripAnsiMock = stripAnsi as jest.MockedFunction<typeof stripAnsi>;
+  const replaceAllSpy = jest.spyOn(String.prototype, 'replaceAll');
 
   beforeEach(() => {
     clearNormalizeTerminalOutputCache();
-    stripAnsiMock.mockClear();
+    replaceAllSpy.mockClear();
   });
 
   afterAll(() => {
     clearNormalizeTerminalOutputCache();
+    replaceAllSpy.mockRestore();
   });
 
   it.each([
@@ -176,7 +168,7 @@ describe('normalizeTerminalOutput', () => {
 
   it('reuses normalized prefixes for ANSI-only streaming output', () => {
     clearNormalizeTerminalOutputCache();
-    stripAnsiMock.mockClear();
+    replaceAllSpy.mockClear();
     const chunkCount = 200;
     let buffer = '';
     let expected = '';
@@ -190,8 +182,8 @@ describe('normalizeTerminalOutput', () => {
       expect(normalizeTerminalOutput(buffer)).toBe(expected);
     }
 
-    const processedChars = stripAnsiMock.mock.calls.reduce(
-      (total, [value]) => total + value.length,
+    const processedChars = replaceAllSpy.mock.contexts.reduce(
+      (total, value) => total + String(value).length,
       0
     );
     expect(processedChars).toBeLessThanOrEqual(finalLength);
@@ -199,26 +191,26 @@ describe('normalizeTerminalOutput', () => {
 
   it('retains the cached prefix when an updated prefix exceeds the character budget', () => {
     clearNormalizeTerminalOutputCache();
-    stripAnsiMock.mockClear();
+    replaceAllSpy.mockClear();
     const prefix = `${'\u001b[0m'.repeat(100_000)}\r\n`;
     const oversizedTail = `${'\u001b[0m'.repeat(40_000)}\r\n`;
 
     expect(normalizeTerminalOutput(prefix)).toBe('\n');
     expect(normalizeTerminalOutput(prefix + oversizedTail)).toBe('\n\n');
 
-    stripAnsiMock.mockClear();
+    replaceAllSpy.mockClear();
     expect(normalizeTerminalOutput(prefix + oversizedTail + '\u001b[32mdone\u001b[0m\r\n')).toBe(
       '\n\ndone\n'
     );
 
-    const lastCall = stripAnsiMock.mock.calls.at(-1);
+    const lastCall = replaceAllSpy.mock.contexts.at(-1);
     expect(lastCall).toBeDefined();
-    expect(lastCall![0].length).toBeLessThan(prefix.length);
+    expect(String(lastCall).length).toBeLessThan(prefix.length);
   });
 
   it('reuses normalized prefixes across streaming chunks with linear cumulative work', () => {
     clearNormalizeTerminalOutputCache();
-    stripAnsiMock.mockClear();
+    replaceAllSpy.mockClear();
     const chunkCount = 200;
     let buffer = '';
     let expected = '';
@@ -232,8 +224,8 @@ describe('normalizeTerminalOutput', () => {
       expect(normalizeTerminalOutput(buffer)).toBe(expected);
     }
 
-    const processedChars = stripAnsiMock.mock.calls.reduce(
-      (total, [value]) => total + value.length,
+    const processedChars = replaceAllSpy.mock.contexts.reduce(
+      (total, value) => total + String(value).length,
       0
     );
     expect(processedChars).toBeLessThanOrEqual(finalLength);
@@ -241,53 +233,53 @@ describe('normalizeTerminalOutput', () => {
 
   it('reuses exact-match results until the cache is explicitly invalidated', () => {
     clearNormalizeTerminalOutputCache();
-    stripAnsiMock.mockClear();
+    replaceAllSpy.mockClear();
     const output = '\u001b[31mfailed\u001b[0m\r\u001b[32mpassed\u001b[0m';
 
     expect(normalizeTerminalOutput(output)).toBe('passed');
-    expect(stripAnsiMock).toHaveBeenCalledTimes(1);
+    expect(replaceAllSpy).toHaveBeenCalledTimes(1);
 
-    stripAnsiMock.mockClear();
+    replaceAllSpy.mockClear();
     expect(normalizeTerminalOutput(output)).toBe('passed');
-    expect(stripAnsiMock).not.toHaveBeenCalled();
+    expect(replaceAllSpy).not.toHaveBeenCalled();
 
     clearNormalizeTerminalOutputCache();
     expect(normalizeTerminalOutput(output)).toBe('passed');
-    expect(stripAnsiMock).toHaveBeenCalledTimes(1);
+    expect(replaceAllSpy).toHaveBeenCalledTimes(1);
   });
 
   it('evicts least-recently-used exact entries at the entry bound', () => {
     clearNormalizeTerminalOutputCache();
-    stripAnsiMock.mockClear();
+    replaceAllSpy.mockClear();
     const outputFor = (index: number) => `\u001b[31mvalue-${index}\u001b[0m`;
     for (let index = 0; index < 100; index++) {
       normalizeTerminalOutput(outputFor(index));
     }
 
-    stripAnsiMock.mockClear();
+    replaceAllSpy.mockClear();
     expect(normalizeTerminalOutput(outputFor(0))).toBe('value-0');
-    expect(stripAnsiMock).not.toHaveBeenCalled();
+    expect(replaceAllSpy).not.toHaveBeenCalled();
 
     normalizeTerminalOutput(outputFor(100));
-    stripAnsiMock.mockClear();
+    replaceAllSpy.mockClear();
     expect(normalizeTerminalOutput(outputFor(1))).toBe('value-1');
-    expect(stripAnsiMock).toHaveBeenCalledTimes(1);
+    expect(replaceAllSpy).toHaveBeenCalledTimes(1);
 
-    stripAnsiMock.mockClear();
+    replaceAllSpy.mockClear();
     expect(normalizeTerminalOutput(outputFor(0))).toBe('value-0');
-    expect(stripAnsiMock).not.toHaveBeenCalled();
+    expect(replaceAllSpy).not.toHaveBeenCalled();
   });
 
   it('evicts exact entries at the character budget', () => {
     clearNormalizeTerminalOutputCache();
-    stripAnsiMock.mockClear();
+    replaceAllSpy.mockClear();
     const large = (char: string) => `\u001b[0m${char.repeat(200_000)}`;
 
     normalizeTerminalOutput(large('a'));
     normalizeTerminalOutput(large('b'));
-    stripAnsiMock.mockClear();
+    replaceAllSpy.mockClear();
     normalizeTerminalOutput(large('a'));
-    expect(stripAnsiMock).toHaveBeenCalledTimes(1);
+    expect(replaceAllSpy).toHaveBeenCalledTimes(1);
   });
 
   it('expires cached entries after the TTL', () => {
@@ -296,13 +288,13 @@ describe('normalizeTerminalOutput', () => {
     try {
       const output = '\u001b[31mcached\u001b[0m';
       normalizeTerminalOutput(output);
-      stripAnsiMock.mockClear();
+      replaceAllSpy.mockClear();
       expect(normalizeTerminalOutput(output)).toBe('cached');
-      expect(stripAnsiMock).not.toHaveBeenCalled();
+      expect(replaceAllSpy).not.toHaveBeenCalled();
 
       nowSpy.mockReturnValue(1_000_000 + 60_001);
       expect(normalizeTerminalOutput(output)).toBe('cached');
-      expect(stripAnsiMock).toHaveBeenCalledTimes(1);
+      expect(replaceAllSpy).toHaveBeenCalledTimes(1);
     } finally {
       nowSpy.mockRestore();
     }

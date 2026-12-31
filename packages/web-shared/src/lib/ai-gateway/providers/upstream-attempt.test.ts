@@ -409,6 +409,43 @@ describe('bounded spending provider enforcement', () => {
     expect(recordFreeModelUpstream503).not.toHaveBeenCalled();
   });
 
+  it('does not record a global strike for a region-pinned free Vercel 503', async () => {
+    jest.mocked(upstreamRequest).mockResolvedValueOnce({
+      type: 'success',
+      response: jsonResponse(503, { error: { message: 'Regional capacity exhausted' } }),
+    });
+
+    const result = await sendUpstreamAttempt({
+      upstreamDurationBudgetMs,
+      providerContext: {
+        provider: { type: 'vercel' },
+        userByok: null,
+        isFree: true,
+      } as never,
+      requestedModel: 'vendor/model:free',
+      request: {
+        kind: 'chat_completions',
+        body: {
+          model: 'vendor/model:free',
+          messages: [{ role: 'user', content: 'Hi' }],
+          stream: false,
+        },
+      } as never,
+      fraudHeaders: {} as never,
+      userId: 'test-user',
+      organizationId: 'org-eu',
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      search: '',
+      method: 'POST',
+      dataRegion: 'eu',
+    });
+
+    expect(result.type).toBe('success');
+    expect(recordFreeModelUpstream503).not.toHaveBeenCalled();
+  });
+
   const paidRows: ReadonlyArray<[string, string, BYOKResult[] | null, boolean]> = [
     ['paid', 'openrouter', null, false],
     ['BYOK', 'vercel', [{ decryptedAPIKey: 'key', providerId: 'openrouter' }], true],

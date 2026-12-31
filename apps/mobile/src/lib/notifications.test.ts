@@ -35,6 +35,7 @@ import {
   ACTIVE_USER_ID_KEY,
   ANDROID_NOTIFICATION_CHANNELS_MARKER_KEY,
   AUTH_TOKEN_KEY,
+  LIVE_ACTIVITY_KEY,
   ORGANIZATION_STORAGE_KEY,
 } from '@/lib/storage-keys';
 import {
@@ -267,6 +268,12 @@ vi.mock('@kilocode/notifications/schemas', async importOriginal => ({
 
 vi.mock('@/lib/analytics/posthog', () => ({
   captureEvent: mocks.captureEvent,
+}));
+
+// The Live Activity preference store pulls the Sonner toast graph through its
+// write-failure adapter; this suite only reads the store.
+vi.mock('@/lib/a11y/announcing-toast', () => ({
+  announcingToast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 }));
 
 // The headless session push only: the follow store and the row delete are
@@ -2721,6 +2728,71 @@ describe('runBackgroundNotificationTask', () => {
     });
 
     expect(getNotificationPermissionGranted()).toBe(true);
+  });
+
+  it('turns the sink switch off when the persisted Live Activity preference is off', async () => {
+    const readStarted = deferred();
+    const readGate = deferred();
+    mocks.getItemAsync.mockImplementation(async (key: string) => {
+      if (key === LIVE_ACTIVITY_KEY) {
+        readStarted.resolve();
+        await readGate.promise;
+        return 'false';
+      }
+      return null;
+    });
+    const loaded = await loadNotifications();
+    loaded._setGlanceableSinksLoaderForTests(() => undefined);
+    const { getLiveActivityEnabled } = await import('./glanceable/live-activity-switch');
+    expect(getLiveActivityEnabled()).toBe(true);
+
+    let settled = false;
+    const running = (async () => {
+      try {
+        await loaded.runBackgroundNotificationTask({
+          data: {
+            notification: null,
+            data: { dataString: JSON.stringify(activeGlanceablePush()) },
+          },
+          error: null,
+          executionInfo: {
+            eventId: 'e-live-off',
+            taskName: 'active-agents-glanceable-background-task',
+          },
+        });
+      } finally {
+        settled = true;
+      }
+    })();
+    await readStarted.promise;
+    await flushMicrotasks();
+    expect(settled).toBe(false);
+    readGate.resolve();
+    await running;
+
+    expect(getLiveActivityEnabled()).toBe(false);
+  });
+
+  it('turns the sink switch off when the Live Activity preference read is unconfirmed', async () => {
+    mocks.getItemAsync.mockResolvedValue(null);
+    const loaded = await loadNotifications();
+    loaded._setGlanceableSinksLoaderForTests(() => undefined);
+    const { getLiveActivityEnabled } = await import('./glanceable/live-activity-switch');
+    expect(getLiveActivityEnabled()).toBe(true);
+
+    await loaded.runBackgroundNotificationTask({
+      data: {
+        notification: null,
+        data: { dataString: JSON.stringify(activeGlanceablePush()) },
+      },
+      error: null,
+      executionInfo: {
+        eventId: 'e-live-unconfirmed',
+        taskName: 'active-agents-glanceable-background-task',
+      },
+    });
+
+    expect(getLiveActivityEnabled()).toBe(false);
   });
 
   it('skips glanceable setup for a body tap while stashing its destination', async () => {

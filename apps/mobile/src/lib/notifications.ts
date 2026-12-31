@@ -61,7 +61,10 @@ import {
   persistGlanceableSink,
   restorePersistedGlanceable,
 } from '@/lib/glanceable/persist';
-import { setNotificationPermissionGrantedValue } from '@/lib/glanceable/live-activity-switch';
+import {
+  setLiveActivityEnabledValue,
+  setNotificationPermissionGrantedValue,
+} from '@/lib/glanceable/live-activity-switch';
 import { getActiveUserId, getSelectedOrganizationId } from '@/lib/glanceable/scope';
 import {
   getGlanceableSinks,
@@ -71,6 +74,7 @@ import {
 import { publishTrayOnce } from '@/lib/glanceable/tray-refresh';
 import { readWaitingAsk } from '@/lib/glanceable/waiting-ask';
 import { chainSave } from '@/lib/hooks/save-chain';
+import { whenLiveActivityPreferenceLoaded } from '@/lib/hooks/use-live-activity-preference';
 import { isAccountBlockedTrpcError, isPermissionDeniedError } from '@/lib/trpc-error';
 import { getDndAccessGranted } from '@/glanceable-android/live-update';
 import { i18n } from '@/i18n';
@@ -565,8 +569,9 @@ async function handleBackgroundNotificationTask(
 
 /**
  * The setup every headless glanceable run needs before it touches a sink:
- * the stored language, the glanceable sinks — a fresh headless process has none
- * registered — the Android channels, and the notification permission read.
+ * the stored language, the persisted Live Activity switch, the glanceable sinks
+ * — a fresh headless process has none registered — the Android channels, and
+ * the notification permission read.
  */
 async function prepareHeadlessGlanceableRun(): Promise<void> {
   // A killed process starts on the bundled English catalog, and nothing else on
@@ -574,6 +579,16 @@ async function prepareHeadlessGlanceableRun(): Promise<void> {
   // written, or the names below revert the user's notification settings to
   // English until the app is next opened.
   await applyStoredLanguage();
+  // A fresh headless process starts with the sink switch default-on and never
+  // runs the settings hook, so hydrate the persisted Live Activity preference
+  // before registering sinks. Fail closed when storage cannot confirm it.
+  try {
+    if (!(await whenLiveActivityPreferenceLoaded())) {
+      setLiveActivityEnabledValue(false);
+    }
+  } catch {
+    setLiveActivityEnabledValue(false);
+  }
   ensureGlanceableSinksLoaded();
   // A headless start never evaluates the root layout, so the Android channels
   // the server routes pushes to (`agent-progress` among them) do not exist yet.

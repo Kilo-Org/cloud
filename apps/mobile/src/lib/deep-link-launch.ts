@@ -18,6 +18,7 @@ import { parsePendingDeepLinkRecord, type PendingDeepLinkRecord } from './deep-l
 import { currentRouteHref } from './current-route-href';
 import { opensDestination, shellRouteHref } from './deep-link-destination';
 import { PENDING_DEEP_LINK_KEY } from './storage-keys';
+import { chainSave } from './hooks/save-chain';
 import { hasAppScheme, isSystemSearchFamilyLink } from './system-search-families';
 
 type DeepLinkSource = PendingDeepLinkRecord['source'];
@@ -220,24 +221,21 @@ function getSecureStore(): SecureStoreLike {
   return require('expo-secure-store') as SecureStoreLike;
 }
 
-// Serializes every SecureStore write to PENDING_DEEP_LINK_KEY through one FIFO
-// chain so a later delete (consume or sign-out) always lands after an earlier
-// persist. Each write stays fire-and-forget from the caller's view, but chains
-// onto the previous write so call order is preserved.
-let pendingDeepLinkWriteChain: Promise<void> = Promise.resolve();
-
-function enqueuePendingDeepLinkWrite(write: () => Promise<void>): void {
-  const previous = pendingDeepLinkWriteChain;
-  pendingDeepLinkWriteChain = (async () => {
+// Serializes every durable write and delete of PENDING_DEEP_LINK_KEY on the
+// shared per-key chain so it stays ordered with every other owner of the key
+// and a later delete (consume or sign-out) always lands after an earlier
+// persist. Each write stays fire-and-forget from the caller's view, but a
+// failure is reported to Sentry; the in-memory slot still works.
+function enqueuePendingDeepLinkWrite(write: () => Promise<void>): Promise<void> {
+  return chainSave(PENDING_DEEP_LINK_KEY, async () => {
     try {
-      await previous;
       await write();
     } catch (error) {
       Sentry.captureException(error, {
         tags: { 'error.subsystem': 'deep_link', 'error.operation': 'write_pending_link' },
       });
     }
-  })();
+  });
 }
 
 /** Fire-and-forget durable mirror. A failure is reported to Sentry; the
@@ -252,14 +250,15 @@ function persistPendingDeepLink(slot: PendingDeepLinkSlot, storedAt: number): vo
     sessionBound: slot.sessionBound,
     organizationId: slot.organizationId,
   };
-  enqueuePendingDeepLinkWrite(async () => {
+  void enqueuePendingDeepLinkWrite(async () => {
     await getSecureStore().setItemAsync(PENDING_DEEP_LINK_KEY, JSON.stringify(record));
   });
 }
 
-/** Fire-and-forget delete of the durable mirror. */
-function deletePersistedPendingDeepLink(): void {
-  enqueuePendingDeepLinkWrite(async () => {
+/** Delete of the durable mirror. Serializes behind any in-flight persist on
+ *  the shared PENDING_DEEP_LINK_KEY chain; a failure is reported to Sentry. */
+export function deletePersistedPendingDeepLink(): Promise<void> {
+  return enqueuePendingDeepLinkWrite(async () => {
     await getSecureStore().deleteItemAsync(PENDING_DEEP_LINK_KEY);
   });
 }
@@ -404,7 +403,7 @@ export function clearPendingDeepLink(): void {
   pendingSlot = null;
   deferredSystemSearchHref = null;
   pendingDeepLinkEpoch += 1;
-  deletePersistedPendingDeepLink();
+  void deletePersistedPendingDeepLink();
   notifyPendingDeepLinkListeners();
 }
 
@@ -489,7 +488,7 @@ export async function restorePersistedPendingDeepLink(): Promise<void> {
     Date.now() - record.storedAt > PENDING_DEEP_LINK_TTL_MS ||
     isRemovedMobileDeepLink(record.href)
   ) {
-    deletePersistedPendingDeepLink();
+    void deletePersistedPendingDeepLink();
     return;
   }
 
@@ -499,11 +498,11 @@ export async function restorePersistedPendingDeepLink(): Promise<void> {
   // session that produced it, so a record without an account identity is never
   // trusted.
   if (record.userId !== null && record.userId !== currentDeepLinkUserId) {
-    deletePersistedPendingDeepLink();
+    void deletePersistedPendingDeepLink();
     return;
   }
   if (record.userId === null && (record.source === 'system-search' || record.sessionBound)) {
-    deletePersistedPendingDeepLink();
+    void deletePersistedPendingDeepLink();
     return;
   }
 
@@ -652,7 +651,6 @@ export function _resetDeepLinkLaunchForTests(): void {
   currentDeepLinkUserId = null;
   deepLinkUserSettled = false;
   deferredSystemSearchHref = null;
-  pendingDeepLinkWriteChain = Promise.resolve();
 }
 
 /** Test-only: stub the synchronous launch-URL reader without loading expo-linking. */

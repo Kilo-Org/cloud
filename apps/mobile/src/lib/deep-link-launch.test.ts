@@ -27,6 +27,7 @@ vi.mock('@sentry/react-native', () => ({
 /* eslint-disable import/first */
 import * as Sentry from '@sentry/react-native';
 import { PENDING_DEEP_LINK_KEY } from '@/lib/storage-keys';
+import { chainSave } from './hooks/save-chain';
 import { resolvePendingNavigation } from './pending-navigation';
 import { isShellReadyForShare } from './pending-share-navigation';
 import {
@@ -37,6 +38,7 @@ import {
   clearAccountBoundPendingDeepLink,
   clearPendingDeepLink,
   consumePendingDeepLink,
+  deletePersistedPendingDeepLink,
   getPendingDeepLink,
   getPendingDeepLinkArrival,
   getPendingDeepLinkSnapshot,
@@ -479,6 +481,44 @@ describe('deep-link-launch', () => {
       });
       // The delete landed after the persist: the key is gone.
       expect(store.has(PENDING_DEEP_LINK_KEY)).toBe(false);
+    });
+
+    it('serializes a delete behind a persist on the shared pending-link chain', async () => {
+      const persistGate = deferred();
+      secureStoreMock.setItemAsync.mockImplementationOnce(async (key: string, value: string) => {
+        await persistGate.promise;
+        store.set(key, value);
+      });
+
+      setPendingDeepLink('/(app)/(tabs)/(3_profile)', 'notification');
+      const order: string[] = [];
+      const sharedWork = chainSave(PENDING_DEEP_LINK_KEY, () => {
+        order.push('shared');
+        return Promise.resolve();
+      });
+      const deletion = (async () => {
+        await deletePersistedPendingDeepLink();
+        order.push('delete');
+      })();
+
+      await vi.waitFor(() => {
+        expect(secureStoreMock.setItemAsync).toHaveBeenCalledTimes(1);
+      });
+      expect(order).toEqual([]);
+      expect(secureStoreMock.deleteItemAsync).not.toHaveBeenCalled();
+
+      persistGate.resolve();
+      await Promise.all([sharedWork, deletion]);
+      expect(order).toEqual(['shared', 'delete']);
+      expect(store.has(PENDING_DEEP_LINK_KEY)).toBe(false);
+    });
+
+    it('reports a delete failure to Sentry', async () => {
+      secureStoreMock.deleteItemAsync.mockRejectedValueOnce(new Error('delete failed'));
+      await deletePersistedPendingDeepLink();
+      expect(Sentry.captureException).toHaveBeenCalledWith(expect.any(Error), {
+        tags: { 'error.subsystem': 'deep_link', 'error.operation': 'write_pending_link' },
+      });
     });
 
     it('reports a write failure to Sentry and keeps the in-memory slot', async () => {

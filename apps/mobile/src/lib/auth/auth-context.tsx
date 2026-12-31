@@ -26,6 +26,7 @@ import { clearPendingConsentOutcome } from '@/lib/consent';
 import { resetAppsFlyerState } from '@/lib/appsflyer';
 import {
   clearAccountBoundPendingDeepLink,
+  deletePersistedPendingDeepLink,
   getPendingDeepLinkSnapshot,
   setCurrentDeepLinkUserId,
   setPendingDeepLink,
@@ -97,7 +98,6 @@ import {
   CHAT_BACKENDS_KEY,
   LIVE_SESSION_FILTERS_KEY,
   NOTIFICATION_PROMPT_SEEN_KEY,
-  PENDING_DEEP_LINK_KEY,
   PICKER_LAUNCH_CONTEXT_KEY,
   PICKER_RESTORE_RECORD_KEY,
   SESSION_FILTERS_KEY,
@@ -681,7 +681,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
                 : undefined,
               deleteAccountMetadata(ACTIVE_USER_ID_KEY),
               deleteAccountBoundMetadata(),
-              deleteAccountMetadata(PENDING_DEEP_LINK_KEY),
+              deletePersistedPendingDeepLink(),
               clearCacheScopeForSignOut(leavingUserId),
               sshTeardown,
               sshRowsTeardown,

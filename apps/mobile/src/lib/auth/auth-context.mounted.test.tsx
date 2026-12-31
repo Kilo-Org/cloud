@@ -13,6 +13,7 @@ import {
 } from '@/lib/auth/sign-out-state';
 import {
   clearAccountBoundPendingDeepLink,
+  deletePersistedPendingDeepLink,
   setCurrentDeepLinkUserId,
   setPendingDeepLink,
 } from '@/lib/deep-link-launch';
@@ -132,6 +133,7 @@ vi.mock('@/lib/appsflyer', () => ({
 }));
 vi.mock('@/lib/deep-link-launch', () => ({
   clearAccountBoundPendingDeepLink: vi.fn(),
+  deletePersistedPendingDeepLink: vi.fn(() => Promise.resolve(undefined)),
   getPendingDeepLinkSnapshot: () => null,
   setCurrentDeepLinkUserId: vi.fn(),
   setPendingDeepLink: vi.fn(),
@@ -466,6 +468,28 @@ describe('AuthProvider durable session-scoped clear awaiting', () => {
 
     await act(async () => {
       gate.resolve(undefined);
+      await signingOut;
+    });
+    expect(settled).toBe(true);
+  });
+
+  it('awaits the pending deep-link delete during sign-out teardown', async () => {
+    const auth = await mount();
+    const deleteGate = Promise.withResolvers<undefined>();
+    vi.mocked(deletePersistedPendingDeepLink).mockImplementationOnce(() => deleteGate.promise);
+    let settled = false;
+
+    const signingOut = (async () => {
+      await auth.signOut();
+      settled = true;
+    })();
+    await vi.waitFor(() => {
+      expect(deletePersistedPendingDeepLink).toHaveBeenCalledTimes(1);
+    });
+    expect(settled).toBe(false);
+
+    await act(async () => {
+      deleteGate.resolve(undefined);
       await signingOut;
     });
     expect(settled).toBe(true);

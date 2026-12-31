@@ -199,6 +199,40 @@ describe('tab leases', () => {
     expect(leases.holder(7)?.caller).toStrictEqual(panel('conversation-1'));
   });
 
+  it('clears stored leases, owed entries and tab leases dropped before the initial read finishes', async () => {
+    let stored: PersistedTabLeases = {
+      leases: [
+        { caller: panel('conversation-1'), tabId: 7, title: 'Panel' },
+        { caller: panel('conversation-2'), tabId: 8, title: 'Panel' },
+        { caller: panel('conversation-3'), tabId: 11, title: 'Panel' },
+      ],
+      owedTaken: [
+        { sessionHandle: 'session-1', tabId: 9 },
+        { sessionHandle: 'session-2', tabId: 10 },
+      ],
+    };
+    const leases = createTabLeaseRegistry({
+      persistence: {
+        read: () => Promise.resolve(stored),
+        write: snapshot => {
+          stored = snapshot;
+          return Promise.resolve();
+        },
+      },
+    });
+
+    // Each release happens before the initial read resolves; the worker may stop before any acquire.
+    leases.releaseCaller(panel('conversation-1'));
+    leases.releaseCaller(agent('session-1'));
+    leases.releaseTab(11);
+    await leases.flush();
+
+    expect(stored).toStrictEqual({
+      leases: [{ caller: panel('conversation-2'), tabId: 8, title: 'Panel' }],
+      owedTaken: [{ sessionHandle: 'session-2', tabId: 10 }],
+    });
+  });
+
   it('drops a stored session tab lease and clears the stored copy before the first acquire', async () => {
     const persistence = createPersistence([
       { caller: agent('session-1'), tabId: 7, title: 'Price check' },

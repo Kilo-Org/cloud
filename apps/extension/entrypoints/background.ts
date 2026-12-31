@@ -405,15 +405,22 @@ export const handleTabDebuggerRequest = async ({
     }
 
     if (request.type === DISPOSE_BROWSER_CALLER_MESSAGE) {
-      // Agent sessions settle their download hold in disposeCaller and still need
-      // The runtime. Other callers only drop leases, so a cache miss releases them
-      // through the shared lease registry without constructing the runtime.
-      const released =
-        tabsApi === undefined
-          ? 0
-          : request.caller.kind === 'agent'
-            ? runtimeFor(tabsApi).disposeCaller(request.caller)
-            : leaseRegistryFor(tabsApi).releaseCaller(request.caller);
+      // Agent sessions settle their download hold in disposeCaller and still need the runtime.
+      // A cached runtime also drops the caller's per-tab refs.
+      // A cache miss releases leases through the shared registry without constructing it.
+      let released = 0;
+
+      if (tabsApi !== undefined) {
+        if (request.caller.kind === 'agent') {
+          released = runtimeFor(tabsApi).disposeCaller(request.caller);
+        } else {
+          const runtime = browserRuntimes.get(tabsApi);
+          released =
+            runtime === undefined
+              ? leaseRegistryFor(tabsApi).releaseCaller(request.caller)
+              : runtime.disposeCaller(request.caller);
+        }
+      }
 
       // The session's storage deletion lands before the dispose answers, so a reader never sees the closed session.
       await dependencies.downloadHold?.flush?.();

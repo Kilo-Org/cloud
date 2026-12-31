@@ -245,7 +245,7 @@ export const createTabLeaseRegistry = ({
         releasedWhileLoading.tabs.has(lease.tabId) ||
         releasedWhileLoading.callers.has(browserCallerKey(lease.caller));
 
-      if (releasedSessionTab) {
+      if (releasedSessionTab || releasedWhileReading) {
         droppedStored = true;
       }
 
@@ -263,16 +263,14 @@ export const createTabLeaseRegistry = ({
     for (const { sessionHandle, tabId } of stored.owedTaken) {
       const releasedSessionTab =
         releasedSessionTabsWhileLoading.get(sessionHandle)?.has(tabId) === true;
+      const releasedWhileReading =
+        releasedWhileLoading.tabs.has(tabId) || releasedWhileLoading.sessions.has(sessionHandle);
 
-      if (releasedSessionTab) {
+      if (releasedSessionTab || releasedWhileReading) {
         droppedStored = true;
       }
 
-      if (
-        !releasedWhileLoading.tabs.has(tabId) &&
-        !releasedWhileLoading.sessions.has(sessionHandle) &&
-        !releasedSessionTab
-      ) {
+      if (!releasedWhileReading && !releasedSessionTab) {
         takenBetweenCalls.set(tabId, sessionHandle);
       }
     }
@@ -597,8 +595,8 @@ export const createTabLeaseRegistry = ({
       ...(caller.kind === 'agent' ? { sessionHandle: caller.sessionHandle } : {}),
     });
 
-    // Start the read now so a release from a fresh worker cleans the stored copy even
-    // if this worker stops before the next acquire.
+    // Start the read now so a release from a fresh worker cleans the stored copy.
+    // Otherwise a stop before the next acquire would resurrect it.
     if (!leasesLoaded && persistence !== undefined) {
       void ready();
     }

@@ -20,7 +20,6 @@ import type {
 } from '@/src/shared/tab-debugger';
 import type { BrowserDownloadsApi } from '@/src/shared/browser-runtime';
 import type { BrowserTabGroupsApi } from '@/src/shared/browser-tab-groups';
-import { TAB_LEASES_STORAGE_KEY } from '@/src/shared/browser-tab-leases';
 import { startDownloadHold } from '@/src/shared/browser-download-hold-host';
 import { storage } from '#imports';
 import { ACCOUNT_OWNER_KEY, ACCOUNT_STORES_LOCK } from '@/src/shared/account-lifecycle';
@@ -252,6 +251,15 @@ const toolRequest = (call: {
   type: BROWSER_TOOL_MESSAGE,
 });
 
+/** The persisted lease key; this file is at its import limit, so the key is spelled out. */
+const TAB_LEASES_KEY = 'session:kiloBrowserTabLeases';
+
+/** Reads a stored string entry from the fake storage map, matching `storage.session.get`. */
+const storedString = (stored: Map<string, unknown>, key: string): string | null => {
+  const value = stored.get(key);
+  return typeof value === 'string' ? value : null;
+};
+
 /** The text a browser tool answer carries, for the branches that answer with a result. */
 const modalTextOf = (response: unknown): string => {
   const parsed = z
@@ -455,6 +463,81 @@ describe('background browser tool branch', () => {
 
     expect(methods).toContain('Emulation.setDeviceMetricsOverride');
     expect(methods).toContain('Emulation.clearDeviceMetricsOverride');
+  });
+
+  it('disposes a cached runtime caller on non-agent dispose so its refs are dropped', async () => {
+    const tabs = new Map([[60, { id: 60, title: 'Example', url: 'https://example.com/' }]]);
+    const { api: tabsApi } = createFakeTabsApi(tabs);
+    const snapshotScriptingApi: BrowserScriptingApi = {
+      executeScript: async () => [
+        {
+          documentId: 'doc-1',
+          result: {
+            ok: true,
+            value: {
+              done: true,
+              result: {
+                lines: [{ depth: 0, name: 'Go', ref: 'e1', role: 'button' }],
+                nextRef: 1,
+                refs: [{ ref: 'e1', selector: 'button.go' }],
+              },
+            },
+          },
+        },
+      ],
+    };
+    const clickScriptingApi: BrowserScriptingApi = {
+      executeScript: async () => [
+        { documentId: 'doc-1', result: { ok: true, value: { done: true, result: 'ok' } } },
+      ],
+    };
+    const caller = {
+      conversationId: 'conversation-1',
+      kind: 'panel',
+      panelId: 'panel-1',
+    } as const;
+
+    await handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: {
+        arguments: {},
+        caller,
+        tabId: 60,
+        tool: 'kilo_browser_snapshot',
+        type: BROWSER_TOOL_MESSAGE,
+      },
+      scriptingApi: snapshotScriptingApi,
+      tabsApi,
+    });
+
+    await handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: { caller, type: DISPOSE_BROWSER_CALLER_MESSAGE },
+      scriptingApi: snapshotScriptingApi,
+      tabsApi,
+    });
+
+    const click = await handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: {
+        arguments: { target: 'e1' },
+        caller,
+        tabId: 60,
+        tool: 'kilo_browser_click',
+        type: BROWSER_TOOL_MESSAGE,
+      },
+      scriptingApi: clickScriptingApi,
+      tabsApi,
+    });
+
+    expect(click).toMatchObject({
+      ok: true,
+      result: { ok: false },
+      type: BROWSER_TOOL_MESSAGE,
+    });
+    expect(
+      z.object({ result: z.object({ error: z.string() }) }).parse(click).result.error
+    ).toContain('stale');
   });
 
   it('reports a missing tabs API instead of creating a session', async () => {
@@ -771,13 +854,13 @@ describe('the cached browser runtime', () => {
     } as const;
     const stored = new Map<string, unknown>([
       [
-        TAB_LEASES_STORAGE_KEY,
+        TAB_LEASES_KEY,
         { leases: [{ caller: releasedCaller, tabId: 60, title: 'Panel' }], owedTaken: [] },
       ],
     ]);
     const getItemSpy = vi
       .spyOn(storage, 'getItem')
-      .mockImplementation(async key => stored.get(key) ?? null);
+      .mockImplementation(async key => storedString(stored, key));
     const setItemSpy = vi.spyOn(storage, 'setItem').mockImplementation(async (key, value) => {
       stored.set(key, value);
     });

@@ -802,7 +802,7 @@ describe('local agents host over a loopback endpoint', () => {
     expect(statusWrites).toBe(offlineWrites);
 
     // Passing the grace window publishes the unreachable presentation so an open
-    // panel refreshes its read time and leaves Reconnecting.
+    // Panel refreshes its read time and leaves Reconnecting.
     harness.clock.now = 69_001;
     harness.listeners.alarm?.({ name: 'kilo-local-agents-watchdog' });
     await vi.waitFor(() => {

@@ -24,6 +24,14 @@ vi.mock('@/lib/trpc', async () => {
   };
 });
 
+// The screen reads the shared invoice key prefix; the sentinel keeps this
+// suite off the app's tRPC client and query-client modules.
+const invoicesQueryKeysSentinel = vi.hoisted(() => ({
+  ORGANIZATION_INVOICES_QUERY_KEY: [['organizations', 'invoicesPageSentinel']] as const,
+  PERSONAL_INVOICES_QUERY_KEY: [['user', 'invoicesPageSentinel']] as const,
+}));
+vi.mock('@/lib/invoices-query-key', () => invoicesQueryKeysSentinel);
+
 const emptyStates = vi.hoisted(() => ({
   rendered: [] as {
     title?: string;

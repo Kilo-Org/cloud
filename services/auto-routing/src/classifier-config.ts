@@ -51,7 +51,11 @@ const unavailableClassifierModels = new Map<string, number>();
 
 export function markClassifierModelUnavailable(model: string): void {
   if (model === DEFAULT_CLASSIFIER_MODEL) return;
-  unavailableClassifierModels.set(model, Date.now() + CLASSIFIER_MODEL_UNAVAILABLE_TTL_MS);
+  const now = Date.now();
+  for (const [key, expiresAt] of unavailableClassifierModels) {
+    if (now >= expiresAt) unavailableClassifierModels.delete(key);
+  }
+  unavailableClassifierModels.set(model, now + CLASSIFIER_MODEL_UNAVAILABLE_TTL_MS);
 }
 
 export function isClassifierModelUnavailable(model: string): boolean {
@@ -299,6 +303,7 @@ export async function setClassifierModel(
     return null;
   }
   await env.AUTO_ROUTING_CONFIG.put(CLASSIFIER_MODEL_CONFIG_KEY, trimmedModel);
+  unavailableClassifierModels.delete(trimmedModel);
   classifierModelCache.clear();
   return getClassifierModelInfo(env, ctx);
 }

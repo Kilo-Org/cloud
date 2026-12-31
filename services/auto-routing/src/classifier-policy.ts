@@ -10,9 +10,10 @@ import {
 } from '@kilocode/auto-routing-contracts/classifier';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
-  getClassifierModel,
+  type getClassifierModel,
   getConfiguredClassifierModel,
   getRegionalClassifierModel,
+  isClassifierModelUnavailable,
   markClassifierModelUnavailable,
 } from './classifier-config';
 import {
@@ -33,15 +34,25 @@ type PermittedClassifier =
  */
 export async function getClassifierModelUnderPolicy(
   env: Parameters<typeof getClassifierModel>[0],
-  { regionalClassifiers }: ClassifierPolicy,
+  { regionalClassifiers, allowedClassifiers }: ClassifierPolicy,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
-  if (!regionalClassifiers) return getClassifierModel(env, ctx);
-  const [configured, regional] = await Promise.all([
-    getConfiguredClassifierModel(env, ctx),
-    getRegionalClassifierModel(env),
-  ]);
-  return selectRegionalClassifier(regionalClassifiers, configured, regional) ?? configured;
+  if (regionalClassifiers) {
+    const [configured, regional] = await Promise.all([
+      getConfiguredClassifierModel(env, ctx),
+      getRegionalClassifierModel(env),
+    ]);
+    return selectRegionalClassifier(regionalClassifiers, configured, regional) ?? configured;
+  }
+  const configured = await getConfiguredClassifierModel(env, ctx);
+  if (
+    configured !== DEFAULT_CLASSIFIER_MODEL &&
+    isClassifierModelUnavailable(configured) &&
+    (!allowedClassifiers || Object.hasOwn(allowedClassifiers, DEFAULT_CLASSIFIER_MODEL))
+  ) {
+    return DEFAULT_CLASSIFIER_MODEL;
+  }
+  return configured;
 }
 
 function permittedClassifier(
@@ -126,6 +137,8 @@ export async function classifyUnderPolicy(
     ) {
       throw error;
     }
+    const fallback = permittedClassifier(policy, DEFAULT_CLASSIFIER_MODEL);
+    if (!fallback) throw error;
     const constrained =
       policy.classifierProvider?.zdr === true ||
       policy.classifierProvider?.data_collection === 'deny' ||
@@ -133,8 +146,6 @@ export async function classifyUnderPolicy(
     if (!constrained && permitted.model === classifierModel) {
       markClassifierModelUnavailable(classifierModel);
     }
-    const fallback = permittedClassifier(policy, DEFAULT_CLASSIFIER_MODEL);
-    if (!fallback) throw error;
     let remainingMs = maxTotalMs;
     if (remainingMs !== undefined) {
       remainingMs -= performance.now() - startedAt;

@@ -386,4 +386,46 @@ describe('with an inference region', () => {
     ).resolves.toBe(winnerModel);
     clearClassifierConfigCache();
   });
+
+  it('keeps the configured model when allowedClassifiers excludes the default model', async () => {
+    clearClassifierConfigCache();
+    const winnerModel = '~lab/allowlisted-winner';
+    const kvEnv = {
+      AUTO_ROUTING_CONFIG: {
+        get: async (key: string) =>
+          key === CLASSIFIER_WINNER_KV_KEY
+            ? JSON.stringify({
+                engine: 'system-one',
+                model: winnerModel,
+                runId: 'run-allowlisted',
+                accuracy: 0.9,
+                generatedAt: '2026-06-11T00:00:00.000Z',
+              })
+            : null,
+        getWithMetadata: async (key: string) => ({
+          value:
+            key === CLASSIFIER_WINNER_KV_KEY
+              ? JSON.stringify({
+                  engine: 'system-one',
+                  model: winnerModel,
+                  runId: 'run-allowlisted',
+                  accuracy: 0.9,
+                  generatedAt: '2026-06-11T00:00:00.000Z',
+                })
+              : null,
+          metadata: null,
+        }),
+      },
+      BENCHMARK_SERVICE: { fetch: async () => Response.json({ winner: null }) },
+    } as unknown as Parameters<typeof getClassifierModelUnderPolicy>[0];
+    markClassifierModelUnavailable(winnerModel);
+    await expect(
+      getClassifierModelUnderPolicy(kvEnv, {
+        allowedClassifiers: {
+          [winnerModel]: { model: winnerModel },
+        },
+      })
+    ).resolves.toBe(winnerModel);
+    clearClassifierConfigCache();
+  });
 });

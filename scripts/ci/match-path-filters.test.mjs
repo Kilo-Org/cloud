@@ -470,6 +470,24 @@ test('a doc file beside a web source routes to the union of source and mapped re
   }
 });
 
+test('an ai-gateway rewrite config routes to both its Jest readers', () => {
+  for (const eventName of ['pull_request', 'merge_group']) {
+    const out = evaluateFilters({
+      changedFiles: ['apps/web/ai-gateway-rewrites.mjs'],
+      baseValid: true,
+      eventName,
+    });
+    assert.equal(out.kilocode_backend, 'true', eventName);
+    assert.equal(out.web_test_mode, 'related', eventName);
+    assert.equal(out.web_test_shard_count, '1', eventName);
+    assert.deepEqual(JSON.parse(out.web_test_files), [
+      'apps/ai-gateway/src/app/api/v1/audience-auth.integration.test.ts',
+      'apps/web/src/middleware/proxy-matcher.test.ts',
+      ...WEB_SOURCE_GUARD_TESTS,
+    ]);
+  }
+});
+
 test('the MCP skill doc beside a web source routes to its skill reader', () => {
   for (const eventName of ['pull_request', 'merge_group']) {
     const out = evaluateFilters({
@@ -504,6 +522,7 @@ test('a kfactory skill doc beside a web source routes to its skill readers', () 
       'apps/web/src/lib/kfactory/local-planning-routes.test.ts',
       'apps/web/src/lib/kfactory/local-planning-skill.test.ts',
       'apps/web/src/lib/kfactory/m0-smoke/m0-smoke.integration.test.ts',
+      'apps/web/src/lib/kfactory/m0-smoke/m0-smoke.unit.test.ts',
       ...WEB_SOURCE_GUARD_TESTS,
     ]);
   }

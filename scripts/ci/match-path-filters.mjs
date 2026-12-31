@@ -159,8 +159,14 @@ export const FULL_WEB_SHARDS = Array.from({ length: 56 }, (_, index) => index + 
 export const WEB_NON_SOURCE_READERS = {
   '.env.local.example': ['apps/web/src/lib/kiloclaw/price-rollout-config.test.ts'],
   '.kilo/skills/kilo-mcp/SKILL.md': ['apps/web/src/scripts/mcp-catalog/skill.test.ts'],
-  'apps/web/ai-gateway-rewrites*.mjs': ['apps/web/src/middleware/proxy-matcher.test.ts'],
-  'apps/web/ai-gateway-rewrites*.mts': ['apps/web/src/middleware/proxy-matcher.test.ts'],
+  'apps/web/ai-gateway-rewrites*.mjs': [
+    'apps/ai-gateway/src/app/api/v1/audience-auth.integration.test.ts',
+    'apps/web/src/middleware/proxy-matcher.test.ts',
+  ],
+  'apps/web/ai-gateway-rewrites*.mts': [
+    'apps/ai-gateway/src/app/api/v1/audience-auth.integration.test.ts',
+    'apps/web/src/middleware/proxy-matcher.test.ts',
+  ],
   'apps/web/next.config.mjs': ['apps/web/src/lib/sts-canary-metadata.test.ts'],
   'apps/web/postcss.config.mjs': [],
   'apps/web/public/.well-known/**': ['apps/web/src/lib/app-site-association.test.ts'],
@@ -196,6 +202,7 @@ export const WEB_NON_SOURCE_READERS = {
     'apps/web/src/lib/kfactory/local-planning-routes.test.ts',
     'apps/web/src/lib/kfactory/local-planning-skill.test.ts',
     'apps/web/src/lib/kfactory/m0-smoke/m0-smoke.integration.test.ts',
+    'apps/web/src/lib/kfactory/m0-smoke/m0-smoke.unit.test.ts',
   ],
   'packages/usage-contracts/routing-metadata.md': [],
   'scripts/check-web-dependency-cycles.mjs': [],

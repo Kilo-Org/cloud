@@ -4,11 +4,8 @@ import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteMcpServer } from '../../src/shared/remote-mcp';
-import {
-  REMOTE_MCP_STORAGE_KEY,
-  REMOTE_MCP_TOOLS_STORAGE_KEY,
-  loadRemoteMcpStore,
-} from '../../src/shared/remote-mcp-storage';
+import { remoteMcpToolsItemStoreKey } from '../../src/shared/account-scope';
+import { REMOTE_MCP_STORAGE_KEY, loadRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
 import type { RemoteMcpStorageArea } from '../../src/shared/remote-mcp-storage';
 import type { RemoteMcpToolRoute } from '../../src/shared/remote-mcp-tools';
 
@@ -211,9 +208,10 @@ describe('remote MCP tool call against an OAuth server', () => {
     mocks.close.mockResolvedValue();
     mocks.callTool.mockReset();
     mocks.connect.mockRejectedValueOnce(new StreamableHTTPError(401, 'Unauthorized'));
+    const toolsItemKey = remoteMcpToolsItemStoreKey(null, oauthServer.id);
     const values = new Map<string, unknown>([
       [REMOTE_MCP_STORAGE_KEY, { servers: [oauthServer] }],
-      [REMOTE_MCP_TOOLS_STORAGE_KEY, { tools: { [oauthServer.id]: [] } }],
+      [toolsItemKey, []],
     ]);
     const accesses: string[] = [];
     const storage: RemoteMcpStorageArea = {
@@ -236,7 +234,7 @@ describe('remote MCP tool call against an OAuth server', () => {
     });
 
     expect(result).toMatchObject({ isError: true });
-    expect(accesses).not.toContain(`get:${REMOTE_MCP_TOOLS_STORAGE_KEY}`);
+    expect(accesses).not.toContain(`get:${toolsItemKey}`);
     expect(accesses).toContain(`set:${REMOTE_MCP_STORAGE_KEY}`);
     const stored = await loadRemoteMcpStore(storage);
     expect(stored.servers.find(server => server.id === 'srv-1')).toMatchObject({

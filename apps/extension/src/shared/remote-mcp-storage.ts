@@ -1,6 +1,12 @@
 /* eslint-disable max-lines */
 import { z } from 'zod';
-import { ACCOUNT_STORE_KEYS, accountScopeGeneration, scopedStoreKey } from './account-scope';
+import {
+  ACCOUNT_STORE_KEYS,
+  accountScope,
+  accountScopeGeneration,
+  remoteMcpToolsItemStoreKey,
+  scopedStoreKey,
+} from './account-scope';
 import type {
   RemoteMcpAuth,
   RemoteMcpCachedTool,
@@ -14,6 +20,7 @@ import { createSerialAsyncChain } from './serial-async-chain';
 
 export const REMOTE_MCP_STORAGE_KEY = ACCOUNT_STORE_KEYS.remoteMcpServers;
 export const REMOTE_MCP_TOOLS_STORAGE_KEY = ACCOUNT_STORE_KEYS.remoteMcpTools;
+export const REMOTE_MCP_TOOLS_ITEM_STORE_KEY = ACCOUNT_STORE_KEYS.remoteMcpToolsItem;
 
 /*
  * Cached tool schemas are untrusted server output persisted to chrome.storage.local.
@@ -49,8 +56,17 @@ type RemoteMcpServerRecord = Omit<RemoteMcpServer, 'cachedTools'>;
 interface StoredRemoteMcpServerStore {
   servers: RemoteMcpServerRecord[];
 }
-interface RemoteMcpToolsStore {
-  tools: Record<string, readonly RemoteMcpCachedTool[]>;
+type LoadedToolSource = 'empty' | 'inline' | 'item' | 'legacy';
+interface LoadedServerToolsState {
+  readonly itemKeyPresent: boolean;
+  readonly source: LoadedToolSource;
+}
+interface LoadedRemoteMcpState {
+  readonly itemValues: ReadonlyMap<string, unknown>;
+  readonly legacyToolIds: ReadonlySet<string>;
+  readonly legacyToolsValue: unknown;
+  readonly serverSources: ReadonlyMap<string, LoadedServerToolsState>;
+  readonly store: RemoteMcpStore;
 }
 type OAuthServerRecord = RemoteMcpServerRecord & { readonly cachedTools?: unknown };
 interface NormalizedOAuthStore {
@@ -429,48 +445,6 @@ const parseSplitTools = (value: unknown): Readonly<Record<string, unknown>> => {
 
 const isMissingStorageValue = (value: unknown): boolean => value === undefined || value === null;
 
-const normalizeSplitStore = (serverValue: unknown, toolsValue: unknown): RemoteMcpStore => {
-  if (isMissingStorageValue(toolsValue)) {
-    return normalizeLegacyStore(serverValue);
-  }
-
-  const parsedStore = storeSchema.safeParse(serverValue);
-  if (!parsedStore.success) {
-    return markNormalizedStore({ servers: [] });
-  }
-
-  const rawTools = parseSplitTools(toolsValue);
-  const urls = new Set<string>();
-  const ids = new Set<string>();
-  let remainingBytes = MAX_CACHED_TOOLS_TOTAL_BYTES;
-  const servers = parsedStore.data.servers.flatMap(rawServer => {
-    const parsedServer = serverRecordSchema.safeParse(rawServer);
-    if (!parsedServer.success) {
-      return [];
-    }
-
-    const record = toRemoteMcpServerRecord(parsedServer.data);
-    if (record === undefined || urls.has(record.url) || ids.has(record.id)) {
-      return [];
-    }
-
-    const budget = Math.max(0, Math.min(MAX_CACHED_TOOLS_BYTES_PER_SERVER, remainingBytes));
-    const cachedTools = Object.hasOwn(rawTools, record.id)
-      ? normalizeCachedToolsInput(rawTools[record.id], budget)
-      : { bytes: 0, tools: emptyCachedTools() };
-    if (cachedTools === undefined) {
-      return [];
-    }
-    remainingBytes = Math.max(0, remainingBytes - cachedTools.bytes);
-
-    urls.add(record.url);
-    ids.add(record.id);
-    return [markNormalizedServer({ ...record, cachedTools: cachedTools.tools })];
-  });
-
-  return markNormalizedStore({ servers });
-};
-
 export const normalizeRemoteMcpStore = (value: unknown): RemoteMcpStore => {
   if (isObject(value)) {
     const normalized = normalizedStores.get(value);
@@ -556,16 +530,15 @@ const toStoredServerStore = (store: RemoteMcpStore): StoredRemoteMcpServerStore 
   }),
 });
 
-const toToolsStore = (store: RemoteMcpStore): RemoteMcpToolsStore => {
-  let remainingBytes = MAX_CACHED_TOOLS_TOTAL_BYTES;
-  const tools: Record<string, readonly RemoteMcpCachedTool[]> = {};
-  for (const server of store.servers) {
-    const budget = Math.max(0, Math.min(MAX_CACHED_TOOLS_BYTES_PER_SERVER, remainingBytes));
-    const bounded = boundCachedTools(server.cachedTools, budget);
-    remainingBytes = Math.max(0, remainingBytes - cachedToolsByteSize(bounded));
-    tools[server.id] = bounded;
+const deleteToolsEntry = async (
+  storageArea: RemoteMcpStorageArea,
+  key: `local:${string}`
+): Promise<void> => {
+  if (storageArea.removeItem !== undefined) {
+    await storageArea.removeItem(key);
+    return;
   }
-  return { tools };
+  await storageArea.setItem(key, null);
 };
 
 const restoreToolsEntry = async (
@@ -577,44 +550,115 @@ const restoreToolsEntry = async (
     await storageArea.setItem(toolsKey, previousToolsValue);
     return;
   }
-  if (storageArea.removeItem !== undefined) {
-    await storageArea.removeItem(toolsKey);
-    return;
-  }
-  await storageArea.setItem(toolsKey, null);
+  await deleteToolsEntry(storageArea, toolsKey);
 };
 
-const loadStoredPair = async (
+const applyGlobalToolBudget = (store: RemoteMcpStore): RemoteMcpStore => {
+  let remainingBytes = MAX_CACHED_TOOLS_TOTAL_BYTES;
+  let changed = false;
+  const servers = store.servers.map(server => {
+    const budget = Math.max(0, Math.min(MAX_CACHED_TOOLS_BYTES_PER_SERVER, remainingBytes));
+    const bounded = boundCachedTools(server.cachedTools, budget);
+    remainingBytes = Math.max(0, remainingBytes - cachedToolsByteSize(bounded));
+    if (bounded === server.cachedTools) {
+      return server;
+    }
+    changed = true;
+    return markNormalizedServer({ ...server, cachedTools: bounded });
+  });
+  return changed ? markNormalizedStore({ servers }) : store;
+};
+
+const loadStoredState = async (
   storageArea: RemoteMcpStorageArea,
   serverKey: `local:${string}`,
-  toolsKey: `local:${string}`
-): Promise<{
-  readonly serverValue: unknown;
-  readonly toolsValue: unknown;
-  readonly store: RemoteMcpStore;
-}> => {
-  const [serverValue, toolsValue] = await Promise.all([
-    storageArea.getItem(serverKey),
-    storageArea.getItem(toolsKey),
-  ]);
+  legacyToolsKey: `local:${string}`,
+  subject: string | null
+): Promise<LoadedRemoteMcpState> => {
+  const serverValue = await storageArea.getItem(serverKey);
+  const metaServers = normalizeOAuthStore(serverValue).servers;
+  if (metaServers.length === 0) {
+    return {
+      itemValues: new Map<string, unknown>(),
+      legacyToolIds: new Set<string>(),
+      legacyToolsValue: undefined,
+      serverSources: new Map<string, LoadedServerToolsState>(),
+      store: markNormalizedStore({ servers: [] }),
+    };
+  }
+
+  const itemValues = await Promise.all(
+    metaServers.map(server => storageArea.getItem(remoteMcpToolsItemStoreKey(subject, server.id)))
+  );
+  const anyMissingItemKey = itemValues.some(isMissingStorageValue);
+  const legacyToolsValue = anyMissingItemKey
+    ? await storageArea.getItem(legacyToolsKey)
+    : undefined;
+  const rawLegacyTools = anyMissingItemKey ? parseSplitTools(legacyToolsValue) : {};
+  const legacyToolIds = new Set(Object.keys(rawLegacyTools));
+  const itemValuesByServerId = new Map<string, unknown>();
+  const serverSources = new Map<string, LoadedServerToolsState>();
+  const servers: RemoteMcpServer[] = [];
+  let remainingBytes = MAX_CACHED_TOOLS_TOTAL_BYTES;
+
+  for (let index = 0; index < metaServers.length; index += 1) {
+    const metaServer = metaServers[index];
+    if (metaServer === undefined) {
+      continue;
+    }
+    const itemValue = itemValues[index];
+    const itemKeyPresent = !isMissingStorageValue(itemValue);
+    const { cachedTools: inlineTools, ...record } = metaServer;
+    let source: LoadedToolSource;
+    let toolsInput: unknown;
+    if (itemKeyPresent) {
+      source = 'item';
+      toolsInput = itemValue;
+      itemValuesByServerId.set(metaServer.id, itemValue);
+    } else if (Object.hasOwn(rawLegacyTools, metaServer.id)) {
+      source = 'legacy';
+      toolsInput = rawLegacyTools[metaServer.id];
+    } else if (inlineTools !== undefined) {
+      source = 'inline';
+      toolsInput = inlineTools;
+    } else {
+      source = 'empty';
+      toolsInput = undefined;
+    }
+    const budget = Math.max(0, Math.min(MAX_CACHED_TOOLS_BYTES_PER_SERVER, remainingBytes));
+    const cachedTools =
+      source === 'empty'
+        ? { bytes: 0, tools: emptyCachedTools() }
+        : normalizeCachedToolsInput(toolsInput, budget);
+    if (cachedTools === undefined) {
+      continue;
+    }
+    remainingBytes = Math.max(0, remainingBytes - cachedTools.bytes);
+    serverSources.set(metaServer.id, { itemKeyPresent, source });
+    servers.push(markNormalizedServer({ ...record, cachedTools: cachedTools.tools }));
+  }
+
   return {
-    serverValue,
-    store: normalizeSplitStore(serverValue, toolsValue),
-    toolsValue,
+    itemValues: itemValuesByServerId,
+    legacyToolIds,
+    legacyToolsValue,
+    serverSources,
+    store: markNormalizedStore({ servers }),
   };
 };
 
 export const loadRemoteMcpStore = (storageArea: RemoteMcpStorageArea): Promise<RemoteMcpStore> => {
   // Capture the account's keys before the await.
   // An account switch during the read must not hand the new account the previous account's servers.
+  const subject = accountScope();
   const serverKey = scopedStoreKey(REMOTE_MCP_STORAGE_KEY);
-  const toolsKey = scopedStoreKey(REMOTE_MCP_TOOLS_STORAGE_KEY);
+  const legacyToolsKey = scopedStoreKey(REMOTE_MCP_TOOLS_STORAGE_KEY);
   const generation = accountScopeGeneration();
   return storeUpdateChain.enqueue(async () => {
     if (accountScopeGeneration() !== generation) {
       return { servers: [] };
     }
-    const { store } = await loadStoredPair(storageArea, serverKey, toolsKey);
+    const { store } = await loadStoredState(storageArea, serverKey, legacyToolsKey, subject);
     return accountScopeGeneration() === generation ? store : { servers: [] };
   });
 };
@@ -684,16 +728,19 @@ const cachedToolValueEqual = (left: unknown, right: unknown): boolean => {
   return true;
 };
 
-const cachedToolsEqual = (left: RemoteMcpStore, right: RemoteMcpStore): boolean => {
-  const leftByServerId = new Map(left.servers.map(server => [server.id, server.cachedTools]));
-  for (const server of right.servers) {
-    const previous = leftByServerId.get(server.id);
-    if (previous === undefined || !cachedToolValueEqual(previous, server.cachedTools)) {
-      return false;
-    }
-    leftByServerId.delete(server.id);
+interface TouchedToolWrite {
+  readonly key: `local:${string}`;
+  readonly previousValue: unknown;
+}
+
+const restoreTouchedTools = async (
+  storageArea: RemoteMcpStorageArea,
+  touched: readonly TouchedToolWrite[]
+): Promise<void> => {
+  for (const entry of [...touched].reverse()) {
+    // eslint-disable-next-line no-await-in-loop -- restore writes in reverse order to mirror the failed write sequence
+    await restoreToolsEntry(storageArea, entry.key, entry.previousValue).catch(() => {});
   }
-  return leftByServerId.size === 0;
 };
 
 /*
@@ -701,6 +748,10 @@ const cachedToolsEqual = (left: RemoteMcpStore, right: RemoteMcpStore): boolean 
  * no-op update is not rewritten. The callback returns the store to persist next to
  * the value its caller needs, so a caller never reads a snapshot taken outside the
  * chain and never keeps its result in a mutable outer variable.
+ *
+ * Cached tools are partitioned per server. Only changed or newly added servers, and
+ * servers still relying on legacy storage, write their per-server tools key; the
+ * legacy monolithic key is read only while a server lacks its per-server key.
  *
  * The account key and switch generation are captured synchronously, before
  * the update joins the chain. A switch at any point (before the load, before
@@ -712,39 +763,103 @@ export const updateRemoteMcpStore = <Result>(
   storageArea: RemoteMcpStorageArea,
   update: (store: RemoteMcpStore) => RemoteMcpStoreUpdate<Result>
 ): Promise<RemoteMcpStoreUpdateOutcome<Result>> => {
+  const subject = accountScope();
   const serverKey = scopedStoreKey(REMOTE_MCP_STORAGE_KEY);
-  const toolsKey = scopedStoreKey(REMOTE_MCP_TOOLS_STORAGE_KEY);
+  const legacyToolsKey = scopedStoreKey(REMOTE_MCP_TOOLS_STORAGE_KEY);
   const generation = accountScopeGeneration();
   return storeUpdateChain.enqueue(async () => {
     if (accountScopeGeneration() !== generation) {
       return { status: 'superseded' };
     }
-    const { store, toolsValue } = await loadStoredPair(storageArea, serverKey, toolsKey);
+    const loaded = await loadStoredState(storageArea, serverKey, legacyToolsKey, subject);
     if (accountScopeGeneration() !== generation) {
       return { status: 'superseded' };
     }
+    const { itemValues, legacyToolIds, legacyToolsValue, serverSources, store } = loaded;
     const { result, store: next } = update(store);
     if (next !== store) {
-      const normalizedNext = normalizeRemoteMcpStore(next);
+      const normalizedNext = applyGlobalToolBudget(normalizeRemoteMcpStore(next));
       if (accountScopeGeneration() !== generation) {
         return { status: 'superseded' };
       }
-      const shouldWriteTools =
-        isMissingStorageValue(toolsValue) || !cachedToolsEqual(store, normalizedNext);
-      if (shouldWriteTools) {
-        await storageArea.setItem(toolsKey, toToolsStore(normalizedNext));
+      const loadedById = new Map(store.servers.map(server => [server.id, server]));
+      const nextById = new Map(normalizedNext.servers.map(server => [server.id, server]));
+      const toolWrites: {
+        readonly key: `local:${string}`;
+        readonly previousValue: unknown;
+        readonly serverId: string;
+        readonly value: readonly RemoteMcpCachedTool[];
+      }[] = [];
+      for (const server of normalizedNext.servers) {
+        const previousServer = loadedById.get(server.id);
+        const state = serverSources.get(server.id);
+        const itemKeyPresent = state?.itemKeyPresent ?? false;
+        const changed =
+          previousServer === undefined ||
+          !cachedToolValueEqual(previousServer.cachedTools, server.cachedTools);
+        const needsMigration =
+          !itemKeyPresent && (state?.source === 'legacy' || state?.source === 'inline');
+        if (changed || needsMigration) {
+          toolWrites.push({
+            key: remoteMcpToolsItemStoreKey(subject, server.id),
+            previousValue: itemKeyPresent ? itemValues.get(server.id) : undefined,
+            serverId: server.id,
+            value: server.cachedTools,
+          });
+        }
+      }
+      const touched: TouchedToolWrite[] = [];
+      for (const write of toolWrites) {
         if (accountScopeGeneration() !== generation) {
-          await restoreToolsEntry(storageArea, toolsKey, toolsValue).catch(() => {});
+          await restoreTouchedTools(storageArea, touched);
           return { status: 'superseded' };
         }
         try {
-          await storageArea.setItem(serverKey, toStoredServerStore(normalizedNext));
+          // eslint-disable-next-line no-await-in-loop -- tools keys are written in server order before the server key
+          await storageArea.setItem(write.key, write.value);
         } catch (error) {
-          await restoreToolsEntry(storageArea, toolsKey, toolsValue).catch(() => {});
+          await restoreTouchedTools(storageArea, touched);
           throw error;
         }
-      } else {
+        touched.push({ key: write.key, previousValue: write.previousValue });
+        if (accountScopeGeneration() !== generation) {
+          await restoreTouchedTools(storageArea, touched);
+          return { status: 'superseded' };
+        }
+      }
+      if (accountScopeGeneration() !== generation) {
+        await restoreTouchedTools(storageArea, touched);
+        return { status: 'superseded' };
+      }
+      try {
         await storageArea.setItem(serverKey, toStoredServerStore(normalizedNext));
+      } catch (error) {
+        await restoreTouchedTools(storageArea, touched);
+        throw error;
+      }
+
+      const removedIds = store.servers
+        .map(server => server.id)
+        .filter(serverId => !nextById.has(serverId));
+      for (const removedId of removedIds) {
+        if (serverSources.get(removedId)?.itemKeyPresent === true) {
+          // eslint-disable-next-line no-await-in-loop -- removed keys are deleted in load order after the server key
+          await deleteToolsEntry(storageArea, remoteMcpToolsItemStoreKey(subject, removedId));
+        }
+      }
+      const writtenServerIds = new Set(toolWrites.map(write => write.serverId));
+      const allLegacyEntriesMigrated = [...legacyToolIds].every(
+        serverId =>
+          !nextById.has(serverId) ||
+          serverSources.get(serverId)?.itemKeyPresent === true ||
+          writtenServerIds.has(serverId)
+      );
+      if (
+        !isMissingStorageValue(legacyToolsValue) &&
+        (toolWrites.length > 0 || removedIds.length > 0) &&
+        allLegacyEntriesMigrated
+      ) {
+        await deleteToolsEntry(storageArea, legacyToolsKey);
       }
       storeMutationVersion += 1;
     }
@@ -760,8 +875,10 @@ export const updateRemoteMcpOAuthState = (
   serverId: string,
   patch?: Partial<RemoteMcpOAuthState>
 ): Promise<RemoteMcpStoreUpdateOutcome<RemoteMcpOAuthState | undefined>> => {
+  const subject = accountScope();
   const key = scopedStoreKey(REMOTE_MCP_STORAGE_KEY);
-  const toolsKey = scopedStoreKey(REMOTE_MCP_TOOLS_STORAGE_KEY);
+  const legacyToolsKey = scopedStoreKey(REMOTE_MCP_TOOLS_STORAGE_KEY);
+  const itemKey = remoteMcpToolsItemStoreKey(subject, serverId);
   const generation = accountScopeGeneration();
   return storeUpdateChain.enqueue(async () => {
     if (accountScopeGeneration() !== generation) {
@@ -799,21 +916,33 @@ export const updateRemoteMcpOAuthState = (
     const servers = store.servers.map(server => (server === current ? updatedServer : server));
     let restoreTools: (() => Promise<void>) | null = null;
     if (changedFromOtherAuth) {
-      const rawTools = await storageArea.getItem(toolsKey);
+      const rawItemTools = await storageArea.getItem(itemKey);
       if (accountScopeGeneration() !== generation) {
         return { status: 'superseded' };
       }
-      if (!isMissingStorageValue(rawTools)) {
-        const existingTools = parseSplitTools(rawTools);
-        if (Object.hasOwn(existingTools, serverId)) {
-          const nextTools = { ...existingTools };
-          delete nextTools[serverId];
-          const previousToolsValue = rawTools;
-          restoreTools = () => restoreToolsEntry(storageArea, toolsKey, previousToolsValue);
-          await storageArea.setItem(toolsKey, { tools: nextTools });
-          if (accountScopeGeneration() !== generation) {
-            await restoreTools().catch(() => {});
-            return { status: 'superseded' };
+      if (!isMissingStorageValue(rawItemTools)) {
+        restoreTools = () => restoreToolsEntry(storageArea, itemKey, rawItemTools);
+        await deleteToolsEntry(storageArea, itemKey);
+        if (accountScopeGeneration() !== generation) {
+          await restoreTools().catch(() => {});
+          return { status: 'superseded' };
+        }
+      } else {
+        const rawTools = await storageArea.getItem(legacyToolsKey);
+        if (accountScopeGeneration() !== generation) {
+          return { status: 'superseded' };
+        }
+        if (!isMissingStorageValue(rawTools)) {
+          const existingTools = parseSplitTools(rawTools);
+          if (Object.hasOwn(existingTools, serverId)) {
+            const nextTools = { ...existingTools };
+            delete nextTools[serverId];
+            restoreTools = () => restoreToolsEntry(storageArea, legacyToolsKey, rawTools);
+            await storageArea.setItem(legacyToolsKey, { tools: nextTools });
+            if (accountScopeGeneration() !== generation) {
+              await restoreTools().catch(() => {});
+              return { status: 'superseded' };
+            }
           }
         }
       }

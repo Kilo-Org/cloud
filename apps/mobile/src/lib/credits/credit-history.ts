@@ -57,6 +57,12 @@ export function creditPurchaseChannel(creditSource: string | null): CreditPurcha
 
 export { type CreditGrantKind, creditGrantKind } from '@kilocode/app-shared/commerce';
 
+/** Paged credit-history reads refreshed on foreground regain without invalidating sibling user keys. */
+export const CREDIT_HISTORY_FOREGROUND_REFRESH_KEYS: readonly (readonly unknown[])[] = [
+  [['user', 'getCreditDeductionHistory']],
+  [['user', 'getCreditPurchaseHistory']],
+];
+
 /**
  * One row of the personal credit history.
  *

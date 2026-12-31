@@ -14,6 +14,7 @@ const UiAccessInput = z
 
 export const kfactoryRouter = createTRPCRouter({
   uiAccess: baseProcedure.input(UiAccessInput).query(async ({ ctx, input }) => {
+    if (!ctx.user.can_access_factory) return { enabled: false } as const;
     let selection: KFactoryWorkspaceSelection = { kind: 'personal' };
     if (input?.organizationId !== undefined) {
       const organizationId = canonicalKFactoryOrganizationId(input.organizationId);

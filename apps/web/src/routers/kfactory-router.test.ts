@@ -11,7 +11,7 @@ jest.mock('@/lib/kfactory/workspace', () => ({
       : null,
 }));
 
-const user = shellUser('oauth/kfactory-user');
+const user = { ...shellUser('oauth/kfactory-user'), can_access_factory: true };
 const organizationId = '11111111-1111-4111-8111-111111111111';
 
 describe('kfactory.uiAccess', () => {
@@ -46,6 +46,25 @@ describe('kfactory.uiAccess', () => {
       const caller = createCallerFactory(kfactoryRouter)({ user, credential });
 
       await expect(caller.uiAccess()).resolves.toEqual({ enabled: false });
+      expect(mockResolveBrowserWorkspace).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([undefined, organizationId])(
+    'does not consult workspace access when can_access_factory is false (%s)',
+    async requestedOrganizationId => {
+      mockResolveBrowserWorkspace.mockClear();
+      const { kfactoryRouter } = await import('./kfactory-router');
+      const caller = createCallerFactory(kfactoryRouter)({
+        user: { ...user, can_access_factory: false },
+        credential: 'session',
+      });
+
+      const input =
+        requestedOrganizationId === undefined
+          ? undefined
+          : { organizationId: requestedOrganizationId };
+      await expect(caller.uiAccess(input)).resolves.toEqual({ enabled: false });
       expect(mockResolveBrowserWorkspace).not.toHaveBeenCalled();
     }
   );

@@ -146,7 +146,7 @@ export const createWebMcpDiscoveryCache = ({
   const store = (tabId: number, result: WebMcpDiscoveryResult, at: number): void => {
     const bytes = measureDiscoveryBytes(result);
 
-    if (bytes > maxEntryBytes || bytes > maxCacheBytes) {
+    if (maxEntries <= 0 || bytes > maxEntryBytes || bytes > maxCacheBytes) {
       return;
     }
 

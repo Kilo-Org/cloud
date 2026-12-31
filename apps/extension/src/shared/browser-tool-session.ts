@@ -5076,10 +5076,14 @@ export const createBrowserToolSession = ({
           };
         }
 
-        // The descriptor's origin is page-chosen and execution happens in the tab's own document: a call runs only when the tab's readable origin is the one the tool names.
-        const getTab = tabsApi.get?.bind(tabsApi);
-        const tabOrigin =
-          getTab === undefined ? undefined : toBrowserOrigin(await readTabUrl(getTab, tabId));
+        // The descriptor's origin is page-chosen and execution happens in the tab's own document: a call runs only when the tab's readable origin is the one the tool names. Discovery's verified origin belongs to the document its descriptors came from, so the tab lookup is only the fallback when a discovery has none.
+        let tabOrigin = toBrowserOrigin(discovery.tabOrigin);
+
+        if (tabOrigin === undefined) {
+          const getTab = tabsApi.get?.bind(tabsApi);
+          tabOrigin =
+            getTab === undefined ? undefined : toBrowserOrigin(await readTabUrl(getTab, tabId));
+        }
 
         if (tabOrigin === undefined) {
           return {

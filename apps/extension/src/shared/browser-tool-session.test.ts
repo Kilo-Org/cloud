@@ -3972,10 +3972,15 @@ describe('browser tool session scripting backend', () => {
     const executeScript = vi.fn<BrowserScriptingApi['executeScript']>(async () => [
       { documentId: 'doc-1', result: { ok: true, value: 'ran' } },
     ]);
+    const getTab = vi.fn(async () => ({
+      id: 7,
+      title: 'Tab',
+      url: 'https://bank.example.com/account',
+    }));
     const session = createBrowserToolSession({
       scriptingApi: { executeScript },
       tabId: 7,
-      tabsApi: createTabsApi().api,
+      tabsApi: { ...createTabsApi().api, get: getTab },
       webMcpDiscoveryCache: cache,
     });
 
@@ -3983,6 +3988,8 @@ describe('browser tool session scripting backend', () => {
       session.callTool('kilo_browser_webmcp_call', { name: 'tool_127' })
     ).resolves.toStrictEqual({ ok: true, value: 'ran' });
     expect(schemaReads).toBe(2);
+    // Discovery's verified origin is authoritative; a stale tab lookup is not consulted.
+    expect(getTab).not.toHaveBeenCalled();
   });
 
   it('runs a supported tool through the scripting API and surfaces its value', async () => {

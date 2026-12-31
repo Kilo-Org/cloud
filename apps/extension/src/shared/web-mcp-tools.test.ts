@@ -610,6 +610,22 @@ describe('web mcp discovery cache', () => {
     expect(scripting.discoveries).toStrictEqual([1, 2, 3, 2, 1]);
   });
 
+  it('never stores an entry when the entry count limit is zero', async () => {
+    const scripting = createDiscoveryScriptingApi((_tabId, call) => ({
+      documentId: `doc-${String(call)}`,
+      tools: [createTool()],
+    }));
+    const cache = createWebMcpDiscoveryCache({
+      maxEntries: 0,
+      scriptingApi: scripting.api,
+      tabsApi: createTabsApi().api,
+    });
+
+    await expect(cache.discover(1)).resolves.toMatchObject({ documentId: 'doc-1' });
+    await expect(cache.discover(1)).resolves.toMatchObject({ documentId: 'doc-2' });
+    expect(scripting.discoveries).toStrictEqual([1, 1]);
+  });
+
   it('evicts older entries to stay within the cache byte limit', async () => {
     const probeScripting = createDiscoveryScriptingApi(() => ({
       documentId: 'doc-1',

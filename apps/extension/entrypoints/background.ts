@@ -18,6 +18,7 @@ import {
   createStorageSessionLeasePersistence,
   createTabLeaseRegistry,
 } from '@/src/shared/browser-tab-leases';
+import type { TabLeaseRegistry } from '@/src/shared/browser-tab-leases';
 import { resolveExtensionApi } from '@/src/shared/extension-global-api';
 import type { ExtensionGlobalScope } from '@/src/shared/extension-global-api';
 import { isTrustedExtensionSender } from '@/src/shared/extension-sender';
@@ -126,6 +127,25 @@ const profileDownloadHold = startDownloadHold({
  */
 const browserRuntimes = new WeakMap<BrowserTabsApi, BrowserRuntime>();
 
+/* Leases outlive runtime construction: a release on a fresh worker must drop persisted holders before the runtime loads them. */
+const browserLeaseRegistries = new WeakMap<BrowserTabsApi, TabLeaseRegistry>();
+
+const leaseRegistryFor = (tabsApi: BrowserTabsApi): TabLeaseRegistry => {
+  const existing = browserLeaseRegistries.get(tabsApi);
+
+  if (existing !== undefined) {
+    return existing;
+  }
+
+  const leases = createTabLeaseRegistry({
+    persistence: createStorageSessionLeasePersistence(storage),
+  });
+
+  browserLeaseRegistries.set(tabsApi, leases);
+
+  return leases;
+};
+
 // One onRemoved listener per tabs API, wired lazily on the first message; the WeakSet keeps a second registration a no-op.
 const runtimeCleanupWiredTabsApis = new WeakSet<BrowserTabsApi>();
 
@@ -200,9 +220,7 @@ export const getBrowserRuntime = ({
     debuggerApi,
     ...(hold === undefined ? {} : { downloadHold: hold }),
     ...(downloadsApi === undefined ? {} : { downloadsApi }),
-    leases: createTabLeaseRegistry({
-      persistence: createStorageSessionLeasePersistence(storage),
-    }),
+    leases: leaseRegistryFor(tabsApi),
     responseInterceptPersistence: createStorageSessionResponseInterceptPersistence(storage),
     scriptingApi,
     // Every session gets its group `Kilo · <title>`; an ended one collapses, greys and stays adoptable (D12).
@@ -375,26 +393,27 @@ export const handleTabDebuggerRequest = async ({
     }
 
     if (request.type === RELEASE_BROWSER_CALLER_MESSAGE) {
-      // A cache miss has no leases to release, so skip runtime construction and
-      // Listener registration for a zero answer.
-      const runtime = tabsApi === undefined ? undefined : browserRuntimes.get(tabsApi);
+      // Drops persisted leases without constructing the runtime or wiring its listeners.
+      const released =
+        tabsApi === undefined ? 0 : leaseRegistryFor(tabsApi).releaseCaller(request.caller);
 
       return {
         ok: true,
-        released: runtime?.releaseCaller(request.caller) ?? 0,
+        released,
         type: RELEASE_BROWSER_CALLER_MESSAGE,
       };
     }
 
     if (request.type === DISPOSE_BROWSER_CALLER_MESSAGE) {
       // Agent sessions settle their download hold in disposeCaller and still need
-      // The runtime. Other callers have nothing to settle on a cache miss.
-      const cachedRuntime = tabsApi === undefined ? undefined : browserRuntimes.get(tabsApi);
-      const runtime =
-        tabsApi !== undefined && request.caller.kind === 'agent'
-          ? runtimeFor(tabsApi)
-          : cachedRuntime;
-      const released = runtime?.disposeCaller(request.caller) ?? 0;
+      // The runtime. Other callers only drop leases, so a cache miss releases them
+      // through the shared lease registry without constructing the runtime.
+      const released =
+        tabsApi === undefined
+          ? 0
+          : request.caller.kind === 'agent'
+            ? runtimeFor(tabsApi).disposeCaller(request.caller)
+            : leaseRegistryFor(tabsApi).releaseCaller(request.caller);
 
       // The session's storage deletion lands before the dispose answers, so a reader never sees the closed session.
       await dependencies.downloadHold?.flush?.();

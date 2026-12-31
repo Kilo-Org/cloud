@@ -761,6 +761,67 @@ describe('local agents host over a loopback endpoint', () => {
     host.stop();
   });
 
+  it('publishes once when an offline loopback hub passes the reconnect grace', async () => {
+    const harness = createHarness();
+    seedEnabledWithEndpoint(harness.storage);
+    let statusWrites = 0;
+    const baseStorage = { ...harness.storage };
+    harness.storage.setItem = (key, value) => {
+      if (key === LOCAL_AGENT_STATUS_STORAGE_KEY) {
+        statusWrites += 1;
+      }
+
+      return baseStorage.setItem(key, value);
+    };
+    const host = startHost(harness);
+    await host.ready;
+    const socket = await connectSocketIfNeeded(harness);
+    await completeHandshake(socket);
+    await flushTasks();
+
+    harness.clock.now = 9000;
+    socket.handlers.onClose();
+    await vi.waitFor(async () => {
+      const status = await loadLocalAgentStatus(harness.storage);
+      expect(
+        status.some(
+          endpoint => endpoint.transport === 'loopback' && endpoint.state.kind === 'backoff'
+        )
+      ).toBe(true);
+    });
+    await flushTasks();
+    const offlineWrites = statusWrites;
+
+    // Still inside the grace window: retries do not change the reconnecting presentation.
+    harness.clock.now = 60_000;
+    harness.listeners.alarm?.({ name: 'kilo-local-agents-watchdog' });
+    await vi.waitFor(() => {
+      expect(harness.sockets).toHaveLength(2);
+    });
+    await flushTasks();
+    expect(statusWrites).toBe(offlineWrites);
+
+    // Passing the grace window publishes the unreachable presentation so an open
+    // panel refreshes its read time and leaves Reconnecting.
+    harness.clock.now = 69_001;
+    harness.listeners.alarm?.({ name: 'kilo-local-agents-watchdog' });
+    await vi.waitFor(() => {
+      expect(statusWrites).toBe(offlineWrites + 1);
+    });
+    await flushTasks();
+
+    // Further offline retries stay unreachable and do not rewrite status.
+    harness.sockets[1]?.handlers.onError();
+    harness.clock.now = 90_000;
+    harness.listeners.alarm?.({ name: 'kilo-local-agents-watchdog' });
+    await vi.waitFor(() => {
+      expect(harness.sockets).toHaveLength(3);
+    });
+    await flushTasks();
+    expect(statusWrites).toBe(offlineWrites + 1);
+    host.stop();
+  });
+
   it('serves steady-state session RPCs without rereading the controller registry', async () => {
     const harness = createHarness();
     seedEnabledWithEndpoint(harness.storage);

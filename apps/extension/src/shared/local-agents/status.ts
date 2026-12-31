@@ -37,6 +37,26 @@ export const localAgentStatusSchema = z
 
 export type LocalAgentEndpointStatus = z.infer<typeof endpointStatusSchema>;
 
+/** How long a paired CLI that dropped reads as reconnecting before the section calls it unreachable. */
+export const LOOPBACK_RECONNECT_GRACE_MS = 60_000;
+
+export type LoopbackReachability = 'connected' | 'reconnecting' | 'unreachable';
+
+/** A hub seen within the grace period is still coming back; one never seen, or seen long ago, is not. */
+export const loopbackReachabilityOf = (
+  state: LocalAgentEndpointStatus['state'],
+  lastConnectedAt: number | undefined,
+  now: number
+): LoopbackReachability => {
+  if (state.kind === 'connected') {
+    return 'connected';
+  }
+
+  return lastConnectedAt !== undefined && now - lastConnectedAt < LOOPBACK_RECONNECT_GRACE_MS
+    ? 'reconnecting'
+    : 'unreachable';
+};
+
 export const loadLocalAgentStatus = async (
   storage: LocalAgentStorageArea
 ): Promise<LocalAgentEndpointStatus[]> => {

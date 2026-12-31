@@ -20,6 +20,7 @@ import type {
 } from '@/src/shared/tab-debugger';
 import type { BrowserDownloadsApi } from '@/src/shared/browser-runtime';
 import type { BrowserTabGroupsApi } from '@/src/shared/browser-tab-groups';
+import { TAB_LEASES_STORAGE_KEY } from '@/src/shared/browser-tab-leases';
 import { startDownloadHold } from '@/src/shared/browser-download-hold-host';
 import { storage } from '#imports';
 import { ACCOUNT_OWNER_KEY, ACCOUNT_STORES_LOCK } from '@/src/shared/account-lifecycle';
@@ -752,6 +753,72 @@ describe('the cached browser runtime', () => {
       type: DISPOSE_BROWSER_CALLER_MESSAGE,
     });
     expect(listenerAdds).toStrictEqual([]);
+  });
+
+  it('drops a persisted lease released from a cache miss instead of resurrecting it', async () => {
+    const { api: debuggerApi } = createFakeDebuggerApi();
+    const tabs = new Map([[60, { id: 60, title: 'Example', url: 'https://example.com/' }]]);
+    const { api: tabsApi } = createFakeTabsApi(tabs);
+    const releasedCaller = {
+      conversationId: 'conversation-1',
+      kind: 'panel',
+      panelId: 'panel-1',
+    } as const;
+    const otherCaller = {
+      conversationId: 'conversation-2',
+      kind: 'panel',
+      panelId: 'panel-1',
+    } as const;
+    const stored = new Map<string, unknown>([
+      [
+        TAB_LEASES_STORAGE_KEY,
+        { leases: [{ caller: releasedCaller, tabId: 60, title: 'Panel' }], owedTaken: [] },
+      ],
+    ]);
+    const getItemSpy = vi
+      .spyOn(storage, 'getItem')
+      .mockImplementation(async key => stored.get(key) ?? null);
+    const setItemSpy = vi.spyOn(storage, 'setItem').mockImplementation(async (key, value) => {
+      stored.set(key, value);
+    });
+
+    try {
+      const releaseResponse = await handleTabDebuggerRequest({
+        debuggerApi,
+        request: { caller: releasedCaller, type: RELEASE_BROWSER_CALLER_MESSAGE },
+        scriptingApi: undefined,
+        tabsApi,
+      });
+
+      expect(releaseResponse).toStrictEqual({
+        ok: true,
+        released: 0,
+        type: RELEASE_BROWSER_CALLER_MESSAGE,
+      });
+
+      const response = await handleTabDebuggerRequest({
+        debuggerApi,
+        request: {
+          arguments: { url: 'https://example.com/' },
+          caller: otherCaller,
+          tabId: 60,
+          tool: 'kilo_browser_navigate',
+          type: BROWSER_TOOL_MESSAGE,
+        },
+        scriptingApi: undefined,
+        tabsApi,
+      });
+
+      // The stored lease was dropped before the runtime's first acquire, so the tab is free.
+      expect(response).toMatchObject({
+        ok: true,
+        result: { ok: true },
+        type: BROWSER_TOOL_MESSAGE,
+      });
+    } finally {
+      getItemSpy.mockRestore();
+      setItemSpy.mockRestore();
+    }
   });
 });
 

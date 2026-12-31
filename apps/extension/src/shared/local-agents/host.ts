@@ -47,7 +47,7 @@ import { createLocalAgentControllerRegistry } from './registry';
 import type { LocalAgentControllerRegistry } from './registry';
 import { LOCAL_AGENT_SETTINGS_STORAGE_KEY, loadLocalAgentSettings } from './settings';
 import type { LocalAgentStorageArea, LocalAgentStorageWatch } from './storage';
-import { saveLocalAgentStatus } from './status';
+import { loopbackReachabilityOf, saveLocalAgentStatus } from './status';
 import type { LocalAgentEndpointStatus } from './status';
 import { localAgentTimers } from './timers';
 import type { LocalAgentTimers } from './transport-types';
@@ -324,22 +324,26 @@ const statusOf = (
  * What the side panel can observe in one endpoint's connection state. Attempt
  * counters and backoff deadlines change on every retry without changing any
  * presentation, and the panel treats every non-connected state the same
- * (except the `host_missing` reason).
+ * (except the `host_missing` reason and a loopback hub's reconnect grace).
  */
-const presentationStateOf = (state: LocalAgentEndpointStatus['state']): string => {
-  if (state.kind === 'connected') {
+const presentationStateOf = (endpoint: LocalAgentEndpointStatus, now: number): string => {
+  if (endpoint.state.kind === 'connected') {
     return 'connected';
   }
 
-  if (state.kind === 'host_missing') {
-    return `host_missing:${state.reason}`;
+  if (endpoint.state.kind === 'host_missing') {
+    return `host_missing:${endpoint.state.reason}`;
+  }
+
+  if (endpoint.transport === 'loopback') {
+    return `disconnected:${loopbackReachabilityOf(endpoint.state, endpoint.lastConnectedAt, now)}`;
   }
 
   return 'disconnected';
 };
 
-const presentationOf = (endpoints: LocalAgentEndpointStatus[]): unknown[] =>
-  endpoints.map(endpoint => ({ ...endpoint, state: presentationStateOf(endpoint.state) }));
+const presentationOf = (endpoints: LocalAgentEndpointStatus[], now: number): unknown[] =>
+  endpoints.map(endpoint => ({ ...endpoint, state: presentationStateOf(endpoint, now) }));
 
 export const startLocalAgentsHost = (
   options: LocalAgentsHostApis = readLocalAgentsHostApis()
@@ -410,7 +414,7 @@ export const startLocalAgentsHost = (
   const publishStatus = (): Promise<void> =>
     publish.enqueue(async () => {
       const endpoints = statusOf(connections, lastConnectedAt);
-      const serialized = JSON.stringify(presentationOf(endpoints));
+      const serialized = JSON.stringify(presentationOf(endpoints, now()));
 
       if (serialized === publishedStatus) {
         return;

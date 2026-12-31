@@ -1,6 +1,13 @@
 /* eslint-disable typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type over interface */
 import type { LocalAgentController } from '@/src/shared/local-agents/registry';
-import type { LocalAgentEndpointStatus } from '@/src/shared/local-agents/status';
+import {
+  LOOPBACK_RECONNECT_GRACE_MS,
+  loopbackReachabilityOf,
+} from '@/src/shared/local-agents/status';
+import type {
+  LocalAgentEndpointStatus,
+  LoopbackReachability,
+} from '@/src/shared/local-agents/status';
 
 /*
  * Presentation state for the "Local agents" settings section. Kept pure so the
@@ -9,8 +16,7 @@ import type { LocalAgentEndpointStatus } from '@/src/shared/local-agents/status'
  * once a paired CLI's own row explains the state.
  */
 
-/** How long a paired CLI that dropped reads as reconnecting before the section calls it unreachable. */
-export const LOOPBACK_RECONNECT_GRACE_MS = 60_000;
+export { LOOPBACK_RECONNECT_GRACE_MS };
 
 export type LocalAgentsEmptyState =
   | 'none'
@@ -19,7 +25,7 @@ export type LocalAgentsEmptyState =
   | 'host_missing_permission'
   | 'waiting';
 
-export type LocalAgentsLoopbackReachability = 'connected' | 'reconnecting' | 'unreachable';
+export type LocalAgentsLoopbackReachability = LoopbackReachability;
 
 export type LocalAgentsLoopbackEndpoint = {
   address: string;
@@ -39,15 +45,7 @@ const reachabilityOf = (
   state: LocalAgentEndpointStatus['state'],
   lastConnectedAt: number | undefined,
   now: number
-): LocalAgentsLoopbackReachability => {
-  if (state.kind === 'connected') {
-    return 'connected';
-  }
-
-  return lastConnectedAt !== undefined && now - lastConnectedAt < LOOPBACK_RECONNECT_GRACE_MS
-    ? 'reconnecting'
-    : 'unreachable';
-};
+): LocalAgentsLoopbackReachability => loopbackReachabilityOf(state, lastConnectedAt, now);
 
 export const deriveLocalAgentsSettingsView = ({
   controllers,

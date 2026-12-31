@@ -597,6 +597,12 @@ export const createTabLeaseRegistry = ({
       ...(caller.kind === 'agent' ? { sessionHandle: caller.sessionHandle } : {}),
     });
 
+    // Start the read now so a release from a fresh worker cleans the stored copy even
+    // if this worker stops before the next acquire.
+    if (!leasesLoaded && persistence !== undefined) {
+      void ready();
+    }
+
     if (caller.kind === 'agent') {
       for (const [tabId, sessionHandle] of takenBetweenCalls) {
         if (sessionHandle === caller.sessionHandle) {

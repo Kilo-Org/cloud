@@ -2838,7 +2838,6 @@ describe('personal subscription destroy collapse', () => {
       id: newestCanceledInstanceId,
       userId: user.id,
       createdAt: '2026-05-20T00:00:00.000Z',
-      destroyedAt: null,
     });
 
     await insertPersonalSubscription({

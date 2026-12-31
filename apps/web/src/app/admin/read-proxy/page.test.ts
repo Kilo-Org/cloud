@@ -4,6 +4,23 @@ import { parseHTML } from 'linkedom';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
+let mockRevealedState: unknown = undefined;
+let mockUseStateIndex = 0;
+jest.mock('react', () => {
+  const actual = jest.requireActual('react');
+  return {
+    ...actual,
+    useState: (...args: unknown[]) => {
+      const index = mockUseStateIndex++;
+      const [state, setState] = actual.useState(...args);
+      if (index === 5 && mockRevealedState !== undefined) {
+        return [mockRevealedState, setState];
+      }
+      return [state, setState];
+    },
+  };
+});
+
 jest.mock('@/lib/trpc/utils', () => ({ useTRPC: jest.fn() }));
 jest.mock('@/app/admin/useAdminPermissions', () => ({ useAdminPermissions: jest.fn() }));
 jest.mock('@/components/auth/UtsSessionProvider', () => ({ useBrowserViewer: jest.fn() }));
@@ -67,29 +84,34 @@ const revealed = {
   viewerKey: 'viewer-a',
 };
 
-describe('AdminReadProxyPage mint dialog', () => {
-  function renderPage() {
-    (useTRPC as unknown as jest.Mock).mockReturnValue({
-      admin: {
-        readProxy: {
-          listTokens: { queryOptions: () => ({}), queryKey: () => ['listTokens'] },
-          mintToken: {
-            mutationOptions: () => ({ mutationKey: ['mintToken'], mutationFn: jest.fn() }),
-          },
-          revokeToken: {
-            mutationOptions: () => ({ mutationKey: ['revokeToken'], mutationFn: jest.fn() }),
-          },
+function mockAdminReadProxyDeps() {
+  (useTRPC as unknown as jest.Mock).mockReturnValue({
+    admin: {
+      readProxy: {
+        listTokens: { queryOptions: () => ({}), queryKey: () => ['listTokens'] },
+        mintToken: {
+          mutationOptions: () => ({ mutationKey: ['mintToken'], mutationFn: jest.fn() }),
+        },
+        revokeToken: {
+          mutationOptions: () => ({ mutationKey: ['revokeToken'], mutationFn: jest.fn() }),
         },
       },
-    });
-    (useAdminPermissions as unknown as jest.Mock).mockReturnValue({
-      isPermissionResolved: true,
-      canUseInternalReadProxy: true,
-      isError: false,
-      refetch: jest.fn(),
-    });
-    (useBrowserViewer as unknown as jest.Mock).mockReturnValue({ id: 'viewer-a' });
+    },
+  });
+  (useAdminPermissions as unknown as jest.Mock).mockReturnValue({
+    isPermissionResolved: true,
+    canUseInternalReadProxy: true,
+    isError: false,
+    refetch: jest.fn(),
+  });
+  (useBrowserViewer as unknown as jest.Mock).mockReturnValue({ id: 'viewer-a' });
+}
 
+describe('AdminReadProxyPage mint dialog', () => {
+  function renderPage() {
+    mockAdminReadProxyDeps();
+
+    mockUseStateIndex = 0;
     const html = renderToStaticMarkup(createElement(AdminReadProxyPage));
     const { document } = parseHTML(`<!doctype html><html><body>${html}</body></html>`);
     return document;
@@ -105,6 +127,62 @@ describe('AdminReadProxyPage mint dialog', () => {
 
     const trigger = document.getElementById(id);
     expect(trigger?.tagName).toBe('BUTTON');
+  });
+});
+
+function hasReadOnlyAttribute(element: Element | null): boolean {
+  return (
+    element !== null &&
+    Array.from(element.attributes).some(attribute => attribute.name.toLowerCase() === 'readonly')
+  );
+}
+
+describe('AdminReadProxyPage reveal dialog', () => {
+  afterEach(() => {
+    mockRevealedState = undefined;
+    mockUseStateIndex = 0;
+  });
+
+  function renderRevealedPage() {
+    mockAdminReadProxyDeps();
+    mockRevealedState = revealed;
+    mockUseStateIndex = 0;
+    const html = renderToStaticMarkup(createElement(AdminReadProxyPage));
+    const { document } = parseHTML(`<!doctype html><html><body>${html}</body></html>`);
+    return document;
+  }
+
+  it('associates both read-only fields with their step labels', () => {
+    try {
+      const document = renderRevealedPage();
+
+      const commandLabel = document.querySelector('label[for="token-quickstart-command"]');
+      expect(commandLabel?.textContent?.trim()).toBe('Step 1: Run quickstart / login command');
+      const commandInput = document.getElementById('token-quickstart-command');
+      expect(commandInput?.tagName).toBe('INPUT');
+      expect(hasReadOnlyAttribute(commandInput)).toBe(true);
+      expect(commandInput?.getAttribute('value')).toContain('kilo-read.mjs login --service db');
+
+      const bearerLabel = document.querySelector('label[for="token-bearer-value"]');
+      expect(bearerLabel?.textContent?.trim()).toBe('Step 2: Copy Bearer Token');
+      const bearerInput = document.getElementById('token-bearer-value');
+      expect(bearerInput?.tagName).toBe('INPUT');
+      expect(hasReadOnlyAttribute(bearerInput)).toBe(true);
+      expect(bearerInput?.getAttribute('value')).toBe(revealed.token);
+
+      const readOnlyInputs = Array.from(document.querySelectorAll('input')).filter(
+        hasReadOnlyAttribute
+      );
+      expect(readOnlyInputs).toHaveLength(2);
+      for (const input of readOnlyInputs) {
+        const id = input.getAttribute('id');
+        expect(id).toBeTruthy();
+        expect(document.querySelector(`label[for="${id}"]`)).not.toBeNull();
+      }
+    } finally {
+      mockRevealedState = undefined;
+      mockUseStateIndex = 0;
+    }
   });
 });
 

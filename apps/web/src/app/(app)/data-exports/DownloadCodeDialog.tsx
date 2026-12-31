@@ -2,7 +2,7 @@
 
 import { useMutation } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -56,6 +56,7 @@ export function DownloadCodeDialog({
 }: DownloadCodeDialogProps) {
   const trpc = useTRPC();
   const [code, setCode] = useState('');
+  const openerRef = useRef<HTMLElement | null>(null);
 
   const createDownload = useMutation(
     trpc.userExports.createDownload.mutationOptions({
@@ -87,7 +88,21 @@ export function DownloadCodeDialog({
         if (!open) onClose();
       }}
     >
-      <DialogContent className="sm:max-w-md">
+      <DialogContent
+        onOpenAutoFocus={() => {
+          if (document.activeElement instanceof HTMLElement) {
+            openerRef.current = document.activeElement;
+          }
+        }}
+        onCloseAutoFocus={event => {
+          const opener = openerRef.current;
+          openerRef.current = null;
+          if (!opener?.isConnected || opener === document.body) return;
+          event.preventDefault();
+          opener.focus();
+        }}
+        className="sm:max-w-md"
+      >
         <DialogHeader>
           <DialogTitle>Enter your download code</DialogTitle>
           <DialogDescription>

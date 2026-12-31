@@ -1,5 +1,5 @@
 // The one active UTS account id for the whole app. Written only at the auth
-// account boundaries (restore, sign-in preparation, sign-in publish, sign-out)
+// account boundaries (restore, sign-in publish, sign-out)
 // and read by React through `useSyncExternalStore` as well as by non-React
 // modules such as the SSH session store and server runtime.
 //

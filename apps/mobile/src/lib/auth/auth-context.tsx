@@ -455,11 +455,15 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           }
           // Revoke the leaving account's ownership and clear its account-bound
           // deep link before any credential persist or clear can observe it.
+          // The published active account id stays on the leaving account until
+          // the incoming grant is published (or sign-out clears it), so an
+          // in-session reauthorization never flips `hasSession` to false and
+          // redirects to login mid-switch. SSH access is already fenced by the
+          // auth-transition sign-out flag set above.
           beginAuthenticatedOwner();
           clearAccountBoundPendingDeepLink();
           setCurrentDeepLinkUserId(null);
           const leavingSshAccountId = getActiveAccountUserId();
-          setActiveAccountUserId(null);
           // Fence the leaving account's queued writes before any account-metadata
           // or session-scoped clears, so none of them can put a cleared value back.
           bumpAuthEpoch();

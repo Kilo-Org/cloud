@@ -4,11 +4,7 @@ import { act } from '@/test/renderer';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import {
-  getActiveAccountUserId,
-  setActiveAccountUserId,
-  subscribeActiveAccountUserId,
-} from './active-account-state';
+import { getActiveAccountUserId, setActiveAccountUserId } from './active-account-state';
 import { AuthProvider, useAuth } from './auth-context';
 import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
 import {
@@ -16,6 +12,7 @@ import {
   isSignOutTeardownActive,
   setSignOutActive,
 } from '@/lib/auth/sign-out-state';
+import { getAuthenticatedOwner, subscribeAuthenticatedOwner } from '@/lib/context-scope';
 import {
   clearAccountBoundPendingDeepLink,
   setCurrentDeepLinkUserId,
@@ -943,8 +940,8 @@ describe('AuthProvider account boundary', () => {
       })
       .mockImplementationOnce(() => undefined);
     setActiveAccountUserId('user-leaving');
-    const unsubscribeOwnerClear = subscribeActiveAccountUserId(() => {
-      if (getActiveAccountUserId() === null) {
+    const unsubscribeOwnerClear = subscribeAuthenticatedOwner(() => {
+      if (getAuthenticatedOwner().userId === null) {
         push('ssh-owner-clear');
       }
     });
@@ -1006,6 +1003,68 @@ describe('AuthProvider account boundary', () => {
 
     expect(epochsAtClear).toHaveLength(1);
     expect(epochsAtClear).not.toContain(epoch);
+  });
+
+  it('keeps the published account identity while an in-session reauthorization prepares', async () => {
+    const auth = await mountSignedIn();
+    const prepareStarted = Promise.withResolvers<undefined>();
+    const releasePrepare = Promise.withResolvers<undefined>();
+    const incoming = {
+      ...session,
+      subject: { userId: 'user-2', grantId: 'grant-2' },
+    };
+    hoisted.persistMobileGrant.mockImplementationOnce(
+      async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
+        await prepare?.();
+        prepareStarted.resolve(undefined);
+        await releasePrepare.promise;
+      }
+    );
+    let switching: Promise<void> = Promise.resolve();
+
+    await act(async () => {
+      switching = auth.signInWithUtsSession(incoming, new AbortController().signal);
+      await prepareStarted.promise;
+    });
+
+    expect(isSignOutActive()).toBe(true);
+    expect(getActiveAccountUserId()).toBe('user-1');
+    expect(captured?.hasSession).toBe(true);
+    expect(captured?.utsUserId).toBe('user-1');
+
+    await act(async () => {
+      releasePrepare.resolve(undefined);
+      await switching;
+    });
+
+    expect(getActiveAccountUserId()).toBe('user-2');
+    expect(captured?.hasSession).toBe(true);
+    expect(captured?.utsUserId).toBe('user-2');
+  });
+
+  it('restores the published account identity when publishing an incoming grant fails', async () => {
+    const auth = await mountSignedIn();
+    const incoming = {
+      ...session,
+      subject: { userId: 'user-2', grantId: 'grant-2' },
+    };
+    hoisted.persistMobileGrant.mockImplementationOnce(
+      async (_session: unknown, _signal: unknown, prepare?: () => Promise<void>) => {
+        await prepare?.();
+        throw new Error('keychain refused');
+      }
+    );
+
+    await act(async () => {
+      await expect(
+        auth.signInWithUtsSession(incoming, new AbortController().signal)
+      ).rejects.toThrow('keychain refused');
+    });
+
+    expect(isSignOutActive()).toBe(false);
+    expect(getActiveAccountUserId()).toBe('user-1');
+    expect(captured?.hasSession).toBe(true);
+    expect(captured?.utsUserId).toBe('user-1');
   });
 
   it('opens a parked Quick Action after a sign-in that follows a failed one', async () => {

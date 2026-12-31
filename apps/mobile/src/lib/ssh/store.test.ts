@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- account isolation, legacy-row and database-handle cases share one fixture. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   claimLegacySshRows,
   purgeLegacySshRows,
@@ -78,6 +79,7 @@ function encryptedClientFor(source: SshDatabase) {
 let db: SshDatabase = createSshTestDatabase();
 
 beforeEach(() => {
+  setSignOutActive(false);
   db = createSshTestDatabase();
 });
 
@@ -586,6 +588,23 @@ describe('account-bound database handles', () => {
 
     await expect(sshDatabase('account-a')).rejects.toThrow('authenticated account changed');
     expect(storeBoundary.openCalls).toBe(0);
+  });
+
+  it('fails closed while an auth transition is in progress', async () => {
+    const backing = createSshTestDatabase('ignored');
+    storeBoundary.activeAccount = 'account-a';
+    storeBoundary.client = encryptedClientFor(backing);
+    storeBoundary.open = null;
+    const handle = await sshDatabase();
+    createKey(handle, keyInput('laptop'));
+
+    setSignOutActive(true);
+    try {
+      expect(() => listKeys(handle)).toThrow('authenticated account changed');
+      await expect(sshDatabase()).rejects.toThrow('ssh: no authenticated account is active');
+    } finally {
+      setSignOutActive(false);
+    }
   });
 
   it('refuses a retained handle after sign-out and after an account switch', async () => {

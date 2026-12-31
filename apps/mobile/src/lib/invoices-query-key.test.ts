@@ -20,4 +20,6 @@ it('derives the invoice query keys from the tRPC procedure helpers', () => {
 
   expect(ORGANIZATION_INVOICES_QUERY_KEY).toEqual(trpc.organizations.invoicesPage.pathKey());
   expect(PERSONAL_INVOICES_QUERY_KEY).toEqual(trpc.user.invoicesPage.pathKey());
+  expect(ORGANIZATION_INVOICES_QUERY_KEY).toEqual([['organizations', 'invoicesPage']]);
+  expect(PERSONAL_INVOICES_QUERY_KEY).toEqual([['user', 'invoicesPage']]);
 });

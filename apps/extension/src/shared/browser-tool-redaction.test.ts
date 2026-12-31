@@ -12,6 +12,18 @@ import {
 
 const encode = (text: string): string => btoa(text);
 
+const pemHeader = ['-----', 'BEGIN', ' RSA ', 'PRIVATE', ' KEY-----'].join('');
+
+const unicodeEscape = (character: string): string => {
+  const codePoint = character.codePointAt(0);
+
+  if (codePoint === undefined) {
+    throw new Error('expected a character');
+  }
+
+  return `\\u${codePoint.toString(16).padStart(4, '0')}`;
+};
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
 
@@ -896,6 +908,52 @@ describe('response body rendering', () => {
     const rendered = renderResponseBody(body, true);
 
     expect(rendered.startsWith('(base64) ')).toBe(true);
+    expect(rendered.endsWith('... (body truncated)')).toBe(true);
+    expect(rendered.length).toBeLessThanOrEqual(
+      MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH + '... (body truncated)'.length
+    );
+  });
+
+  it('redacts a percent-encoded private key in an oversized JSON body', () => {
+    const pem = `${pemHeader}${'A'.repeat(64)}`;
+    const encoded = encodeURIComponent(pem);
+    const body = JSON.stringify({
+      material: encoded,
+      pad: 'x'.repeat(MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH * 2),
+    });
+    const rendered = renderResponseBody(body, false);
+
+    expect(rendered).toContain('"material":"[REDACTED]"');
+    expect(rendered).not.toContain(encoded);
+    expect(rendered).not.toContain('BEGIN');
+    expect(rendered.endsWith('... (body truncated)')).toBe(true);
+  });
+
+  it('redacts a unicode-escaped private key in an oversized JSON body', () => {
+    const pem = `${pemHeader}MIIEfixtureBody`;
+    const escaped = Array.from(pem, unicodeEscape).join('');
+    const body = `{"material":"${escaped}","pad":"${'x'.repeat(
+      MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH * 2
+    )}"}`;
+    const rendered = renderResponseBody(body, false);
+
+    expect(rendered).toContain('"material":"[REDACTED]"');
+    expect(rendered).not.toContain('\\u002d');
+    expect(rendered).not.toContain('PRIVATE');
+    expect(rendered.endsWith('... (body truncated)')).toBe(true);
+  });
+
+  it('redacts a percent-encoded private-key label split across the cutoff', () => {
+    const pem = `${pemHeader}${'A'.repeat(64)}`;
+    const encoded = encodeURIComponent(pem);
+    const body = `material=${'a'.repeat(
+      MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH - 14 - 'material='.length
+    )}${encoded}&pad=${'x'.repeat(100)}`;
+    const rendered = renderResponseBody(body, false);
+
+    expect(rendered).not.toContain('BEGIN');
+    expect(rendered).not.toContain('PRIVATE');
+    expect(rendered).not.toContain('%2');
     expect(rendered.endsWith('... (body truncated)')).toBe(true);
     expect(rendered.length).toBeLessThanOrEqual(
       MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH + '... (body truncated)'.length

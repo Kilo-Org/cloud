@@ -60,10 +60,23 @@ const matchesAnyFragment = (name: string, fragments: readonly string[]): boolean
 const PRIVATE_KEY_BLOCK_PATTERN =
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/gu;
 
+/** Decodes percent escapes leniently: malformed escapes stay as they are and hide none of the valid ones. */
+const decodeUrlText = (text: string): string => {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    // Every character a URL is split at, and every sensitive name, is ASCII.
+    return text.replaceAll(/%([0-7][\da-f])/giu, (_escape: string, hex: string) =>
+      String.fromCodePoint(Number.parseInt(hex, 16))
+    );
+  }
+};
+
 /**
  * Whether the text carries PEM private-key material, whatever the name of the
  * field around it. A value that arrived percent-encoded is tested decoded too,
- * so an urlencoded form stays covered; a malformed escape matches nothing.
+ * so an urlencoded form stays covered; valid escapes are still read when a
+ * malformed one stays behind.
  */
 const containsPrivateKeyMaterial = (text: string): boolean => {
   if (PRIVATE_KEY_MATERIAL_PATTERN.test(text)) {
@@ -74,11 +87,7 @@ const containsPrivateKeyMaterial = (text: string): boolean => {
     return false;
   }
 
-  try {
-    return PRIVATE_KEY_MATERIAL_PATTERN.test(decodeURIComponent(text.replaceAll('+', ' ')));
-  } catch {
-    return false;
-  }
+  return PRIVATE_KEY_MATERIAL_PATTERN.test(decodeUrlText(text.replaceAll('+', ' ')));
 };
 
 /**
@@ -139,18 +148,6 @@ const isSensitiveUrlParameter = (rawName: string): boolean => {
 
 /** URLs carried inside URL parameters are followed this deep; past it a value that may hold another is replaced. */
 const MAX_NESTED_URL_DEPTH = 4;
-
-/** Decodes like a browser reads a query: a malformed escape stays as it is and hides none of the valid ones. */
-const decodeUrlText = (text: string): string => {
-  try {
-    return decodeURIComponent(text);
-  } catch {
-    // Every character a URL is split at, and every sensitive name, is ASCII.
-    return text.replaceAll(/%([0-7][\da-f])/giu, (_escape: string, hex: string) =>
-      String.fromCodePoint(Number.parseInt(hex, 16))
-    );
-  }
-};
 
 /** A parameter's value can be a URL of its own, spelled plainly or percent-encoded, so values are read the same way. */
 const redactUrlAt = (url: string, depth: number): string => {
@@ -467,6 +464,70 @@ const redactJsonText = (text: string): RedactedBody | undefined => {
     : { changed: true, text: `${parts.join('')}${text.slice(copied)}` };
 };
 
+const endsJsonStringAt = (text: string, index: number, layer: number): boolean => {
+  if (text[index] !== '"') {
+    return false;
+  }
+
+  const backslashes = backslashesBefore(text, index);
+
+  return quoteLayer(backslashes) === layer || backslashes < 2 ** layer - 1;
+};
+
+/**
+ * Replaces string values carrying PEM private-key material in text that looks
+ * like JSON but could not be walked, such as a truncated body. The content is
+ * decoded with the same escape layers the key scan reads, so escaped or
+ * percent-encoded material under a neutral key is still found.
+ */
+const redactJsonPrivateKeyValues = (text: string): RedactedBody | undefined => {
+  const parts: string[] = [];
+  let copied = 0;
+  let quote = text.indexOf('"');
+
+  while (quote !== -1) {
+    const layer = quoteLayer(backslashesBefore(text, quote));
+    let previous = quote - backslashesBefore(text, quote) - 1;
+
+    while (previous >= 0 && /\s/u.test(text[previous] ?? '')) {
+      previous -= 1;
+    }
+
+    const previousChar = previous >= 0 ? (text[previous] ?? '') : '';
+
+    let nextSearch = quote + 1;
+
+    if (
+      previousChar === ':' ||
+      previousChar === ',' ||
+      previousChar === '[' ||
+      previousChar === '{'
+    ) {
+      const end = jsonStringEnd(text, quote);
+      const after = skipSpace(text, end);
+
+      if (text[after] !== ':') {
+        const closed = end > quote && endsJsonStringAt(text, end - 1, layer);
+        const contentEnd = Math.max(quote + 1, end - (closed ? 1 : 0) - (2 ** layer - 1));
+        const rawContent = text.slice(quote + 1, contentEnd);
+
+        if (containsPrivateKeyMaterial(jsonKeyText(rawContent, layer + 1))) {
+          parts.push(text.slice(copied, quote + 1), BODY_MASK);
+          copied = contentEnd;
+        }
+
+        nextSearch = Math.max(end, quote + 1);
+      }
+    }
+
+    quote = text.indexOf('"', nextSearch);
+  }
+
+  return parts.length === 0
+    ? undefined
+    : { changed: true, text: `${parts.join('')}${text.slice(copied)}` };
+};
+
 const redactBodyText = (text: string): RedactedBody | undefined => {
   const trimmed = text.trimStart();
 
@@ -478,9 +539,11 @@ const redactBodyText = (text: string): RedactedBody | undefined => {
     }
 
     const masked = redactJsonText(text);
+    const withKeys = redactJsonPrivateKeyValues(masked?.text ?? text);
+    const combined = withKeys?.text ?? masked?.text ?? text;
 
-    if (masked !== undefined) {
-      return { changed: true, text: redactUnstructuredBody(masked.text)?.text ?? masked.text };
+    if (combined !== text) {
+      return { changed: true, text: redactUnstructuredBody(combined)?.text ?? combined };
     }
   } else if (trimmed.includes('=')) {
     const form = redactFormBody(text);
@@ -521,7 +584,7 @@ export const MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH = 20_000;
 const RESPONSE_BODY_TRUNCATION_MARKER = '... (body truncated)';
 
 /** How far past the output cap to look for a private-key label split by the cutoff. */
-const PEM_LABEL_LOOKAHEAD_LENGTH = 256;
+const PEM_LABEL_LOOKAHEAD_LENGTH = 1024;
 
 /**
  * Longest base64 payload decoded for replacement, several times the rendered
@@ -535,27 +598,130 @@ const PRIVATE_KEY_LABEL_PATTERN = new RegExp(
   'gu'
 );
 
+interface MappedText {
+  readonly text: string;
+  readonly starts: readonly number[];
+  readonly ends: readonly number[];
+}
+
+/**
+ * Decodes percent, plus, and JSON escapes one layer at a time while keeping,
+ * for every decoded character, the range of input characters it came from.
+ */
+const decodeEscapedTextOnce = (input: string): MappedText => {
+  const characters: string[] = [];
+  const starts: number[] = [];
+  const ends: number[] = [];
+
+  const push = (value: string, start: number, end: number): void => {
+    for (const character of value) {
+      characters.push(character);
+      starts.push(start);
+      ends.push(end);
+    }
+  };
+
+  let index = 0;
+
+  while (index < input.length) {
+    const character = input[index] ?? '';
+    const percent = input.slice(index + 1, index + 3);
+
+    if (character === '%' && /^[\da-f]{2}$/iu.test(percent)) {
+      push(String.fromCodePoint(Number.parseInt(percent, 16)), index, index + 3);
+      index += 3;
+    } else if (character === '+') {
+      push(' ', index, index + 1);
+      index += 1;
+    } else if (character === '\\' && index + 1 < input.length) {
+      const escaped = input[index + 1] ?? '';
+      const unicode = input.slice(index + 2, index + 6);
+
+      if (escaped === 'u' && /^[\da-f]{4}$/iu.test(unicode)) {
+        push(String.fromCodePoint(Number.parseInt(unicode, 16)), index, index + 6);
+        index += 6;
+      } else {
+        push(escaped, index, index + 2);
+        index += 2;
+      }
+    } else {
+      push(character, index, index + 1);
+      index += 1;
+    }
+  }
+
+  return { ends, starts, text: characters.join('') };
+};
+
+/** Maps a decoded layer's character ranges back through the previous layer. */
+const remapMappedText = (
+  decoded: MappedText,
+  previous: MappedText,
+  fallbackEnd: number
+): MappedText => ({
+  ends: decoded.ends.map(end => previous.ends[end - 1] ?? fallbackEnd),
+  starts: decoded.starts.map(start => previous.starts[start] ?? 0),
+  text: decoded.text,
+});
+
+/** Finds where a raw or escaped private-key label starts before the cutoff and ends past it. */
+const findStraddlingPrivateKeyStart = (prefix: string, lookahead: string): number | undefined => {
+  const combined = prefix + lookahead;
+  let mapped: MappedText = {
+    ends: Array.from({ length: combined.length }, (_entry, index) => index + 1),
+    starts: Array.from({ length: combined.length }, (_entry, index) => index),
+    text: combined,
+  };
+
+  for (let pass = 0; pass <= MAX_QUOTE_LAYERS; pass += 1) {
+    if (!mapped.text.includes('%') && !mapped.text.includes('+') && !mapped.text.includes('\\')) {
+      break;
+    }
+
+    const decoded = decodeEscapedTextOnce(mapped.text);
+
+    if (decoded.text === mapped.text) {
+      break;
+    }
+
+    mapped = remapMappedText(decoded, mapped, combined.length);
+  }
+
+  for (const match of mapped.text.matchAll(PRIVATE_KEY_LABEL_PATTERN)) {
+    const startIndex = match.index;
+    const endIndex = startIndex + match[0].length - 1;
+    const start = mapped.starts[startIndex] ?? 0;
+    const end = mapped.ends[endIndex] ?? combined.length;
+
+    if (start < prefix.length && end > prefix.length) {
+      return start;
+    }
+  }
+
+  // Decoding can rename surrounding characters without moving a raw label.
+  for (const match of combined.matchAll(PRIVATE_KEY_LABEL_PATTERN)) {
+    if (match.index < prefix.length && match.index + match[0].length > prefix.length) {
+      return match.index;
+    }
+  }
+
+  return undefined;
+};
+
 /**
  * Masks a private-key block whose BEGIN label starts inside the retained prefix
  * but ends beyond it, so a cutoff in the middle of the label cannot leave the
- * label's leading fragment behind.
+ * label's leading fragment behind. Raw, percent-encoded, and JSON-escaped
+ * labels are all checked.
  */
 const maskStraddlingPrivateKeyLabel = (prefix: string, lookahead: string): string => {
   if (lookahead === '') {
     return prefix;
   }
 
-  const combined = prefix + lookahead;
+  const start = findStraddlingPrivateKeyStart(prefix, lookahead);
 
-  for (const match of combined.matchAll(PRIVATE_KEY_LABEL_PATTERN)) {
-    const end = match.index + match[0].length;
-
-    if (match.index < prefix.length && end > prefix.length) {
-      return `${prefix.slice(0, match.index)}${BODY_MASK}`;
-    }
-  }
-
-  return prefix;
+  return start === undefined ? prefix : `${prefix.slice(0, start)}${BODY_MASK}`;
 };
 
 /**

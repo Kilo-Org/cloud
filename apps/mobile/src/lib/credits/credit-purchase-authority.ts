@@ -55,19 +55,17 @@ function isForeignAccountToken(recordAccountToken: string, accountToken: string)
 function dropForeignIntent(accountToken: string): boolean {
   const droppedIntent =
     state.intent !== null && isForeignAccountToken(state.intent.accountToken, accountToken);
-  const foreignDispatch =
-    droppedIntent ||
-    [...state.unsettledDispatches, ...state.ambiguousDispatches].some(record =>
-      isForeignAccountToken(record.accountToken, accountToken)
-    );
-  if (!foreignDispatch) {
+  const foreignDispatch = [...state.unsettledDispatches, ...state.ambiguousDispatches].some(
+    record => isForeignAccountToken(record.accountToken, accountToken)
+  );
+  if (!droppedIntent && !foreignDispatch) {
     return false;
   }
   if (droppedIntent) {
     state.intent = null;
   }
   clearCreditPurchaseDispatches();
-  return droppedIntent;
+  return droppedIntent || foreignDispatch;
 }
 
 export function currentCreditPurchaseIntent(): CreditPurchaseIntent | null {
@@ -207,8 +205,12 @@ export function clearCreditPurchaseDispatches(): void {
   state.ambiguousDispatches = new Set<CreditPurchaseIntent>();
 }
 
-export function resetCreditPurchaseAuthorityForTests(): void {
+export function resetCreditPurchaseIntentForTests(): void {
   state.intent = null;
   state.sequence = 0;
+}
+
+export function resetCreditPurchaseAuthorityForTests(): void {
+  resetCreditPurchaseIntentForTests();
   clearCreditPurchaseDispatches();
 }

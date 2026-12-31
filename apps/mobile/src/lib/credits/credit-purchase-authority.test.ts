@@ -7,6 +7,7 @@ import {
   markCreditPurchaseIntentDispatched,
   registerCreditPurchaseDispatch,
   resetCreditPurchaseAuthorityForTests,
+  resetCreditPurchaseIntentForTests,
   retireCreditPurchaseIntent,
   settleCreditPurchaseDispatch,
 } from './credit-purchase-authority';
@@ -57,9 +58,24 @@ describe('credit purchase authority', () => {
     const first = dispatchIntent('account-a');
     retireCreditPurchaseIntent(first);
 
+    expect(currentCreditPurchaseIntentFor('account-b')).toEqual({
+      intent: null,
+      droppedForeign: true,
+    });
     const next = dispatchIntent('account-b');
 
     expect(canAttributeNativePurchaseOutcome(next)).toBe(true);
+  });
+
+  it('clears a foreign admitted intent that was never dispatched', () => {
+    const { intent } = admitCreditPurchaseIntent('credits.usd10.v1', 'account-a');
+
+    expect(currentCreditPurchaseIntentFor('account-b')).toEqual({
+      intent: null,
+      droppedForeign: true,
+    });
+    expect(currentCreditPurchaseIntent()).toBeNull();
+    expect(intent.dispatched).toBe(false);
   });
 
   it('keeps pooled dispatch ambiguity when retiring only the intent', () => {
@@ -80,5 +96,14 @@ describe('credit purchase authority', () => {
     const dispatched = dispatchIntent('account-b');
     expect(dispatched).toBe(intent);
     expect(canAttributeNativePurchaseOutcome(dispatched)).toBe(true);
+  });
+
+  it('keeps the dispatch pool when the legacy intent reset runs', () => {
+    dispatchIntent('account-a');
+    resetCreditPurchaseIntentForTests();
+
+    const next = dispatchIntent('account-a');
+    expect(next.id).toBe('purchase-request-1');
+    expect(canAttributeNativePurchaseOutcome(next)).toBe(false);
   });
 });

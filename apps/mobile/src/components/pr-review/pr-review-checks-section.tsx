@@ -107,8 +107,7 @@ function CheckRow({ run }: Readonly<{ run: CheckRun }>) {
   );
 }
 
-// The row order the rollup line has always summarised, kept for the groups.
-const STATUS_ORDER = ['success', 'failure', 'pending', 'skipped'] as const;
+const STATUS_ORDER = Object.keys(STATUS_ICON) as PrReviewChecksStatus[];
 
 // React Native on Android keeps a View's contentDescription when a later
 // render drops its `accessibilityLabel` (a loaded card once inherited the

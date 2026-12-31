@@ -1,6 +1,7 @@
 import { createContext, useContext } from 'react';
 import { useWindowDimensions } from 'react-native';
 
+import { LARGE_FONT_SCALE, useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { isNarrowLayout } from '@/lib/narrow-layout';
 
 /**
@@ -24,4 +25,11 @@ export function useIsNarrowLayout(): boolean {
   // Providers are fixed ancestors, so a consumer never gains or loses one.
   // oxlint-disable-next-line react/rules-of-hooks -- provider presence is fixed per consumer
   return provided ?? isNarrowLayout(useWindowDimensions().width);
+}
+
+/** Whether a fixed side-by-side row stacks its icon above its text block. */
+export function useShouldStackRow(): boolean {
+  const fontScale = useLiveFontScale();
+  const narrowLayout = useIsNarrowLayout();
+  return fontScale >= LARGE_FONT_SCALE || narrowLayout;
 }

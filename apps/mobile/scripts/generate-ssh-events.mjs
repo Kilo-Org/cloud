@@ -1,5 +1,5 @@
-import { readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { runIfMain } from '../../../tools/lib/entry-point.mjs';
@@ -196,22 +196,68 @@ function checkSwiftSinksSource(catalog, errors) {
   checkHardcodedEventNames(catalog, source, SWIFT_SINKS_PATH, errors);
 }
 
-function checkKotlinModuleSource(catalog, errors) {
-  const source = readSource(KOTLIN_MODULE_PATH, errors);
-  if (source === null) {
+function listKotlinSources(dir) {
+  const files = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...listKotlinSources(path));
+    } else if (entry.isFile() && entry.name.endsWith('.kt') && path !== KOTLIN_OUTPUT_PATH) {
+      files.push(path);
+    }
+  }
+  return files;
+}
+
+function checkKotlinEmitterArguments(source, path, errors, { checkEmit = true } = {}) {
+  const pattern = checkEmit
+    ? /(?<!fun\s+)(?<!\bFlow\.)\b(sendEvent|emit)\(\s*([^,\n)]+)/g
+    : /(?<!fun\s+)\b(sendEvent)\(\s*([^,\n)]+)/g;
+  for (const match of source.matchAll(pattern)) {
+    const method = match[1] ?? 'emit';
+    const argument = match[2]?.trim() ?? '';
+    if (!/^(?:EVENT_[A-Z0-9_]+|[A-Za-z_]\w*)$/.test(argument)) {
+      errors.push(
+        `${displayPath(path)}: ${method} must use a generated EVENT_* constant, received ${JSON.stringify(argument)}`
+      );
+    }
+  }
+}
+
+function checkKotlinSources(catalog, errors) {
+  let files;
+  try {
+    files = listKotlinSources(androidDir);
+  } catch {
+    errors.push(`${displayPath(androidDir)}: missing Android source directory`);
     return;
   }
-  if (/(?:internal\s+)?const\s+val\s+EVENT_[A-Z0-9_]+\s*=/.test(source)) {
-    errors.push(
-      `${displayPath(KOTLIN_MODULE_PATH)}: must not declare handwritten EVENT_* constants`
-    );
+  const sources = new Map();
+  for (const path of files) {
+    const source = readSource(path, errors);
+    if (source === null) {
+      continue;
+    }
+    sources.set(path, source);
+    if (/\bconst\s+val\s+EVENT_[A-Z0-9_]+\s*(?::\s*[\w.]+\s*)?=/.test(source)) {
+      errors.push(`${displayPath(path)}: must not declare handwritten EVENT_* constants`);
+    }
+    checkHardcodedEventNames(catalog, source, path, errors);
+    // Terminal views emit their own view-event names outside the SSH bridge catalog.
+    const isTerminalSource = relative(androidDir, path).startsWith(`terminal${sep}`);
+    checkKotlinEmitterArguments(source, path, errors, { checkEmit: !isTerminalSource });
   }
-  const start = source.indexOf('Events(');
-  const end = start >= 0 ? source.indexOf('\n    )', start) : -1;
+  const moduleSource = sources.get(KOTLIN_MODULE_PATH);
+  if (moduleSource === undefined) {
+    errors.push(`${displayPath(KOTLIN_MODULE_PATH)}: missing source file`);
+    return;
+  }
+  const start = moduleSource.indexOf('Events(');
+  const end = start >= 0 ? moduleSource.indexOf('\n    )', start) : -1;
   if (start < 0 || end < 0) {
     errors.push(`${displayPath(KOTLIN_MODULE_PATH)}: missing Events(...) declaration`);
   } else {
-    const body = source.slice(start, end);
+    const body = moduleSource.slice(start, end);
     const references = [...body.matchAll(/EVENT_[A-Z0-9_]+/g)].map(match => match[0]);
     const expected = catalog.map(kotlinConstantName);
     if (JSON.stringify(references) !== JSON.stringify(expected)) {
@@ -220,7 +266,6 @@ function checkKotlinModuleSource(catalog, errors) {
       );
     }
   }
-  checkHardcodedEventNames(catalog, source, KOTLIN_MODULE_PATH, errors);
 }
 
 function checkTypeScriptTypesSource(catalog, errors) {
@@ -274,7 +319,7 @@ export function checkSshEvents() {
   checkFileMatches(TYPESCRIPT_OUTPUT_PATH, generateTypeScriptSource(catalog), errors);
   checkSwiftModuleSource(catalog, errors);
   checkSwiftSinksSource(catalog, errors);
-  checkKotlinModuleSource(catalog, errors);
+  checkKotlinSources(catalog, errors);
   checkTypeScriptTypesSource(catalog, errors);
   return errors;
 }

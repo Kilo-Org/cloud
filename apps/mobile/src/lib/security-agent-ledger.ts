@@ -27,10 +27,7 @@ import {
   type SecuritySyncPrecondition,
   securitySyncPreconditionForCode,
 } from '@kilocode/app-shared/security-agent';
-import {
-  isOperationInProgress,
-  OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
-} from '@/lib/operation-markers';
+import { isOperationInProgress, sharedOperationLedgerRetryable } from '@/lib/operation-markers';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
 import { isTrialExpiredRefusal, knownServerErrorCopyKey } from '@/lib/server-error-copy';
 import { trialRefusalCopyKey } from '@/lib/trial-refusal-copy';
@@ -104,22 +101,16 @@ export function isSecuritySyncRetryable(error: unknown): boolean {
   if (error instanceof SecurityMutationError) {
     return error.retryable;
   }
+  const sharedRetryable = sharedOperationLedgerRetryable(error);
+  if (sharedRetryable !== null) {
+    return sharedRetryable;
+  }
   if (error instanceof Error) {
     if (error.message === SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE) {
       return false;
     }
-    if (error.message === OPERATION_KEY_REUSE_MISMATCH_MESSAGE) {
-      return false;
-    }
-    if (error.message === SECURITY_OPERATION_REPLAY_FAILED_MESSAGE) {
-      return false;
-    }
-    if (error.message === SECURITY_LEDGER_PERSISTENCE_FAILED_MESSAGE) {
-      return false;
-    }
     if (
       error.message === SECURITY_AMBIGUOUS_MESSAGE ||
-      error.message === SECURITY_LEDGER_SETTLE_FAILED_MESSAGE ||
       error.message === SECURITY_SERVICE_UNAVAILABLE_MESSAGE
     ) {
       return true;

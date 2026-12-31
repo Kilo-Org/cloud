@@ -7,7 +7,14 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { OPERATION_IN_PROGRESS_MESSAGE } from '@/lib/operation-markers';
+import {
+  OPERATION_REPLAY_FAILED_MESSAGE,
+  OPERATION_SETTLE_FAILED_MESSAGE,
+} from '@kilocode/app-shared/pr-review';
+import {
+  OPERATION_IN_PROGRESS_MESSAGE,
+  OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
+} from '@/lib/operation-markers';
 import {
   isPrMutationRetryable,
   isPrOperationPersistenceFailed,
@@ -179,5 +186,21 @@ describe('isPrMutationRetryable (operation-key rotation policy)', () => {
   it('regenerates the key on a refused admission, which no retry can satisfy', () => {
     const refusal = prOperationNotAdmittedError('Could not merge this pull request.');
     expect(isPrMutationRetryable(refusal)).toBe(false);
+  });
+
+  it('regenerates the key on shared ledger markers that retire the intent', () => {
+    expect(isPrMutationRetryable(trpcError('CONFLICT', OPERATION_KEY_REUSE_MISMATCH_MESSAGE))).toBe(
+      false
+    );
+    expect(isPrMutationRetryable(new Error(OPERATION_KEY_REUSE_MISMATCH_MESSAGE))).toBe(false);
+    expect(
+      isPrMutationRetryable(trpcError('INTERNAL_SERVER_ERROR', OPERATION_REPLAY_FAILED_MESSAGE))
+    ).toBe(false);
+  });
+
+  it('keeps the key on the shared settle-failed marker', () => {
+    expect(
+      isPrMutationRetryable(trpcError('INTERNAL_SERVER_ERROR', OPERATION_SETTLE_FAILED_MESSAGE))
+    ).toBe(true);
   });
 });

@@ -11,7 +11,7 @@ import {
   PR_AMBIGUOUS_MESSAGE,
   PR_CONFLICT_MESSAGE,
 } from '@kilocode/app-shared/pr-review';
-import { isOperationInProgress } from '@/lib/operation-markers';
+import { isOperationInProgress, sharedOperationLedgerRetryable } from '@/lib/operation-markers';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 
@@ -139,6 +139,10 @@ export function isPrMutationRetryable(error: unknown): boolean {
     staleHeadRejectionMessage(error) !== null
   ) {
     return false;
+  }
+  const sharedRetryable = sharedOperationLedgerRetryable(error);
+  if (sharedRetryable !== null) {
+    return sharedRetryable;
   }
   return classifyPrReviewMutationError(error).kind === 'retryable';
 }

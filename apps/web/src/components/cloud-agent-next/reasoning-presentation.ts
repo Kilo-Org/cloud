@@ -62,6 +62,23 @@ function retainedCharsForLength(length: number): number {
   return length * REASONING_ENTRY_STATE_MULTIPLIER;
 }
 
+function isOversizedEntry(entry: ReasoningCacheEntry): boolean {
+  return entry.chars > REASONING_CACHE_MAX_CHARS;
+}
+
+// Only a single oversized stream slot is exempt from the shared character
+// budget so long streams keep their incremental parser state without evicting
+// the rest of the cache. Source length and TTL still bound the slot. Oversized
+// entries outside the stream slots are charged like any other cached entry.
+function isExemptOversizedSlot(entry: ReasoningCacheEntry): boolean {
+  return isOversizedEntry(entry) && isInStreamSlots(entry);
+}
+
+function chargedCharsForEntry(entry: ReasoningCacheEntry): number {
+  if (!entry.inCache && !isInStreamSlots(entry)) return 0;
+  return isExemptOversizedSlot(entry) ? 0 : entry.chars;
+}
+
 const reasoningCache = new Map<string, ReasoningCacheEntry>();
 // Counts cached exact entries by source length so growing streams can skip
 // hashing their full text on Map lookups when no same-length key can exist.
@@ -1315,10 +1332,11 @@ function isInStreamSlots(entry: ReasoningCacheEntry): boolean {
 
 function detachCacheEntry(key: string, entry: ReasoningCacheEntry): void {
   if (reasoningCache.get(key) !== entry) return;
+  const before = chargedCharsForEntry(entry);
   reasoningCache.delete(key);
   trackCachedLength(entry.text.length, -1);
   entry.inCache = false;
-  if (!isInStreamSlots(entry)) reasoningRetainedChars -= entry.chars;
+  reasoningRetainedChars += chargedCharsForEntry(entry) - before;
 }
 
 function touchCachedReasoningEntry(entry: ReasoningCacheEntry): void {
@@ -1331,8 +1349,9 @@ function touchCachedReasoningEntry(entry: ReasoningCacheEntry): void {
 function removeStreamSlot(entry: ReasoningCacheEntry): void {
   const index = reasoningStreamSlots.indexOf(entry);
   if (index === -1) return;
+  const before = chargedCharsForEntry(entry);
   reasoningStreamSlots.splice(index, 1);
-  if (!entry.inCache) reasoningRetainedChars -= entry.chars;
+  reasoningRetainedChars += chargedCharsForEntry(entry) - before;
 }
 
 function trimRetainedBudget(protectedEntry?: ReasoningCacheEntry): void {
@@ -1345,7 +1364,9 @@ function trimRetainedBudget(protectedEntry?: ReasoningCacheEntry): void {
       break;
     }
     if (evictedFromMap) continue;
-    const oldestSlot = reasoningStreamSlots.find(entry => entry !== protectedEntry);
+    const oldestSlot = reasoningStreamSlots.find(
+      entry => entry !== protectedEntry && !isOversizedEntry(entry)
+    );
     if (!oldestSlot) break;
     if (oldestSlot.inCache) detachCacheEntry(oldestSlot.text, oldestSlot);
     removeStreamSlot(oldestSlot);
@@ -1360,16 +1381,25 @@ function pruneExpiredStreamSlots(now: number): void {
 }
 
 function moveSlotToRecent(entry: ReasoningCacheEntry, now: number, refreshExpiry: boolean): void {
+  const before = chargedCharsForEntry(entry);
   const index = reasoningStreamSlots.indexOf(entry);
   if (index !== -1) reasoningStreamSlots.splice(index, 1);
   if (refreshExpiry) entry.expiresAt = now + REASONING_CACHE_TTL_MS;
   reasoningStreamSlots.push(entry);
-  if (index === -1 && !entry.inCache) reasoningRetainedChars += entry.chars;
+  if (isOversizedEntry(entry)) {
+    for (let slotIndex = reasoningStreamSlots.length - 2; slotIndex >= 0; slotIndex--) {
+      const slot = reasoningStreamSlots[slotIndex];
+      if (!slot || !isOversizedEntry(slot)) continue;
+      if (slot.inCache) detachCacheEntry(slot.text, slot);
+      removeStreamSlot(slot);
+    }
+  }
   while (reasoningStreamSlots.length > REASONING_STREAM_SLOT_MAX_ENTRIES) {
     const oldest = reasoningStreamSlots[0];
     if (!oldest) break;
     removeStreamSlot(oldest);
   }
+  reasoningRetainedChars += chargedCharsForEntry(entry) - before;
   trimRetainedBudget(entry);
 }
 
@@ -1387,7 +1417,7 @@ function getCachedReasoningEntry(text: string, now: number): ReasoningCacheEntry
 
 function insertCachedReasoningEntry(entry: ReasoningCacheEntry): void {
   if (entry.chars > REASONING_CACHE_MAX_CHARS) return;
-  const alreadyRetained = entry.inCache || isInStreamSlots(entry);
+  const before = chargedCharsForEntry(entry);
   if (entry.inCache) {
     reasoningCache.delete(entry.text);
     trackCachedLength(entry.text.length, -1);
@@ -1396,7 +1426,7 @@ function insertCachedReasoningEntry(entry: ReasoningCacheEntry): void {
   reasoningCache.set(entry.text, entry);
   trackCachedLength(entry.text.length, 1);
   entry.inCache = true;
-  if (!alreadyRetained) reasoningRetainedChars += entry.chars;
+  reasoningRetainedChars += chargedCharsForEntry(entry) - before;
   while (reasoningCache.size > REASONING_CACHE_MAX_ENTRIES) {
     const oldestKey = reasoningCache.keys().next().value;
     if (oldestKey === undefined || oldestKey === entry.text) break;
@@ -1472,7 +1502,8 @@ function acquireReasoningEntry(text: string, now: number): ReasoningCacheEntry {
     extensionSlot.summary = undefined;
     // Keep a single bounded stream slot even when the conservative weight
     // exceeds the shared budget, preserving incremental parsing for long
-    // streams. moveSlotToRecent evicts the other retained entries.
+    // streams. moveSlotToRecent evicts any other oversized slot without
+    // charging the exempt slot against the shared budget.
     if (text.length <= REASONING_CACHE_MAX_CHARS) {
       moveSlotToRecent(extensionSlot, now, false);
     }

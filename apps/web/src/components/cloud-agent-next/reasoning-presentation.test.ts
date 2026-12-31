@@ -632,6 +632,59 @@ describe('reasoning presentation cache', () => {
     expect(getReasoningPresentation(extended)).toBe(view.presentation);
   });
 
+  it('keeps an oversized stream slot without evicting the rest of the cache', () => {
+    const unrelated = '## Unrelated\n\nKeep this cached.';
+    const cached = getReasoningPresentation(unrelated);
+    const start = 'x'.repeat(Math.floor(REASONING_CACHE_MAX_CHARS / 8) + 1);
+    const first = getReasoningPresentation(start);
+    getReasoningPresentation('another unrelated cached reasoning');
+    expect(getReasoningPresentation(unrelated)).toBe(cached);
+    expect(getReasoningPresentation(start)).toBe(first);
+    const extended = `${start}\nmore`;
+    const view = getReasoningView(extended);
+    expect(getReasoningPresentation(extended)).toBe(view.presentation);
+    expect(getReasoningPresentation(unrelated)).toBe(cached);
+  });
+
+  it('keeps at most one oversized stream slot exempt from the shared budget', () => {
+    const firstText = 'a'.repeat(Math.floor(REASONING_CACHE_MAX_CHARS / 8) + 1);
+    const secondText = 'b'.repeat(Math.floor(REASONING_CACHE_MAX_CHARS / 8) + 1);
+    const first = getReasoningPresentation(firstText);
+    const second = getReasoningPresentation(secondText);
+    expect(getReasoningPresentation(secondText)).toBe(second);
+    expect(getReasoningPresentation(firstText)).not.toBe(first);
+  });
+
+  it('keeps only the latest oversized stream exempt across slot churn', () => {
+    const unrelated = '## Unrelated\n\nKeep this cached.';
+    const cached = getReasoningPresentation(unrelated);
+    const length = Math.floor(REASONING_CACHE_MAX_CHARS / 8) + 1;
+    const oversized = Array.from({ length: 16 }, (_, index) => {
+      const prefix = `${index}:`;
+      return prefix + 'x'.repeat(length - prefix.length);
+    });
+    const first = getReasoningPresentation(oversized[0]!);
+    for (const text of oversized.slice(1)) {
+      getReasoningPresentation(text);
+    }
+    expect(getReasoningPresentation(oversized[0]!)).not.toBe(first);
+    expect(getReasoningPresentation(unrelated)).toBe(cached);
+    const latest = getReasoningPresentation(oversized.at(-1)!);
+    expect(getReasoningPresentation(oversized.at(-1)!)).toBe(latest);
+  });
+
+  it('detaches a cached stream before it grows past the weighted budget', () => {
+    const unrelated = '## Unrelated\n\nKeep this cached.';
+    const cached = getReasoningPresentation(unrelated);
+    const short = 'short reasoning';
+    const shortCached = getReasoningPresentation(short);
+    const grown = short + 'x'.repeat(Math.floor(REASONING_CACHE_MAX_CHARS / 8));
+    const grownPresentation = getReasoningPresentation(grown);
+    expect(getReasoningPresentation(grown)).toBe(grownPresentation);
+    expect(getReasoningPresentation(short)).not.toBe(shortCached);
+    expect(getReasoningPresentation(unrelated)).toBe(cached);
+  });
+
   it('skips exact cache map hashing for growing streams without same-length keys', () => {
     getReasoningPresentation('u'.repeat(10_000));
     const mapGet = jest.spyOn(Map.prototype, 'get');

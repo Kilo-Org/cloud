@@ -1076,6 +1076,43 @@ describe('isolated frame list', () => {
     });
   });
 
+  it('asks only for the listed frames and returns only their answers', async () => {
+    const calls: (readonly number[] | undefined)[] = [];
+    const probe = fakeProbe({
+      0: {
+        frame: {
+          origin: 'https://shop.example.com',
+          parentFrameId: null,
+          url: 'https://shop.example.com/',
+        },
+      },
+      12: {
+        frame: {
+          origin: 'https://pay.example.com',
+          parentFrameId: 0,
+          url: 'https://pay.example.com/form',
+        },
+      },
+    });
+
+    const scoped: IsolatedAgentProbe = (request, frameIds) => {
+      calls.push(frameIds);
+      return probe(request, frameIds);
+    };
+
+    const tree = await readIsolatedFrames(scoped, [12]);
+
+    expect(calls).toStrictEqual([[12]]);
+    expect(tree.frames).toStrictEqual([
+      {
+        id: '12',
+        origin: 'https://pay.example.com',
+        parentId: '0',
+        url: 'https://pay.example.com/form',
+      },
+    ]);
+  });
+
   it('is incomplete without the main frame, so the gate fails closed', async () => {
     const probe = fakeProbe({
       12: {

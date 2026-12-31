@@ -146,16 +146,20 @@ export interface IsolatedFrameTree {
 }
 
 /**
- * The tab's frames, main frame first, from one injection per frame. A frame
- * the extension cannot inject into is missing from the list, so every decision
+ * The tab's frames, main frame first, from one injection per frame; when
+ * `frameIds` lists frames, only those frames are injected. A frame the
+ * extension cannot inject into is missing from the list, so every decision
  * that needs it fails closed; without the main frame nothing is complete.
  */
-export const readIsolatedFrames = async (probe: IsolatedAgentProbe): Promise<IsolatedFrameTree> => {
+export const readIsolatedFrames = async (
+  probe: IsolatedAgentProbe,
+  frameIds?: readonly number[]
+): Promise<IsolatedFrameTree> => {
   const main: IsolatedAgentFrame[] = [];
   const children: IsolatedAgentFrame[] = [];
   const owners = new Map<string, readonly (string | undefined)[]>();
 
-  for (const { frameId, result } of await runProbe(probe, { kind: 'frame' })) {
+  for (const { frameId, result } of await runProbe(probe, { kind: 'frame' }, frameIds)) {
     const payload = parsePayload(result, framePayloadSchema);
 
     if (payload !== undefined) {

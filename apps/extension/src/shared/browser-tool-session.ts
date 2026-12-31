@@ -3976,8 +3976,9 @@ export const createBrowserToolSession = ({
     scriptOrigins: readonly string[],
     frameId: number | undefined
   ): Promise<string | undefined> => {
-    const { frames } = await readIsolatedFrames(probe);
-    const origin = frames.find(frame => frame.id === String(frameId ?? MAIN_FRAME_ID))?.origin;
+    const targetFrameId = frameId ?? MAIN_FRAME_ID;
+    const { frames } = await readIsolatedFrames(probe, [targetFrameId]);
+    const origin = frames.find(frame => frame.id === String(targetFrameId))?.origin;
 
     return origin !== undefined &&
       toBrowserOrigin(origin) !== undefined &&

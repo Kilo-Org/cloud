@@ -557,6 +557,10 @@ const createFramedScriptingSession = (payUrl = `${PAY_ORIGIN}/`, shopUrl = `${SH
     { frameId: 4, origin: PAY_ORIGIN, owners: [], parentFrameId: 0 },
   ];
   const isolatedKinds: string[] = [];
+  const isolatedTargets: {
+    readonly allFrames?: boolean;
+    readonly frameIds?: readonly number[];
+  }[] = [];
   const mainWorldFrames: (number | undefined)[] = [];
   const pressedIn = new Set<string>();
 
@@ -573,12 +577,16 @@ const createFramedScriptingSession = (payUrl = `${PAY_ORIGIN}/`, shopUrl = `${SH
     executeScript: async details => {
       if (details.func.name === 'runIsolatedAgentProbe') {
         isolatedKinds.push(details.args[0] ?? '');
+        isolatedTargets.push(details.target);
+        const { frameIds } = details.target;
 
         return details.args[0] === 'frame'
-          ? frameAnswers.map(({ frameId, ...answer }) => ({
-              frameId,
-              result: JSON.stringify({ ...answer, url: `${answer.origin}/` }),
-            }))
+          ? frameAnswers
+              .filter(answer => frameIds === undefined || frameIds.includes(answer.frameId))
+              .map(({ frameId, ...answer }) => ({
+                frameId,
+                result: JSON.stringify({ ...answer, url: `${answer.origin}/` }),
+              }))
           : [];
       }
 
@@ -645,6 +653,7 @@ const createFramedScriptingSession = (payUrl = `${PAY_ORIGIN}/`, shopUrl = `${SH
       }
     },
     isolatedKinds,
+    isolatedTargets,
     mainWorldFrames,
     pay,
     // Where a dispatched key landed, by document name: the tab's own document versus the frame's.
@@ -2826,6 +2835,28 @@ describe('page scripts of an agent on the scripting backend', () => {
     expect(framed.mainWorldFrames).toStrictEqual([]);
 
     await expect(clickTop(framed, SHOP_ORIGIN)).resolves.toMatchObject({ ok: true });
+  });
+
+  it('probes only the target frame when checking a document’s read grant', async () => {
+    const { isolatedTargets, session } = createFramedScriptingSession();
+
+    await session.callTool('browser_snapshot', {}, { readableOrigins: [SHOP_ORIGIN, PAY_ORIGIN] });
+    isolatedTargets.length = 0;
+
+    await expect(clickTop({ session }, SHOP_ORIGIN)).resolves.toMatchObject({ ok: true });
+    expect(isolatedTargets).toStrictEqual([{ frameIds: [0], tabId: 7 }]);
+
+    isolatedTargets.length = 0;
+
+    await expect(
+      session.callTool(
+        'browser_click',
+        { target: 'e3' },
+        { readableOrigins: [], scriptOrigins: [PAY_ORIGIN] }
+      )
+    ).resolves.toMatchObject({ ok: true });
+    expect(isolatedTargets).toStrictEqual([{ frameIds: [4], tabId: 7 }]);
+    expect(isolatedTargets.some(target => target.allFrames === true)).toBe(false);
   });
 
   it('runs nothing when the document navigated after its origin was read', async () => {

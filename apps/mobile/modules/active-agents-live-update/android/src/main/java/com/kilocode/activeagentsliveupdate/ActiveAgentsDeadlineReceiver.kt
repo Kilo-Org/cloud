@@ -8,6 +8,7 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.util.Log
 import java.util.UUID
 import org.json.JSONArray
@@ -58,8 +59,8 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
       snapshot: String,
       expiresAt: Long,
       redrawTimesJson: String = "[]"
-    ) {
-      replace(context, WIDGET, expiresAt, snapshot, parseTimes(redrawTimesJson))
+    ): Boolean {
+      return replace(context, WIDGET, expiresAt, snapshot, parseTimes(redrawTimesJson))
     }
 
     fun getWidgetSnapshot(context: Context): String? =
@@ -134,7 +135,7 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
       deadline: Long,
       snapshot: String? = null,
       redrawTimes: List<Long>? = null
-    ) {
+    ): Boolean {
       val preferences = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
       val now = System.currentTimeMillis()
       // Snapshot updates that keep the same live deadline reuse the armed alarm and
@@ -157,6 +158,26 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
       // instead of dropping it until the next stored boundary.
       val elapsedRedraw = suppliedRedraws?.any { it <= now } == true
       val scheduledRedraws = suppliedRedraws?.filter { it > now }
+      // SharedPreferences applies an editor's changes to its in-memory map
+      // before the disk write, so a refused commit still leaves every edited
+      // key at the rejected value. Capture the previous values of every key
+      // this write touches and restore them all on a refused commit; otherwise
+      // the next successful commit would serialize those rejected keys to disk
+      // alongside the previous snapshot.
+      val previousValues = preferences.all
+      val touchedKeys = buildList {
+        if (!reuseAlarm) {
+          add(action)
+          add("$action-$GENERATION")
+          add("$action-$ARMED")
+        }
+        if (snapshot != null) add(SNAPSHOT)
+        if (scheduledRedraws != null) {
+          add(WIDGET_REDRAW)
+          add("$WIDGET_REDRAW-$GENERATION")
+          add(REDRAW_TIMES)
+        }
+      }
       val editor = preferences.edit()
       if (!reuseAlarm) {
         editor.putLong(action, deadline)
@@ -181,7 +202,8 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
       // deadline stays as it was, which the next write or restore corrects.
       if (!editor.commit()) {
         Log.e(ACTIVE_AGENTS_TAG, "Cannot persist the active agents deadline")
-        return
+        restorePreviousValues(preferences, previousValues, touchedKeys)
+        return false
       }
       if (!reuseAlarm) {
         val armed = armAlarm(context, action, deadline, generation)
@@ -208,7 +230,7 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
             redraw(context, Intent(WIDGET_REDRAW)
               .putExtra(DEADLINE, redrawDeadline)
               .putExtra(GENERATION, redrawGeneration))
-            return
+            return true
           }
         } else {
           cancelAlarm(context, WIDGET_REDRAW)
@@ -217,6 +239,7 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
           triggerWidgetRedraw(context)
         }
       }
+      return true
     }
 
     /**
@@ -292,6 +315,7 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
       // expired, and the next delivery or restore retries it. The retained Home
       // widget keeps changing copy after activity expiry, so its local redraw
       // list and alarm outlive the activity deadline.
+      val previousValues = preferences.all
       if (!preferences.edit()
         .remove(action)
         .remove("$action-$GENERATION")
@@ -299,6 +323,11 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
         .commit()
       ) {
         Log.e(ACTIVE_AGENTS_TAG, "Cannot consume the active agents deadline")
+        restorePreviousValues(
+          preferences,
+          previousValues,
+          listOf(action, "$action-$GENERATION", "$action-$ARMED")
+        )
         return
       }
       armedGenerations.remove(action)
@@ -327,6 +356,8 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
         .filter { it > System.currentTimeMillis() }
       val next = remaining.firstOrNull()
       val nextGeneration = if (next == null) null else UUID.randomUUID().toString()
+      val previousValues = preferences.all
+      val touchedKeys = listOf(WIDGET_REDRAW, "$WIDGET_REDRAW-$GENERATION", REDRAW_TIMES)
       val editor = preferences.edit()
       if (next != null && nextGeneration != null) {
         editor.putLong(WIDGET_REDRAW, next)
@@ -339,6 +370,7 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
       }
       if (!editor.commit()) {
         Log.e(ACTIVE_AGENTS_TAG, "Cannot consume the active agents deadline")
+        restorePreviousValues(preferences, previousValues, touchedKeys)
         return
       }
       if (next != null && nextGeneration != null) {
@@ -350,6 +382,37 @@ class ActiveAgentsDeadlineReceiver : BroadcastReceiver() {
         }
       }
       triggerWidgetRedraw(context)
+    }
+
+    /**
+     * SharedPreferences.Editor applies changes to the in-memory map before its
+     * disk write, so a refused commit leaves the edited keys at the rejected
+     * values. Restore every key the failed editor touched to its previous
+     * value, including removing keys that did not exist, so the in-memory map
+     * keeps matching the last durable write.
+     */
+    private fun restorePreviousValues(
+      preferences: SharedPreferences,
+      previousValues: Map<String, Any?>,
+      keys: Collection<String>
+    ) {
+      val restore = preferences.edit()
+      for (key in keys) {
+        when (val value = previousValues[key]) {
+          null -> restore.remove(key)
+          is String -> restore.putString(key, value)
+          is Long -> restore.putLong(key, value)
+          is Boolean -> restore.putBoolean(key, value)
+          is Int -> restore.putInt(key, value)
+          is Float -> restore.putFloat(key, value)
+          is Set<*> -> {
+            @Suppress("UNCHECKED_CAST")
+            restore.putStringSet(key, value as Set<String>)
+          }
+          else -> restore.remove(key)
+        }
+      }
+      restore.apply()
     }
 
     private fun triggerWidgetRedraw(context: Context) {

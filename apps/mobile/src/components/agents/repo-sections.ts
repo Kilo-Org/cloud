@@ -7,8 +7,6 @@ import {
 } from '@/lib/picker-bridge';
 import { toRepositoryLookupKey } from '@/lib/repo-key';
 
-export type { RepoOption } from '@/lib/picker-bridge';
-
 /**
  * Assemble the picker's grouped sections: a "Recently used" section over the
  * recents, then one provider section per platform (in CODE_REVIEW_PLATFORMS order)

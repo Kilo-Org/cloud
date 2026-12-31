@@ -5,8 +5,6 @@ import {
   resolveModelOptionIdentity,
 } from '@/lib/model-id';
 
-export { findMatchingModelOption as findMatchingOption, KILO_PROVIDER_ID };
-
 /**
  * Name a resolved model from an already-matched catalog option, falling back
  * to the raw model ID with trailing date suffixes stripped.

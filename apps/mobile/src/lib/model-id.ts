@@ -18,7 +18,7 @@ const modelRefLookupKey = (providerID: string, modelID: string) =>
   `r:${providerID}\u0000${modelID}`;
 const modelGatewayLookupKey = (modelID: string) => `g:${modelID}`;
 
-export function modelLookupKeys(providerID: string, modelID: string): string[] {
+function modelLookupKeys(providerID: string, modelID: string): string[] {
   const keys = [modelRefLookupKey(providerID, modelID)];
   if (providerID === KILO_PROVIDER_ID) {
     keys.push(modelGatewayLookupKey(modelID));
@@ -26,7 +26,7 @@ export function modelLookupKeys(providerID: string, modelID: string): string[] {
   return keys;
 }
 
-export function modelOptionLookupKeys(option: SessionModelOption): string[] {
+function modelOptionLookupKeys(option: SessionModelOption): string[] {
   const keys: string[] = [];
   const modelRef = option.modelRef;
   if (modelRef) {
@@ -62,7 +62,7 @@ export function resolveModelOptionIdentity(
   return resolvedProviderID ? { providerID: resolvedProviderID, modelID: option.id } : null;
 }
 
-export type CatalogMatch = { option: SessionModelOption; index: number };
+type CatalogMatch = { option: SessionModelOption; index: number };
 
 export function buildCatalogIndex(
   options: readonly SessionModelOption[],

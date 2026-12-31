@@ -76,7 +76,7 @@ function buildContextLengthIndex(
       // A custom or on-device target id carries its own identity; gateway
       // metadata only names who serves an unprefixed Kilo model.
       const identity = resolveModelOptionIdentity(option, kind === 'kilo' ? undefined : kind);
-      if (identity) {
+      if (identity?.providerID && identity.modelID) {
         providers.push({
           id: identity.providerID,
           models: [{ id: identity.modelID, limits: { context: option.contextWindow } }],

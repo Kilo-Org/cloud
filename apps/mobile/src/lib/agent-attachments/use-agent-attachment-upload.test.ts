@@ -1113,6 +1113,38 @@ describe('restoreFileParts — cancel/restore re-send admission', () => {
     renderer.unmount();
   });
 
+  it('uploads a restored error chip on retry instead of discarding it as stale', async () => {
+    const pending = Promise.withResolvers<{ key: string }>();
+    hoisted.uploadOne.mockReturnValueOnce(pending.promise);
+    const renderer = await mountHook();
+    const chip = makeAttachment({
+      id: 'restored-error',
+      filename: 'doc.pdf',
+      status: 'error',
+      progress: null,
+      remoteKey: undefined,
+    });
+    await act(async () => {
+      hookApi().restoreChips([chip]);
+      await settle();
+    });
+
+    await act(async () => {
+      hookApi().retryAttachment('restored-error');
+      await settle();
+    });
+    expect(hookApi().attachments[0]?.status).toBe('uploading');
+    expect(hoisted.uploadOne).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      pending.resolve({ key: 'org/2026/08/uuid/doc.pdf' });
+      await settle();
+    });
+    expect(hookApi().attachments[0]?.status).toBe('uploaded');
+    expect(hoisted.announceForA11y).toHaveBeenCalledTimes(1);
+    renderer.unmount();
+  });
+
   it('re-admits an optimistic cloud-agent file part on the next send', async () => {
     const renderer = await mountHook();
     const remoteName = '87654321-4321-4321-8321-cba987654321.md';

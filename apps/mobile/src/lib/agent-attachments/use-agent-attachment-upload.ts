@@ -550,6 +550,14 @@ export function useAgentAttachmentUpload(
         return;
       }
       attachmentsRef.current = next;
+      // Mirror the committed ids into the same Set instance unmount cleanup
+      // holds, so every commit path (add, remove, reset, restore) stays in
+      // sync with the stale-outcome guard without per-path bookkeeping.
+      const liveIds = liveIdsRef.current;
+      liveIds.clear();
+      for (const item of next) {
+        liveIds.add(item.id);
+      }
       setAttachments(next);
     },
     []
@@ -983,7 +991,6 @@ export function useAgentAttachmentUpload(
       // in `startUpload`, and success/error states already exist in that path.
       // A strip-failed or local-delivery image never uploads.
       for (const addition of kept) {
-        liveIdsRef.current.add(addition.id);
         // A local image is read at send time and never uploads.
         if (addition.metadataStripFailed !== true && delivery === 'upload') {
           void startUpload(addition, pathRef.current);
@@ -1035,7 +1042,6 @@ export function useAgentAttachmentUpload(
     (id: string) => {
       cancelUpload(id);
       progressStore.delete(id);
-      liveIdsRef.current.delete(id);
       const chip = attachmentsRef.current.find(item => item.id === id);
       if (chip?.localFileOwned) {
         deleteCacheOwnedFile(chip.localUri);
@@ -1137,7 +1143,6 @@ export function useAgentAttachmentUpload(
     for (const id of liveIdsRef.current) {
       cancelUpload(id);
     }
-    liveIdsRef.current.clear();
     for (const chip of attachmentsRef.current) {
       if (chip.localFileOwned) {
         deleteCacheOwnedFile(chip.localUri);
@@ -1358,7 +1363,6 @@ export function useAgentAttachmentUpload(
       for (const id of liveIdsRef.current) {
         cancelUpload(id);
       }
-      liveIdsRef.current.clear();
       progressStore.clear();
       commitAttachments(() => additions);
       // Release the displaced pending rows in one best-effort batch so they
@@ -1386,7 +1390,6 @@ export function useAgentAttachmentUpload(
     for (const id of liveIdsRef.current) {
       cancelUpload(id);
     }
-    liveIdsRef.current.clear();
     progressStore.clear();
     commitAttachments(() => []);
   }, [cancelUpload, commitAttachments, progressStore]);

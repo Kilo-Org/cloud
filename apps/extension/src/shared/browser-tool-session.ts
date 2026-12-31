@@ -2012,6 +2012,8 @@ export const createBrowserToolSession = ({
   // A navigation replaces the document, so the cached root node id, the snapshot refs and the WebMCP discovery of the previous document are stale for every caller; drop them instead of querying, or binding a call to, the old document.
   const invalidateDocument = (options?: { readonly clearConsole?: boolean }): void => {
     documentNodeId = undefined;
+    // A new document starts with its own focus state: the emulation enabled for the previous document may not carry over a process swap.
+    focusEmulated = false;
     consoleMessagesSinceNavigation = 0;
 
     if (options?.clearConsole === true) {
@@ -3548,7 +3550,8 @@ export const createBrowserToolSession = ({
 
   /**
    * Input bounds the command and never retries — the queued command on a hidden
-   * tab may still fire later. Focus emulation was already applied during attach.
+   * tab may still fire later. Focus emulation is applied once per document,
+   * during attach and again after a navigation replaced it.
    */
   const sendInputCommand = async (
     method: string,
@@ -3556,6 +3559,10 @@ export const createBrowserToolSession = ({
   ): Promise<Record<string, unknown> | undefined> => {
     if (debuggerApi === undefined) {
       return undefined;
+    }
+
+    if (!focusEmulated) {
+      await applyFocusEmulation();
     }
 
     const { promise: timedOut, reject } = Promise.withResolvers<never>();

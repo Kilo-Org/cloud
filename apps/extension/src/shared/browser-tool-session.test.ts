@@ -2359,6 +2359,34 @@ describe('browser tool session', () => {
     ).toStrictEqual([]);
   });
 
+  it('re-applies focus emulation once after a navigation replaces the document, not on every input', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    await session.send('Input.dispatchKeyEvent', { type: 'keyDown' });
+    const beforeNavigation = debuggerApi.commands.length;
+
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', {
+      frame: { id: 'main', securityOrigin: 'https://example.com/', url: 'https://example.com/' },
+    });
+
+    await session.send('Input.dispatchKeyEvent', { type: 'keyDown' });
+    expect(debuggerApi.commands.slice(beforeNavigation)).toStrictEqual([
+      { method: 'Emulation.setFocusEmulationEnabled', params: { enabled: true } },
+      { method: 'Input.dispatchKeyEvent', params: { type: 'keyDown' } },
+    ]);
+
+    const afterFirstInput = debuggerApi.commands.length;
+
+    await session.send('Input.dispatchKeyEvent', { type: 'keyDown' });
+    expect(debuggerApi.commands.slice(afterFirstInput)).toStrictEqual([
+      { method: 'Input.dispatchKeyEvent', params: { type: 'keyDown' } },
+    ]);
+    expect(
+      debuggerApi.commands.filter(command => command.method === 'Runtime.evaluate')
+    ).toStrictEqual([]);
+  });
+
   it('fails an unanswered input after the timeout with background-tab guidance and no pre-dispatch probe', async () => {
     vi.useFakeTimers();
 

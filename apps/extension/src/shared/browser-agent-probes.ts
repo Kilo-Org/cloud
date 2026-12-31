@@ -642,6 +642,15 @@ const readProbePayload = <Parsed>(
  */
 export const MAX_HIDDEN_TEXT_NODES = 5000;
 
+/**
+ * The most nodes one hidden-text probe may visit across all its TreeWalker
+ * walks, elements and text nodes included. Element-only frames have no
+ * qualifying text to spend the text-node cap on, so traversal itself needs a
+ * bound. The multiplier leaves room for element siblings and the short or
+ * whitespace-only text nodes that are not counted toward the text-node cap.
+ */
+export const MAX_HIDDEN_TEXT_VISITED_NODES = MAX_HIDDEN_TEXT_NODES * 3;
+
 /** The most nodes the search for one frame's closed shadow roots may serialize, over all its reads. */
 const MAX_CLOSED_ROOT_SCAN_NODES = 50_000;
 
@@ -688,6 +697,7 @@ export const KEEP_CLOSED_ROOT_FUNCTION = `function () {
 export const hiddenTextProbeExpression = (candidates: readonly string[]): string => `(() => {
   var CANDIDATES = new Set(${JSON.stringify(candidates)});
   var MAX_TEXT_NODES = ${MAX_HIDDEN_TEXT_NODES};
+  var MAX_VISITED_NODES = ${MAX_HIDDEN_TEXT_VISITED_NODES};
   var HIDDEN = [];
   var seen = new Set();
   var WHITESPACE = /\\s/;
@@ -870,24 +880,29 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
     acceptNode: function (node) {
       if (node.nodeType === 1) {
         if (nonRendered[String(node.nodeName).toUpperCase()]) { return NodeFilter.FILTER_REJECT; }
-        visitElement(node);
-        return NodeFilter.FILTER_SKIP;
       }
       return NodeFilter.FILTER_ACCEPT;
     }
   };
   var NO_WHITESPACE = /\\S/;
   var scannedTextNodes = 0;
+  var visitedNodes = 0;
   var truncated = false;
+  var nextNode = function (walker) {
+    if (visitedNodes >= MAX_VISITED_NODES) { truncated = true; return null; }
+    var next = walker.nextNode();
+    if (next !== null) { visitedNodes += 1; }
+    return next;
+  };
   visitElement(root);
   for (var rootIndex = 0; rootIndex < roots.length; rootIndex += 1) {
   var walker = document.createTreeWalker(roots[rootIndex], NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, filter);
-  var node = truncated || seen.size >= candidateCount ? null : walker.nextNode();
+  var node = truncated || seen.size >= candidateCount ? null : nextNode(walker);
   while (node !== null) {
-    if (node.nodeType !== 3) { node = walker.nextNode(); continue; }
+    if (node.nodeType !== 3) { visitElement(node); node = nextNode(walker); continue; }
     var raw = node.data;
     if (raw.length < minCandidateLength || !NO_WHITESPACE.test(raw)) {
-      node = walker.nextNode();
+      node = nextNode(walker);
       continue;
     }
     if (scannedTextNodes >= MAX_TEXT_NODES) {
@@ -908,7 +923,7 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
         visible.add(text);
       }
     }
-    node = walker.nextNode();
+    node = nextNode(walker);
   }
   }
   hiddenLabels.forEach(function (label) {

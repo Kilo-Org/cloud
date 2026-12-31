@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import {
   MAX_HIDDEN_TEXT_NODES,
+  MAX_HIDDEN_TEXT_VISITED_NODES,
   hiddenTextProbeExpression,
   readFrameHiddenText,
 } from './browser-agent-probes';
@@ -70,9 +71,11 @@ interface ProbePage {
     /** The probe's own answer, as the string the debugger returns. */
     readonly answer: string;
     readonly ariaHiddenAttributeReads: number;
+    readonly attributeReads: number;
     readonly closestCalls: number;
     readonly getComputedStyleCalls: number;
     readonly hidden: ReadonlySet<string>;
+    readonly treeWalkerNodesVisited: number;
     readonly viewportReads: number;
     readonly viewportReadsByKey: Readonly<Record<string, number>>;
     readonly whitespaceReplacements: number;
@@ -164,6 +167,7 @@ const probePage = (
   }
 
   let ariaHiddenAttributeReads = 0;
+  let attributeReads = 0;
   let closestCalls = 0;
   let viewportReads = 0;
   const viewportReadsByKey = new Map<string, number>();
@@ -174,6 +178,7 @@ const probePage = (
     this: Element,
     name: string
   ) {
+    attributeReads += 1;
     if (name === 'aria-hidden') {
       ariaHiddenAttributeReads += 1;
     }
@@ -232,6 +237,7 @@ const probePage = (
     elementCount: document.querySelectorAll('*').length,
     run: expression => {
       let getComputedStyleCalls = 0;
+      let treeWalkerNodesVisited = 0;
       let whitespaceReplacements = 0;
       const countingGetComputedStyle = (element: Element): CSSStyleDeclaration => {
         getComputedStyleCalls += 1;
@@ -245,6 +251,23 @@ const probePage = (
         'NodeFilter',
         `return ${expression};`
       );
+      const originalCreateTreeWalker = document.createTreeWalker.bind(document);
+      const createTreeWalkerSpy = vi.spyOn(document, 'createTreeWalker').mockImplementation(((
+        ...args: unknown[]
+      ) => {
+        const probeWalker = (originalCreateTreeWalker as (...walkerArgs: unknown[]) => TreeWalker)(
+          ...args
+        );
+        const originalNextNode = probeWalker.nextNode.bind(probeWalker);
+
+        probeWalker.nextNode = () => {
+          treeWalkerNodesVisited += 1;
+
+          return originalNextNode();
+        };
+
+        return probeWalker;
+      }) as typeof document.createTreeWalker);
       const originalReplace = String.prototype.replace;
       const replaceSpy = vi.spyOn(String.prototype, 'replace').mockImplementation(function replace(
         this: string,
@@ -261,6 +284,7 @@ const probePage = (
       } as typeof String.prototype.replace);
 
       ariaHiddenAttributeReads = 0;
+      attributeReads = 0;
       closestCalls = 0;
       viewportReads = 0;
       viewportReadsByKey.clear();
@@ -271,6 +295,7 @@ const probePage = (
         answer = String(evaluate(document, window, countingGetComputedStyle, window.NodeFilter));
       } finally {
         replaceSpy.mockRestore();
+        createTreeWalkerSpy.mockRestore();
       }
 
       const payload = JSON.parse(answer) as { hidden: string[] };
@@ -278,9 +303,11 @@ const probePage = (
       return {
         answer,
         ariaHiddenAttributeReads,
+        attributeReads,
         closestCalls,
         getComputedStyleCalls,
         hidden: new Set(payload.hidden),
+        treeWalkerNodesVisited,
         viewportReads,
         viewportReadsByKey: Object.fromEntries(viewportReadsByKey),
         whitespaceReplacements,
@@ -595,6 +622,20 @@ describe('candidate-scoped hidden text probe', () => {
     const result = page.run(hiddenTextProbeExpression(['Late hidden', 'Absent name']));
 
     expect([...result.hidden]).toStrictEqual(['Late hidden']);
+  });
+
+  it('bounds visited nodes and per-element work on an element-heavy frame', () => {
+    const page = probePage(
+      `${'<i class="empty"></i>'.repeat(MAX_HIDDEN_TEXT_VISITED_NODES + 1000)}<p style="display: none">Late hidden</p>`
+    );
+    const result = page.run(hiddenTextProbeExpression(['Late hidden', 'Absent name']));
+
+    expect(result.treeWalkerNodesVisited).toBeLessThanOrEqual(MAX_HIDDEN_TEXT_VISITED_NODES);
+    // Four label attributes per visited element plus the ancestor aria-hidden
+    // Lookups that resolve the hidden candidate's parent.
+    expect(result.attributeReads).toBeLessThanOrEqual(4 * (MAX_HIDDEN_TEXT_VISITED_NODES + 1) + 3);
+    expect([...result.hidden].toSorted()).toStrictEqual(['Absent name', 'Late hidden']);
+    expect(JSON.parse(result.answer)).toMatchObject({ truncated: true });
   });
 
   it('does not report a visibility-visible descendant of a hidden body as hidden', () => {

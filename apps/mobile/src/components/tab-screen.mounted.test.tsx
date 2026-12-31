@@ -789,6 +789,35 @@ describe('TabScreenScrollView keyboard motion', () => {
     unmount();
   });
 
+  it('discards a pending pre-rotation layout when the keyboard settles in a new window', async () => {
+    layout.platform = 'ios';
+    layout.bottom = 0;
+    layout.fontScale = 1;
+    windowState.height = 874;
+    const ui = () => createElement(TabScreenScrollView, null, createElement('Content'));
+    const { renderer, queryClient, unmount } = await renderWithProviders(ui());
+    layoutFrame(renderer, 402, 758);
+    expect(reservedMargin(renderer)).toBe(50);
+    // A mid-transition layout is held for replay when the keyboard settles.
+    animateKeyboard(336, 0.5);
+    layoutFrame(renderer, 402, 700);
+    // The window rotates before the transition lands, so the held portrait
+    // geometry must not be replayed against the landscape window.
+    windowState.height = 402;
+    act(() => {
+      renderer.update(createElement(QueryClientProvider, { client: queryClient }, ui()));
+    });
+    expect(reservedMargin(renderer)).toBe(0);
+    act(() => {
+      settleKeyboard(336);
+    });
+    expect(liveMargin()).toBe(0);
+    // The landscape layout pass still measures the new room normally.
+    layoutFrame(renderer, 402, 298);
+    expect(liveMargin()).toBe(298 - MIN_BODY_VIEWPORT);
+    unmount();
+  });
+
   it('measures an initial layout during a transition using the live height', async () => {
     layout.platform = 'ios';
     layout.bottom = 0;

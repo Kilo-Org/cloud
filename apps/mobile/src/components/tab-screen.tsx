@@ -91,8 +91,10 @@ function useClampedFrameMargin(tabBarHeight: number, reserveKeyboard: boolean) {
   });
   // A collapsed frame reports 0, so the first pass over-estimates the room and
   // can only release band; the pass after it measures the real room and settles
-  // on the floor.
-  const pendingLayoutHeightRef = useRef<number | null>(null);
+  // on the floor. A pending measurement keeps the window it was taken in so a
+  // rotation during the transition discards stale geometry instead of replaying
+  // it against the new window height.
+  const pendingLayoutRef = useRef<{ height: number; windowHeight: number } | null>(null);
   const measureHeight = useCallback(
     (layoutHeight: number, keyboardBandHeight: number) => {
       const keyboardBand = Math.max(keyboardBandHeight, 0);
@@ -124,24 +126,30 @@ function useClampedFrameMargin(tabBarHeight: number, reserveKeyboard: boolean) {
         keyboardProgress.value > 0 &&
         keyboardProgress.value < 1
       ) {
-        pendingLayoutHeightRef.current = event.nativeEvent.layout.height;
+        pendingLayoutRef.current = {
+          height: event.nativeEvent.layout.height,
+          windowHeight,
+        };
         return;
       }
-      pendingLayoutHeightRef.current = null;
+      pendingLayoutRef.current = null;
       measureHeight(event.nativeEvent.layout.height, keyboardHeight.value);
     },
-    [measured, keyboardHeight, keyboardProgress, measureHeight, reserveKeyboard]
+    [measured, keyboardHeight, keyboardProgress, measureHeight, reserveKeyboard, windowHeight]
   );
   const handleKeyboardSettled = useCallback(
     (settledHeight: number) => {
-      const pendingHeight = pendingLayoutHeightRef.current;
-      if (pendingHeight === null) {
+      const pendingLayout = pendingLayoutRef.current;
+      if (pendingLayout === null) {
         return;
       }
-      pendingLayoutHeightRef.current = null;
-      measureHeight(pendingHeight, settledHeight);
+      pendingLayoutRef.current = null;
+      if (pendingLayout.windowHeight !== windowHeight) {
+        return;
+      }
+      measureHeight(pendingLayout.height, settledHeight);
     },
-    [measureHeight]
+    [measureHeight, windowHeight]
   );
   useKeyboardMotionTransition(handleKeyboardSettled, reserveKeyboard);
   return { frameStyle, measureFrame, keyboardHeight };

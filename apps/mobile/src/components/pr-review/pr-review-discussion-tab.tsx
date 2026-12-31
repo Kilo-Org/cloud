@@ -75,7 +75,6 @@ import { DiscussionMutationsProvider } from '@/components/pr-review/discussion/d
 import { PrReviewDiscussionList } from '@/components/pr-review/discussion/pr-review-discussion-list';
 import { ProviderViewAction } from '@/components/pr-review/discussion/provider-view-action';
 import { PrCommentCta } from '@/components/pr-review/discussion/pr-comment-cta';
-import { providerPrSheetHref } from '@/components/pr-review/pr-review-provider-sheet-href';
 import { PrReviewReconnectNotice } from '@/components/pr-review/pr-review-reconnect-notice';
 import { PrReviewUnavailableActions } from '@/components/pr-review/pr-review-unavailable-actions';
 import { CenteredState } from '@/components/centered-state';
@@ -109,6 +108,7 @@ import { useDeletePrCommentMutation } from '@/lib/pr-review/discussion/use-pr-co
 import {
   isProviderRecoveryPlatform,
   type ProviderPrPlatform,
+  providerPrSheetHref,
   useProviderPrScope,
 } from '@/lib/pr-review/provider-pr-ref';
 import { useReplyFocusScroll } from '@/lib/pr-review/discussion/use-reply-focus-scroll';

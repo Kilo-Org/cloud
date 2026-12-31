@@ -2,7 +2,7 @@
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createElement as h } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -23,6 +23,7 @@ const { scrollToIndexMock, useVirtualizerMock } = vi.hoisted(() => ({
   scrollToIndexMock: vi.fn(),
   useVirtualizerMock: vi.fn(),
 }));
+const agentsHookState = vi.hoisted(() => ({ calls: 0 }));
 
 vi.mock('@tanstack/react-virtual', () => ({
   useVirtualizer: useVirtualizerMock,
@@ -86,45 +87,48 @@ vi.mock('./account-credential-context', () => ({
 }));
 
 vi.mock('./agents-provider', () => ({
-  useExtensionAgents: () => ({
-    isActive: true,
-    manager: { noteSpawnedSession: noop },
-    organizationId: null,
-    store: {},
-    token: 'token-a',
-    trpcClient: {
-      activeSessions: {
-        list: { query: () => resolved({ sessions: [] }) },
-        listInstances: { query: () => resolved({ instances: [] }) },
-      },
-      cliSessionsV2: {
-        list: { query: () => resolved({ cliSessions: [] }) },
-      },
-      cloudAgentNext: {
-        listGitHubRepositories: {
-          query: () => resolved({ integrationInstalled: true, repositories }),
+  useExtensionAgents: () => {
+    agentsHookState.calls += 1;
+    return {
+      isActive: true,
+      manager: { noteSpawnedSession: noop },
+      organizationId: null,
+      store: {},
+      token: 'token-a',
+      trpcClient: {
+        activeSessions: {
+          list: { query: () => resolved({ sessions: [] }) },
+          listInstances: { query: () => resolved({ instances: [] }) },
         },
-        prepareSession: {
-          mutate: (input: unknown) => prepareSessionMutate(input),
+        cliSessionsV2: {
+          list: { query: () => resolved({ cliSessions: [] }) },
         },
-      },
-      modelPreferences: {
-        setLastSelected: { mutate: () => resolvedVoid() },
-      },
-      organizations: {
         cloudAgentNext: {
           listGitHubRepositories: {
             query: () => resolved({ integrationInstalled: true, repositories }),
           },
+          prepareSession: {
+            mutate: (input: unknown) => prepareSessionMutate(input),
+          },
+        },
+        modelPreferences: {
+          setLastSelected: { mutate: () => resolvedVoid() },
+        },
+        organizations: {
+          cloudAgentNext: {
+            listGitHubRepositories: {
+              query: () => resolved({ integrationInstalled: true, repositories }),
+            },
+          },
         },
       },
-    },
-    userWebConnection: {
-      isConnected: () => true,
-      onConnectionChange: () => noop,
-      onSessionEvent: () => noop,
-    },
-  }),
+      userWebConnection: {
+        isConnected: () => true,
+        onConnectionChange: () => noop,
+        onSessionEvent: () => noop,
+      },
+    };
+  },
 }));
 
 const makeQueryClient = (): QueryClient =>
@@ -302,6 +306,133 @@ describe('new session form', () => {
     await waitFor(() => {
       expect(document.activeElement?.textContent).toBe('org/repo-199');
     });
+  });
+
+  it('defers textarea measurement out of prompt changes and coalesces rapid input into one frame', () => {
+    setupVirtualizerMock();
+    repositories = [];
+    const queryClient = makeQueryClient();
+    renderNewSession(queryClient);
+
+    const textarea = screen.getByLabelText('What would you like to do?');
+    let scrollHeightReads = 0;
+    Object.defineProperty(textarea, 'scrollHeight', {
+      configurable: true,
+      get() {
+        scrollHeightReads += 1;
+        return 500;
+      },
+    });
+    const frames: FrameRequestCallback[] = [];
+    const requestFrame = (frame: FrameRequestCallback): number => {
+      frames.push(frame);
+      return frames.length;
+    };
+    vi.stubGlobal('requestAnimationFrame', requestFrame);
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    const originalInnerHeight = globalThis.innerHeight;
+    Object.defineProperty(globalThis, 'innerHeight', { configurable: true, value: 1000 });
+
+    try {
+      fireEvent.change(textarea, { target: { value: 'a' } });
+      fireEvent.change(textarea, { target: { value: 'ab' } });
+      fireEvent.change(textarea, { target: { value: 'abc' } });
+      fireEvent.change(textarea, { target: { value: 'abcd' } });
+
+      expect(scrollHeightReads).toBe(0);
+      expect(frames).toHaveLength(1);
+
+      act(() => {
+        for (const frame of frames.splice(0)) {
+          frame(16);
+        }
+      });
+
+      expect(scrollHeightReads).toBe(1);
+      expect(textarea.style.height).toBe('350px');
+    } finally {
+      vi.unstubAllGlobals();
+      Object.defineProperty(globalThis, 'innerHeight', {
+        configurable: true,
+        value: originalInnerHeight,
+      });
+    }
+  });
+
+  it('keeps prompt keystrokes out of the root form until validity flips at the trimmed boundary', async () => {
+    setupVirtualizerMock();
+    repositories = [{ fullName: 'org/repo', id: 1, name: 'repo', private: false }];
+    const queryClient = makeQueryClient();
+    renderNewSession(queryClient);
+
+    const textarea = screen.getByLabelText('What would you like to do?');
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Select repository' }).textContent).toContain(
+        'org/repo'
+      );
+    });
+
+    await act(() => Promise.resolve());
+    const startDisabled = (): boolean =>
+      screen.getByRole('button', { name: 'Start session' }).getAttribute('disabled') !== null;
+    const before = agentsHookState.calls;
+    fireEvent.change(textarea, { target: { value: 'a' } });
+    fireEvent.change(textarea, { target: { value: 'ab' } });
+    expect({
+      calls: agentsHookState.calls,
+      hint: screen.queryByText('Enter at least 3 characters') !== null,
+    }).toStrictEqual({ calls: before, hint: true });
+    fireEvent.change(textarea, { target: { value: '  ab' } });
+    expect(agentsHookState.calls).toBe(before);
+
+    fireEvent.change(textarea, { target: { value: '  abc' } });
+    expect({
+      callsIncreased: agentsHookState.calls > before,
+      disabled: startDisabled(),
+    }).toStrictEqual({
+      callsIncreased: true,
+      disabled: false,
+    });
+
+    const afterValid = agentsHookState.calls;
+    fireEvent.change(textarea, { target: { value: '  abcd' } });
+    fireEvent.change(textarea, { target: { value: '  abcde' } });
+    expect(agentsHookState.calls).toBe(afterValid);
+
+    fireEvent.change(textarea, { target: { value: '  ab' } });
+    expect({
+      callsIncreased: agentsHookState.calls > afterValid,
+      disabled: startDisabled(),
+    }).toStrictEqual({ callsIncreased: true, disabled: true });
+  });
+
+  it('submits the current trimmed prompt with Ctrl+Enter while ignoring IME composition', async () => {
+    setupVirtualizerMock();
+    prepareSessionMutate.mockReset();
+    prepareSessionMutate.mockResolvedValue({ kiloSessionId: 'session-1' });
+    repositories = [{ fullName: 'org/repo', id: 1, name: 'repo', private: false }];
+    const queryClient = makeQueryClient();
+    const onCreated = vi.fn();
+    renderNewSession(queryClient, onCreated);
+
+    const textarea = screen.getByLabelText('What would you like to do?');
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Select repository' }).textContent).toContain(
+        'org/repo'
+      );
+    });
+    fireEvent.change(textarea, { target: { value: '  Fix the build  ' } });
+
+    fireEvent.keyDown(textarea, { key: 'Enter', keyCode: 229, metaKey: true });
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(textarea, { key: 'Enter', metaKey: true });
+    await waitFor(() => {
+      expect(onCreated).toHaveBeenCalledWith('session-1');
+    });
+    expect(prepareSessionMutate).toHaveBeenCalledWith(
+      expect.objectContaining({ prompt: 'Fix the build' })
+    );
   });
 
   it('restores repository focus to a mounted row when scrolling unmounts the focused row', async () => {

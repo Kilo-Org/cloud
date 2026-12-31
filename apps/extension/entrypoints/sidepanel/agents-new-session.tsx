@@ -534,6 +534,125 @@ export const submitBlockedReason = ({
   return null;
 };
 
+interface PromptFieldProps {
+  disabled: boolean;
+  onSubmit: () => void;
+  onValidityChange: (isValid: boolean) => void;
+  promptRef: { current: string };
+}
+
+const isValidPrompt = (value: string): boolean => {
+  const trimmed = trimValue(value);
+  return trimmed.length >= PROMPT_MIN_LENGTH && trimmed.length <= PROMPT_MAX_LENGTH;
+};
+
+/**
+ * Owns the prompt draft so keystrokes only re-render the textarea subtree. The
+ * parent keeps the latest value in a ref for submit and listens for validity
+ * flips at the trimmed minimum boundary to enable the form.
+ */
+const PromptField = ({
+  disabled,
+  onSubmit,
+  onValidityChange,
+  promptRef,
+}: PromptFieldProps): JSX.Element => {
+  const [prompt, setPrompt] = useState(promptRef.current);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const resizeFrameRef = useRef<number | null>(null);
+  const reportedValidityRef = useRef(isValidPrompt(promptRef.current));
+
+  useEffect(
+    () => () => {
+      if (resizeFrameRef.current !== null) {
+        cancelAnimationFrame(resizeFrameRef.current);
+        resizeFrameRef.current = null;
+      }
+    },
+    []
+  );
+
+  const scheduleResize = useCallback(() => {
+    if (resizeFrameRef.current !== null) {
+      return;
+    }
+    resizeFrameRef.current = requestAnimationFrame(() => {
+      resizeFrameRef.current = null;
+      const ta = textareaRef.current;
+      if (!ta) {
+        return;
+      }
+      ta.style.height = 'auto';
+      const maxHeight = window.innerHeight * 0.35;
+      const { scrollHeight } = ta;
+      ta.style.height = `${Math.min(scrollHeight, maxHeight)}px`;
+    });
+  }, []);
+
+  const handlePromptChange = useCallback(
+    (evt: React.ChangeEvent<HTMLTextAreaElement>) => {
+      const { value } = evt.target;
+      promptRef.current = value;
+      setPrompt(value);
+      const nextValid = isValidPrompt(value);
+      if (reportedValidityRef.current !== nextValid) {
+        reportedValidityRef.current = nextValid;
+        onValidityChange(nextValid);
+      }
+      scheduleResize();
+    },
+    [onValidityChange, promptRef, scheduleResize]
+  );
+
+  const handleKeyDown = useCallback(
+    (evt: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      // eslint-disable-next-line react/no-deprecated -- keyCode 229 catches Chrome IME composition on older input method paths
+      if (evt.nativeEvent.isComposing || evt.nativeEvent.keyCode === 229) {
+        return;
+      }
+      if (evt.key === 'Enter' && (evt.metaKey || evt.ctrlKey)) {
+        evt.preventDefault();
+        onSubmit();
+      }
+    },
+    [onSubmit]
+  );
+
+  return (
+    <div className="relative">
+      <textarea
+        ref={textareaRef}
+        aria-label="What would you like to do?"
+        className="min-h-[80px] w-full resize-none rounded-lg border border-border bg-input-bg p-3 type-body text-foreground placeholder:text-foreground-muted outline-none transition focus-visible:ring-2 focus-visible:ring-brand-primary-ring disabled:cursor-not-allowed disabled:opacity-60"
+        disabled={disabled}
+        maxLength={PROMPT_MAX_LENGTH}
+        onChange={handlePromptChange}
+        onKeyDown={handleKeyDown}
+        placeholder="What would you like to do?"
+        rows={3}
+        value={prompt}
+      />
+      {prompt.length > 0 && prompt.length < PROMPT_MIN_LENGTH ? (
+        <p className="mt-1 type-label text-foreground-muted">
+          Enter at least {PROMPT_MIN_LENGTH} characters
+        </p>
+      ) : null}
+      {prompt.length >= PROMPT_MAX_LENGTH * 0.9 ? (
+        <p
+          aria-live="polite"
+          className={`mt-1 type-label ${
+            prompt.length >= PROMPT_MAX_LENGTH ? 'text-status-yellow-300' : 'text-foreground-muted'
+          }`}
+        >
+          {prompt.length.toLocaleString('en-US')} / {PROMPT_MAX_LENGTH.toLocaleString('en-US')}{' '}
+          characters
+          {prompt.length >= PROMPT_MAX_LENGTH ? ' · limit reached, extra text is dropped' : null}
+        </p>
+      ) : null}
+    </div>
+  );
+};
+
 // eslint-disable-next-line max-lines -- Cohesive single-purpose new-session form; splitting would scatter form state
 export const AgentsNewSession = ({
   onCreated,
@@ -615,7 +734,8 @@ export const AgentsNewSession = ({
   });
   const instances = useMemo(() => instancesData?.instances ?? [], [instancesData]);
 
-  const [prompt, setPrompt] = useState('');
+  const promptRef = useRef('');
+  const [isPromptValid, setIsPromptValid] = useState(false);
   const [selectedRepo, setSelectedRepo] = useState('');
   const [selectedModel, setSelectedModel] = useState('');
   const [selectedVariant, setSelectedVariant] = useState('');
@@ -630,7 +750,6 @@ export const AgentsNewSession = ({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [repoDropdownOpen, setRepoDropdownOpen] = useState(false);
   const [repoSearch, setRepoSearch] = useState('');
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const repoDropdownRef = useRef<HTMLDivElement>(null);
   const repoButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -725,8 +844,6 @@ export const AgentsNewSession = ({
   );
   const availableVariants = selectedModelOption?.variants ?? [];
 
-  const trimmed = trimValue(prompt);
-  const isPromptValid = trimmed.length >= PROMPT_MIN_LENGTH && trimmed.length <= PROMPT_MAX_LENGTH;
   /* A CLI instance inherits the repo from the CLI and defaults to its own
      model; cloud needs both picked. */
   const isFormValid = isCloudTarget
@@ -798,6 +915,7 @@ export const AgentsNewSession = ({
       return;
     }
 
+    const trimmed = trimValue(promptRef.current);
     setSubmitError(null);
     setIsSubmitting(true);
 
@@ -891,7 +1009,6 @@ export const AgentsNewSession = ({
     cliModel,
     cliVariant,
     userWebConnection,
-    trimmed,
     selectedModel,
     selectedVariant,
     selectedRepo,
@@ -911,40 +1028,6 @@ export const AgentsNewSession = ({
   }, [organizationId]);
 
   const displayError: string | null = submitError;
-
-  const resizeTextarea = useCallback(() => {
-    const ta = textareaRef.current;
-    if (!ta) {
-      return;
-    }
-    ta.style.height = 'auto';
-    const maxHeight = window.innerHeight * 0.35;
-    ta.style.height = `${Math.min(ta.scrollHeight, maxHeight)}px`;
-  }, []);
-
-  const handlePromptChange = useCallback(
-    (evt: React.ChangeEvent<HTMLTextAreaElement>) => {
-      setPrompt(evt.target.value);
-      resizeTextarea();
-    },
-    [resizeTextarea]
-  );
-
-  const handleKeyDown = useCallback(
-    (evt: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      // eslint-disable-next-line react/no-deprecated -- keyCode 229 catches Chrome IME composition on older input method paths
-      if (evt.nativeEvent.isComposing || evt.nativeEvent.keyCode === 229) {
-        return;
-      }
-      if (evt.key === 'Enter' && (evt.metaKey || evt.ctrlKey)) {
-        evt.preventDefault();
-        if (isFormValid) {
-          void handleSubmit();
-        }
-      }
-    },
-    [isFormValid, handleSubmit]
-  );
 
   /* Escape leaves the form exactly like the Back arrow. A dialog or a native
      select closes itself first, and the repository popover stops the event in
@@ -1021,41 +1104,14 @@ export const AgentsNewSession = ({
       {/* Form body */}
       <div className="flex min-h-0 flex-1 flex-col gap-4 p-4">
         {/* Prompt textarea */}
-        <div className="relative">
-          <textarea
-            ref={textareaRef}
-            aria-label="What would you like to do?"
-            className="min-h-[80px] w-full resize-none rounded-lg border border-border bg-input-bg p-3 type-body text-foreground placeholder:text-foreground-muted outline-none transition focus-visible:ring-2 focus-visible:ring-brand-primary-ring disabled:cursor-not-allowed disabled:opacity-60"
-            disabled={isSubmitting}
-            maxLength={PROMPT_MAX_LENGTH}
-            onChange={handlePromptChange}
-            onKeyDown={handleKeyDown}
-            placeholder="What would you like to do?"
-            rows={3}
-            value={prompt}
-          />
-          {prompt.length > 0 && prompt.length < PROMPT_MIN_LENGTH ? (
-            <p className="mt-1 type-label text-foreground-muted">
-              Enter at least {PROMPT_MIN_LENGTH} characters
-            </p>
-          ) : null}
-          {prompt.length >= PROMPT_MAX_LENGTH * 0.9 ? (
-            <p
-              aria-live="polite"
-              className={`mt-1 type-label ${
-                prompt.length >= PROMPT_MAX_LENGTH
-                  ? 'text-status-yellow-300'
-                  : 'text-foreground-muted'
-              }`}
-            >
-              {prompt.length.toLocaleString('en-US')} / {PROMPT_MAX_LENGTH.toLocaleString('en-US')}{' '}
-              characters
-              {prompt.length >= PROMPT_MAX_LENGTH
-                ? ' · limit reached, extra text is dropped'
-                : null}
-            </p>
-          ) : null}
-        </div>
+        <PromptField
+          disabled={isSubmitting}
+          onSubmit={() => {
+            void handleSubmit();
+          }}
+          onValidityChange={setIsPromptValid}
+          promptRef={promptRef}
+        />
 
         {/* Toolbar: model + variant + repo */}
         <div className="flex flex-wrap items-center gap-2">

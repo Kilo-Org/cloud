@@ -107,7 +107,7 @@ export function NewProfileRoute({
       stack={stack}
       initialOwner={owner}
       returnToCaller={returnTo !== undefined}
-      backFallback={getProfilesPath(stack)}
+      backFallback={getProfilesPath()}
       organizationId={organizationId}
     />
   );

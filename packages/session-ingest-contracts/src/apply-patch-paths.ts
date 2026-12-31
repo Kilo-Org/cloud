@@ -64,6 +64,7 @@ export function readApplyPatchPaths(
     }
     return paths;
   }
+  let limitReached = false;
   for (let pos = 0, inEnvelope = false; ;) {
     const markerIndex = patchText.indexOf('***', pos);
     if (markerIndex === -1) return [];
@@ -75,9 +76,10 @@ export function readApplyPatchPaths(
     if (marker === 'begin') inEnvelope = true;
     else if (inEnvelope) {
       if (marker === 'end') return paths;
+      if (limitReached) continue;
       const headerPath = readApplyPatchFileHeader(line)?.path;
       const path = headerPath ?? (includeMoveTo ? readApplyPatchMoveHeader(line) : null);
-      if (path && record(path)) return paths;
+      if (path && record(path)) limitReached = true;
     }
   }
 }

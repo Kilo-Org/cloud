@@ -257,6 +257,17 @@ describe('projectToolPartForDisplay', () => {
     expect(paths).not.toContain(overlong);
   });
 
+  it('rejects an unclosed apply_patch envelope even when the path limit is reached', () => {
+    const headers = Array.from({ length: 3 }, (_, i) => `*** Update File: src/f${i}.ts`);
+    const unclosed = ['*** Begin Patch', ...headers].join('\n');
+    expect(readApplyPatchPaths(unclosed, { requireEnvelope: true, limit: 2 })).toEqual([]);
+    const closed = [...unclosed.split('\n'), '*** End Patch'].join('\n');
+    expect(readApplyPatchPaths(closed, { requireEnvelope: true, limit: 2 })).toEqual([
+      'src/f0.ts',
+      'src/f1.ts',
+    ]);
+  });
+
   it('stops reading apply_patch headers once the limit is reached', () => {
     const paths = Array.from({ length: 500 }, (_, i) => `src/f${i}.ts`);
     let headersRead = 0;

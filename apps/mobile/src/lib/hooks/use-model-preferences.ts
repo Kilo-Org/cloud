@@ -9,7 +9,9 @@ import {
   nextMutationGeneration,
 } from '@/lib/hooks/mutation-generations';
 import {
+  FAVORITES_GENERATION_KEY,
   type FavoritesContext,
+  sameFavorites,
   useFavoritesController,
 } from '@/lib/hooks/model-preferences-favorite-save';
 import {
@@ -33,17 +35,10 @@ const FAVORITES_CHAIN_KEY = 'model-preferences-favorites';
 // Last-selected is per user too, so rapid picks in two org scopes still land in
 // the order the user made them.
 const LAST_SELECTED_CHAIN_KEY = 'model-preferences-last-selected';
-// Favorites span every cached scope, so one generation key covers the whole
-// burst and stays independent of any single scope's last-selected stamp.
-const FAVORITES_GENERATION_KEY = 'model-preferences-favorites-generation';
 
 type LastSelectedSelection = { model: string; variant?: string };
 /** The cache write this save owns, so an older save's refetch cannot replace it. */
 type LastSelectedContext = { generation: number; hash: string };
-
-function sameFavorites(left: string[], right: string[]): boolean {
-  return left === right || (left.length === right.length && left.every((id, i) => id === right[i]));
-}
 
 /**
  * `enabled: false` holds the preference read until the caller's scope is

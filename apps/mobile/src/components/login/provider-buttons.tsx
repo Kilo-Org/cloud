@@ -9,12 +9,12 @@ import { type BusyAction } from '@/lib/auth/use-native-auth';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 
 /**
- * The provider rows keep the outline `Button`'s shared Focus surface
- * (`border-input` with `bg-card` in light and `dark:bg-secondary` in dark)
- * so they match the email `FormField` and the sibling outline buttons on the
- * pending-link screen. Only the full-width layout is added here.
+ * The provider rows keep the outline `Button`'s `border-input` boundary but
+ * override its shared `bg-card`/`dark:bg-secondary` fill with
+ * `bg-secondary-fill`, so the one-tap provider actions stay visibly distinct
+ * from the email `FormField` in both light and dark schemes.
  */
-const PROVIDER_BUTTON_CLASS = 'w-full';
+const PROVIDER_BUTTON_CLASS = 'w-full bg-secondary-fill dark:bg-secondary-fill';
 
 /**
  * The Apple, Google and passkey rows, shared by the sign-in landing and the

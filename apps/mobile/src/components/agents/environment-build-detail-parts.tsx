@@ -1,6 +1,7 @@
 import { Pressable, ScrollView, useWindowDimensions, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
+import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -23,7 +24,11 @@ export function BuildStatusPending({ failed, onRetry }: { failed: boolean; onRet
   if (failed) {
     return (
       <View className="gap-2">
-        <Text className="text-sm text-destructive">{buildStatusLabel(undefined, failed, t)}</Text>
+        <AccessibleStatus
+          message={buildStatusLabel(undefined, failed, t)}
+          tone="error"
+          className="text-sm"
+        />
         <Button variant="outline" size="sm" onPress={onRetry}>
           <Text>{t('common.retry')}</Text>
         </Button>
@@ -84,9 +89,11 @@ export function BuildLogSection({
         <View className="gap-2">
           {isError ? (
             <>
-              <Text className="text-sm text-destructive">
-                {t('agentChat.environment.couldNotLoadBuildLogs')}
-              </Text>
+              <AccessibleStatus
+                message={t('agentChat.environment.couldNotLoadBuildLogs')}
+                tone="error"
+                className="text-sm"
+              />
               <Button variant="outline" size="sm" onPress={onRetry}>
                 <Text>{t('common.retry')}</Text>
               </Button>

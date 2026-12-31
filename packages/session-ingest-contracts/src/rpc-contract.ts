@@ -1064,6 +1064,17 @@ export const sessionDiffReadSchema = z.discriminatedUnion('kind', [
 ]);
 export type SessionDiffRead = z.infer<typeof sessionDiffReadSchema>;
 
+export const sessionDiffResponseSchema = z.object({
+  success: z.literal(true),
+  kiloSessionId: z.string(),
+  diff: sessionDiffReadSchema,
+});
+
+export const sessionDiffMissingResponseSchema = z.object({
+  success: z.literal(false),
+  error: z.literal('session_diff_missing'),
+});
+
 const kiloSdkUserMessageBaseShape = {
   id: messageIdSchema,
   // The stored message's own session id, as the store addressed the session when

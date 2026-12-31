@@ -46,7 +46,8 @@ import {
   createPublicShareTextProjector,
   kiloSdkMessageHistorySchema,
   projectPublicSharedSnapshot,
-  sessionDiffReadSchema,
+  sessionDiffMissingResponseSchema,
+  sessionDiffResponseSchema,
   sessionShareOptionsSchema,
   SessionSnapshotSchema,
   WORKSPACE_REQUIRES_ROOT_SESSION,
@@ -577,16 +578,6 @@ export async function fetchSessionMessagesPage(
   }
 }
 
-const SessionDiffResponseSchema = z.object({
-  success: z.literal(true),
-  diff: sessionDiffReadSchema,
-});
-
-const SessionDiffMissingResponseSchema = z.object({
-  success: z.literal(false),
-  error: z.literal('session_diff_missing'),
-});
-
 export type FetchedSessionDiff = SessionDiffRead | { kind: 'missing' };
 
 /**
@@ -620,7 +611,7 @@ export async function fetchSessionDiff(
       if (error instanceof ServiceFetchTimeoutError) throw error;
       return undefined;
     });
-    if (SessionDiffMissingResponseSchema.safeParse(body).success) {
+    if (sessionDiffMissingResponseSchema.safeParse(body).success) {
       return { kind: 'missing' };
     }
     return null;
@@ -636,7 +627,7 @@ export async function fetchSessionDiff(
     );
   }
 
-  const parsed = SessionDiffResponseSchema.safeParse(await response.json());
+  const parsed = sessionDiffResponseSchema.safeParse(await response.json());
   if (!parsed.success) {
     const error = new Error(
       `Session ingest diff returned an unexpected response: ${parsed.error.message}`

@@ -991,6 +991,68 @@ describe('captureBrowserAriaSnapshot', () => {
     }
   });
 
+  it('numbers same-tag siblings independently of interleaved different tags', async () => {
+    document.body.innerHTML =
+      '<main><div><section><button>One</button></section><aside><span>side</span></aside><section><button>Two</button><p>para</p><button>Three</button><button>Four</button></section><section><button>Five</button></section></div></main>';
+    const { session } = createFakeSession({ axUnsupported: true });
+
+    const capture = await captureBrowserAriaSnapshot(session, {});
+
+    expect(capture.refs).toStrictEqual([
+      {
+        ref: 'e1',
+        selector: 'html > body > main > div > section:nth-of-type(1) > button',
+      },
+      {
+        ref: 'e2',
+        selector: 'html > body > main > div > section:nth-of-type(2) > button:nth-of-type(1)',
+      },
+      {
+        ref: 'e3',
+        selector: 'html > body > main > div > section:nth-of-type(2) > button:nth-of-type(2)',
+      },
+      {
+        ref: 'e4',
+        selector: 'html > body > main > div > section:nth-of-type(2) > button:nth-of-type(3)',
+      },
+      {
+        ref: 'e5',
+        selector: 'html > body > main > div > section:nth-of-type(3) > button',
+      },
+    ]);
+  });
+
+  it('reads each ancestor children collection at most once per snapshot', async () => {
+    document.body.innerHTML = `<main><div id="grid">${'<button>Item</button>'.repeat(25)}</div></main>`;
+    const grid = document.querySelector('#grid') as HTMLElement;
+    const main = document.querySelector('main') as HTMLElement;
+    const gridChildren = grid.children;
+    const mainChildren = main.children;
+    let gridReads = 0;
+    let mainReads = 0;
+    Object.defineProperty(grid, 'children', {
+      configurable: true,
+      get: () => {
+        gridReads += 1;
+        return gridChildren;
+      },
+    });
+    Object.defineProperty(main, 'children', {
+      configurable: true,
+      get: () => {
+        mainReads += 1;
+        return mainChildren;
+      },
+    });
+
+    const { session } = createFakeSession({ axUnsupported: true });
+    const capture = await captureBrowserAriaSnapshot(session, {});
+
+    expect(capture.refs).toHaveLength(25);
+    expect(gridReads).toBeLessThanOrEqual(2);
+    expect(mainReads).toBeLessThanOrEqual(2);
+  });
+
   it('reuses the resolved target selector when falling back to the DOM walker', async () => {
     document.body.innerHTML =
       '<main><section id="target"><label>Name <input></label><button aria-hidden="true">Hidden</button><button>Go</button></section><button>Other</button></main>';

@@ -2448,7 +2448,10 @@
       "eligibilityLimitedTitle": "Model percuma tersedia",
       "eligibilityLimitedDescription": "Baki anda ialah {{balance}}. Cloud Agent memerlukan minimum {{minimum}} untuk menggunakan semua model; model percuma dan BYOK kekal tersedia.",
       "limitedAccessModelBlocked": "Model yang dipilih memerlukan kredit. Pilih model percuma atau BYOK untuk bermula.",
-      "limitedAccessPinnedModelBlocked": "Ejen ini menggunakan model berbayar. Pilih model percuma atau BYOK atau ejen lain untuk bermula."
+      "limitedAccessPinnedModelBlocked": "Ejen ini menggunakan model berbayar. Pilih model percuma atau BYOK atau ejen lain untuk bermula.",
+      "githubIdentityHintBody": "Komit sebagai diri anda sendiri dan bukannya bot Kilo.",
+      "githubIdentityHintConnect": "Sediakan identiti",
+      "githubIdentityHintDismiss": "Tutup petunjuk identiti"
     },
     "environment": {
       "loadingEnvironments": "Memuatkan persekitaran",

@@ -4642,6 +4642,27 @@
       "when": 1798690004000,
       "tag": "0662_organization_audit_logs_org_created_index",
       "breakpoints": true
+    },
+    {
+      "idx": 663,
+      "version": "7",
+      "when": 1798690005000,
+      "tag": "0663_impact_advocate_registration_attempts_retention_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 664,
+      "version": "7",
+      "when": 1798690006000,
+      "tag": "0664_cloud_agent_code_reviews_owner_created_at_id_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 665,
+      "version": "7",
+      "when": 1798690007000,
+      "tag": "0665_kilocode_users_lower_google_user_email_c_index",
+      "breakpoints": true
     }
   ]
 }

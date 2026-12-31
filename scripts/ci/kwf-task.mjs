@@ -963,8 +963,14 @@ function buildCommands(kind, input, options = {}) {
       const trpcOnly = input.trpcOnly ?? false;
       requireBoolean(trpcOnly, 'trpcOnly');
       const steps = [
-        step('pnpm', ['--filter', '@kilocode/trpc', 'run', 'build']),
-        step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build']),
+        step('pnpm', [
+          '--filter',
+          '@kilocode/trpc',
+          '--filter',
+          '@kilocode/harness-sdk',
+          'run',
+          'build',
+        ]),
         step('pnpm', ['--filter', 'kilo-app', 'exec', 'expo', 'customize', 'tsconfig.json']),
         step(
           ...fixedNodeEval(
@@ -984,8 +990,14 @@ function buildCommands(kind, input, options = {}) {
       validateInputFields(input, []);
       return {
         steps: [
-          step('pnpm', ['--filter', '@kilocode/trpc', 'run', 'build']),
-          step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build']),
+          step('pnpm', [
+            '--filter',
+            '@kilocode/trpc',
+            '--filter',
+            '@kilocode/harness-sdk',
+            'run',
+            'build',
+          ]),
           step('node', [
             'scripts/ci/kwf-oxlint-parallel.mjs',
             '--config',
@@ -996,7 +1008,7 @@ function buildCommands(kind, input, options = {}) {
         ],
       };
     case 'mobile-test-shard': {
-      const shard = validateShardInput(input, { total: 16, label: 'mobile-test' });
+      const shard = validateShardInput(input, { total: 24, label: 'mobile-test' });
       const steps = [step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build'])];
       if (shard.shard === 1) {
         steps.push(step('pnpm', ['--filter', 'kilo-app', 'run', 'assert:all']));
@@ -1014,7 +1026,7 @@ function buildCommands(kind, input, options = {}) {
           'kilo-app',
           'run',
           'test:vitest',
-          `--shard=${shard.shard}/16`,
+          `--shard=${shard.shard}/24`,
         ])
       );
       return { steps };

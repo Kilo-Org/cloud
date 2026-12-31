@@ -6,6 +6,9 @@ internal object SystemSearchContract {
   const val APP_SCHEME_PREFIX = "kiloapp://"
   const val APP_GROUP_PREFIX = "/(app)/"
 
+  const val TIMEOUT_SECONDS = 30L
+  const val TIMEOUT_MESSAGE = "The system search index did not respond."
+
   const val TIMEOUT_ERROR_CODE = "ERR_SYSTEM_SEARCH_TIMEOUT"
   const val UNRESOLVED_ERROR_CODE = "ERR_SYSTEM_SEARCH_UNRESOLVED"
   const val SESSION_HREF_PREFIX = "/(app)/agent-chat/"

@@ -1518,10 +1518,30 @@ type KiloUserSearchResult = {
   name: string | null;
 };
 
+function nextPrefixUpperBound(prefix: string): string | null {
+  const codePoints = Array.from(prefix);
+  const lastCodePoint = codePoints.at(-1)?.codePointAt(0);
+  if (lastCodePoint === undefined || lastCodePoint === 0x10ffff) return null;
+  let nextCodePoint = lastCodePoint + 1;
+  // UTF-8 text cannot contain surrogate code points, so skip that range.
+  if (nextCodePoint >= 0xd800 && nextCodePoint <= 0xdfff) nextCodePoint = 0xe000;
+  codePoints[codePoints.length - 1] = String.fromCodePoint(nextCodePoint);
+  return codePoints.join('');
+}
+
+function escapeLikePrefix(prefix: string): string {
+  return prefix.replace(/[\\%_]/g, '\\$&');
+}
+
 export async function searchKiloUsersByEmail(query: string): Promise<KiloUserSearchResult[]> {
   if (!query || query.length < 2) return [];
 
-  const escapedQuery = query.toLowerCase().replace(/[%_\\]/g, '\\$&');
+  const prefix = query.toLowerCase();
+  const upperBound = nextPrefixUpperBound(prefix);
+  const prefixMatch =
+    upperBound === null
+      ? sql`lower(google_user_email) COLLATE "C" >= ${prefix} AND lower(google_user_email) COLLATE "C" LIKE ${`${escapeLikePrefix(prefix)}%`}`
+      : sql`lower(google_user_email) COLLATE "C" >= ${prefix} AND lower(google_user_email) COLLATE "C" < ${upperBound}`;
   const rows = await db.execute<{
     id: string;
     google_user_email: string;
@@ -1529,8 +1549,8 @@ export async function searchKiloUsersByEmail(query: string): Promise<KiloUserSea
   }>(sql`
     SELECT id, google_user_email, google_user_name
     FROM kilocode_users
-    WHERE lower(google_user_email) LIKE ${`%${escapedQuery}%`}
-    ORDER BY google_user_email ASC
+    WHERE ${prefixMatch}
+    ORDER BY lower(google_user_email) COLLATE "C" ASC, google_user_email ASC
     LIMIT 10
   `);
 

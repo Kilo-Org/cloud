@@ -468,10 +468,6 @@ export async function releaseAndroidSessionToken(sessionId: string): Promise<voi
   pending.delete(sessionId);
   const known = tokensBySession.get(sessionId);
   tokensBySession.delete(sessionId);
-  /* The device-token read starts where it always did, before anything is looked
-     up: a release asks the device for its token when it is made, not after the
-     record read. */
-  const readNow = known === undefined ? getDevicePushToken() : Promise.resolve(null);
   try {
     const identity = await readSessionTokenIdentity(sessionId, registeredScope);
     const tokens = [
@@ -479,7 +475,8 @@ export async function releaseAndroidSessionToken(sessionId: string): Promise<voi
     ];
     // Only a process that has no identity for this session falls back to the
     // token it reads now; a recorded token names the row that exists.
-    const candidates = tokens.length > 0 ? tokens : [await readNow].filter(token => isToken(token));
+    const candidates =
+      tokens.length > 0 ? tokens : [await getDevicePushToken()].filter(token => isToken(token));
     if (candidates.length > 0) {
       const remaining = await deleteSessionRow(sessionId, candidates, generation);
       /* A re-follow during the delete owns the session now: its identity is not

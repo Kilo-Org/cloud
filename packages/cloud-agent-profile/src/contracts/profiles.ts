@@ -44,6 +44,11 @@ export const profileSummaryWithOwnerSchema = profileSummarySchema.extend({
   ownerType: profileOwnerTypeSchema,
 });
 
+export const profileSelectorSummarySchema = profileMetadataSchema.extend({
+  varCount: z.number(),
+  commandCount: z.number(),
+});
+
 export const profileOverviewSchema = profileSummarySchema.extend({
   lastUsedAt: z.iso.datetime().nullable(),
 });

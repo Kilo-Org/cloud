@@ -2447,7 +2447,10 @@
       "eligibilityLimitedTitle": "មានម៉ូដែលឥតគិតថ្លៃ",
       "eligibilityLimitedDescription": "សមតុល្យរបស់អ្នកគឺ {{balance}}។ Cloud Agent ត្រូវការយ៉ាងតិច {{minimum}} ដើម្បីប្រើម៉ូដែលទាំងអស់។ ម៉ូដែលឥតគិតថ្លៃ និងម៉ូដែល BYOK នៅតែអាចប្រើបាន។",
       "limitedAccessModelBlocked": "ម៉ូដែលដែលបានជ្រើសរើសត្រូវការឥណទាន។ សូមជ្រើសរើសម៉ូដែលឥតគិតថ្លៃ ឬម៉ូដែល BYOK ដើម្បីចាប់ផ្តើម។",
-      "limitedAccessPinnedModelBlocked": "agent នេះប្រើម៉ូដែលបង់ប្រាក់។ សូមជ្រើសរើសម៉ូដែលឥតគិតថ្លៃ ឬម៉ូដែល BYOK ឬ agent ផ្សេងទៀតដើម្បីចាប់ផ្តើម។"
+      "limitedAccessPinnedModelBlocked": "agent នេះប្រើម៉ូដែលបង់ប្រាក់។ សូមជ្រើសរើសម៉ូដែលឥតគិតថ្លៃ ឬម៉ូដែល BYOK ឬ agent ផ្សេងទៀតដើម្បីចាប់ផ្តើម។",
+      "githubIdentityHintBody": "កត់ត្រាជាខ្លួនអ្នក ជំនួសឱ្យ Kilo bot។",
+      "githubIdentityHintConnect": "រៀបចំអត្តសញ្ញាណ",
+      "githubIdentityHintDismiss": "បិទការណែនាំអត្តសញ្ញាណ"
     },
     "environment": {
       "loadingEnvironments": "កំពុងផ្ទុកបរិស្ថានដំណើរការ",

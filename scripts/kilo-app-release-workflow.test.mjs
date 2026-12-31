@@ -250,7 +250,7 @@ function validate(workflow) {
   );
   assert.doesNotMatch(
     releaseWorkflowText,
-    /event=push|check-runs\?|kwf\/kilo-app-ci|mobile-test \(1\/16\)|seq 1 12/,
+    /event=push|check-runs\?|kwf\/kilo-app-ci|mobile-test \(1\/24\)|seq 1 12/,
     'the release must not poll removed push runs or trust partial native checks'
   );
   assert.equal(

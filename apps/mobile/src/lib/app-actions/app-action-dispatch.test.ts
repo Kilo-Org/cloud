@@ -6,7 +6,11 @@ import { i18n } from '@/i18n';
 import { setAppLockStatus } from '@/lib/app-lock-state';
 import { REPO_PLATFORM_LABEL_KEYS } from '@/lib/picker-bridge';
 
-import { type AppActionRequest, type AppActionResult } from './app-action-contract';
+import {
+  type AppActionRequest,
+  type AppActionResult,
+  type NativeAppActionResult,
+} from './app-action-contract';
 import {
   dispatchAppActionRequest,
   registerAppActionDispatcher,
@@ -455,7 +459,7 @@ describe('registerAppActionDispatcher', () => {
   /** The mock bridge echoing the dispatcher-registration shape the real one returns. */
   function mockRegistration(buffered: unknown[]): void {
     mocks.registerNativeAppActionDispatcher.mockImplementation(
-      (handler: (payload: unknown) => Promise<AppActionResult>) => ({
+      (handler: (payload: unknown) => Promise<NativeAppActionResult>) => ({
         handle: handler,
         buffered,
       })
@@ -490,9 +494,9 @@ describe('registerAppActionDispatcher', () => {
   });
 
   it('answers the live payloads the native module hands the registered handler', async () => {
-    const registered: ((payload: unknown) => Promise<AppActionResult>)[] = [];
+    const registered: ((payload: unknown) => Promise<NativeAppActionResult>)[] = [];
     mocks.registerNativeAppActionDispatcher.mockImplementation(
-      async (handler: (payload: unknown) => Promise<AppActionResult>) => {
+      async (handler: (payload: unknown) => Promise<NativeAppActionResult>) => {
         registered.push(handler);
         await Promise.resolve();
         return { handle: handler, buffered: [] };
@@ -505,6 +509,7 @@ describe('registerAppActionDispatcher', () => {
       ok: true,
       action: 'OpenNeedsInput',
       message: '',
+      outcome: 'completed',
     });
     await expect(handle?.('not a payload')).rejects.toThrow(
       'does not match the app action contract'
@@ -512,9 +517,9 @@ describe('registerAppActionDispatcher', () => {
   });
 
   it('answers a blank StartAgent payload with the empty-prompt refusal', async () => {
-    const registered: ((payload: unknown) => Promise<AppActionResult>)[] = [];
+    const registered: ((payload: unknown) => Promise<NativeAppActionResult>)[] = [];
     mocks.registerNativeAppActionDispatcher.mockImplementation(
-      (handler: (payload: unknown) => Promise<AppActionResult>) => {
+      (handler: (payload: unknown) => Promise<NativeAppActionResult>) => {
         registered.push(handler);
         return { handle: handler, buffered: [] };
       }
@@ -526,6 +531,7 @@ describe('registerAppActionDispatcher', () => {
       retryable: false,
       code: 'empty-prompt',
       message: i18n.t('appActions.start.promptRequired'),
+      outcome: 'refused',
     });
     expect(mocks.confirmStart).not.toHaveBeenCalled();
     expect(mocks.startAgent).not.toHaveBeenCalled();

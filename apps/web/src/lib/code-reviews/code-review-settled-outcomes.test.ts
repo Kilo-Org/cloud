@@ -8,7 +8,7 @@
  * settle-plus-outbox atomicity.
  */
 import { randomUUID } from 'crypto';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { analytics_event_outbox, kilocode_users, operation_ledgers } from '@kilocode/db/schema';
@@ -18,6 +18,7 @@ import {
   codeReviewLedgerIntent,
   codeReviewTerminalOutcome,
   settleCodeReviewLedgerRow,
+  settleCodeReviewLedgerRows,
 } from './code-review-ledger';
 
 async function admitReview(reviewId: string, intent: 'manual' | 'webhook' = 'manual') {
@@ -250,6 +251,103 @@ describe('code review settled outcomes', () => {
           )
         );
       expect(row?.status).toBe('admitted');
+    });
+  });
+
+  describe('settleCodeReviewLedgerRows', () => {
+    it('settles admitted reviews with mixed intents and outcomes and skips missing rows', async () => {
+      const completedId = randomUUID();
+      const supersededId = randomUUID();
+      const interruptedId = randomUUID();
+      const runningId = randomUUID();
+      const missingId = randomUUID();
+      await admitReview(completedId, 'manual');
+      await admitReview(supersededId, 'webhook');
+      await admitReview(interruptedId, 'manual');
+      await admitReview(runningId, 'webhook');
+
+      await expect(
+        settleCodeReviewLedgerRows([
+          {
+            reviewId: completedId,
+            status: 'completed',
+            terminalReason: null,
+            triggerSource: 'manual',
+          },
+          {
+            reviewId: supersededId,
+            status: 'cancelled',
+            terminalReason: 'superseded',
+            triggerSource: 'webhook',
+          },
+          {
+            reviewId: interruptedId,
+            status: 'cancelled',
+            terminalReason: 'interrupted',
+            triggerSource: 'manual',
+          },
+          {
+            reviewId: runningId,
+            status: 'running',
+            terminalReason: null,
+            triggerSource: 'webhook',
+          },
+          {
+            reviewId: missingId,
+            status: 'completed',
+            terminalReason: null,
+            triggerSource: 'manual',
+          },
+        ])
+      ).resolves.toBeUndefined();
+
+      const outbox = await db.select().from(analytics_event_outbox);
+      expect(outbox).toHaveLength(3);
+      const outcomes = outbox.map(row => row.properties as { intent: string; outcome: string });
+      expect(outcomes.map(property => `${property.outcome}:${property.intent}`).sort()).toEqual([
+        'completed:manual',
+        'interrupted:manual',
+        'superseded:webhook',
+      ]);
+
+      const ledgers = await db
+        .select({
+          operationKey: operation_ledgers.operation_key,
+          status: operation_ledgers.status,
+        })
+        .from(operation_ledgers)
+        .where(
+          inArray(operation_ledgers.operation_key, [
+            `review:${completedId}`,
+            `review:${supersededId}`,
+            `review:${interruptedId}`,
+            `review:${runningId}`,
+          ])
+        );
+      const statusByKey = new Map(ledgers.map(row => [row.operationKey, row.status]));
+      expect(statusByKey.get(`review:${completedId}`)).toBe('completed');
+      expect(statusByKey.get(`review:${supersededId}`)).toBe('superseded');
+      expect(statusByKey.get(`review:${interruptedId}`)).toBe('interrupted');
+      expect(statusByKey.get(`review:${runningId}`)).toBe('admitted');
+    });
+
+    it('is double-run safe and a no-op for an empty list', async () => {
+      const reviewId = randomUUID();
+      await admitReview(reviewId, 'webhook');
+      await settleCodeReviewLedgerRows([]);
+      expect(await db.select().from(analytics_event_outbox)).toHaveLength(0);
+
+      const params = [
+        {
+          reviewId,
+          status: 'completed',
+          terminalReason: null,
+          triggerSource: 'webhook',
+        },
+      ];
+      await settleCodeReviewLedgerRows(params);
+      await settleCodeReviewLedgerRows(params);
+      expect(await db.select().from(analytics_event_outbox)).toHaveLength(1);
     });
   });
 });

@@ -1934,7 +1934,10 @@
       "eligibilityLimitedTitle": "Gratis modellen beschikbaar",
       "eligibilityLimitedDescription": "Je saldo is {{balance}}. Cloud Agent heeft minimaal {{minimum}} nodig om alle modellen te gebruiken; gratis en BYOK-modellen blijven beschikbaar.",
       "limitedAccessModelBlocked": "Het geselecteerde model vereist tegoed. Kies een gratis of BYOK-model om te starten.",
-      "limitedAccessPinnedModelBlocked": "Deze agent gebruikt een betaald model. Kies een gratis of BYOK-model of een andere agent om te starten."
+      "limitedAccessPinnedModelBlocked": "Deze agent gebruikt een betaald model. Kies een gratis of BYOK-model of een andere agent om te starten.",
+      "githubIdentityHintBody": "Commit als jezelf in plaats van als de Kilo-bot.",
+      "githubIdentityHintConnect": "Identiteit instellen",
+      "githubIdentityHintDismiss": "Identiteitshint sluiten"
     },
     "environment": {
       "loadingEnvironments": "Omgevingen laden",

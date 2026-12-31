@@ -584,6 +584,13 @@ export function redirectSystemPath({
     }
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (/(?:^|\/)dev\/support-fixture\/?(?:[?#].*)?$/.test(path)) return '/(auth)/support-fixture';
+    // Dev-only GitHub identity hint states under the repository field.
+    const githubIdentityHintFixture = /(?:^|\/)dev\/github-identity-hint-fixture\/?(\?.*)?$/.exec(
+      path
+    );
+    if (githubIdentityHintFixture) {
+      return `/(auth)/github-identity-hint-fixture${githubIdentityHintFixture[1] ?? ''}`;
+    }
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

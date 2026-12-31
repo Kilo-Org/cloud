@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Moodelawwan bilisaa argamu",
       "eligibilityLimitedDescription": "Baalansii keessan {{balance}} dha. Moodelawwan hunda fayyadamuuf Cloud Agent yoo xiqqaate {{minimum}} barbaachisa; moodelawwan bilisaa fi BYOK argamuu itti fufu.",
       "limitedAccessModelBlocked": "Moodelli filatame kiriiditii barbaachisa. Jalqabuuf moodela bilisaa yookaan BYOK filadhu.",
-      "limitedAccessPinnedModelBlocked": "Ageentii kun moodela kaffaltii qabu fayyadama. Jalqabuuf moodela bilisaa yookaan BYOK yookaan ageentii biraa filadhu."
+      "limitedAccessPinnedModelBlocked": "Ageentii kun moodela kaffaltii qabu fayyadama. Jalqabuuf moodela bilisaa yookaan BYOK yookaan ageentii biraa filadhu.",
+      "githubIdentityHintBody": "Kilo botii osoo hin taane, ofii keetiin galmeessi.",
+      "githubIdentityHintConnect": "Eenyummaa qindeessi",
+      "githubIdentityHintDismiss": "Hubachiisa eenyummaa dhiisi"
     },
     "environment": {
       "loadingEnvironments": "Naannolee fe'aa jira",

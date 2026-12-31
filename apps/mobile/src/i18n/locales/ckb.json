@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "مۆدێلە خۆڕاییەکان بەردەستن",
       "eligibilityLimitedDescription": "باڵانسی تۆ {{balance}} یە. Cloud Agent بۆ بەکارهێنانی هەموو مۆدێلەکان پێویستی بە لانیکەم {{minimum}} هەیە؛ مۆدێلە خۆڕاییەکان و BYOK بەردەست دەمێننەوە.",
       "limitedAccessModelBlocked": "مۆدێلی هەڵبژێردراو پێویستی بە کرێدیت هەیە. بۆ دەستپێکردن مۆدێلێکی خۆڕایی یان BYOK هەڵبژێرە.",
-      "limitedAccessPinnedModelBlocked": "ئەم ئەجێنتە مۆدێلێکی بەپارە بەکاردەهێنێت. بۆ دەستپێکردن مۆدێلێکی خۆڕایی یان BYOK یان ئەجێنتێکی تر هەڵبژێرە."
+      "limitedAccessPinnedModelBlocked": "ئەم ئەجێنتە مۆدێلێکی بەپارە بەکاردەهێنێت. بۆ دەستپێکردن مۆدێلێکی خۆڕایی یان BYOK یان ئەجێنتێکی تر هەڵبژێرە.",
+      "githubIdentityHintBody": "وەک خۆت کۆمیت بکە لە جیاتی بۆتی Kilo.",
+      "githubIdentityHintConnect": "ڕێکخستنی ناسنامە",
+      "githubIdentityHintDismiss": "داخستنی ئاماژەی ناسنامە"
     },
     "environment": {
       "loadingEnvironments": "بارکردنی ژینگەکان",

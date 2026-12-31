@@ -17,6 +17,7 @@ const profileId = '11111111-1111-4111-8111-111111111111';
 const cases: ProcedureCase[] = [
   { name: 'list', input: () => ({}) },
   { name: 'listMetadata', input: () => ({}) },
+  { name: 'listSelectorSummaries', input: () => ({}) },
   { name: 'get', input: () => ({ profileId }) },
   { name: 'overview', input: () => ({ profileId }) },
   { name: 'agents', input: () => ({ profileId }) },

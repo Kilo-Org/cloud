@@ -20,6 +20,7 @@ import {
   formatSandboxV1OperationKey,
   getOperation,
   settleOperation,
+  settleOperationsBatch,
   markReconcilePending,
   recordOperationProgress,
   recordOperationAcceptance,
@@ -1644,6 +1645,116 @@ describe('operation ledger (integration)', () => {
       settled: false,
       row: updated,
     });
+  });
+
+  it('falls back to single-row settle semantics for terminal rows with invalid outbox events', async () => {
+    const terminal = await admitSession('batch-terminal-user');
+    const admitted = await admitSession('batch-admitted-user');
+    if (terminal.admission !== 'admitted' || admitted.admission !== 'admitted') {
+      throw new Error('Expected admissions');
+    }
+    await settleOperation(db, { rowId: terminal.row.id, status: 'failed' });
+
+    const invalidEvent = terminalSessionEvent({ duration_ms: -5 });
+    const settled = await settleOperationsBatch(db, [
+      {
+        rowId: admitted.row.id,
+        status: 'completed',
+        outboxEvent: terminalSessionEvent(),
+      },
+      {
+        rowId: terminal.row.id,
+        status: 'completed',
+        outboxEvent: invalidEvent,
+      },
+    ]);
+
+    expect(settled.map(row => row.id)).toEqual([admitted.row.id]);
+    const [terminalRow] = await db
+      .select()
+      .from(operation_ledgers)
+      .where(eq(operation_ledgers.id, terminal.row.id));
+    expect(terminalRow?.status).toBe('failed');
+    expect(await db.select().from(analytics_event_outbox)).toHaveLength(1);
+  });
+
+  it('routes rows rejected by the conservative canonical result guard through locked settle', async () => {
+    const canonicalResult = { pad: 'x'.repeat(MAX_CANONICAL_RESULT_BYTES - 10) };
+    expect(new TextEncoder().encode(JSON.stringify(canonicalResult)).length).toBe(
+      MAX_CANONICAL_RESULT_BYTES
+    );
+    const admitted = await admitOperation(db, {
+      userId: 'batch-exact-bound-user',
+      domain: SESSION_DOMAIN,
+      intent: 'create_cloud',
+      operationKey: randomUUID(),
+      taxonomy: 'safe-retry',
+      leaseSeconds: 60,
+      initialCanonicalResult: canonicalResult,
+    });
+    if (admitted.admission !== 'admitted') throw new Error('Expected admission');
+
+    const settled = await settleOperationsBatch(db, [
+      {
+        rowId: admitted.row.id,
+        status: 'completed',
+        outboxEvent: terminalSessionEvent(),
+      },
+    ]);
+
+    expect(settled).toHaveLength(1);
+    expect(settled[0]?.status).toBe('completed');
+    expect(settled[0]?.canonical_result).toEqual(canonicalResult);
+    expect(await db.select().from(analytics_event_outbox)).toHaveLength(1);
+  });
+
+  it('fails a batch in input order without committing rows after an oversized locked settle', async () => {
+    const canonicalResult = { pad: 'x'.repeat(MAX_CANONICAL_RESULT_BYTES - 10) };
+    expect(new TextEncoder().encode(JSON.stringify(canonicalResult)).length).toBe(
+      MAX_CANONICAL_RESULT_BYTES
+    );
+    const oversized = await admitOperation(db, {
+      userId: 'batch-oversized-first-user',
+      domain: SESSION_DOMAIN,
+      intent: 'create_cloud',
+      operationKey: randomUUID(),
+      taxonomy: 'safe-retry',
+      leaseSeconds: 60,
+      initialCanonicalResult: canonicalResult,
+    });
+    const later = await admitSession('batch-later-user');
+    if (oversized.admission !== 'admitted' || later.admission !== 'admitted') {
+      throw new Error('Expected admissions');
+    }
+
+    await expect(
+      settleOperationsBatch(db, [
+        {
+          rowId: oversized.row.id,
+          status: 'completed',
+          canonicalResult: { extra: 'y' },
+          outboxEvent: terminalSessionEvent(),
+        },
+        {
+          rowId: later.row.id,
+          status: 'completed',
+          outboxEvent: terminalSessionEvent(),
+        },
+      ])
+    ).rejects.toBeInstanceOf(CanonicalResultTooLargeError);
+
+    const [oversizedRow] = await db
+      .select()
+      .from(operation_ledgers)
+      .where(eq(operation_ledgers.id, oversized.row.id));
+    expect(oversizedRow?.status).toBe('admitted');
+    expect(oversizedRow?.canonical_result).toEqual(canonicalResult);
+    const [laterRow] = await db
+      .select()
+      .from(operation_ledgers)
+      .where(eq(operation_ledgers.id, later.row.id));
+    expect(laterRow?.status).toBe('admitted');
+    expect(await db.select().from(analytics_event_outbox)).toHaveLength(0);
   });
 
   it('keeps caller-owned transaction commit and rollback behavior', async () => {

@@ -100,6 +100,19 @@ export function useGrantOrganizationCredit() {
   );
 }
 
+export function useUpdateOrganizationCreditExpiry() {
+  const invalidateCredits = useInvalidateOrganizationCredits();
+  const trpc = useTRPC();
+
+  return useMutation(
+    trpc.organizations.admin.updateCreditExpiry.mutationOptions({
+      onSuccess: (_data, variables) => {
+        invalidateCredits(variables);
+      },
+    })
+  );
+}
+
 export function useNullifyOrganizationCredits() {
   const invalidateCredits = useInvalidateOrganizationCredits();
   const trpc = useTRPC();

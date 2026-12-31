@@ -1,6 +1,8 @@
 import { eq, desc, and, isNull, exists, inArray, notExists, or } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import { db, readDb, sql } from './drizzle';
+import { CREDIT_EXPIRATION_CLOSURE_CATEGORIES } from '@kilocode/db/credit-expiration';
 import type { Organization } from '@kilocode/db/schema';
 import { credit_transactions, kilo_pass_issuance_items, kilocode_users } from '@kilocode/db/schema';
 import { isPaidCreditReportingSql, paidCreditPrincipalSql } from './paidCreditReporting';
@@ -449,10 +451,13 @@ export async function getAdminCreditTransactionsForOrganization(
 
   // Bound the base table scan first, then join the creator only for the
   // selected rows so join work stays O(limit) instead of O(history).
+  const closures = alias(credit_transactions, 'admin_org_credit_closures');
   const pageRows = db
     .select({
       id: credit_transactions.id,
       amount_microdollars: credit_transactions.amount_microdollars,
+      consumed_microdollars: credit_transactions.consumed_microdollars,
+      retired_microdollars: credit_transactions.retired_microdollars,
       expiration_baseline_microdollars_used:
         credit_transactions.expiration_baseline_microdollars_used,
       is_free: credit_transactions.is_free,
@@ -481,6 +486,8 @@ export async function getAdminCreditTransactionsForOrganization(
       .select({
         id: pageRows.id,
         amount_microdollars: pageRows.amount_microdollars,
+        consumed_microdollars: pageRows.consumed_microdollars,
+        retired_microdollars: pageRows.retired_microdollars,
         expiration_baseline_microdollars_used: pageRows.expiration_baseline_microdollars_used,
         is_free: pageRows.is_free,
         paid_credit_policy: pageRows.paid_credit_policy,
@@ -489,6 +496,17 @@ export async function getAdminCreditTransactionsForOrganization(
         stripe_payment_id: pageRows.stripe_payment_id,
         credit_category: pageRows.credit_category,
         expiry_date: pageRows.expiry_date,
+        is_closed: exists(
+          db
+            .select({ id: closures.id })
+            .from(closures)
+            .where(
+              and(
+                eq(closures.original_transaction_id, pageRows.id),
+                inArray(closures.credit_category, [...CREDIT_EXPIRATION_CLOSURE_CATEGORIES])
+              )
+            )
+        ),
         created_at: pageRows.created_at,
         created_by_kilo_user_id: pageRows.created_by_kilo_user_id,
         created_by_user_name: kilocode_users.google_user_name,

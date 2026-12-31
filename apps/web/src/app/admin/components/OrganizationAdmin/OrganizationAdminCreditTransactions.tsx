@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { adminFetch } from '@/lib/admin/admin-fetch';
 import { Badge } from '@/components/ui/badge';
@@ -6,17 +7,90 @@ import {
   useAdminOrganizationCreditTransactions,
   useAdminOrganizationNextCreditExpiration,
   useInvalidateOrganizationCredits,
+  useUpdateOrganizationCreditExpiry,
 } from '@/app/admin/api/organizations/hooks';
 import { ErrorCard } from '@/components/ErrorCard';
 import { LoadingCard } from '@/components/LoadingCard';
 import { FormattedMicrodollars } from '@/components/organizations/FormattedMicrodollars';
 import { Button } from '@/components/ui/button';
-import { Loader2, Receipt } from 'lucide-react';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { CalendarClock, Loader2, Receipt } from 'lucide-react';
 import { useMutation } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { formatRelativeTime, formatDateOnly } from '@/lib/admin-utils';
 import { useAdminCreditManagementPermission } from '@/app/admin/useAdminCreditManagementPermission';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import type { AdminCreditTransaction } from '@kilocode/web-shared/types/admin-credit-transactions';
+
+type EditExpiryDialogState =
+  | { status: 'closed' }
+  | {
+      status: 'editing';
+      transaction: AdminCreditTransaction;
+      expirationDate: string;
+      neverExpire: boolean;
+      reason: string;
+      error: { message: string; retryable: boolean } | null;
+    }
+  | {
+      status: 'submitting';
+      transaction: AdminCreditTransaction;
+      expirationDate: string;
+      neverExpire: boolean;
+      reason: string;
+    };
+
+const NON_RETRYABLE_TRPC_CODES: Record<string, true> = {
+  BAD_REQUEST: true,
+  FORBIDDEN: true,
+  NOT_FOUND: true,
+  UNAUTHORIZED: true,
+  UNPROCESSABLE_CONTENT: true,
+};
+
+function isEligibleForExpiryEdit(transaction: AdminCreditTransaction): boolean {
+  const consumed = transaction.consumed_microdollars ?? 0;
+  const retired = transaction.retired_microdollars ?? 0;
+  return (
+    transaction.amount_microdollars > 0 &&
+    transaction.is_free &&
+    (transaction.paid_credit_policy ?? null) === null &&
+    transaction.stripe_payment_id === null &&
+    !transaction.is_closed &&
+    consumed + retired < transaction.amount_microdollars &&
+    (transaction.expiry_date === null || new Date(transaction.expiry_date).getTime() > Date.now())
+  );
+}
+
+function classifyExpiryUpdateError(error: unknown): { message: string; retryable: boolean } {
+  const message =
+    error instanceof Error && error.message.trim().length > 0
+      ? error.message
+      : 'Failed to update expiration date';
+  const code =
+    typeof error === 'object' &&
+    error !== null &&
+    'data' in error &&
+    typeof error.data === 'object' &&
+    error.data !== null &&
+    'code' in error.data &&
+    typeof error.data.code === 'string'
+      ? error.data.code
+      : null;
+  return {
+    message,
+    retryable: code === null || !Object.hasOwn(NON_RETRYABLE_TRPC_CODES, code),
+  };
+}
 
 function NextCreditExpiration({ organizationId }: { organizationId: string }) {
   const { data, isLoading, isError, isFetching, refetch } =
@@ -117,7 +191,9 @@ export function OrganizationAdminCreditTransactions({
   organizationId: string;
 }) {
   const invalidateOrganizationCredits = useInvalidateOrganizationCredits();
+  const updateCreditExpiryMutation = useUpdateOrganizationCreditExpiry();
   const { canManageCredits } = useAdminCreditManagementPermission();
+  const [editDialog, setEditDialog] = useState<EditExpiryDialogState>({ status: 'closed' });
 
   const consumeCreditsMutation = useMutation({
     mutationFn: async (amount_usd: number) => {
@@ -176,6 +252,73 @@ export function OrganizationAdminCreditTransactions({
       hour: '2-digit',
       minute: '2-digit',
     });
+  };
+
+  // A YYYY-MM-DD value is midnight UTC, so the earliest acceptable date is the next UTC day.
+  const minExpiryDate = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+  const openEditExpiryDialog = (transaction: AdminCreditTransaction) => {
+    setEditDialog({
+      status: 'editing',
+      transaction,
+      expirationDate: transaction.expiry_date ? transaction.expiry_date.slice(0, 10) : '',
+      neverExpire: transaction.expiry_date === null,
+      reason: '',
+      error: null,
+    });
+  };
+
+  const resolvedTargetExpiryIso =
+    editDialog.status === 'closed'
+      ? null
+      : editDialog.neverExpire
+        ? null
+        : editDialog.expirationDate
+          ? new Date(editDialog.expirationDate).toISOString()
+          : null;
+
+  const isEditUnchanged =
+    editDialog.status !== 'closed' &&
+    resolvedTargetExpiryIso === editDialog.transaction.expiry_date;
+
+  const isEditFormValid =
+    editDialog.status === 'editing' &&
+    (editDialog.neverExpire || editDialog.expirationDate.trim().length > 0) &&
+    !isEditUnchanged;
+
+  const handleSaveExpiry = async () => {
+    if (editDialog.status !== 'editing' || !canManageCredits || !isEditFormValid) return;
+
+    const { transaction, expirationDate, neverExpire, reason } = editDialog;
+    const nextExpiryDate = neverExpire ? null : new Date(expirationDate).toISOString();
+
+    setEditDialog({
+      status: 'submitting',
+      transaction,
+      expirationDate,
+      neverExpire,
+      reason,
+    });
+
+    try {
+      const result = await updateCreditExpiryMutation.mutateAsync({
+        organizationId,
+        transactionId: transaction.id,
+        expiry_date: nextExpiryDate,
+        reason: reason.trim() || undefined,
+      });
+      toast.success(result.message);
+      setEditDialog({ status: 'closed' });
+    } catch (mutationError) {
+      setEditDialog({
+        status: 'editing',
+        transaction,
+        expirationDate,
+        neverExpire,
+        reason,
+        error: classifyExpiryUpdateError(mutationError),
+      });
+    }
   };
 
   if (isLoading) {
@@ -324,18 +467,48 @@ export function OrganizationAdminCreditTransactions({
                   <p className="text-muted-foreground text-xs">
                     {formatDate(transaction.created_at)}
                   </p>
-                  {transaction.expiry_date && (
+                  {transaction.expiry_date ? (
                     <p className="text-muted-foreground text-xs">
                       Expires: {formatDate(transaction.expiry_date)}
                     </p>
+                  ) : (
+                    isEligibleForExpiryEdit(transaction) && (
+                      <p className="text-muted-foreground text-xs">Expires: Never</p>
+                    )
                   )}
                 </div>
-                <div className="text-muted-foreground text-right text-xs">
-                  <p>ID: {transaction.id.slice(0, 8)}...</p>
-                  {transaction.stripe_payment_id && (
-                    <p title={transaction.stripe_payment_id}>
-                      Stripe: {transaction.stripe_payment_id}
-                    </p>
+                <div className="flex flex-col items-end gap-2 text-right text-xs">
+                  <div className="text-muted-foreground">
+                    <p>ID: {transaction.id.slice(0, 8)}...</p>
+                    {transaction.stripe_payment_id && (
+                      <p title={transaction.stripe_payment_id}>
+                        Stripe: {transaction.stripe_payment_id}
+                      </p>
+                    )}
+                  </div>
+                  {isEligibleForExpiryEdit(transaction) && (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <span className="inline-flex">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={!canManageCredits}
+                            onClick={() => openEditExpiryDialog(transaction)}
+                            data-testid={`edit-expiry-${transaction.id}`}
+                          >
+                            <CalendarClock className="mr-1.5 h-3.5 w-3.5" />
+                            Edit expiry
+                          </Button>
+                        </span>
+                      </TooltipTrigger>
+                      {!canManageCredits && (
+                        <TooltipContent side="top" sideOffset={8}>
+                          Credit management access is required to edit credit expiration dates.
+                        </TooltipContent>
+                      )}
+                    </Tooltip>
                   )}
                 </div>
               </div>
@@ -348,6 +521,160 @@ export function OrganizationAdminCreditTransactions({
           </div>
         )}
       </CardContent>
+
+      <Dialog
+        open={editDialog.status !== 'closed'}
+        onOpenChange={open => {
+          if (!open && editDialog.status !== 'submitting') {
+            setEditDialog({ status: 'closed' });
+          }
+        }}
+      >
+        <DialogContent>
+          {editDialog.status !== 'closed' && (
+            <form
+              className="space-y-4"
+              onSubmit={async event => {
+                event.preventDefault();
+                await handleSaveExpiry();
+              }}
+            >
+              <DialogHeader>
+                <DialogTitle>Edit Promotional Credit Expiration</DialogTitle>
+                <DialogDescription>
+                  Update the expiration date for{' '}
+                  <span className="font-medium">
+                    <FormattedMicrodollars
+                      microdollars={editDialog.transaction.amount_microdollars}
+                      className="inline whitespace-nowrap"
+                      inline={true}
+                      decimalPlaces={2}
+                    />
+                  </span>
+                  {editDialog.transaction.description
+                    ? ` (${editDialog.transaction.description})`
+                    : ''}
+                  . Past usage is locked to existing lots before applying the new date.
+                </DialogDescription>
+              </DialogHeader>
+
+              <div className="space-y-4">
+                <p className="text-muted-foreground text-xs">
+                  Current expiration:{' '}
+                  <span className="font-medium text-foreground">
+                    {editDialog.transaction.expiry_date
+                      ? formatDate(editDialog.transaction.expiry_date)
+                      : 'Never'}
+                  </span>
+                </p>
+
+                <div className="space-y-2">
+                  <Label htmlFor="edit-credit-expiry-date">New Expiration Date (00:00 UTC)</Label>
+                  <Input
+                    id="edit-credit-expiry-date"
+                    type="date"
+                    min={minExpiryDate}
+                    value={editDialog.expirationDate}
+                    disabled={editDialog.status === 'submitting' || editDialog.neverExpire}
+                    onChange={event => {
+                      if (editDialog.status !== 'editing') return;
+                      setEditDialog({
+                        ...editDialog,
+                        expirationDate: event.target.value,
+                        error: null,
+                      });
+                    }}
+                  />
+                </div>
+
+                <Label className="flex items-center gap-2 text-sm font-medium">
+                  <input
+                    type="checkbox"
+                    checked={editDialog.neverExpire}
+                    disabled={editDialog.status === 'submitting'}
+                    onChange={event => {
+                      if (editDialog.status !== 'editing') return;
+                      setEditDialog({
+                        ...editDialog,
+                        neverExpire: event.target.checked,
+                        expirationDate: event.target.checked ? '' : editDialog.expirationDate,
+                        error: null,
+                      });
+                    }}
+                  />
+                  Never expire
+                </Label>
+
+                <div className="space-y-2">
+                  <Label htmlFor="edit-credit-expiry-reason">Reason (Optional)</Label>
+                  <Input
+                    id="edit-credit-expiry-reason"
+                    type="text"
+                    placeholder="e.g. Correcting promo expiry date typo"
+                    maxLength={500}
+                    value={editDialog.reason}
+                    disabled={editDialog.status === 'submitting'}
+                    onChange={event => {
+                      if (editDialog.status !== 'editing') return;
+                      setEditDialog({
+                        ...editDialog,
+                        reason: event.target.value,
+                      });
+                    }}
+                  />
+                </div>
+
+                {editDialog.status === 'editing' && editDialog.error && (
+                  <div
+                    role="alert"
+                    className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive"
+                  >
+                    <p>{editDialog.error.message}</p>
+                    <p className="mt-1 text-xs opacity-90">
+                      {editDialog.error.retryable
+                        ? 'Temporary error — you can safely try again.'
+                        : 'Fix the date or close this dialog and refresh transactions.'}
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={editDialog.status === 'submitting'}
+                  onClick={() => setEditDialog({ status: 'closed' })}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={
+                    editDialog.status === 'submitting' ||
+                    !canManageCredits ||
+                    !isEditFormValid ||
+                    (editDialog.status === 'editing' &&
+                      editDialog.error !== null &&
+                      !editDialog.error.retryable)
+                  }
+                >
+                  {editDialog.status === 'submitting' ? (
+                    <>
+                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                      Saving...
+                    </>
+                  ) : editDialog.status === 'editing' && editDialog.error?.retryable ? (
+                    'Try again'
+                  ) : (
+                    'Save expiration'
+                  )}
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
     </Card>
   );
 }

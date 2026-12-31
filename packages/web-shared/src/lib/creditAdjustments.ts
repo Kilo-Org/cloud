@@ -1032,6 +1032,119 @@ export async function retireCreditBalance(
   return balance;
 }
 
+export type UpdatePromotionalCreditExpiryParams = {
+  owner: CreditOwner;
+  transactionId: string;
+  expiryDate: string | null;
+  now?: Date;
+};
+
+export type UpdatePromotionalCreditExpiryResult =
+  | {
+      ok: true;
+      previousExpiryDate: string | null;
+      expiryDate: string | null;
+      amountMicrodollars: number;
+      remainingMicrodollars: number;
+    }
+  | {
+      ok: false;
+      reason:
+        | 'not_found'
+        | 'not_promotional_grant'
+        | 'already_closed'
+        | 'fully_consumed'
+        | 'expiry_in_past';
+    };
+
+/**
+ * Updates `expiry_date` on an open promotional credit grant while preserving lot accounting.
+ *
+ * Reconciles due expirations under the owner lock and normalizes all open credit lots BEFORE
+ * changing `expiry_date`, freezing historical consumption on each lot so reordering deadlines
+ * cannot retroactively reshuffle past usage across paid or promotional lots.
+ */
+export async function updatePromotionalCreditExpiry(
+  tx: DrizzleTransaction,
+  params: UpdatePromotionalCreditExpiryParams
+): Promise<UpdatePromotionalCreditExpiryResult> {
+  const now = params.now ?? new Date();
+  let normalizedExpiryDate: string | null = null;
+  if (params.expiryDate !== null) {
+    const parsed = new Date(params.expiryDate);
+    if (!Number.isFinite(parsed.getTime()) || parsed.getTime() <= now.getTime()) {
+      return { ok: false, reason: 'expiry_in_past' };
+    }
+    normalizedExpiryDate = parsed.toISOString();
+  }
+
+  const state = await reconcileCreditExpirationsInTransaction(params.owner, tx, now);
+
+  const [target] = await tx
+    .select({
+      id: credit_transactions.id,
+      amount_microdollars: credit_transactions.amount_microdollars,
+      is_free: credit_transactions.is_free,
+      paid_credit_policy: credit_transactions.paid_credit_policy,
+      stripe_payment_id: credit_transactions.stripe_payment_id,
+      coinbase_credit_block_id: credit_transactions.coinbase_credit_block_id,
+      expiry_date: credit_transactions.expiry_date,
+    })
+    .from(credit_transactions)
+    .where(and(eq(credit_transactions.id, params.transactionId), creditOwnerCondition(params.owner)))
+    .limit(1);
+
+  if (!target) {
+    return { ok: false, reason: 'not_found' };
+  }
+
+  if (
+    target.amount_microdollars <= 0 ||
+    !target.is_free ||
+    target.paid_credit_policy !== null ||
+    target.stripe_payment_id !== null ||
+    target.coinbase_credit_block_id !== null
+  ) {
+    return { ok: false, reason: 'not_promotional_grant' };
+  }
+
+  const [closure] = await tx
+    .select({ id: credit_transactions.id })
+    .from(credit_transactions)
+    .where(
+      and(
+        eq(credit_transactions.original_transaction_id, target.id),
+        inArray(credit_transactions.credit_category, [...CREDIT_EXPIRATION_CLOSURE_CATEGORIES])
+      )
+    )
+    .limit(1);
+
+  if (closure) {
+    return { ok: false, reason: 'already_closed' };
+  }
+
+  const allocations = await normalizeCreditLots(tx, params.owner, state);
+  const targetAllocation = allocations.find(allocation => allocation.transaction.id === target.id);
+  if (!targetAllocation || targetAllocation.remaining_microdollars <= 0) {
+    return { ok: false, reason: 'fully_consumed' };
+  }
+
+  await tx
+    .update(credit_transactions)
+    .set({ expiry_date: normalizedExpiryDate })
+    .where(and(eq(credit_transactions.id, target.id), creditOwnerCondition(params.owner)));
+
+  await refreshExpirationPointer(tx, params.owner);
+
+  return {
+    ok: true,
+    previousExpiryDate: target.expiry_date ? new Date(target.expiry_date).toISOString() : null,
+    expiryDate: normalizedExpiryDate,
+    amountMicrodollars: target.amount_microdollars,
+    remainingMicrodollars: targetAllocation.remaining_microdollars,
+  };
+}
+
 export type CreditLotTransfer = {
   to: CreditOwner;
   amountMicrodollars: number;

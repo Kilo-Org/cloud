@@ -23,11 +23,13 @@ import {
 import { useUserWebConnectionState } from '@/lib/hooks/use-user-web-connection-state';
 import {
   applyNeedsInputNotifications,
-  type NeedsInputNotificationRow,
   planNeedsInputNotifications,
-  reconcileNotifiedAfterApply,
 } from '@/lib/needs-input-notification';
-import { notificationIdentifierForSession } from '@/lib/needs-input-presentation';
+import {
+  commitNeedsInputPlan,
+  getPostedNeedsInputRows,
+  reconcileNeedsInputPlan,
+} from '@/lib/needs-input-presentation';
 import { useOrganization } from '@/lib/organization-context';
 import { useSessionAttentionHydration } from '@/lib/session-attention';
 import { useTRPC } from '@/lib/trpc';
@@ -140,12 +142,6 @@ function useNeedsInputLocalNotifications(): void {
   // re-subscribing to the query cache.
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
-  // The full notified set, not the last plan's delta: a plan that publishes
-  // nothing (an unchanged raise, a withheld post) would otherwise erase the
-  // memory, re-alert on the next recompute, and leave a cleared raise with
-  // nothing to dismiss.
-  const notified = useRef<NeedsInputNotificationRow[]>([]);
-
   const recompute = useCallback(() => {
     // Hold the plan while the ack store loads: it answers "not acked" for
     // every raise, so this plan would re-post a raise the person answered
@@ -166,7 +162,10 @@ function useNeedsInputLocalNotifications(): void {
     const next = resolveAnsweredRaises(
       queryClient.getQueryData<CachedActiveSessionsData>(queryKey)?.sessions ?? []
     );
-    const previous = notified.current;
+    // The shared presentation store is the sole source of truth for the rows
+    // currently posted (and optimistic posts in flight), so an external clear
+    // or a remount cannot drift from what the next plan diffs against.
+    const previous = getPostedNeedsInputRows();
     const plan = planNeedsInputNotifications({
       previous,
       next,
@@ -179,34 +178,18 @@ function useNeedsInputLocalNotifications(): void {
       ),
       previews: readNotificationPreviewsIfLoaded(queryClient, preferencesQueryKey),
     });
-    const dismissed = new Set(plan.dismiss);
-    // A re-published row REPLACES its previous entry instead of joining it. An
-    // append would leave the stale row first in the set, so the next plan's
-    // `find` would compare the raise against the shape it had before the
-    // re-publish, publish again on every recompute, and grow the set without
-    // bound.
-    const republished = new Set(plan.publish.map(row => row.sessionId));
-    // The rows this plan removes from the memory: a dismissed identifier and
-    // the previous entry a re-publish replaces. Kept so a native failure can
-    // restore them below.
-    const dropped = previous.filter(
-      row =>
-        dismissed.has(notificationIdentifierForSession(row.sessionId)) ||
-        republished.has(row.sessionId)
-    );
+    if (plan.publish.length === 0 && plan.dismiss.length === 0) {
+      return;
+    }
     // Commit optimistically so an immediate re-plan does not re-post a raise
     // that is already on its way. The applier reports and swallows every native
-    // failure; `reconcileNotifiedAfterApply` undoes the operations that never
+    // failure; `reconcileNeedsInputPlan` undoes the operations that never
     // landed, so the next recompute retries them instead of treating a failed
     // post as posted or a failed dismissal as cleared.
-    notified.current = [...previous.filter(row => !dropped.includes(row)), ...plan.publish];
+    const commit = commitNeedsInputPlan(plan);
     const applyAndCorrect = async (): Promise<void> => {
       const result = await applyNeedsInputNotifications(plan);
-      notified.current = reconcileNotifiedAfterApply(notified.current, {
-        plan,
-        dropped,
-        result,
-      });
+      reconcileNeedsInputPlan(commit, plan, result);
     };
     void applyAndCorrect();
   }, [attentionHydration, queryClient, queryKey, preferencesQueryKey]);

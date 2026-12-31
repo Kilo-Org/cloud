@@ -3,19 +3,26 @@
 // an allowlisted task kind and validated scalar fields; every command is built
 // here as an explicit argv array and spawned with shell: false.
 import { execFileSync, spawn } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   accessSync,
+  chmodSync,
   constants,
+  copyFileSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
+  renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 
 import { LINT_GROUPS, PACKAGE_TYPECHECK_GROUPS } from '../affected-workspaces.mjs';
@@ -82,6 +89,17 @@ const SEED_MANIFEST_ENV = 'KWF_SEED_MANIFEST_PATH';
 const SEED_STORE_ENV = 'KWF_SEED_STORE_DIR';
 const DEFAULT_SEED_MANIFEST_PATH = '/run/kwf-seed/manifest.json';
 const DEFAULT_SEED_STORE_DIR = '/run/kwf-seed/store';
+const TTSC_PLUGIN_CACHE_ENV = 'KWF_TTSC_PLUGIN_CACHE_DIR';
+const TTSC_PLUGIN_KEY_RE = /^[0-9a-f]{64}$/;
+// The lockfile-wide fallback key shared with the trusted main pre-warmer.
+// Format: sha256 of "platform\0arch\0nodeVersion\0" followed by each path +
+// "\0" + file bytes + "\0", in the order below.
+const TTSC_KEY_FILES = Object.freeze([
+  'pnpm-lock.yaml',
+  'scripts/ttsc-plugin-key.mjs',
+  'scripts/build-key-inputs.mjs',
+  '.github/actions/ttsc-plugin-cache/action.yml',
+]);
 const ROOT_PROJECT = 'kilocode-monorepo';
 const WEB_INSTALL_FILTERS = Object.freeze(['web...', ROOT_PROJECT]);
 const MOBILE_INSTALL_FILTERS = Object.freeze(['kilo-app...', ROOT_PROJECT]);
@@ -133,6 +151,190 @@ function seedStatus(options = {}) {
     return { available: true, storeDir };
   } catch {
     return { available: false };
+  }
+}
+
+function safeLstat(path) {
+  try {
+    return lstatSync(path);
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function ttscPluginCacheDir() {
+  const configured = process.env[TTSC_PLUGIN_CACHE_ENV];
+  if (typeof configured !== 'string' || configured === '' || !isAbsolute(configured)) return null;
+  try {
+    const stats = lstatSync(configured);
+    if (stats.isSymbolicLink() || !stats.isDirectory()) return null;
+    return realpathSync(configured);
+  } catch {
+    return null;
+  }
+}
+
+function ttscCacheWarning(message) {
+  process.stderr.write(`kwf-task: ttsc plugin cache: ${message}\n`);
+}
+
+export function computeTtscPluginKey(workDir) {
+  const hash = createHash('sha256');
+  hash.update(`${process.platform}\0${process.arch}\0${process.version}\0`);
+  for (const relativePath of TTSC_KEY_FILES) {
+    const filePath = resolve(workDir, relativePath);
+    const stats = safeLstat(filePath);
+    if (stats === null || stats.isSymbolicLink() || !stats.isFile()) {
+      throw new Error(`${relativePath} must be a regular file in ${workDir}`);
+    }
+    hash.update(relativePath).update('\0').update(readFileSync(filePath)).update('\0');
+  }
+  return hash.digest('hex');
+}
+
+function closureTtscPluginKey(workDir) {
+  const script = resolve(workDir, 'scripts', 'ttsc-plugin-key.mjs');
+  const jsYaml = resolve(workDir, 'node_modules', 'js-yaml', 'package.json');
+  const scriptStats = safeLstat(script);
+  if (
+    safeLstat(jsYaml) === null ||
+    scriptStats === null ||
+    !scriptStats.isFile() ||
+    scriptStats.isSymbolicLink()
+  ) {
+    return null;
+  }
+  try {
+    const stdout = execFileSync(process.execPath, [script], {
+      cwd: workDir,
+      encoding: 'utf8',
+      maxBuffer: 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 30000,
+    });
+    const match = /key=([0-9a-f]{64})/.exec(stdout);
+    if (match && TTSC_PLUGIN_KEY_RE.test(match[1])) return match[1];
+  } catch {
+    // The lockfile fallback key below still covers this workspace.
+  }
+  return null;
+}
+
+export function computeTtscPluginKeys(workDir) {
+  const keys = [];
+  const closureKey = closureTtscPluginKey(workDir);
+  if (closureKey !== null) keys.push(closureKey);
+  const fallbackKey = computeTtscPluginKey(workDir);
+  if (!keys.includes(fallbackKey)) keys.push(fallbackKey);
+  return keys;
+}
+
+function ensureSafeDirectory(root, parts) {
+  let current = root;
+  for (const part of parts) {
+    current = resolve(current, part);
+    const stats = safeLstat(current);
+    if (stats === null) {
+      mkdirSync(current);
+      continue;
+    }
+    if (stats.isSymbolicLink() || !stats.isDirectory()) {
+      throw new Error(`refusing symlink or non-directory at ${current}`);
+    }
+  }
+  return current;
+}
+
+function copyTreeSafely(source, destination) {
+  const sourceStats = lstatSync(source);
+  if (sourceStats.isSymbolicLink() || !sourceStats.isDirectory()) {
+    throw new Error(`refusing to copy non-directory ${source}`);
+  }
+  const destinationStats = safeLstat(destination);
+  if (destinationStats === null) {
+    mkdirSync(destination);
+  } else if (destinationStats.isSymbolicLink() || !destinationStats.isDirectory()) {
+    throw new Error(`refusing to copy into symlink or non-directory ${destination}`);
+  }
+  for (const entry of readdirSync(source)) {
+    const sourcePath = resolve(source, entry);
+    const destinationPath = resolve(destination, entry);
+    const stats = lstatSync(sourcePath);
+    if (stats.isSymbolicLink()) {
+      throw new Error(`refusing symlink ${entry}`);
+    }
+    if (stats.isDirectory()) {
+      copyTreeSafely(sourcePath, destinationPath);
+      continue;
+    }
+    if (!stats.isFile()) {
+      throw new Error(`refusing unsupported entry ${entry}`);
+    }
+    const existing = safeLstat(destinationPath);
+    if (existing !== null && (existing.isSymbolicLink() || !existing.isFile())) {
+      throw new Error(`refusing to overwrite non-file ${destinationPath}`);
+    }
+    copyFileSync(sourcePath, destinationPath);
+    chmodSync(destinationPath, stats.mode & 0o777);
+  }
+}
+
+function ttscEntryReady(entryDir) {
+  const entryStats = safeLstat(entryDir);
+  if (entryStats === null) return false;
+  if (entryStats.isSymbolicLink() || !entryStats.isDirectory()) {
+    throw new Error('cache entry is not a real directory');
+  }
+  const readyStats = safeLstat(resolve(entryDir, '.ready'));
+  if (readyStats === null) return false;
+  if (readyStats.isSymbolicLink() || !readyStats.isFile()) {
+    throw new Error('cache ready marker is not a real file');
+  }
+  return true;
+}
+
+function restoreTtscPlugins(workDir, cacheDir, keys) {
+  let cachedPlugins = null;
+  let matchedKey = null;
+  for (const key of keys) {
+    if (typeof key !== 'string' || !TTSC_PLUGIN_KEY_RE.test(key)) continue;
+    const entryDir = resolve(cacheDir, key);
+    if (!ttscEntryReady(entryDir)) continue;
+    const candidate = resolve(entryDir, 'plugins');
+    const stats = safeLstat(candidate);
+    if (stats === null) continue;
+    if (stats.isSymbolicLink() || !stats.isDirectory()) {
+      throw new Error('cached plugins is not a real directory');
+    }
+    cachedPlugins = candidate;
+    matchedKey = key;
+    break;
+  }
+  if (cachedPlugins === null) return null;
+  const ttscDir = ensureSafeDirectory(workDir, ['node_modules', '.cache', 'ttsc']);
+  const targetDir = resolve(ttscDir, 'plugins');
+  const stagingDir = resolve(
+    ttscDir,
+    `.plugins-restore-${process.pid}-${randomBytes(6).toString('hex')}`
+  );
+  try {
+    copyTreeSafely(cachedPlugins, stagingDir);
+    const targetStats = safeLstat(targetDir);
+    if (targetStats !== null) {
+      if (targetStats.isSymbolicLink() || !targetStats.isDirectory()) {
+        throw new Error('plugins target is not a real directory');
+      }
+      rmSync(targetDir, { recursive: true, force: true });
+    }
+    renameSync(stagingDir, targetDir);
+    return matchedKey;
+  } finally {
+    try {
+      rmSync(stagingDir, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup of a failed restore staging directory.
+    }
   }
 }
 
@@ -375,7 +577,7 @@ function requireMembers(value) {
   return value.map((raw, index) => {
     const member = requireObject(raw, `members[${index}]`);
     for (const key of Object.keys(member)) {
-      if (!['name', 'dir', 'suite'].includes(key)) {
+      if (!['name', 'dir', 'suite', 'heartbeatResponsible'].includes(key)) {
         fail(`members[${index}] has unexpected field ${key}`);
       }
     }
@@ -387,6 +589,12 @@ function requireMembers(value) {
       const suite = requireString(member.suite, `members[${index}].suite`);
       if (!/^[a-z0-9-]+$/.test(suite)) fail(`members[${index}].suite is invalid`);
       out.suite = suite;
+    }
+    if (member.heartbeatResponsible !== undefined) {
+      out.heartbeatResponsible = requireBoolean(
+        member.heartbeatResponsible,
+        `members[${index}].heartbeatResponsible`
+      );
     }
     return out;
   });
@@ -568,16 +776,31 @@ function buildCommands(kind, input, options = {}) {
       validateInputFields(input, ['suite']);
       const suite = requireString(input.suite, 'suite');
       if (!DB_SUITES.includes(suite)) fail(`unknown test-scripts-db suite ${suite}`);
-      const migrate = step('pnpm', ['drizzle', 'migrate'], { env: { NODE_ENV: 'development' } });
+      const dbEnv = {
+        NODE_ENV: 'test',
+        POSTGRES_URL: POSTGRES_BASE_URL,
+        POSTGRES_CONNECT_TIMEOUT: '30000',
+        UPSTASH_REDIS_REST_URL: 'http://localhost:8079',
+        UPSTASH_REDIS_REST_TOKEN: 'example_token',
+        JEST_MAX_WORKERS: '2',
+      };
+      const migrate = step('pnpm', ['drizzle', 'migrate'], {
+        env: { ...dbEnv, NODE_ENV: 'development' },
+      });
       if (suite === 'container-usage') {
         return {
-          steps: [migrate, step('pnpm', ['--filter', 'container-usage-meter', 'test:postgres'])],
+          steps: [
+            migrate,
+            step('pnpm', ['--filter', 'container-usage-meter', 'test:postgres'], { env: dbEnv }),
+          ],
         };
       }
       if (suite === 'session-ingest-do') {
         return {
           steps: [
-            step('pnpm', ['--filter', 'cloudflare-session-ingest', 'run', 'test:integration']),
+            step('pnpm', ['--filter', 'cloudflare-session-ingest', 'run', 'test:integration'], {
+              env: dbEnv,
+            }),
           ],
         };
       }
@@ -585,13 +808,18 @@ function buildCommands(kind, input, options = {}) {
         return {
           steps: [
             migrate,
-            step('pnpm', ['--filter', 'cloudflare-session-ingest', 'test:postgres']),
+            step('pnpm', ['--filter', 'cloudflare-session-ingest', 'test:postgres'], {
+              env: dbEnv,
+            }),
           ],
         };
       }
       if (suite === 'worker-utils') {
         return {
-          steps: [migrate, step('pnpm', ['--filter', '@kilocode/worker-utils', 'test:postgres'])],
+          steps: [
+            migrate,
+            step('pnpm', ['--filter', '@kilocode/worker-utils', 'test:postgres'], { env: dbEnv }),
+          ],
         };
       }
       fail(`unknown test-scripts-db suite ${suite}`);
@@ -665,10 +893,22 @@ function buildCommands(kind, input, options = {}) {
       }
       const members = requireMembers(input.members);
       const steps = [];
-      let reason = null;
+      const runnerTemp = options.runnerTemp ?? tmpdir();
       for (const member of members) {
         if (member.name === 'auto-routing-benchmark' && member.suite === 'python') {
-          reason ??= 'auto-routing-benchmark python suite requires a provisioned host Python venv';
+          const venvDir = join(runnerTemp, 'auto-routing-python-venv');
+          steps.push(
+            step('python3', ['-m', 'venv', venvDir]),
+            step(join(venvDir, 'bin', 'pip'), [
+              'install',
+              '--quiet',
+              '-r',
+              'services/auto-routing-benchmark/repo-study/requirements.txt',
+            ]),
+            step('pnpm', ['--filter', 'auto-routing-benchmark', 'run', 'test:python'], {
+              env: { AUTO_ROUTING_PYTHON_VENV: venvDir },
+            })
+          );
           continue;
         }
         if (member.name === 'kilo-extension' && member.suite?.startsWith('shard-')) {
@@ -698,8 +938,25 @@ function buildCommands(kind, input, options = {}) {
           fail(`workspace ${member.name} produced no argv`);
         }
         steps.push(step(argv[0], argv.slice(1)));
+        if (member.name === '@kilocode/github-egress') {
+          steps.push(step('pnpm', ['--filter', '@kilocode/github-egress', 'test:aws-templates']));
+        }
+        if (member.name === 'kilo-mcp') {
+          steps.push(step('pnpm', ['--filter', 'kilo-mcp', 'conformance']));
+        }
+        if (member.name === 'cloudflare-session-ingest' && member.heartbeatResponsible === true) {
+          steps.push(
+            step('pnpm', [
+              '--filter',
+              'cloudflare-session-ingest',
+              'run',
+              'test:integration',
+              'test/integration/user-connection-attachment.test.ts',
+            ])
+          );
+        }
       }
-      return reason ? { steps, reason } : { steps };
+      return { steps };
     }
     case 'mobile-typecheck': {
       validateInputFields(input, ['trpcOnly']);
@@ -729,7 +986,8 @@ function buildCommands(kind, input, options = {}) {
         steps: [
           step('pnpm', ['--filter', '@kilocode/trpc', 'run', 'build']),
           step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build']),
-          step('./node_modules/.bin/oxlint', [
+          step('node', [
+            'scripts/ci/kwf-oxlint-parallel.mjs',
             '--config',
             'apps/mobile/.oxlintrc.json',
             'apps/mobile/src',
@@ -1164,6 +1422,7 @@ export function parseFailureAnnotations(output, cwd = process.cwd(), repoRoot = 
       message: text,
     });
   };
+  let oxlintDiagnostic = null;
   for (const raw of stripAnsi(output).split(/\r?\n/)) {
     const line = raw.trimEnd();
     let match = /^(.+?)\((\d+),(\d+)\):\s*(error|warning)\s+(.+)$/.exec(line);
@@ -1175,6 +1434,37 @@ export function parseFailureAnnotations(output, cwd = process.cwd(), repoRoot = 
     if (match) {
       add(match[1], Number(match[2]), Number(match[3]), match[4] ?? 'error', match[5]);
       continue;
+    }
+    match = /^\s*(×|✗|✖)\s+(.+)$/.exec(line);
+    if (match) {
+      const target = /([A-Za-z0-9_.@()[\]/-]+\.(?:ts|tsx|js|jsx|mjs|cjs)):(\d+):(\d+)/.exec(line);
+      if (target) {
+        add(target[1], Number(target[2]), Number(target[3]), 'error', match[2]);
+        continue;
+      }
+    }
+    match = /^\s*([x×!⚠])\s+(\S.*)$/.exec(line);
+    if (match) {
+      oxlintDiagnostic = {
+        level: match[1] === '!' || match[1] === '⚠' ? 'warning' : 'error',
+        message: match[2],
+      };
+      continue;
+    }
+    if (oxlintDiagnostic) {
+      const location = /^\s*(?:,-|╭─)\[(.+):(\d+):(\d+)\]$/.exec(line);
+      if (location) {
+        add(
+          location[1],
+          Number(location[2]),
+          Number(location[3]),
+          oxlintDiagnostic.level,
+          oxlintDiagnostic.message
+        );
+        oxlintDiagnostic = null;
+        continue;
+      }
+      if (line.trim() === '') oxlintDiagnostic = null;
     }
     if (/^\s+at\s+/.test(line)) {
       const trimmed = line.trim();
@@ -1193,11 +1483,6 @@ export function parseFailureAnnotations(output, cwd = process.cwd(), repoRoot = 
       const path = match[1].split(/\s+/)[0];
       add(path, 1, 1, 'error', 'test suite failed');
       continue;
-    }
-    match = /^\s*(×|✗|✖)\s+(.+)$/.exec(line);
-    if (match) {
-      const target = /([A-Za-z0-9_.@()[\]/-]+\.(?:ts|tsx|js|jsx|mjs|cjs)):(\d+):(\d+)/.exec(line);
-      if (target) add(target[1], Number(target[2]), Number(target[3]), 'error', match[2]);
     }
   }
   return annotations.slice(0, MAX_ANNOTATIONS);
@@ -1308,59 +1593,89 @@ function validateEnvelope(task) {
   return task;
 }
 
+function positivePid(value) {
+  const pid = Number(value);
+  return Number.isInteger(pid) && pid > 0 ? pid : null;
+}
+
 /**
  * Package managers such as pnpm run each script in nested process groups, so
  * signalling the direct child's process group can miss grandchildren. All
- * descendants stay in the session created by the detached child, so enumerate
- * that session and signal every member.
+ * descendants that stay in the session created by the detached child are
+ * enumerated by session, and descendants that leave the session with setsid or
+ * detached spawns are tracked through their parent process IDs while the tree
+ * is still attached. A descendant that double-forks and is reparented to init
+ * before the first signal cannot be tracked without cgroups; it is the known
+ * limitation of this best-effort cleanup.
  */
-function sessionProcessIds(sessionId) {
+function listProcesses() {
+  if (process.platform === 'win32') return [];
   if (process.platform === 'linux') {
-    const pids = [];
+    const processes = [];
     let entries;
     try {
       entries = readdirSync('/proc');
     } catch {
-      return pids;
+      return processes;
     }
     for (const entry of entries) {
       if (!/^\d+$/.test(entry)) continue;
+      const pid = positivePid(entry);
+      if (pid === null) continue;
       try {
-        const stat = readFileSync(`/proc/${entry}/stat`, 'utf8');
+        const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
         const closingParen = stat.lastIndexOf(')');
         if (closingParen === -1) continue;
         const fields = stat.slice(closingParen + 2).split(' ');
         // After comm: state, ppid, pgrp, session.
-        if (Number(fields[3]) === sessionId) pids.push(Number(entry));
+        processes.push({
+          pid,
+          ppid: positivePid(fields[1]) ?? 0,
+          session: Number(fields[3]),
+        });
       } catch {
         // Processes can disappear between readdir and read.
       }
     }
-    return pids;
+    return processes;
   }
-  if (process.platform === 'win32') return [];
   try {
-    // On BSD and macOS `sess` is a kernel session pointer, so look up the
-    // child's own token first and compare tokens as strings.
-    const token = execFileSync('ps', ['-o', 'sess=', '-p', String(sessionId)], {
-      encoding: 'utf8',
-      timeout: 5000,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-    if (!token) return [];
-    const output = execFileSync('ps', ['-eo', 'pid=,sess='], {
+    // On BSD and macOS `sess` is a kernel session pointer, so compare tokens
+    // as strings rather than numeric process IDs.
+    const output = execFileSync('ps', ['-eo', 'pid=,ppid=,sess='], {
       encoding: 'utf8',
       timeout: 5000,
       stdio: ['ignore', 'pipe', 'ignore'],
     });
-    const pids = [];
+    const processes = [];
     for (const line of output.split('\n')) {
-      const [pid, session] = line.trim().split(/\s+/);
-      if (pid && session === token) pids.push(Number(pid));
+      const [rawPid, rawPpid, session] = line.trim().split(/\s+/);
+      const pid = positivePid(rawPid);
+      if (pid === null || !session) continue;
+      processes.push({ pid, ppid: positivePid(rawPpid) ?? 0, session });
     }
-    return pids;
+    return processes;
   } catch {
     return [];
+  }
+}
+
+/**
+ * Resolve the session token while the direct child is still alive; after it is
+ * reaped `ps -p <pid>` can no longer identify its session on BSD/macOS.
+ */
+function resolveSessionToken(pid) {
+  if (process.platform === 'win32') return null;
+  if (process.platform === 'linux') return String(pid);
+  try {
+    const token = execFileSync('ps', ['-o', 'sess=', '-p', String(pid)], {
+      encoding: 'utf8',
+      timeout: 5000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    return token || null;
+  } catch {
+    return null;
   }
 }
 
@@ -1411,6 +1726,37 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
       });
       return;
     }
+    let sessionToken = process.platform === 'win32' ? null : resolveSessionToken(child.pid);
+    const trackedPids = new Set();
+    const collectKillTargets = () => {
+      if (sessionToken === null && child.pid) {
+        sessionToken = resolveSessionToken(child.pid);
+      }
+      const processes = listProcesses();
+      const childrenByParent = new Map();
+      const stack = [];
+      if (child.pid && child.pid > 0) stack.push(child.pid);
+      for (const pid of trackedPids) stack.push(pid);
+      for (const proc of processes) {
+        if (proc.ppid > 0) {
+          const children = childrenByParent.get(proc.ppid);
+          if (children) children.push(proc.pid);
+          else childrenByParent.set(proc.ppid, [proc.pid]);
+        }
+        if (sessionToken !== null && String(proc.session) === sessionToken) {
+          stack.push(proc.pid);
+        }
+      }
+      while (stack.length > 0) {
+        const pid = stack.pop();
+        if (pid === undefined || pid <= 0) continue;
+        trackedPids.add(pid);
+        for (const childPid of childrenByParent.get(pid) ?? []) {
+          if (!trackedPids.has(childPid)) stack.push(childPid);
+        }
+      }
+      return trackedPids;
+    };
     const chunks = [];
     const pausedStreams = new Set();
     let captured = 0;
@@ -1489,7 +1835,11 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
       return `${chunks.join('')}${tail}`;
     };
     const killTree = signal => {
-      if (!child?.pid) return;
+      if (!child?.pid || child.pid <= 0) return;
+      // Snapshot descendants before signalling the process group, so an
+      // intermediate process that exits immediately cannot reparent an escaped
+      // descendant to init before it is discovered.
+      const targets = collectKillTargets();
       if (process.platform !== 'win32') {
         let groupSignaled = false;
         try {
@@ -1498,8 +1848,8 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
         } catch {
           // Fall back to signalling session members and the direct child below.
         }
-        for (const pid of sessionProcessIds(child.pid)) {
-          if (pid === process.pid) continue;
+        for (const pid of targets) {
+          if (pid === process.pid || pid <= 0) continue;
           try {
             process.kill(pid, signal);
           } catch {
@@ -1648,7 +1998,7 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
   });
 }
 
-function canExecuteFilesIn(directory) {
+export function canExecuteFilesIn(directory, runProbe = execFileSync) {
   // Windows does not use POSIX execute bits and cannot run a shebang script
   // directly, so a probe would always fail without saying anything useful.
   if (process.platform === 'win32') return true;
@@ -1657,7 +2007,7 @@ function canExecuteFilesIn(directory) {
     probeDir = mkdtempSync(resolve(directory, 'ci-task-exec-probe-'));
     const probe = resolve(probeDir, 'probe');
     writeFileSync(probe, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
-    execFileSync(probe, { stdio: 'ignore', timeout: 5000 });
+    runProbe(probe, { stdio: 'ignore', timeout: 5000 });
     return true;
   } catch {
     return false;
@@ -1672,28 +2022,48 @@ function canExecuteFilesIn(directory) {
   }
 }
 
+function removeTempBaseIfEmpty(base) {
+  try {
+    rmdirSync(base);
+  } catch {
+    // The base may be blocked by a file or still in use by another task.
+  }
+}
+
 /**
- * A temp directory whose files can be executed by child processes, or null
- * when the inherited temp directory already can.
+ * A per-invocation temp directory whose files can be executed by child
+ * processes, or null when the inherited temp directory already can.
  */
 function taskTempRoot(workDir) {
   if (process.platform === 'win32') return null;
-  const inherited = tmpdir();
-  if (canExecuteFilesIn(inherited)) return null;
+  if (canExecuteFilesIn(tmpdir())) return null;
   // Keep the fallback outside node_modules so a package-manager purge cannot
   // delete the active temp directory. Prefer a sibling of the workspace so
   // repository tooling does not see it as workspace content.
-  const candidates = [
+  const baseCandidates = [
     resolve(dirname(workDir), `.ci-task-tmp-${basename(workDir)}`),
     resolve(workDir, '.ci-task-tmp'),
   ];
-  for (const fallback of candidates) {
+  for (const base of baseCandidates) {
     try {
-      mkdirSync(fallback, { recursive: true });
+      mkdirSync(base, { recursive: true });
     } catch {
       continue;
     }
-    if (canExecuteFilesIn(fallback)) return fallback;
+    let root;
+    try {
+      root = mkdtempSync(resolve(base, 'run-'));
+    } catch {
+      removeTempBaseIfEmpty(base);
+      continue;
+    }
+    if (canExecuteFilesIn(root)) return { root, base };
+    try {
+      rmSync(root, { recursive: true, force: true });
+    } catch {
+      // Cleanup of an unusable fallback is best effort.
+    }
+    removeTempBaseIfEmpty(base);
   }
   return null;
 }
@@ -1715,6 +2085,21 @@ export async function executeTask(
   const resolveTask = () =>
     resolveTaskCommand(task, tempRoot === null ? { cwd } : { cwd, runnerTemp: tempRoot });
   let tempRoot = null;
+  let tempBase = null;
+  const cleanupTempRoot = () => {
+    if (tempRoot !== null) {
+      try {
+        rmSync(tempRoot, { recursive: true, force: true });
+      } catch {
+        // Cleanup of the task temp directory is best effort.
+      }
+      tempRoot = null;
+    }
+    if (tempBase !== null) {
+      removeTempBaseIfEmpty(tempBase);
+      tempBase = null;
+    }
+  };
   let resolved;
   try {
     resolved = resolveTaskCommand(task, { cwd });
@@ -1742,132 +2127,165 @@ export async function executeTask(
       outputTail: '',
     });
   }
-  tempRoot = taskTempRoot(workDir);
-  if (tempRoot !== null) {
-    try {
-      resolved = resolveTask();
-    } catch (error) {
-      return boundResult({
-        version: 1,
-        taskKey: task.taskKey,
-        status: 'error',
-        exitCode: 1,
-        durationMs: Date.now() - started,
-        summary: error instanceof Error ? error.message : String(error),
-        annotations: [],
-        outputTail: '',
-      });
-    }
+  const tempFallback = taskTempRoot(workDir);
+  if (tempFallback !== null) {
+    tempRoot = tempFallback.root;
+    tempBase = tempFallback.base;
   }
-  let combined = '';
-  let failureOutput = '';
-  let failureCwd = cwd;
-  let status = 'success';
-  let exitCode = 0;
-  let errorMessage = null;
-  const binDir = resolve(workDir, 'node_modules', '.bin');
-  const inheritedPath = process.env.PATH ?? '';
-  const baseEnv = {
-    PATH: inheritedPath ? `${binDir}:${inheritedPath}` : binDir,
-    CI: 'true',
-    COREPACK_ENABLE_STRICT: process.env.COREPACK_ENABLE_STRICT ?? '0',
-    ...(tempRoot === null ? {} : { TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot }),
-  };
-  for (const current of resolved.steps) {
-    if (externalTerminationSignal !== null) {
-      status = 'error';
-      exitCode = 1;
-      errorMessage = `terminated by ${externalTerminationSignal}`;
-      break;
+  try {
+    if (tempRoot !== null) {
+      try {
+        resolved = resolveTask();
+      } catch (error) {
+        return boundResult({
+          version: 1,
+          taskKey: task.taskKey,
+          status: 'error',
+          exitCode: 1,
+          durationMs: Date.now() - started,
+          summary: error instanceof Error ? error.message : String(error),
+          annotations: [],
+          outputTail: '',
+        });
+      }
     }
-    const stepCwd = current.cwd ? resolve(cwd, current.cwd) : cwd;
-    const remaining = deadline === null ? undefined : deadline - Date.now();
-    if (remaining !== undefined && remaining <= 0) {
-      status = 'timed_out';
-      exitCode = 124;
-      failureCwd = stepCwd;
-      failureOutput = '';
-      break;
-    }
-    const stepEnv = { ...baseEnv, ...(current.env ?? {}) };
-    let outcome = await runStep(current.command, current.args, {
-      cwd: stepCwd,
-      env: stepEnv,
-      streamOut: stream ? streamOut : null,
-      streamErr: stream ? streamErr : null,
-      timeoutMs: remaining,
-      timeoutGraceMs,
-    });
-    combined += outcome.output;
-    if (Buffer.byteLength(combined, 'utf8') > MAX_CAPTURE_BYTES) {
-      combined = truncateUtf8Tail(combined, MAX_CAPTURE_BYTES);
-    }
-    if (
-      current.fallback &&
-      externalTerminationSignal === null &&
-      outcome.signal === null &&
-      !outcome.timedOut &&
-      !outcome.error &&
-      outcome.code !== 0
-    ) {
-      const fallbackRemaining = deadline === null ? undefined : deadline - Date.now();
-      if (fallbackRemaining !== undefined && fallbackRemaining <= 0) {
+    let combined = '';
+    let failureOutput = '';
+    let failureCwd = cwd;
+    let status = 'success';
+    let exitCode = 0;
+    let errorMessage = null;
+    const binDir = resolve(workDir, 'node_modules', '.bin');
+    const inheritedPath = process.env.PATH ?? '';
+    const baseEnv = {
+      PATH: inheritedPath ? `${binDir}:${inheritedPath}` : binDir,
+      CI: 'true',
+      COREPACK_ENABLE_STRICT: process.env.COREPACK_ENABLE_STRICT ?? '0',
+      ...(tempRoot === null
+        ? {}
+        : { TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot, RUNNER_TEMP: tempRoot }),
+    };
+    const pluginCacheDir = ttscPluginCacheDir();
+    let pluginCacheAttempted = false;
+    for (const current of resolved.steps) {
+      if (externalTerminationSignal !== null) {
+        status = 'error';
+        exitCode = 1;
+        errorMessage = `terminated by ${externalTerminationSignal}`;
+        break;
+      }
+      const stepCwd = current.cwd ? resolve(cwd, current.cwd) : cwd;
+      const remaining = deadline === null ? undefined : deadline - Date.now();
+      if (remaining !== undefined && remaining <= 0) {
         status = 'timed_out';
         exitCode = 124;
         failureCwd = stepCwd;
         failureOutput = '';
         break;
       }
-      outcome = await runStep(current.fallback.command, current.fallback.args, {
+      const stepEnv = { ...baseEnv, ...(current.env ?? {}) };
+      let outcome = await runStep(current.command, current.args, {
         cwd: stepCwd,
         env: stepEnv,
         streamOut: stream ? streamOut : null,
         streamErr: stream ? streamErr : null,
-        timeoutMs: fallbackRemaining,
+        timeoutMs: remaining,
         timeoutGraceMs,
       });
       combined += outcome.output;
       if (Buffer.byteLength(combined, 'utf8') > MAX_CAPTURE_BYTES) {
         combined = truncateUtf8Tail(combined, MAX_CAPTURE_BYTES);
       }
-    }
-    if (externalTerminationSignal !== null) {
-      status = 'error';
-      exitCode = 1;
-      errorMessage = `terminated by ${externalTerminationSignal}`;
-      failureOutput = outcome.output;
-      failureCwd = stepCwd;
-      break;
-    }
-    if (outcome.timedOut || outcome.error || outcome.code !== 0) {
-      failureOutput = outcome.output;
-      failureCwd = stepCwd;
-      if (outcome.timedOut) {
-        status = 'timed_out';
-        exitCode = 124;
-      } else if (outcome.error) {
-        status = 'error';
-        exitCode = outcome.code ?? 1;
-        errorMessage = outcome.error;
-      } else {
-        status = 'failure';
-        exitCode = outcome.code ?? 1;
+      if (
+        current.fallback &&
+        externalTerminationSignal === null &&
+        outcome.signal === null &&
+        !outcome.timedOut &&
+        !outcome.error &&
+        outcome.code !== 0
+      ) {
+        const fallbackRemaining = deadline === null ? undefined : deadline - Date.now();
+        if (fallbackRemaining !== undefined && fallbackRemaining <= 0) {
+          status = 'timed_out';
+          exitCode = 124;
+          failureCwd = stepCwd;
+          failureOutput = '';
+          break;
+        }
+        outcome = await runStep(current.fallback.command, current.fallback.args, {
+          cwd: stepCwd,
+          env: stepEnv,
+          streamOut: stream ? streamOut : null,
+          streamErr: stream ? streamErr : null,
+          timeoutMs: fallbackRemaining,
+          timeoutGraceMs,
+        });
+        combined += outcome.output;
+        if (Buffer.byteLength(combined, 'utf8') > MAX_CAPTURE_BYTES) {
+          combined = truncateUtf8Tail(combined, MAX_CAPTURE_BYTES);
+        }
       }
-      break;
+      if (externalTerminationSignal !== null) {
+        status = 'error';
+        exitCode = 1;
+        errorMessage = `terminated by ${externalTerminationSignal}`;
+        failureOutput = outcome.output;
+        failureCwd = stepCwd;
+        break;
+      }
+      if (outcome.timedOut || outcome.error || outcome.code !== 0) {
+        failureOutput = outcome.output;
+        failureCwd = stepCwd;
+        if (outcome.timedOut) {
+          status = 'timed_out';
+          exitCode = 124;
+        } else if (outcome.error) {
+          status = 'error';
+          exitCode = outcome.code ?? 1;
+          errorMessage = outcome.error;
+        } else {
+          status = 'failure';
+          exitCode = outcome.code ?? 1;
+        }
+        break;
+      }
+      if (
+        pluginCacheDir !== null &&
+        !pluginCacheAttempted &&
+        current.command === 'pnpm' &&
+        current.args[0] === 'install'
+      ) {
+        pluginCacheAttempted = true;
+        try {
+          const keys = computeTtscPluginKeys(workDir);
+          const restoredKey = restoreTtscPlugins(workDir, pluginCacheDir, keys);
+          if (restoredKey !== null) {
+            ttscCacheWarning(`hit key=${restoredKey.slice(0, 12)}`);
+          } else {
+            ttscCacheWarning(`miss keys=${keys.map(key => key.slice(0, 12)).join(',')}`);
+          }
+        } catch (error) {
+          ttscCacheWarning(
+            `restore skipped: ${error instanceof Error ? error.message : String(error)}`
+          );
+        }
+      }
     }
+    const annotations =
+      status === 'success' ? [] : parseFailureAnnotations(failureOutput, failureCwd, cwd);
+    return boundResult({
+      version: 1,
+      taskKey: resolved.taskKey,
+      status,
+      exitCode: status === 'success' ? 0 : exitCode,
+      durationMs: Date.now() - started,
+      summary: summarize(status, exitCode, annotations, null, errorMessage, task.timeoutSeconds),
+      annotations,
+      outputTail: truncateUtf8Tail(combined, 8192),
+    });
+  } finally {
+    cleanupTempRoot();
   }
-  const annotations =
-    status === 'success' ? [] : parseFailureAnnotations(failureOutput, failureCwd, cwd);
-  return boundResult({
-    version: 1,
-    taskKey: resolved.taskKey,
-    status,
-    exitCode: status === 'success' ? 0 : exitCode,
-    durationMs: Date.now() - started,
-    summary: summarize(status, exitCode, annotations, null, errorMessage, task.timeoutSeconds),
-    annotations,
-    outputTail: truncateUtf8Tail(combined, 8192),
-  });
 }
 
 function parseArgs(argv) {

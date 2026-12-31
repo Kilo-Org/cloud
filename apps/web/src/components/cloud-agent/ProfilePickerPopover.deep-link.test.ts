@@ -72,6 +72,22 @@ const { ProfilePickerPopover } = require('./ProfilePickerPopover') as {
   ProfilePickerPopover: typeof ProfilePickerPopoverComponent;
 };
 
+async function flushLazy(): Promise<void> {
+  for (let tick = 0; tick < 4; tick += 1) {
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+  }
+}
+
+function findButton(text: string): HTMLButtonElement {
+  const button = Array.from(domDocument.querySelectorAll('button')).find(candidate =>
+    candidate.textContent?.includes(text)
+  );
+  if (!button) throw new Error(`Missing ${text} button`);
+  return button;
+}
+
 describe('ProfilePickerPopover settings deep link', () => {
   let root: Root;
 
@@ -105,8 +121,19 @@ describe('ProfilePickerPopover settings deep link', () => {
     act(() => root.unmount());
   });
 
-  it('forwards the signed-in user id to the profiles dialog', () => {
+  it('does not mount the profiles dialog until profile management opens', async () => {
+    expect(mockProfilesListDialogProps).toHaveLength(0);
+
+    act(() => findButton('Manage profiles...').click());
+    await flushLazy();
+
+    expect(mockProfilesListDialogProps.at(-1)).toMatchObject({ open: true });
+  });
+
+  it('forwards the signed-in user id to the profiles dialog', async () => {
     renderPicker('org-1', 'user-1');
+    act(() => findButton('Manage profiles...').click());
+    await flushLazy();
 
     expect(mockProfilesListDialogProps.at(-1)).toMatchObject({
       currentUserId: 'user-1',
@@ -114,17 +141,24 @@ describe('ProfilePickerPopover settings deep link', () => {
   });
 
   it('writes the profiles section when Manage profiles is opened', () => {
-    const manage = Array.from(domDocument.querySelectorAll('button')).find(button =>
-      button.textContent?.includes('Manage profiles...')
-    );
-    if (!manage) throw new Error('Missing Manage profiles button');
-
-    act(() => manage.click());
+    act(() => findButton('Manage profiles...').click());
 
     expect(mockSetSection).toHaveBeenCalledWith('profiles');
   });
 
-  it('opens Personal profiles to edit a personal profile in an organization workspace', () => {
+  it('opens a new personal profile when New profile is chosen', async () => {
+    act(() => findButton('New profile').click());
+    await flushLazy();
+
+    expect(mockSetSection).toHaveBeenCalledWith('profiles');
+    expect(mockProfilesListDialogProps.at(-1)).toMatchObject({
+      open: true,
+      initialSection: 'profiles',
+      openToNewProfile: true,
+    });
+  });
+
+  it('opens Personal profiles to edit a personal profile in an organization workspace', async () => {
     mockTopProfile.mockReturnValue({
       id: 'personal-profile',
       name: 'My Profile',
@@ -146,6 +180,7 @@ describe('ProfilePickerPopover settings deep link', () => {
     if (!edit) throw new Error('Missing Edit profile button');
 
     act(() => edit.click());
+    await flushLazy();
 
     expect(mockSetSection).toHaveBeenCalledWith('personal-profiles');
     expect(mockProfilesListDialogProps.at(-1)).toMatchObject({
@@ -155,8 +190,10 @@ describe('ProfilePickerPopover settings deep link', () => {
     });
   });
 
-  it('clears the settings query when the profile dialog closes', () => {
-    const dialog = mockProfilesListDialogProps[0];
+  it('clears the settings query when the profile dialog closes', async () => {
+    act(() => findButton('Manage profiles...').click());
+    await flushLazy();
+    const dialog = mockProfilesListDialogProps.at(-1);
     if (!dialog) throw new Error('Missing ProfilesListDialog');
 
     act(() => dialog.onOpenChange(false));

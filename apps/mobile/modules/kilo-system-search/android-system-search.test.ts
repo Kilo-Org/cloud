@@ -320,8 +320,11 @@ describe('indexed fingerprint ledger', () => {
     expect(body).toContain('identifier.substring(qualifiedSeparator + 1)');
     expect(body).toContain('identifier.startsWith(APP_SCHEME_PREFIX)');
     expect(body).toContain('candidates += "$APP_GROUP_PREFIX$path"');
-    expect(MODULE_SOURCE).toContain('/(app)/(tabs)/(3_profile)/security-agent/');
-    expect(body).toContain('MOVED_HREF_PREFIXES');
+    expect(MODULE_SOURCE).toContain('SystemSearchContract.MOVED_HREF_PREFIXES');
+    expect(body).toContain('SystemSearchContract.MOVED_HREF_PREFIXES');
+    expect(MODULE_SOURCE).not.toContain('/(app)/(tabs)/(3_profile)/security-agent/');
+    expect(MODULE_SOURCE).not.toContain('ERR_SYSTEM_SEARCH_TIMEOUT');
+    expect(MODULE_SOURCE).not.toContain('ERR_SYSTEM_SEARCH_UNRESOLVED');
 
     // Deterministic model of the same constant-size candidate derivation and
     // existing match/return precedence.

@@ -17,6 +17,10 @@ import {
   chainAccountSave,
   coalesceAccountSave,
 } from '@/lib/hooks/account-save-chain';
+import {
+  clearLastSelectedPreference,
+  saveLastSelectedPreference,
+} from '@/lib/hooks/model-preference-sync';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { knownServerErrorMessage } from '@/lib/server-error-copy';
 import { trpcClient, useTRPC } from '@/lib/trpc';
@@ -30,16 +34,13 @@ const onError = (error: unknown) => {
 // Favorites are stored per user (not per organization), so one chain key
 // covers every picker instance.
 const FAVORITES_CHAIN_KEY = 'model-preferences-favorites';
-// Last-selected is per user too, so rapid picks in two org scopes still land in
-// the order the user made them.
-const LAST_SELECTED_CHAIN_KEY = 'model-preferences-last-selected';
 // Favorites span every cached scope, so one generation key covers the whole
 // burst and stays independent of any single scope's last-selected stamp.
 const FAVORITES_GENERATION_KEY = 'model-preferences-favorites-generation';
 
 type LastSelectedSelection = { model: string; variant?: string };
 /** The cache write this save owns, so an older save's refetch cannot replace it. */
-type LastSelectedContext = { generation: number; hash: string };
+type LastSelectedContext = { hash: string };
 
 function sameFavorites(left: string[], right: string[]): boolean {
   return left === right || (left.length === right.length && left.every((id, i) => id === right[i]));
@@ -103,14 +104,16 @@ export function useModelPreferences(
     // mutation owns a generation, and its fenced onSuccess/onError below
     // replace that reconcile.
     onSettled: undefined,
-    mutationFn: (selection: LastSelectedSelection) =>
-      chainAccountSave(LAST_SELECTED_CHAIN_KEY, () =>
-        trpcClient.modelPreferences.setLastSelected.mutate(selection)
-      ),
+    mutationFn: (selection: LastSelectedSelection) => {
+      const hash = hashKey(trpc.modelPreferences.get.queryKey(input));
+      return saveLastSelectedPreference(selection, hash);
+    },
     onMutate: async (selection: LastSelectedSelection): Promise<LastSelectedContext> => {
       const queryKey = trpc.modelPreferences.get.queryKey(input);
       const hash = hashKey(queryKey);
-      const generation = nextMutationGeneration(hash);
+      // Fence an older in-flight agent write's publication against this
+      // optimistic pick before the queued save takes the chain slot.
+      nextMutationGeneration(hash);
       await queryClient.cancelQueries({ queryKey });
       // Publish even before the first read settles. A scope with no entry has
       // shown no favorites yet, so seeding the list empty invents nothing the
@@ -120,10 +123,10 @@ export function useModelPreferences(
         favorites: previous?.favorites ?? [],
         lastSelected: selection,
       }));
-      return { generation, hash };
+      return { hash };
     },
-    onSuccess: async (_data, _selection, context) => {
-      if (!isLatestMutationGeneration(context.hash, context.generation)) {
+    onSuccess: async (data, _selection, context) => {
+      if (!isLatestMutationGeneration(context.hash, data.generation)) {
         return;
       }
       await invalidate();
@@ -139,12 +142,17 @@ export function useModelPreferences(
     },
   });
 
-  const clearLastSelected = useMutation(
-    trpc.modelPreferences.clearLastSelected.mutationOptions({
-      onSuccess: invalidate,
-      onError,
-    })
-  );
+  const clearLastSelected = useMutation({
+    ...trpc.modelPreferences.clearLastSelected.mutationOptions(),
+    mutationFn: () =>
+      clearLastSelectedPreference(hashKey(trpc.modelPreferences.get.queryKey(input))),
+    onSuccess: invalidate,
+    onError: error => {
+      if (!(error instanceof AccountChangedError)) {
+        onError(error);
+      }
+    },
+  });
 
   // Rapid favorite taps replace the whole favorites list. When the unfiltered
   // personal scope is seeded, coalesce the queued writes into the latest list

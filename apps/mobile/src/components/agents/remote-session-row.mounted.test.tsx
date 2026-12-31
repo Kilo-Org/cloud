@@ -86,9 +86,14 @@ vi.mock('@/components/agents/remote-session-exit-alert', () => ({
 vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { error: vi.fn(), success: vi.fn() },
 }));
+const reconcileSessionAttention = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/session-attention', () => ({
+  attentionRaiseId: (
+    statusUpdatedAt: string | null | undefined,
+    status: string | null | undefined
+  ) => statusUpdatedAt ?? status ?? null,
   isAttentionAcked: () => false,
-  reconcileSessionAttention: vi.fn(),
+  reconcileSessionAttention,
   shouldShowNeedsInput: () => false,
   useSessionAttentionHydration: () => 'ready',
   useSessionAttentionRevision: () => 0,
@@ -170,6 +175,7 @@ beforeEach(() => {
   vi.mocked(Haptics.impactAsync).mockClear();
   vi.mocked(prefetchSessionTranscript).mockClear();
   vi.mocked(requestA11yFocus).mockClear();
+  reconcileSessionAttention.mockClear();
   closeSessionPreviewStore();
   releaseSessionPreviewStore();
   client = createKiloAppQueryClient();
@@ -197,6 +203,19 @@ afterEach(async () => {
   setSignOutActive(false);
   closeSessionPreviewStore();
   releaseSessionPreviewStore();
+});
+
+describe('attention reconciliation', () => {
+  it('reconciles with the row status time so a same-status re-raise is tracked', async () => {
+    const statusUpdatedAt = '2026-09-18T21:00:00.000Z';
+    await render({ ...session, status: 'permission', statusUpdatedAt });
+
+    expect(reconcileSessionAttention).toHaveBeenCalledWith(
+      session.id,
+      'permission',
+      statusUpdatedAt
+    );
+  });
 });
 
 describe('row title', () => {

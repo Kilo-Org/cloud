@@ -7,6 +7,10 @@ import type * as React from 'react';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import {
+  isLatestMutationGeneration,
+  nextMutationGeneration,
+} from '@/lib/hooks/mutation-generations';
 import { i18n } from '@/i18n';
 
 import { AccountChangedError } from './account-save-chain';
@@ -148,7 +152,7 @@ vi.mock('@/lib/trpc', () => ({
       addFavorite: { mutate: addFavoriteMutateMock },
       removeFavorite: { mutate: removeFavoriteMutateMock },
       setFavorites: { mutate: setFavoritesMutateMock },
-      setLastSelected: { mutate: vi.fn() },
+      setLastSelected: { mutate: vi.fn(async () => ({ success: true })) },
     },
   },
 }));
@@ -584,18 +588,57 @@ describe('useModelPreferences (generation guard)', () => {
 
   it('serializes last-selected saves and refetches only for the newest pick', async () => {
     const setLastSelected = useSetup()[0];
-    await setLastSelected?.mutationFn?.({ model: 'm1', variant: 'high' });
+    const older = await setLastSelected?.onMutate?.({ model: 'first' });
+    const olderResult = await setLastSelected?.mutationFn?.({ model: 'first' });
     expect(chainSaveMock).toHaveBeenCalledWith(
       'model-preferences-last-selected',
       expect.any(Function)
     );
-    const older = await setLastSelected?.onMutate?.({ model: 'first' });
     const newer = await setLastSelected?.onMutate?.({ model: 'chosen', variant: 'high' });
+    const newerResult = await setLastSelected?.mutationFn?.({
+      model: 'chosen',
+      variant: 'high',
+    });
     invalidateQueriesMock.mockClear();
-    await setLastSelected?.onSuccess?.(undefined, { model: 'first' }, older);
+    await setLastSelected?.onSuccess?.(olderResult, { model: 'first' }, older);
     expect(invalidateQueriesMock).not.toHaveBeenCalled();
-    await setLastSelected?.onSuccess?.(undefined, { model: 'chosen', variant: 'high' }, newer);
+    await setLastSelected?.onSuccess?.(newerResult, { model: 'chosen', variant: 'high' }, newer);
     expect(invalidateQueriesMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('stamps the last-selected generation on the optimistic pick and again when the save takes the queue slot', async () => {
+    const setLastSelected = useSetup()[0];
+    const hash = JSON.stringify(['modelPreferences', 'get', undefined]);
+    const beforeOptimistic = nextMutationGeneration(hash);
+    const context = (await setLastSelected?.onMutate?.({ model: 'chosen' })) as {
+      hash: string;
+    };
+    expect(context.hash).toBe(hash);
+    const afterOptimistic = nextMutationGeneration(hash);
+    expect(afterOptimistic).toBe(beforeOptimistic + 2);
+
+    const queue: (() => Promise<unknown>)[] = [];
+    chainSaveMock.mockImplementationOnce(
+      (_key: string, op: () => Promise<unknown>) =>
+        new Promise((resolve, reject) => {
+          queue.push(async () => {
+            try {
+              resolve(await op());
+            } catch (error) {
+              reject(error instanceof Error ? error : new Error(String(error)));
+            }
+          });
+        })
+    );
+    const pending = setLastSelected?.mutationFn?.({ model: 'chosen' });
+    expect(queue).toHaveLength(1);
+    // Another writer stamps the key while this save is queued; stamping at
+    // execution keeps this serialized write newer than the queued-ahead stamp.
+    const stampBeforeSlot = nextMutationGeneration(context.hash);
+    await queue[0]?.();
+    const result = (await pending) as { generation: number };
+    expect(result.generation).toBe(stampBeforeSlot + 1);
+    expect(isLatestMutationGeneration(context.hash, result.generation)).toBe(true);
   });
 
   it('keeps the explicit pick cached when its save fails', async () => {
@@ -608,5 +651,29 @@ describe('useModelPreferences (generation guard)', () => {
     expect(announcingToast.error).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
     expect(toastErrorMock).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
     expect(invalidateQueriesMock).not.toHaveBeenCalled();
+  });
+
+  it('does not show a failure toast when a queued clear is abandoned by an account change', () => {
+    const clearLastSelected = useSetup()[1];
+    expect(clearLastSelected?.onError).toBeTypeOf('function');
+    toastErrorMock.mockClear();
+    announceErrorMock.mockClear();
+
+    clearLastSelected?.onError?.(new AccountChangedError(), undefined, undefined);
+
+    expect(announcingToast.error).not.toHaveBeenCalled();
+    expect(toastErrorMock).not.toHaveBeenCalled();
+  });
+
+  it('shows a failure toast when a clear fails for another reason', () => {
+    const clearLastSelected = useSetup()[1];
+    expect(clearLastSelected?.onError).toBeTypeOf('function');
+    toastErrorMock.mockClear();
+    announceErrorMock.mockClear();
+
+    clearLastSelected?.onError?.(new Error('boom'), undefined, undefined);
+
+    expect(announcingToast.error).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
+    expect(toastErrorMock).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
   });
 });

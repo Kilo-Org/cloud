@@ -31,14 +31,41 @@ export function deleteErrorMessage(error: unknown): DeleteErrorKind {
   return code === 'PRECONDITION_FAILED' ? 'blocked' : 'failed';
 }
 
-export type OverviewSectionKey =
-  | 'variables'
-  | 'commands'
-  | 'slashCommands'
-  | 'mcp'
-  | 'skills'
-  | 'instructions'
-  | 'agents';
+/**
+ * The counts the Overview lists. Structural, so a test needs no tRPC type: the
+ * server's `agentProfiles.overview` supplies them without transferring the
+ * collections themselves.
+ */
+export type ProfileOverviewCounts = {
+  varCount: number;
+  commandCount: number;
+  kiloCommandCount: number;
+  mcpServerCount: number;
+  skillCount: number;
+  instructionCount: number;
+  agentCount: number;
+};
+
+/** Single enumeration of Overview sections (web editor tab order). */
+export const OVERVIEW_SECTION_CATALOG = [
+  { key: 'variables', titleKey: 'profiles.variablesTitle', countField: 'varCount' },
+  { key: 'commands', titleKey: 'profiles.commandsTitle', countField: 'commandCount' },
+  {
+    key: 'slashCommands',
+    titleKey: 'profiles.slashCommands.title',
+    countField: 'kiloCommandCount',
+  },
+  { key: 'mcp', titleKey: 'profiles.mcp.title', countField: 'mcpServerCount' },
+  { key: 'skills', titleKey: 'profiles.skillsTitle', countField: 'skillCount' },
+  { key: 'instructions', titleKey: 'profiles.instructionsTitle', countField: 'instructionCount' },
+  { key: 'agents', titleKey: 'profiles.agents.title', countField: 'agentCount' },
+] as const satisfies readonly Readonly<{
+  key: string;
+  titleKey: string;
+  countField: keyof ProfileOverviewCounts;
+}>[];
+
+export type OverviewSectionKey = (typeof OVERVIEW_SECTION_CATALOG)[number]['key'];
 
 /** One navigable section row: its route key, catalog title, and item count. */
 export type OverviewSectionRow = Readonly<{
@@ -59,40 +86,13 @@ export function metadataFormKey(profile: { name: string; description: string | n
 }
 
 /**
- * The counts the Overview lists. Structural, so a test needs no tRPC type: the
- * server's `agentProfiles.overview` supplies them without transferring the
- * collections themselves.
- */
-export type ProfileOverviewCounts = {
-  varCount: number;
-  commandCount: number;
-  kiloCommandCount: number;
-  mcpServerCount: number;
-  skillCount: number;
-  instructionCount: number;
-  agentCount: number;
-};
-
-/**
- * The Overview section rows, always in the same order so the screen's layout
- * never depends on the counts. The order mirrors the web editor's tabs.
+ * The Overview section rows, always in catalog order so the screen's layout
+ * never depends on the counts.
  */
 export function overviewSectionRows(counts: ProfileOverviewCounts): OverviewSectionRow[] {
-  return [
-    { key: 'variables', titleKey: 'profiles.variablesTitle', count: counts.varCount },
-    { key: 'commands', titleKey: 'profiles.commandsTitle', count: counts.commandCount },
-    {
-      key: 'slashCommands',
-      titleKey: 'profiles.slashCommands.title',
-      count: counts.kiloCommandCount,
-    },
-    { key: 'mcp', titleKey: 'profiles.mcp.title', count: counts.mcpServerCount },
-    { key: 'skills', titleKey: 'profiles.skillsTitle', count: counts.skillCount },
-    {
-      key: 'instructions',
-      titleKey: 'profiles.instructionsTitle',
-      count: counts.instructionCount,
-    },
-    { key: 'agents', titleKey: 'profiles.agents.title', count: counts.agentCount },
-  ];
+  return OVERVIEW_SECTION_CATALOG.map(section => ({
+    key: section.key,
+    titleKey: section.titleKey,
+    count: counts[section.countField],
+  }));
 }

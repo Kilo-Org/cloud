@@ -60,7 +60,14 @@ vi.mock('@/lib/auth/app-unlock-preference', () => ({ readAppUnlockPreference }))
 const readWaitingAsk = vi.fn();
 const recordWaitingAsk = vi.fn();
 const getWaitingAsk = vi.fn<() => object | null>(() => null);
-vi.mock('./waiting-ask', () => ({ readWaitingAsk, recordWaitingAsk, getWaitingAsk }));
+vi.mock('./waiting-ask', () => ({
+  readWaitingAsk,
+  recordWaitingAsk,
+  getWaitingAsk,
+  waitingAskIdentityKey: (
+    ask: { kiloSessionId: string; status: string; statusUpdatedAt?: number | null } | null
+  ) => (ask === null ? '' : `${ask.kiloSessionId}|${ask.status}|${ask.statusUpdatedAt ?? ''}`),
+}));
 const createGlanceablePublisher = vi.fn();
 vi.mock('./create-publisher', () => ({ createGlanceablePublisher }));
 // The suite exercises the answer and republish paths with injected deps; the

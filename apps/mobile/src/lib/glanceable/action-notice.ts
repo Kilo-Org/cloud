@@ -1,6 +1,6 @@
 import { type GlanceableAgentsSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
-import { getWaitingAsk, type WaitingAsk } from './waiting-ask';
+import { getWaitingAsk, waitingAskIdentityKey } from './waiting-ask';
 
 /**
  * Copy key (not text) for what the widget says while its in-place Approve runs
@@ -27,13 +27,8 @@ type ActionNoticeState =
 
 let state: ActionNoticeState = { kind: 'idle' };
 
-/** The recorded ask identity the state describes; '' means no ask was known yet. */
-function askKey(ask: WaitingAsk | null): string {
-  return ask === null ? '' : `${ask.kiloSessionId}|${ask.status}|${ask.statusUpdatedAt ?? ''}`;
-}
-
 function currentAskKey(): string {
-  return askKey(getWaitingAsk());
+  return waitingAskIdentityKey(getWaitingAsk());
 }
 
 /**

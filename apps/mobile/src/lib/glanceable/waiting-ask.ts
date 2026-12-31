@@ -82,6 +82,15 @@ export type WaitingAsk = {
 };
 
 /**
+ * The identity of the recorded wait: session, status, and status time. The
+ * null ask maps to '' so callers can key "no ask yet" state alongside live
+ * asks. `recordedAt` is excluded because it moves on every heartbeat.
+ */
+export function waitingAskIdentityKey(ask: WaitingAsk | null): string {
+  return ask === null ? '' : `${ask.kiloSessionId}|${ask.status}|${ask.statusUpdatedAt ?? ''}`;
+}
+
+/**
  * Whether two asks name the same durable state. `recordedAt` moves on every
  * heartbeat and is the only field ignored: a re-record that changes nothing
  * else needs neither a SecureStore write nor a new record.
@@ -91,9 +100,7 @@ function isSameWaitingAsk(a: WaitingAsk | null, b: WaitingAsk | null): boolean {
     return a === b;
   }
   return (
-    a.kiloSessionId === b.kiloSessionId &&
-    a.status === b.status &&
-    (a.statusUpdatedAt ?? null) === (b.statusUpdatedAt ?? null) &&
+    waitingAskIdentityKey(a) === waitingAskIdentityKey(b) &&
     a.isCloudAgent === b.isCloudAgent &&
     a.scopeKey === b.scopeKey &&
     a.organizationId === b.organizationId &&

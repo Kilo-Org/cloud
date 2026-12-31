@@ -30,6 +30,7 @@ export function parseArgs(argv = process.argv.slice(2), env = process.env) {
     ancestor: '',
     exactSha: '',
     checkName: '',
+    requireCheckName: false,
     maxCommits: DEFAULT_MAX_COMMITS,
   };
 
@@ -57,6 +58,9 @@ export function parseArgs(argv = process.argv.slice(2), env = process.env) {
       case '--check-name':
         options.checkName = value();
         break;
+      case '--require-check-name':
+        options.requireCheckName = true;
+        break;
       case '--max-commits': {
         const raw = value();
         if (!/^\d+$/.test(raw))
@@ -80,6 +84,9 @@ export function parseArgs(argv = process.argv.slice(2), env = process.env) {
   }
   if (options.exactSha && !SHA_RE.test(options.exactSha)) {
     throw new Error(`--exact-sha must be a 40-hex commit SHA (got '${options.exactSha}')`);
+  }
+  if (options.requireCheckName && !options.checkName) {
+    throw new Error('--require-check-name requires --check-name');
   }
   if (
     !Number.isInteger(options.maxCommits) ||
@@ -268,19 +275,45 @@ export function findLatestGreenMainSha(options, deps = {}) {
     isAncestor = defaultIsAncestor,
     listCommits = defaultListCommits,
   } = deps;
-  const { repo, workflow, ancestor = '', exactSha = '', checkName = '' } = options;
+  const {
+    repo,
+    workflow,
+    ancestor = '',
+    exactSha = '',
+    checkName = '',
+    requireCheckName = false,
+  } = options;
   const maxCommits = options.maxCommits ?? DEFAULT_MAX_COMMITS;
+  if (requireCheckName && !checkName) {
+    throw new Error('requireCheckName requires checkName');
+  }
 
   if (exactSha) {
     if (!SHA_RE.test(exactSha)) {
       throw new Error(`exactSha must be a 40-hex commit SHA (got '${exactSha}')`);
     }
     if (ancestor && !isAncestor(exactSha, ancestor)) return '';
+    if (requireCheckName) {
+      const response = ghApi(checkRunsPath(repo, exactSha, checkName));
+      if (!hasTrustedMainPushCheckRun(response, { repo, checkName, ghApi })) return '';
+      return findExactLegacyGreenMainSha({ repo, workflow, exactSha }, { ghApi });
+    }
     if (checkName) {
       const response = ghApi(checkRunsPath(repo, exactSha, checkName));
       if (hasTrustedMainPushCheckRun(response, { repo, checkName, ghApi })) return exactSha;
     }
     return findExactLegacyGreenMainSha({ repo, workflow, exactSha }, { ghApi });
+  }
+
+  if (requireCheckName) {
+    const ref = ancestor || 'HEAD';
+    const commits = listCommits(ref, maxCommits);
+    for (const sha of commits) {
+      const response = ghApi(checkRunsPath(repo, sha, checkName));
+      if (!hasTrustedMainPushCheckRun(response, { repo, checkName, ghApi })) continue;
+      if (findExactLegacyGreenMainSha({ repo, workflow, exactSha: sha }, { ghApi })) return sha;
+    }
+    return '';
   }
 
   const legacySha = findLatestLegacyGreenMainSha(

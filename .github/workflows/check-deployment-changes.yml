@@ -108,6 +108,7 @@ jobs:
           WORKFLOW_FILE: ${{ inputs.workflow_file }}
           DEPLOY_GATE_PATH: ${{ steps.deploy_gate_mode.outputs.gate }}
           CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+          CI_LEGACY_GHA_SHARDS: ${{ vars.CI_LEGACY_GHA_SHARDS }}
         run: |
           set -euo pipefail
           find_latest_successful_main_push() {
@@ -117,7 +118,10 @@ jobs:
             local args=(--repo "$GITHUB_REPOSITORY" --workflow "$workflow_file")
             if [ -n "$ancestor_ref" ]; then args+=(--ancestor "$ancestor_ref"); fi
             if [ -n "$exact_sha" ]; then args+=(--exact-sha "$exact_sha"); fi
-            if [ "$workflow_file" = "ci.yml" ]; then args+=(--check-name kwf/ci); fi
+            if [ "$workflow_file" = "ci.yml" ]; then
+              args+=(--check-name kwf/ci)
+              if [ "${CI_LEGACY_GHA_SHARDS:-}" != "true" ]; then args+=(--require-check-name); fi
+            fi
             node scripts/ci/find-green-main-sha.mjs "${args[@]}"
           }
 

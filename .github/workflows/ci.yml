@@ -21,6 +21,11 @@ permissions:
 # - RUNNER_DEFAULT_LABEL=ubuntu-latest
 # - RUNNER_MEDIUM_LABEL=ubuntu-latest
 # - RUNNER_LARGE_LABEL=ubuntu-latest
+#
+# Native KWF CI runs the inner-CI shards by default. Every legacy shard job
+# below is gated on vars.CI_LEGACY_GHA_SHARDS == 'true' or the enforcing full
+# mode so a single repository variable restores the legacy GHA matrix in an
+# emergency; the delegated GHA-only jobs keep their own conditions.
 jobs:
   changes:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest') }}
@@ -52,6 +57,7 @@ jobs:
       uts: ${{ steps.filters.outputs.uts }}
       uts_migration_gate: ${{ steps.filters.outputs.uts_migration_gate }}
       uts_postgres_suites: ${{ steps.filters.outputs.uts_postgres_suites }}
+      uts_postgres_migration_gate_suites: ${{ contains(fromJSON(steps.filters.outputs.uts_postgres_suites), 'migration-gate') && '["migration-gate"]' || '[]' }}
       sts_db_lease: ${{ steps.filters.outputs.sts_db_lease }}
       auto_routing_postgres: ${{ steps.filters.outputs.auto_routing_postgres }}
       wiring: ${{ steps.filters.outputs.wiring }}
@@ -648,7 +654,7 @@ jobs:
   # they protect.
   ci-wiring:
     needs: changes
-    if: needs.changes.outputs.wiring == 'true'
+    if: (vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && needs.changes.outputs.wiring == 'true'
     name: ci-wiring (${{ matrix.shard }}/12)
     strategy:
       fail-fast: false
@@ -786,6 +792,8 @@ jobs:
   # no-install guards in one 2 vCPU job avoids paying the 1-minute per-job
   # billing minimum three separate times on every PR/merge_group.
   repo-guards:
+    needs: changes
+    if: vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true'
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 15
     steps:
@@ -916,7 +924,7 @@ jobs:
   # built tree stays in the job; nothing is uploaded or downloaded.
   trpc-checks:
     needs: changes
-    if: contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') || contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc')
+    if: (vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && (contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') || contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc'))
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 15
     steps:
@@ -1238,7 +1246,7 @@ jobs:
   # `changes` alone, so they start as soon as the group lists exist.
   typecheck-groups:
     needs: changes
-    if: needs.changes.outputs.typecheck_groups_non_trpc != '[]'
+    if: (vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && needs.changes.outputs.typecheck_groups_non_trpc != '[]'
     strategy:
       fail-fast: false
       max-parallel: ${{ needs.changes.outputs.force_full == 'true' && 4 || 256 }}
@@ -1401,7 +1409,7 @@ jobs:
   # cancelled group fails this job.
   typecheck:
     needs: [changes, typecheck-groups, trpc-checks]
-    if: ${{ !cancelled() }}
+    if: ${{ (vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && !cancelled() }}
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
@@ -1418,7 +1426,7 @@ jobs:
   # alone, so they start as soon as the group lists exist.
   lint-groups:
     needs: changes
-    if: needs.changes.outputs.lint_groups_non_trpc != '[]'
+    if: (vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && needs.changes.outputs.lint_groups_non_trpc != '[]'
     strategy:
       fail-fast: false
       max-parallel: ${{ needs.changes.outputs.force_full == 'true' && 4 || 256 }}
@@ -1571,7 +1579,7 @@ jobs:
   # cancelled job fails this job.
   lint:
     needs: [changes, lint-groups, trpc-checks]
-    if: ${{ !cancelled() }}
+    if: ${{ (vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && !cancelled() }}
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
@@ -1586,11 +1594,14 @@ jobs:
 
   # Required check: the repo-wide formatter gate runs on every pull request,
   # merge-queue entry and main push (extension-ci.yml and kilo-app-ci.yml add
-  # no formatter job of their own). It reads no selection, so it has no `needs`
-  # and starts with the run at the same time as `changes`. On kwf-spot warm VMs
-  # a host-cached oxfmt binary, keyed by the exact root oxfmt version and
-  # OS/arch, runs the check without mounting the pnpm store or installing.
+  # no formatter job of their own). It reads only the full-mode selection from
+  # `changes`, so it waits for that job and gates on the legacy switch or the
+  # full mode. On kwf-spot warm VMs a host-cached oxfmt binary, keyed by the
+  # exact root oxfmt version and OS/arch, runs the check without mounting the
+  # pnpm store or installing.
   format-check:
+    needs: changes
+    if: vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true'
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 15
     steps:
@@ -1712,7 +1723,7 @@ jobs:
 
   drizzle-check:
     needs: changes
-    if: fromJSON(needs.changes.outputs.affected).full || contains(fromJSON(needs.changes.outputs.affected).packages, '@kilocode/db')
+    if: (vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && (fromJSON(needs.changes.outputs.affected).full || contains(fromJSON(needs.changes.outputs.affected).packages, '@kilocode/db'))
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 15
     steps:
@@ -1806,6 +1817,7 @@ jobs:
   web-test:
     needs: changes
     if: >-
+      (vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') &&
       (
         needs.changes.outputs.kilocode_backend == 'true' ||
         contains(fromJSON(needs.changes.outputs.affected).packages, 'web') ||
@@ -1993,8 +2005,9 @@ jobs:
   test-scripts:
     needs: changes
     if: >-
-      needs.changes.outputs.test_scripts == 'true' ||
-      fromJSON(needs.changes.outputs.affected).full
+      (vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') &&
+      (needs.changes.outputs.test_scripts == 'true' ||
+      fromJSON(needs.changes.outputs.affected).full)
     name: test-scripts (${{ matrix.shard }}/4)
     strategy:
       fail-fast: false
@@ -2098,7 +2111,7 @@ jobs:
   # script-only PRs skip container startup and DB-only PRs skip script suites.
   test-scripts-db:
     needs: changes
-    if: needs.changes.outputs.test_scripts_db_suites != '[]'
+    if: (vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && needs.changes.outputs.test_scripts_db_suites != '[]'
     name: test-scripts-db (${{ matrix.suite }})
     strategy:
       fail-fast: false
@@ -2287,6 +2300,7 @@ jobs:
   dependency-cycle-check:
     needs: changes
     if: >-
+      (vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') &&
       (
         needs.changes.outputs.kilocode_backend == 'true' ||
         contains(fromJSON(needs.changes.outputs.affected).packages, 'web')
@@ -2415,6 +2429,7 @@ jobs:
     steps:
       - name: Check test results
         env:
+          LEGACY_SHARDS: ${{ vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true' }}
           RESULTS: ${{ toJSON(needs.*.result) }}
           REPO_GUARDS_RESULT: ${{ needs.repo-guards.result }}
           WORKSPACE_MATRIX: ${{ needs.changes.outputs.workspace_matrix }}
@@ -2425,25 +2440,29 @@ jobs:
           WIRING_RESULT: ${{ needs.ci-wiring.result }}
         run: |
           echo "$RESULTS"
+          jq -e 'type == "array" and length > 0 and all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS" >/dev/null || exit 1
+          if [[ "$LEGACY_SHARDS" != "true" ]]; then
+            exit 0
+          fi
           if [[ "$WIRING_SELECTED" != false && "$WIRING_RESULT" != success ]]; then
             echo "::error::The wiring suites are required for this change, but ci-wiring reported '$WIRING_RESULT'."
             exit 1
           fi
-          [[ "$REPO_GUARDS_RESULT" == success ]] &&
-            jq -e 'type == "array" and length > 0 and all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS" >/dev/null &&
-            # Fail closed: a nonempty selection must have run, and every packed
-            # bin must present its exact completion receipt.
-            jq -e --arg result "$WORKSPACE_RESULT" --argjson expected "$WORKSPACE_EXPECTED" --argjson completed "$WORKSPACE_COMPLETED" '
+          [[ "$REPO_GUARDS_RESULT" == success ]] || exit 1
+          # Fail closed: a nonempty selection must have run, and every packed
+          # bin must present its exact completion receipt.
+          jq -e --arg result "$WORKSPACE_RESULT" --argjson expected "$WORKSPACE_EXPECTED" --argjson completed "$WORKSPACE_COMPLETED" '
             ([.[] | select(.bin)] | length) as $bins |
             if length == 0 then ($result == "skipped" and $expected == {})
             elif $bins != ($expected | length) then false
             elif $expected == {} then $result == "success"
             else $result == "success" and ($expected == ($completed | with_entries(select(.key | IN($expected | keys[])))))
-            end' <<< "$WORKSPACE_MATRIX" >/dev/null
+            end' <<< "$WORKSPACE_MATRIX" >/dev/null || exit 1
 
   build:
     needs: changes
     if: >-
+      (vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') &&
       github.event_name != 'pull_request' &&
       (
         needs.changes.outputs.kilocode_backend == 'true' ||
@@ -2606,8 +2625,11 @@ jobs:
     # The affected detector owns dependency changes through the lockfile; the
     # path filter only narrows direct inputs and the detector decides the rest.
     if: >-
-      fromJSON(needs.changes.outputs.affected).full ||
-      contains(fromJSON(needs.changes.outputs.affected).packages, 'ai-gateway')
+      (vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') &&
+      (
+        fromJSON(needs.changes.outputs.affected).full ||
+        contains(fromJSON(needs.changes.outputs.affected).packages, 'ai-gateway')
+      )
     env:
       CI_SKIP_NEXT_TYPECHECK: '1'
       CI_SKIP_SENTRY: '1'
@@ -2780,7 +2802,7 @@ jobs:
 
   build-ai-gateway-secure-proxy:
     needs: changes
-    if: needs.changes.outputs.ai_gateway_secure_proxy == 'true'
+    if: (vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && needs.changes.outputs.ai_gateway_secure_proxy == 'true'
     env:
       CI_SKIP_NEXT_TYPECHECK: '1'
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest') }}
@@ -2935,7 +2957,7 @@ jobs:
     # every logical part it runs. With CI_PACK_AGENT_LANES on, worker rows on
     # pull requests and merge groups may carry two lanes (`lane|lane`) that
     # run concurrently on warm runners and sequentially everywhere else.
-    if: needs.changes.outputs.cloud_agent_next_rows != '[]'
+    if: (vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && needs.changes.outputs.cloud_agent_next_rows != '[]'
     # Each row runs its logical parts sequentially after the shared
     # checkout and install; test:all chains the same suites.
     strategy:
@@ -3095,7 +3117,7 @@ jobs:
 
   harness-sdk:
     needs: changes
-    if: needs.changes.outputs.harness_sdk == 'true' || needs.changes.outputs.ttsc_plugin_missing == 'true'
+    if: (vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && (needs.changes.outputs.harness_sdk == 'true' || needs.changes.outputs.ttsc_plugin_missing == 'true')
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 15
     steps:
@@ -3269,8 +3291,9 @@ jobs:
   session-sync-postgres:
     needs: changes
     if: >-
-      needs.changes.outputs.session_sync == 'true' ||
-      needs.changes.outputs.auto_routing_postgres == 'true'
+      (vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') &&
+      (needs.changes.outputs.session_sync == 'true' ||
+      needs.changes.outputs.auto_routing_postgres == 'true')
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 15
 
@@ -3754,13 +3777,17 @@ jobs:
   # in `changes`).
   uts-postgres:
     needs: changes
-    if: needs.changes.outputs.uts_postgres_suites != '[]'
+    if: >-
+      needs.changes.outputs.uts_postgres_suites != '[]' &&
+      (vars.CI_LEGACY_GHA_SHARDS == 'true' ||
+      needs.changes.outputs.force_full == 'true' ||
+      contains(fromJSON(needs.changes.outputs.uts_postgres_suites), 'migration-gate'))
     name: uts-postgres (${{ matrix.suite }})
     strategy:
       fail-fast: false
       max-parallel: ${{ needs.changes.outputs.force_full == 'true' && 6 || 256 }}
       matrix:
-        suite: ${{ fromJSON(needs.changes.outputs.uts_postgres_suites) }}
+        suite: ${{ fromJSON((vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && needs.changes.outputs.uts_postgres_suites || needs.changes.outputs.uts_postgres_migration_gate_suites) }}
     # The warm-pool condition (every row except migration-gate, on a merge
     # group, a push to main or a same-repository pull request, with the pool
     # label set) is written out in ten places in this job: `runs-on`, the
@@ -4112,10 +4139,13 @@ jobs:
   webhook-execution-callbacks:
     needs: changes
     if: >-
-      needs.changes.outputs.cloud_agent_next == 'true' ||
-      contains(fromJSON(needs.changes.outputs.affected).packages, 'cloud-agent-next') ||
-      contains(fromJSON(needs.changes.outputs.affected).packages, 'cloudflare-webhook-agent-ingest') ||
-      contains(fromJSON(needs.changes.outputs.affected).test_only_packages, 'cloudflare-webhook-agent-ingest')
+      (vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') &&
+      (
+        needs.changes.outputs.cloud_agent_next == 'true' ||
+        contains(fromJSON(needs.changes.outputs.affected).packages, 'cloud-agent-next') ||
+        contains(fromJSON(needs.changes.outputs.affected).packages, 'cloudflare-webhook-agent-ingest') ||
+        contains(fromJSON(needs.changes.outputs.affected).test_only_packages, 'cloudflare-webhook-agent-ingest')
+      )
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 10
     steps:
@@ -4220,7 +4250,7 @@ jobs:
 
   workspace-tests:
     needs: changes
-    if: ${{ needs.changes.outputs.workspace_matrix != '[]' }}
+    if: ${{ (vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && needs.changes.outputs.workspace_matrix != '[]' }}
     strategy:
       fail-fast: false
       max-parallel: ${{ needs.changes.outputs.force_full == 'true' && 16 || 256 }}

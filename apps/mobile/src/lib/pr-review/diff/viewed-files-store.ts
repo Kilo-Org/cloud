@@ -237,22 +237,21 @@ export function countViewedFiles(
 
 /**
  * Invalidate every cached entry at an account boundary: bump each entry's read
- * sequence and drop its pending writes, clear the map, then notify every
- * previously subscribed listener so mounted consumers render the pending
- * snapshot and in-flight reads cannot publish stale paths.
+ * sequence and drop its pending writes, reset it to the pending snapshot in
+ * place, then notify every subscribed listener. Entries stay in the map so
+ * mounted subscribers remain attached: their unsubscribe closure still owns
+ * the entry and later toggles/revalidations keep publishing to them. In-flight
+ * reads cannot publish stale paths because their sequence is superseded.
  */
 export function clearViewedFilesStore(): void {
-  const listeners = new Set<() => void>();
   for (const entry of entries.values()) {
     entry.readSeq += 1;
     entry.writes = 0;
+    entry.snapshot = PENDING;
+    entry.viewedPaths = EMPTY_PATHS;
     for (const listener of entry.listeners) {
-      listeners.add(listener);
+      listener();
     }
-  }
-  entries.clear();
-  for (const listener of listeners) {
-    listener();
   }
 }
 

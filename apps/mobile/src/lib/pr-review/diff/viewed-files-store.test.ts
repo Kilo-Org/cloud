@@ -384,6 +384,29 @@ describe('viewed-files-store', () => {
     expect(isViewedFileSnapshot(REF, SHA1, 'a.ts')).toBe(false);
   });
 
+  it('keeps mounted subscribers attached after clearViewedFilesStore', async () => {
+    const durable = durableStore(['a.ts']);
+    const listener = listenerStub();
+    const unsubscribe = subscribeViewedFiles(REF, SHA1, listener);
+    await waitFor(() => !getViewedFilesSnapshot(REF, SHA1).isLoading);
+    listener.mockClear();
+
+    clearViewedFilesStore();
+    durable.splice(0);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(getViewedFilesSnapshot(REF, SHA1)).toEqual({ paths: [], isLoading: true });
+
+    // The listener is still subscribed: a later toggle publishes to it and the
+    // unsubscribe closure still drops the entry on the last listener leaving.
+    await applyViewedFilesToggle(REF, SHA1, 'b.ts');
+    await waitFor(() => !getViewedFilesSnapshot(REF, SHA1).isLoading);
+    expect(getViewedFilesSnapshot(REF, SHA1).paths).toEqual(['b.ts']);
+    expect(listener.mock.calls.length).toBeGreaterThan(1);
+
+    unsubscribe();
+    expect(getViewedFilesSnapshot(REF, SHA1)).toEqual({ paths: [], isLoading: true });
+  });
+
   it('clearViewedFilesStore prevents an in-flight read from resurrecting stale paths', async () => {
     const readGate = Promise.withResolvers<string[]>();
     storeMocks.getViewedFiles.mockReturnValue(readGate.promise);

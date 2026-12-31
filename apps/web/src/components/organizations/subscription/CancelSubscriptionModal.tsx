@@ -1,3 +1,6 @@
+'use client';
+
+import { useRef, type RefObject } from 'react';
 import { Button } from '@/components/ui/button';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import {
@@ -15,15 +18,62 @@ export function CancelSubscriptionModal({
   onClose,
   onConfirm,
   isLoading,
+  fallbackFocusRef,
+  preferFallbackFocus = false,
 }: {
   isOpen: boolean;
   onClose: () => void;
   onConfirm: () => void;
   isLoading: boolean;
+  fallbackFocusRef?: RefObject<HTMLElement | null>;
+  preferFallbackFocus?: boolean;
 }) {
+  const openerRef = useRef<HTMLElement | null>(null);
+  const preferFallbackFocusRef = useRef(preferFallbackFocus);
+  preferFallbackFocusRef.current = preferFallbackFocus;
+
   return (
-    <Dialog open={isOpen} onOpenChange={onClose}>
-      <DialogContent className="sm:max-w-md">
+    <Dialog
+      open={isOpen}
+      onOpenChange={open => {
+        if (!open && isLoading) return;
+        onClose();
+      }}
+    >
+      <DialogContent
+        className="sm:max-w-md"
+        onOpenAutoFocus={() => {
+          const active = document.activeElement;
+          if (
+            active &&
+            active !== document.body &&
+            active !== document.documentElement &&
+            typeof (active as HTMLElement).focus === 'function'
+          ) {
+            openerRef.current = active as HTMLElement;
+          }
+        }}
+        onCloseAutoFocus={event => {
+          const opener = openerRef.current;
+          openerRef.current = null;
+          const fallback = fallbackFocusRef?.current ?? null;
+          const canFocus = (element: HTMLElement | null): element is HTMLElement =>
+            element !== null &&
+            element.isConnected &&
+            element !== document.body &&
+            element !== document.documentElement &&
+            !(element as { disabled?: unknown }).disabled;
+          const target =
+            !preferFallbackFocusRef.current && canFocus(opener)
+              ? opener
+              : canFocus(fallback)
+                ? fallback
+                : null;
+          if (target === null) return;
+          event.preventDefault();
+          target.focus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <AlertTriangle className="h-5 w-5 text-amber-500" />

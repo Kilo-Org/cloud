@@ -286,6 +286,10 @@ beforeEach(() => {
   state.storageRead = () => Promise.resolve(undefined);
   state.storageWritten = [];
   clearPerConversationAtoms();
+  getDefaultStore().set(conversationHistoryActionsAtom, {
+    onDeleteConversation: () => {},
+    onOpenConversation: () => {},
+  });
 });
 
 describe('SignedInView Agents panel mounting', () => {
@@ -364,6 +368,27 @@ describe('SignedInView Agents panel mounting', () => {
     expect(state.pendingMemoryMounts).toBe(0);
     expect(state.pendingWorkflowMounts).toBe(0);
     expect(screen.queryByRole('button', { name: 'History' })).toBeNull();
+  });
+
+  it('does not render the History header slot until persisted mode hydration resolves to Browser', async () => {
+    const modeHydration = Promise.withResolvers<SidePanelMode>();
+    state.loadMode = () => modeHydration.promise;
+
+    renderSignedInView();
+    await flush();
+
+    expect(screen.queryByRole('button', { name: 'History' })).toBeNull();
+    expect(screen.queryByTestId('agent-chat-panel')).toBeNull();
+
+    await act(async () => {
+      modeHydration.resolve('browser');
+      await modeHydration.promise;
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'History' })).not.toBeNull();
+    });
+    expect(state.chatVisible).toStrictEqual([true]);
   });
 
   it('preserves an explicit mode selection made before persisted mode hydration resolves', async () => {

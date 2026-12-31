@@ -34,6 +34,8 @@ export type CreateGlanceablePublisherOptions = {
    * so they disable it rather than leave a listener in the module-level set.
    */
   replayOnSignOutCleared?: boolean;
+  /** Clock for the derived snapshot timestamps; defaults to `Date.now`. */
+  now?: () => number;
 };
 
 /**
@@ -78,5 +80,6 @@ export function createGlanceablePublisher(
     subscribeAskBound: options.redrawOnAskBound === false ? undefined : subscribeAskBound,
     replayOnSignOutCleared: options.replayOnSignOutCleared,
     skipWaitingAskSessionId: options.skipWaitingAskSessionId,
+    now: options.now,
   });
 }

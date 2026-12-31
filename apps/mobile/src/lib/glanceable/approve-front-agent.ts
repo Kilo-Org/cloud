@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- the injected-deps contract, the bounded ask wait, and the wired defaults stay together. */
+import { buildOpaqueScopeKey } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   type KiloSessionId,
   type SessionManager,
@@ -6,14 +7,18 @@ import {
 } from '@kilocode/cloud-agent-sdk';
 
 import { buildActiveSessionsTrayInput } from '@/lib/active-sessions-live';
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isTerminalTrpcCode, readTrpcErrorField } from '@/lib/trpc-error';
 import { type LiveSessionManagerHandle } from '@/components/agents/live-session-manager-registry';
 
 import { whenGlanceableAckHydrationSettled } from './ack-hydration';
+import { subscribeAskBound, whenAskBindingSettled } from './ask-binding';
 import { resolveAnsweredRaises } from './attention-rows';
+import { getTerminalBlankEpoch } from './cleanup';
 import { createGlanceablePublisher } from './create-publisher';
 import { type FrontApprovableRow, pickFrontApprovableSession } from './front-approval';
 import { isPermissionNotPendingError } from './permission-not-pending';
+import { getGlanceableSinks } from './sink-registry';
 
 /**
  * One waiting ask replayed by the wrapper. Only the id matters: the wrist
@@ -263,10 +268,12 @@ export async function refreshGlanceableSurfacesFromRows(input: {
     // there is nothing honest to publish.
     return;
   }
+  const authEpoch = currentAuthEpoch();
+  const blankEpoch = getTerminalBlankEpoch();
   // Loaded here, not imported statically: `persist` pulls native storage into
   // its graph, and node-only suites and the headless approval graph import this
   // module.
-  const { restorePersistedGlanceable } = await import('@/lib/glanceable/persist');
+  const { getLocalScopeKey, restorePersistedGlanceable } = await import('@/lib/glanceable/persist');
   await Promise.all([
     // A freshly launched (headless) process has no in-memory fence yet; the
     // persisted one is what every published snapshot is fenced against.
@@ -274,17 +281,52 @@ export async function refreshGlanceableSurfacesFromRows(input: {
     whenGlanceableAckHydrationSettled(),
   ]);
   const context = { userId: scope.userId, organizationId: scope.organizationId };
-  createGlanceablePublisher({
+  const expectedScopeKey = buildOpaqueScopeKey(context);
+  // A sign-out, account switch, or privacy blank that landed during the
+  // restore/hydration awaits owns the surfaces: revalidate the fence before
+  // building a publisher, whose constructor adopts the current blank epoch as
+  // its baseline.
+  if (currentAuthEpoch() !== authEpoch || getTerminalBlankEpoch() !== blankEpoch) {
+    return;
+  }
+  const localScopeKey = getLocalScopeKey();
+  if (localScopeKey !== null && localScopeKey !== expectedScopeKey) {
+    return;
+  }
+  const publisher = createGlanceablePublisher({
     context,
     redrawOnAskBound: false,
     replayOnSignOutCleared: false,
-  }).handleSessions(
-    // A raise the user answered from the needs-input notification is no
-    // longer waiting: count it the way the in-app list does, or the
-    // republished surface contradicts the result notification.
-    resolveAnsweredRaises(rows),
-    context,
-    now
+    now: () => now,
+  });
+  const binding = { landed: false };
+  const unsubscribe = subscribeAskBound(() => {
+    binding.landed = true;
+  });
+  try {
+    publisher.handleSessions(
+      // A raise the user answered from the needs-input notification is no
+      // longer waiting: count it the way the in-app list does, or the
+      // republished surface contradicts the result notification.
+      resolveAnsweredRaises(rows),
+      context,
+      now
+    );
+    // This headless run can end as soon as it resolves, and the ask selection
+    // above starts an async request binding: wait for it so the card left
+    // behind offers Approve for the ask it names, then redraw only when a
+    // binding actually landed.
+    await whenAskBindingSettled();
+  } finally {
+    unsubscribe();
+  }
+  if (binding.landed) {
+    publisher.redraw();
+  }
+  await Promise.all(
+    getGlanceableSinks()
+      .flatMap(sink => [sink.waitForNativeStart?.(), sink.waitForNativeTerminal?.()])
+      .filter((pending): pending is Promise<void> => pending !== undefined)
   );
 }
 

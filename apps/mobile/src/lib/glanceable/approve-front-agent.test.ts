@@ -27,6 +27,7 @@ import {
   isManagerStillWaitingForApproval,
   refreshGlanceableSurfacesFromRows,
 } from './approve-front-agent';
+import { _resetAskBindingForTests, _setAskBindingForTests } from './ask-binding';
 import { type FrontApprovableRow } from './front-approval';
 import { getHomeWidgetDetails, setHomeWidgetDetails } from './home-widget-data';
 import {
@@ -34,6 +35,13 @@ import {
   registerGlanceableSink,
   unregisterGlanceableSink,
 } from './sink-registry';
+import { _resetWaitingAskForTests, getWaitingAsk } from './waiting-ask';
+
+const mocks = vi.hoisted(() => ({
+  localScopeKey: null as string | null,
+  blankEpoch: 0,
+  authEpoch: 0,
+}));
 
 // The default refresh dep restores the persisted snapshot: mocked so this pure
 // suite can drive the derive itself.
@@ -41,9 +49,17 @@ vi.mock('./persist', () => ({
   restorePersistedGlanceable: vi.fn(async () => undefined),
   getLastGlanceableSnapshot: () => null,
   getGlanceableSnapshotForSignedInScope: () => null,
-  getLocalScopeKey: () => null,
+  getLocalScopeKey: () => mocks.localScopeKey,
   getAuthenticatedGlanceableScopeKey: async () => null,
   adoptGlanceableScopeKey: () => undefined,
+}));
+vi.mock('./cleanup', () => ({
+  getTerminalBlankEpoch: () => mocks.blankEpoch,
+  isGlanceableOrgLost: () => false,
+}));
+vi.mock('@/lib/auth/auth-epoch', () => ({
+  currentAuthEpoch: () => mocks.authEpoch,
+  isCurrentAuthEpoch: (epoch: number) => epoch === mocks.authEpoch,
 }));
 // The ack store's hydration read, so a case can hold the store in `loading`.
 vi.mock('@/lib/persist/encrypted-kv', async () => {
@@ -546,6 +562,11 @@ describe('refreshGlanceableSurfacesFromRows', () => {
   beforeEach(async () => {
     resetSessionAttentionKvFake();
     __resetSessionAttentionForTests();
+    _resetAskBindingForTests();
+    _resetWaitingAskForTests();
+    mocks.localScopeKey = null;
+    mocks.blankEpoch = 0;
+    mocks.authEpoch = 0;
     // Settle the store first, so the wait below resolves at once unless a case
     // deliberately holds it, instead of every case paying the deadline.
     await __hydrateSessionAttentionForTests();
@@ -555,6 +576,11 @@ describe('refreshGlanceableSurfacesFromRows', () => {
     // Open any read a case gated, so its hydration cannot resolve into a later
     // case.
     resetSessionAttentionKvFake();
+    _resetAskBindingForTests();
+    _resetWaitingAskForTests();
+    mocks.localScopeKey = null;
+    mocks.blankEpoch = 0;
+    mocks.authEpoch = 0;
   });
 
   it('waits for the ack store to hydrate before deriving', async () => {
@@ -625,6 +651,63 @@ describe('refreshGlanceableSurfacesFromRows', () => {
       approvalKey,
       primaryTitle: 'Refactor billing webhook',
     });
+    release();
+  });
+
+  it('timestamps the snapshot with the caller clock', async () => {
+    const { snapshots, release } = collectSink();
+    const now = 12_345;
+
+    await refreshGlanceableSurfacesFromRows({ rows: [PERMISSION_ROW], scope, now });
+
+    expect(snapshots[0]).toMatchObject({
+      updatedAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + 8 * 60 * 60 * 1000).toISOString(),
+    });
+    release();
+  });
+
+  it('drops the publish when the local scope key changed before the derive', async () => {
+    const { snapshots, release } = collectSink();
+    mocks.localScopeKey = 'terminal:privacy';
+
+    await refreshGlanceableSurfacesFromRows({ rows: [PERMISSION_ROW], scope, now: 1 });
+
+    expect(snapshots).toEqual([]);
+    release();
+  });
+
+  it('drops the publish when the auth or blank epoch advances while awaits settle', async () => {
+    const { snapshots, release } = collectSink();
+    __resetSessionAttentionForTests();
+    const releaseRead = gateSessionAttentionKvRead();
+    void __hydrateSessionAttentionForTests();
+
+    const derive = refreshGlanceableSurfacesFromRows({
+      rows: [PERMISSION_ROW],
+      scope,
+      now: 1,
+    });
+    await nextEventLoopTurn();
+    mocks.blankEpoch += 1;
+    releaseRead();
+    await derive;
+
+    expect(snapshots).toEqual([]);
+    release();
+  });
+
+  it('waits for the ask binding and redraws the frame when it lands', async () => {
+    const row = { ...PERMISSION_ROW, connectionId: 'cloud-agent' };
+    _setAskBindingForTests({
+      read: async () => ({ permissionId: 'perm-1', cloudAgentSessionId: 'agent-1' }),
+    });
+    const { snapshots, release } = collectSink();
+
+    await refreshGlanceableSurfacesFromRows({ rows: [row], scope, now: 1 });
+
+    expect(snapshots).toHaveLength(2);
+    expect(getWaitingAsk()?.boundPermissionId).toBe('perm-1');
     release();
   });
 });

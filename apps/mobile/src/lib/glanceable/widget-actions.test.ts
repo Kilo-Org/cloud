@@ -20,6 +20,7 @@ import {
   seedSessionAttentionKvFake,
 } from '@/test/session-attention-fake';
 
+import { _resetAskBindingForTests, _setAskBindingForTests } from './ask-binding';
 import {
   _resetHomeWidgetDataForTests,
   getHomeWidgetDetails,
@@ -32,6 +33,7 @@ import {
   unregisterGlanceableSink,
 } from './sink-registry';
 import { setSurfaceExtras } from './surface-extras';
+import { _resetWaitingAskForTests, getWaitingAsk } from './waiting-ask';
 import { resolveWaitingSession, runWidgetApprove, type WaitingSessionRow } from './widget-actions';
 
 const ORGANIZATION_KEY = 'selected-organization';
@@ -309,6 +311,9 @@ describe('runWidgetApprove', () => {
     // hydration wait resolves at once instead of paying its deadline.
     resetSessionAttentionKvFake();
     __resetSessionAttentionForTests();
+    _resetAskBindingForTests();
+    _resetWaitingAskForTests();
+    _setAskBindingForTests({ read: () => Promise.resolve(null) });
     await __hydrateSessionAttentionForTests();
     _resetHomeWidgetDataForTests();
     setSurfaceExtras({ newestSessionTitle: null, actionFeedback: null });
@@ -318,6 +323,8 @@ describe('runWidgetApprove', () => {
     _setScopeStoreForTests(null);
     _resetHomeWidgetDataForTests();
     setSurfaceExtras({ newestSessionTitle: null, actionFeedback: null });
+    _resetAskBindingForTests();
+    _resetWaitingAskForTests();
     // Open any read a case gated, so its hydration cannot resolve into a later
     // case.
     resetSessionAttentionKvFake();
@@ -1225,6 +1232,69 @@ describe('runWidgetApprove', () => {
     // The stale press still republishes from the original tray rows.
     expect(snapshots).toHaveLength(1);
     expect(snapshots[0]).toMatchObject({ needsInput: 1 });
+    release();
+  });
+
+  it('reports stale instead of approved when the answer reports the request is no longer pending', async () => {
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    rpc.getPendingInteractions.query
+      .mockResolvedValueOnce({ questions: [], permissions: [{ id: 'perm-1' }] })
+      .mockResolvedValueOnce({ questions: [], permissions: [{ id: 'perm-2' }] });
+    rpc.answerPermission.mutate.mockResolvedValueOnce({ success: false });
+    const { snapshots, release } = collectSink();
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+      kind: 'stale',
+    });
+
+    expect(rpc.answerPermission.mutate).toHaveBeenCalledTimes(1);
+    expect(isAttentionAcked('waiting', { raiseId: 'permission' })).toBe(false);
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0]).toMatchObject({ needsInput: 1 });
+    release();
+  });
+
+  it('reports failed when the refused answer still leaves the displayed request pending', async () => {
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    rpc.answerPermission.mutate.mockResolvedValueOnce({ success: false });
+    const { release } = collectSink();
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+      kind: 'failed',
+    });
+
+    expect(isAttentionAcked('waiting', { raiseId: 'permission' })).toBe(false);
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    release();
+  });
+
+  it('waits for the ask binding and redraws the waiting frame', async () => {
+    _setAskBindingForTests({
+      read: () =>
+        Promise.resolve({ permissionId: 'perm-1', cloudAgentSessionId: 'workspace_agent_1' }),
+    });
+    wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission', connectionId: 'cloud-agent' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-2' }],
+    });
+    const { snapshots, release } = collectSink();
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+      kind: 'stale',
+    });
+
+    expect(snapshots).toHaveLength(2);
+    expect(getWaitingAsk()?.boundPermissionId).toBe('perm-1');
     release();
   });
 

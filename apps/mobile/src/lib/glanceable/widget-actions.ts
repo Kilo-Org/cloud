@@ -14,6 +14,7 @@ import { trpcClient } from '@/lib/trpc';
 
 import { whenGlanceableAckHydrationSettled } from './ack-hydration';
 import { answerSessionPermission } from './approve-ask';
+import { subscribeAskBound, whenAskBindingSettled } from './ask-binding';
 import { resolveAnsweredRaises } from './attention-rows';
 import { getTerminalBlankEpoch, isGlanceableOrgLost } from './cleanup';
 import { NotApprovableError, resolveCloudAgentSessionId } from './cloud-agent-session';
@@ -275,7 +276,7 @@ async function approveVisiblePermission(
     }
     if (match.kind === 'matched') {
       // eslint-disable-next-line no-await-in-loop -- answer the first matching candidate
-      await answerSessionPermission({
+      const answered = await answerSessionPermission({
         kiloSessionId: row.id,
         cloudAgentSessionId,
         organizationId,
@@ -285,6 +286,36 @@ async function approveVisiblePermission(
       if (isApproveFenceActive(fence)) {
         return {
           outcome: { kind: 'approved', answeredSessionId: null },
+          sessions,
+        };
+      }
+      if (!answered.success) {
+        // The control plane refused the answer because the request is no
+        // longer pending. Re-read the projection so a replaced or withdrawn
+        // request reports stale instead of approved, while a request that is
+        // still pending stays a retryable failure.
+        // eslint-disable-next-line no-await-in-loop -- reconcile the refused answer before continuing the scan
+        const current = await readPendingInteractions(organizationId, cloudAgentSessionId);
+        if (isApproveFenceActive(fence)) {
+          return { outcome: STALE_APPROVAL, sessions };
+        }
+        if (current.kind !== 'read') {
+          return { outcome: STALE_APPROVAL, sessions };
+        }
+        // eslint-disable-next-line no-await-in-loop -- match the still-pending request to the displayed one
+        const stillPending = await matchPendingPermissionTarget(current.pending.permissions, {
+          kind: 'approvalKey',
+          kiloSessionId: row.id,
+          approvalKey: expectedApprovalKey,
+        });
+        if (isApproveFenceActive(fence)) {
+          return { outcome: STALE_APPROVAL, sessions };
+        }
+        return {
+          outcome: {
+            kind: stillPending.kind === 'matched' ? 'failed' : 'stale',
+            answeredSessionId: null,
+          },
           sessions,
         };
       }
@@ -338,10 +369,26 @@ async function republishTray(
     redrawOnAskBound: false,
     replayOnSignOutCleared: false,
   });
-  // A raise the user answered from the needs-input notification is no longer
-  // waiting: count it the way the in-app list does. The shared publisher also
-  // preserves the saved approval key, revision floor, and waiting-ask selection.
-  publisher.handleSessions(resolveAnsweredRaises(sessions), context);
+  const binding = { landed: false };
+  const unsubscribe = subscribeAskBound(() => {
+    binding.landed = true;
+  });
+  try {
+    // A raise the user answered from the needs-input notification is no longer
+    // waiting: count it the way the in-app list does. The shared publisher also
+    // preserves the saved approval key, revision floor, and waiting-ask selection.
+    publisher.handleSessions(resolveAnsweredRaises(sessions), context);
+    // This headless press can end as soon as it resolves, and the select above
+    // starts an async request binding: wait for it so the card left behind
+    // offers Approve for the ask it recorded, then redraw only when a binding
+    // actually landed.
+    await whenAskBindingSettled();
+  } finally {
+    unsubscribe();
+  }
+  if (binding.landed) {
+    publisher.redraw();
+  }
 }
 
 /**

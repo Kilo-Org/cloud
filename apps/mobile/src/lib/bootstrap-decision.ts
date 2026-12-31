@@ -45,8 +45,13 @@ export type BootstrapDecisionInput = {
   restoreFailed: boolean;
 };
 
+export type BootstrapErrorSurface = 'language' | 'restore' | 'user' | 'consent' | null;
+
 export type BootstrapDecision = {
   tag: BootstrapDecisionTag;
+  /** The single startup error surface to render, in routing tag precedence:
+   *  language > restore > user > consent. Null unless an error flag is set. */
+  errorSurface: BootstrapErrorSurface;
   hasUserBootstrapError: boolean;
   hasConsentBootstrapError: boolean;
   hasLanguageReloadError: boolean;
@@ -181,8 +186,17 @@ export function resolveBootstrapDecision(input: BootstrapDecisionInput): Bootstr
   const hasConsentBootstrapError = input.hasToken && input.consentCheckError;
   const hasLanguageReloadError = input.languageReloadFailed;
   const hasRestoreError = input.restoreFailed;
-  const hasBootstrapError =
-    hasUserBootstrapError || hasConsentBootstrapError || hasLanguageReloadError || hasRestoreError;
+  let errorSurface: BootstrapErrorSurface = null;
+  if (hasLanguageReloadError) {
+    errorSurface = 'language';
+  } else if (hasRestoreError) {
+    errorSurface = 'restore';
+  } else if (hasUserBootstrapError) {
+    errorSurface = 'user';
+  } else if (hasConsentBootstrapError) {
+    errorSurface = 'consent';
+  }
+  const hasBootstrapError = errorSurface !== null;
   const consentLoading =
     input.hasToken &&
     !input.consentChecked &&
@@ -200,15 +214,11 @@ export function resolveBootstrapDecision(input: BootstrapDecisionInput): Bootstr
     !input.isLoading &&
     (needsForceUpdate ||
       (!showingForceUpdate && (needsAuth || needsAppRedirect || needsConsentRedirect)));
-  const hidden =
-    !hasLanguageReloadError &&
-    !hasRestoreError &&
-    !hasUserBootstrapError &&
-    !hasConsentBootstrapError &&
-    (input.isLoading || needsRedirect || consentLoading);
+  const hidden = errorSurface === null && (input.isLoading || needsRedirect || consentLoading);
 
   return {
     tag: resolveBootstrapTag(input),
+    errorSurface,
     hasUserBootstrapError,
     hasConsentBootstrapError,
     hasLanguageReloadError,

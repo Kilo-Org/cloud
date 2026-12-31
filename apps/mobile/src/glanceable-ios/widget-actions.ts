@@ -1,8 +1,6 @@
 import { addUserInteractionListener, type UserInteractionEvent } from 'expo-widgets';
 import { Linking } from 'react-native';
 
-import { i18n } from '@/i18n';
-import { getHomeWidgetDataForSnapshot } from '@/lib/glanceable/home-widget-data';
 import { getGlanceableSnapshotForSignedInScope } from '@/lib/glanceable/persist';
 import { getSurfaceExtras, setSurfaceExtras } from '@/lib/glanceable/surface-extras';
 import { runWidgetApprove } from '@/lib/glanceable/widget-actions';
@@ -10,12 +8,8 @@ import { LAUNCHER_NEW_AGENT_URL, LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launc
 
 import HOME_WIDGET_CONTRACT from '../../plugins/home-widget-contract.json';
 import { ActiveAgentsWidget, WIDGET_NAME, type WidgetProps } from './active-agents-widget';
-import {
-  buildGlanceableViewProps,
-  type GlanceableWidgetAction,
-  toWidgetProps,
-  widgetTimelineFrames,
-} from './view-props';
+import { publishWidgetSnapshot } from './ios-sink';
+import { type GlanceableWidgetAction } from './view-props';
 
 /**
  * Handling for the widget's App Intent buttons.
@@ -183,14 +177,7 @@ function republishWidgetProps(): void {
   if (snapshot === null) {
     return;
   }
-  const translate = (key: string): string => i18n.t(key);
-  const homeData = getHomeWidgetDataForSnapshot(snapshot);
-  const props = toWidgetProps(buildGlanceableViewProps(snapshot, {}, translate, homeData));
-  ActiveAgentsWidget.updateSnapshot(props);
-  const frames = widgetTimelineFrames(snapshot, props, translate, homeData);
-  if (frames !== null) {
-    ActiveAgentsWidget.updateTimeline(frames);
-  }
+  publishWidgetSnapshot(snapshot);
 }
 
 /** Where an Approve with nothing to answer lands: the agents list the body tap opens. */

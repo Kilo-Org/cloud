@@ -1934,7 +1934,10 @@
       "eligibilityLimitedTitle": "Kostenlose Modelle verfügbar",
       "eligibilityLimitedDescription": "Dein Guthaben beträgt {{balance}}. Cloud Agent benötigt mindestens {{minimum}}, um alle Modelle zu nutzen; kostenlose und BYOK-Modelle bleiben verfügbar.",
       "limitedAccessModelBlocked": "Das ausgewählte Modell benötigt Guthaben. Wähle ein kostenloses oder BYOK-Modell, um zu starten.",
-      "limitedAccessPinnedModelBlocked": "Dieser Agent verwendet ein kostenpflichtiges Modell. Wähle ein kostenloses oder BYOK-Modell oder einen anderen Agenten, um zu starten."
+      "limitedAccessPinnedModelBlocked": "Dieser Agent verwendet ein kostenpflichtiges Modell. Wähle ein kostenloses oder BYOK-Modell oder einen anderen Agenten, um zu starten.",
+      "githubIdentityHintBody": "Committe als du selbst statt als Kilo-Bot.",
+      "githubIdentityHintConnect": "Identität einrichten",
+      "githubIdentityHintDismiss": "Identitätshinweis ausblenden"
     },
     "environment": {
       "loadingEnvironments": "Umgebungen werden geladen",

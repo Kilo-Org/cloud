@@ -2602,7 +2602,10 @@
       "eligibilityLimitedTitle": "Prieinami nemokami modeliai",
       "eligibilityLimitedDescription": "Jūsų balansas yra {{balance}}. „Cloud Agent“ reikia bent {{minimum}}, kad būtų galima naudoti visus modelius; nemokami ir BYOK modeliai lieka prieinami.",
       "limitedAccessModelBlocked": "Pasirinktam modeliui reikia kreditų. Norėdami pradėti, pasirinkite nemokamą arba BYOK modelį.",
-      "limitedAccessPinnedModelBlocked": "Šis agentas naudoja mokamą modelį. Norėdami pradėti, pasirinkite nemokamą arba BYOK modelį ar kitą agentą."
+      "limitedAccessPinnedModelBlocked": "Šis agentas naudoja mokamą modelį. Norėdami pradėti, pasirinkite nemokamą arba BYOK modelį ar kitą agentą.",
+      "githubIdentityHintBody": "Įrašykite kaip save, o ne kaip Kilo botas.",
+      "githubIdentityHintConnect": "Nustatyti tapatybę",
+      "githubIdentityHintDismiss": "Atmesti tapatybės užuominą"
     },
     "environment": {
       "loadingEnvironments": "Įkeliamos aplinkos",

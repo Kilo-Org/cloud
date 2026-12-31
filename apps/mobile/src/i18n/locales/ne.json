@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "निःशुल्क मोडेलहरू उपलब्ध छन्",
       "eligibilityLimitedDescription": "तपाईंको ब्यालेन्स {{balance}} छ। सबै मोडेल प्रयोग गर्न Cloud Agent लाई कम्तीमा {{minimum}} चाहिन्छ; निःशुल्क र आफ्नै कुञ्जी (BYOK) मोडेलहरू उपलब्ध रहन्छन्।",
       "limitedAccessModelBlocked": "छानिएको मोडेललाई क्रेडिट चाहिन्छ। सुरु गर्न निःशुल्क वा BYOK मोडेल छान्नुहोस्।",
-      "limitedAccessPinnedModelBlocked": "यो एजेन्टले सशुल्क मोडेल प्रयोग गर्छ। सुरु गर्न निःशुल्क वा BYOK मोडेल वा अर्को एजेन्ट छान्नुहोस्।"
+      "limitedAccessPinnedModelBlocked": "यो एजेन्टले सशुल्क मोडेल प्रयोग गर्छ। सुरु गर्न निःशुल्क वा BYOK मोडेल वा अर्को एजेन्ट छान्नुहोस्।",
+      "githubIdentityHintBody": "Kilo बोटको सट्टा आफ्नै नाममा कमिट गर्नुहोस्।",
+      "githubIdentityHintConnect": "पहिचान सेट अप गर्नुहोस्",
+      "githubIdentityHintDismiss": "पहिचान सङ्केत हटाउनुहोस्"
     },
     "environment": {
       "loadingEnvironments": "वातावरणहरू लोड हुँदैछन्",

@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "مدل‌های رایگان در دسترس‌اند",
       "eligibilityLimitedDescription": "موجودی شما {{balance}} است. Cloud Agent برای استفاده از همه مدل‌ها حداقل به {{minimum}} نیاز دارد؛ مدل‌های رایگان و BYOK همچنان در دسترس می‌مانند.",
       "limitedAccessModelBlocked": "مدل انتخاب‌شده به اعتبار نیاز دارد. برای شروع، یک مدل رایگان یا BYOK انتخاب کنید.",
-      "limitedAccessPinnedModelBlocked": "این عامل از یک مدل پولی استفاده می‌کند. برای شروع، یک مدل رایگان یا BYOK یا عامل دیگری انتخاب کنید."
+      "limitedAccessPinnedModelBlocked": "این عامل از یک مدل پولی استفاده می‌کند. برای شروع، یک مدل رایگان یا BYOK یا عامل دیگری انتخاب کنید.",
+      "githubIdentityHintBody": "به‌جای ربات Kilo، به‌عنوان خودتان کامیت کنید.",
+      "githubIdentityHintConnect": "تنظیم هویت",
+      "githubIdentityHintDismiss": "بستن راهنمای هویت"
     },
     "environment": {
       "loadingEnvironments": "در حال بارگذاری محیط‌ها",

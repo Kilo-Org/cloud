@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "وړیا ماډلونه شتون لري",
       "eligibilityLimitedDescription": "ستاسو بیلانس {{balance}} دی. Cloud Agent د ټولو ماډلونو کارولو لپاره لږ تر لږه {{minimum}} غواړي؛ وړیا او BYOK ماډلونه لاهم شتون لري.",
       "limitedAccessModelBlocked": "ټاکل شوی ماډل کریډیټ غواړي. د پیل لپاره وړیا یا BYOK ماډل وټاکئ.",
-      "limitedAccessPinnedModelBlocked": "دا ایجنټ یو تادیه شوی ماډل کاروي. د پیل لپاره وړیا یا BYOK ماډل یا بل ایجنټ وټاکئ."
+      "limitedAccessPinnedModelBlocked": "دا ایجنټ یو تادیه شوی ماډل کاروي. د پیل لپاره وړیا یا BYOK ماډل یا بل ایجنټ وټاکئ.",
+      "githubIdentityHintBody": "د Kilo بوټ پر ځای په خپل نوم کمیټ وکړئ.",
+      "githubIdentityHintConnect": "پیژندنه تنظیم کړئ",
+      "githubIdentityHintDismiss": "د پیژندنې نښه بند کړئ"
     },
     "environment": {
       "loadingEnvironments": "چاپېریالونه بارېږي",

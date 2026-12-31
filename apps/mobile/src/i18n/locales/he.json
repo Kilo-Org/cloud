@@ -1961,7 +1961,10 @@
       "eligibilityLimitedTitle": "מודלים חינמיים זמינים",
       "eligibilityLimitedDescription": "היתרה שלך היא {{balance}}. Cloud Agent דורש מינימום של {{minimum}} כדי להשתמש בכל המודלים; מודלים חינמיים ומודלים עם מפתח משלך נשארים זמינים.",
       "limitedAccessModelBlocked": "המודל שנבחר דורש קרדיטים. בחר מודל חינמי או מודל BYOK כדי להתחיל.",
-      "limitedAccessPinnedModelBlocked": "הסוכן הזה משתמש במודל בתשלום. בחר מודל חינמי או מודל BYOK או סוכן אחר כדי להתחיל."
+      "limitedAccessPinnedModelBlocked": "הסוכן הזה משתמש במודל בתשלום. בחר מודל חינמי או מודל BYOK או סוכן אחר כדי להתחיל.",
+      "githubIdentityHintBody": "בצע קומיט בתור עצמך במקום כבוט Kilo.",
+      "githubIdentityHintConnect": "הגדרת זהות",
+      "githubIdentityHintDismiss": "סגירת רמז הזהות"
     },
     "environment": {
       "loadingEnvironments": "טעינת סביבות",

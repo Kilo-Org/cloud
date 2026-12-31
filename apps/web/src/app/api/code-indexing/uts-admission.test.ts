@@ -1,7 +1,15 @@
 import { beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { randomUUID } from 'crypto';
+import jwt from 'jsonwebtoken';
 import { NextRequest } from 'next/server';
 import { KILO_API_INDEXING_SCOPES } from '@kilocode/uts-contracts';
+import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
+import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import {
+  issueRuntimeProxyAttestation,
+  RUNTIME_PROXY_ATTESTATION_HEADER,
+} from '@kilocode/worker-utils/runtime-proxy-attestation';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { createKiloApiUserVerifier } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
 import {
   UTS_FIXTURE_ISSUER,
@@ -192,9 +200,13 @@ async function requireOrganizationSso(organizationId: string): Promise<void> {
   });
 }
 
-function enabledRequest(query: string, tokenValue: string): NextRequest {
+function enabledRequest(
+  query: string,
+  tokenValue: string,
+  extraHeaders: Record<string, string> = {}
+): NextRequest {
   const request = new NextRequest(`http://localhost:3000/api/code-indexing/enabled${query}`, {
-    headers: { authorization: `Bearer ${tokenValue}` },
+    headers: { authorization: `Bearer ${tokenValue}`, ...extraHeaders },
   });
   currentHeaders = request.headers;
   return request;
@@ -217,7 +229,11 @@ function jsonRequest(
   });
 }
 
-function upsertRequest(tokenValue: string, bodyOrganizationId?: string): NextRequest {
+function upsertRequest(
+  tokenValue: string,
+  bodyOrganizationId?: string,
+  extraHeaders: Record<string, string> = {}
+): NextRequest {
   const form = new FormData();
   form.set('file', new File(['export const a = 1;\n'], 'a.ts'));
   form.set('organizationId', bodyOrganizationId ?? organization.id);
@@ -229,7 +245,7 @@ function upsertRequest(tokenValue: string, bodyOrganizationId?: string): NextReq
   const request = new NextRequest(url, {
     method: 'PUT',
     body: form,
-    headers: { authorization: `Bearer ${tokenValue}` },
+    headers: { authorization: `Bearer ${tokenValue}`, ...extraHeaders },
   });
   currentHeaders = request.headers;
   return request;
@@ -634,6 +650,85 @@ describe('code-indexing UTS admission', () => {
     expect(mockStorageCalls.searches).toEqual([
       expect.objectContaining({ organizationId: mixedCase }),
     ]);
+  });
+
+  test('admits a verified runtime-proxied credential on an SSO-required organization across indexing routes', async () => {
+    await requireOrganizationSso(organization.id);
+    const secret = getEnvVariable('NEXTAUTH_SECRET');
+    const authorizationId = randomUUID();
+    const resourceId = 'workspace_code_indexing';
+    const tokenValue = jwt.sign(
+      {
+        env: process.env.NODE_ENV,
+        version: KILO_TOKEN_VERSION,
+        kiloUserId: user.id,
+        apiTokenPepper: user.api_token_pepper,
+        aud: KILO_API_AUDIENCE,
+        runtimeAuthorization: {
+          id: authorizationId,
+          resourceKind: 'cloud-agent-next',
+          resourceId,
+        },
+      },
+      secret,
+      { algorithm: 'HS256', expiresIn: 3600 }
+    );
+    const attestation = await issueRuntimeProxyAttestation({
+      secret,
+      audience: KILO_API_AUDIENCE,
+      userId: user.id,
+      authorizationId,
+      resourceId,
+      bearer: tokenValue,
+    });
+    const extraHeaders = { [RUNTIME_PROXY_ATTESTATION_HEADER]: attestation };
+
+    const enabled = await enabledGet(
+      enabledRequest(`?organizationId=${organization.id}`, tokenValue, extraHeaders)
+    );
+    expect(enabled.status).toBe(200);
+    await expect(enabled.json()).resolves.toEqual({ enabled: true });
+
+    const manifest = await manifestGet(
+      new NextRequest(
+        `https://example.test/api/code-indexing/manifest?organizationId=${organization.id}&projectId=project-1&gitBranch=main`,
+        {
+          headers: {
+            authorization: `Bearer ${tokenValue}`,
+            ...extraHeaders,
+          },
+        }
+      )
+    );
+    expect(manifest.status).toBe(200);
+
+    const search = await searchPost(
+      jsonRequest(
+        'https://example.test/api/code-indexing/search',
+        { organizationId: organization.id, projectId: 'project-1', query: 'fixture' },
+        tokenValue,
+        extraHeaders
+      )
+    );
+    expect(search.status).toBe(200);
+
+    const deletion = await deletePost(
+      jsonRequest(
+        'https://example.test/api/code-indexing/delete',
+        {
+          organizationId: organization.id,
+          projectId: 'project-1',
+          gitBranch: 'main',
+          filePaths: ['src/a.ts'],
+        },
+        tokenValue,
+        { ...extraHeaders, 'x-pathname': '/api/code-indexing/delete' }
+      )
+    );
+    expect(deletion.status).toBe(200);
+
+    const upsert = await upsertPut(upsertRequest(tokenValue, undefined, extraHeaders));
+    expect(upsert.status).toBe(200);
   });
 
   test('refuses a legacy human token on an SSO-required organization with a mixed-case id', async () => {

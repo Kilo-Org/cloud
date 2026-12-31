@@ -157,6 +157,8 @@ export type OrganizationAccessContext = Pick<
   | 'tokenSource'
   | 'credential'
   | 'internalApiUse'
+  | 'botId'
+  | 'cloudAgentRuntimeProxied'
   | 'ip'
   | 'headersList'
   | 'trpcPath'
@@ -215,6 +217,8 @@ export function organizationRestAccessContext(
     tokenSource: auth.tokenSource,
     internalApiUse: auth.internalApiUse,
     credential: auth.credential,
+    ...(auth.botId !== undefined && { botId: auth.botId }),
+    ...(auth.cloudAgentRuntimeProxied === true && { cloudAgentRuntimeProxied: true as const }),
     webSessionId: auth.webSessionId,
     webSessionPepper: auth.webSessionPepper,
     ...(auth.signedOrganizationId !== undefined && {

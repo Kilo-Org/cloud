@@ -86,9 +86,21 @@ jest.mock('@/components/ui/select', () => {
   const ReactActual = jest.requireActual('react') as typeof React;
   const Container = ({ children }: { children?: ReactNode }) =>
     ReactActual.createElement('div', null, children);
+  const Trigger = ({
+    children,
+    'aria-label': ariaLabel,
+  }: {
+    children?: ReactNode;
+    'aria-label'?: string;
+  }) =>
+    ReactActual.createElement(
+      'button',
+      { type: 'button', role: 'combobox', 'aria-label': ariaLabel },
+      children
+    );
   return {
     Select: Container,
-    SelectTrigger: Container,
+    SelectTrigger: Trigger,
     SelectValue: Container,
     SelectContent: Container,
     SelectItem: Container,
@@ -511,6 +523,15 @@ describe('AIAdoptionChart metric help tooltips', () => {
       'About Depth',
       'About Coverage',
     ]);
+  });
+});
+
+describe('AIAdoptionChart view selector accessibility', () => {
+  it('labels the view selector combobox with a non-empty accessible name', () => {
+    mountChart();
+    const combobox = mounted!.container.querySelector('button[role="combobox"]');
+    expect(combobox).not.toBeNull();
+    expect(combobox!.getAttribute('aria-label')?.trim()).toBe('AI adoption view');
   });
 });
 

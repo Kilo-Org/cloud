@@ -269,7 +269,7 @@ export function AIAdoptionChart({
                   value={activeTab}
                   onValueChange={value => setActiveTab(value as 'timeline' | 'distribution')}
                 >
-                  <SelectTrigger className="w-[160px]">
+                  <SelectTrigger className="w-[160px]" aria-label="AI adoption view">
                     <SelectValue>{activeTabLabel}</SelectValue>
                   </SelectTrigger>
                   <SelectContent>

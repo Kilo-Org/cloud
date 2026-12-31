@@ -1,5 +1,4 @@
 import { useQuery } from '@tanstack/react-query';
-import { MAX_USAGE_TABLE_LIMIT } from '@kilocode/app-shared/utils';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
@@ -14,6 +13,7 @@ import {
   usageScopeCoverageInput,
   usageScopeQueryInput,
 } from '@/components/usage/usage-scope';
+import { USAGE_TABLE_ROW_LIMIT } from '@/components/usage/usage-table';
 import { useAppLifecycle } from '@/lib/hooks/use-app-lifecycle';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { useTRPC } from '@/lib/trpc';
@@ -296,7 +296,7 @@ export function useUsageTable(
     ...trpc.usageAnalytics.getTable.queryOptions({
       ...filters,
       groupBy: grouping,
-      limit: MAX_USAGE_TABLE_LIMIT,
+      limit: USAGE_TABLE_ROW_LIMIT,
     }),
     ...SETTLE_WHILE_OFFLINE,
   });
@@ -309,7 +309,7 @@ export function useUsageTable(
     isFetching: query.isFetching || coverage.isFetching,
     coverageStart,
     historyPartial,
-    truncated: rows !== undefined && rows.length >= MAX_USAGE_TABLE_LIMIT,
+    truncated: rows !== undefined && rows.length >= USAGE_TABLE_ROW_LIMIT,
     refetch: () => {
       void query.refetch();
       void coverage.refetch();

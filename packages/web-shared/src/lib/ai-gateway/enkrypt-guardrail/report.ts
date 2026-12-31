@@ -9,6 +9,7 @@ import {
 import type { EnkryptDetectRequestDetectors } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import type { EnkryptGuardrailConfig } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/settings';
 
+export { EnkryptScanKindSchema, EnkryptScanPartSchema };
 export type { EnkryptScanKind, EnkryptScanPart } from '@kilocode/db/schema-types';
 
 /**

@@ -94,21 +94,6 @@ const withExtensionTestingMode = () =>
   });
 
 describe('assert-expo-config', () => {
-  it('loads the plain-JS config boundary without TypeScript type-stripping', () => {
-    const result = spawnSync(
-      process.execPath,
-      [
-        '--no-experimental-strip-types',
-        '--input-type=module',
-        '-e',
-        "const identity = await import('./src/lib/android-app-identity.js'); const contract = await import('./src/lib/url-contract.js'); process.stdout.write(JSON.stringify([identity.ANDROID_PACKAGE_NAME, contract.APP_HOST]));",
-      ],
-      { cwd: appDir, encoding: 'utf8' }
-    );
-    expect(result.status).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual(['com.kilocode.kiloapp', 'app.kilo.ai']);
-  });
-
   it('passes the committed fixture under the production profile', () => {
     const { status, output } = run(['--config', fixturePath, '--profile', 'production']);
     expect(status).toBe(0);

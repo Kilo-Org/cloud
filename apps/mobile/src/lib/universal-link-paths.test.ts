@@ -1,3 +1,8 @@
+// eslint-disable-next-line import/no-nodejs-modules -- contract test spawns Node without type stripping
+import { spawnSync } from 'node:child_process';
+// eslint-disable-next-line import/no-nodejs-modules -- contract test resolves the mobile app directory
+import { fileURLToPath } from 'node:url';
+
 import {
   ANDROID_PACKAGE_NAME,
   androidPathPatterns,
@@ -20,6 +25,23 @@ describe('Production web host', () => {
   it('keeps the mobile APP_HOST in sync with KILO_WEB_HOST', () => {
     expect(APP_HOST).toBe('app.kilo.ai');
     expect(APP_HOST).toBe(KILO_WEB_HOST);
+  });
+});
+
+describe('Plain-JS config boundary', () => {
+  it('loads the mobile config modules without TypeScript type-stripping', () => {
+    const result = spawnSync(
+      process.execPath,
+      [
+        '--no-experimental-strip-types',
+        '--input-type=module',
+        '-e',
+        "const identity = await import('./src/lib/android-app-identity.js'); const contract = await import('./src/lib/url-contract.js'); process.stdout.write(JSON.stringify([identity.ANDROID_PACKAGE_NAME, contract.APP_HOST]));",
+      ],
+      { cwd: fileURLToPath(new URL('../..', import.meta.url)), encoding: 'utf8' }
+    );
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(['com.kilocode.kiloapp', 'app.kilo.ai']);
   });
 });
 

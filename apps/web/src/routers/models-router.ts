@@ -12,6 +12,7 @@ import { getPreferredModels } from '@kilocode/web-shared/lib/ai-gateway/preferre
 import { getPersonalModelList } from '@kilocode/web-shared/lib/ai-gateway/handlers/models';
 import { loadOrganizationModelCatalog } from '@kilocode/web-shared/lib/ai-gateway/handlers/organization-model-catalog';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
+import { getLatestAliasTargets } from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 import { providerDisplayNames } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/provider-display-names';
 import { getModelsByProviderSnapshot } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
 import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
@@ -56,6 +57,19 @@ async function loadSelectorList(
 
 export const modelsRouter = createTRPCRouter({
   preferred: baseProcedure.query(() => getPreferredModels()),
+
+  /**
+   * The gateway's current `~alias -> target` pins, for surfaces that resolve an
+   * alias target without loading the full organization model catalog. Withheld
+   * from the MCP catalog: it backs a UI fallback, not agent tool calls.
+   */
+  aliasTargets: baseProcedure
+    .meta({ mcpExcluded: true })
+    .output(z.array(z.object({ alias: z.string(), target: z.string() })))
+    .query(async () => {
+      const targets = await getLatestAliasTargets();
+      return [...targets.values()].map(({ alias, target }) => ({ alias, target }));
+    }),
 
   list: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.modelsRead })

@@ -77,6 +77,21 @@ export function useModelSelectorList(
   };
 }
 
+export function useModelAliasTargets(enabled = true) {
+  const trpc = useTRPC();
+  const query = useQuery({
+    ...trpc.models.aliasTargets.queryOptions(undefined, { enabled }),
+  });
+
+  return {
+    data: query.data,
+    isLoading: query.isLoading,
+    isFetching: query.isFetching,
+    error: query.error,
+    refetch: query.refetch,
+  };
+}
+
 export function useCloudAgentModelSelectorList({
   organizationId,
   enabled,

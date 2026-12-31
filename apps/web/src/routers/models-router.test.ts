@@ -16,6 +16,7 @@ const mockLoadAvailableModelsForOrganization = jest.fn();
 const mockResolveOrganizationAccess = jest.fn();
 const mockAddAutoRoutingModels = jest.fn();
 const mockGetModelsByProviderSnapshot = jest.fn();
+const mockGetLatestAliasTargets = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
   getEnhancedOpenRouterModels: (...args: unknown[]) => mockGetEnhancedOpenRouterModels(...args),
@@ -52,6 +53,9 @@ jest.mock(
     getModelsByProviderSnapshot: (...args: unknown[]) => mockGetModelsByProviderSnapshot(...args),
   })
 );
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets', () => ({
+  getLatestAliasTargets: (...args: unknown[]) => mockGetLatestAliasTargets(...args),
+}));
 
 let modelsRouter: typeof ModelsRouter;
 let createCallerFactory: typeof CreateCallerFactory;
@@ -199,6 +203,32 @@ describe('modelsRouter.list', () => {
 
     const empty = await caller().list({ query: 'nonexistent-model' });
     expect(empty).toEqual([]);
+  });
+});
+
+describe('modelsRouter.aliasTargets', () => {
+  it('returns only alias and target pairs from the latest alias targets', async () => {
+    mockGetLatestAliasTargets.mockResolvedValue(
+      new Map([
+        [
+          '~vendor/model-latest',
+          {
+            alias: '~vendor/model-latest',
+            target: 'vendor/model-3',
+            pending: { target: 'vendor/model-4', effective_at: '2026-12-30T00:00:00.000Z' },
+          },
+        ],
+        ['~vendor/other-latest', { alias: '~vendor/other-latest', target: 'vendor/model-5' }],
+      ])
+    );
+
+    await expect(caller().aliasTargets()).resolves.toEqual([
+      { alias: '~vendor/model-latest', target: 'vendor/model-3' },
+      { alias: '~vendor/other-latest', target: 'vendor/model-5' },
+    ]);
+    expect(mockGetPersonalModelList).not.toHaveBeenCalled();
+    expect(mockLoadAvailableModelsForOrganization).not.toHaveBeenCalled();
+    expect(mockResolveOrganizationAccess).not.toHaveBeenCalled();
   });
 });
 

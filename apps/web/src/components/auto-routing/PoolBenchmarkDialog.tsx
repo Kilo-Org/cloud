@@ -20,7 +20,7 @@ import {
 } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
+import { useModelAliasTargets } from '@/lib/hooks/use-openrouter-models';
 import { useTRPC } from '@/lib/trpc/utils';
 import { BenchmarkProgressPanel } from './BenchmarkProgressPanel';
 import { BenchmarkQuotePanel } from './BenchmarkQuotePanel';
@@ -41,7 +41,7 @@ import {
 } from './benchmark-display';
 import {
   EMPTY_ALIAS_TARGETS,
-  aliasTargetsFromModels,
+  aliasTargetsFromEntries,
   customRoutersQueryKey,
   entryLabel,
 } from './custom-router-display';
@@ -81,15 +81,15 @@ export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) 
       entry.entry.model.startsWith('~') &&
       entry.aliasTarget === undefined
   );
-  // The catalog's live alias targets only matter for an alias entry whose status omitted the
-  // resolved target (an older Worker response).
-  const modelsQuery = useModelSelectorList(organizationId, needsCatalogAliasTargets);
+  // The live alias targets only matter for an alias entry whose status omitted the resolved
+  // target (an older Worker response).
+  const aliasTargetsQuery = useModelAliasTargets(needsCatalogAliasTargets);
   const aliasTargets = useMemo(
     () =>
       needsCatalogAliasTargets
-        ? aliasTargetsFromModels(modelsQuery.data?.data)
+        ? aliasTargetsFromEntries(aliasTargetsQuery.data)
         : EMPTY_ALIAS_TARGETS,
-    [needsCatalogAliasTargets, modelsQuery.data]
+    [needsCatalogAliasTargets, aliasTargetsQuery.data]
   );
 
   const progressQuery = useQuery({

@@ -6,13 +6,13 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { InlineDeleteConfirmation } from '@/components/ui/inline-delete-confirmation';
 import { cn } from '@/lib/utils';
-import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
+import { useModelAliasTargets } from '@/lib/hooks/use-openrouter-models';
 import { PoolBenchmarkWarnings } from './PoolBenchmarkWarnings';
 import {
   BASE_ROUTER_OPTIONS,
   EMPTY_ALIAS_TARGETS,
   MODE_OPTIONS,
-  aliasTargetsFromModels,
+  aliasTargetsFromEntries,
   entryLabel,
   entryRoutingStatus,
 } from './custom-router-display';
@@ -29,7 +29,7 @@ type Props = {
 
 export function CustomRouterItem({
   router,
-  organizationId,
+  organizationId: _organizationId,
   canDelete,
   deleting,
   deleteDisabled = false,
@@ -48,21 +48,21 @@ export function CustomRouterItem({
     : null;
 
   // The status response carries the resolved alias target, which distinguishes "still serving the
-  // benchmarked target" from "must re-benchmark". Load the full catalog only for an alias entry
-  // whose status omitted the field (an older Worker); concrete pools never load it.
+  // benchmarked target" from "must re-benchmark". Read only the narrow alias-target map for an
+  // alias entry whose status omitted the field (an older Worker); concrete pools never query it.
   const needsCatalogAliasTargets = router.entries.some(
     entry =>
       entry.entry.kind === 'gateway' &&
       entry.entry.model.startsWith('~') &&
       entry.aliasTarget === undefined
   );
-  const modelsQuery = useModelSelectorList(organizationId, needsCatalogAliasTargets);
+  const aliasTargetsQuery = useModelAliasTargets(needsCatalogAliasTargets);
   const aliasTargets = useMemo(
     () =>
       needsCatalogAliasTargets
-        ? aliasTargetsFromModels(modelsQuery.data?.data)
+        ? aliasTargetsFromEntries(aliasTargetsQuery.data)
         : EMPTY_ALIAS_TARGETS,
-    [needsCatalogAliasTargets, modelsQuery.data]
+    [needsCatalogAliasTargets, aliasTargetsQuery.data]
   );
 
   return (

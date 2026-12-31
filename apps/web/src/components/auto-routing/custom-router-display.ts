@@ -65,12 +65,12 @@ export function entryLabel(entry: CustomRouterEntryRef): string {
 }
 export const EMPTY_ALIAS_TARGETS: ReadonlyMap<string, string> = new Map();
 
-export function aliasTargetsFromModels(
-  models: ReadonlyArray<{ id: string; alias_target?: string }> | undefined
+export function aliasTargetsFromEntries(
+  entries: ReadonlyArray<{ alias: string; target: string }> | undefined
 ): Map<string, string> {
   const targets = new Map<string, string>();
-  for (const model of models ?? []) {
-    if (model.alias_target !== undefined) targets.set(model.id, model.alias_target);
+  for (const entry of entries ?? []) {
+    targets.set(entry.alias, entry.target);
   }
   return targets;
 }

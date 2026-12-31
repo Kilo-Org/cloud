@@ -10,7 +10,7 @@ globalThis.React = React;
 
 const mockListState: { routers: CustomRouterSummary[] } = { routers: [] };
 const mockModelsState: {
-  data: Array<{ id: string; alias_target?: string }>;
+  data: Array<{ alias: string; target: string }>;
 } = { data: [] };
 const mockWarningState: { aliasTargets?: ReadonlyMap<string, string> } = {};
 const mockModelSelectorEnabled: Array<boolean | undefined> = [];
@@ -83,10 +83,10 @@ jest.mock('@/lib/trpc/utils', () => ({
 }));
 
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
-  useModelSelectorList: (_organizationId: string | undefined, enabled?: boolean) => {
+  useModelAliasTargets: (enabled?: boolean) => {
     mockModelSelectorEnabled.push(enabled);
     return {
-      data: { data: mockModelsState.data },
+      data: mockModelsState.data,
       isLoading: false,
       error: null,
     };
@@ -267,7 +267,7 @@ describe('CustomRoutersCard paused benchmark status', () => {
     }
   });
 
-  it('passes catalog-derived alias targets to benchmark warnings for an older Worker', async () => {
+  it('passes alias-target lookup results to benchmark warnings for an older Worker', async () => {
     const router = routerWith();
     router.entries = [
       {
@@ -278,10 +278,7 @@ describe('CustomRoutersCard paused benchmark status', () => {
       },
     ];
     mockListState.routers = [router];
-    mockModelsState.data = [
-      { id: '~vendor/model-latest', alias_target: 'vendor/model-3' },
-      { id: 'vendor/model-3' },
-    ];
+    mockModelsState.data = [{ alias: '~vendor/model-latest', target: 'vendor/model-3' }];
     mockWarningState.aliasTargets = undefined;
     mockModelSelectorEnabled.length = 0;
     const dom = installDom();
@@ -311,7 +308,7 @@ describe('CustomRoutersCard paused benchmark status', () => {
     }
   });
 
-  it('uses a status-resolved alias target without loading the model catalog', async () => {
+  it('uses a status-resolved alias target without querying alias targets', async () => {
     const router = routerWith();
     router.entries = [
       {
@@ -332,7 +329,7 @@ describe('CustomRoutersCard paused benchmark status', () => {
       },
     ];
     mockListState.routers = [router];
-    mockModelsState.data = [{ id: '~vendor/model-latest', alias_target: 'vendor/model-3' }];
+    mockModelsState.data = [{ alias: '~vendor/model-latest', target: 'vendor/model-3' }];
     mockWarningState.aliasTargets = undefined;
     mockModelSelectorEnabled.length = 0;
     const dom = installDom();

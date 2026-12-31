@@ -2,6 +2,8 @@ import { requireOptionalNativeModule } from 'expo';
 import { Platform } from 'react-native';
 import { z } from 'zod';
 
+import { GOOGLE_SIGN_IN_ERROR_CODES } from '../../../modules/kilo-google-signin/src/google-signin-error-codes';
+
 type KiloGoogleSignInNativeModule = {
   signIn(...args: string[]): Promise<string>;
 };
@@ -60,10 +62,10 @@ export async function signInWithNativeGoogle(input: {
     return { kind: 'token', idToken: parsedToken.data };
   } catch (error) {
     const code = nativeErrorCode(error);
-    if (code === 'ERR_GOOGLE_SIGN_IN_CANCELED') {
+    if (code === GOOGLE_SIGN_IN_ERROR_CODES.canceled) {
       return { kind: 'canceled' };
     }
-    if (code === 'ERR_GOOGLE_SIGN_IN_UNAVAILABLE') {
+    if (code === GOOGLE_SIGN_IN_ERROR_CODES.unavailable) {
       return { kind: 'unavailable' };
     }
     return { kind: 'failed' };

@@ -223,7 +223,7 @@ async function openFromPress(uri: string): Promise<void> {
  */
 async function performWidgetAction(press: PressedEntry): Promise<void> {
   const { action } = press;
-  if (action === 'new-agent') {
+  if (action === PRESS_ACTIONS.newAgent) {
     await openFromPress(LAUNCHER_NEW_AGENT_URL);
     return;
   }

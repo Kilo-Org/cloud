@@ -1731,26 +1731,25 @@ test('runtime proof refuses unrelated, unbound and multiply matching debugger ta
   assert.equal(closed, true);
 });
 
-/**
- * Whether a process is still running. A terminated process can remain a zombie
- * until its parent reaps it, and a container's PID 1 may never do so; reading
- * the state keeps that from looking alive to the portable signal probe.
- */
-function processRunning(pid: number): boolean {
-  try {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const state = stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3);
-    if (state === 'Z' || state === 'X') return false;
-  } catch {
-    // /proc is Linux-only; fall through to the portable signal probe.
-  }
+// A killed process can remain as a zombie when its parent (or PID 1) has not
+// reaped it; kill(pid, 0) still succeeds for a zombie, and the process is gone.
+function processIsAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
     throw error;
   }
+  if (process.platform !== 'linux') return true;
+  let stat: string;
+  try {
+    stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+  const state = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0];
+  return state !== 'Z' && state !== 'X';
 }
 
 // These condition waits observe real child-process/filesystem state; fake time
@@ -1856,7 +1855,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
       assert.equal(fs.existsSync(fixture.out), false);
       assert.equal(fixture.git('worktree', 'list', '--porcelain'), registered);
       await waitForState(
-        () => !processRunning(sleeperPid),
+        () => !processIsAlive(sleeperPid),
         'owned checkout hook descendant termination'
       );
       fs.unlinkSync(hook);

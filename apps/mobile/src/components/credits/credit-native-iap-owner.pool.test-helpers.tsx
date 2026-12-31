@@ -3,7 +3,6 @@ import { type Purchase, type RequestPurchaseProps, type RequestPurchaseResult } 
 import { type Mock, vi } from 'vitest';
 
 import { resetCreditPurchaseAuthorityForTests } from '@/lib/credits/credit-purchase-authority';
-import { resetCreditPurchaseIntentForTests } from '@/lib/credits/credit-purchase-intent';
 import { type StoreCreditProduct } from '@/lib/credits/store-products';
 import { act, TestRenderer } from '@/test/renderer';
 import {
@@ -158,7 +157,6 @@ export function resetPool(): void {
   vi.clearAllMocks();
   store.storage.clear();
   store.pending.clear();
-  resetCreditPurchaseIntentForTests();
   resetCreditPurchaseAuthorityForTests();
   store.callbacks = null;
   store.lookup.mockResolvedValue([]);

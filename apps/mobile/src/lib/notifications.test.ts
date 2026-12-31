@@ -1912,6 +1912,7 @@ describe('glanceable publication storage fences', () => {
     _setSecureStoreForTests(secureStoreMock);
     _setLastGlanceableSnapshotForTests(glanceableSnapshot({ revision: 3 }));
     secureStore.clear();
+    secureStore.set(WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value);
     mockSecureStoreKeys();
     sink.surface.widget = null;
     sink.surface.activity = null;
@@ -2212,6 +2213,7 @@ describe('setupNotificationBackgroundHandler', () => {
     _resetGlanceablePersistForTests();
     _setSecureStoreForTests(secureStoreMock);
     secureStore.clear();
+    secureStore.set(WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value);
     // The restore reads the identity beside the record it adopts, as the one
     // keychain does on the device.
     secureStore.set(ACTIVE_USER_ID_KEY, 'u1');
@@ -2923,6 +2925,9 @@ describe('runGlanceableBackgroundRefresh', () => {
 
   function mockRefreshScope(organizationId: string | null = 'org-9') {
     mocks.getItemAsync.mockImplementation((key: string) => {
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return WIDGET_STORE_CLASS_MARKER.value;
+      }
       if (key === ACTIVE_USER_ID_KEY) {
         return 'u1';
       }
@@ -3876,6 +3881,7 @@ describe('cold iOS background delivery', () => {
     mocks.defineTask.mockReset();
     mocks.registerTaskAsync.mockResolvedValue(null);
     secureStore.clear();
+    secureStore.set(WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value);
     secureStore.set('glanceable-snapshot', JSON.stringify(glanceableSnapshot()));
     secureStore.set('glanceable-scope-key', SCOPE_KEY);
     secureStore.set(ACTIVE_USER_ID_KEY, 'u1');

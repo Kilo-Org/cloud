@@ -3,7 +3,7 @@ import { isAvailableAsync as isAppleAuthAvailableAsync } from 'expo-apple-authen
 import { useRouter } from 'expo-router';
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { type LayoutChangeEvent, Platform, Pressable, View } from 'react-native';
+import { Platform, Pressable, View } from 'react-native';
 import { toast } from 'sonner-native';
 
 import { EmailOtpForm } from '@/components/login/email-otp-form';
@@ -129,54 +129,6 @@ export function IdleAuth({
   const [hasEmail, setHasEmail] = useState(/\S/.test(initialEmail));
   const browserAuthStartingRef = useRef(false);
 
-  // The tall layout centers the brand lockup and step content between the
-  // language pill and the legal footer. Once a measured height change alters
-  // their size, freeze the previous centered top offset instead of
-  // re-centering: the brand header and field stay anchored while the extra
-  // content grows or shrinks downward in the column. Measuring the group
-  // catches every height change — async provider availability, header
-  // notices, inline errors, recovery cards, pending-link panels, and step
-  // swaps — rather than enumerating the state behind them.
-  const [tallAnchorTop, setTallAnchorTop] = useState<number | null>(null);
-  const lastGroupLayoutRef = useRef<{ y: number; height: number } | null>(null);
-  const rebaseNextLayoutRef = useRef(false);
-
-  useEffect(() => {
-    if (compact) {
-      lastGroupLayoutRef.current = null;
-      rebaseNextLayoutRef.current = false;
-      setTallAnchorTop(null);
-    }
-  }, [compact]);
-
-  const handleGroupLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      if (compact || tallAnchorTop !== null) {
-        return;
-      }
-      const { y, height } = event.nativeEvent.layout;
-      const previous = lastGroupLayoutRef.current;
-      if (previous === null) {
-        lastGroupLayoutRef.current = { y, height };
-        if (ssoRecovery) {
-          rebaseNextLayoutRef.current = false;
-        }
-        return;
-      }
-      if (Math.abs(height - previous.height) <= 0.5) {
-        lastGroupLayoutRef.current = { y, height };
-        return;
-      }
-      if (rebaseNextLayoutRef.current) {
-        rebaseNextLayoutRef.current = false;
-        lastGroupLayoutRef.current = { y, height };
-        return;
-      }
-      setTallAnchorTop(Math.max(0, previous.y));
-    },
-    [compact, ssoRecovery, tallAnchorTop]
-  );
-
   const reportBelowFieldHeight = useCallback(
     (height: number) => {
       onBelowFieldHeightChange?.(height);
@@ -256,7 +208,6 @@ export function IdleAuth({
   // Restore an SSO-recovery banner that survived an RTL language reload.
   useEffect(() => {
     if (initialSsoRecovery) {
-      rebaseNextLayoutRef.current = true;
       handleSsoError(initialSsoRecovery.email, initialSsoRecovery.ssoOrganizationId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one-shot restore on mount
@@ -341,37 +292,23 @@ export function IdleAuth({
   };
 
   // One shell for every step so the header stays mounted in the same wrapper
-  // across step and state changes. On tall viewports the group grows to fill
-  // the band and centres the brand lockup and step content between the top
-  // language pill and the pinned legal footer until a measured height change
-  // pins the previous centered top offset, so later height changes grow or
-  // shrink downward instead of re-centering and moving the header and field.
+  // across step and state changes. On tall viewports the group is anchored
+  // from the top so the brand lockup and field never shift as provider
+  // availability, headers, errors, or step content changes, while the legal
+  // footer stays grounded at the bottom via `mt-auto`.
   // `grow` keeps a content-sized basis, so a taller step (keyboard open, large
   // type, long copy) expands the scrolling content instead of clipping above
   // the top edge. Compact viewports keep the top-down scrolling flow.
   const renderStep = (content: ReactNode, footer?: ReactNode) => {
     const group = (
-      <View
-        className={compact ? 'gap-3' : 'gap-6'}
-        onLayout={compact ? undefined : handleGroupLayout}
-      >
+      <View className={compact ? 'gap-3' : 'gap-6'}>
         {header}
         {content}
       </View>
     );
     return (
       <View className={compact ? 'gap-3' : 'grow gap-6'}>
-        {compact ? (
-          group
-        ) : (
-          <View
-            className={tallAnchorTop === null ? 'grow justify-center' : 'grow'}
-            // eslint-disable-next-line react-native/no-inline-styles -- the measured centered top stays fixed once state changes can grow the group
-            style={tallAnchorTop === null ? undefined : { paddingTop: tallAnchorTop }}
-          >
-            {group}
-          </View>
-        )}
+        {compact ? group : <View className="grow">{group}</View>}
         {footer}
       </View>
     );

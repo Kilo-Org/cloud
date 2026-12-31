@@ -1,4 +1,3 @@
-import { calculateContextUsagePercentage } from '@kilocode/cloud-agent-sdk/context-usage';
 import { type ModelUsage } from '@kilocode/harness-sdk';
 import { useCallback, useMemo, useState } from 'react';
 
@@ -8,7 +7,7 @@ import { type ChatUsage } from '@/lib/chat/chat-usage';
 import { type ChatRecord } from '@/lib/chat/store';
 import { type ModelPricing } from '@/lib/hooks/use-available-models';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
-import { type SessionContextInfo } from '@/lib/session-context-info';
+import { resolveSessionContextInfo, type SessionContextInfo } from '@/lib/session-context-info';
 
 import { type McpSettings } from './mcp-settings-sheet';
 
@@ -157,14 +156,10 @@ export function chatContextInfo(
   if (prompted <= 0) {
     return undefined;
   }
-  const contextWindow = options.find(one => one.id === model)?.contextWindow;
-  return {
-    contextTokens: prompted,
-    providerID: chatTargetKind(model),
-    modelID: model,
-    contextWindow,
-    percentage: calculateContextUsagePercentage(prompted, contextWindow),
-  };
+  return resolveSessionContextInfo(
+    { contextTokens: prompted, providerID: chatTargetKind(model), modelID: model },
+    options
+  );
 }
 
 export function useChatDetails({

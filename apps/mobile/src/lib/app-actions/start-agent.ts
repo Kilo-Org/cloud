@@ -159,24 +159,32 @@ export async function startAgent(input: StartAgentInput): Promise<AppActionResul
     if (userId === null) {
       return retryableStartFailure();
     }
-    const outcome = await prepareAgentSession(
-      sessionIntent(input, sessionId, {
-        repository: repository.repository,
-        model: selection.selection.model,
-        variant: selection.selection.variant,
-      }),
-      {
-        getKey: (fingerprint: string) => runtime.getKey(fingerprint),
-        rotateKey: () => {
-          runtime.rotateKey();
-        },
-        authEpoch,
-        ...(input.canManageBilling === undefined
-          ? {}
-          : { canManageBilling: input.canManageBilling }),
-        ...runtime.createOutbox(userId),
+    const selected = selection.selection;
+    const { release: releaseOutbox, ...outbox } = runtime.createOutbox(userId);
+    const outcome = await (async () => {
+      try {
+        return await prepareAgentSession(
+          sessionIntent(input, sessionId, {
+            repository: repository.repository,
+            model: selected.model,
+            variant: selected.variant,
+          }),
+          {
+            getKey: (fingerprint: string) => runtime.getKey(fingerprint),
+            rotateKey: () => {
+              runtime.rotateKey();
+            },
+            authEpoch,
+            ...(input.canManageBilling === undefined
+              ? {}
+              : { canManageBilling: input.canManageBilling }),
+            ...outbox,
+          }
+        );
+      } finally {
+        releaseOutbox();
       }
-    );
+    })();
     if (isStale()) {
       return startCancelledResult();
     }

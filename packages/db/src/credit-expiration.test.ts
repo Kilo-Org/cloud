@@ -1,12 +1,15 @@
 import { describe, expect, it, jest } from '@jest/globals';
 import { and, eq, isNull, type SQL } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
-import { PgDialect } from 'drizzle-orm/pg-core';
+import { alias, PgDialect } from 'drizzle-orm/pg-core';
 import {
   closedCreditGrantIds,
   computeCreditLotAllocations,
   computeExpiration,
   CREDIT_EXPIRATION_CLOSURE_CATEGORIES,
+  creditExpirationClosureKind,
+  creditOwnerCondition,
+  creditOwnerOf,
   earliestUnexpiredExpiry,
   nextExpirationPointerCondition,
   ORGANIZATION_CREDIT_ACTOR,
@@ -173,6 +176,62 @@ describe('closedCreditGrantIds', () => {
     expect(closedCreditGrantIds(transactions)).toEqual(
       new Set(CREDIT_EXPIRATION_CLOSURE_CATEGORIES.map((_, index) => `closed-${index}`))
     );
+  });
+});
+
+describe('creditExpirationClosureKind', () => {
+  it('classifies every shared closure category and rejects non-closure categories', () => {
+    expect(CREDIT_EXPIRATION_CLOSURE_CATEGORIES.map(creditExpirationClosureKind)).toEqual([
+      'expired',
+      'expired',
+      'voided',
+    ]);
+    expect(creditExpirationClosureKind('promotional')).toBeNull();
+    expect(creditExpirationClosureKind(null)).toBeNull();
+  });
+});
+
+describe('creditOwnerOf', () => {
+  it('maps a non-null organization id to an organization owner and nullish ids to the user owner', () => {
+    expect(creditOwnerOf({ organization_id: 'org-1', kilo_user_id: 'user-1' })).toEqual({
+      type: 'organization',
+      id: 'org-1',
+    });
+    expect(creditOwnerOf({ organization_id: null, kilo_user_id: 'user-1' })).toEqual({
+      type: 'user',
+      id: 'user-1',
+    });
+    expect(
+      creditOwnerOf({
+        organization_id: undefined as unknown as string | null,
+        kilo_user_id: 'user-1',
+      })
+    ).toEqual({
+      type: 'user',
+      id: 'user-1',
+    });
+    expect(creditOwnerOf({ organization_id: '', kilo_user_id: 'user-1' })).toEqual({
+      type: 'organization',
+      id: '',
+    });
+  });
+});
+
+describe('creditOwnerCondition', () => {
+  it('correlates an aliased table to the outer table by organization or personal owner', () => {
+    const aliased = alias(credit_transactions, 'correlated_owner');
+    const rendered = new PgDialect().sqlToQuery(
+      creditOwnerCondition(aliased, credit_transactions) as SQL
+    );
+
+    expect(rendered.sql).toContain(
+      '"correlated_owner"."organization_id" = "credit_transactions"."organization_id"'
+    );
+    expect(rendered.sql).toContain(
+      '"correlated_owner"."kilo_user_id" = "credit_transactions"."kilo_user_id"'
+    );
+    expect(rendered.sql).toContain('"credit_transactions"."organization_id" is null');
+    expect(rendered.sql).toContain('"correlated_owner"."organization_id" is null');
   });
 });
 

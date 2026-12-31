@@ -159,6 +159,11 @@ describe('useBitbucketReadiness enablement', () => {
     expect(readinessOptions(PERSONAL_SCOPE).enabled).toBe(false);
     expect(readinessOptions(PERSONAL_SCOPE, true).enabled).toBe(false);
   });
+
+  it('keeps the query disabled for a blank organization scope', () => {
+    expect(readinessOptions('').enabled).toBe(false);
+    expect(readinessOptions('', true).enabled).toBe(false);
+  });
 });
 
 describe('useConnectBitbucket audit log refresh', () => {

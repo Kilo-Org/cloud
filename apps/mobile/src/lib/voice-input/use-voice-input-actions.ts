@@ -32,16 +32,16 @@ import { resolveVoiceInputRouting } from './voice-input-recognition-mode';
 import { readVoiceNetworkConsent, writeVoiceNetworkConsent } from './voice-network-consent';
 import { resolveOwnerVoiceInputView } from './voice-input-view-state';
 import { isGatewayTranscriptionEnabled } from './gateway/gateway-transcription-preference';
-import { resolveVoiceInputEngineName } from './voice-input-engine-mode';
+import { resolveVoiceInputEngineName, type VoiceInputEngineName } from './voice-input-engine-mode';
 
 type VoiceInputControllerLike = {
   abort: (owner?: string) => Promise<boolean>;
   getSnapshot: () => VoiceInputControllerSnapshot;
-  refreshAvailability: () => void;
+  refreshAvailability: (engine?: VoiceInputEngineName) => void;
   start: (options: VoiceInputStartOptions) => Promise<boolean>;
   stop: (owner: string) => Promise<boolean>;
   subscribe: (listener: (snapshot: VoiceInputControllerSnapshot) => void) => () => void;
-  supportsOnDevice: () => boolean;
+  supportsOnDevice: (engine?: VoiceInputEngineName) => boolean;
 };
 
 export type VoiceInputActions = {
@@ -223,7 +223,8 @@ export function createVoiceInputActions(config: VoiceInputActionsConfig): VoiceI
     // bound. Every tap re-reads it, so a stale verdict taken when this surface
     // was built can neither hide a working microphone nor send the user into the
     // consent disclosure for a recognizer that cannot start.
-    controller.refreshAvailability();
+    const engine = resolveVoiceInputEngineName(isGatewayTranscriptionEnabled());
+    controller.refreshAvailability(engine);
     const owner = getOwner();
     const snapshot = controller.getSnapshot();
     const view = resolveOwnerVoiceInputView(snapshot, owner);
@@ -252,7 +253,6 @@ export function createVoiceInputActions(config: VoiceInputActionsConfig): VoiceI
       return;
     }
 
-    const engine = resolveVoiceInputEngineName(isGatewayTranscriptionEnabled());
     // A persisted tag is reconciled against the active engine's list before it
     // starts: a tag saved for the other engine (gateway `zh-Hans` in OS mode)
     // matches no option and would fail with `language-not-supported`.
@@ -263,6 +263,7 @@ export function createVoiceInputActions(config: VoiceInputActionsConfig): VoiceI
       // Capture the draft and prepare the surface's insertion cuts at session start.
       getDraft();
       const startOptions: VoiceInputStartOptions = {
+        engine,
         languageTag,
         onDraftChange: getOnTranscript(),
         onFeedback: feedback => {
@@ -285,7 +286,7 @@ export function createVoiceInputActions(config: VoiceInputActionsConfig): VoiceI
 
     // Device mode: the OS recogniser runs, so the consent flow below decides
     // the recognition mode.
-    const supportsOnDeviceByService = controller.supportsOnDevice();
+    const supportsOnDeviceByService = controller.supportsOnDevice(engine);
     const userId = getUserId();
     const consent = userId ? await readVoiceNetworkConsent(userId) : 'unset';
     // One disclosure serves both unanswered and previously declined consent:

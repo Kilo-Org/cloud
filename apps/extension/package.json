@@ -74,6 +74,6 @@
     "vitest": "catalog:vitest5",
     "web-ext": "10.4.0",
     "ws": "8.23.2",
-    "wxt": "0.20.26"
+    "wxt": "0.21.5"
   }
 }

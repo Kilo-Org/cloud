@@ -13,7 +13,7 @@ declare module '#imports' {
     StorageAreaChanges,
     MigrationError,
   } from 'wxt/utils/storage';
-  export { getAppConfig, useAppConfig } from 'wxt/utils/app-config';
+  export { getAppConfig } from 'wxt/utils/app-config';
   export { ContentScriptContext } from 'wxt/utils/content-script-context';
   export type { WxtWindowEventMap } from 'wxt/utils/content-script-context';
   export { createIframeUi } from 'wxt/utils/content-script-ui/iframe';

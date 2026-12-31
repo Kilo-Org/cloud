@@ -19,7 +19,7 @@ const FIELD_BAR_CLASS = 'w-full rounded-md bg-muted-soft';
  * skeletons; the fields sit flat in the body as the loaded form does, and every
  * field slot reserves the input's own 44pt box.
  */
-export function ProfileOverviewSkeleton({ canManage }: Readonly<{ canManage: boolean }>) {
+export function ProfileOverviewSkeleton({ canManage = false }: Readonly<{ canManage?: boolean }>) {
   return (
     <View className="gap-6">
       <View className="gap-1.5">

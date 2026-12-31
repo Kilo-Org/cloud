@@ -5,8 +5,13 @@ import {
   type VoiceTranscriptState,
 } from './voice-input-state';
 import { type VoiceInputNative, type VoiceInputNativeEvent } from './voice-input-controller';
+import { type VoiceInputEngineName } from './voice-input-engine-mode';
 
 export type VoiceInputSession = {
+  /** The engine pinned for this session's whole lifecycle. */
+  engine: VoiceInputEngineName;
+  /** This session's engine listeners, removed on every terminal path. */
+  subscriptions: { remove(): void }[];
   /** Emits the cumulative session transcript for each non-empty result. */
   onDraftChange: (transcript: string) => void;
   onFeedback: (feedback: VoiceInputFeedback) => void;

@@ -4,8 +4,10 @@ import {
   createVoiceInputController,
   type VoiceInputControllerSnapshot,
 } from './voice-input-controller';
+import { type VoiceInputEngineName } from './voice-input-engine-mode';
 import {
   createVoiceInputNativeHarness,
+  deferredPermission,
   makeStartOptions,
   recordFeedback,
   type VoiceInputNativeHarness,
@@ -33,13 +35,87 @@ describe('createVoiceInputController - start and permission', () => {
     expect(controller.getSnapshot().status).toBe('idle');
   });
 
-  it('registers one permanent native listener for each lifecycle event', () => {
-    const { harness } = build();
+  it('attaches one listener per lifecycle event for the active session only', async () => {
+    const { harness, controller } = build();
+    expect(harness.listenerCount('start')).toBe(0);
+    await controller.start(makeStartOptions({ owner: 'A' }));
     expect(harness.listenerCount('start')).toBe(1);
     expect(harness.listenerCount('result')).toBe(1);
     expect(harness.listenerCount('nomatch')).toBe(1);
     expect(harness.listenerCount('error')).toBe(1);
     expect(harness.listenerCount('end')).toBe(1);
+    harness.emit('end', null);
+    expect(harness.listenerCount('start')).toBe(0);
+    expect(harness.listenerCount('result')).toBe(0);
+    expect(harness.listenerCount('nomatch')).toBe(0);
+    expect(harness.listenerCount('error')).toBe(0);
+    expect(harness.listenerCount('end')).toBe(0);
+  });
+
+  it('pins the start attempt to the engine chosen before an async permission flip', async () => {
+    const os = createVoiceInputNativeHarness();
+    const gateway = createVoiceInputNativeHarness();
+    let preference: VoiceInputEngineName = 'os';
+    const controller = createVoiceInputController(
+      { os: os.native, gateway: gateway.native },
+      () => preference
+    );
+    const permission = deferredPermission();
+    os.mocks.getPermissions.mockImplementationOnce(async () => {
+      const result = await permission.promise;
+      return result;
+    });
+
+    const started = controller.start(makeStartOptions({ owner: 'A' }));
+    await vi.waitFor(() => {
+      expect(os.mocks.getPermissions).toHaveBeenCalledTimes(1);
+    });
+    preference = 'gateway';
+    permission.resolve({ granted: true, canAskAgain: true });
+    await expect(started).resolves.toBe(true);
+
+    expect(os.mocks.start).toHaveBeenCalledTimes(1);
+    expect(gateway.mocks.getPermissions).not.toHaveBeenCalled();
+    expect(gateway.mocks.start).not.toHaveBeenCalled();
+    expect(os.listenerCount('end')).toBe(1);
+    expect(gateway.listenerCount('end')).toBe(0);
+
+    const stopped = controller.stop('A');
+    expect(os.mocks.stop).toHaveBeenCalledTimes(1);
+    expect(gateway.mocks.stop).not.toHaveBeenCalled();
+    os.emit('end', null);
+    await expect(stopped).resolves.toBe(true);
+    expect(os.listenerCount('end')).toBe(0);
+    expect(gateway.listenerCount('end')).toBe(0);
+  });
+
+  it('pins an explicit attempt engine while idle probes follow the live preference', async () => {
+    const os = createVoiceInputNativeHarness();
+    const gateway = createVoiceInputNativeHarness();
+    let preference: VoiceInputEngineName = 'os';
+    const controller = createVoiceInputController(
+      { os: os.native, gateway: gateway.native },
+      () => preference
+    );
+
+    controller.refreshAvailability();
+    controller.supportsOnDevice();
+    preference = 'gateway';
+    controller.refreshAvailability();
+    controller.supportsOnDevice();
+    expect(os.listenerCount('start')).toBe(0);
+    expect(gateway.listenerCount('start')).toBe(0);
+
+    const started = controller.start(makeStartOptions({ owner: 'A', engine: 'os' }));
+    await expect(started).resolves.toBe(true);
+    expect(os.mocks.start).toHaveBeenCalledTimes(1);
+    expect(gateway.mocks.start).not.toHaveBeenCalled();
+
+    const aborted = controller.abort('A');
+    expect(os.mocks.abort).toHaveBeenCalledTimes(1);
+    expect(gateway.mocks.abort).not.toHaveBeenCalled();
+    os.emit('end', null);
+    await expect(aborted).resolves.toBe(true);
   });
 
   describe('availability gating', () => {

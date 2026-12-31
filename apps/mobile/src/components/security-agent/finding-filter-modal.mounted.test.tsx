@@ -107,6 +107,24 @@ function choiceRows(renderer: TestRenderer, label: string) {
   );
 }
 
+function choiceRowsInSection(renderer: TestRenderer, sectionLabel: string, label: string) {
+  const section = renderer.root.findAll(
+    n =>
+      typeof n.type === 'string' &&
+      (n.type as string) === 'RadioGroup' &&
+      n.props.label === sectionLabel
+  )[0];
+  if (!section) {
+    throw new Error(`No section labelled "${sectionLabel}"`);
+  }
+  return section.findAll(
+    n =>
+      typeof n.type === 'string' &&
+      (n.type as string) === 'ChoiceRow' &&
+      n.props.accessibleName === label
+  );
+}
+
 function nearestRowGroup(node: ReactTestInstance | undefined): ReactTestInstance | undefined {
   let current = node?.parent;
   while (
@@ -179,6 +197,32 @@ describe('FindingFilterModal section labels', () => {
     } finally {
       await i18n.changeLanguage('en');
     }
+  });
+});
+
+describe('FindingFilterModal status labels', () => {
+  it('uses the canonical dismissed label for the ignored status option', async () => {
+    const { renderer, filters } = await mountInteractive([]);
+    const dismissed = i18n.t('common.dismissed');
+
+    const statusSection = i18n.t('common.status');
+
+    expect(dismissed).not.toBe(i18n.t('securityAgent.filter.statusIgnored'));
+    expect(choiceRowsInSection(renderer, statusSection, dismissed)).toHaveLength(1);
+    expect(
+      choiceRowsInSection(renderer, statusSection, i18n.t('securityAgent.filter.statusIgnored'))
+    ).toHaveLength(0);
+    expect(renderedStrings(renderer)).not.toContain(i18n.t('securityAgent.filter.statusIgnored'));
+
+    const [row] = choiceRowsInSection(renderer, statusSection, dismissed);
+    if (!row) {
+      throw new Error(`No dismissed status row labelled "${dismissed}"`);
+    }
+    await act(async () => {
+      (row.props.onPress as () => void)();
+      await Promise.resolve();
+    });
+    expect(filters().status).toBe('ignored');
   });
 });
 

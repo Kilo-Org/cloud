@@ -90,3 +90,21 @@ export function clearTimer(entry: LiveSession): void {
     entry.timer = null;
   }
 }
+
+/** Clears every runtime teardown field while preserving the entry's identity and host. */
+export function resetLiveSession(entry: LiveSession): void {
+  clearTimer(entry);
+  entry.attemptAbort?.abort();
+  entry.attemptAbort = null;
+  entry.passwords.clear();
+  entry.passphrase = null;
+  entry.authHostId = null;
+  entry.hostKey = null;
+  entry.prompts = null;
+  entry.connectAttemptId = null;
+  entry.connectAttemptTarget = null;
+  entry.nativeSessionId = null;
+  entry.jumpSessionIds = [];
+  entry.connecting = false;
+  entry.reconnecting = false;
+}

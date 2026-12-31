@@ -8,6 +8,7 @@
 import { z } from 'zod';
 import { eq, and, asc, desc, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
+import { isGitHubRateLimitPhrase } from '@kilocode/worker-utils';
 import {
   canonicalOrLegacyGitHubInstallationSql,
   organizationWorkflowGitHubConnectionSql,
@@ -1041,16 +1042,11 @@ async function clearIntegrationAuthInvalid(
 }
 
 function isRetryableGitHubRateLimit403(response: Response, body: string): boolean {
-  const remaining = response.headers.get('x-ratelimit-remaining');
-  if (remaining !== null && Number(remaining) <= 0) return true;
-  if (response.headers.get('retry-after') !== null) return true;
-  const normalized = body.toLowerCase();
-  return (
-    normalized.includes('secondary rate limit') ||
-    normalized.includes('rate limit exceeded') ||
-    normalized.includes('api rate limit') ||
-    normalized.includes('abuse detection')
-  );
+  const remaining = response.headers.get('x-ratelimit-remaining')?.trim();
+  if (remaining && Number(remaining) <= 0) return true;
+  const retryAfter = response.headers.get('retry-after')?.trim();
+  if (retryAfter) return true;
+  return isGitHubRateLimitPhrase(body);
 }
 
 export type FetchDependabotAlertsOptions = {
@@ -1282,8 +1278,9 @@ function eligibleRepositoryInputSql(params: {
  * Propagates a repository rename across all non-conflicting findings that already carry the
  * immutable `provider_repository_id`, including closed/withdrawn rows and rows not yet reached
  * before a chunk budget pause. Any row whose target `(owner, repoFullName, source, source_id)` is
- * already occupied by another finding (for example an unadopted legacy row) is left untouched so
- * the per-alert upsert reconciles a matching duplicate or reports the conflict.
+ * already occupied by another finding (for example an unadopted legacy row) is left untouched;
+ * alerts returned by the current fetch are then reconciled (or reported as conflicts) by
+ * `upsertSecurityFinding`, while omitted closed rows stay untouched without fresh GitHub proof.
  */
 async function renameFindingsForRepository(
   db: Pick<WorkerDb, 'execute'>,
@@ -1638,12 +1635,13 @@ async function reconcileRenamedLegacyFinding(
     SELECT
       proven.id AS "provenId",
       legacy.id AS "legacyId",
-      (
+      COALESCE(
         (legacy.raw_data->>'number') = (${observed}->>'number')
         AND (legacy.raw_data->>'created_at') = (${observed}->>'created_at')
         AND (legacy.raw_data->'security_advisory'->>'ghsa_id') IS NOT DISTINCT FROM (${observed}->'security_advisory'->>'ghsa_id')
         AND (legacy.raw_data->'dependency'->'package'->>'name') IS NOT DISTINCT FROM (${observed}->'dependency'->'package'->>'name')
-        AND (legacy.raw_data->'dependency'->>'manifest_path') IS NOT DISTINCT FROM (${observed}->'dependency'->>'manifest_path')
+        AND (legacy.raw_data->'dependency'->>'manifest_path') IS NOT DISTINCT FROM (${observed}->'dependency'->>'manifest_path'),
+        false
       ) AS "fieldsMatch",
       legacy.analysis_status AS "legacyAnalysisStatus",
       (

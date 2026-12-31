@@ -514,15 +514,12 @@ const redactJsonPrivateKeyValues = (text: string): RedactedBody | undefined => {
         if (containsPrivateKeyMaterial(jsonKeyText(rawContent, layer + 1))) {
           parts.push(text.slice(copied, quote + 1), BODY_MASK);
           copied = contentEnd;
-          nextSearch = Math.max(end, quote + 1);
-        } else if (rawContent.trim() === ':') {
-          // A key ending in a delimiter leaves its closing quote behind the
-          // delimiter; the value's opening quote follows this separator.
-          nextSearch = quote + 1;
-        } else {
-          nextSearch = Math.max(end, quote + 1);
         }
       }
+
+      // A key string is skipped as a whole, so its closing quote is not read.
+      // It is not the opening quote of a value when the key ends in a delimiter.
+      nextSearch = Math.max(end, quote + 1);
     }
 
     quote = text.indexOf('"', nextSearch);

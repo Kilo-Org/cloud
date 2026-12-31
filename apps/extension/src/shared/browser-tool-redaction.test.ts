@@ -351,7 +351,21 @@ describe('body redaction', () => {
       expect(redactSensitiveBody(`{"${key}":"${unicodeEncoded}","pad":"x"`)).toBe(
         `{"${key}":"[REDACTED]","pad":"x"`
       );
+      expect(redactSensitiveBody(`{"${key}":["${percentEncoded}","pad":"x"`)).toBe(
+        `{"${key}":["[REDACTED]","pad":"x"`
+      );
+      expect(redactSensitiveBody(`{"${key}":["${unicodeEncoded}","pad":"x"`)).toBe(
+        `{"${key}":["[REDACTED]","pad":"x"`
+      );
     }
+
+    // A real string value equal to ":" does not hide the next array element.
+    expect(redactSensitiveBody(`[":","${percentEncoded}","pad":"x"`)).toBe(
+      `[":","[REDACTED]","pad":"x"`
+    );
+    expect(redactSensitiveBody(`[":","${unicodeEncoded}","pad":"x"`)).toBe(
+      `[":","[REDACTED]","pad":"x"`
+    );
   });
 
   it('replaces urlencoded listed-key values only', () => {

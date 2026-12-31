@@ -1,11 +1,6 @@
 /* eslint-disable max-lines -- the approval flow re-checks its auth/org fence at every await in one file */
-import {
-  buildGlanceableSnapshot,
-  type GlanceableAgentsSnapshot,
-  selectGlanceableWaitingSession,
-} from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { selectGlanceableWaitingSession } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { deriveApprovalKey } from '@kilocode/app-shared/approval-key';
-import { buildHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
 import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
 
 import { isDeviceLocked } from '@/glanceable-android/live-update';
@@ -20,15 +15,12 @@ import { ackSessionAttention } from '@/lib/session-attention';
 import { trpcClient } from '@/lib/trpc';
 
 import { whenGlanceableAckHydrationSettled } from './ack-hydration';
-import { getTerminalBlankEpoch, isGlanceableOrgLost } from './cleanup';
-import { rankApprovableSessions } from './front-approval';
-import { setHomeWidgetDetails } from './home-widget-data';
+import { answerSessionPermission } from './approve-ask';
 import { resolveAnsweredRaises } from './attention-rows';
-import { newestSessionTitle } from './newest-session';
-import { getLastGlanceableSnapshot } from './persist';
+import { getTerminalBlankEpoch, isGlanceableOrgLost } from './cleanup';
+import { createGlanceablePublisher } from './create-publisher';
+import { rankApprovableSessions } from './front-approval';
 import { readSignedInScope } from './scope';
-import { getGlanceableSinks, writeGlanceableFrame } from './sink-registry';
-import { getSurfaceExtras, setSurfaceExtras } from './surface-extras';
 
 /**
  * The widget's in-place Approve and the headless tRPC work behind it. The
@@ -309,18 +301,13 @@ async function approveVisiblePermission(
       return { outcome: STALE_APPROVAL, sessions };
     }
     if (permissionId !== null) {
-      const answer = {
-        sessionId: cloudAgentSessionId,
-        permissionId,
-        response: 'once' as const,
-      };
       // eslint-disable-next-line no-await-in-loop -- answer the first matching candidate
-      await (organizationId
-        ? trpcClient.organizations.cloudAgentNext.answerPermission.mutate({
-            ...answer,
-            organizationId,
-          })
-        : trpcClient.cloudAgentNext.answerPermission.mutate(answer));
+      await answerSessionPermission({
+        cloudAgentSessionId,
+        organizationId,
+        requestId: permissionId,
+        response: 'once',
+      });
       if (isApproveFenceActive(fence)) {
         return {
           outcome: { kind: 'approved', answeredSessionId: null },
@@ -354,15 +341,31 @@ async function approveVisiblePermission(
  * press runs in a fresh headless process, so before hydrating the store reads
  * every raise the person answered in an earlier launch as unanswered.
  */
-async function republishTray(
-  scope: WidgetScope,
-  fence: ApproveFence,
-  sessions: readonly WaitingSessionRow[]
-): Promise<void> {
+async function republishTray({
+  scope,
+  fence,
+  sessions,
+  answeredSessionId,
+}: {
+  scope: WidgetScope;
+  fence: ApproveFence;
+  sessions: readonly WaitingSessionRow[];
+  answeredSessionId: string | null;
+}): Promise<void> {
   const userId = scope.userId;
   if (userId === null || userId.trim().length === 0 || isApproveFenceActive(fence)) {
     return;
   }
+  const ctx = { userId, organizationId: scope.organizationId };
+  // Built before the hydration wait so the one-shot publisher captures the
+  // terminal-blank epoch before any await, and its own subscriptions do not
+  // outlive this run.
+  const publisher = createGlanceablePublisher({
+    context: ctx,
+    skipWaitingAskSessionId: answeredSessionId ?? undefined,
+    redrawOnAskBound: false,
+    replayOnSignOutCleared: false,
+  });
   // The press runs in a fresh headless process, so the ack store has not read
   // its KV yet and would count a raise answered in an earlier launch as waiting.
   await whenGlanceableAckHydrationSettled();
@@ -371,28 +374,9 @@ async function republishTray(
   if (isApproveFenceActive(fence)) {
     return;
   }
-  const resolvedSessions = resolveAnsweredRaises(sessions);
-  setHomeWidgetDetails(buildHomeWidgetDetails(resolvedSessions));
-  const snapshot: GlanceableAgentsSnapshot = buildGlanceableSnapshot({
-    // A raise the user answered from the needs-input notification is no longer
-    // waiting: count it the way the in-app list does.
-    sessions: resolvedSessions,
-    userId,
-    organizationId: scope.organizationId,
-    now: Date.now(),
-    previousRevision: getLastGlanceableSnapshot()?.revision ?? 0,
-  });
-  setSurfaceExtras({
-    ...getSurfaceExtras(),
-    newestSessionTitle: newestSessionTitle(sessions),
-  });
-  // `writeGlanceableFrame` with the action's scope, never a bare `publish`: the
-  // ongoing card outlives the JS process, and a widget press runs in a fresh
-  // headless one, where the sink has no card it started itself. Only
-  // `startOrUpdate` re-posts the fixed native id from the post-action counts —
-  // `publish` alone only updates a card this process already started, so the
-  // shade would keep the pre-action snapshot.
-  writeGlanceableFrame(getGlanceableSinks(), snapshot, scope);
+  // A raise the user answered from the needs-input notification is no longer
+  // waiting: count it the way the in-app list does.
+  publisher.handleSessions(resolveAnsweredRaises(sessions), ctx);
 }
 
 /**
@@ -464,7 +448,12 @@ export async function runWidgetApprove(
       // the approve landed, the failure is reported by the sink guard, and the
       // next tray event redraws the counts.
       try {
-        await republishTray(scope, fence, attempt.sessions);
+        await republishTray({
+          scope,
+          fence,
+          sessions: attempt.sessions,
+          answeredSessionId: outcome.kind === 'approved' ? outcome.answeredSessionId : null,
+        });
       } catch {
         // Contained: the approve's own result stands.
       }

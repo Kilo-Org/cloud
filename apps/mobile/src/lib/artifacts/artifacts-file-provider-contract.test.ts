@@ -602,7 +602,7 @@ describe('artifacts File Provider target plugin contract', () => {
       [`${sourceDirectory}/ArtifactsFileProvider.entitlements`, entitlements],
       [`${sourceDirectory}/Info.plist`, infoPlist],
       [`${sourceDirectory}/ArtifactsFileProviderExtension.swift`, ''],
-      [`${sourceDirectory}/ArtifactMirrorContract.swift`, contractSource],
+      [`${sourceDirectory}/ArtifactMirrorContract.swift`, '// stale prebuild placeholder'],
     ]);
     const fakeFs = {
       readdirSync: (directory: string) => {

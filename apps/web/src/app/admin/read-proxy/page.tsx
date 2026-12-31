@@ -632,12 +632,19 @@ export default function AdminReadProxyPage() {
                 </p>
               )}
               <div className="space-y-1.5">
-                <Label>Step 1: Run quickstart / login command</Label>
+                <Label htmlFor="token-quickstart-command">
+                  Step 1: Run quickstart / login command
+                </Label>
                 <p className="text-xs text-muted-foreground">
                   Prompts for the token with hidden input, so nothing lands in shell history.
                 </p>
                 <div className="flex gap-2">
-                  <Input readOnly value={cliSnippet} className="font-mono text-xs" />
+                  <Input
+                    id="token-quickstart-command"
+                    readOnly
+                    value={cliSnippet}
+                    className="font-mono text-xs"
+                  />
                   <Button
                     variant="outline"
                     size="sm"
@@ -648,12 +655,17 @@ export default function AdminReadProxyPage() {
                 </div>
               </div>
               <div className="space-y-1.5">
-                <Label>Step 2: Copy Bearer Token</Label>
+                <Label htmlFor="token-bearer-value">{'Step 2: Copy Bearer'} Token</Label>
                 <p className="text-xs text-muted-foreground">
                   Paste into the hidden prompt from Step 1.
                 </p>
                 <div className="flex gap-2">
-                  <Input readOnly value={visibleRevealed.token} className="font-mono text-xs" />
+                  <Input
+                    id="token-bearer-value"
+                    readOnly
+                    value={visibleRevealed.token}
+                    className="font-mono text-xs"
+                  />
                   <Button
                     variant="outline"
                     size="sm"

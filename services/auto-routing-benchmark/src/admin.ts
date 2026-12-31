@@ -42,6 +42,7 @@ import {
   resolvePolicySettings,
   resolveEffectivePolicy,
   StartBenchmarkRunRequestSchema,
+  resolveBenchmarkRunRouter,
   type BenchmarkRun,
   type BenchmarkRunAdminResponseRun,
   type BenchmarkRunsResponse,
@@ -210,6 +211,13 @@ function withLegacySchedulerSettings(settings: BenchmarkSchedulerConfigResponse[
     unknownProviderConcurrency: LEGACY_PROVIDER_LIMIT_SETTING,
   };
 }
+
+// The shared request schema defaults a missing router to the default router.
+// The worker leaves an omitted body router undefined so the shared resolver can
+// tell it apart from an explicit body router conflicting with the query router.
+const WorkerStartBenchmarkRunRequestSchema = StartBenchmarkRunRequestSchema.extend({
+  router: AutoRouterSchema.optional(),
+});
 
 const SchedulerOverridesRequestSchema = z
   .strictObject({
@@ -615,13 +623,18 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
   app.on(
     routes.runsPost.method,
     routes.runsPost.path,
-    zodJsonValidator(StartBenchmarkRunRequestSchema, { errorMessage: 'Invalid run request' }),
+    zodJsonValidator(WorkerStartBenchmarkRunRequestSchema, {
+      errorMessage: 'Invalid run request',
+    }),
     async c => {
-      const { kind, force, queue } = c.req.valid('json');
-      const router =
-        kind === 'classifier'
-          ? DEFAULT_AUTO_ROUTER
-          : AutoRouterSchema.parse(c.req.query('router') ?? c.req.valid('json').router);
+      const { kind, force, queue, router: bodyRouter } = c.req.valid('json');
+      const resolution = resolveBenchmarkRunRouter({
+        kind,
+        queryRouter: c.req.query('router'),
+        bodyRouter,
+      });
+      if (!resolution.success) return c.json({ error: resolution.error }, 400);
+      const router = resolution.router;
       const config = await getBenchmarkConfig(c.env.BENCH_DB, router);
       if (!config) {
         return c.json(

@@ -3144,6 +3144,27 @@ describe('router selection', () => {
     );
   });
 
+  it('rejects conflicting explicit query and body routers for decider runs', async () => {
+    const response = await authedPost('/admin/runs?router=frontier', {
+      kind: 'decider',
+      router: 'efficient',
+    });
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ error: 'Conflicting router' });
+    expect(getConfigRows).not.toHaveBeenCalled();
+  });
+
+  it('uses a query-only decider router without treating the omitted body router as a conflict', async () => {
+    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
+    vi.mocked(listPendingCurrentProfiles).mockResolvedValue([]);
+    const response = await authedPost('/admin/runs?router=frontier', {
+      kind: 'decider',
+      queue: 'platform',
+    });
+    expect(response.status).toBe(200);
+    expect(getConfigRows).toHaveBeenCalledWith(env.BENCH_DB, 'frontier');
+  });
+
   it('defaults config and table reads to efficient', async () => {
     await authedGet('/admin/config');
     await authedGet('/admin/routing-table');

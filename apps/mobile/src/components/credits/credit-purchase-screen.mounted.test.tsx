@@ -1456,7 +1456,12 @@ describe('CreditPurchaseScreen', () => {
     // settling read would move the packs below it.
     /** The card's data-slot Views, found by the testID the screen sets. */
     const slotOf = (scope: TestRenderer.ReactTestInstance, testID: string) => {
-      const [slot] = scope.findAll(node => (node.props as { testID?: string }).testID === testID);
+      // A testID forwarded as a component prop also appears on the composite
+      // instance, which carries no host style; read the host View instead.
+      const [slot] = scope.findAll(
+        node =>
+          typeof node.type === 'string' && (node.props as { testID?: string }).testID === testID
+      );
       return slot;
     };
     const heightOf = (slot: TestRenderer.ReactTestInstance | undefined): number => {
@@ -1518,8 +1523,13 @@ describe('CreditPurchaseScreen', () => {
       },
     ];
 
-    const measured: { state: string; amount: number; caption: number; captionSlotText: string }[] =
-      [];
+    const measured: {
+      state: string;
+      amount: number;
+      caption: number;
+      captionSlotText: string;
+      skeletonClass: string | undefined;
+    }[] = [];
     /* eslint-disable no-await-in-loop -- each scenario mutates the shared read state */
     for (const scenario of cases) {
       creditBlocks.state = 'pending';
@@ -1533,11 +1543,16 @@ describe('CreditPurchaseScreen', () => {
       if (!card) {
         throw new Error(`expected the screen in ${scenario.state}`);
       }
+      const expirySlot = slotOf(card, 'credit-expiry-slot');
+      const [skeleton] = expirySlot
+        ? expirySlot.findAll(node => String(node.type) === 'Skeleton')
+        : [];
       measured.push({
         state: scenario.state,
         amount: heightOf(slotOf(card, 'credit-balance-slot')),
-        caption: heightOf(slotOf(card, 'credit-expiry-slot')),
-        captionSlotText: textOf(slotOf(card, 'credit-expiry-slot')),
+        caption: heightOf(expirySlot),
+        captionSlotText: textOf(expirySlot),
+        skeletonClass: (skeleton?.props as { className?: string } | undefined)?.className,
       });
       unmount();
       vi.clearAllMocks();
@@ -1559,6 +1574,11 @@ describe('CreditPurchaseScreen', () => {
       (await compiledLengthDp('text-xs', 'lineHeight'));
     expect(amountHeight).toBeCloseTo(amountLine, 0);
     expect(captionHeight).toBeGreaterThanOrEqual(2 * captionLine);
+    // The pending bar is the shared one-caption-line skeleton, not a shorter bar.
+    expect(measured[0]?.skeletonClass).toBe('h-4 w-40 max-w-full rounded bg-muted-soft');
+    for (const result of measured.slice(1)) {
+      expect(result.skeletonClass, result.state).toBeUndefined();
+    }
     for (const result of measured) {
       expect(result.amount, result.state).toBe(amountHeight);
       expect(result.caption, result.state).toBe(captionHeight);

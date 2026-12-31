@@ -16,22 +16,25 @@ const FUNDED_NOTE_LINES = 2;
 
 type CreditsNoteSlotProps = Readonly<{
   /** The member amount's scope caption; null when the amount is the organization's own. */
-  readonly scope: ReactNode;
+  readonly scope?: ReactNode;
   /** The credits read failed, so no expiry can be named. */
   readonly failed: boolean;
   /**
    * The identity read failed while the organization's amount still paints from
    * its membership row, so this slot carries the way back to the credits.
    */
-  readonly retryable: boolean;
+  readonly retryable?: boolean;
   /** The credits read has not answered yet. */
   readonly pending: boolean;
   /** Absent while the credits read is pending or failed, so no expiry is named. */
   readonly creditBlocks?: ComponentProps<typeof CreditExpiryNote>['creditBlocks'];
   readonly hiddenAmount: string | undefined;
   readonly emptyMessage: string;
-  readonly onRetry: () => void;
+  readonly onRetry?: () => void;
   readonly fontScale: number;
+  readonly className?: string;
+  readonly pointerEvents?: ComponentProps<typeof View>['pointerEvents'];
+  readonly testID?: string;
 }>;
 
 /**
@@ -62,20 +65,21 @@ type CreditsNoteSlotProps = Readonly<{
 export function CreditsNoteSlot({
   scope,
   failed,
-  retryable,
+  retryable = false,
   pending,
   creditBlocks,
   hiddenAmount,
   emptyMessage,
   onRetry,
   fontScale,
+  className,
+  pointerEvents,
+  testID = 'credits-expiry-slot',
 }: CreditsNoteSlotProps) {
   const { t } = useTranslation();
   const noteLines = Math.ceil(FUNDED_NOTE_LINES * fontScale);
 
-  let failure: ReactNode = (
-    <Text className="text-xs text-muted-foreground">{t('credits.expiryUnavailable')}</Text>
-  );
+  let failure: ReactNode = <Text variant="caption">{t('credits.expiryUnavailable')}</Text>;
   if (retryable) {
     failure = (
       // One `text-sm` line: the status is capped to a single line and the
@@ -110,7 +114,9 @@ export function CreditsNoteSlot({
     <>
       {scope}
       <View
-        testID="credits-expiry-slot"
+        testID={testID}
+        className={className}
+        pointerEvents={pointerEvents}
         style={{ minHeight: CAPTION_LINE_DP * fontScale * noteLines }}
       >
         {failed && failure}

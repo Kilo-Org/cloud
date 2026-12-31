@@ -229,14 +229,14 @@ describe('buildBrowserAriaSnapshot', () => {
     const longText = 'x'.repeat(MAX_BROWSER_TOOL_NAME_LENGTH + 50);
     const names = [
       '',
-      ' \t\n\u00a0\ufeff\u2000\u3000 ',
+      ' \t\n\u00A0\uFEFF\u2000\u3000 ',
       '  submit\n\tform  ',
       'a'.repeat(MAX_BROWSER_TOOL_NAME_LENGTH),
-      'a'.repeat(MAX_BROWSER_TOOL_NAME_LENGTH + 10) + '   tail',
-      'a'.repeat(MAX_BROWSER_TOOL_NAME_LENGTH - 2) + '   b',
-      'a'.repeat(MAX_BROWSER_TOOL_NAME_LENGTH - 1) + ' \u2028 b',
+      `${'a'.repeat(MAX_BROWSER_TOOL_NAME_LENGTH + 10)}   tail`,
+      `${'a'.repeat(MAX_BROWSER_TOOL_NAME_LENGTH - 2)}   b`,
+      `${'a'.repeat(MAX_BROWSER_TOOL_NAME_LENGTH - 1)} \u2028 b`,
       `  leading ${longText}   trailing  `,
-      `\u2028\u2029\u202f\u205f${longText}`,
+      `\u2028\u2029\u202F\u205F${longText}`,
     ];
     const expectedReference = (value: string): string =>
       value.replaceAll(/\s+/gu, ' ').trim().slice(0, MAX_BROWSER_TOOL_NAME_LENGTH);
@@ -247,6 +247,101 @@ describe('buildBrowserAriaSnapshot', () => {
       ]);
 
       expect(snapshot.lines[0]?.name).toBe(expectedReference(name));
+    }
+  });
+
+  it('matches the regex whitespace class for every whitespace code point and its neighbors', () => {
+    const whitespacePattern = /^\s$/u;
+    const whitespaceCodes = [
+      9,
+      10,
+      11,
+      12,
+      13,
+      32,
+      160,
+      5760,
+      ...Array.from({ length: 11 }, (_, index) => 8192 + index),
+      8232,
+      8233,
+      8239,
+      8287,
+      12_288,
+      65_279,
+    ];
+    const nonWhitespaceCodes = [6158, 8203, 8204, 8205, 8288];
+    const candidates = new Set([...whitespaceCodes, ...nonWhitespaceCodes]);
+
+    for (const code of whitespaceCodes) {
+      candidates.add(code - 1);
+      candidates.add(code + 1);
+      expect(whitespacePattern.test(String.fromCodePoint(code))).toBe(true);
+    }
+
+    for (const code of candidates) {
+      const character = String.fromCodePoint(code);
+      const name = `a${character}b`;
+      const snapshot = buildBrowserAriaSnapshot([
+        axNode({ backendDOMNodeId: 1, name, nodeId: '1', role: 'button' }),
+      ]);
+
+      expect(snapshot.lines[0]?.name).toBe(
+        name.replaceAll(/\s/gu, ' ').trim().slice(0, MAX_BROWSER_TOOL_NAME_LENGTH)
+      );
+    }
+
+    for (const code of whitespaceCodes) {
+      const character = String.fromCodePoint(code);
+      const padded = buildBrowserAriaSnapshot([
+        axNode({
+          backendDOMNodeId: 1,
+          name: `${character}${character}`,
+          nodeId: '1',
+          role: 'button',
+        }),
+      ]);
+
+      expect(padded.lines[0]?.name).toBe('');
+    }
+  });
+
+  it('preserves non-BMP characters and truncates at the exact UTF-16 length', () => {
+    const names = [
+      `\u{1F600}${'a'.repeat(10)}`,
+      'submit \u{1F600} form',
+      `${'a'.repeat(MAX_BROWSER_TOOL_NAME_LENGTH - 2)} \u{1F600} tail`,
+      `${'a'.repeat(MAX_BROWSER_TOOL_NAME_LENGTH - 1)}\u{1F600}`,
+    ];
+
+    for (const name of names) {
+      const snapshot = buildBrowserAriaSnapshot([
+        axNode({ backendDOMNodeId: 1, name, nodeId: '1', role: 'button' }),
+      ]);
+
+      expect(snapshot.lines[0]?.name).toBe(
+        name.replaceAll(/\s+/gu, ' ').trim().slice(0, MAX_BROWSER_TOOL_NAME_LENGTH)
+      );
+    }
+  });
+
+  it('bounds character inspection for oversized aria names', () => {
+    const oversizedName = `${'word '.repeat(20_000)}end`;
+    const charCodeAtSpy = vi.spyOn(String.prototype, 'charCodeAt');
+    const codePointAtSpy = vi.spyOn(String.prototype, 'codePointAt');
+
+    try {
+      const snapshot = buildBrowserAriaSnapshot([
+        axNode({ backendDOMNodeId: 1, name: oversizedName, nodeId: '1', role: 'heading' }),
+      ]);
+      const codePointReads = codePointAtSpy.mock.calls.length;
+      const characterReads = charCodeAtSpy.mock.calls.length + codePointReads;
+
+      expect(snapshot.lines[0]?.name).toHaveLength(MAX_BROWSER_TOOL_NAME_LENGTH);
+      expect(codePointReads).toBeGreaterThan(0);
+      expect(characterReads).toBeLessThan(oversizedName.length);
+    } finally {
+      charCodeAtSpy.mockRestore();
+      codePointAtSpy.mockRestore();
     }
   });
 

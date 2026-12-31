@@ -304,17 +304,17 @@ const collapseWhitespace = (value: string): string => value.replaceAll(/\s+/gu, 
 
 /** Matches exactly the code units that the `\s` regex class matches, without a regex pass per character. */
 const isWhitespaceCode = (code: number): boolean =>
-  (code >= 0x09 && code <= 0x0d) ||
-  code === 0x20 ||
-  code === 0xa0 ||
-  code === 0x1680 ||
-  (code >= 0x2000 && code <= 0x200a) ||
-  code === 0x2028 ||
-  code === 0x2029 ||
-  code === 0x202f ||
-  code === 0x205f ||
-  code === 0x3000 ||
-  code === 0xfeff;
+  (code >= 9 && code <= 13) ||
+  code === 32 ||
+  code === 160 ||
+  code === 5760 ||
+  (code >= 8192 && code <= 8202) ||
+  code === 8232 ||
+  code === 8233 ||
+  code === 8239 ||
+  code === 8287 ||
+  code === 12_288 ||
+  code === 65_279;
 
 /**
  * Collapses whitespace and trims like `collapseWhitespace`, then truncates to
@@ -326,27 +326,25 @@ const normalizeAriaName = (value: string): string => {
   let pendingSpace = false;
 
   for (let index = 0; index < value.length; index += 1) {
-    if (isWhitespaceCode(value.charCodeAt(index))) {
+    if (isWhitespaceCode(value.codePointAt(index) ?? 0)) {
       if (normalized !== '') {
         pendingSpace = true;
       }
+    } else {
+      if (pendingSpace) {
+        normalized += ' ';
+        pendingSpace = false;
 
-      continue;
-    }
+        if (normalized.length >= MAX_BROWSER_TOOL_NAME_LENGTH) {
+          break;
+        }
+      }
 
-    if (pendingSpace) {
-      normalized += ' ';
-      pendingSpace = false;
+      normalized += value.charAt(index);
 
       if (normalized.length >= MAX_BROWSER_TOOL_NAME_LENGTH) {
         break;
       }
-    }
-
-    normalized += value.charAt(index);
-
-    if (normalized.length >= MAX_BROWSER_TOOL_NAME_LENGTH) {
-      break;
     }
   }
 

@@ -235,17 +235,46 @@ export function providerPrChildRoutePath(ref: ProviderPrRef, child: ProviderPrCh
   return providerPrHref(ref, `/${child}`);
 }
 
-function providerPrHref(ref: ProviderPrRef, suffix: string): Href {
+export type ProviderPrSheetRoute =
+  | 'comment-composer'
+  | 'conversation-comment'
+  | 'review-submit'
+  | 'merge';
+
+/**
+ * The href for one write sheet under the ref's own route. A GitLab
+ * `instanceHint` rides as the `instance` query param so the sheet stays on
+ * the instance the reader opened; extra params (composer position, merge
+ * mode) ride as encoded query params.
+ */
+export function providerPrSheetHref(
+  ref: ProviderPrRef,
+  sheet: ProviderPrSheetRoute,
+  params: Record<string, string | number> = {}
+): Href {
+  return providerPrHref(ref, `/${sheet}`, params);
+}
+
+function providerPrHref(
+  ref: ProviderPrRef,
+  suffix: string,
+  params: Record<string, string | number> = {}
+): Href {
   const { platform, identity } = providerPrRouteSegments(ref);
   const encoded = identity.map(segment => encodeURIComponent(segment)).join('/');
-  if (ref.platform === 'github') {
-    return `/(app)/pr-review/${encoded}${suffix}` as Href;
+  const queryParts: string[] = [];
+  if (ref.platform === 'gitlab' && ref.instanceHint) {
+    queryParts.push(`instance=${encodeURIComponent(ref.instanceHint)}`);
   }
-  const query =
-    ref.platform === 'gitlab' && ref.instanceHint
-      ? `?instance=${encodeURIComponent(ref.instanceHint)}`
-      : '';
-  return `/(app)/pr-review/${platform}/${encoded}${suffix}${query}` as Href;
+  for (const [key, value] of Object.entries(params)) {
+    queryParts.push(`${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`);
+  }
+  const search = queryParts.length > 0 ? `?${queryParts.join('&')}` : '';
+  const path =
+    ref.platform === 'github'
+      ? `/(app)/pr-review/${encoded}${suffix}`
+      : `/(app)/pr-review/${platform}/${encoded}${suffix}`;
+  return `${path}${search}` as Href;
 }
 
 /**

@@ -11,6 +11,7 @@ import {
   providerPrRepoPath,
   providerPrRoutePath,
   providerPrRouteSegments,
+  providerPrSheetHref,
   providerPrTermKey,
   providerPrTriple,
   providerPrWebUrl,
@@ -271,6 +272,34 @@ describe('providerPrChildRoutePath', () => {
         'conversation-comment'
       )
     ).toBe('/(app)/pr-review/bitbucket/acme/api/42/conversation-comment');
+  });
+});
+
+describe('providerPrSheetHref', () => {
+  it('keeps a GitHub ref on the installed three-segment sheet path', () => {
+    expect(
+      providerPrSheetHref(githubPrRef('octocat', 'hello', 7), 'comment-composer', {
+        path: 'src/a.ts',
+        line: 4,
+      })
+    ).toBe('/(app)/pr-review/octocat/hello/7/comment-composer?path=src%2Fa.ts&line=4');
+  });
+
+  it('carries the GitLab instance hint and sheet params as encoded query entries', () => {
+    expect(
+      providerPrSheetHref(
+        {
+          platform: 'gitlab',
+          projectPath: 'group/sub/repo',
+          mrIid: 12,
+          instanceHint: 'https://gitlab.example.com',
+        },
+        'merge',
+        { mode: 'merge', method: 'squash' }
+      )
+    ).toBe(
+      '/(app)/pr-review/gitlab/group/sub/repo/12/merge?instance=https%3A%2F%2Fgitlab.example.com&mode=merge&method=squash'
+    );
   });
 });
 

@@ -1,4 +1,3 @@
-import { useQuery } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -14,20 +13,23 @@ import { SCREEN_GUTTER_CLASS } from '@/lib/layout';
 import { useFormSheetHeaderTopInset } from '@/lib/navigation/sheet-header-top-inset';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { classifyPrReviewQueryState } from '@/lib/pr-review/classify-pr-review-query-state';
-import { useProviderPrQueries } from '@/lib/pr-review/provider-pr-queries';
+import {
+  useProviderPrSheetOverview,
+  useProviderPrSheetRoute,
+} from '@/lib/pr-review/provider-pr-sheet-route';
 import {
   isProviderRecoveryPlatform,
-  providerPrRefLabel,
-  providerPrTriple,
   useProviderPrScopeOrNull,
 } from '@/lib/pr-review/provider-pr-ref';
 import { PrReviewUnavailableActions } from '@/components/pr-review/pr-review-unavailable-actions';
-import { parseParam } from '@/lib/route-params';
 
 type Params = {
-  owner: string;
-  repo: string;
-  number: string;
+  owner?: string;
+  repo?: string;
+  number?: string;
+  platform?: string;
+  identity?: string | string[];
+  instance?: string;
 };
 
 /**
@@ -48,27 +50,14 @@ export function PrReviewFileNavigatorScreen() {
   // clearance unless the sheet is the stack's first screen.
   const modalTopInset = useFormSheetHeaderTopInset();
   const params = useLocalSearchParams<Params>();
-  const rawNumber = parseParam(params.number) ?? '';
-  const queries = useProviderPrQueries({
-    owner: parseParam(params.owner) ?? '',
-    repo: parseParam(params.repo) ?? '',
-    number: Number.parseInt(rawNumber, 10),
-  });
-  const { owner, repo, number } = providerPrTriple(queries.ref);
-
-  // The route layout above validates the identity before this sheet can
-  // mount; the guard stays as the belt-and-braces it always was, ANDed with
-  // the scope readiness a Bitbucket ref carries.
-  const hasIdentity = Boolean(owner) && Boolean(repo) && Number.isInteger(number) && number > 0;
-  const pr = useQuery({
-    ...queries.overviewOptions(),
-    enabled: queries.isReady && hasIdentity,
-  });
+  const route = useProviderPrSheetRoute(params);
+  const { overviewQuery: pr } = useProviderPrSheetOverview(route);
+  const { owner, repo, number } = route;
 
   const header = (
     <ScreenHeader
       title={t('prReview.fileNavigator.title')}
-      eyebrow={providerPrRefLabel(queries.ref)}
+      eyebrow={route.eyebrow}
       modal
       modalTopInset={modalTopInset}
       onBack={() => {

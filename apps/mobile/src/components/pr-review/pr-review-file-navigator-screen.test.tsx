@@ -16,6 +16,15 @@ const queryState = vi.hoisted(() => ({
   refetch: vi.fn(),
 }));
 
+const routeState = vi.hoisted((): { segments: string[]; params: Record<string, unknown> } => ({
+  segments: [],
+  params: {},
+}));
+
+const lastQueryOptions = vi.hoisted(() => ({
+  current: null as { enabled?: boolean } | null,
+}));
+
 const scopeState: { ref: ProviderPrRef; isReady: boolean } = vi.hoisted(() => ({
   ref: { platform: 'gitlab', projectPath: 'group/sub/repo', mrIid: 12 },
   isReady: true,
@@ -26,12 +35,20 @@ const providerScopeState = vi.hoisted(() => ({
 }));
 
 vi.mock('react-native', () => ({ View: 'View', ActivityIndicator: 'ActivityIndicator' }));
-vi.mock('@tanstack/react-query', () => ({ useQuery: () => queryState }));
+vi.mock('@tanstack/react-query', () => ({
+  useQuery: (options: { enabled?: boolean }) => {
+    lastQueryOptions.current = options;
+    return queryState;
+  },
+}));
 vi.mock('expo-router', () => ({
-  useLocalSearchParams: () => ({}),
+  useLocalSearchParams: () => routeState.params,
+  useSegments: () => routeState.segments,
   useRouter: () => ({ back: vi.fn() }),
 }));
+vi.mock('@/lib/trpc', () => ({ useTRPC: () => ({}) }));
 vi.mock('@/lib/pr-review/provider-pr-queries', () => ({
+  buildPrOverviewQueryOptions: () => ({}),
   useProviderPrQueries: () => ({ ...scopeState, overviewOptions: () => ({}) }),
 }));
 vi.mock('@/lib/pr-review/provider-pr-ref', async importOriginal => {
@@ -88,10 +105,29 @@ describe('PrReviewFileNavigatorScreen states', () => {
     scopeState.ref = { platform: 'gitlab', projectPath: 'group/sub/repo', mrIid: 12 };
     scopeState.isReady = true;
     providerScopeState.current = null;
+    lastQueryOptions.current = null;
+    routeState.segments = ['(app)', 'pr-review', '[platform]', '[...identity]', 'file-navigator'];
+    routeState.params = { platform: 'gitlab', identity: ['group', 'sub', 'repo', '12'] };
   });
 
   it('titles the sheet with the provider ref, not a GitHub triple', () => {
     expect(find(mountScreen(), 'ScreenHeader').props.eyebrow).toBe('group/sub/repo!12');
+  });
+
+  it.each([
+    {
+      segments: ['(app)', 'pr-review', '[owner]', '[repo]', '[number]', 'file-navigator'],
+      params: { owner: 'octocat', repo: 'hello', number: '12abc' },
+    },
+    {
+      segments: ['(app)', 'pr-review', '[platform]', '[...identity]', 'file-navigator'],
+      params: { platform: 'gitlab', identity: ['group', 'repo', '12abc'] },
+    },
+  ])('keeps the overview query disabled for a malformed route segment', ({ segments, params }) => {
+    routeState.segments = segments;
+    routeState.params = params;
+    mountScreen();
+    expect(lastQueryOptions.current?.enabled).toBe(false);
   });
 
   it('shows one loading indicator while the first load is in flight', () => {

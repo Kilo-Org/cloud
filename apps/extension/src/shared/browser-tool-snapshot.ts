@@ -302,8 +302,56 @@ const TEXT_ROLES: ReadonlySet<string> = new Set([
 
 const collapseWhitespace = (value: string): string => value.replaceAll(/\s+/gu, ' ').trim();
 
-const normalizeAriaName = (value: string): string =>
-  collapseWhitespace(value).slice(0, MAX_BROWSER_TOOL_NAME_LENGTH);
+/** Matches exactly the code units that the `\s` regex class matches, without a regex pass per character. */
+const isWhitespaceCode = (code: number): boolean =>
+  (code >= 0x09 && code <= 0x0d) ||
+  code === 0x20 ||
+  code === 0xa0 ||
+  code === 0x1680 ||
+  (code >= 0x2000 && code <= 0x200a) ||
+  code === 0x2028 ||
+  code === 0x2029 ||
+  code === 0x202f ||
+  code === 0x205f ||
+  code === 0x3000 ||
+  code === 0xfeff;
+
+/**
+ * Collapses whitespace and trims like `collapseWhitespace`, then truncates to
+ * `MAX_BROWSER_TOOL_NAME_LENGTH`, without scanning text past the truncation
+ * point unless it is leading whitespace that must be skipped.
+ */
+const normalizeAriaName = (value: string): string => {
+  let normalized = '';
+  let pendingSpace = false;
+
+  for (let index = 0; index < value.length; index += 1) {
+    if (isWhitespaceCode(value.charCodeAt(index))) {
+      if (normalized !== '') {
+        pendingSpace = true;
+      }
+
+      continue;
+    }
+
+    if (pendingSpace) {
+      normalized += ' ';
+      pendingSpace = false;
+
+      if (normalized.length >= MAX_BROWSER_TOOL_NAME_LENGTH) {
+        break;
+      }
+    }
+
+    normalized += value.charAt(index);
+
+    if (normalized.length >= MAX_BROWSER_TOOL_NAME_LENGTH) {
+      break;
+    }
+  }
+
+  return normalized;
+};
 
 /** `[ref=eN]` targets are encoded from the backend node id, so a ref survives every snapshot of the same document. */
 export const toAriaRef = (backendNodeId: number): string => `e${String(backendNodeId)}`;

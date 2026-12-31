@@ -3,6 +3,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import {
+  MAX_BROWSER_TOOL_NAME_LENGTH,
   buildBrowserAriaSnapshot,
   captureBrowserAriaSnapshot,
   describeUnsupportedFilename,
@@ -222,6 +223,57 @@ describe('buildBrowserAriaSnapshot', () => {
       ['- heading "Welcome"', '- button "Submit" [ref=e12]'].join('\n')
     );
     expect(snapshot.refs).toStrictEqual([{ backendNodeId: 12, ref: 'e12' }]);
+  });
+
+  it('normalizes aria names identically to full collapse, trim, and truncation', () => {
+    const longText = 'x'.repeat(MAX_BROWSER_TOOL_NAME_LENGTH + 50);
+    const names = [
+      '',
+      ' \t\n\u00a0\ufeff\u2000\u3000 ',
+      '  submit\n\tform  ',
+      'a'.repeat(MAX_BROWSER_TOOL_NAME_LENGTH),
+      'a'.repeat(MAX_BROWSER_TOOL_NAME_LENGTH + 10) + '   tail',
+      'a'.repeat(MAX_BROWSER_TOOL_NAME_LENGTH - 2) + '   b',
+      'a'.repeat(MAX_BROWSER_TOOL_NAME_LENGTH - 1) + ' \u2028 b',
+      `  leading ${longText}   trailing  `,
+      `\u2028\u2029\u202f\u205f${longText}`,
+    ];
+    const expectedReference = (value: string): string =>
+      value.replaceAll(/\s+/gu, ' ').trim().slice(0, MAX_BROWSER_TOOL_NAME_LENGTH);
+
+    for (const name of names) {
+      const snapshot = buildBrowserAriaSnapshot([
+        axNode({ backendDOMNodeId: 1, name, nodeId: '1', role: 'button' }),
+      ]);
+
+      expect(snapshot.lines[0]?.name).toBe(expectedReference(name));
+    }
+  });
+
+  it('does not replace or scan past an oversized aria name beyond the output limit', () => {
+    const oversizedName = `  ${'word '.repeat(20_000)}end`;
+    const replaceAllSpy = vi.spyOn(String.prototype, 'replaceAll');
+
+    try {
+      const snapshot = buildBrowserAriaSnapshot([
+        axNode({ backendDOMNodeId: 1, name: oversizedName, nodeId: '1', role: 'heading' }),
+      ]);
+
+      expect(snapshot.lines[0]?.name).toBe(
+        `word ${'word '.repeat(MAX_BROWSER_TOOL_NAME_LENGTH / 5 - 1)}`.slice(
+          0,
+          MAX_BROWSER_TOOL_NAME_LENGTH
+        )
+      );
+      const longestReplacedInput = Math.max(
+        0,
+        ...replaceAllSpy.mock.contexts.map(context => String(context).length)
+      );
+
+      expect(longestReplacedInput).toBeLessThan(oversizedName.length);
+    } finally {
+      replaceAllSpy.mockRestore();
+    }
   });
 
   it('nests a line only under the printed lines above it, never under a node that printed nothing', () => {

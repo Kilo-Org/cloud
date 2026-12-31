@@ -261,6 +261,22 @@ test('completeness scratch guards reserved and outside-parent paths', t => {
   }
 });
 
+test('completeness scratch allows a temp directory that is the home directory', t => {
+  const home = mkdtempSync(join(tmpdir(), 'seed-home-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const scratch = join(home, 'seed-validation');
+  const moduleUrl = new URL('./publish-pnpm-seed.mjs', import.meta.url).href;
+  const source =
+    `import { assertSafeScratchDir } from ${JSON.stringify(moduleUrl)};` +
+    `process.stdout.write(assertSafeScratchDir(${JSON.stringify(scratch)}, ${JSON.stringify(join(home, 'repo'))}));`;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', source], {
+    encoding: 'utf8',
+    env: { ...process.env, HOME: home, TMPDIR: home, RUNNER_TEMP: '' },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, resolve(scratch));
+});
+
 test('the archive is byte-identical for the same store built twice', async t => {
   const { repo, store } = await storeFixture(t);
   const options = {

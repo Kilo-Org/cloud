@@ -342,8 +342,10 @@ function runChecked(command, args, options) {
 const allowedScratchParents = () => {
   const parents = [resolve(tmpdir())];
   if (process.env.RUNNER_TEMP) parents.push(resolve(process.env.RUNNER_TEMP));
-  const home = resolve(homedir());
-  return [...new Set(parents)].filter(parent => parent !== '/' && parent !== home);
+  // A sandbox or CI image may set its temporary directory to the home directory.
+  // The exact home directory stays reserved; a uniquely named scratch child of
+  // the configured temp parent is still safe to create and delete there.
+  return [...new Set(parents)].filter(parent => parent !== '/');
 };
 
 /** Refuse a scratch path that deletion must never touch. */

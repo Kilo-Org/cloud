@@ -8,30 +8,15 @@ import { hostedGitHubRepositoriesSchema } from '../../persistence/hosted-github-
 import type { SessionCreateRequest } from '../../session/session-requests.js';
 import type { HostedGitHubRepositoryFailureReason, TRPCContext } from '../../types.js';
 import { protectedProcedure } from '../auth.js';
-import { githubRepoSchema } from '../schemas.js';
 import { assertOrganizationMembership } from './organization-membership.js';
-import { canonicalOrganizationUuidSchema } from '../../shared/organization-id.js';
+import {
+  listHostedWorkspaceRepositoriesInput,
+  listHostedWorkspaceRepositoriesOutput,
+} from '../../shared/hosted-workspace-contracts.js';
+
+export { listHostedWorkspaceRepositoriesInput, listHostedWorkspaceRepositoriesOutput };
 
 export const additionalHostedRepositoryIdsSchema = z.array(z.int().positive()).max(5);
-
-const pageSchema = z.int().min(1).max(100);
-
-export const listHostedWorkspaceRepositoriesInput = z.strictObject({
-  organizationId: canonicalOrganizationUuidSchema,
-  integrationId: z.uuid(),
-  primaryRepo: githubRepoSchema,
-  page: pageSchema.optional(),
-});
-
-export const listHostedWorkspaceRepositoriesOutput = z.strictObject({
-  hostedAdditionalRepositoriesVersion: z.literal(1),
-  repositories: z
-    .array(
-      z.strictObject({ id: z.int().positive(), fullName: githubRepoSchema, private: z.boolean() })
-    )
-    .max(100),
-  nextPage: pageSchema.optional(),
-});
 
 function catalogUnavailable() {
   return new TRPCError({

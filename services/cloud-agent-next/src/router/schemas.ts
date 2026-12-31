@@ -57,6 +57,13 @@ import {
   RuntimeKiloCommandsSchema,
 } from '../persistence/schemas.js';
 import { AgentModeSchema, AgentVariantSchema, Limits } from '../schema.js';
+import {
+  CommandExecutionPayloadSchema,
+  ExecutionPayloadSchema,
+  FollowUpPromptExecutionPayloadSchema,
+  PromptExecutionPayloadSchema,
+  agentSessionModeSchema,
+} from '../shared/execution-payload.js';
 import { validateModeForRuntimeAgents } from '../agent-modes.js';
 import { MESSAGE_ID_FORMAT_DESCRIPTION, MESSAGE_ID_PATTERN } from '../session/message-id.js';
 import { SessionMessageCompletionSourceSchema } from '../shared/session-message-state.js';
@@ -136,11 +143,7 @@ export type { RuntimeSkillInput, RuntimeAgentInput } from '../persistence/schema
  * referenced by the session's `runtimeAgents`. Cross-validation against the
  * runtime modes happens in each handler against the DO state.
  */
-export const ModeSlugSchema = z
-  .string()
-  .min(1)
-  .max(Limits.MAX_RUNTIME_AGENT_SLUG_LENGTH)
-  .regex(/^[a-z][a-z0-9-]*$/, 'Mode slug must start with a letter');
+export const ModeSlugSchema = agentSessionModeSchema;
 
 /** True when the slug is a built-in agent mode (including `custom`). */
 export { isBuiltinMode } from '../agent-modes.js';
@@ -179,59 +182,30 @@ function rejectEmptyPromptWithoutAttachments(
  * Base prompt payload schema used by all execution endpoints.
  * Contains the essential fields for Kilocode execution.
  */
-export const PromptPayload = z.object({
-  prompt: z.string().min(1, 'Prompt is required').describe('The task prompt for Kilo Code'),
-  mode: ModeSlugSchema.describe(
-    'Kilo Code execution mode (built-in slug or a custom slug from runtimeAgents)'
-  ),
-  model: modelIdSchema.describe('AI model to use (required)'),
-  variant: AgentVariantSchema.optional(),
-});
+export const PromptPayload = PromptExecutionPayloadSchema.omit({ type: true });
 
 /**
  * Discriminated prompt and slash-command payload variants retained by the
  * request schema. Endpoint-specific schemas below narrow accepted branches.
  */
-export const PromptSendPayload = z.object({
-  type: z.literal('prompt'),
-  prompt: z.string().min(1, 'Prompt is required'),
-  mode: ModeSlugSchema,
-  model: modelIdSchema,
-  variant: AgentVariantSchema.optional(),
-});
+export const PromptSendPayload = PromptExecutionPayloadSchema;
 
 /**
  * Send-only flat prompt payload. Allows an empty prompt when attachments are
  * present; the empty-prompt refine runs on the input, not on this field.
  * Used only by `SendMessageV2FlatInput`.
  */
-export const FollowUpPromptPayload = PromptPayload.extend({
-  prompt: z.string().max(Limits.MAX_PROMPT_LENGTH),
-});
+export const FollowUpPromptPayload = FollowUpPromptExecutionPayloadSchema.omit({ type: true });
 
 /**
  * Send-only discriminated prompt payload clone. Allows an empty prompt when
  * attachments are present. Used only by `SendMessageV2PromptPayloadInput`.
  */
-export const FollowUpPromptSendPayload = PromptSendPayload.extend({
-  prompt: z.string().max(Limits.MAX_PROMPT_LENGTH),
-});
+export const FollowUpPromptSendPayload = FollowUpPromptExecutionPayloadSchema;
 
-export const CommandSendPayload = z.object({
-  type: z.literal('command'),
-  /** The control-plane turn accepts no longer name. */
-  command: z.string().min(1, 'Command name is required').max(256),
-  /** Verbatim args. Kilo expands $1/$2/$ARGUMENTS server-side. */
-  arguments: z.string().max(Limits.MAX_PROMPT_LENGTH).default(''),
-  mode: ModeSlugSchema.optional(),
-  model: modelIdSchema.optional(),
-  variant: AgentVariantSchema.optional(),
-});
+export const CommandSendPayload = CommandExecutionPayloadSchema;
 
-export const SendMessageV2Payload = z.discriminatedUnion('type', [
-  PromptSendPayload,
-  CommandSendPayload,
-]);
+export const SendMessageV2Payload = ExecutionPayloadSchema;
 
 export type InitialExecutionPayload = z.infer<typeof SendMessageV2Payload>;
 

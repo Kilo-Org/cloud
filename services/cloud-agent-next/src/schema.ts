@@ -1,4 +1,3 @@
-import { z } from 'zod';
 import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/app-shared/cloud-agent';
 import type { MCPServerConfig } from './persistence/types.js';
 
@@ -6,6 +5,7 @@ export * from './agent-modes.js';
 import { type AgentMode } from './agent-modes.js';
 import { RuntimeProfileLimits } from './shared/runtime-profile.js';
 import { MAX_ENV_VARS, MAX_MCP_SERVERS } from './shared/prepare-session-limits.js';
+import { agentVariantSchema } from './shared/execution-payload.js';
 
 /**
  * Thinking-effort variant for a model. Variants are model- and agent-specific
@@ -13,7 +13,7 @@ import { MAX_ENV_VARS, MAX_MCP_SERVERS } from './shared/prepare-session-limits.j
  * `config.variant` — so the stored length bound is the only rule here: the
  * catalog, not this schema, decides which keys exist.
  */
-export const AgentVariantSchema = z.string().min(1).max(50);
+export const AgentVariantSchema = agentVariantSchema;
 
 // === Limits ===
 export const Limits = {

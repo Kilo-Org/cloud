@@ -87,6 +87,13 @@ export function isValidModelId(model: string): boolean {
   return model.length > 0 && model.length <= MODEL_ID_MAX_LENGTH && MODEL_ID_PATTERN.test(model);
 }
 
+/** Canonical model ID validation shared by web, worker router, and stored payloads. */
+export const modelIdSchema = z
+  .string()
+  .min(1, 'Model ID cannot be empty')
+  .max(MODEL_ID_MAX_LENGTH, 'Model ID too long')
+  .regex(MODEL_ID_PATTERN, MODEL_ID_FORMAT_DESCRIPTION);
+
 export type CallbackTarget = {
   url: string;
   headers?: Record<string, string>;

@@ -8,11 +8,7 @@
  * transcript order, workspace activity or the currently running execution.
  */
 import { TRPCError } from '@trpc/server';
-import { z } from 'zod';
-import {
-  sessionIdSchema as kiloSessionIdSchema,
-  type ResolveCloudAgentRootSessionForKiloSessionResult,
-} from '@kilocode/session-ingest-contracts';
+import type { ResolveCloudAgentRootSessionForKiloSessionResult } from '@kilocode/session-ingest-contracts';
 import { logger, withLogTags } from '../../logger.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import type { TurnResultRPCResponse } from '../../session/message-result.js';
@@ -22,24 +18,16 @@ import { sessionIngest } from '../../session-ingest-auth.js';
 import type { TRPCContext } from '../../types.js';
 import { createDOReplayBudget } from '../../utils/do-replay-budget.js';
 import { protectedProcedure } from '../auth.js';
-import { GetMessageResultOutput, MessageIdSchema, sessionIdSchema } from '../schemas.js';
+import { GetMessageResultOutput } from '../schemas.js';
 import { assertHostedWorkspaceUser } from './hosted-workspace-repositories.js';
+import {
+  createGetHostedTurnResultOutputSchema,
+  getHostedTurnResultInput,
+} from '../../shared/hosted-workspace-contracts.js';
 
-export const GetHostedTurnResultInput = z
-  .object({
-    sessionId: z
-      .union([kiloSessionIdSchema, sessionIdSchema])
-      .describe('A ses_ web session ID or a workspace_ Cloud Agent session ID'),
-    messageId: MessageIdSchema.optional().describe('Exact submitted message to read'),
-  })
-  .strict();
-
-export const GetHostedTurnResultOutput = z
-  .object({
-    cloudAgentSessionId: sessionIdSchema,
-    turn: GetMessageResultOutput.nullable(),
-  })
-  .strict();
+export const GetHostedTurnResultInput = getHostedTurnResultInput;
+export const GetHostedTurnResultOutput =
+  createGetHostedTurnResultOutputSchema(GetMessageResultOutput);
 
 const REFUSED_EVENT = 'cloud_agent_next_hosted_turn_result_refused';
 const FAILED_EVENT = 'cloud_agent_next_hosted_turn_result_failed';

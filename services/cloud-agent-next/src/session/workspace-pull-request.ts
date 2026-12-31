@@ -1,9 +1,5 @@
 import type { WorkerDb } from '@kilocode/db/client';
-import {
-  normalizePullRequestState,
-  pullRequestSummaryStateSchema,
-  workspaceReviewDecisionSchema,
-} from '@kilocode/app-shared/cloud-agent';
+import { normalizePullRequestState } from '@kilocode/app-shared/cloud-agent';
 import {
   normalizePrCacheReview,
   normalizePrCacheTimestamp,
@@ -17,63 +13,16 @@ import {
   workspacePullRequestTenantSql,
 } from '@kilocode/db';
 import { sql } from 'drizzle-orm';
-import { z } from 'zod';
 import { getPgDb } from '../db/pg.js';
 import type { Env } from '../types.js';
+import {
+  workspacePullRequestChecksSchema,
+  workspacePullRequestSummarySchema,
+} from '../shared/hosted-workspace-contracts.js';
+import type { WorkspacePullRequestSummary } from '../shared/hosted-workspace-contracts.js';
 
-const count = z.number().int().nonnegative();
-
-export const workspacePullRequestChecksSchema = z
-  .object({
-    total: count,
-    passed: count,
-    failed: count,
-    pending: count,
-    skipped: count,
-    unknown: count,
-    complete: z.boolean(),
-    available: z.boolean(),
-  })
-  .strict();
-
-export const workspacePullRequestSummarySchema = z
-  .object({
-    url: z.string().min(1).max(2048),
-    number: z.number().int().positive(),
-    state: pullRequestSummaryStateSchema,
-    title: z.string().max(1024).nullable(),
-    headSha: z
-      .string()
-      .regex(/^[a-f\d]{40}$/i)
-      .nullable(),
-    lastSyncedAt: z.string().min(1),
-    review: z
-      .object({
-        decision: workspaceReviewDecisionSchema.nullable(),
-        available: z.boolean(),
-        pending: z.boolean(),
-      })
-      .strict(),
-    checks: workspacePullRequestChecksSchema,
-    conversations: z
-      .object({
-        unresolved: count.nullable(),
-        complete: z.boolean(),
-      })
-      .strict(),
-    mergeability: z
-      .object({
-        mergeable: z.boolean().nullable(),
-        state: z.string().max(100).nullable(),
-        complete: z.boolean(),
-      })
-      .strict(),
-    partial: z.boolean(),
-    unavailable: z.array(z.enum(['checks', 'statuses', 'reviews'])),
-  })
-  .strict();
-
-export type WorkspacePullRequestSummary = z.infer<typeof workspacePullRequestSummarySchema>;
+export { workspacePullRequestChecksSchema, workspacePullRequestSummarySchema };
+export type { WorkspacePullRequestSummary };
 
 /** A workspace in one tenant; the same worktree ID can name workspaces in two tenants. */
 export type WorkspacePullRequestTarget = {

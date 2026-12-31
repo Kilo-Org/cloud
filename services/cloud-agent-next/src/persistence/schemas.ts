@@ -36,11 +36,9 @@ import {
   mcpServersRecordSchema,
   storedMcpTimeoutSchema,
 } from '../shared/prepare-session-limits.js';
-import {
-  MODEL_ID_FORMAT_DESCRIPTION,
-  MODEL_ID_MAX_LENGTH,
-  MODEL_ID_PATTERN,
-} from '@kilocode/worker-utils/cloud-agent-next-client';
+import { modelIdSchema } from '@kilocode/worker-utils/cloud-agent-next-client';
+import { ExecutionPayloadSchema } from '../shared/execution-payload.js';
+export { modelIdSchema };
 import { CallbackTargetSchema } from '../callbacks/types.js';
 export { CallbackTargetSchema };
 
@@ -118,12 +116,6 @@ export const StoredEncryptedSecretsSchema = z
 
 export type EncryptedSecrets = z.infer<typeof StoredEncryptedSecretsSchema>;
 
-export const modelIdSchema = z
-  .string()
-  .min(1, 'Model ID cannot be empty')
-  .max(MODEL_ID_MAX_LENGTH, 'Model ID too long')
-  .regex(MODEL_ID_PATTERN, MODEL_ID_FORMAT_DESCRIPTION);
-
 /**
  * MCP Server configuration schema — CLI-native local/remote discriminated union.
  * Each local env value or remote header value is either a plain string or an
@@ -143,20 +135,7 @@ export const StoredMCPServerConfigSchema = mcpServerConfigSchema(
 );
 
 /** Discriminated payload for the initial execution on a newly-prepared session. */
-export const InitialExecutionPayloadSchema = z.discriminatedUnion('type', [
-  z.object({
-    type: z.literal('prompt'),
-    prompt: z.string().min(1),
-    mode: z.string().min(1),
-    model: z.string().min(1),
-    variant: AgentVariantSchema.optional(),
-  }),
-  z.object({
-    type: z.literal('command'),
-    command: z.string().min(1),
-    arguments: z.string().default(''),
-  }),
-]);
+export const InitialExecutionPayloadSchema = ExecutionPayloadSchema;
 
 export type InitialExecutionPayload = z.infer<typeof InitialExecutionPayloadSchema>;
 

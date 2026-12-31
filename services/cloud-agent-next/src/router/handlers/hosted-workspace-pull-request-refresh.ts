@@ -5,13 +5,9 @@ import {
   traceLogFields,
   type TraceContext,
 } from '../../../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
-import {
-  cloudAgentWorktreeIdSchema,
-  hostedWorkspacePullRequestRefreshResultSchema,
-  hostedWorkspacePullRequestRefreshStatusSchema,
-} from '@kilocode/session-ingest-contracts';
+import { hostedWorkspacePullRequestRefreshResultSchema } from '@kilocode/session-ingest-contracts';
 import { hasOrganizationAccess, readBoundedBody, redactErrorForLog } from '@kilocode/worker-utils';
-import { z } from 'zod';
+import type { z } from 'zod';
 import { stsBrokerProof, readCloudAgentNextSecret } from '../../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { DEFAULT_BACKEND_URL } from '../../constants.js';
@@ -21,7 +17,6 @@ import { logger } from '../../logger.js';
 import {
   readWorkspacePullRequestSummaries,
   workspacePullRequestKey,
-  workspacePullRequestSummarySchema,
   type WorkspacePullRequestSummary,
 } from '../../session/workspace-pull-request.js';
 import type { Env } from '../../types.js';
@@ -29,29 +24,18 @@ import { STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH } from '@kilocode/sts-co
 import { webInternalCredential } from '../../web-internal-auth.js';
 import { protectedProcedure } from '../auth.js';
 import { requireInteractiveSessionSso } from '../../interactive-session-sso.js';
+import {
+  refreshHostedWorkspacePullRequestInput,
+  refreshHostedWorkspacePullRequestOutput,
+} from '../../shared/hosted-workspace-contracts.js';
+
+export { refreshHostedWorkspacePullRequestInput, refreshHostedWorkspacePullRequestOutput };
 
 const REFRESH_PATH = '/api/internal/cloud-agent-next/hosted-workspace-pull-request/refresh';
 const REFRESH_TIMEOUT_MS = 110_000;
 const REFRESH_RESPONSE_MAX_BYTES = 256 * 1024;
 
 type RefreshResult = z.infer<typeof hostedWorkspacePullRequestRefreshResultSchema>;
-
-export const refreshHostedWorkspacePullRequestInput = z
-  .object({ workspaceId: cloudAgentWorktreeIdSchema })
-  .strict();
-
-export const refreshHostedWorkspacePullRequestOutput = z
-  .object({
-    workspaceId: cloudAgentWorktreeIdSchema,
-    pullRequest: workspacePullRequestSummarySchema.nullable(),
-    refresh: z
-      .object({
-        status: hostedWorkspacePullRequestRefreshStatusSchema,
-        retryAt: z.string().nullable(),
-      })
-      .strict(),
-  })
-  .strict();
 
 export const refreshHostedWorkspacePullRequest = protectedProcedure
   .input(refreshHostedWorkspacePullRequestInput)

@@ -11,7 +11,6 @@ import {
 } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 
-import { clampLiftPad, type LiftFrameMeasurement } from '@/components/agents/owned-keyboard-lift';
 import {
   useKeyboardMotionHeight,
   useKeyboardMotionTransition,
@@ -21,6 +20,7 @@ import { Button } from '@/components/ui/button';
 import { Eyebrow } from '@/components/ui/eyebrow';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
+import { clampReservedBand, type FrameMeasurement } from '@/lib/body-viewport';
 import { scrollFocusedInputAboveKeyboard } from '@/lib/keyboard-reveal';
 import { SCREEN_GUTTER_DP } from '@/lib/layout';
 import { useDetailScreenBottomPadding, useSideInsetMarginStyle } from '@/lib/screen-insets';
@@ -86,10 +86,14 @@ export function SshConfigImportPreview({
   const occlusionRef = useRef(0);
   const revealTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lastFrameRef = useRef<{ width: number; height: number } | null>(null);
-  const [measuredFrame, setMeasuredFrame] = useState<LiftFrameMeasurement | null>(null);
+  const [measuredFrame, setMeasuredFrame] = useState<FrameMeasurement | null>(null);
 
   const keyboardInsetStyle = useAnimatedStyle(() => ({
-    paddingBottom: clampLiftPad(Math.max(keyboardHeight.value, 0), measuredFrame, windowHeight),
+    paddingBottom: clampReservedBand(
+      Math.max(keyboardHeight.value, 0),
+      measuredFrame,
+      windowHeight
+    ),
   }));
 
   const scheduleReveal = useCallback(() => {

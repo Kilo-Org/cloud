@@ -3,12 +3,11 @@ import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  clampLiftPad,
   type KeyboardLiftFrame,
   OwnedKeyboardLift,
   useKeyboardLiftPad,
 } from './owned-keyboard-lift';
-import { MIN_BODY_VIEWPORT } from '@/lib/body-viewport';
+import { clampReservedBand, MIN_BODY_VIEWPORT } from '@/lib/body-viewport';
 
 type LiftRenderer = TestRenderer.ReactTestRenderer;
 
@@ -96,39 +95,39 @@ function liftPad(renderer: LiftRenderer): number {
   return pad;
 }
 
-describe('clampLiftPad', () => {
+describe('clampReservedBand', () => {
   it('reserves the whole keyboard band while the body has the room', () => {
-    expect(clampLiftPad(336, { height: 758, windowHeight: 874 }, 874)).toBe(336);
+    expect(clampReservedBand(336, { height: 758, windowHeight: 874 }, 874)).toBe(336);
   });
 
   it('keeps the minimum viewport when the band is taller than the body its window leaves', () => {
-    expect(clampLiftPad(336, { height: 253, windowHeight: 402 }, 402)).toBe(
+    expect(clampReservedBand(336, { height: 253, windowHeight: 402 }, 402)).toBe(
       253 - MIN_BODY_VIEWPORT
     );
-    expect(clampLiftPad(336, { height: 120, windowHeight: 402 }, 402)).toBe(
+    expect(clampReservedBand(336, { height: 120, windowHeight: 402 }, 402)).toBe(
       120 - MIN_BODY_VIEWPORT
     );
   });
 
   it('releases the whole band when even the viewport does not fit', () => {
-    expect(clampLiftPad(336, { height: MIN_BODY_VIEWPORT, windowHeight: 402 }, 402)).toBe(0);
-    expect(clampLiftPad(336, { height: 40, windowHeight: 402 }, 402)).toBe(0);
+    expect(clampReservedBand(336, { height: MIN_BODY_VIEWPORT, windowHeight: 402 }, 402)).toBe(0);
+    expect(clampReservedBand(336, { height: 40, windowHeight: 402 }, 402)).toBe(0);
   });
 
   it('pads nothing while the keyboard is closed', () => {
-    expect(clampLiftPad(0, { height: 253, windowHeight: 874 }, 874)).toBe(0);
-    expect(clampLiftPad(0, null, 874)).toBe(0);
+    expect(clampReservedBand(0, { height: 253, windowHeight: 874 }, 874)).toBe(0);
+    expect(clampReservedBand(0, null, 874)).toBe(0);
   });
 
   it('reserves the whole band before the frame is measured', () => {
-    expect(clampLiftPad(336, null, 874)).toBe(336);
+    expect(clampReservedBand(336, null, 874)).toBe(336);
   });
 
   it('releases a measurement taken in another window', () => {
     // A rotation render still carries the portrait frame: 758 points of room and
     // a 336-point band, in a window that now has 402 points of height. Pad 336
     // into the landscape frame and the list draws nothing at all.
-    expect(clampLiftPad(336, { height: 758, windowHeight: 874 }, 402)).toBe(0);
+    expect(clampReservedBand(336, { height: 758, windowHeight: 874 }, 402)).toBe(0);
   });
 });
 

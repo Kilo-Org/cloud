@@ -130,6 +130,7 @@ vi.mock('react-native', () => ({
   Pressable: 'Pressable',
   Platform: { OS: 'android' },
   I18nManager: { isRTL: false },
+  useWindowDimensions: () => ({ height: 800, width: 400, fontScale: 1 }),
   BackHandler: { addEventListener: () => ({ remove: () => undefined }) },
 }));
 vi.mock('react-native-safe-area-context', () => ({

@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- the bottom-clearance, viewport-floor and keyboard cases share this file's real ScrollView mock harness */
 import { act, createElement } from 'react';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MIN_BODY_VIEWPORT } from '@/lib/body-viewport';
@@ -25,6 +26,8 @@ const layout = vi.hoisted(() => ({
   fontScale: 1.5,
   platform: 'android' as 'android' | 'ios',
 }));
+/** The window the mounted scroll view lays its frame out in, as a rotation changes it. */
+const windowState = vi.hoisted(() => ({ height: 320 }));
 /**
  * The provider's UI-thread keyboard height/progress plus its settled-transition
  * listeners, which the real provider calls once per transition end — never per
@@ -96,7 +99,11 @@ vi.mock('react-native', () => ({
   },
   ScrollView: 'ScrollView',
   View: 'View',
-  useWindowDimensions: () => ({ height: 320, width: 160, fontScale: layout.fontScale }),
+  useWindowDimensions: () => ({
+    height: windowState.height,
+    width: 160,
+    fontScale: layout.fontScale,
+  }),
   Keyboard: { addListener: () => ({ remove: () => undefined }) },
   AppState: { addEventListener: () => ({ remove: () => undefined }) },
 }));
@@ -190,6 +197,7 @@ afterEach(() => {
   layout.bottom = 16;
   layout.fontScale = DEFAULT_FONT_SCALE;
   layout.platform = 'android';
+  windowState.height = 320;
   keyboardMotion.height.value = 0;
   keyboardMotion.progress.value = 0;
   keyboardMotion.settledHeight = 0;
@@ -365,6 +373,32 @@ describe('TabScreenScrollView viewport floor', () => {
     expect(liveMargin()).toBe(212);
     unmount();
   });
+  it('releases a stale portrait measurement on the rotation render', async () => {
+    // The rotation render lands before the landscape layout pass reports the
+    // new frame, so the portrait room and keyboard band must not collapse it.
+    layout.platform = 'ios';
+    layout.bottom = 0;
+    layout.fontScale = 1;
+    windowState.height = 874;
+    const ui = () => createElement(TabScreenScrollView, null, createElement('Content'));
+    const { renderer, queryClient, unmount } = await renderWithProviders(ui());
+    layoutFrame(renderer, 402, 758);
+    act(() => {
+      settleKeyboard(336);
+    });
+    expect(liveMargin()).toBe(336);
+
+    windowState.height = 402;
+    act(() => {
+      renderer.update(createElement(QueryClientProvider, { client: queryClient }, ui()));
+    });
+    expect(reservedMargin(renderer)).toBe(0);
+
+    layoutFrame(renderer, 402, 298);
+    expect(reservedMargin(renderer)).toBe(298 - MIN_BODY_VIEWPORT);
+    unmount();
+  });
+
   it('keeps the floor in front of the safe-area band on a root-stack screen', async () => {
     // A root-stack screen draws no bar, so its band is the bottom inset alone.
     // The floor still never reserves more than the room the screen has.

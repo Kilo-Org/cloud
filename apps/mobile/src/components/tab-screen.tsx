@@ -17,7 +17,7 @@ import {
   useKeyboardMotionTransition,
 } from '@/components/keyboard-motion-provider';
 import { scrollFocusedInputAboveKeyboard } from '@/lib/keyboard-reveal';
-import { MIN_BODY_VIEWPORT } from '@/lib/body-viewport';
+import { clampReservedBand, type FrameMeasurement } from '@/lib/body-viewport';
 import { useEffectiveTabBarHeight } from '@/lib/tab-bar-clearance';
 import { useSideInsetMarginStyle } from '@/lib/screen-insets';
 
@@ -49,11 +49,12 @@ export function useTabBarBottomPadding() {
  * landscape corner needs.
  *
  * The band is a margin on a `flex-1` frame, so it must be clamped against the
- * room a short window actually has: see `MIN_BODY_VIEWPORT` in
- * `@/lib/body-viewport`, which `clampFrameMargin` enforces from the frame's own
- * layout. The measured room, not the band it was measured under, is what is
- * kept: the band itself changes with the keyboard, and a limit derived from the
- * tab-bar band would otherwise outlive it and truncate the IME reservation.
+ * room a short window actually has: see `clampReservedBand` in
+ * `@/lib/body-viewport`, which enforces the viewport floor from the frame's own
+ * layout and releases a measurement taken in another window on rotation. The
+ * measured room, not the band it was measured under, is what is kept: the band
+ * itself changes with the keyboard, and a limit derived from the tab-bar band
+ * would otherwise outlive it and truncate the IME reservation.
  *
  * The margin follows the keyboard on the UI thread through Reanimated, so every
  * IME animation frame moves the frame without a React render or a layout pass.
@@ -71,26 +72,12 @@ function useTabScreenFrameState() {
   return useClampedFrameMargin(tabBarHeight, true);
 }
 
-/**
- * The declared band a scroll frame reserves below its body, clamped to the room
- * that frame measured for itself: a window shorter than the band gives up part
- * of the band instead of collapsing the viewport below `MIN_BODY_VIEWPORT`.
- * `measureFrame` is the frame's `onLayout` handler; a caller that already has
- * one runs both.
- */
-function clampFrameMargin(reservedBand: number, availableHeight: number | null): number {
-  'worklet';
-  if (availableHeight === null) {
-    return reservedBand;
-  }
-  return Math.min(reservedBand, Math.max(0, availableHeight - MIN_BODY_VIEWPORT));
-}
-
 function useClampedFrameMargin(tabBarHeight: number, reserveKeyboard: boolean) {
+  const { height: windowHeight } = useWindowDimensions();
   const keyboardHeight = useKeyboardMotionHeight();
   const keyboardProgress = useKeyboardMotionProgress();
   const sideInsetMarginStyle = useSideInsetMarginStyle();
-  const [availableHeight, setAvailableHeight] = useState<number | null>(null);
+  const [measured, setMeasured] = useState<FrameMeasurement | null>(null);
   const frameStyle = useAnimatedStyle(() => {
     const keyboardBand = Math.max(keyboardHeight.value, 0);
     let reservedBand = 0;
@@ -98,7 +85,7 @@ function useClampedFrameMargin(tabBarHeight: number, reserveKeyboard: boolean) {
       reservedBand = keyboardBand > 0 ? keyboardBand : tabBarHeight;
     }
     return {
-      marginBottom: clampFrameMargin(reservedBand, availableHeight),
+      marginBottom: clampReservedBand(reservedBand, measured, windowHeight),
       ...sideInsetMarginStyle,
     };
   });
@@ -113,11 +100,15 @@ function useClampedFrameMargin(tabBarHeight: number, reserveKeyboard: boolean) {
       if (reserveKeyboard) {
         reservedBand = keyboardBand > 0 ? keyboardBand : tabBarHeight;
       }
-      const frameMargin = clampFrameMargin(reservedBand, availableHeight);
+      const frameMargin = clampReservedBand(reservedBand, measured, windowHeight);
       const room = layoutHeight + frameMargin;
-      setAvailableHeight(previous => (room === previous ? previous : room));
+      setMeasured(previous =>
+        previous?.height === room && previous.windowHeight === windowHeight
+          ? previous
+          : { height: room, windowHeight }
+      );
     },
-    [availableHeight, reserveKeyboard, tabBarHeight]
+    [measured, reserveKeyboard, tabBarHeight, windowHeight]
   );
   const measureFrame = useCallback(
     (event: LayoutChangeEvent) => {
@@ -128,7 +119,7 @@ function useClampedFrameMargin(tabBarHeight: number, reserveKeyboard: boolean) {
       // transition settles instead of relying on another layout event arriving
       // (a clamped band can leave the frame unchanged at settle).
       if (
-        availableHeight !== null &&
+        measured !== null &&
         reserveKeyboard &&
         keyboardProgress.value > 0 &&
         keyboardProgress.value < 1
@@ -139,7 +130,7 @@ function useClampedFrameMargin(tabBarHeight: number, reserveKeyboard: boolean) {
       pendingLayoutHeightRef.current = null;
       measureHeight(event.nativeEvent.layout.height, keyboardHeight.value);
     },
-    [availableHeight, keyboardHeight, keyboardProgress, measureHeight, reserveKeyboard]
+    [measured, keyboardHeight, keyboardProgress, measureHeight, reserveKeyboard]
   );
   const handleKeyboardSettled = useCallback(
     (settledHeight: number) => {

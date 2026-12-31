@@ -253,7 +253,10 @@ describe('new session form', () => {
     const secondWrite = new Promise<void>(resolve => {
       pending.push(resolve);
     });
-    setLastSelectedMutate.mockReturnValueOnce(firstWrite).mockReturnValueOnce(secondWrite);
+    setLastSelectedMutate
+      .mockClear()
+      .mockReturnValueOnce(firstWrite)
+      .mockReturnValueOnce(secondWrite);
     renderNewSession(queryClient);
 
     await waitFor(() => {

@@ -652,6 +652,10 @@ describe('CreditsCard balance state', () => {
       const { renderer, texts, unmount } = await mountCard(createTestQueryClient(), orgs);
       await waitFor(() => texts().includes('Credit expiry unavailable.'));
       expect(texts()).not.toContain('No expiring credits.');
+      const [failureText] = renderer.root.findAll(
+        node => Object.is(node.type, 'Text') && node.props.children === 'Credit expiry unavailable.'
+      );
+      expect(failureText?.props.variant).toBe('caption');
       await pressLabel(renderer, 'Hide balance');
       expect(texts()).toContain('Credit expiry unavailable.');
       unmount();

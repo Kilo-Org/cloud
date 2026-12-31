@@ -947,18 +947,42 @@ environmentGrants:
   it('rejects duplicate cloud grants outside the pinned webhook pair', () => {
     const webhook = loadPolicies(shippedPolicySources()).get('production', 'kwf-webhook');
     if (webhook === null) throw new Error('missing production webhook policy');
+    if (webhook.identity.kind !== 'gcp-oidc') throw new Error('webhook identity is not gcp-oidc');
+    const identity = webhook.identity;
     const [runner, read] = githubAppTokenGrants(webhook);
     if (!runner || !read) throw new Error('missing webhook grants');
     const duplicate =
       'dynamic github-app-token: repository Kilo-Org/cloud appears in more than one grant';
     expect(policyFileProblems({ ...webhook, workload: 'another-workload' })).toContain(duplicate);
-    expect(policyFileProblems({ ...webhook, dynamic: [read, read] })).toContain(duplicate);
     expect(
       policyFileProblems({
         ...webhook,
-        dynamic: [runner, { ...read, permissions: { ...read.permissions, actions: 'read' } }],
+        identity: { ...identity, serviceAccountEmail: 'other@example.test' },
       })
     ).toContain(duplicate);
+    expect(
+      policyFileProblems({
+        ...webhook,
+        identity: { ...identity, subject: '1' },
+      })
+    ).toContain(duplicate);
+    expect(
+      policyFileProblems({ ...webhook, environments: ['production', 'development'] })
+    ).toContain(duplicate);
+    expect(policyFileProblems({ ...webhook, environments: ['development'] })).toContain(duplicate);
+    expect(policyFileProblems({ ...webhook, dynamic: [read, read] })).toContain(duplicate);
+    expect(policyFileProblems({ ...webhook, dynamic: [runner, read, read] })).toContain(duplicate);
+    for (const altered of [
+      { ...read, maxPerHour: 30 },
+      { ...read, maxPerRun: 1 },
+      { ...read, installation: 'kilo-maintainer' as const },
+      { ...read, repositories: ['Kilo-Org/cloud', 'Kilo-Org/bouncer'] },
+      { ...read, permissions: { contents: 'read' as const } },
+      { ...read, permissions: { contents: 'write' as const, pull_requests: 'read' as const } },
+      { ...read, permissions: { ...read.permissions, actions: 'read' as const } },
+    ]) {
+      expect(policyFileProblems({ ...webhook, dynamic: [runner, altered] })).toContain(duplicate);
+    }
   });
 
   it('grants kwf-e2e-runner read-only actions, contents, deployments, and pull_requests tokens on cloud', () => {

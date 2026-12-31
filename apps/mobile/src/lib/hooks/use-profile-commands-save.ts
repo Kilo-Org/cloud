@@ -1,5 +1,4 @@
 import { useTranslation } from 'react-i18next';
-import { toast } from 'sonner-native';
 
 import {
   readStoredCommandsDraft,
@@ -7,6 +6,7 @@ import {
   useCommandsDraftSaving,
 } from '@/components/profiles/profile-commands-draft';
 import { nonBlankCommands, sameCommands } from '@/components/profiles/profile-commands-model';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { AccountChangedError, coalesceAccountSave } from '@/lib/hooks/account-save-chain';
@@ -82,7 +82,7 @@ export function useProfileCommandsSave({
         return 'failed';
       }
       if (!hasUsableMessage(error)) {
-        toast.error(t('profiles.commandsSaveFailed'));
+        announcingToast.error(t('profiles.commandsSaveFailed'));
       }
       return 'failed';
     }

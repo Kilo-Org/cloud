@@ -20,6 +20,9 @@ import { createTestQueryClient, renderWithProviders, waitFor } from '@/test/rend
 const transport = vi.hoisted(() =>
   vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
 );
+const accessibilityMock = vi.hoisted(() => ({
+  announceForAccessibility: vi.fn<(message: string) => void>(),
+}));
 
 // vi.mock factories are hoisted above static imports, so they import lazily.
 vi.mock('@/lib/trpc', async () => {
@@ -33,7 +36,7 @@ vi.mock('@/lib/trpc', async () => {
   };
 });
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
-vi.mock('react-native', () => ({ AccessibilityInfo: { announceForAccessibility: vi.fn() } }));
+vi.mock('react-native', () => ({ AccessibilityInfo: accessibilityMock }));
 
 const responses: Record<string, unknown> = {
   'agentProfiles.list': [],
@@ -1365,6 +1368,7 @@ describe('useAgentProfileMutations create cache insertion', () => {
 describe('useAgentProfileMutations toast copy', () => {
   beforeEach(() => {
     vi.mocked(toast.error).mockReset();
+    accessibilityMock.announceForAccessibility.mockReset();
     transport.mockReset();
   });
 
@@ -1386,9 +1390,10 @@ describe('useAgentProfileMutations toast copy', () => {
     });
 
     expect(callsTo('agentProfiles.create')).toBe(1);
-    expect(toast.error).toHaveBeenCalledExactlyOnceWith(
-      'Somente proprietários e administradores da organização podem alterar os perfis da organização.'
-    );
+    const localized =
+      'Somente proprietários e administradores da organização podem alterar os perfis da organização.';
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(localized, undefined);
+    expect(accessibilityMock.announceForAccessibility).toHaveBeenCalledExactlyOnceWith(localized);
     unmount();
   });
 
@@ -1404,7 +1409,10 @@ describe('useAgentProfileMutations toast copy', () => {
       await holder.current?.({ name: 'Team setup' }).catch(() => undefined);
     });
 
-    expect(toast.error).toHaveBeenCalledExactlyOnceWith('Organization not found');
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('Organization not found', undefined);
+    expect(accessibilityMock.announceForAccessibility).toHaveBeenCalledExactlyOnceWith(
+      'Organization not found'
+    );
     unmount();
   });
 
@@ -1422,6 +1430,7 @@ describe('useAgentProfileMutations toast copy', () => {
 
     expect(callsTo('agentProfiles.create')).toBe(1);
     expect(toast.error).not.toHaveBeenCalled();
+    expect(accessibilityMock.announceForAccessibility).not.toHaveBeenCalled();
     unmount();
   });
 
@@ -1439,7 +1448,10 @@ describe('useAgentProfileMutations toast copy', () => {
         .catch(() => undefined);
     });
 
-    expect(toast.error).toHaveBeenCalledExactlyOnceWith('Organization not found');
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('Organization not found', undefined);
+    expect(accessibilityMock.announceForAccessibility).toHaveBeenCalledExactlyOnceWith(
+      'Organization not found'
+    );
     unmount();
   });
 });

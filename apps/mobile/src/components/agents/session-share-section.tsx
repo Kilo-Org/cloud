@@ -312,12 +312,17 @@ export function SessionShareSection({
   };
 
   const retryRead = async (): Promise<void> => {
-    setFreshness({ kind: 'unchecked' });
-    try {
-      await shareStateQuery.refetch();
-    } catch {
-      // The query keeps its error state, so the panel still offers Retry.
+    // Keep the current freshness while the retry is in flight: a created link
+    // that could not be verified must not appear until the read proves it.
+    const version = presentationRef.current.version;
+    const link = created;
+    // A read that rejects settles nothing, so it cannot vouch for the link.
+    const read = await shareStateQuery.refetch().catch(() => null);
+    const current = presentationRef.current;
+    if (link === null || current.version !== version || current.sessionId !== sessionId) {
+      return;
     }
+    setFreshness(read === null || read.isError ? { kind: 'readFailed' } : freshnessOf(link, read));
   };
 
   const revokeLink = () => {

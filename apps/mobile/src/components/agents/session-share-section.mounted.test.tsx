@@ -9,13 +9,16 @@ import { i18n } from '@/i18n';
 
 import { holder } from './session-share-section.test-helpers';
 import {
+  deferIdentityRead,
   findByTestID,
   findOne,
   pressAction,
   pressAndSettle,
+  rejectIdentityRead,
   renderCreatedLink,
   renderSection,
   rerenderSection,
+  resolveIdentityRead,
   setReadState,
   textContent,
 } from './session-share-section.test-utils';
@@ -321,6 +324,45 @@ describe('SessionShareSection created link', () => {
     expect(findByTestID(renderer.root, 'session-share-url')).toHaveLength(0);
     expect(findByTestID(renderer.root, 'session-share-state-error')).toHaveLength(1);
     expect(findByTestID(renderer.root, 'session-share-state-retry')).toHaveLength(1);
+  });
+
+  it('keeps a created link hidden while Retry is in flight and after it fails, then recovers on success', async () => {
+    const renderer = await renderCreatedLink();
+    holder.refetchResult = { isError: true, data: undefined };
+    await pressAndSettle(findOne(renderer, 'session-share-copy'));
+
+    const inFlight = deferIdentityRead();
+    rerenderSection(renderer);
+    pressAction(findOne(renderer, 'session-share-state-retry'));
+
+    expect(findByTestID(renderer.root, 'session-share-url')).toHaveLength(0);
+    expect(findByTestID(renderer.root, 'session-share-copy')).toHaveLength(0);
+    expect(findByTestID(renderer.root, 'session-share-sheet')).toHaveLength(0);
+    expect(findByTestID(renderer.root, 'session-share-state-retry')).toHaveLength(1);
+
+    await resolveIdentityRead(inFlight, { isError: true, data: undefined });
+    expect(findByTestID(renderer.root, 'session-share-url')).toHaveLength(0);
+    expect(findByTestID(renderer.root, 'session-share-copy')).toHaveLength(0);
+    expect(findByTestID(renderer.root, 'session-share-sheet')).toHaveLength(0);
+    expect(findByTestID(renderer.root, 'session-share-state-retry')).toHaveLength(1);
+
+    const rejected = deferIdentityRead();
+    rerenderSection(renderer);
+    pressAction(findOne(renderer, 'session-share-state-retry'));
+    await rejectIdentityRead(rejected);
+    expect(findByTestID(renderer.root, 'session-share-url')).toHaveLength(0);
+    expect(findByTestID(renderer.root, 'session-share-copy')).toHaveLength(0);
+    expect(findByTestID(renderer.root, 'session-share-sheet')).toHaveLength(0);
+    expect(findByTestID(renderer.root, 'session-share-state-retry')).toHaveLength(1);
+
+    const successful = deferIdentityRead();
+    rerenderSection(renderer);
+    pressAction(findOne(renderer, 'session-share-state-retry'));
+    await resolveIdentityRead(successful, { isError: false, data: { public_id: 'share_1' } });
+    expect(findByTestID(renderer.root, 'session-share-url')).toHaveLength(1);
+    expect(findByTestID(renderer.root, 'session-share-copy')).toHaveLength(1);
+    expect(findByTestID(renderer.root, 'session-share-sheet')).toHaveLength(1);
+    expect(findByTestID(renderer.root, 'session-share-state-retry')).toHaveLength(0);
   });
 
   it('hands the URL to Copy and Share when the press-time read names the same capability', async () => {

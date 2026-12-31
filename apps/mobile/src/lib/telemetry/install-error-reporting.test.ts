@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { isTrpcResponseErrorStatus } from '@/lib/telemetry/request-target';
+
 const sentryMock = vi.hoisted(() => ({
   addBreadcrumb: vi.fn(),
   captureException: vi.fn(),
@@ -353,7 +355,7 @@ describe('installErrorReporting', () => {
     gatewayTimeoutFetch.mockResolvedValue(new Response('gateway timeout', { status: 504 }));
     const observedFetch = createNetworkErrorFetch(gatewayTimeoutFetch as unknown as typeof fetch, {
       source: 'trpc',
-      isResponseError: status => status >= 400 || status === 207,
+      isResponseError: isTrpcResponseErrorStatus,
       readResponseError: readTrpcResponseError,
     });
 

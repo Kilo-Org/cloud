@@ -21,6 +21,7 @@ import {
   resetNetworkErrorReports,
   trpcProcedureFromUrl,
 } from '@/lib/telemetry/network-errors';
+import { isTrpcResponseErrorStatus } from '@/lib/telemetry/request-target';
 import { NETWORK_BODY_CONTEXT } from '@/lib/telemetry/sentry-scrub';
 import { scrubEvent } from '@/lib/telemetry/sentry-scrub.test-helpers';
 
@@ -646,7 +647,7 @@ describe('createNetworkErrorFetch', () => {
     const response = Response.json(body, { status: 207, statusText: 'Multi-Status' });
     const wrapped = createNetworkErrorFetch(resolvingFetch(response), {
       source: 'trpc',
-      isResponseError: status => status >= 400 || status === 207,
+      isResponseError: isTrpcResponseErrorStatus,
       readResponseError: readTrpcResponseError,
     });
 
@@ -866,7 +867,7 @@ describe('createNetworkErrorFetch', () => {
     });
     const wrapped = createNetworkErrorFetch(resolvingFetch(response), {
       source: 'trpc',
-      isResponseError: status => status >= 400 || status === 207,
+      isResponseError: isTrpcResponseErrorStatus,
       readResponseError: readTrpcResponseError,
     });
 
@@ -935,7 +936,7 @@ describe('createNetworkErrorFetch', () => {
     });
     const wrapped = createNetworkErrorFetch(resolvingFetch(response), {
       source: 'trpc',
-      isResponseError: status => status >= 400 || status === 207,
+      isResponseError: isTrpcResponseErrorStatus,
       readResponseError: readTrpcResponseError,
     });
 
@@ -981,7 +982,7 @@ describe('createNetworkErrorFetch', () => {
       const response = Response.json(body, { status: 207, statusText: 'Multi-Status' });
       const wrapped = createNetworkErrorFetch(resolvingFetch(response), {
         source: 'trpc',
-        isResponseError: status => status >= 400 || status === 207,
+        isResponseError: isTrpcResponseErrorStatus,
         readResponseError: readTrpcResponseError,
       });
 
@@ -1025,7 +1026,7 @@ describe('createNetworkErrorFetch', () => {
     const report = async (procedures: string) => {
       const wrapped = createNetworkErrorFetch(resolvingFetch(response), {
         source: 'trpc',
-        isResponseError: status => status >= 400 || status === 207,
+        isResponseError: isTrpcResponseErrorStatus,
         readResponseError: readTrpcResponseError,
       });
       await wrapped(`https://example.com/api/trpc/${procedures}?batch=1`, { method: 'POST' });
@@ -1056,7 +1057,7 @@ describe('createNetworkErrorFetch', () => {
     const report = async (procedures: string) => {
       const wrapped = createNetworkErrorFetch(resolvingFetch(response), {
         source: 'trpc',
-        isResponseError: status => status >= 400 || status === 207,
+        isResponseError: isTrpcResponseErrorStatus,
         readResponseError: readTrpcResponseError,
       });
       await wrapped(`https://example.com/api/trpc/${procedures}?batch=1`, { method: 'POST' });
@@ -1093,7 +1094,7 @@ describe('createNetworkErrorFetch', () => {
   // breadcrumb: these are the shapes that produced synthetic `failed` events.
   const trpcBatchOptions = {
     source: 'trpc',
-    isResponseError: (status: number) => status >= 400 || status === 207,
+    isResponseError: isTrpcResponseErrorStatus,
     readResponseError: readTrpcResponseError,
   } as const;
 
@@ -1197,7 +1198,7 @@ describe('createNetworkErrorFetch', () => {
 describe('createNetworkErrorFetch status policy', () => {
   const trpcOptions = {
     source: 'trpc',
-    isResponseError: (status: number) => status >= 400 || status === 207,
+    isResponseError: isTrpcResponseErrorStatus,
     readResponseError: readTrpcResponseError,
   } as const;
 
@@ -2292,7 +2293,7 @@ describe('network error telemetry egress', () => {
     const response = Response.json(body, { status: 207, statusText: 'Multi-Status' });
     const wrapped = createNetworkErrorFetch(resolvingFetch(response), {
       source: 'trpc',
-      isResponseError: status => status >= 400 || status === 207,
+      isResponseError: isTrpcResponseErrorStatus,
       readResponseError: readTrpcResponseError,
     });
 

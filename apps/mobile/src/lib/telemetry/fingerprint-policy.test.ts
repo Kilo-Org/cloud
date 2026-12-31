@@ -24,6 +24,7 @@ import {
   reportNetworkError,
   resetNetworkErrorReports,
 } from '@/lib/telemetry/network-errors';
+import { isTrpcResponseErrorStatus } from '@/lib/telemetry/request-target';
 import { NETWORK_BODY_CONTEXT, scrubEvent } from '@/lib/telemetry/sentry-scrub';
 import { installErrorReporting } from './install-error-reporting';
 
@@ -186,7 +187,7 @@ describe('fingerprint policy', () => {
       fetchMock.mockResolvedValue(response);
       const wrapped = createNetworkErrorFetch(fetchMock as unknown as typeof fetch, {
         source: 'trpc',
-        isResponseError: status => status >= 400 || status === 207,
+        isResponseError: isTrpcResponseErrorStatus,
         readResponseError: readTrpcResponseError,
       });
 

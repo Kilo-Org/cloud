@@ -408,7 +408,8 @@ const renderSnapshotLine = (line: BrowserAriaSnapshotLine): string => {
     return `${indent}- text: ${line.name}`;
   }
 
-  const name = line.name === '' ? '' : ` "${line.name.replaceAll('"', '')}"`;
+  const rawName = line.name;
+  const name = rawName === '' ? '' : ` "${rawName.replaceAll('"', '')}"`;
   const ref = line.ref === undefined ? '' : ` [ref=${line.ref}]`;
   const attributes = line.attributes ?? '';
   const box = line.box === undefined ? '' : ` [${line.box}]`;
@@ -1344,18 +1345,20 @@ export const captureBrowserAriaSnapshot = async (
     merge: targeted || registration.mergeRefs === true,
   });
 
-  const body =
-    resolvedSnapshot.lines.length === 0
-      ? '(no accessibility nodes)'
-      : renderBrowserAriaSnapshot(resolvedSnapshot);
-  const text = resolvedSnapshot.truncated
-    ? `${body}\n... (snapshot truncated at ${String(options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
-    : body;
-
   return {
     lines: resolvedSnapshot.lines,
     refs: resolvedSnapshot.refs,
-    text: boundBrowserToolText(text),
+    get text(): string {
+      const body =
+        resolvedSnapshot.lines.length === 0
+          ? '(no accessibility nodes)'
+          : renderBrowserAriaSnapshot(resolvedSnapshot);
+      const text = resolvedSnapshot.truncated
+        ? `${body}\n... (snapshot truncated at ${String(options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
+        : body;
+
+      return boundBrowserToolText(text);
+    },
     truncated: resolvedSnapshot.truncated,
   };
 };

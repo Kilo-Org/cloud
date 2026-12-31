@@ -539,6 +539,40 @@ describe('scoped snapshot', () => {
     expect(session.refs.at(-1)?.map(entry => entry.ref)).toStrictEqual(['e2']);
   });
 
+  it('renders agent snapshot text only when read and recomputes it on each read', async () => {
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+    });
+    const view = await captureAgentSnapshotView(session, {
+      readableOrigins: ['https://app.example.com'],
+    });
+    // eslint-disable-next-line prefer-destructuring -- asserted defined below
+    const line = view.lines[0];
+
+    // eslint-disable-next-line vitest/no-conditional-in-test -- the test needs a captured line
+    if (line === undefined) {
+      throw new Error('expected a captured line');
+    }
+
+    const originalName = line.name;
+    let nameReads = 0;
+
+    Object.defineProperty(line, 'name', {
+      configurable: true,
+      get: () => {
+        nameReads += 1;
+        return originalName;
+      },
+    });
+
+    expect(nameReads).toBe(0);
+    expect(view.text).toContain('- button "Submit" [ref=e2]');
+    expect(nameReads).toBe(1);
+    expect(view.text).toContain('- button "Submit" [ref=e2]');
+    expect(nameReads).toBe(2);
+  });
+
   it('leaves out the text of a page too large to check, and says so', async () => {
     const session = createFakeSession({
       ...snapshotHandlers(CHILD_TREE),

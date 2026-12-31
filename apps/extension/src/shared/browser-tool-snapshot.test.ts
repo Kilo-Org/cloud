@@ -1038,6 +1038,35 @@ describe('captureBrowserAriaSnapshot', () => {
     expect(capture.text).toBe('(no accessibility nodes)');
   });
 
+  it('renders snapshot text only when read and recomputes it on each read', async () => {
+    const { session } = createFakeSession({ axNodes: SAMPLE_TREE });
+    const capture = await captureBrowserAriaSnapshot(session, {});
+    // eslint-disable-next-line prefer-destructuring -- asserted defined below
+    const line = capture.lines[0];
+
+    // eslint-disable-next-line vitest/no-conditional-in-test -- the test needs a captured line
+    if (line === undefined) {
+      throw new Error('expected a captured line');
+    }
+
+    const originalName = line.name;
+    let nameReads = 0;
+
+    Object.defineProperty(line, 'name', {
+      configurable: true,
+      get: () => {
+        nameReads += 1;
+        return originalName;
+      },
+    });
+
+    expect(nameReads).toBe(0);
+    expect(capture.text).toContain('- heading "Welcome"');
+    expect(nameReads).toBe(1);
+    expect(capture.text).toContain('- heading "Welcome"');
+    expect(nameReads).toBe(2);
+  });
+
   it('surfaces an uninspectable tab instead of an empty result', async () => {
     const session: BrowserToolPageSession = {
       attach: async () => undefined,

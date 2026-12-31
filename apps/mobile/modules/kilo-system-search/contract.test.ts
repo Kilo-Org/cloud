@@ -16,6 +16,8 @@ import {
   validateSystemSearchContract,
 } from '../../scripts/generate-system-search-contract.mjs';
 import {
+  SYSTEM_SEARCH_APP_GROUP_PREFIX,
+  SYSTEM_SEARCH_APP_SCHEME_PREFIX,
   SYSTEM_SEARCH_FINDING_HREF_PREFIX,
   SYSTEM_SEARCH_MOVED_HREF_PREFIXES,
   SYSTEM_SEARCH_PULL_REQUEST_HREF_PREFIX,
@@ -25,6 +27,8 @@ import {
 } from './src/system-search-contract';
 
 type SystemSearchContractManifest = {
+  appSchemePrefix: string;
+  appGroupPrefix: string;
   errorCodes: { timeout: string; unresolved: string };
   hrefPrefixes: { session: string; pullRequest: string; finding: string };
   movedHrefPrefixes: { from: string; to: string }[];
@@ -67,6 +71,8 @@ describe('system search contract', () => {
   });
 
   it('exports the manifest values from the generated TypeScript module', () => {
+    expect(SYSTEM_SEARCH_APP_SCHEME_PREFIX).toBe(manifest.appSchemePrefix);
+    expect(SYSTEM_SEARCH_APP_GROUP_PREFIX).toBe(manifest.appGroupPrefix);
     expect(SYSTEM_SEARCH_TIMEOUT_ERROR_CODE).toBe(manifest.errorCodes.timeout);
     expect(SYSTEM_SEARCH_UNRESOLVED_ERROR_CODE).toBe(manifest.errorCodes.unresolved);
     expect(SYSTEM_SEARCH_SESSION_HREF_PREFIX).toBe(manifest.hrefPrefixes.session);
@@ -111,6 +117,10 @@ describe('system search contract', () => {
     expect(kotlinSource).toContain('SystemSearchContract.TIMEOUT_ERROR_CODE');
     expect(kotlinSource).toContain('SystemSearchContract.UNRESOLVED_ERROR_CODE');
     expect(kotlinSource).toContain('SystemSearchContract.MOVED_HREF_PREFIXES');
+    expect(kotlinSource).toContain('SystemSearchContract.APP_SCHEME_PREFIX');
+    expect(kotlinSource).toContain('SystemSearchContract.APP_GROUP_PREFIX');
+    expect(kotlinSource).not.toContain(`"${manifest.appSchemePrefix}"`);
+    expect(kotlinSource).not.toContain(`"${manifest.appGroupPrefix}"`);
     expect(kotlinSource).not.toContain(manifest.errorCodes.timeout);
     expect(kotlinSource).not.toContain(manifest.errorCodes.unresolved);
     expect(swiftSource).toContain('SystemSearchContract.timeoutErrorCode');

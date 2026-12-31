@@ -87,8 +87,8 @@ private const val PROPERTY_DESCRIPTION = "description"
 private const val PROPERTY_KEYWORDS = "keywords"
 private const val PROPERTY_FINGERPRINT = "fingerprint"
 private const val PROPERTY_ROUTE = "route"
-private const val APP_SCHEME_PREFIX = "kiloapp://"
-private const val APP_GROUP_PREFIX = "/(app)/"
+private const val APP_SCHEME_PREFIX = SystemSearchContract.APP_SCHEME_PREFIX
+private const val APP_GROUP_PREFIX = SystemSearchContract.APP_GROUP_PREFIX
 
 private const val GLOBAL_SEARCH_PACKAGE = "com.google.android.googlequicksearchbox"
 private const val PAGE_SIZE = 100

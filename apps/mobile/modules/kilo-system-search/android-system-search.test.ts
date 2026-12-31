@@ -5,6 +5,12 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
+import {
+  SYSTEM_SEARCH_APP_GROUP_PREFIX,
+  SYSTEM_SEARCH_APP_SCHEME_PREFIX,
+  SYSTEM_SEARCH_MOVED_HREF_PREFIXES,
+} from './src/system-search-contract';
+
 /**
  * `platformSchemaRequest` is native Kotlin, so this suite reads the source: the
  * indexed documents are private app data, and the schema must stay readable
@@ -401,8 +407,14 @@ describe('indexed fingerprint ledger', () => {
   });
 
   it('keeps candidate ids bounded and preserves route resolution precedence', () => {
-    expect(MODULE_SOURCE).toContain('private const val APP_SCHEME_PREFIX = "kiloapp://"');
-    expect(MODULE_SOURCE).toContain('private const val APP_GROUP_PREFIX = "/(app)/"');
+    expect(MODULE_SOURCE).toContain(
+      'private const val APP_SCHEME_PREFIX = SystemSearchContract.APP_SCHEME_PREFIX'
+    );
+    expect(MODULE_SOURCE).toContain(
+      'private const val APP_GROUP_PREFIX = SystemSearchContract.APP_GROUP_PREFIX'
+    );
+    expect(MODULE_SOURCE).not.toContain('"kiloapp://"');
+    expect(MODULE_SOURCE).not.toContain('"/(app)/"');
     const body = memberFunctionBody('candidateDocumentIds');
     expect(body).toContain('linkedSetOf(identifier)');
     expect(body).toContain("identifier.indexOf('#')");
@@ -417,11 +429,9 @@ describe('indexed fingerprint ledger', () => {
 
     // Deterministic model of the same constant-size candidate derivation and
     // existing match/return precedence.
-    const appScheme = 'kiloapp://';
-    const appGroup = '/(app)/';
-    const movedPrefixes = [
-      ['/(app)/(tabs)/(3_profile)/security-agent', '/(app)/security-agent'],
-    ] as const;
+    const appScheme = SYSTEM_SEARCH_APP_SCHEME_PREFIX;
+    const appGroup = SYSTEM_SEARCH_APP_GROUP_PREFIX;
+    const movedPrefixes = SYSTEM_SEARCH_MOVED_HREF_PREFIXES;
     const matchesSegmentPrefix = (path: string, prefix: string, offset = 0): boolean => {
       if (!path.startsWith(prefix, offset)) {
         return false;

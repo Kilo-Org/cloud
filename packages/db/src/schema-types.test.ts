@@ -1,6 +1,10 @@
 import {
   CODE_REVIEW_ACTION_REQUIRED_REASONS,
   COUNCIL_MAX_SPECIALISTS,
+  ExcludedBaseBranchNameSchema as APP_SHARED_EXCLUDED_BASE_BRANCH_NAME_SCHEMA,
+  MAX_EXCLUDED_BASE_BRANCHES as APP_SHARED_MAX_EXCLUDED_BASE_BRANCHES,
+  MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY as APP_SHARED_MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY,
+  MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES as APP_SHARED_MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
 } from '@kilocode/app-shared/code-review';
 import {
   KiloPassOrgAgreementState as APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATE,
@@ -64,6 +68,10 @@ import {
   CustomLlmDefinitionSchema,
   CustomLlmPublicIdSchema,
   CODE_REVIEW_TERMINAL_REASONS,
+  ExcludedBaseBranchNameSchema,
+  MAX_EXCLUDED_BASE_BRANCHES,
+  MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY,
+  MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
   KiloPassOrgAgreementState,
   KiloPassOrgBonusMode,
   KiloPassOrgProcessingCondition,
@@ -160,6 +168,19 @@ describe('security analysis queue failure code constraint', () => {
     const rendered = new PgDialect().sqlToQuery(constraint!.value as SQL).sql;
     const expected = `"security_analysis_queue"."failure_code" IS NULL OR "security_analysis_queue"."failure_code" IN (\n        ${AUTO_ANALYSIS_FAILURE_CODES.map(code => `'${code}'`).join(',\n        ')}\n      )`;
     expect(rendered).toBe(expected);
+  });
+});
+
+describe('excluded base-branch contract', () => {
+  it('re-exports the canonical schema and caps by reference', () => {
+    expect(ExcludedBaseBranchNameSchema).toBe(APP_SHARED_EXCLUDED_BASE_BRANCH_NAME_SCHEMA);
+    expect(MAX_EXCLUDED_BASE_BRANCHES).toBe(APP_SHARED_MAX_EXCLUDED_BASE_BRANCHES);
+    expect(MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY).toBe(
+      APP_SHARED_MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY
+    );
+    expect(MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES).toBe(
+      APP_SHARED_MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES
+    );
   });
 });
 

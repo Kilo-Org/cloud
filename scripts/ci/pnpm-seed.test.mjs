@@ -261,6 +261,28 @@ test('completeness scratch guards reserved and outside-parent paths', t => {
   }
 });
 
+test('scratch parents prefer non-home temp roots and exclude root', () => {
+  const home = resolve('/home/runner');
+  assert.deepEqual(P.allowedScratchParents({ tempDir: home, home, runnerTemp: '' }), [home]);
+  assert.deepEqual(P.allowedScratchParents({ tempDir: home, home, runnerTemp: '/tmp/runner' }), [
+    resolve('/tmp/runner'),
+  ]);
+  assert.deepEqual(P.allowedScratchParents({ tempDir: '/', home, runnerTemp: '' }), []);
+});
+
+test('scratch guard permits a subdir of home when temp is home but refuses home', t => {
+  const repo = createFixture(t);
+  const home = mkdtempSync(join(tmpdir(), 'seed-home-'));
+  t.after(() => rmSync(home, { force: true, recursive: true }));
+  const environment = { tempDir: home, home, runnerTemp: '' };
+  const scratch = join(home, 'scratch');
+  assert.equal(P.assertSafeScratchDir(scratch, repo.root, environment), resolve(scratch));
+  assert.throws(
+    () => P.assertSafeScratchDir(home, repo.root, environment),
+    error => error.code === 'invalid_scratch'
+  );
+});
+
 test('the archive is byte-identical for the same store built twice', async t => {
   const { repo, store } = await storeFixture(t);
   const options = {

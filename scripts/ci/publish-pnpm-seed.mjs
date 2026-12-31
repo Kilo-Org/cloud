@@ -339,26 +339,37 @@ function runChecked(command, args, options) {
   });
 }
 
-const allowedScratchParents = () => {
-  const parents = [resolve(tmpdir())];
-  if (process.env.RUNNER_TEMP) parents.push(resolve(process.env.RUNNER_TEMP));
-  const home = resolve(homedir());
-  return [...new Set(parents)].filter(parent => parent !== '/' && parent !== home);
-};
+export function allowedScratchParents({
+  tempDir = tmpdir(),
+  home = homedir(),
+  runnerTemp = process.env.RUNNER_TEMP,
+} = {}) {
+  const parents = [resolve(tempDir)];
+  if (runnerTemp) parents.push(resolve(runnerTemp));
+  const resolvedHome = resolve(home);
+  const unique = [...new Set(parents)].filter(parent => parent !== '/');
+  const nonHome = unique.filter(parent => parent !== resolvedHome);
+  // A runner whose temp directory is its home directory still needs a
+  // scratch root, and assertSafeScratchDir separately reserves home itself.
+  return nonHome.length > 0 ? nonHome : unique;
+}
 
 /** Refuse a scratch path that deletion must never touch. */
-export function assertSafeScratchDir(scratchDir, repoRoot) {
+export function assertSafeScratchDir(scratchDir, repoRoot, environment) {
   if (typeof scratchDir !== 'string' || !scratchDir.trim()) {
     throw seedError('invalid_scratch', 'scratch directory required');
   }
   const resolved = resolve(scratchDir);
-  const reserved = new Set([resolve('/'), resolve(homedir()), resolve(repoRoot)]);
+  const home = resolve(environment?.home ?? homedir());
+  const reserved = new Set([resolve('/'), home, resolve(repoRoot)]);
   if (reserved.has(resolved)) {
     throw seedError('invalid_scratch', 'scratch directory is reserved');
   }
-  const allowed = allowedScratchParents().some(
-    parent => resolved !== parent && resolved.startsWith(`${parent}${sep}`)
-  );
+  const allowed = allowedScratchParents({
+    tempDir: environment?.tempDir ?? tmpdir(),
+    home,
+    runnerTemp: environment?.runnerTemp ?? process.env.RUNNER_TEMP,
+  }).some(parent => resolved !== parent && resolved.startsWith(`${parent}${sep}`));
   if (!allowed) {
     throw seedError('invalid_scratch', 'scratch directory outside allowed parent');
   }

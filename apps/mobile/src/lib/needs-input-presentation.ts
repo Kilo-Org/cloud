@@ -1,7 +1,8 @@
+/* eslint-disable max-lines -- the presentation store, plan commit/reconcile, and OS verification share the posted-entry contracts */
 /**
  * The app-owned needs-input notification's identity and what the OS says about
  * it, split out of `needs-input-notification.ts` so the plan and the marker each
- * stay inside the line budget.
+ * stay inside the notification module's line budget.
  *
  * `posted` is the app's own memory; the OS is the authority on whether the
  * notification is still on screen, because a swipe never reaches the app.
@@ -76,6 +77,9 @@ let presentationEpoch = 0;
 let nextSequence = 0;
 const entrySequences = new WeakMap<PostedNeedsInputEntry, number>();
 const rowSequences = new WeakMap<NeedsInputNotificationRow, number>();
+// A posted entry replaced by an OS-absent read keeps its planner row. Lineage
+// lets the in-flight post that actually landed adopt that row as confirmed.
+const osAbsentSuccessors = new WeakMap<PostedNeedsInputEntry, PostedNeedsInputEntry>();
 
 function createEntry(
   row: NeedsInputNotificationRow | null,
@@ -98,6 +102,14 @@ function sequenceOf(entry: PostedNeedsInputEntry): number {
 /** The ordering sequence of a stored entry, used to detect stale replacements. */
 export function postedNeedsInputEntrySequence(entry: PostedNeedsInputEntry): number {
   return sequenceOf(entry);
+}
+
+/** True when `candidate` is the marker-cleared entry an OS-absent read made from `owner`. */
+export function postedNeedsInputEntryFollowsOsAbsent(
+  candidate: PostedNeedsInputEntry | undefined,
+  owner: PostedNeedsInputEntry
+): boolean {
+  return candidate !== undefined && osAbsentSuccessors.get(candidate) === owner;
 }
 
 export function getNeedsInputPresentationEpoch(): number {
@@ -162,12 +174,22 @@ export function markNeedsInputPosted(
  * alongside the carrier that replaced it. Replacing the entry also invalidates
  * any in-flight publish attempt that sampled the old entry.
  */
-export function clearPostedNeedsInputNotification(kiloSessionId: string): void {
+export function clearPostedNeedsInputNotification(
+  kiloSessionId: string,
+  answeredRaiseId?: string
+): void {
   const entry = postedNotifications.get(kiloSessionId);
   if (entry === undefined) {
     return;
   }
   if (entry.row === null) {
+    postedNotifications.delete(kiloSessionId);
+    return;
+  }
+  if (answeredRaiseId !== undefined && entry.row.raiseId !== answeredRaiseId) {
+    // The answered notification was a stale raise while the session already
+    // waits on a newer one. Drop the row entirely so the next plan re-posts the
+    // newer raise over the answer result instead of treating it as presented.
     postedNotifications.delete(kiloSessionId);
     return;
   }
@@ -288,7 +310,10 @@ export type NeedsInputPresentationResult = {
 /** What an optimistic commit removed, kept so the applier can reconcile failures. */
 export type NeedsInputPlanCommit = {
   epoch: number;
-  dropped: readonly NeedsInputNotificationRow[];
+  dropped: readonly {
+    row: NeedsInputNotificationRow;
+    entry: PostedNeedsInputEntry;
+  }[];
   staged: readonly {
     row: NeedsInputNotificationRow;
     entry: PostedNeedsInputEntry;
@@ -301,7 +326,12 @@ export type NeedsInputPlanCommit = {
  */
 export function commitNeedsInputPlan(plan: NeedsInputPresentationPlan): NeedsInputPlanCommit {
   const epoch = presentationEpoch;
-  const previous = getPostedNeedsInputRows();
+  const previous: { row: NeedsInputNotificationRow; entry: PostedNeedsInputEntry }[] = [];
+  for (const entry of postedNotifications.values()) {
+    if (entry.row !== null) {
+      previous.push({ row: entry.row, entry });
+    }
+  }
   const dismissed = new Set<string>();
   for (const identifier of plan.dismiss) {
     const sessionId = needsInputSessionOfIdentifier(identifier);
@@ -311,7 +341,7 @@ export function commitNeedsInputPlan(plan: NeedsInputPresentationPlan): NeedsInp
   }
   const republished = new Set(plan.publish.map(row => row.sessionId));
   const dropped = previous.filter(
-    row => dismissed.has(row.sessionId) || republished.has(row.sessionId)
+    ({ row }) => dismissed.has(row.sessionId) || republished.has(row.sessionId)
   );
   for (const sessionId of dismissed) {
     postedNotifications.delete(sessionId);
@@ -362,7 +392,7 @@ export function reconcileNeedsInputPlan(
   }
   const failedPostSessions = new Set(failedPosts.map(row => row.sessionId));
   const dismissIdentifiers = new Set(plan.dismiss);
-  for (const row of commit.dropped) {
+  for (const { row, entry } of commit.dropped) {
     const identifier = notificationIdentifierForSession(row.sessionId);
     const restore =
       !dismissed.has(identifier) &&
@@ -370,7 +400,7 @@ export function reconcileNeedsInputPlan(
       (dismissIdentifiers.has(identifier) ||
         (failedPostSessions.has(row.sessionId) && ownedFailedSessions.has(row.sessionId)));
     if (restore) {
-      postedNotifications.set(row.sessionId, createEntry(row, true));
+      postedNotifications.set(row.sessionId, entry);
     }
   }
 }
@@ -411,8 +441,11 @@ export async function readNeedsInputPresentation(
         postedNotifications.delete(kiloSessionId);
       } else {
         // Keep the planner row: a server push is about to present this raise,
-        // and clearing the row would make the next plan post a duplicate.
-        postedNotifications.set(kiloSessionId, createEntry(entry.row, false, sequenceOf(entry)));
+        // and clearing the row would make the next plan post a duplicate. The
+        // lineage lets a replacement schedule that lands later adopt the row.
+        const cleared = createEntry(entry.row, false, sequenceOf(entry));
+        osAbsentSuccessors.set(cleared, entry);
+        postedNotifications.set(kiloSessionId, cleared);
       }
     }
     return 'absent';

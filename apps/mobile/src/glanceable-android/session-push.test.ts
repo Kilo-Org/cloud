@@ -19,6 +19,7 @@ import {
 const mocks = vi.hoisted(() => ({
   postSessionCard: vi.fn(),
   dismissSessionCard: vi.fn(),
+  clearSessionApproval: vi.fn(),
   pruneSessionCards: vi.fn(),
   restoreSessionCard: vi.fn(),
   getStoredSessionCards: vi.fn<() => unknown[]>(() => []),
@@ -37,6 +38,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('./session-notification', () => ({
   postSessionCard: mocks.postSessionCard,
   dismissSessionCard: mocks.dismissSessionCard,
+  clearSessionApproval: mocks.clearSessionApproval,
   pruneSessionCards: mocks.pruneSessionCards,
   restoreSessionCard: mocks.restoreSessionCard,
   getStoredSessionCards: mocks.getStoredSessionCards,
@@ -163,6 +165,7 @@ describe('approveFollowedSession', () => {
     followSession({ ...RUNNING, status: 'permission' }, CTX, NOW);
 
     await expect(approveFollowedSession('session-1', 'd'.repeat(64))).resolves.toBe(false);
+    expect(mocks.clearSessionApproval).not.toHaveBeenCalled();
   });
 });
 

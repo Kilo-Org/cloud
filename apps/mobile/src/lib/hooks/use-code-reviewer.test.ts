@@ -602,6 +602,13 @@ describe('provider status enabled option', () => {
     expect(org?.enabled).toBe(true);
   });
 
+  it('treats a blank GitLab organization as the personal scope', () => {
+    const { personal, org } = readStatus(useGitLabStatus, '');
+
+    expect(personal?.enabled).toBe(true);
+    expect(org?.enabled).toBe(false);
+  });
+
   it.each([
     ['github', useGitHubStatus],
     ['gitlab', useGitLabStatus],

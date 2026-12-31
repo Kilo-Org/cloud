@@ -13,6 +13,7 @@ import {
   _resetBatchProcedureAvailabilityForTests,
   useSecurityAgentCommands,
 } from './use-security-agent-commands';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { makeCommand } from './use-security-agent-commands.test-helpers';
 
 type QueryOptions = {
@@ -216,6 +217,9 @@ function mount(scope: string): void {
 
 beforeEach(() => {
   _resetBatchProcedureAvailabilityForTests();
+  vi.mocked(announcingToast.success).mockClear();
+  vi.mocked(announcingToast.error).mockClear();
+  vi.mocked(announcingToast.warning).mockClear();
   trackedIdsFixture = [];
   batchErrorFixture = null;
   overflowBatchErrorFixture = null;
@@ -690,5 +694,70 @@ describe('useSecurityAgentCommands (batch observer wiring)', () => {
 
     mount('personal');
     expect(publishedActivities).toHaveLength(1);
+  });
+
+  it('persists processed terminal ids across unmounts', () => {
+    trackedIdsFixture = ['cmd-1'];
+    activeListFixture = [makeCommand({ id: 'cmd-1', commandType: 'sync', status: 'running' })];
+    activeListUpdatedAtFixture = 100;
+    batchStatusFixture = [makeCommand({ id: 'cmd-1', commandType: 'sync', status: 'succeeded' })];
+    batchUpdatedAtFixture = 200;
+    let renderer: ReturnType<typeof TestRenderer.create> | null = null;
+    act(() => {
+      renderer = TestRenderer.create(createElement(Probe, { scope: 'personal' }));
+    });
+    expect(announcingToast.success).toHaveBeenCalledTimes(1);
+    expect(latestActivity('personal')).toMatchObject({ syncRunning: false, updatedAt: 200 });
+
+    act(() => renderer?.unmount());
+    vi.mocked(announcingToast.success).mockClear();
+    vi.mocked(announcingToast.error).mockClear();
+    queryClientMock.invalidateQueries.mockClear();
+
+    // The stale active list still reports the processed command while batch status is absent.
+    batchStatusFixture = undefined;
+    batchUpdatedAtFixture = 0;
+    activeListUpdatedAtFixture = 300;
+    act(() => {
+      renderer = TestRenderer.create(createElement(Probe, { scope: 'personal' }));
+    });
+    expect(latestActivity('personal')).toMatchObject({ syncRunning: false, updatedAt: 300 });
+
+    // Re-observing the stale tracked id as terminal must not duplicate the toast or invalidation.
+    batchStatusFixture = [makeCommand({ id: 'cmd-1', commandType: 'sync', status: 'succeeded' })];
+    batchUpdatedAtFixture = 400;
+    act(() => renderer?.update(createElement(Probe, { scope: 'personal' })));
+    expect(announcingToast.success).not.toHaveBeenCalled();
+    expect(announcingToast.error).not.toHaveBeenCalled();
+    expect(queryClientMock.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('isolates processed terminal ids per scope', () => {
+    trackedIdsFixture = ['cmd-1'];
+    batchStatusFixture = [makeCommand({ id: 'cmd-1', commandType: 'sync', status: 'succeeded' })];
+    batchUpdatedAtFixture = 200;
+    mount('personal');
+    expect(announcingToast.success).toHaveBeenCalledTimes(1);
+    vi.mocked(announcingToast.success).mockClear();
+    queryClientMock.invalidateQueries.mockClear();
+
+    batchUpdatedAtFixture = 300;
+    mount(ORG_ID);
+    expect(announcingToast.success).toHaveBeenCalledTimes(1);
+    expect(queryClientMock.invalidateQueries).toHaveBeenCalled();
+  });
+
+  it('bounds the processed-id cache and keeps the newest ids', () => {
+    const processedKey = ['security-agent-processed-command-ids', 'personal'];
+    const oldIds = makeIds(500);
+    queryStore.set(storeKey(processedKey), oldIds);
+    trackedIdsFixture = ['cmd-new'];
+    batchStatusFixture = [];
+    mount('personal');
+
+    const stored = queryStore.get(storeKey(processedKey)) as string[];
+    expect(stored).toHaveLength(500);
+    expect(stored).not.toContain('id-0');
+    expect(stored).toContain('cmd-new');
   });
 });

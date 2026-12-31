@@ -8,7 +8,7 @@ import { asc, desc, sql, type SQL } from 'drizzle-orm';
  * organization keeps its last synthetic usage rows.
  */
 export function isSalesDemoSettings(settings: SQL): SQL<boolean> {
-  return sql<boolean>`COALESCE(${settings}->>'is_sales_demo' = 'true', false)`;
+  return sql<boolean>`COALESCE(${settings}->'is_sales_demo' = 'true'::jsonb, false)`;
 }
 
 /**

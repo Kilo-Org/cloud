@@ -88,7 +88,7 @@ describe('restartAgentSession', () => {
     expect(router.replace).toHaveBeenCalledTimes(1);
   });
 
-  it('passes organizationId through to replaceWithAgentSession', async () => {
+  it('passes organizationId through to the spawned session route', async () => {
     const create = vi.fn<() => Promise<KiloSessionId>>(async () => {
       await Promise.resolve();
       return SESSION_ID;
@@ -109,7 +109,7 @@ describe('restartAgentSession', () => {
 
     expect(router.replace).toHaveBeenCalledTimes(1);
     expect(router.replace).toHaveBeenCalledWith(
-      '/(app)/agent-chat/new-session-id?organizationId=org-123'
+      '/(app)/agent-chat/new-session-id?organizationId=org-123&spawned=1'
     );
   });
 });

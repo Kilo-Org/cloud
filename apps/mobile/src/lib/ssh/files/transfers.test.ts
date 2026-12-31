@@ -6,6 +6,7 @@ import {
 } from '@/lib/temp-file-registry';
 import {
   clearFinishedTransfers,
+  downloadedFileUri,
   PROGRESS_COALESCE_MS,
   retryTransfer,
   sessionTransfersSnapshot,
@@ -484,6 +485,22 @@ it('cancels pending progress timers when clearing all transfers', async () => {
   }
   upload.finish();
 });
+it('shares a finished download at its stored target URI without preparing the cache directory', () => {
+  putTransfer('stored', 'session-a', { status: 'done', name: 'report.pdf' });
+  const stored = transfers.get('stored');
+  if (!stored) {
+    throw new Error('expected stored transfer');
+  }
+  const transfer = stored.transfer;
+
+  expect(downloadedFileUri(transfer)).toBe('file:///report.pdf');
+  expect(fakeFs.directories.has('file:///cache/ssh-files')).toBe(false);
+  expect(downloadedFileUri({ ...transfer, kind: 'upload' })).toBeNull();
+  expect(downloadedFileUri({ ...transfer, status: 'active' })).toBeNull();
+  transfers.delete('stored');
+  expect(downloadedFileUri(transfer)).toBeNull();
+});
+
 it('clears retry metadata of failed transfers when clearing all transfers', async () => {
   ssh.upload.mockRejectedValueOnce(new Error('offline'));
   const id = startTestUpload();

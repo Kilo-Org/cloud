@@ -1,5 +1,16 @@
 export type Rendered = { kind: string; props: Record<string, unknown> };
 
+/**
+ * The Babel `'widget'`-directive layout sources whose inline placeholder
+ * literals the guard tests verify. `usesGlyph` marks layouts that also carry
+ * the glyph-only logo token.
+ */
+export const GLANCEABLE_WIDGET_LAYOUTS = [
+  { file: 'active-agents-live-activity.tsx', usesGlyph: false },
+  { file: 'active-agents-widget.tsx', usesGlyph: true },
+  { file: 'session-live-activity.tsx', usesGlyph: false },
+] as const;
+
 /** A swift-ui primitive stand-in: the kind tag rides on the function itself. */
 export function mockComponent(kind: string) {
   return Object.assign((props: Record<string, unknown>) => ({ kind, props }), { kind });

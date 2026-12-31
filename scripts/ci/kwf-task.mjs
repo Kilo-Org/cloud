@@ -6,19 +6,22 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   accessSync,
-  chmodSync,
   constants,
-  copyFileSync,
   lstatSync,
-  mkdirSync,
   readFileSync,
-  readdirSync,
   realpathSync,
-  renameSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
+import {
+  chmod as chmodAsync,
+  copyFile as copyFileAsync,
+  lstat as lstatAsync,
+  mkdir as mkdirAsync,
+  readdir as readdirAsync,
+  rename as renameAsync,
+  rm as rmAsync,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -89,6 +92,7 @@ const DEFAULT_SEED_MANIFEST_PATH = '/run/kwf-seed/manifest.json';
 const DEFAULT_SEED_STORE_DIR = '/run/kwf-seed/store';
 const TTSC_PLUGIN_CACHE_ENV = 'KWF_TTSC_PLUGIN_CACHE_DIR';
 const TTSC_PLUGIN_KEY_RE = /^[0-9a-f]{64}$/;
+const TTSC_KEY_TIMEOUT_MS = 30000;
 // The lockfile-wide fallback key shared with the trusted main pre-warmer.
 // Format: sha256 of "platform\0arch\0nodeVersion\0" followed by each path +
 // "\0" + file bytes + "\0", in the order below.
@@ -191,7 +195,7 @@ export function computeTtscPluginKey(workDir) {
   return hash.digest('hex');
 }
 
-function closureTtscPluginKey(workDir) {
+function closureTtscPluginScript(workDir) {
   const script = resolve(workDir, 'scripts', 'ttsc-plugin-key.mjs');
   const jsYaml = resolve(workDir, 'node_modules', 'js-yaml', 'package.json');
   const scriptStats = safeLstat(script);
@@ -203,20 +207,54 @@ function closureTtscPluginKey(workDir) {
   ) {
     return null;
   }
+  return script;
+}
+
+function parseClosureTtscPluginKey(stdout) {
+  const match = /key=([0-9a-f]{64})/.exec(stdout);
+  return match && TTSC_PLUGIN_KEY_RE.test(match[1]) ? match[1] : null;
+}
+
+function closureTtscPluginKey(workDir) {
+  const script = closureTtscPluginScript(workDir);
+  if (script === null) return null;
   try {
     const stdout = execFileSync(process.execPath, [script], {
       cwd: workDir,
       encoding: 'utf8',
       maxBuffer: 1024 * 1024,
       stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 30000,
+      timeout: TTSC_KEY_TIMEOUT_MS,
     });
-    const match = /key=([0-9a-f]{64})/.exec(stdout);
-    if (match && TTSC_PLUGIN_KEY_RE.test(match[1])) return match[1];
+    return parseClosureTtscPluginKey(stdout);
   } catch {
     // The lockfile fallback key below still covers this workspace.
   }
   return null;
+}
+
+async function closureTtscPluginKeyBounded(workDir, timeoutMs, timeoutGraceMs) {
+  const script = closureTtscPluginScript(workDir);
+  if (script === null) return null;
+  const boundedTimeout =
+    timeoutMs === undefined
+      ? TTSC_KEY_TIMEOUT_MS
+      : Math.min(TTSC_KEY_TIMEOUT_MS, Math.max(0, timeoutMs));
+  if (boundedTimeout <= 0) return null;
+  try {
+    const outcome = await runStep(process.execPath, [script], {
+      cwd: workDir,
+      env: {},
+      streamOut: null,
+      streamErr: null,
+      timeoutMs: boundedTimeout,
+      timeoutGraceMs,
+    });
+    if (outcome.timedOut || outcome.error || outcome.code !== 0) return null;
+    return parseClosureTtscPluginKey(outcome.output);
+  } catch {
+    return null;
+  }
 }
 
 export function computeTtscPluginKeys(workDir) {
@@ -228,13 +266,39 @@ export function computeTtscPluginKeys(workDir) {
   return keys;
 }
 
-function ensureSafeDirectory(root, parts) {
+async function computeTtscPluginKeysBounded(workDir, timeoutMs, timeoutGraceMs) {
+  const keys = [];
+  const closureKey = await closureTtscPluginKeyBounded(workDir, timeoutMs, timeoutGraceMs);
+  if (closureKey !== null) keys.push(closureKey);
+  const fallbackKey = computeTtscPluginKey(workDir);
+  if (!keys.includes(fallbackKey)) keys.push(fallbackKey);
+  return keys;
+}
+
+async function safeLstatAsync(path) {
+  try {
+    return await lstatAsync(path);
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function assertTtscRestoreDeadline(deadline) {
+  if (deadline !== null && Date.now() >= deadline) {
+    const error = new Error('ttsc plugin restore exceeded task deadline');
+    error.code = 'ETIMEDOUT';
+    throw error;
+  }
+}
+
+async function ensureSafeDirectoryAsync(root, parts) {
   let current = root;
   for (const part of parts) {
     current = resolve(current, part);
-    const stats = safeLstat(current);
+    const stats = await safeLstatAsync(current);
     if (stats === null) {
-      mkdirSync(current);
+      await mkdirAsync(current);
       continue;
     }
     if (stats.isSymbolicLink() || !stats.isDirectory()) {
@@ -244,37 +308,40 @@ function ensureSafeDirectory(root, parts) {
   return current;
 }
 
-function copyTreeSafely(source, destination) {
-  const sourceStats = lstatSync(source);
+async function copyTreeSafelyAsync(source, destination, deadline) {
+  assertTtscRestoreDeadline(deadline);
+  const sourceStats = await lstatAsync(source);
   if (sourceStats.isSymbolicLink() || !sourceStats.isDirectory()) {
     throw new Error(`refusing to copy non-directory ${source}`);
   }
-  const destinationStats = safeLstat(destination);
+  const destinationStats = await safeLstatAsync(destination);
   if (destinationStats === null) {
-    mkdirSync(destination);
+    await mkdirAsync(destination);
   } else if (destinationStats.isSymbolicLink() || !destinationStats.isDirectory()) {
     throw new Error(`refusing to copy into symlink or non-directory ${destination}`);
   }
-  for (const entry of readdirSync(source)) {
+  for (const entry of await readdirAsync(source)) {
+    assertTtscRestoreDeadline(deadline);
     const sourcePath = resolve(source, entry);
     const destinationPath = resolve(destination, entry);
-    const stats = lstatSync(sourcePath);
+    const stats = await lstatAsync(sourcePath);
     if (stats.isSymbolicLink()) {
       throw new Error(`refusing symlink ${entry}`);
     }
     if (stats.isDirectory()) {
-      copyTreeSafely(sourcePath, destinationPath);
+      await copyTreeSafelyAsync(sourcePath, destinationPath, deadline);
       continue;
     }
     if (!stats.isFile()) {
       throw new Error(`refusing unsupported entry ${entry}`);
     }
-    const existing = safeLstat(destinationPath);
+    const existing = await safeLstatAsync(destinationPath);
     if (existing !== null && (existing.isSymbolicLink() || !existing.isFile())) {
       throw new Error(`refusing to overwrite non-file ${destinationPath}`);
     }
-    copyFileSync(sourcePath, destinationPath);
-    chmodSync(destinationPath, stats.mode & 0o777);
+    assertTtscRestoreDeadline(deadline);
+    await copyFileAsync(sourcePath, destinationPath);
+    await chmodAsync(destinationPath, stats.mode & 0o777);
   }
 }
 
@@ -292,7 +359,7 @@ function ttscEntryReady(entryDir) {
   return true;
 }
 
-function restoreTtscPlugins(workDir, cacheDir, keys) {
+async function restoreTtscPlugins(workDir, cacheDir, keys, deadline = null) {
   let cachedPlugins = null;
   let matchedKey = null;
   for (const key of keys) {
@@ -310,26 +377,29 @@ function restoreTtscPlugins(workDir, cacheDir, keys) {
     break;
   }
   if (cachedPlugins === null) return null;
-  const ttscDir = ensureSafeDirectory(workDir, ['node_modules', '.cache', 'ttsc']);
+  const ttscDir = await ensureSafeDirectoryAsync(workDir, ['node_modules', '.cache', 'ttsc']);
   const targetDir = resolve(ttscDir, 'plugins');
   const stagingDir = resolve(
     ttscDir,
     `.plugins-restore-${process.pid}-${randomBytes(6).toString('hex')}`
   );
   try {
-    copyTreeSafely(cachedPlugins, stagingDir);
-    const targetStats = safeLstat(targetDir);
+    await copyTreeSafelyAsync(cachedPlugins, stagingDir, deadline);
+    assertTtscRestoreDeadline(deadline);
+    const targetStats = await safeLstatAsync(targetDir);
     if (targetStats !== null) {
       if (targetStats.isSymbolicLink() || !targetStats.isDirectory()) {
         throw new Error('plugins target is not a real directory');
       }
-      rmSync(targetDir, { recursive: true, force: true });
+      assertTtscRestoreDeadline(deadline);
+      await rmAsync(targetDir, { recursive: true, force: true });
     }
-    renameSync(stagingDir, targetDir);
+    assertTtscRestoreDeadline(deadline);
+    await renameAsync(stagingDir, targetDir);
     return matchedKey;
   } finally {
     try {
-      rmSync(stagingDir, { recursive: true, force: true });
+      await rmAsync(stagingDir, { recursive: true, force: true });
     } catch {
       // Best-effort cleanup of a failed restore staging directory.
     }
@@ -984,7 +1054,8 @@ function buildCommands(kind, input, options = {}) {
         steps: [
           step('pnpm', ['--filter', '@kilocode/trpc', 'run', 'build']),
           step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build']),
-          step('./node_modules/.bin/oxlint', [
+          step('node', [
+            'scripts/ci/kwf-oxlint-parallel.mjs',
             '--config',
             'apps/mobile/.oxlintrc.json',
             'apps/mobile/src',
@@ -1419,6 +1490,7 @@ export function parseFailureAnnotations(output, cwd = process.cwd(), repoRoot = 
       message: text,
     });
   };
+  let oxlintDiagnostic = null;
   for (const raw of stripAnsi(output).split(/\r?\n/)) {
     const line = raw.trimEnd();
     let match = /^(.+?)\((\d+),(\d+)\):\s*(error|warning)\s+(.+)$/.exec(line);
@@ -1430,6 +1502,37 @@ export function parseFailureAnnotations(output, cwd = process.cwd(), repoRoot = 
     if (match) {
       add(match[1], Number(match[2]), Number(match[3]), match[4] ?? 'error', match[5]);
       continue;
+    }
+    match = /^\s*(×|✗|✖)\s+(.+)$/.exec(line);
+    if (match) {
+      const target = /([A-Za-z0-9_.@()[\]/-]+\.(?:ts|tsx|js|jsx|mjs|cjs)):(\d+):(\d+)/.exec(line);
+      if (target) {
+        add(target[1], Number(target[2]), Number(target[3]), 'error', match[2]);
+        continue;
+      }
+    }
+    match = /^\s*([x×!⚠])\s+(\S.*)$/.exec(line);
+    if (match) {
+      oxlintDiagnostic = {
+        level: match[1] === '!' || match[1] === '⚠' ? 'warning' : 'error',
+        message: match[2],
+      };
+      continue;
+    }
+    if (oxlintDiagnostic) {
+      const location = /^\s*(?:,-|╭─)\[(.+):(\d+):(\d+)\]$/.exec(line);
+      if (location) {
+        add(
+          location[1],
+          Number(location[2]),
+          Number(location[3]),
+          oxlintDiagnostic.level,
+          oxlintDiagnostic.message
+        );
+        oxlintDiagnostic = null;
+        continue;
+      }
+      if (line.trim() === '') oxlintDiagnostic = null;
     }
     if (/^\s+at\s+/.test(line)) {
       const trimmed = line.trim();
@@ -1448,11 +1551,6 @@ export function parseFailureAnnotations(output, cwd = process.cwd(), repoRoot = 
       const path = match[1].split(/\s+/)[0];
       add(path, 1, 1, 'error', 'test suite failed');
       continue;
-    }
-    match = /^\s*(×|✗|✖)\s+(.+)$/.exec(line);
-    if (match) {
-      const target = /([A-Za-z0-9_.@()[\]/-]+\.(?:ts|tsx|js|jsx|mjs|cjs)):(\d+):(\d+)/.exec(line);
-      if (target) add(target[1], Number(target[2]), Number(target[3]), 'error', match[2]);
     }
   }
   return annotations.slice(0, MAX_ANNOTATIONS);
@@ -1982,9 +2080,17 @@ export async function executeTask(
       current.args[0] === 'install'
     ) {
       pluginCacheAttempted = true;
+      const pluginRemaining = deadline === null ? undefined : deadline - Date.now();
+      if (pluginRemaining !== undefined && pluginRemaining <= 0) {
+        status = 'timed_out';
+        exitCode = 124;
+        failureOutput = '';
+        failureCwd = stepCwd;
+        break;
+      }
       try {
-        const keys = computeTtscPluginKeys(workDir);
-        const restoredKey = restoreTtscPlugins(workDir, pluginCacheDir, keys);
+        const keys = await computeTtscPluginKeysBounded(workDir, pluginRemaining, timeoutGraceMs);
+        const restoredKey = await restoreTtscPlugins(workDir, pluginCacheDir, keys, deadline);
         if (restoredKey !== null) {
           ttscCacheWarning(`hit key=${restoredKey.slice(0, 12)}`);
         } else {
@@ -1994,6 +2100,13 @@ export async function executeTask(
         ttscCacheWarning(
           `restore skipped: ${error instanceof Error ? error.message : String(error)}`
         );
+      }
+      if (deadline !== null && Date.now() >= deadline) {
+        status = 'timed_out';
+        exitCode = 124;
+        failureOutput = '';
+        failureCwd = stepCwd;
+        break;
       }
     }
   }

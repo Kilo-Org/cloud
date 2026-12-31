@@ -20,6 +20,12 @@ import { fileURLToPath } from 'node:url';
 
 import { buildNativePlan } from './kwf-plan.mjs';
 import {
+  procsForCpus,
+  runOxlintParallel,
+  splitFilesRoundRobin,
+  threadsForCpus,
+} from './kwf-oxlint-parallel.mjs';
+import {
   MAX_ANNOTATIONS,
   MAX_RESULT_BYTES,
   computeTtscPluginKey,
@@ -350,10 +356,10 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
     'mobile-check-unused',
     'extension-verify',
     'extension-e2e-shard',
-    'catalog-main',
   ]) {
     assert.ok(kinds.has(kind), `full plan emits ${kind}`);
   }
+  assert.ok(!kinds.has('catalog-main'), 'catalog-main is delegated to GHA kilo-mcp-catalog.yml');
   const hosted = [...resolvedFull.values()].filter(command => !command.supported);
   assert.ok(hosted.length > 0, 'hosted/isolated obligations are explicit and unsupported');
   assert.ok(
@@ -717,6 +723,394 @@ test('parseFailureAnnotations parses tsc and stack formats and drops unsafe path
   assert.ok(annotations.every(annotation => !annotation.path.startsWith('..')));
   assert.ok(annotations.every(annotation => !annotation.path.startsWith('/')));
   assert.ok(annotations.length <= MAX_ANNOTATIONS);
+});
+
+function writeFakeMobileOxlint(workDir, options = {}) {
+  const {
+    files = [],
+    failDiscovery = false,
+    failDiscoveryAfterFiles = false,
+    emptyDiscovery = false,
+    failFile = null,
+    killFile = null,
+    barrier = 0,
+  } = options;
+  const binPath = join(workDir, 'node_modules', '.bin', 'oxlint');
+  const logPath = join(workDir, 'oxlint-log.jsonl');
+  const markerDir = join(workDir, 'oxlint-markers');
+  mkdirSync(markerDir, { recursive: true });
+  const source = `#!${process.execPath}
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+const files = ${JSON.stringify(files)};
+const failFile = ${JSON.stringify(failFile)};
+const killFile = ${JSON.stringify(killFile)};
+const logPath = ${JSON.stringify(logPath)};
+const markerDir = ${JSON.stringify(markerDir)};
+const barrier = ${JSON.stringify(barrier)};
+const record = entry => fs.appendFileSync(logPath, JSON.stringify(entry) + '\\n');
+if (args.includes('--debug=files')) {
+  record({ kind: 'discovery', args });
+  if (${JSON.stringify(failDiscovery)}) {
+    process.stderr.write('discovery exploded\\n');
+    process.exit(1);
+  }
+  if (!${JSON.stringify(emptyDiscovery)}) {
+    for (const file of files) process.stdout.write(file + '\\n');
+  }
+  if (${JSON.stringify(failDiscoveryAfterFiles)}) {
+    process.stderr.write('discovery failed after listing\\n');
+    process.exit(1);
+  }
+  process.exit(0);
+}
+let config = null;
+let threads = null;
+const lintFiles = [];
+for (let index = 0; index < args.length; index += 1) {
+  const arg = args[index];
+  if (arg === '--config') {
+    config = args[index + 1] ?? null;
+    index += 1;
+  } else if (arg.startsWith('--threads=')) {
+    threads = Number(arg.slice('--threads='.length));
+  } else {
+    lintFiles.push(arg);
+  }
+}
+fs.writeFileSync(path.join(markerDir, 'chunk-' + process.pid), '1');
+const deadline = Date.now() + 5000;
+let concurrent = barrier === 0;
+while (!concurrent && Date.now() < deadline) {
+  const started = fs.readdirSync(markerDir).filter(name => name.startsWith('chunk-')).length;
+  if (started >= barrier) {
+    concurrent = true;
+    break;
+  }
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+}
+record({ kind: 'chunk', config, threads, files: lintFiles, concurrent, pid: process.pid });
+if (killFile !== null && lintFiles.includes(killFile)) {
+  process.kill(process.pid, 'SIGKILL');
+}
+const failed = failFile !== null && lintFiles.includes(failFile);
+const target = lintFiles[0];
+if (target) {
+  if (failed) {
+    process.stdout.write("  x eslint(no-undef): 'boom' is not defined\\n");
+    process.stdout.write("   ,-[" + failFile + ":3:4]\\n");
+  } else {
+    process.stdout.write("  ! eslint(no-unused-vars): 'unused' is declared but never used.\\n");
+    process.stdout.write("   ,-[" + target + ":1:2]\\n");
+  }
+}
+process.stdout.write('chunk ' + process.pid + ' files=' + lintFiles.length + '\\n');
+process.exit(failed ? 1 : 0);
+`;
+  writeExecutable(binPath, source);
+  return {
+    readLog: () =>
+      existsSync(logPath)
+        ? readFileSync(logPath, 'utf8')
+            .trim()
+            .split('\n')
+            .filter(Boolean)
+            .map(line => JSON.parse(line))
+        : [],
+  };
+}
+
+test('parseFailureAnnotations parses oxlint default diagnostics', () => {
+  const output = [
+    "  x eslint(no-undef): 'boom' is not defined",
+    '   ,-[apps/mobile/src/fail.ts:3:4]',
+    "  ! eslint(no-unused-vars): 'unused' is declared but never used.",
+    '   ,-[apps/mobile/src/warn.ts:1:2]',
+    '  x Unexpected token',
+    '   ,-[apps/mobile/src/syntax.ts:5:1]',
+    '../escape.ts:1:1: error: must not surface',
+  ].join('\n');
+  const annotations = parseFailureAnnotations(output, '/workspace/repo');
+  assert.deepEqual(
+    annotations.map(annotation => ({
+      path: annotation.path,
+      line: annotation.line,
+      column: annotation.column,
+      level: annotation.level,
+    })),
+    [
+      { path: 'apps/mobile/src/fail.ts', line: 3, column: 4, level: 'error' },
+      { path: 'apps/mobile/src/warn.ts', line: 1, column: 2, level: 'warning' },
+      { path: 'apps/mobile/src/syntax.ts', line: 5, column: 1, level: 'error' },
+    ]
+  );
+  assert.match(annotations[0].message, /no-undef/);
+  assert.match(annotations[2].message, /Unexpected token/);
+});
+
+test('parseFailureAnnotations parses CI=true Unicode oxlint diagnostics', () => {
+  const output = [
+    "  \u001b[38;2;225;80;80;1m×\u001b[0m eslint(no-unused-vars): Variable 'unused' is declared but never used.",
+    '   ╭─[\u001b[38;2;92;157;255;1mapps/mobile/src/foo.ts\u001b[0m:12:5]',
+    "  ⚠ eslint(no-unused-vars): Variable 'unused' is declared but never used.",
+    '   ╭─[apps/mobile/src/warn.ts:3:9]',
+    '  × Unexpected token',
+    '   ╭─[apps/mobile/src/syntax.ts:5:1]',
+  ].join('\n');
+  const annotations = parseFailureAnnotations(output, '/workspace/repo');
+  assert.deepEqual(
+    annotations.map(annotation => ({
+      path: annotation.path,
+      line: annotation.line,
+      column: annotation.column,
+      level: annotation.level,
+    })),
+    [
+      { path: 'apps/mobile/src/foo.ts', line: 12, column: 5, level: 'error' },
+      { path: 'apps/mobile/src/warn.ts', line: 3, column: 9, level: 'warning' },
+      { path: 'apps/mobile/src/syntax.ts', line: 5, column: 1, level: 'error' },
+    ]
+  );
+  assert.match(annotations[0].message, /no-unused-vars/);
+  assert.match(annotations[2].message, /Unexpected token/);
+});
+
+test('oxlint parallel split mirrors workflow round-robin and thread rules', () => {
+  assert.equal(procsForCpus(8), 4);
+  assert.equal(procsForCpus(16), 4);
+  assert.equal(procsForCpus(7), 2);
+  assert.equal(procsForCpus(2), 2);
+  assert.equal(threadsForCpus(8, 4), 2);
+  assert.equal(threadsForCpus(16, 4), 4);
+  assert.equal(threadsForCpus(2, 4), 1);
+  assert.deepEqual(splitFilesRoundRobin(['a', 'b', 'c', 'd', 'e'], 2), [
+    ['b', 'd'],
+    ['a', 'c', 'e'],
+  ]);
+  assert.deepEqual(splitFilesRoundRobin([], 4), [[], [], [], []]);
+});
+
+test('mobile lint parallel oxlint splits files, runs concurrently and merges logs', async () => {
+  const workDir = join(rootDir, 'oxlint-parallel-ok');
+  mkdirSync(join(workDir, 'apps/mobile/src'), { recursive: true });
+  const files = Array.from({ length: 12 }, (_, index) =>
+    index % 2 === 0 ? `apps/mobile/src/file-${index}.ts` : `apps/mobile/modules/file-${index}.ts`
+  );
+  const fake = writeFakeMobileOxlint(workDir, { files, barrier: 4 });
+  let captured = '';
+  const result = await runOxlintParallel({
+    cwd: workDir,
+    configPath: 'apps/mobile/.oxlintrc.json',
+    targets: ['apps/mobile/src', 'apps/mobile/modules'],
+    cpus: 8,
+    writeOut: text => {
+      captured += text;
+    },
+  });
+  assert.equal(result.status, 0);
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.procs, 4);
+  assert.equal(result.threads, 2);
+  const log = fake.readLog();
+  const discovery = log.filter(entry => entry.kind === 'discovery');
+  assert.equal(discovery.length, 1);
+  assert.deepEqual(discovery[0].args, [
+    '--config',
+    'apps/mobile/.oxlintrc.json',
+    '--debug=files',
+    'apps/mobile/src',
+    'apps/mobile/modules',
+  ]);
+  const chunks = log.filter(entry => entry.kind === 'chunk');
+  assert.equal(chunks.length, 4);
+  assert.ok(chunks.every(entry => entry.threads === 2));
+  assert.ok(chunks.every(entry => entry.config === 'apps/mobile/.oxlintrc.json'));
+  assert.ok(
+    chunks.every(entry => entry.concurrent),
+    'all oxlint chunks run concurrently'
+  );
+  const expected = splitFilesRoundRobin(files, 4);
+  const recorded = chunks
+    .map(entry => [...entry.files].sort())
+    .sort((left, right) => left[0].localeCompare(right[0]));
+  const planned = expected
+    .map(chunk => [...chunk].sort())
+    .sort((left, right) => left[0].localeCompare(right[0]));
+  assert.deepEqual(recorded, planned);
+  for (let index = 0; index < 4; index += 1) {
+    assert.ok(captured.includes(`::group::oxlint chunk ${index}\n`));
+  }
+  const positions = expected.map(chunk => captured.indexOf(`,-[${chunk[0]}:1:2]`));
+  assert.ok(
+    positions.every(position => position >= 0),
+    'every chunk log is merged'
+  );
+  for (let index = 1; index < positions.length; index += 1) {
+    assert.ok(positions[index] > positions[index - 1], 'chunk logs print in chunk order');
+  }
+});
+
+test('mobile lint fails when any oxlint chunk fails and keeps chunk diagnostics', async () => {
+  const workDir = join(rootDir, 'oxlint-parallel-fail');
+  mkdirSync(join(workDir, 'scripts/ci'), { recursive: true });
+  writeFileSync(
+    join(workDir, 'scripts/ci/kwf-oxlint-parallel.mjs'),
+    readFileSync(join(repoRoot, 'scripts/ci/kwf-oxlint-parallel.mjs'), 'utf8')
+  );
+  writeFileSync(
+    join(workDir, 'package.json'),
+    `${JSON.stringify(
+      { name: 'mobile-lint-fixture', private: true, scripts: { build: 'node -e ""' } },
+      null,
+      2
+    )}\n`
+  );
+  const files = Array.from({ length: 8 }, (_, index) => `apps/mobile/src/file-${index}.ts`);
+  const failFile = 'apps/mobile/src/file-5.ts';
+  writeFakeMobileOxlint(workDir, { files, failFile });
+  const result = await executeTask(
+    {
+      version: 1,
+      taskKey: 'kilo-app-ci/mobile-lint',
+      suite: 'kilo-app-ci',
+      profile: 'normal',
+      input: { kind: 'mobile-lint' },
+    },
+    { cwd: workDir, stream: false }
+  );
+  assert.equal(result.status, 'failure');
+  assert.equal(result.exitCode, 1);
+  const failing = result.annotations.find(annotation => annotation.path === failFile);
+  assert.ok(failing, 'failing chunk diagnostic is annotated');
+  assert.equal(failing.line, 3);
+  assert.equal(failing.column, 4);
+  assert.equal(failing.level, 'error');
+  assert.match(failing.message, /no-undef/);
+  const warnings = result.annotations.filter(annotation => annotation.level === 'warning');
+  assert.ok(warnings.length > 0, 'passing chunk diagnostics are kept in merged output');
+  assert.ok(warnings.every(annotation => annotation.path.startsWith('apps/mobile/src/file-')));
+});
+
+test('mobile lint parallel oxlint fails closed on discovery failure or empty file list', async () => {
+  for (const variant of ['failure', 'empty']) {
+    const workDir = join(rootDir, `oxlint-discovery-${variant}`);
+    mkdirSync(workDir, { recursive: true });
+    const fake = writeFakeMobileOxlint(workDir, {
+      files: ['apps/mobile/src/file-0.ts'],
+      failDiscovery: variant === 'failure',
+      emptyDiscovery: variant === 'empty',
+    });
+    let captured = '';
+    const result = await runOxlintParallel({
+      cwd: workDir,
+      configPath: 'apps/mobile/.oxlintrc.json',
+      targets: ['apps/mobile/src', 'apps/mobile/modules'],
+      cpus: 8,
+      writeOut: text => {
+        captured += text;
+      },
+    });
+    assert.equal(result.status, 1, `${variant} discovery fails closed`);
+    assert.equal(result.exitCode, 1);
+    assert.ok(captured.includes('oxlint file discovery failed'));
+    if (variant === 'failure') assert.ok(captured.includes('discovery exploded'));
+    assert.equal(
+      fake.readLog().filter(entry => entry.kind === 'chunk').length,
+      0,
+      `${variant} discovery never lints chunks`
+    );
+  }
+});
+
+test('mobile lint parallel oxlint skips empty chunks when fewer files than procs', async () => {
+  const workDir = join(rootDir, 'oxlint-parallel-sparse');
+  mkdirSync(join(workDir, 'apps/mobile/src'), { recursive: true });
+  const files = ['apps/mobile/src/alpha.ts', 'apps/mobile/src/beta.ts'];
+  const fake = writeFakeMobileOxlint(workDir, { files });
+  let captured = '';
+  const result = await runOxlintParallel({
+    cwd: workDir,
+    configPath: 'apps/mobile/.oxlintrc.json',
+    targets: ['apps/mobile/src'],
+    cpus: 8,
+    writeOut: text => {
+      captured += text;
+    },
+  });
+  assert.equal(result.status, 0);
+  assert.equal(result.procs, 4);
+  assert.equal(result.threads, 2);
+  const chunkInvocations = fake.readLog().filter(entry => entry.kind === 'chunk');
+  assert.equal(chunkInvocations.length, 2, 'only non-empty chunks spawn oxlint');
+  assert.ok(chunkInvocations.every(entry => entry.files.length === 1));
+  assert.deepEqual(
+    chunkInvocations
+      .map(entry => entry.files)
+      .flat()
+      .sort(),
+    [...files].sort()
+  );
+  assert.equal(result.chunks.filter(chunk => chunk.spawned).length, 2);
+  assert.ok(captured.includes('::group::oxlint chunk 1\n'));
+  assert.ok(captured.includes('::group::oxlint chunk 2\n'));
+  assert.ok(!captured.includes('::group::oxlint chunk 0\n'));
+  assert.ok(!captured.includes('::group::oxlint chunk 3\n'));
+});
+
+test('mobile lint parallel oxlint fails when discovery lists files and exits non-zero', async () => {
+  const workDir = join(rootDir, 'oxlint-discovery-nonzero');
+  mkdirSync(workDir, { recursive: true });
+  const fake = writeFakeMobileOxlint(workDir, {
+    files: ['apps/mobile/src/file-0.ts'],
+    failDiscoveryAfterFiles: true,
+  });
+  let captured = '';
+  const result = await runOxlintParallel({
+    cwd: workDir,
+    configPath: 'apps/mobile/.oxlintrc.json',
+    targets: ['apps/mobile/src'],
+    cpus: 8,
+    writeOut: text => {
+      captured += text;
+    },
+  });
+  assert.equal(result.status, 1);
+  assert.equal(result.exitCode, 1);
+  assert.deepEqual(result.files, ['apps/mobile/src/file-0.ts']);
+  assert.ok(captured.includes('oxlint file discovery failed'));
+  assert.ok(captured.includes('discovery failed after listing'));
+  assert.equal(fake.readLog().filter(entry => entry.kind === 'chunk').length, 0);
+});
+
+test('mobile lint parallel oxlint reports signal when a chunk is killed', async () => {
+  const workDir = join(rootDir, 'oxlint-parallel-signal');
+  mkdirSync(workDir, { recursive: true });
+  const files = [
+    'apps/mobile/src/a.ts',
+    'apps/mobile/src/b.ts',
+    'apps/mobile/src/c.ts',
+    'apps/mobile/src/d.ts',
+  ];
+  const killFile = 'apps/mobile/src/c.ts';
+  writeFakeMobileOxlint(workDir, { files, killFile });
+  let captured = '';
+  const result = await runOxlintParallel({
+    cwd: workDir,
+    configPath: 'apps/mobile/.oxlintrc.json',
+    targets: ['apps/mobile/src'],
+    cpus: 8,
+    writeOut: text => {
+      captured += text;
+    },
+  });
+  assert.equal(result.status, 1);
+  assert.equal(result.exitCode, 1);
+  const killed = result.chunks.find(chunk => chunk.files.includes(killFile));
+  assert.ok(killed);
+  assert.equal(killed.signal, 'SIGKILL');
+  assert.match(captured, /::error::oxlint chunk \d+ failed: signal SIGKILL\n/);
+  assert.ok(!captured.includes('failed: exit code 1'));
 });
 
 test('parseFailureAnnotations resolves frame paths against repoRoot', () => {
@@ -1558,6 +1952,15 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
       ['--filter', '@kilocode/harness-sdk', 'run', 'build'],
     ]
   );
+  const mobileLintStep = mobileLint.steps.at(-1);
+  assert.equal(mobileLintStep.command, 'node');
+  assert.deepEqual(mobileLintStep.args, [
+    'scripts/ci/kwf-oxlint-parallel.mjs',
+    '--config',
+    'apps/mobile/.oxlintrc.json',
+    'apps/mobile/src',
+    'apps/mobile/modules',
+  ]);
   const webRelated = resolveTaskCommand(
     task({
       input: {
@@ -2314,6 +2717,35 @@ test('executeTask restores the ttsc plugin cache read-only from closure and fall
     executeTask(installTask({ kind: 'format-check' }), { cwd: broken, stream: false })
   );
   assert.equal(brokenResult.status, 'success');
+});
+
+test('executeTask bounds hanging ttsc plugin key scripts within the task deadline', async () => {
+  const cacheDir = join(rootDir, 'ttsc-cache-hanging-key');
+  mkdirSync(cacheDir, { recursive: true });
+  const workDir = makePluginCacheWorkDir('ttsc-hanging-key', pluginRestoreBody);
+  const marker = join(workDir, 'key-started.txt');
+  writeFileSync(
+    join(workDir, 'scripts', 'ttsc-plugin-key.mjs'),
+    [
+      "import { writeFileSync } from 'node:fs';",
+      `writeFileSync(${JSON.stringify(marker)}, 'started\\n');`,
+      "process.on('SIGTERM', () => {});",
+      'setInterval(() => {}, 1000);',
+      '',
+    ].join('\n')
+  );
+  mkdirSync(join(workDir, 'node_modules', 'js-yaml'), { recursive: true });
+  writeFileSync(join(workDir, 'node_modules', 'js-yaml', 'package.json'), '{"name":"js-yaml"}\n');
+  const result = await withPluginCacheEnv(cacheDir, () =>
+    executeTask(
+      { ...installTask({ kind: 'format-check' }), timeoutSeconds: 2 },
+      { cwd: workDir, stream: false, timeoutGraceMs: 50 }
+    )
+  );
+  assert.equal(result.status, 'timed_out');
+  assert.equal(result.exitCode, 124);
+  assert.ok(existsSync(marker), 'key script started');
+  assert.ok(result.durationMs < 7000, `settled in bounded time: ${result.durationMs}ms`);
 });
 
 test('executeTask rejects symlinked ttsc cache data and cleans restore staging on failure', async () => {

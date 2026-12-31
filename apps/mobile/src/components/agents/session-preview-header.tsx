@@ -6,25 +6,15 @@ import { Text } from '@/components/ui/text';
 import { selectSessionRowStatusKind } from '@/lib/session-row-status';
 import {
   isAttentionAcked,
+  sessionAttentionRaiseId,
   shouldShowNeedsInput,
   useSessionAttentionHydration,
   useSessionAttentionRevision,
 } from '@/lib/session-attention';
 
 import { formatSessionTotalCost } from './session-list-helpers';
-import { isTerminalSessionStatus } from './session-preview-polling';
+import { isTerminalSessionStatus, type SessionPreviewLiveRow } from './session-preview-polling';
 import { type SessionPreviewTarget } from './session-preview-state';
-
-/**
- * The DB row the preview polls while its session is live. Only the three
- * fields the header shows are named, so the polling query's own result type
- * stays the source.
- */
-type SessionPreviewLiveRow = {
-  status: string | null;
-  status_updated_at: string | null;
-  total_cost_microdollars: number | null;
-};
 
 type SessionPreviewHeaderMetaProps = {
   target: SessionPreviewTarget;
@@ -49,16 +39,16 @@ export function SessionPreviewHeaderMeta({
   useSessionAttentionRevision();
   const hydration = useSessionAttentionHydration();
 
-  const raiseId = liveRow ? (liveRow.status_updated_at ?? liveRow.status ?? null) : null;
   /* Which status this header decides from. A live row is re-read every poll and
      wins outright, including when it reports no status: a finished row has no
      raise, so the header must not fall back to the status the target was opened
      with. A preview that outlives its row carries the row's own raw status and
      status time, and re-derives its labels from those. */
   const previewStatus = liveRow ? liveRow.status : target.status;
-  // The same raise identity the row uses: its own status time when it has one,
-  // so an ack naming that exact raise is honoured here too.
-  const previewRaiseId = liveRow ? raiseId : (target.statusUpdatedAt ?? target.status);
+  // The same raise identity the row uses, preferring the live polled row.
+  const previewRaiseId = liveRow
+    ? sessionAttentionRaiseId(liveRow.status_updated_at, liveRow.status)
+    : sessionAttentionRaiseId(target.statusUpdatedAt, target.status);
   /* Derive the state kind and liveness once from the authoritative raw status.
      A finished status (terminal or null) means the session is no longer live
      and shows no state label at all, so it never falls back to the live flag

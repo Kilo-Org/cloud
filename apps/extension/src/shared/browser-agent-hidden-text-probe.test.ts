@@ -87,6 +87,11 @@ interface ProbePageOptions {
   readonly scroll?: { readonly scrollX: number; readonly scrollY: number };
 }
 
+/** Keeps the page's plain body from acting as a possible closed-root host on its own. */
+const openBodySlot = (document: Document): void => {
+  document.body.attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>';
+};
+
 /**
  * A jsdom page for the probe. The page has no layout, so an element's
  * `data-rect="left,top,width,height"` (or `none`) stands in for its client
@@ -660,10 +665,11 @@ describe('candidate-scoped hidden text probe', () => {
 
   it('does not mark text visible in the page’s own tree as unproven', () => {
     const page = probePage(
-      '<p>Shown text</p><x-open><span>Open slotted</span></x-open>',
+      '<b>Shown text</b><x-open><b>Open slotted</b></x-open>',
       {},
       {
         setup: document => {
+          openBodySlot(document);
           for (const host of document.querySelectorAll('x-open')) {
             host.attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>';
           }
@@ -676,8 +682,57 @@ describe('candidate-scoped hidden text probe', () => {
     ).toMatchObject({ hidden: [], unproven: false });
   });
 
+  it('marks text in a built-in shadow-hostable element or its descendants as unproven', () => {
+    for (const tag of ['div', 'p', 'span']) {
+      const direct = probePage(`<${tag}>Direct text</${tag}>`, {}, { setup: openBodySlot });
+      const nested = probePage(`<${tag}><b>Nested text</b></${tag}>`, {}, { setup: openBodySlot });
+
+      expect(
+        JSON.parse(direct.run(hiddenTextProbeExpression(['Direct text'])).answer)
+      ).toMatchObject({
+        hidden: [],
+        unproven: true,
+      });
+      expect(
+        JSON.parse(nested.run(hiddenTextProbeExpression(['Nested text'])).answer)
+      ).toMatchObject({
+        hidden: [],
+        unproven: true,
+      });
+    }
+  });
+
+  it('marks text in an open shadow root under a possible closed-root host as unproven', () => {
+    const page = probePage(
+      '<x-outer></x-outer>',
+      {},
+      {
+        setup: document => {
+          openBodySlot(document);
+          for (const outer of document.querySelectorAll('x-outer')) {
+            const inner = document.createElement('x-inner');
+
+            outer.append(inner);
+            inner.attachShadow({ mode: 'open' }).innerHTML = '<a>Shadow text</a>';
+          }
+        },
+      }
+    );
+
+    expect(JSON.parse(page.run(hiddenTextProbeExpression(['Shadow text'])).answer)).toMatchObject({
+      hidden: [],
+      unproven: true,
+    });
+  });
+
   it('marks absent names and text under a possible closed-root host as unproven', () => {
-    const page = probePage('<p>Shown text</p><x-card><span>Slotted text</span></x-card>');
+    const page = probePage(
+      '<b>Shown text</b><x-card><b>Slotted text</b></x-card>',
+      {},
+      {
+        setup: openBodySlot,
+      }
+    );
     const answerFor = (candidates: readonly string[]): unknown =>
       JSON.parse(page.run(hiddenTextProbeExpression(candidates)).answer);
 
@@ -689,8 +744,19 @@ describe('candidate-scoped hidden text probe', () => {
   it('keeps a visible label under a custom element over its hidden duplicate', () => {
     const page = probePage(
       '<button style="display: none" aria-label="Close"></button>' +
-        '<x-card><button aria-label="Close"></button></x-card>'
+        '<x-card><button aria-label="Close"></button></x-card>',
+      {},
+      { setup: openBodySlot }
     );
+
+    expect(JSON.parse(page.run(hiddenTextProbeExpression(['Close'])).answer)).toMatchObject({
+      hidden: [],
+      unproven: true,
+    });
+  });
+
+  it('marks a visible label on a built-in shadow-hostable element as unproven', () => {
+    const page = probePage('<div aria-label="Close"></div>', {}, { setup: openBodySlot });
 
     expect(JSON.parse(page.run(hiddenTextProbeExpression(['Close'])).answer)).toMatchObject({
       hidden: [],
@@ -768,6 +834,63 @@ describe('reading a frame’s hidden text', () => {
     }
   });
 
+  it('hides light text that a closed shadow root on a built-in host shows inside a hidden wrapper', async () => {
+    const roots = new WeakMap<Element, ShadowRoot>();
+    const page = probePage(
+      '<div id="host">Slotted text</div><b>Shown text</b>',
+      {},
+      {
+        setup: document => {
+          openBodySlot(document);
+          for (const host of document.querySelectorAll('#host')) {
+            const root = host.attachShadow({ mode: 'closed' });
+
+            root.innerHTML = '<div aria-hidden="true"><slot></slot></div>';
+            roots.set(host, root);
+          }
+        },
+      }
+    );
+    const send = closedRootSend(page, () => {
+      vi.stubGlobal('__kiloClosedRoots', roots);
+    });
+
+    try {
+      await expect(
+        readFrameHiddenText({ send }, 'main', ['Slotted text', 'Shown text'])
+      ).resolves.toStrictEqual(new Set(['Slotted text']));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('hides light text that a closed shadow root on body shows inside a hidden wrapper', async () => {
+    const roots = new WeakMap<Element, ShadowRoot>();
+    const page = probePage(
+      '<b>Slotted text</b>',
+      {},
+      {
+        setup: document => {
+          const root = document.body.attachShadow({ mode: 'closed' });
+
+          root.innerHTML = '<div aria-hidden="true"><slot></slot></div><div>Shown text</div>';
+          roots.set(document.body, root);
+        },
+      }
+    );
+    const send = closedRootSend(page, () => {
+      vi.stubGlobal('__kiloClosedRoots', roots);
+    });
+
+    try {
+      await expect(
+        readFrameHiddenText({ send }, 'main', ['Slotted text', 'Shown text'])
+      ).resolves.toStrictEqual(new Set(['Slotted text']));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('sends nothing when the snapshot prints no name', async () => {
     const send = vi.fn();
 
@@ -776,7 +899,11 @@ describe('reading a frame’s hidden text', () => {
   });
 
   it('does not look for closed shadow roots when every printed name is visible', async () => {
-    const page = probePage('<p>Shown text</p><button aria-label="Shown label"></button>');
+    const page = probePage(
+      '<b>Shown text</b><button aria-label="Shown label"></button>',
+      {},
+      { setup: openBodySlot }
+    );
     const methods: string[] = [];
     const base = closedRootSend(page, () => {});
     const send = (method: string, params: Record<string, unknown> = {}) => {
@@ -792,7 +919,11 @@ describe('reading a frame’s hidden text', () => {
   });
 
   it('still looks for closed shadow roots when a name is absent or under a custom-element host', async () => {
-    const page = probePage('<p>Shown text</p><x-card><span>Slotted text</span></x-card>');
+    const page = probePage(
+      '<b>Shown text</b><x-card><b>Slotted text</b></x-card>',
+      {},
+      { setup: openBodySlot }
+    );
     const recorded = () => {
       const methods: string[] = [];
       const base = closedRootSend(page, () => {});
@@ -819,5 +950,21 @@ describe('reading a frame’s hidden text', () => {
       readFrameHiddenText({ send: hosted.send }, 'main', ['Slotted text'])
     ).resolves.toStrictEqual(new Set());
     expect(hosted.methods).toContain('DOM.describeNode');
+  });
+
+  it('still looks for closed shadow roots when a name is under a built-in shadow-hostable element', async () => {
+    const page = probePage('<div>Nested text</div>', {}, { setup: openBodySlot });
+    const methods: string[] = [];
+    const base = closedRootSend(page, () => {});
+    const send = (method: string, params: Record<string, unknown> = {}) => {
+      methods.push(method);
+
+      return base(method, params);
+    };
+
+    await expect(readFrameHiddenText({ send }, 'main', ['Nested text'])).resolves.toStrictEqual(
+      new Set()
+    );
+    expect(methods).toContain('DOM.describeNode');
   });
 });

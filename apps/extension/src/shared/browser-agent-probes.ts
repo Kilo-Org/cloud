@@ -679,12 +679,33 @@ export const KEEP_CLOSED_ROOT_FUNCTION = `function () {
   return (${SPEND_SCAN_NODES_FUNCTION})(this);
 }`;
 
+const SHADOW_HOSTABLE_NODE_NAMES: ReadonlySet<string> = new Set([
+  'ARTICLE',
+  'ASIDE',
+  'BLOCKQUOTE',
+  'BODY',
+  'DIV',
+  'FOOTER',
+  'H1',
+  'H2',
+  'H3',
+  'H4',
+  'H5',
+  'H6',
+  'HEADER',
+  'MAIN',
+  'NAV',
+  'P',
+  'SECTION',
+  'SPAN',
+]);
+
 /**
  * `unproven` in its answer says that a candidate was neither found hidden nor
- * proven visible in the page's own tree, or that it is visible only through a
- * custom element that could still slot it through an unreadable closed shadow
- * root. A closed shadow root can also hide a candidate as text of its own,
- * which nothing in the page's own tree tells. `truncated` says that a
+ * proven visible in the page's own tree, or that it is visible only through an
+ * element that could still host an unreadable closed shadow root and slot it
+ * into a hidden wrapper. A closed shadow root can also hide a candidate as text
+ * of its own, which nothing in the page's own tree tells. `truncated` says that a
  * candidate counts as hidden only because the scan stopped before it.
  */
 export const hiddenTextProbeExpression = (candidates: readonly string[]): string => `(() => {
@@ -721,11 +742,16 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
   };
   var CLOSED_ROOTS = globalThis.__kiloClosedRoots;
   var closedRootOf = function (element) { return (CLOSED_ROOTS && element && CLOSED_ROOTS.get(element)) || null; };
+  var SHADOW_HOSTABLE = new Set(${JSON.stringify([...SHADOW_HOSTABLE_NODE_NAMES].map(name => name.toLowerCase()))});
+  var parentOrHostOf = function (node) {
+    return node.parentElement || (node.parentNode && node.parentNode.host) || null;
+  };
   var closedRootHostBetween = function (element) {
     var node = element;
-    while (node !== null && node.nodeType === 1) {
-      if ((node.localName || '').indexOf('-') !== -1 && !node.shadowRoot && !closedRootOf(node)) { return true; }
-      node = node.parentElement;
+    while (node !== null && node.nodeType === 1 && node !== document.documentElement) {
+      var name = (node.localName || '').toLowerCase();
+      if ((name.indexOf('-') !== -1 || SHADOW_HOSTABLE.has(name)) && !node.shadowRoot && !closedRootOf(node)) { return true; }
+      node = parentOrHostOf(node);
     }
     return false;
   };
@@ -874,7 +900,7 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
       if (text !== null && CANDIDATES.has(text)) {
         var hidden = rootHidden || isHiddenRoot(element) || styleOf(element).visibility === 'hidden';
         if (hidden) { hiddenLabels.add(text); }
-        else if (closedRootHostBetween(element.parentElement)) { riskyVisible.add(text); }
+        else if (closedRootHostBetween(element)) { riskyVisible.add(text); }
         else { visible.add(text); }
       }
     }
@@ -1397,27 +1423,6 @@ export const SENSITIVE_TARGET_PROBE_FUNCTION = `function () {
   var probe = ${runIsolatedAgentProbe.toString()};
   return probe('classify', '', this);
 }`;
-
-const SHADOW_HOSTABLE_NODE_NAMES: ReadonlySet<string> = new Set([
-  'ARTICLE',
-  'ASIDE',
-  'BLOCKQUOTE',
-  'BODY',
-  'DIV',
-  'FOOTER',
-  'H1',
-  'H2',
-  'H3',
-  'H4',
-  'H5',
-  'H6',
-  'HEADER',
-  'MAIN',
-  'NAV',
-  'P',
-  'SECTION',
-  'SPAN',
-]);
 
 /**
  * Reads focus through readable frame documents and shadow roots, classifying

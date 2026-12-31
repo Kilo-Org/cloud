@@ -9,7 +9,11 @@ import {
 } from './browser-agent-isolated-probe';
 import type { IsolatedAgentProbe, IsolatedProbeResult } from './browser-agent-isolated-probe';
 import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
-import { classifyFocusedElement, classifyTargetElement } from './browser-agent-probes';
+import {
+  MAX_HIDDEN_TEXT_VISITED_NODES,
+  classifyFocusedElement,
+  classifyTargetElement,
+} from './browser-agent-probes';
 import { readAgentFrames } from './browser-agent-frames';
 import { preflightAgentCall } from './browser-agent-gate';
 import { SENSITIVE_REASON } from './browser-agent-checks';
@@ -218,6 +222,43 @@ describe('what a page can hide from the isolated probe', () => {
     });
 
     expect(answer).toStrictEqual({ hidden: ['Slotted text', 'Slotted child'] });
+  });
+
+  it('bounds an element-heavy walk at the total visited-node cap', () => {
+    let attributeReads = 0;
+    const rect = { height: 20, left: 10, top: 10, width: 100 };
+    const filler = '<i></i>'.repeat(MAX_HIDDEN_TEXT_VISITED_NODES + 100);
+    const answer = runInPage(`${filler}<p style="display: none">Late hidden</p>`, 'hidden-text', {
+      selector: JSON.stringify(['Late hidden', 'Absent name']),
+      setup: window => {
+        const original = window.Element.prototype.getAttribute;
+
+        window.Element.prototype.getAttribute = function getAttribute(this: Element, name: string) {
+          attributeReads += 1;
+
+          return original.call(this, name);
+        };
+        window.Element.prototype.getClientRects = () =>
+          [rect] as unknown as ReturnType<Element['getClientRects']>;
+      },
+    });
+
+    expect(answer).toStrictEqual({ hidden: ['Late hidden', 'Absent name'] });
+    expect(attributeReads).toBeLessThanOrEqual(MAX_HIDDEN_TEXT_VISITED_NODES * 4 + 8);
+  });
+
+  it('counts short and whitespace-only text nodes toward the total visited-node cap', () => {
+    const rect = { height: 20, left: 10, top: 10, width: 100 };
+    const filler = '<i> </i>'.repeat(MAX_HIDDEN_TEXT_VISITED_NODES / 2 + 1);
+    const answer = runInPage(`${filler}<p style="display: none">Late hidden</p>`, 'hidden-text', {
+      selector: JSON.stringify(['Late hidden', 'Absent name']),
+      setup: window => {
+        window.Element.prototype.getClientRects = () =>
+          [rect] as unknown as ReturnType<Element['getClientRects']>;
+      },
+    });
+
+    expect(answer).toStrictEqual({ hidden: ['Late hidden', 'Absent name'] });
   });
 });
 

@@ -895,8 +895,22 @@ export const runIsolatedAgentProbe = (
         }
       }
     };
+    const MAX_VISITED_NODES = 20_000;
+    let visitedNodes = 0;
+    let truncated = false;
     const filter = {
       acceptNode: (node: Node): number => {
+        if (truncated) {
+          return 1;
+        }
+
+        if (visitedNodes >= MAX_VISITED_NODES) {
+          truncated = true;
+          return 1;
+        }
+
+        visitedNodes += 1;
+
         if (node.nodeType !== 1) {
           return 1;
         }
@@ -913,7 +927,6 @@ export const runIsolatedAgentProbe = (
     };
     const NO_WHITESPACE = /\S/u;
     let scannedTextNodes = 0;
-    let truncated = false;
     const recordCandidate = (text: string, parent: Element | null): void => {
       if (rootHidden || (parent !== null && isHiddenElement(parent))) {
         if (!seen.has(text)) {
@@ -958,6 +971,11 @@ export const runIsolatedAgentProbe = (
       let node: Node | null = done ? null : walker.nextNode();
 
       while (node !== null && !done) {
+        if (truncated) {
+          done = true;
+          break;
+        }
+
         const raw: string | null = node.nodeType === 3 ? (node.textContent ?? '') : null;
 
         done = raw !== null && visitTextNode(raw, renderedParentOf(node));

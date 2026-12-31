@@ -8,6 +8,7 @@ import { Server } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
 import { isolateLtrBidiText } from '@/lib/bidi';
 import { formatPrefixedMoney } from '@/lib/format';
+import { useReviewComputeOffers } from '@/lib/hooks/use-review-compute-offers';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { useTRPC } from '@/lib/trpc';
@@ -177,15 +178,11 @@ export function useCodeReviewComputeNotice({
   enabled?: boolean;
 }>) {
   const trpc = useTRPC();
-  const offers = useQuery({
-    ...trpc.organizations.cloudAgentNext.getSandboxSelectionOptions.queryOptions({
-      organizationId: organizationId ?? '',
-      repositoryType,
-      capability: 'review',
-    }),
-    enabled: enabled && organizationId !== undefined && allocation !== null,
-    ...SETTLE_WHILE_OFFLINE,
-  });
+  const offers = useReviewComputeOffers(
+    organizationId ?? '',
+    repositoryType,
+    enabled && organizationId !== undefined && allocation !== null
+  );
   const kind = reviewComputeNoticeKind(allocation, offers.data);
   const ratePlan = reviewComputeRatePlan({ organizationId, allocation, kind });
   const defaultRate = useQuery({

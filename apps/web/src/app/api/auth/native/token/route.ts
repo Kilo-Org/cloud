@@ -1,6 +1,7 @@
 import { legacyCredentialIssuanceRefusal } from '@/lib/auth/legacy-credential-issuance';
 import { AUTH_REFUSAL_CODES } from '@/lib/auth/refusal-codes';
 import { NextResponse } from 'next/server';
+import type { PendingLinkOfferWire } from '@kilocode/app-shared/auth';
 import * as z from 'zod';
 import {
   verifyNativeAppleIdToken,
@@ -153,7 +154,7 @@ async function settlementFailureResponse(
     const created = await createPendingLinkForDifferentOAuth(args, failure);
     if (created) {
       const row = created.pendingLink;
-      return NextResponse.json(
+      return NextResponse.json<{ error: 'DIFFERENT-OAUTH'; pendingLink: PendingLinkOfferWire }>(
         {
           error: failure.error,
           pendingLink: {

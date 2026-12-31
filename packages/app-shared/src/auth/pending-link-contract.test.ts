@@ -9,6 +9,7 @@ import {
   PendingLinkEmailCodeResponseSchema,
   PendingLinkErrorResponseSchema,
   PendingLinkKindSchema,
+  PendingLinkOfferWireSchema,
   PendingLinkVerifyResponseSchema,
 } from './pending-link-contract';
 
@@ -166,5 +167,45 @@ describe('pending-link response schemas', () => {
     expect(
       PendingLinkErrorResponseSchema.parse({ error: 'INVALID_CODE', attemptsLeft: 3 })
     ).toEqual({ error: 'INVALID_CODE', attemptsLeft: 3 });
+  });
+});
+
+describe('PendingLinkOfferWireSchema', () => {
+  const offer = {
+    token: 'link-token',
+    provider: 'github',
+    email: 'claimed@example.com',
+    methods: ['google', 'passkey'],
+    emailCode: true,
+    expiresAt: '2026-12-26T12:00:00.000Z',
+  };
+
+  it('accepts UTC and offset ISO timestamps and an empty method list', () => {
+    expect(PendingLinkOfferWireSchema.parse(offer)).toEqual(offer);
+    const offset = { ...offer, methods: [], expiresAt: '2026-12-26T13:00:00+01:00' };
+    expect(PendingLinkOfferWireSchema.parse(offset)).toEqual(offset);
+  });
+
+  it('accepts unknown future provider and method ids', () => {
+    expect(
+      PendingLinkOfferWireSchema.parse({
+        ...offer,
+        provider: 'future-provider',
+        methods: ['future-method'],
+      })
+    ).toMatchObject({ provider: 'future-provider', methods: ['future-method'] });
+  });
+
+  it.each([
+    ['an empty token', { ...offer, token: '' }],
+    ['an empty email', { ...offer, email: '' }],
+    ['an empty method entry', { ...offer, methods: ['google', ''] }],
+    ['a missing provider', { ...offer, provider: undefined }],
+    ['a non-boolean emailCode', { ...offer, emailCode: 'yes' }],
+    ['a non-array methods field', { ...offer, methods: 'google' }],
+    ['a non-ISO expiresAt', { ...offer, expiresAt: 'in 15 minutes' }],
+    ['a numeric expiresAt', { ...offer, expiresAt: 1_700_000_000_000 }],
+  ])('rejects %s', (_label, body) => {
+    expect(PendingLinkOfferWireSchema.safeParse(body).success).toBe(false);
   });
 });

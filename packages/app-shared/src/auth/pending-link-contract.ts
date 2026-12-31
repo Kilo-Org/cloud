@@ -96,3 +96,20 @@ export const PendingLinkErrorResponseSchema = z.object({
 });
 
 export type PendingLinkErrorResponse = z.infer<typeof PendingLinkErrorResponseSchema>;
+
+/**
+ * Wire offer a native sign-in returns on `DIFFERENT-OAUTH`. `provider` and
+ * `methods` stay open non-empty strings so older apps accept future provider or
+ * method ids: unknown methods route to browser sign-in, and an unknown provider
+ * id passes through the app's provider label.
+ */
+export const PendingLinkOfferWireSchema = z.object({
+  token: z.string().min(1),
+  provider: z.string().min(1),
+  email: z.string().min(1),
+  methods: z.array(z.string().min(1)),
+  emailCode: z.boolean(),
+  expiresAt: z.iso.datetime({ offset: true }),
+});
+
+export type PendingLinkOfferWire = z.infer<typeof PendingLinkOfferWireSchema>;

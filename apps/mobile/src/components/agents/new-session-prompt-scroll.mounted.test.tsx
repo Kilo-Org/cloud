@@ -7,6 +7,7 @@ import { act, type ReactTestRenderer } from '@/test/renderer';
 import {
   NEW_SESSION_PROMPT_DEFAULT_LINES,
   NEW_SESSION_PROMPT_LINE_HEIGHT,
+  NEW_SESSION_PROMPT_VERTICAL_INSET,
   resolveNewSessionPromptHeight,
 } from '@/components/agents/chat-composer-input-height';
 import {
@@ -197,6 +198,28 @@ function reportContentHeight(renderer: ReactTestRenderer, height: number) {
   });
 }
 
+describe('NewSessionPrompt input geometry', () => {
+  it('supplies vertical padding and line height from the shared constants', async () => {
+    platform.OS = 'ios';
+    const renderer = await mountPrompt();
+    const input = findPromptInput(renderer);
+    const style = Object.assign({}, ...(input.props.style as Record<string, unknown>[])) as {
+      lineHeight?: number;
+      paddingVertical?: number;
+    };
+
+    expect(style.paddingVertical).toBe(NEW_SESSION_PROMPT_VERTICAL_INSET);
+    expect(style.lineHeight).toBe(NEW_SESSION_PROMPT_LINE_HEIGHT);
+
+    const className = String(input.props.className);
+    expect(className).not.toMatch(/\bpy-2\b/);
+    expect(className).not.toMatch(/\bleading-\[1\.5rem\]\b/);
+    expect(className).not.toMatch(/\btext-base\b/);
+
+    renderer.unmount();
+  });
+});
+
 describe('NewSessionPrompt input scroll gate', () => {
   beforeEach(() => {
     platform.OS = 'ios';
@@ -288,14 +311,12 @@ describe('NewSessionPrompt input scroll gate', () => {
   });
 });
 
-/** The input's `py-2` in dp: NativeWind's native rem is 14, so the utility is 7. */
-const PROMPT_INPUT_INSET = 7;
 /**
  * A scroll offset where the two platforms' cut lines differ: 10 points into the
  * line under iOS's field top, which is 17 points into the line under Android's
  * text box.
  */
-const SCROLLED_OFFSET = PROMPT_INPUT_INSET + 10;
+const SCROLLED_OFFSET = NEW_SESSION_PROMPT_VERTICAL_INSET + 10;
 
 /** A fade band over a cut line: the edge it sits on and how tall it is. */
 function findFade(renderer: ReactTestRenderer, edge: 'bottom' | 'top') {
@@ -377,7 +398,10 @@ describe('NewSessionPrompt top fade band', () => {
     // top edge and 7 inside it. Android passes no ramp and keeps the shipped
     // `min(visible, hidden)` rule, so the band stays at those 7 points: its
     // rendering is not proven on a device and must not change.
-    expect(findFade(renderer, 'top')).toEqual({ height: 7, top: PROMPT_INPUT_INSET });
+    expect(findFade(renderer, 'top')).toEqual({
+      height: 7,
+      top: NEW_SESSION_PROMPT_VERTICAL_INSET,
+    });
 
     renderer.unmount();
   });

@@ -87,6 +87,7 @@ export function ShareActiveLink({
         <Text
           variant="caption"
           className={copyState === 'failed' ? 'text-destructive' : 'text-foreground'}
+          accessibilityLiveRegion="polite"
           testID="session-share-copy-status"
         >
           {copyState === 'failed'

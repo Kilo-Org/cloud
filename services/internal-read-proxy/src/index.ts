@@ -123,7 +123,8 @@ type CachedTokenMeta = {
 const tokenMetaCache = new Map<string, CachedTokenMeta>();
 
 function setCachedTokenMeta(tokenHash: string, entry: CachedTokenMeta): void {
-  if (!tokenMetaCache.has(tokenHash) && tokenMetaCache.size >= MAX_TOKEN_META_CACHE) {
+  const existed = tokenMetaCache.delete(tokenHash);
+  if (!existed && tokenMetaCache.size >= MAX_TOKEN_META_CACHE) {
     const oldestKey = tokenMetaCache.keys().next().value;
     if (oldestKey !== undefined) tokenMetaCache.delete(oldestKey);
   }
@@ -149,6 +150,7 @@ function rememberRateLimited(
   const existing = tokenMetaCache.get(tokenHash);
   if (existing !== undefined) {
     existing.rateLimitedUntilMs = rateLimitedUntilMs;
+    setCachedTokenMeta(tokenHash, existing);
     return;
   }
   setCachedTokenMeta(tokenHash, { service, rateLimitedUntilMs });
@@ -1069,6 +1071,9 @@ async function handleRequestWithTrace(
       ) {
         tokenMetaCache.delete(tokenHash);
         liveCachedMeta = undefined;
+      } else if (liveCachedMeta.service === service) {
+        tokenMetaCache.delete(tokenHash);
+        tokenMetaCache.set(tokenHash, liveCachedMeta);
       }
     }
     const rateLimitedResponse = (retryAfterSeconds: number) =>

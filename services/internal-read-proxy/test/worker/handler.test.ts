@@ -27,6 +27,7 @@ import {
 } from '../../src/auth';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest, sweepActiveTokensAgainstUtsFeed } from '../../src/index';
+import type { AuthenticatedToken } from '../../src/routes';
 import { sha256Hex } from '../../src/token-ledger';
 import { fakeAuthDeps, withMintBinding, withMintBindingFor } from './fake-auth';
 
@@ -3268,5 +3269,174 @@ describe('W3C trace context propagation', () => {
       tracestate: 'vendor=b',
       ...baseHeaders,
     });
+  });
+});
+
+describe('internal-read-proxy token metadata cache eviction', () => {
+  const CAPACITY = 512;
+  const CHURN_REQUESTS = CAPACITY + 1;
+  const MIDPOINT = Math.floor(CHURN_REQUESTS / 2);
+
+  const tokenForIndex = (index: number): string =>
+    `kilo_irp_db_${index.toString(36).padStart(43, '0')}`;
+
+  const tokenIdForHash = (tokenHash: string): string => `token-${tokenHash.slice(0, 24)}`;
+
+  function createHarness(baseNow: number, subject: string, warmRateLimitedTokenIds: Set<string>) {
+    const authDeps = fakeAuthDeps({}, subject);
+    const ledgerCalls: string[] = [];
+    const tokenByHash = new Map<string, AuthenticatedToken>();
+    const tokenById = new Map<string, AuthenticatedToken>();
+    const tokenFor = (tokenHash: string): AuthenticatedToken => {
+      const existing = tokenByHash.get(tokenHash);
+      if (existing !== undefined) return existing;
+      const tokenId = tokenIdForHash(tokenHash);
+      const token: AuthenticatedToken = {
+        status: 'ok',
+        tokenId,
+        subject,
+        service: 'db',
+        permissionGeneration: 1,
+        createdAt: baseNow,
+        expiresAt: baseNow + 7 * 24 * 60 * 60 * 1000,
+      };
+      tokenByHash.set(tokenHash, token);
+      tokenById.set(tokenId, token);
+      return token;
+    };
+    const stub = {
+      id: { toString: () => 'token-cache-test-ledger' },
+      async authenticateAndConsumeRate(input: { tokenHash: string }) {
+        ledgerCalls.push('authenticateAndConsumeRate');
+        return tokenFor(input.tokenHash);
+      },
+      async authenticateAdmitAndConfirm(input: { expectedTokenId: string }) {
+        ledgerCalls.push('authenticateAdmitAndConfirm');
+        if (warmRateLimitedTokenIds.has(input.expectedTokenId)) {
+          return {
+            status: 'rate_limited' as const,
+            retryAfterSeconds: 59,
+            windowResetAtMs: baseNow + 60_000,
+          };
+        }
+        const token = tokenById.get(input.expectedTokenId);
+        if (token === undefined) return { status: 'unauthorized' as const };
+        return {
+          status: 'acquired' as const,
+          leaseId: `lease-${token.tokenId}`,
+          expiresAtMs: baseNow + 60_000,
+          admittedRecorded: true as const,
+          token,
+        };
+      },
+      async admitExecution(_input: { tokenId: string }) {
+        ledgerCalls.push('admitExecution');
+        return { status: 'rate_limited' as const, retryAfterSeconds: 30 };
+      },
+      async releaseConcurrencyLease() {
+        ledgerCalls.push('releaseConcurrencyLease');
+        return { outcomeRecorded: true, live: true };
+      },
+    };
+    const testEnv = {
+      ...env,
+      DB_REPLICA: {
+        connectionString: 'postgresql://fake:fake@db.example.test:5432/postgres',
+      } as Hyperdrive,
+      TOKEN_LEDGER_DO: {
+        ...env.TOKEN_LEDGER_DO,
+        idFromName: (name: string) => env.TOKEN_LEDGER_DO.idFromName(name),
+        get: () => stub as unknown as ReturnType<typeof env.TOKEN_LEDGER_DO.get>,
+      } as unknown as typeof env.TOKEN_LEDGER_DO,
+    } as Env;
+    const executeQuery = vi.fn(async () => ({
+      status: 'ok' as const,
+      columns: [{ name: 'n', dataTypeId: 23 }],
+      rows: [[1]],
+      rowCount: 1,
+      truncated: false,
+      durationMs: 1,
+    }));
+    const query = async (token: string, atMs: number) => {
+      const ctx = createExecutionContext();
+      const res = await handleRequest(
+        new Request(`https://proxy.example.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
+        }),
+        testEnv,
+        ctx,
+        { authDeps: () => authDeps, executeQuery, nowMs: () => atMs }
+      );
+      await waitOnExecutionContext(ctx);
+      return res;
+    };
+    const churn = async (firstIndex: number, count: number, atMs: number) => {
+      for (let offset = 0; offset < count; offset += 1) {
+        const res = await query(tokenForIndex(firstIndex + offset), atMs);
+        expect(res.status).toBe(429);
+      }
+    };
+    return { ledgerCalls, query, churn };
+  }
+
+  it('keeps a refreshed warm token after capacity+1 churn while the older entry goes cold', async () => {
+    const baseNow = Date.now();
+    const rateLimitedIds = new Set<string>();
+    const { ledgerCalls, query, churn } = createHarness(baseNow, 'admin-lru-warm', rateLimitedIds);
+    const hotToken = tokenForIndex(0);
+    const olderToken = tokenForIndex(1);
+
+    // Seed older-order hotToken then olderToken, then refresh hotToken to the MRU tail.
+    expect((await query(hotToken, baseNow)).status).toBe(429);
+    expect((await query(olderToken, baseNow)).status).toBe(429);
+    const warmed = await query(hotToken, baseNow + 1_000);
+    expect(warmed.status).toBe(200);
+
+    await churn(1_000, MIDPOINT, baseNow + 2_000);
+    // Touch the hot token again midway through churn to keep it on the MRU tail.
+    expect((await query(hotToken, baseNow + 3_000)).status).toBe(200);
+    await churn(1_000 + MIDPOINT, CHURN_REQUESTS - MIDPOINT, baseNow + 4_000);
+
+    ledgerCalls.length = 0;
+    const hot = await query(hotToken, baseNow + 5_000);
+    expect(hot.status).toBe(200);
+    expect(ledgerCalls).toEqual(['authenticateAdmitAndConfirm', 'releaseConcurrencyLease']);
+
+    ledgerCalls.length = 0;
+    const cold = await query(olderToken, baseNow + 6_000);
+    expect(cold.status).toBe(429);
+    expect(ledgerCalls).toEqual(['authenticateAndConsumeRate', 'admitExecution']);
+  });
+
+  it('keeps a rate-limited cached token after capacity+1 churn and serves 429 locally', async () => {
+    const baseNow = Date.now();
+    const rateLimitedIds = new Set<string>();
+    const { ledgerCalls, query, churn } = createHarness(
+      baseNow,
+      'admin-lru-rate-limit',
+      rateLimitedIds
+    );
+    const hotToken = tokenForIndex(2);
+    const olderToken = tokenForIndex(3);
+    rateLimitedIds.add(tokenIdForHash(await sha256Hex(hotToken)));
+
+    expect((await query(hotToken, baseNow)).status).toBe(429);
+    expect((await query(olderToken, baseNow)).status).toBe(429);
+    // Warm-path rate_limited with windowResetAtMs updates the existing cached entry.
+    expect((await query(hotToken, baseNow + 1_000)).status).toBe(429);
+
+    await churn(2_000, MIDPOINT, baseNow + 2_000);
+    // Refresh the existing rate-limited entry again midway through churn.
+    expect((await query(hotToken, baseNow + 3_000)).status).toBe(429);
+    await churn(2_000 + MIDPOINT, CHURN_REQUESTS - MIDPOINT, baseNow + 4_000);
+
+    ledgerCalls.length = 0;
+    const local = await query(hotToken, baseNow + 5_000);
+    expect(local.status).toBe(429);
+    expect(await local.json()).toEqual({ status: 'rate_limited', retryAfterSeconds: 55 });
+    expect(local.headers.get('Retry-After')).toBe('55');
+    expect(ledgerCalls).toEqual([]);
   });
 });

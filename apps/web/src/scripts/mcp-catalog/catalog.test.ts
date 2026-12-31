@@ -311,6 +311,14 @@ describe('mcp-catalog catalog', () => {
       for (const path of withheld) expect(paths).not.toContain(path);
     });
 
+    it('withholds the web-only profile selector summary projection from the MCP catalog', () => {
+      const path = 'agentProfiles.listSelectorSummaries';
+      const leaves = collectCatalogLeaves(rootRouter);
+      expect(leaves).toContainEqual(expect.objectContaining({ path, mcpExcluded: true }));
+      const { rows, missing } = buildCatalogRows(leaves, readCommittedSummaries());
+      expect([...rows, ...missing].some(row => row.path === path)).toBe(false);
+    });
+
     it('withholds paid benchmark confirmation while keeping reads and pause', () => {
       const leaves = collectCatalogLeaves(rootRouter).filter(leaf =>
         leaf.path.startsWith('customRouterBenchmarks.')

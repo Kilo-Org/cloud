@@ -4,10 +4,21 @@ import {
   epochMsToIso,
   formatCents,
   formatDollars,
+  KILO_ARTIFACT_STORAGE_HOSTNAME,
+  KILO_ARTIFACT_STORAGE_ORIGIN,
   parseTimestamp,
   timestampMs,
   timestampToIso,
 } from './utils';
+
+describe('artifact storage origin', () => {
+  it('pins the canonical Cloudflare R2 artifact storage endpoint', () => {
+    expect(KILO_ARTIFACT_STORAGE_HOSTNAME).toBe(
+      'e115e769bcdd4c3d66af59d3332cb394.r2.cloudflarestorage.com'
+    );
+    expect(KILO_ARTIFACT_STORAGE_ORIGIN).toBe(`https://${KILO_ARTIFACT_STORAGE_HOSTNAME}`);
+  });
+});
 
 function inTimeZone<T>(timeZone: string, run: () => T): T {
   vi.stubEnv('TZ', timeZone);

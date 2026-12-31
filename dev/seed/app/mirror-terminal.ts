@@ -77,7 +77,6 @@ export function tailPath(index: number): string {
 /** The storage endpoint the crawl accepts: Kilo's pinned R2 S3 origin. */
 export const STORAGE_ORIGIN = KILO_ARTIFACT_STORAGE_ORIGIN;
 
-const TOKEN_EXPIRES_SECONDS = 3600;
 const POLL_TIMEOUT_MS = 30_000;
 const POLL_INTERVAL_MS = 500;
 const BASE_TIME = Date.UTC(2026, 0, 2, 0, 0, 0);

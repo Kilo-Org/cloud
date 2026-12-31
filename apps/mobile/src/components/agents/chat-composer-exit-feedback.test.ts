@@ -10,6 +10,10 @@ vi.mock('sonner-native', () => ({
   toast: { error: vi.fn(), success: vi.fn() },
 }));
 
+vi.mock('@/lib/a11y/announce', () => ({
+  announceForA11y: vi.fn(),
+}));
+
 function createHarness(command: string) {
   const submission = parseChatComposerSubmission(`/${command}`, [], {
     hasAttachments: false,
@@ -78,7 +82,7 @@ describe.each(['exit', 'quit'])('/%s shares exit feedback and recovery', command
     expect(cleanup.clearDraft).toHaveBeenCalledTimes(1);
     expect(cleanup.dismiss).toHaveBeenCalledTimes(1);
     expect(router.dismissTo).toHaveBeenCalledTimes(1);
-    expect(toast.success).toHaveBeenCalledWith('Session exited');
+    expect(toast.success).toHaveBeenCalledWith('Session exited', undefined);
     expect(lock.current).toBe(false);
   });
 
@@ -103,7 +107,7 @@ describe.each(['exit', 'quit'])('/%s shares exit feedback and recovery', command
       message
     );
 
-    expect(toast.error).toHaveBeenCalledExactlyOnceWith(i18n.t(copyKey));
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(i18n.t(copyKey), undefined);
     expect(toast.success).not.toHaveBeenCalled();
     expect(exit).toHaveBeenCalledTimes(1);
     expect(handlers.confirmExitSession).toHaveBeenCalledTimes(1);

@@ -38,7 +38,7 @@ import { isGatewayModelId } from '@/src/shared/model-picker-rows';
 import {
   activeSessionsQueryKey,
   cliInstancesQueryKey,
-  MODEL_PREFERENCES_QUERY_ROOT,
+  getModelPreferencesQueryKey,
   sessionHistoryQueryKey,
   sessionRepositoriesQueryKey,
 } from '@/src/shared/side-panel-query-options';
@@ -568,19 +568,25 @@ export const AgentsNewSession = ({
   });
 
   const setLastSelectedMutation = useMutation({
-    mutationFn: (input: { model: string; variant?: string }) =>
+    mutationFn: async (input: { model: string; variant?: string }) => {
       // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- tRPC mutation input union
-      trpcClient.modelPreferences.setLastSelected.mutate(input as never),
-    onSuccess: (_data, input) => {
-      const lastSelected =
+      const result = await trpcClient.modelPreferences.setLastSelected.mutate(input as never);
+      const nextLastSelected =
         input.variant === undefined
           ? { model: input.model }
           : { model: input.model, variant: input.variant };
-      queryClient.setQueriesData<ModelPreferencesCache>(
-        { queryKey: [...MODEL_PREFERENCES_QUERY_ROOT, auth.identity] },
-        current => (current === undefined ? current : { ...current, lastSelected })
+      queryClient.setQueryData<ModelPreferencesCache>(
+        getModelPreferencesQueryKey({
+          organizationId: organizationId ?? undefined,
+          token: auth.identity,
+        }),
+        current =>
+          current === undefined ? current : { ...current, lastSelected: nextLastSelected }
       );
+      return result;
     },
+    /* Serialize rapid picker writes so an older response cannot overwrite a newer selection. */
+    scope: { id: 'model-preferences-last-selected' },
   });
 
   const {

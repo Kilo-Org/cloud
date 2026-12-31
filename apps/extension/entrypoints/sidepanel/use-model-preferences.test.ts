@@ -698,18 +698,14 @@ describe('useModelPreferences hook', () => {
   });
 
   it('reconciles each enqueued key independently across a key switch', async () => {
-    const pendingMutation: { resolve?: (response: Response) => void } = {};
-    const getUrls: string[] = [];
-    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    const pendingMutations: ((response: Response) => void)[] = [];
+    const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === 'POST') {
         return new Promise<Response>(resolve => {
-          pendingMutation.resolve = resolve;
+          pendingMutations.push(resolve);
         });
       }
 
-      getUrls.push(
-        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-      );
       return Promise.resolve(favoritesResponse([]));
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -727,29 +723,59 @@ describe('useModelPreferences hook', () => {
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
     act(() => {
       result.current.toggleFavorite(favoriteModel);
+      result.current.toggleFavorite(favoriteModel);
     });
     await waitFor(() => {
-      expect(pendingMutation.resolve).toBeDefined();
+      expect(pendingMutations).toHaveLength(1);
     });
 
     rerender({ organizationId: 'org-b' });
     await waitFor(() => {
       expect(result.current.status).toBe('ready');
-      expect(getUrls.some(url => url.includes('org-b'))).toBe(true);
+    });
+    act(() => {
+      result.current.toggleFavorite(favoriteModel);
+    });
+    await waitFor(() => {
+      expect(pendingMutations).toHaveLength(1);
     });
     expect(invalidateSpy).not.toHaveBeenCalled();
 
     await act(async () => {
-      pendingMutation.resolve?.(mutationSuccessResponse());
+      pendingMutations[0]?.(mutationSuccessResponse());
       await new Promise(resolve => {
         setTimeout(resolve, 0);
       });
     });
-
     await waitFor(() => {
-      expect(invalidateSpy).toHaveBeenCalledExactlyOnceWith({
-        queryKey: ['side-panel', 'model-preferences', 'grant-a', 'org-a'],
+      expect(pendingMutations).toHaveLength(2);
+    });
+    expect(invalidateSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      pendingMutations[1]?.(mutationSuccessResponse());
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
       });
+    });
+    await waitFor(() => {
+      expect(pendingMutations).toHaveLength(3);
+    });
+    expect(invalidateSpy).toHaveBeenCalledExactlyOnceWith({
+      queryKey: ['side-panel', 'model-preferences', 'grant-a', 'org-a'],
+    });
+
+    await act(async () => {
+      pendingMutations[2]?.(mutationSuccessResponse());
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+    await waitFor(() => {
+      expect(invalidateSpy).toHaveBeenCalledTimes(2);
+    });
+    expect(invalidateSpy).toHaveBeenLastCalledWith({
+      queryKey: ['side-panel', 'model-preferences', 'grant-a', 'org-b'],
     });
   });
 

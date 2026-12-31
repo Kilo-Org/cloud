@@ -1,8 +1,8 @@
-/* eslint-disable id-length, jest/no-untyped-mock-factory, max-lines, sort-keys, vitest/prefer-import-in-mock -- test fixture mocks mirror the sidepanel provider boundary */
+/* eslint-disable id-length, jest/no-untyped-mock-factory, max-lines, promise/avoid-new, sort-keys, vitest/prefer-called-times, vitest/prefer-import-in-mock -- test fixture mocks mirror the sidepanel provider boundary */
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createElement as h } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -39,6 +39,8 @@ function resolved<Value>(value: Value): Promise<Value> {
 function resolvedVoid(): Promise<void> {
   return Promise.resolve();
 }
+
+const setLastSelectedMutate = vi.fn<(input: unknown) => Promise<void>>(() => resolvedVoid());
 
 const noop = (): void => {};
 
@@ -116,7 +118,7 @@ vi.mock('./agents-provider', () => ({
         },
       },
       modelPreferences: {
-        setLastSelected: { mutate: () => resolvedVoid() },
+        setLastSelected: { mutate: (input: unknown) => setLastSelectedMutate(input) },
       },
       organizations: {
         cloudAgentNext: {
@@ -217,7 +219,7 @@ describe('new session form', () => {
     });
     expect(queryClient.getQueryData(currentOrg)).toStrictEqual({
       favorites: ['fav-b'],
-      lastSelected: { model: 'openai/gpt-5' },
+      lastSelected: null,
     });
     expect(queryClient.getQueryData(otherAccount)).toStrictEqual({
       favorites: ['fav-c'],
@@ -234,6 +236,72 @@ describe('new session form', () => {
       });
     });
     expect(invalidateSpy).not.toHaveBeenCalled();
+  });
+
+  it('serializes rapid selections so a slower older write cannot overwrite the newer one', async () => {
+    setupVirtualizerMock();
+    const queryClient = makeQueryClient();
+    const activeKey = [...MODEL_PREFERENCES_QUERY_ROOT, 'test-account', 'personal'];
+    queryClient.setQueryData(activeKey, {
+      favorites: [],
+      lastSelected: { model: 'old-model' },
+    });
+    const pending: (() => void)[] = [];
+    const firstWrite = new Promise<void>(resolve => {
+      pending.push(resolve);
+    });
+    const secondWrite = new Promise<void>(resolve => {
+      pending.push(resolve);
+    });
+    setLastSelectedMutate.mockReturnValueOnce(firstWrite).mockReturnValueOnce(secondWrite);
+    renderNewSession(queryClient);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Model' })).toBeDefined();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Model' }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'GPT-5' })).toBeDefined();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'GPT-5' }));
+    await waitFor(() => {
+      expect(setLastSelectedMutate).toHaveBeenCalledOnce();
+    });
+
+    fireEvent.change(screen.getByLabelText('Thinking effort'), { target: { value: 'high' } });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(setLastSelectedMutate).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      pending[0]?.();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(setLastSelectedMutate).toHaveBeenCalledTimes(2);
+    });
+    expect(queryClient.getQueryData(activeKey)).toStrictEqual({
+      favorites: [],
+      lastSelected: { model: 'openai/gpt-5' },
+    });
+
+    await act(async () => {
+      pending[1]?.();
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+    await waitFor(() => {
+      expect(queryClient.getQueryData(activeKey)).toStrictEqual({
+        favorites: [],
+        lastSelected: { model: 'openai/gpt-5', variant: 'high' },
+      });
+    });
+    expect(setLastSelectedMutate.mock.calls).toStrictEqual([
+      [{ model: 'openai/gpt-5' }],
+      [{ model: 'openai/gpt-5', variant: 'high' }],
+    ]);
   });
 
   it('invalidates active sessions and marks cached history stale without refetching after cloud creation', async () => {

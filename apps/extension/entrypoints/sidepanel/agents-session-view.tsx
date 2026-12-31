@@ -402,6 +402,8 @@ export const AgentsSessionView = ({
       // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- tRPC mutation input union
       trpcClient.modelPreferences.setLastSelected.mutate(input as never),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: MODEL_PREFERENCES_QUERY_ROOT }),
+    /* Share the serialization scope with the new-session picker writes. */
+    scope: { id: 'model-preferences-last-selected' },
   });
 
   const handleModelChange = useCallback(

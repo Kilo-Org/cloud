@@ -14,29 +14,37 @@ import { useTodoItemMutations, useTodoItems } from './use-todos';
 
 const TODO_UNDO_WINDOW_MS = 5000;
 
-const { LIST_ID, PATH_FILTER, ITEMS_KEY, deleteRpc, errors, notices, toastMock } = vi.hoisted(
-  () => {
-    const listId = 'list-1';
-    const noticeLog: string[] = [];
-    const errorLog: string[] = [];
-    const record = (message: string) => {
-      noticeLog.push(message);
-    };
-    return {
-      LIST_ID: listId,
-      PATH_FILTER: { queryKey: [['todos']] },
-      ITEMS_KEY: [['todos', 'items', 'list'], { listId }],
-      deleteRpc: vi.fn(),
-      errors: errorLog,
-      notices: noticeLog,
-      toastMock: Object.assign(record, {
-        error: (message: string) => {
-          errorLog.push(message);
-        },
-      }),
-    };
-  }
-);
+const {
+  LIST_ID,
+  PATH_FILTER,
+  ITEMS_KEY,
+  deleteRpc,
+  errors,
+  notices,
+  toastMock,
+  announceForAccessibility,
+} = vi.hoisted(() => {
+  const listId = 'list-1';
+  const noticeLog: string[] = [];
+  const errorLog: string[] = [];
+  const record = (message: string) => {
+    noticeLog.push(message);
+  };
+  return {
+    LIST_ID: listId,
+    PATH_FILTER: { queryKey: [['todos']] },
+    ITEMS_KEY: [['todos', 'items', 'list'], { listId }],
+    deleteRpc: vi.fn(),
+    errors: errorLog,
+    notices: noticeLog,
+    announceForAccessibility: vi.fn(),
+    toastMock: Object.assign(record, {
+      error: (message: string) => {
+        errorLog.push(message);
+      },
+    }),
+  };
+});
 
 let client = new QueryClient();
 
@@ -105,6 +113,7 @@ vi.mock('@/lib/trpc', () => ({
   trpcClient: { todos: { items: { delete: { mutate: deleteRpc } } } },
 }));
 vi.mock('sonner-native', () => ({ toast: toastMock }));
+vi.mock('react-native', () => ({ AccessibilityInfo: { announceForAccessibility } }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 
 function todo(id: string): TodoItem {
@@ -141,6 +150,7 @@ beforeEach(() => {
   deleteRpc.mockReset().mockResolvedValue(undefined);
   errors.length = 0;
   notices.length = 0;
+  announceForAccessibility.mockClear();
 });
 afterEach(() => {
   client.clear();
@@ -149,6 +159,16 @@ afterEach(() => {
 });
 
 describe('removeWithUndo commit', () => {
+  it('announces the deletion and undo prompt to screen readers', () => {
+    const item = todo('todo-announce');
+    seed(item);
+    const { removeWithUndo } = useTodoItemMutations(LIST_ID);
+
+    removeWithUndo(item);
+
+    expect(announceForAccessibility).toHaveBeenCalledWith('todos.item.deleted. todos.item.undo');
+  });
+
   it('sends the delete and refreshes the lists when the window ends in the same account', async () => {
     const item = todo('todo-1');
     seed(item);

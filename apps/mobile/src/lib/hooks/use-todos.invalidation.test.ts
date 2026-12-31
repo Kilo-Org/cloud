@@ -92,6 +92,9 @@ vi.mock('sonner-native', () => ({
     error: (message: string) => errors.push(message),
   }),
 }));
+vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: vi.fn() },
+}));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 
 let client = new QueryClient();

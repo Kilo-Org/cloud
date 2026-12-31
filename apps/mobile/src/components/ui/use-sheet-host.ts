@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { useAppUnlocked } from '@/lib/app-unlock-status-context';
 import { SHEET_TOUCH_SETTLE_MS } from '@/lib/sheet-touch-guard';
 
 type SheetHost = {
@@ -18,10 +19,19 @@ type SheetHost = {
  * Unmounting the host from `onDismiss` would reopen the tap-through window the
  * hold closes, so the host waits for the window to pass before returning null.
  * Waiting also keeps a closed sheet's body work off the screen's renders.
+ *
+ * `Sheet` also suppresses presentation while App Lock is locked or loading. A
+ * sheet that never presented has no native window, animation, or settle hold to
+ * wait for, so closing it unmounts the body immediately instead of waiting for
+ * an `onDismiss` that will never come.
  */
 export function useSheetHost(visible: boolean): SheetHost {
+  const appUnlocked = useAppUnlocked();
+  const effectiveVisible = visible && appUnlocked;
   const [dismissed, setDismissed] = useState(!visible);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const presentedRef = useRef(effectiveVisible);
+  const previousVisibleRef = useRef(visible);
 
   const clearTimer = useCallback(() => {
     if (timerRef.current === null) {
@@ -32,12 +42,25 @@ export function useSheetHost(visible: boolean): SheetHost {
   }, []);
 
   useEffect(() => {
-    if (!visible) {
+    const wasVisible = previousVisibleRef.current;
+    previousVisibleRef.current = visible;
+    if (visible) {
+      clearTimer();
+      setDismissed(false);
+      if (effectiveVisible) {
+        presentedRef.current = true;
+      } else if (!wasVisible) {
+        // Each open occurrence starts unpresented until Sheet can present it.
+        presentedRef.current = false;
+      }
+      return;
+    }
+    if (!wasVisible || presentedRef.current) {
       return;
     }
     clearTimer();
-    setDismissed(false);
-  }, [visible, clearTimer]);
+    setDismissed(true);
+  }, [visible, effectiveVisible, clearTimer]);
 
   useEffect(
     () => () => {

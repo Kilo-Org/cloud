@@ -7,6 +7,7 @@ import { ChatDetailsSheet } from '@/components/chat/chat-details-sheet';
 import { type McpSettings } from '@/components/chat/mcp-settings-sheet';
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
 import { i18n } from '@/i18n';
+import { AppUnlockStatusContext } from '@/lib/app-unlock-status-context';
 import { type ChatRecord } from '@/lib/chat/store';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 import { isSheetTouchHeld, SHEET_TOUCH_SETTLE_MS } from '@/lib/sheet-touch-guard';
@@ -280,5 +281,34 @@ describe('the thinking effort of the chat details', () => {
       shown = undefined;
       vi.useRealTimers();
     }
+  });
+
+  it('unmounts a sheet closed without presenting while app lock is locked', async () => {
+    const element = (visible: boolean) =>
+      createElement(
+        AppUnlockStatusContext.Provider,
+        { value: 'locked' },
+        createElement(ChatDetailsSheet, {
+          visible,
+          onClose: () => undefined,
+          model: MODEL.id,
+          record: record('high'),
+          modelOptions: [MODEL],
+          backends: [],
+          mcp: NO_TOOLS,
+        })
+      );
+    const sheetNodes = () => shown?.root.findAll(node => node.type === SessionPageSheet) ?? [];
+    await act(async () => {
+      shown = TestRenderer.create(element(true));
+      await Promise.resolve();
+    });
+    expect(sheetNodes()).toHaveLength(1);
+
+    await act(async () => {
+      shown?.update(element(false));
+      await Promise.resolve();
+    });
+    expect(sheetNodes()).toHaveLength(0);
   });
 });

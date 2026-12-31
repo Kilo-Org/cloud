@@ -51,9 +51,13 @@ const FILE_PROVIDER_TESTING_INFO_PLIST_KEY = IOS_APP_CONTRACT.fileProviderTestin
 const isProductionBuild = process.env.EAS_BUILD_PROFILE === 'production';
 
 const SOURCE_DIRECTORY = path.join(__dirname, '..', 'targets', TARGET_NAME);
+// The shared lock terms live with the app module, whose CocoaPod compiles
+// them; the extension target gets its own copy alongside its committed files.
+const SHARED_SOURCE_DIRECTORY = path.join(__dirname, '..', 'modules', 'artifacts-provider', 'ios');
+const SHARED_SWIFT_FILES = ['ArtifactLockTerms.swift'];
 
-/** The extension's own files, copied into the project at prebuild. */
-function sourceFileNames() {
+/** Every file the extension compiles, copied into the project at prebuild. */
+function sourceFiles() {
   const names = fs
     .readdirSync(SOURCE_DIRECTORY)
     .filter(name => !name.startsWith('.'))
@@ -61,7 +65,17 @@ function sourceFileNames() {
   if (names.length === 0) {
     throw new Error(`withArtifactFileProvider: ${SOURCE_DIRECTORY} holds no extension files`);
   }
-  return names;
+  return [
+    ...names.map(name => ({ name, sourcePath: path.join(SOURCE_DIRECTORY, name) })),
+    ...SHARED_SWIFT_FILES.map(name => ({
+      name,
+      sourcePath: path.join(SHARED_SOURCE_DIRECTORY, name),
+    })),
+  ];
+}
+
+function sourceFileNames() {
+  return sourceFiles().map(file => file.name);
 }
 
 // Mods run in reverse registration order, so the copy below happens before the
@@ -73,8 +87,8 @@ function withFileProviderSourceFiles(config) {
     async modConfig => {
       const targetDirectory = path.join(modConfig.modRequest.platformProjectRoot, TARGET_NAME);
       fs.mkdirSync(targetDirectory, { recursive: true });
-      for (const name of sourceFileNames()) {
-        fs.copyFileSync(path.join(SOURCE_DIRECTORY, name), path.join(targetDirectory, name));
+      for (const file of sourceFiles()) {
+        fs.copyFileSync(file.sourcePath, path.join(targetDirectory, file.name));
       }
       // Apple does not grant the testing-mode capability on distribution
       // profiles, so production builds never emit it. Both the extension's

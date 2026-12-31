@@ -89,6 +89,7 @@ const plist = (
 const providerModuleSource = readMobileFile(
   'modules/artifacts-provider/ios/ArtifactsProviderModule.swift'
 );
+const lockTermsSource = readMobileFile('modules/artifacts-provider/ios/ArtifactLockTerms.swift');
 const providerBridgeSource = readMobileFile('src/lib/artifacts/artifact-provider-native.ts');
 const mirrorPathsSource = readMobileFile('src/lib/artifacts/artifact-mirror-paths.ts');
 const mirrorSource = readMobileFile('src/lib/artifacts/artifact-mirror.ts');
@@ -148,28 +149,61 @@ describe('artifacts File Provider extension contract', () => {
     expect(lockStateBody).toMatch(
       /guard[\s\S]*?let appGroupIdentifier = ArtifactMirror\.appGroupIdentifier[\s\S]*?UserDefaults\(suiteName: appGroupIdentifier\)[\s\S]*?return true/
     );
-    expect(lockStateBody).toContain('guard defaults.object(forKey: lockEnabledKey) != nil else {');
-    expect(lockStateBody).toMatch(
-      /guard defaults\.object\(forKey: lockEnabledKey\) != nil else \{[\s\S]*?return true/
+    expect(lockStateBody).toContain(
+      'guard defaults.object(forKey: ArtifactLockTerms.lockEnabledKey) != nil else {'
     );
-    expect(lockStateBody).toContain('guard defaults.bool(forKey: lockEnabledKey) else {');
-    expect(lockStateBody).toContain('guard defaults.bool(forKey: visibleKey) else {');
-    expect(lockStateBody).toContain('if defaults.object(forKey: backgroundedAtMsKey) != nil {');
-    expect(lockStateBody).toContain('return elapsed < 0 || elapsed >= intervalMs');
+    expect(lockStateBody).toMatch(
+      /guard defaults\.object\(forKey: ArtifactLockTerms\.lockEnabledKey\) != nil else \{[\s\S]*?return true/
+    );
+    expect(lockStateBody).toContain(
+      'guard defaults.bool(forKey: ArtifactLockTerms.lockEnabledKey) else {'
+    );
+    expect(lockStateBody).toContain(
+      'guard defaults.bool(forKey: ArtifactLockTerms.visibleKey) else {'
+    );
+    expect(lockStateBody).toContain(
+      'if defaults.object(forKey: ArtifactLockTerms.backgroundedAtMsKey) != nil {'
+    );
+    expect(lockStateBody).toContain('ArtifactLockTerms.isGracePeriodExpired(');
+
+    // The shared Swift file is the single owner of the persisted keys, lock
+    // filename and grace-period expiry predicate; neither consumer duplicates
+    // them.
+    expect(lockTermsSource).toContain('enum ArtifactLockTerms {');
+    const sharedKeys: [string, string][] = [
+      ['lockEnabledKey', 'artifactsLockEnabled'],
+      ['lockIntervalMsKey', 'artifactsLockIntervalMs'],
+      ['backgroundedAtMsKey', 'artifactsBackgroundedAtMs'],
+      ['visibleKey', 'artifactsVisible'],
+    ];
+    for (const [name, value] of sharedKeys) {
+      expect(lockTermsSource).toContain(`static let ${name} = "${value}"`);
+      expect(extensionSource).not.toContain(`"${value}"`);
+      expect(providerModuleSource).not.toContain(`"${value}"`);
+    }
+    expect(lockTermsSource).toContain(
+      'static let visibleLockFileName = "artifacts-provider-visible.lock"'
+    );
+    expect(extensionSource).not.toContain('"artifacts-provider-visible.lock"');
+    expect(providerModuleSource).not.toContain('"artifacts-provider-visible.lock"');
+    const expiryBody = swiftFunctionBodyIn(
+      lockTermsSource,
+      'ArtifactLockTerms.swift',
+      'static func isGracePeriodExpired('
+    );
+    expect(expiryBody).toContain(
+      'return elapsed < 0 || elapsed >= normalizedIntervalMs(intervalMs)'
+    );
+    const normalizeBody = swiftFunctionBodyIn(
+      lockTermsSource,
+      'ArtifactLockTerms.swift',
+      'static func normalizedIntervalMs('
+    );
+    expect(normalizeBody).toContain('max(0, intervalMs)');
 
     // The app module and the extension agree on the shared suite and keys.
     expect(providerModuleSource).toContain('forInfoDictionaryKey: "KiloAppGroupIdentifier"');
     expect(providerModuleSource).not.toContain(`"${APP_GROUP_IDENTIFIER}"`);
-    const sharedKeys = [
-      'artifactsLockEnabled',
-      'artifactsLockIntervalMs',
-      'artifactsBackgroundedAtMs',
-      'artifactsVisible',
-    ];
-    for (const key of sharedKeys) {
-      expect(extensionSource).toContain(`"${key}"`);
-      expect(providerModuleSource).toContain(`"${key}"`);
-    }
   });
 
   it('requires a foreground app process for persisted visibility', () => {
@@ -180,7 +214,7 @@ describe('artifacts File Provider extension contract', () => {
     // the extension probes with a shared lock so concurrent probes do not
     // exclude each other.
     expect(extensionSource).toContain('import Darwin');
-    expect(extensionSource).toContain(
+    expect(lockTermsSource).toContain(
       'static let visibleLockFileName = "artifacts-provider-visible.lock"'
     );
 
@@ -194,7 +228,7 @@ describe('artifacts File Provider extension contract', () => {
     const holderBody = swiftFunctionBody('private static func isVisibleLockHeld() -> Bool {');
     expect(holderBody).toContain('let appGroupIdentifier = ArtifactMirror.appGroupIdentifier');
     expect(holderBody).toContain('forSecurityApplicationGroupIdentifier: appGroupIdentifier');
-    expect(holderBody).toContain('appendingPathComponent(visibleLockFileName, isDirectory: false)');
+    expect(holderBody).toContain('ArtifactLockTerms.visibleLockFileName');
     expect(holderBody).toContain('open(url.path, O_RDONLY)');
     expect(holderBody).toMatch(/guard descriptor >= 0 else \{[\s\S]*?return false/u);
     // Shared probe: concurrent probes succeed together, so only the app's
@@ -209,9 +243,8 @@ describe('artifacts File Provider extension contract', () => {
     // visibility and releases it when backgrounding, visibility ends, or the
     // module is torn down.
     expect(providerModuleSource).toContain('import Darwin');
-    expect(providerModuleSource).toContain(
-      'private static let visibleLockFileName = "artifacts-provider-visible.lock"'
-    );
+    expect(providerModuleSource).not.toContain('visibleLockFileName =');
+    expect(providerModuleSource).toContain('ArtifactLockTerms.visibleLockFileName');
     expect(providerModuleSource).toContain('private var visibleLockDescriptor: Int32 = -1');
     expect(providerModuleSource).toContain(
       'forSecurityApplicationGroupIdentifier: appGroupIdentifier'
@@ -234,11 +267,11 @@ describe('artifacts File Provider extension contract', () => {
     expect(visibleBody).toMatch(/if visible && foreground \{[\s\S]*?holdVisibleLockLocked\(\)/u);
     expect(visibleBody.indexOf('holdVisibleLockLocked()')).toBeGreaterThan(-1);
     expect(visibleBody.indexOf('holdVisibleLockLocked()')).toBeLessThan(
-      visibleBody.indexOf('defaults.set(visible, forKey: Self.visibleKey)')
+      visibleBody.indexOf('defaults.set(visible, forKey: ArtifactLockTerms.visibleKey)')
     );
-    expect(visibleBody.indexOf('defaults.set(visible, forKey: Self.visibleKey)')).toBeLessThan(
-      visibleBody.indexOf('releaseVisibleLockLocked()')
-    );
+    expect(
+      visibleBody.indexOf('defaults.set(visible, forKey: ArtifactLockTerms.visibleKey)')
+    ).toBeLessThan(visibleBody.indexOf('releaseVisibleLockLocked()'));
 
     const terminateBody = providerModuleBody('private func resetVisible() {');
     expect(terminateBody).toContain('writeVisibleLocked(false)');
@@ -251,20 +284,24 @@ describe('artifacts File Provider extension contract', () => {
     // suspension does not keep a shared-container lock held.
     const backgroundBody = providerModuleBody('private func recordBackgrounded() {');
     expect(
-      backgroundBody.indexOf('defaults.set(Self.nowMs(), forKey: Self.backgroundedAtMsKey)')
+      backgroundBody.indexOf(
+        'defaults.set(ArtifactLockTerms.nowMs(), forKey: ArtifactLockTerms.backgroundedAtMsKey)'
+      )
     ).toBeGreaterThan(-1);
     expect(backgroundBody.indexOf('releaseVisibleLockLocked()')).toBeGreaterThan(
-      backgroundBody.indexOf('defaults.set(Self.nowMs(), forKey: Self.backgroundedAtMsKey)')
+      backgroundBody.indexOf(
+        'defaults.set(ArtifactLockTerms.nowMs(), forKey: ArtifactLockTerms.backgroundedAtMsKey)'
+      )
     );
 
     // Foreground return takes the lock before clearing the window.
     const foregroundBody = providerModuleBody('private func onForeground() {');
     expect(foregroundBody.indexOf('holdVisibleLockLocked()')).toBeGreaterThan(-1);
     expect(foregroundBody.indexOf('holdVisibleLockLocked()')).toBeLessThan(
-      foregroundBody.indexOf('defaults.removeObject(forKey: Self.backgroundedAtMsKey)')
+      foregroundBody.indexOf('defaults.removeObject(forKey: ArtifactLockTerms.backgroundedAtMsKey)')
     );
     expect(foregroundBody).toMatch(
-      /else \{[\s\S]*?defaults\.set\(false, forKey: Self\.visibleKey\)[\s\S]*?releaseVisibleLockLocked\(\)/u
+      /else \{[\s\S]*?defaults\.set\(false, forKey: ArtifactLockTerms\.visibleKey\)[\s\S]*?releaseVisibleLockLocked\(\)/u
     );
   });
 
@@ -568,11 +605,13 @@ describe('artifacts File Provider target plugin contract', () => {
 
   async function applyFileProviderPlugin(profile: 'production' | 'development') {
     const sourceDirectory = '/mobile/targets/ArtifactsFileProvider';
+    const sharedDirectory = '/mobile/modules/artifacts-provider/ios';
     const targetDirectory = '/project/ios/ArtifactsFileProvider';
     const files = new Map<string, string>([
       [`${sourceDirectory}/ArtifactsFileProvider.entitlements`, entitlements],
       [`${sourceDirectory}/Info.plist`, infoPlist],
       [`${sourceDirectory}/ArtifactsFileProviderExtension.swift`, ''],
+      [`${sharedDirectory}/ArtifactLockTerms.swift`, lockTermsSource],
     ]);
     const fakeFs = {
       readdirSync: (directory: string) => {
@@ -663,8 +702,16 @@ describe('artifacts File Provider target plugin contract', () => {
       entitlements: plist.parse(writtenEntitlements),
       info: plist.parse(writtenInfo),
       appExtensions: result.extra?.eas?.build?.experimental?.ios?.appExtensions ?? [],
+      files,
     };
   }
+
+  it('copies the shared lock terms source into the extension target', async () => {
+    const { files } = await applyFileProviderPlugin('development');
+    expect(files.get(join('/project/ios/ArtifactsFileProvider', 'ArtifactLockTerms.swift'))).toBe(
+      lockTermsSource
+    );
+  });
 
   it('creates the target once across repeated non-clean prebuilds', () => {
     const targets = new Map<string, object>();
@@ -863,46 +910,54 @@ describe('artifacts provider iOS module contract', () => {
     const lockBody = providerModuleBody(
       'private func setLock(enabled: Bool, intervalMs: Double) {'
     );
-    expect(lockBody).toContain('defaults.set(enabled, forKey: Self.lockEnabledKey)');
-    expect(lockBody).toContain('defaults.set(normalized, forKey: Self.lockIntervalMsKey)');
-    expect(lockBody).toContain('defaults.set(Self.nowMs(), forKey: Self.backgroundedAtMsKey)');
+    expect(lockBody).toContain('ArtifactLockTerms.normalizedIntervalMs(intervalMs)');
+    expect(lockBody).toContain('defaults.set(enabled, forKey: ArtifactLockTerms.lockEnabledKey)');
+    expect(lockBody).toContain(
+      'defaults.set(normalized, forKey: ArtifactLockTerms.lockIntervalMsKey)'
+    );
+    expect(lockBody).toContain(
+      'defaults.set(ArtifactLockTerms.nowMs(), forKey: ArtifactLockTerms.backgroundedAtMsKey)'
+    );
     expect(lockBody).toContain('notifyArtifactsChanged()');
     // Enabling the lock while foreground must not clear an existing window.
     expect(lockBody).not.toMatch(
-      /else \{\s*defaults\.removeObject\(forKey: Self\.backgroundedAtMsKey\)/
+      /else \{\s*defaults\.removeObject\(forKey: ArtifactLockTerms\.backgroundedAtMsKey\)/
     );
-    expect(lockBody.match(/removeObject\(forKey: Self\.backgroundedAtMsKey\)/g) ?? []).toHaveLength(
-      1
-    );
+    expect(
+      lockBody.match(/removeObject\(forKey: ArtifactLockTerms\.backgroundedAtMsKey\)/g) ?? []
+    ).toHaveLength(1);
 
     const visibleBody = providerModuleBody('private func setVisible(_ visible: Bool) {');
-    expect(visibleBody).toContain('defaults.set(visible, forKey: Self.visibleKey)');
-    expect(visibleBody).toContain(
-      'if visible && foreground && defaults.object(forKey: Self.backgroundedAtMsKey) != nil'
-    );
+    expect(visibleBody).toContain('defaults.set(visible, forKey: ArtifactLockTerms.visibleKey)');
+    expect(visibleBody).toContain('defaults.object(forKey: ArtifactLockTerms.backgroundedAtMsKey)');
     expect(visibleBody).toContain('notifyArtifactsChanged()');
 
     const backgroundBody = providerModuleBody('private func recordBackgrounded() {');
     expect(backgroundBody).toContain('foreground = false');
     // Re-backgrounding must keep the existing window so an expired lock does
     // not restart and reopen the mirror.
-    expect(backgroundBody).toContain('defaults.object(forKey: Self.backgroundedAtMsKey) == nil');
+    expect(backgroundBody).toContain(
+      'defaults.object(forKey: ArtifactLockTerms.backgroundedAtMsKey) == nil'
+    );
     expect(backgroundBody).toMatch(
-      /defaults\.object\(forKey: Self\.backgroundedAtMsKey\) == nil[\s\S]*?defaults\.set\(Self\.nowMs\(\), forKey: Self\.backgroundedAtMsKey\)/
+      /defaults\.object\(forKey: ArtifactLockTerms\.backgroundedAtMsKey\) == nil[\s\S]*?defaults\.set\(ArtifactLockTerms\.nowMs\(\), forKey: ArtifactLockTerms\.backgroundedAtMsKey\)/
     );
     expect(backgroundBody).not.toContain(
-      'Self.sharedDefaults?.set(Self.nowMs(), forKey: Self.backgroundedAtMsKey)'
+      'Self.sharedDefaults?.set(ArtifactLockTerms.nowMs(), forKey: ArtifactLockTerms.backgroundedAtMsKey)'
     );
 
     // Foreground return closes only an unexpired window; an expired window
     // stays hidden until the app reports unlocked visibility.
     const foregroundBody = providerModuleBody('private func onForeground() {');
     expect(foregroundBody).toContain('foreground = true');
-    expect(foregroundBody).toContain('if !enabled || (elapsed >= 0 && elapsed < intervalMs) {');
+    expect(foregroundBody).toContain('if !enabled');
+    expect(foregroundBody).toContain('!ArtifactLockTerms.isGracePeriodExpired(');
     expect(foregroundBody).toMatch(
-      /else \{[\s\S]*?defaults\.set\(false, forKey: Self\.visibleKey\)/
+      /else \{[\s\S]*?defaults\.set\(false, forKey: ArtifactLockTerms\.visibleKey\)/
     );
-    expect(foregroundBody).not.toContain('defaults.set(true, forKey: Self.visibleKey)');
+    expect(foregroundBody).not.toContain(
+      'defaults.set(true, forKey: ArtifactLockTerms.visibleKey)'
+    );
   });
 
   it('registers the domain idempotently and signals the root after a sync', () => {

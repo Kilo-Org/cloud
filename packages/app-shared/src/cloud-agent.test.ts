@@ -19,6 +19,7 @@ import {
   cloudAgentAttachmentKey,
   cloudAgentFileLabel,
   computeHourlyUsdFromCentsPerSecond,
+  isFreeOrUserByokModel,
   meetsCloudAgentMinimumBalance,
   parseGitHubPrUrl,
 } from './cloud-agent';
@@ -199,6 +200,33 @@ describe('Cloud Agent minimum balance contract', () => {
   it('admits the threshold exactly and refuses below it', () => {
     expect(meetsCloudAgentMinimumBalance(CLOUD_AGENT_MIN_BALANCE_DOLLARS)).toBe(true);
     expect(meetsCloudAgentMinimumBalance(CLOUD_AGENT_MIN_BALANCE_DOLLARS - 0.01)).toBe(false);
+  });
+});
+
+describe('isFreeOrUserByokModel', () => {
+  it('accepts free models', () => {
+    expect(isFreeOrUserByokModel({ isFree: true })).toBe(true);
+    expect(isFreeOrUserByokModel({ isFree: true, hasUserByokAvailable: false })).toBe(true);
+  });
+
+  it('accepts models with user BYOK available', () => {
+    expect(isFreeOrUserByokModel({ hasUserByokAvailable: true })).toBe(true);
+    expect(isFreeOrUserByokModel({ isFree: false, hasUserByokAvailable: true })).toBe(true);
+  });
+
+  it('accepts models that are both free and BYOK', () => {
+    expect(isFreeOrUserByokModel({ isFree: true, hasUserByokAvailable: true })).toBe(true);
+  });
+
+  it('rejects paid models without BYOK', () => {
+    expect(isFreeOrUserByokModel({ isFree: false, hasUserByokAvailable: false })).toBe(false);
+  });
+
+  it('rejects omitted and undefined flags', () => {
+    expect(isFreeOrUserByokModel({})).toBe(false);
+    expect(isFreeOrUserByokModel({ isFree: undefined, hasUserByokAvailable: undefined })).toBe(
+      false
+    );
   });
 });
 

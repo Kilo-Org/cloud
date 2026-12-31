@@ -1,5 +1,6 @@
 import {
   CLOUD_AGENT_MIN_BALANCE_DOLLARS,
+  isFreeOrUserByokModel,
   meetsCloudAgentMinimumBalance,
 } from '@kilocode/app-shared/cloud-agent';
 
@@ -52,7 +53,7 @@ export function resolveNewSessionEligibility(input: {
 export function isModelAllowedWithLimitedAccess(
   model: Pick<NewSessionEligibilityModelOption, 'isFree' | 'hasUserByokAvailable'>
 ): boolean {
-  return model.isFree === true || model.hasUserByokAvailable === true;
+  return isFreeOrUserByokModel(model);
 }
 
 /**

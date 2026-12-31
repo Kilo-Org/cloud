@@ -20,7 +20,10 @@
  * them are exempt.
  */
 
-import { CLOUD_AGENT_MIN_BALANCE_MICRODOLLARS } from '@kilocode/app-shared/cloud-agent';
+import {
+  CLOUD_AGENT_MIN_BALANCE_MICRODOLLARS,
+  isFreeOrUserByokModel,
+} from '@kilocode/app-shared/cloud-agent';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, organizations, type User } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
@@ -156,9 +159,7 @@ export async function resolveCodeReviewDispatchBilling(params: {
   if (eligibilities.some(eligibility => eligibility.reconnectRequired === 'claude_billing')) {
     return { skipBalanceCheck: false, reconnectRequired: true };
   }
-  const everyModelExempt = eligibilities.every(
-    eligibility => eligibility.isFree || eligibility.hasUserByokAvailable
-  );
+  const everyModelExempt = eligibilities.every(isFreeOrUserByokModel);
   const anyByok = eligibilities.some(eligibility => eligibility.hasUserByokAvailable);
 
   if (everyModelExempt) {

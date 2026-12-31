@@ -7,6 +7,7 @@ import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
+import { isLiveProcess } from '../../../scripts/ci/process-liveness.mjs';
 import {
   compareProof,
   prepareProof,
@@ -1833,15 +1834,10 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
       assert.equal(exited.signal, null);
       assert.equal(fs.existsSync(fixture.out), false);
       assert.equal(fixture.git('worktree', 'list', '--porcelain'), registered);
-      await waitForState(() => {
-        try {
-          process.kill(sleeperPid, 0);
-          return false;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true;
-          throw error;
-        }
-      }, 'owned checkout hook descendant termination');
+      await waitForState(
+        () => !isLiveProcess(sleeperPid),
+        'owned checkout hook descendant termination'
+      );
       fs.unlinkSync(hook);
       const retried = await prepareProof(fixture);
       validatePreparedSource(retried, 'head', retried.head.directory);

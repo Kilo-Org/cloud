@@ -128,7 +128,11 @@ export function hasSameArtifactMirrorContent(
   a: ArtifactMirrorManifest,
   b: ArtifactMirrorManifest
 ): boolean {
-  if (a.sessions.length !== b.sessions.length) {
+  // Widen the version to `number`: the manifest type pins the current literal,
+  // but callers may compare loosely-typed manifests at runtime.
+  const aVersion: number = a.version;
+  const bVersion: number = b.version;
+  if (aVersion !== bVersion || a.sessions.length !== b.sessions.length) {
     return false;
   }
   for (const [index, aSession] of a.sessions.entries()) {

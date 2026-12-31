@@ -4,6 +4,7 @@ import {
   ARTIFACT_MIRROR_MANIFEST_VERSION,
   type ArtifactMirrorManifest,
   type ArtifactMirrorSession,
+  hasSameArtifactMirrorContent,
   parseArtifactMirrorManifest,
   safeArtifactDisplayName,
   selectSessionsWithinBudget,
@@ -242,6 +243,23 @@ describe('safeArtifactDisplayName', () => {
     expect(safeArtifactDisplayName({ id: 'a/b\u0000c', name: '', mime: 'text/plain' })).toBe(
       'bc.plain'
     );
+  });
+});
+
+describe('hasSameArtifactMirrorContent', () => {
+  it('treats manifests with different versions as different content', () => {
+    const a = manifestOf([sessionOf('s1')]);
+    const b = { ...manifestOf([sessionOf('s1')]), version: 2 } as unknown as ArtifactMirrorManifest;
+
+    expect(hasSameArtifactMirrorContent(a, b)).toBe(false);
+  });
+
+  it('ignores updatedAt while comparing the rest of the manifest', () => {
+    const a = manifestOf([sessionOf('s1', { files: [{ id: 'f1', size: 1 }] })]);
+    const b = { ...a, updatedAt: '2026-02-01T00:00:00.000Z' };
+
+    expect(hasSameArtifactMirrorContent(a, b)).toBe(true);
+    expect(hasSameArtifactMirrorContent(a, { ...a, sessions: [sessionOf('s2')] })).toBe(false);
   });
 });
 

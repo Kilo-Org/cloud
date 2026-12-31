@@ -497,7 +497,7 @@ async function runSyncOnce(
     const manifestBytes = serializeArtifactMirrorManifest(published);
     const repaired = deps.applySnapshot(published, {
       manifestBytes,
-      existingManifestBytes: previousSnapshot?.bytes ?? null,
+      existingManifestBytes: previousSnapshot === null ? null : previousSnapshot.bytes,
     });
     if (repaired) {
       clearMirrorVerifications();
@@ -589,18 +589,19 @@ async function runSyncOnce(
 /**
  * Normalize a snapshot read result. The production seam returns the manifest
  * with the raw bytes; test overrides that still return a bare manifest keep
- * working by using its canonical serialization as the bytes.
+ * working with unknown disk bytes, so the writer still checks `manifest.json`
+ * before skipping the write.
  */
 function normalizeReadSnapshot(
   snapshot: ArtifactMirrorSnapshot | ArtifactMirrorManifest | null
-): ArtifactMirrorSnapshot | null {
+): { bytes: string | undefined; manifest: ArtifactMirrorManifest | null } | null {
   if (snapshot === null) {
     return null;
   }
   if ('bytes' in snapshot && 'manifest' in snapshot) {
     return snapshot;
   }
-  return { bytes: serializeArtifactMirrorManifest(snapshot), manifest: snapshot };
+  return { bytes: undefined, manifest: snapshot };
 }
 
 /** The context a failed run needs to stamp its attempt. */

@@ -2881,6 +2881,21 @@ describe('syncArtifactMirror manifest publication work', () => {
       stringify.mockRestore();
     }
   });
+
+  it('leaves existing manifest bytes unknown for a bare-manifest snapshot override', async () => {
+    const h = harness();
+    h.sessions.push({ id: 's1', updatedAt: T1 });
+    setFiles(h, 's1', [{ id: 'f1', size: 10, url: `${STORAGE_ORIGIN}/f1` }]);
+
+    await syncArtifactMirror({ deps: h.deps });
+    const first = h.lastManifest();
+    h.deps.readSnapshot = () => first;
+    h.setNow(NOW + MIRROR_SYNC_MIN_INTERVAL_MS);
+
+    await syncArtifactMirror({ deps: h.deps });
+
+    expect(h.applyOptions[1]?.existingManifestBytes).toBeUndefined();
+  });
 });
 
 describe('syncArtifactMirror failed runs', () => {

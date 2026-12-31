@@ -1674,16 +1674,15 @@ export const classifyProbeValue = (
   return classifyProbePayload(parsed, options);
 };
 
-/** Releases a remote handle after its last use; cleanup failures never change a verdict. */
-const releaseObject = async (
-  session: Pick<BrowserToolPageSession, 'send'>,
-  objectId: string
-): Promise<void> => {
-  try {
-    await session.send('Runtime.releaseObject', { objectId });
-  } catch {
-    // A destroyed context or closed tab has nothing left to release.
-  }
+/** Releases a remote handle after its last use without delaying the action; cleanup failures never change a verdict. */
+const releaseObject = (session: Pick<BrowserToolPageSession, 'send'>, objectId: string): void => {
+  void (async () => {
+    try {
+      await session.send('Runtime.releaseObject', { objectId });
+    } catch {
+      // A destroyed context or closed tab has nothing left to release.
+    }
+  })();
 };
 
 /** Classifies one `Runtime.callFunctionOn` reply carrying the target probe payload. */
@@ -1792,7 +1791,7 @@ const classifyFocusedHandle = async (
 
     return { cause: 'the focused node is not a readable element or frame', kind: 'unknown' };
   } finally {
-    await releaseObject(session, objectId);
+    releaseObject(session, objectId);
   }
 };
 

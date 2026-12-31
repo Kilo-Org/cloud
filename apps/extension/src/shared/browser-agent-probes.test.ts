@@ -711,6 +711,42 @@ describe('sensitive classification', () => {
     ]);
   });
 
+  it('issues the focused handle release without waiting for its acknowledgment', async () => {
+    const { sends, session: base } = createSession(
+      focusedHandlers({
+        'DOM.describeNode': () => ({ node: { backendNodeId: 41, nodeName: 'IFRAME' } }),
+        'Runtime.evaluate': () => ({ result: { objectId: 'obj-frame' } }),
+      })
+    );
+    const pendingReleases: Promise<Record<string, unknown> | undefined>[] = [];
+    const session = {
+      ...base,
+      send: (method: string, params?: Record<string, unknown>, sessionId?: string) => {
+        const result = base.send(method, params, sessionId);
+
+        if (method === 'Runtime.releaseObject') {
+          const pending = Promise.race<Record<string, unknown> | undefined>([]);
+
+          pendingReleases.push(pending);
+
+          return pending;
+        }
+
+        return result;
+      },
+    };
+
+    await expect(classifyFocusedElement(session, 'main')).resolves.toStrictEqual({
+      frameBackendNodeId: 41,
+      kind: 'sensitive',
+      reason: 'typing into a field inside a frame the page cannot read',
+    });
+    expect(pendingReleases).toHaveLength(1);
+    expect(sends.filter(entry => entry.method === 'Runtime.releaseObject')).toStrictEqual([
+      { method: 'Runtime.releaseObject', params: { objectId: 'obj-frame' } },
+    ]);
+  });
+
   it('releases the focused frame handle when evaluation reports an exception', async () => {
     const { sends, session } = createSession(
       focusedHandlers({

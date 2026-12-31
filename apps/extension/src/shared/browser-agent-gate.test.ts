@@ -2199,6 +2199,39 @@ describe('preflight work deduplication', () => {
     ]);
   });
 
+  it('issues the main-node release without waiting for its acknowledgment', async () => {
+    const base = createSession();
+    const pendingReleases: Promise<Record<string, unknown> | undefined>[] = [];
+    const session = {
+      ...base,
+      send: (method: string, params?: Record<string, unknown>, sessionId?: string) => {
+        const result = base.send(method, params, sessionId);
+
+        if (method === 'Runtime.releaseObject') {
+          const pending = Promise.race<Record<string, unknown> | undefined>([]);
+
+          pendingReleases.push(pending);
+
+          return pending;
+        }
+
+        return result;
+      },
+    };
+
+    const result = await run({
+      args: { target: 'e5' },
+      session,
+      toolName: 'browser_click',
+    });
+
+    expect(result.ok).toBe(true);
+    expect(pendingReleases).toHaveLength(1);
+    expect(base.sends.filter(entry => entry.method === 'Runtime.releaseObject')).toStrictEqual([
+      { method: 'Runtime.releaseObject', params: { objectId: 'obj-5' } },
+    ]);
+  });
+
   it('releases every child-frame probe handle when attributing a ref', async () => {
     const session = createSession({
       frameIdForBackendNode: () => 'f3',

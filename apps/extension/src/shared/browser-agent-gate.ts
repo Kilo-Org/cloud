@@ -260,21 +260,26 @@ const isolatedTargetProbeOf = (
   return pending;
 };
 
-/** Releases a remote handle after its last use; cleanup failures never change the outcome. */
-const releaseRemoteObject = async (session: GateSession, objectId: string): Promise<void> => {
-  try {
-    await session.send('Runtime.releaseObject', { objectId });
-  } catch {
-    // A destroyed context or closed tab has nothing left to release.
-  }
+/** Releases a remote handle after its last use without delaying the action; cleanup failures never change the outcome. */
+const releaseRemoteObject = (session: GateSession, objectId: string): void => {
+  void (async () => {
+    try {
+      await session.send('Runtime.releaseObject', { objectId });
+    } catch {
+      // A destroyed context or closed tab has nothing left to release.
+    }
+  })();
 };
 
 /** Releases every main-frame node handle this preflight kept for classification. */
-const releaseMainNodeHandles = async (session: GateSession, memo: PreflightMemo): Promise<void> => {
+const releaseMainNodeHandles = (session: GateSession, memo: PreflightMemo): void => {
   const objectIds = [...memo.mainNodeObjectIds.values()];
 
   memo.mainNodeObjectIds.clear();
-  await Promise.all(objectIds.map(objectId => releaseRemoteObject(session, objectId)));
+
+  for (const objectId of objectIds) {
+    releaseRemoteObject(session, objectId);
+  }
 };
 
 /** The node handle this frame's isolated world resolved for the node when it holds its document. */
@@ -318,7 +323,7 @@ const frameNodeHandle = async (
   }
 
   if (objectId !== undefined) {
-    await releaseRemoteObject(session, objectId);
+    releaseRemoteObject(session, objectId);
   }
 
   return ownedHandle;
@@ -356,7 +361,7 @@ const frameOwningNode = (
 
     if (mainHandle !== undefined) {
       if (memo === undefined) {
-        await releaseRemoteObject(session, mainHandle.objectId);
+        releaseRemoteObject(session, mainHandle.objectId);
       } else {
         memo.mainNodeObjectIds.set(backendNodeId, mainHandle.objectId);
       }
@@ -377,11 +382,11 @@ const frameOwningNode = (
     const owner = probed.find(({ handle }) => handle !== undefined)?.frame;
 
     // Child handles are not reused for classification; release every probe left over.
-    await Promise.all(
-      probed.flatMap(({ handle }) =>
-        handle === undefined ? [] : [releaseRemoteObject(session, handle.objectId)]
-      )
-    );
+    for (const { handle } of probed) {
+      if (handle !== undefined) {
+        releaseRemoteObject(session, handle.objectId);
+      }
+    }
 
     return owner;
   })();
@@ -966,7 +971,7 @@ const runResolvedPreflight = async (
   try {
     return await evaluateResolvedPreflight(input, context);
   } finally {
-    await releaseMainNodeHandles(input.session, context.memo);
+    releaseMainNodeHandles(input.session, context.memo);
   }
 };
 

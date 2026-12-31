@@ -1222,6 +1222,26 @@ test('SIGTERM cancels a one-step task and repeated signals still clean the group
     if (repeat.child.exitCode === null) repeat.child.kill('SIGKILL');
     if (repeatPid !== null) killPid(repeatPid);
   }
+
+  // A single SIGTERM must also clean up ignoring descendants once the grace
+  // period expires, without requiring a second signal from the caller.
+  const escalateDir = makeFixture('signal-escalate', true);
+  const escalateResult = join(escalateDir, 'result.json');
+  const escalate = spawnCli(escalateDir, escalateResult);
+  let escalatePid = null;
+  try {
+    await waitFor(() => existsSync(join(escalateDir, 'ready')), 4000, 'escalate ready');
+    escalatePid = Number(readFileSync(join(escalateDir, 'child.pid'), 'utf8'));
+    const started = Date.now();
+    escalate.child.kill('SIGTERM');
+    const exit = await withTimeout(escalate.exit, 4000, 'escalate exit');
+    assert.equal(exit.code, 143);
+    assert.ok(Date.now() - started < 2000, 'single SIGTERM escalates ignoring child bounded');
+    await waitFor(() => !isLiveProcess(escalatePid), 3000, 'escalate group child killed');
+  } finally {
+    if (escalate.child.exitCode === null) escalate.child.kill('SIGKILL');
+    if (escalatePid !== null) killPid(escalatePid);
+  }
 });
 
 test('kwf-task CLI bounds annotations and output for a failing task', () => {

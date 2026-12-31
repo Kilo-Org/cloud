@@ -364,8 +364,8 @@ class ReactNativeSshTerminalView(context: Context, appContext: AppContext) : Exp
   private companion object {
     const val TRANSCRIPT_ROWS = 10_000
     const val DEFAULT_FONT_SIZE_DP = 13.0
-    const val MIN_FONT_SIZE_DP = 7.0
-    const val MAX_FONT_SIZE_DP = 36.0
+    const val MIN_FONT_SIZE_DP = 9.0
+    const val MAX_FONT_SIZE_DP = 28.0
     const val ZOOM_STEP = 1.15f
   }
 }

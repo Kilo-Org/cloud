@@ -1,7 +1,9 @@
 /* eslint-disable max-lines -- the toggle consent-gating suite shares the createVoiceInputActions harness. */
+import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { act, TestRenderer } from '@/test/renderer';
 
 import {
   type VoiceInputControllerSnapshot,
@@ -9,6 +11,7 @@ import {
 } from './voice-input-controller';
 import { createVoiceInputActions, shouldAbortVoiceInputForOwner } from './use-voice-input-actions';
 import { __resetVoiceInputLanguageTagCacheForTests } from './voice-input-language';
+import { useVoiceRecognitionLanguages } from './use-voice-recognition-languages';
 
 const hapticsMock = vi.hoisted(() => ({
   impactAsync: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
@@ -201,6 +204,25 @@ async function flushPendingTasks(): Promise<void> {
     resolve(undefined);
   });
   await promise;
+}
+
+function VoiceRecognitionLanguagesConsumer() {
+  useVoiceRecognitionLanguages();
+  return null;
+}
+
+async function mountVoiceRecognitionLanguagesConsumer(): Promise<TestRenderer.ReactTestRenderer> {
+  const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+  await act(async () => {
+    ref.current = TestRenderer.create(createElement(VoiceRecognitionLanguagesConsumer));
+    await Promise.resolve();
+  });
+  const renderer = ref.current;
+  if (!renderer) {
+    throw new Error('renderer was not created');
+  }
+  await flushPendingTasks();
+  return renderer;
 }
 
 function idleSnapshot(): VoiceInputControllerSnapshot {
@@ -1031,29 +1053,33 @@ describe('useVoiceInput integration', () => {
           status: 'download_scheduled',
           message: '',
         });
+        const consumer = await mountVoiceRecognitionLanguagesConsumer();
+        try {
+          await actions.toggle();
 
-        await actions.toggle();
+          const buttons = alertMock.alert.mock.calls[0]?.[2] as
+            | { text: string; onPress?: () => void }[]
+            | undefined;
+          const download = buttons?.find(
+            button => button.text === i18n.t('voiceInput.downloadOfflineModel')
+          );
+          download?.onPress?.();
+          await flushPendingTasks();
 
-        const buttons = alertMock.alert.mock.calls[0]?.[2] as
-          | { text: string; onPress?: () => void }[]
-          | undefined;
-        const download = buttons?.find(
-          button => button.text === i18n.t('voiceInput.downloadOfflineModel')
-        );
-        download?.onPress?.();
-        await flushPendingTasks();
-
-        expect(toastMock.success).toHaveBeenCalledWith(
-          i18n.t('voiceInput.offlineModelDownloadScheduled'),
-          undefined
-        );
-        expect(accessibilityMock.announceForAccessibility).toHaveBeenCalledWith(
-          i18n.t('voiceInput.offlineModelDownloadScheduled')
-        );
-        expect(mockController.start).not.toHaveBeenCalled();
-        // Scheduling must not eagerly re-probe and cache the pre-download
-        // installed list for the session.
-        expect(getSupportedLocalesMock).toHaveBeenCalledTimes(1);
+          expect(toastMock.success).toHaveBeenCalledWith(
+            i18n.t('voiceInput.offlineModelDownloadScheduled'),
+            undefined
+          );
+          expect(accessibilityMock.announceForAccessibility).toHaveBeenCalledWith(
+            i18n.t('voiceInput.offlineModelDownloadScheduled')
+          );
+          expect(mockController.start).not.toHaveBeenCalled();
+          // Scheduling must not eagerly re-probe and cache the pre-download
+          // installed list for the session even with a mounted consumer.
+          expect(getSupportedLocalesMock).toHaveBeenCalledTimes(1);
+        } finally {
+          consumer.unmount();
+        }
       });
 
       it('re-queries the installed list after a scheduled download completes', async () => {
@@ -1063,7 +1089,7 @@ describe('useVoiceInput integration', () => {
         voiceNetworkConsentMock.readVoiceNetworkConsent.mockResolvedValue('declined');
         platformMock.OS = 'android';
         localizationMock.getLocales.mockReturnValue([{ languageTag: 'de-DE' }]);
-        getSupportedLocalesMock.mockResolvedValueOnce({
+        getSupportedLocalesMock.mockResolvedValue({
           locales: ['de-DE', 'en-US'],
           installedLocales: ['en-US'],
         });
@@ -1072,29 +1098,33 @@ describe('useVoiceInput integration', () => {
           status: 'download_scheduled',
           message: '',
         });
+        const consumer = await mountVoiceRecognitionLanguagesConsumer();
+        try {
+          await actions.toggle();
 
-        await actions.toggle();
+          const buttons = alertMock.alert.mock.calls[0]?.[2] as
+            | { text: string; onPress?: () => void }[]
+            | undefined;
+          const download = buttons?.find(
+            button => button.text === i18n.t('voiceInput.downloadOfflineModel')
+          );
+          download?.onPress?.();
+          await flushPendingTasks();
 
-        const buttons = alertMock.alert.mock.calls[0]?.[2] as
-          | { text: string; onPress?: () => void }[]
-          | undefined;
-        const download = buttons?.find(
-          button => button.text === i18n.t('voiceInput.downloadOfflineModel')
-        );
-        download?.onPress?.();
-        await flushPendingTasks();
+          getSupportedLocalesMock.mockResolvedValueOnce({
+            locales: ['de-DE', 'en-US'],
+            installedLocales: ['de-DE', 'en-US'],
+          });
+          alertMock.alert.mockClear();
 
-        getSupportedLocalesMock.mockResolvedValueOnce({
-          locales: ['de-DE', 'en-US'],
-          installedLocales: ['de-DE', 'en-US'],
-        });
-        alertMock.alert.mockClear();
+          await actions.toggle();
 
-        await actions.toggle();
-
-        expect(alertMock.alert).not.toHaveBeenCalled();
-        expect(mockController.start).toHaveBeenCalledTimes(1);
-        expect(mockController.start.mock.calls[0]?.[0]?.requiresOnDeviceRecognition).toBe(true);
+          expect(alertMock.alert).not.toHaveBeenCalled();
+          expect(mockController.start).toHaveBeenCalledTimes(1);
+          expect(mockController.start.mock.calls[0]?.[0]?.requiresOnDeviceRecognition).toBe(true);
+        } finally {
+          consumer.unmount();
+        }
       });
 
       it('reaches on-device recognition on the next tap after a completed model download', async () => {

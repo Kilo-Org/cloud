@@ -398,11 +398,11 @@ describe('IdleAuth provider chrome parity', () => {
       expect(classes).toContain('w-full');
       expect(classes).not.toContain('border-neutral-300');
       expect(classes).not.toContain('dark:border-neutral-700');
-      // Provider rows inherit the outline Button's shared `border-input`
-      // control boundary and `bg-card`/`dark:bg-secondary` surface, matching
-      // the email FormField and sibling pending-link outline buttons.
-      expect(classes).toBe('w-full');
-      for (const override of ['border-border', 'bg-secondary-fill', 'dark:bg-secondary-fill']) {
+      // Provider rows keep the outline Button's shared `border-input` control
+      // boundary but override its `bg-card`/`dark:bg-secondary` fill with
+      // `bg-secondary-fill`, distinguishing them from the email FormField.
+      expect(classes).toBe('w-full bg-secondary-fill dark:bg-secondary-fill');
+      for (const override of ['border-border', 'bg-card', 'bg-secondary', 'dark:bg-secondary']) {
         expect(classes.split(/\s+/)).not.toContain(override);
       }
     }
@@ -430,20 +430,20 @@ describe('IdleAuth provider chrome parity', () => {
     const more = findButton(renderer.root, 'More sign-in options');
 
     // The outline Button paints bg-card in light mode and dark:bg-secondary in
-    // dark mode; the provider rows inherit that shared surface and border-input
-    // boundary so every control on the screen speaks one Focus surface grammar.
+    // dark mode; the provider rows keep that border-input boundary but override
+    // the fill with bg-secondary-fill so they remain distinct from the field.
     expect(apple.props.variant).toBe('outline');
     const providerClasses = String(apple.props.className).split(/\s+/);
     expect(providerClasses).not.toContain('border-border');
-    expect(providerClasses).not.toContain('bg-secondary-fill');
-    expect(providerClasses).not.toContain('dark:bg-secondary-fill');
+    expect(providerClasses).toContain('bg-secondary-fill');
+    expect(providerClasses).toContain('dark:bg-secondary-fill');
     for (const fill of ['bg-card', 'bg-secondary', 'bg-muted', 'bg-transparent']) {
       expect(providerClasses).not.toContain(fill);
     }
     const fieldClasses = String(field.props.className).split(/\s+/);
     expect(fieldClasses).toEqual(expect.arrayContaining(['bg-card', 'dark:bg-secondary']));
     expect(String(findButton(renderer.root, 'Continue with email').props.className)).toContain(
-      'bg-muted'
+      'bg-primary-disabled'
     );
     expect(String(more.props.className).split(/\s+/)).toContain('bg-transparent');
     expect(String(more.props.className).split(/\s+/)).not.toContain('bg-secondary');
@@ -924,7 +924,7 @@ describe('IdleAuth email continue emphasis', () => {
     providers.googleConfigured = false;
   });
 
-  it('recedes Continue onto the muted surface until an address is entered', async () => {
+  it('recedes Continue onto the disabled-primary surface until an address is entered', async () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
     const field = renderer.root.findByType('FormField');
 
@@ -937,8 +937,8 @@ describe('IdleAuth email continue emphasis', () => {
     expect(empty.props.variant).toBe('default');
     expect(empty.props.size).toBe('lg');
     expect(empty.props.disabled).toBe(false);
-    expect(empty.props.className).toBe('bg-muted shadow-none');
-    expect(String(labelText(empty).props.className)).toBe('text-muted-foreground');
+    expect(empty.props.className).toBe('bg-primary-disabled shadow-none');
+    expect(String(labelText(empty).props.className)).toBe('text-primary-foreground');
 
     act(() => {
       (field.props.onChangeText as (value: string) => void)('   ');
@@ -946,8 +946,8 @@ describe('IdleAuth email continue emphasis', () => {
     const whitespace = findButton(renderer.root, 'Continue with email');
     expect(whitespace.props.variant).toBe('default');
     expect(whitespace.props.size).toBe('lg');
-    expect(whitespace.props.className).toBe('bg-muted shadow-none');
-    expect(String(labelText(whitespace).props.className)).toBe('text-muted-foreground');
+    expect(whitespace.props.className).toBe('bg-primary-disabled shadow-none');
+    expect(String(labelText(whitespace).props.className)).toBe('text-primary-foreground');
 
     act(() => {
       (field.props.onChangeText as (value: string) => void)('user@example.com');
@@ -964,8 +964,8 @@ describe('IdleAuth email continue emphasis', () => {
     const cleared = findButton(renderer.root, 'Continue with email');
     expect(cleared.props.variant).toBe('default');
     expect(cleared.props.size).toBe('lg');
-    expect(cleared.props.className).toBe('bg-muted shadow-none');
-    expect(String(labelText(cleared).props.className)).toBe('text-muted-foreground');
+    expect(cleared.props.className).toBe('bg-primary-disabled shadow-none');
+    expect(String(labelText(cleared).props.className)).toBe('text-primary-foreground');
 
     act(() => {
       renderer.unmount();
@@ -989,16 +989,16 @@ describe('IdleAuth email continue emphasis', () => {
     });
   });
 
-  it('keeps the empty Continue on the muted surface when another action disables it', async () => {
+  it('keeps the empty Continue on the disabled-primary surface when another action disables it', async () => {
     nativeAuth.busy = 'passkey';
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
 
     const button = findButton(renderer.root, 'Continue with email');
     expect(button.props.variant).toBe('default');
     expect(button.props.disabled).toBe(true);
-    expect(button.props.className).toBe('bg-muted shadow-none');
+    expect(button.props.className).toBe('bg-primary-disabled shadow-none');
     const label = button.find(n => typeof n.type === 'string' && (n.type as string) === 'Text');
-    expect(String(label.props.className)).toBe('text-muted-foreground');
+    expect(String(label.props.className)).toBe('text-primary-foreground');
 
     act(() => {
       renderer.unmount();
@@ -1555,7 +1555,7 @@ describe('IdleAuth sign-in hierarchy', () => {
     if (!centered || !footer) {
       throw new Error('expected centered sign-in group and legal footer groups');
     }
-    expect(centered.props.className).toBe('grow');
+    expect(centered.props.className).toBe('grow justify-center');
     const [group] = directViewChildren(centered);
     if (!group) {
       throw new Error('expected the sign-in group');
@@ -1594,7 +1594,7 @@ describe('IdleAuth sign-in hierarchy', () => {
     // while the active disclosure and legal links stay out of the brand accent.
     const continueButton = findButton(renderer.root, 'Continue with email');
     expect(continueButton.props.variant).toBe('default');
-    expect(continueButton.props.className).toBe('bg-muted shadow-none');
+    expect(continueButton.props.className).toBe('bg-primary-disabled shadow-none');
 
     const moreButton = findButton(renderer.root, 'More sign-in options');
     expect(String(moreButton.props.className)).toContain('bg-transparent');
@@ -1642,7 +1642,7 @@ describe('IdleAuth sign-in hierarchy', () => {
     if (!tallCentered) {
       throw new Error('expected the centered tall sign-in wrapper');
     }
-    expect(tallCentered.props.className).toBe('grow');
+    expect(tallCentered.props.className).toBe('grow justify-center');
     const tallGroup = directViewChildren(tallCentered)[0];
     if (!tallGroup) {
       throw new Error('expected the tall sign-in group');
@@ -1698,7 +1698,7 @@ describe('IdleAuth sign-in hierarchy', () => {
       throw new Error('expected centered sign-in group and legal footer group');
     }
     expect(column.props.className).toBe('grow gap-6');
-    expect(centered.props.className).toBe('grow');
+    expect(centered.props.className).toBe('grow justify-center');
     const [group] = directViewChildren(centered);
     if (!group) {
       throw new Error('expected the sign-in group');
@@ -1765,7 +1765,7 @@ describe('IdleAuth sign-in hierarchy', () => {
     const ruleClasses = divider
       .findAll(n => typeof n.type === 'string' && (n.type as string) === 'View')
       .map(n => String(n.props.className));
-    expect(ruleClasses).toContain('h-px flex-1 bg-border');
+    expect(ruleClasses).toContain('h-px flex-1 bg-muted-soft');
     expect(emailForm.props.className).toBe('gap-3');
 
     const google = findButton(renderer.root, 'Sign in with Google');
@@ -1852,7 +1852,7 @@ describe('IdleAuth sign-in hierarchy', () => {
     expect(tallColumn.props.className).toBe('grow gap-6');
     const tallChildren = directViewChildren(tallColumn);
     expect(tallChildren).toHaveLength(2);
-    expect(tallChildren[0]?.props.className).toBe('grow');
+    expect(tallChildren[0]?.props.className).toBe('grow justify-center');
     expect(tallChildren[1]).toBe(legalCaption(tall.root).parent);
     expect(tallChildren[1]?.props.className).toBe(
       'gap-1 border-t-[0.5px] border-hair-soft pt-3 mt-auto'
@@ -1920,7 +1920,7 @@ describe('IdleAuth sign-in hierarchy', () => {
     if (!centered) {
       throw new Error('expected the centered sign-in wrapper');
     }
-    expect(centered.props.className).toBe('grow');
+    expect(centered.props.className).toBe('grow justify-center');
     const column = centered.parent;
     if (!column) {
       throw new Error('expected the sign-in column');
@@ -1965,7 +1965,7 @@ describe('IdleAuth sign-in hierarchy', () => {
     if (!centered) {
       throw new Error('expected the centered sign-in wrapper');
     }
-    expect(centered.props.className).toBe('grow');
+    expect(centered.props.className).toBe('grow justify-center');
     const column = centered.parent;
     if (!column) {
       throw new Error('expected the sign-in column');

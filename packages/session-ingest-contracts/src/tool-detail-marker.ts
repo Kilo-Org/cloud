@@ -27,7 +27,17 @@ export const toolDetailMarkerSchema = z.object({
   /** Complete UTF-8 size of the shortened values. */
   omittedBytes: z.number().int().nonnegative(),
   /** Small values derived from shortened fields that collapsed tool rows need. */
-  summary: z.object({ paths: z.array(z.string()).optional() }).optional(),
+  summary: z
+    .object({
+      paths: z.array(z.string()).optional(),
+      /**
+       * Present when `paths` came from the canonical display scan, which
+       * already excludes `*** Move to:` destinations. Absent on legacy
+       * summaries that may still include them.
+       */
+      pathsExcludeMoveTo: z.literal(true).optional(),
+    })
+    .optional(),
 });
 export type ToolDetailMarker = z.infer<typeof toolDetailMarkerSchema>;
 

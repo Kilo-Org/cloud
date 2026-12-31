@@ -1,6 +1,7 @@
 const APPLY_PATCH_HEADER_SOURCE = String.raw`^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)\r?$`;
 const APPLY_PATCH_FILE_HEADER_RE = /^\*\*\* (Add|Update|Delete) File: (.+?)\r?$/;
 const APPLY_PATCH_HEADER_RE = new RegExp(APPLY_PATCH_HEADER_SOURCE, 'gm');
+const APPLY_PATCH_END_LINE_RE = /^[\t ]*\*\*\* End Patch[\t ]*\r?$/gm;
 export type ApplyPatchFileHeader = { operation: 'add' | 'update' | 'delete'; path: string };
 export type ReadApplyPatchPathsOptions = {
   limit?: number;
@@ -71,9 +72,13 @@ export function readApplyPatchPaths(
     if (marker === 'begin') inEnvelope = true;
     else if (inEnvelope) {
       if (marker === 'end') return paths;
+      if (paths.length >= limit) {
+        APPLY_PATCH_END_LINE_RE.lastIndex = pos;
+        return APPLY_PATCH_END_LINE_RE.test(patchText) ? paths : [];
+      }
       const headerPath = readApplyPatchFileHeader(line)?.path;
       const path = headerPath ?? (includeMoveTo ? readApplyPatchMoveHeader(line) : null);
-      if (path && paths.length < limit) record(path);
+      if (path) record(path);
     }
   }
 }

@@ -204,7 +204,7 @@ function patchSummary(
   if (!isApplyPatchToolName(tool) || !isRecord(input) || !isRecord(boundedInput)) return undefined;
   const patchText = input.patchText;
   if (typeof patchText !== 'string' || boundedInput.patchText === patchText) return undefined;
-  return { paths: applyPatchPaths(patchText) };
+  return { paths: applyPatchPaths(patchText), pathsExcludeMoveTo: true };
 }
 
 /** Projects one v1 Kilo part. Non-tool and non-completed parts are returned unchanged. */

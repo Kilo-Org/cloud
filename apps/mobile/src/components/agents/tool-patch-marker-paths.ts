@@ -18,8 +18,12 @@ export function markerPatchFilePaths(
   part: ToolPart,
   patchTextOverride?: string
 ): string[] | undefined {
-  const paths = readToolDetailMarker(part)?.summary?.paths;
+  const summary = readToolDetailMarker(part)?.summary;
+  const paths = summary?.paths;
   if (!paths || paths.length === 0) {
+    return paths;
+  }
+  if (summary.pathsExcludeMoveTo) {
     return paths;
   }
   const patchText = patchTextOverride ?? toolInputFields(part).patchText;
@@ -28,7 +32,11 @@ export function markerPatchFilePaths(
   }
   const moveDestinations = new Set<string>();
   const fileHeaders = new Set<string>();
-  for (const line of patchText.split('\n')) {
+  const lines = patchText.split('\n');
+  // The previewed input can be cut mid-line. The final unterminated line may be
+  // a partial header, so it must not count as an explicit file header.
+  const completeLines = patchText.endsWith('\n') ? lines : lines.slice(0, -1);
+  for (const line of completeLines) {
     const destination = readApplyPatchMoveHeader(line);
     if (destination) {
       moveDestinations.add(destination);

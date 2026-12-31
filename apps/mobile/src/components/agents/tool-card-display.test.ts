@@ -301,12 +301,33 @@ describe('getToolDisplay mapping', () => {
     expect(getDisplay(part)).toEqual({ title: 'patch', subtitle: '2 files' });
   });
 
+  it('keeps canonical summary paths when the explicit header is past the preview cutoff', () => {
+    const patchText =
+      '*** Begin Patch\n*** Update File: src/a.ts\n*** Move to: src/b.ts\n@@\n+partial';
+    const part = makeToolPart('apply_patch', completed({ patchText }), {
+      ...previewMarker(['input.patchText']),
+      summary: { paths: ['src/a.ts', 'src/b.ts'], pathsExcludeMoveTo: true },
+    });
+    expect(getDisplay(part)).toEqual({ title: 'patch', subtitle: '2 files' });
+  });
+
   it('does not count a moved file destination from the marker summary as a second file', () => {
     const patchText =
       '*** Begin Patch\n*** Update File: src/a.ts\n*** Move to: src/b.ts\n@@\n+partial';
     const part = makeToolPart('apply_patch', completed({ patchText }), {
       ...previewMarker(['input.patchText']),
       summary: { paths: ['src/a.ts', 'src/b.ts'] },
+    });
+    expect(getDisplay(part)).toEqual({ title: 'patch', subtitle: 'a.ts' });
+  });
+
+  it('ignores a partial trailing file header when filtering legacy move destinations', () => {
+    const patchText =
+      '*** Begin Patch\n*** Update File: src/a.ts\n*** Move to: src/b\n@@\n+partial\n' +
+      '*** Add File: src/b';
+    const part = makeToolPart('apply_patch', completed({ patchText }), {
+      ...previewMarker(['input.patchText']),
+      summary: { paths: ['src/a.ts', 'src/b'] },
     });
     expect(getDisplay(part)).toEqual({ title: 'patch', subtitle: 'a.ts' });
   });

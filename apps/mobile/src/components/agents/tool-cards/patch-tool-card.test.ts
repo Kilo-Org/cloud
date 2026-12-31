@@ -257,6 +257,28 @@ describe('PatchToolCardBody — fallback routing', () => {
     expect(errorInputs).toHaveLength(1);
   });
 
+  it('keeps canonical summary paths when a move destination is also a later explicit header', () => {
+    const part = makePatchPart({
+      patchText: '*** Begin Patch\n*** Update File: src/a.ts\n*** Move to: src/b.ts\n@@\n+partial',
+    });
+    Object.defineProperty(part, 'cloudDetail', {
+      value: {
+        version: 1,
+        revision: 2,
+        omitted: ['input.patchText'],
+        omittedCount: 1,
+        omittedBytes: 4096,
+        summary: { paths: ['src/a.ts', 'src/b.ts'], pathsExcludeMoveTo: true },
+      },
+      enumerable: true,
+    });
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = PatchToolCardBody({ part }) as unknown as React.ReactElement;
+    const texts = findByType(root, 'Text').map(el => (el.props as { children?: unknown }).children);
+    expect(texts).toContain('src/a.ts');
+    expect(texts).toContain('src/b.ts');
+  });
+
   it('lists one row for a moved file named by marker summary paths', () => {
     const part = makePatchPart({
       patchText: '*** Begin Patch\n*** Update File: src/a.ts\n*** Move to: src/b.ts\n@@\n+partial',

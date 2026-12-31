@@ -213,7 +213,10 @@ describe('projectToolPartForDisplay', () => {
       toolPart({ tool: 'apply_patch', toolInput: { patchText }, output: 'Done' }),
       3
     );
-    expect(markerOf(projected)?.summary).toEqual({ paths: ['src/a.ts', 'src/b.ts', 'src/c.ts'] });
+    expect(markerOf(projected)?.summary).toEqual({
+      paths: ['src/a.ts', 'src/b.ts', 'src/c.ts'],
+      pathsExcludeMoveTo: true,
+    });
   });
 
   it('projects patch alias summaries with canonical display paths', () => {
@@ -231,7 +234,10 @@ describe('projectToolPartForDisplay', () => {
       toolPart({ tool: 'patch', toolInput: { patchText }, output: 'Done' }),
       5
     );
-    expect(markerOf(projected)?.summary).toEqual({ paths: ['src/a.ts', 'src/a.ts'] });
+    expect(markerOf(projected)?.summary).toEqual({
+      paths: ['src/a.ts', 'src/a.ts'],
+      pathsExcludeMoveTo: true,
+    });
   });
 
   it('skips overlong apply_patch paths without consuming the summary limit', () => {
@@ -289,6 +295,7 @@ describe('projectToolPartForDisplay', () => {
     );
     expect(markerOf(projected)?.summary).toEqual({
       paths: Array.from({ length: 200 }, (_, i) => `src/f${i}.ts`),
+      pathsExcludeMoveTo: true,
     });
   });
 

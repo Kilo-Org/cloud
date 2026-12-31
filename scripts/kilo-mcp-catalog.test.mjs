@@ -604,10 +604,9 @@ function validate(workflow) {
     'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
   });
 
-  // Triggers: PRs on every branch head (the check is required and must always
-  // report); pushes on main only. The push detection job gates preparation and
-  // the Vectorize upsert; the single PR job gates itself and publishes
-  // `catalog (PR)` directly, with no second hop.
+  // Triggers: pushes on main only, plus a manual dispatch for the compatibility
+  // `catalog (PR)` job. Native KWF CI owns pull-request and merge-queue catalog
+  // checks; the push detection job gates preparation and the Vectorize upsert.
   assert.equal(
     detect.if,
     "github.event_name == 'push' && github.ref == 'refs/heads/main'",
@@ -626,8 +625,8 @@ function validate(workflow) {
   assert.equal(required.outputs.catalog, '${{ needs.catalog-prepare.outputs.catalog }}');
   assert.equal(
     pr.if,
-    "github.event_name == 'pull_request'",
-    `${prJobName}: PR-event only; the job publishes the required context itself`
+    "github.event_name == 'workflow_dispatch'",
+    `${prJobName}: manual-dispatch only; native KWF CI owns catalog/pr on pull requests`
   );
   assert.equal(pr.needs, undefined, `${prJobName}: depth-1 job with no dependency hop`);
   assert.equal(pr.name, 'catalog (PR)', 'the required context is published by the single PR job');
@@ -700,20 +699,26 @@ function validate(workflow) {
     'cancel-in-progress': false,
     queue: 'max',
   });
-  assert.ok(
-    !workflow.on.pull_request?.paths,
-    'pull_request must not filter by path: a skipped required check blocks unrelated PRs'
+  assert.equal(
+    workflow.on.pull_request,
+    undefined,
+    'pull_request runs belong to native KWF CI, not this workflow'
+  );
+  assert.equal(
+    workflow.on.merge_group,
+    undefined,
+    'merge_group runs belong to native KWF CI, not this workflow'
+  );
+  assert.notEqual(
+    workflow.on.workflow_dispatch,
+    undefined,
+    'workflow_dispatch stays available for the manual catalog (PR) job'
   );
   assert.deepEqual(workflow.on.push.branches, ['main'], 'push stays main-only');
   assert.equal(
     workflow.on.push.paths,
     undefined,
     'push must not filter by path: the merge job is required on main and must always report'
-  );
-  assert.notEqual(
-    workflow.on.merge_group,
-    undefined,
-    'merge_group stays a trigger: catalog (PR) must report skipped there instead of staying Expected'
   );
 
   // The push detection job owns the catalog paths; preparation gates every
@@ -1672,7 +1677,13 @@ for (const [name, defect] of [
     },
   ],
   ['push paths filter added', workflow => (workflow.on.push.paths = ['apps/web/src/**'])],
-  ['merge_group trigger removed', workflow => delete workflow.on.merge_group],
+  ['pull_request trigger restored', workflow => (workflow.on.pull_request = {})],
+  ['merge_group trigger restored', workflow => (workflow.on.merge_group = {})],
+  ['workflow_dispatch trigger removed', workflow => delete workflow.on.workflow_dispatch],
+  [
+    'PR job opened to pull_request',
+    workflow => (workflow.jobs[prJobName].if = "github.event_name == 'pull_request'"),
+  ],
   ['change-detection job removed', workflow => delete workflow.jobs[detectJobName]],
   [
     'merge dump step escapes the gate',

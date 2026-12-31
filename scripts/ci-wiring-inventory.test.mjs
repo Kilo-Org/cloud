@@ -152,7 +152,7 @@ function validateWiringJob(ci) {
   delete job['runs-on'];
   assert.deepEqual(job, {
     needs: 'changes',
-    if: "needs.changes.outputs.wiring == 'true'",
+    if: "vars.CI_LEGACY_GHA_SHARDS == 'true' && needs.changes.outputs.wiring == 'true'",
     name: 'ci-wiring (${{ matrix.shard }}/12)',
     strategy: {
       'fail-fast': false,

@@ -103,22 +103,22 @@ function validateMobileDetect(mobile) {
 }
 
 function validate(root, mobile) {
-  for (const workflow of [root, mobile]) {
-    assert.ok('pull_request' in workflow.on, 'pull_request must be enabled');
-    const trigger = workflow.on.pull_request ?? {};
-    assert.equal(trigger.branches, undefined, 'pull_request must admit every base');
-    assert.equal(trigger['branches-ignore'], undefined, 'pull_request must not exclude bases');
-    assert.deepEqual(workflow.on.push.branches, ['main'], 'push must remain main-only');
-    assert.equal(workflow.on.push['branches-ignore'], undefined);
-  }
+  assert.ok('pull_request' in root.on, 'pull_request must be enabled');
+  const trigger = root.on.pull_request ?? {};
+  assert.equal(trigger.branches, undefined, 'pull_request must admit every base');
+  assert.equal(trigger['branches-ignore'], undefined, 'pull_request must not exclude bases');
+  assert.deepEqual(root.on.push.branches, ['main'], 'push must remain main-only');
+  assert.equal(root.on.push['branches-ignore'], undefined);
   assert.equal(root.on.pull_request?.paths, undefined, 'root admission must not filter paths');
   assert.equal(root.on.pull_request?.['paths-ignore'], undefined);
-  assert.equal(
-    mobile.on.pull_request?.paths,
-    undefined,
-    'mobile admission must not filter paths: a required suite check must report on every PR'
+  assert.deepEqual(
+    Object.keys(mobile.on).sort(),
+    ['workflow_call', 'workflow_dispatch'],
+    'native KWF CI owns pull-request, merge-queue and push mobile runs'
   );
-  assert.equal(mobile.on.pull_request?.['paths-ignore'], undefined);
+  assert.equal(mobile.on.pull_request, undefined, 'mobile workflow stays off pull requests');
+  assert.equal(mobile.on.merge_group, undefined, 'mobile workflow stays off the merge queue');
+  assert.equal(mobile.on.push, undefined, 'mobile workflow stays off pushes');
   assert.deepEqual(root.permissions, { contents: 'read' });
   assert.deepEqual(root.jobs.changes.permissions, {
     contents: 'read',
@@ -127,12 +127,6 @@ function validate(root, mobile) {
   });
   assert.deepEqual(mobile.permissions, { contents: 'read' });
   assert.ok('workflow_call' in mobile.on, 'mobile release caller must remain enabled');
-  assert.equal(
-    mobile.on.push.paths,
-    undefined,
-    'push must not filter by path: the required suite checks must report on every main push'
-  );
-  assert.equal(mobile.on.push['paths-ignore'], undefined);
   validateMobileDetect(mobile);
 }
 
@@ -142,29 +136,32 @@ test('both live workflows validate triggers and unconditional check invocations'
 
 for (const base of ['main', 'stack/level-one', 'arbitrary/parent-42']) {
   for (const file of [rootPath, mobilePath, checkPath, 'apps/mobile/src/app/_layout.tsx']) {
-    test(`isolated ${file} admits both workflows on ${base}`, () => {
-      for (const workflow of readWorkflows()) {
-        assert.equal(admits(workflow, 'pull_request', base, [file]), true);
-      }
+    test(`isolated ${file} admits the root workflow on ${base}`, () => {
+      const [root, mobile] = readWorkflows();
+      assert.equal(admits(root, 'pull_request', base, [file]), true);
+      assert.equal(admits(mobile, 'pull_request', base, [file]), false);
     });
   }
 }
 
-test('mobile admits every PR and every main push, stays main-only on push', () => {
+test('root admits every PR and main push, and mobile runs only via workflow_call', () => {
   const [root, mobile] = readWorkflows();
   for (const file of [mobilePath, 'apps/mobile/src/app/_layout.tsx', 'README.md']) {
-    assert.equal(admits(mobile, 'pull_request', 'stack/parent', [file]), true);
-    assert.equal(admits(mobile, 'push', 'main', [file]), true);
-    assert.equal(admits(mobile, 'push', 'stack/parent', [file]), false);
+    assert.equal(admits(root, 'pull_request', 'stack/parent', [file]), true);
+    assert.equal(admits(root, 'push', 'main', [file]), true);
+    assert.equal(admits(root, 'push', 'stack/parent', [file]), false);
+    assert.equal(admits(mobile, 'pull_request', 'stack/parent', [file]), false);
+    assert.equal(admits(mobile, 'push', 'main', [file]), false);
   }
-  assert.equal(admits(root, 'push', 'stack/parent', [rootPath]), false);
+  assert.ok('workflow_call' in mobile.on);
+  assert.notEqual(mobile.on.workflow_dispatch, undefined);
 });
 
-test('mobile catches an isolated root main-only regression on a stacked base', () => {
+test('root catches a main-only regression on a stacked base without a mobile trigger', () => {
   const [root, mobile] = readWorkflows();
   root.on.pull_request = { branches: ['main'] };
   assert.equal(admits(root, 'pull_request', 'stack/parent', [rootPath]), false);
-  assert.equal(admits(mobile, 'pull_request', 'stack/parent', [rootPath]), true);
+  assert.equal(admits(mobile, 'pull_request', 'stack/parent', [rootPath]), false);
   assert.throws(() => validate(root, mobile), /pull_request must admit every base/);
 });
 

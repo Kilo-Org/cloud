@@ -54,6 +54,14 @@ type ChatComposerControlState = {
   voiceDisabled: boolean;
 };
 
+/** Shared toolbar/voice lock projection: send, stream, session-down, or disabled latch it. */
+export function resolveChatComposerToolbarLock(
+  input: ChatComposerToolbarLockInput
+): ChatComposerToolbarLock {
+  const toolbarDisabled = input.disabled || (input.sendDisabled ?? false) || input.isSending;
+  return { toolbarDisabled, voiceDisabled: toolbarDisabled };
+}
+
 /**
  * Pure projection of the Cloud Agent `ChatComposer` control surface. Keeping
  * the rules in one place lets the component stay a thin presenter and makes
@@ -71,13 +79,6 @@ type ChatComposerControlState = {
  * the paperclip the same way, and for the same reason keeps the input editable:
  * a non-editable input loses the keyboard mid-send.
  */
-export function resolveChatComposerToolbarLock(
-  input: ChatComposerToolbarLockInput
-): ChatComposerToolbarLock {
-  const toolbarDisabled = input.disabled || (input.sendDisabled ?? false) || input.isSending;
-  return { toolbarDisabled, voiceDisabled: toolbarDisabled };
-}
-
 export function resolveChatComposerControlState(
   input: ChatComposerControlInput
 ): ChatComposerControlState {

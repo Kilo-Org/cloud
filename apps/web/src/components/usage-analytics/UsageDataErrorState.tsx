@@ -9,8 +9,11 @@ export type UsageDataErrorStateProps = {
 export function UsageDataErrorState({ onRetry }: UsageDataErrorStateProps) {
   return (
     <Card>
-      <CardContent className="flex min-h-64 flex-col items-center justify-center gap-3 p-6 text-center sm:p-10">
-        <AlertCircle className="text-muted-foreground size-5" />
+      <CardContent
+        role="alert"
+        className="flex min-h-64 flex-col items-center justify-center gap-3 p-6 text-center sm:p-10"
+      >
+        <AlertCircle className="text-muted-foreground size-5" aria-hidden="true" />
         <div>
           <h2 className="type-heading">Usage data is unavailable</h2>
           <p className="type-body text-muted-foreground mt-1 max-w-md">

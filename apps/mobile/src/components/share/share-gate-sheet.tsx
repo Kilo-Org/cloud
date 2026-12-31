@@ -152,12 +152,10 @@ export function ShareGateSheet({ shareId }: Readonly<ShareGateSheetProps>) {
     [sessions.storedSessions, sessions.activeSessionIds]
   );
 
-  const attachmentsCapableBySessionId = useMemo(() => {
-    const map = new Map<string, boolean>();
+  const capabilitiesBySessionId = useMemo(() => {
+    const map = new Map<string, (typeof sessions.activeSessions)[number]['capabilities']>();
     for (const session of sessions.activeSessions) {
-      // Optimistic: only an explicit `attachments: false` marks the row
-      // incapable; an unknown capability stays capable.
-      map.set(session.id, session.capabilities?.attachments !== false);
+      map.set(session.id, session.capabilities);
     }
     return map;
   }, [sessions.activeSessions]);
@@ -321,9 +319,9 @@ export function ShareGateSheet({ shareId }: Readonly<ShareGateSheetProps>) {
       const admission: ShareDestinationAdmission = resolveShareDestinationAdmission({
         createdOnPlatform: row.created_on_platform,
         live: row.live,
-        // Optimistic fallback: a live row missing from the map is unknown, not
-        // explicitly incapable.
-        attachmentsCapable: attachmentsCapableBySessionId.get(row.session_id) ?? true,
+        // A live row missing from the map has unknown capabilities, which stay
+        // optimistic inside `resolveShareDestinationAdmission`.
+        capabilities: capabilitiesBySessionId.get(row.session_id),
         hasFiles: resolveShareHasFiles(validation, payload?.files.length ?? 0),
       });
       if (!admission.ok) {
@@ -339,7 +337,7 @@ export function ShareGateSheet({ shareId }: Readonly<ShareGateSheetProps>) {
       const base = getAgentSessionPath(row.session_id, org) as string;
       commit(appendShareParams(base, shareId));
     },
-    [attachmentsCapableBySessionId, commit, isSpawning, payload, shareId, validation]
+    [capabilitiesBySessionId, commit, isSpawning, payload, shareId, validation]
   );
 
   const handleSpawnInstance = useCallback(
@@ -370,8 +368,7 @@ export function ShareGateSheet({ shareId }: Readonly<ShareGateSheetProps>) {
       const admission = resolveShareDestinationAdmission({
         createdOnPlatform: 'cli',
         live: true,
-        // Optimistic: only an explicit `attachments: false` blocks files.
-        attachmentsCapable: instance.capabilities?.attachments !== false,
+        capabilities: instance.capabilities,
         hasFiles: resolveShareHasFiles(validation, payload?.files.length ?? 0),
       });
       if (!admission.ok) {

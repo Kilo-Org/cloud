@@ -11,10 +11,10 @@ export async function refreshWorkspaceTabQueries(
 ) {
   const cache = queryClient.getQueryCache();
   const matched = cache.findAll(filter);
+  const active = matched.filter(query => query.isActive());
   notifyManager.batch(() => {
     for (const query of matched) query.invalidate();
   });
-  const active = matched.filter(query => query.isActive());
   const results = await Promise.allSettled(
     active.map(async query => {
       const pending = query.state.fetchStatus === 'fetching' ? query.promise : undefined;

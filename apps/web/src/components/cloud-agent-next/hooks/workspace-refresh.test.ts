@@ -66,6 +66,81 @@ it('cancels pending work on disposal and reports failures', async () => {
   expect(refresh).toHaveBeenCalledTimes(1);
 });
 
+it('captures active queries before synchronous invalidation notifications run', async () => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const queryKey = ['workspaceChats', 'snapshot'];
+  const activeKey = [...queryKey, 'active'];
+  const deactivatedKey = [...queryKey, 'deactivated'];
+  const deactivatedPending = Promise.withResolvers<{ value: string }>();
+  const activePending = Promise.withResolvers<{ value: string }>();
+  const deactivatedFn = jest
+    .fn<Promise<{ value: string }>, []>()
+    .mockImplementationOnce(() => deactivatedPending.promise);
+  const activeFn = jest.fn(() => activePending.promise);
+  queryClient.setQueryData(activeKey, { value: 'stale' });
+  const deactivatedObserver = new QueryObserver(queryClient, {
+    queryKey: deactivatedKey,
+    queryFn: deactivatedFn,
+  });
+  const unsubscribeDeactivated = deactivatedObserver.subscribe(() => undefined);
+  const activeObserver = new QueryObserver(queryClient, {
+    queryKey: activeKey,
+    queryFn: activeFn,
+  });
+  const unsubscribeActive = activeObserver.subscribe(() => undefined);
+  const originalScheduler = (callback: () => void) => setTimeout(callback, 0);
+  notifyManager.setScheduler(callback => callback());
+  const unsubscribeCache = queryClient.getQueryCache().subscribe(event => {
+    if (
+      event.type === 'updated' &&
+      event.action.type === 'invalidate' &&
+      event.query.queryKey === activeKey
+    ) {
+      unsubscribeDeactivated();
+      deactivatedObserver.destroy();
+    }
+  });
+  try {
+    for (let attempt = 0; attempt < 20 && deactivatedFn.mock.calls.length === 0; attempt++) {
+      await Promise.resolve();
+    }
+    expect(deactivatedFn).toHaveBeenCalledTimes(1);
+
+    const flush = async () => {
+      for (let tick = 0; tick < 50; tick++) await Promise.resolve();
+    };
+
+    let settled = false;
+    const refresh = refreshWorkspaceTabQueries(queryClient, { queryKey }).then(() => {
+      settled = true;
+    });
+    for (let attempt = 0; attempt < 20 && activeFn.mock.calls.length === 0; attempt++) {
+      await Promise.resolve();
+    }
+    expect(activeFn).toHaveBeenCalledTimes(1);
+    activePending.resolve({ value: 'fresh' });
+    await flush();
+    expect(queryClient.getQueryData(activeKey)).toEqual({ value: 'fresh' });
+    expect(settled).toBe(false);
+
+    deactivatedPending.resolve({ value: 'fresh' });
+    await refresh;
+    expect(settled).toBe(true);
+    expect(deactivatedFn).toHaveBeenCalledTimes(1);
+    expect(activeFn).toHaveBeenCalledTimes(1);
+  } finally {
+    unsubscribeCache();
+    notifyManager.setScheduler(originalScheduler);
+    unsubscribeActive();
+    activeObserver.destroy();
+    unsubscribeDeactivated();
+    deactivatedObserver.destroy();
+    queryClient.clear();
+  }
+});
+
 it('invalidates all matched queries inside a single notification batch', async () => {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },

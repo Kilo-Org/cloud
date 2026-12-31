@@ -11,6 +11,7 @@ import {
   openAuthorizationAndWaitForReturn,
   reportLateLaunchFailure,
 } from '@/lib/pr-review/connect-gate-platform';
+import { forceFreshRepositoryProvider } from '@/lib/repository-provider-queries';
 import { useTRPC } from '@/lib/trpc';
 import { shouldToastRepositoryRefreshFailure } from './use-github-repos-refresh-helpers';
 
@@ -51,36 +52,13 @@ export function useGitHubReposRefresh({
       }
       setIsRefreshingRepos(true);
       try {
-        const fresh = await queryClient.query({
-          ...(organizationId
-            ? trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions({
-                organizationId,
-                forceRefresh: true,
-              })
-            : trpc.cloudAgentNext.listGitHubRepositories.queryOptions({
-                forceRefresh: true,
-              })),
-          staleTime: 0,
+        await forceFreshRepositoryProvider({
+          queryClient,
+          trpc,
+          provider: 'github',
+          organizationId,
+          epoch,
         });
-        if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
-          return;
-        }
-        queryClient.setQueryData(
-          organizationId
-            ? trpc.organizations.cloudAgentNext.listGitHubRepositories.queryKey({
-                organizationId,
-                forceRefresh: false,
-              })
-            : trpc.cloudAgentNext.listGitHubRepositories.queryKey({
-                forceRefresh: false,
-              }),
-          fresh
-        );
-      } catch (error: unknown) {
-        if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
-          return;
-        }
-        throw error;
       } finally {
         setIsRefreshingRepos(false);
       }

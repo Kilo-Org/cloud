@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { isPersonal } from '@/lib/code-reviewer-config';
 import { orgAuditLogQueryKey } from '@/lib/hooks/use-org-billing-queries';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
+import { repositoryProviderQueryKey } from '@/lib/repository-provider-queries';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
 // Bitbucket is org-only, so unlike the GitHub/GitLab status hooks there is no
@@ -23,14 +24,8 @@ export function bitbucketInvalidationKeys(
 ) {
   return [
     trpc.organizations.reviewAgent.getBitbucketReadiness.queryKey({ organizationId }),
-    trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryKey({
-      organizationId,
-      forceRefresh: false,
-    }),
-    trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryKey({
-      organizationId,
-      forceRefresh: true,
-    }),
+    repositoryProviderQueryKey(trpc, 'bitbucket', { organizationId, forceRefresh: false }),
+    repositoryProviderQueryKey(trpc, 'bitbucket', { organizationId, forceRefresh: true }),
     trpc.organizations.bitbucket.getStatus.queryKey({ organizationId }),
     ...(includeSetupStatus
       ? [trpc.platformIntegrations.listSetupStatus.queryKey({ organizationId })]

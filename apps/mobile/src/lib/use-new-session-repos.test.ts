@@ -10,6 +10,8 @@ import {
   type NewSessionRepository,
   setSelectedBranchOverride,
 } from '@/components/agents/new-session-repository-state';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   PROVIDER_QUERY_SETTLE_BOUND_MS,
   useNewSessionRepos,
@@ -267,6 +269,8 @@ function mockFetchQuery(resultForBitbucket: unknown, gitlabAndGithub: unknown) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setSignOutActive(false);
+  bumpAuthEpoch();
   mocks.query.mockImplementation(async (_opts: unknown) => ({ repositories: [] }));
   mocks.queryCalls.length = 0;
   mocks.branchQueryResult = {};
@@ -337,6 +341,59 @@ describe('useNewSessionRepos force-fresh Bitbucket cache write', () => {
     expect(mocks.setQueryData).toHaveBeenCalledWith(['bitbucket', false], available);
     expect(mocks.toastError).not.toHaveBeenCalled();
     expect(mocks.announceForAccessibility).not.toHaveBeenCalled();
+  });
+});
+
+describe('useNewSessionRepos force-fresh auth fencing', () => {
+  function deferred<T>() {
+    let settle: (value: T) => void = () => undefined;
+    const promise = new Promise<T>(resolve => {
+      settle = resolve;
+    });
+    return { promise, resolve: settle };
+  }
+
+  it('skips GitLab and Bitbucket writes when the account switches mid-refresh', async () => {
+    const pending = deferred<unknown>();
+    mocks.query.mockImplementation(async () => pending.promise);
+    const resultRef = mountRepos('org-1');
+
+    await act(async () => {
+      const refresh = requireResult(resultRef).refreshReposForceFresh();
+      bumpAuthEpoch();
+      pending.resolve({ repositories: [], integrationInstalled: true, status: 'available' });
+      await refresh;
+    });
+
+    expect(mocks.setQueryData).not.toHaveBeenCalledWith(['gitlab', false], expect.anything());
+    expect(mocks.setQueryData).not.toHaveBeenCalledWith(['bitbucket', false], expect.anything());
+  });
+
+  it('skips GitLab and Bitbucket writes when sign-out starts mid-refresh', async () => {
+    const pending = deferred<unknown>();
+    mocks.query.mockImplementation(async () => pending.promise);
+    const resultRef = mountRepos('org-1');
+
+    await act(async () => {
+      const refresh = requireResult(resultRef).refreshReposForceFresh();
+      setSignOutActive(true);
+      pending.resolve({ repositories: [], integrationInstalled: true, status: 'available' });
+      await refresh;
+    });
+
+    expect(mocks.setQueryData).not.toHaveBeenCalledWith(['gitlab', false], expect.anything());
+    expect(mocks.setQueryData).not.toHaveBeenCalledWith(['bitbucket', false], expect.anything());
+  });
+
+  it('does not issue GitLab or Bitbucket requests while sign-out is active', async () => {
+    setSignOutActive(true);
+    const resultRef = mountRepos('org-1');
+
+    await act(async () => {
+      await requireResult(resultRef).refreshReposForceFresh();
+    });
+
+    expect(mocks.query).not.toHaveBeenCalled();
   });
 });
 

@@ -32,6 +32,12 @@ import {
 } from '@/lib/pr-review/connect-gate-platform';
 import { toRepositoryLookupKey } from '@/lib/repo-key';
 import { classifyProviderErrorCode } from '@/lib/code-reviewer-status';
+import {
+  bitbucketRepositoryQueryOptions,
+  forceFreshRepositoryProvider,
+  githubRepositoryQueryOptions,
+  gitlabRepositoryQueryOptions,
+} from '@/lib/repository-provider-queries';
 import { useGitHubReposRefresh } from '@/lib/use-github-repos-refresh';
 import { shouldToastRepositoryRefreshFailure } from '@/lib/use-github-repos-refresh-helpers';
 import { trpcClient, useTRPC } from '@/lib/trpc';
@@ -123,51 +129,23 @@ export function useNewSessionRepos({
   const queryClient = useQueryClient();
   const pushOnce = useSinglePushRoute();
 
+  const providerRequest = {
+    forceRefresh: false,
+    staleTime: NEW_SESSION_REPOS_STALE_TIME_MS,
+  };
   const githubQuery = useQuery({
-    ...(organizationId
-      ? trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions(
-          {
-            organizationId,
-            forceRefresh: false,
-          },
-          { staleTime: NEW_SESSION_REPOS_STALE_TIME_MS }
-        )
-      : trpc.cloudAgentNext.listGitHubRepositories.queryOptions(
-          {
-            forceRefresh: false,
-          },
-          { staleTime: NEW_SESSION_REPOS_STALE_TIME_MS }
-        )),
+    ...githubRepositoryQueryOptions(trpc, organizationId, providerRequest),
     enabled,
   });
 
   const gitlabQuery = useQuery({
-    ...(organizationId
-      ? trpc.organizations.cloudAgentNext.listGitLabRepositories.queryOptions(
-          {
-            organizationId,
-            forceRefresh: false,
-          },
-          { staleTime: NEW_SESSION_REPOS_STALE_TIME_MS }
-        )
-      : trpc.cloudAgentNext.listGitLabRepositories.queryOptions(
-          {
-            forceRefresh: false,
-          },
-          { staleTime: NEW_SESSION_REPOS_STALE_TIME_MS }
-        )),
+    ...gitlabRepositoryQueryOptions(trpc, organizationId, providerRequest),
     enabled,
   });
 
   // Bitbucket is organization-only: the query is disabled without an org.
   const bitbucketQuery = useQuery({
-    ...trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryOptions(
-      {
-        organizationId: organizationId ?? '',
-        forceRefresh: false,
-      },
-      { staleTime: NEW_SESSION_REPOS_STALE_TIME_MS }
-    ),
+    ...bitbucketRepositoryQueryOptions(trpc, organizationId, providerRequest),
     enabled: Boolean(organizationId) && enabled,
   });
 
@@ -312,55 +290,33 @@ export function useNewSessionRepos({
   const [isRefreshingProviders, setIsRefreshingProviders] = useState(false);
 
   const forceFreshGitLab = useCallback(async () => {
-    const fresh = await queryClient.query({
-      ...(organizationId
-        ? trpc.organizations.cloudAgentNext.listGitLabRepositories.queryOptions({
-            organizationId,
-            forceRefresh: true,
-          })
-        : trpc.cloudAgentNext.listGitLabRepositories.queryOptions({
-            forceRefresh: true,
-          })),
-      staleTime: 0,
+    await forceFreshRepositoryProvider({
+      queryClient,
+      trpc,
+      provider: 'gitlab',
+      organizationId,
     });
-    queryClient.setQueryData(
-      organizationId
-        ? trpc.organizations.cloudAgentNext.listGitLabRepositories.queryKey({
-            organizationId,
-            forceRefresh: false,
-          })
-        : trpc.cloudAgentNext.listGitLabRepositories.queryKey({
-            forceRefresh: false,
-          }),
-      fresh
-    );
   }, [organizationId, trpc, queryClient]);
 
   const forceFreshBitbucket = useCallback(async () => {
     if (!organizationId) {
       return;
     }
-    const fresh = await queryClient.query({
-      ...trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryOptions({
-        organizationId,
-        forceRefresh: true,
-      }),
-      staleTime: 0,
+    await forceFreshRepositoryProvider({
+      queryClient,
+      trpc,
+      provider: 'bitbucket',
+      organizationId,
+      // A non-`available` force-fresh result is a refresh failure, not a
+      // cacheable snapshot: writing it over an existing `available` cache would
+      // clear good rows on a transient Bitbucket outage. Throw so
+      // `refreshReposForceFresh` toasts `couldNotRefreshRepositories`.
+      validate: fresh => {
+        if (!('status' in fresh) || fresh.status !== 'available') {
+          throw new Error('Bitbucket repositories are not available');
+        }
+      },
     });
-    // A non-`available` force-fresh result is a refresh failure, not a
-    // cacheable snapshot: writing it over an existing `available` cache would
-    // clear good rows on a transient Bitbucket outage. Throw so
-    // `refreshReposForceFresh` toasts `couldNotRefreshRepositories`.
-    if (fresh.status !== 'available') {
-      throw new Error('Bitbucket repositories are not available');
-    }
-    queryClient.setQueryData(
-      trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryKey({
-        organizationId,
-        forceRefresh: false,
-      }),
-      fresh
-    );
   }, [organizationId, trpc, queryClient]);
 
   const refreshReposForceFresh = useCallback(async () => {

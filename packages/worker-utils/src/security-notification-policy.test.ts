@@ -97,6 +97,40 @@ describe('security notification policy', () => {
         minimumSeverity: SecuritySeverity.LOW,
       })
     ).toBe(false);
+
+    expect(
+      isOpenFindingEligibleForNewFindingNotification({
+        wasInserted: true,
+        effectiveStatus: 'open',
+        isAgentEnabled: false,
+        newFindingNotificationsEnabled: true,
+        severity: SecuritySeverity.CRITICAL,
+        minimumSeverity: SecuritySeverity.LOW,
+      })
+    ).toBe(false);
+
+    expect(
+      isOpenFindingEligibleForNewFindingNotification({
+        wasInserted: true,
+        effectiveStatus: 'open',
+        isAgentEnabled: true,
+        newFindingNotificationsEnabled: true,
+        isSuperseded: true,
+        severity: SecuritySeverity.CRITICAL,
+        minimumSeverity: SecuritySeverity.LOW,
+      })
+    ).toBe(false);
+
+    expect(
+      isOpenFindingEligibleForNewFindingNotification({
+        wasInserted: true,
+        effectiveStatus: 'open',
+        isAgentEnabled: true,
+        newFindingNotificationsEnabled: true,
+        severity: SecuritySeverity.LOW,
+        minimumSeverity: SecuritySeverity.HIGH,
+      })
+    ).toBe(false);
   });
 
   it('classifies breach before warning when first evaluation is after SLA deadline', () => {
@@ -168,6 +202,72 @@ describe('security notification policy', () => {
         warningDays: 3,
         now: '2026-06-10T12:00:00.000Z',
       })
+    ).toBeNull();
+
+    expect(
+      getEligibleSlaNotificationKind({
+        status: 'open',
+        isAgentEnabled: false,
+        slaEnabled: true,
+        slaNotificationsEnabled: true,
+        severity: SecuritySeverity.CRITICAL,
+        minimumSeverity: SecuritySeverity.HIGH,
+        slaDueAt: '2026-06-11T12:00:00.000Z',
+        warningDays: 3,
+        now: '2026-06-10T12:00:00.000Z',
+      })
+    ).toBeNull();
+
+    expect(
+      getEligibleSlaNotificationKind({
+        status: 'open',
+        isAgentEnabled: true,
+        slaEnabled: true,
+        slaNotificationsEnabled: true,
+        isSuperseded: true,
+        severity: SecuritySeverity.CRITICAL,
+        minimumSeverity: SecuritySeverity.HIGH,
+        slaDueAt: '2026-06-11T12:00:00.000Z',
+        warningDays: 3,
+        now: '2026-06-10T12:00:00.000Z',
+      })
+    ).toBeNull();
+
+    expect(
+      getEligibleSlaNotificationKind({
+        status: 'open',
+        isAgentEnabled: true,
+        slaEnabled: true,
+        slaNotificationsEnabled: true,
+        severity: SecuritySeverity.LOW,
+        minimumSeverity: SecuritySeverity.HIGH,
+        slaDueAt: '2026-06-11T12:00:00.000Z',
+        warningDays: 3,
+        now: '2026-06-10T12:00:00.000Z',
+      })
+    ).toBeNull();
+  });
+
+  it('classifies eligible open finding SLA notifications by deadline', () => {
+    const params = {
+      status: 'open',
+      isAgentEnabled: true,
+      slaEnabled: true,
+      slaNotificationsEnabled: true,
+      severity: SecuritySeverity.CRITICAL,
+      minimumSeverity: SecuritySeverity.HIGH,
+      slaDueAt: '2026-06-11T12:00:00.000Z',
+      warningDays: 3,
+    };
+
+    expect(getEligibleSlaNotificationKind({ ...params, now: '2026-06-09T12:00:00.000Z' })).toBe(
+      'sla_warning'
+    );
+    expect(getEligibleSlaNotificationKind({ ...params, now: '2026-06-11T12:00:00.000Z' })).toBe(
+      'sla_breach'
+    );
+    expect(
+      getEligibleSlaNotificationKind({ ...params, now: '2026-06-07T12:00:00.000Z' })
     ).toBeNull();
   });
 
@@ -330,5 +430,49 @@ describe('security notification policy', () => {
         configState: enabled,
       })
     ).toEqual({ outcome: 'eligible' });
+    expect(
+      classifySecurityNotificationEligibility({
+        ...base,
+        configState: parseSecurityNotificationConfigState({
+          configIsEnabled: true,
+          configConfig: { new_finding_notifications_enabled: false },
+        }),
+      })
+    ).toEqual({ outcome: 'cancelled', reason: 'finding_ineligible' });
+    expect(
+      classifySecurityNotificationEligibility({
+        ...base,
+        configState: enabled,
+        severity: 'low',
+      })
+    ).toEqual({ outcome: 'cancelled', reason: 'finding_ineligible' });
+    expect(
+      classifySecurityNotificationEligibility({
+        ...base,
+        configState: parseSecurityNotificationConfigState({
+          configIsEnabled: true,
+          configConfig: {
+            sla_enabled: true,
+            sla_notifications_enabled: true,
+          },
+        }),
+        kind: 'sla_warning',
+        slaDueAt: '2026-06-11T12:00:00.000Z',
+      })
+    ).toEqual({ outcome: 'eligible' });
+    expect(
+      classifySecurityNotificationEligibility({
+        ...base,
+        configState: parseSecurityNotificationConfigState({
+          configIsEnabled: true,
+          configConfig: {
+            sla_enabled: true,
+            sla_notifications_enabled: true,
+          },
+        }),
+        kind: 'sla_breach',
+        slaDueAt: '2026-06-11T12:00:00.000Z',
+      })
+    ).toEqual({ outcome: 'cancelled', reason: 'finding_ineligible' });
   });
 });

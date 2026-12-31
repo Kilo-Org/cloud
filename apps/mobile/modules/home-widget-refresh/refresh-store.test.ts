@@ -24,6 +24,8 @@ const CONTRACT = JSON.parse(
   readFileSync(new URL('../../plugins/home-widget-contract.json', import.meta.url), 'utf8')
 ) as {
   widgetName: string;
+  refreshTaskKey: string;
+  keychainAccessGroupInfoPlistKey: string;
   press: {
     keys: { action: string; approval: string; at: string };
     actions: { approve: string; newAgent: string };
@@ -69,6 +71,19 @@ const ANDROID_MODULE_SOURCE = readFileSync(
     'android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetRefreshModule.kt',
     import.meta.url
   ),
+  'utf8'
+);
+const ANDROID_BUILD_GRADLE_SOURCE = readFileSync(
+  new URL('android/build.gradle', import.meta.url),
+  'utf8'
+);
+const APP_ENTRY_SOURCE = readFileSync(new URL('../../index.js', import.meta.url), 'utf8');
+const WIDGET_ACTIONS_SOURCE = readFileSync(
+  new URL('../../src/glanceable-ios/widget-actions.ts', import.meta.url),
+  'utf8'
+);
+const PLUGIN_SOURCE = readFileSync(
+  new URL('../../plugins/withHomeWidgetRefresh.js', import.meta.url),
   'utf8'
 );
 
@@ -126,6 +141,8 @@ const refreshSnapshotBody = swiftBlock(
 it('pins the shared widget press-marker wire contract', () => {
   expect(CONTRACT).toEqual({
     widgetName: 'ActiveAgentsWidget',
+    refreshTaskKey: 'HomeWidgetRefresh',
+    keychainAccessGroupInfoPlistKey: 'HomeWidgetKeychainAccessGroup',
     press: {
       keys: {
         action: 'pendingAction',
@@ -157,6 +174,26 @@ it('rebuilds native timelines from the shared redraw timeline and sends the devi
   expect(refreshSnapshotBody).toContain('payload["redrawTimeline"] as? [[String: Any]]');
   expect(refreshSnapshotBody).toContain('payload["presentationTimeline"] as? [[String: Any]]');
   expect(refreshSnapshotBody).toContain('if redraw == nil');
+});
+
+it('derives refresh identifiers from the shared widget contract', () => {
+  expect(STORE_SOURCE).toContain('HomeWidgetContract.keychainAccessGroupInfoPlistKey');
+  expect(STORE_SOURCE).not.toContain('"HomeWidgetKeychainAccessGroup"');
+  expect(PLUGIN_SOURCE).toContain('HOME_WIDGET_CONTRACT.keychainAccessGroupInfoPlistKey');
+  expect(PLUGIN_SOURCE).not.toContain('HomeWidgetKeychainAccessGroup');
+
+  expect(ANDROID_BUILD_GRADLE_SOURCE).toContain('plugins/home-widget-contract.json');
+  expect(ANDROID_BUILD_GRADLE_SOURCE).toContain('refreshTaskKey');
+  expect(ANDROID_BUILD_GRADLE_SOURCE).toContain('HOME_WIDGET_REFRESH_TASK_KEY');
+  expect(ANDROID_WORKER_SOURCE).toContain('BuildConfig.HOME_WIDGET_REFRESH_TASK_KEY');
+  expect(ANDROID_WORKER_SOURCE).not.toContain('"HomeWidgetRefresh"');
+  expect(APP_ENTRY_SOURCE).toContain('HOME_WIDGET_CONTRACT.refreshTaskKey');
+  expect(APP_ENTRY_SOURCE).not.toContain("'HomeWidgetRefresh'");
+});
+
+it('dispatches the new-agent press through the shared action constant', () => {
+  expect(WIDGET_ACTIONS_SOURCE).toContain('PRESS_ACTIONS.newAgent');
+  expect(WIDGET_ACTIONS_SOURCE).not.toContain("action === 'new-agent'");
 });
 
 it('speaks stale status in the native label without changing the visual status line', () => {
@@ -671,7 +708,7 @@ it('validates and converts the widget payload off the Android UI thread', () => 
     'private fun startTask(tasks: HeadlessJsTaskContext, events: HeadlessJsTaskEventListener, payload: WritableMap)'
   );
   expect(startTaskBody).toContain(
-    'HeadlessJsTaskConfig("HomeWidgetRefresh", payload, 45_000, true)'
+    'HeadlessJsTaskConfig(BuildConfig.HOME_WIDGET_REFRESH_TASK_KEY, payload, 45_000, true)'
   );
   expect(startTaskBody).not.toContain('HomeWidgetStore.current');
   expect(startTaskBody).not.toContain('writableMap');

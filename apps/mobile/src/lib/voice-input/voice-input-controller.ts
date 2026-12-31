@@ -27,6 +27,7 @@ import {
   type PendingVoiceInputStart,
   waitForTerminalOutcome,
 } from './voice-input-controller-helpers';
+import { VOICE_INPUT_TERMINAL_TIMEOUT_MS } from './voice-input-timeouts';
 
 export type VoiceInputNativeEvent = {
   start: null;
@@ -91,17 +92,8 @@ export type VoiceInputStartOptions = {
   requiresOnDeviceRecognition: boolean;
 };
 
-/**
- * Bound on how long `stop`, `abort` and the next `start` wait for a session
- * without progress. A healthy session settles in well under a second, and the
- * gateway engine drains one queued segment per request, so the wait measures
- * silence rather than elapsed time: every finished segment pushes the deadline
- * out, and a bridge that stops answering releases the caller after this much
- * no progress. Two transcription request timeouts
- * (`TRANSCRIPTION_REQUEST_TIMEOUT_MS`) is the longest a healthy request can
- * take without reporting anything.
- */
-const VOICE_INPUT_TERMINAL_TIMEOUT_MS = 60_000;
+// Bound on how long stop/abort/start wait for progress, measured from the last
+// advance; twice TRANSCRIPTION_REQUEST_TIMEOUT_MS.
 
 export function createVoiceInputController(
   enginesOrNative: Record<VoiceInputEngineName, VoiceInputNative> | VoiceInputNative,

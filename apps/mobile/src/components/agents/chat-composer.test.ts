@@ -305,6 +305,8 @@ vi.mock('@/components/agents/use-text-height', () => ({
 }));
 
 vi.mock('@/components/agents/chat-composer-input-state', () => ({
+  isChatComposerControlLocked: (disabled: boolean, sendDisabled = false, isSending = false) =>
+    disabled || sendDisabled || isSending,
   // The real gate (hasText → canSend) is covered by chat-composer-input-state
   // tests; this suite isolates the restore → send path. `canSend` follows the
   // live draft (textRef, the first useRef slot) so an empty draft stays

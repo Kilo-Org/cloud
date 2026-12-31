@@ -1,4 +1,5 @@
 import {
+  SECRET_CRUD_CONFIRM_RETURN_PARAMS,
   SecretCrudChallengeLookupResultSchema,
   mintBrokerProof,
   validateBrokerProofOptions,
@@ -175,9 +176,9 @@ function webReturnUrl(
   // Fragment, never query: the browser strips it from every request, so the single-use
   // code reaches no server, proxy or platform log on the way back.
   const fragment = new URLSearchParams({
-    confirm_code: code,
-    request_id: confirmed.requestId,
-    decision:
+    [SECRET_CRUD_CONFIRM_RETURN_PARAMS.confirmCode]: code,
+    [SECRET_CRUD_CONFIRM_RETURN_PARAMS.requestId]: confirmed.requestId,
+    [SECRET_CRUD_CONFIRM_RETURN_PARAMS.decision]:
       confirmed.action === SECRET_CRUD_APPROVAL_ACTIONS[0]
         ? SECRET_CRUD_DECISIONS[0]
         : SECRET_CRUD_DECISIONS[1],

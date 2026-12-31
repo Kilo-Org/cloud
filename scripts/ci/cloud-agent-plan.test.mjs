@@ -1119,7 +1119,10 @@ test('full expansion is unchanged', () => {
     readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8')
   );
   const job = workflow.jobs['cloud-agent-next'];
-  assert.equal(job.if, "needs.changes.outputs.cloud_agent_next_rows != '[]'");
+  assert.equal(
+    job.if,
+    "(vars.CI_LEGACY_GHA_SHARDS == 'true' || needs.changes.outputs.force_full == 'true') && needs.changes.outputs.cloud_agent_next_rows != '[]'"
+  );
   assert.equal(
     job.strategy.matrix.part,
     '${{ fromJSON(needs.changes.outputs.cloud_agent_next_rows) }}'
@@ -1967,7 +1970,7 @@ test('laned rows run sequentially when lanes are inactive', async t => {
         `${testCase.row} parts ${testCase.shards[i]} and ${testCase.shards[i + 1]} overlapped`
       );
     }
-    for (const [partIndex, shard] of testCase.shards.entries()) {
+    for (const [partIndex, _shard] of testCase.shards.entries()) {
       assert.equal(logs[partIndex].suffix, '', `${testCase.row} must not set a lane cache suffix`);
     }
     assert.deepEqual(
@@ -2106,17 +2109,16 @@ test('partial lane completion keeps one result row per logical part on cancellat
     ].join('\n')
   );
   chmodSync(join(bin, 'pnpm'), 0o755);
-  let stubPid;
-  let child;
+  const handles = { stubPid: undefined, child: undefined };
   t.after(() => {
-    if (child && child.exitCode === null && child.signalCode === null) {
+    if (handles.child && handles.child.exitCode === null && handles.child.signalCode === null) {
       try {
-        child.kill('SIGKILL');
+        handles.child.kill('SIGKILL');
       } catch {
         /* already gone */
       }
     }
-    let pid = stubPid;
+    let pid = handles.stubPid;
     if (!Number.isInteger(pid) || pid <= 0) {
       try {
         pid = Number(readFileSync(join(dir, 'pid-2'), 'utf8').trim());
@@ -2152,26 +2154,26 @@ test('partial lane completion keeps one result row per logical part on cancellat
   };
   delete env.CLOUD_AGENT_ROW_DISPLAY;
   delete env.CLOUD_AGENT_VITE_CACHE_SUFFIX;
-  child = spawn('bash', [script], {
+  handles.child = spawn('bash', [script], {
     cwd: repoRoot,
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let stderr = '';
-  child.stderr.setEncoding('utf8');
-  child.stderr.on('data', chunk => {
+  handles.child.stderr.setEncoding('utf8');
+  handles.child.stderr.on('data', chunk => {
     stderr += chunk;
   });
-  child.stdout.resume();
-  const exited = new Promise(resolve => child.on('close', resolve));
+  handles.child.stdout.resume();
+  const exited = new Promise(resolve => handles.child.on('close', resolve));
   await new Promise((resolve, reject) => {
-    let watcher;
+    const watcher = { handle: undefined };
     let done = false;
     const finish = (error, value) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      watcher?.close();
+      watcher.handle?.close();
       if (error) reject(error);
       else resolve(value);
     };
@@ -2193,14 +2195,14 @@ test('partial lane completion keeps one result row per logical part on cancellat
       () => finish(new Error('lane 0 never recorded its passed result')),
       15000
     );
-    watcher = watch(dir, check);
+    watcher.handle = watch(dir, check);
     exited.then(code =>
       finish(new Error(`runner exited ${code} before lane 0 recorded its result`))
     );
     check();
   });
-  stubPid = await waitForStubPid(dir, 2);
-  child.kill('SIGTERM');
+  handles.stubPid = await waitForStubPid(dir, 2);
+  handles.child.kill('SIGTERM');
   let timer;
   const code = await Promise.race([
     exited,
@@ -2211,13 +2213,17 @@ test('partial lane completion keeps one result row per logical part on cancellat
   clearTimeout(timer);
   if (code !== 143) {
     try {
-      child.kill('SIGKILL');
+      handles.child.kill('SIGKILL');
     } catch {
       /* already gone */
     }
   }
   assert.equal(code, 143, stderr);
-  assert.throws(() => process.kill(stubPid, 0), /ESRCH/, `lane 2 stub ${stubPid} is gone`);
+  assert.throws(
+    () => process.kill(handles.stubPid, 0),
+    /ESRCH/,
+    `lane 2 stub ${handles.stubPid} is gone`
+  );
   const summaryLines = readFileSync(summary, 'utf8').trimEnd().split('\n');
   assert.equal(
     summaryLines.filter(line => line === '| Physical job | Logical part | Result |').length,

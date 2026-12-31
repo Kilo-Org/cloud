@@ -78,6 +78,7 @@ import {
   getProfilesPath,
   getPrReviewEntryPath,
 } from '@/lib/profile-agent-navigation';
+import { CONNECTED_SERVICES_HREF } from '@/lib/profile-navigation';
 import { getSecurityAgentPath } from '@/lib/security-agent';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import {
@@ -816,7 +817,7 @@ export function ProfileScreen({ settingsTarget: routeTarget }: SettingsTargetPro
                     subtitle={t('integrations.entrySubtitle')}
                     hue="pine"
                     onPress={() => {
-                      router.push('/(app)/(tabs)/(3_profile)/integrations' as Href);
+                      router.push(CONNECTED_SERVICES_HREF as Href);
                     }}
                   />
                 </SettingsTarget>

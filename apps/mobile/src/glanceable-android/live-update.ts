@@ -26,11 +26,14 @@ import { parseTimestamp } from '@/lib/utils';
  * One card: the system-template content plus its actions. A single record keeps
  * both native entry points within Expo's eight-argument `Function` limit.
  * `approveLabel` and `newAgentLabel` are null when the card omits that action.
+ * `needsInput` carries the canonical notification kind so native does not infer
+ * it from the channel id alone.
  */
 export type LiveUpdateCard = {
   title: string;
   text: string;
   textIsError: boolean;
+  needsInput: boolean;
   subText: string | null;
   compactText: string | null;
   openLabel: string;

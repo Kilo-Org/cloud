@@ -1,45 +1,24 @@
 import { z } from 'zod';
 
-import { SSH_AUTH_METHODS } from '@/lib/persist/schema';
+import { SSH_AUTH_METHODS, sshHosts } from '@/lib/persist/schema';
 
 import {
-  booleanColumn,
   booleanValue,
   portSchema,
   readRow,
   readRows,
   requireAccountId,
   type SshDatabase,
+  sshRowSchema,
+  sshSelectColumns,
   updateRow,
 } from './database';
 import { newId } from './id';
 import { hasControlChars } from './shell-quote';
 
-const COLUMNS = `
-  id, label, hostname, port, username, auth_method as authMethod, password,
-  key_id as keyId, jump_host_id as jumpHostId, tmux_attach as tmuxAttach,
-  tmux_session_name as tmuxSessionName, sort_order as sortOrder,
-  created_at as createdAt, updated_at as updatedAt,
-  last_connected_at as lastConnectedAt
-`;
+const COLUMNS = sshSelectColumns(sshHosts);
 
-const hostRowSchema = z.object({
-  id: z.string(),
-  label: z.string(),
-  hostname: z.string(),
-  port: z.number().int(),
-  username: z.string(),
-  authMethod: z.enum(SSH_AUTH_METHODS),
-  password: z.string().nullable(),
-  keyId: z.string().nullable(),
-  jumpHostId: z.string().nullable(),
-  tmuxAttach: booleanColumn,
-  tmuxSessionName: z.string().nullable(),
-  sortOrder: z.number().int(),
-  createdAt: z.number(),
-  updatedAt: z.number(),
-  lastConnectedAt: z.number().nullable(),
-});
+const hostRowSchema = sshRowSchema(sshHosts);
 
 export type SshHost = z.infer<typeof hostRowSchema>;
 

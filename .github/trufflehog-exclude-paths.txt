@@ -225,3 +225,10 @@ apps/web/src/scripts/enkrypt-guardrail-e2e\.ts
 # catalog files.
 ^apps/mobile/src/i18n/locales/de\.json$
 ^apps/mobile/src/i18n/locales/da\.json$
+
+# Isolated-environment origin fixtures. isolated.test.ts asserts that embedded
+# userinfo is rejected. An earlier commit on the branch used a literal
+# synthetic credential URI and a later commit constructs it at runtime, but the
+# earlier commit stays in PR history. Exclude the fixture path so historical
+# commits do not fail the scan.
+^dev/local/isolated/isolated\.test\.ts$

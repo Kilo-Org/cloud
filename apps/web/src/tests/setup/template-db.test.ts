@@ -1,14 +1,18 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { Client, type QueryConfig } from 'pg';
 import type { TemplateAdminClient } from './template-db';
 import {
   cloneWorkerDatabase,
   ensureTemplateDatabase,
   isLoopbackPostgresUrl,
+  migrateLocalDatabase,
   templateDbNameFor,
   tuneEphemeralCiPostgres,
 } from './template-db';
+
+jest.mock('drizzle-orm/node-postgres/migrator', () => ({ migrate: jest.fn() }));
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- CJS helper shared with timing-sequencer.cjs
 const { isDbTestFile, usesOwnPostgres } = require('./db-test-detection.cjs') as {
@@ -32,6 +36,37 @@ describe('templateDbNameFor', () => {
   it('appends the template suffix to the target database name', () => {
     expect(templateDbNameFor('postgres')).toBe('postgres-template');
     expect(templateDbNameFor('kilo-test')).toBe('kilo-test-template');
+  });
+});
+
+describe('migrateLocalDatabase', () => {
+  it('creates current partitions beyond the migration snapshots', async () => {
+    const client = new Client();
+    const statements: string[] = [];
+    client.query = jest.fn().mockImplementation(async (query: string | QueryConfig) => {
+      statements.push(typeof query === 'string' ? query : query.text);
+      return { rows: [] };
+    });
+    jest.useFakeTimers({ now: new Date('2027-01-15T12:00:00Z') });
+    try {
+      await migrateLocalDatabase(client);
+    } finally {
+      jest.useRealTimers();
+    }
+
+    const sql = statements.join('\n');
+    for (const name of [
+      'exa_usage_log_2027_01',
+      'compute_usage_charge_2027_01',
+      'enkrypt_usage_v2_2027_01',
+      'manual_request_labels_2027_01',
+      'manual_request_label_attempts_2027_01',
+      'usage_hourly_2027_01',
+      'usage_daily_2027_01',
+      'webhook_events_v2_2027_01_15',
+    ]) {
+      expect(sql).toContain(`"${name}" PARTITION OF`);
+    }
   });
 });
 

@@ -46,10 +46,14 @@ import { announceForA11y } from '@/lib/a11y/announce';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 import {
+  buildPrChecksQueryOptions,
+  buildPrFilesQueryOptions,
+  buildPrOverviewQueryOptions,
+} from '@/lib/pr-review/provider-pr-queries';
+import {
   type GitHubPrRef,
   type ProviderPrPlatform,
   type ProviderPrScope,
-  providerPrTriple,
 } from '@/lib/pr-review/provider-pr-ref';
 import {
   providerFingerprintInput,
@@ -134,33 +138,18 @@ type AutoMergeOutcome =
 type Trpc = ReturnType<typeof useTRPC>;
 
 function prOverviewKey(trpc: Trpc, scope: ProviderPrScope) {
-  if (scope.ref.platform === 'github') {
-    return trpc.githubPrReview.getPullRequest.queryKey(providerPrTriple(scope.ref));
-  }
-  return trpc.providerReview.getPullRequest.queryKey(providerWriteIdentity(scope));
+  return buildPrOverviewQueryOptions(trpc, scope).queryKey;
 }
 
 function buildPrMutationKeys(trpc: Trpc, scope: ProviderPrScope, expectedHeadSha: string) {
-  const overview = prOverviewKey(trpc, scope);
-  if (scope.ref.platform === 'github') {
-    const triple = providerPrTriple(scope.ref);
-    return {
-      overview,
-      checks: trpc.githubPrReview.listChecks.queryKey({
-        owner: triple.owner,
-        repo: triple.repo,
-        ref: expectedHeadSha,
-      }),
-      files: trpc.githubPrReview.listFiles.infiniteQueryKey(triple),
-      retireStaleChecks: true as const,
-    };
-  }
-  const identity = providerWriteIdentity(scope);
   return {
-    overview,
-    checks: trpc.providerReview.listChecks.queryKey(identity),
-    files: trpc.providerReview.listFiles.infiniteQueryKey(identity),
-    retireStaleChecks: false as const,
+    overview: prOverviewKey(trpc, scope),
+    checks: buildPrChecksQueryOptions(trpc, scope, {
+      headSha: expectedHeadSha,
+      enabled: true,
+    }).queryKey,
+    files: buildPrFilesQueryOptions(trpc, scope, true).queryKey,
+    retireStaleChecks: scope.ref.platform === 'github',
   };
 }
 

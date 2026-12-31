@@ -220,8 +220,11 @@ export function useMetadataLeaveGuard({
           // and the replay effect dispatches the removal after that render and
           // then takes the disarm back once the queue that carries it has
           // drained: a screen that survives the replay (its retire was refused)
-          // re-arms from the form's live dirty state.
-          setManualDirty(false);
+          // re-arms from the form's live dirty state. The manual flag stays set
+          // through the replay for the same reason: forms that report dirtiness
+          // only from `handleDirtyChange` have no live predicate to
+          // re-read, so clearing it here would leave edits they still hold
+          // unguarded after a refused replay.
           // The person confirmed Discard, so the draft they no longer want goes
           // with the screen. Cancel keeps it.
           onDiscardRef.current?.();

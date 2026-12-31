@@ -260,7 +260,6 @@ describe('account storage on sign-out', () => {
       kiloAgentDrafts: { 'conversation-1': 'half typed' },
       kiloAgentMemories: [{ id: 'mem-legacy' }],
       'kiloAgentWorkflowItem::wf-1': { id: 'wf-1' },
-      'kiloRemoteMcpToolsItem::server-1': [],
       kiloAgentWorkflows: [{ id: 'wf-legacy' }],
       kiloAgentWorkflowsIndex: { revision: 'legacy' },
       kiloAgentWorkflowsIndexRevision: 'legacy',
@@ -269,6 +268,7 @@ describe('account storage on sign-out', () => {
       kiloPendingWorkflowSave: { name: 'legacy draft' },
       kiloRemoteMcpServers: { servers: [] },
       kiloRemoteMcpTools: { tools: { 'server-1': [] } },
+      'kiloRemoteMcpToolsItem::server-1': [],
       kiloWebMcpSettings: { allowWebMcpInSafeMode: true },
       kiloWorkflowSettings: { autoApproveWorkflowRuns: true },
     });
@@ -282,7 +282,6 @@ describe('account storage on sign-out', () => {
       'kiloAgentDrafts:user-1': { 'conversation-1': 'half typed' },
       'kiloAgentMemories:user-1': [{ id: 'mem-legacy' }],
       'kiloAgentWorkflowItem:user-1::wf-1': { id: 'wf-1' },
-      'kiloRemoteMcpToolsItem:user-1::server-1': [],
       'kiloAgentWorkflows:user-1': [{ id: 'wf-legacy' }],
       'kiloAgentWorkflowsIndex:user-1': { revision: 'legacy' },
       'kiloAgentWorkflowsIndexRevision:user-1': 'legacy',
@@ -291,6 +290,7 @@ describe('account storage on sign-out', () => {
       'kiloPendingWorkflowSave:user-1': { name: 'legacy draft' },
       'kiloRemoteMcpServers:user-1': { servers: [] },
       'kiloRemoteMcpTools:user-1': { tools: { 'server-1': [] } },
+      'kiloRemoteMcpToolsItem:user-1::server-1': [],
       'kiloWebMcpSettings:user-1': { allowWebMcpInSafeMode: true },
       'kiloWorkflowSettings:user-1': { autoApproveWorkflowRuns: true },
     });
@@ -326,9 +326,9 @@ describe('legacy store quarantine', () => {
       kiloAgentConversations: { conversations: [{ title: 'old' }] },
       kiloAgentDrafts: { draft: true },
       'kiloAgentWorkflowItem::wf-1': { id: 'wf-1' },
-      'kiloRemoteMcpToolsItem::server-2': [],
       kiloLocalAgentSettings: { enabled: true },
       kiloRemoteMcpTools: { tools: { 'server-1': [] } },
+      'kiloRemoteMcpToolsItem::server-2': [],
     });
 
     await quarantineAccountStorage(storage, 'user-1');

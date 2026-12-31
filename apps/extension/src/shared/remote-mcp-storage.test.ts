@@ -486,6 +486,53 @@ describe('remote MCP storage', () => {
     expect(storage.values.get(savedServerToolsKey)).toBeNull();
   });
 
+  it('keeps removal applied and bumps the mutation version when tools cleanup fails', async () => {
+    const values = new Map<string, unknown>([
+      [REMOTE_MCP_STORAGE_KEY, { servers: [savedServerRecord] }],
+      [savedServerToolsKey, savedServer.cachedTools],
+    ]);
+    const storage: RemoteMcpStorageArea = {
+      getItem: key => values.get(key),
+      removeItem: key => {
+        if (key === savedServerToolsKey) {
+          throw new Error('cleanup failed');
+        }
+        values.delete(key);
+      },
+      setItem: (key, value) => {
+        values.set(key, value);
+      },
+    };
+    const before = remoteMcpStoreMutationVersion();
+
+    const outcome = await updateRemoteMcpStore(storage, () => ({
+      result: undefined,
+      store: { servers: [] },
+    }));
+
+    expect(outcome).toStrictEqual({ result: undefined, status: 'applied' });
+    expect(remoteMcpStoreMutationVersion()).toBe(before + 1);
+    expect(values.get(REMOTE_MCP_STORAGE_KEY)).toStrictEqual({ servers: [] });
+  });
+
+  it('cleans up tools for valid-looking server records dropped during load', async () => {
+    const malformedServerId = 'malformed-server';
+    const malformedToolsKey = remoteMcpToolsItemStoreKey(null, malformedServerId);
+    const storage = createStorage({
+      servers: [savedServerRecord, { id: malformedServerId, url: 'http://remote.example/mcp' }],
+    });
+    storage.values.set(malformedToolsKey, savedServer.cachedTools);
+
+    await updateRemoteMcpStore(storage, store => ({
+      result: undefined,
+      store: { servers: store.servers.map(server => ({ ...server, displayName: 'Renamed' })) },
+    }));
+
+    expect(storage.values.get(malformedToolsKey)).toBeNull();
+    const loaded = await loadRemoteMcpStore(storage);
+    expect(loaded.servers.map(server => server.id)).toStrictEqual([savedServer.id]);
+  });
+
   it('restores cached tools when the server write fails after the tools write', async () => {
     const itemKey = savedServerToolsKey;
     const values = new Map<string, unknown>([
@@ -515,6 +562,24 @@ describe('remote MCP storage', () => {
     ).rejects.toThrow('server write failed');
     expect(values.get(itemKey)).toStrictEqual(savedServer.cachedTools);
     await expect(loadRemoteMcpStore(storage)).resolves.toStrictEqual({ servers: [savedServer] });
+  });
+
+  it('drops stale legacy tools when switching a server with a per-server key to OAuth', async () => {
+    const staleTool = { inputSchema: { type: 'object' }, name: 'stale-tool' };
+    const storage = createStorage({
+      servers: [{ ...savedServerRecord, auth: { type: 'none' } }],
+    });
+    storage.values.set(savedServerToolsKey, savedServer.cachedTools);
+    storage.values.set(REMOTE_MCP_TOOLS_STORAGE_KEY, {
+      tools: { [savedServer.id]: [staleTool] },
+    });
+
+    await updateRemoteMcpOAuthState(storage, savedServer.id, {
+      tokens: { access_token: 'oauth-token', token_type: 'Bearer' },
+    });
+
+    const loaded = await loadRemoteMcpStore(storage);
+    expect(loaded.servers[0]?.cachedTools).toStrictEqual([]);
   });
 
   it('restores cached tools when switching auth to OAuth fails to save the server', async () => {
@@ -617,7 +682,7 @@ describe('remote MCP storage', () => {
   it('switches one non-OAuth server to OAuth using only its per-server tools key', async () => {
     const serverTwo = {
       ...savedServer,
-      auth: { type: 'bearer', token: 'token-2' } as const,
+      auth: { token: 'token-2', type: 'bearer' } as const,
       cachedTools: [{ description: 'Second', inputSchema: { type: 'object' }, name: 'second' }],
       id: 'server-2',
       slug: 'remote-2',

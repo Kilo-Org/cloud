@@ -1,7 +1,6 @@
 /* eslint-disable import/no-nodejs-modules -- the build script test runs bash in an isolated temp root */
 import { execFileSync } from 'node:child_process';
 import {
-  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -36,7 +35,6 @@ function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunRes
   const root = mkdtempSync(join(tmpdir(), 'build-android-'));
   directories.push(root);
   const home = join(root, 'home');
-  const binDir = join(home, '.cargo', 'bin');
   const scriptsDir = join(root, 'module', 'scripts');
   const rustDir = join(root, 'module', 'rust');
   const ndkDir = join(root, 'ndk');
@@ -57,8 +55,8 @@ function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunRes
   );
   const legacyStalePath = join(legacyKotlinOutDir, 'Legacy.kt');
   const logPath = join(root, 'commands.log');
+  const bashEnvPath = join(root, 'bash-env.sh');
   for (const directory of [
-    binDir,
     scriptsDir,
     rustDir,
     join(rustDir, 'uniffi-bindgen'),
@@ -81,26 +79,25 @@ function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunRes
   writeFileSync(join(rustDir, 'uniffi-bindgen', 'Cargo.toml'), '');
   writeFileSync(join(rustDir, 'uniffi-bindgen.toml'), '');
 
-  const record = (name: string): string =>
-    `#!/usr/bin/env bash\nprintf '%s %s\\n' '${name}' "$*" >> "${logPath}"\nexit 0\n`;
-  writeFileSync(join(binDir, 'rustup'), record('rustup'));
+  // The temp tree can live on a noexec filesystem, so the stubbed tools are
+  // shell functions sourced by BASH_ENV rather than executable files.
+  const logPathBash = JSON.stringify(logPath);
   writeFileSync(
-    join(binDir, 'cargo'),
-    `#!/usr/bin/env bash\nprintf '%s %s\\n' 'cargo' "$*" >> "${logPath}"\nmkdir -p "${jniDir}" "${kotlinOutDir}"\nexit 0\n`
+    bashEnvPath,
+    [
+      `rustup() { printf '%s %s\\n' 'rustup' "$*" >> ${logPathBash}; }`,
+      `cargo() { printf '%s %s\\n' 'cargo' "$*" >> ${logPathBash}; mkdir -p ${JSON.stringify(jniDir)} ${JSON.stringify(kotlinOutDir)}; }`,
+      cargoNdkInstalled ? 'cargo-ndk() { :; }' : '',
+    ].join('\n')
   );
-  chmodSync(join(binDir, 'rustup'), 0o755);
-  chmodSync(join(binDir, 'cargo'), 0o755);
-  if (cargoNdkInstalled) {
-    writeFileSync(join(binDir, 'cargo-ndk'), '#!/usr/bin/env bash\nexit 0\n');
-    chmodSync(join(binDir, 'cargo-ndk'), 0o755);
-  }
 
   execFileSync('bash', [join(scriptsDir, 'build-android.sh'), 'arm64-v8a'], {
     env: {
       ...process.env,
       HOME: home,
       ANDROID_NDK_HOME: ndkDir,
-      PATH: `${binDir}:/usr/bin:/bin`,
+      PATH: '/usr/bin:/bin',
+      BASH_ENV: bashEnvPath,
     },
     stdio: 'pipe',
   });

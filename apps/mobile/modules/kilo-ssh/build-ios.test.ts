@@ -1,14 +1,6 @@
 /* eslint-disable import/no-nodejs-modules -- the build script test runs bash in an isolated temp root */
 import { execFileSync } from 'node:child_process';
-import {
-  chmodSync,
-  copyFileSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,12 +28,11 @@ function runBuild(options?: { deviceTarget?: string; simTargets?: string[] }): {
   const root = mkdtempSync(join(tmpdir(), 'build-ios-'));
   directories.push(root);
   const home = join(root, 'home');
-  const binDir = join(home, '.cargo', 'bin');
   const scriptsDir = join(root, 'module', 'scripts');
   const rustDir = join(root, 'module', 'rust');
   const logPath = join(root, 'commands.log');
   const bashEnvPath = join(root, 'bash-env.sh');
-  for (const directory of [binDir, scriptsDir, rustDir, join(rustDir, 'uniffi-bindgen')]) {
+  for (const directory of [scriptsDir, rustDir, join(rustDir, 'uniffi-bindgen')]) {
     mkdirSync(directory, { recursive: true });
   }
   const script = readFileSync(join(moduleDir, 'scripts', 'build-ios.sh'), 'utf8')
@@ -54,23 +45,28 @@ function runBuild(options?: { deviceTarget?: string; simTargets?: string[] }): {
   writeFileSync(join(rustDir, 'uniffi-bindgen', 'Cargo.toml'), '');
   writeFileSync(join(rustDir, 'uniffi-bindgen.toml'), '');
 
+  // The temp tree can live on a noexec filesystem, so the stubbed tools are
+  // shell functions sourced by BASH_ENV rather than executable files.
+  const logPathBash = JSON.stringify(logPath);
   const record = (name: string): string =>
-    `#!/usr/bin/env bash\nprintf '%s %s\\n' '${name}' "$*" >> "${logPath}"\nexit 0\n`;
-  writeFileSync(bashEnvPath, 'uname() { echo Darwin; }\n');
-  writeFileSync(join(binDir, 'rustup'), record('rustup'));
-  writeFileSync(join(binDir, 'cargo'), record('cargo'));
-  writeFileSync(join(binDir, 'lipo'), record('lipo'));
-  writeFileSync(join(binDir, 'xcodebuild'), record('xcodebuild'));
-  for (const name of ['rustup', 'cargo', 'lipo', 'xcodebuild']) {
-    chmodSync(join(binDir, name), 0o755);
-  }
+    `${name}() { printf '%s %s\\n' '${name}' "$*" >> ${logPathBash}; }`;
+  writeFileSync(
+    bashEnvPath,
+    [
+      'uname() { echo Darwin; }',
+      record('rustup'),
+      record('cargo'),
+      record('lipo'),
+      record('xcodebuild'),
+    ].join('\n')
+  );
 
   try {
     execFileSync('bash', [join(scriptsDir, 'build-ios.sh')], {
       env: {
         ...process.env,
         HOME: home,
-        PATH: `${binDir}:/usr/bin:/bin`,
+        PATH: '/usr/bin:/bin',
         BASH_ENV: bashEnvPath,
       },
       stdio: 'pipe',

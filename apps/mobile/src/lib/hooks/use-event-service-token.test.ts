@@ -59,6 +59,18 @@ describe('event-service authentication', () => {
     );
   });
 
+  it('accepts an https: Event Service URL for the registered origin', async () => {
+    mocks.eventServiceUrl.value = 'https://events.kiloapps.io/api/events';
+    const getToken = useEventServiceTokenGetter();
+
+    await expect(getToken()).resolves.toBe('event-token');
+    expect(mocks.mobileAccessToken).toHaveBeenCalledWith(
+      'event-service:events.subscribe',
+      'https://events.kiloapps.io',
+      7
+    );
+  });
+
   it('refuses a mismatched host without requesting a token', async () => {
     mocks.eventServiceUrl.value = 'wss://events.example.com';
     const getToken = useEventServiceTokenGetter();

@@ -20,6 +20,7 @@ import { buildNativePlan } from './kwf-plan.mjs';
 import {
   MAX_ANNOTATIONS,
   MAX_RESULT_BYTES,
+  computeTtscPluginKey,
   executeTask,
   parseFailureAnnotations,
   resolveTaskCommand,
@@ -2092,8 +2093,8 @@ test('executeTask restores and atomically publishes the keyed ttsc plugin cache'
   );
   assert.equal(publishResult.status, 'success');
   assert.ok(publishResult.outputTail.includes('built plugin'));
-  const { pluginKey } = await import('../ttsc-plugin-key.mjs');
-  const key = pluginKey(publisher);
+  const key = computeTtscPluginKey(publisher);
+  assert.match(key, /^[0-9a-f]{64}$/);
   const entryDir = join(cacheDir, key);
   assert.equal(existsSync(join(entryDir, '.ready')), true);
   assert.equal(
@@ -2146,4 +2147,36 @@ test('executeTask restores and atomically publishes the keyed ttsc plugin cache'
     executeTask(installTask({ kind: 'format-check' }), { cwd: broken, stream: false })
   );
   assert.equal(brokenResult.status, 'success');
+});
+
+test('computeTtscPluginKey works without js-yaml in the workspace', () => {
+  const workDir = join(rootDir, 'ttsc-key-no-yaml');
+  mkdirSync(workDir, { recursive: true });
+  writePluginCacheFixtureFiles(workDir);
+  assert.equal(existsSync(join(workDir, 'node_modules', 'js-yaml', 'package.json')), false);
+  const key = computeTtscPluginKey(workDir);
+  assert.match(key, /^[0-9a-f]{64}$/);
+  assert.equal(computeTtscPluginKey(workDir), key, 'the fallback key is deterministic');
+  const lockfile = readFileSync(join(workDir, 'pnpm-lock.yaml'), 'utf8');
+  writeFileSync(join(workDir, 'pnpm-lock.yaml'), `${lockfile}# dependency change\n`);
+  assert.notEqual(computeTtscPluginKey(workDir), key, 'the key covers pnpm-lock.yaml');
+});
+
+test('executeTask never publishes ttsc plugins from a failing task', async () => {
+  const cacheDir = join(rootDir, 'ttsc-cache-failure');
+  mkdirSync(cacheDir, { recursive: true });
+  const failBody = [
+    "const { mkdirSync, writeFileSync } = require('node:fs');",
+    "mkdirSync('node_modules/.cache/ttsc/plugins', { recursive: true });",
+    "writeFileSync('node_modules/.cache/ttsc/plugins/partial.bin', 'partial\\n');",
+    'process.exit(1);',
+    '',
+  ].join('\n');
+  const workDir = makePluginCacheWorkDir('ttsc-failing', failBody);
+  const result = await withPluginCacheEnv(cacheDir, () =>
+    executeTask(installTask({ kind: 'format-check' }), { cwd: workDir, stream: false })
+  );
+  assert.equal(result.status, 'failure');
+  assert.equal(existsSync(join(workDir, 'node_modules/.cache/ttsc/plugins/partial.bin')), true);
+  assert.deepEqual(readdirSync(cacheDir), [], 'no cache entry or staging directory is published');
 });

@@ -2,16 +2,18 @@
 // Fixed sandbox task dispatcher for NativePlan tasks. The plan may only name
 // an allowlisted task kind and validated scalar fields; every command is built
 // here as an explicit argv array and spawned with shell: false.
-import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   accessSync,
+  chmodSync,
   constants,
-  cpSync,
-  existsSync,
+  copyFileSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -88,6 +90,12 @@ const DEFAULT_SEED_STORE_DIR = '/run/kwf-seed/store';
 const TTSC_PLUGIN_CACHE_ENV = 'KWF_TTSC_PLUGIN_CACHE_DIR';
 const TTSC_PLUGIN_KEY_RE = /^[0-9a-f]{64}$/;
 const TTSC_CACHE_RACE_CODES = new Set(['EEXIST', 'ENOTEMPTY', 'ENOTDIR']);
+const TTSC_KEY_FILES = Object.freeze([
+  'pnpm-lock.yaml',
+  'scripts/ttsc-plugin-key.mjs',
+  'scripts/build-key-inputs.mjs',
+  '.github/actions/ttsc-plugin-cache/action.yml',
+]);
 const ROOT_PROJECT = 'kilocode-monorepo';
 const WEB_INSTALL_FILTERS = Object.freeze(['web...', ROOT_PROJECT]);
 const MOBILE_INSTALL_FILTERS = Object.freeze(['kilo-app...', ROOT_PROJECT]);
@@ -142,11 +150,22 @@ function seedStatus(options = {}) {
   }
 }
 
+function safeLstat(path) {
+  try {
+    return lstatSync(path);
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
 function ttscPluginCacheDir() {
   const configured = process.env[TTSC_PLUGIN_CACHE_ENV];
   if (typeof configured !== 'string' || configured === '' || !isAbsolute(configured)) return null;
   try {
-    return statSync(configured).isDirectory() ? configured : null;
+    const stats = lstatSync(configured);
+    if (stats.isSymbolicLink() || !stats.isDirectory()) return null;
+    return realpathSync(configured);
   } catch {
     return null;
   }
@@ -156,41 +175,156 @@ function ttscCacheWarning(message) {
   process.stderr.write(`kwf-task: ttsc plugin cache: ${message}\n`);
 }
 
-async function pluginCacheKeyFor(workDir) {
-  const { pluginKey } = await import('../ttsc-plugin-key.mjs');
-  const key = pluginKey(workDir);
+export function computeTtscPluginKey(workDir) {
+  const script = resolve(workDir, 'scripts', 'ttsc-plugin-key.mjs');
+  const jsYaml = resolve(workDir, 'node_modules', 'js-yaml', 'package.json');
+  const scriptStats = safeLstat(script);
+  if (
+    safeLstat(jsYaml) !== null &&
+    scriptStats !== null &&
+    scriptStats.isFile() &&
+    !scriptStats.isSymbolicLink()
+  ) {
+    try {
+      const stdout = execFileSync(process.execPath, [script], {
+        cwd: workDir,
+        encoding: 'utf8',
+        maxBuffer: 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 30000,
+      });
+      const match = /key=([0-9a-f]{64})/.exec(stdout);
+      if (match) return match[1];
+    } catch {
+      // Fall through to the lockfile-wide key below.
+    }
+  }
+  const hash = createHash('sha256');
+  hash.update('ttsc-plugin-key\0');
+  hash.update(`${process.platform}\0${process.arch}\0${process.version}\0`);
+  for (const relativePath of TTSC_KEY_FILES) {
+    const filePath = resolve(workDir, relativePath);
+    const stats = safeLstat(filePath);
+    if (stats === null || stats.isSymbolicLink() || !stats.isFile()) {
+      throw new Error(`${relativePath} must be a regular file in ${workDir}`);
+    }
+    hash.update(relativePath).update('\0').update(readFileSync(filePath)).update('\0');
+  }
+  return hash.digest('hex');
+}
+
+function pluginCacheKeyFor(workDir) {
+  const key = computeTtscPluginKey(workDir);
   if (typeof key !== 'string' || !TTSC_PLUGIN_KEY_RE.test(key)) {
     throw new Error('plugin key must be a 64-character hex digest');
   }
   return key;
 }
 
+function ensureSafeDirectory(root, parts) {
+  let current = root;
+  for (const part of parts) {
+    current = resolve(current, part);
+    const stats = safeLstat(current);
+    if (stats === null) {
+      mkdirSync(current);
+      continue;
+    }
+    if (stats.isSymbolicLink() || !stats.isDirectory()) {
+      throw new Error(`refusing symlink or non-directory at ${current}`);
+    }
+  }
+  return current;
+}
+
+function resolveSafeExisting(root, parts) {
+  let current = root;
+  for (const part of parts) {
+    current = resolve(current, part);
+    const stats = safeLstat(current);
+    if (stats === null) return null;
+    if (stats.isSymbolicLink()) {
+      throw new Error(`refusing symlink at ${current}`);
+    }
+  }
+  return current;
+}
+
+function copyTreeSafely(source, destination) {
+  const sourceStats = lstatSync(source);
+  if (sourceStats.isSymbolicLink() || !sourceStats.isDirectory()) {
+    throw new Error(`refusing to copy non-directory ${source}`);
+  }
+  const destinationStats = safeLstat(destination);
+  if (destinationStats === null) {
+    mkdirSync(destination);
+  } else if (destinationStats.isSymbolicLink() || !destinationStats.isDirectory()) {
+    throw new Error(`refusing to copy into symlink or non-directory ${destination}`);
+  }
+  for (const entry of readdirSync(source)) {
+    const sourcePath = resolve(source, entry);
+    const destinationPath = resolve(destination, entry);
+    const stats = lstatSync(sourcePath);
+    if (stats.isSymbolicLink()) {
+      throw new Error(`refusing symlink ${entry}`);
+    }
+    if (stats.isDirectory()) {
+      copyTreeSafely(sourcePath, destinationPath);
+      continue;
+    }
+    if (!stats.isFile()) {
+      throw new Error(`refusing unsupported entry ${entry}`);
+    }
+    const existing = safeLstat(destinationPath);
+    if (existing !== null && (existing.isSymbolicLink() || !existing.isFile())) {
+      throw new Error(`refusing to overwrite non-file ${destinationPath}`);
+    }
+    copyFileSync(sourcePath, destinationPath);
+    chmodSync(destinationPath, stats.mode & 0o777);
+  }
+}
+
+function ttscEntryReady(entryDir) {
+  const entryStats = safeLstat(entryDir);
+  if (entryStats === null) return false;
+  if (entryStats.isSymbolicLink() || !entryStats.isDirectory()) {
+    throw new Error('cache entry is not a real directory');
+  }
+  const readyStats = safeLstat(resolve(entryDir, '.ready'));
+  if (readyStats === null) return false;
+  if (readyStats.isSymbolicLink() || !readyStats.isFile()) {
+    throw new Error('cache ready marker is not a real file');
+  }
+  return true;
+}
+
 function restoreTtscPlugins(workDir, cacheDir, key) {
   const entryDir = resolve(cacheDir, key);
-  if (!existsSync(resolve(entryDir, '.ready'))) return;
+  if (!ttscEntryReady(entryDir)) return;
   const cachedPlugins = resolve(entryDir, 'plugins');
-  if (!existsSync(cachedPlugins)) return;
-  const destination = resolve(workDir, 'node_modules', '.cache', 'ttsc', 'plugins');
-  mkdirSync(destination, { recursive: true });
-  cpSync(cachedPlugins, destination, { recursive: true });
+  const stats = safeLstat(cachedPlugins);
+  if (stats === null) return;
+  if (stats.isSymbolicLink() || !stats.isDirectory()) {
+    throw new Error('cached plugins is not a real directory');
+  }
+  const destination = ensureSafeDirectory(workDir, ['node_modules', '.cache', 'ttsc', 'plugins']);
+  copyTreeSafely(cachedPlugins, destination);
 }
 
 function publishTtscPlugins(workDir, cacheDir, key) {
   const entryDir = resolve(cacheDir, key);
-  if (existsSync(resolve(entryDir, '.ready'))) return;
-  const source = resolve(workDir, 'node_modules', '.cache', 'ttsc', 'plugins');
-  let entries;
-  try {
-    entries = readdirSync(source);
-  } catch {
-    return;
+  if (ttscEntryReady(entryDir)) return;
+  const source = resolveSafeExisting(workDir, ['node_modules', '.cache', 'ttsc', 'plugins']);
+  if (source === null) return;
+  const sourceStats = lstatSync(source);
+  if (sourceStats.isSymbolicLink() || !sourceStats.isDirectory()) {
+    throw new Error('plugins source is not a real directory');
   }
-  if (entries.length === 0) return;
+  if (readdirSync(source).length === 0) return;
   const tmpDir = resolve(cacheDir, `.tmp-${key}-${process.pid}-${randomBytes(6).toString('hex')}`);
   try {
-    mkdirSync(cacheDir, { recursive: true });
-    mkdirSync(tmpDir, { recursive: true });
-    cpSync(source, resolve(tmpDir, 'plugins'), { recursive: true });
+    mkdirSync(tmpDir);
+    copyTreeSafely(source, resolve(tmpDir, 'plugins'));
     writeFileSync(resolve(tmpDir, '.ready'), '');
     renameSync(tmpDir, entryDir);
   } catch (error) {
@@ -1818,7 +1952,7 @@ export async function executeTask(
     ) {
       pluginCacheAttempted = true;
       try {
-        pluginCacheKey = await pluginCacheKeyFor(workDir);
+        pluginCacheKey = pluginCacheKeyFor(workDir);
         restoreTtscPlugins(workDir, pluginCacheDir, pluginCacheKey);
       } catch (error) {
         pluginCacheKey = null;
@@ -1828,7 +1962,7 @@ export async function executeTask(
       }
     }
   }
-  if (pluginCacheDir !== null && pluginCacheKey !== null) {
+  if (status === 'success' && pluginCacheDir !== null && pluginCacheKey !== null) {
     try {
       publishTtscPlugins(workDir, pluginCacheDir, pluginCacheKey);
     } catch (error) {

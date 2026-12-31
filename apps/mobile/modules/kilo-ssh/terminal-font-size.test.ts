@@ -42,9 +42,9 @@ function swiftConstant(source: string, name: string): number {
 }
 
 describe('terminal font size contract', () => {
-  it('defines the canonical 9..28 pt range with a 13 pt default', () => {
-    expect(MIN_TERMINAL_FONT_SIZE).toBe(9);
-    expect(MAX_TERMINAL_FONT_SIZE).toBe(28);
+  it('defines the canonical 7..36 pt range with a 13 pt default', () => {
+    expect(MIN_TERMINAL_FONT_SIZE).toBe(7);
+    expect(MAX_TERMINAL_FONT_SIZE).toBe(36);
     expect(DEFAULT_TERMINAL_FONT_SIZE).toBe(13);
   });
 

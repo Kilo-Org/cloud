@@ -4,8 +4,8 @@ import UIKit
 
 private let transcriptRows = 10_000
 private let defaultFontSize: CGFloat = 13
-private let minFontSize: CGFloat = 9
-private let maxFontSize: CGFloat = 28
+private let minFontSize: CGFloat = 7
+private let maxFontSize: CGFloat = 36
 private let zoomStep: CGFloat = 1.15
 
 final class SshTerminalView: TerminalView {

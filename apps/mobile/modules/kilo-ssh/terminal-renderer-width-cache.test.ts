@@ -1133,12 +1133,12 @@ describe('Android terminal font prop updates', () => {
     harness.applyFontSize(18);
     harness.applyFontSize(36);
     harness.applyFontSize(100);
-    expect(harness.terminal.calls).toEqual(['setTextSize:36', 'setTextSize:56']);
-    expect(harness.state.fontSizePx).toBe(56);
+    expect(harness.terminal.calls).toEqual(['setTextSize:36', 'setTextSize:72']);
+    expect(harness.state.fontSizePx).toBe(72);
 
     harness.applyFontSize(0);
-    expect(harness.terminal.calls).toEqual(['setTextSize:36', 'setTextSize:56', 'setTextSize:18']);
-    expect(harness.state.fontSizePx).toBe(18);
+    expect(harness.terminal.calls).toEqual(['setTextSize:36', 'setTextSize:72', 'setTextSize:14']);
+    expect(harness.state.fontSizePx).toBe(14);
   });
 
   it('skips native setter work for repeated and default-normalized font family props', () => {
@@ -1185,20 +1185,20 @@ describe('Android terminal font prop updates', () => {
     expect(harness.events).toHaveLength(1);
 
     harness.changeFontSize(30);
-    expect(harness.terminal.calls).toEqual(['setTextSize:28', 'setTextSize:56']);
+    expect(harness.terminal.calls).toEqual(['setTextSize:28', 'setTextSize:72']);
     expect(harness.events).toEqual([
       { name: 'onFontSizeChange', fontSize: 14 },
-      { name: 'onFontSizeChange', fontSize: 28 },
+      { name: 'onFontSizeChange', fontSize: 36 },
     ]);
-    expect(harness.state.fontSizePx).toBe(56);
+    expect(harness.state.fontSizePx).toBe(72);
 
     harness.changeFontSize(1);
-    expect(harness.terminal.calls).toEqual(['setTextSize:28', 'setTextSize:56']);
+    expect(harness.terminal.calls).toEqual(['setTextSize:28', 'setTextSize:72']);
     expect(harness.events).toHaveLength(2);
 
     harness.changeFontSize(-1);
-    expect(harness.terminal.calls).toEqual(['setTextSize:28', 'setTextSize:56', 'setTextSize:54']);
+    expect(harness.terminal.calls).toEqual(['setTextSize:28', 'setTextSize:72', 'setTextSize:70']);
     expect(harness.events).toHaveLength(3);
-    expect(harness.state.fontSizePx).toBe(54);
+    expect(harness.state.fontSizePx).toBe(70);
   });
 });

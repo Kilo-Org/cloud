@@ -2,6 +2,8 @@ import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, type TextInputInstance, View } from 'react-native';
 
+import { MAX_EXCLUDED_BASE_BRANCHES } from '@kilocode/app-shared/code-review';
+
 import { EmptyState } from '@/components/empty-state';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
@@ -21,7 +23,6 @@ import {
 import {
   decideGlobalExcludedBranchAdd,
   type ExcludedBranchAddError,
-  MAX_EXCLUDED_BASE_BRANCHES,
 } from '@/lib/code-reviewer-excluded-branches';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { cn } from '@/lib/utils';

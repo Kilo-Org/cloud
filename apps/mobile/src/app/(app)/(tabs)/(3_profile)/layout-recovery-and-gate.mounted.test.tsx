@@ -8,6 +8,7 @@ import { createElement, type ReactElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, expect, it, vi } from 'vitest';
 
+import type * as CreditHistoryModule from '@/lib/credits/credit-history';
 import type * as ProfileRouteStackModule from '@/lib/profile-route-stack';
 import { profileStackRepairScreenOptions, TRIGGER_ROUTE_NAMES } from '@/lib/profile-route-stack';
 
@@ -21,6 +22,21 @@ vi.mock('@/lib/profile-route-stack', async importOriginal => {
   return {
     ...actual,
     TRIGGER_ROUTE_NAMES: [...actual.TRIGGER_ROUTE_NAMES, triggerRouteSentinel],
+  };
+});
+
+// A paged credit history key the real contract does not name. The layout must
+// exclude whatever `CREDIT_HISTORY_FOREGROUND_REFRESH_KEYS` exports, not a
+// duplicated literal list.
+const creditHistorySentinelKey = vi.hoisted(() => ['user', 'getCreditHistorySentinel']);
+vi.mock('@/lib/credits/credit-history', async importOriginal => {
+  const actual = (await importOriginal()) as typeof CreditHistoryModule;
+  return {
+    ...actual,
+    CREDIT_HISTORY_FOREGROUND_REFRESH_KEYS: [
+      ...actual.CREDIT_HISTORY_FOREGROUND_REFRESH_KEYS,
+      [creditHistorySentinelKey],
+    ],
   };
 });
 
@@ -165,6 +181,7 @@ it('foreground-refreshes its prefixes except infinite and security-owned reads',
     trpcQueryKey(['user', 'getNotificationHistory']),
     trpcQueryKey(['user', 'getCreditDeductionHistory']),
     trpcQueryKey(['user', 'getCreditPurchaseHistory']),
+    trpcQueryKey(creditHistorySentinelKey),
     trpcQueryKey(['user', 'invoicesPage']),
     trpcQueryKey(['organizations', 'creditTransactionsPage']),
     trpcQueryKey(['organizations', 'invoicesPage']),

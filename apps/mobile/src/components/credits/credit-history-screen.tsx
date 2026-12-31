@@ -20,7 +20,11 @@ import { Button } from '@/components/ui/button';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
-import { buildCreditHistoryItems, type CreditHistoryItem } from '@/lib/credits/credit-history';
+import {
+  buildCreditHistoryItems,
+  CREDIT_HISTORY_FOREGROUND_REFRESH_KEYS,
+  type CreditHistoryItem,
+} from '@/lib/credits/credit-history';
 import { openExternalUrl } from '@/lib/external-link';
 import {
   useCreditDeductionHistory,
@@ -38,17 +42,6 @@ import { useTRPC } from '@/lib/trpc';
 // container carrying a page inset.
 const listStyle = { flex: 1 } satisfies ViewStyle;
 const listContentContainerStyle = { flexGrow: 1 } satisfies ViewStyle;
-
-/**
- * The paged reads merged into this screen. Foreground refresh reconciles page
- * one of each instead of invalidating the whole user prefix, which would
- * re-request every retained page; the finite grant history stays with the
- * layout's refresh.
- */
-const CREDIT_HISTORY_FOREGROUND_REFRESH_KEYS: readonly (readonly unknown[])[] = [
-  [['user', 'getCreditDeductionHistory']],
-  [['user', 'getCreditPurchaseHistory']],
-];
 
 function HistoryRowSkeleton({ last }: Readonly<{ last: boolean }>) {
   return <RowSkeleton subtitle last={last} />;

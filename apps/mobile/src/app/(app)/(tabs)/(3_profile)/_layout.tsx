@@ -4,6 +4,7 @@ import { useCallback } from 'react';
 import { appSceneLayout } from '@/components/app-screen-layout';
 
 import { TabStackErrorBoundary } from '@/components/tab-stack-error-boundary';
+import { CREDIT_HISTORY_FOREGROUND_REFRESH_KEYS } from '@/lib/credits/credit-history';
 import { getProfileRouteNames } from '@/lib/profile-agent-navigation';
 import { profileStackRepairScreenOptions, TRIGGER_ROUTE_NAMES } from '@/lib/profile-route-stack';
 import { settleTabSwitchInput } from '@/lib/tab-switch-input-gate';
@@ -76,8 +77,7 @@ const KILO_PASS_STATE_QUERY_KEY: readonly unknown[] = [['kiloPass', 'getState']]
  */
 const PROFILE_FOREGROUND_REFRESH_EXCLUDE: readonly (readonly unknown[])[] = [
   [['user', 'getNotificationHistory']],
-  [['user', 'getCreditDeductionHistory']],
-  [['user', 'getCreditPurchaseHistory']],
+  ...CREDIT_HISTORY_FOREGROUND_REFRESH_KEYS,
   [['user', 'invoicesPage']],
   [['organizations', 'creditTransactionsPage']],
   [['organizations', 'invoicesPage']],

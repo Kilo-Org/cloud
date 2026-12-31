@@ -58,6 +58,17 @@ export function creditPurchaseChannel(creditSource: string | null): CreditPurcha
 export { type CreditGrantKind, creditGrantKind } from '@kilocode/app-shared/commerce';
 
 /**
+ * The paged reads merged into the credit history screen. Foreground refresh
+ * reconciles page one of each instead of invalidating the whole user prefix,
+ * which would re-request every retained page; the finite grant history stays
+ * with the layout's refresh.
+ */
+export const CREDIT_HISTORY_FOREGROUND_REFRESH_KEYS: readonly (readonly unknown[])[] = [
+  [['user', 'getCreditDeductionHistory']],
+  [['user', 'getCreditPurchaseHistory']],
+];
+
+/**
  * One row of the personal credit history.
  *
  * `sortDate` is the event's own date: an expiry row reads under the grant it

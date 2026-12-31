@@ -67,8 +67,9 @@ vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({}),
 }));
 
-vi.mock('@/lib/operation-key', () => ({
-  useHoistedOperationKey: () => operationKeyMock,
+vi.mock('@/lib/app-actions/start-agent-operation-key', () => ({
+  getKey: (fingerprint: string) => operationKeyMock.getKey(fingerprint),
+  rotateKey: () => operationKeyMock.rotateKey(),
 }));
 
 vi.mock('@/lib/persist/use-mutation-outbox', () => ({

@@ -1,20 +1,4 @@
 type ReasoningPart = { time?: { start: number; end?: number } };
-function stripHtmlComments(value: string): string {
-  let opener = value.indexOf('<!--');
-  if (opener === -1) return value;
-  const parts: string[] = [];
-  let copiedUntil = 0;
-  while (opener !== -1) {
-    const closer = value.indexOf('-->', opener + 4);
-    if (closer === -1) break;
-    parts.push(value.slice(copiedUntil, opener));
-    copiedUntil = closer + 3;
-    opener = value.indexOf('<!--', copiedUntil);
-  }
-  if (parts.length === 0) return value;
-  parts.push(value.slice(copiedUntil));
-  return parts.join('');
-}
 
 function formatReasoningDuration(ms: number): string {
   if (ms < 1000) return `${ms}ms`;
@@ -48,77 +32,97 @@ export type ReasoningSummary = {
   hasBody: boolean;
 };
 
+export type ReasoningView = {
+  presentation: ReasoningPresentation;
+  summary: ReasoningSummary;
+};
+
 export const REASONING_CACHE_MAX_ENTRIES = 128;
 export const REASONING_CACHE_MAX_CHARS = 1_000_000;
 export const REASONING_CACHE_TTL_MS = 30_000;
 
+const REASONING_STREAM_SLOT_MAX_ENTRIES = 8;
+
 type ReasoningCacheEntry = {
   chars: number;
   expiresAt: number;
+  text: string;
+  state: ReasoningStreamState;
+  inCache: boolean;
   presentation?: ReasoningPresentation;
   summary?: ReasoningSummary;
 };
 
+// Each entry retains the source text, parser content, visible body state, and
+// parsed heading/title snapshots. Charge a conservative multiple of the source
+// length so both the exact map budget and the stream slots stay bounded.
+const REASONING_ENTRY_STATE_MULTIPLIER = 8;
+
+function retainedCharsForLength(length: number): number {
+  return length * REASONING_ENTRY_STATE_MULTIPLIER;
+}
+
+function isOversizedEntry(entry: ReasoningCacheEntry): boolean {
+  return entry.chars > REASONING_CACHE_MAX_CHARS;
+}
+
+// Only a single oversized stream slot is exempt from the shared character
+// budget so long streams keep their incremental parser state without evicting
+// the rest of the cache. Source length and TTL still bound the slot. Oversized
+// entries outside the stream slots are charged like any other cached entry.
+function isExemptOversizedSlot(entry: ReasoningCacheEntry): boolean {
+  return isOversizedEntry(entry) && isInStreamSlots(entry);
+}
+
+function chargedCharsForEntry(entry: ReasoningCacheEntry): number {
+  if (!entry.inCache && !isInStreamSlots(entry)) return 0;
+  return isExemptOversizedSlot(entry) ? 0 : entry.chars;
+}
+
 const reasoningCache = new Map<string, ReasoningCacheEntry>();
-let reasoningCacheChars = 0;
+// Counts cached exact entries by source length so growing streams can skip
+// hashing their full text on Map lookups when no same-length key can exist.
+const reasoningCacheLengths = new Map<number, number>();
+const reasoningStreamSlots: ReasoningCacheEntry[] = [];
+let reasoningRetainedChars = 0;
 
 export function clearReasoningPresentationCache(): void {
+  for (const entry of reasoningCache.values()) entry.inCache = false;
   reasoningCache.clear();
-  reasoningCacheChars = 0;
+  reasoningCacheLengths.clear();
+  reasoningStreamSlots.length = 0;
+  reasoningRetainedChars = 0;
 }
 
-function getCachedReasoningEntry(text: string, now: number): ReasoningCacheEntry | undefined {
-  const entry = reasoningCache.get(text);
-  if (!entry) return undefined;
-  if (entry.expiresAt <= now) {
-    reasoningCache.delete(text);
-    reasoningCacheChars -= entry.chars;
-    return undefined;
+function trackCachedLength(length: number, delta: 1 | -1): void {
+  const next = (reasoningCacheLengths.get(length) ?? 0) + delta;
+  if (next > 0) {
+    reasoningCacheLengths.set(length, next);
+  } else {
+    reasoningCacheLengths.delete(length);
   }
-  reasoningCache.delete(text);
-  reasoningCache.set(text, entry);
-  return entry;
 }
 
-function storeCachedReasoningEntry(
-  text: string,
-  now: number,
-  patch: Pick<ReasoningCacheEntry, 'presentation' | 'summary'>
-): void {
-  const chars = text.length;
-  if (chars > REASONING_CACHE_MAX_CHARS) return;
+const REDACTED_MARKER = '[REDACTED]';
 
-  let entry = reasoningCache.get(text);
-  if (entry && entry.expiresAt <= now) {
-    reasoningCache.delete(text);
-    reasoningCacheChars -= entry.chars;
-    entry = undefined;
-  }
-  if (entry) {
-    reasoningCache.delete(text);
-    entry.expiresAt = now + REASONING_CACHE_TTL_MS;
-    Object.assign(entry, patch);
-    reasoningCache.set(text, entry);
-    return;
-  }
+function isWhitespaceCode(code: number): boolean {
+  return (
+    (code >= 9 && code <= 13) ||
+    code === 32 ||
+    code === 0xa0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
 
-  while (
-    reasoningCache.size >= REASONING_CACHE_MAX_ENTRIES ||
-    reasoningCacheChars + chars > REASONING_CACHE_MAX_CHARS
-  ) {
-    const oldestKey = reasoningCache.keys().next().value;
-    if (oldestKey === undefined) break;
-    const oldest = reasoningCache.get(oldestKey);
-    reasoningCache.delete(oldestKey);
-    if (oldest) reasoningCacheChars -= oldest.chars;
-  }
-
-  reasoningCache.set(text, {
-    chars,
-    expiresAt: now + REASONING_CACHE_TTL_MS,
-    ...patch,
-  });
-  reasoningCacheChars += chars;
+function isSpaceOrTabCode(code: number): boolean {
+  return code === 32 || code === 9;
 }
 
 function stripInlineCodeMarkers(value: string): string {
@@ -245,450 +249,1321 @@ function plainTitle(value: string): string {
   return normalizeTitleText(stripAngleSegments(stripMarkdownLinks(stripInlineCodeMarkers(value))));
 }
 
-function visibleBody(value: string): string {
-  if (!value.includes('<')) return value.trim() ? value : '';
-  const withoutComments = stripHtmlComments(value);
-  const openComment = withoutComments.indexOf('<!--');
-  if (openComment === -1) return withoutComments.trim() ? value : '';
-  const body = `${withoutComments.slice(0, openComment)}${withoutComments.slice(openComment + 4)}`;
-  return body.trim() ? body.trimStart() : '';
+type PlainTitleSnapshot = { output: string; hasOutput: boolean };
+
+class TitleNormalizer {
+  output = '';
+  pendingSpace = false;
+  hasOutput = false;
+
+  feed(ch: string): void {
+    const code = ch.charCodeAt(0);
+    if (code === 42 || code === 95 || code === 126) return;
+    if (isWhitespaceCode(code)) {
+      if (this.hasOutput) this.pendingSpace = true;
+      return;
+    }
+    if (this.pendingSpace) {
+      this.output += ' ';
+      this.pendingSpace = false;
+    }
+    this.output += ch;
+    this.hasOutput = true;
+  }
+
+  getTitle(): string {
+    return this.output;
+  }
+
+  clone(): TitleNormalizer {
+    const copy = new TitleNormalizer();
+    copy.output = this.output;
+    copy.pendingSpace = this.pendingSpace;
+    copy.hasOutput = this.hasOutput;
+    return copy;
+  }
 }
 
-function leadingHeading(
-  text: string,
-  expression: RegExp,
-  group = 1
-): ReasoningPresentation | undefined {
-  const match = text.match(expression);
-  const value = match?.[group];
-  if (!match || !value) return undefined;
-  const title = plainTitle(value);
-  if (!title) return undefined;
-  return { title, body: visibleBody(text.slice(match[0].length).trimStart()) };
-}
+class AngleTitleStage {
+  private text = new TitleNormalizer();
+  private inAngle = false;
+  private angleHasContent = false;
+  private angleShadow: TitleNormalizer | undefined;
 
-const SETEXT_HEADING = /^([^\n]+)\n(?:=+|-+)[ \t]*(?:\n|$)/;
-const BOLD_HEADING = /^(\*\*|__)([^\n]+?)\1[ \t]*(?:\n|$)/;
-
-function normalizeReasoningText(text: string): string {
-  let normalized = text;
-  if (normalized.includes('[REDACTED]')) normalized = normalized.replaceAll('[REDACTED]', '');
-  if (normalized.includes('\r')) normalized = normalized.replace(/\r\n?/g, '\n');
-  return normalized.trim();
-}
-
-export function getReasoningPresentation(text: string): ReasoningPresentation {
-  const now = Date.now();
-  const cached = getCachedReasoningEntry(text, now);
-  if (cached?.presentation) return cached.presentation;
-
-  const normalized = normalizeReasoningText(text);
-  const htmlHeading = readHtmlHeading(normalized, 0);
-  const atxHeading = readAtxHeading(normalized);
-  const presentation = (htmlHeading
-    ? {
-        title: htmlHeading.title,
-        body: visibleBody(normalized.slice(htmlHeading.length).trimStart()),
+  feed(ch: string): void {
+    if (!this.inAngle) {
+      if (ch !== '<') {
+        this.text.feed(ch);
+        return;
       }
-    : undefined) ??
-    (atxHeading
-      ? {
-          title: atxHeading.title,
-          body: visibleBody(normalized.slice(atxHeading.length).trimStart()),
-        }
-      : undefined) ??
-    leadingHeading(normalized, SETEXT_HEADING) ??
-    leadingHeading(normalized, BOLD_HEADING, 2) ?? {
-      body: visibleBody(normalized),
-    };
+      this.inAngle = true;
+      this.angleHasContent = false;
+      this.angleShadow = this.text.clone();
+      this.angleShadow.feed('<');
+      return;
+    }
+    if (ch === '>') {
+      if (this.angleHasContent) {
+        this.text.feed(' ');
+      } else {
+        this.text.feed('<');
+        this.text.feed('>');
+      }
+      this.inAngle = false;
+      this.angleHasContent = false;
+      this.angleShadow = undefined;
+      return;
+    }
+    this.angleHasContent = true;
+    this.angleShadow?.feed(ch);
+  }
 
-  const summary = cached?.summary ?? {
-    title: presentation.title,
-    hasBody: presentation.body.length > 0,
+  getTitle(): string {
+    return this.inAngle && this.angleShadow ? this.angleShadow.getTitle() : this.text.getTitle();
+  }
+
+  clone(): AngleTitleStage {
+    const copy = new AngleTitleStage();
+    copy.text = this.text.clone();
+    copy.inAngle = this.inAngle;
+    copy.angleHasContent = this.angleHasContent;
+    copy.angleShadow = this.angleShadow?.clone();
+    return copy;
+  }
+}
+
+class LinkTitleStage {
+  private mode: 'normal' | 'afterBracket' | 'afterClose' | 'url' = 'normal';
+  private main = new AngleTitleStage();
+  private alternate: AngleTitleStage | undefined;
+  private urlShadow: AngleTitleStage | undefined;
+  private hasBracketContent = false;
+  private urlHasContent = false;
+
+  feed(ch: string): void {
+    if (this.mode === 'normal') {
+      if (ch === '[') {
+        this.mode = 'afterBracket';
+        this.hasBracketContent = false;
+        this.alternate = this.main.clone();
+        this.alternate.feed('[');
+        return;
+      }
+      this.main.feed(ch);
+      return;
+    }
+    if (this.mode === 'afterBracket') {
+      if (ch === ']') {
+        this.mode = 'afterClose';
+        return;
+      }
+      this.hasBracketContent = true;
+      this.main.feed(ch);
+      this.alternate?.feed(ch);
+      return;
+    }
+    if (this.mode === 'afterClose') {
+      if (ch === '(' && this.hasBracketContent) {
+        this.mode = 'url';
+        this.urlHasContent = false;
+        const alternate = this.alternate ?? this.main.clone();
+        this.alternate = alternate;
+        this.urlShadow = alternate.clone();
+        this.urlShadow.feed(']');
+        this.urlShadow.feed('(');
+        return;
+      }
+      const promoted = this.alternate ?? this.main.clone();
+      promoted.feed(']');
+      this.main = promoted;
+      this.alternate = undefined;
+      this.mode = 'normal';
+      this.feed(ch);
+      return;
+    }
+    if (ch === ')') {
+      if (this.urlHasContent) {
+        this.alternate = undefined;
+        this.urlShadow = undefined;
+      } else {
+        const promoted = this.alternate ?? this.main.clone();
+        promoted.feed(']');
+        promoted.feed('(');
+        promoted.feed(')');
+        this.main = promoted;
+        this.alternate = undefined;
+        this.urlShadow = undefined;
+      }
+      this.mode = 'normal';
+      return;
+    }
+    this.urlHasContent = true;
+    if (!this.urlShadow) this.urlShadow = this.alternate?.clone() ?? this.main.clone();
+    this.urlShadow.feed(ch);
+  }
+
+  getTitle(): string {
+    if (this.mode === 'normal') return this.main.getTitle();
+    if (this.mode === 'url') return (this.urlShadow ?? this.alternate ?? this.main).getTitle();
+    if (this.mode === 'afterBracket') return (this.alternate ?? this.main).getTitle();
+    const copy = (this.alternate ?? this.main).clone();
+    copy.feed(']');
+    return copy.getTitle();
+  }
+
+  clone(): LinkTitleStage {
+    const copy = new LinkTitleStage();
+    copy.mode = this.mode;
+    copy.main = this.main.clone();
+    copy.alternate = this.alternate?.clone();
+    copy.urlShadow = this.urlShadow?.clone();
+    copy.hasBracketContent = this.hasBracketContent;
+    copy.urlHasContent = this.urlHasContent;
+    return copy;
+  }
+}
+
+class IncrementalPlainTitle {
+  private main = new LinkTitleStage();
+  private pendingTick: LinkTitleStage | undefined;
+  private tickHasContent = false;
+
+  appendChar(ch: string): void {
+    if (!this.pendingTick) {
+      if (ch === '`') {
+        this.pendingTick = this.main.clone();
+        this.pendingTick.feed('`');
+        this.tickHasContent = false;
+        return;
+      }
+      this.main.feed(ch);
+      return;
+    }
+    if (ch === '`') {
+      if (this.tickHasContent) {
+        this.pendingTick = undefined;
+      } else {
+        this.main = this.pendingTick;
+        this.pendingTick = this.main.clone();
+        this.pendingTick.feed('`');
+      }
+      this.tickHasContent = false;
+      return;
+    }
+    this.main.feed(ch);
+    this.pendingTick.feed(ch);
+    this.tickHasContent = true;
+  }
+
+  appendText(text: string): void {
+    for (let index = 0; index < text.length; index++) {
+      this.appendChar(text[index]);
+    }
+  }
+
+  getTitle(): string {
+    return this.pendingTick ? this.pendingTick.getTitle() : this.main.getTitle();
+  }
+
+  getSnapshot(): PlainTitleSnapshot {
+    const output = this.getTitle();
+    return { output, hasOutput: output.length > 0 };
+  }
+
+  clone(): IncrementalPlainTitle {
+    const copy = new IncrementalPlainTitle();
+    copy.main = this.main.clone();
+    copy.pendingTick = this.pendingTick?.clone();
+    copy.tickHasContent = this.tickHasContent;
+    return copy;
+  }
+}
+
+function longestSuffixProperPrefix(value: string, target: string): number {
+  const maxLength = Math.min(target.length - 1, value.length);
+  for (let length = maxLength; length > 0; length--) {
+    if (value.endsWith(target.slice(0, length))) return length;
+  }
+  return 0;
+}
+
+function firstNonWhitespaceIndex(value: string): number {
+  for (let index = 0; index < value.length; index++) {
+    if (!isWhitespaceCode(value.charCodeAt(index))) return index;
+  }
+  return value.length;
+}
+
+class VisibleBodyState {
+  valueText = '';
+  htmlMode = false;
+  removedPrefixTrimmed = '';
+  removedPrefixHasNonWs = false;
+  tail = '';
+  inComment = false;
+  closeTail = '';
+  unclosedResult = '';
+  unclosedHasNonWs = false;
+
+  append(text: string): void {
+    if (!text) return;
+    if (!this.htmlMode) {
+      const angleIndex = text.indexOf('<');
+      this.valueText += text;
+      if (angleIndex === -1) return;
+      this.enableHtmlMode();
+      this.scanText(this.valueText);
+      return;
+    }
+    this.valueText += text;
+    this.scanText(text);
+  }
+
+  private enableHtmlMode(): void {
+    this.htmlMode = true;
+    this.removedPrefixTrimmed = '';
+    this.removedPrefixHasNonWs = false;
+    this.tail = '';
+    this.inComment = false;
+    this.closeTail = '';
+    this.unclosedResult = '';
+    this.unclosedHasNonWs = false;
+  }
+
+  private appendToRemovedPrefix(text: string): void {
+    if (!text) return;
+    if (!this.removedPrefixHasNonWs) {
+      const start = firstNonWhitespaceIndex(text);
+      if (start === text.length) return;
+      this.removedPrefixHasNonWs = true;
+      this.removedPrefixTrimmed += text.slice(start);
+      return;
+    }
+    this.removedPrefixTrimmed += text;
+  }
+
+  private appendToUnclosed(text: string): void {
+    if (!text) return;
+    if (!this.unclosedHasNonWs) {
+      const start = firstNonWhitespaceIndex(text);
+      if (start === text.length) return;
+      this.unclosedHasNonWs = true;
+      this.unclosedResult += text.slice(start);
+      return;
+    }
+    this.unclosedResult += text;
+  }
+
+  private scanText(text: string): void {
+    for (let index = 0; index < text.length; index++) {
+      const ch = text[index];
+      if (!this.inComment) {
+        const combined = this.tail + ch;
+        if (combined.endsWith('<!--')) {
+          this.tail = '';
+          this.inComment = true;
+          this.closeTail = '';
+          this.unclosedResult = this.removedPrefixTrimmed;
+          this.unclosedHasNonWs = this.removedPrefixHasNonWs;
+          continue;
+        }
+        const keep = longestSuffixProperPrefix(combined, '<!--');
+        this.appendToRemovedPrefix(combined.slice(0, combined.length - keep));
+        this.tail = keep > 0 ? combined.slice(combined.length - keep) : '';
+        continue;
+      }
+      const combined = this.closeTail + ch;
+      if (combined.endsWith('-->')) {
+        this.inComment = false;
+        this.closeTail = '';
+        this.tail = '';
+        this.unclosedResult = '';
+        this.unclosedHasNonWs = false;
+        continue;
+      }
+      this.appendToUnclosed(ch);
+      const keep = longestSuffixProperPrefix(combined, '-->');
+      this.closeTail = keep > 0 ? combined.slice(combined.length - keep) : '';
+    }
+  }
+
+  getVisible(): string {
+    if (!this.valueText) return '';
+    if (!this.htmlMode) return this.valueText;
+    if (this.inComment) return this.unclosedHasNonWs ? this.unclosedResult : '';
+    return this.removedPrefixHasNonWs || this.tail.length > 0 ? this.valueText : '';
+  }
+
+  hasVisible(): boolean {
+    if (!this.valueText) return false;
+    if (!this.htmlMode) return true;
+    if (this.inComment) return this.unclosedHasNonWs;
+    return this.removedPrefixHasNonWs || this.tail.length > 0;
+  }
+
+  clone(): VisibleBodyState {
+    const copy = new VisibleBodyState();
+    copy.valueText = this.valueText;
+    copy.htmlMode = this.htmlMode;
+    copy.removedPrefixTrimmed = this.removedPrefixTrimmed;
+    copy.removedPrefixHasNonWs = this.removedPrefixHasNonWs;
+    copy.tail = this.tail;
+    copy.inComment = this.inComment;
+    copy.closeTail = this.closeTail;
+    copy.unclosedResult = this.unclosedResult;
+    copy.unclosedHasNonWs = this.unclosedHasNonWs;
+    return copy;
+  }
+}
+
+class HtmlHeadingCandidate {
+  status: 'pending' | 'matched' | 'failed' = 'pending';
+  stage: 'prefix' | 'openingTag' | 'content' = 'prefix';
+  level = '';
+  consumed = 0;
+  contentStart = -1;
+  window = '';
+  matchedTitle: string | undefined;
+  matchedEnd = 0;
+  matchedValueStart = 0;
+  matchedValueEnd = 0;
+
+  private fail(): void {
+    this.status = 'failed';
+    this.window = '';
+    this.contentStart = -1;
+    this.level = '';
+    this.matchedTitle = undefined;
+    this.matchedEnd = 0;
+    this.matchedValueStart = 0;
+    this.matchedValueEnd = 0;
+  }
+
+  feed(ch: string, index: number): void {
+    if (this.status !== 'pending') return;
+    if (this.stage === 'prefix') {
+      const position = this.consumed;
+      if (position === 0) {
+        if (ch !== '<') {
+          this.fail();
+          return;
+        }
+      } else if (position === 1) {
+        if (ch !== 'h' && ch !== 'H') {
+          this.fail();
+          return;
+        }
+      } else if (position === 2) {
+        if (ch < '1' || ch > '6') {
+          this.fail();
+          return;
+        }
+        this.level = ch;
+      } else if (position === 3) {
+        if (ch === '>') {
+          this.stage = 'content';
+        } else if (!isWhitespaceCode(ch.charCodeAt(0))) {
+          this.fail();
+          return;
+        } else {
+          this.stage = 'openingTag';
+        }
+      }
+      this.consumed++;
+      return;
+    }
+    if (this.stage === 'openingTag') {
+      if (ch === '>') this.stage = 'content';
+      return;
+    }
+    if (this.contentStart === -1) this.contentStart = index;
+    this.window = `${this.window}${ch}`.slice(-5);
+    if (
+      this.window.length === 5 &&
+      this.window[0] === '<' &&
+      this.window[1] === '/' &&
+      (this.window[2] === 'h' || this.window[2] === 'H') &&
+      this.window[3] === this.level &&
+      this.window[4] === '>'
+    ) {
+      this.status = 'matched';
+      this.matchedEnd = index + 1;
+      this.matchedValueStart = this.contentStart;
+      this.matchedValueEnd = index - 4;
+      this.window = '';
+    }
+  }
+
+  getResult(content: string): { title: string; end: number } | undefined {
+    if (this.status !== 'matched') return undefined;
+    let title = this.matchedTitle;
+    if (title === undefined) {
+      const value =
+        this.matchedValueEnd > this.matchedValueStart
+          ? content.slice(this.matchedValueStart, this.matchedValueEnd)
+          : '';
+      title = value ? plainTitle(value) : '';
+      if (!title) {
+        this.fail();
+        return undefined;
+      }
+      this.matchedTitle = title;
+    }
+    return { title, end: this.matchedEnd };
+  }
+
+  clone(): HtmlHeadingCandidate {
+    const copy = new HtmlHeadingCandidate();
+    copy.status = this.status;
+    copy.stage = this.stage;
+    copy.level = this.level;
+    copy.consumed = this.consumed;
+    copy.contentStart = this.contentStart;
+    copy.window = this.window;
+    copy.matchedTitle = this.matchedTitle;
+    copy.matchedEnd = this.matchedEnd;
+    copy.matchedValueStart = this.matchedValueStart;
+    copy.matchedValueEnd = this.matchedValueEnd;
+    return copy;
+  }
+}
+
+class AtxRestTracker {
+  plain = new IncrementalPlainTitle();
+  lastNonSpaceTabSnapshot: PlainTitleSnapshot = { output: '', hasOutput: false };
+  suffixState: 'normal' | 'preHashSpace' | 'postHashSpace' | 'hashes' = 'normal';
+  suffixBase: PlainTitleSnapshot = { output: '', hasOutput: false };
+
+  appendChar(ch: string): void {
+    const code = ch.charCodeAt(0);
+    const isSpaceTab = isSpaceOrTabCode(code);
+    if (isSpaceTab) {
+      if (this.suffixState === 'normal') this.suffixState = 'preHashSpace';
+      else if (this.suffixState === 'hashes') this.suffixState = 'postHashSpace';
+    } else if (ch === '#') {
+      if (this.suffixState === 'preHashSpace' || this.suffixState === 'postHashSpace') {
+        this.suffixState = 'hashes';
+        this.suffixBase = {
+          output: this.lastNonSpaceTabSnapshot.output,
+          hasOutput: this.lastNonSpaceTabSnapshot.hasOutput,
+        };
+      }
+    } else {
+      this.suffixState = 'normal';
+    }
+    this.plain.appendChar(ch);
+    if (!isSpaceTab) {
+      this.lastNonSpaceTabSnapshot = this.plain.getSnapshot();
+    }
+  }
+
+  getTitle(): string {
+    if (this.suffixState === 'hashes' || this.suffixState === 'postHashSpace') {
+      return this.suffixBase.output;
+    }
+    return this.plain.getTitle();
+  }
+
+  clone(): AtxRestTracker {
+    const copy = new AtxRestTracker();
+    copy.plain = this.plain.clone();
+    copy.lastNonSpaceTabSnapshot = { ...this.lastNonSpaceTabSnapshot };
+    copy.suffixState = this.suffixState;
+    copy.suffixBase = { ...this.suffixBase };
+    return copy;
+  }
+}
+
+class AtxHeadingCandidate {
+  phase: 'start' | 'hash' | 'afterHash' | 'content' | 'done' | 'failed' = 'start';
+  hashCount = 0;
+  tracker = new AtxRestTracker();
+  fixedTitle: string | undefined;
+  fixedEnd = 0;
+
+  private fail(): void {
+    this.phase = 'failed';
+    this.tracker = new AtxRestTracker();
+  }
+
+  feed(ch: string, index: number): void {
+    if (this.phase === 'done' || this.phase === 'failed') return;
+    if (this.phase === 'start') {
+      if (ch !== '#') {
+        this.fail();
+        return;
+      }
+      this.phase = 'hash';
+      this.hashCount = 1;
+      return;
+    }
+    if (this.phase === 'hash') {
+      if (ch === '#') {
+        if (this.hashCount >= 6) {
+          this.fail();
+          return;
+        }
+        this.hashCount++;
+        return;
+      }
+      if (isSpaceOrTabCode(ch.charCodeAt(0))) {
+        this.phase = 'afterHash';
+        return;
+      }
+      this.fail();
+      return;
+    }
+    if (this.phase === 'afterHash') {
+      const code = ch.charCodeAt(0);
+      if (isSpaceOrTabCode(code)) return;
+      if (ch === '\n') {
+        this.fail();
+        return;
+      }
+      this.phase = 'content';
+      this.tracker.appendChar(ch);
+      return;
+    }
+    if (ch === '\n') {
+      const title = this.tracker.getTitle();
+      if (title) {
+        this.phase = 'done';
+        this.fixedTitle = title;
+        this.fixedEnd = index + 1;
+      } else {
+        this.phase = 'failed';
+      }
+      this.tracker = new AtxRestTracker();
+      return;
+    }
+    this.tracker.appendChar(ch);
+  }
+
+  getResult(currentLength: number): { title: string; end: number } | undefined {
+    if (this.phase === 'done') {
+      if (!this.fixedTitle) return undefined;
+      return { title: this.fixedTitle, end: this.fixedEnd };
+    }
+    if (this.phase !== 'content') return undefined;
+    const title = this.tracker.getTitle();
+    if (!title) return undefined;
+    return { title, end: currentLength };
+  }
+
+  clone(): AtxHeadingCandidate {
+    const copy = new AtxHeadingCandidate();
+    copy.phase = this.phase;
+    copy.hashCount = this.hashCount;
+    copy.tracker = this.tracker.clone();
+    copy.fixedTitle = this.fixedTitle;
+    copy.fixedEnd = this.fixedEnd;
+    return copy;
+  }
+}
+
+class SetextHeadingCandidate {
+  phase: 'firstLine' | 'afterNewline' | 'underline' | 'done' | 'failed' = 'firstLine';
+  firstTitle = new IncrementalPlainTitle();
+  hasFirstLineChars = false;
+  title: string | undefined;
+  marker = '';
+  seenTrailingSpace = false;
+  fixedTitle: string | undefined;
+  fixedEnd = 0;
+
+  feed(ch: string, index: number): void {
+    if (this.phase === 'done' || this.phase === 'failed') return;
+    if (this.phase === 'firstLine') {
+      if (ch === '\n') {
+        if (!this.hasFirstLineChars) {
+          this.phase = 'failed';
+          this.firstTitle = new IncrementalPlainTitle();
+          return;
+        }
+        const title = this.firstTitle.getTitle();
+        if (!title) {
+          this.phase = 'failed';
+          this.firstTitle = new IncrementalPlainTitle();
+          return;
+        }
+        this.title = title;
+        this.firstTitle = new IncrementalPlainTitle();
+        this.phase = 'afterNewline';
+        return;
+      }
+      this.hasFirstLineChars = true;
+      this.firstTitle.appendChar(ch);
+      return;
+    }
+    if (this.phase === 'afterNewline') {
+      if (ch === '=' || ch === '-') {
+        this.phase = 'underline';
+        this.marker = ch;
+        this.seenTrailingSpace = false;
+        return;
+      }
+      this.phase = 'failed';
+      this.title = undefined;
+      return;
+    }
+    if (ch === '\n') {
+      if (this.title) {
+        this.phase = 'done';
+        this.fixedTitle = this.title;
+        this.fixedEnd = index + 1;
+      } else {
+        this.phase = 'failed';
+      }
+      this.title = undefined;
+      return;
+    }
+    if (isSpaceOrTabCode(ch.charCodeAt(0))) {
+      this.seenTrailingSpace = true;
+      return;
+    }
+    if (!this.seenTrailingSpace && ch === this.marker) return;
+    this.phase = 'failed';
+    this.title = undefined;
+  }
+
+  getResult(currentLength: number): { title: string; end: number } | undefined {
+    if (this.phase === 'done') {
+      if (!this.fixedTitle) return undefined;
+      return { title: this.fixedTitle, end: this.fixedEnd };
+    }
+    if (this.phase !== 'underline' || !this.title) return undefined;
+    return { title: this.title, end: currentLength };
+  }
+
+  clone(): SetextHeadingCandidate {
+    const copy = new SetextHeadingCandidate();
+    copy.phase = this.phase;
+    copy.firstTitle = this.firstTitle.clone();
+    copy.hasFirstLineChars = this.hasFirstLineChars;
+    copy.title = this.title;
+    copy.marker = this.marker;
+    copy.seenTrailingSpace = this.seenTrailingSpace;
+    copy.fixedTitle = this.fixedTitle;
+    copy.fixedEnd = this.fixedEnd;
+    return copy;
+  }
+}
+
+class BoldHeadingCandidate {
+  phase: 'start' | 'prefix2' | 'content' | 'done' | 'failed' = 'start';
+  firstChar = '';
+  delim = '';
+  plain = new IncrementalPlainTitle();
+  unfed = '';
+  charsLength = 0;
+  trailingSpaces = 0;
+  fixedTitle: string | undefined;
+  fixedEnd = 0;
+
+  feed(ch: string, index: number): void {
+    if (this.phase === 'done' || this.phase === 'failed') return;
+    if (this.phase === 'start') {
+      if (ch !== '*' && ch !== '_') {
+        this.phase = 'failed';
+        this.plain = new IncrementalPlainTitle();
+        this.unfed = '';
+        return;
+      }
+      this.firstChar = ch;
+      this.phase = 'prefix2';
+      return;
+    }
+    if (this.phase === 'prefix2') {
+      if (ch !== this.firstChar) {
+        this.phase = 'failed';
+        this.plain = new IncrementalPlainTitle();
+        this.unfed = '';
+        return;
+      }
+      this.delim = ch + ch;
+      this.phase = 'content';
+      return;
+    }
+    if (ch === '\n') {
+      const title = this.getCurrentTitle();
+      if (title) {
+        this.phase = 'done';
+        this.fixedTitle = title;
+        this.fixedEnd = index + 1;
+      } else {
+        this.phase = 'failed';
+      }
+      this.plain = new IncrementalPlainTitle();
+      this.unfed = '';
+      return;
+    }
+    this.charsLength++;
+    if (isSpaceOrTabCode(ch.charCodeAt(0))) this.trailingSpaces++;
+    else this.trailingSpaces = 0;
+    this.unfed += ch;
+    const trimmedLength = this.charsLength - this.trailingSpaces;
+    const target = Math.max(0, trimmedLength - 2);
+    const fed = this.charsLength - this.unfed.length;
+    if (target > fed) {
+      const add = target - fed;
+      this.plain.appendText(this.unfed.slice(0, add));
+      this.unfed = this.unfed.slice(add);
+    }
+  }
+
+  private getCurrentTitle(): string {
+    const trimmedLength = this.charsLength - this.trailingSpaces;
+    if (trimmedLength < 3) return '';
+    if (!this.unfed.startsWith(this.delim)) return '';
+    return this.plain.getTitle();
+  }
+
+  getResult(currentLength: number): { title: string; end: number } | undefined {
+    if (this.phase === 'done') {
+      if (!this.fixedTitle) return undefined;
+      return { title: this.fixedTitle, end: this.fixedEnd };
+    }
+    if (this.phase !== 'content') return undefined;
+    const title = this.getCurrentTitle();
+    if (!title) return undefined;
+    return { title, end: currentLength };
+  }
+
+  clone(): BoldHeadingCandidate {
+    const copy = new BoldHeadingCandidate();
+    copy.phase = this.phase;
+    copy.firstChar = this.firstChar;
+    copy.delim = this.delim;
+    copy.plain = this.plain.clone();
+    copy.unfed = this.unfed;
+    copy.charsLength = this.charsLength;
+    copy.trailingSpaces = this.trailingSpaces;
+    copy.fixedTitle = this.fixedTitle;
+    copy.fixedEnd = this.fixedEnd;
+    return copy;
+  }
+}
+
+class HeadingTracker {
+  html = new HtmlHeadingCandidate();
+  atx = new AtxHeadingCandidate();
+  setext = new SetextHeadingCandidate();
+  bold = new BoldHeadingCandidate();
+
+  hasActiveCandidate(): boolean {
+    return (
+      this.html.status === 'pending' ||
+      (this.atx.phase !== 'done' && this.atx.phase !== 'failed') ||
+      (this.setext.phase !== 'done' && this.setext.phase !== 'failed') ||
+      (this.bold.phase !== 'done' && this.bold.phase !== 'failed')
+    );
+  }
+
+  append(chunk: string, startIndex: number): void {
+    if (!this.hasActiveCandidate()) return;
+    for (let index = 0; index < chunk.length; index++) {
+      const ch = chunk[index];
+      const position = startIndex + index;
+      if (this.html.status === 'pending') this.html.feed(ch, position);
+      if (this.atx.phase !== 'done' && this.atx.phase !== 'failed') {
+        this.atx.feed(ch, position);
+      }
+      if (this.setext.phase !== 'done' && this.setext.phase !== 'failed') {
+        this.setext.feed(ch, position);
+      }
+      if (this.bold.phase !== 'done' && this.bold.phase !== 'failed') {
+        this.bold.feed(ch, position);
+      }
+      if (!this.hasActiveCandidate()) break;
+    }
+  }
+
+  getHeading(currentLength: number, content: string): { title: string; end: number } | undefined {
+    return (
+      this.html.getResult(content) ??
+      this.atx.getResult(currentLength) ??
+      this.setext.getResult(currentLength) ??
+      this.bold.getResult(currentLength)
+    );
+  }
+
+  clone(): HeadingTracker {
+    const copy = new HeadingTracker();
+    copy.html = this.html.clone();
+    copy.atx = this.atx.clone();
+    copy.setext = this.setext.clone();
+    copy.bold = this.bold.clone();
+    return copy;
+  }
+}
+
+class ReasoningParserState {
+  content = '';
+  headingTracker = new HeadingTracker();
+  body = new VisibleBodyState();
+  fullBody: VisibleBodyState | undefined;
+  bodyStart = 0;
+  bodyInitialized = false;
+  lastHeadingEnd: number | undefined;
+
+  append(chunk: string): void {
+    if (!chunk) return;
+    const oldLength = this.content.length;
+    this.content += chunk;
+    this.headingTracker.append(chunk, oldLength);
+    const newLength = this.content.length;
+    const heading = this.headingTracker.getHeading(newLength, this.content);
+    let desiredStart: number;
+    if (heading) {
+      if (this.lastHeadingEnd === heading.end) {
+        if (this.bodyStart === oldLength) {
+          let index = oldLength;
+          while (index < newLength && isWhitespaceCode(this.content.charCodeAt(index))) {
+            index++;
+          }
+          desiredStart = index;
+        } else {
+          desiredStart = this.bodyStart;
+        }
+      } else {
+        let index = heading.end;
+        while (index < newLength && isWhitespaceCode(this.content.charCodeAt(index))) {
+          index++;
+        }
+        desiredStart = index;
+      }
+    } else {
+      desiredStart = 0;
+    }
+    const headingEnd = heading ? heading.end : undefined;
+    if (!this.bodyInitialized) {
+      this.body = new VisibleBodyState();
+      this.body.append(this.content.slice(desiredStart));
+      this.bodyStart = desiredStart;
+      this.bodyInitialized = true;
+    } else if (desiredStart === this.bodyStart) {
+      const from = Math.max(oldLength, this.bodyStart);
+      if (newLength > from) {
+        if (from === oldLength) this.body.append(chunk);
+        else this.body.append(this.content.slice(from, newLength));
+      }
+      if (this.fullBody && newLength > oldLength) this.fullBody.append(chunk);
+    } else if (this.bodyStart === 0 && desiredStart !== 0) {
+      if (newLength > oldLength) this.body.append(chunk);
+      this.fullBody = this.body;
+      this.body = new VisibleBodyState();
+      if (newLength > desiredStart) {
+        this.body.append(this.content.slice(desiredStart, newLength));
+      }
+      this.bodyStart = desiredStart;
+    } else if (desiredStart === 0 && this.fullBody) {
+      if (newLength > oldLength) this.fullBody.append(chunk);
+      this.body = this.fullBody;
+      this.fullBody = undefined;
+      this.bodyStart = 0;
+    } else {
+      this.body = new VisibleBodyState();
+      if (newLength > desiredStart) {
+        this.body.append(this.content.slice(desiredStart, newLength));
+      }
+      this.bodyStart = desiredStart;
+      if (this.fullBody && newLength > oldLength) this.fullBody.append(chunk);
+    }
+    if (this.fullBody && (this.bodyStart === 0 || !this.headingTracker.hasActiveCandidate())) {
+      this.fullBody = undefined;
+    }
+    this.lastHeadingEnd = headingEnd;
+  }
+
+  getPresentation(): ReasoningPresentation {
+    const heading = this.headingTracker.getHeading(this.content.length, this.content);
+    const body = this.body.getVisible();
+    return heading ? { title: heading.title, body } : { body };
+  }
+
+  getSummary(): ReasoningSummary {
+    const heading = this.headingTracker.getHeading(this.content.length, this.content);
+    return { title: heading?.title, hasBody: this.body.hasVisible() };
+  }
+
+  clone(): ReasoningParserState {
+    const copy = new ReasoningParserState();
+    copy.content = this.content;
+    copy.headingTracker = this.headingTracker.clone();
+    copy.body = this.body.clone();
+    copy.fullBody = this.fullBody?.clone();
+    copy.bodyStart = this.bodyStart;
+    copy.bodyInitialized = this.bodyInitialized;
+    copy.lastHeadingEnd = this.lastHeadingEnd;
+    return copy;
+  }
+}
+
+class ReasoningStreamState {
+  private parser = new ReasoningParserState();
+  private rawCarry = '';
+  private pendingCR = false;
+  private pendingTrailingWhitespace = '';
+
+  appendSuffix(suffix: string): void {
+    if (!suffix) return;
+    if (!this.rawCarry && !this.pendingCR && !suffix.includes('[') && !suffix.includes('\r')) {
+      this.feedNormalized(suffix);
+      return;
+    }
+    const combined = this.rawCarry + suffix;
+    this.rawCarry = '';
+    const parts: string[] = [];
+    let segmentStart = 0;
+    const flushSegment = (end: number): void => {
+      if (end > segmentStart) parts.push(combined.slice(segmentStart, end));
+    };
+    const push = (value: string): void => {
+      if (value) parts.push(value);
+    };
+    let index = 0;
+    while (index < combined.length) {
+      if (this.pendingCR) {
+        if (combined[index] === '[') {
+          const remaining = combined.length - index;
+          if (remaining >= REDACTED_MARKER.length && combined.startsWith(REDACTED_MARKER, index)) {
+            index += REDACTED_MARKER.length;
+            segmentStart = index;
+            continue;
+          }
+          if (remaining < REDACTED_MARKER.length) {
+            const tail = combined.slice(index);
+            if (REDACTED_MARKER.startsWith(tail)) {
+              flushSegment(index);
+              this.rawCarry = tail;
+              segmentStart = combined.length;
+              index = combined.length;
+              break;
+            }
+          }
+        }
+        if (combined[index] === '\n') {
+          push('\n');
+          this.pendingCR = false;
+          index++;
+          segmentStart = index;
+          continue;
+        }
+        push('\n');
+        this.pendingCR = false;
+        segmentStart = index;
+        continue;
+      }
+      const ch = combined[index];
+      if (ch === '[') {
+        const remaining = combined.length - index;
+        if (remaining >= REDACTED_MARKER.length && combined.startsWith(REDACTED_MARKER, index)) {
+          flushSegment(index);
+          index += REDACTED_MARKER.length;
+          segmentStart = index;
+          continue;
+        }
+        if (remaining < REDACTED_MARKER.length) {
+          const tail = combined.slice(index);
+          if (REDACTED_MARKER.startsWith(tail)) {
+            flushSegment(index);
+            this.rawCarry = tail;
+            segmentStart = combined.length;
+            index = combined.length;
+            break;
+          }
+        }
+        index++;
+        continue;
+      }
+      if (ch === '\r') {
+        flushSegment(index);
+        this.pendingCR = true;
+        index++;
+        segmentStart = index;
+        continue;
+      }
+      index++;
+    }
+    flushSegment(combined.length);
+    if (parts.length === 0) return;
+    this.feedNormalized(parts.length === 1 ? parts[0] : parts.join(''));
+  }
+
+  private feedNormalized(text: string): void {
+    if (!text) return;
+    let end = text.length;
+    while (end > 0 && isWhitespaceCode(text.charCodeAt(end - 1))) end--;
+    if (this.parser.content.length === 0) {
+      const start = firstNonWhitespaceIndex(text);
+      if (start === text.length) return;
+      this.pendingTrailingWhitespace = text.slice(end);
+      this.parser.append(text.slice(start, end));
+      return;
+    }
+    if (end === 0) {
+      this.pendingTrailingWhitespace += text;
+      return;
+    }
+    const trailing = text.slice(end);
+    const toAppend = this.pendingTrailingWhitespace + text.slice(0, end);
+    this.pendingTrailingWhitespace = trailing;
+    this.parser.append(toAppend);
+  }
+
+  getCurrentParserState(): ReasoningParserState {
+    if (this.rawCarry) {
+      const copy = this.parser.clone();
+      if (this.parser.content.length === 0) {
+        copy.append(this.rawCarry);
+        return copy;
+      }
+      const newline = this.pendingCR ? '\n' : '';
+      copy.append(this.pendingTrailingWhitespace + newline + this.rawCarry);
+      return copy;
+    }
+    return this.parser;
+  }
+}
+
+function isInStreamSlots(entry: ReasoningCacheEntry): boolean {
+  return reasoningStreamSlots.includes(entry);
+}
+
+function detachCacheEntry(key: string, entry: ReasoningCacheEntry): void {
+  if (reasoningCache.get(key) !== entry) return;
+  const before = chargedCharsForEntry(entry);
+  reasoningCache.delete(key);
+  trackCachedLength(entry.text.length, -1);
+  entry.inCache = false;
+  reasoningRetainedChars += chargedCharsForEntry(entry) - before;
+}
+
+function touchCachedReasoningEntry(entry: ReasoningCacheEntry): void {
+  if (!entry.inCache) return;
+  if (reasoningCache.get(entry.text) !== entry) return;
+  reasoningCache.delete(entry.text);
+  reasoningCache.set(entry.text, entry);
+}
+
+function removeStreamSlot(entry: ReasoningCacheEntry): void {
+  const index = reasoningStreamSlots.indexOf(entry);
+  if (index === -1) return;
+  const before = chargedCharsForEntry(entry);
+  reasoningStreamSlots.splice(index, 1);
+  reasoningRetainedChars += chargedCharsForEntry(entry) - before;
+}
+
+function trimRetainedBudget(protectedEntry?: ReasoningCacheEntry): void {
+  while (reasoningRetainedChars > REASONING_CACHE_MAX_CHARS) {
+    let evictedFromMap = false;
+    for (const [key, entry] of reasoningCache) {
+      if (entry === protectedEntry || isInStreamSlots(entry)) continue;
+      detachCacheEntry(key, entry);
+      evictedFromMap = true;
+      break;
+    }
+    if (evictedFromMap) continue;
+    const oldestSlot = reasoningStreamSlots.find(
+      entry => entry !== protectedEntry && !isOversizedEntry(entry)
+    );
+    if (!oldestSlot) break;
+    if (oldestSlot.inCache) detachCacheEntry(oldestSlot.text, oldestSlot);
+    removeStreamSlot(oldestSlot);
+  }
+}
+
+function pruneExpiredStreamSlots(now: number): void {
+  for (let index = reasoningStreamSlots.length - 1; index >= 0; index--) {
+    const entry = reasoningStreamSlots[index];
+    if (entry.expiresAt <= now) removeStreamSlot(entry);
+  }
+}
+
+function moveSlotToRecent(entry: ReasoningCacheEntry, now: number, refreshExpiry: boolean): void {
+  const before = chargedCharsForEntry(entry);
+  const index = reasoningStreamSlots.indexOf(entry);
+  if (index !== -1) reasoningStreamSlots.splice(index, 1);
+  if (refreshExpiry) entry.expiresAt = now + REASONING_CACHE_TTL_MS;
+  reasoningStreamSlots.push(entry);
+  if (isOversizedEntry(entry)) {
+    for (let slotIndex = reasoningStreamSlots.length - 2; slotIndex >= 0; slotIndex--) {
+      const slot = reasoningStreamSlots[slotIndex];
+      if (!slot || !isOversizedEntry(slot)) continue;
+      if (slot.inCache) detachCacheEntry(slot.text, slot);
+      removeStreamSlot(slot);
+    }
+  }
+  while (reasoningStreamSlots.length > REASONING_STREAM_SLOT_MAX_ENTRIES) {
+    const oldest = reasoningStreamSlots[0];
+    if (!oldest) break;
+    removeStreamSlot(oldest);
+  }
+  reasoningRetainedChars += chargedCharsForEntry(entry) - before;
+  trimRetainedBudget(entry);
+}
+
+function getCachedReasoningEntry(text: string, now: number): ReasoningCacheEntry | undefined {
+  const entry = reasoningCache.get(text);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= now) {
+    detachCacheEntry(text, entry);
+    removeStreamSlot(entry);
+    return undefined;
+  }
+  touchCachedReasoningEntry(entry);
+  return entry;
+}
+
+function insertCachedReasoningEntry(entry: ReasoningCacheEntry): void {
+  if (entry.chars > REASONING_CACHE_MAX_CHARS) return;
+  const before = chargedCharsForEntry(entry);
+  if (entry.inCache) {
+    reasoningCache.delete(entry.text);
+    trackCachedLength(entry.text.length, -1);
+    entry.inCache = false;
+  }
+  reasoningCache.set(entry.text, entry);
+  trackCachedLength(entry.text.length, 1);
+  entry.inCache = true;
+  reasoningRetainedChars += chargedCharsForEntry(entry) - before;
+  while (reasoningCache.size > REASONING_CACHE_MAX_ENTRIES) {
+    const oldestKey = reasoningCache.keys().next().value;
+    if (oldestKey === undefined || oldestKey === entry.text) break;
+    const oldest = reasoningCache.get(oldestKey);
+    if (!oldest) break;
+    detachCacheEntry(oldestKey, oldest);
+  }
+  trimRetainedBudget(entry);
+}
+
+function createReasoningEntry(text: string, now: number): ReasoningCacheEntry {
+  const state = new ReasoningStreamState();
+  state.appendSuffix(text);
+  return {
+    chars: retainedCharsForLength(text.length),
+    expiresAt: now + REASONING_CACHE_TTL_MS,
+    text,
+    state,
+    inCache: false,
   };
-  storeCachedReasoningEntry(text, now, { presentation, summary });
+}
+
+/**
+ * Checks that `text` starts with `prefix`. Extension must be exact: sampled or
+ * hashed checks can accept a stream whose interior was replaced, which would
+ * append the suffix onto the wrong parser state and poison the cache. The
+ * platform comparison avoids allocating a copy of the previous prefix.
+ */
+function isStrictExtension(prefix: string, text: string): boolean {
+  return prefix.length < text.length && text.startsWith(prefix);
+}
+
+function acquireReasoningEntry(text: string, now: number): ReasoningCacheEntry {
+  pruneExpiredStreamSlots(now);
+
+  for (const slot of reasoningStreamSlots) {
+    if (slot.text.length !== text.length || slot.text !== text) continue;
+    touchCachedReasoningEntry(slot);
+    moveSlotToRecent(slot, now, false);
+    return slot;
+  }
+
+  if ((reasoningCacheLengths.get(text.length) ?? 0) > 0) {
+    const cached = getCachedReasoningEntry(text, now);
+    if (cached) {
+      moveSlotToRecent(cached, now, false);
+      return cached;
+    }
+  }
+
+  let extensionSlot: ReasoningCacheEntry | undefined;
+  const candidates = reasoningStreamSlots
+    .filter(slot => slot.text.length < text.length)
+    .sort((left, right) => right.text.length - left.text.length);
+  for (const slot of candidates) {
+    if (isStrictExtension(slot.text, text)) {
+      extensionSlot = slot;
+      break;
+    }
+  }
+
+  if (extensionSlot) {
+    const prefixLength = extensionSlot.text.length;
+    removeStreamSlot(extensionSlot);
+    if (extensionSlot.inCache) {
+      detachCacheEntry(extensionSlot.text, extensionSlot);
+    }
+    extensionSlot.state.appendSuffix(text.slice(prefixLength));
+    extensionSlot.text = text;
+    extensionSlot.chars = retainedCharsForLength(text.length);
+    extensionSlot.expiresAt = now + REASONING_CACHE_TTL_MS;
+    extensionSlot.presentation = undefined;
+    extensionSlot.summary = undefined;
+    // Keep a single bounded stream slot even when the conservative weight
+    // exceeds the shared budget, preserving incremental parsing for long
+    // streams. moveSlotToRecent evicts any other oversized slot without
+    // charging the exempt slot against the shared budget.
+    if (text.length <= REASONING_CACHE_MAX_CHARS) {
+      moveSlotToRecent(extensionSlot, now, false);
+    }
+    return extensionSlot;
+  }
+
+  const entry = createReasoningEntry(text, now);
+  if (text.length <= REASONING_CACHE_MAX_CHARS) {
+    if (entry.chars <= REASONING_CACHE_MAX_CHARS) {
+      insertCachedReasoningEntry(entry);
+    }
+    moveSlotToRecent(entry, now, false);
+  }
+  return entry;
+}
+
+function getReasoningEntryPresentation(entry: ReasoningCacheEntry): ReasoningPresentation {
+  if (entry.presentation) return entry.presentation;
+  const presentation = entry.state.getCurrentParserState().getPresentation();
+  entry.presentation = presentation;
+  if (!entry.summary) {
+    entry.summary = { title: presentation.title, hasBody: presentation.body.length > 0 };
+  }
   return presentation;
 }
 
-const REDACTED_MARKER = '[REDACTED]';
-
-function isWhitespaceCode(code: number): boolean {
-  return (
-    (code >= 9 && code <= 13) ||
-    code === 32 ||
-    code === 0xa0 ||
-    code === 0x1680 ||
-    (code >= 0x2000 && code <= 0x200a) ||
-    code === 0x2028 ||
-    code === 0x2029 ||
-    code === 0x202f ||
-    code === 0x205f ||
-    code === 0x3000 ||
-    code === 0xfeff
-  );
-}
-
-class NormalizedCursor {
-  private readonly raw: string;
-  private readonly end: number;
-  position: number;
-
-  constructor(raw: string, position = 0) {
-    this.raw = raw;
-    this.position = position;
-    let end = raw.length;
-    while (end > 0) {
-      if (
-        end >= REDACTED_MARKER.length &&
-        raw.startsWith(REDACTED_MARKER, end - REDACTED_MARKER.length)
-      ) {
-        end -= REDACTED_MARKER.length;
-        continue;
-      }
-      if (!isWhitespace(raw[end - 1])) break;
-      end--;
-    }
-    this.end = end;
-  }
-
-  private skipRedacted(): void {
-    while (
-      this.position + REDACTED_MARKER.length <= this.end &&
-      this.raw.charCodeAt(this.position) === 91 &&
-      this.raw.startsWith(REDACTED_MARKER, this.position)
-    ) {
-      this.position += REDACTED_MARKER.length;
-    }
-  }
-
-  peek(): string | undefined {
-    this.skipRedacted();
-    if (this.position >= this.end) return undefined;
-    return this.raw.charCodeAt(this.position) === 13 ? '\n' : this.raw[this.position];
-  }
-
-  advance(): string | undefined {
-    this.skipRedacted();
-    if (this.position >= this.end) return undefined;
-    if (this.raw.charCodeAt(this.position) === 13) {
-      this.position++;
-      this.skipRedacted();
-      if (this.position < this.end && this.raw.charCodeAt(this.position) === 10) {
-        this.position++;
-      }
-      return '\n';
-    }
-    return this.raw[this.position++];
-  }
-
-  peekAt(offset: number): string | undefined {
-    const saved = this.position;
-    let result: string | undefined;
-    for (let index = 0; index <= offset; index++) {
-      if (index === offset) {
-        result = this.peek();
-        break;
-      }
-      if (this.advance() === undefined) break;
-    }
-    this.position = saved;
-    return result;
-  }
-
-  advanceBy(count: number): void {
-    for (let index = 0; index < count; index++) {
-      if (this.advance() === undefined) return;
-    }
-  }
-}
-
-function isWhitespace(value: string | undefined): boolean {
-  return value !== undefined && value.length === 1 && isWhitespaceCode(value.charCodeAt(0));
-}
-
-function skipLeadingWhitespace(cursor: NormalizedCursor): void {
-  while (isWhitespace(cursor.peek())) cursor.advance();
-}
-
-function readLine(cursor: NormalizedCursor): { text: string; endedWithNewline: boolean } {
-  let text = '';
-  let ch = cursor.peek();
-  while (ch !== undefined && ch !== '\n') {
-    text += cursor.advance() ?? '';
-    ch = cursor.peek();
-  }
-  if (ch === '\n') {
-    cursor.advance();
-    return { text, endedWithNewline: true };
-  }
-  return { text, endedWithNewline: false };
-}
-
-function hasVisibleBody(cursor: NormalizedCursor): boolean {
-  let pending = '';
-  let openerFound = false;
-  const feed = (ch: string): boolean => {
-    if (openerFound) return !isWhitespace(ch);
-    const combined = pending + ch;
-    const opener = combined.indexOf('<!--');
-    if (opener !== -1) {
-      for (let index = 0; index < opener; index++) {
-        if (!isWhitespace(combined[index])) return true;
-      }
-      openerFound = true;
-      pending = '';
-      for (let index = opener + 4; index < combined.length; index++) {
-        if (!isWhitespace(combined[index])) return true;
-      }
-      return false;
-    }
-    let keep = 0;
-    if (combined.endsWith('<!-')) keep = 3;
-    else if (combined.endsWith('<!')) keep = 2;
-    else if (combined.endsWith('<')) keep = 1;
-    const finalizedEnd = combined.length - keep;
-    for (let index = 0; index < finalizedEnd; index++) {
-      if (!isWhitespace(combined[index])) return true;
-    }
-    pending = combined.slice(finalizedEnd);
-    return false;
-  };
-
-  let commentsActive = true;
-  for (;;) {
-    const ch = cursor.peek();
-    if (ch === undefined) return openerFound ? false : pending.length > 0;
-    if (
-      commentsActive &&
-      ch === '<' &&
-      cursor.peekAt(1) === '!' &&
-      cursor.peekAt(2) === '-' &&
-      cursor.peekAt(3) === '-'
-    ) {
-      const openerPosition = cursor.position;
-      cursor.advanceBy(4);
-      let closerFound = false;
-      for (;;) {
-        const inner = cursor.peek();
-        if (inner === undefined) break;
-        if (inner === '-' && cursor.peekAt(1) === '-' && cursor.peekAt(2) === '>') {
-          cursor.advanceBy(3);
-          closerFound = true;
-          break;
-        }
-        cursor.advance();
-      }
-      if (closerFound) continue;
-      cursor.position = openerPosition;
-      commentsActive = false;
-    }
-    const next = cursor.advance();
-    if (next !== undefined && feed(next)) return true;
-  }
-}
-
-function readHtmlHeading(
-  text: string,
-  startPosition: number
-): { title: string; length: number } | undefined {
-  const cursor = new NormalizedCursor(text, startPosition);
-  if (cursor.peek() !== '<') return undefined;
-  const tag = cursor.peekAt(1);
-  if (tag !== 'h' && tag !== 'H') return undefined;
-  const level = cursor.peekAt(2);
-  if (!level || level < '1' || level > '6') return undefined;
-  const afterLevel = cursor.peekAt(3);
-  if (afterLevel !== '>' && !isWhitespace(afterLevel)) return undefined;
-
-  cursor.advance();
-  cursor.advance();
-  cursor.advance();
-  let length = 3;
-  let ch = cursor.peek();
-  while (ch !== undefined && ch !== '>') {
-    cursor.advance();
-    length++;
-    ch = cursor.peek();
-  }
-  if (ch !== '>') return undefined;
-  cursor.advance();
-  length++;
-
-  const content: string[] = [];
-  for (;;) {
-    const next = cursor.peek();
-    if (next === undefined) return undefined;
-    cursor.advance();
-    length++;
-    content.push(next);
-    const end = content.length;
-    if (
-      end >= 5 &&
-      content[end - 5] === '<' &&
-      content[end - 4] === '/' &&
-      (content[end - 3] === 'h' || content[end - 3] === 'H') &&
-      content[end - 2] === level &&
-      content[end - 1] === '>'
-    ) {
-      const value = content.slice(0, end - 5).join('');
-      let nextChar = cursor.peek();
-      while (nextChar === ' ' || nextChar === '\t') {
-        cursor.advance();
-        length++;
-        nextChar = cursor.peek();
-      }
-      if (nextChar === '\n') {
-        cursor.advance();
-        length++;
-      }
-      const title = value ? plainTitle(value) : '';
-      if (!title) return undefined;
-      return { title, length };
-    }
-  }
-}
-
-function setextUnderlineMatches(cursor: NormalizedCursor): boolean {
-  const marker = cursor.peek();
-  if (marker !== '=' && marker !== '-') return false;
-  while (cursor.peek() === marker) cursor.advance();
-  while (cursor.peek() === ' ' || cursor.peek() === '\t') cursor.advance();
-  const next = cursor.peek();
-  return next === undefined || next === '\n';
-}
-
-function isSpaceOrTab(code: number): boolean {
-  return code === 32 || code === 9;
-}
-
-function readAtxHeading(text: string): { title: string; length: number } | undefined {
-  let position = 0;
-  let hashes = 0;
-  while (hashes < 6 && text.charCodeAt(position) === 35) {
-    position++;
-    hashes++;
-  }
-  if (hashes === 0 || text.charCodeAt(position) === 35) return undefined;
-  const whitespaceStart = position;
-  while (position < text.length && isSpaceOrTab(text.charCodeAt(position))) position++;
-  if (position === whitespaceStart) return undefined;
-  const newline = text.indexOf('\n', position);
-  const lineEnd = newline === -1 ? text.length : newline;
-  const rest = text.slice(position, lineEnd);
-  if (!rest) return undefined;
-
-  let hashEnd = rest.length;
-  while (hashEnd > 0 && isSpaceOrTab(rest.charCodeAt(hashEnd - 1))) hashEnd--;
-  let hashStart = hashEnd;
-  while (hashStart > 0 && rest.charCodeAt(hashStart - 1) === 35) hashStart--;
-  let captureEnd = rest.length;
-  if (hashStart < hashEnd && hashStart > 0 && isSpaceOrTab(rest.charCodeAt(hashStart - 1))) {
-    let suffixStart = hashStart - 1;
-    while (suffixStart > 0 && isSpaceOrTab(rest.charCodeAt(suffixStart - 1))) suffixStart--;
-    if (suffixStart > 0) captureEnd = suffixStart;
-  }
-  const title = plainTitle(rest.slice(0, captureEnd));
-  if (!title) return undefined;
-  return {
-    title,
-    length: lineEnd + (lineEnd < text.length ? 1 : 0),
-  };
-}
-
-function readLeadingHeading(
-  text: string,
-  startPosition: number
-): { title: string; length: number } | undefined {
-  const start = new NormalizedCursor(text, startPosition);
-
-  // HTML heading: may span multiple lines, so scan incrementally once.
-  const htmlHeading = readHtmlHeading(text, startPosition);
-  if (htmlHeading) return htmlHeading;
-
-  const first = start.peek();
-  const isAtxPrefix = first === '#';
-  const isBoldPrefix =
-    (first === '*' && start.peekAt(1) === '*') || (first === '_' && start.peekAt(1) === '_');
-
-  if (isAtxPrefix) {
-    const cursor = new NormalizedCursor(text, startPosition);
-    const line = readLine(cursor);
-    const candidate = line.text + (line.endedWithNewline ? '\n' : '');
-    const heading = readAtxHeading(candidate);
-    if (heading) return heading;
-  }
-
-  // Setext headings start with any non-empty line, followed by an underline line.
-  {
-    const cursor = new NormalizedCursor(text, startPosition);
-    let firstLineLength = 0;
-    let ch = cursor.peek();
-    if (text.indexOf('\n', startPosition) !== -1 || text.indexOf('\r', startPosition) !== -1) {
-      while (ch !== undefined && ch !== '\n') {
-        firstLineLength++;
-        cursor.advance();
-        ch = cursor.peek();
-      }
-    }
-    if (ch === '\n' && firstLineLength > 0) {
-      cursor.advance();
-      if (setextUnderlineMatches(cursor)) {
-        const lineCursor = new NormalizedCursor(text, startPosition);
-        const firstLine = readLine(lineCursor);
-        const secondLine = readLine(lineCursor);
-        const candidate =
-          firstLine.text + '\n' + secondLine.text + (secondLine.endedWithNewline ? '\n' : '');
-        const match = SETEXT_HEADING.exec(candidate);
-        if (match?.[1]) {
-          const title = plainTitle(match[1]);
-          if (title) return { title, length: match[0].length };
-        }
-      }
-    }
-  }
-
-  if (isBoldPrefix) {
-    const cursor = new NormalizedCursor(text, startPosition);
-    const line = readLine(cursor);
-    const candidate = line.text + (line.endedWithNewline ? '\n' : '');
-    const match = BOLD_HEADING.exec(candidate);
-    if (match?.[2]) {
-      const title = plainTitle(match[2]);
-      if (title) return { title, length: match[0].length };
-    }
-  }
-
-  return undefined;
-}
-
-function computeReasoningSummary(text: string): ReasoningSummary {
-  const cursor = new NormalizedCursor(text);
-  skipLeadingWhitespace(cursor);
-  const startPosition = cursor.position;
-  const heading = readLeadingHeading(text, startPosition);
-  if (heading) {
-    const bodyCursor = new NormalizedCursor(text, startPosition);
-    bodyCursor.advanceBy(heading.length);
-    skipLeadingWhitespace(bodyCursor);
-    return { title: heading.title, hasBody: hasVisibleBody(bodyCursor) };
-  }
-  return { title: undefined, hasBody: hasVisibleBody(cursor) };
+export function getReasoningPresentation(text: string): ReasoningPresentation {
+  const entry = acquireReasoningEntry(text, Date.now());
+  return getReasoningEntryPresentation(entry);
 }
 
 export function getReasoningSummary(text: string): ReasoningSummary {
   const now = Date.now();
-  const cached = getCachedReasoningEntry(text, now);
-  if (cached?.summary) return cached.summary;
-  if (cached?.presentation) {
+  const entry = acquireReasoningEntry(text, now);
+  if (entry.summary) return entry.summary;
+  if (entry.presentation) {
     const summary = {
-      title: cached.presentation.title,
-      hasBody: cached.presentation.body.length > 0,
+      title: entry.presentation.title,
+      hasBody: entry.presentation.body.length > 0,
     };
-    storeCachedReasoningEntry(text, now, { summary });
+    entry.summary = summary;
     return summary;
   }
-
-  const summary = computeReasoningSummary(text);
-  storeCachedReasoningEntry(text, now, { summary });
+  const summary = entry.state.getCurrentParserState().getSummary();
+  entry.summary = summary;
   return summary;
+}
+
+export function getReasoningView(text: string): ReasoningView {
+  const entry = acquireReasoningEntry(text, Date.now());
+  if (entry.presentation && entry.summary) {
+    return { presentation: entry.presentation, summary: entry.summary };
+  }
+  const parser = entry.state.getCurrentParserState();
+  const presentation = entry.presentation ?? parser.getPresentation();
+  const summary = entry.summary ?? {
+    title: presentation.title,
+    hasBody: presentation.body.length > 0,
+  };
+  entry.presentation = presentation;
+  entry.summary = summary;
+  return { presentation, summary };
 }

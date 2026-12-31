@@ -52,6 +52,11 @@ const emptyStates = vi.hoisted(() => ({
   }[],
 }));
 
+const personalInvoicesKeySentinel = vi.hoisted(() => [['user', 'invoicesPageSentinel']] as const);
+vi.mock('@/lib/invoices-query-key', () => ({
+  PERSONAL_INVOICES_QUERY_KEY: personalInvoicesKeySentinel,
+}));
+
 vi.mock('@/lib/hooks/use-personal-credits', () => ({
   usePersonalInvoicesPage: () => ({
     query: pageQuery,
@@ -197,7 +202,7 @@ beforeEach(() => {
   useRouteForegroundRefreshMock.mockClear();
 });
 
-const PERSONAL_INVOICES_KEY = [['user', 'invoicesPage']] as const;
+const PERSONAL_INVOICES_KEY = personalInvoicesKeySentinel;
 const PERSONAL_INVOICES_QUERY_KEY = [
   ...PERSONAL_INVOICES_KEY,
   { input: { period: 'year' }, type: 'query' },

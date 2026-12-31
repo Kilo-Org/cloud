@@ -4,6 +4,7 @@ import * as HighlightModule from '@/lib/pr-review/diff/highlight';
 
 import {
   chunkCodeLines,
+  chunkCodeLinesForMount,
   chunkTokenLines,
   clearFenceWalkCacheForTests,
   fenceWalkCacheStatsForTests,
@@ -194,6 +195,128 @@ describe('chunkCodeLines lazy highlighting', () => {
 describe('chunkCodeLines streamed fence extension', () => {
   const SOURCE_LINES = SOURCE.split('\n');
   const textOf = (lineCount: number) => SOURCE_LINES.slice(0, lineCount).join('\n');
+
+  it('does not continue a replacement fence from another extension of a shared prefix', () => {
+    const prefix = textOf(800);
+    chunkCodeLinesForMount(prefix, 'typescript', { chunks: CODE_FIRST_PAINT_CHUNKS });
+    const prefixMounted = chunkCodeLinesForMount(prefix, 'typescript', {
+      chunks: 12,
+      mountedSource: prefix,
+      mountedLanguage: 'typescript',
+    });
+    expect(prefixMounted.continued).toBe(true);
+
+    const left = `${prefix}\nconst left = 1;`;
+    const leftMounted = chunkCodeLinesForMount(left, 'typescript', {
+      chunks: 12,
+      mountedSource: prefix,
+      mountedLanguage: 'typescript',
+    });
+    expect(leftMounted.continued).toBe(true);
+    expect(leftMounted.chunks).toHaveLength(12);
+    // Each exact source has its own walk identity, even when it extends the
+    // same cached prefix.
+    expect(leftMounted.generation).not.toBe(prefixMounted.generation);
+
+    const right = `${prefix}\nconst right = 2;`;
+    const rightMounted = chunkCodeLinesForMount(right, 'typescript', {
+      chunks: 12,
+      mountedSource: left,
+      mountedLanguage: 'typescript',
+    });
+    expect(rightMounted.continued).toBe(false);
+    expect(rightMounted.chunks).toHaveLength(CODE_FIRST_PAINT_CHUNKS);
+    expect(rightMounted.generation).not.toBe(leftMounted.generation);
+  });
+
+  it('does not continue a source in a different language', () => {
+    const prefix = textOf(800);
+    chunkCodeLinesForMount(prefix, 'typescript', { chunks: CODE_FIRST_PAINT_CHUNKS });
+    const extended = `${prefix}\nconst shared = true;`;
+    const changed = chunkCodeLinesForMount(extended, 'javascript', {
+      chunks: 12,
+      mountedSource: prefix,
+      mountedLanguage: 'typescript',
+    });
+    expect(changed.continued).toBe(false);
+    expect(changed.chunks).toHaveLength(CODE_FIRST_PAINT_CHUNKS);
+  });
+
+  it('continues a second mount sharing the source when a sibling extension is cached', () => {
+    const prefix = textOf(800);
+    const first = chunkCodeLinesForMount(prefix, 'typescript', {
+      chunks: CODE_FIRST_PAINT_CHUNKS,
+    });
+    const second = chunkCodeLinesForMount(prefix, 'typescript', {
+      chunks: CODE_FIRST_PAINT_CHUNKS,
+    });
+    expect(second.generation).toBe(first.generation);
+
+    const extended = `${prefix}\nconst shared = true;`;
+    const firstAppend = chunkCodeLinesForMount(extended, 'typescript', {
+      chunks: 12,
+      mountedSource: prefix,
+      mountedLanguage: 'typescript',
+    });
+    expect(firstAppend.continued).toBe(true);
+    expect(firstAppend.chunks).toHaveLength(12);
+
+    const secondAppend = chunkCodeLinesForMount(extended, 'typescript', {
+      chunks: 12,
+      mountedSource: prefix,
+      mountedLanguage: 'typescript',
+    });
+    expect(secondAppend.continued).toBe(true);
+    expect(secondAppend.chunks).toHaveLength(12);
+    expect(secondAppend.generation).toBe(firstAppend.generation);
+  });
+
+  it('continues when a longer cached prefix walk is selected over the mounted source', () => {
+    const prefix = textOf(800);
+    const sibling = `${prefix}\nconst sibling = true;`;
+    chunkCodeLinesForMount(prefix, 'typescript', { chunks: CODE_FIRST_PAINT_CHUNKS });
+    chunkCodeLinesForMount(sibling, 'typescript', {
+      chunks: 12,
+      mountedSource: prefix,
+      mountedLanguage: 'typescript',
+    });
+
+    const extended = `${sibling}\nconst shared = true;`;
+    const appended = chunkCodeLinesForMount(extended, 'typescript', {
+      chunks: 12,
+      mountedSource: prefix,
+      mountedLanguage: 'typescript',
+    });
+    expect(appended.continued).toBe(true);
+    expect(appended.chunks).toHaveLength(12);
+  });
+
+  it('continues a streamed append after its mounted walk was evicted', () => {
+    const prefix = textOf(800);
+    chunkCodeLinesForMount(prefix, 'typescript', { chunks: CODE_FIRST_PAINT_CHUNKS });
+    const extended = `${prefix}\nconst shared = true;`;
+    chunkCodeLinesForMount(extended, 'typescript', {
+      chunks: 12,
+      mountedSource: prefix,
+      mountedLanguage: 'typescript',
+    });
+
+    const overBudget = Array.from(
+      { length: 3200 },
+      (_, index) => `const big${index} = ${'x'.repeat(700)};`
+    ).join('\n');
+    expect(overBudget.length).toBeGreaterThan(2_000_000);
+    chunkCodeLines(overBudget, null, CODE_FIRST_PAINT_CHUNKS);
+
+    const next = `${extended}\nconst more = true;`;
+    const resumed = chunkCodeLinesForMount(next, 'typescript', {
+      chunks: 12,
+      mountedSource: prefix,
+      mountedLanguage: 'typescript',
+    });
+    expect(resumed.continued).toBe(true);
+    expect(resumed.chunks).toHaveLength(12);
+  });
 
   it('highlights only the appended lines when a stream extends the fence', () => {
     // Regression: a streamed fence published under a new key on every append,

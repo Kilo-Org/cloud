@@ -206,7 +206,7 @@ export function LoginScreen() {
         contentContainerClassName={cn(
           SCREEN_BODY_CLASS,
           'flex-grow items-center',
-          compactViewport ? 'gap-2 pt-1 pb-1' : 'gap-5 pt-6 pb-4'
+          compactViewport ? 'gap-2 pt-1 pb-1' : 'gap-5 pt-4 pb-4'
         )}
         keyboardShouldPersistTaps="handled"
         bottomOffset={fieldActionReserve}
@@ -222,7 +222,7 @@ export function LoginScreen() {
                   className={
                     compactViewport
                       ? 'w-full max-w-sm items-center gap-2'
-                      : 'w-full max-w-sm items-center gap-3 pt-2'
+                      : 'w-full max-w-sm items-center gap-3'
                   }
                 >
                   <Image

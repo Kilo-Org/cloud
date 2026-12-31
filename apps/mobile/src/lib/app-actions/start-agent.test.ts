@@ -855,6 +855,32 @@ describe('startAgent auth fencing', () => {
     expect(removeOutboxRow).not.toHaveBeenCalled();
   });
 
+  it('releases the headless outbox store when the intent settles', async () => {
+    const { MutationOutboxStore } = await import('@/lib/persist/mutation-outbox-store');
+    const released: InstanceType<typeof MutationOutboxStore>[] = [];
+    const releaseDescriptor = Object.getOwnPropertyDescriptor(
+      MutationOutboxStore.prototype,
+      'release'
+    );
+    const originalRelease = releaseDescriptor?.value as
+      | ((this: InstanceType<typeof MutationOutboxStore>) => void)
+      | undefined;
+    const releaseSpy = vi
+      .spyOn(MutationOutboxStore.prototype, 'release')
+      .mockImplementation(function recordRelease(this: InstanceType<typeof MutationOutboxStore>) {
+        released.push(this);
+        originalRelease?.call(this);
+      });
+    try {
+      await startAgent({ prompt: 'fix the failing build', repository: 'owner/repo' });
+    } finally {
+      releaseSpy.mockRestore();
+    }
+
+    expect(released).toHaveLength(1);
+    expect(released[0]?.isRetired()).toBe(true);
+  });
+
   it('mints a fresh operation key after the auth epoch changes', async () => {
     const runtime = await import('@/lib/app-actions/start-agent-runtime');
     runtime.rotateKey();

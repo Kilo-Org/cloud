@@ -11,6 +11,9 @@ import {
   CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE,
   CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE,
   CONTRIBUTOR_CHAMPION_EVENT_SCOPE,
+  IMPACT_ADVOCATE_REWARD_REDEMPTION_SCOPE,
+  BOT_REQUEST_USER_SCOPE,
+  BOT_REQUEST_CLOUD_AGENT_SESSION_SCOPE,
   IDENTITY_FIELDS,
   LEGACY_SOURCE_FIELDS,
   SOURCE_MANIFEST,
@@ -124,6 +127,9 @@ describe('warehouse scoping guard', () => {
     [CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE]: /FROM contributor_champion_memberships\b/,
     [CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE]: /FROM contributor_champion_contributors\b/,
     [CONTRIBUTOR_CHAMPION_EVENT_SCOPE]: /FROM contributor_champion_events\b/,
+    [IMPACT_ADVOCATE_REWARD_REDEMPTION_SCOPE]: /FROM impact_advocate_reward_redemptions\b/,
+    [BOT_REQUEST_USER_SCOPE]: /FROM bot_requests\b/,
+    [BOT_REQUEST_CLOUD_AGENT_SESSION_SCOPE]: /FROM bot_request_cloud_agent_sessions\b/,
   } as const;
 
   it.each(Object.entries(sourceQueries))('%s pairs its predicate with its table', (name, query) => {
@@ -153,6 +159,12 @@ describe('warehouse scoping guard', () => {
           expect(scope).toBe(CONTRIBUTOR_CHAMPION_EVENT_SCOPE);
         } else if (name === 'contributorChampionMembershipUserQuery') {
           expect(scope).toBe(CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE);
+        } else if (name === 'impactAdvocateRewardRedemptionUserQuery') {
+          expect(scope).toBe(IMPACT_ADVOCATE_REWARD_REDEMPTION_SCOPE);
+        } else if (name === 'botRequestUserQuery') {
+          expect(scope).toBe(BOT_REQUEST_USER_SCOPE);
+        } else if (name === 'botRequestCloudAgentSessionUserQuery') {
+          expect(scope).toBe(BOT_REQUEST_CLOUD_AGENT_SESSION_SCOPE);
         } else {
           expect(scope).toBe('kilo_user_id = $1');
         }
@@ -289,6 +301,7 @@ describe('warehouse scoping guard', () => {
     'userAuthProviderUserQuery',
     'orbCustomerUserQuery',
     'impactAdvocateParticipantUserQuery',
+    'impactAdvocateRewardRedemptionUserQuery',
     'userFeedbackUserQuery',
     'appReportedMessageUserQuery',
     'contributorChampionContributorUserQuery',
@@ -297,6 +310,11 @@ describe('warehouse scoping guard', () => {
     'todoListUserQuery',
     'todoItemUserQuery',
     'todoItemSessionUserQuery',
+    'botRequestUserQuery',
+    'botRequestCloudAgentSessionUserQuery',
+    'agentBriefingSnapshotUserQuery',
+    'agentBriefingPreferencesUserQuery',
+    'agentBriefingContextPreferencesUserQuery',
   ];
   it('pairs every warehouse source with both subject variants', () => {
     const names = Object.keys(warehouseQueries).filter(
@@ -523,6 +541,7 @@ describe('warehouse availability probe', () => {
       'platform_integrations',
       'microdollar_usage_journal',
       'impact_advocate_participants',
+      'impact_advocate_reward_redemptions',
       'orb_customer',
       'int_microdollar_usage_enriched',
       'audiences',
@@ -535,6 +554,11 @@ describe('warehouse availability probe', () => {
       'todo_lists',
       'todo_items',
       'todo_item_sessions',
+      'bot_requests',
+      'bot_request_cloud_agent_sessions',
+      'agent_briefing_snapshots',
+      'agent_briefing_preferences',
+      'agent_briefing_context_preferences',
     ]);
   });
 
@@ -603,6 +627,7 @@ describe('source adapters', () => {
       'platform_integrations',
       'microdollar_usage_journal',
       'impact_advocate_participants',
+      'impact_advocate_reward_redemptions',
       'orb_customer',
       'int_microdollar_usage_enriched',
       'audiences',
@@ -615,6 +640,11 @@ describe('source adapters', () => {
       'todo_lists',
       'todo_items',
       'todo_item_sessions',
+      'bot_requests',
+      'bot_request_cloud_agent_sessions',
+      'agent_briefing_snapshots',
+      'agent_briefing_preferences',
+      'agent_briefing_context_preferences',
     ]);
   });
 
@@ -2570,6 +2600,142 @@ describe('source adapters', () => {
     ).rejects.toThrow('no organization scope');
   });
 
+  const IMPACT_ADVOCATE_REWARD_REDEMPTION_ROW = {
+    id: 'redemption-canary-1',
+    reward_id: 'reward-canary-1',
+    state: 'retrying',
+    impact_reward_id: 'impact-reward-canary-1',
+    request_payload: {
+      lookup: { accountId: 'owner-user', userId: 'canary-beneficiary@example.test' },
+    },
+    lookup_response_payload: { status: 'found', email: 'canary-beneficiary@example.test' },
+    redeem_response_payload: { status: 'redeemed' },
+    response_status_code: 503,
+    dedupe_key: 'canary-dedupe-key',
+    attempt_count: 2,
+    next_retry_at: '2026-03-05T09:15:00.000Z',
+    redeemed_at: null,
+    created_at: '2026-03-04T09:15:00.000Z',
+    updated_at: '2026-03-04T09:20:00.000Z',
+  };
+
+  it('emits every declared reward redemption field keyed by the redemption id', async () => {
+    const { adapters } = harness([IMPACT_ADVOCATE_REWARD_REDEMPTION_ROW]);
+
+    const page = await requireAdapter(adapters, 'impact_advocate_reward_redemptions').readPage?.({
+      ...READ_PAGE_INPUT,
+      limit: 1,
+    });
+
+    expect(page?.records).toEqual([
+      {
+        source: 'impact_advocate_reward_redemptions',
+        id: 'redemption-canary-1',
+        field: 'reward_id',
+        value: 'reward-canary-1',
+      },
+      {
+        source: 'impact_advocate_reward_redemptions',
+        id: 'redemption-canary-1',
+        field: 'state',
+        value: 'retrying',
+      },
+      {
+        source: 'impact_advocate_reward_redemptions',
+        id: 'redemption-canary-1',
+        field: 'impact_reward_id',
+        value: 'impact-reward-canary-1',
+      },
+      {
+        source: 'impact_advocate_reward_redemptions',
+        id: 'redemption-canary-1',
+        field: 'request_payload',
+        value: JSON.stringify({
+          lookup: { accountId: 'owner-user', userId: 'canary-beneficiary@example.test' },
+        }),
+      },
+      {
+        source: 'impact_advocate_reward_redemptions',
+        id: 'redemption-canary-1',
+        field: 'lookup_response_payload',
+        value: JSON.stringify({ status: 'found', email: 'canary-beneficiary@example.test' }),
+      },
+      {
+        source: 'impact_advocate_reward_redemptions',
+        id: 'redemption-canary-1',
+        field: 'redeem_response_payload',
+        value: JSON.stringify({ status: 'redeemed' }),
+      },
+      {
+        source: 'impact_advocate_reward_redemptions',
+        id: 'redemption-canary-1',
+        field: 'response_status_code',
+        value: '503',
+      },
+    ]);
+    expect(page?.nextCursor).toEqual({ key: ['redemption-canary-1'] });
+  });
+
+  it('scopes the reward redemption read to the user and pages by id', async () => {
+    const { adapters, warehouseCalls } = harness([IMPACT_ADVOCATE_REWARD_REDEMPTION_ROW]);
+
+    await requireAdapter(adapters, 'impact_advocate_reward_redemptions').readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['redemption-canary-0'] },
+    });
+
+    expect(warehouseCalls[0].text).toContain('WHERE beneficiary_user_id = $1');
+    expect(warehouseCalls[0].text).not.toContain('kilo_user_id');
+    expect(warehouseCalls[0].text).toContain('AND ($2::text IS NULL OR id > $2::text)');
+    expect(warehouseCalls[0].text).not.toContain('organization_id');
+    expect(warehouseCalls[0].values).toEqual(['owner-user', 'redemption-canary-0', 100]);
+  });
+
+  it('refuses an organization read of reward redemption data rather than returning nothing', async () => {
+    const { adapters } = harness([IMPACT_ADVOCATE_REWARD_REDEMPTION_ROW]);
+
+    await expect(
+      requireAdapter(adapters, 'impact_advocate_reward_redemptions').readPage?.(ORG_READ_PAGE_INPUT)
+    ).rejects.toThrow('no organization scope');
+  });
+
+  it('registers reward redemptions as user-only with no organization query', () => {
+    expect(USER_ONLY_SOURCES.has('impact_advocate_reward_redemptions')).toBe(true);
+    const orgTables = Object.values(sourceQueryDefinitions)
+      .filter(definition => definition.scope === 'organization_id = $1')
+      .map(definition => definition.table);
+    expect(orgTables).not.toContain('impact_advocate_reward_redemptions');
+  });
+
+  it('requires the reward redemption owner column when probing availability', () => {
+    const userRequirements = new Map(
+      warehouseRequirements(harness().adapters, 'user').map(item => [
+        item.table,
+        item.requiredColumns,
+      ])
+    );
+    expect(userRequirements.get('impact_advocate_reward_redemptions')).toEqual(
+      expect.arrayContaining(['beneficiary_user_id', 'id'])
+    );
+    const organizationRequirements = new Map(
+      warehouseRequirements(harness().adapters, 'organization').map(item => [
+        item.table,
+        item.requiredColumns,
+      ])
+    );
+    expect(organizationRequirements.get('impact_advocate_reward_redemptions')).not.toContain(
+      'beneficiary_user_id'
+    );
+    // The owner column belongs to the probe metadata, not the selected fields: export
+    // rows still key on `id` and never expose the beneficiary's user id.
+    expect(WAREHOUSE_SOURCE_COLUMNS.impact_advocate_reward_redemptions).not.toContain(
+      'beneficiary_user_id'
+    );
+    expect(WAREHOUSE_SOURCE_COLUMNS.impact_advocate_reward_redemptions).toEqual(
+      expect.arrayContaining(['id', 'reward_id', 'state'])
+    );
+  });
+
   const ORB_ROW = {
     id: 'orb-cus-1',
     additional_emails: ['billing@example.com'],
@@ -4068,6 +4234,644 @@ describe('todo export sources', () => {
     let caught: unknown;
     try {
       await requireAdapter(adapters, 'todo_lists').readPage?.(READ_PAGE_INPUT);
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    expect(String((caught as Error).message)).toContain(canary);
+    const serialized = JSON.stringify(safeError(caught));
+    expect(serialized).not.toContain(canary);
+    expect(serialized).not.toContain('query');
+  });
+});
+
+describe('bot request and briefing export sources', () => {
+  const BOT_REQUEST_ROW = {
+    id: '00000000-0000-4000-8000-000000000001',
+    created_by: 'owner-user',
+    organization_id: '00000000-0000-4000-8000-000000000002',
+    platform_integration_id: '00000000-0000-4000-8000-000000000003',
+    platform: 'synthetic-platform',
+    platform_thread_id: 'thread-canary-1',
+    platform_message_id: 'message-canary-1',
+    user_message: 'Synthetic bot prompt canary',
+    status: 'completed',
+    error_message: 'Synthetic bot error canary',
+    model_used: 'synthetic/model',
+    steps: [{ step: 'synthetic step canary' }],
+    cloud_agent_session_id: 'cloud-session-canary-1',
+    response_time_ms: 1234,
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-02T00:00:00.000Z',
+  };
+
+  const BOT_REQUEST_CLOUD_AGENT_SESSION_ROW = {
+    id: '00000000-0000-4000-8000-000000000004',
+    bot_request_id: '00000000-0000-4000-8000-000000000001',
+    spawn_group_id: '00000000-0000-4000-8000-000000000005',
+    cloud_agent_session_id: 'cloud-session-canary-1',
+    kilo_session_id: 'kilo-session-canary-1',
+    execution_id: 'execution-canary-1',
+    status: 'completed',
+    mode: 'code',
+    github_repo: 'acme/synthetic-repo',
+    gitlab_project: 'acme/synthetic-project',
+    callback_step: 2,
+    error_message: 'Synthetic session error canary',
+    final_message: 'Synthetic final message canary',
+    final_message_fetched_at: '2026-01-03T00:00:00.000Z',
+    final_message_error: 'Synthetic final message error canary',
+    terminal_at: '2026-01-04T00:00:00.000Z',
+    continuation_started_at: '2026-01-05T00:00:00.000Z',
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-02T00:00:00.000Z',
+  };
+
+  const AGENT_BRIEFING_PREFERENCES_ROW = {
+    kilo_user_id: 'owner-user',
+    timezone: 'Europe/Berlin',
+    night_start: '21:30',
+    morning_start: '07:30',
+    morning_end: '11:30',
+    language: 'en',
+    notifications_enabled: true,
+    next_run_at: '2026-01-07T06:30:00.000Z',
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-02T00:00:00.000Z',
+  };
+
+  const AGENT_BRIEFING_CONTEXT_PREFERENCE_ROW = {
+    kilo_user_id: 'owner-user',
+    context_key: 'synthetic-context',
+    organization_id: '00000000-0000-4000-8000-000000000002',
+    enabled: true,
+    model: 'synthetic/briefing-model',
+    max_duration_seconds: 600,
+    max_spend_microdollars: 2_000_000,
+  };
+
+  const AGENT_BRIEFING_SNAPSHOT_ROW = {
+    id: '00000000-0000-4000-8000-000000000006',
+    kilo_user_id: 'owner-user',
+    context_key: 'synthetic-context',
+    organization_id: '00000000-0000-4000-8000-000000000002',
+    timezone: 'Europe/Berlin',
+    language: 'en',
+    local_date: '2026-01-06',
+    captured_at: '2026-01-06T04:00:00.000Z',
+    night_start_at: '2026-01-05T21:00:00.000Z',
+    cutoff_at: '2026-01-06T04:00:00.000Z',
+    morning_end_at: '2026-01-06T11:00:00.000Z',
+    published_at: '2026-01-06T04:05:00.000Z',
+    read_at: '2026-01-06T06:00:00.000Z',
+    dismissed_at: '2026-01-06T07:00:00.000Z',
+    facts: { summary: 'Synthetic facts canary' },
+    summary: { status: 'ready', text: 'Synthetic summary canary' },
+    notification_sent_at: '2026-01-06T04:06:00.000Z',
+    expires_at: '2026-02-05T04:00:00.000Z',
+    created_at: '2026-01-06T04:00:00.000Z',
+    updated_at: '2026-01-06T04:00:00.000Z',
+    job_due_at: null,
+    next_charge_check_at: null,
+  };
+
+  it('exports bot requests scoped by created_by with cursor pagination and no owner field', async () => {
+    const { adapters, warehouseCalls } = harness([BOT_REQUEST_ROW]);
+
+    const page = await requireAdapter(adapters, 'bot_requests').readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['bot-request-canary-0'] },
+      limit: 1,
+    });
+
+    expect(warehouseCalls).toEqual([
+      {
+        text: expect.stringContaining('FROM bot_requests'),
+        values: ['owner-user', 'bot-request-canary-0', 1],
+      },
+    ]);
+    const query = warehouseCalls[0].text;
+    expect(query).toContain('WHERE created_by = $1');
+    expect(query).toContain('id::text > $2::text');
+    expect(query).toContain('ORDER BY id::text');
+    expect(query).not.toContain('organization_id');
+    expect(query).not.toContain('created_at');
+    expect(query).not.toContain('updated_at');
+    expect(query.slice('SELECT '.length, query.indexOf('\nFROM'))).not.toContain('created_by');
+    expect(
+      Object.fromEntries(page?.records.map(record => [record.field, record.value]) ?? [])
+    ).toEqual({
+      platform: 'synthetic-platform',
+      platform_thread_id: 'thread-canary-1',
+      platform_message_id: 'message-canary-1',
+      user_message: 'Synthetic bot prompt canary',
+      status: 'completed',
+      error_message: 'Synthetic bot error canary',
+      model_used: 'synthetic/model',
+      steps: '[{"step":"synthetic step canary"}]',
+      cloud_agent_session_id: 'cloud-session-canary-1',
+      response_time_ms: '1234',
+    });
+    expect(page?.nextCursor).toEqual({ key: ['00000000-0000-4000-8000-000000000001'] });
+    expect(requireAdapter(adapters, 'bot_requests').pageSize).toBe(10);
+  });
+
+  it('exports bot request cloud agent sessions through the parent request scope', async () => {
+    const { adapters, warehouseCalls } = harness([BOT_REQUEST_CLOUD_AGENT_SESSION_ROW]);
+
+    const page = await requireAdapter(adapters, 'bot_request_cloud_agent_sessions').readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['session-canary-0'] },
+      limit: 1,
+    });
+
+    expect(warehouseCalls).toEqual([
+      {
+        text: expect.stringContaining('FROM bot_request_cloud_agent_sessions'),
+        values: ['owner-user', 'session-canary-0', 1],
+      },
+    ]);
+    const query = warehouseCalls[0].text;
+    expect(query).toContain(
+      'WHERE bot_request_id IN (SELECT id FROM bot_requests WHERE created_by = $1)'
+    );
+    expect(query).toContain('id::text > $2::text');
+    expect(query).toContain('ORDER BY id::text');
+    expect(query).not.toContain('organization_id');
+    expect(query).not.toContain('created_at');
+    expect(query).not.toContain('updated_at');
+    expect(
+      Object.fromEntries(page?.records.map(record => [record.field, record.value]) ?? [])
+    ).toEqual({
+      bot_request_id: '00000000-0000-4000-8000-000000000001',
+      spawn_group_id: '00000000-0000-4000-8000-000000000005',
+      cloud_agent_session_id: 'cloud-session-canary-1',
+      kilo_session_id: 'kilo-session-canary-1',
+      execution_id: 'execution-canary-1',
+      status: 'completed',
+      mode: 'code',
+      github_repo: 'acme/synthetic-repo',
+      gitlab_project: 'acme/synthetic-project',
+      callback_step: '2',
+      error_message: 'Synthetic session error canary',
+      final_message: 'Synthetic final message canary',
+      final_message_fetched_at: '2026-01-03T00:00:00.000Z',
+      final_message_error: 'Synthetic final message error canary',
+      terminal_at: '2026-01-04T00:00:00.000Z',
+      continuation_started_at: '2026-01-05T00:00:00.000Z',
+    });
+    expect(page?.nextCursor).toEqual({ key: ['00000000-0000-4000-8000-000000000004'] });
+    expect(requireAdapter(adapters, 'bot_request_cloud_agent_sessions').pageSize).toBe(10);
+  });
+
+  it('exports agent briefing snapshots without internal scheduling columns', async () => {
+    const { adapters, warehouseCalls } = harness([AGENT_BRIEFING_SNAPSHOT_ROW]);
+
+    const page = await requireAdapter(adapters, 'agent_briefing_snapshots').readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['briefing-canary-0'] },
+      limit: 1,
+    });
+
+    expect(warehouseCalls).toEqual([
+      {
+        text: expect.stringContaining('FROM agent_briefing_snapshots'),
+        values: ['owner-user', 'briefing-canary-0', 1],
+      },
+    ]);
+    const query = warehouseCalls[0].text;
+    expect(query).toContain('WHERE kilo_user_id = $1');
+    expect(query).toContain('id::text > $2::text');
+    expect(query).toContain('ORDER BY id::text');
+    expect(query).not.toContain('organization_id');
+    expect(query).not.toContain('created_at');
+    expect(query).not.toContain('updated_at');
+    expect(query).not.toContain('job_due_at');
+    expect(query).not.toContain('next_charge_check_at');
+    expect(
+      Object.fromEntries(page?.records.map(record => [record.field, record.value]) ?? [])
+    ).toEqual({
+      context_key: 'synthetic-context',
+      timezone: 'Europe/Berlin',
+      language: 'en',
+      local_date: '2026-01-06',
+      captured_at: '2026-01-06T04:00:00.000Z',
+      night_start_at: '2026-01-05T21:00:00.000Z',
+      cutoff_at: '2026-01-06T04:00:00.000Z',
+      morning_end_at: '2026-01-06T11:00:00.000Z',
+      published_at: '2026-01-06T04:05:00.000Z',
+      read_at: '2026-01-06T06:00:00.000Z',
+      dismissed_at: '2026-01-06T07:00:00.000Z',
+      facts: '{"summary":"Synthetic facts canary"}',
+      summary: '{"status":"ready","text":"Synthetic summary canary"}',
+      notification_sent_at: '2026-01-06T04:06:00.000Z',
+      expires_at: '2026-02-05T04:00:00.000Z',
+    });
+    expect(page?.nextCursor).toEqual({ key: ['00000000-0000-4000-8000-000000000006'] });
+    expect(requireAdapter(adapters, 'agent_briefing_snapshots').pageSize).toBe(5);
+  });
+
+  it('exports briefing preferences with schedule and notification settings only', async () => {
+    const { adapters, warehouseCalls } = harness([AGENT_BRIEFING_PREFERENCES_ROW]);
+
+    const page = await requireAdapter(adapters, 'agent_briefing_preferences').readPage?.(
+      READ_PAGE_INPUT
+    );
+
+    expect(warehouseCalls).toEqual([
+      {
+        text: expect.stringContaining('FROM agent_briefing_preferences'),
+        values: ['owner-user', 1],
+      },
+    ]);
+    const query = warehouseCalls[0].text;
+    expect(query).toContain('WHERE kilo_user_id = $1');
+    expect(query).toContain('ORDER BY');
+    expect(query).toContain('LIMIT');
+    expect(query).not.toContain('organization_id');
+    expect(query).not.toContain('next_run_at');
+    expect(query).not.toContain('created_at');
+    expect(query).not.toContain('updated_at');
+    expect(page?.records).toEqual([
+      {
+        source: 'agent_briefing_preferences',
+        field: 'timezone',
+        value: 'Europe/Berlin',
+      },
+      {
+        source: 'agent_briefing_preferences',
+        field: 'night_start',
+        value: '21:30',
+      },
+      {
+        source: 'agent_briefing_preferences',
+        field: 'morning_start',
+        value: '07:30',
+      },
+      {
+        source: 'agent_briefing_preferences',
+        field: 'morning_end',
+        value: '11:30',
+      },
+      {
+        source: 'agent_briefing_preferences',
+        field: 'language',
+        value: 'en',
+      },
+      {
+        source: 'agent_briefing_preferences',
+        field: 'notifications_enabled',
+        value: true,
+      },
+    ]);
+    expect(page?.nextCursor).toBeNull();
+  });
+
+  it('exports per-context briefing preferences at a bounded page size', async () => {
+    const { adapters, warehouseCalls } = harness([AGENT_BRIEFING_CONTEXT_PREFERENCE_ROW]);
+
+    const page = await requireAdapter(adapters, 'agent_briefing_context_preferences').readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['context-canary-0'] },
+      limit: 1,
+    });
+
+    expect(warehouseCalls).toEqual([
+      {
+        text: expect.stringContaining('FROM agent_briefing_context_preferences'),
+        values: ['owner-user', 'context-canary-0', 1],
+      },
+    ]);
+    const query = warehouseCalls[0].text;
+    expect(query).toContain('WHERE kilo_user_id = $1');
+    expect(query).toContain('context_key > $2::text');
+    expect(query).toContain('ORDER BY context_key');
+    expect(query).not.toContain('organization_id');
+    expect(page?.records).toEqual([
+      {
+        source: 'agent_briefing_context_preferences',
+        id: 'synthetic-context',
+        field: 'context_key',
+        value: 'synthetic-context',
+      },
+      {
+        source: 'agent_briefing_context_preferences',
+        id: 'synthetic-context',
+        field: 'enabled',
+        value: true,
+      },
+      {
+        source: 'agent_briefing_context_preferences',
+        id: 'synthetic-context',
+        field: 'model',
+        value: 'synthetic/briefing-model',
+      },
+      {
+        source: 'agent_briefing_context_preferences',
+        id: 'synthetic-context',
+        field: 'max_duration_seconds',
+        value: '600',
+      },
+      {
+        source: 'agent_briefing_context_preferences',
+        id: 'synthetic-context',
+        field: 'max_spend_microdollars',
+        value: '2000000',
+      },
+    ]);
+    expect(page?.nextCursor).toEqual({ key: ['synthetic-context'] });
+    const adapter = requireAdapter(adapters, 'agent_briefing_context_preferences');
+    expect(adapter.pageSize).toBeGreaterThan(1);
+  });
+
+  it('keeps per-context briefing preference pages within the 2 MB serialized page budget', async () => {
+    const hugeNul = '\u0000'.repeat(500_000);
+    const { adapters } = harness([
+      {
+        ...AGENT_BRIEFING_CONTEXT_PREFERENCE_ROW,
+        context_key: hugeNul,
+        model: hugeNul,
+      },
+    ]);
+    const adapter = requireAdapter(adapters, 'agent_briefing_context_preferences');
+    const page = await adapter.readPage?.({
+      ...READ_PAGE_INPUT,
+      limit: adapter.pageSize ?? 100,
+    });
+    const records = page?.records ?? [];
+
+    expect(records).toHaveLength(5);
+    const byField = new Map(records.map(record => [record.field, record.value]));
+    for (const field of ['context_key', 'model']) {
+      const value = byField.get(field);
+      expect(typeof value).toBe('string');
+      expect(String(value).length).toBeLessThan(hugeNul.length);
+      expect(String(value)).toContain('truncated');
+    }
+    const pageSize = adapter.pageSize ?? Infinity;
+    expect(pageSize).toBeLessThanOrEqual(400);
+    expect(pageSize * Buffer.byteLength(JSON.stringify(records))).toBeLessThanOrEqual(
+      2 * 1024 * 1024
+    );
+  });
+
+  it('exports bot request steps as valid JSON after truncation', async () => {
+    const longSteps = Array.from({ length: 2_000 }, (_, index) => ({
+      step: index,
+      detail: 'synthetic-step-detail'.repeat(4),
+    }));
+    const { adapters } = harness([{ ...BOT_REQUEST_ROW, steps: longSteps }]);
+    const adapter = requireAdapter(adapters, 'bot_requests');
+    const page = await adapter.readPage?.({
+      ...READ_PAGE_INPUT,
+      limit: adapter.pageSize ?? 100,
+    });
+    const stepsRecord = page?.records.find(record => record.field === 'steps');
+    const steps = String(stepsRecord?.value);
+
+    expect(steps.length).toBeLessThanOrEqual(16_000);
+    expect(steps).toContain('truncated');
+    expect(JSON.parse(steps)).toMatchObject({ truncated: true });
+
+    const short = await requireAdapter(
+      harness([{ ...BOT_REQUEST_ROW, steps: [{ step: 'short' }] }]).adapters,
+      'bot_requests'
+    ).readPage?.({ ...READ_PAGE_INPUT, limit: 1 });
+    const shortSteps = short?.records.find(record => record.field === 'steps')?.value;
+    expect(shortSteps).toBe('[{"step":"short"}]');
+  });
+
+  it.each([
+    'bot_requests',
+    'bot_request_cloud_agent_sessions',
+    'agent_briefing_snapshots',
+    'agent_briefing_preferences',
+    'agent_briefing_context_preferences',
+  ])('refuses an organization read of %s', async name => {
+    const { adapters, warehouseCalls } = harness();
+
+    await expect(requireAdapter(adapters, name).readPage?.(ORG_READ_PAGE_INPUT)).rejects.toThrow(
+      'no organization scope'
+    );
+    expect(warehouseCalls).toEqual([]);
+  });
+
+  it('registers all five sources as user-only with no organization query', () => {
+    const orgTables = Object.values(sourceQueryDefinitions)
+      .filter(definition => definition.scope === 'organization_id = $1')
+      .map(definition => definition.table);
+    for (const name of [
+      'bot_requests',
+      'bot_request_cloud_agent_sessions',
+      'agent_briefing_snapshots',
+      'agent_briefing_preferences',
+      'agent_briefing_context_preferences',
+    ]) {
+      expect(USER_ONLY_SOURCES.has(name)).toBe(true);
+      expect(orgTables).not.toContain(name);
+    }
+  });
+
+  it('probes the new sources and the bot_requests dependency without organization_id', () => {
+    const { adapters } = harness();
+    const requirements = warehouseRequirements(adapters, 'user');
+    const byTable = new Map(requirements.map(item => [item.table, item]));
+
+    expect(byTable.get('bot_requests')?.requiredColumns).toEqual(
+      expect.arrayContaining([
+        'id',
+        'created_by',
+        'platform',
+        'platform_thread_id',
+        'platform_message_id',
+        'user_message',
+        'status',
+        'error_message',
+        'model_used',
+        'steps',
+        'cloud_agent_session_id',
+        'response_time_ms',
+      ])
+    );
+    expect(byTable.get('bot_requests')?.requiredColumns).not.toContain('organization_id');
+
+    expect(byTable.get('bot_request_cloud_agent_sessions')?.requiredColumns).toEqual(
+      expect.arrayContaining([
+        'id',
+        'bot_request_id',
+        'spawn_group_id',
+        'cloud_agent_session_id',
+        'kilo_session_id',
+        'execution_id',
+        'status',
+        'mode',
+        'github_repo',
+        'gitlab_project',
+        'callback_step',
+        'error_message',
+        'final_message',
+        'final_message_fetched_at',
+        'final_message_error',
+        'terminal_at',
+        'continuation_started_at',
+      ])
+    );
+    expect(byTable.get('bot_request_cloud_agent_sessions')?.requiredColumns).not.toContain(
+      'organization_id'
+    );
+    expect(byTable.get('bot_request_cloud_agent_sessions')?.dependencies).toEqual([
+      { table: 'bot_requests', requiredColumns: ['id', 'created_by'] },
+    ]);
+
+    expect(byTable.get('agent_briefing_snapshots')?.requiredColumns).toEqual(
+      expect.arrayContaining([
+        'id',
+        'kilo_user_id',
+        'context_key',
+        'timezone',
+        'language',
+        'local_date',
+        'captured_at',
+        'night_start_at',
+        'cutoff_at',
+        'morning_end_at',
+        'published_at',
+        'read_at',
+        'dismissed_at',
+        'facts',
+        'summary',
+        'notification_sent_at',
+        'expires_at',
+      ])
+    );
+    expect(byTable.get('agent_briefing_snapshots')?.requiredColumns).not.toContain(
+      'organization_id'
+    );
+
+    expect(byTable.get('agent_briefing_preferences')?.requiredColumns).toEqual(
+      expect.arrayContaining([
+        'kilo_user_id',
+        'timezone',
+        'night_start',
+        'morning_start',
+        'morning_end',
+        'language',
+        'notifications_enabled',
+      ])
+    );
+    expect(byTable.get('agent_briefing_preferences')?.requiredColumns).not.toContain(
+      'organization_id'
+    );
+    expect(byTable.get('agent_briefing_context_preferences')?.requiredColumns).toEqual(
+      expect.arrayContaining([
+        'kilo_user_id',
+        'context_key',
+        'enabled',
+        'model',
+        'max_duration_seconds',
+        'max_spend_microdollars',
+      ])
+    );
+    expect(byTable.get('agent_briefing_context_preferences')?.requiredColumns).not.toContain(
+      'organization_id'
+    );
+  });
+
+  it.each([
+    ['bot_requests', BOT_REQUEST_ROW, 10],
+    ['bot_request_cloud_agent_sessions', BOT_REQUEST_CLOUD_AGENT_SESSION_ROW, 16],
+  ] as const)(
+    'keeps %s pages within the 2 MB serialized page budget for unbounded fields',
+    async (name, baseRow, fieldCount) => {
+      const hugeNul = '\u0000'.repeat(500_000);
+      // `id` is a UUID primary key and the ownership columns are neither exported
+      // nor free-form user text; leave them intact so only exported text is stressed.
+      const nonTextColumns = new Set([
+        'id',
+        'created_by',
+        'organization_id',
+        'platform_integration_id',
+      ]);
+      const hugeStringFields = Object.fromEntries(
+        Object.entries(baseRow)
+          .filter(
+            ([field, value]) =>
+              typeof value === 'string' &&
+              !field.includes('_at_') &&
+              !field.endsWith('_at') &&
+              !nonTextColumns.has(field)
+          )
+          .map(([field]) => [field, hugeNul])
+      );
+      const row = {
+        ...baseRow,
+        ...hugeStringFields,
+        ...(name === 'bot_requests' ? { steps: hugeNul } : {}),
+        // Timestamps must remain valid ISO strings for their readers.
+        ...Object.fromEntries(
+          Object.entries(baseRow).filter(
+            ([field]) => field.includes('_at_') || field.endsWith('_at')
+          )
+        ),
+      };
+      const { adapters } = harness([row]);
+      const adapter = requireAdapter(adapters, name);
+      const page = await adapter.readPage?.({ ...READ_PAGE_INPUT, limit: adapter.pageSize ?? 100 });
+      const records = page?.records ?? [];
+
+      expect(records).toHaveLength(fieldCount);
+      const worstRowBytes = Buffer.byteLength(JSON.stringify(records));
+      const pageSize = adapter.pageSize ?? Infinity;
+      expect(pageSize).toBeGreaterThanOrEqual(5);
+      expect(pageSize).toBeLessThanOrEqual(10);
+      expect(pageSize * worstRowBytes).toBeLessThanOrEqual(2 * 1024 * 1024);
+
+      const byField = new Map(records.map(record => [record.field, record.value]));
+      for (const field of name === 'bot_requests'
+        ? ['user_message', 'steps', 'error_message']
+        : ['final_message', 'error_message', 'final_message_error']) {
+        const value = byField.get(field);
+        expect(typeof value).toBe('string');
+        expect(String(value).length).toBeLessThan(hugeNul.length);
+        expect(String(value)).toContain('truncated');
+      }
+      if (name === 'bot_requests') {
+        expect(() => JSON.parse(String(byField.get('steps')))).not.toThrow();
+      }
+    }
+  );
+
+  it('keeps briefing snapshot pages within the 2 MB serialized page budget', () => {
+    const id = '00000000-0000-4000-8000-000000000000';
+    const largeJson = JSON.stringify({ text: 'x'.repeat(48 * 1024) });
+    const worstRowRecords = [
+      { source: 'agent_briefing_snapshots', id, field: 'context_key', value: 'context' },
+      { source: 'agent_briefing_snapshots', id, field: 'facts', value: largeJson },
+      { source: 'agent_briefing_snapshots', id, field: 'summary', value: largeJson },
+    ];
+    const worstRowBytes = Buffer.byteLength(JSON.stringify({ records: worstRowRecords }));
+    const pageSize = requireAdapter(harness().adapters, 'agent_briefing_snapshots').pageSize;
+    expect(pageSize).toBe(5);
+    expect((pageSize ?? Infinity) * worstRowBytes).toBeLessThanOrEqual(2 * 1024 * 1024);
+  });
+
+  it.each([
+    'bot_requests',
+    'bot_request_cloud_agent_sessions',
+    'agent_briefing_snapshots',
+    'agent_briefing_preferences',
+    'agent_briefing_context_preferences',
+  ])('sanitizes %s read errors without leaking canary values', async name => {
+    const canary = 'CANARY_BOT_BRIEFING_READ_ERROR_PII';
+    const warehouseQuery: ReplicaQuery = async () => {
+      throw new Error(`query failed: ${canary}`);
+    };
+    const adapters = createSourceAdapters({ warehouseQuery });
+
+    let caught: unknown;
+    try {
+      await requireAdapter(adapters, name).readPage?.(READ_PAGE_INPUT);
     } catch (error) {
       caught = error;
     }

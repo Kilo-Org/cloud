@@ -6,6 +6,7 @@ import {
 } from '@/lib/temp-file-registry';
 import {
   clearFinishedTransfers,
+  downloadedFileUri,
   PROGRESS_COALESCE_MS,
   retryTransfer,
   sessionTransfersSnapshot,
@@ -110,6 +111,21 @@ it('clears the active controller atomically when a transfer reaches a terminal s
     expect(transfersSnapshot().find(row => row.id === id)?.status).toBe('failed');
   });
   expect(transfers.get(id)?.controller).toBeNull();
+});
+
+it('uses the stored local URI of a finished download when sharing it', () => {
+  putTransfer('finished-download', 'session-a', { status: 'done', name: 'custom.txt' });
+  const transfer = transfers.get('finished-download')?.transfer;
+  expect(transfer).toBeDefined();
+  expect(transfer && downloadedFileUri(transfer)).toBe('file:///custom.txt');
+
+  putTransfer('active-download', 'session-a', { name: 'active.txt' });
+  const active = transfers.get('active-download')?.transfer;
+  expect(active).toBeDefined();
+  expect(active && downloadedFileUri(active)).toBeNull();
+
+  transfers.delete('finished-download');
+  expect(transfer && downloadedFileUri(transfer)).toBeNull();
 });
 
 it('removes finished transfer records when clearing finished rows', async () => {

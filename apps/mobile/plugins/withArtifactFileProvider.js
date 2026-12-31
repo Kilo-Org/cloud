@@ -49,7 +49,7 @@ const ARTIFACT_MIRROR_CONTRACT = require('./artifact-mirror-contract.json');
 const APP_GROUP_IDENTIFIER = IOS_APP_CONTRACT.appGroupIdentifier;
 const FILE_PROVIDER_TESTING_MODE_ENTITLEMENT = IOS_APP_CONTRACT.fileProviderTestingModeEntitlement;
 const FILE_PROVIDER_TESTING_INFO_PLIST_KEY = IOS_APP_CONTRACT.fileProviderTestingInfoPlistKey;
-const isProductionBuild = process.env.EAS_BUILD_PROFILE === 'production';
+const isProductionBuild = config => config.extra?.isProductionBuild === true;
 const unquote = value => String(value ?? '').replaceAll('"', '');
 
 const SOURCE_DIRECTORY = path.join(__dirname, '..', 'targets', TARGET_NAME);
@@ -128,7 +128,7 @@ function withFileProviderSourceFiles(config) {
       const entitlementsPath = path.join(targetDirectory, `${TARGET_NAME}.entitlements`);
       const entitlements = plist.parse(fs.readFileSync(entitlementsPath, 'utf8'));
       entitlements['com.apple.security.application-groups'] = [APP_GROUP_IDENTIFIER];
-      if (isProductionBuild) {
+      if (isProductionBuild(config)) {
         delete entitlements[FILE_PROVIDER_TESTING_MODE_ENTITLEMENT];
       } else {
         entitlements[FILE_PROVIDER_TESTING_MODE_ENTITLEMENT] = true;
@@ -141,7 +141,7 @@ function withFileProviderSourceFiles(config) {
         ...(info.NSExtension ?? {}),
         NSExtensionFileProviderDocumentGroup: APP_GROUP_IDENTIFIER,
       };
-      if (isProductionBuild) {
+      if (isProductionBuild(config)) {
         delete info[FILE_PROVIDER_TESTING_INFO_PLIST_KEY];
       }
       fs.writeFileSync(infoPath, plist.build(info));
@@ -289,7 +289,7 @@ function withFileProviderEasConfig(config) {
                   bundleIdentifier: BUNDLE_IDENTIFIER,
                   entitlements: {
                     'com.apple.security.application-groups': [APP_GROUP_IDENTIFIER],
-                    ...(isProductionBuild
+                    ...(isProductionBuild(config)
                       ? {}
                       : {
                           // Dev-only: pairs with the domain's testingModes so

@@ -9,8 +9,23 @@ import type { WorkspaceSelection } from './types';
 // no React default, so its `React.createElement` calls need React on the global.
 Object.assign(globalThis, { React });
 
+type LinkedomWindow = typeof globalThis & {
+  Event: typeof Event;
+  MouseEvent: typeof MouseEvent;
+  HTMLElement: typeof HTMLElement;
+  Element: typeof Element;
+  Node: typeof Node;
+  KeyboardEvent?: typeof KeyboardEvent;
+};
+
 type LinkedomModule = {
-  parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+  parseHTML: (
+    html: string,
+    options?: { location?: URL }
+  ) => {
+    window: LinkedomWindow;
+    document: Document;
+  };
 };
 
 const requireFromHere = createRequire(__filename);
@@ -18,18 +33,29 @@ const requireFromNext = createRequire(requireFromHere.resolve('next/package.json
 
 function installDom() {
   const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
-    '<html><body><div id="root"></div></body></html>'
+    '<!doctype html><html><body><div id="root"></div></body></html>',
+    { location: new URL('https://example.test/') }
   );
-  Object.assign(globalThis as unknown as Record<string, unknown>, {
+  const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  const values = {
     window,
     document,
     HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
     Event: window.Event,
+    MouseEvent: window.MouseEvent,
     IS_REACT_ACT_ENVIRONMENT: true,
-  });
+  };
+  const previous = new Map(Object.keys(values).map(name => [name, globals[name]]));
+  Object.assign(globals, values);
   const container = document.getElementById('root');
-  if (!container) throw new Error('Missing test root');
-  return { container: container as HTMLElement, window };
+  if (!container) throw new Error('WorkspaceSelector test root missing');
+  return {
+    window,
+    container: container as HTMLElement,
+    cleanup: () => previous.forEach((value, name) => (globals[name] = value)),
+  };
 }
 
 const dom = installDom();
@@ -80,8 +106,22 @@ jest.mock('motion/react', () => ({
     {
       get:
         () =>
-        ({ children }: { children?: React.ReactNode }) =>
-          children ?? null,
+        ({
+          children,
+          initial: _initial,
+          animate: _animate,
+          exit: _exit,
+          whileHover: _whileHover,
+          whileTap: _whileTap,
+          ...rest
+        }: React.HTMLAttributes<HTMLDivElement> & {
+          initial?: unknown;
+          animate?: unknown;
+          exit?: unknown;
+          whileHover?: unknown;
+          whileTap?: unknown;
+        }) =>
+          React.createElement('div', rest, children),
     }
   ),
 }));
@@ -102,12 +142,8 @@ jest.mock('@tanstack/react-query', () => ({
   useQuery: () => ({ data: mockState.organizations, isLoading: false }),
 }));
 
-type LocalWindow = typeof globalThis & {
-  KeyboardEvent?: typeof KeyboardEvent;
-};
-
 function dispatchKey(target: Element, key: string) {
-  const KeyboardEventCtor = (dom.window as LocalWindow).KeyboardEvent;
+  const KeyboardEventCtor = dom.window.KeyboardEvent;
   let event: Event;
   if (typeof KeyboardEventCtor === 'function') {
     event = new KeyboardEventCtor('keydown', { key, bubbles: true, cancelable: true });
@@ -160,6 +196,42 @@ describe('WorkspaceSelector', () => {
 
     expect(html).toContain('Share Kilo for Slack with your team. Starts with a 21-day free trial');
     expect(html).not.toContain('14-day');
+  });
+
+  it('announces creation errors and associates them with the workspace name input', async () => {
+    const { createRoot } = await import('react-dom/client');
+    const { WorkspaceSelector } = await import('./WorkspaceSelector');
+    root = createRoot(dom.container);
+
+    await act(async () => {
+      root?.render(createElement(WorkspaceSelector, { onSelect: () => {} }));
+    });
+
+    const trigger = Array.from(dom.container.querySelectorAll('h3')).find(element =>
+      element.textContent?.includes('Create New Organization')
+    );
+    expect(trigger).toBeTruthy();
+
+    await act(async () => {
+      (trigger as HTMLElement | undefined)?.click();
+    });
+
+    const form = dom.container.querySelector('form');
+    const input = dom.container.querySelector('#org-name');
+    expect(form).toBeTruthy();
+    expect(input?.getAttribute('aria-invalid')).toBeNull();
+    expect(input?.getAttribute('aria-describedby')).toBeNull();
+
+    await act(async () => {
+      form!.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    });
+
+    const alert = dom.container.querySelector('[role="alert"]');
+    expect(alert?.id).toBe('org-name-error');
+    expect(alert?.textContent).toContain('Please enter a workspace name');
+    const errorInput = dom.container.querySelector('#org-name');
+    expect(errorInput?.getAttribute('aria-invalid')).toBe('true');
+    expect(errorInput?.getAttribute('aria-describedby')).toBe('org-name-error');
   });
 
   it('exposes every selectable workspace card as a keyboard-focusable button', async () => {

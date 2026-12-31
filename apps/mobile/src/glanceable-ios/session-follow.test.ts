@@ -778,6 +778,32 @@ describe('coalesced scope writes', () => {
     expect(stored?.has('session-1')).toBe(true);
     expect(stored?.has('session-2')).toBe(true);
   });
+
+  it('waits for a pending write before returning the persisted records', async () => {
+    const writing = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    _setSessionCardScopeStoreForTests({
+      getItemAsync: scopeStore.getItemAsync,
+      setItemAsync: async (key: string, value: string) => {
+        writing.resolve(undefined);
+        await release.promise;
+        return scopeStore.setItemAsync(key, value);
+      },
+    });
+
+    rememberSessionCardScope('session-1', CTX);
+    await writing.promise;
+    const reading = readSessionCardScopes();
+    await new Promise<void>(resolve => {
+      setTimeout(() => {
+        resolve(undefined);
+      }, 0);
+    });
+    release.resolve(undefined);
+
+    const stored = await reading;
+    expect(stored?.has('session-1')).toBe(true);
+  });
 });
 
 describe('syncFollowedSessionCards', () => {

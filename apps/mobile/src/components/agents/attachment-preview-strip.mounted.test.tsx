@@ -1248,28 +1248,28 @@ describe('dragTargetIndex', () => {
 
   it('stays put below the midpoint crossing', () => {
     expect(dragTargetIndex(0, UNIFORM, 0)).toBe(0);
-    expect(dragTargetIndex(0, UNIFORM, 199)).toBe(0);
+    expect(dragTargetIndex(0, UNIFORM, 198)).toBe(0);
   });
 
   it('crosses one slot at the midpoint and clamps at the end', () => {
-    expect(dragTargetIndex(0, UNIFORM, 200)).toBe(1);
-    expect(dragTargetIndex(0, UNIFORM, 400)).toBe(2);
+    expect(dragTargetIndex(0, UNIFORM, 199)).toBe(1);
+    expect(dragTargetIndex(0, UNIFORM, 398)).toBe(2);
     expect(dragTargetIndex(0, UNIFORM, 9999)).toBe(2);
   });
 
   it('moves left symmetrically', () => {
-    expect(dragTargetIndex(2, UNIFORM, -200)).toBe(1);
-    expect(dragTargetIndex(2, UNIFORM, -400)).toBe(0);
+    expect(dragTargetIndex(2, UNIFORM, -199)).toBe(1);
+    expect(dragTargetIndex(2, UNIFORM, -398)).toBe(0);
     expect(dragTargetIndex(2, UNIFORM, -9999)).toBe(0);
   });
 
   it('uses each chip width for mixed image/document rows', () => {
-    // image (80) then documents (192). Crossing 0 -> 1 needs 80/2 + 8 + 192/2 = 144.
-    expect(dragTargetIndex(0, [80, 192, 192], 143)).toBe(0);
-    expect(dragTargetIndex(0, [80, 192, 192], 144)).toBe(1);
-    // Crossing 1 -> 0 back needs 192/2 + 8 + 80/2 = 144.
-    expect(dragTargetIndex(1, [80, 192, 192], -143)).toBe(1);
-    expect(dragTargetIndex(1, [80, 192, 192], -144)).toBe(0);
+    // image (80) then documents (192). Crossing 0 -> 1 needs 80/2 + 7 + 192/2 = 143.
+    expect(dragTargetIndex(0, [80, 192, 192], 142)).toBe(0);
+    expect(dragTargetIndex(0, [80, 192, 192], 143)).toBe(1);
+    // Crossing 1 -> 0 back needs 192/2 + 7 + 80/2 = 143.
+    expect(dragTargetIndex(1, [80, 192, 192], -142)).toBe(1);
+    expect(dragTargetIndex(1, [80, 192, 192], -143)).toBe(0);
   });
 });
 

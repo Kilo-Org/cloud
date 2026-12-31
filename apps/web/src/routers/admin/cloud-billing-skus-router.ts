@@ -19,6 +19,7 @@ import {
   type ContainerUsageAnalyticsResult,
 } from '@/lib/cloudflare/container-usage-analytics';
 import { containerCapacityForService } from '@/lib/cloudflare/container-capacity';
+import { containerUsageProviderIdentitySchema } from '@kilocode/app-shared/cloud-agent';
 import { isCloudAgentService } from '@kilocode/worker-utils/cloud-agent-compute';
 import {
   cloud_billing_sku,
@@ -340,10 +341,6 @@ type MeterReconciliationRow = {
   identityIssue: string | null;
 };
 
-const cloudAgentProviderIdentitySchema = z
-  .object({ durable_object_id: z.string().trim().min(1).max(256) })
-  .passthrough();
-
 function providerIdentityForMeterRow(row: {
   service: string;
   instanceId: string;
@@ -353,7 +350,7 @@ function providerIdentityForMeterRow(row: {
     return { instanceId: row.instanceId, issue: null };
   }
   if (isCloudAgentService(row.service)) {
-    const metadata = cloudAgentProviderIdentitySchema.safeParse(row.metadata);
+    const metadata = containerUsageProviderIdentitySchema.safeParse(row.metadata);
     if (!metadata.success) {
       return {
         instanceId: null,

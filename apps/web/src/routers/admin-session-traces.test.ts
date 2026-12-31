@@ -1035,4 +1035,104 @@ describe('admin.sessionTraces authorization', () => {
       caller.admin.sessionTraces.getContainerInfo({ session_id: childSessionId })
     ).resolves.toMatchObject({ cloudAgentSessionId, sandboxId });
   });
+
+  test('container info trims durable_object_id and rejects whitespace-only or overlong values', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    const cloudAgentSessionId = `agent_${crypto.randomUUID()}`;
+    const sandboxId = `istd-${'b'.repeat(48)}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: owner.id,
+      cloud_agent_session_id: cloudAgentSessionId,
+      created_at: '2026-07-31T08:43:36.040Z',
+      updated_at: '2026-07-31T08:55:07.000Z',
+    });
+    await db.insert(cloud_agent_sessions).values({
+      cloud_agent_session_id: cloudAgentSessionId,
+      kilo_session_id: sessionId,
+      initial_message_id: `msg_${crypto.randomUUID()}`,
+      sandbox_id: sandboxId,
+      created_at: '2026-07-31T08:43:36.040Z',
+    });
+    await db.insert(cloud_billing_sku).values({
+      id: 'cloud-agent-standard-trimmed-test',
+      name: 'Cloud Agent Standard',
+      unit: 'second',
+      rate_cents_per_unit: '0.001',
+    });
+    const metadataVariants = [
+      {
+        id: `cloud-agent-next-sandbox-containment:${sandboxId}:1`,
+        startedAt: '2026-07-31T08:20:00.000Z',
+        metadata: {
+          durable_object_id: '  durable-object-id  ',
+          vcpu: '4',
+          memory_mib: '12288',
+          disk_mb: '20000',
+        },
+      },
+      {
+        id: `cloud-agent-next-sandbox-containment:${sandboxId}:2`,
+        startedAt: '2026-07-31T08:21:00.000Z',
+        metadata: {
+          durable_object_id: '   ',
+          vcpu: '4',
+          memory_mib: '12288',
+          disk_mb: '20000',
+        },
+      },
+      {
+        id: `cloud-agent-next-sandbox-containment:${sandboxId}:3`,
+        startedAt: '2026-07-31T08:22:00.000Z',
+        metadata: {
+          durable_object_id: 'x'.repeat(257),
+          vcpu: '4',
+          memory_mib: '12288',
+          disk_mb: '20000',
+        },
+      },
+    ];
+    await db.insert(container_usage_interval).values(
+      metadataVariants.map((variant, index) => ({
+        id: variant.id,
+        service: 'cloud-agent-next-sandbox-containment',
+        instance_id: sandboxId,
+        start_epoch_ms: index + 1,
+        cloud_billing_sku_id: 'cloud-agent-standard-trimmed-test',
+        context_fingerprint: 'c'.repeat(64),
+        subject_type: 'user' as const,
+        subject_id: owner.id,
+        actor_type: 'user' as const,
+        actor_id: owner.id,
+        session_id: cloudAgentSessionId,
+        started_at: variant.startedAt,
+        last_seen_at: '2026-07-31T09:30:00.000Z',
+        stopped_at: '2026-07-31T09:30:00.000Z',
+        close_reason: 'reconciled' as const,
+        status: 'closed' as const,
+        metadata: variant.metadata,
+      }))
+    );
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    const info = await caller.admin.sessionTraces.getContainerInfo({ session_id: sessionId });
+    expect(info?.intervals).toMatchObject([
+      {
+        cloudflareInstanceId: 'durable-object-id',
+        capacitySource: 'recorded',
+      },
+      {
+        cloudflareInstanceId: null,
+        capacity: { vcpu: 4, memoryBytes: 12_884_901_888, diskBytes: 20_000_000_000 },
+        capacitySource: 'configured',
+      },
+      {
+        cloudflareInstanceId: null,
+        capacity: { vcpu: 4, memoryBytes: 12_884_901_888, diskBytes: 20_000_000_000 },
+        capacitySource: 'configured',
+      },
+    ]);
+  });
 });

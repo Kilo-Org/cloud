@@ -223,13 +223,71 @@ export type ContainerCapacity = {
   diskBytes: number;
 };
 
-export function containerCapacityForService(service: string): ContainerCapacity | null {
-  const capacity = sandboxCapacityForService(service);
-  if (!capacity) return null;
+export function containerCapacityFromSandboxCapacity(capacity: SandboxCapacity): ContainerCapacity {
   return {
     vcpu: capacity.vcpu,
     memoryBytes: capacity.memoryMiB * MEBIBYTE_BYTES,
     diskBytes: capacity.diskMB * MEGABYTE_BYTES,
+  };
+}
+
+export function containerCapacityForService(service: string): ContainerCapacity | null {
+  const capacity = sandboxCapacityForService(service);
+  return capacity ? containerCapacityFromSandboxCapacity(capacity) : null;
+}
+
+export const containerUsageProviderIdentitySchema = z
+  .object({ durable_object_id: z.string().trim().min(1).max(256) })
+  .passthrough();
+
+export const containerUsageMetadataSchema = z
+  .object({
+    durable_object_id: z.string().trim().min(1).max(256),
+    container_class: z.string().optional(),
+    vcpu: z.string().optional(),
+    memory_mib: z.string().optional(),
+    disk_mb: z.string().optional(),
+    origin: z.string().optional(),
+    billingUserId: z.string().optional(),
+  })
+  .passthrough();
+
+export type ContainerUsageMetadata = z.infer<typeof containerUsageMetadataSchema>;
+
+export function containerCapacityFromUsageMetadata(
+  metadata: Pick<ContainerUsageMetadata, 'vcpu' | 'memory_mib' | 'disk_mb'>
+): ContainerCapacity | null {
+  const vcpu = Number(metadata.vcpu);
+  const memoryMiB = Number(metadata.memory_mib);
+  const diskMB = Number(metadata.disk_mb);
+  if (
+    !Number.isInteger(vcpu) ||
+    vcpu <= 0 ||
+    !Number.isInteger(memoryMiB) ||
+    memoryMiB <= 0 ||
+    !Number.isInteger(diskMB) ||
+    diskMB <= 0
+  ) {
+    return null;
+  }
+  return containerCapacityFromSandboxCapacity({ vcpu, memoryMiB, diskMB });
+}
+
+export function buildContainerUsageMetadata(input: {
+  containerClass: string;
+  durableObjectId: string;
+  capacity: SandboxCapacity;
+  origin?: string | undefined;
+  billingUserId?: string | undefined;
+}): Record<string, string> {
+  return {
+    container_class: input.containerClass,
+    durable_object_id: input.durableObjectId,
+    vcpu: String(input.capacity.vcpu),
+    memory_mib: String(input.capacity.memoryMiB),
+    disk_mb: String(input.capacity.diskMB),
+    ...(input.origin ? { origin: input.origin } : {}),
+    ...(input.billingUserId ? { billingUserId: input.billingUserId } : {}),
   };
 }
 

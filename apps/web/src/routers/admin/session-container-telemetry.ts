@@ -7,6 +7,10 @@ import {
   type ContainerCapacity,
 } from '@/lib/cloudflare/container-capacity';
 import {
+  containerCapacityFromUsageMetadata,
+  containerUsageMetadataSchema,
+} from '@kilocode/app-shared/cloud-agent';
+import {
   queryContainerMetricsAnalytics,
   type ContainerMetricsResult,
 } from '@/lib/cloudflare/container-metrics-analytics';
@@ -19,19 +23,8 @@ import {
   container_usage_interval,
 } from '@kilocode/db/schema';
 import { and, asc, eq, gt, like, lt, or } from 'drizzle-orm';
-import * as z from 'zod';
 
 const SESSION_METRICS_PADDING_MS = 10 * 60 * 1_000;
-
-const capacityMetadataSchema = z
-  .object({
-    durable_object_id: z.string().min(1),
-    container_class: z.string().optional(),
-    vcpu: z.string().optional(),
-    memory_mib: z.string().optional(),
-    disk_mb: z.string().optional(),
-  })
-  .passthrough();
 
 type SessionReference = {
   cloudAgentSessionId: string;
@@ -129,29 +122,6 @@ async function resolveSessionReference(sessionId: string): Promise<SessionRefere
   };
 }
 
-function recordedCapacity(
-  metadata: z.infer<typeof capacityMetadataSchema>
-): ContainerCapacity | null {
-  const vcpu = Number(metadata.vcpu);
-  const memoryMiB = Number(metadata.memory_mib);
-  const diskMB = Number(metadata.disk_mb);
-  if (
-    !Number.isInteger(vcpu) ||
-    vcpu <= 0 ||
-    !Number.isInteger(memoryMiB) ||
-    memoryMiB <= 0 ||
-    !Number.isInteger(diskMB) ||
-    diskMB <= 0
-  ) {
-    return null;
-  }
-  return {
-    vcpu,
-    memoryBytes: memoryMiB * 1024 ** 2,
-    diskBytes: diskMB * 1_000_000,
-  };
-}
-
 export async function getSessionContainerInfo(
   sessionId: string
 ): Promise<SessionContainerInfo | null> {
@@ -233,9 +203,9 @@ export async function getSessionContainerInfo(
     .orderBy(asc(container_usage_interval.started_at), asc(container_usage_interval.id));
 
   const intervals = intervalRows.map(row => {
-    const parsedMetadata = capacityMetadataSchema.safeParse(row.metadata);
+    const parsedMetadata = containerUsageMetadataSchema.safeParse(row.metadata);
     const metadata = parsedMetadata.success ? parsedMetadata.data : null;
-    const recorded = metadata ? recordedCapacity(metadata) : null;
+    const recorded = metadata ? containerCapacityFromUsageMetadata(metadata) : null;
     const configured = containerCapacityForService(row.service);
     return {
       id: row.id,

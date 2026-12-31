@@ -15,6 +15,7 @@ import {
   bundleBufferHasDebugId,
   inspectJsBundles,
 } from './inspect-mobile-artifacts.mjs';
+import { PERMISSION_PROMPT_PLIST_KEYS } from '../apps/mobile/src/i18n/permission-prompt-locales.ts';
 
 const SENTINEL_ENTRY = 'base/res/raw/zz_unused_shrink_sentinel';
 // Every needle plus the debug-id marker, joined into one ASCII fixture.
@@ -120,7 +121,7 @@ test('assertFileSha256 accepts matching bytes and rejects a different digest', (
   }
 });
 
-function runInspectionWithDownload(downloadScript) {
+function runInspectionWithDownload(downloadScript, omittedUsageKey) {
   const work = mkdtempSync(join(tmpdir(), 'kilo-inspection-test-'));
   const artifactPath = join(work, 'fixture.zip');
   const buildJsonPath = join(work, 'build.json');
@@ -128,10 +129,12 @@ function runInspectionWithDownload(downloadScript) {
   try {
     const plist = {
       CFBundleIdentifier: 'com.kilocode.kiloapp',
-      NSMicrophoneUsageDescription: 'Microphone',
-      NSSpeechRecognitionUsageDescription: 'Speech',
-      NSLocationWhenInUseUsageDescription: 'Location',
-      NSUserTrackingUsageDescription: 'Tracking',
+      ...Object.fromEntries(
+        PERMISSION_PROMPT_PLIST_KEYS.filter(key => key !== omittedUsageKey).map(key => [
+          key,
+          'Prompt',
+        ])
+      ),
       NSAdvertisingAttributionReportEndpoint: 'https://appsflyer-skadnetwork.com/',
       AttributionCopyEndpoint: 'https://appsflyer-skadnetwork.com/',
     };
@@ -190,6 +193,15 @@ writeFileSync(process.argv.at(-1), 'fixture download');`
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /cannot verify bundletool: SHA-256 must be/);
   assert.equal(result.javaCalled, false);
+  assert.doesNotMatch(result.stderr, /Info\.plist must contain/);
+});
+
+test('inspection rejects a missing iOS permission usage description for every key', () => {
+  for (const omittedKey of PERMISSION_PROMPT_PLIST_KEYS) {
+    const result = runInspectionWithDownload('process.exit(0);', omittedKey);
+    assert.equal(result.status, 1, `${omittedKey}: ${result.stderr}`);
+    assert.match(result.stderr, new RegExp(`Info\\.plist must contain a non-empty ${omittedKey}`));
+  }
 });
 
 test('inspection reports unavailable tooling', () => {

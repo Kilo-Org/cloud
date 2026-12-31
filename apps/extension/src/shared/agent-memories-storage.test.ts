@@ -6,6 +6,8 @@ import {
   MAX_MEMORY_NOTE_LENGTH,
   MAX_MEMORY_PAGE_TITLE_LENGTH,
   agentMemoryInputSchema,
+  extractMemorySearchTokens,
+  invalidateMemorySearchTokenCache,
   sanitizeMemoryPageTitle,
   storedAgentMemoriesSchema,
 } from './agent-memories';
@@ -384,6 +386,53 @@ describe('agent memories storage', () => {
     const replacement: AgentMemory = { ...baseInput, id: 'replacement' };
     await saveAgentMemories(storage, [replacement]);
     await expect(loadAgentMemoryById(storage, 'replacement')).resolves.toStrictEqual(replacement);
+  });
+
+  it('keeps unrelated cached search tokens across local mutations', async () => {
+    const storage = createStorage();
+    invalidateMemorySearchTokenCache();
+    const toLowerCase = vi.spyOn(String.prototype, 'toLowerCase');
+    try {
+      const unchanged: AgentMemory = { ...baseInput, id: 'unchanged', text: 'keep these tokens' };
+      const mutable: AgentMemory = { ...baseInput, id: 'mutable', text: 'old tokens' };
+      await saveAgentMemories(storage, [unchanged, mutable]);
+      extractMemorySearchTokens(unchanged);
+      extractMemorySearchTokens(mutable);
+      toLowerCase.mockClear();
+
+      const added = await addAgentMemory(storage, { ...baseInput, text: 'added tokens' });
+      extractMemorySearchTokens(unchanged);
+      extractMemorySearchTokens(mutable);
+      expect(toLowerCase).not.toHaveBeenCalled();
+      extractMemorySearchTokens(added);
+      expect(toLowerCase).toHaveBeenCalledOnce();
+
+      toLowerCase.mockClear();
+      await deleteAgentMemory(storage, added.id);
+      extractMemorySearchTokens(unchanged);
+      extractMemorySearchTokens(mutable);
+      expect(toLowerCase).not.toHaveBeenCalled();
+
+      toLowerCase.mockClear();
+      const updated: AgentMemory = { ...mutable, text: 'updated tokens' };
+      await saveAgentMemories(storage, [unchanged, updated]);
+      extractMemorySearchTokens(unchanged);
+      expect(toLowerCase).not.toHaveBeenCalled();
+      extractMemorySearchTokens(updated);
+      expect(toLowerCase).toHaveBeenCalledOnce();
+
+      toLowerCase.mockClear();
+      const fresh: AgentMemory = { ...baseInput, id: 'fresh', text: 'fresh tokens' };
+      await saveAgentMemories(storage, [unchanged, fresh]);
+      extractMemorySearchTokens(unchanged);
+      expect(toLowerCase).not.toHaveBeenCalled();
+      extractMemorySearchTokens(fresh);
+      extractMemorySearchTokens(updated);
+      expect(toLowerCase).toHaveBeenCalledTimes(2);
+    } finally {
+      toLowerCase.mockRestore();
+      invalidateMemorySearchTokenCache();
+    }
   });
 
   it('does not commit a stale in-flight snapshot read after invalidation', async () => {

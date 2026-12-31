@@ -321,7 +321,8 @@ const FindingEventsCard = memo(function FindingEventsCard({
     lastPage?.status === 'ok' && lastPage.report.hasMore,
     FINDING_EVENTS_MAX_PAGES
   );
-  const fetchFailed = query.isFetchNextPageError || laterPageQueryFailed;
+  const fetchFailed =
+    query.isFetchNextPageError || laterPageQueryFailed || (query.isError && pages.length > 0);
   const loadMore = useCallback(() => {
     void query.fetchNextPage();
   }, [query]);
@@ -382,7 +383,7 @@ const FindingEventsCard = memo(function FindingEventsCard({
         {t('common.loading')}
       </Text>
     );
-  } else if (query.isError && !query.isFetchNextPageError) {
+  } else if (query.isError && pages.length === 0) {
     body = (
       <QueryError
         message={t('securityAgent.auditReport.couldNotLoad')}

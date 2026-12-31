@@ -670,6 +670,49 @@ describe('AuditReportScreen event laziness and server pagination', () => {
     expect(refetch).not.toHaveBeenCalled();
   });
 
+  it('keeps loaded events when a background refetch fails and retries the refetch', () => {
+    setEvents('f1', EVENTS);
+    const fetchNextPage = vi.fn();
+    const refetch = vi.fn();
+    eventsOverride = () => ({
+      isError: true,
+      isFetchNextPageError: false,
+      error: { data: { code: 'INTERNAL_SERVER_ERROR' } },
+      data: {
+        pages: [
+          {
+            status: 'ok',
+            report: {
+              reportVersion: 1,
+              findingId: 'f1',
+              snapshot: currentSummary.snapshot,
+              dataThrough: currentSummary.dataThrough,
+              events: EVENTS,
+              nextCursor: { effectiveAt: EVENTS[0]?.occurredAt ?? '', id: EVENTS[0]?.id ?? '' },
+              hasMore: true,
+            },
+          },
+        ],
+      },
+      hasNextPage: true,
+      fetchNextPage,
+      refetch,
+    });
+    const root = renderScreen();
+    press(root.root, 'Finding A');
+
+    expect(textStrings(root.root)).toContain('Reason: Vulnerable code is not used');
+    const eventErrors = queryErrorNodes(root.root).filter(
+      node => node.props.message === i18n.t('common.couldNotLoadMore')
+    );
+    expect(eventErrors).toHaveLength(1);
+    act(() => {
+      (eventErrors[0]?.props.onRetry as (() => void) | undefined)?.();
+    });
+    expect(refetch).toHaveBeenCalledTimes(1);
+    expect(fetchNextPage).not.toHaveBeenCalled();
+  });
+
   it('keeps loaded events when a later query_failed page arrives', () => {
     setEvents('f1', EVENTS);
     const refetch = vi.fn();

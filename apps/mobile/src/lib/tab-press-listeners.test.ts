@@ -54,6 +54,21 @@ describe('tab press listeners', () => {
     expect(isTabSwitchPending()).toBe(true);
   });
 
+  it('keeps the destination window armed even if the dispatch updates focus', () => {
+    markTabSwitchPending();
+    let focused = false;
+    const navigation = navigationDouble({ focused: false });
+    navigation.isFocused = () => focused;
+    navigation.dispatch.mockImplementation(() => {
+      focused = true;
+    });
+
+    tabPressListeners({ navigation, route: HOME_ROUTE }).tabPress();
+    vi.advanceTimersByTime(TAB_SWITCH_ACTIVE_TAB_SETTLE_MS);
+
+    expect(isTabSwitchPending()).toBe(true);
+  });
+
   it('selects the pressed tab even when the bar still renders it as focused', () => {
     const navigation = navigationDouble({ focused: true });
 

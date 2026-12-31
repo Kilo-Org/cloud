@@ -3,7 +3,9 @@ import {
   createGitUrlMatcher,
   sessionListLimitSchema,
   sessionSearchLimitSchema,
+  type gitUrlFilterField,
 } from './session-filters';
+import type * as SessionIngestContracts from '@kilocode/session-ingest-contracts';
 import { normalizeGitUrl } from '@/lib/integrations/platforms/github/normalize-git-url';
 
 jest.mock('@/lib/integrations/platforms/github/normalize-git-url', () => ({
@@ -22,6 +24,28 @@ describe('session limit schemas', () => {
     expect(schema.safeParse(1.5).success).toBe(false);
     expect(schema.safeParse(10)).toEqual({ success: true, data: 10 });
     expect(schema.parse(undefined)).toBe(PAGE_SIZE);
+  });
+});
+
+describe('gitUrlFilterField', () => {
+  it('derives its bound from the shared MAX_GIT_URL_LENGTH', async () => {
+    let isolated!: { gitUrlFilterField: typeof gitUrlFilterField };
+    await jest.isolateModulesAsync(async () => {
+      try {
+        jest.doMock('@kilocode/session-ingest-contracts', () => ({
+          ...jest.requireActual<typeof SessionIngestContracts>(
+            '@kilocode/session-ingest-contracts'
+          ),
+          MAX_GIT_URL_LENGTH: 12,
+        }));
+        isolated = await import('./session-filters');
+      } finally {
+        jest.dontMock('@kilocode/session-ingest-contracts');
+      }
+    });
+
+    expect(isolated.gitUrlFilterField.safeParse('a'.repeat(12)).success).toBe(true);
+    expect(isolated.gitUrlFilterField.safeParse('a'.repeat(13)).success).toBe(false);
   });
 });
 

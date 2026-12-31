@@ -1,5 +1,9 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
+import {
+  buildOrganizationServiceAccountUserValues,
+  organizationServiceAccountsLockKey,
+} from './organization-service-account';
 import { logPoolError } from './pool-error';
 import { serviceAccountEmail, serviceAccountUserId } from '../../uts-contracts/src/bot-identities';
 
@@ -105,7 +109,7 @@ export async function main() {
         let botUserId: string | null = null;
         try {
           await appClient.query('BEGIN');
-          const lockKey = `org_service_accounts:${orgId.toLowerCase()}`;
+          const lockKey = organizationServiceAccountsLockKey(orgId);
           await appClient.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [lockKey]);
 
           const lockedOrg = await appClient.query<{ id: string }>(
@@ -136,7 +140,11 @@ export async function main() {
               const saId = randomUUID();
               const kiloUserId = serviceAccountUserId(saId);
               const email = serviceAccountEmail(saId);
-              const pepper = randomBytes(32).toString('hex');
+              const userValues = buildOrganizationServiceAccountUserValues({
+                kiloUserId,
+                email,
+                googleUserName: DEFAULT_SERVICE_ACCOUNT_NAME,
+              });
 
               await appClient.query(
                 `INSERT INTO kilocode_users (
@@ -146,17 +154,27 @@ export async function main() {
                   email_domain,
                   google_user_name,
                   google_user_image_url,
-                  stripe_customer_id,
+                  is_bot,
                   api_token_pepper,
-                  is_bot
+                  stripe_customer_id,
+                  openrouter_upstream_safety_identifier,
+                  openrouter_downstream_safety_identifier,
+                  vercel_downstream_safety_identifier
                 )
-                VALUES ($1, $2, $2, split_part($2, '@', 2), $3, '', $4, $5, true)`,
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
                 [
-                  kiloUserId,
-                  email,
-                  DEFAULT_SERVICE_ACCOUNT_NAME,
-                  `bot_stripe_${kiloUserId}`,
-                  pepper,
+                  userValues.id,
+                  userValues.google_user_email,
+                  userValues.normalized_email,
+                  userValues.email_domain,
+                  userValues.google_user_name,
+                  userValues.google_user_image_url,
+                  userValues.is_bot,
+                  userValues.api_token_pepper,
+                  userValues.stripe_customer_id,
+                  userValues.openrouter_upstream_safety_identifier,
+                  userValues.openrouter_downstream_safety_identifier,
+                  userValues.vercel_downstream_safety_identifier,
                 ]
               );
 

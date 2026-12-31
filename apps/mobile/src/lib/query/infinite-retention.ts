@@ -1,16 +1,10 @@
-import { type Query, type QueryClient } from '@tanstack/react-query';
-import * as z from 'zod';
+import { partialMatchKey, type Query, type QueryClient, skipToken } from '@tanstack/react-query';
 
 /** The query-client surface the page-one reconcile relies on. */
 export type ReconcileQueryClient = Pick<
   QueryClient,
   'getQueryCache' | 'invalidateQueries' | 'removeQueries'
 >;
-
-const infiniteQueryDataSchema = z.looseObject({
-  pages: z.array(z.unknown()),
-  pageParams: z.array(z.unknown()),
-});
 
 /**
  * The default number of pages an infinite query keeps in memory.
@@ -150,9 +144,6 @@ export function isLaterInfinitePageError(error: unknown, firstPageParam: unknown
   );
 }
 
-/** The options of an infinite query, as much as the reconcile reads back. */
-const infiniteQueryOptionsSchema = z.looseObject({ initialPageParam: z.unknown() });
-
 /**
  * Whether a cached entry is an infinite query at all, and the start cursor it
  * carries. Only infinite queries have `initialPageParam`; the shared
@@ -163,17 +154,35 @@ const infiniteQueryOptionsSchema = z.looseObject({ initialPageParam: z.unknown()
 type InitialPageParamProbe = { present: false } | { present: true; value: unknown };
 
 function readInitialPageParam(query: Query): InitialPageParamProbe {
-  const options = infiniteQueryOptionsSchema.safeParse(query.options);
-  if (!options.success || !('initialPageParam' in options.data)) {
+  const options: unknown = query.options;
+  if (!(options instanceof Object) || Array.isArray(options) || !('initialPageParam' in options)) {
     return { present: false };
   }
-  return { present: true, value: options.data.initialPageParam };
+  return { present: true, value: (options as { initialPageParam?: unknown }).initialPageParam };
 }
 
+type RetainedInfiniteData = { pages: unknown[]; pageParams: unknown[] };
+
 type ReconcilableInfiniteQuery = {
-  data: { pages: unknown[]; pageParams: unknown[] };
+  data: RetainedInfiniteData;
   initialPageParam: { present: true; value: unknown };
 };
+
+function readRetainedInfiniteData(data: unknown): RetainedInfiniteData | null {
+  if (
+    !(data instanceof Object) ||
+    Array.isArray(data) ||
+    !('pages' in data) ||
+    !('pageParams' in data)
+  ) {
+    return null;
+  }
+  const { pages, pageParams } = data as { pages?: unknown; pageParams?: unknown };
+  if (!Array.isArray(pages) || !Array.isArray(pageParams)) {
+    return null;
+  }
+  return { pages, pageParams };
+}
 
 /**
  * The cached entry's infinite-query parts, or null when the entry is not an
@@ -182,12 +191,18 @@ type ReconcilableInfiniteQuery = {
  * reconcile uses.
  */
 function readReconcilableInfiniteQuery(query: Query): ReconcilableInfiniteQuery | null {
-  const data = infiniteQueryDataSchema.safeParse(query.state.data);
-  const initialPageParam = readInitialPageParam(query);
-  if (!data.success || !initialPageParam.present) {
+  const data = readRetainedInfiniteData(query.state.data);
+  if (data === null) {
     return null;
   }
-  return { data: data.data, initialPageParam };
+  const initialPageParam = readInitialPageParam(query);
+  if (!initialPageParam.present) {
+    return null;
+  }
+  return {
+    data,
+    initialPageParam,
+  };
 }
 
 /**
@@ -203,16 +218,142 @@ export function isReconcilableInfiniteQuery(query: Query): boolean {
   return readReconcilableInfiniteQuery(query) !== null;
 }
 
+/**
+ * Build a fetch behavior for a trimmed infinite query that fetches only page
+ * one from `initialPageParam` without rewriting `pageParams[0]` in the cached
+ * entry.
+ *
+ * `infiniteQueryBehavior` reads the first page param from the cached
+ * `pageParams[0]`. Rewriting the cached cursor before the fetch would expose a
+ * page-one cursor beside stale pages: consumers use `pageParams[0]` to tell
+ * whether page one is loaded, and would treat an older retained page as page
+ * one while the fetch is slow, paused, or failing. Fetching with a one-page
+ * behavior keeps the cached entry untouched until page one arrives, so a failed
+ * fetch leaves both the retained pages and their cursors in place.
+ */
+type InfiniteQueryBehavior = NonNullable<Query['options']['behavior']>;
+type InfiniteFetchContext = Parameters<NonNullable<InfiniteQueryBehavior['onFetch']>>[0];
+type InfiniteFetchOwner = Parameters<NonNullable<InfiniteQueryBehavior['onFetch']>>[1];
+
+function buildFirstPageFetchBehavior(query: Query): InfiniteQueryBehavior | null {
+  const reconcilable = readReconcilableInfiniteQuery(query);
+  if (
+    reconcilable === null ||
+    reconcilable.data.pageParams.length === 0 ||
+    reconcilable.data.pageParams[0] === reconcilable.initialPageParam.value
+  ) {
+    return null;
+  }
+  const initialPageParam = reconcilable.initialPageParam.value;
+  return {
+    onFetch: (context: InfiniteFetchContext, owner: InfiniteFetchOwner) => {
+      const options = context.options;
+      const fetchFn = async () => {
+        const queryFn = options.queryFn;
+        if (queryFn === undefined || queryFn === skipToken) {
+          throw new Error('Missing queryFn');
+        }
+        const queryFnContext = {
+          client: context.client,
+          queryKey: context.queryKey,
+          pageParam: initialPageParam,
+          direction: 'forward' as const,
+          meta: options.meta,
+        };
+        Object.defineProperty(queryFnContext, 'signal', {
+          enumerable: true,
+          get: () => context.signal,
+        });
+        const page = await queryFn(queryFnContext as never);
+        return { pages: [page], pageParams: [initialPageParam] };
+      };
+      const persister = options.persister;
+      context.fetchFn =
+        persister === undefined
+          ? fetchFn
+          : () =>
+              persister(
+                fetchFn as never,
+                {
+                  client: context.client,
+                  queryKey: context.queryKey,
+                  meta: options.meta,
+                  signal: context.signal,
+                },
+                owner
+              ) as never;
+    },
+  };
+}
+
+type ReconciledFirstPageFetch = {
+  end: () => void;
+  cancelRefetch?: boolean;
+  joinedUntracked: boolean;
+};
+
+function beginReconciledFirstPageFetch(query: Query): ReconciledFirstPageFetch {
+  if (query.state.fetchStatus === 'idle' || hasInFlightFirstPageFetch(query)) {
+    return { end: beginFirstPageFetch(query), joinedUntracked: false };
+  }
+  if (query.state.fetchMeta?.fetchMore) {
+    // A later-page fetch is not a page-one refresh: cancel it so the page-one
+    // fetch starts instead of joining the next-page request and inheriting its
+    // multi-page options. That fetch's rejection is expected.
+    return { end: beginFirstPageFetch(query), cancelRefetch: true, joinedUntracked: false };
+  }
+  // Join an untracked multi-page refetch without claiming page-one intent.
+  return { end: () => undefined, joinedUntracked: true };
+}
+
 async function refetchFirstPage(query: Query): Promise<void> {
-  const endFirstPageFetch = beginStartedFirstPageFetch(query);
+  const { end, cancelRefetch, joinedUntracked } = beginReconciledFirstPageFetch(query);
+  const fetchOptions = cancelRefetch === undefined ? undefined : { cancelRefetch };
   try {
-    await query.fetch({ ...query.options, ...FIRST_PAGE_ONLY });
+    const behavior = joinedUntracked ? null : buildFirstPageFetchBehavior(query);
+    if (behavior === null) {
+      await query.fetch({ ...query.options, ...FIRST_PAGE_ONLY }, fetchOptions);
+    } else {
+      // The built-in infinite behavior reads the first page param from the
+      // cached `pageParams`, so a trimmed query needs this one-page behavior.
+      // TanStack only consults `options.behavior` for finite queries, so mark
+      // this single fetch as such. Keep those options active for the whole
+      // fetch: retries and resumed paused fetches re-read `query.options` on
+      // every attempt, and restoring the infinite behavior early would make
+      // them fetch from the stale trimmed `pageParams[0]` instead of page one.
+      const previousOptions = query.options;
+      const customFetchOptions = {
+        ...previousOptions,
+        ...FIRST_PAGE_ONLY,
+        behavior,
+        _type: 'finite',
+      };
+      const fetching = query.fetch(customFetchOptions as never, fetchOptions);
+      // `fetch` only applies the new options when it starts the fetch;
+      // overlapping calls reuse the in-flight fetch and must not restore or
+      // overwrite its options. Keep the one-page options through retries and
+      // paused resumes, restoring only if no newer options replaced ours.
+      const appliedOptions = query.options;
+      const restoreOptions =
+        appliedOptions !== previousOptions
+          ? () => {
+              if (query.options === appliedOptions) {
+                query.setOptions(previousOptions);
+              }
+            }
+          : undefined;
+      try {
+        await fetching;
+      } finally {
+        restoreOptions?.();
+      }
+    }
   } catch {
     // A failed page-one refetch keeps the retained pages in place. A reconcile
     // is a refresh, and pull-to-refresh or Retry reports the failure; clearing
     // the rows here would make a failed refresh look like an empty list.
   } finally {
-    endFirstPageFetch?.();
+    end();
   }
 }
 
@@ -243,8 +384,8 @@ async function refetchFiniteEntry(query: Query): Promise<void> {
 }
 
 /**
- * Re-anchor one entry's start cursor and start its page-one refetch, or refetch
- * a mounted finite entry sharing the same prefix.
+ * Start a mounted entry's page-one refetch, or refetch a mounted finite entry
+ * sharing the same prefix.
  *
  * Returns the in-flight refetch, or null when the entry has no observer, when
  * the entry is disabled, or when nothing may fetch it.
@@ -269,7 +410,6 @@ function reconcileEntry(queryClient: ReconcileQueryClient, query: Query): Promis
     }
     return refetchFirstPage(query);
   }
-  const { data, initialPageParam } = reconcilable;
   if (query.observers.length === 0) {
     // Nothing renders these rows, so the entry goes rather than keeping pages
     // whose next mount would fan out over all of them. Dropping it, instead of
@@ -278,16 +418,6 @@ function reconcileEntry(queryClient: ReconcileQueryClient, query: Query): Promis
     // that snapshot. A removed entry is simply not loaded until its next mount.
     queryClient.removeQueries({ queryKey: query.queryKey, exact: true });
     return null;
-  }
-  if (data.pageParams.length > 0 && data.pageParams[0] !== initialPageParam.value) {
-    // Cursor-only rewrite: the rows and their update stamp stay as they are, so
-    // nothing reads this as a delivery.
-    query.setState({
-      data: {
-        pages: data.pages,
-        pageParams: [initialPageParam.value, ...data.pageParams.slice(1)],
-      },
-    });
   }
   // A read its observer has not enabled yet (the screen waits on filters, on an
   // organization, or on a session) must not run: `query.fetch` ignores
@@ -311,10 +441,12 @@ function reconcileEntry(queryClient: ReconcileQueryClient, query: Query): Promis
  *
  * - The cached pages stay, so a list keeps its rows through a paused or failed
  *   refetch.
- * - `pageParams[0]` is re-anchored at `initialPageParam` first. `maxPages`
- *   trims from the front, so once a page was evicted index 0 is no longer page
- *   one, and a refetch started from it would reload the oldest retained page
- *   and replace the newest rows with it.
+ * - The page-one fetch starts at `initialPageParam` without rewriting the
+ *   cached `pageParams[0]`. `maxPages` trims from the front, so once a page was
+ *   evicted index 0 is no longer page one, and a refetch started from it would
+ *   reload the oldest retained page and replace the newest rows with it. The
+ *   cached cursors stay untouched until page one arrives, so a slow, paused,
+ *   or failed refresh never pairs a page-one cursor with a stale retained page.
  * - The prefix is marked stale without refetching it, so an entry no list is
  *   showing refetches on its next mount.
  * - Each mounted, enabled infinite entry fetches page one from the start; the
@@ -333,14 +465,25 @@ function reconcileEntry(queryClient: ReconcileQueryClient, query: Query): Promis
  * By default the prefix partial-matches cached keys, which refreshes every
  * filter variant under one path. Pass `exact: true` when the key carries a
  * filter object whose extra keys on a cached sibling must not be reconciled.
+ *
+ * Pass `excludeQueryKeys` to skip more specific prefixes: excluded entries are
+ * neither marked stale nor refetched, so a regain honors their `staleTime`.
  */
 export async function reconcileFirstPage(
   queryClient: ReconcileQueryClient,
   queryKeyPrefix: readonly unknown[],
-  options: { exact?: boolean } = {}
+  options: {
+    exact?: boolean;
+    excludeQueryKeys?: readonly (readonly unknown[])[];
+  } = {}
 ): Promise<void> {
-  const { exact = false } = options;
-  const entries = queryClient.getQueryCache().findAll({ queryKey: queryKeyPrefix, exact });
+  const { exact = false, excludeQueryKeys = [] } = options;
+  const isExcluded = (queryKey: readonly unknown[]) =>
+    excludeQueryKeys.some(excluded => partialMatchKey(queryKey, excluded));
+  const entries = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: queryKeyPrefix, exact })
+    .filter(query => !isExcluded(query.queryKey));
   // Mark the prefix stale first: a page-one fetch that succeeds clears its own
   // entry's invalidation, so the rows it delivered are fresh, while an entry no
   // list is showing stays stale and refetches on its next mount.
@@ -348,6 +491,11 @@ export async function reconcileFirstPage(
     queryKey: queryKeyPrefix,
     ...(exact ? { exact: true } : {}),
     refetchType: 'none',
+    ...(excludeQueryKeys.length > 0
+      ? {
+          predicate: (query: { queryKey: readonly unknown[] }) => !isExcluded(query.queryKey),
+        }
+      : {}),
   });
   const refetches: Promise<void>[] = [];
 

@@ -1442,7 +1442,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket pull request pasikeitė, todėl ši peržiūra buvo pakeista.",
       "cancelReasonCancelled": "Ši peržiūra buvo atšaukta.",
       "cancelReasonInterrupted": "Ši peržiūra buvo nutraukta.",
-      "gitlabCredentialRejected": "GitLab atmetė prijungtus prisijungimo duomenis ruošdamas šią peržiūrą."
+      "gitlabCredentialRejected": "GitLab atmetė prijungtus prisijungimo duomenis ruošdamas šią peržiūrą.",
+      "selectAttempt": "Pasirinkti bandymą",
+      "attemptNumber": "Bandymas {{number}}"
     },
     "reviewMemory": {
       "title": "Peržiūrų atmintis",
@@ -1768,7 +1770,7 @@
       "title_one": "Įjungiant Code Reviewer, {{count}} saugykla buvo išjungta"
     },
     "compute": {
-      "description": "Pasirink mašiną, kurioje vykdoma kiekviena kodo peržiūra. „Kilo“ numatytasis naudoja skirtuosius peržiūros skaičiavimo išteklius.",
+      "description": "Pasirink įrenginį, kuriame vyks kiekviena kodo peržiūra. $t(organization.auditLog.detail.dataCollection.followSetting) naudoja specialiai peržiūrai skirtą skaičiavimo aplinką.",
       "kiloDefaultDescription": "Skirtieji peržiūros skaičiavimo ištekliai",
       "rowTitle": "Paskirstymas",
       "rowLabel": "Skaičiavimas: {{value}}",

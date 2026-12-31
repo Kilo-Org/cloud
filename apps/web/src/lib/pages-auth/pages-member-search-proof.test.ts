@@ -1,14 +1,26 @@
+import {
+  admitsSsoPolicy,
+  type SsoAdmissionPolicy,
+} from '@kilocode/app-shared/organizations/sso-policy';
+import { ssoProofFromContext } from '@/lib/organizations/organization-sso-admission';
 import { createSignedToken } from '@/lib/signed-token';
 import { createPagesAuthCode } from './pages-auth-code';
 import {
   createPagesMemberSearchProof,
   isPagesMemberSearchProofFor,
+  pagesMemberSearchSsoContext,
   verifyPagesMemberSearchProof,
 } from './pages-member-search-proof';
 
 const NOW = new Date('2026-03-01T12:00:00.000Z');
 const HOUR_MS = 60 * 60 * 1000;
 const subject = { userId: 'user-1', audience: 'pages-dev' };
+const ssoPolicy: SsoAdmissionPolicy = {
+  status: 'required',
+  organizationId: 'org-1',
+  sourceOrganizationId: 'org-1',
+  workosOrganizationId: 'workos-org-a',
+};
 
 describe('pages-member-search-proof', () => {
   beforeEach(() => {
@@ -67,6 +79,49 @@ describe('pages-member-search-proof', () => {
       ...subject,
       browserSso: { amr: ['sso'] },
     });
+  });
+
+  test('a browser SSO context retains the WorkOS organization when amr is present', () => {
+    expect(
+      pagesMemberSearchSsoContext({ amr: ['sso'], workosOrganizationId: 'workos-org-b' })
+    ).toEqual({
+      userBearerFamily: 'uts',
+      utsInteractiveSso: { amr: ['sso'], ssoOrganizationId: 'workos-org-b' },
+    });
+    expect(pagesMemberSearchSsoContext({ workosOrganizationId: 'workos-org-b' })).toEqual({
+      browserSso: { workosOrganizationId: 'workos-org-b' },
+    });
+  });
+
+  test('a proof combining amr with a mismatched WorkOS organization is refused by SSO policy', async () => {
+    const proof = await createPagesMemberSearchProof({
+      ...subject,
+      browserSso: { amr: ['sso'], workosOrganizationId: 'workos-org-b' },
+    });
+    const verified = await verifyPagesMemberSearchProof(proof, subject);
+    if (verified === null) throw new Error('expected a verified proof');
+
+    const ctx = pagesMemberSearchSsoContext(verified.browserSso);
+    expect(ssoProofFromContext(ctx)).toMatchObject({
+      kind: 'interactive',
+      amr: ['sso'],
+      workosOrganizationId: 'workos-org-b',
+    });
+    expect(admitsSsoPolicy(ssoPolicy, ssoProofFromContext(ctx))).toBe(false);
+    expect(
+      admitsSsoPolicy(
+        ssoPolicy,
+        ssoProofFromContext(
+          pagesMemberSearchSsoContext({
+            amr: ['sso'],
+            workosOrganizationId: 'workos-org-a',
+          })
+        )
+      )
+    ).toBe(true);
+    expect(
+      admitsSsoPolicy(ssoPolicy, ssoProofFromContext(pagesMemberSearchSsoContext({ amr: ['sso'] })))
+    ).toBe(true);
   });
 
   test('a proof minted without provenance answers with an empty browserSso', async () => {

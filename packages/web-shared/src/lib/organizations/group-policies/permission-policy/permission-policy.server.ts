@@ -1,9 +1,8 @@
 import 'server-only';
 
 import { TRPCError } from '@trpc/server';
-import { and, eq, isNull } from 'drizzle-orm';
-import { isOrganizationGroupsEnabled } from '@kilocode/app-shared/organizations';
-import { organization_groups, organizations, type Organization } from '@kilocode/db/schema';
+import { eq } from 'drizzle-orm';
+import { ai_gateway_config, organization_groups, type Organization } from '@kilocode/db/schema';
 import type {
   OrganizationGroupAgentPermissionsPolicy,
   OrganizationGroupPolicy,
@@ -11,6 +10,7 @@ import type {
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getOrganizationGroupPolicyContext } from '@kilocode/web-shared/lib/organizations/organization-group-policy-context.server';
 import { parseGroupPolicies } from '../organization-group-policies.server';
+import { organizationPermissionPolicyFeatureGateSql } from './named-policy-enrollment.server';
 import {
   isOrganizationPermissionPolicyType,
   MemberPermissionPolicySchema,
@@ -22,16 +22,28 @@ export async function isOrganizationPermissionPolicyEnabled(
   organizationId: string,
   tx: DrizzleTransaction
 ): Promise<boolean> {
-  const [organization] = await tx
-    .select({ plan: organizations.plan })
-    .from(organizations)
-    .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
-    .limit(1);
-  return isOrganizationGroupsEnabled(organization?.plan);
+  const [row] = await tx
+    .select({ gate: organizationPermissionPolicyFeatureGateSql(organizationId) })
+    .from(ai_gateway_config)
+    .where(eq(ai_gateway_config.id, 1));
+  const gate = row?.gate ?? 'disabled';
+  if (gate === 'invalid') {
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Gateway organization features configuration is invalid.',
+    });
+  }
+  return gate === 'enabled';
 }
 
-function resolveManaged(organization: Organization): boolean {
-  return isOrganizationGroupsEnabled(organization.plan);
+async function resolveManaged(
+  tx: DrizzleTransaction,
+  organization: Organization
+): Promise<boolean> {
+  return (
+    organization.plan === 'enterprise' &&
+    (await isOrganizationPermissionPolicyEnabled(organization.id, tx))
+  );
 }
 
 export async function assertOrganizationPermissionPolicyWriteEnabled(
@@ -137,7 +149,7 @@ export async function getOrganizationPermissionPolicy(organizationId: string, ki
         organizationId,
         subject: { type: 'member', kiloUserId },
       });
-      const managed = resolveManaged(context.organization);
+      const managed = await resolveManaged(tx, context.organization);
       const defaultPolicies = managed ? permissionPolicies(context.defaultPolicies) : [];
       const groups = managed
         ? context.groups.flatMap(group => {

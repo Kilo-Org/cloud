@@ -6,6 +6,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
+import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import { PendingModelNotice } from '@/components/organizations/providers-and-models/PendingModelNotice';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
@@ -23,6 +24,7 @@ import {
   RouteRequirements,
   DataPrivacyCells,
   DataPrivacyLegend,
+  RegionalPricingLegend,
   ProviderPolicyTags,
 } from '@/components/organizations/providers-and-models/PolicyPills';
 import { KILO_BYOK_ONLY_OFFERING_DESCRIPTION } from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
@@ -51,6 +53,7 @@ const ProviderModelTableRow = memo(function ProviderModelTableRow({
   isAllowed,
   canEdit,
   showGatewayAvailability,
+  dataRegion,
   providerByokOnly,
   isPendingAutoEnable,
   onToggleModelAllowed,
@@ -60,6 +63,7 @@ const ProviderModelTableRow = memo(function ProviderModelTableRow({
   isAllowed: boolean;
   canEdit: boolean;
   showGatewayAvailability: boolean;
+  dataRegion: OrganizationDataRegion | null;
   providerByokOnly: boolean;
   isPendingAutoEnable: boolean;
   onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
@@ -87,18 +91,31 @@ const ProviderModelTableRow = memo(function ProviderModelTableRow({
           />
         </div>
         <div className="text-muted-foreground mt-0.5 text-xs wrap-anywhere">{model.variantId}</div>
-        <OfferingSummary offering={model} byok={byokOnly} showRegions={showGatewayAvailability} />
+        <OfferingSummary
+          offering={model}
+          byok={byokOnly}
+          region={dataRegion}
+          showRegions={showGatewayAvailability}
+        />
         {isPendingAutoEnable && (
           <PendingModelNotice
             onKeepDisabled={canEdit ? () => onToggleModelAllowed(model.modelId, false) : undefined}
           />
         )}
       </TableCell>
-      <OfferingPriceCells pricing={model} byok={byokOnly} className="max-md:hidden" />
+      <OfferingPriceCells
+        offering={model}
+        byok={byokOnly}
+        region={dataRegion}
+        className="max-md:hidden"
+      />
       <DataPrivacyCells policy={model} className="max-md:hidden" />
       {showGatewayAvailability ? (
         <TableCell className="text-center max-md:hidden">
-          <InferenceRegionFlags regions={model.inferenceRegions} />
+          <InferenceRegionFlags
+            regions={model.inferenceRegions}
+            prices={byokOnly ? undefined : model.regionalPrices}
+          />
         </TableCell>
       ) : null}
     </TableRow>
@@ -108,6 +125,7 @@ const ProviderModelTableRow = memo(function ProviderModelTableRow({
 export function ProviderDetailsDialog({
   open,
   showGatewayAvailability,
+  dataRegion,
   canEdit,
   infoProvider,
   enabledProviderSlugs,
@@ -122,6 +140,7 @@ export function ProviderDetailsDialog({
 }: {
   open: boolean;
   showGatewayAvailability: boolean;
+  dataRegion: OrganizationDataRegion | null;
   canEdit: boolean;
   infoProvider: ProviderRow | null;
   enabledProviderSlugs: ReadonlySet<string>;
@@ -134,7 +153,9 @@ export function ProviderDetailsDialog({
   onClose: () => void;
   footer?: ReactNode;
 }) {
-  const scrollRef = useRef<HTMLDivElement>(null);
+  // The dialog portal mounts its content after this component's first layout effects, so
+  // keep the scroll container in state to rerun them once it exists.
+  const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null);
   const tableBodyRef = useRef<HTMLTableSectionElement>(null);
   const heightCacheRef = useRef<{
     key: string;
@@ -151,6 +172,7 @@ export function ProviderDetailsDialog({
     providerSlug,
     showGatewayAvailability ? '1' : '0',
     providerByokOnly ? '1' : '0',
+    dataRegion ?? '',
   ].join('|');
 
   if (heightCacheRef.current.key !== cacheKey) {
@@ -192,22 +214,20 @@ export function ProviderDetailsDialog({
   );
 
   useLayoutEffect(() => {
-    if (!open) return;
-    const element = scrollRef.current;
-    if (!element) return;
+    if (!scrollElement) return;
     const updateScroll = () => {
-      const value = element.scrollTop;
+      const value = scrollElement.scrollTop;
       const rawScrollTop = Number.isFinite(value) ? Math.max(0, value) : 0;
       // The scroll container also holds the provider preamble and table header, so
       // translate its scroll offset into coordinates relative to the model rows.
       const tableBody = tableBodyRef.current;
       let tableOffset = 0;
       if (
-        typeof element.getBoundingClientRect === 'function' &&
+        typeof scrollElement.getBoundingClientRect === 'function' &&
         tableBody &&
         typeof tableBody.getBoundingClientRect === 'function'
       ) {
-        const containerRect = element.getBoundingClientRect();
+        const containerRect = scrollElement.getBoundingClientRect();
         const tableRect = tableBody.getBoundingClientRect();
         // Layout-less DOMs report zero-sized rects for every element. Treat their
         // zero delta as no preamble rather than adding scrollTop to it.
@@ -224,7 +244,7 @@ export function ProviderDetailsDialog({
       setScrollTop(Math.max(0, rawScrollTop - tableOffset));
     };
     const updateViewport = () => {
-      const height = element.clientHeight;
+      const height = scrollElement.clientHeight;
       if (Number.isFinite(height) && height > 0) setViewportHeight(height);
     };
     const update = () => {
@@ -232,18 +252,16 @@ export function ProviderDetailsDialog({
       updateViewport();
     };
     update();
-    element.addEventListener('scroll', update, { passive: true });
+    scrollElement.addEventListener('scroll', update, { passive: true });
     window.addEventListener('resize', update);
     return () => {
-      element.removeEventListener('scroll', update);
+      scrollElement.removeEventListener('scroll', update);
       window.removeEventListener('resize', update);
     };
-  }, [open, providerSlug]);
+  }, [scrollElement, providerSlug]);
 
   useLayoutEffect(() => {
-    if (!open) return;
-    const container = scrollRef.current;
-    if (!container) return;
+    if (!scrollElement) return;
     const measureRows = (elements: Iterable<Element>) => {
       const measurements: Array<readonly [string, number]> = [];
       for (const element of elements) {
@@ -270,7 +288,7 @@ export function ProviderDetailsDialog({
       }
       if (changed || estimateChanged) setRowHeightVersion(version => version + 1);
     };
-    const rowElements = Array.from(container.querySelectorAll('tbody tr[data-variant-id]'));
+    const rowElements = Array.from(scrollElement.querySelectorAll('tbody tr[data-variant-id]'));
     measureRows(rowElements);
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(entries => {
@@ -278,7 +296,7 @@ export function ProviderDetailsDialog({
     });
     for (const row of rowElements) observer.observe(row);
     return () => observer.disconnect();
-  }, [open, layout.start, layout.end, infoProviderModels, cacheKey]);
+  }, [scrollElement, layout.start, layout.end, infoProviderModels, cacheKey]);
 
   return (
     <Dialog open={open} onOpenChange={nextOpen => (nextOpen ? null : onClose())}>
@@ -309,7 +327,7 @@ export function ProviderDetailsDialog({
         </DialogHeader>
 
         <div
-          ref={scrollRef}
+          ref={setScrollElement}
           className="-mx-6 min-h-0 flex-1 space-y-4 overflow-y-auto px-6 max-lg:-mx-4 max-lg:px-4"
         >
           {infoProvider ? (
@@ -364,6 +382,7 @@ export function ProviderDetailsDialog({
           </div>
 
           <DataPrivacyLegend />
+          {(showGatewayAvailability || dataRegion) && <RegionalPricingLegend region={dataRegion} />}
 
           <div className="relative overflow-x-auto">
             <Table
@@ -410,6 +429,7 @@ export function ProviderDetailsDialog({
                       isAllowed={allowedModelIds.has(model.modelId)}
                       canEdit={canEdit}
                       showGatewayAvailability={showGatewayAvailability}
+                      dataRegion={dataRegion}
                       providerByokOnly={providerByokOnly}
                       isPendingAutoEnable={Boolean(pendingAutoEnable?.has(model.modelId))}
                       onToggleModelAllowed={onToggleModelAllowed}

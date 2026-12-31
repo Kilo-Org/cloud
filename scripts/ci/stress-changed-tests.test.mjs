@@ -489,6 +489,7 @@ test('pr-test-flake-gate path filters cover every stress runner entry', () => {
     'scripts/ci/stress-changed-tests.mjs',
     'scripts/ci/resolve-base-sha.mjs',
     'scripts/ci/run-packed-tests.mjs',
+    'scripts/ci/pack-selected-tests.mjs',
     'scripts/ci-wiring-suites.mjs',
     'scripts/validate.mjs',
   ]) {

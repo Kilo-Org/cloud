@@ -1,3 +1,18 @@
+import { createHmac } from 'node:crypto';
+import { ManualClassifyPayloadSchema, manualProofMessage } from '@kilocode/auto-routing-contracts';
+import { clearClassificationHotCache } from './decision-cache';
+import {
+  beginManualRequest,
+  markManualRequestLabelFailed,
+  writeManualRequestLabel,
+} from './manual-request-label-store';
+vi.mock('./manual-request-label-store', () => ({
+  beginManualRequest: vi.fn(),
+  writeManualRequestLabel: vi.fn(),
+  markManualRequestLabelFailed: vi.fn(async () => true),
+}));
+vi.mock('@kilocode/db', () => ({ getWorkerDb: vi.fn(() => ({})) }));
+const secret = 'synthetic-test-only-key-'.repeat(2);
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { clearClassifierConfigCache } from './classifier-config';
@@ -31,6 +46,7 @@ const writeDataPoint = vi.fn();
 const benchmarkFetch = vi.fn();
 
 const env = {
+  MANUAL_REQUEST_PROOF_SECRET: secret,
   INTERNAL_API_SECRET_PROD: { get: async () => 'classifier-token' },
   KILO_WEB_API_BASE_URL: 'https://web.example.test',
   AUTO_ROUTING_CONFIG: {
@@ -84,8 +100,17 @@ const normalizedInput: NormalizedClassifierInput = {
   },
 };
 
-function payload(overrides: Record<string, unknown> = {}) {
-  return {
+function payload(overrides: Record<string, unknown> = {}, metadata: Record<string, unknown> = {}) {
+  const parsed = ManualClassifyPayloadSchema.parse({
+    manualRequest: {
+      requestClaim: 'A'.repeat(43),
+      firstUsageId: '01900000-0000-7000-8000-000000000001',
+      usageId: '01900000-0000-7000-8000-000000000001',
+      stepKind: 'first_step',
+      requestedModel: normalizedInput.requestedModel,
+      proof: 'A'.repeat(43),
+      ...metadata,
+    },
     input: normalizedInput,
     userId: 'user-1',
     organizationId: null,
@@ -96,7 +121,11 @@ function payload(overrides: Record<string, unknown> = {}) {
     userAgent: 'Kilo-Code/4.106.0',
     bodyBytes: 2048,
     ...overrides,
-  };
+  });
+  parsed.manualRequest.proof = createHmac('sha256', secret)
+    .update(manualProofMessage(parsed))
+    .digest('base64url');
+  return parsed;
 }
 
 const backgroundTasks: Promise<unknown>[] = [];
@@ -110,7 +139,7 @@ const executionCtx = {
 const app = new Hono<HonoEnv>();
 app.post('/classify', classifyOnlyHandler);
 
-function classifyRequest(body: unknown) {
+function classifyRequest(body: unknown, wire = JSON.stringify(body)) {
   return app.request(
     'https://auto-routing.example.com/classify',
     {
@@ -119,7 +148,7 @@ function classifyRequest(body: unknown) {
         authorization: 'Bearer classifier-token',
         'content-type': 'application/json',
       },
-      body: JSON.stringify(body),
+      body: wire,
     },
     env,
     executionCtx
@@ -130,6 +159,9 @@ describe('classify-only endpoint', () => {
   beforeEach(() => {
     clearClassifierConfigCache();
     vi.clearAllMocks();
+    clearClassificationHotCache();
+    vi.mocked(beginManualRequest).mockResolvedValue(true);
+    vi.mocked(writeManualRequestLabel).mockResolvedValue(true);
     backgroundTasks.length = 0;
     configGet.mockResolvedValue(null);
     classifyNormalizedInput.mockReset();
@@ -152,6 +184,107 @@ describe('classify-only endpoint', () => {
     vi.restoreAllMocks();
   });
 
+  it('rejects missing or altered proof before protected reads', async () => {
+    const valid = payload();
+    for (const bad of [
+      { ...valid, manualRequest: undefined },
+      { ...valid, userId: 'other' },
+      { ...valid, organizationId: 'other' },
+      { ...valid, sessionId: 'other' },
+      { ...valid, manualRequest: { ...valid.manualRequest, proof: 'A'.repeat(43) } },
+    ]) {
+      await expect((await classifyRequest(bad)).json()).resolves.toEqual({
+        sampled: false,
+        classification: null,
+      });
+    }
+    expect(configGet).not.toHaveBeenCalled();
+    expect(beginManualRequest).not.toHaveBeenCalled();
+    expect(classifyNormalizedInput).not.toHaveBeenCalled();
+  });
+  it('rejects duplicate identity fields even if the last field would verify', async () => {
+    const valid = payload();
+    const duplicate = '{"userId":"other",' + JSON.stringify(valid).slice(1);
+    await expect((await classifyRequest(valid, duplicate)).json()).resolves.toEqual({
+      sampled: false,
+      classification: null,
+    });
+    expect(configGet).not.toHaveBeenCalled();
+    expect(beginManualRequest).not.toHaveBeenCalled();
+  });
+
+  it('accepts an attempt exactly 35 days after the first and rejects one millisecond later', async () => {
+    const first = payload().manualRequest.firstUsageId;
+    const usageIdAt = (delta: number) => {
+      const time = Number.parseInt(first.slice(0, 13).replace('-', ''), 16) + delta;
+      const hex = time.toString(16).padStart(12, '0');
+      return hex.slice(0, 8) + '-' + hex.slice(8) + '-7000-8000-000000000002';
+    };
+    const last = payload({}, { usageId: usageIdAt(35 * 86_400_000) });
+    await expect((await classifyRequest(last)).json()).resolves.toEqual({
+      sampled: true,
+      classification: mockClassification,
+    });
+    const late = {
+      ...last,
+      manualRequest: { ...last.manualRequest, usageId: usageIdAt(35 * 86_400_000 + 1) },
+    };
+    late.manualRequest.proof = createHmac('sha256', secret)
+      .update(manualProofMessage(late))
+      .digest('base64url');
+    configGet.mockClear();
+    await expect((await classifyRequest(late)).json()).resolves.toEqual({
+      sampled: false,
+      classification: null,
+    });
+    expect(configGet).not.toHaveBeenCalled();
+    expect(beginManualRequest).toHaveBeenCalledTimes(1);
+    expect(classifyNormalizedInput).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps one manual label for A1 and A2', async () => {
+    const retry = payload({}, { usageId: '01900000-0001-7000-8000-000000000002' });
+    vi.mocked(beginManualRequest).mockResolvedValueOnce(true).mockResolvedValue(false);
+    for (const body of [payload(), retry, retry]) await classifyRequest(body);
+    expect(beginManualRequest).toHaveBeenCalledTimes(3);
+    expect(writeManualRequestLabel).toHaveBeenCalledTimes(1);
+    expect(classifyNormalizedInput).toHaveBeenCalledTimes(1);
+  });
+  it('reuses a cached label only for the same tenant and policy', async () => {
+    await classifyRequest(payload());
+    await classifyRequest(
+      payload({ clientRequestId: 'r2' }, { requestClaim: 'B'.repeat(42) + 'A' })
+    );
+    expect(classifyNormalizedInput).toHaveBeenCalledTimes(1);
+    expect(writeManualRequestLabel).toHaveBeenCalledTimes(2);
+    await classifyRequest(payload({ organizationId: 'other' }));
+    await classifyRequest(payload({ userId: 'other' }));
+    expect(classifyNormalizedInput).toHaveBeenCalledTimes(3);
+    await expect(
+      (await classifyRequest(payload({ allowedClassifiers: {} }))).json()
+    ).resolves.toEqual({ sampled: true, classification: null });
+    expect(classifyNormalizedInput).toHaveBeenCalledTimes(3);
+  });
+  it.each(['erased', 'write error'])(
+    'reports cost without returning or caching an unpersisted result (%s)',
+    async failure => {
+      if (failure === 'erased') vi.mocked(writeManualRequestLabel).mockResolvedValueOnce(false);
+      else
+        vi.mocked(writeManualRequestLabel).mockRejectedValueOnce(new Error('synthetic db failure'));
+      await expect((await classifyRequest(payload())).json()).resolves.toEqual({
+        sampled: false,
+        classification: null,
+      });
+      expect(writeDataPoint).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          blobs: expect.arrayContaining(['classifier_error:label_not_stored']),
+          doubles: [expect.any(Number), 0.00000123, -1, 0],
+        })
+      );
+      await classifyRequest(payload());
+      expect(classifyNormalizedInput).toHaveBeenCalledTimes(2);
+    }
+  );
   it('classifies every manual turn at the default full rate when no KV rate is set', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.spyOn(Math, 'random').mockReturnValue(1 - Number.EPSILON);
@@ -214,6 +347,25 @@ describe('classify-only endpoint', () => {
     const response = await classifyRequest(payload({ allowedClassifiers: {} }));
     await expect(response.json()).resolves.toEqual({ sampled: true, classification: null });
     expect(classifyNormalizedInput).not.toHaveBeenCalled();
+  });
+
+  it('preserves policy denial when the label failure marker cannot be written', async () => {
+    configGet.mockResolvedValue('1');
+    const marker = vi.mocked(markManualRequestLabelFailed);
+    marker.mockRejectedValueOnce(new Error('private database details'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const response = await classifyRequest(payload({ allowedClassifiers: {} }));
+
+    await expect(response.json()).resolves.toEqual({ sampled: true, classification: null });
+    expect(writeDataPoint).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ blobs: expect.arrayContaining(['policy_denied', 'classify_only']) })
+    );
+    expect(marker).toHaveBeenCalledTimes(1);
+    expect(beginManualRequest).toHaveBeenCalledTimes(1);
+    expect(writeManualRequestLabel).not.toHaveBeenCalled();
+    expect(classifyNormalizedInput).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith('auto_routing_manual_failure_write_failed');
+    expect(warn.mock.calls.flat().join(' ')).not.toContain('private database details');
   });
 
   it('sends the caller data policy to the classifier', async () => {

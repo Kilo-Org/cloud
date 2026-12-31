@@ -338,13 +338,12 @@ export async function readPendingClearMarker(key: string): Promise<PendingClearM
 
 /** Writes the lock-accessible pending-clear marker with bounded retry.
  *  Returns whether it landed and reports a refusal that outlasts the budget. */
-export async function writePendingClearMarker(key: string): Promise<boolean> {
+export async function writePendingClearMarker(
+  key: string,
+  value: string = PENDING_CLEAR_MARKER_VALUE
+): Promise<boolean> {
   const result = await withMarkerRetry('write', () =>
-    SecureStore.setItemAsync(
-      key,
-      PENDING_CLEAR_MARKER_VALUE,
-      ...secureStoreOptionsArgs(widgetStoreOptions())
-    )
+    SecureStore.setItemAsync(key, value, ...secureStoreOptionsArgs(widgetStoreOptions()))
   );
   return result.ok;
 }

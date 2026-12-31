@@ -9,9 +9,7 @@ import { z } from 'zod';
 import { waitUntil } from '@vercel/functions';
 import { createVerifier, type Verifier } from '@kilocode/verify';
 import {
-  hasInteractiveBrowserSignIn,
-  KILO_WEB_CLIENT_ID,
-  PERSONAL_RUNTIME_CONTROL_LIFETIME_SECONDS,
+  isPersonalRuntimeControlAdmitted,
   PERSONAL_RUNTIME_CONTROL_SCOPES,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
@@ -21,6 +19,7 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { enforceOrganizationSsoPolicy } from '@/lib/organizations/organization-sso-admission';
+import { resolveCachedOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 
@@ -104,15 +103,14 @@ export async function POST(request: Request): Promise<Response> {
   }
   const { caller, claims } = result;
   if (
-    caller.clientId !== KILO_WEB_CLIENT_ID ||
-    caller.org !== null ||
-    caller.actor !== null ||
-    claims.req !== undefined ||
-    claims.bot_user !== undefined ||
-    claims.cloud_session !== sessionId ||
-    claims.exp - claims.iat > PERSONAL_RUNTIME_CONTROL_LIFETIME_SECONDS ||
-    !hasInteractiveBrowserSignIn(claims.amr) ||
-    request.headers.has('x-kilocode-organizationid')
+    !isPersonalRuntimeControlAdmitted({
+      clientId: caller.clientId,
+      org: caller.org,
+      actor: caller.actor,
+      claims,
+      expectedCloudSession: sessionId,
+      hasOrganizationHeader: request.headers.has('x-kilocode-organizationid'),
+    })
   )
     return status(403);
   const [user, session] = await Promise.all([
@@ -159,6 +157,7 @@ export async function GET(): Promise<
         organizationId: canonicalOrganizationId,
         proof: ssoProof,
         deniedError: 'This organization requires SSO sign-in',
+        resolvePolicy: resolveCachedOrganizationSsoPolicy,
       });
       if (refusal) return refusal;
     }

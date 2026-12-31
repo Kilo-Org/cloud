@@ -9,6 +9,11 @@ import {
 import { useAuth } from '@/lib/auth/auth-context';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { useAppLifecycle } from '@/lib/hooks/use-app-lifecycle';
+import {
+  getStoreCreditCatalogQueryOptions,
+  getStoreCreditRecoveryCatalog,
+  invalidateCreditPurchaseQueries,
+} from '@/lib/credits/store-products';
 import { getCreditStorefront } from '@/lib/credits/storefront';
 import { createStoreCreditPurchaseActions } from '@/lib/credits/use-store-credit-purchase';
 import { fetchPendingStorePurchases } from '@/lib/iap/pending-store-purchases';
@@ -70,7 +75,7 @@ export function StorePurchaseRecoveryMount(): null {
   const authEpochRef = useRef(currentAuthEpoch());
 
   const creditsCatalog = useQuery({
-    ...trpc.credits.getMobileStoreProducts.queryOptions({ supportsCreditExpiry: true }),
+    ...getStoreCreditCatalogQueryOptions(trpc),
     enabled: signedIn,
   });
 
@@ -79,31 +84,26 @@ export function StorePurchaseRecoveryMount(): null {
   );
   const completePlayCredit = useMutation(trpc.credits.completePlayPurchase.mutationOptions());
 
-  const creditPackAppleProductIds = useMemo(
-    () => creditsCatalog.data?.products.map(product => product.appleProductId) ?? [],
+  const recoveryCatalog = useMemo(
+    () => getStoreCreditRecoveryCatalog(creditsCatalog.data),
     [creditsCatalog.data]
   );
-  const creditPackGoogleProductIds = useMemo(
-    () =>
-      creditsCatalog.data?.recoveryGoogleProductIds ??
-      creditsCatalog.data?.products.map(product => product.googleProductId) ??
-      [],
-    [creditsCatalog.data]
-  );
+  const {
+    appAccountToken,
+    appleProductIds: creditPackAppleProductIds,
+    googleProductIds: creditPackGoogleProductIds,
+  } = recoveryCatalog;
 
-  const invalidateAfterCreditCompletion = useCallback(async () => {
-    await Promise.all([
-      queryClient.invalidateQueries(trpc.user.getContextBalance.pathFilter()),
-      queryClient.invalidateQueries(trpc.user.getCreditBlocks.pathFilter()),
-      queryClient.invalidateQueries(trpc.user.getCreditSummary.pathFilter()),
-    ]);
-  }, [queryClient, trpc]);
+  const invalidateAfterCreditCompletion = useCallback(
+    () => invalidateCreditPurchaseQueries(queryClient, trpc),
+    [queryClient, trpc]
+  );
 
   const creditActions = useMemo(
     () =>
       createStoreCreditPurchaseActions({
         storefront,
-        appAccountToken: creditsCatalog.data?.appAccountToken ?? '',
+        appAccountToken,
         creditPackAppleProductIds,
         creditPackGoogleProductIds,
         requestPurchase: requestStorePurchase,
@@ -117,9 +117,9 @@ export function StorePurchaseRecoveryMount(): null {
     [
       completeAppStoreCredit.mutateAsync,
       completePlayCredit.mutateAsync,
+      appAccountToken,
       creditPackAppleProductIds,
       creditPackGoogleProductIds,
-      creditsCatalog.data?.appAccountToken,
       invalidateAfterCreditCompletion,
       storefront,
     ]

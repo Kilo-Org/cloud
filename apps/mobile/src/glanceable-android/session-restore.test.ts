@@ -23,6 +23,7 @@ import { _setStoredContextReaderForTests } from './session-stored-context';
 const mocks = vi.hoisted(() => ({
   postSessionCard: vi.fn(),
   dismissSessionCard: vi.fn(),
+  clearSessionApproval: vi.fn(),
   pruneSessionCards: vi.fn(),
   restoreSessionCard: vi.fn(),
   getStoredSessionCards: vi.fn<
@@ -53,6 +54,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('./session-notification', () => ({
   postSessionCard: mocks.postSessionCard,
   dismissSessionCard: mocks.dismissSessionCard,
+  clearSessionApproval: mocks.clearSessionApproval,
   pruneSessionCards: mocks.pruneSessionCards,
   restoreSessionCard: mocks.restoreSessionCard,
   getStoredSessionCards: mocks.getStoredSessionCards,
@@ -178,9 +180,14 @@ describe('a fresh process', () => {
 describe('a session Approve in a cold process', () => {
   it('answers under the scope recorded on the card', async () => {
     mocks.getStoredSessionCards.mockReturnValue([
-      { sessionId: 'session-1', userId: 'user-1', organizationId: null, approvalKey: 'key' },
+      {
+        sessionId: 'session-1',
+        userId: 'user-1',
+        organizationId: null,
+        approvalKey: 'a'.repeat(64),
+      },
     ]);
-    _setStoredContextReaderForTests(() => PERSONAL);
+    _setStoredContextReaderForTests(() => ({ kind: 'account', ctx: PERSONAL }));
     mocks.runGlanceableApprove.mockResolvedValue({ kind: 'approved' });
 
     await expect(restoreFollowedSessionCardsFromStorage()).resolves.toBe(true);
@@ -195,6 +202,9 @@ describe('a session Approve in a cold process', () => {
         },
       })
     );
+    // No JS content survived the restart: the native card owns the approval
+    // action, so approving clears it there and reposts the stored card.
+    expect(mocks.clearSessionApproval).toHaveBeenCalledExactlyOnceWith('session-1', 'a'.repeat(64));
   });
 
   it('answers nothing when the card belongs to another account in the same organization', async () => {
@@ -206,7 +216,10 @@ describe('a session Approve in a cold process', () => {
         approvalKey: 'key',
       },
     ]);
-    _setStoredContextReaderForTests(() => ({ userId: 'user-1', organizationId: 'org-1' }));
+    _setStoredContextReaderForTests(() => ({
+      kind: 'account',
+      ctx: { userId: 'user-1', organizationId: 'org-1' },
+    }));
 
     await expect(restoreFollowedSessionCardsFromStorage()).resolves.toBe(true);
     await expect(approveFollowedSession('session-1', 'a'.repeat(64))).resolves.toBe(false);
@@ -225,7 +238,7 @@ describe('a session Approve in a cold process', () => {
         approvalKey: 'key',
       },
     ]);
-    _setStoredContextReaderForTests(() => 'unavailable');
+    _setStoredContextReaderForTests(() => ({ kind: 'unreadable' }));
 
     await expect(restoreFollowedSessionCardsFromStorage()).resolves.toBe(false);
     await expect(approveFollowedSession('session-1', 'a'.repeat(64))).resolves.toBe(false);

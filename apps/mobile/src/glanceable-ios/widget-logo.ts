@@ -21,8 +21,8 @@ import type * as ReactNative from 'react-native';
 // value really is nullable or empty. Empty means no copies and empty URIs.
 const appGroupDirectory = (widgetsDirectory as string | null) ?? '';
 
-const LOGO_PLACEHOLDER = '__KILO_WIDGET_LOGO_URI__';
-const GLYPH_PLACEHOLDER = '__KILO_WIDGET_GLYPH_URI__';
+export const LOGO_PLACEHOLDER = '__KILO_WIDGET_LOGO_URI__';
+export const GLYPH_PLACEHOLDER = '__KILO_WIDGET_GLYPH_URI__';
 
 /**
  * Each layout placeholder, the app-group file name that replaces it, and the

@@ -2133,6 +2133,32 @@ export const impact_attribution_touches = pgTable(
 
 export type ImpactAttributionTouch = typeof impact_attribution_touches.$inferSelect;
 
+export const impact_attribution_touch_markers = pgTable(
+  'impact_attribution_touch_markers',
+  {
+    user_id: text()
+      .notNull()
+      .references(() => kilocode_users.id, { onDelete: 'cascade', onUpdate: 'cascade' }),
+    product: text()
+      .notNull()
+      .$type<ImpactReferralProduct>()
+      .default(ImpactReferralProduct.KiloClaw),
+    first_touched_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [
+    primaryKey({ columns: [table.user_id, table.product] }),
+    index('IDX_impact_attribution_touch_markers_product_user_id').on(table.product, table.user_id),
+    enumCheck(
+      'impact_attribution_touch_markers_product_check',
+      table.product,
+      ImpactReferralProduct
+    ),
+  ]
+);
+
+export type ImpactAttributionTouchMarker = typeof impact_attribution_touch_markers.$inferSelect;
+
 export const impact_advocate_participants = pgTable(
   'impact_advocate_participants',
   {
@@ -3936,6 +3962,7 @@ export const api_request_log_2 = pgTable(
   },
   table => [
     index('idx_api_request_log_2_created_at').on(table.created_at),
+    index('idx_api_request_log_2_created_at_id').on(table.created_at, table.id).concurrently(),
     index('idx_api_request_log_2_generation_id')
       .on(table.generation_id)
       .where(isNotNull(table.generation_id)),
@@ -4630,6 +4657,12 @@ export const organizations = pgTable(
       .where(
         sql`(${table.settings}->>'is_sales_demo')::boolean = true AND ${table.deleted_at} IS NULL`
       ),
+    uniqueIndex('UQ_organizations_live_sales_demo_per_owner_v2')
+      .on(table.created_by_kilo_user_id)
+      .where(
+        sql`COALESCE(${table.settings}->'is_sales_demo' = 'true'::jsonb, false) AND ${table.deleted_at} IS NULL`
+      )
+      .concurrently(),
     // Directory Sync lookups resolve an organization from a webhook payload, so each
     // binding column is probed by value. The predicates keep these indexes to the few
     // directory-synced rows; `deleted_at IS NULL` lets a soft-deleted organization
@@ -8712,6 +8745,11 @@ export const sharedCliSessions = pgTable(
     index('IDX_shared_cli_sessions_session_id').on(table.session_id),
     index('IDX_shared_cli_sessions_kilo_user_id').on(table.kilo_user_id).concurrently(),
     index('IDX_shared_cli_sessions_created_at').on(table.created_at),
+    // Supports organization adoption queries that aggregate a member's shared
+    // sessions over a `created_at` window. Built concurrently — the table is large.
+    index('IDX_shared_cli_sessions_user_created')
+      .on(table.kilo_user_id, table.created_at)
+      .concurrently(),
     enumCheck('shared_cli_sessions_shared_state_check', table.shared_state, CliSessionSharedState),
   ]
 );
@@ -9255,6 +9293,24 @@ export const cli_sessions_v2 = pgTable(
       )
       .where(
         sql`${table.cloud_agent_worktree_id} IS NOT NULL AND ${table.pr_url} IS NOT NULL AND ${table.pr_number} IS NOT NULL AND ${table.pr_link_verified_at} IS NOT NULL`
+      )
+      .concurrently(),
+    // Supports the hosted workspace PR refresh candidate lookup, which filters
+    // by worktree, owner, and organization (personal or organization scope),
+    // orders by verified PR first then most recently updated, and reads
+    // `session_id`. Covers the ordered read for an index-only scan. Built
+    // concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_worktree_owner_org_pr_refresh')
+      .on(
+        table.cloud_agent_worktree_id,
+        table.kilo_user_id,
+        table.organization_id,
+        sql`(${table.pr_link_verified_at} IS NOT NULL) DESC`,
+        table.updated_at.desc().nullsFirst(),
+        table.session_id
+      )
+      .where(
+        sql`${table.parent_session_id} IS NULL AND ${table.cloud_agent_worktree_id} IS NOT NULL`
       )
       .concurrently(),
   ]
@@ -9845,6 +9901,12 @@ export const cloud_agent_session_runs = pgTable(
       table.cloud_agent_session_id,
       table.queued_at
     ),
+    index('IDX_cloud_agent_session_runs_session_retention_at')
+      .on(
+        table.cloud_agent_session_id,
+        sql`coalesce(${table.queued_at}, ${table.terminal_at}) DESC`
+      )
+      .concurrently(),
     index('IDX_cloud_agent_session_runs_latest')
       .on(
         table.cloud_agent_session_id,
@@ -15424,6 +15486,16 @@ export const bouncer_credit_event_outbox = pgTable(
     // oldest-first, without reading terminal or other-state rows.
     index('IDX_bouncer_credit_event_outbox_pending_claim')
       .on(table.created_at, table.id)
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
+    // Claiming due pending rows orders by the coalesced due time before
+    // creation order, without reading terminal or in-flight rows.
+    index('IDX_bouncer_credit_event_outbox_pending_due')
+      .on(
+        sql`coalesce(${table.next_attempt_at}, '-infinity'::timestamptz)`,
+        table.created_at,
+        table.id
+      )
       .where(sql`${table.status} = 'pending'`)
       .concurrently(),
     index('IDX_bouncer_credit_event_outbox_sending_reclaim')

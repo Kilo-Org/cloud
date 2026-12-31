@@ -15,9 +15,9 @@ import {
 import { PrReviewUnavailableActions } from './pr-review-unavailable-actions';
 
 // The real connection hook runs here: it force-refetches the provider status,
-// then invalidates every `providerReview` read and waits for the refetch. The
-// two reads below stand in for the server, so the check's own continuation is
-// what the assertions observe.
+// then reconciles page one of the checked provider's `providerReview` reads and
+// waits for the refetch. The two reads below stand in for the server, so the
+// check's own continuation is what the assertions observe.
 const reads = vi.hoisted(() => ({ item: vi.fn(), status: vi.fn() }));
 const toastMock = vi.hoisted(() => Object.assign(vi.fn(), { error: vi.fn() }));
 

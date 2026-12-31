@@ -4586,6 +4586,55 @@
       "when": 1798687000000,
       "tag": "0654_harden_public_schema_default_and_post_0549_privileges",
       "breakpoints": true
+    },
+    {
+      "idx": 655,
+      "version": "7",
+      "when": 1798688000000,
+      "tag": "0655_bouncer_credit_event_outbox_pending_due_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 656,
+      "version": "7",
+      "when": 1798688100000,
+      "tag": "0656_api_request_log_2_created_at_id_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 657,
+      "version": "7",
+      "when": 1798689000000,
+      "tag": "0657_cloud_agent_session_runs_retention_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 658,
+      "version": "7",
+      "when": 1798690000000,
+      "tag": "0658_cli_sessions_v2_worktree_pr_refresh_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 659,
+      "version": "7",
+      "when": 1798690001000,
+      "tag": "0659_shared_cli_sessions_user_created_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 660,
+      "version": "7",
+      "when": 1798690002000,
+      "tag": "0660_organizations_live_sales_demo_per_owner_v2",
+      "breakpoints": true
+    },
+    {
+      "idx": 661,
+      "version": "7",
+      "when": 1798690003000,
+      "tag": "0661_impact_attribution_touch_markers",
+      "breakpoints": true
     }
   ]
 }

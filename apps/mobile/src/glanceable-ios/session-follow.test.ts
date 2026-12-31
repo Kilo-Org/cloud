@@ -86,7 +86,6 @@ const mocks = vi.hoisted(() => ({
   releaseSessionActivity: vi.fn<(id: string) => string | null>(() => null),
   retrySessionActivityTokens: vi.fn(),
   observedSessionActivityIds: vi.fn<() => string[]>(() => []),
-  deleteSessionActivityToken: vi.fn(),
   cleanupTokens: vi.fn(),
 }));
 
@@ -126,7 +125,6 @@ vi.mock('@/lib/glanceable/session-activity-tokens', () => ({
   releaseSessionActivity: mocks.releaseSessionActivity,
   retrySessionActivityTokens: mocks.retrySessionActivityTokens,
   observedSessionActivityIds: mocks.observedSessionActivityIds,
-  deleteSessionActivityToken: mocks.deleteSessionActivityToken,
 }));
 vi.mock('@/lib/glanceable/sink-registry', () => ({
   getGlanceableDelivery: () => ({ cleanupTokens: mocks.cleanupTokens }),
@@ -581,12 +579,32 @@ describe('restore cleanup batching', () => {
     for (let index = 0; index < cards.length; index += 1) {
       expect(isSessionFollowed(`session-${index}`)).toBe(false);
     }
+    expect(mocks.cleanupTokens).toHaveBeenCalledTimes(1);
+    const cleanup = mocks.cleanupTokens.mock.calls[0]?.[1] as Promise<string | null>[];
+    expect(cleanup).toHaveLength(cards.length);
     expect(listener).toHaveBeenCalledTimes(1);
     // The initial snapshot read plus one prune read-modify-write, not N+1.
     expect(reads.count).toBe(2);
     expect(writes.count).toBe(1);
     const remaining = await readSessionCardScopes();
     expect(remaining?.size).toBe(0);
+  });
+
+  it('cleans up ended card tokens even when dropping the follows throws', async () => {
+    const cards = seededOutOfScopeCards(2);
+    discoverSessionCards();
+    subscribeSessionFollows(() => {
+      throw new Error('listener failed');
+    });
+
+    await expect(
+      restoreFollowedSessionCards(storedScope({ kind: 'account', ctx: CTX }))
+    ).rejects.toThrow('listener failed');
+
+    expect(mocks.cleanupTokens).toHaveBeenCalledTimes(1);
+    const cleanup = mocks.cleanupTokens.mock.calls[0]?.[1] as Promise<string | null>[];
+    expect(cleanup).toHaveLength(cards.length);
+    await expect(Promise.all(cleanup)).resolves.toEqual(['token-native-0', 'token-native-1']);
   });
 
   it('batches out-of-scope record cleanup when ActivityKit is unreadable', async () => {
@@ -639,6 +657,14 @@ describe('restore cleanup batching', () => {
 });
 
 describe('coalesced scope writes', () => {
+  it('waits for queued mutations before a public read returns the persisted state', async () => {
+    rememberSessionCardScope('session-1', CTX);
+
+    const stored = await readSessionCardScopes();
+
+    expect(stored?.get('session-1')).toMatchObject({ ...CTX });
+  });
+
   it('applies a burst of queued mutations with one read and one write in FIFO order', async () => {
     const { reads, writes, store } = countingStore();
     _setSessionCardScopeStoreForTests(store);
@@ -819,6 +845,79 @@ describe('syncFollowedSessionCards', () => {
     vi.restoreAllMocks();
     expect(mocks.cleanupTokens).toHaveBeenCalledWith('session', expect.any(Promise));
     expect(isSessionFollowed('session-1')).toBe(false);
+  });
+
+  it('batches finished session token cleanup into one pass', async () => {
+    const rows = [];
+    for (let index = 0; index < 3; index += 1) {
+      rows.push({
+        ...RUNNING,
+        id: `session-${index}`,
+        statusUpdatedAt: '2026-10-12T09:48:00.000Z',
+      });
+    }
+    for (const row of rows) {
+      followSession(row, CTX, NOW);
+    }
+    const finishedRows = rows.map(row => ({
+      ...row,
+      status: 'idle' as const,
+      statusUpdatedAt: '2026-10-12T10:05:00.000Z',
+    }));
+
+    syncFollowedSessionCards(finishedRows, NOW);
+
+    expect(mocks.cleanupTokens).toHaveBeenCalledTimes(1);
+    const cleanup = mocks.cleanupTokens.mock.calls[0]?.[1] as Promise<string | null>[];
+    expect(cleanup).toHaveLength(3);
+    await expect(Promise.all(cleanup)).resolves.toEqual([
+      'token-activity-0',
+      'token-activity-1',
+      'token-activity-2',
+    ]);
+    for (const row of rows) {
+      expect(isSessionFollowed(row.id)).toBe(false);
+    }
+  });
+
+  it('ends remaining finished sessions and cleans up tokens when one card end throws', async () => {
+    const rows = [
+      { ...RUNNING, id: 'session-0' },
+      { ...RUNNING, id: 'session-1' },
+    ];
+    for (const row of rows) {
+      followSession(row, CTX, NOW);
+    }
+    const [first, second] = mocks.instances;
+    first?.end.mockImplementationOnce(() => {
+      throw new Error('end failed');
+    });
+    const finishedRows = rows.map(row => ({
+      ...row,
+      status: 'idle' as const,
+      statusUpdatedAt: '2026-10-12T10:05:00.000Z',
+    }));
+
+    expect(() => {
+      syncFollowedSessionCards(finishedRows, NOW);
+    }).toThrow('end failed');
+
+    expect(second?.end).toHaveBeenCalled();
+    for (const row of rows) {
+      expect(isSessionFollowed(row.id)).toBe(false);
+    }
+    expect(mocks.cleanupTokens).toHaveBeenCalledTimes(1);
+    const cleanup = mocks.cleanupTokens.mock.calls[0]?.[1] as Promise<string | null>[];
+    expect(cleanup).toHaveLength(2);
+    await expect(Promise.all(cleanup)).resolves.toEqual(['token-activity-0', 'token-activity-1']);
+  });
+
+  it('does not call cleanupTokens when a sync retires no cards', () => {
+    followSession(RUNNING, CTX, NOW);
+
+    syncFollowedSessionCards([RUNNING], NOW + 60_000);
+
+    expect(mocks.cleanupTokens).not.toHaveBeenCalled();
   });
 
   it('ends a failed session with its stop reason for 15 minutes', () => {
@@ -1165,6 +1264,23 @@ describe('dismissFinishedSessionCard', () => {
     expect(isSessionFollowed('session-5')).toBe(false);
   });
 
+  it('batches finished card token cleanup into one pass', async () => {
+    const finishedA = fakeActivity('native-1', { sessionId: 'session-2', statusKind: 'idle' });
+    const finishedB = fakeActivity('native-2', { sessionId: 'session-2', statusKind: 'failed' });
+    finishedA.state = 'ended';
+    finishedB.state = 'ended';
+    mocks.instances = [finishedA, finishedB];
+
+    dismissFinishedSessionCard('session-2');
+
+    expect(finishedA.end).toHaveBeenCalledWith('immediate', undefined, expect.any(Date), undefined);
+    expect(finishedB.end).toHaveBeenCalledWith('immediate', undefined, expect.any(Date), undefined);
+    expect(mocks.cleanupTokens).toHaveBeenCalledTimes(1);
+    const cleanup = mocks.cleanupTokens.mock.calls[0]?.[1] as Promise<string | null>[];
+    expect(cleanup).toHaveLength(2);
+    await expect(Promise.all(cleanup)).resolves.toEqual(['token-native-1', 'token-native-2']);
+  });
+
   it('drops the press state of the dismissed card', async () => {
     const card = fakeActivity('native-3', {
       sessionId: 'session-3',
@@ -1231,7 +1347,7 @@ describe('followedSessionCounts', () => {
 });
 
 describe('session card tokens', () => {
-  it('deletes the reported token of a known card that is no longer live', () => {
+  it('deletes the reported token of a known card that is no longer live', async () => {
     followSession(RUNNING, CTX, NOW);
     const [card] = mocks.instances;
     if (card === undefined) {
@@ -1246,11 +1362,39 @@ describe('session card tokens', () => {
 
     expect(mocks.releaseSessionActivity).toHaveBeenCalledWith('activity-0');
     expect(mocks.releaseSessionActivity).toHaveBeenCalledWith('activity-gone');
-    expect(mocks.deleteSessionActivityToken.mock.calls).toEqual([
-      ['reported-activity-0'],
-      ['reported-activity-gone'],
+    expect(mocks.cleanupTokens).toHaveBeenCalledTimes(1);
+    const cleanup = mocks.cleanupTokens.mock.calls[0]?.[1] as Promise<string | null>[];
+    expect(cleanup).toHaveLength(2);
+    await expect(Promise.all(cleanup)).resolves.toEqual([
+      'reported-activity-0',
+      'reported-activity-gone',
     ]);
     expect(isSessionFollowed('session-1')).toBe(false);
+  });
+
+  it('batches dead, invalid, and duplicate card token cleanup into one pass', async () => {
+    mocks.observedSessionActivityIds.mockReturnValue(['activity-gone']);
+    mocks.releaseSessionActivity.mockImplementation(id =>
+      id === 'activity-gone' ? 'reported-gone' : null
+    );
+    const invalid = fakeActivity('native-invalid', { sessionId: '', statusKind: 'running' });
+    const first = fakeActivity('native-1', { sessionId: 'session-1', statusKind: 'running' });
+    const duplicate = fakeActivity('native-2', { sessionId: 'session-1', statusKind: 'running' });
+    mocks.instances = [invalid, first, duplicate];
+
+    discoverSessionCards();
+
+    expect(invalid.end).toHaveBeenCalledWith('immediate', undefined, expect.any(Date), undefined);
+    expect(duplicate.end).toHaveBeenCalledWith('immediate', undefined, expect.any(Date), undefined);
+    expect(first.end).not.toHaveBeenCalled();
+    expect(mocks.cleanupTokens).toHaveBeenCalledTimes(1);
+    const cleanup = mocks.cleanupTokens.mock.calls[0]?.[1] as Promise<string | null>[];
+    expect(cleanup).toHaveLength(3);
+    await expect(Promise.all(cleanup)).resolves.toEqual([
+      'reported-gone',
+      'token-native-invalid',
+      'token-native-2',
+    ]);
   });
 
   it('changes nothing when ActivityKit cannot be read', () => {

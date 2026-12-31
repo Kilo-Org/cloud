@@ -694,7 +694,7 @@ test('tracked Android Kotlin modules match the exact baseline inventory', () => 
     'trackedSources must include SessionNotifications.kt'
   );
   const unwaived = violations(files, []);
-  for (const line of [64, 142, 500, 513]) {
+  for (const line of [64, 142, 533, 546]) {
     assert.ok(
       unwaived.includes(`Unwaived unguarded-prefs-json ${SESSION_NOTIFICATIONS}:${line}`),
       `SessionNotifications.kt:${line} must be reported as an unguarded parse`

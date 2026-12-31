@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { eq, and, asc, desc, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import {
+  canonicalOrLegacyGitHubInstallationSql,
   organizationWorkflowGitHubConnectionSql,
   organizationWorkflowGitHubPreferenceSql,
   recordSecurityAgentRepositorySyncAttempt,
@@ -726,22 +727,6 @@ function connectionRoleFilter(owner: SecurityReviewOwner) {
 }
 
 function eligibleSecuritySyncIntegration(owner: SecurityReviewOwner) {
-  const canonicalInstallationMatchesIntegration = sql`
-    ${github_app_installations.lifecycle_state} = 'active'
-    AND ${github_app_installations.installation_id} = ${platform_integrations.platform_installation_id}
-    AND ${github_app_installations.github_app_type} = COALESCE(${platform_integrations.github_app_type}, 'standard')
-    AND ${github_app_installations.suspended_at} IS NULL
-    AND ${github_app_installations.deleted_at} IS NULL
-  `;
-  const legacyInstallationHasNoCanonicalRecord = sql`
-    ${platform_integrations.github_installation_id} IS NULL
-    AND NOT EXISTS (
-      SELECT 1 FROM ${github_app_installations}
-      WHERE ${github_app_installations.installation_id} = ${platform_integrations.platform_installation_id}
-        AND ${github_app_installations.github_app_type} = COALESCE(${platform_integrations.github_app_type}, 'standard')
-    )
-  `;
-
   return and(
     integrationOwnerFilter(owner),
     eq(platform_integrations.platform, 'github'),
@@ -751,7 +736,7 @@ function eligibleSecuritySyncIntegration(owner: SecurityReviewOwner) {
     isNull(platform_integrations.suspended_at),
     isNull(platform_integrations.github_disconnected_at),
     isNotNull(platform_integrations.platform_installation_id),
-    or(legacyInstallationHasNoCanonicalRecord, canonicalInstallationMatchesIntegration),
+    canonicalOrLegacyGitHubInstallationSql(),
     hasSecurityReviewPermissionSql(
       sql`COALESCE(${github_app_installations.permissions}, ${platform_integrations.permissions})`
     ),

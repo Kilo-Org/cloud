@@ -18,12 +18,13 @@ import {
   personalUtsBearerSsoContext,
   resolveEffectiveOrganizationSsoPoliciesFromRows,
   type EffectiveOrganizationSsoPolicy,
-  type SsoProof,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { failClosedOrganizationSsoContext } from '@kilocode/web-shared/lib/organizations/organization-sso-context';
 import {
   ORGANIZATION_SSO_UNAVAILABLE_MESSAGE,
   resolveEffectiveOrganizationSsoPoliciesOrThrow,
   ssoProofFromContext,
+  type OrganizationSsoProofContext,
 } from '@/lib/organizations/organization-sso-admission';
 import {
   loadEffectiveMembershipSsoRows,
@@ -47,8 +48,11 @@ import {
 import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   connectedInstancesResponseSchema,
+  INSTANCES_ACTIVE_PATH,
   interruptTicketResponseSchema,
   rosterSelectionSchema,
+  SCOPED_INTERRUPT_PATH,
+  SCOPED_INTERRUPT_TICKET_PATH,
   STORED_SESSION_ID_MAX_LENGTH,
   webTicketResponseSchema,
 } from '@kilocode/session-ingest-contracts';
@@ -379,14 +383,6 @@ type SessionIngestBrowserContext = {
   utsBrowserSession?: RequestSessionMintSession;
 };
 
-export type OrganizationSsoContext = {
-  userBearerFamily?: 'uts';
-  utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
-  signedOrganizationId?: string;
-  utsSignedOrganizationId?: string;
-  browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
-};
-
 /**
  * Checks organization membership and live SSO policy concurrently. Membership is
  * awaited first so a denied caller answers with the membership error without
@@ -394,7 +390,7 @@ export type OrganizationSsoContext = {
  * succeeds, and settling it avoids unhandled rejections.
  */
 async function assertMemberOrganizationAccessAndSso(
-  ctx: { user: { id: string } } & OrganizationSsoContext,
+  ctx: { user: { id: string } } & OrganizationSsoProofContext,
   organizationId: string,
   ssoContext: Parameters<typeof assertOrganizationSso>[0] = failClosedOrganizationSsoContext(ctx)
 ): Promise<void> {
@@ -402,23 +398,6 @@ async function assertMemberOrganizationAccessAndSso(
   await ensureMemberOrganizationAccess(ctx.user, organizationId);
   const sso = await ssoSettled;
   if (!sso.ok) throw sso.error;
-}
-
-/**
- * Non-UTS credentials without verified browser-session SSO provenance (legacy
- * bearer tokens and cookies without `webSessionId`) still answer to an
- * organization's live SSO policy; an empty `browserSso` makes them fail closed
- * instead of letting `assertOrganizationSso` skip the policy read. UTS
- * credentials keep their existing bearer-specific provenance rules.
- */
-function failClosedOrganizationSsoContext<T extends OrganizationSsoContext>(ctx: T): T {
-  if (ctx.userBearerFamily === 'uts') return personalUtsBearerSsoContext(ctx);
-  if (ctx.browserSso !== undefined) return ctx;
-  return { ...ctx, browserSso: {} };
-}
-
-export function organizationSsoProof(ctx: OrganizationSsoContext): SsoProof {
-  return ssoProofFromContext(ctx);
 }
 
 function organizationSsoUnavailable(cause?: unknown): TRPCError {
@@ -541,10 +520,10 @@ async function loadAccountWideOrganizationSso(
  * organization omitted from the map must fail closed instead of being skipped.
  */
 function assertAccountWideSsoPolicies(
-  ctx: OrganizationSsoContext,
+  ctx: OrganizationSsoProofContext,
   accountWide: AccountWideOrganizationSso
 ): void {
-  const proof = organizationSsoProof(ctx);
+  const proof = ssoProofFromContext(ctx);
   for (const organizationId of accountWide.organizationIds) {
     const policy = accountWide.policies.get(organizationId.toLowerCase());
     if (policy === undefined || !admitsSsoPolicy(policy, proof)) {
@@ -569,7 +548,7 @@ function preloadedSsoFailure(error: unknown): TRPCError {
  * instead of resolving them a second time.
  */
 async function assertAccountWideOrganizationSso(
-  ctx: OrganizationSsoContext & { user: { id: string } },
+  ctx: OrganizationSsoProofContext & { user: { id: string } },
   deadlineAt?: number
 ): Promise<AccountWideOrganizationSso> {
   const accountWide = await loadAccountWideOrganizationSso(ctx.user.id, deadlineAt);
@@ -585,7 +564,7 @@ async function assertAccountWideOrganizationSso(
  * credential does not satisfy.
  */
 async function filterActiveSessionsByOrganizationSso(
-  ctx: OrganizationSsoContext & { user: { id: string } },
+  ctx: OrganizationSsoProofContext & { user: { id: string } },
   sessions: ActiveSession[],
   deadlineAt?: number,
   preloadedSso?: PreloadedSso
@@ -636,7 +615,7 @@ async function filterActiveSessionsByOrganizationSso(
     }
   }
   const resolvedPolicies = policies ?? new Map<string, EffectiveOrganizationSsoPolicy>();
-  const proof = organizationSsoProof(ctx);
+  const proof = ssoProofFromContext(ctx);
   return sessions.filter(session => {
     if (typeof session.organizationId !== 'string') return true;
     const policy = resolvedPolicies.get(session.organizationId.toLowerCase());
@@ -1027,7 +1006,7 @@ export const activeSessionsRouter = createTRPCRouter({
             audience: SESSION_INGEST_AUDIENCE,
             expiresIn: 60 * 60,
           });
-      const url = `${workerUrl}/api/instances/active`;
+      const url = `${workerUrl}${INSTANCES_ACTIVE_PATH}`;
 
       let response: Response;
       try {
@@ -1169,11 +1148,11 @@ export const activeSessionsRouter = createTRPCRouter({
         signal,
         input.organizationId
       );
-      const root = `${sessionIngestWorkerUrl()}/api/sessions/active/scoped`;
+      const root = sessionIngestWorkerUrl();
       async function send(path: string, input: unknown): Promise<Response> {
         try {
           return await fetchWithinBudget(
-            `${root}/${path}`,
+            `${root}${path}`,
             {
               method: 'POST',
               headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -1212,13 +1191,13 @@ export const activeSessionsRouter = createTRPCRouter({
           message: 'Could not reach the live CLI session',
         });
       }
-      let response = await send('interrupt', { ...input, command: 'interrupt' });
+      let response = await send(SCOPED_INTERRUPT_PATH, { ...input, command: 'interrupt' });
       if (response.status === 400) {
         // Pre-collapse session-ingest workers reject direct selection bodies. Keep the
         // two-step ticket flow as a fallback until every worker accepts the single request.
         await response.body?.cancel().catch(() => undefined);
         const minted = await expectStatus(
-          await send('interrupt-ticket', { ...input, command: 'interrupt' }),
+          await send(SCOPED_INTERRUPT_TICKET_PATH, { ...input, command: 'interrupt' }),
           201
         );
         let rawTicket: unknown;
@@ -1235,7 +1214,7 @@ export const activeSessionsRouter = createTRPCRouter({
         const ticket = interruptTicketResponseSchema.safeParse(rawTicket);
         if (!ticket.success)
           throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid interrupt ticket' });
-        response = await send('interrupt', ticket.data);
+        response = await send(SCOPED_INTERRUPT_PATH, ticket.data);
       }
       await expectStatus(response, 204);
       return { interrupted: true };

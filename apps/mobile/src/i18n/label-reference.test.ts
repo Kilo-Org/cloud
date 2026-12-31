@@ -66,6 +66,18 @@ describe('label references', () => {
       expect(message).not.toContain('$t(');
     }
   });
+
+  it.each(SUPPORTED_LANGUAGES)(
+    'names the Kilo default label by key in the compute description in %s',
+    async tag => {
+      await i18n.changeLanguage(tag);
+      const description = i18n.t('codeReviewer.compute.description');
+      expect(description).toContain(
+        i18n.t('organization.auditLog.detail.dataCollection.followSetting')
+      );
+      expect(description).not.toContain('$t(');
+    }
+  );
 });
 
 describe('catalog copy', () => {

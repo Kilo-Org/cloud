@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket کا پُل ریکویسٹ تبدیل ہو گیا، اس لیے یہ جائزہ بدل دیا گیا۔",
       "cancelReasonCancelled": "یہ جائزہ منسوخ کر دیا گیا۔",
       "cancelReasonInterrupted": "یہ جائزہ درمیان میں بند ہو گیا۔",
-      "gitlabCredentialRejected": "اس جائزے کی تیاری کے دوران GitLab نے منسلک اسناد مسترد کر دیں۔"
+      "gitlabCredentialRejected": "اس جائزے کی تیاری کے دوران GitLab نے منسلک اسناد مسترد کر دیں۔",
+      "selectAttempt": "کوشش منتخب کریں",
+      "attemptNumber": "کوشش {{number}}"
     },
     "reviewMemory": {
       "title": "جائزے کی یادداشت",
@@ -1700,7 +1702,7 @@
       "title_one": "کوڈ کا جائزہ کار فعال کرنے کے دوران {{count}} ریپوزٹری بند کر دی گئی تھی"
     },
     "compute": {
-      "description": "وہ مشین منتخب کریں جس پر ہر کوڈ جائزہ چلتا ہے۔ Kilo ڈیفالٹ مخصوص جائزہ کمپیوٹ استعمال کرتا ہے۔",
+      "description": "وہ مشین منتخب کریں جس پر ہر کوڈ جائزہ چلتا ہے۔ $t(organization.auditLog.detail.dataCollection.followSetting) مخصوص جائزہ کمپیوٹ استعمال کرتا ہے۔",
       "kiloDefaultDescription": "مخصوص جائزہ کمپیوٹ",
       "rowTitle": "ایلوکیشن",
       "rowLabel": "کمپیوٹ: {{value}}",

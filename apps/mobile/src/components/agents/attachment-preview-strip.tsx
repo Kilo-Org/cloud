@@ -38,12 +38,13 @@ import {
   type AttachmentMoveDirection,
 } from '@/lib/agent-attachments/use-agent-attachment-upload';
 import { describeAttachmentChip } from '@/components/agents/attachment-chip-description';
+import { useAttachmentProgress } from '@/lib/agent-attachments/attachment-progress';
 import { CenteredState } from '@/components/centered-state';
 import { ImageViewer } from '@/components/ui/image-viewer';
 import { SheetHeader } from '@/components/sheet-header';
 import { SelectableText } from '@/components/ui/selectable-text';
 import { getShareFailureKind, shareLocalFile } from '@/lib/share-remote-file';
-import { assertSurfaceFailureHandled } from '@/lib/surface-feedback';
+import { selectFilePartShareFailureMessage } from '@/lib/share-failure-message';
 import { isMarkdownPath } from '@/components/agents/read-tool-markdown';
 import { MarkdownText } from '@/components/agents/markdown-text';
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
@@ -87,8 +88,11 @@ const DOCUMENT_CHIP_HEIGHT_DP = TOUCH_TARGET_DP + 2;
 /** Drag arms only after a long press, so ordinary horizontal scroll still wins. */
 const LONG_PRESS_MS = 300;
 
-/** Inter-chip spacing, kept in sync with each chip's `mr-2` class. */
-const CHIP_GAP = 8;
+/**
+ * Inter-chip spacing in dp, kept in sync with each chip's `mr-2` class.
+ * NativeWind's rem is 14, so `mr-2` (0.5rem) resolves to 7 dp.
+ */
+const CHIP_GAP = 7;
 
 /**
  * Map a drag's horizontal translation to a target slot. Walks from the start
@@ -270,11 +274,12 @@ const AttachmentChip = memo(function AttachmentChip({
   const isImage = attachment.kind === 'image';
   const isUploading = attachment.status === 'pending' || attachment.status === 'uploading';
   const isErrored = attachment.status === 'error';
+  const progress = useAttachmentProgress(attachment.id, attachment.progress);
   const description = describeAttachmentChip({
     filename: attachment.filename,
     size: attachment.size,
     status: attachment.status,
-    progress: attachment.progress,
+    progress,
     terminal: attachment.terminal,
   });
 
@@ -369,28 +374,7 @@ const AttachmentChip = memo(function AttachmentChip({
     try {
       await shareLocalFile(attachment.localUri, { mimeType: attachment.mimeType });
     } catch (error: unknown) {
-      const kind = getShareFailureKind(error);
-      switch (kind) {
-        case 'sharing-unavailable': {
-          announcingToast.error(t('agentChat.filePart.sharingUnavailable'));
-          return;
-        }
-        case 'file-unavailable': {
-          announcingToast.error(t('common.fileUnavailable'));
-          return;
-        }
-        case 'retry': {
-          announcingToast.error(t('agentChat.filePart.shareFailedRetry'));
-          return;
-        }
-        case 'general': {
-          announcingToast.error(t('agentChat.filePart.shareFailed'));
-          return;
-        }
-        default: {
-          assertSurfaceFailureHandled(kind);
-        }
-      }
+      announcingToast.error(selectFilePartShareFailureMessage(getShareFailureKind(error), t));
     }
   }
 
@@ -447,11 +431,10 @@ const AttachmentChip = memo(function AttachmentChip({
   }
 
   const accessibilityValue =
-    isUploading && attachment.progress !== null
-      ? { min: 0, max: 100, now: Math.round(attachment.progress * 100) }
+    isUploading && progress !== null
+      ? { min: 0, max: 100, now: Math.round(progress * 100) }
       : undefined;
-  const accessibilityState =
-    isUploading && attachment.progress === null ? { busy: true } : undefined;
+  const accessibilityState = isUploading && progress === null ? { busy: true } : undefined;
 
   const imageThumbnail = imageFailed ? (
     <View className="h-full w-full items-center justify-center">
@@ -737,10 +720,9 @@ export function AttachmentPreviewStrip({
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
 
-  // The caller's controls change identity whenever the chip list does — the
-  // upload hook rebuilds `retryAttachment` on every attachment change — so the
-  // chips take these lifetime-stable dispatchers instead and read the current
-  // control at call time, the same way `attachmentsRef` tracks the current list.
+  // The caller's controls may change identity across renders, so the chips
+  // take these lifetime-stable dispatchers instead and read the current control
+  // at call time, the same way `attachmentsRef` tracks the current list.
   // Without it a progress tick for one file would hand every memoized chip a new
   // prop and re-render the whole strip.
   const handlersRef = useRef({ onRemove, onRetry, onMove, onReorder });

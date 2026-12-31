@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Isicelo sokudonsa se-Bitbucket sashintsha, ngakho-ke lolu hlolo lwathathwa indawo.",
       "cancelReasonCancelled": "Lolu hlolo lwakhanselwa.",
       "cancelReasonInterrupted": "Lolu hlolo lwaphazanyiswa.",
-      "gitlabCredentialRejected": "I-GitLab yenqabe imininingwane yokufinyelela exhunyiwe ngenkathi ilungiselela lokhu kuhlolwa."
+      "gitlabCredentialRejected": "I-GitLab yenqabe imininingwane yokufinyelela exhunyiwe ngenkathi ilungiselela lokhu kuhlolwa.",
+      "selectAttempt": "Khetha umzamo",
+      "attemptNumber": "Umzamo {{number}}"
     },
     "reviewMemory": {
       "title": "Inkumbulo yokuhlola",
@@ -1700,7 +1702,7 @@
       "title_one": "{{count}} isinqolobane sekhodi savalwa ngenkathi kuvulwa uMhloli wekhodi"
     },
     "compute": {
-      "description": "Khetha umshini okuhlola kwekhodi ngakunye okusebenza kuwo. Okuzenzakalelayo kwe-Kilo kusebenzisa ikhompiyutha yokuhlola enikezelwe.",
+      "description": "Khetha umshini okusebenza kuwo ukuhlolwa kwekhodi ngakunye. $t(organization.auditLog.detail.dataCollection.followSetting) kusetshenziswa ikhompuyutha yokuhlola enikezelwe.",
       "kiloDefaultDescription": "Ikhompiyutha yokuhlola enikezelwe",
       "rowTitle": "Isabelo",
       "rowLabel": "Ikhompiyutha: {{value}}",

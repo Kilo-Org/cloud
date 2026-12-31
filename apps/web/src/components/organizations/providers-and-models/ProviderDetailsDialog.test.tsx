@@ -10,11 +10,19 @@ import { MODELS_TABLE_ROW_HEIGHT } from './virtualTable';
 import type * as PolicyPills from './PolicyPills';
 
 jest.mock('@/components/ui/dialog', () => {
+  const { useLayoutEffect, useState } = jest.requireActual<typeof React>('react');
   // Render the dialog inline so tests can inspect the scroll body without a portal.
   const renderChildren = ({ children }: { children: ReactNode }) => children;
+  // Like the Radix portal, mount the content one render after the dialog opens.
+  // Server markup has no second render, so include the content immediately there.
+  const DialogContent = ({ children }: { children: ReactNode }) => {
+    const [mounted, setMounted] = useState(typeof window === 'undefined');
+    useLayoutEffect(() => setMounted(true), []);
+    return mounted ? children : null;
+  };
   return {
     Dialog: renderChildren,
-    DialogContent: renderChildren,
+    DialogContent,
     DialogDescription: 'p',
     DialogHeader: renderChildren,
     DialogTitle: 'h2',
@@ -71,6 +79,7 @@ function dialogProps(overrides: Partial<React.ComponentProps<typeof ProviderDeta
   return {
     open: true,
     showGatewayAvailability: false,
+    dataRegion: null,
     canEdit: true,
     infoProvider: {
       providerSlug: 'provider-0',

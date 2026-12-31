@@ -61,10 +61,19 @@ export async function chainSave<T>(key: string, run: () => Promise<T>): Promise<
  * rejected read block subsequent writers.
  */
 export async function awaitSaveChain(key: string): Promise<void> {
-  const inFlight = inFlightSaves.get(key);
-  if (inFlight) {
+  for (;;) {
+    const inFlight = inFlightSaves.get(key);
+    if (!inFlight) {
+      return;
+    }
+    // eslint-disable-next-line no-await-in-loop -- a newer chain can be registered while the current one settles
     await inFlight;
   }
+}
+
+/** Whether a save or clear is currently chained for `key`. */
+export function hasInFlightSave(key: string): boolean {
+  return inFlightSaves.has(key);
 }
 
 // Test-only: exposes the internal map size so tests can assert keys are

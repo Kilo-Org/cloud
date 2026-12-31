@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the picker's catalog, selection, retry, and deferred slot updates share one mount surface */
 import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import { selectionHaptic } from '@/lib/haptics';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
@@ -103,7 +104,16 @@ export function ModelPickerContent() {
       setSearch('');
       searchInputRef.current?.clear();
 
+      // A deferred catalog can publish its rows after this sheet mounts.
+      const unsubscribe = modelPickerSlot.subscribe(() => {
+        const nextBridge = modelPickerSlot.get(routeKey);
+        if (nextBridge) {
+          setBridge(current => (current === nextBridge ? current : nextBridge));
+        }
+      });
+
       return () => {
+        unsubscribe();
         if (closePickerTimerRef.current) {
           clearTimeout(closePickerTimerRef.current);
           closePickerTimerRef.current = null;
@@ -296,6 +306,7 @@ export function ModelPickerContent() {
     />
   ) : null;
   const emptyStateAction = clearSearchAction ?? retryAction;
+  const isLoadingCatalog = bridge.isLoading === true && rows.length === 0;
 
   return (
     <PickerSheet
@@ -322,7 +333,8 @@ export function ModelPickerContent() {
         </View>
       }
     >
-      {rows.length === 0 ? (
+      {isLoadingCatalog && <EmptyState icon={Info} title={t('common.loading')} />}
+      {!isLoadingCatalog && rows.length === 0 && (
         <EmptyState
           icon={query.trim() ? SearchX : Info}
           title={query.trim() ? t('agentChat.repoPicker.noMatches') : t('common.noModelsAvailable')}
@@ -333,7 +345,8 @@ export function ModelPickerContent() {
           }
           action={emptyStateAction}
         />
-      ) : (
+      )}
+      {!isLoadingCatalog && rows.length > 0 && (
         // No wrapping View: react-native-screens honors the formSheet header
         // only when [header, scroll view] are the content's direct children,
         // so the list itself carries the sheet background.

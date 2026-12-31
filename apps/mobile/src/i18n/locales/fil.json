@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Nagbago ang pull request sa Bitbucket, kaya napalitan ang pagsusuring ito.",
       "cancelReasonCancelled": "Kinansela ang pagsusuring ito.",
       "cancelReasonInterrupted": "Naputol ang pagsusuring ito.",
-      "gitlabCredentialRejected": "Tinanggihan ng GitLab ang konektadong kredensyal habang inihahanda ang pagsusuring ito."
+      "gitlabCredentialRejected": "Tinanggihan ng GitLab ang konektadong kredensyal habang inihahanda ang pagsusuring ito.",
+      "selectAttempt": "Pumili ng pagtatangka",
+      "attemptNumber": "Pagtatangka {{number}}"
     },
     "reviewMemory": {
       "title": "Memorya ng pagsusuri",
@@ -1700,7 +1702,7 @@
       "title_one": "Na-off ang {{count}} repository habang ine-enable ang Tagasuri ng code"
     },
     "compute": {
-      "description": "Piliin ang makina kung saan tumatakbo ang bawat pagsusuri ng code. Ginagamit ng Kilo default ang dedikadong compute para sa pagsusuri.",
+      "description": "Piliin ang makina kung saan tumatakbo ang bawat pagsusuri ng code. Ginagamit ng $t(organization.auditLog.detail.dataCollection.followSetting) ang dedikadong compute para sa pagsusuri.",
       "kiloDefaultDescription": "Dedikadong compute para sa pagsusuri",
       "rowTitle": "Alokasyon",
       "rowLabel": "Compute: {{value}}",

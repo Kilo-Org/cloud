@@ -1,5 +1,5 @@
 import { type KiloSessionId } from '@kilocode/cloud-agent-sdk';
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useReducer, useRef } from 'react';
 
 import { useUserWebConnection } from '@/components/agents/user-web-connection-provider';
 import { useSessionMutations } from '@/lib/hooks/use-session-mutations';
@@ -57,30 +57,17 @@ export function useSessionDetailRename({
   // or a rename records a new title.
   useUserSessionTitlesRevision();
   const [renameState, dispatch] = useReducer(renameStateReducer, initialRenameState());
-  const [liveTitle, setLiveTitle] = useState<
-    { title: string; serverTitle: string | undefined } | undefined
-  >(undefined);
   const latestServerTitleRef = useRef(serverTitle);
   latestServerTitleRef.current = serverTitle;
   const lastSeenServerTitleRef = useRef(serverTitle);
-  // A live `session.updated` title only supersedes the authoritative title it
-  // was received against. As soon as the parent pushes a different
-  // authoritative `serverTitle`, the override stops applying immediately
-  // (before the cleanup effect below runs) so the header never keeps painting
-  // a stale live title over newer server state.
-  const effectiveServerTitle =
-    liveTitle !== undefined && liveTitle.serverTitle === serverTitle
-      ? liveTitle.title
-      : serverTitle;
 
-  // Drop the optimistic override when the route's session changes so a
-  // previous screen's pending rename can't leak onto the next one. The
-  // component is keyed on the session in the parent, so a route change
-  // remounts this hook with a fresh ref and fresh state — this effect
-  // exists as a defensive reset for callers that reuse the instance.
+  // Drop any override when the route's session changes so a previous screen's
+  // pending rename or live title can't leak onto the next one. The component
+  // is keyed on the session in the parent, so a route change remounts this
+  // hook with a fresh ref and fresh state — this effect exists as a defensive
+  // reset for callers that reuse the instance.
   useEffect(() => {
     lastSeenServerTitleRef.current = latestServerTitleRef.current;
-    setLiveTitle(undefined);
     dispatch({ type: 'sessionChanged' });
   }, [sessionId]);
 
@@ -89,27 +76,26 @@ export function useSessionDetailRename({
       connection.onSessionEvent('session.updated', payload => {
         const next = titleFromSessionUpdatedEvent(sessionId, payload);
         if (next !== undefined) {
-          setLiveTitle({ title: next, serverTitle: latestServerTitleRef.current });
+          dispatch({
+            type: 'sessionTitleUpdated',
+            title: next,
+            serverTitle: latestServerTitleRef.current,
+          });
         }
       }),
     [connection, sessionId]
   );
 
-  // Sync the optimistic override only when the authoritative server title
-  // actually changes (e.g. the parent refetches and pushes a new prop, or
-  // ingest emits session.updated). A stable but unrelated prop (failure
-  // case: server title stays the same) is intentionally ignored — failure
-  // is handled explicitly in `submit`.
+  // Close the modal and prune any override not recorded against the new
+  // authoritative title only when the server title actually changes. A stable
+  // but unrelated prop (failure case: server title stays the same) is
+  // intentionally ignored — failure is handled explicitly in `submit`.
   useEffect(() => {
     if (lastSeenServerTitleRef.current === serverTitle) {
       return;
     }
     lastSeenServerTitleRef.current = serverTitle;
-    // Keep an override that was recorded against this new authoritative
-    // baseline (a live event arriving before this effect runs); discard any
-    // override tied to the previous baseline.
-    setLiveTitle(current => (current?.serverTitle === serverTitle ? current : undefined));
-    dispatch({ type: 'serverTitleChanged' });
+    dispatch({ type: 'serverTitleChanged', serverTitle });
   }, [serverTitle]);
 
   const openModal = useCallback(() => {
@@ -132,10 +118,10 @@ export function useSessionDetailRename({
         sessionId,
         fallbackTitle,
         isLoaded,
-        serverTitle: effectiveServerTitle,
+        serverTitle,
         renameState,
       }).title;
-      dispatch({ type: 'submit', nextTitle: next });
+      dispatch({ type: 'submit', nextTitle: next, serverTitle });
       try {
         await renameSessionAsync(sessionId, next);
         // Success: the optimistic title already set by the `submit` event
@@ -147,18 +133,18 @@ export function useSessionDetailRename({
         // rolled back the list cache; we rethrow so RenameModal keeps the
         // modal open and shows its inline error with the real failure
         // message.
-        dispatch({ type: 'submitFailure', previousTitle });
+        dispatch({ type: 'submitFailure', previousTitle, serverTitle });
         throw error;
       }
     },
-    [effectiveServerTitle, fallbackTitle, isLoaded, renameSessionAsync, renameState, sessionId]
+    [fallbackTitle, isLoaded, renameSessionAsync, renameState, serverTitle, sessionId]
   );
 
   const state = getSessionDetailRenameState({
     sessionId,
     fallbackTitle,
     isLoaded,
-    serverTitle: effectiveServerTitle,
+    serverTitle,
     renameState,
   });
 

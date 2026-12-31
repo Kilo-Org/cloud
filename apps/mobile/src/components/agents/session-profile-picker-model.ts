@@ -1,5 +1,6 @@
 import { type ProfileLayerSource, resolveProfileLayers } from '@kilocode/app-shared/agent-profile';
 
+import { type AgentProfileOwnerType } from '@/lib/hooks/agent-profile-types';
 import {
   type ProfileCountCounts,
   type ProfileCountItem,
@@ -28,7 +29,7 @@ export type SessionProfilePickerProfile = ProfileCountCounts & {
    * leaves it off, and an untagged row is personal — the rule
    * `profileOwnerType` applies to every profile list.
    */
-  ownerType?: 'user' | 'organization';
+  ownerType?: AgentProfileOwnerType;
 };
 
 export type SessionProfilePickerInput<

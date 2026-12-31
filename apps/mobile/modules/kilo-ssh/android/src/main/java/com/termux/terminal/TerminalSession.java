@@ -29,6 +29,7 @@ public final class TerminalSession extends TerminalOutput {
 
     private final Integer mTranscriptRows;
     private final TerminalTransport mTransport;
+    private final int[] mDefaultColors;
 
     private boolean mClosed;
     private int mExitStatus;
@@ -36,9 +37,14 @@ public final class TerminalSession extends TerminalOutput {
     private static final String LOG_TAG = "TerminalSession";
 
     public TerminalSession(TerminalTransport transport, TerminalSessionClient client, Integer transcriptRows) {
+        this(transport, client, transcriptRows, TerminalColors.COLOR_SCHEME.mDefaultColors);
+    }
+
+    public TerminalSession(TerminalTransport transport, TerminalSessionClient client, Integer transcriptRows, int[] defaultColors) {
         mTransport = transport;
         mClient = client;
         mTranscriptRows = transcriptRows;
+        mDefaultColors = defaultColors;
     }
 
     /**
@@ -74,7 +80,7 @@ public final class TerminalSession extends TerminalOutput {
      * @param rows    The number of rows in the terminal window.
      */
     public void initializeEmulator(int columns, int rows) {
-        mEmulator = new TerminalEmulator(this, columns, rows, mTranscriptRows, mClient);
+        mEmulator = new TerminalEmulator(this, columns, rows, mTranscriptRows, mClient, mDefaultColors);
         mTransport.resize(columns, rows);
     }
 

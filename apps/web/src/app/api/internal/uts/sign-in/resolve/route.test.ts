@@ -679,6 +679,30 @@ it('keeps the plain collision answer when the colliding account can enroll its m
       )
     ).json()
   ).toEqual({ outcome: 'email_in_use' });
+  expect(mockSsoAuthority).toHaveBeenCalledTimes(1);
+
+  const misconfigured = await seed('google');
+  mockSsoAuthority.mockClear();
+  mockSsoAuthority.mockResolvedValueOnce({
+    status: 'misconfigured',
+    domain: 'gmail.com',
+    reason: 'ambiguous_domain',
+  });
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    expect(
+      await (
+        await call(
+          { provider: 'github', subject: randomUUID(), emailHint: misconfigured.email },
+          stepUpHeaders()
+        )
+      ).json()
+    ).toEqual({ outcome: 'refused' });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('collision_sso_required'));
+    expect(mockSsoAuthority).toHaveBeenCalledTimes(1);
+  } finally {
+    warn.mockRestore();
+  }
 });
 
 it('refuses a non-step-up collision on a quarantined account or a proof that fails closed', async () => {
@@ -1355,6 +1379,45 @@ it('provisions an exact first-time WorkOS user and membership before importing, 
     })
   ).toEqual({ personal_account_disabled: true });
   expect(await (await call(input)).json()).toEqual(response);
+});
+
+it('waits for the existing WorkOS method lookup before observing the live WorkOS connection', async () => {
+  const { id, input } = await seedWorkosMember();
+  let entered!: () => void;
+  let release!: () => void;
+  const methodLookupStarted = new Promise<void>(resolve => {
+    entered = resolve;
+  });
+  const releaseMethodLookup = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  const originalFindFirst = db.query.user_auth_provider.findFirst.bind(db.query.user_auth_provider);
+  const findFirst = originalFindFirst as (
+    ...args: unknown[]
+  ) => ReturnType<typeof originalFindFirst>;
+  const lookup = jest
+    .spyOn(db.query.user_auth_provider, 'findFirst')
+    .mockImplementationOnce((async (...args: unknown[]) => {
+      entered();
+      await releaseMethodLookup;
+      return findFirst(...args);
+    }) as never);
+  try {
+    const responsePromise = call(input);
+    await methodLookupStarted;
+    // Flush pending microtasks and timers so a concurrent workosProof would reach its first
+    // lookup before we assert it has not started.
+    await new Promise(resolve => setImmediate(resolve));
+    expect(mockSsoAuthority).not.toHaveBeenCalled();
+    expect(lookupWorkosConnection).not.toHaveBeenCalled();
+    release();
+    expect(await (await responsePromise).json()).toEqual({ outcome: 'ready', accountId: id });
+    expect(mockSsoAuthority).toHaveBeenCalled();
+    expect(lookupWorkosConnection).toHaveBeenCalledTimes(1);
+  } finally {
+    release();
+    lookup.mockRestore();
+  }
 });
 
 it('refuses first-time WorkOS signup when the connection is no longer active for its Web organization', async () => {

@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-pull-forespørselen ble endret, så denne gjennomgangen ble erstattet.",
       "cancelReasonCancelled": "Denne gjennomgangen ble kansellert.",
       "cancelReasonInterrupted": "Denne gjennomgangen ble avbrutt.",
-      "gitlabCredentialRejected": "GitLab avviste den tilkoblede legitimasjonen under klargjøring av denne gjennomgangen."
+      "gitlabCredentialRejected": "GitLab avviste den tilkoblede legitimasjonen under klargjøring av denne gjennomgangen.",
+      "selectAttempt": "Velg forsøk",
+      "attemptNumber": "Forsøk {{number}}"
     },
     "reviewMemory": {
       "title": "Gjennomgangsminne",
@@ -1700,7 +1702,7 @@
       "title_one": "{{count}} kodelager ble slått av mens Kodeanmelder ble aktivert"
     },
     "compute": {
-      "description": "Velg maskinen som hver kodegjennomgang kjører på. Kilo-standard bruker den dedikerte datakraften for gjennomgang.",
+      "description": "Velg maskinen hver kodegjennomgang kjører på. $t(organization.auditLog.detail.dataCollection.followSetting) bruker den dedikerte gjennomgangsmaskinen.",
       "kiloDefaultDescription": "Dedikert datakraft for gjennomgang",
       "rowTitle": "Tildeling",
       "rowLabel": "Datakraft: {{value}}",

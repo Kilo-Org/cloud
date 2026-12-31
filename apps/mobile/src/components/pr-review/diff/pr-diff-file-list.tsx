@@ -88,7 +88,7 @@ export function PrReviewFileList({
   // diff rows receive the live scale and resize to fit.
   const diffFontMetrics = useBoundedDiffFontMetrics();
 
-  const { query, files, firstPageErrorState } = usePrReviewFileListQuery({
+  const { query, queryKey, files, firstPageErrorState } = usePrReviewFileListQuery({
     owner,
     repo,
     number,
@@ -99,7 +99,10 @@ export function PrReviewFileList({
   // one project on two GitLab instances — never share a set. On the GitHub
   // route the fallback ref is the triple itself, keeping the legacy bytes.
   const scope = useProviderPrScope({ owner, repo, number });
-  const fetchToCompletion = useFetchToCompletion(query, changedFiles);
+  const fetchToCompletion = useFetchToCompletion(query, queryKey, {
+    files,
+    totalFiles: changedFiles,
+  });
 
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const { expandedContext, handleLoadContext } = usePrDiffContextLoader({

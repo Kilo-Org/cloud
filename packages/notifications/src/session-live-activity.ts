@@ -2,6 +2,7 @@ import {
   glanceableStatusKind,
   LIVE_ACTIVITY_MAX_LIFETIME_MS,
   type GlanceableSessionRow,
+  type GlanceableStatusKind,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { glanceableSessionTitle } from '@kilocode/app-shared/home-widget';
 import { timestampMs, timestampToIso } from '@kilocode/app-shared/utils';
@@ -77,6 +78,45 @@ export type SessionLiveActivityBuildOptions = {
   /** The content the card already shows, so server-only facts survive a local rebuild. */
   previous?: Partial<SessionLiveActivityContentState> | undefined;
 };
+
+/**
+ * The one status fold shared by the content builder and the follow-eligibility
+ * predicate: an idle row with a failure is a failed turn, every other kind
+ * keeps its glanceable kind.
+ */
+export function foldSessionCardStatusKind(
+  base: GlanceableStatusKind,
+  failure: SessionLiveFailureKind | null
+): SessionCardStatusKind {
+  return base === 'idle' && failure !== null ? 'failed' : base;
+}
+
+/**
+ * The switches and permits that gate following a session card. Android has no
+ * system Live Activity switch, so its caller passes `systemAllowed: true`; iOS
+ * reads its real switch.
+ */
+export type SessionFollowGate = {
+  liveActivityEnabled: boolean;
+  notificationPermissionGranted: boolean;
+  systemAllowed: boolean;
+};
+
+/**
+ * The single definition of session follow eligibility shared by the follow
+ * button and both platform controllers: the row must fold to a live (unfinished)
+ * card status, and every gate must allow the surface.
+ */
+export function canFollowSession(row: SessionLiveActivityRow, gate: SessionFollowGate): boolean {
+  if (!gate.liveActivityEnabled || !gate.notificationPermissionGranted || !gate.systemAllowed) {
+    return false;
+  }
+  const statusKind = foldSessionCardStatusKind(
+    glanceableStatusKind(row.status),
+    row.failure ?? null
+  );
+  return !isFinishedSessionCardStatus(statusKind);
+}
 
 /**
  * The larger of the new and the stored cost, so a local update never lowers
@@ -157,7 +197,7 @@ export function buildSessionLiveActivityContentState(
   const previous = options.previous;
   const base = glanceableStatusKind(row.status);
   const failure = carried(row.failure, previous?.failure?.kind ?? null);
-  const statusKind: SessionCardStatusKind = base === 'idle' && failure !== null ? 'failed' : base;
+  const statusKind = foldSessionCardStatusKind(base, failure);
   const approvalKey = row.status === 'permission' ? options.approvalKey : null;
   const changes = carried(row.changes, previous?.changes);
   const finished = isFinishedSessionCardStatus(statusKind);

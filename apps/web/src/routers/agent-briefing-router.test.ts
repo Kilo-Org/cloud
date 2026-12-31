@@ -354,8 +354,166 @@ it('reads and dismisses organization reports without loading facts or source ses
   expect(stored?.dismissed_at).not.toBeNull();
 });
 
-it('accepts uppercase report IDs for read, dismiss, and dismissBatch', async () => {
+it('opens an unread organization report in one pass and leaves already-read timestamps alone', async () => {
   const user = await insertTestUser();
+  const org = await createTestOrganization('Single-pass briefing target', user.id, 0);
+  const report = await insertBriefingReport({
+    userId: user.id,
+    organizationId: org.id,
+    cutoffAt: new Date().toISOString(),
+    localDate: 'single-pass-day',
+  });
+  const caller = agentBriefingRouter.createCaller({ user });
+  const select = jest.spyOn(db, 'select');
+  const update = jest.spyOn(db, 'update');
+  let firstReadAt: string | null = null;
+  try {
+    const first = await caller.open({ reportId: report.id });
+    firstReadAt = first.report.readAt;
+    expect(first.readMarkFailed).toBe(false);
+    expect(firstReadAt).toEqual(expect.any(String));
+    expect(select).toHaveBeenCalledTimes(2);
+    expect(update).toHaveBeenCalledTimes(1);
+
+    select.mockClear();
+    update.mockClear();
+    const second = await caller.open({ reportId: report.id });
+    expect(second.readMarkFailed).toBe(false);
+    expect(second.report.readAt).toBe(firstReadAt);
+    expect(select).toHaveBeenCalledTimes(2);
+    expect(update).not.toHaveBeenCalled();
+  } finally {
+    select.mockRestore();
+    update.mockRestore();
+  }
+  const [stored] = await db
+    .select()
+    .from(agent_briefing_snapshots)
+    .where(eq(agent_briefing_snapshots.id, report.id));
+  expect(new Date(stored?.read_at ?? 0).toISOString()).toBe(firstReadAt);
+});
+
+it('refuses SSO-denied, outsider, and revoked-membership opens without marking read', async () => {
+  const user = await insertTestUser();
+  const otherUser = await insertTestUser();
+  const org = await createTestOrganization('Open denied org', user.id, 0);
+  await addSsoDomain(org.id, 'open-denied-sso.example');
+  const report = await insertBriefingReport({
+    userId: user.id,
+    organizationId: org.id,
+    cutoffAt: new Date().toISOString(),
+    localDate: 'open-denied-day',
+  });
+  const update = jest.spyOn(db, 'update');
+  try {
+    await expect(
+      agentBriefingRouter.createCaller({ user, browserSso: {} }).open({ reportId: report.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      agentBriefingRouter
+        .createCaller({ user, signedOrganizationId: crypto.randomUUID() })
+        .open({ reportId: report.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      agentBriefingRouter.createCaller({ user: otherUser }).open({ reportId: report.id })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.organization_id, org.id));
+    await expect(
+      agentBriefingRouter.createCaller({ user }).open({ reportId: report.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(update).not.toHaveBeenCalled();
+  } finally {
+    update.mockRestore();
+  }
+  const [stored] = await db
+    .select()
+    .from(agent_briefing_snapshots)
+    .where(eq(agent_briefing_snapshots.id, report.id));
+  expect(stored?.read_at).toBeNull();
+});
+
+it('refuses a deleted-source open without marking read', async () => {
+  const user = await insertTestUser();
+  const org = await createTestOrganization('Open source org', user.id, 0);
+  const report = await insertBriefingReport({
+    userId: user.id,
+    organizationId: org.id,
+    cutoffAt: new Date().toISOString(),
+    localDate: 'open-deleted-source-day',
+  });
+  const [session] = await db
+    .insert(cli_sessions_v2)
+    .values({
+      session_id: `ses_${crypto.randomUUID()}`,
+      kilo_user_id: user.id,
+      organization_id: org.id,
+      title: 'Captured session',
+      status: 'idle',
+      last_activity_at: report.captured_at,
+    })
+    .returning();
+  if (!session) throw new Error('Missing session fixture');
+  await db
+    .update(agent_briefing_snapshots)
+    .set({ facts: buildBriefingSnapshot([session]) })
+    .where(eq(agent_briefing_snapshots.id, report.id));
+  await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, session.session_id));
+
+  const update = jest.spyOn(db, 'update');
+  try {
+    await expect(
+      agentBriefingRouter.createCaller({ user }).open({ reportId: report.id })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(update).not.toHaveBeenCalled();
+  } finally {
+    update.mockRestore();
+  }
+  const [stored] = await db
+    .select()
+    .from(agent_briefing_snapshots)
+    .where(eq(agent_briefing_snapshots.id, report.id));
+  expect(stored?.read_at).toBeNull();
+});
+
+it('returns the opened report with readMarkFailed when the read_at update fails', async () => {
+  const user = await insertTestUser();
+  const report = await insertBriefingReport({
+    userId: user.id,
+    organizationId: null,
+    cutoffAt: new Date().toISOString(),
+    localDate: 'open-write-failure-day',
+  });
+  const log = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  const update = jest.spyOn(db, 'update').mockImplementationOnce(() => {
+    throw new Error('write failed');
+  });
+  try {
+    const result = await agentBriefingRouter.createCaller({ user }).open({ reportId: report.id });
+    expect(result.readMarkFailed).toBe(true);
+    expect(result.report.id).toBe(report.id);
+    expect(result.report.readAt).toBeNull();
+    expect(log).toHaveBeenCalledWith('Agent briefing read mark failed', { reportId: report.id });
+  } finally {
+    update.mockRestore();
+    log.mockRestore();
+  }
+  const [stored] = await db
+    .select()
+    .from(agent_briefing_snapshots)
+    .where(eq(agent_briefing_snapshots.id, report.id));
+  expect(stored?.read_at).toBeNull();
+});
+
+it('accepts uppercase report IDs for open, read, dismiss, and dismissBatch', async () => {
+  const user = await insertTestUser();
+  const openReport = await insertBriefingReport({
+    userId: user.id,
+    organizationId: null,
+    cutoffAt: new Date().toISOString(),
+    localDate: 'uppercase-open-day',
+  });
   const readReport = await insertBriefingReport({
     userId: user.id,
     organizationId: null,
@@ -375,10 +533,15 @@ it('accepts uppercase report IDs for read, dismiss, and dismissBatch', async () 
     localDate: 'uppercase-batch-day',
   });
   const caller = agentBriefingRouter.createCaller({ user });
+  const upperOpenId = openReport.id.toUpperCase();
   const upperReadId = readReport.id.toUpperCase();
   const upperDismissId = dismissReport.id.toUpperCase();
   const upperBatchId = batchReport.id.toUpperCase();
 
+  await expect(caller.open({ reportId: upperOpenId })).resolves.toMatchObject({
+    report: { id: openReport.id, readAt: expect.any(String) },
+    readMarkFailed: false,
+  });
   await expect(caller.read({ reportId: upperReadId })).resolves.toEqual({ success: true });
   await expect(caller.dismiss({ reportId: upperDismissId })).resolves.toEqual({ success: true });
   await expect(caller.dismissBatch({ reportIds: [upperBatchId] })).resolves.toEqual({
@@ -392,7 +555,8 @@ it('accepts uppercase report IDs for read, dismiss, and dismissBatch', async () 
     .from(agent_briefing_snapshots)
     .where(eq(agent_briefing_snapshots.kilo_user_id, user.id));
   for (const report of stored) {
-    if (report.id === readReport.id) expect(report.read_at).not.toBeNull();
+    if (report.id === openReport.id || report.id === readReport.id)
+      expect(report.read_at).not.toBeNull();
     if (report.id === dismissReport.id || report.id === batchReport.id)
       expect(report.dismissed_at).not.toBeNull();
   }
@@ -425,6 +589,9 @@ it('rejects suspended and deleted service accounts for organization briefing rea
       caller.list({ scope: 'organization', organizationId: org.id })
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     await expect(caller.get({ reportId: report.id })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(caller.open({ reportId: report.id })).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
     await expect(caller.read({ reportId: report.id })).rejects.toMatchObject({ code: 'FORBIDDEN' });
@@ -660,6 +827,69 @@ it('serves personal list and get without organization queries and validates once
     factsParse.mockRestore();
     factsSafeParse.mockRestore();
   }
+});
+
+it('polls summary status with one query and preserves tenant and SSO refusals', async () => {
+  const user = await insertTestUser();
+  const personalReport = await insertBriefingReport({
+    userId: user.id,
+    organizationId: null,
+    cutoffAt: new Date().toISOString(),
+    localDate: 'summary-status-personal-day',
+  });
+  const org = await createTestOrganization('Summary status org', user.id, 0);
+  const report = await insertBriefingReport({
+    userId: user.id,
+    organizationId: org.id,
+    cutoffAt: new Date().toISOString(),
+    localDate: 'summary-status-day',
+  });
+  const select = jest.spyOn(db, 'select');
+  try {
+    await expect(
+      agentBriefingRouter.createCaller({ user }).summaryStatus({ reportId: personalReport.id })
+    ).resolves.toEqual({ status: 'ready' });
+    expect(select).toHaveBeenCalledTimes(1);
+  } finally {
+    select.mockRestore();
+  }
+
+  const caller = agentBriefingRouter.createCaller({ user });
+  await expect(caller.summaryStatus({ reportId: report.id })).resolves.toEqual({ status: 'ready' });
+  await expect(
+    agentBriefingRouter
+      .createCaller({ user, signedOrganizationId: crypto.randomUUID() })
+      .summaryStatus({ reportId: report.id })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  await expect(
+    agentBriefingRouter
+      .createCaller({ user, utsPersonalScopeOnly: true })
+      .summaryStatus({ reportId: report.id })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  await expect(
+    agentBriefingRouter
+      .createCaller({ user: await insertTestUser() })
+      .summaryStatus({ reportId: report.id })
+  ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+  const ssoOrg = await createTestOrganization('Summary status SSO org', user.id, 0);
+  await addSsoDomain(ssoOrg.id, 'summary-status-sso.example');
+  const ssoReport = await insertBriefingReport({
+    userId: user.id,
+    organizationId: ssoOrg.id,
+    cutoffAt: new Date().toISOString(),
+    localDate: 'summary-status-sso-day',
+  });
+  await expect(
+    agentBriefingRouter
+      .createCaller({ user, browserSso: {} })
+      .summaryStatus({ reportId: ssoReport.id })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  await expect(
+    agentBriefingRouter
+      .createCaller({ user, browserSso: { ssoOrganizationId: ssoOrg.id } })
+      .summaryStatus({ reportId: ssoReport.id })
+  ).resolves.toEqual({ status: 'ready' });
 });
 
 it('loads organization context and membership once for explicit and signed list and get reads', async () => {

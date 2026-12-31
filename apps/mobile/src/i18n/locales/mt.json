@@ -1470,7 +1470,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Il-pull request ta' Bitbucket nbidlet, għalhekk din ir-reviżjoni ġiet sostitwita.",
       "cancelReasonCancelled": "Din ir-reviżjoni ġiet ikkanċellata.",
       "cancelReasonInterrupted": "Din ir-reviżjoni ġiet interrotta.",
-      "gitlabCredentialRejected": "GitLab irrifjuta l-kredenzjali konnessa waqt il-preparazzjoni ta' din ir-reviżjoni."
+      "gitlabCredentialRejected": "GitLab irrifjuta l-kredenzjali konnessa waqt il-preparazzjoni ta' din ir-reviżjoni.",
+      "selectAttempt": "Agħżel attentat",
+      "attemptNumber": "Attentat {{number}}"
     },
     "reviewMemory": {
       "title": "Memorja tar-reviżjonijiet",
@@ -1802,7 +1804,7 @@
       "title_one": "{{count}} repożitorju ġie mitfi waqt l-attivazzjoni tar-Reviżur tal-kodiċi"
     },
     "compute": {
-      "description": "Agħżel il-magna li fuqha taħdem kull reviżjoni tal-kodiċi. Id-default ta' Kilo juża l-compute dedikat għar-reviżjoni.",
+      "description": "Agħżel il-magna li fuqha taħdem kull reviżjoni tal-kodiċi. $t(organization.auditLog.detail.dataCollection.followSetting) juża l-kompjuter ddedikat għar-reviżjoni.",
       "kiloDefaultDescription": "Compute dedikat għar-reviżjoni",
       "rowTitle": "Allokazzjoni",
       "rowLabel": "Compute: {{value}}",

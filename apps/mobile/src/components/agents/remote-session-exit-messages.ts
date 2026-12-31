@@ -7,36 +7,39 @@ import {
 
 // Imported via the dependency-light SDK subpath (avoids the barrel's `@/` aliases).
 
-const NON_RETRYABLE_EXIT_MESSAGES: ReadonlySet<string> = new Set([
-  REMOTE_SESSION_EXIT_NOT_SUPPORTED,
-  REMOTE_SESSION_EXIT_UNAVAILABLE,
-]);
+export type RemoteSessionExitError = {
+  /** Copy for the reader, with pinned SDK messages already localized. */
+  message: string;
+  /** False only for the three permanent SDK exit messages. */
+  retryable: boolean;
+};
 
 /**
- * True when a pinned SDK exit message is permanent, so a retry can never
- * succeed. Matched in English because the producer is the SDK.
+ * Classify a remote-session exit failure in one place. The SDK produces the
+ * pinned messages in English; matching them here lets every surface show the
+ * reader their own language with consistent retryability.
  */
-export function isNonRetryableExitError(message: string): boolean {
-  if (NON_RETRYABLE_EXIT_MESSAGES.has(message)) {
-    return true;
-  }
-  return message.startsWith(REMOTE_SESSION_EXIT_UPGRADE_PREFIX);
-}
+export function classifyRemoteSessionExitError(error: unknown): RemoteSessionExitError {
+  const rawMessage =
+    error instanceof Error ? error.message : i18n.t('agentChat.remoteSession.failedToExit');
 
-/**
- * Catalog copy for a pinned SDK exit message, or null when it is not one. The
- * SDK produces the pinned messages in English; matching them here lets every
- * surface show the reader their own language.
- */
-export function exitErrorCopy(message: string): string | null {
-  if (message === REMOTE_SESSION_EXIT_NOT_SUPPORTED) {
-    return i18n.t('agentChat.remoteSession.exitNotSupported');
+  if (rawMessage === REMOTE_SESSION_EXIT_NOT_SUPPORTED) {
+    return {
+      message: i18n.t('agentChat.remoteSession.exitNotSupported'),
+      retryable: false,
+    };
   }
-  if (message === REMOTE_SESSION_EXIT_UNAVAILABLE) {
-    return i18n.t('agentChat.remoteSession.exitUnavailable');
+  if (rawMessage === REMOTE_SESSION_EXIT_UNAVAILABLE) {
+    return {
+      message: i18n.t('agentChat.remoteSession.exitUnavailable'),
+      retryable: false,
+    };
   }
-  if (message.startsWith(REMOTE_SESSION_EXIT_UPGRADE_PREFIX)) {
-    return i18n.t('agentChat.remoteSession.exitNeedsNewerCli');
+  if (rawMessage.startsWith(REMOTE_SESSION_EXIT_UPGRADE_PREFIX)) {
+    return {
+      message: i18n.t('agentChat.remoteSession.exitNeedsNewerCli'),
+      retryable: false,
+    };
   }
-  return null;
+  return { message: rawMessage, retryable: true };
 }

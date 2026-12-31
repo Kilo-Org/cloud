@@ -20,11 +20,11 @@ import java.io.FileNotFoundException
  * browser shows a "Kilo" location with one folder per session and the files an
  * agent produced.
  *
- * The mirror is written by the JS side (`apps/mobile/src/lib/artifacts/`):
- * `artifact-mirror.ts` owns the layout — `<filesDir>/artifacts/manifest.json`
- * plus `sessions/<sessionId>/<fileId>` — and `artifact-mirror-manifest.ts` owns
- * the manifest keys parsed here (`version`, `sessions[].id|title`,
- * `sessions[].files[].id|name|mime|size`). Move the three together.
+ * The mirror is written by the JS side (`apps/mobile/src/lib/artifacts/`).
+ * The layout and manifest keys parsed here come from
+ * `plugins/artifact-mirror-contract.json` through the BuildConfig fields
+ * generated in `build.gradle`, so the JS writer and this provider share one
+ * contract instead of parallel literals.
  *
  * Read-only by contract: every write-back entry point throws, and the rows carry
  * no `FLAG_SUPPORTS_WRITE` or `FLAG_SUPPORTS_DELETE`.
@@ -150,7 +150,10 @@ class ArtifactsDocumentsProvider : DocumentsProvider() {
    * carries a path cannot escape the session folder.
    */
   private fun mirrorFile(sessionId: String, entry: ManifestFile): File =
-    File(File(File(artifactsDirectory, SESSIONS_DIRECTORY_NAME), sessionId), entry.id)
+    File(
+      File(File(artifactsDirectory, BuildConfig.ARTIFACT_MIRROR_SESSIONS_DIRECTORY_NAME), sessionId),
+      entry.id,
+    )
 
   /**
    * The manifest entry for `documentId`, kept only while its bytes are a regular
@@ -208,7 +211,7 @@ class ArtifactsDocumentsProvider : DocumentsProvider() {
       cachedManifestStamp = null
       return emptyList()
     }
-    val manifest = File(artifactsDirectory, MANIFEST_FILE_NAME)
+    val manifest = File(artifactsDirectory, BuildConfig.ARTIFACT_MIRROR_MANIFEST_FILE_NAME)
     if (!manifest.isFile) {
       cachedSessions = null
       cachedManifestStamp = null
@@ -237,29 +240,52 @@ class ArtifactsDocumentsProvider : DocumentsProvider() {
   /** Parses the manifest `artifactMirrorManifestSchema` writes. An unknown version reads as absent. */
   private fun parseManifest(raw: String): List<ManifestSession> {
     val manifest = JSONObject(raw)
-    val version = manifest.optInt(KEY_VERSION, 0)
-    if (version != SUPPORTED_MANIFEST_VERSION) {
-      Log.w(TAG, "Ignoring artifact manifest version $version, expected $SUPPORTED_MANIFEST_VERSION")
+    val version = manifest.optInt(BuildConfig.ARTIFACT_MIRROR_KEY_VERSION, 0)
+    if (version != BuildConfig.ARTIFACT_MIRROR_MANIFEST_VERSION) {
+      Log.w(
+        TAG,
+        "Ignoring artifact manifest version $version, expected ${BuildConfig.ARTIFACT_MIRROR_MANIFEST_VERSION}",
+      )
       return emptyList()
     }
-    val rawSessions = manifest.optJSONArray(KEY_SESSIONS) ?: return emptyList()
+    val rawSessions =
+      manifest.optJSONArray(BuildConfig.ARTIFACT_MIRROR_KEY_SESSIONS) ?: return emptyList()
     val sessions = ArrayList<ManifestSession>(rawSessions.length())
     for (sessionIndex in 0 until rawSessions.length()) {
       val rawSession = rawSessions.optJSONObject(sessionIndex) ?: continue
-      val sessionId = safeDocumentId(rawSession.optString(KEY_ID), allowSlashes = false) ?: continue
+      val sessionId =
+        safeDocumentId(
+          rawSession.optString(BuildConfig.ARTIFACT_MIRROR_KEY_ID),
+          allowSlashes = false,
+        ) ?: continue
       val files = ArrayList<ManifestFile>()
-      val rawFiles = rawSession.optJSONArray(KEY_FILES)
+      val rawFiles = rawSession.optJSONArray(BuildConfig.ARTIFACT_MIRROR_KEY_FILES)
       if (rawFiles != null) {
         for (fileIndex in 0 until rawFiles.length()) {
           val rawFile = rawFiles.optJSONObject(fileIndex) ?: continue
-          val fileId = safeDocumentId(rawFile.optString(KEY_ID), allowSlashes = true) ?: continue
-          val name = rawFile.optString(KEY_NAME).takeIf { it.isNotEmpty() } ?: fileId
-          val mime = rawFile.optString(KEY_MIME).takeIf { it.isNotEmpty() } ?: DEFAULT_MIME_TYPE
-          val size = if (rawFile.isNull(KEY_SIZE)) null else rawFile.optLong(KEY_SIZE)
+          val fileId =
+            safeDocumentId(
+              rawFile.optString(BuildConfig.ARTIFACT_MIRROR_KEY_ID),
+              allowSlashes = true,
+            ) ?: continue
+          val name =
+            rawFile.optString(BuildConfig.ARTIFACT_MIRROR_KEY_NAME).takeIf { it.isNotEmpty() }
+              ?: fileId
+          val mime =
+            rawFile.optString(BuildConfig.ARTIFACT_MIRROR_KEY_MIME).takeIf { it.isNotEmpty() }
+              ?: DEFAULT_MIME_TYPE
+          val size =
+            if (rawFile.isNull(BuildConfig.ARTIFACT_MIRROR_KEY_SIZE)) {
+              null
+            } else {
+              rawFile.optLong(BuildConfig.ARTIFACT_MIRROR_KEY_SIZE)
+            }
           files.add(ManifestFile(fileId, name, mime, size))
         }
       }
-      val title = rawSession.optString(KEY_TITLE).takeIf { it.isNotEmpty() } ?: sessionId
+      val title =
+        rawSession.optString(BuildConfig.ARTIFACT_MIRROR_KEY_TITLE).takeIf { it.isNotEmpty() }
+          ?: sessionId
       sessions.add(ManifestSession(sessionId, title, files))
     }
     return sessions
@@ -300,7 +326,7 @@ class ArtifactsDocumentsProvider : DocumentsProvider() {
 
   /** `<filesDir>/artifacts`, the folder `artifact-mirror.ts` writes into. */
   private val artifactsDirectory: File
-    get() = File(requireNotNull(context) { CONTEXT_MISSING_MESSAGE }.filesDir, ARTIFACTS_DIRECTORY_NAME)
+    get() = File(requireNotNull(context) { CONTEXT_MISSING_MESSAGE }.filesDir, BuildConfig.ARTIFACT_MIRROR_DIRECTORY_NAME)
 
   /** One cursor row; `size` is null for a directory and for an unrecorded size. */
   private data class DocumentRow(
@@ -349,16 +375,9 @@ class ArtifactsDocumentsProvider : DocumentsProvider() {
     private const val CONTEXT_MISSING_MESSAGE = "Artifacts provider is not attached to a context"
     private const val READ_ONLY_MESSAGE = "The artifact provider is read-only"
 
-    // Layout and manifest keys owned by the mirror
-    // (`apps/mobile/src/lib/artifacts/artifact-mirror.ts` and
-    // `artifact-mirror-manifest.ts`).
-    private const val ARTIFACTS_DIRECTORY_NAME = "artifacts"
-    private const val SESSIONS_DIRECTORY_NAME = "sessions"
-    private const val MANIFEST_FILE_NAME = "manifest.json"
     private const val DEFAULT_MIME_TYPE = "application/octet-stream"
     private const val READ_MODE = "r"
     private const val READ_ONLY_FLAGS = 0
-    private const val SUPPORTED_MANIFEST_VERSION = 1
 
     /** Column sets the cursor falls back to when the caller passes no projection. */
     private val DEFAULT_ROOT_PROJECTION = arrayOf(
@@ -375,14 +394,5 @@ class ArtifactsDocumentsProvider : DocumentsProvider() {
       Document.COLUMN_SIZE,
       Document.COLUMN_FLAGS,
     )
-
-    private const val KEY_VERSION = "version"
-    private const val KEY_SESSIONS = "sessions"
-    private const val KEY_ID = "id"
-    private const val KEY_TITLE = "title"
-    private const val KEY_FILES = "files"
-    private const val KEY_NAME = "name"
-    private const val KEY_MIME = "mime"
-    private const val KEY_SIZE = "size"
   }
 }

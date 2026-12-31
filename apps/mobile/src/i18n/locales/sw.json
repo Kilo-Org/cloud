@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Ombi la kuvuta la Bitbucket limebadilika, kwa hivyo ukaguzi huu umebadilishwa.",
       "cancelReasonCancelled": "Ukaguzi huu umeghairiwa.",
       "cancelReasonInterrupted": "Ukaguzi huu umekatizwa.",
-      "gitlabCredentialRejected": "GitLab ilikataa kitambulisho kilichounganishwa wakati wa kuandaa ukaguzi huu."
+      "gitlabCredentialRejected": "GitLab ilikataa kitambulisho kilichounganishwa wakati wa kuandaa ukaguzi huu.",
+      "selectAttempt": "Chagua jaribio",
+      "attemptNumber": "Jaribio {{number}}"
     },
     "reviewMemory": {
       "title": "Kumbukumbu ya ukaguzi",
@@ -1700,7 +1702,7 @@
       "title_one": "Hazina {{count}} imezimwa wakati wa kuwasha Mkaguzi wa msimbo"
     },
     "compute": {
-      "description": "Chagua mashine ambayo kila ukaguzi wa msimbo unaendeshwa nayo. Chaguo-msingi la Kilo hutumia kompyuta maalum ya ukaguzi.",
+      "description": "Chagua mashine ambayo kila ukaguzi wa msimbo unaendeshwa nayo. $t(organization.auditLog.detail.dataCollection.followSetting) hutumia kompyuta maalum ya ukaguzi.",
       "kiloDefaultDescription": "Kompyuta maalum ya ukaguzi",
       "rowTitle": "Ugawaji",
       "rowLabel": "Kompyuta: {{value}}",

@@ -484,6 +484,7 @@ const DEV_ROUTES: readonly (readonly [RegExp, string, 'self'?])[] = [
   [/^dev\/provider-filters-fixture\//, '(auth)/provider-filters-fixture'],
   [/^dev\/code-reviewer-compute-notice-fixture\//, '(auth)/code-reviewer-compute-notice-fixture'],
   [/^dev\/review-detail-reconnect-fixture\//, '(auth)/review-detail-reconnect-fixture'],
+  [/^dev\/code-review-attempt-picker-fixture\//, '(auth)/code-review-attempt-picker-fixture'],
 ];
 
 export function linkSegments(link: string): string[] {

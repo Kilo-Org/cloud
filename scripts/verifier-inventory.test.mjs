@@ -49,7 +49,9 @@ const SURFACES = [
     dir: 'apps/web',
     evidence: [
       ['apps/web/src/lib/internal-api-auth.ts', 'primitive'],
-      ['apps/web/src/app/(app)/integrations/slack/reinstall/route.ts', 'helper-call'],
+      // The shared OAuth connect handler invoked by the provider connect routes, including
+      // the Slack reinstall route.
+      ['apps/web/src/lib/integrations/oauth/common.ts', 'helper-call'],
     ],
   },
   {

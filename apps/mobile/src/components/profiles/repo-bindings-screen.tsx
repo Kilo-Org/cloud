@@ -4,6 +4,7 @@ import { type Href, useRouter } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View, type ViewStyle } from 'react-native';
+import Animated from 'react-native-reanimated';
 import { toast } from 'sonner-native';
 
 import { EmptyState } from '@/components/empty-state';
@@ -280,17 +281,18 @@ export function RepoBindingsScreen({
       <View className="pt-6">{manageSlot}</View>
     ) : null;
   const listOrBody = hasBindings ? (
-    <FlashList<RepoBindingListItem>
-      style={[listStyle, frameStyle]}
-      onLayout={measureFrame}
-      data={bindings}
-      keyExtractor={repoBindingKey}
-      renderItem={renderItem}
-      contentContainerStyle={listContentStyle}
-      keyboardShouldPersistTaps="handled"
-      showsVerticalScrollIndicator={false}
-      ListFooterComponent={manageFooter}
-    />
+    <Animated.View className="flex-1" style={frameStyle} onLayout={measureFrame}>
+      <FlashList<RepoBindingListItem>
+        style={listStyle}
+        data={bindings}
+        keyExtractor={repoBindingKey}
+        renderItem={renderItem}
+        contentContainerStyle={listContentStyle}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        ListFooterComponent={manageFooter}
+      />
+    </Animated.View>
   ) : (
     <TabScreenScrollView
       className="flex-1"

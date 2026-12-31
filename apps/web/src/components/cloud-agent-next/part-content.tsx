@@ -20,11 +20,7 @@ import { readApplyPatchInputPaths } from './toolDiffUtils';
 import { cloudAgentFileLabel } from '@kilocode/app-shared/cloud-agent';
 import { ToolMarkdown } from './ToolOutput';
 import { shouldRenderToolPart } from './message-presentation';
-import {
-  getReasoningHeader,
-  getReasoningPresentation,
-  getReasoningSummary,
-} from './reasoning-presentation';
+import { getReasoningHeader, getReasoningView } from './reasoning-presentation';
 import { GlobToolCard } from './GlobToolCard';
 import { GrepToolCard } from './GrepToolCard';
 import { WebSearchToolCard } from './WebSearchToolCard';
@@ -189,8 +185,7 @@ function ToolPartCard({ part }: { part: Extract<Part, { type: 'tool' }> }) {
 
 const REASONING_BODY_CLASS = 'text-muted-foreground max-h-64';
 
-function ReasoningBody({ text, streaming }: { text: string; streaming: boolean }) {
-  const { body } = getReasoningPresentation(text);
+function ReasoningBody({ body, streaming }: { body: string; streaming: boolean }) {
   if (!body) return null;
   return <ToolMarkdown content={body} className={REASONING_BODY_CLASS} streaming={streaming} />;
 }
@@ -211,7 +206,8 @@ export const ReasoningPartRenderer = memo(function ReasoningPartRenderer({
     return null;
   }
 
-  const { title, hasBody } = getReasoningSummary(part.text);
+  const { presentation, summary } = getReasoningView(part.text);
+  const { title, hasBody } = summary;
   if (!title && !hasBody) return null;
   const header = getReasoningHeader(title, part.time, streaming);
 
@@ -232,7 +228,7 @@ export const ReasoningPartRenderer = memo(function ReasoningPartRenderer({
 
   return (
     <ToolCardShell icon={Brain} title={header} status={streaming ? 'running' : 'completed'}>
-      <ReasoningBody text={part.text} streaming={streaming} />
+      <ReasoningBody body={presentation.body} streaming={streaming} />
     </ToolCardShell>
   );
 });

@@ -124,7 +124,7 @@ export async function GET(request: NextRequest) {
       const product = await resolveSignupProduct(validCallbackPath, hasSource);
       if (product && signupDestination) {
         PostHogClient().capture({
-          distinctId: user.google_user_email,
+          distinctId: user.id,
           event: 'signup_product_attributed',
           properties: {
             first_product_signup: product,

@@ -1081,7 +1081,10 @@ export async function assertOrganizationsSso(
   if (organizationIds.length === 0) return;
   const sso = ctx.utsInteractiveSso;
   let proof: SsoProof;
-  if (ctx.userBearerFamily === 'uts' && sso !== undefined) {
+  if (ctx.userBearerFamily === 'uts') {
+    // A non-interactive UTS credential keeps its grant-based admission and never
+    // borrows browser-session proof.
+    if (sso === undefined) return;
     proof = interactiveSsoProof({
       amr: sso.amr,
       tokenOrganizationId: ctx.signedOrganizationId,

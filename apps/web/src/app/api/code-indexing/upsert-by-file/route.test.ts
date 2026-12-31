@@ -257,6 +257,42 @@ describe('PUT /api/code-indexing/upsert-by-file', () => {
     expect(mockedGetIndexStorage).not.toHaveBeenCalled();
   });
 
+  test('answers an organization with no explicit indexing setting with the documented 403', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      authFailedResponse: null,
+      user: { id: 'member-1', is_admin: false },
+      credential: 'human_bearer',
+    } as never);
+    mockedResolveOrganizationAccessAndFetchOrg.mockResolvedValue({
+      access: { kind: 'member', role: 'owner' },
+      user: { id: 'member-1', is_admin: false },
+      organization: { id: ORGANIZATION_ID, settings: {} },
+    } as never);
+
+    const response = await PUT(upload());
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({
+      error: 'Code indexing is not enabled for this organization',
+      message: 'Code indexing is not enabled for this organization',
+    });
+    expect(mockedGetIndexStorage).not.toHaveBeenCalled();
+  });
+
+  test('rejects a malformed organization id with 400 before membership lookup', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      authFailedResponse: null,
+      user: { id: 'member-1', is_admin: false },
+      credential: 'human_bearer',
+    } as never);
+
+    const response = await PUT(upload('not-a-uuid'));
+
+    expect(response.status).toBe(400);
+    expect(mockedResolveOrganizationAccessAndFetchOrg).not.toHaveBeenCalled();
+    expect(mockedGetIndexStorage).not.toHaveBeenCalled();
+  });
+
   test.each([
     { name: 'omitted', organizationId: null },
     { name: 'empty', organizationId: '' },

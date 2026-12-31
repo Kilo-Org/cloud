@@ -140,7 +140,10 @@ describe('getSessionDetailRenameState', () => {
         fallbackTitle,
         isLoaded: true,
         serverTitle: 'Original',
-        renameState: { ...initialRenameState(), optimisticTitle: 'Pending' },
+        renameState: {
+          ...initialRenameState(),
+          titleOverride: { title: 'Pending', serverTitle: 'Original' },
+        },
       })
     ).toEqual({
       title: 'Pending',
@@ -180,7 +183,11 @@ describe('getSessionDetailRenameState', () => {
         fallbackTitle,
         isLoaded: true,
         serverTitle: 'Original',
-        renameState: { ...initialRenameState(), isModalOpen: true, optimisticTitle: 'Pending' },
+        renameState: {
+          ...initialRenameState(),
+          isModalOpen: true,
+          titleOverride: { title: 'Pending', serverTitle: 'Original' },
+        },
       }).modalInitialValue
     ).toBe('Pending');
   });
@@ -221,7 +228,10 @@ describe('getSessionDetailRenameState', () => {
       fallbackTitle,
       isLoaded: true,
       serverTitle: 'Original',
-      renameState: { ...initialRenameState(), optimisticTitle: placeholderTitle },
+      renameState: {
+        ...initialRenameState(),
+        titleOverride: { title: placeholderTitle, serverTitle: 'Original' },
+      },
     });
     expect(state.title).toBe(placeholderTitle);
   });
@@ -235,6 +245,20 @@ describe('getSessionDetailRenameState', () => {
         renameState: initialRenameState(),
       }).title
     ).toBe('Original');
+  });
+
+  it('ignores an override recorded against a different authoritative server title', () => {
+    expect(
+      getSessionDetailRenameState({
+        fallbackTitle,
+        isLoaded: true,
+        serverTitle: 'Updated',
+        renameState: {
+          ...initialRenameState(),
+          titleOverride: { title: 'Pending', serverTitle: 'Original' },
+        },
+      }).title
+    ).toBe('Updated');
   });
 });
 

@@ -376,6 +376,108 @@ describe('GET /api/profile/balance', () => {
     expectBalanceReadFromReplica(orgId, user);
   });
 
+  it('admits a browser session with SSO provenance but no web session ID', async () => {
+    const orgId = randomUUID();
+    const workosOrganizationId = 'org_workos_sso';
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+      browserSessionSsoOrganization: workosOrganizationId,
+    });
+    mockedResolveEffectiveOrganizationSsoPolicy.mockResolvedValue({
+      status: 'required',
+      organizationId: orgId,
+      source: 'self',
+      sourceOrganizationId: orgId,
+      domains: ['example.com'],
+      workosOrganizationId,
+    });
+    mockedGetProfileBalance.mockResolvedValue(11);
+
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ balance: 11, isDepleted: false });
+    expectBalanceReadFromReplica(orgId, user);
+  });
+
+  it('admits a source organization alone when the required policy matches', async () => {
+    const orgId = randomUUID();
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+      ssoSourceOrganizationId: orgId.toUpperCase(),
+    });
+    mockedResolveEffectiveOrganizationSsoPolicy.mockResolvedValue({
+      status: 'required',
+      organizationId: orgId,
+      source: 'self',
+      sourceOrganizationId: orgId,
+      domains: ['example.com'],
+    });
+    mockedGetProfileBalance.mockResolvedValue(13);
+
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ balance: 13, isDepleted: false });
+    expectBalanceReadFromReplica(orgId, user);
+  });
+
+  it('admits a browser session whose source organization provenance matches a direct-parent SSO policy', async () => {
+    const orgId = randomUUID();
+    const parentOrgId = randomUUID();
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+      ssoSourceOrganizationId: parentOrgId.toUpperCase(),
+    });
+    mockedResolveEffectiveOrganizationSsoPolicy.mockResolvedValue({
+      status: 'required',
+      organizationId: orgId,
+      source: 'direct_parent',
+      sourceOrganizationId: parentOrgId,
+      domains: ['example.com'],
+      workosOrganizationId: 'org_workos_sso',
+    });
+    mockedGetProfileBalance.mockResolvedValue(13);
+
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ balance: 13, isDepleted: false });
+    expectBalanceReadFromReplica(orgId, user);
+  });
+
+  it('rejects a browser session whose source organization provenance does not match the required SSO policy', async () => {
+    const orgId = randomUUID();
+    const otherOrgId = randomUUID();
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+      ssoSourceOrganizationId: otherOrgId,
+    });
+    mockedResolveEffectiveOrganizationSsoPolicy.mockResolvedValue({
+      status: 'required',
+      organizationId: orgId,
+      source: 'self',
+      sourceOrganizationId: orgId,
+      domains: ['example.com'],
+      workosOrganizationId: 'org_workos_sso',
+    });
+
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'sso_required' });
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(mockedGetProfileBalance).not.toHaveBeenCalled();
+  });
+
   it('rejects a malformed organizationId with 400 before calling auth', async () => {
     const response = await GET(
       new NextRequest('http://localhost:3000/api/profile/balance?organizationId=not-a-uuid')

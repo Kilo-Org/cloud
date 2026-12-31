@@ -16,6 +16,7 @@ import { Section } from '@/components/ui/section';
 import { PrOverviewMeta } from '@/components/pr-review/pr-review-meta-parts';
 import { PrReviewChecksSection } from '@/components/pr-review/pr-review-checks-section';
 import { PrReviewOverviewSkeleton } from '@/components/pr-review/pr-review-overview-skeleton';
+import { usePrDiffStateCopy } from '@/components/pr-review/diff/pr-diff-state-copy';
 import { PrReviewReconnectNotice } from '@/components/pr-review/pr-review-reconnect-notice';
 import { PrReviewUnavailableActions } from '@/components/pr-review/pr-review-unavailable-actions';
 import { PrMergeSection } from '@/components/pr-review/merge/pr-merge-section';
@@ -72,6 +73,9 @@ export function PrReviewOverview({
   const isGitHub = queries.platform === 'github';
   const isMergeRequest = queries.platform === 'gitlab';
   const hasProviderRecovery = isProviderRecoveryPlatform(queries.platform);
+  // The shared selector owns the provider-specific terminal copy so the
+  // overview cannot drift from the diff surfaces.
+  const copy = usePrDiffStateCopy({ owner, repo, number });
 
   const pr = useQuery(queries.overviewOptions());
 
@@ -137,16 +141,8 @@ export function PrReviewOverview({
         <EmptyState
           refreshControl={refreshControl}
           icon={GitPullRequest}
-          title={
-            isMergeRequest
-              ? t('prReview.terms.mergeRequestUnavailable')
-              : t('prReview.pullRequestUnavailable')
-          }
-          description={
-            isGitHub
-              ? t('prReview.pullRequestUnavailableDescription')
-              : t('prReview.terms.unavailableDescription')
-          }
+          title={copy.unavailableTitle}
+          description={copy.unavailableMessage}
           action={
             hasProviderRecovery ? (
               // GitLab folds its connection failures (no integration, inactive
@@ -175,11 +171,7 @@ export function PrReviewOverview({
           refreshControl={refreshControl}
           icon={GitPullRequest}
           title={t('common.accessDenied')}
-          description={
-            isMergeRequest
-              ? t('prReview.terms.accessDeniedMergeRequest')
-              : t('prReview.accessDeniedDescription')
-          }
+          description={copy.accessDeniedMessage}
         />
       );
     }

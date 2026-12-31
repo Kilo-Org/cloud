@@ -238,8 +238,6 @@ describe('PermissionPolicyDiagnostics', () => {
     changeSelect(container, 'Member', 'member-id');
 
     expect(container.querySelector('[aria-label="Supported clients"]')).toBeNull();
-    expect(container.textContent).toContain(
-      'Permission policies are not enabled for this organization.'
-    );
+    expect(container.textContent).toContain('No permission policies apply to this member.');
   });
 });

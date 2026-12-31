@@ -10,6 +10,7 @@ import {
   createGitHubConnectionAttempt,
   completeGitHubConnectionAttempt,
   getGitHubConnectionAttempt,
+  getGitHubConnectionCallbackAttempt,
   recordGitHubConnectionDiscovery,
   selectGitHubConnectionInstallation,
 } from './connection-service';
@@ -719,6 +720,65 @@ describe('GitHub connection attempt persistence', () => {
     ).resolves.toEqual({ ok: false, reason: 'installation_unavailable' });
     expect(mockedFetchInstallation).not.toHaveBeenCalled();
     expect(mockedFetchRepositories).not.toHaveBeenCalled();
+  });
+
+  test('callback lookup accepts active and completed attempts and rejects invalid lifecycle states', async () => {
+    const activeAttemptId = await prepareSelectedAttempt();
+    await expect(
+      getGitHubConnectionCallbackAttempt(activeAttemptId, userId)
+    ).resolves.toMatchObject({
+      id: activeAttemptId,
+      owner_id: userId,
+      owner_type: 'user',
+    });
+    await expect(
+      getGitHubConnectionCallbackAttempt(activeAttemptId, 'oauth/other-user')
+    ).resolves.toBeNull();
+
+    const expiredAttemptId = await createGitHubConnectionAttempt({
+      kiloUserId: userId,
+      owner: { type: 'user', id: userId },
+      githubAppType: 'standard',
+      returnTo: null,
+    });
+    await db
+      .update(github_connection_attempts)
+      .set({ expires_at: '2020-01-01T00:00:00.000Z' })
+      .where(eq(github_connection_attempts.id, expiredAttemptId));
+    await expect(getGitHubConnectionCallbackAttempt(expiredAttemptId, userId)).resolves.toBeNull();
+
+    const consumedAttemptId = await prepareSelectedAttempt();
+    await db
+      .update(github_connection_attempts)
+      .set({ consumed_at: new Date().toISOString() })
+      .where(eq(github_connection_attempts.id, consumedAttemptId));
+    await expect(getGitHubConnectionCallbackAttempt(consumedAttemptId, userId)).resolves.toBeNull();
+
+    const completedAttemptId = await prepareSelectedAttempt();
+    mockedFetchInstallation.mockResolvedValueOnce({
+      id: 123,
+      account: { id: 456, login: 'acme', type: 'Organization' },
+      permissions: { contents: 'read' },
+      events: ['push'],
+      repository_selection: 'all',
+      created_at: '2026-09-07T00:00:00.000Z',
+    } as never);
+    await expect(
+      completeGitHubConnectionAttempt({
+        attemptId: completedAttemptId,
+        userId,
+        githubUserId: '456',
+        candidate,
+        authorizeOwner: async () => {},
+      })
+    ).resolves.toMatchObject({ ok: true });
+    await db
+      .update(github_connection_attempts)
+      .set({ expires_at: '2020-01-01T00:00:00.000Z' })
+      .where(eq(github_connection_attempts.id, completedAttemptId));
+    await expect(
+      getGitHubConnectionCallbackAttempt(completedAttemptId, userId)
+    ).resolves.toMatchObject({ id: completedAttemptId });
   });
 
   test('returns installation_unavailable when the recorded installation id is not canonical', async () => {

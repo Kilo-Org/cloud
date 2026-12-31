@@ -6,6 +6,7 @@ import {
   isAttentionAcked,
   reconcileSessionAttention,
   type SessionAttentionHydration,
+  sessionAttentionRaiseId,
   shouldShowNeedsInput,
   useSessionAttentionHydration,
   useSessionAttentionRevision,
@@ -44,7 +45,7 @@ export function useActiveSessionAttention({
     }
     batchSessionAttention(() => {
       for (const session of activeSessions) {
-        reconcileSessionAttention(session.id, session.status, null);
+        reconcileSessionAttention(session.id, session.status, session.statusUpdatedAt ?? null);
       }
     });
   }, [activeSessions, orgLoaded, attentionRevision]);
@@ -58,7 +59,7 @@ export function useActiveSessionAttention({
       statusUpdatedAt: session.statusUpdatedAt,
       hydration: attentionHydration,
       isAcked: isAttentionAcked(session.id, {
-        raiseId: session.statusUpdatedAt ?? session.status,
+        raiseId: sessionAttentionRaiseId(session.statusUpdatedAt, session.status),
         status: session.status,
       }),
     }));

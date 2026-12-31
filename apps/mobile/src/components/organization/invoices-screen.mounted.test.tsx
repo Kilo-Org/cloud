@@ -53,6 +53,13 @@ const boundaryState = vi.hoisted(() => ({
   hasOrg: true,
 }));
 
+const invoicesQueryKeySentinel = vi.hoisted(
+  () => [['organizations', 'invoicesPageSentinel']] as const
+);
+vi.mock('@/lib/invoices-query-key', () => ({
+  ORGANIZATION_INVOICES_QUERY_KEY: invoicesQueryKeySentinel,
+}));
+
 const useRouteForegroundRefreshMock = vi.hoisted(() =>
   vi.fn<
     (
@@ -248,7 +255,7 @@ const INVOICE = {
   invoice_pdf: null,
 };
 
-const ORG_INVOICES_KEY = [['organizations', 'invoicesPage']] as const;
+const ORG_INVOICES_KEY = invoicesQueryKeySentinel;
 const ORG_INVOICES_QUERY_KEY = [
   ...ORG_INVOICES_KEY,
   { input: { organizationId: 'org-1', period: 'year' }, type: 'query' },

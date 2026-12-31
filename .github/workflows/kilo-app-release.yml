@@ -614,8 +614,8 @@ jobs:
       actions: read
       contents: write
       id-token: write
-    # Temporary allowlisted Blacksmith runner until non-preemptible >=100m KWF runner with git-lfs is ready.
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    # Non-preemptible KWF runner with git-lfs keeps App Store submission un-preempted; Blacksmith stays the fallback.
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && 'kwf-gcp-standard-4vcpu' || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 60
     outputs:
       ios_build: ${{ steps.identity.outputs.ios_build }}
@@ -1142,8 +1142,7 @@ jobs:
   changelog:
     needs: [check-changes, bump-version, build-and-submit]
     if: needs.check-changes.outputs.should_build == 'true' && needs.check-changes.outputs.allowed == 'true' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
-    # Temporary allowlisted Blacksmith runner until switched to KWF.
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ${{ (github.event_name == 'merge_group' || ((github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 10
     # What the PR reports: whether the section landed, and the shape the land
     # verified. None of it is a credential.

@@ -1442,7 +1442,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Pull request v Bitbucku se je spremenil, zato je bil ta pregled zamenjan.",
       "cancelReasonCancelled": "Ta pregled je bil preklican.",
       "cancelReasonInterrupted": "Ta pregled je bil prekinjen.",
-      "gitlabCredentialRejected": "GitLab je med pripravo tega pregleda zavrnil povezane poverilnice."
+      "gitlabCredentialRejected": "GitLab je med pripravo tega pregleda zavrnil povezane poverilnice.",
+      "selectAttempt": "Izberi poskus",
+      "attemptNumber": "Poskus {{number}}"
     },
     "reviewMemory": {
       "title": "Spomin pregledovalca",
@@ -1768,7 +1770,7 @@
       "title_one": "{{count}} skladišče je bilo izklopljeno med omogočanjem pregledovalca kode"
     },
     "compute": {
-      "description": "Izberi stroj, na katerem se izvaja vsak pregled kode. Privzeta možnost Kilo uporablja namensko računsko zmogljivost za preglede.",
+      "description": "Izberi stroj, na katerem se izvaja vsak pregled kode. Pri $t(organization.auditLog.detail.dataCollection.followSetting) se uporablja namenski računalniški vir za preglede.",
       "kiloDefaultDescription": "Namenska računska zmogljivost za preglede",
       "rowTitle": "Dodelitev",
       "rowLabel": "Računska zmogljivost: {{value}}",

@@ -904,7 +904,7 @@ environmentGrants:
     }
   });
 
-  it('grants kwf-incident-tick only contents and deployments read tokens on cloud and kwf-webhook only kilo-kwf-gh-runner on cloud', () => {
+  it('limits incident tick to deployment reads and separates webhook runner and PR tokens on cloud', () => {
     const policies = loadPolicies(shippedPolicySources());
     const tick = policies.get('production', 'kwf-incident-tick');
     const webhook = policies.get('production', 'kwf-webhook');
@@ -934,7 +934,31 @@ environmentGrants:
         },
         maxPerHour: 120,
       },
+      {
+        grant: 'github-app-token',
+        installation: 'kwf-readonly',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { contents: 'read', pull_requests: 'read' },
+        maxPerHour: 60,
+      },
     ]);
+  });
+
+  it('rejects duplicate cloud grants outside the pinned webhook pair', () => {
+    const webhook = loadPolicies(shippedPolicySources()).get('production', 'kwf-webhook');
+    if (webhook === null) throw new Error('missing production webhook policy');
+    const [runner, read] = githubAppTokenGrants(webhook);
+    if (!runner || !read) throw new Error('missing webhook grants');
+    const duplicate =
+      'dynamic github-app-token: repository Kilo-Org/cloud appears in more than one grant';
+    expect(policyFileProblems({ ...webhook, workload: 'another-workload' })).toContain(duplicate);
+    expect(policyFileProblems({ ...webhook, dynamic: [read, read] })).toContain(duplicate);
+    expect(
+      policyFileProblems({
+        ...webhook,
+        dynamic: [runner, { ...read, permissions: { ...read.permissions, actions: 'read' } }],
+      })
+    ).toContain(duplicate);
   });
 
   it('grants kwf-e2e-runner read-only actions, contents, deployments, and pull_requests tokens on cloud', () => {

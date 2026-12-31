@@ -36,6 +36,7 @@ import {
   splitHttpUrl,
 } from '@/lib/pr-review/provider-pr-url';
 import { parseParam } from '@/lib/route-params';
+import { PULL_REQUEST_HREF_PREFIX } from '@/lib/system-search-families';
 
 export { providerPrRefKey, type GitHubPrRef, type ProviderPrPlatform, type ProviderPrRef };
 
@@ -239,13 +240,13 @@ function providerPrHref(ref: ProviderPrRef, suffix: string): Href {
   const { platform, identity } = providerPrRouteSegments(ref);
   const encoded = identity.map(segment => encodeURIComponent(segment)).join('/');
   if (ref.platform === 'github') {
-    return `/(app)/pr-review/${encoded}${suffix}` as Href;
+    return `${PULL_REQUEST_HREF_PREFIX}${encoded}${suffix}` as Href;
   }
   const query =
     ref.platform === 'gitlab' && ref.instanceHint
       ? `?instance=${encodeURIComponent(ref.instanceHint)}`
       : '';
-  return `/(app)/pr-review/${platform}/${encoded}${suffix}${query}` as Href;
+  return `${PULL_REQUEST_HREF_PREFIX}${platform}/${encoded}${suffix}${query}` as Href;
 }
 
 /**

@@ -471,7 +471,7 @@ test('the release jobs use expected runners and the pinned checkout', () => {
   for (const [name, count, expectedRunner] of [
     ['prepare', 1, 'ubuntu-latest'],
     // Candidate, STS action, and the trusted deploy-gate side checkout.
-    ['tag', 3, 'blacksmith-2vcpu-ubuntu-2404'],
+    ['tag', 3, kwfMainEventsFastRunner],
     ['publish', 3, kwfMainEventsFastRunner],
   ]) {
     assert.equal(jobs[name]['runs-on'], expectedRunner);

@@ -42,6 +42,10 @@ const mergeOperationKeyMock = vi.hoisted(() => ({
   clearMergeOperationKeys: vi.fn(),
 }));
 
+const replyDraftCacheMock = vi.hoisted(() => ({
+  clearReplyDraftCache: vi.fn(),
+}));
+
 const startAgentRuntimeMock = vi.hoisted(() => ({
   rotateKey: vi.fn(),
 }));
@@ -125,6 +129,7 @@ vi.mock('@/lib/system-search-collect', () => systemSearchCollectMock);
 // The draft map has no reader outside a mounted form, so the boundary's call is
 // spied here; the store's own behavior is pinned in `lib/form-draft.mounted.test.tsx`.
 vi.mock('@/lib/form-draft', () => formDraftMock);
+vi.mock('@/lib/persist/reply-draft-cache', () => replyDraftCacheMock);
 
 // The retained merge intent keys live in a module-level store; the boundary's
 // call is spied here and the store's own behavior is pinned in
@@ -290,7 +295,6 @@ const mocks = vi.hoisted(() => ({
   clearClipboardImages: vi.fn(),
   clearLiveSessionFilterCache: vi.fn(),
   clearProjectOptionCache: vi.fn(),
-  clearChatBackends: vi.fn(),
   forgetMcpState: vi.fn(),
   waitForMcpStateClears: vi.fn<() => Promise<void>>(),
   clearFilePartCache: vi.fn(),
@@ -300,14 +304,10 @@ const mocks = vi.hoisted(() => ({
   clearSessionAutoApprove: vi.fn(),
   clearUserSessionTitles: vi.fn(),
   clearToolCardImageCache: vi.fn(),
-  clearRemoteMcpServers: vi.fn(),
-  clearSettingsToolsEnabled: vi.fn(),
   clearTrustedHosts: vi.fn(),
   waitForTrustedHostsClear: vi.fn<() => Promise<void>>(),
   clearTrustedImageHosts: vi.fn(),
   waitForTrustedImageHostsClear: vi.fn<() => Promise<void>>(),
-  clearRepoSelectionSenders: vi.fn(),
-  clearCouncilSaveSenders: vi.fn(),
   clearReviewConfigSaveSenders: vi.fn(),
   clearLauncherSurfaces: vi.fn(),
   clearLastOpenedSession: vi.fn(),
@@ -377,30 +377,14 @@ vi.mock('@/lib/hooks/use-trusted-image-hosts', () => ({
 vi.mock('@/lib/temp-file-registry', () => ({ reapTempFiles: mocks.reapTempFiles }));
 // Account-boundary MCP teardown is centralized in sign-out; its own suite pins
 // the full set of caches and stores it clears, while the cold-launch test below
-// still observes the individual durable clears it re-runs.
+// observes the shared durable clears it re-runs.
 vi.mock('@/lib/chat/sign-out', () => ({
   forgetMcpState: mocks.forgetMcpState,
   waitForMcpStateClears: mocks.waitForMcpStateClears,
 }));
-vi.mock('@/lib/chat/remote-mcp-store', () => ({
-  clearRemoteMcpServers: mocks.clearRemoteMcpServers,
-}));
-// The backend store reaches native crypto and SecureStore. Its own tests cover
-// credential removal across account changes.
-vi.mock('@/lib/chat/backend-store', () => ({
-  clearChatBackends: mocks.clearChatBackends,
-}));
-vi.mock('@/lib/chat/settings-tools-switch', () => ({
-  clearSettingsToolsEnabled: mocks.clearSettingsToolsEnabled,
-}));
-// The debounced repository-selection send state is a separate module, so the
-// boundary suite observes the clear through this spy.
-vi.mock('@/lib/hooks/repo-selection-senders', () => ({
-  clearRepoSelectionSenders: mocks.clearRepoSelectionSenders,
-}));
-vi.mock('@/lib/hooks/council-save-senders', () => ({
-  clearCouncilSaveSenders: mocks.clearCouncilSaveSenders,
-}));
+// The unified debounced review-config send registry owns general config,
+// repository-selection, and council state, so the boundary suite observes one
+// clear through this spy.
 vi.mock('@/lib/hooks/review-config-save-senders', () => ({
   clearReviewConfigSaveSenders: mocks.clearReviewConfigSaveSenders,
 }));
@@ -433,6 +417,7 @@ const SESSION_MEMBERS = [
   mocks.clearTrustedHosts,
   mocks.clearTrustedImageHosts,
   mocks.clearMarkdownImageConfirmMemory,
+  replyDraftCacheMock.clearReplyDraftCache,
   mocks.clearLiveSessionFilterCache,
   mocks.clearProjectOptionCache,
   mocks.clearToolCardImageCache,
@@ -443,8 +428,6 @@ const SESSION_MEMBERS = [
   mocks.clearSessionAutoApprove,
   mocks.clearUserSessionTitles,
   mocks.forgetMcpState,
-  mocks.clearRepoSelectionSenders,
-  mocks.clearCouncilSaveSenders,
   mocks.clearReviewConfigSaveSenders,
   shareMock.clearAccountStagedSharePayloads,
   shareMock.clearAccountStagedShareNavigation,
@@ -917,13 +900,21 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
     for (const clear of [
       mocks.clearTrustedHosts,
       mocks.clearTrustedImageHosts,
-      mocks.clearRemoteMcpServers,
-      mocks.clearChatBackends,
-      mocks.clearSettingsToolsEnabled,
+      mocks.forgetMcpState,
+      mocks.clearUserSessionTitles,
       mocks.clearLastOpenedSession,
       mocks.clearLastRoute,
     ]) {
       expect(clear).toHaveBeenCalledTimes(1);
+    }
+    for (const wait of [
+      mocks.waitForTrustedHostsClear,
+      mocks.waitForTrustedImageHostsClear,
+      mocks.waitForMcpStateClears,
+      mocks.waitForLastOpenedSessionClear,
+      mocks.waitForLastRouteClear,
+    ]) {
+      expect(wait).toHaveBeenCalledTimes(1);
     }
   });
 

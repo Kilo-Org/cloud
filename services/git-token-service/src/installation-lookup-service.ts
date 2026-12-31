@@ -1,6 +1,7 @@
 import * as z from 'zod';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
+  canonicalOrLegacyGitHubInstallationSql,
   organizationWorkflowGitHubConnectionSql,
   organizationWorkflowGitHubPreferenceSql,
 } from '@kilocode/db';
@@ -11,7 +12,7 @@ import {
   organizations,
   github_app_installations,
 } from '@kilocode/db/schema';
-import { eq, and, desc, exists, isNull, isNotNull, notExists, or, sql } from 'drizzle-orm';
+import { eq, and, desc, exists, isNull, isNotNull, or, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability';
 import {
   GitHubAppTypeSchema,
@@ -237,42 +238,7 @@ function buildAuthorizedInstallationsQuery(
         isNull(platform_integrations.suspended_at),
         isNull(platform_integrations.auth_invalid_at),
         isNull(platform_integrations.github_disconnected_at),
-        or(
-          and(
-            isNull(platform_integrations.github_installation_id),
-            notExists(
-              db
-                .select({ id: github_app_installations.id })
-                .from(github_app_installations)
-                .where(
-                  and(
-                    eq(
-                      github_app_installations.github_app_type,
-                      sql`COALESCE(${platform_integrations.github_app_type}, 'standard')`
-                    ),
-                    eq(
-                      github_app_installations.installation_id,
-                      platform_integrations.platform_installation_id
-                    )
-                  )
-                )
-            )
-          ),
-          and(
-            eq(github_app_installations.lifecycle_state, 'active'),
-            eq(
-              github_app_installations.installation_id,
-              platform_integrations.platform_installation_id
-            ),
-            eq(
-              github_app_installations.github_app_type,
-              sql`COALESCE(${platform_integrations.github_app_type}, 'standard')`
-            ),
-            isNull(github_app_installations.suspended_at),
-            isNull(github_app_installations.deleted_at),
-            isNull(github_app_installations.auth_invalid_at)
-          )
-        ),
+        canonicalOrLegacyGitHubInstallationSql(),
         or(
           isNotNull(platform_integrations.owned_by_user_id),
           and(
@@ -356,42 +322,7 @@ export function buildActiveAssociationByIdQuery(
         isNull(platform_integrations.auth_invalid_at),
         isNull(platform_integrations.github_disconnected_at),
         isNotNull(platform_integrations.platform_installation_id),
-        or(
-          and(
-            isNull(platform_integrations.github_installation_id),
-            notExists(
-              db
-                .select({ id: github_app_installations.id })
-                .from(github_app_installations)
-                .where(
-                  and(
-                    eq(
-                      github_app_installations.github_app_type,
-                      sql`COALESCE(${platform_integrations.github_app_type}, 'standard')`
-                    ),
-                    eq(
-                      github_app_installations.installation_id,
-                      platform_integrations.platform_installation_id
-                    )
-                  )
-                )
-            )
-          ),
-          and(
-            eq(github_app_installations.lifecycle_state, 'active'),
-            eq(
-              github_app_installations.installation_id,
-              platform_integrations.platform_installation_id
-            ),
-            eq(
-              github_app_installations.github_app_type,
-              sql`COALESCE(${platform_integrations.github_app_type}, 'standard')`
-            ),
-            isNull(github_app_installations.suspended_at),
-            isNull(github_app_installations.deleted_at),
-            isNull(github_app_installations.auth_invalid_at)
-          )
-        ),
+        canonicalOrLegacyGitHubInstallationSql(),
         or(
           isNotNull(platform_integrations.owned_by_user_id),
           and(
@@ -683,38 +614,7 @@ export class InstallationLookupService {
           eq(platform_integrations.platform_installation_id, installationId),
           appTypeCondition,
           isNull(platform_integrations.github_disconnected_at),
-          or(
-            and(
-              isNull(platform_integrations.github_installation_id),
-              notExists(
-                db
-                  .select({ id: github_app_installations.id })
-                  .from(github_app_installations)
-                  .where(
-                    and(
-                      eq(
-                        github_app_installations.github_app_type,
-                        sql`COALESCE(${platform_integrations.github_app_type}, 'standard')`
-                      ),
-                      eq(
-                        github_app_installations.installation_id,
-                        platform_integrations.platform_installation_id
-                      )
-                    )
-                  )
-              )
-            ),
-            and(
-              eq(github_app_installations.installation_id, installationId),
-              eq(github_app_installations.github_app_type, appType),
-              eq(github_app_installations.lifecycle_state, 'active'),
-              isNull(github_app_installations.suspended_at),
-              isNull(github_app_installations.deleted_at),
-              allowAuthenticationRecovery
-                ? undefined
-                : isNull(github_app_installations.auth_invalid_at)
-            )
-          ),
+          canonicalOrLegacyGitHubInstallationSql({ allowAuthenticationRecovery }),
           expectedIntegrationId === undefined
             ? undefined
             : eq(platform_integrations.id, expectedIntegrationId),

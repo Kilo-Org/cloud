@@ -43,9 +43,6 @@ import {
   cli_sessions_v2,
   kiloclaw_instances,
   kilocode_users,
-  organization_default_policy_links,
-  organization_group_memberships,
-  organization_group_policy_links,
   organization_invitations,
   organization_membership_removals,
   organization_memberships,
@@ -60,6 +57,12 @@ import {
 } from '@kilocode/db/schema';
 import type { DrizzleConnection, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { auto_deleted_at, db, sql } from '@kilocode/web-shared/lib/drizzle';
+import {
+  applicableNamedPolicyLinksSql,
+  hasApplicableNamedPolicyAssignmentSql,
+  organizationPermissionPolicyGateSql,
+  type NamedPolicyGateState,
+} from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy-enrollment.server';
 import { and, asc, eq, inArray, isNull, gt, or } from 'drizzle-orm';
 import { TRIAL_DURATION_DAYS } from '@kilocode/web-shared/lib/constants';
 import { randomUUID, createHash } from 'crypto';
@@ -529,6 +532,8 @@ export type ClientProfileAttachedPolicy = Pick<
 > & { policy_id: string };
 
 export type ClientProfileOrganizationRow = ProfileOrganizationRow & {
+  permissionPolicyGate: NamedPolicyGateState;
+  hasApplicableNamedPolicy: boolean;
   attachedClientConfigurationPolicies: ClientProfileAttachedPolicy[];
 };
 
@@ -538,13 +543,16 @@ export type ClientProfileOrganizationRow = ProfileOrganizationRow & {
  * resolved from the same point in time as the membership rows without a
  * transaction or follow-up reads. Correlated subqueries keep exactly one row
  * per direct live membership (no join fan-out), and the enterprise gate means
- * non-enterprise rows never touch the policy tables.
+ * non-enterprise rows never touch the gateway config or policy tables.
+ * Enrollment shares the applicable-link definition used by policy delivery.
  */
 export async function readClientProfileOrganizationRows(
   userId: User['id'],
   options: GetProfileOrganizationsOptions,
   fromDb: DrizzleConnection = db
 ): Promise<ClientProfileOrganizationRow[]> {
+  const permissionPolicyGate = organizationPermissionPolicyGateSql(organizations.id);
+  const hasApplicableNamedPolicy = hasApplicableNamedPolicyAssignmentSql(organizations.id, userId);
   const attachedClientConfigurationPolicies = sql<ClientProfileAttachedPolicy[]>`CASE
     WHEN ${organizations.plan} = 'enterprise' THEN COALESCE((
       SELECT jsonb_agg(
@@ -564,32 +572,13 @@ export async function readClientProfileOrganizationRows(
           policies.document AS document,
           policies.restrict_to_organization AS restrict_to_organization,
           policies.id AS policy_id
-        FROM (
-          SELECT
-            ${organization_default_policy_links.organization_id} AS organization_id,
-            ${organization_default_policy_links.kind} AS kind,
-            ${organization_default_policy_links.policy_id} AS policy_id
-          FROM ${organization_default_policy_links}
-          WHERE ${organization_default_policy_links.organization_id} = ${organizations.id}
-            AND ${organization_default_policy_links.kind} = 'client_configuration'
-          UNION
-          SELECT
-            ${organization_group_policy_links.organization_id} AS organization_id,
-            ${organization_group_policy_links.kind} AS kind,
-            ${organization_group_policy_links.policy_id} AS policy_id
-          FROM ${organization_group_memberships}
-          INNER JOIN ${organization_group_policy_links}
-            ON ${organization_group_policy_links.organization_id} = ${organization_group_memberships.organization_id}
-            AND ${organization_group_policy_links.group_id} = ${organization_group_memberships.group_id}
-          WHERE ${organization_group_memberships.kilo_user_id} = ${userId}
-            AND ${organization_group_memberships.organization_id} = ${organizations.id}
-            AND ${organization_group_policy_links.kind} = 'client_configuration'
-        ) AS links
+        FROM (${applicableNamedPolicyLinksSql(organizations.id, userId)}) AS links
         INNER JOIN ${organization_named_policies} AS policies
-          ON policies.organization_id = links.organization_id
+          ON policies.organization_id = ${organizations.id}
           AND policies.kind = links.kind
           AND policies.id = links.policy_id
           AND policies.restrict_to_organization = true
+        WHERE links.kind = 'client_configuration'
         ORDER BY policies.organization_id, policies.kind, policies.id
       ) AS attached
     ), '[]'::jsonb)
@@ -599,6 +588,8 @@ export async function readClientProfileOrganizationRows(
   return await fromDb
     .select({
       ...profileOrganizationSelection(options),
+      permissionPolicyGate,
+      hasApplicableNamedPolicy,
       attachedClientConfigurationPolicies,
     })
     .from(organizations)

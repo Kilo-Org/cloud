@@ -16,6 +16,7 @@ import { clearDraft, flushDraft, loadDraft } from '@/lib/persist/drafts';
 import { useFencedDraftLoad, useRemoteSpawnDraftCleanup } from '@/lib/persist/use-draft-load';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { createAttachmentProgressStore } from '@/lib/agent-attachments/attachment-progress';
 
 const prepareSessionMutate = vi.hoisted(() => vi.fn());
 const routerReplace = vi.hoisted(() => vi.fn());
@@ -154,6 +155,7 @@ let attachmentsWire: { path: string; files: string[] } | null = null;
 
 const FAKE_ATTACHMENTS: CreatorInput['attachments'] = {
   attachments: [],
+  attachmentProgress: createAttachmentProgressStore(),
   addCandidates: vi.fn(async () => undefined),
   removeAttachment: vi.fn(() => undefined),
   retryAttachment: vi.fn(() => undefined),

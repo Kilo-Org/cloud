@@ -1386,7 +1386,9 @@
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket পুল রিকোয়েস্ট পরিবর্তিত হয়েছে, তাই এই পর্যালোচনাটি প্রতিস্থাপিত হয়েছে।",
       "cancelReasonCancelled": "এই পর্যালোচনাটি বাতিল করা হয়েছে।",
       "cancelReasonInterrupted": "এই পর্যালোচনাটি বিঘ্নিত হয়েছে।",
-      "gitlabCredentialRejected": "এই পর্যালোচনা প্রস্তুত করার সময় GitLab সংযুক্ত ক্রেডেনশিয়াল প্রত্যাখ্যান করেছে।"
+      "gitlabCredentialRejected": "এই পর্যালোচনা প্রস্তুত করার সময় GitLab সংযুক্ত ক্রেডেনশিয়াল প্রত্যাখ্যান করেছে।",
+      "selectAttempt": "চেষ্টা নির্বাচন করুন",
+      "attemptNumber": "চেষ্টা {{number}}"
     },
     "reviewMemory": {
       "title": "পর্যালোচনার মেমরি",
@@ -1700,7 +1702,7 @@
       "title_one": "কোড পর্যালোচক সক্রিয় করার সময় {{count}}টি রিপোজিটরি বন্ধ করা হয়েছে"
     },
     "compute": {
-      "description": "প্রতিটি কোড পর্যালোচনা যে মেশিনে চলে তা নির্বাচন করুন। Kilo ডিফল্ট ডেডিকেটেড রিভিউ কম্পিউট ব্যবহার করে।",
+      "description": "প্রতিটি কোড পর্যালোচনা যে মেশিনে চলে সেটি বেছে নিন। $t(organization.auditLog.detail.dataCollection.followSetting) ডেডিকেটেড রিভিউ কম্পিউট ব্যবহার করে।",
       "kiloDefaultDescription": "ডেডিকেটেড রিভিউ কম্পিউট",
       "rowTitle": "বরাদ্দ",
       "rowLabel": "কম্পিউট: {{value}}",

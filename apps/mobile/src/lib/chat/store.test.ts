@@ -14,6 +14,7 @@ import {
   type ChatPageCursor,
   chatSummaryOf,
   deleteChat,
+  forgetSession,
   listChats,
   listChatsPage,
   mergeAppendedPageRows,
@@ -767,15 +768,112 @@ describe('recordOfChat', () => {
 });
 
 describe('deleteChat', () => {
-  it('removes the row and the conversation under it', async () => {
+  it('removes the row and the conversation under it in one transaction', async () => {
     await write(conversation('s1', 'kilo/one', 'hello'));
     rememberChat(db, { sessionId: 's1', scope: 'me:personal', at: 100 });
+    const watched = watchedDatabase(database);
 
-    deleteChat(db, 's1');
+    await deleteChat(watched.db, 's1');
+
+    expect(watched.counts.statements).toHaveLength(4);
+    expect(watched.counts.transactions).toBe(1);
+    expect(listChats(db, 'me:personal')).toEqual([]);
+    for (const table of ['chats', 'sessions', 'turns', 'parts']) {
+      expect(database.prepare(`select count(*) as n from ${table}`).get()).toEqual({ n: 0 });
+    }
+  });
+
+  it('rolls back the row and every conversation table when a delete is refused', async () => {
+    await write(conversation('s1', 'kilo/one', 'hello'));
+    rememberChat(db, { sessionId: 's1', scope: 'me:personal', at: 100 });
+    const rowCounts = () =>
+      ['parts', 'turns', 'sessions', 'chats'].map(table =>
+        tally(`select count(*) as n from ${table}`)
+      );
+
+    await expect(deleteChat(watchedDatabase(database, 4).db, 's1')).rejects.toThrow(
+      'the database refused the statement'
+    );
+
+    expect(rowCounts()).toEqual([2, 2, 1, 1]);
+    expect(listChats(db, 'me:personal')).toHaveLength(1);
+    await deleteChat(db, 's1');
+    expect(rowCounts()).toEqual([0, 0, 0, 0]);
+  });
+
+  it('waits for an open store unit before deleting, and its deletes survive that unit rolling back', async () => {
+    await write(conversation('s1', 'kilo/one', 'hello'));
+    rememberChat(db, { sessionId: 's1', scope: 'me:personal', at: 100 });
+    /* The SDK store holds a unit across awaits while writing an exchange. A
+       nested BEGIN would make expo-sqlite roll that write back, so the delete
+       waits for the unit to close instead of touching it. */
+    database.exec('begin');
+    const storeUnit = Promise.withResolvers<undefined>();
+    const closing = (async () => {
+      await storeUnit.promise;
+      database.exec('rollback');
+    })();
+
+    const deleting = deleteChat(db, 's1');
+    expect(database.isTransaction).toBe(true);
+    expect(listChats(db, 'me:personal')).toHaveLength(1);
+    storeUnit.resolve(undefined);
+    await closing;
+    await deleting;
 
     expect(listChats(db, 'me:personal')).toEqual([]);
+    for (const table of ['chats', 'sessions', 'turns', 'parts']) {
+      expect(tally(`select count(*) as n from ${table}`)).toBe(0);
+    }
+  });
+});
+
+describe('forgetSession', () => {
+  it('removes the conversation in one transaction', async () => {
+    await write(conversation('s1', 'kilo/one', 'hello'));
+    const watched = watchedDatabase(database);
+
+    await forgetSession(watched.db, 's1');
+
+    expect(watched.counts.statements).toHaveLength(3);
+    expect(watched.counts.transactions).toBe(1);
     for (const table of ['sessions', 'turns', 'parts']) {
-      expect(database.prepare(`select count(*) as n from ${table}`).get()).toEqual({ n: 0 });
+      expect(tally(`select count(*) as n from ${table}`)).toBe(0);
+    }
+  });
+
+  it('rolls back earlier deletes when a statement is refused', async () => {
+    await write(conversation('s1', 'kilo/one', 'hello'));
+    const rowCounts = () =>
+      ['parts', 'turns', 'sessions'].map(table => tally(`select count(*) as n from ${table}`));
+
+    await expect(forgetSession(watchedDatabase(database, 2).db, 's1')).rejects.toThrow(
+      'the database refused the statement'
+    );
+
+    expect(rowCounts()).toEqual([2, 2, 1]);
+    await forgetSession(db, 's1');
+    expect(rowCounts()).toEqual([0, 0, 0]);
+  });
+
+  it('waits for an open store unit before deleting, and its deletes survive that unit rolling back', async () => {
+    await write(conversation('s1', 'kilo/one', 'hello'));
+    database.exec('begin');
+    const storeUnit = Promise.withResolvers<undefined>();
+    const closing = (async () => {
+      await storeUnit.promise;
+      database.exec('rollback');
+    })();
+
+    const forgetting = forgetSession(db, 's1');
+    expect(database.isTransaction).toBe(true);
+    expect(tally('select count(*) as n from sessions')).toBe(1);
+    storeUnit.resolve(undefined);
+    await closing;
+    await forgetting;
+
+    for (const table of ['sessions', 'turns', 'parts']) {
+      expect(tally(`select count(*) as n from ${table}`)).toBe(0);
     }
   });
 });

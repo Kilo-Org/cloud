@@ -3,6 +3,7 @@ import { type Href, useRouter } from 'expo-router';
 import { memo, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View, type ViewStyle } from 'react-native';
+import Animated from 'react-native-reanimated';
 
 import { EmptyState, StateAction } from '@/components/empty-state';
 import {
@@ -53,9 +54,8 @@ type ProfileItem = Extract<ProfileListItem<AgentProfileListItem>, { kind: 'profi
 const listStyle = { flex: 1 } satisfies ViewStyle;
 
 /**
- * The row's leading icon names its owner, the same split the web list row
- * makes (`ProfilesListDialog.tsx:372-376`): a building for an organization
- * profile, a person for a personal one.
+ * The row's leading icon names its owner, as the web list row does: a building
+ * for an organization profile, a person for a personal one.
  */
 function ownerIcon(profile: AgentProfileListItem): LucideIcon {
   return profileOwnerType(profile) === 'organization' ? Building2 : User;
@@ -74,7 +74,6 @@ function ProfileListSkeleton() {
     </RowGroup>
   );
 }
-
 const ProfileRowCell = memo(function ProfileRowCell({
   item,
   primaryColor,
@@ -95,8 +94,7 @@ const ProfileRowCell = memo(function ProfileRowCell({
           icon={ownerIcon(profile)}
           title={profile.name}
           // The default mark sits beside the name, so the row keeps its
-          // chevron: the destination and the state are two different things,
-          // and the star had replaced the one cue that said the row opens.
+          // chevron: the destination and the state are two different things.
           titleBadge={
             item.isDefault ? <Star size={14} color={primaryColor} fill={primaryColor} /> : undefined
           }
@@ -114,11 +112,7 @@ const RepoDefaultsRowCell = memo(function RepoDefaultsRowCell({
   title,
   accessibilityLabel,
   onPress,
-}: Readonly<{
-  title: string;
-  accessibilityLabel: string;
-  onPress: () => void;
-}>) {
+}: Readonly<{ title: string; accessibilityLabel: string; onPress: () => void }>) {
   return (
     <View className="px-4">
       <RowGroupItem position="only" leadingTile>
@@ -175,13 +169,11 @@ export function ProfilesListScreen({
     [orgProfiles, personalProfiles, isOrgContext]
   );
   const items = useMemo(
-    () => buildProfileListItems({ sections, effectiveDefaultId, t, ownerLabel }),
-    [sections, effectiveDefaultId, t, ownerLabel]
+    () => buildProfileListItems({ sections, organizationId, effectiveDefaultId, t, ownerLabel }),
+    [sections, organizationId, effectiveDefaultId, t, ownerLabel]
   );
-  // Wait for the stored organization before choosing the list context, so a
-  // personal list never flashes before the organization list.
-  // A manual refetch bypasses `enabled`, so both refresh gestures stay inert
-  // until the organization selection settles.
+  // Wait for the stored organization before choosing the list context so a
+  // personal list never flashes first; manual refetches stay inert until then.
   const refreshList = useCallback(() => {
     if (isLoaded) {
       void refetch();
@@ -207,8 +199,7 @@ export function ProfilesListScreen({
   /**
    * The repo-defaults screen lists this context's bindings, so the list that
    * names the context opens it. The list is the route's parent, so its stack
-   * repair finds it beneath and Back returns here; only the composer passes
-   * `openedFrom`, which is what opts a caller out of that repair.
+   * repair finds it beneath and Back returns here.
    */
   const openRepoBindings = useCallback(() => {
     router.push(getRepoBindingsPath({ organizationId: organizationId ?? undefined, stack }));
@@ -292,7 +283,7 @@ export function ProfilesListScreen({
         }
       />
       {isLoaded && !isLoading && sections.length > 0 ? (
-        <View className="flex-1" style={frameStyle} onLayout={measureFrame}>
+        <Animated.View className="flex-1" style={frameStyle} onLayout={measureFrame}>
           <FlashList
             style={listStyle}
             data={items}
@@ -313,7 +304,7 @@ export function ProfilesListScreen({
               <View style={{ height: TAB_SCREEN_TRAILING_GAP }} pointerEvents="none" />
             }
           />
-        </View>
+        </Animated.View>
       ) : (
         <TabScreenScrollView
           className="flex-1"

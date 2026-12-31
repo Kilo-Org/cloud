@@ -233,8 +233,17 @@ describe('shared_cloud_agent_sessions share lookup', () => {
     await client.db.execute(sql`DELETE FROM organizations WHERE id = ${organizationId}::uuid`);
   });
 
-  it('does not resolve a native share after its session deletion revokes it', async () => {
+  it('deletes live and previously revoked share rows on session deletion but preserves unrelated rows', async () => {
+    const unrelatedPublicId = '44444444-4444-4444-8444-444444444444';
+    const unrelatedSessionId = 'ses_abcdefghijklmnopqrstuvwxyz';
     await insertShared(LIVE_PUBLIC_ID, null);
+    await insertShared(ROTATED_PUBLIC_ID, '2026-08-18T10:00:00.000Z');
+    await client.db.execute(sql`
+      INSERT INTO shared_cloud_agent_sessions
+        (public_id, kilo_user_id, organization_id, session_id, cloud_agent_session_id, created_at, revoked_at)
+      VALUES
+        (${unrelatedPublicId}::uuid, ${USER_ID}, NULL, ${unrelatedSessionId}, ${CLOUD_SESSION_ID}, now(), NULL)
+    `);
     await client.db.transaction(async tx => {
       await revokeSessionShareGenerations(tx, {
         kiloUserId: USER_ID,
@@ -246,10 +255,11 @@ describe('shared_cloud_agent_sessions share lookup', () => {
       resolveSessionShareToken(makeEnv(), await tokenFor(LIVE_PUBLIC_ID, true), { now: () => NOW })
     ).resolves.toBeNull();
     const result = await client.db.execute(sql`
-      SELECT revoked_at FROM shared_cloud_agent_sessions WHERE public_id = ${LIVE_PUBLIC_ID}::uuid
+      SELECT public_id FROM shared_cloud_agent_sessions
+      WHERE kilo_user_id = ${USER_ID}
+      ORDER BY public_id
     `);
-    const [row] = result.rows as { revoked_at: string | null }[];
-    expect(row?.revoked_at).not.toBeNull();
+    expect(result.rows).toEqual([{ public_id: unrelatedPublicId }]);
   });
 
   it.each([

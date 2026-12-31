@@ -17,10 +17,7 @@ import {
   utsAppReturnPath,
 } from '@kilocode/uts-contracts';
 import type { NotificationCategoryKey } from '@kilocode/notifications/schemas';
-import {
-  browserSessionSetup,
-  startUtsBrowserMethodAdd,
-} from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { startUtsBrowserMethodAdd } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   baseProcedure,
   createTRPCRouter,
@@ -196,13 +193,15 @@ import {
   endUtsBrowserSessionsOf,
   requiresUtsSignOutConfirmation,
 } from '@/lib/auth/uts-sign-out-everywhere';
-import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  isSecureBrowserAuthority,
+  utsBrowserSessionServingEnvironment,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   browserReservationIsLive,
   readBrowserAuthority,
   storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { createAutoTopUpSetupCheckoutSession, getStripeInvoicesPage } from '@/lib/stripe';
 import {
   reportChargeAttempted,
@@ -229,6 +228,7 @@ import {
   CreditDeductionReasonSchema,
 } from '@/lib/getCreditBlocks';
 import { loadOpenExpiringCreditTransactions } from '@/lib/open-expiring-credits';
+import { creditExpirationClosureKind } from '@kilocode/db/credit-expiration';
 import type { CreditTransactionForBlocks } from '@kilocode/web-shared/lib/creditExpiration';
 import { createPromoCreditCategoryDisplayLookup } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
@@ -713,11 +713,7 @@ function getDeductionKind(
   creditCategory: string | null
 ): z.infer<typeof CreditDeductionKindSchema> {
   if (creditCategory?.startsWith('kiloclaw-settlement:')) return 'balance_neutral';
-  if (
-    creditCategory === 'credits_expired' ||
-    creditCategory === 'orb_credit_expired' ||
-    creditCategory === 'orb_credit_voided'
-  ) {
+  if (creditExpirationClosureKind(creditCategory) !== null) {
     return 'adjustment';
   }
   return 'deduction';
@@ -1659,10 +1655,7 @@ export const userRouter = createTRPCRouter({
             });
           }
 
-          const authoritySecure = (browserSessionSetup()?.appOrigin ?? NEXTAUTH_URL).startsWith(
-            'https://'
-          );
-          const secure = NEXTAUTH_URL.startsWith('https://');
+          const secure = isSecureBrowserAuthority();
           const requestCookieHeader = (await headers()).get('cookie');
           const bindingCookie = created.bindingCookie;
           const cookieHeader =
@@ -1671,7 +1664,7 @@ export const userRouter = createTRPCRouter({
               : [requestCookieHeader, `${bindingCookie.name}=${bindingCookie.value}`]
                   .filter((part): part is string => Boolean(part))
                   .join('; ');
-          const selected = await readBrowserAuthority(cookieHeader, authoritySecure);
+          const selected = await readBrowserAuthority(cookieHeader, secure);
           if (
             selected.kind !== 'initial' &&
             !(selected.kind === 'current' && selected.authority.user_id === ctx.user.id)
@@ -2224,12 +2217,7 @@ export const userRouter = createTRPCRouter({
           const source = tx.original_transaction_id
             ? sourceById.get(tx.original_transaction_id)
             : undefined;
-          const expiry: RawDeduction['expiry'] =
-            tx.credit_category === 'credits_expired' || tx.credit_category === 'orb_credit_expired'
-              ? 'expired'
-              : tx.credit_category === 'orb_credit_voided'
-                ? 'voided'
-                : null;
+          const expiry: RawDeduction['expiry'] = creditExpirationClosureKind(tx.credit_category);
           const { reason, planName } = deductionOf(
             tx.credit_category,
             codingPlanNamesBySubscription

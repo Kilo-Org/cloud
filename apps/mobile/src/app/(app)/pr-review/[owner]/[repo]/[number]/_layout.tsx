@@ -29,6 +29,20 @@ type Params = {
 const STACK_SCREEN_OPTIONS = { headerShown: false } as const;
 
 /**
+ * Retained infinite pages, expanded diff context, and the inbox stay in this
+ * layout's render-recovery scope but are kept out of the layout's foreground
+ * prefix invalidation so a regain does not refetch every retained page. The
+ * mounted Files and Discussion tabs reconcile their own page one, and the
+ * inbox screen owns its own refresh.
+ */
+const GITHUB_PR_DETAIL_FOREGROUND_REFRESH_EXCLUDE: readonly (readonly unknown[])[] = [
+  [['githubPrReview', 'listFiles']],
+  [['githubPrReview', 'listReviewThreads']],
+  [['githubPrReview', 'getFileLines']],
+  [['githubPrReview', 'listInbox']],
+];
+
+/**
  * Subscribes to the authenticated identity inside the provider boundary, not
  * the layout root. `useCurrentUserId` re-renders on every online-manager flip
  * and `user.getMe` update; keeping that subscription below the layout leaves
@@ -80,7 +94,10 @@ export default function PrReviewNumberLayout() {
   );
   const queryClient = useQueryClient();
   const refresh = useCallback(
-    () => reconcileFirstPage(queryClient, [['githubPrReview']]),
+    () =>
+      reconcileFirstPage(queryClient, [['githubPrReview']], {
+        excludeQueryKeys: GITHUB_PR_DETAIL_FOREGROUND_REFRESH_EXCLUDE,
+      }),
     [queryClient]
   );
   useRouteForegroundRefresh([[['githubPrReview']]], { onRefresh: refresh });

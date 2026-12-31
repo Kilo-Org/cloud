@@ -298,11 +298,15 @@ describe('mobile UTS procedure coverage', () => {
 
   it('routes each procedure to the scope its receiver declares', () => {
     // The receiver metadata is authoritative; both of these drifted from it before.
+    expect(MOBILE_UTS_PROCEDURE_SCOPES['agentBriefing.open']).toBe('kilo-api:agent-briefing.write');
     expect(MOBILE_UTS_PROCEDURE_SCOPES['agentBriefing.read']).toBe('kilo-api:agent-briefing.write');
     expect(MOBILE_UTS_PROCEDURE_SCOPES['organizations.cloudAgentNext.getSessionMessagesPage']).toBe(
       'kilo-api:cloud-agent.org-session-history.hydrate'
     );
     expect(MOBILE_UTS_PROCEDURE_SCOPES['cliSessionsV2.getPreviewStatus']).toBe(
+      CLOUD_AGENT_SESSIONS_READ_SCOPE
+    );
+    expect(MOBILE_UTS_PROCEDURE_SCOPES['cliSessionsV2.getShareIdentity']).toBe(
       CLOUD_AGENT_SESSIONS_READ_SCOPE
     );
   });

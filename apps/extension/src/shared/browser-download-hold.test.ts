@@ -2019,14 +2019,13 @@ describe('the recorded state', () => {
     });
     await vi.advanceTimersByTimeAsync(0);
 
-    // The record already carried the same report: deduplication left it unchanged, so no write was
-    // scheduled.
+    // Deduplication left the already-recorded report unchanged, so no write was scheduled.
     expect(storage.writeCount()).toBe(0);
     expect(hold.drain('session-1').map(report => report.filename)).toStrictEqual(['other.pdf']);
   });
 
   it('bounds restored records that exceed the queue cap', async () => {
-    const stored = Array.from({ length: MAX_OWED_DOWNLOAD_REPORTS + 10 }, (_, index) => ({
+    const stored = Array.from({ length: MAX_OWED_DOWNLOAD_REPORTS + 10 }, (_unused, index) => ({
       filename: `file-${String(index)}.pdf`,
       kept: false,
       since: index,
@@ -2072,8 +2071,10 @@ describe('bounded owed reports', () => {
 
   it('evicts the oldest stopped reports before any possibly-saved report', () => {
     const reports = [
-      ...Array.from({ length: 10 }, (_, index) => report(index, true)),
-      ...Array.from({ length: MAX_OWED_DOWNLOAD_REPORTS }, (_, index) => report(index + 10, false)),
+      ...Array.from({ length: 10 }, (_unused, index) => report(index, true)),
+      ...Array.from({ length: MAX_OWED_DOWNLOAD_REPORTS }, (_unused, index) =>
+        report(index + 10, false)
+      ),
     ];
     const bounded = mergeReports([], reports);
 
@@ -2087,7 +2088,7 @@ describe('bounded owed reports', () => {
   it('drops the oldest possibly-saved reports once only kept reports exceed the cap', () => {
     const bounded = mergeReports(
       [],
-      Array.from({ length: MAX_OWED_DOWNLOAD_REPORTS + 5 }, (_, index) => report(index, true))
+      Array.from({ length: MAX_OWED_DOWNLOAD_REPORTS + 5 }, (_unused, index) => report(index, true))
     );
 
     expect(bounded).toHaveLength(MAX_OWED_DOWNLOAD_REPORTS);
@@ -2096,7 +2097,7 @@ describe('bounded owed reports', () => {
   });
 
   it('deduplicates and bounds stored and live reports together, keeping a possibly-saved report', () => {
-    const stored = Array.from({ length: MAX_OWED_DOWNLOAD_REPORTS + 10 }, (_, index) =>
+    const stored = Array.from({ length: MAX_OWED_DOWNLOAD_REPORTS + 10 }, (_unused, index) =>
       report(index)
     );
     const merged = mergeSession({

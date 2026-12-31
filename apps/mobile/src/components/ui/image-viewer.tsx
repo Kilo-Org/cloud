@@ -172,6 +172,9 @@ export function ImageViewer({
                   // ResumableZoom measures an unconstrained child; percentages collapse it to zero.
                   style={viewport}
                   contentFit="contain"
+                  accessible
+                  accessibilityRole="image"
+                  accessibilityLabel={t('agentChat.filePart.imageOutputWithFilename', { filename })}
                   onError={() => {
                     setImageError(true);
                   }}

@@ -117,6 +117,22 @@ describe('ImageViewer mounted', () => {
     Object.assign(safeArea, { top: 0, bottom: 0, left: 0, right: 0 });
   });
 
+  it('exposes the viewer image to screen readers with an image role and filename label', async () => {
+    const renderer = await mountViewer({});
+
+    const images = findByType(renderer.root, 'Image');
+    expect(images).toHaveLength(1);
+    const image = images[0];
+    if (!image) {
+      throw new Error('viewer Image missing');
+    }
+    expect(image.props.accessible).toBe(true);
+    expect(image.props.accessibilityRole).toBe('image');
+    expect(image.props.accessibilityLabel).toContain('photo.png');
+
+    renderer.unmount();
+  });
+
   it('shows the Image unavailable fallback and keeps Share enabled on decode failure', async () => {
     const onShare = vi.fn<() => void>();
     const renderer = await mountViewer({ onShare });

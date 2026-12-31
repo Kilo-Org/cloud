@@ -1313,6 +1313,33 @@ describe('fetchSessionDiff', () => {
     expect(mockGenerateBoundedInternalServiceToken).not.toHaveBeenCalled();
   });
 
+  it('returns the parsed diff for a successful response envelope', async () => {
+    mockFetch.mockReset();
+    mockCaptureException.mockReset();
+    const diff = {
+      kind: 'value',
+      files: [{ file: 'src/a.ts', additions: 1, deletions: 0, patch: '@@' }],
+    };
+    mockFetch.mockResolvedValue(
+      Response.json({ success: true, kiloSessionId: 'ses_abc123', diff })
+    );
+
+    await expect(fetchSessionDiff('ses_abc123', { token: 'uts-token' })).resolves.toEqual(diff);
+  });
+
+  it('rejects a successful response envelope without the session identity', async () => {
+    mockFetch.mockReset();
+    mockCaptureException.mockReset();
+    mockFetch.mockResolvedValue(
+      Response.json({ success: true, diff: { kind: 'value', files: [] } })
+    );
+
+    await expect(fetchSessionDiff('ses_abc123', { token: 'uts-token' })).rejects.toThrow(
+      'Session ingest diff returned an unexpected response'
+    );
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+  });
+
   it('returns missing for a permanently missing diff and null for a plain 404', async () => {
     mockFetch.mockReset();
     mockCaptureException.mockReset();

@@ -92,6 +92,32 @@ describe('the personal session diff read', () => {
     );
   });
 
+  it('fails a diff response that omits the session identity', async () => {
+    deps.credential.mockResolvedValue({ origin: ORIGIN, token: 'diff-token' });
+    deps.fetch.mockResolvedValue(
+      answer(200, { success: true, diff: { kind: 'value', files: [FILE] } })
+    );
+
+    await expect(fetchPersonalSessionDiff(SESSION_ID)).rejects.toThrow(
+      'Session diff read returned an unexpected response'
+    );
+  });
+
+  it('fails a diff response for a different session', async () => {
+    deps.credential.mockResolvedValue({ origin: ORIGIN, token: 'diff-token' });
+    deps.fetch.mockResolvedValue(
+      answer(200, {
+        success: true,
+        kiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaa',
+        diff: { kind: 'value', files: [FILE] },
+      })
+    );
+
+    await expect(fetchPersonalSessionDiff(SESSION_ID)).rejects.toThrow(
+      'Session diff read returned an unexpected response'
+    );
+  });
+
   it('fails a pending diff publication as a retryable read', async () => {
     deps.credential.mockResolvedValue({ origin: ORIGIN, token: 'diff-token' });
     deps.fetch.mockResolvedValue(

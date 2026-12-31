@@ -53,11 +53,6 @@ export type BootstrapDecision = {
    *  as routing: language > restore > user > consent. User and consent require
    *  a token; restore is independent of loading so a retry keeps it held. */
   errorSurface: StartupErrorSurface;
-  hasUserBootstrapError: boolean;
-  hasConsentBootstrapError: boolean;
-  hasLanguageReloadError: boolean;
-  hasRestoreError: boolean;
-  hasBootstrapError: boolean;
   hidden: boolean;
 };
 
@@ -204,11 +199,6 @@ export function isBootstrapShellReady(input: BootstrapDecisionInput): boolean {
 
 export function resolveBootstrapDecision(input: BootstrapDecisionInput): BootstrapDecision {
   const errorSurface = resolveErrorSurface(input);
-  const hasUserBootstrapError = errorSurface === 'user';
-  const hasConsentBootstrapError = errorSurface === 'consent';
-  const hasLanguageReloadError = errorSurface === 'language-reload';
-  const hasRestoreError = errorSurface === 'restore';
-  const hasBootstrapError = errorSurface !== null;
   const consentLoading =
     input.hasToken &&
     !input.consentChecked &&
@@ -231,11 +221,6 @@ export function resolveBootstrapDecision(input: BootstrapDecisionInput): Bootstr
   return {
     tag: resolveBootstrapTag(input),
     errorSurface,
-    hasUserBootstrapError,
-    hasConsentBootstrapError,
-    hasLanguageReloadError,
-    hasRestoreError,
-    hasBootstrapError,
     hidden,
   };
 }

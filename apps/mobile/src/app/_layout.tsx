@@ -870,7 +870,9 @@ function RootLayoutNav({
   // initialised — returning null unmounts it and breaks router.replace.
   // The native splash screen covers everything during initial load, and
   // opacity 0 hides the wrong screen during redirects.
-  const { errorSurface, hasRestoreError, hasBootstrapError, hidden } = decision;
+  const { errorSurface, hidden } = decision;
+  const hasRestoreError = errorSurface === 'restore';
+  const hasBootstrapError = errorSurface !== null;
 
   // Post-startup hidden windows (a sign-in's redirect + consent check, a
   // sign-out's redirect to login) have no splash over them, so the hidden

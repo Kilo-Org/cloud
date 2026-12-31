@@ -648,6 +648,14 @@ test('resolveTaskCommand rejects unknown kinds, shell strings and invalid shard 
     /not a Cloud Agent test file/
   );
   rejects({ kind: 'uts-postgres', suite: 'evil' }, /unknown uts-postgres suite/);
+  rejects(
+    {
+      kind: 'workspace-packed-bin',
+      bin: 1,
+      members: [{ name: 'pkg', dir: 'packages/pkg', lane: 2 }],
+    },
+    /lane must be 0 or 1/
+  );
   rejects({ kind: 'test-scripts-db', suite: 'evil' }, /unknown test-scripts-db suite/);
   rejects({ kind: 'catalog-pr', catalog: false, tooling: false }, /requires catalog or tooling/);
   rejects({ kind: 'catalog-pr', catalog: 'true', tooling: false }, /must be a boolean/);
@@ -2384,6 +2392,7 @@ test('seed manifest and store layout are validated before selecting the seed', (
         '--ignore-scripts',
         '--filter',
         'kilocode-monorepo',
+        `--config.store-dir=${storeDir}`,
         '--prefer-offline',
       ],
     });
@@ -2564,8 +2573,8 @@ process.exit(0);
   assert.ok(fallback.invocations[0].includes('--offline'));
   assert.ok(!fallback.invocations[1].includes('--offline'));
   assert.ok(
-    !fallback.invocations[1].some(arg => arg.startsWith('--config.store-dir=')),
-    'online fallback never reuses the seed store view'
+    fallback.invocations[1].includes(`--config.store-dir=${storeDir}`),
+    'online fallback keeps the baked seed store directory'
   );
   assert.ok(fallback.invocations[1].includes('--prefer-offline'));
 
@@ -2802,4 +2811,137 @@ test('executeTask never writes ttsc plugins from a failing task', async () => {
   assert.equal(result.status, 'failure');
   assert.equal(existsSync(join(workDir, 'node_modules/.cache/ttsc/plugins/partial.bin')), true);
   assert.deepEqual(readdirSync(cacheDir), [], 'no cache entry or staging directory is written');
+});
+
+test('workspace-packed-bin runs lanes concurrently and propagates lane failure', async () => {
+  const workDir = join(rootDir, 'packed-lanes');
+  mkdirSync(workDir, { recursive: true });
+  writeFileSync(
+    join(workDir, 'package.json'),
+    `${JSON.stringify({ name: 'packed-lanes-fixture', private: true, scripts: {} }, null, 2)}\n`
+  );
+  writeExecutable(
+    join(workDir, 'node_modules/.bin/pnpm'),
+    `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] === 'install') process.exit(0);
+const filterIndex = args.indexOf('--filter');
+const member = filterIndex === -1 ? 'unknown' : args[filterIndex + 1];
+const fail = member === 'cloud-agent-next' && process.env.PACKED_LANE_FAIL === '1';
+console.log('lane-step:' + member);
+setTimeout(() => process.exit(fail ? 7 : 0), 600);
+`
+  );
+  const laneTask = {
+    version: 1,
+    taskKey: 'ci/workspace-tests/packed-lanes',
+    suite: 'ci',
+    profile: 'normal',
+    input: {
+      kind: 'workspace-packed-bin',
+      bin: 1,
+      members: [
+        { name: 'web', dir: 'apps/web', lane: 0 },
+        { name: 'cloud-agent-next', dir: 'services/cloud-agent-next', lane: 1 },
+      ],
+    },
+  };
+  const resolved = resolveTaskCommand(laneTask);
+  assert.equal(resolved.steps[0].lane, undefined, 'install step stays sequential');
+  assert.deepEqual(
+    resolved.steps.slice(1).map(entry => entry.lane),
+    [0, 1],
+    'lane tags are preserved in dispatcher steps'
+  );
+  const started = Date.now();
+  const result = await executeTask(laneTask, { cwd: workDir, stream: false });
+  const elapsed = Date.now() - started;
+  assert.equal(result.status, 'success');
+  assert.ok(elapsed < 1100, `parallel lanes finish in ${elapsed}ms < 1200ms sum`);
+  assert.ok(result.outputTail.includes('lane-step:web'));
+  assert.ok(result.outputTail.includes('lane-step:cloud-agent-next'));
+
+  process.env.PACKED_LANE_FAIL = '1';
+  let failed;
+  try {
+    failed = await executeTask(laneTask, { cwd: workDir, stream: false });
+  } finally {
+    delete process.env.PACKED_LANE_FAIL;
+  }
+  assert.equal(failed.status, 'failure');
+  assert.equal(failed.exitCode, 7);
+  assert.ok(failed.outputTail.includes('lane-step:web'), 'passing lane output retained');
+  assert.ok(
+    failed.outputTail.includes('lane-step:cloud-agent-next'),
+    'failing lane output retained'
+  );
+});
+
+test('executeTask defaults JEST/VITEST workers to 4 without overriding task pins or caller env', async () => {
+  const workDir = join(rootDir, 'worker-defaults');
+  mkdirSync(workDir, { recursive: true });
+  writeFileSync(
+    join(workDir, 'package.json'),
+    `${JSON.stringify(
+      {
+        name: 'worker-defaults-fixture',
+        private: true,
+        scripts: { 'format:check': 'node env.js' },
+      },
+      null,
+      2
+    )}\n`
+  );
+  writeFileSync(
+    join(workDir, 'env.js'),
+    [
+      'console.log(',
+      '  JSON.stringify({',
+      '    jest: process.env.JEST_MAX_WORKERS ?? null,',
+      '    vitest: process.env.VITEST_MAX_WORKERS ?? null,',
+      '  })',
+      ');',
+      '',
+    ].join('\n')
+  );
+  writeExecutable(
+    join(workDir, 'node_modules/.bin/pnpm'),
+    `#!${process.execPath}
+const { spawnSync } = require('node:child_process');
+const { readFileSync } = require('node:fs');
+const args = process.argv.slice(2);
+if (args[0] === 'install') process.exit(0);
+const runIndex = args.indexOf('run');
+if (runIndex === -1) process.exit(0);
+const manifest = JSON.parse(readFileSync('package.json', 'utf8'));
+const result = spawnSync(manifest.scripts[args[runIndex + 1]], { shell: true, stdio: 'inherit' });
+process.exit(result.status ?? 1);
+`
+  );
+  const savedJest = process.env.JEST_MAX_WORKERS;
+  const savedVitest = process.env.VITEST_MAX_WORKERS;
+  delete process.env.JEST_MAX_WORKERS;
+  delete process.env.VITEST_MAX_WORKERS;
+  const readWorkers = async () => {
+    const result = await executeTask(installTask({ kind: 'format-check' }), {
+      cwd: workDir,
+      stream: false,
+    });
+    assert.equal(result.status, 'success');
+    return JSON.parse(result.outputTail.trim().split('\n').at(-1));
+  };
+  try {
+    assert.deepEqual(await readWorkers(), { jest: '4', vitest: '4' });
+    process.env.JEST_MAX_WORKERS = '7';
+    assert.deepEqual(await readWorkers(), { jest: '7', vitest: '4' });
+  } finally {
+    if (savedJest === undefined) delete process.env.JEST_MAX_WORKERS;
+    else process.env.JEST_MAX_WORKERS = savedJest;
+    if (savedVitest === undefined) delete process.env.VITEST_MAX_WORKERS;
+    else process.env.VITEST_MAX_WORKERS = savedVitest;
+  }
+  const dbTask = resolveTaskCommand(
+    installTask({ kind: 'test-scripts-db', suite: 'worker-utils' })
+  );
+  assert.equal(dbTask.steps.at(-1).env.JEST_MAX_WORKERS, '2', 'stricter per-task pin survives');
 });

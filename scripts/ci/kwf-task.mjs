@@ -477,16 +477,12 @@ function installStepFor(kind, input, options = {}) {
   const args = ['install', '--frozen-lockfile'];
   if (plan.ignoreScripts) args.push('--ignore-scripts');
   for (const filter of plan.filters) args.push('--filter', filter);
-  args.push('--prefer-offline');
-  if (!seed.available) return step('pnpm', args);
-  const offlineArgs = [
-    ...args.slice(0, -1),
-    `--config.store-dir=${seed.storeDir}`,
-    '--offline',
-    '--prefer-offline',
-  ];
+  if (!seed.available) return step('pnpm', [...args, '--prefer-offline']);
+  const storeArg = `--config.store-dir=${seed.storeDir}`;
+  const offlineArgs = [...args, storeArg, '--offline', '--prefer-offline'];
+  const onlineArgs = [...args, storeArg, '--prefer-offline'];
   return step('pnpm', offlineArgs, {
-    fallback: { command: 'pnpm', args: [...args] },
+    fallback: { command: 'pnpm', args: onlineArgs },
   });
 }
 
@@ -576,7 +572,7 @@ function requireMembers(value) {
   return value.map((raw, index) => {
     const member = requireObject(raw, `members[${index}]`);
     for (const key of Object.keys(member)) {
-      if (!['name', 'dir', 'suite', 'heartbeatResponsible'].includes(key)) {
+      if (!['name', 'dir', 'suite', 'heartbeatResponsible', 'lane'].includes(key)) {
         fail(`members[${index}] has unexpected field ${key}`);
       }
     }
@@ -594,6 +590,12 @@ function requireMembers(value) {
         member.heartbeatResponsible,
         `members[${index}].heartbeatResponsible`
       );
+    }
+    if (member.lane !== undefined) {
+      if (member.lane !== 0 && member.lane !== 1) {
+        fail(`members[${index}].lane must be 0 or 1`);
+      }
+      out.lane = member.lane;
     }
     return out;
   });
@@ -892,9 +894,9 @@ function buildCommands(kind, input, options = {}) {
         if (bin > MAX_BINS) fail(`bin must be <= ${MAX_BINS}`);
       }
       const members = requireMembers(input.members);
-      const steps = [];
       const runnerTemp = options.runnerTemp ?? tmpdir();
-      for (const member of members) {
+      const stepsForMember = member => {
+        const steps = [];
         if (member.name === 'auto-routing-benchmark' && member.suite === 'python') {
           const venvDir = join(runnerTemp, 'auto-routing-python-venv');
           steps.push(
@@ -909,7 +911,7 @@ function buildCommands(kind, input, options = {}) {
               env: { AUTO_ROUTING_PYTHON_VENV: venvDir },
             })
           );
-          continue;
+          return steps;
         }
         if (member.name === 'kilo-extension' && member.suite?.startsWith('shard-')) {
           const shard = Number(member.suite.slice('shard-'.length));
@@ -926,7 +928,7 @@ function buildCommands(kind, input, options = {}) {
               `--shard=${shard}/2`,
             ])
           );
-          continue;
+          return steps;
         }
         let argv;
         try {
@@ -955,8 +957,25 @@ function buildCommands(kind, input, options = {}) {
             ])
           );
         }
+        return steps;
+      };
+      const lanes = new Map();
+      for (const member of members) {
+        const lane = member.lane ?? 0;
+        if (!lanes.has(lane)) lanes.set(lane, []);
+        lanes.get(lane).push(member);
       }
-      return { steps };
+      const orderedLanes = [...lanes.keys()].sort((a, b) => a - b);
+      if (orderedLanes.length === 1) {
+        return { steps: members.flatMap(stepsForMember) };
+      }
+      return {
+        steps: orderedLanes.flatMap(lane =>
+          lanes
+            .get(lane)
+            .flatMap(member => stepsForMember(member).map(entry => ({ ...entry, lane })))
+        ),
+      };
     }
     case 'mobile-typecheck': {
       validateInputFields(input, ['trpcOnly']);
@@ -1932,10 +1951,141 @@ export async function executeTask(
     PATH: inheritedPath ? `${binDir}:${inheritedPath}` : binDir,
     CI: 'true',
     COREPACK_ENABLE_STRICT: process.env.COREPACK_ENABLE_STRICT ?? '0',
+    JEST_MAX_WORKERS: process.env.JEST_MAX_WORKERS ?? '4',
+    VITEST_MAX_WORKERS: process.env.VITEST_MAX_WORKERS ?? '4',
+  };
+  const appendOutput = text => {
+    combined += text;
+    if (Buffer.byteLength(combined, 'utf8') > MAX_CAPTURE_BYTES) {
+      combined = truncateUtf8Tail(combined, MAX_CAPTURE_BYTES);
+    }
+  };
+  const runStepWithFallback = async (current, stepCwd, remaining) => {
+    const stepEnv = { ...baseEnv, ...(current.env ?? {}) };
+    let outcome = await runStep(current.command, current.args, {
+      cwd: stepCwd,
+      env: stepEnv,
+      streamOut: stream ? streamOut : null,
+      streamErr: stream ? streamErr : null,
+      timeoutMs: remaining,
+      timeoutGraceMs,
+    });
+    let output = outcome.output;
+    if (
+      current.fallback &&
+      externalTerminationSignal === null &&
+      outcome.signal === null &&
+      !outcome.timedOut &&
+      !outcome.error &&
+      outcome.code !== 0
+    ) {
+      const fallbackRemaining = deadline === null ? undefined : deadline - Date.now();
+      if (fallbackRemaining !== undefined && fallbackRemaining <= 0) {
+        return { stepCwd, outcome: null, output, timedOutBeforeRun: true };
+      }
+      outcome = await runStep(current.fallback.command, current.fallback.args, {
+        cwd: stepCwd,
+        env: stepEnv,
+        streamOut: stream ? streamOut : null,
+        streamErr: stream ? streamErr : null,
+        timeoutMs: fallbackRemaining,
+        timeoutGraceMs,
+      });
+      output += outcome.output;
+    }
+    return { stepCwd, outcome, output, timedOutBeforeRun: false };
+  };
+  const applyFailure = failure => {
+    if (!failure) return;
+    if (failure.kind === 'terminated') {
+      status = 'error';
+      exitCode = 1;
+      errorMessage = `terminated by ${externalTerminationSignal}`;
+      if (failure.outcome) failureOutput = failure.outcome.output;
+      if (failure.stepCwd) failureCwd = failure.stepCwd;
+      return;
+    }
+    if (failure.kind === 'remaining') {
+      status = 'timed_out';
+      exitCode = 124;
+      failureCwd = failure.stepCwd;
+      failureOutput = '';
+      return;
+    }
+    const { outcome, stepCwd } = failure;
+    failureOutput = outcome.output;
+    failureCwd = stepCwd;
+    if (outcome.timedOut) {
+      status = 'timed_out';
+      exitCode = 124;
+    } else if (outcome.error) {
+      status = 'error';
+      exitCode = outcome.code ?? 1;
+      errorMessage = outcome.error;
+    } else {
+      status = 'failure';
+      exitCode = outcome.code ?? 1;
+    }
+  };
+  const runLane = async laneSteps => {
+    const parts = [];
+    for (const current of laneSteps) {
+      if (externalTerminationSignal !== null) {
+        return { parts, failure: { kind: 'terminated' } };
+      }
+      const stepCwd = current.cwd ? resolve(cwd, current.cwd) : cwd;
+      const remaining = deadline === null ? undefined : deadline - Date.now();
+      if (remaining !== undefined && remaining <= 0) {
+        return { parts, failure: { kind: 'remaining', stepCwd } };
+      }
+      const run = await runStepWithFallback(current, stepCwd, remaining);
+      parts.push(run.output);
+      if (run.timedOutBeforeRun) {
+        return { parts, failure: { kind: 'remaining', stepCwd } };
+      }
+      const { outcome } = run;
+      if (externalTerminationSignal !== null) {
+        return { parts, failure: { kind: 'terminated', outcome, stepCwd } };
+      }
+      if (outcome.timedOut || outcome.error || outcome.code !== 0) {
+        return { parts, failure: { kind: 'step', outcome, stepCwd } };
+      }
+    }
+    return { parts, failure: null };
   };
   const pluginCacheDir = ttscPluginCacheDir();
   let pluginCacheAttempted = false;
-  for (const current of resolved.steps) {
+  let stepIndex = 0;
+  while (stepIndex < resolved.steps.length) {
+    const current = resolved.steps[stepIndex];
+    if (current.lane !== undefined) {
+      const laneGroups = new Map();
+      while (stepIndex < resolved.steps.length && resolved.steps[stepIndex].lane !== undefined) {
+        const entry = resolved.steps[stepIndex];
+        const lane = entry.lane;
+        if (!laneGroups.has(lane)) laneGroups.set(lane, []);
+        laneGroups.get(lane).push(entry);
+        stepIndex++;
+      }
+      const lanes = [...laneGroups.entries()].sort((a, b) => a[0] - b[0]);
+      const results = await Promise.all(lanes.map(([, laneSteps]) => runLane(laneSteps)));
+      for (const result of results) {
+        for (const part of result.parts) appendOutput(part);
+      }
+      let failure = results.find(result => result.failure)?.failure ?? null;
+      if (externalTerminationSignal !== null) {
+        failure = {
+          kind: 'terminated',
+          outcome: failure?.outcome,
+          stepCwd: failure?.stepCwd,
+        };
+      }
+      if (failure) {
+        applyFailure(failure);
+        break;
+      }
+      continue;
+    }
     if (externalTerminationSignal !== null) {
       status = 'error';
       exitCode = 1;
@@ -1951,48 +2101,17 @@ export async function executeTask(
       failureOutput = '';
       break;
     }
-    const stepEnv = { ...baseEnv, ...(current.env ?? {}) };
-    let outcome = await runStep(current.command, current.args, {
-      cwd: stepCwd,
-      env: stepEnv,
-      streamOut: stream ? streamOut : null,
-      streamErr: stream ? streamErr : null,
-      timeoutMs: remaining,
-      timeoutGraceMs,
-    });
-    combined += outcome.output;
-    if (Buffer.byteLength(combined, 'utf8') > MAX_CAPTURE_BYTES) {
-      combined = truncateUtf8Tail(combined, MAX_CAPTURE_BYTES);
+    const run = await runStepWithFallback(current, stepCwd, remaining);
+    appendOutput(run.output);
+    stepIndex++;
+    if (run.timedOutBeforeRun) {
+      status = 'timed_out';
+      exitCode = 124;
+      failureCwd = stepCwd;
+      failureOutput = '';
+      break;
     }
-    if (
-      current.fallback &&
-      externalTerminationSignal === null &&
-      outcome.signal === null &&
-      !outcome.timedOut &&
-      !outcome.error &&
-      outcome.code !== 0
-    ) {
-      const fallbackRemaining = deadline === null ? undefined : deadline - Date.now();
-      if (fallbackRemaining !== undefined && fallbackRemaining <= 0) {
-        status = 'timed_out';
-        exitCode = 124;
-        failureCwd = stepCwd;
-        failureOutput = '';
-        break;
-      }
-      outcome = await runStep(current.fallback.command, current.fallback.args, {
-        cwd: stepCwd,
-        env: stepEnv,
-        streamOut: stream ? streamOut : null,
-        streamErr: stream ? streamErr : null,
-        timeoutMs: fallbackRemaining,
-        timeoutGraceMs,
-      });
-      combined += outcome.output;
-      if (Buffer.byteLength(combined, 'utf8') > MAX_CAPTURE_BYTES) {
-        combined = truncateUtf8Tail(combined, MAX_CAPTURE_BYTES);
-      }
-    }
+    const { outcome } = run;
     if (externalTerminationSignal !== null) {
       status = 'error';
       exitCode = 1;
@@ -2002,19 +2121,7 @@ export async function executeTask(
       break;
     }
     if (outcome.timedOut || outcome.error || outcome.code !== 0) {
-      failureOutput = outcome.output;
-      failureCwd = stepCwd;
-      if (outcome.timedOut) {
-        status = 'timed_out';
-        exitCode = 124;
-      } else if (outcome.error) {
-        status = 'error';
-        exitCode = outcome.code ?? 1;
-        errorMessage = outcome.error;
-      } else {
-        status = 'failure';
-        exitCode = outcome.code ?? 1;
-      }
+      applyFailure({ kind: 'step', outcome, stepCwd });
       break;
     }
     if (

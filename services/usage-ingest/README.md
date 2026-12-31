@@ -1637,7 +1637,7 @@ merging can therefore schedule deployment of this behavior. This change does not
 itself perform a deployment or a production experiment. Existing
 `retry_delay_seconds`, `admission_reason` and `delivery_attempts` identify affected
 retries without adding all-request events. Keep publisher timeouts at 20/5/40/4,
-batch6/parallelism2/cap225 in production, admission wait250ms, writer pool, shared
+batch6/parallelism2/cap225 in production, admission wait1500ms, writer pool, shared
 limits, source retention and DLQ policy fixed.
 The LLM direct lane remains parked.
 

@@ -342,7 +342,9 @@ export async function resolveUsageDimensions(
     const missingFromCache = new Set<string>();
     for (const rawValue of rawValues) {
       if (rawValue === null || rawValue === undefined) continue;
-      const value = canonicalize(rawValue);
+      // PostgreSQL UTF-8 encoding replaces lone UTF-16 surrogates with U+FFFD;
+      // canonicalize the same way so cache and lookup keys match stored rows.
+      const value = canonicalize(rawValue.toWellFormed());
       if (value === null) continue;
       if (!isKnownDimensionKey(table, value)) missingFromCache.add(value);
     }

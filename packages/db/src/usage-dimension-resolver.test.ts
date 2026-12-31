@@ -157,6 +157,17 @@ describe('resolveUsageDimensions', () => {
     expect(selectCalls[0].params).toContainEqual([canonicalSession]);
   });
 
+  it('canonicalizes lone UTF-16 surrogates to U+FFFD like PostgreSQL UTF-8 encoding', async () => {
+    const { executor, selectCalls, insertCalls } = fakeExecutor({
+      selectResults: [[{ kind: 'http_user_agent', key: 'x\ufffd' }]],
+    });
+    await resolve(executor, { http_user_agent: ['x\ud83d'] });
+    expect(selectCalls).toHaveLength(1);
+    expect(selectCalls[0].params).toContainEqual(['x\ufffd']);
+    expect(selectCalls[0].params).not.toContainEqual(['x\ud83d']);
+    expect(insertCalls).toHaveLength(0);
+  });
+
   it('remembers resolved keys so warm writes skip the dictionary round trip', async () => {
     const { executor, selectCalls, insertCalls } = fakeExecutor({
       selectResults: [[{ kind: 'http_user_agent', key: 'cached-agent' }]],

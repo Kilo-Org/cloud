@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -265,4 +266,60 @@ test('redirects /organizations/:id/usage to /organizations/:id/usage-details', a
   assert.ok(rule, 'missing redirect rule for /organizations/:id/usage');
   assert.equal(rule.destination, '/organizations/:id/usage-details');
   assert.equal(rule.permanent, true);
+});
+
+test('active Next.js apps resolve one catalog-honored Next.js version in the lockfile', () => {
+  const repoRoot = join(import.meta.dirname, '../..');
+  const workspace = readFileSync(join(repoRoot, 'pnpm-workspace.yaml'), 'utf8');
+  const catalogSection = workspace.slice(
+    workspace.indexOf('\ncatalog:'),
+    workspace.indexOf('\ncatalogs:')
+  );
+  const overridesSection = workspace.slice(
+    workspace.indexOf('\noverrides:'),
+    workspace.indexOf('\npackageExtensions:')
+  );
+  const catalogNext = /^ {2}next: (\S+)$/m.exec(catalogSection)?.[1];
+  assert.ok(catalogNext, 'pnpm-workspace.yaml catalog.next is missing');
+  assert.equal(
+    /^ {2}next: 'catalog:'$/m.test(overridesSection),
+    true,
+    'overrides.next must use catalog:'
+  );
+
+  for (const manifestPath of [
+    'apps/web/package.json',
+    'apps/ai-gateway/package.json',
+    'apps/ai-gateway-secure-proxy/package.json',
+  ]) {
+    const manifest = JSON.parse(readFileSync(join(repoRoot, manifestPath), 'utf8'));
+    assert.equal(
+      manifest.dependencies.next,
+      catalogNext,
+      `${manifestPath} next pin drifted from catalog`
+    );
+  }
+
+  const lockfile = readFileSync(join(repoRoot, 'pnpm-lock.yaml'), 'utf8');
+  const importerNext = [
+    ...lockfile.matchAll(/^ {6}next:\n {8}specifier: (\S+)\n {8}version: ([^( \n]+)/gm),
+  ];
+  assert.ok(importerNext.length > 0, 'no Next.js importers found in pnpm-lock.yaml');
+  for (const [, specifier, version] of importerNext) {
+    assert.equal(specifier, catalogNext, 'lockfile importer next specifier drifted from catalog');
+    assert.equal(version, catalogNext, 'lockfile importer next version drifted from catalog');
+  }
+  const nextFamilyVersions = new Set(
+    [...lockfile.matchAll(/^ {2}'(@next\/(?:env|swc-[^@]+))@([^']+)':$/gm)].map(
+      ([, name, version]) => {
+        assert.equal(name.startsWith('@next/'), true);
+        return version;
+      }
+    )
+  );
+  assert.deepEqual(
+    [...nextFamilyVersions],
+    [catalogNext],
+    'lockfile Next.js platform packages drifted'
+  );
 });

@@ -75,7 +75,7 @@ catalog:
   # One Next release for the three apps and web-shared. web-shared must resolve
   # the same `next` instance as apps/web for request-scoped APIs, and the
   # `overrides` entry below forces this version tree-wide, so both read it here.
-  next: 16.4.5
+  next: 16.5.3
   p-limit: 7.3.0
   # apps/web builds its CSS with this and the workspace override below forces one
   # copy across the tree, so both read the pin from here.

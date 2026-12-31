@@ -48,7 +48,10 @@ vi.mock('expo-iap', () => ({
   requestPurchase: vi.fn(),
 }));
 
-vi.mock('react-native', () => ({ Platform: mockedPlatform }));
+vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: vi.fn() },
+  Platform: mockedPlatform,
+}));
 
 vi.mock('@/lib/hooks/use-app-lifecycle', () => ({
   useAppLifecycle: () => ({ isActive: mockedLifecycle.isActive }),

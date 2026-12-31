@@ -279,6 +279,54 @@ describe('ScheduleBuilder', () => {
     }
   });
 
+  it('names weekly day toggles, exposes pressed state, and keeps one selected', () => {
+    const { container, renderProps, onCronExpressionChange } = render('0 9 * * 1,3');
+    const dayButtons = () =>
+      Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-pressed]'));
+
+    expect(dayButtons().map(button => button.getAttribute('aria-label'))).toEqual([
+      'Sun',
+      'Mon',
+      'Tue',
+      'Wed',
+      'Thu',
+      'Fri',
+      'Sat',
+    ]);
+    expect(dayButtons().map(button => button.getAttribute('aria-pressed'))).toEqual([
+      'false',
+      'true',
+      'false',
+      'true',
+      'false',
+      'false',
+      'false',
+    ]);
+
+    // Toggling an active day updates aria-pressed and emits a cron update.
+    const monday = container.querySelector<HTMLButtonElement>('button[aria-label="Mon"]');
+    expect(monday).not.toBeNull();
+    act(() => monday?.click());
+    expect(onCronExpressionChange).toHaveBeenLastCalledWith('0 9 * * 3');
+    renderProps('0 9 * * 3');
+    expect(container.querySelector('button[aria-label="Mon"]')?.getAttribute('aria-pressed')).toBe(
+      'false'
+    );
+    expect(container.querySelector('button[aria-label="Wed"]')?.getAttribute('aria-pressed')).toBe(
+      'true'
+    );
+
+    // Clicking the sole remaining selected day must not deselect it or emit an update.
+    const callCount = onCronExpressionChange.mock.calls.length;
+    const wednesday = container.querySelector<HTMLButtonElement>('button[aria-label="Wed"]');
+    expect(wednesday).not.toBeNull();
+    act(() => wednesday?.click());
+    expect(onCronExpressionChange).toHaveBeenCalledTimes(callCount);
+    expect(container.querySelector('button[aria-label="Wed"]')?.getAttribute('aria-pressed')).toBe(
+      'true'
+    );
+  });
+
   it('renders advanced mode when an external update cannot be represented simply', () => {
     const { container, renderProps } = render('0 9 * * *');
 

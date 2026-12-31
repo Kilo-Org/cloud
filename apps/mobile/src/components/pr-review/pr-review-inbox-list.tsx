@@ -25,6 +25,7 @@ import { Button } from '@/components/ui/button';
 import { RowChevron } from '@/components/ui/row-chevron';
 import { SectionHeader } from '@/components/ui/section-header';
 import { Text } from '@/components/ui/text';
+import { joinAccessibleName } from '@/lib/a11y/accessible-name';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { useOrganization } from '@/lib/organization-context';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
@@ -186,6 +187,16 @@ function InboxRow({ item }: Readonly<{ item: InboxItem }>) {
   // `group/sub/repo!12` on GitLab, `owner/repo#7` elsewhere — the row says
   // which provider it came from before the term chip repeats it in words.
   const rowLabel = providerPrRefLabel(item.ref);
+  const providerLabel = t(providerPrTermKey(item.ref.platform));
+  // An explicit label replaces descendant text in the accessibility tree, so
+  // compose every visible fact in reading order.
+  const accessibilityLabel = joinAccessibleName([
+    item.title,
+    rowLabel,
+    updatedLabel,
+    providerLabel,
+    item.isDraft ? t('common.draft') : undefined,
+  ]);
 
   return (
     <Pressable
@@ -193,7 +204,7 @@ function InboxRow({ item }: Readonly<{ item: InboxItem }>) {
         router.push(providerPrRoutePath(item.ref));
       }}
       accessibilityRole="button"
-      accessibilityLabel={rowLabel}
+      accessibilityLabel={accessibilityLabel}
       className="flex-row items-center gap-3 border-b-[0.5px] border-hair-soft px-4 py-3 active:opacity-70"
     >
       <View className="flex-1 gap-1">
@@ -214,7 +225,7 @@ function InboxRow({ item }: Readonly<{ item: InboxItem }>) {
           <Text variant="muted" className="min-w-0 shrink text-xs" numberOfLines={1}>
             {rowLabel} · {updatedLabel}
           </Text>
-          <InboxChip label={t(providerPrTermKey(item.ref.platform))} />
+          <InboxChip label={providerLabel} />
           {item.isDraft ? <InboxChip label={t('common.draft')} /> : null}
         </View>
       </View>

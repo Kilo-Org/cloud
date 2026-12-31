@@ -277,6 +277,8 @@ export const ScheduleBuilder = memo(function ScheduleBuilder({
                   updateSchedule({ days: newDays });
                 }}
                 title={DAY_NAMES[i]}
+                aria-label={DAY_NAMES[i]}
+                aria-pressed={schedule.days[i]}
                 className={cn(
                   'flex h-8 w-8 items-center justify-center rounded-full text-xs font-medium transition-colors',
                   schedule.days[i]

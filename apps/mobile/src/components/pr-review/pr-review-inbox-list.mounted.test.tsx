@@ -39,7 +39,8 @@ describe('PrReviewInboxList side insets (landscape)', () => {
       renderer.root.findAll(
         node =>
           String(node.type) === 'Pressable' &&
-          node.props.accessibilityLabel === 'octocat/hello-world#7'
+          node.props.accessibilityLabel ===
+            'Fix the thing, octocat/hello-world#7, just now, prReview.terms.pullRequest'
       )
     ).toHaveLength(1);
   });
@@ -57,7 +58,8 @@ describe('PrReviewInboxList side insets (landscape)', () => {
       renderer.root.findAll(
         node =>
           String(node.type) === 'Pressable' &&
-          node.props.accessibilityLabel === 'octocat/hello-world#7'
+          node.props.accessibilityLabel ===
+            'Fix the thing, octocat/hello-world#7, just now, prReview.terms.pullRequest'
       )
     ).toHaveLength(1);
   });
@@ -195,9 +197,37 @@ function continueInPersonalPress(renderer: TestRenderer.ReactTestRenderer): () =
 function inboxRows(renderer: TestRenderer.ReactTestRenderer) {
   return renderer.root.findAll(
     node =>
-      String(node.type) === 'Pressable' && node.props.accessibilityLabel === 'octocat/hello-world#7'
+      String(node.type) === 'Pressable' &&
+      node.props.accessibilityLabel ===
+        'Fix the thing, octocat/hello-world#7, just now, prReview.terms.pullRequest'
   );
 }
+
+describe('InboxRow accessible name', () => {
+  beforeEach(() => {
+    Object.assign(insetsState, { top: 0, bottom: 0, left: 0, right: 0 });
+    inboxState.query.isPending = false;
+    inboxState.query.isFetching = false;
+    inboxState.query.hasNextPage = false;
+    inboxState.query.isFetchingNextPage = false;
+    inboxState.firstPageErrorState = null;
+    inboxState.laterPageError = false;
+  });
+
+  it('announces the visible title, ref, age, provider, and draft state', () => {
+    inboxState.items = [
+      makeItem({ title: 'Ship the fix', isDraft: false }),
+      makeItem({ number: 8, title: 'Draft change', isDraft: true }),
+    ];
+    const renderer = mountInboxList();
+
+    const rows = renderer.root.findAll(node => String(node.type) === 'Pressable');
+    expect(rows.map(row => row.props.accessibilityLabel)).toEqual([
+      'Ship the fix, octocat/hello-world#7, just now, prReview.terms.pullRequest',
+      'Draft change, octocat/hello-world#8, just now, prReview.terms.pullRequest, common.draft',
+    ]);
+  });
+});
 
 describe('PrReviewInboxList organization access state', () => {
   beforeEach(() => {

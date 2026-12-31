@@ -18,6 +18,7 @@ import { SessionChangesReviewSheet } from '@/components/session-changes/session-
 import { useSessionChangesData } from '@/components/session-changes/use-session-changes-data';
 import { useSessionChangesFile } from '@/components/session-changes/use-session-changes-file';
 import { useSessionChangesReview } from '@/components/session-changes/use-session-changes-review';
+import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
 import { eyebrowHeaderProps } from '@/components/ui/eyebrow-placeholder';
 import { IconButton } from '@/components/ui/icon-button';
@@ -326,14 +327,22 @@ function SessionChangesScreenContent({ sessionId }: Readonly<{ sessionId: string
       )}
       {sent ? (
         <View className="border-b border-hair-soft bg-secondary px-4 py-2">
-          <Text variant="muted" className="text-xs" testID="session-changes-review-sent">
-            {t('agentChat.sessionChanges.reviewSent')}
-          </Text>
+          <AccessibleStatus
+            message={t('agentChat.sessionChanges.reviewSent')}
+            tone="status"
+            className="text-xs"
+            testID="session-changes-review-sent"
+          />
         </View>
       ) : null}
       {commentError === undefined ? null : (
         <View className="border-b border-hair-soft bg-danger-tile-bg px-4 py-2">
-          <Text className="text-xs text-destructive">{commentError}</Text>
+          <AccessibleStatus
+            message={commentError}
+            tone="error"
+            className="text-xs"
+            testID="session-changes-comment-error"
+          />
         </View>
       )}
       <View className="flex-1">

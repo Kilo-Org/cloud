@@ -680,10 +680,12 @@ export const KEEP_CLOSED_ROOT_FUNCTION = `function () {
 }`;
 
 /**
- * `unproven` in its answer says that a candidate was not found hidden. A closed
- * shadow root can still hide it: around a slot that shows light text, which
- * nothing in the page's own tree tells, or as text of its own. `truncated` says
- * that a candidate counts as hidden only because the scan stopped before it.
+ * `unproven` in its answer says that a candidate was neither found hidden nor
+ * proven visible in the page's own tree, or that it is visible only through a
+ * custom element that could still slot it through an unreadable closed shadow
+ * root. A closed shadow root can also hide a candidate as text of its own,
+ * which nothing in the page's own tree tells. `truncated` says that a
+ * candidate counts as hidden only because the scan stopped before it.
  */
 export const hiddenTextProbeExpression = (candidates: readonly string[]): string => `(() => {
   var CANDIDATES = new Set(${JSON.stringify(candidates)});
@@ -719,6 +721,14 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
   };
   var CLOSED_ROOTS = globalThis.__kiloClosedRoots;
   var closedRootOf = function (element) { return (CLOSED_ROOTS && element && CLOSED_ROOTS.get(element)) || null; };
+  var closedRootHostBetween = function (element) {
+    var node = element;
+    while (node !== null && node.nodeType === 1) {
+      if ((node.localName || '').indexOf('-') !== -1 && !node.shadowRoot && !closedRootOf(node)) { return true; }
+      node = node.parentElement;
+    }
+    return false;
+  };
   var closedSlots = new Map();
   var closedSlotOf = function (node) {
     var shadow = closedRootOf(node.parentElement);
@@ -851,6 +861,7 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
   var rootHidden = isHiddenRoot(root);
   var nonRendered = { SCRIPT: true, STYLE: true, NOSCRIPT: true, TEMPLATE: true, HEAD: true };
   var visible = new Set();
+  var riskyVisible = new Set();
   var hiddenLabels = new Set();
   var roots = [root];
   var LABEL_ATTRIBUTES = ['aria-label', 'alt', 'title', 'placeholder'];
@@ -862,7 +873,9 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
       var text = raw === null || raw.length < minCandidateLength ? null : boundedCollapse(raw, maxCandidateLength);
       if (text !== null && CANDIDATES.has(text)) {
         var hidden = rootHidden || isHiddenRoot(element) || styleOf(element).visibility === 'hidden';
-        (hidden ? hiddenLabels : visible).add(text);
+        if (hidden) { hiddenLabels.add(text); }
+        else if (closedRootHostBetween(element.parentElement)) { riskyVisible.add(text); }
+        else { visible.add(text); }
       }
     }
   };
@@ -905,26 +918,32 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
           if (seen.size >= candidateCount) { break; }
         }
       } else if (!visible.has(text)) {
-        visible.add(text);
+        if (closedRootHostBetween(parent)) { riskyVisible.add(text); }
+        else { visible.add(text); }
       }
     }
     node = walker.nextNode();
   }
   }
   hiddenLabels.forEach(function (label) {
-    if (visible.has(label) || seen.has(label)) { return; }
+    if (visible.has(label) || riskyVisible.has(label) || seen.has(label)) { return; }
     seen.add(label);
     HIDDEN.push(label);
   });
   var found = HIDDEN.length;
   if (truncated) {
     CANDIDATES.forEach(function (candidate) {
-      if (candidate === '' || seen.has(candidate) || visible.has(candidate)) { return; }
+      if (candidate === '' || seen.has(candidate) || visible.has(candidate) || riskyVisible.has(candidate)) { return; }
       seen.add(candidate);
       HIDDEN.push(candidate);
     });
   }
-  return JSON.stringify({ hidden: HIDDEN, truncated: HIDDEN.length > found, unproven: seen.size < candidateCount });
+  var unproven = false;
+  CANDIDATES.forEach(function (candidate) {
+    if (candidate === '' || seen.has(candidate)) { return; }
+    if (!visible.has(candidate) || riskyVisible.has(candidate)) { unproven = true; }
+  });
+  return JSON.stringify({ hidden: HIDDEN, truncated: HIDDEN.length > found, unproven: unproven });
 })()`;
 
 interface HiddenTextPayload {

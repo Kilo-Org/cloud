@@ -657,6 +657,46 @@ describe('candidate-scoped hidden text probe', () => {
     expect([...result.hidden]).toStrictEqual(['First']);
     expect(result.getComputedStyleCalls).toBeLessThanOrEqual(3);
   });
+
+  it('does not mark text visible in the page’s own tree as unproven', () => {
+    const page = probePage(
+      '<p>Shown text</p><x-open><span>Open slotted</span></x-open>',
+      {},
+      {
+        setup: document => {
+          for (const host of document.querySelectorAll('x-open')) {
+            host.attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>';
+          }
+        },
+      }
+    );
+
+    expect(
+      JSON.parse(page.run(hiddenTextProbeExpression(['Shown text', 'Open slotted'])).answer)
+    ).toMatchObject({ hidden: [], unproven: false });
+  });
+
+  it('marks absent names and text under a possible closed-root host as unproven', () => {
+    const page = probePage('<p>Shown text</p><x-card><span>Slotted text</span></x-card>');
+    const answerFor = (candidates: readonly string[]): unknown =>
+      JSON.parse(page.run(hiddenTextProbeExpression(candidates)).answer);
+
+    expect(answerFor(['Shown text'])).toMatchObject({ unproven: false });
+    expect(answerFor(['Shown text', 'Absent'])).toMatchObject({ unproven: true });
+    expect(answerFor(['Slotted text'])).toMatchObject({ hidden: [], unproven: true });
+  });
+
+  it('keeps a visible label under a custom element over its hidden duplicate', () => {
+    const page = probePage(
+      '<button style="display: none" aria-label="Close"></button>' +
+        '<x-card><button aria-label="Close"></button></x-card>'
+    );
+
+    expect(JSON.parse(page.run(hiddenTextProbeExpression(['Close'])).answer)).toMatchObject({
+      hidden: [],
+      unproven: true,
+    });
+  });
 });
 
 /** The debugger's answers for a page whose document holds one closed shadow root; `keepRoot` runs when the probe's world gets it. */
@@ -733,5 +773,51 @@ describe('reading a frame’s hidden text', () => {
 
     await expect(readFrameHiddenText({ send }, 'main', [])).resolves.toStrictEqual(new Set());
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it('does not look for closed shadow roots when every printed name is visible', async () => {
+    const page = probePage('<p>Shown text</p><button aria-label="Shown label"></button>');
+    const methods: string[] = [];
+    const base = closedRootSend(page, () => {});
+    const send = (method: string, params: Record<string, unknown> = {}) => {
+      methods.push(method);
+
+      return base(method, params);
+    };
+
+    await expect(
+      readFrameHiddenText({ send }, 'main', ['Shown text', 'Shown label'])
+    ).resolves.toStrictEqual(new Set());
+    expect(methods).toStrictEqual(['Page.createIsolatedWorld', 'Runtime.evaluate']);
+  });
+
+  it('still looks for closed shadow roots when a name is absent or under a custom-element host', async () => {
+    const page = probePage('<p>Shown text</p><x-card><span>Slotted text</span></x-card>');
+    const recorded = () => {
+      const methods: string[] = [];
+      const base = closedRootSend(page, () => {});
+
+      return {
+        methods,
+        send: (method: string, params: Record<string, unknown> = {}) => {
+          methods.push(method);
+
+          return base(method, params);
+        },
+      };
+    };
+    const absent = recorded();
+
+    await expect(
+      readFrameHiddenText({ send: absent.send }, 'main', ['Shown text', 'Absent'])
+    ).resolves.toStrictEqual(new Set());
+    expect(absent.methods).toContain('DOM.describeNode');
+
+    const hosted = recorded();
+
+    await expect(
+      readFrameHiddenText({ send: hosted.send }, 'main', ['Slotted text'])
+    ).resolves.toStrictEqual(new Set());
+    expect(hosted.methods).toContain('DOM.describeNode');
   });
 });

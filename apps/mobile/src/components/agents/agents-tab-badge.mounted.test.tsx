@@ -293,6 +293,20 @@ describe('Agents needs-input badge and live rows', () => {
     expectCounts(result.renderer, 1, 2);
   });
 
+  it('tracks a newer dated same-status raise after a status-only ack', async () => {
+    const result = await mount();
+    await updateSessions(result, datedRaise('2026-09-18T21:00:00.000Z'));
+    act(() => {
+      ackSessionAttention('personal-0', 'permission');
+    });
+
+    const later = new Date(Date.now() + 60_000).toISOString();
+    await updateSessions(result, datedRaise(later));
+
+    expect(__peekSessionAttentionForTests('personal-0')).toEqual({ raiseId: later });
+    expectCounts(result.renderer, 1, 2);
+  });
+
   it('holds the badge while the ack store loads and counts after it settles', async () => {
     // The stored read is open, so the store stays in `loading` across the
     // mount: an unhydrated store answers "not acked" for every raise, so the

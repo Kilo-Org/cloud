@@ -2,6 +2,7 @@ import { useEffect, useMemo } from 'react';
 
 import { type ActiveSession } from '@/lib/hooks/use-agent-sessions';
 import {
+  attentionRaiseId,
   batchSessionAttention,
   isAttentionAcked,
   reconcileSessionAttention,
@@ -44,7 +45,7 @@ export function useActiveSessionAttention({
     }
     batchSessionAttention(() => {
       for (const session of activeSessions) {
-        reconcileSessionAttention(session.id, session.status, null);
+        reconcileSessionAttention(session.id, session.status, session.statusUpdatedAt ?? null);
       }
     });
   }, [activeSessions, orgLoaded, attentionRevision]);
@@ -58,7 +59,7 @@ export function useActiveSessionAttention({
       statusUpdatedAt: session.statusUpdatedAt,
       hydration: attentionHydration,
       isAcked: isAttentionAcked(session.id, {
-        raiseId: session.statusUpdatedAt ?? session.status,
+        raiseId: attentionRaiseId(session.statusUpdatedAt, session.status),
         status: session.status,
       }),
     }));

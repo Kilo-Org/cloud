@@ -46,6 +46,10 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
 vi.mock('@/lib/a11y/announce', () => ({ requestA11yFocus: vi.fn() }));
 vi.mock('@/lib/agent-session-cache', () => ({ prefetchSessionTranscript: vi.fn() }));
 vi.mock('@/lib/session-attention', () => ({
+  attentionRaiseId: (
+    statusUpdatedAt: string | null | undefined,
+    status: string | null | undefined
+  ) => statusUpdatedAt ?? status ?? null,
   isAttentionAcked: () => false,
   reconcileSessionAttention: vi.fn(),
   shouldShowNeedsInput: () => false,

@@ -512,7 +512,7 @@ describe('login-screen idle form', () => {
     expect(content).not.toContain('justify-center');
     expect(content).toContain('flex-grow');
     expect(content).toContain('gap-5');
-    expect(content).toContain('pt-6');
+    expect(content).toContain('pt-4');
     expect(content).toContain('pb-4');
 
     const idle = findByType(renderer.root, 'IdleAuth')[0];
@@ -789,7 +789,7 @@ describe('login-screen sign-in layout hierarchy', () => {
     const content = String(scroller?.props.contentContainerClassName);
     expect(content).toContain('flex-grow');
     expect(content).toContain('gap-5');
-    expect(content).toContain('pt-6');
+    expect(content).toContain('pt-4');
     expect(content).toContain('pb-4');
     expect(content).not.toContain('justify-center');
     expect(content).not.toContain('pb-8');
@@ -811,7 +811,7 @@ describe('login-screen sign-in layout hierarchy', () => {
     expect(logo.props.className).toContain('size-14');
 
     const hero = logo.parent;
-    expect(hero?.props.className).toBe('w-full max-w-sm items-center gap-3 pt-2');
+    expect(hero?.props.className).toBe('w-full max-w-sm items-center gap-3');
     expect(hero?.props.className).not.toMatch(/\bflex-row\b/);
 
     const idle = findByType(renderer.root, 'IdleAuth');
@@ -845,7 +845,7 @@ describe('login-screen sign-in layout hierarchy', () => {
     expect(content).not.toMatch(/\bgap-5\b/);
     expect(content).toContain('pt-1');
     expect(content).toContain('pb-1');
-    expect(content).not.toContain('pt-6');
+    expect(content).not.toContain('pt-4');
     expect(content).not.toContain('pb-4');
     expect(content).not.toContain('pb-8');
     expect(content).not.toMatch(/\bjustify-/);

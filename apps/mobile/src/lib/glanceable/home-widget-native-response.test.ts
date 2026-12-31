@@ -49,7 +49,7 @@ import {
   getWaitingAsk,
   recordWaitingAsk,
 } from './waiting-ask';
-import { GLANCEABLE_SNAPSHOT_KEY } from './widget-store';
+import { GLANCEABLE_SNAPSHOT_KEY, HOME_WIDGET_DATA_KEY } from './widget-store';
 
 const mocks = vi.hoisted(() => ({
   authEpoch: 7,
@@ -206,11 +206,13 @@ describe('applyHomeWidgetResponse', () => {
       });
       expect(getLocalScopeKey()).toBe('terminal:privacy');
       await _flushGlanceableMirrorForTests();
-      const mirrored = JSON.parse(store.get(GLANCEABLE_SNAPSHOT_KEY) ?? 'null') as {
-        scopeKey?: string;
-        status?: string;
+      const mirrored = JSON.parse(store.get(HOME_WIDGET_DATA_KEY) ?? 'null') as {
+        snapshot?: { scopeKey?: string; status?: string };
       };
-      expect(mirrored).toMatchObject({ scopeKey: 'terminal:privacy', status: 'privacy' });
+      expect(mirrored.snapshot).toMatchObject({
+        scopeKey: 'terminal:privacy',
+        status: 'privacy',
+      });
 
       // After a JS restart the persisted terminal fence still refuses the
       // revoked organization's live scope.
@@ -244,11 +246,13 @@ describe('applyHomeWidgetResponse', () => {
       expect(customSink.publish).toHaveBeenCalledWith(
         expect.objectContaining({ scopeKey: 'terminal:privacy', status: 'privacy' })
       );
-      const mirrored = JSON.parse(store.get(GLANCEABLE_SNAPSHOT_KEY) ?? 'null') as {
-        scopeKey?: string;
-        status?: string;
+      const mirrored = JSON.parse(store.get(HOME_WIDGET_DATA_KEY) ?? 'null') as {
+        snapshot?: { scopeKey?: string; status?: string };
       };
-      expect(mirrored).toMatchObject({ scopeKey: 'terminal:privacy', status: 'privacy' });
+      expect(mirrored.snapshot).toMatchObject({
+        scopeKey: 'terminal:privacy',
+        status: 'privacy',
+      });
     } finally {
       unregisterGlanceableSink(customSink);
     }

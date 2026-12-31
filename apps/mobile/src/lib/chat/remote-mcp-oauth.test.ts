@@ -106,7 +106,7 @@ describe('the authorization redirect', () => {
   it('accepts only the matching code and surfaces the server error', () => {
     const codeOf = (query: string) => authorizationCodeOf(`kiloapp:///remote-mcp?${query}`, 's');
     expect(codeOf('code=abc&state=s')).toBe('abc');
-    expect(() => codeOf('code=abc&state=other')).toThrow(/state/u);
+    expect(() => codeOf('code=abc&state=other')).toThrow('another request');
     expect(() => codeOf('error=access_denied&error_description=Denied&state=s')).toThrow(
       'access_denied: Denied'
     );

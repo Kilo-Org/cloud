@@ -55,7 +55,9 @@ export const parseAuthorizationRedirect = (redirectUrl: string, expectedState: s
     );
   }
   if (states[0] !== expectedState) {
-    throw new RemoteMcpOAuthRedirectError('Authorization redirect state did not match.');
+    throw new RemoteMcpOAuthRedirectError(
+      'The authorization redirect answered another request (state did not match).'
+    );
   }
 
   const error = params.get('error');

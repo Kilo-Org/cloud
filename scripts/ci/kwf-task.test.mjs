@@ -366,9 +366,8 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
     )
   );
   assert.ok(pythonTask, 'full plan includes the auto-routing-benchmark python suite');
-  assert.equal(pythonTask.profile, 'isolated');
-  assert.equal(resolvedFull.get(pythonTask.key).supported, false);
-  assert.match(resolvedFull.get(pythonTask.key).unsupportedReason, /profile isolated|Python/i);
+  assert.equal(pythonTask.profile, 'normal');
+  assert.equal(resolvedFull.get(pythonTask.key).supported, true);
   const mcpTask = fullPlan.tasks.find(task =>
     task.input.members?.some(member => member.name === 'kilo-mcp')
   );
@@ -1650,8 +1649,24 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     }),
     options
   );
-  assert.equal(python.supported, false);
-  assert.match(python.unsupportedReason, /Python/i);
+  assert.equal(python.supported, true);
+  assert.deepEqual(python.steps.slice(1), [
+    { command: 'python3', args: ['-m', 'venv', '/tmp/auto-routing-python-venv'] },
+    {
+      command: '/tmp/auto-routing-python-venv/bin/pip',
+      args: [
+        'install',
+        '--quiet',
+        '-r',
+        'services/auto-routing-benchmark/repo-study/requirements.txt',
+      ],
+    },
+    {
+      command: 'pnpm',
+      args: ['--filter', 'auto-routing-benchmark', 'run', 'test:python'],
+      env: { AUTO_ROUTING_PYTHON_VENV: '/tmp/auto-routing-python-venv' },
+    },
+  ]);
   assert.ok(ci.includes('pnpm --filter auto-routing-benchmark run test:python'));
 });
 

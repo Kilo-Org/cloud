@@ -853,7 +853,7 @@ test('invalid base selection keeps baseValid false and does not force full ident
   }
 });
 
-test('standalone workspaces stay native unless they need the host Python venv', () => {
+test('standalone workspaces stay native and never poison suite ci', () => {
   const { dir, base, git } = fixture;
   const planFor = (name, mutate) => {
     git(['reset', '--quiet', '--hard', base]);
@@ -984,12 +984,12 @@ test('standalone workspaces stay native unless they need the host Python venv', 
       )
     );
     assert.ok(pythonTask, 'auto-routing-benchmark python task exists');
-    assert.equal(pythonTask.profile, 'isolated');
-    assert.equal(resolveTaskCommand(pythonTask).supported, false);
+    assert.equal(pythonTask.profile, 'normal');
+    assert.equal(resolveTaskCommand(pythonTask).supported, true);
     assert.equal(
       normalizeSuites(pythonPlan).ci.disposition,
-      'unsupported',
-      'the host Python suite keeps suite ci unsupported when triggered'
+      'execute',
+      'the auto-routing-benchmark Python suite no longer poisons suite ci as unsupported'
     );
   } finally {
     git(['reset', '--quiet', '--hard', base]);

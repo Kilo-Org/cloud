@@ -20,7 +20,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 
 import { LINT_GROUPS, PACKAGE_TYPECHECK_GROUPS } from '../affected-workspaces.mjs';
@@ -888,10 +888,22 @@ function buildCommands(kind, input, options = {}) {
       }
       const members = requireMembers(input.members);
       const steps = [];
-      let reason = null;
+      const runnerTemp = options.runnerTemp ?? tmpdir();
       for (const member of members) {
         if (member.name === 'auto-routing-benchmark' && member.suite === 'python') {
-          reason ??= 'auto-routing-benchmark python suite requires a provisioned host Python venv';
+          const venvDir = join(runnerTemp, 'auto-routing-python-venv');
+          steps.push(
+            step('python3', ['-m', 'venv', venvDir]),
+            step(join(venvDir, 'bin', 'pip'), [
+              'install',
+              '--quiet',
+              '-r',
+              'services/auto-routing-benchmark/repo-study/requirements.txt',
+            ]),
+            step('pnpm', ['--filter', 'auto-routing-benchmark', 'run', 'test:python'], {
+              env: { AUTO_ROUTING_PYTHON_VENV: venvDir },
+            })
+          );
           continue;
         }
         if (member.name === 'kilo-extension' && member.suite?.startsWith('shard-')) {
@@ -939,7 +951,7 @@ function buildCommands(kind, input, options = {}) {
           );
         }
       }
-      return reason ? { steps, reason } : { steps };
+      return { steps };
     }
     case 'mobile-typecheck': {
       validateInputFields(input, ['trpcOnly']);

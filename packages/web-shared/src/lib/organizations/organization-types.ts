@@ -5,6 +5,8 @@ import {
   MODE_SLUG_PATTERN,
   ORGANIZATION_NAME_MAX_LENGTH,
   ORGANIZATION_ROLES,
+  type OrganizationMembershipChild,
+  type OrganizationMembershipListEntry,
 } from '@kilocode/app-shared/organizations';
 import type { Organization, organization_invitations } from '@kilocode/db/schema';
 import type { RunningTrialStage } from '@kilocode/organization-entitlement';
@@ -155,20 +157,20 @@ export type UserOrganizationWithSeats = {
 
 export type InheritedChildOrganization = Pick<
   UserOrganizationWithSeats,
-  'organizationId' | 'organizationName' | 'role'
->;
+  'organizationName' | 'role'
+> &
+  OrganizationMembershipChild;
 
-export type UserOrganizationWithInheritedChildren = UserOrganizationWithSeats & {
-  inheritedChildren: InheritedChildOrganization[];
-};
+export type UserOrganizationWithInheritedChildren = UserOrganizationWithSeats &
+  Pick<OrganizationMembershipListEntry, 'organizationId'> & {
+    inheritedChildren: InheritedChildOrganization[];
+  };
 
 /** Lean organization row consumed by the authenticated app shell. */
-export type SidebarOrganization = Pick<
-  UserOrganizationWithSeats,
-  'organizationId' | 'organizationName' | 'role'
-> & {
-  inheritedChildren: InheritedChildOrganization[];
-};
+export type SidebarOrganization = Pick<UserOrganizationWithSeats, 'organizationName' | 'role'> &
+  Pick<OrganizationMembershipListEntry, 'organizationId'> & {
+    inheritedChildren: InheritedChildOrganization[];
+  };
 
 export const InvitedOrganizationMemberSchema = z.object({
   email: z.string(),

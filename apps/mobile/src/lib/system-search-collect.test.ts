@@ -2,6 +2,7 @@
 /* eslint-disable require-await, @typescript-eslint/require-await -- the SecureStore mock and the unused query function settle without await because they resolve immediately */
 import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
 import type * as CodeReviewModule from '@kilocode/app-shared/code-review';
+import * as OrganizationsModule from '@kilocode/app-shared/organizations';
 import { SECURITY_FINDING_QUERY_NARROWING_KEYS } from '@kilocode/app-shared/security-agent';
 import { QueryClient } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -334,6 +335,32 @@ describe('collectSystemSearchDocuments', () => {
     const { accessibleOrganizations } = await collectSystemSearchDocuments(client);
 
     expect(accessibleOrganizations).toBeNull();
+  });
+
+  it('decodes the membership list through the shared organization schema', async () => {
+    const parseSpy = vi.spyOn(OrganizationsModule.OrganizationMembershipListSchema, 'safeParse');
+    try {
+      const client = new QueryClient();
+      client.setQueryData(ORGANIZATIONS_KEY, [
+        {
+          organizationId: 'org-1',
+          organizationName: 'First',
+          inheritedChildren: null,
+        },
+        {
+          organizationId: 'org-2',
+          organizationName: 'Second',
+          inheritedChildren: [{ organizationId: 'org-2-child', organizationName: 'Child' }],
+        },
+      ]);
+
+      const { accessibleOrganizations } = await collectSystemSearchDocuments(client);
+
+      expect(parseSpy).toHaveBeenCalled();
+      expect(accessibleOrganizations).toEqual(new Set(['org-1', 'org-2', 'org-2-child']));
+    } finally {
+      parseSpy.mockRestore();
+    }
   });
 
   it('observes the recents scopes only when the stored list was read', async () => {

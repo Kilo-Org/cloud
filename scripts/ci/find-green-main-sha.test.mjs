@@ -383,29 +383,126 @@ test('require-check-name ignores a green ci.yml run when kwf/ci failed or is pen
       'the required Check Run path must not fall back to GHA workflow runs'
     );
   }
+});
 
-  const trusted = fakeGh({
+test('require-check-name walks main commits for the newest commit with both kwf/ci and ci.yml green', () => {
+  const newer = sha(3);
+  const middle = sha(2);
+  const older = sha(1);
+  const ghApi = fakeGh({
+    workflowRuns: [
+      legacyRun(newer, { conclusion: 'failure' }),
+      legacyRun(middle, { status: 'in_progress', conclusion: null }),
+      legacyRun(older),
+    ],
+    checkRunsBySha: {
+      [newer]: [checkRun()],
+      [middle]: [checkRun()],
+      [older]: [checkRun()],
+    },
+  });
+  const result = findLatestGreenMainSha(
+    {
+      repo: REPO,
+      workflow: 'ci.yml',
+      ancestor: 'HEAD',
+      checkName: 'kwf/ci',
+      requireCheckName: true,
+    },
+    { ghApi, isAncestor: () => true, listCommits: () => [newer, middle, older] }
+  );
+  assert.equal(result, older, 'only the commit green in both systems is admitted');
+  for (const commit of [newer, middle, older]) {
+    assert.ok(
+      ghApi.calls.includes(
+        `repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${commit}&event=push&per_page=100`
+      ),
+      `the trusted check for ${commit} must also prove its ci.yml push run`
+    );
+  }
+});
+
+test('require-check-name requires both kwf/ci and ci.yml success on the exact-sha path', () => {
+  const target = sha(2);
+  const options = {
+    repo: REPO,
+    workflow: 'ci.yml',
+    ancestor: 'HEAD',
+    exactSha: target,
+    checkName: 'kwf/ci',
+    requireCheckName: true,
+  };
+  const checkRunPath = `repos/${REPO}/commits/${target}/check-runs?check_name=kwf%2Fci&per_page=100`;
+  const exactLegacyPath = `repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${target}&event=push&per_page=100`;
+
+  const bothGreen = fakeGh({
+    workflowRuns: [legacyRun(target)],
+    checkRunsBySha: { [target]: [checkRun()] },
+  });
+  assert.equal(
+    findLatestGreenMainSha(options, {
+      ghApi: bothGreen,
+      isAncestor: () => true,
+      listCommits: noGit.listCommits,
+    }),
+    target,
+    'kwf/ci green and ci.yml green admits the exact commit'
+  );
+  assert.deepEqual(
+    bothGreen.calls,
+    [checkRunPath, `repos/${REPO}/check-suites/1001`, exactLegacyPath],
+    'both the trusted Check Run and the ci.yml push run are read'
+  );
+
+  for (const run of [
+    legacyRun(target, { conclusion: 'failure' }),
+    legacyRun(target, { status: 'in_progress', conclusion: null }),
+  ]) {
+    const ciNotGreen = fakeGh({
+      workflowRuns: [run],
+      checkRunsBySha: { [target]: [checkRun()] },
+    });
+    assert.equal(
+      findLatestGreenMainSha(options, {
+        ghApi: ciNotGreen,
+        isAncestor: () => true,
+        listCommits: noGit.listCommits,
+      }),
+      '',
+      `kwf/ci green with ci.yml ${run.status}/${run.conclusion} must be rejected`
+    );
+    assert.ok(
+      ciNotGreen.calls.includes(exactLegacyPath),
+      'the ci.yml push run is read and its non-green result blocks admission'
+    );
+  }
+});
+
+test('without require-check-name rollback mode accepts either legacy ci.yml or native kwf/ci success', () => {
+  const target = sha(2);
+  const legacyOnly = fakeGh({
+    workflowRuns: [legacyRun(target)],
+    checkRunsBySha: {},
+  });
+  assert.equal(
+    findLatestGreenMainSha(
+      { repo: REPO, workflow: 'ci.yml', ancestor: 'HEAD', checkName: 'kwf/ci' },
+      { ghApi: legacyOnly, isAncestor: () => true, listCommits: () => [target] }
+    ),
+    target,
+    'rollback mode keeps the legacy ci.yml run sufficient when native check is absent'
+  );
+  const nativeOnly = fakeGh({
     workflowRuns: [],
     checkRunsBySha: { [target]: [checkRun()] },
   });
   assert.equal(
     findLatestGreenMainSha(
-      {
-        repo: REPO,
-        workflow: 'ci.yml',
-        ancestor: 'HEAD',
-        checkName: 'kwf/ci',
-        requireCheckName: true,
-      },
-      { ghApi: trusted, isAncestor: () => true, listCommits: () => [target, legacy] }
+      { repo: REPO, workflow: 'ci.yml', ancestor: 'HEAD', checkName: 'kwf/ci' },
+      { ghApi: nativeOnly, isAncestor: () => true, listCommits: () => [target] }
     ),
     target,
-    'a trusted completed kwf/ci Check Run is admitted'
-  );
-  assert.equal(
-    trusted.calls.some(path => path.includes('/actions/workflows/')),
-    false,
-    'the required Check Run path needs no workflow run lookup'
+    'rollback mode keeps the trusted native check sufficient when ci.yml is absent'
   );
 });
 

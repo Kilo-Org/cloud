@@ -293,11 +293,15 @@ export function findLatestGreenMainSha(options, deps = {}) {
       throw new Error(`exactSha must be a 40-hex commit SHA (got '${exactSha}')`);
     }
     if (ancestor && !isAncestor(exactSha, ancestor)) return '';
+    if (requireCheckName) {
+      const response = ghApi(checkRunsPath(repo, exactSha, checkName));
+      if (!hasTrustedMainPushCheckRun(response, { repo, checkName, ghApi })) return '';
+      return findExactLegacyGreenMainSha({ repo, workflow, exactSha }, { ghApi });
+    }
     if (checkName) {
       const response = ghApi(checkRunsPath(repo, exactSha, checkName));
       if (hasTrustedMainPushCheckRun(response, { repo, checkName, ghApi })) return exactSha;
     }
-    if (requireCheckName) return '';
     return findExactLegacyGreenMainSha({ repo, workflow, exactSha }, { ghApi });
   }
 
@@ -306,7 +310,8 @@ export function findLatestGreenMainSha(options, deps = {}) {
     const commits = listCommits(ref, maxCommits);
     for (const sha of commits) {
       const response = ghApi(checkRunsPath(repo, sha, checkName));
-      if (hasTrustedMainPushCheckRun(response, { repo, checkName, ghApi })) return sha;
+      if (!hasTrustedMainPushCheckRun(response, { repo, checkName, ghApi })) continue;
+      if (findExactLegacyGreenMainSha({ repo, workflow, exactSha: sha }, { ghApi })) return sha;
     }
     return '';
   }

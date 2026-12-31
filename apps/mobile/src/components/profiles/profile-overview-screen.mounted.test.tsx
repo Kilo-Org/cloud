@@ -609,6 +609,53 @@ describe('profile-overview-screen.sections', () => {
         description: 'Old description',
       });
     });
+
+    it('keeps unsaved metadata edits when a refetch differs only in whitespace', async () => {
+      h.query.data = testProfile();
+      h.query.isPending = false;
+
+      const { renderer, queryClient } = await mountScreen();
+
+      changeText(renderer.root, 'Profile name', 'Renamed');
+
+      h.query.data = testProfile({
+        name: '  Backend debugging  ',
+        description: ' Old description ',
+      });
+      await act(async () => {
+        rerenderScreen(renderer, queryClient);
+        await Promise.resolve();
+      });
+
+      await pressSave(renderer.root);
+
+      await waitFor(() => h.mutations.update.mutateAsync.mock.calls.length > 0);
+      expect(h.mutations.update.mutateAsync.mock.calls[0]?.[0]).toEqual({
+        profileId: 'profile-1',
+        name: 'Renamed',
+        description: 'Old description',
+      });
+    });
+
+    it('resets the metadata form when the reused route switches to a profile with identical metadata', async () => {
+      h.query.data = testProfile();
+      h.query.isPending = false;
+
+      const { renderer, queryClient } = await mountScreen();
+
+      changeText(renderer.root, 'Profile name', 'Unsaved edit');
+
+      h.query.data = testProfile({ id: 'profile-2' });
+      await act(async () => {
+        rerenderScreen(renderer, queryClient, { profileId: 'profile-2' });
+        await Promise.resolve();
+      });
+
+      expect(findField(renderer.root, 'Profile name').props.defaultValue).toBe('Backend debugging');
+      expect(findField(renderer.root, 'Profile description').props.defaultValue).toBe(
+        'Old description'
+      );
+    });
   });
 });
 

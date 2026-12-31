@@ -261,7 +261,6 @@ type QueryState = {
   data?: unknown;
 };
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const eventsByFindingId = new Map<string, unknown[]>();
 const eventsInfiniteQueryOptionsImpl =
   (prefix: string) => (input: Record<string, unknown>, options?: Record<string, unknown>) => ({
@@ -272,12 +271,57 @@ const eventsInfiniteQueryOptionsImpl =
   });
 
 function toMicrosecondIso(value: string): string {
-  const match = /^(.*\.)(\d{3})Z$/.exec(value);
-  return match ? `${match[1]}${match[2]}000Z` : value;
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?Z$/.exec(value);
+  if (!match) {
+    return value;
+  }
+  return `${match[1]}.${(match[2] ?? '').padEnd(6, '0')}Z`;
+}
+
+function timestampMicros(value: string): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?Z$/.exec(value);
+  if (!match) {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? null : parsed * 1000;
+  }
+  const base = Date.UTC(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3]),
+    Number(match[4]),
+    Number(match[5]),
+    Number(match[6])
+  );
+  if (Number.isNaN(base)) {
+    return null;
+  }
+  return base * 1000 + Number((match[7] ?? '').padEnd(6, '0'));
 }
 
 function eventEffectiveAt(event: Record<string, unknown>): string | null {
-  return typeof event.occurredAt === 'string' ? event.occurredAt : null;
+  if (typeof event.occurredAt === 'string') {
+    return event.occurredAt;
+  }
+  return typeof event.recordedAt === 'string' ? event.recordedAt : null;
+}
+
+function compareEventOrder(left: Record<string, unknown>, right: Record<string, unknown>): number {
+  const leftAt = timestampMicros(eventEffectiveAt(left) ?? '') ?? 0;
+  const rightAt = timestampMicros(eventEffectiveAt(right) ?? '') ?? 0;
+  if (leftAt !== rightAt) {
+    return leftAt - rightAt;
+  }
+  // Mirror the server keyset: every timestamp tie falls through to id order,
+  // including non-UUID fixture ids, using the same comparison as the cursor.
+  const leftId = String(left.id);
+  const rightId = String(right.id);
+  if (leftId < rightId) {
+    return -1;
+  }
+  if (leftId > rightId) {
+    return 1;
+  }
+  return 0;
 }
 
 function findEventsPage(input: Record<string, unknown>): EventsPage {
@@ -303,32 +347,21 @@ function findEventsPage(input: Record<string, unknown>): EventsPage {
       if (
         dataThrough !== undefined &&
         typeof event.recordedAt === 'string' &&
-        Date.parse(event.recordedAt) > Date.parse(dataThrough)
+        (timestampMicros(event.recordedAt) ?? 0) > (timestampMicros(dataThrough) ?? 0)
       ) {
         return false;
       }
       return true;
     })
-    .sort((left, right) => {
-      const leftAt = eventEffectiveAt(left) ?? '';
-      const rightAt = eventEffectiveAt(right) ?? '';
-      const atDiff = Date.parse(leftAt) - Date.parse(rightAt);
-      if (atDiff !== 0) {
-        return atDiff;
-      }
-      // The server tie-breaks by UUID; keep fixture order for non-UUID test ids.
-      return UUID_PATTERN.test(String(left.id)) && UUID_PATTERN.test(String(right.id))
-        ? String(left.id).localeCompare(String(right.id))
-        : 0;
-    });
+    .sort(compareEventOrder);
   const cursor = input.cursor as { effectiveAt: string; id: string } | undefined;
   const afterCursor =
     cursor === undefined
       ? filtered
       : filtered.filter(event => {
           const effectiveAt = eventEffectiveAt(event) ?? '';
-          const at = Date.parse(effectiveAt);
-          const cursorAt = Date.parse(cursor.effectiveAt);
+          const at = timestampMicros(effectiveAt) ?? 0;
+          const cursorAt = timestampMicros(cursor.effectiveAt) ?? 0;
           return at > cursorAt || (at === cursorAt && String(event.id) > cursor.id);
         });
   const limit = typeof input.limit === 'number' && input.limit > 0 ? input.limit : 20;
@@ -392,6 +425,7 @@ type EventsQueryOverride = {
   isError?: boolean;
   isFetchNextPageError?: boolean;
   isFetchingNextPage?: boolean;
+  isRefetching?: boolean;
   pages?: EventsPage[];
   hasNextPage?: boolean;
   refetch?: () => void;
@@ -428,6 +462,7 @@ hoisted.useInfiniteQuery.mockImplementation((options: AnyQueryOptions) => {
       data: undefined,
       hasNextPage: false,
       isFetchingNextPage: false,
+      isRefetching: false,
       fetchNextPage: vi.fn(),
       refetch: vi.fn(),
     };
@@ -443,6 +478,7 @@ hoisted.useInfiniteQuery.mockImplementation((options: AnyQueryOptions) => {
       data: { pages: override.pages ?? [] },
       hasNextPage: override.hasNextPage ?? false,
       isFetchingNextPage: override.isFetchingNextPage ?? false,
+      isRefetching: override.isRefetching ?? false,
       fetchNextPage: override.fetchNextPage ?? vi.fn(),
       refetch: override.refetch ?? vi.fn(),
     };
@@ -475,6 +511,7 @@ hoisted.useInfiniteQuery.mockImplementation((options: AnyQueryOptions) => {
     data: { pages },
     hasNextPage,
     isFetchingNextPage: false,
+    isRefetching: false,
     fetchNextPage,
     refetch: vi.fn(),
   };

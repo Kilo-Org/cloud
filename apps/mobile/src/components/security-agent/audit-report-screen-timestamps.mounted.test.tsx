@@ -152,11 +152,12 @@ describe('AuditReportScreen timestamps and actor labels', () => {
     ]);
 
     const prefix = '2026-01-01T00:00:00.000Z UTC · ';
+    // Every event shares one timestamp, so the server keyset orders them by id.
     expect(renderedText(root).filter(line => line.startsWith(prefix))).toEqual([
-      `${prefix}${i18n.t('securityAgent.auditReport.actorSystem')}`,
       `${prefix}${i18n.t('securityAgent.auditReport.actorMaskedKiloAdmin')}`,
       `${prefix}${i18n.t('securityAgent.auditReport.actorMaskedUser')}`,
       `${prefix}Ada Lovelace`,
+      `${prefix}${i18n.t('securityAgent.auditReport.actorSystem')}`,
     ]);
   });
 });

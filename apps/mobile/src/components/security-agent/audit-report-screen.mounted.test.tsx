@@ -266,7 +266,12 @@ describe('audit-report-screen.report', () => {
           dataThrough: report.dataThrough,
           limit: 20,
         },
-        expect.objectContaining({ gcTime: 0, getNextPageParam: expect.any(Function) })
+        expect.objectContaining({
+          gcTime: 0,
+          getNextPageParam: expect.any(Function),
+          networkMode: 'always',
+          refetchOnReconnect: true,
+        })
       );
       const [firstCall] = eventsQueryCalls();
       expect(firstCall?.input).toMatchObject({
@@ -315,6 +320,9 @@ describe('audit-report-screen.report', () => {
           limit: 20,
         },
         expect.objectContaining({ gcTime: 0, getNextPageParam: expect.any(Function) })
+      );
+      expect(orgEventsQueryOptions.mock.calls[0]?.[1]).toEqual(
+        expect.objectContaining({ networkMode: 'always', refetchOnReconnect: true })
       );
     });
 
@@ -397,6 +405,121 @@ describe('audit-report-screen.report', () => {
         (error?.props.onRetry as (() => void) | undefined)?.();
       });
       expect(fetchNextPage).toHaveBeenCalledTimes(1);
+    });
+
+    it('retries a failed background refetch without loading the next page', () => {
+      const finding = makeAuditFinding({ findingId: '00000000-0000-4000-8000-000000000001' });
+      setQueryState({ data: { status: 'ok', report: makeReport({ findings: [finding] }) } });
+      const refetch = vi.fn<() => void>();
+      const fetchNextPage = vi.fn<() => void>();
+      setEventsQueryState({
+        pages: [
+          {
+            status: 'ok',
+            events: [
+              makeAuditEvent({
+                action: 'custom.event',
+                id: 'loaded-event',
+                label: 'Loaded event',
+              }),
+            ],
+            nextCursor: {
+              effectiveAt: '2026-01-01T00:00:00.000000Z',
+              id: '00000000-0000-4000-8000-000000000002',
+            },
+          },
+        ],
+        hasNextPage: true,
+        isError: true,
+        isFetchNextPageError: false,
+        fetchNextPage,
+        refetch,
+      });
+      const root = renderScreen('personal');
+      expandFirstFinding(root);
+
+      const error = findByType(root.root, 'QueryError')[0];
+      expect(error?.props.message).toBe('Could not load the audit report');
+      act(() => {
+        (error?.props.onRetry as (() => void) | undefined)?.();
+      });
+      expect(refetch).toHaveBeenCalledTimes(1);
+      expect(fetchNextPage).not.toHaveBeenCalled();
+    });
+
+    it('shows only the loading skeleton while retrying a failed later page', () => {
+      const finding = makeAuditFinding({ findingId: '00000000-0000-4000-8000-000000000001' });
+      setQueryState({ data: { status: 'ok', report: makeReport({ findings: [finding] }) } });
+      setEventsQueryState({
+        pages: [
+          {
+            status: 'ok',
+            events: [
+              makeAuditEvent({
+                action: 'custom.event',
+                id: 'loaded-event',
+                label: 'Loaded event',
+              }),
+            ],
+            nextCursor: {
+              effectiveAt: '2026-01-01T00:00:00.000000Z',
+              id: '00000000-0000-4000-8000-000000000002',
+            },
+          },
+          { status: 'query_failed' },
+        ],
+        hasNextPage: true,
+        isFetchingNextPage: true,
+        fetchNextPage: vi.fn<() => void>(),
+      });
+      const root = renderScreen('personal');
+      expandFirstFinding(root);
+
+      expect(findByType(root.root, 'QueryError')).toHaveLength(0);
+      expect(findByType(root.root, 'Skeleton').length).toBeGreaterThan(0);
+      const loadMore = findByType(root.root, 'Button').find(
+        button => button.props.accessibilityLabel === 'Load more'
+      );
+      expect(loadMore).toBeUndefined();
+    });
+
+    it('surfaces a paused later-page fetch as offline and hides Load more', () => {
+      const finding = makeAuditFinding({ findingId: '00000000-0000-4000-8000-000000000001' });
+      setQueryState({ data: { status: 'ok', report: makeReport({ findings: [finding] }) } });
+      setEventsQueryState({
+        pages: [
+          {
+            status: 'ok',
+            events: [
+              makeAuditEvent({
+                action: 'custom.event',
+                id: 'loaded-event',
+                label: 'Loaded event',
+              }),
+            ],
+            nextCursor: {
+              effectiveAt: '2026-01-01T00:00:00.000000Z',
+              id: '00000000-0000-4000-8000-000000000002',
+            },
+          },
+        ],
+        hasNextPage: true,
+        isPending: false,
+        isPaused: true,
+        isFetchingNextPage: false,
+      });
+      const root = renderScreen('personal');
+      expandFirstFinding(root);
+
+      expect(findByType(root.root, 'Text').map(node => node.props.children)).toContain(
+        'Loaded event'
+      );
+      const error = findByType(root.root, 'QueryError')[0];
+      expect(error?.props.variant).toBe('offline');
+      const loadMore = findByType(root.root, 'Button').find(
+        button => button.props.accessibilityLabel === 'Load more'
+      );
+      expect(loadMore).toBeUndefined();
     });
 
     it('renders an offline retry instead of endless skeletons for a paused event read', () => {

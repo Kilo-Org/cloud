@@ -29,10 +29,30 @@ export const SECURITY_AGENT_AUDIT_REPORT_QUERY_TIMEOUT_MS = 8_000;
 export const SECURITY_AGENT_AUDIT_REPORT_BACKSTOP_GRACE_MS = 500;
 
 const DateOnlySchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
-const IsoTimestampSchema = z
-  .string()
-  .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/)
-  .refine(value => !Number.isNaN(Date.parse(value)), 'Invalid ISO timestamp');
+const IsoTimestampPattern = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?Z$/;
+
+// Date.parse rolls impossible calendar days over instead of rejecting them, so
+// PostgreSQL would be the first place some invalid timestamps fail, after the
+// request has already entered the report query. Validate the components UTC
+// accepts before any timestamp reaches a ::timestamptz cast.
+function isValidIsoTimestamp(value: string): boolean {
+  const match = IsoTimestampPattern.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (year < 1 || month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59) {
+    return false;
+  }
+  const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysInMonth = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  return daysInMonth !== undefined && day <= daysInMonth;
+}
+
+const IsoTimestampSchema = z.string().refine(isValidIsoTimestamp, 'Invalid ISO timestamp');
 type SecurityAgentAuditReportFailureStage = 'data_through' | 'budget' | 'scan' | 'request';
 
 export class SecurityAgentAuditReportQueryError extends Error {
@@ -606,6 +626,7 @@ type AuditReportSummaryFindingRow = {
 type AuditReportSummaryCutoffRow = {
   finding_id: string;
   deleted: boolean;
+  has_cutoff_snapshot: boolean;
   status: string | null;
   canonical_finding_id: string | null;
   sla_due_at: string | null;
@@ -856,22 +877,34 @@ async function queryAuditReportSummaryFindingRows(
         SELECT DISTINCT ON (finding_id)
           finding_id,
           finding_snapshot ->> 'source' AS source,
+          jsonb_exists(finding_snapshot, 'source') AS has_source,
           finding_snapshot ->> 'source_id' AS source_id,
+          jsonb_exists(finding_snapshot, 'source_id') AS has_source_id,
           finding_snapshot ->> 'repo_full_name' AS repo_full_name,
+          jsonb_exists(finding_snapshot, 'repo_full_name') AS has_repo_full_name,
           finding_snapshot ->> 'title' AS title,
+          jsonb_exists(finding_snapshot, 'title') AS has_title,
           finding_snapshot ->> 'severity' AS severity,
+          jsonb_exists(finding_snapshot, 'severity') AS has_severity,
           finding_snapshot ->> 'status' AS status,
           finding_snapshot ->> 'package_name' AS package_name,
+          jsonb_exists(finding_snapshot, 'package_name') AS has_package_name,
           finding_snapshot ->> 'package_ecosystem' AS package_ecosystem,
+          jsonb_exists(finding_snapshot, 'package_ecosystem') AS has_package_ecosystem,
           finding_snapshot ->> 'manifest_path' AS manifest_path,
+          jsonb_exists(finding_snapshot, 'manifest_path') AS has_manifest_path,
           finding_snapshot ->> 'patched_version' AS patched_version,
+          jsonb_exists(finding_snapshot, 'patched_version') AS has_patched_version,
           finding_snapshot ->> 'ghsa_id' AS ghsa_id,
+          jsonb_exists(finding_snapshot, 'ghsa_id') AS has_ghsa_id,
           finding_snapshot ->> 'cve_id' AS cve_id,
+          jsonb_exists(finding_snapshot, 'cve_id') AS has_cve_id,
           jsonb_exists(finding_snapshot, 'cwe_ids') AS has_cwe_ids,
           finding_snapshot -> 'cwe_ids' AS cwe_ids,
           jsonb_exists(finding_snapshot, 'cvss_score') AS has_cvss_score,
           finding_snapshot -> 'cvss_score' AS cvss_score,
           finding_snapshot ->> 'dependabot_html_url' AS dependabot_html_url,
+          jsonb_exists(finding_snapshot, 'dependabot_html_url') AS has_dependabot_html_url,
           finding_snapshot ->> 'first_detected_at' AS first_detected_at,
           jsonb_exists(finding_snapshot, 'first_detected_at') AS has_first_detected_at,
           finding_snapshot ->> 'canonical_finding_id' AS canonical_finding_id,
@@ -905,21 +938,54 @@ async function queryAuditReportSummaryFindingRows(
         aggregated.in_period_deleted,
         aggregated.has_legacy_supplemental,
         coalesce(action_totals.by_action, '{}'::jsonb) AS by_action,
-        coalesce(latest_snapshots.source, current_findings.source) AS source,
-        coalesce(latest_snapshots.source_id, current_findings.source_id) AS source_id,
-        coalesce(latest_snapshots.repo_full_name, current_findings.repo_full_name) AS repo_full_name,
-        coalesce(latest_snapshots.title, current_findings.title) AS title,
-        coalesce(latest_snapshots.severity, current_findings.severity) AS severity,
-        coalesce(latest_snapshots.status, current_findings.status) AS status,
-        coalesce(latest_snapshots.package_name, current_findings.package_name) AS package_name,
-        coalesce(
-          latest_snapshots.package_ecosystem,
-          current_findings.package_ecosystem
-        ) AS package_ecosystem,
-        coalesce(latest_snapshots.manifest_path, current_findings.manifest_path) AS manifest_path,
-        coalesce(latest_snapshots.patched_version, current_findings.patched_version) AS patched_version,
-        coalesce(latest_snapshots.ghsa_id, current_findings.ghsa_id) AS ghsa_id,
-        coalesce(latest_snapshots.cve_id, current_findings.cve_id) AS cve_id,
+        CASE
+          WHEN latest_snapshots.has_source THEN latest_snapshots.source
+          ELSE current_findings.source
+        END AS source,
+        CASE
+          WHEN latest_snapshots.has_source_id THEN latest_snapshots.source_id
+          ELSE current_findings.source_id
+        END AS source_id,
+        CASE
+          WHEN latest_snapshots.has_repo_full_name THEN latest_snapshots.repo_full_name
+          ELSE current_findings.repo_full_name
+        END AS repo_full_name,
+        CASE
+          WHEN latest_snapshots.has_title THEN latest_snapshots.title
+          ELSE current_findings.title
+        END AS title,
+        CASE
+          WHEN latest_snapshots.has_severity THEN latest_snapshots.severity
+          ELSE current_findings.severity
+        END AS severity,
+        CASE
+          WHEN latest_snapshots.finding_id IS NOT NULL THEN latest_snapshots.status
+          ELSE current_findings.status
+        END AS status,
+        CASE
+          WHEN latest_snapshots.has_package_name THEN latest_snapshots.package_name
+          ELSE current_findings.package_name
+        END AS package_name,
+        CASE
+          WHEN latest_snapshots.has_package_ecosystem THEN latest_snapshots.package_ecosystem
+          ELSE current_findings.package_ecosystem
+        END AS package_ecosystem,
+        CASE
+          WHEN latest_snapshots.has_manifest_path THEN latest_snapshots.manifest_path
+          ELSE current_findings.manifest_path
+        END AS manifest_path,
+        CASE
+          WHEN latest_snapshots.has_patched_version THEN latest_snapshots.patched_version
+          ELSE current_findings.patched_version
+        END AS patched_version,
+        CASE
+          WHEN latest_snapshots.has_ghsa_id THEN latest_snapshots.ghsa_id
+          ELSE current_findings.ghsa_id
+        END AS ghsa_id,
+        CASE
+          WHEN latest_snapshots.has_cve_id THEN latest_snapshots.cve_id
+          ELSE current_findings.cve_id
+        END AS cve_id,
         CASE
           WHEN latest_snapshots.has_cwe_ids
             THEN latest_snapshots.cwe_ids
@@ -930,10 +996,10 @@ async function queryAuditReportSummaryFindingRows(
             THEN latest_snapshots.cvss_score
           ELSE to_jsonb(current_findings.cvss_score::text)
         END AS cvss_score,
-        coalesce(
-          latest_snapshots.dependabot_html_url,
-          current_findings.dependabot_html_url
-        ) AS dependabot_html_url,
+        CASE
+          WHEN latest_snapshots.has_dependabot_html_url THEN latest_snapshots.dependabot_html_url
+          ELSE current_findings.dependabot_html_url
+        END AS dependabot_html_url,
         coalesce(
           NULLIF(
             CASE
@@ -1050,6 +1116,7 @@ async function queryAuditReportSummaryCutoffRows(
       SELECT
         cutoff_flags.finding_id,
         cutoff_flags.deleted,
+        cutoff_latest.finding_snapshot IS NOT NULL AS has_cutoff_snapshot,
         cutoff_latest.finding_snapshot ->> 'status' AS status,
         cutoff_latest.finding_snapshot ->> 'canonical_finding_id' AS canonical_finding_id,
         cutoff_latest.finding_snapshot ->> 'sla_due_at' AS sla_due_at,
@@ -1079,6 +1146,7 @@ export function buildSecurityAgentAuditReportSummaryFromFindingRows(params: {
     params.cutoffStates?.map(state => ({
       finding_id: state.findingId,
       deleted: state.deleted,
+      has_cutoff_snapshot: state.snapshot !== null,
       status: stringFromSnapshot(state.snapshot, 'status'),
       canonical_finding_id: stringFromSnapshot(state.snapshot, 'canonical_finding_id'),
       sla_due_at: stringFromSnapshot(state.snapshot, 'sla_due_at'),
@@ -1094,11 +1162,18 @@ export function buildSecurityAgentAuditReportSummaryFromFindingRows(params: {
 
   const descriptors = findingRows.map(row => {
     const cutoff = cutoffByFindingId.get(row.finding_id);
-    const status = cutoff?.status ?? row.status;
-    const canonicalFindingId = cutoff?.canonical_finding_id ?? row.canonical_finding_id;
+    // The full report treats an existing cutoff snapshot as one authoritative
+    // state snapshot: fields it omits or records as null are absent state, not
+    // an invitation to revive the latest in-period value. Only a missing cutoff
+    // snapshot falls back to the summary row.
+    const cutoffSnapshot = cutoff?.has_cutoff_snapshot ? cutoff : undefined;
+    const status = cutoffSnapshot ? cutoffSnapshot.status : row.status;
+    const canonicalFindingId = cutoffSnapshot
+      ? cutoffSnapshot.canonical_finding_id
+      : row.canonical_finding_id;
     const deleted = cutoff ? cutoff.deleted : row.in_period_deleted;
-    const slaDueAt = cutoff?.sla_due_at ?? row.sla_due_at;
-    const fixedAt = cutoff?.fixed_at ?? row.fixed_at;
+    const slaDueAt = cutoffSnapshot ? cutoffSnapshot.sla_due_at : row.sla_due_at;
+    const fixedAt = cutoffSnapshot ? cutoffSnapshot.fixed_at : row.fixed_at;
     const stateSnapshot: Record<string, unknown> | null =
       status === null && canonicalFindingId === null && slaDueAt === null && fixedAt === null
         ? null

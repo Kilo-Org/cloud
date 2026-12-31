@@ -29,6 +29,7 @@ import { TabScreenScrollView, useTabBarBottomPadding } from '@/components/tab-sc
 import { i18n } from '@/i18n';
 import { formatCalendarDate, formatDate } from '@/lib/format';
 import { SCREEN_BODY_CLASS, SCREEN_GUTTER_DP } from '@/lib/layout';
+import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { useSideInsetMarginStyle } from '@/lib/screen-insets';
 import { useTRPC } from '@/lib/trpc';
 import { cn, parseTimestamp } from '@/lib/utils';
@@ -252,6 +253,9 @@ const FindingEventsCard = memo(function FindingEventsCard({
     ...trpc.securityAgent.getAuditReportFindingEvents.infiniteQueryOptions(input, {
       gcTime: 0,
       getNextPageParam: nextFindingEventsCursor,
+      // A paused read cannot be retried: an uncached refetch joins the running
+      // paused promise. Let the read settle so Retry sends a real request.
+      ...SETTLE_WHILE_OFFLINE,
     }),
     enabled: personalScope,
   });
@@ -261,6 +265,7 @@ const FindingEventsCard = memo(function FindingEventsCard({
       {
         gcTime: 0,
         getNextPageParam: nextFindingEventsCursor,
+        ...SETTLE_WHILE_OFFLINE,
       }
     ),
     enabled: !personalScope,
@@ -269,25 +274,32 @@ const FindingEventsCard = memo(function FindingEventsCard({
   const pages = (query.data?.pages ?? []) as FindingEventsResponse[];
   const lastPage = pages.at(-1);
   const events = pages.flatMap(page => (page.status === 'ok' ? page.events : []));
-  const offlinePaused = query.isPending && query.isPaused;
+  // A paused later-page fetch leaves the query in success state, so check
+  // `isPaused` directly instead of only while the initial read is pending.
+  const offlinePaused = query.isPaused;
   const initialLoading = query.isPending && !offlinePaused;
   const initialQueryFailed = pages.length <= 1 && lastPage?.status === 'query_failed';
   const initialError =
     (query.isError && !query.isFetchNextPageError && pages.length === 0) || initialQueryFailed;
-  const laterPageError =
-    !initialError && (query.isError || (pages.length > 1 && lastPage?.status === 'query_failed'));
+  const lastPageQueryFailed = pages.length > 1 && lastPage?.status === 'query_failed';
+  const laterPageError = !initialError && (query.isError || lastPageQueryFailed);
+  // A failed background refetch still has every page loaded; retrying it must
+  // refetch that read rather than appending the next page from the old cursor.
+  const retryingFetchNextPage = query.isFetchNextPageError || lastPageQueryFailed;
+  const retryingLaterPage = retryingFetchNextPage ? query.isFetchingNextPage : query.isRefetching;
+  const showLaterPageError = laterPageError && !retryingLaterPage;
   const loadMore = useCallback(() => {
     if (query.hasNextPage) {
       void query.fetchNextPage();
     }
   }, [query]);
   const retryLaterPage = useCallback(() => {
-    if (query.hasNextPage) {
+    if (query.isFetchNextPageError || lastPageQueryFailed) {
       void query.fetchNextPage();
     } else {
       void query.refetch();
     }
-  }, [query]);
+  }, [query, lastPageQueryFailed]);
 
   return (
     <Card>
@@ -323,7 +335,7 @@ const FindingEventsCard = memo(function FindingEventsCard({
         {query.isFetchingNextPage && !offlinePaused ? (
           <Skeleton className="h-4 w-1/2 rounded" />
         ) : null}
-        {laterPageError ? (
+        {showLaterPageError ? (
           <QueryError
             message={
               lastPage?.status === 'query_failed'
@@ -333,7 +345,7 @@ const FindingEventsCard = memo(function FindingEventsCard({
             onRetry={retryLaterPage}
           />
         ) : null}
-        {!initialError && !laterPageError && query.hasNextPage ? (
+        {!initialError && !laterPageError && !offlinePaused && query.hasNextPage ? (
           <Button
             variant="secondary"
             accessibilityLabel={t('common.loadMore')}

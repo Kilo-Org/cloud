@@ -228,6 +228,32 @@ describe('security notification policy', () => {
     });
   });
 
+  it('prioritizes disabled config over malformed policy JSON', () => {
+    const malformed = { new_finding_notifications_enabled: 'invalid' };
+    expect(
+      parseSecurityNotificationConfigState({ configIsEnabled: false, configConfig: malformed })
+    ).toEqual({ state: 'disabled' });
+    expect(
+      parseSecurityNotificationConfigState({ configIsEnabled: null, configConfig: malformed })
+    ).toEqual({ state: 'disabled' });
+
+    expect(
+      classifySecurityNotificationEligibility({
+        configState: parseSecurityNotificationConfigState({
+          configIsEnabled: false,
+          configConfig: malformed,
+        }),
+        recipientAuthorized: false,
+        kind: 'new_finding',
+        findingStatus: 'open',
+        severity: 'high',
+        slaDueAt: null,
+        ignoredReason: null,
+        now: '2026-06-10T12:00:00.000Z',
+      })
+    ).toEqual({ outcome: 'cancelled', reason: 'security_agent_disabled' });
+  });
+
   it('classifies config, recipient, and finding eligibility in canonical order', () => {
     const base = {
       recipientAuthorized: true,

@@ -43,6 +43,7 @@ jest.mock('@tanstack/react-query', () => ({
   }),
 }));
 jest.mock('@kilocode/db/user-soft-delete-reasons', () => ({
+  ...(jest.requireActual('@kilocode/db/user-soft-delete-reasons') as object),
   isGoneOrDeletingBlockedReason: () => false,
   isRetiredInternalBotBlockedReason: () => false,
 }));
@@ -269,6 +270,21 @@ describe('UserAdminNotes', () => {
     expect(dom.container.querySelector('[data-dialog="open"]')).toBeNull();
     expect(dom.container.textContent).not.toContain('user one note');
     expect(dom.container.textContent).toContain('user two note');
+  });
+
+  it('locks the block control for deleted service accounts', async () => {
+    await render({
+      ...userProps('user-1', [note('note-a', 'existing note', '2026-01-01T00:00:00.000Z')]),
+      blocked_reason: 'service-account-deleted',
+    } as UserDetailProps);
+
+    expect(dom.container.textContent).toContain('Add a new note');
+    expect(dom.container.textContent).not.toContain('Add a new note or unblock user');
+    expect(
+      Array.from(dom.container.querySelectorAll('button')).some(button =>
+        button.textContent?.includes('Unblock User')
+      )
+    ).toBe(false);
   });
 
   it('clears the draft and refreshes after adding, and refreshes after deleting', async () => {

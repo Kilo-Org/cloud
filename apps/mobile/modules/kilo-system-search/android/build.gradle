@@ -1,3 +1,5 @@
+import groovy.json.JsonSlurper
+
 plugins {
   id 'com.android.library'
   id 'expo-module-gradle-plugin'
@@ -6,8 +8,50 @@ plugins {
 group = 'expo.modules.kilosystemsearch'
 version = '1.0.0'
 
+def contractFile = file('../system-search-contract.json')
+def generatedContractDir = layout.buildDirectory.dir('generated/source/systemSearchContract/kotlin')
+
+def generateSystemSearchContract = tasks.register('generateSystemSearchContract') {
+  inputs.file(contractFile)
+  outputs.dir(generatedContractDir)
+
+  doLast {
+    def contract = new JsonSlurper().parse(contractFile)
+    def quote = { value -> '"' + value.toString().replace('\\', '\\\\').replace('"', '\\"') + '"' }
+    def moved = contract.movedHrefPrefixes
+      .collect { pair -> "${quote(pair[0])} to ${quote(pair[1])}" }
+      .join(',\n  ')
+    def source = """package expo.modules.kilosystemsearch
+
+// Generated from modules/kilo-system-search/system-search-contract.json. Do not edit.
+
+const val APP_SCHEME_PREFIX = ${quote(contract.appScheme)}
+const val APP_GROUP_PREFIX = ${quote(contract.appGroupPrefix)}
+const val SESSION_HREF_PREFIX = ${quote(contract.hrefPrefixes.session)}
+const val PULL_REQUEST_HREF_PREFIX = ${quote(contract.hrefPrefixes.pullRequest)}
+const val FINDING_HREF_PREFIX = ${quote(contract.hrefPrefixes.finding)}
+val MOVED_HREF_PREFIXES: List<Pair<String, String>> = listOf(
+  $moved,
+)
+"""
+    def output = generatedContractDir.get().file('expo/modules/kilosystemsearch/SystemSearchRouteContract.kt').asFile
+    output.parentFile.mkdirs()
+    output.text = source
+  }
+}
+
 android {
   namespace 'expo.modules.kilosystemsearch'
+
+  sourceSets {
+    main {
+      java.srcDir(generatedContractDir.get().asFile)
+    }
+  }
+}
+
+tasks.named('preBuild') {
+  dependsOn generateSystemSearchContract
 }
 
 dependencies {

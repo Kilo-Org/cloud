@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import SYSTEM_SEARCH_CONTRACT from '../../modules/kilo-system-search/system-search-contract.json';
 import {
   APP_SCHEME,
   canonicalSystemSearchId,
@@ -61,5 +62,15 @@ describe('isSystemSearchFamilyLink', () => {
 
   it('names the scheme the indexed links carry', () => {
     expect(APP_SCHEME).toBe('kiloapp://');
+  });
+
+  it('derives its route constants from the shared contract', () => {
+    expect(APP_SCHEME).toBe(SYSTEM_SEARCH_CONTRACT.appScheme);
+    expect(SESSION_HREF_PREFIX).toBe(SYSTEM_SEARCH_CONTRACT.hrefPrefixes.session);
+    expect(PULL_REQUEST_HREF_PREFIX).toBe(SYSTEM_SEARCH_CONTRACT.hrefPrefixes.pullRequest);
+    expect(FINDING_HREF_PREFIX).toBe(SYSTEM_SEARCH_CONTRACT.hrefPrefixes.finding);
+    for (const [legacy, canonical] of SYSTEM_SEARCH_CONTRACT.movedHrefPrefixes) {
+      expect(canonicalSystemSearchId(`${legacy}example`)).toBe(`${canonical}example`);
+    }
   });
 });

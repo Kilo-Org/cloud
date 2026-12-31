@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
+import SYSTEM_SEARCH_CONTRACT from './system-search-contract.json';
+
 /**
  * `platformSchemaRequest` is native Kotlin, so this suite reads the source: the
  * indexed documents are private app data, and the schema must stay readable
@@ -13,6 +15,10 @@ import { describe, expect, it } from 'vitest';
 const MODULE_PATH =
   './android/src/main/java/expo/modules/kilosystemsearch/KiloSystemSearchModule.kt';
 const MODULE_SOURCE = readFileSync(fileURLToPath(new URL(MODULE_PATH, import.meta.url)), 'utf8');
+const BUILD_GRADLE_SOURCE = readFileSync(
+  fileURLToPath(new URL('android/build.gradle', import.meta.url)),
+  'utf8'
+);
 
 /** The body of `platformSchemaRequest`, up to the next top-level declaration. */
 function platformSchemaRequestBody(): string {
@@ -312,24 +318,31 @@ describe('indexed fingerprint ledger', () => {
   });
 
   it('keeps candidate ids bounded and preserves route resolution precedence', () => {
-    expect(MODULE_SOURCE).toContain('private const val APP_SCHEME_PREFIX = "kiloapp://"');
-    expect(MODULE_SOURCE).toContain('private const val APP_GROUP_PREFIX = "/(app)/"');
+    expect(MODULE_SOURCE).not.toContain('private const val APP_SCHEME_PREFIX');
+    expect(MODULE_SOURCE).not.toContain('private const val APP_GROUP_PREFIX');
+    expect(MODULE_SOURCE).not.toContain('private val MOVED_HREF_PREFIXES');
+    expect(MODULE_SOURCE).not.toContain('"/(app)/(tabs)/(3_profile)/security-agent/"');
+    expect(BUILD_GRADLE_SOURCE).toContain('../system-search-contract.json');
+    expect(BUILD_GRADLE_SOURCE).toContain('generateSystemSearchContract');
+    expect(BUILD_GRADLE_SOURCE).toContain('SystemSearchRouteContract.kt');
     const body = memberFunctionBody('candidateDocumentIds');
     expect(body).toContain('linkedSetOf(identifier)');
     expect(body).toContain("identifier.indexOf('#')");
     expect(body).toContain('identifier.substring(qualifiedSeparator + 1)');
     expect(body).toContain('identifier.startsWith(APP_SCHEME_PREFIX)');
     expect(body).toContain('candidates += "$APP_GROUP_PREFIX$path"');
-    expect(MODULE_SOURCE).toContain('/(app)/(tabs)/(3_profile)/security-agent/');
     expect(body).toContain('MOVED_HREF_PREFIXES');
 
     // Deterministic model of the same constant-size candidate derivation and
-    // existing match/return precedence.
-    const appScheme = 'kiloapp://';
-    const appGroup = '/(app)/';
-    const movedPrefixes = [
-      ['/(app)/(tabs)/(3_profile)/security-agent/', '/(app)/security-agent/'],
-    ] as const;
+    // existing match/return precedence, using the shared contract.
+    const appScheme = SYSTEM_SEARCH_CONTRACT.appScheme;
+    const appGroup = SYSTEM_SEARCH_CONTRACT.appGroupPrefix;
+    const movedPrefixes = SYSTEM_SEARCH_CONTRACT.movedHrefPrefixes.map(([from, to]) => {
+      if (from === undefined || to === undefined) {
+        throw new Error('Expected a moved prefix in the system-search contract');
+      }
+      return [from, to] as const;
+    });
     const candidateDocumentIds = (identifier: string): string[] => {
       const candidates = new Set([identifier]);
       const separator = identifier.indexOf('#');
@@ -411,15 +424,20 @@ describe('indexed fingerprint ledger', () => {
     // Entries indexed before the security-agent route moved keep a legacy id
     // while their route carries the canonical link; taps on all canonical id
     // forms must still resolve to that screen until the next sync replaces it.
+    const firstMovedPrefix = movedPrefixes[0];
+    if (!firstMovedPrefix) {
+      throw new Error('Expected a moved prefix in the system-search contract');
+    }
+    const [legacyFindingPrefix, canonicalFindingPrefix] = firstMovedPrefix;
     const legacyFinding: Doc = {
-      id: '/(app)/(tabs)/(3_profile)/security-agent/org/findings/f-1',
+      id: `${legacyFindingPrefix}org/findings/f-1`,
       route: 'kiloapp://security-agent/org/findings/f-1',
     };
     expect(resolve(legacyFinding.route, [legacyFinding])).toBe(legacyFinding.route);
-    expect(resolve('/(app)/security-agent/org/findings/f-1', [legacyFinding])).toBe(
+    expect(resolve(`${canonicalFindingPrefix}org/findings/f-1`, [legacyFinding])).toBe(
       legacyFinding.route
     );
-    expect(resolve(qualifiedId('/(app)/security-agent/org/findings/f-1'), [legacyFinding])).toBe(
+    expect(resolve(qualifiedId(`${canonicalFindingPrefix}org/findings/f-1`), [legacyFinding])).toBe(
       legacyFinding.route
     );
     expect(resolve(legacyFinding.id, [legacyFinding])).toBe(legacyFinding.route);

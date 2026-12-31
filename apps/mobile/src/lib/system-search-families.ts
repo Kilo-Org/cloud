@@ -6,13 +6,17 @@
  * `isSystemSearchFamilyLink` at module scope, where importing a document
  * builder would pull React Native into the pending slot's unit-test graph.
  * `system-search-entries.ts` owns the id patterns and the builders and imports
- * the prefixes from here, so the two views of "an indexed route" cannot drift.
+ * the prefixes from here. The route scheme, group prefix, family prefixes, and
+ * moved-route mappings come from `system-search-contract.json`, the shared
+ * source of truth the Android build also generates its Kotlin constants from.
  */
 
+import SYSTEM_SEARCH_CONTRACT from '../../modules/kilo-system-search/system-search-contract.json';
+
 /** The in-app route prefix of each indexed family, in read-back order. */
-export const SESSION_HREF_PREFIX = '/(app)/agent-chat/';
-export const PULL_REQUEST_HREF_PREFIX = '/(app)/pr-review/';
-export const FINDING_HREF_PREFIX = '/(app)/security-agent/';
+export const SESSION_HREF_PREFIX = SYSTEM_SEARCH_CONTRACT.hrefPrefixes.session;
+export const PULL_REQUEST_HREF_PREFIX = SYSTEM_SEARCH_CONTRACT.hrefPrefixes.pullRequest;
+export const FINDING_HREF_PREFIX = SYSTEM_SEARCH_CONTRACT.hrefPrefixes.finding;
 
 /**
  * Prefixes of ids the app indexed before a family's route moved. The OS keeps
@@ -20,9 +24,13 @@ export const FINDING_HREF_PREFIX = '/(app)/security-agent/';
  * is handed back as the id it was indexed with, so an older id must still name
  * the screen it points at now.
  */
-const MOVED_HREF_PREFIXES: readonly (readonly [string, string])[] = [
-  ['/(app)/(tabs)/(3_profile)/security-agent/', FINDING_HREF_PREFIX],
-];
+const MOVED_HREF_PREFIXES: readonly (readonly [string, string])[] =
+  SYSTEM_SEARCH_CONTRACT.movedHrefPrefixes.map(([from, to]) => {
+    if (from === undefined || to === undefined) {
+      throw new Error('Invalid system-search route contract');
+    }
+    return [from, to] as const;
+  });
 
 /** An indexed id at the route the app shows today. */
 export function canonicalSystemSearchId(id: string): string {
@@ -35,7 +43,7 @@ export function canonicalSystemSearchId(id: string): string {
 }
 
 /** The app-scheme prefix every deeplink carries. */
-export const APP_SCHEME = 'kiloapp://';
+export const APP_SCHEME = SYSTEM_SEARCH_CONTRACT.appScheme;
 
 /** Whether a raw link carries the app scheme. A scheme has no case, so the OS can deliver any. */
 export function hasAppScheme(url: string): boolean {
@@ -43,7 +51,7 @@ export function hasAppScheme(url: string): boolean {
 }
 
 /** The group segment a deeplink drops: `(app)`. */
-const APP_GROUP_PREFIX = '/(app)/';
+const APP_GROUP_PREFIX = SYSTEM_SEARCH_CONTRACT.appGroupPrefix;
 
 /** An in-app href with the app-internal group segment dropped. */
 export function deeplinkPathFromHref(href: string): string {

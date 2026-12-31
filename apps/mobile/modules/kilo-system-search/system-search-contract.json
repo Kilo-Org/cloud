@@ -1,0 +1,10 @@
+{
+  "appScheme": "kiloapp://",
+  "appGroupPrefix": "/(app)/",
+  "hrefPrefixes": {
+    "session": "/(app)/agent-chat/",
+    "pullRequest": "/(app)/pr-review/",
+    "finding": "/(app)/security-agent/"
+  },
+  "movedHrefPrefixes": [["/(app)/(tabs)/(3_profile)/security-agent/", "/(app)/security-agent/"]]
+}

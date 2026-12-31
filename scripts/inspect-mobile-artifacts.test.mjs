@@ -2,8 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { deflateRawSync } from 'node:zlib';
-import { existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -17,6 +16,12 @@ import {
 } from './inspect-mobile-artifacts.mjs';
 
 const SENTINEL_ENTRY = 'base/res/raw/zz_unused_shrink_sentinel';
+
+function makeScratchDir(prefix) {
+  const root = join(process.cwd(), 'node_modules', '.cache', 'kilo-test-tmp');
+  mkdirSync(root, { recursive: true });
+  return mkdtempSync(join(root, prefix));
+}
 // Every needle plus the debug-id marker, joined into one ASCII fixture.
 const BUNDLE_CONTENT = [...INSPECT_JS_NEEDLES, 'debugId'].join(' ');
 
@@ -96,7 +101,7 @@ function writeZip(outputPath, entries) {
 }
 
 function withFixture(entries, run) {
-  const work = mkdtempSync(join(tmpdir(), 'kilo-shrink-test-'));
+  const work = makeScratchDir('kilo-shrink-test-');
   const zipPath = join(work, 'fixture.aab');
   try {
     writeZip(zipPath, entries);
@@ -107,7 +112,7 @@ function withFixture(entries, run) {
 }
 
 test('assertFileSha256 accepts matching bytes and rejects a different digest', () => {
-  const work = mkdtempSync(join(tmpdir(), 'kilo-checksum-test-'));
+  const work = makeScratchDir('kilo-checksum-test-');
   const filePath = join(work, 'download.jar');
   const expectedSha256 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
   try {
@@ -121,7 +126,7 @@ test('assertFileSha256 accepts matching bytes and rejects a different digest', (
 });
 
 function runInspectionWithDownload(downloadScript) {
-  const work = mkdtempSync(join(tmpdir(), 'kilo-inspection-test-'));
+  const work = makeScratchDir('kilo-inspection-test-');
   const artifactPath = join(work, 'fixture.zip');
   const buildJsonPath = join(work, 'build.json');
   const javaLogPath = join(work, 'java.log');
@@ -265,7 +270,7 @@ test('inspectJsBundles reports hasDebugId false when debug-id markers are absent
 });
 
 function runSelect(builds) {
-  const work = mkdtempSync(join(tmpdir(), 'kilo-select-test-'));
+  const work = makeScratchDir('kilo-select-test-');
   const buildJsonPath = join(work, 'build.json');
   try {
     writeFileSync(buildJsonPath, JSON.stringify(builds));

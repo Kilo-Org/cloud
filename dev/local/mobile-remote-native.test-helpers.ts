@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -15,6 +14,12 @@ export const workflowPath = '.github/workflows/mobile-native-build.yml';
 export const nativeName = artifactName('android', 'provenance');
 export const producerBranch = 'feature/native';
 export const dispatchedRunId = 999;
+
+function makeScratchDir(prefix: string): string {
+  const root = path.join(process.cwd(), 'node_modules', '.cache', 'kilo-test-tmp');
+  fs.mkdirSync(root, { recursive: true });
+  return fs.mkdtempSync(path.join(root, prefix));
+}
 
 export function trustedRun(id = 301) {
   return {
@@ -59,7 +64,7 @@ export function withOfflineArtifacts(
     workflow?: unknown;
   } = {}
 ): void {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kilo-native-provenance-'));
+  const dir = makeScratchDir('kilo-native-provenance-');
   const logPath = path.join(dir, 'commands.jsonl');
   const unexpectedPath = path.join(dir, 'unexpected.jsonl');
   const fixture = {
@@ -216,7 +221,7 @@ export function withProducerScenario(
   scenario: ProducerScenario,
   use: (invoke: (expression: string) => string, log: () => string, dir: string) => void
 ): void {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kilo-native-producer-'));
+  const dir = makeScratchDir('kilo-native-producer-');
   const logPath = path.join(dir, 'commands.jsonl');
   const unexpectedPath = path.join(dir, 'unexpected.jsonl');
   const fixture = {

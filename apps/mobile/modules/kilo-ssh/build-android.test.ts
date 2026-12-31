@@ -10,7 +10,6 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -33,7 +32,9 @@ type RunResult = {
 };
 
 function runBuild({ cargoNdkInstalled }: { cargoNdkInstalled: boolean }): RunResult {
-  const root = mkdtempSync(join(tmpdir(), 'build-android-'));
+  const scratchRoot = join(process.cwd(), 'node_modules', '.cache', 'kilo-test-tmp');
+  mkdirSync(scratchRoot, { recursive: true });
+  const root = mkdtempSync(join(scratchRoot, 'build-android-'));
   directories.push(root);
   const home = join(root, 'home');
   const binDir = join(home, '.cargo', 'bin');

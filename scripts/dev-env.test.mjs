@@ -11,7 +11,6 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +20,12 @@ const workspaceRoot = resolve(scriptsDir, '..');
 const helperPath = join(scriptsDir, 'dev-env.sh');
 const webDevScript = join(scriptsDir, 'dev.sh');
 const gatewayDevScript = join(workspaceRoot, 'apps/ai-gateway/scripts/dev.sh');
+
+function makeScratchDir(prefix) {
+  const root = join(process.cwd(), 'node_modules', '.cache', 'kilo-test-tmp');
+  mkdirSync(root, { recursive: true });
+  return mkdtempSync(join(root, prefix));
+}
 
 const LOCAL_HOST = 'local' + 'host';
 const LOCAL_ORIGIN = `http://${LOCAL_HOST}`;
@@ -47,7 +52,7 @@ const DEV_SCRIPT_ENV_KEYS = [
 ];
 
 function withTempDir(fn) {
-  const dir = mkdtempSync(join(tmpdir(), 'dev-env-test-'));
+  const dir = makeScratchDir('dev-env-test-');
   try {
     return fn(dir);
   } finally {

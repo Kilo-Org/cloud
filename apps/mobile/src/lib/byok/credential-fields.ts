@@ -32,7 +32,9 @@ export type CredentialDraft = Partial<Record<CredentialFieldId, string>>;
 export type CredentialValues = Readonly<CredentialDraft>;
 
 /** One Azure custom deployment: a gateway model slug served by a deployment id. */
-export type ModelMapping = Readonly<NonNullable<AzureCredentials['modelMappings']>[number]>;
+export type ModelMapping = Readonly<
+  NonNullable<NonNullable<AzureCredentials['modelMappings']>[number]>
+>;
 
 type CredentialField = Readonly<{
   id: CredentialFieldId;
@@ -67,6 +69,7 @@ const REGION_FIELD: CredentialField = {
   secret: false,
   labelKey: 'profile.providerKeys.region',
 };
+
 const AZURE_FORM: CredentialForm = {
   kind: 'azure',
   fields: [

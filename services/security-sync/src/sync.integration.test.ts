@@ -8,10 +8,15 @@ import {
   platform_integrations,
   security_analysis_owner_state,
   security_analysis_queue,
+  security_audit_log,
   security_findings,
   work_grant_root_retirements,
 } from '@kilocode/db/schema';
-import type { DependabotAlertRaw, PlatformRepository } from '@kilocode/db/schema-types';
+import {
+  SecurityAuditLogAction,
+  type DependabotAlertRaw,
+  type PlatformRepository,
+} from '@kilocode/db/schema-types';
 import { and, eq, sql } from 'drizzle-orm';
 import {
   advanceOwnerSyncFreshness,
@@ -1151,6 +1156,19 @@ describe('security sync owner lease in PostgreSQL', () => {
         );
     }
 
+    function legacyRelinkRawData(): DependabotAlertRaw {
+      return {
+        ...relinkAlert,
+        state: 'open',
+        dependency: { ...relinkAlert.dependency, scope: 'runtime' },
+        security_advisory: {
+          ...relinkAlert.security_advisory,
+          severity: 'high',
+          cvss: { score: 7.5, vector_string: '' },
+        },
+      };
+    }
+
     it('persists the repository ID the alerts were fetched through', async () => {
       const repo = `acme/provenance-${randomUUID()}`;
       const integrationId = await insertSyncIntegration(repo);
@@ -1474,13 +1492,20 @@ describe('security sync owner lease in PostgreSQL', () => {
             status: 'open',
             raw_data: legacyRawData,
             first_detected_at: relinkAlert.created_at,
+            analysis: { analyzedAt: '2026-02-01T00:00:00Z', rawMarkdown: 'legacy analysis' },
+            analysis_status: 'completed',
+            analysis_started_at: '2026-01-01T00:00:00Z',
+            analysis_completed_at: '2026-02-01T00:00:00Z',
+            analysis_error: 'legacy-analysis-warning',
+            session_id: 'legacy-session',
+            cli_session_id: 'legacy-cli-session',
           })
           .returning({ id: security_findings.id });
         if (!legacy) throw new Error('Missing legacy finding');
         await client.db.insert(security_analysis_queue).values({
           finding_id: legacy.id,
           owned_by_user_id: testUserId,
-          queue_status: 'queued',
+          queue_status: 'completed',
           severity_rank: 1,
           queued_at: new Date().toISOString(),
         });
@@ -1508,12 +1533,173 @@ describe('security sync owner lease in PostgreSQL', () => {
           provider_repository_id: '1501',
           repo_full_name: newName,
           dependabot_html_url: `https://github.com/${newName}/security/dependabot/${relinkAlert.number}`,
+          analysis: { analyzedAt: '2026-02-01T00:00:00Z', rawMarkdown: 'legacy analysis' },
+          analysis_status: 'completed',
+          analysis_error: 'legacy-analysis-warning',
+          session_id: 'legacy-session',
+          cli_session_id: 'legacy-cli-session',
         });
+        expect(merged[0]?.analysis_started_at).toBeTruthy();
+        expect(merged[0]?.analysis_completed_at).toBeTruthy();
         const queued = await client.db
           .select({ finding_id: security_analysis_queue.finding_id })
           .from(security_analysis_queue)
           .where(eq(security_analysis_queue.finding_id, proven.id));
         expect(queued).toEqual([{ finding_id: proven.id }]);
+        const deletedAudits = await client.db
+          .select({
+            action: security_audit_log.action,
+            resource_id: security_audit_log.resource_id,
+            source_context: security_audit_log.source_context,
+            actor_type: security_audit_log.actor_type,
+            metadata: security_audit_log.metadata,
+          })
+          .from(security_audit_log)
+          .where(
+            and(
+              eq(security_audit_log.finding_id, legacy.id),
+              eq(security_audit_log.action, SecurityAuditLogAction.FindingDeleted)
+            )
+          );
+        expect(deletedAudits).toEqual([
+          {
+            action: SecurityAuditLogAction.FindingDeleted,
+            resource_id: legacy.id,
+            source_context: 'security_sync',
+            actor_type: 'system',
+            metadata: {
+              repo_full_name: newName,
+              merged_into_finding_id: proven.id,
+            },
+          },
+        ]);
+      } finally {
+        await cleanupRelink(oldName, [integrationId]);
+        await cleanupRelink(newName, []);
+      }
+    });
+
+    it('treats a rename holder as unmergeable when both findings have analysis state', async () => {
+      const oldName = `acme/provenance-both-analysis-old-${randomUUID()}`;
+      const newName = `acme/provenance-both-analysis-new-${randomUUID()}`;
+      const integrationId = await insertSyncIntegration(oldName);
+      try {
+        const installationId = await installationOf(integrationId);
+        await setInstallationRepos(integrationId, [{ id: 1601, full_name: oldName }]);
+        stubProvider({ grants: { [installationId]: [1601] }, alertsById: { 1601: [relinkAlert] } });
+        await syncOwner({ ...syncDeps(), runId: 'provenance-both-analysis-1' });
+        const proven = await readRelinkFinding(oldName);
+        await client.db
+          .update(security_findings)
+          .set({
+            analysis: { analyzedAt: '2026-01-01T00:00:00Z', rawMarkdown: 'proven analysis' },
+            analysis_status: 'completed',
+            session_id: 'proven-session',
+            cli_session_id: 'proven-cli-session',
+          })
+          .where(eq(security_findings.id, proven.id));
+        const [legacy] = await client.db
+          .insert(security_findings)
+          .values({
+            owned_by_user_id: testUserId,
+            repo_full_name: newName,
+            provider_repository_id: null,
+            source: 'dependabot',
+            source_id: String(relinkAlert.number),
+            severity: 'high',
+            ghsa_id: relinkAlert.security_advisory.ghsa_id,
+            package_name: 'lodash',
+            package_ecosystem: 'npm',
+            manifest_path: 'package.json',
+            title: relinkAlert.security_advisory.summary,
+            status: 'open',
+            raw_data: legacyRelinkRawData(),
+            first_detected_at: relinkAlert.created_at,
+            analysis: { analyzedAt: '2026-02-01T00:00:00Z', rawMarkdown: 'legacy analysis' },
+            analysis_status: 'completed',
+            session_id: 'legacy-session',
+            cli_session_id: 'legacy-cli-session',
+          })
+          .returning({ id: security_findings.id });
+        if (!legacy) throw new Error('Missing legacy finding');
+
+        await setInstallationRepos(integrationId, [{ id: 1601, full_name: newName }]);
+        stubProvider({ grants: { [installationId]: [1601] }, alertsById: { 1601: [relinkAlert] } });
+        const result = await syncOwner({ ...syncDeps(), runId: 'provenance-both-analysis-2' });
+
+        expect(result).toMatchObject({ errors: 1, synced: 0, skipped: 0 });
+        expect(await findingsFor(oldName)).toHaveLength(1);
+        expect(await readRelinkFinding(oldName)).toMatchObject({
+          id: proven.id,
+          session_id: 'proven-session',
+          cli_session_id: 'proven-cli-session',
+          analysis: { rawMarkdown: 'proven analysis' },
+        });
+        expect(await findingsFor(newName)).toHaveLength(1);
+        expect(await readRelinkFinding(newName)).toMatchObject({
+          id: legacy.id,
+          session_id: 'legacy-session',
+          cli_session_id: 'legacy-cli-session',
+        });
+      } finally {
+        await cleanupRelink(oldName, [integrationId]);
+        await cleanupRelink(newName, []);
+      }
+    });
+
+    it('does not merge while the legacy analysis queue row is in flight', async () => {
+      const oldName = `acme/provenance-in-flight-old-${randomUUID()}`;
+      const newName = `acme/provenance-in-flight-new-${randomUUID()}`;
+      const integrationId = await insertSyncIntegration(oldName);
+      try {
+        const installationId = await installationOf(integrationId);
+        await setInstallationRepos(integrationId, [{ id: 1602, full_name: oldName }]);
+        stubProvider({ grants: { [installationId]: [1602] }, alertsById: { 1602: [relinkAlert] } });
+        await syncOwner({ ...syncDeps(), runId: 'provenance-in-flight-1' });
+        const proven = await readRelinkFinding(oldName);
+        const [legacy] = await client.db
+          .insert(security_findings)
+          .values({
+            owned_by_user_id: testUserId,
+            repo_full_name: newName,
+            provider_repository_id: null,
+            source: 'dependabot',
+            source_id: String(relinkAlert.number),
+            severity: 'high',
+            ghsa_id: relinkAlert.security_advisory.ghsa_id,
+            package_name: 'lodash',
+            package_ecosystem: 'npm',
+            manifest_path: 'package.json',
+            title: relinkAlert.security_advisory.summary,
+            status: 'open',
+            raw_data: legacyRelinkRawData(),
+            first_detected_at: relinkAlert.created_at,
+          })
+          .returning({ id: security_findings.id });
+        if (!legacy) throw new Error('Missing legacy finding');
+        await client.db.insert(security_analysis_queue).values({
+          finding_id: legacy.id,
+          owned_by_user_id: testUserId,
+          queue_status: 'running',
+          severity_rank: 1,
+          queued_at: new Date().toISOString(),
+          claim_token: 'legacy-claim',
+        });
+
+        await setInstallationRepos(integrationId, [{ id: 1602, full_name: newName }]);
+        stubProvider({ grants: { [installationId]: [1602] }, alertsById: { 1602: [relinkAlert] } });
+        const result = await syncOwner({ ...syncDeps(), runId: 'provenance-in-flight-2' });
+
+        expect(result).toMatchObject({ errors: 1, synced: 0, skipped: 0 });
+        expect(await findingsFor(oldName)).toHaveLength(1);
+        expect((await readRelinkFinding(oldName)).id).toBe(proven.id);
+        expect(await findingsFor(newName)).toHaveLength(1);
+        expect((await readRelinkFinding(newName)).id).toBe(legacy.id);
+        const queued = await client.db
+          .select({ finding_id: security_analysis_queue.finding_id })
+          .from(security_analysis_queue)
+          .where(eq(security_analysis_queue.finding_id, legacy.id));
+        expect(queued).toEqual([{ finding_id: legacy.id }]);
       } finally {
         await cleanupRelink(oldName, [integrationId]);
         await cleanupRelink(newName, []);

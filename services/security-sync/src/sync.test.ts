@@ -1529,11 +1529,42 @@ describe('Worker GitHub auth-invalid sync', () => {
     expect(emitted).not.toContain('insert into');
   });
 
-  it('reconciles a matching unadopted legacy rename holder into the proven finding', async () => {
+  it('reconciles a matching unadopted legacy rename holder into the proven finding and preserves analysis', async () => {
     const { db } = createFakeDb({ repositories: ['acme/widgets'] });
     installFindingUpsertMocks(db);
     const baseExecute = db.execute;
     const seen: string[] = [];
+    const auditRows: Array<{ values: Record<string, unknown>; inTransaction: boolean }> = [];
+    let inTransaction = false;
+    db.transaction = async callback => {
+      inTransaction = true;
+      try {
+        return await callback(db);
+      } finally {
+        inTransaction = false;
+      }
+    };
+    const dbWithInsert = db as unknown as {
+      insert: () => {
+        values: (values: Record<string, unknown>) => {
+          onConflictDoNothing: () => {
+            returning: () => Promise<Array<{ id: string }>>;
+          };
+          onConflictDoUpdate: () => Promise<undefined>;
+        };
+      };
+    };
+    dbWithInsert.insert = () => ({
+      values: (values: Record<string, unknown>) => {
+        auditRows.push({ values, inTransaction });
+        return {
+          onConflictDoNothing: () => ({
+            returning: async (): Promise<Array<{ id: string }>> => [{ id: 'audit-row-1' }],
+          }),
+          onConflictDoUpdate: async () => undefined,
+        };
+      },
+    });
     db.execute = async query => {
       const text = sqlToText(query);
       seen.push(text);
@@ -1543,7 +1574,18 @@ describe('Worker GitHub auth-invalid sync', () => {
         };
       }
       if (text.includes('"fieldsMatch"')) {
-        return { rows: [{ provenId: 'proven-id', legacyId: 'legacy-id', fieldsMatch: true }] };
+        return {
+          rows: [
+            {
+              provenId: '11111111-1111-4111-8111-111111111111',
+              legacyId: '22222222-2222-4222-8222-222222222222',
+              fieldsMatch: true,
+              legacyAnalysisStatus: 'completed',
+              legacyHasAnalysisState: true,
+              provenHasAnalysisState: false,
+            },
+          ],
+        };
       }
       if (text.includes('"notificationConflict"')) {
         return {
@@ -1553,6 +1595,27 @@ describe('Worker GitHub auth-invalid sync', () => {
               queueConflict: false,
               remediationConflict: false,
               attemptConflict: false,
+              legacyQueueInFlight: false,
+            },
+          ],
+        };
+      }
+      if (text.includes('DELETE FROM') && text.includes('RETURNING *')) {
+        return {
+          rows: [
+            {
+              id: '22222222-2222-4222-8222-222222222222',
+              owned_by_user_id: 'user-1',
+              owned_by_organization_id: null,
+              source: 'dependabot',
+              source_id: '7',
+              repo_full_name: 'acme/widgets',
+              title: 'Legacy finding',
+              severity: 'high',
+              status: 'open',
+              first_detected_at: '2026-05-18T10:00:00.000Z',
+              fixed_at: null,
+              sla_due_at: '2026-06-17T10:00:00.000Z',
             },
           ],
         };
@@ -1573,7 +1636,9 @@ describe('Worker GitHub auth-invalid sync', () => {
       })
     ).resolves.toMatchObject({ synced: 1, errors: 0 });
 
-    const normalizedQueries = seen.map(text => text.replace(/\s+/g, ' ').trim().toLowerCase());
+    const normalizedQueries = seen.map(text =>
+      text.replace(/"/g, '').replace(/\s+/g, ' ').trim().toLowerCase()
+    );
     for (const table of [
       'security_finding_notifications',
       'security_analysis_queue',
@@ -1585,6 +1650,20 @@ describe('Worker GitHub auth-invalid sync', () => {
         normalizedQueries.some(text => text.startsWith('update ') && text.includes(table))
       ).toBe(true);
     }
+    expect(
+      normalizedQueries.some(
+        text =>
+          text.startsWith('update ') &&
+          text.includes('security_findings') &&
+          text.includes('analysis = legacy.analysis') &&
+          text.includes('analysis_status = legacy.analysis_status') &&
+          text.includes('analysis_started_at = legacy.analysis_started_at') &&
+          text.includes('analysis_completed_at = legacy.analysis_completed_at') &&
+          text.includes('analysis_error = legacy.analysis_error') &&
+          text.includes('session_id = legacy.session_id') &&
+          text.includes('cli_session_id = legacy.cli_session_id')
+      )
+    ).toBe(true);
     expect(
       normalizedQueries.some(
         text =>
@@ -1602,7 +1681,186 @@ describe('Worker GitHub auth-invalid sync', () => {
           text.includes('/security/dependabot/')
       )
     ).toBe(true);
+    const deletedAudit = auditRows.find(
+      row => row.values.action === 'security.finding.deleted'
+    );
+    expect(deletedAudit).toMatchObject({
+      inTransaction: true,
+      values: {
+        action: 'security.finding.deleted',
+        resource_type: 'security_finding',
+        resource_id: '22222222-2222-4222-8222-222222222222',
+        finding_id: '22222222-2222-4222-8222-222222222222',
+        source_context: 'security_sync',
+        actor_type: 'system',
+        metadata: {
+          repo_full_name: 'acme/widgets',
+          merged_into_finding_id: '11111111-1111-4111-8111-111111111111',
+        },
+        after_state: { deleted: true, merged_into_finding_id: '11111111-1111-4111-8111-111111111111' },
+      },
+    });
   });
+
+  it('treats a rename holder as unmergeable when both findings already have analysis state', async () => {
+    const { db } = createFakeDb({ repositories: ['acme/widgets'] });
+    installFindingUpsertMocks(db);
+    const baseExecute = db.execute;
+    const seen: string[] = [];
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    db.execute = async query => {
+      const text = sqlToText(query);
+      seen.push(text);
+      if (text.includes('"legacyPresent"')) {
+        return {
+          rows: [{ adopted: false, eligible: true, legacyPresent: false, legacyHolder: true }],
+        };
+      }
+      if (text.includes('"fieldsMatch"')) {
+        return {
+          rows: [
+            {
+              provenId: '11111111-1111-4111-8111-111111111111',
+              legacyId: '22222222-2222-4222-8222-222222222222',
+              fieldsMatch: true,
+              legacyAnalysisStatus: 'completed',
+              legacyHasAnalysisState: true,
+              provenHasAnalysisState: true,
+            },
+          ],
+        };
+      }
+      const result = await baseExecute(query);
+      if (text.includes('wasInserted') && text.includes('FROM upserted')) {
+        return { rows: result.rows.map(row => ({ ...row, repoFullName: 'acme/old' })) };
+      }
+      return result;
+    };
+    const gitTokenService = createGitTokenService();
+    stubFetch(
+      new Response(JSON.stringify([createDependabotAlert({ number: 7 })]), { status: 200 })
+    );
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService,
+        owner: { userId: 'user-1' },
+        runId: 'run-rename-both-analysis',
+      })
+    ).resolves.toMatchObject({ synced: 0, errors: 1 });
+
+    expect(seen.some(text => text.includes('"notificationConflict"'))).toBe(false);
+    const normalizedQueries = seen.map(text =>
+      text.replace(/"/g, '').replace(/\s+/g, ' ').trim().toLowerCase()
+    );
+    expect(normalizedQueries.some(text => text.startsWith('delete from '))).toBe(false);
+    expect(
+      normalizedQueries.some(
+        text =>
+          text.startsWith('update ') &&
+          text.includes('security_finding_notifications')
+      )
+    ).toBe(false);
+  });
+
+  it.each([
+    {
+      label: 'legacy queue row is running',
+      legacyAnalysisStatus: null,
+      legacyAnalysisState: true,
+      childQueueInFlight: true,
+      expectsChildQuery: true,
+    },
+    {
+      label: 'legacy analysis status is pending',
+      legacyAnalysisStatus: 'pending',
+      legacyAnalysisState: true,
+      childQueueInFlight: false,
+      expectsChildQuery: false,
+    },
+  ])(
+    'does not merge while legacy analysis is in flight ($label)',
+    async ({
+      legacyAnalysisStatus,
+      legacyAnalysisState,
+      childQueueInFlight,
+      expectsChildQuery,
+    }) => {
+      const { db } = createFakeDb({ repositories: ['acme/widgets'] });
+      installFindingUpsertMocks(db);
+      const baseExecute = db.execute;
+      const seen: string[] = [];
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      db.execute = async query => {
+        const text = sqlToText(query);
+        seen.push(text);
+        if (text.includes('"legacyPresent"')) {
+          return {
+            rows: [{ adopted: false, eligible: true, legacyPresent: false, legacyHolder: true }],
+          };
+        }
+        if (text.includes('"fieldsMatch"')) {
+          return {
+            rows: [
+              {
+                provenId: '11111111-1111-4111-8111-111111111111',
+                legacyId: '22222222-2222-4222-8222-222222222222',
+                fieldsMatch: true,
+                legacyAnalysisStatus,
+                legacyHasAnalysisState: legacyAnalysisState,
+                provenHasAnalysisState: false,
+              },
+            ],
+          };
+        }
+        if (text.includes('"notificationConflict"')) {
+          return {
+            rows: [
+              {
+                notificationConflict: false,
+                queueConflict: false,
+                remediationConflict: false,
+                attemptConflict: false,
+                legacyQueueInFlight: childQueueInFlight,
+              },
+            ],
+          };
+        }
+        const result = await baseExecute(query);
+        if (text.includes('wasInserted') && text.includes('FROM upserted')) {
+          return { rows: result.rows.map(row => ({ ...row, repoFullName: 'acme/old' })) };
+        }
+        return result;
+      };
+      const gitTokenService = createGitTokenService();
+      stubFetch(
+        new Response(JSON.stringify([createDependabotAlert({ number: 7 })]), { status: 200 })
+      );
+
+      await expect(
+        syncOwner({
+          db: db as never,
+          gitTokenService,
+          owner: { userId: 'user-1' },
+          runId: 'run-rename-in-flight',
+        })
+      ).resolves.toMatchObject({ synced: 0, errors: 1 });
+
+      const normalizedQueries = seen.map(text =>
+        text.replace(/"/g, '').replace(/\s+/g, ' ').trim().toLowerCase()
+      );
+      expect(
+        seen.some(text => text.includes('"notificationConflict"')) === expectsChildQuery
+      ).toBe(true);
+      if (childQueueInFlight) {
+        expect(
+          normalizedQueries.some(text => text.includes("queue_status in ('pending', 'running')"))
+        ).toBe(true);
+      }
+      expect(normalizedQueries.some(text => text.startsWith('delete from '))).toBe(false);
+    }
+  );
 
   it('marks an unmergeable rename conflict processed so a budget chunk still makes progress', async () => {
     const { db, sets } = createFakeDb({ repositories: ['acme/widgets'] });
@@ -1619,7 +1877,7 @@ describe('Worker GitHub auth-invalid sync', () => {
         };
       }
       if (text.includes('"fieldsMatch"')) {
-        return { rows: [{ provenId: 'proven-id', legacyId: 'legacy-id', fieldsMatch: false }] };
+        return { rows: [{ provenId: '11111111-1111-4111-8111-111111111111', legacyId: '22222222-2222-4222-8222-222222222222', fieldsMatch: false }] };
       }
       const result = await baseExecute(query);
       if (text.includes('wasInserted') && text.includes('FROM upserted')) {

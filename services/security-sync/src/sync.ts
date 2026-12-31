@@ -1584,6 +1584,31 @@ async function reconcileWithdrawnDependabotAlerts(
   return closedCount;
 }
 
+const deletedLegacyFindingSchema = z.object({
+  id: z.string(),
+  owned_by_user_id: z.string().nullable(),
+  owned_by_organization_id: z.string().nullable(),
+  source: z.string(),
+  source_id: z.string(),
+  repo_full_name: z.string(),
+  title: z.string(),
+  severity: z.string(),
+  status: z.string(),
+  first_detected_at: z.union([z.string(), z.date()]),
+  fixed_at: z.union([z.string(), z.date()]).nullable(),
+  sla_due_at: z.union([z.string(), z.date()]).nullable(),
+  package_name: z.string().nullable().optional(),
+  package_ecosystem: z.string().nullable().optional(),
+  manifest_path: z.string().nullable().optional(),
+  patched_version: z.string().nullable().optional(),
+  ghsa_id: z.string().nullable().optional(),
+  cve_id: z.string().nullable().optional(),
+  cwe_ids: z.array(z.string()).nullable().optional(),
+  cvss_score: z.union([z.string(), z.number()]).nullable().optional(),
+  dependabot_html_url: z.string().nullable().optional(),
+  session_id: z.string().nullable().optional(),
+});
+
 /**
  * Reconciles a proven finding whose repository rename is blocked by an unadopted legacy row
  * holding the target `(owner, repo_full_name, source, source_id)`. The legacy row is merged into
@@ -1592,7 +1617,7 @@ async function reconcileWithdrawnDependabotAlerts(
  * caller's transaction and locks both rows, so repeated syncs reconcile idempotently.
  */
 async function reconcileRenamedLegacyFinding(
-  db: Pick<WorkerDb, 'execute'>,
+  db: Pick<WorkerDb, 'execute'> & SecurityFindingAuditWriterDb,
   params: {
     finding: ParsedSecurityFinding;
     owner: SecurityReviewOwner;
@@ -1619,7 +1644,20 @@ async function reconcileRenamedLegacyFinding(
         AND (legacy.raw_data->'security_advisory'->>'ghsa_id') IS NOT DISTINCT FROM (${observed}->'security_advisory'->>'ghsa_id')
         AND (legacy.raw_data->'dependency'->'package'->>'name') IS NOT DISTINCT FROM (${observed}->'dependency'->'package'->>'name')
         AND (legacy.raw_data->'dependency'->>'manifest_path') IS NOT DISTINCT FROM (${observed}->'dependency'->>'manifest_path')
-      ) AS "fieldsMatch"
+      ) AS "fieldsMatch",
+      legacy.analysis_status AS "legacyAnalysisStatus",
+      (
+        legacy.analysis IS NOT NULL OR legacy.analysis_status IS NOT NULL
+        OR legacy.analysis_started_at IS NOT NULL OR legacy.analysis_completed_at IS NOT NULL
+        OR legacy.analysis_error IS NOT NULL OR legacy.session_id IS NOT NULL
+        OR legacy.cli_session_id IS NOT NULL
+      ) AS "legacyHasAnalysisState",
+      (
+        proven.analysis IS NOT NULL OR proven.analysis_status IS NOT NULL
+        OR proven.analysis_started_at IS NOT NULL OR proven.analysis_completed_at IS NOT NULL
+        OR proven.analysis_error IS NOT NULL OR proven.session_id IS NOT NULL
+        OR proven.cli_session_id IS NOT NULL
+      ) AS "provenHasAnalysisState"
     FROM ${security_findings} AS proven
     JOIN ${security_findings} AS legacy
       ON legacy.id <> proven.id
@@ -1637,10 +1675,26 @@ async function reconcileRenamedLegacyFinding(
   `);
   const candidate = conflict.rows[0];
   if (!candidate) return;
-  const { provenId, legacyId, fieldsMatch } = z
-    .object({ provenId: z.string(), legacyId: z.string(), fieldsMatch: z.boolean() })
+  const {
+    provenId,
+    legacyId,
+    fieldsMatch,
+    legacyAnalysisStatus,
+    legacyHasAnalysisState,
+    provenHasAnalysisState,
+  } = z
+    .object({
+      provenId: z.string(),
+      legacyId: z.string(),
+      fieldsMatch: z.boolean(),
+      legacyAnalysisStatus: z.string().nullable().default(null),
+      legacyHasAnalysisState: z.boolean().default(false),
+      provenHasAnalysisState: z.boolean().default(false),
+    })
     .parse(candidate);
   if (!fieldsMatch) return;
+  if (legacyAnalysisStatus === 'pending' || legacyAnalysisStatus === 'running') return;
+  if (legacyHasAnalysisState && provenHasAnalysisState) return;
 
   const childConflicts = await db.execute<Record<string, unknown>>(sql`
     SELECT
@@ -1669,6 +1723,12 @@ async function reconcileRenamedLegacyFinding(
       ) AS "remediationConflict",
       EXISTS (
         SELECT 1
+        FROM ${security_analysis_queue} AS legacy_queue
+        WHERE legacy_queue.finding_id = ${legacyId}::uuid
+          AND legacy_queue.queue_status IN ('pending', 'running')
+      ) AS "legacyQueueInFlight",
+      EXISTS (
+        SELECT 1
         FROM ${security_remediation_attempts} AS legacy_attempt
         JOIN ${security_remediation_attempts} AS proven_attempt
           ON proven_attempt.finding_id = ${provenId}::uuid
@@ -1692,13 +1752,15 @@ async function reconcileRenamedLegacyFinding(
       queueConflict: z.boolean(),
       remediationConflict: z.boolean(),
       attemptConflict: z.boolean(),
+      legacyQueueInFlight: z.boolean().default(false),
     })
     .parse(childConflicts.rows[0]);
   if (
     conflicts.notificationConflict ||
     conflicts.queueConflict ||
     conflicts.remediationConflict ||
-    conflicts.attemptConflict
+    conflicts.attemptConflict ||
+    conflicts.legacyQueueInFlight
   ) {
     return;
   }
@@ -1728,13 +1790,50 @@ async function reconcileRenamedLegacyFinding(
     SET finding_id = ${provenId}::uuid
     WHERE finding_id = ${legacyId}::uuid
   `);
-  const removed = await db.execute<{ id: string }>(sql`
+  if (legacyHasAnalysisState && !provenHasAnalysisState) {
+    await db.execute(sql`
+      UPDATE ${security_findings} AS proven
+      SET
+        ${sql.identifier(security_findings.analysis.name)} = legacy.${sql.identifier(security_findings.analysis.name)},
+        ${sql.identifier(security_findings.analysis_status.name)} = legacy.${sql.identifier(security_findings.analysis_status.name)},
+        ${sql.identifier(security_findings.analysis_started_at.name)} = legacy.${sql.identifier(security_findings.analysis_started_at.name)},
+        ${sql.identifier(security_findings.analysis_completed_at.name)} = legacy.${sql.identifier(security_findings.analysis_completed_at.name)},
+        ${sql.identifier(security_findings.analysis_error.name)} = legacy.${sql.identifier(security_findings.analysis_error.name)},
+        ${sql.identifier(security_findings.session_id.name)} = legacy.${sql.identifier(security_findings.session_id.name)},
+        ${sql.identifier(security_findings.cli_session_id.name)} = legacy.${sql.identifier(security_findings.cli_session_id.name)}
+      FROM ${security_findings} AS legacy
+      WHERE proven.id = ${provenId}::uuid
+        AND legacy.id = ${legacyId}::uuid
+    `);
+  }
+  const removed = await db.execute<Record<string, unknown>>(sql`
     DELETE FROM ${security_findings}
     WHERE id = ${legacyId}::uuid
       AND provider_repository_id IS NULL
-    RETURNING id
+    RETURNING *
   `);
   if (removed.rows.length === 0) return;
+  const deletedLegacy = deletedLegacyFindingSchema.parse(removed.rows[0]);
+  const occurredAt = new Date().toISOString();
+  await insertSecurityFindingAuditEvent(db, {
+    owner: toSecurityFindingAuditOwner(owner),
+    finding: deletedLegacy,
+    actor: SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
+    action: SecurityAuditLogAction.FindingDeleted,
+    occurredAt,
+    eventKey: deriveSecurityFindingAuditEventKey([
+      securityFindingAuditOwnerKeyPart(owner),
+      deletedLegacy.id,
+      SecurityAuditLogAction.FindingDeleted,
+    ]),
+    sourceContext: SecurityFindingAuditSourceContext.SecuritySync,
+    beforeState: { status: deletedLegacy.status },
+    afterState: { deleted: true, merged_into_finding_id: provenId },
+    metadata: {
+      repo_full_name: repoFullName,
+      merged_into_finding_id: provenId,
+    },
+  });
   await db.execute(sql`
     UPDATE ${security_findings}
     SET
@@ -1751,7 +1850,7 @@ async function reconcileRenamedLegacyFinding(
 }
 
 async function upsertSecurityFinding(
-  db: Pick<WorkerDb, 'execute'>,
+  db: Pick<WorkerDb, 'execute'> & SecurityFindingAuditWriterDb,
   params: {
     finding: ParsedSecurityFinding;
     owner: SecurityReviewOwner;

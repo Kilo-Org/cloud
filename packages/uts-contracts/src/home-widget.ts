@@ -45,8 +45,14 @@ export const UTS_HOME_WIDGET_GRANTS_PER_HOUR = 10;
  */
 export const UTS_HOME_WIDGET_REPLACEMENT_MARGIN_MS = 7 * 86_400_000;
 
-/** Whether a widget grant's remaining refresh lifetime is strictly inside the replacement margin. */
+/**
+ * Whether a widget grant's remaining refresh lifetime is strictly inside the replacement margin.
+ * An untrusted non-finite deadline or clock asks for replacement instead of reuse.
+ */
 export function isUtsHomeWidgetRefreshLimited(refreshExpiresAt: number, now: number): boolean {
+  if (!Number.isFinite(refreshExpiresAt) || !Number.isFinite(now)) {
+    return true;
+  }
   return refreshExpiresAt - now < UTS_HOME_WIDGET_REPLACEMENT_MARGIN_MS;
 }
 

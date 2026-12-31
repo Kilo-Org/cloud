@@ -9,16 +9,17 @@
  */
 import 'server-only';
 
-import type {
-  ProviderPrChecksResult,
-  ProviderPrFile,
-  ProviderPrFilesPage,
-  ProviderPrInboxItem,
-  ProviderPrInboxPage,
-  ProviderPrMergeBlockedReason,
-  ProviderPrMergeState,
-  ProviderPrSummary,
-  ProviderPrThread,
+import {
+  normalizeProviderPrCheck,
+  type ProviderPrChecksResult,
+  type ProviderPrFile,
+  type ProviderPrFilesPage,
+  type ProviderPrInboxItem,
+  type ProviderPrInboxPage,
+  type ProviderPrMergeBlockedReason,
+  type ProviderPrMergeState,
+  type ProviderPrSummary,
+  type ProviderPrThread,
 } from '@kilocode/app-shared/provider-review';
 import {
   fetchGitLabMergeRequest,
@@ -448,10 +449,10 @@ export async function listDiscussions(
   }
 }
 
-const FINISHED_PIPELINE_STATUSES = new Set(['success', 'failed', 'canceled']);
-
 /**
- * The pipelines OF the merge request, as the shared checks DTO. The MR
+ * The pipelines OF the merge request, normalized onto the shared checks DTO
+ * (canonical `completed`/`in_progress` statuses and GitHub-compatible
+ * conclusions). The MR
  * pipelines endpoint is the only listing that includes the MR's merge-ref
  * pipelines: they run on the merge result sha, so the project-wide
  * pipelines-by-sha listing never reports them. The listing paginates, and the
@@ -475,10 +476,14 @@ export async function listChecks(
         { query: { per_page: GITLAB_PAGE_SIZE, page } }
       );
       for (const pipeline of pipelines) {
+        const { status, conclusion } = normalizeProviderPrCheck({
+          status: pipeline.status,
+          conclusion: null,
+        });
         checks.push({
           name: pipeline.name || pipeline.ref,
-          status: pipeline.status,
-          conclusion: FINISHED_PIPELINE_STATUSES.has(pipeline.status) ? pipeline.status : null,
+          status,
+          conclusion,
           detailsUrl: pipeline.web_url,
         });
       }

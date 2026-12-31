@@ -11,6 +11,8 @@
  * from here, so a provider difference never leaks past its mapper.
  */
 
+import * as z from 'zod';
+
 import type { CodeReviewPlatform } from '../code-review/enums';
 
 /**
@@ -50,6 +52,88 @@ export type BitbucketPrRef = {
 };
 
 export type ProviderPrRef = GitHubPrRef | GitLabMrRef | BitbucketPrRef;
+
+/**
+ * The ONE identity validation contract shared by the mobile URL/route parsers
+ * and the server's tRPC input schemas, so a ref a client accepts is always a
+ * shape the server accepts (and vice versa).
+ */
+export const GITLAB_PROJECT_PATH_MAX_LENGTH = 1024;
+export const GITLAB_INSTANCE_HINT_MAX_LENGTH = 2048;
+export const BITBUCKET_SLUG_MAX_LENGTH = 100;
+
+const GITLAB_PATH_SEGMENT_PATTERN = /^[A-Za-z0-9_.-]+$/;
+const BITBUCKET_SLUG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+
+/** Whether a single segment can name a GitLab project path component. */
+export function isGitLabPathSegment(segment: string): boolean {
+  return (
+    segment !== '.' &&
+    segment !== '..' &&
+    segment !== '-' &&
+    GITLAB_PATH_SEGMENT_PATTERN.test(segment)
+  );
+}
+
+/** Whether a single segment names a valid Bitbucket workspace/repository slug. */
+export function isBitbucketSlug(segment: string): boolean {
+  return segment.length <= BITBUCKET_SLUG_MAX_LENGTH && BITBUCKET_SLUG_PATTERN.test(segment);
+}
+
+/** Whether a full GitLab project path is a nested path within the server's bounds. */
+export function isValidGitLabProjectPath(projectPath: string): boolean {
+  if (projectPath.length === 0 || projectPath.length > GITLAB_PROJECT_PATH_MAX_LENGTH) {
+    return false;
+  }
+  const segments = projectPath.split('/');
+  return segments.length >= 2 && segments.every(isGitLabPathSegment);
+}
+
+export const ProviderGitLabProjectPathSchema = z
+  .string()
+  .max(GITLAB_PROJECT_PATH_MAX_LENGTH)
+  .refine(isValidGitLabProjectPath);
+export const ProviderBitbucketSlugSchema = z
+  .string()
+  .max(BITBUCKET_SLUG_MAX_LENGTH)
+  .regex(BITBUCKET_SLUG_PATTERN);
+export const ProviderGitLabInstanceHintSchema = z
+  .string()
+  .min(1)
+  .max(GITLAB_INSTANCE_HINT_MAX_LENGTH);
+export const ProviderOrganizationIdSchema = z.uuid();
+
+const providerGitLabBaseIdentitySchema = z.object({
+  platform: z.literal('gitlab'),
+  organizationId: ProviderOrganizationIdSchema.optional(),
+  instanceHint: ProviderGitLabInstanceHintSchema.optional(),
+});
+
+const providerBitbucketBaseIdentitySchema = z.object({
+  platform: z.literal('bitbucket'),
+  organizationId: ProviderOrganizationIdSchema,
+});
+
+/** The provider write identity every read/write input carries. */
+export const ProviderWriteIdentitySchema = z.discriminatedUnion('platform', [
+  providerGitLabBaseIdentitySchema.extend({
+    projectPath: ProviderGitLabProjectPathSchema,
+    mrIid: z.number().int().positive(),
+  }),
+  providerBitbucketBaseIdentitySchema.extend({
+    workspace: ProviderBitbucketSlugSchema,
+    repoSlug: ProviderBitbucketSlugSchema,
+    prId: z.number().int().positive(),
+  }),
+]);
+export type ProviderWriteIdentity = z.infer<typeof ProviderWriteIdentitySchema>;
+
+/** The capability identity (no repository to pin) the capability routes carry. */
+export const ProviderCapabilitiesIdentitySchema = z.discriminatedUnion('platform', [
+  providerGitLabBaseIdentitySchema,
+  providerBitbucketBaseIdentitySchema,
+]);
+export type ProviderCapabilitiesIdentity = z.infer<typeof ProviderCapabilitiesIdentitySchema>;
 
 /**
  * The canonical cache/draft/recents key for one ref.
@@ -288,9 +372,9 @@ export type ProviderPrThreadsPage = {
 };
 
 /**
- * One CI check on the PR/MR. `status` is the provider's run state and
- * `conclusion` its final verdict — both kept as strings because every
- * provider has its own vocabulary the mapper passes through.
+ * One CI check on the PR/MR. `status` is the canonical run state
+ * (`completed` | `in_progress`) and `conclusion` the GitHub-compatible final
+ * verdict, produced by `normalizeProviderPrCheck`.
  */
 export type ProviderPrCheck = {
   name: string;
@@ -334,6 +418,55 @@ export function providerPrCheckRollupStatus(
     return 'skipped';
   }
   return 'pending';
+}
+
+// A provider's terminal run states: `conclusion` is only set for verdicts the
+// read layer maps, so a finished skipped/manual run can arrive with
+// `conclusion: null` and must still read as completed.
+const COMPLETED_PROVIDER_CHECK_STATUSES = new Set([
+  'completed',
+  'success',
+  'failed',
+  'canceled',
+  'cancelled',
+  'skipped',
+  'manual',
+]);
+const PROVIDER_CHECK_VERDICT_STATUSES = new Set([
+  'success',
+  'failed',
+  'canceled',
+  'cancelled',
+  'skipped',
+]);
+
+/** Fold a provider-native conclusion onto GitHub's canonical vocabulary. */
+export function normalizeProviderPrConclusion(conclusion: string | null): string | null {
+  if (conclusion === null) return null;
+  const lower = conclusion.toLowerCase();
+  if (lower === 'failed') return 'failure';
+  if (lower === 'canceled') return 'cancelled';
+  return conclusion;
+}
+
+/**
+ * Normalize one provider check onto the canonical completed/in_progress status
+ * and GitHub-compatible conclusion vocabulary. Shared by the GitLab/Bitbucket
+ * read mappers and the mobile checks normalizer so provider verdicts cannot
+ * drift between the two; canonical inputs pass through unchanged.
+ */
+export function normalizeProviderPrCheck(check: Pick<ProviderPrCheck, 'status' | 'conclusion'>): {
+  status: 'completed' | 'in_progress';
+  conclusion: string | null;
+} {
+  const rawStatus = check.status.toLowerCase();
+  const completed = check.conclusion !== null || COMPLETED_PROVIDER_CHECK_STATUSES.has(rawStatus);
+  const sourceConclusion =
+    check.conclusion ?? (PROVIDER_CHECK_VERDICT_STATUSES.has(rawStatus) ? rawStatus : null);
+  return {
+    status: completed ? 'completed' : 'in_progress',
+    conclusion: normalizeProviderPrConclusion(sourceConclusion),
+  };
 }
 
 /**

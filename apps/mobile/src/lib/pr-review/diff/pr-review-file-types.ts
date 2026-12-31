@@ -3,16 +3,9 @@
 // plain Node.
 
 import { FILES_MAX_LISTED, FILES_MAX_PAGES } from '@kilocode/app-shared/pr-review';
+import { type ProviderPrFile } from '@kilocode/app-shared/provider-review';
 
-export type PrReviewFile = {
-  path: string;
-  previousPath: string | null;
-  status: string;
-  additions: number;
-  deletions: number;
-  patch: string | null;
-  patchMissing: boolean;
-};
+export type PrReviewFile = ProviderPrFile;
 
 /**
  * The PR diff status vocabulary names a deleted file `removed`. Providers may

@@ -1581,14 +1581,14 @@ describe('listChecks', () => {
       },
       {
         name: 'Deploy',
-        status: 'pending',
+        status: 'in_progress',
         conclusion: null,
         detailsUrl: 'https://bitbucket.org/acme/repo/pipelines/results/2',
       },
     ]);
   });
 
-  it('maps a failed build to conclusion failed', async () => {
+  it('maps a failed build to the canonical failure conclusion', async () => {
     fetchMock.mockImplementation(async (url: string | URL) => {
       const full = url.toString();
       if (full.includes('token-service.example.com')) {
@@ -1608,7 +1608,7 @@ describe('listChecks', () => {
 
     const result = await listChecks(ORG_OWNER, 'acme', 'repo', 12);
 
-    expect(result.checks[0]).toMatchObject({ status: 'completed', conclusion: 'failed' });
+    expect(result.checks[0]).toMatchObject({ status: 'completed', conclusion: 'failure' });
   });
 
   it('returns no checks when the PR has no source commit', async () => {

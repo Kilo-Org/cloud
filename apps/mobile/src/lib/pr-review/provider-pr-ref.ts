@@ -17,6 +17,8 @@
 import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
 import {
   type GitHubPrRef,
+  isBitbucketSlug,
+  isValidGitLabProjectPath,
   PROVIDER_REVIEW_CAPABILITIES,
   type ProviderPrPlatform,
   type ProviderPrRef,
@@ -29,12 +31,7 @@ import { type TFunction } from 'i18next';
 import { createContext, createElement, type ReactNode, useContext, useMemo } from 'react';
 
 import { reviewerPlatformLabel } from '@/lib/code-reviewer-config';
-import {
-  isBitbucketSlug,
-  isGitLabPathSegment,
-  parseProviderPrNumber,
-  splitHttpUrl,
-} from '@/lib/pr-review/provider-pr-url';
+import { parseProviderPrNumber, splitHttpUrl } from '@/lib/pr-review/provider-pr-url';
 import { parseParam } from '@/lib/route-params';
 
 export { providerPrRefKey, type GitHubPrRef, type ProviderPrPlatform, type ProviderPrRef };
@@ -295,11 +292,12 @@ export function parseProviderPrRoute(params: {
     }
     return { platform: 'bitbucket', workspace: first, repoSlug: second, prId: number };
   }
-  if (!path.every(segment => isGitLabPathSegment(segment))) {
+  const projectPath = path.join('/');
+  if (!isValidGitLabProjectPath(projectPath)) {
     return null;
   }
   const instanceHint = gitlabInstanceHint(parseParam(params.instance));
-  return { platform: 'gitlab', projectPath: path.join('/'), mrIid: number, instanceHint };
+  return { platform: 'gitlab', projectPath, mrIid: number, instanceHint };
 }
 
 /** A catch-all param arrives as an array, a single string, or nothing. */

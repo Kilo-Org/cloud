@@ -17,6 +17,8 @@
 // queries move to the right provider.
 
 import {
+  normalizeProviderPrCheck,
+  type ProviderCapabilitiesIdentity,
   providerPrCheckRollupStatus,
   type ProviderPrChecksResult,
   type ProviderPrSummary,
@@ -76,45 +78,13 @@ export type PrThreadsPageModel = RouterOutputs['githubPrReview']['listReviewThre
 // mount. Fields no provider reports degrade to the empty value the screens
 // already render for a GitHub PR whose GraphQL leg failed.
 
-// GitHub's check vocabulary, which the checks section classifies against:
-// GitLab reports `failed` and Bitbucket `canceled`; every other verdict the
-// two report already spells the same as GitHub's, or is provider-specific and
-// counts only towards the total.
-function normalizeConclusion(conclusion: string | null): string | null {
-  if (conclusion === 'failed') {
-    return 'failure';
-  }
-  return conclusion === 'canceled' ? 'cancelled' : conclusion;
-}
-
-// A provider's terminal run states. `conclusion` is only set for the verdicts
-// the read layer maps, so GitLab's finished `skipped` and `manual` pipelines
-// arrive with `conclusion: null` and would otherwise read as still running.
-const COMPLETED_PROVIDER_CHECK_STATUSES = new Set([
-  'completed',
-  'success',
-  'failed',
-  'canceled',
-  'cancelled',
-  'skipped',
-  'manual',
-]);
-
 export function normalizeProviderChecks(result: ProviderPrChecksResult): PrChecksModel {
   const checkRuns = result.checks.map(check => {
-    const completed =
-      check.conclusion !== null || COMPLETED_PROVIDER_CHECK_STATUSES.has(check.status);
-    const conclusion = normalizeConclusion(check.conclusion);
+    const { status, conclusion } = normalizeProviderPrCheck(check);
     return {
       name: check.name,
-      // The rollup and the row icons read GitHub's run states, and a provider
-      // reports its own; `conclusion === null` alone cannot say a finished run
-      // is done.
-      status: completed ? 'completed' : 'in_progress',
-      // GitLab finishes a `skipped` pipeline without a verdict the read layer
-      // maps; GitHub's own `skipped` conclusion is its equivalent, and it is
-      // what the row tone and the rollup bucket key on.
-      conclusion: conclusion ?? (check.status === 'skipped' ? 'skipped' : null),
+      status,
+      conclusion,
       detailsUrl: check.detailsUrl,
       appName: null,
     };
@@ -418,11 +388,6 @@ export function buildPrMergeStateQueryOptions(trpc: Trpc, scope: ProviderPrScope
   );
 }
 
-/** The identity `providerReview.getCapabilities` takes: no repository to pin. */
-type ProviderCapabilitiesInput =
-  | { platform: 'gitlab'; instanceHint?: string; organizationId?: string }
-  | { platform: 'bitbucket'; organizationId: string };
-
 /**
  * The identity the capability list is read under. The query itself stays at
  * its call site (the merge screen's auto-merge arm, the review-submit event
@@ -430,7 +395,7 @@ type ProviderCapabilitiesInput =
  * the linter's type inference. The GitHub arm keeps its query disabled and
  * never touches `providerReview` over the network.
  */
-export function providerCapabilitiesIdentity(scope: ProviderPrScope): ProviderCapabilitiesInput {
+export function providerCapabilitiesIdentity(scope: ProviderPrScope): ProviderCapabilitiesIdentity {
   const ref = scope.ref;
   if (ref.platform === 'bitbucket') {
     return { platform: 'bitbucket', organizationId: scope.organizationId ?? '' };

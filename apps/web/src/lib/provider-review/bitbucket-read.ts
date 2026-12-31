@@ -14,6 +14,7 @@ import 'server-only';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import {
+  normalizeProviderPrCheck,
   type ProviderPrChecksResult,
   type ProviderPrFile,
   type ProviderPrFilesPage,
@@ -1222,12 +1223,12 @@ async function fetchBuildStatusesPage(
   return { values, nextCursor: page.nextCursor };
 }
 
-const FINISHED_BUILD_STATES = new Set(['SUCCESSFUL', 'FAILED']);
-
 /**
- * The builds running on the PR head commit, as the shared checks DTO. A
- * finished build keeps the provider verdict; a running or stopped build reads
- * as pending with no conclusion.
+ * The builds running on the PR head commit, normalized onto the shared checks
+ * DTO (canonical `completed`/`in_progress` statuses and GitHub-compatible
+ * conclusions). A finished build keeps its verdict mapped to the canonical
+ * vocabulary; a running or stopped build reads as in progress with no
+ * conclusion.
  */
 export async function listChecks(
   owner: BitbucketReviewOwner,
@@ -1246,10 +1247,15 @@ export async function listChecks(
       const result = await fetchBuildStatusesPage(access, headSha, cursor);
       for (const status of result.values) {
         const state = status.state.toUpperCase();
+        const verdict = state === 'SUCCESSFUL' ? 'success' : state === 'FAILED' ? 'failed' : null;
+        const normalized = normalizeProviderPrCheck({
+          status: verdict ?? 'pending',
+          conclusion: verdict,
+        });
         checks.push({
           name: status.name ?? status.key ?? 'build',
-          status: FINISHED_BUILD_STATES.has(state) ? 'completed' : 'pending',
-          conclusion: state === 'SUCCESSFUL' ? 'success' : state === 'FAILED' ? 'failed' : null,
+          status: normalized.status,
+          conclusion: normalized.conclusion,
           detailsUrl: status.links?.status?.href ?? status.url ?? null,
         });
       }

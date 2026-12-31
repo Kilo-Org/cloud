@@ -514,6 +514,13 @@ async function setOrganizationCodeReviewEnabled(params: {
       ctx,
       configRow: existingConfig,
     }));
+  // A prepared enable was validated against the intended write (or the
+  // pre-write snapshot). Re-validate the fresh row read here for GitLab so a
+  // concurrent selection change or preserved stored value cannot enable a row
+  // that no longer satisfies the scope requirement.
+  if (params.prepared && platform === PLATFORM.GITLAB && isEnabled && existingConfig) {
+    await requireStoredGitLabReviewConfigScope(owner, existingConfig.config);
+  }
   let didChange = false;
   let skippedRepositories: SkippedGitLabRepository[] = [];
   let configRow = existingConfig;
@@ -1107,6 +1114,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           selectedRepositoryDelta: _delta,
           isEnabled,
           allowPartialEnable,
+          autoConfigureWebhooks: _autoConfigureWebhooks,
           ...rest
         } = input;
         const patch: CodeReviewFieldMergePatch = rest;
@@ -1272,6 +1280,15 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             config: nextConfig,
             preserveCodeReviewFeatureSettings: !isBitbucket,
             createdBy: ctx.user.id,
+            validateWrittenConfig:
+              isEnabled === true && isGitLab
+                ? async row => {
+                    await requireStoredGitLabReviewConfigScope(
+                      { type: 'org', id: input.organizationId },
+                      row.config
+                    );
+                  }
+                : undefined,
           });
           configRow = writtenConfigRow;
           if (isGitLab) {
@@ -1309,6 +1326,25 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             })
           : null;
 
+        // Record the patch audit before the bundled toggle runs so a toggle
+        // failure cannot leave the persisted patch un-audited. Only the toggle
+        // transition audit is deferred until its outcome is known.
+        if (hasConfigChanges) {
+          await createAuditLog({
+            organization_id: input.organizationId,
+            action: 'organization.settings.change',
+            actor_id: ctx.user.id,
+            actor_email: ctx.user.google_user_email,
+            actor_name: ctx.user.google_user_name,
+            details: {
+              id: 'reviewAgent.config',
+              platform,
+              ...(merged.reviewStyle === undefined ? {} : { style: merged.reviewStyle }),
+            },
+            message: `Patched Review Agent configuration for ${platform} (style: ${merged.reviewStyle ?? 'unknown'})${webhookSyncResult ? `, webhooks: ${webhookSyncResult.created} created, ${webhookSyncResult.deleted} deleted` : ''}`,
+          });
+        }
+
         let skippedRepositories: SkippedGitLabRepository[] = [];
         let toggleOutcome: OrganizationReviewToggleOutcome | undefined;
         if (isEnabled !== undefined) {
@@ -1325,24 +1361,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           skippedRepositories = toggleOutcome.skippedRepositories;
         }
 
-        // Audit log identifies this as a PATCH action so reviewers can tell
-        // it apart from the full-save audit message. Record it only after the
-        // write and any bundled enable/disable have succeeded.
-        if (hasConfigChanges) {
-          await createAuditLog({
-            organization_id: input.organizationId,
-            action: 'organization.settings.change',
-            actor_id: ctx.user.id,
-            actor_email: ctx.user.google_user_email,
-            actor_name: ctx.user.google_user_name,
-            details: {
-              id: 'reviewAgent.config',
-              platform,
-              ...(merged.reviewStyle === undefined ? {} : { style: merged.reviewStyle }),
-            },
-            message: `Patched Review Agent configuration for ${platform} (style: ${merged.reviewStyle ?? 'unknown'})${webhookSyncResult ? `, webhooks: ${webhookSyncResult.created} created, ${webhookSyncResult.deleted} deleted` : ''}`,
-          });
-        }
         if (toggleOutcome) {
           await recordOrganizationReviewToggleAudit({
             organizationId: input.organizationId,

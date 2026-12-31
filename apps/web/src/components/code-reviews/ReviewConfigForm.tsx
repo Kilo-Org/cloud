@@ -1018,6 +1018,11 @@ export function ReviewConfigForm({
     toggleFlowRefetchPendingRef.current = true;
   };
 
+  const clearToggleFlowRefetchHydration = () => {
+    savedDraftSnapshotBeforeToggleRef.current = null;
+    toggleFlowRefetchPendingRef.current = false;
+  };
+
   const cacheReviewConfig = useCallback(
     (config: ReviewConfigWire<'organization'> | ReviewConfigWire<'personal'>) => {
       const queryOptions = organizationId
@@ -1074,10 +1079,11 @@ export function ReviewConfigForm({
     }
     armToggleFlowRefetchHydration();
     const refreshed = await refetch();
-    if (refreshed.isError) {
-      savedDraftSnapshotBeforeToggleRef.current = null;
-      toggleFlowRefetchPendingRef.current = false;
-      return;
+    if (refreshed.isError || !refreshed.data || refreshed.data === configData) {
+      // No changed config reference will reach the hydration effect, so clear
+      // the guard here instead of leaving it armed for a later update.
+      clearToggleFlowRefetchHydration();
+      if (refreshed.isError) return;
     }
     reconcileSkippedRepositoriesAfterSave(refreshed.data);
   };
@@ -1524,15 +1530,17 @@ export function ReviewConfigForm({
         armToggleFlowRefetchHydration();
         try {
           const refreshed = await refetch();
-          if (refreshed.isError) {
-            savedDraftSnapshotBeforeToggleRef.current = null;
-            toggleFlowRefetchPendingRef.current = false;
-          } else {
+          if (refreshed.isError || !refreshed.data || refreshed.data === configData) {
+            // A failed refetch or one that resolves with the same cached config
+            // reference never re-runs the hydration effect, so clear the guard
+            // instead of leaving it armed for a later config update.
+            clearToggleFlowRefetchHydration();
+          }
+          if (!refreshed.isError) {
             reconcileSkippedRepositoriesAfterSave(refreshed.data);
           }
         } catch {
-          savedDraftSnapshotBeforeToggleRef.current = null;
-          toggleFlowRefetchPendingRef.current = false;
+          clearToggleFlowRefetchHydration();
         }
       } finally {
         pendingToggleDraftSnapshotRef.current = null;

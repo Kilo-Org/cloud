@@ -4899,6 +4899,58 @@ describe('personalReviewAgent.patchReviewConfig', () => {
     expect(stored?.config).toMatchObject({ review_style: 'balanced' });
   });
 
+  it.each([
+    {
+      name: 'a malformed preserved key',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [],
+        excluded_base_branches: ['bad branch'],
+      },
+    },
+    {
+      name: 'an explicit stored null selection',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: null,
+      },
+    },
+  ])('does not enable or persist a combined GitLab patch with $name', async ({ config }) => {
+    await db.insert(agent_configs).values({
+      owned_by_user_id: testUser.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config,
+      is_enabled: false,
+      created_by: testUser.id,
+    });
+    const caller = await createCallerForUser(testUser.id);
+
+    await expect(
+      caller.personalReviewAgent.patchReviewConfig({
+        platform: 'gitlab',
+        reviewStyle: 'strict',
+        isEnabled: true,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const stored = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.platform, 'gitlab'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+    expect(stored?.is_enabled).toBe(false);
+    expect(stored?.config).toMatchObject({ review_style: 'balanced' });
+  });
+
   it('returns the settled config after a deferred GitLab enable clears action-required state', async () => {
     mockEnrollSelectedGitLabProjects.mockResolvedValueOnce(undefined);
     await db.insert(agent_configs).values({

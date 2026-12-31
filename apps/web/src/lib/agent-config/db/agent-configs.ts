@@ -110,6 +110,11 @@ type AgentConfigUpsertOptions = {
    * them only after grant enrolment succeeds, so a failed enrolment never strands live grants.
    */
   deferRetirements?: boolean;
+  /**
+   * Validates the row's actually persisted config inside the write transaction, including values
+   * preserved from the stored row under the write lock. Throwing rolls the write back.
+   */
+  validateWrittenConfig?: (row: AgentConfigRow) => Promise<void>;
 };
 
 /**
@@ -681,6 +686,9 @@ export async function upsertAgentConfigForOwner(
           ...getTableColumns(agent_configs),
           inserted: sql<boolean>`(${agent_configs}.xmax = 0)`,
         });
+      if (row && data.validateWrittenConfig) {
+        await data.validateWrittenConfig(row);
+      }
       if (row?.is_enabled && data.preserveCodeReviewRepositorySelection) {
         const used = preEnrolled
           ? await committedPreEnrolledTargets(tx, row.id, preEnrolled)

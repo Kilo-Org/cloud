@@ -582,6 +582,136 @@ describe('organization review agent router: patchReviewConfig', () => {
     expect(await settingsChangeAuditLogs(organization.id)).toEqual([]);
   });
 
+  it('does not treat autoConfigureWebhooks as a persisted config change', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const caller = await createCallerForUser(owner.id);
+
+    const result = await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'gitlab',
+      isEnabled: false,
+      autoConfigureWebhooks: true,
+    });
+
+    expect(result.config.isEnabled).toBe(false);
+    expect(await getAgentConfig(organization.id, 'code_review', 'gitlab')).toBeNull();
+    expect(await settingsChangeAuditLogs(organization.id)).toEqual([]);
+  });
+
+  it('does not upsert or patch-audit an autoConfigureWebhooks-only patch', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'github',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'all',
+        selected_repository_ids: [],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'github',
+      autoConfigureWebhooks: false,
+    });
+
+    expect(await settingsChangeAuditLogs(organization.id)).toEqual([]);
+  });
+
+  it.each([
+    {
+      name: 'a malformed preserved key',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [],
+        excluded_base_branches: ['bad branch'],
+      },
+    },
+    {
+      name: 'an explicit stored null selection',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: null,
+      },
+    },
+  ])('does not enable or persist a combined GitLab patch with $name', async ({ config }) => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config,
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'gitlab',
+        reviewStyle: 'strict',
+        isEnabled: true,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    expect(stored?.is_enabled).toBe(false);
+    expect(stored?.config).toMatchObject({ review_style: 'balanced' });
+    expect(await settingsChangeAuditLogs(organization.id)).toEqual([]);
+  });
+
+  it('records the patch audit when a bundled enable fails after the config write', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    mockEnrollSelectedGitLabProjects.mockRejectedValueOnce(
+      new TRPCError({ code: 'CONFLICT', message: 'Enrollment failed' })
+    );
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'gitlab',
+        reviewStyle: 'strict',
+        isEnabled: true,
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    expect(stored?.config).toMatchObject({ review_style: 'strict' });
+    expect(stored?.is_enabled).toBe(false);
+    expect(await settingsChangeAuditLogs(organization.id)).toEqual([
+      { message: 'Patched Review Agent configuration for gitlab (style: strict)' },
+    ]);
+  });
+
   it('does not persist a combined patch or patch audit when GitLab enable validation fails', async () => {
     const { owner, organization } = await createFixtureOrganization();
     await db.insert(agent_configs).values({

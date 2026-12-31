@@ -120,6 +120,7 @@ type PersonalReviewConfigWriteInput = {
     previousRepositoryIds: Array<number | string>;
     logLabel: 'saveReviewConfig' | 'patchReviewConfig';
   };
+  validateWrittenConfig?: (row: { config: unknown }) => Promise<void>;
 };
 
 async function writePersonalReviewConfig({
@@ -131,6 +132,7 @@ async function writePersonalReviewConfig({
   authorizesScope,
   gitlabSettlement,
   webhookSync,
+  validateWrittenConfig,
 }: PersonalReviewConfigWriteInput) {
   const writtenConfigRow = await upsertAgentConfigForOwner({
     owner,
@@ -144,6 +146,7 @@ async function writePersonalReviewConfig({
     config,
     preserveCodeReviewFeatureSettings: true,
     createdBy: ctx.user.id,
+    validateWrittenConfig,
   });
   if (platform === PLATFORM.GITLAB) {
     await settleGitLabReviewConfigWrite({
@@ -530,25 +533,12 @@ export const personalReviewAgentRouter = createTRPCRouter({
           exclusionFields: storedExclusionFieldsForWrite(input),
         });
 
-        // Validate enable prerequisites against the effective patched config
-        // before persisting it. Otherwise a refused enable would throw after
-        // the config write had already committed. A patch that does not
-        // authorize a scope change preserves the stored repository selection,
-        // so validate that selection as well.
+        // Validate enable prerequisites before persisting the patch, so a
+        // refused enable never leaves a config write behind. GitLab's scope
+        // validation runs inside the upsert transaction against the row that is
+        // actually persisted (including values preserved from the stored row
+        // under the write lock), so it cannot diverge from the stored result.
         if (isEnabled) {
-          if (isGitLab) {
-            const effectiveEnableConfig =
-              !authorizesScope && previousConfig
-                ? {
-                    ...nextConfig,
-                    selected_repository_ids:
-                      prevCfg.selected_repository_ids ?? nextConfig.selected_repository_ids,
-                    manually_added_repositories:
-                      prevCfg.manually_added_repositories ?? nextConfig.manually_added_repositories,
-                  }
-                : nextConfig;
-            await requireStoredGitLabReviewConfigScope(owner, effectiveEnableConfig);
-          }
           await assertAgentConfigCanBeEnabled({
             owner,
             platform,
@@ -587,6 +577,12 @@ export const personalReviewAgentRouter = createTRPCRouter({
             previousRepositoryIds: previousRepoIds,
             logLabel: 'patchReviewConfig',
           },
+          validateWrittenConfig:
+            isEnabled && isGitLab
+              ? async row => {
+                  await requireStoredGitLabReviewConfigScope(owner, row.config);
+                }
+              : undefined,
         });
 
         let configRow: Awaited<ReturnType<typeof getAgentConfigForOwner>> = writtenConfigRow;

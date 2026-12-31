@@ -85,6 +85,29 @@ const hiddenProbeReply = (
   },
 });
 
+/** The candidate names a hidden-text probe expression was built for. */
+const probeCandidatesOf = (expression: string): string[] => {
+  const encoded = /var CANDIDATES = new Set\((\[.*?\])\);/u.exec(expression)?.[1];
+  const parsed: unknown = encoded === undefined ? [] : JSON.parse(encoded);
+
+  return Array.isArray(parsed)
+    ? parsed.filter((name): name is string => typeof name === 'string')
+    : [];
+};
+
+/** Replies that every probed candidate except `visible` is hidden text. */
+const hiddenCandidatesReply = (
+  expression: string,
+  visible: ReadonlySet<string>
+): Record<string, unknown> => ({
+  result: {
+    value: JSON.stringify({
+      hidden: probeCandidatesOf(expression).filter(name => !visible.has(name)),
+      values: [],
+    }),
+  },
+});
+
 const createFakeSession = (
   handlers: Record<string, CdpHandler>,
   /** Out-of-process iframes the tab auto-attached, as `childFrames()` reports them. */
@@ -365,6 +388,211 @@ describe('a page that changes while it is read', () => {
     expect(JSON.stringify(view.lines)).not.toMatch(/SYN.{0,2}VALUE/u);
   });
 });
+
+interface ReferenceSnapshotLine {
+  readonly depth: number;
+  readonly match: boolean;
+}
+
+interface ReferenceAncestor {
+  readonly depth: number;
+  readonly index: number;
+  marked: boolean;
+}
+
+const createLookbackProbeFixture = (
+  lineCount: number
+): {
+  readonly depthReads: () => number;
+  readonly lines: AgentSnapshotLine[];
+  readonly raw: readonly ReferenceSnapshotLine[];
+} => {
+  const raw = Array.from({ length: lineCount }, (_unused, index) => ({
+    depth: (index * 37 + (index % 7) * 11) % 5,
+    match: index % 6 === 0 || index % 17 === 0,
+  }));
+  let depthReads = 0;
+  const lines = raw.map(({ depth, match }): AgentSnapshotLine => {
+    const line: AgentSnapshotLine = { depth, name: match ? 'match' : 'other', role: 'button' };
+
+    Object.defineProperty(line, 'depth', {
+      enumerable: true,
+      get: () => {
+        depthReads++;
+        return depth;
+      },
+    });
+
+    return line;
+  });
+
+  return { depthReads: () => depthReads, lines, raw };
+};
+
+const createSelectionLines = (
+  depths: readonly number[],
+  matchIndices: ReadonlySet<number>
+): AgentSnapshotLine[] =>
+  depths.map((depth, index) => ({
+    depth,
+    name: matchIndices.has(index) ? 'match' : 'other',
+    role: 'button',
+  }));
+
+const generateRandomLookbackCase = (
+  next: () => number
+): {
+  readonly lines: readonly AgentSnapshotLine[];
+  readonly options: {
+    readonly ancestorLookback: number;
+    readonly followingLines: number;
+    readonly followingLookahead: number;
+    readonly trailingLookahead: number;
+    readonly truncated: boolean;
+  };
+  readonly raw: readonly ReferenceSnapshotLine[];
+} => {
+  const lineCount = Math.floor(next() * 12);
+  const raw = Array.from({ length: lineCount }, () => ({
+    depth: Math.floor(next() * 5),
+    match: next() < 0.35,
+  }));
+  const followingLines = Math.floor(next() * 3);
+  const followingLookahead = Math.floor(next() * 4);
+  const lookback = Math.floor(next() * 5);
+  const trailingLookahead = Math.floor(next() * 3);
+  const truncated = next() < 0.5;
+  const lines = raw.map(({ depth, match }): AgentSnapshotLine => ({
+    depth,
+    name: match ? 'match' : 'other',
+    role: 'button',
+  }));
+
+  return {
+    lines,
+    options: {
+      ancestorLookback: lookback,
+      followingLines,
+      followingLookahead,
+      trailingLookahead,
+      truncated,
+    },
+    raw,
+  };
+};
+
+const hiddenProbeCandidateLists = (expressions: readonly string[]): string[][] =>
+  expressions
+    .filter(expression => expression.includes('CANDIDATES'))
+    .map(expression => probeCandidatesOf(expression));
+
+const markReferenceAncestors = (
+  ancestors: ReferenceAncestor[],
+  indices: Set<number>,
+  ancestorIndices: Set<number>
+): void => {
+  for (let cursor = ancestors.length - 1; cursor >= 0; cursor--) {
+    const ancestor = ancestors[cursor]!;
+
+    if (ancestor.marked) {
+      break;
+    }
+
+    ancestor.marked = true;
+    indices.add(ancestor.index);
+    ancestorIndices.add(ancestor.index);
+  }
+};
+
+const addReferenceLookback = (input: {
+  readonly ancestorIndices: Set<number>;
+  readonly depth: number;
+  readonly index: number;
+  readonly indices: Set<number>;
+  readonly lookback: number;
+  readonly raw: readonly ReferenceSnapshotLine[];
+}): void => {
+  for (let cursor = Math.max(0, input.index - input.lookback); cursor < input.index; cursor++) {
+    if (input.raw[cursor]!.depth < input.depth) {
+      input.indices.add(cursor);
+      input.ancestorIndices.add(cursor);
+    }
+  }
+};
+
+const referenceScopedProbeSelection = (
+  raw: readonly ReferenceSnapshotLine[],
+  options: {
+    readonly followingLines: number;
+    readonly followingLookahead?: number;
+    readonly lookback: number;
+    readonly trailingLookahead: number;
+    readonly truncated?: boolean;
+  }
+): ScopedProbeSelection => {
+  const indices = new Set<number>();
+  const ancestorIndices = new Set<number>();
+  const followingIndices = new Set<number>();
+  const ancestors: ReferenceAncestor[] = [];
+  const followingLookahead = Math.max(
+    options.followingLines,
+    options.followingLookahead ?? options.followingLines
+  );
+  let coveredFollowingEnd = -1;
+
+  for (let index = 0; index < raw.length; index++) {
+    const line = raw[index]!;
+    let parent = ancestors.at(-1);
+
+    while (parent !== undefined && parent.depth >= line.depth) {
+      ancestors.pop();
+      parent = ancestors.at(-1);
+    }
+
+    if (line.match) {
+      indices.add(index);
+      markReferenceAncestors(ancestors, indices, ancestorIndices);
+      addReferenceLookback({
+        ancestorIndices,
+        depth: line.depth,
+        index,
+        indices,
+        lookback: options.lookback,
+        raw,
+      });
+
+      const lastFollowing = Math.min(index + followingLookahead, raw.length - 1);
+      const followingStart = Math.max(index + 1, coveredFollowingEnd + 1);
+
+      for (let cursor = followingStart; cursor <= lastFollowing; cursor++) {
+        indices.add(cursor);
+        followingIndices.add(cursor);
+      }
+
+      coveredFollowingEnd = Math.max(coveredFollowingEnd, lastFollowing);
+    }
+
+    ancestors.push({ depth: line.depth, index, marked: line.match });
+  }
+
+  const truncated = options.truncated ?? true;
+  const trailingIndex = truncated && raw.length > 0 ? raw.length - 1 : undefined;
+
+  if (truncated && raw.length > 0) {
+    const firstTrailing = Math.max(0, raw.length - Math.max(1, options.trailingLookahead));
+
+    for (let cursor = firstTrailing; cursor < raw.length; cursor++) {
+      indices.add(cursor);
+    }
+  }
+
+  return {
+    ancestorIndices,
+    followingIndices,
+    indices: [...indices].toSorted((left, right) => left - right),
+    trailingIndex,
+  };
+};
 
 describe('scoped snapshot', () => {
   it('replaces a withheld frame subtree with its origin line', async () => {
@@ -748,99 +976,435 @@ describe('scoped snapshot', () => {
     const lineCount = 3000;
     const lookback = 2000;
     const followingLines = 3;
-    const raw = Array.from({ length: lineCount }, (_, index) => ({
-      depth: (index * 37 + (index % 7) * 11) % 5,
-      match: index % 6 === 0 || index % 17 === 0,
-    }));
-    let depthReads = 0;
-    const lines = raw.map(({ depth, match }): AgentSnapshotLine => {
-      const line = { name: match ? 'match' : 'other', role: 'button' } as AgentSnapshotLine;
-
-      Object.defineProperty(line, 'depth', {
-        enumerable: true,
-        get: () => {
-          depthReads++;
-          return depth;
-        },
-      });
-
-      return line;
-    });
-
+    const trailingLookahead = 2;
+    const fixture = createLookbackProbeFixture(lineCount);
     const actual = scopedProbeIndices(
-      lines,
+      fixture.lines,
       { followingLines, matches: line => line.name === 'match' },
       {
         ancestorLookback: lookback,
         followingLookahead: followingLines,
+        trailingLookahead,
+        truncated: true,
+      }
+    );
+    const expected = referenceScopedProbeSelection(fixture.raw, {
+      followingLines,
+      lookback,
+      trailingLookahead,
+    });
+
+    expect(actual).toStrictEqual(expected);
+    expect(fixture.depthReads()).toBeLessThan(lineCount * 5);
+  });
+
+  it('bounds ancestor lookback to the exact forward window', () => {
+    const lines = createSelectionLines([0, 1, 0, 5, 1, 0], new Set([3]));
+    const actual = scopedProbeIndices(
+      lines,
+      { followingLines: 0, matches: line => line.name === 'match' },
+      {
+        ancestorLookback: 2,
+        followingLookahead: 0,
+        trailingLookahead: 1,
+        truncated: false,
+      }
+    );
+
+    expect(actual.ancestorIndices).toStrictEqual(new Set([1, 2]));
+    expect(actual.indices).toStrictEqual([1, 2, 3]);
+  });
+
+  it('expires matches that leave the ancestor lookback window', () => {
+    const lines = createSelectionLines([0, 0, 5, 4, 2, 0, 0], new Set([2, 4]));
+    const actual = scopedProbeIndices(
+      lines,
+      { followingLines: 0, matches: line => line.name === 'match' },
+      {
+        ancestorLookback: 2,
+        followingLookahead: 0,
+        trailingLookahead: 1,
+        truncated: false,
+      }
+    );
+
+    expect(actual.ancestorIndices).toStrictEqual(new Set([0, 1]));
+    expect(actual.indices).toStrictEqual([0, 1, 2, 4]);
+  });
+
+  it('selects the matching ancestor path even when no lookback window applies', () => {
+    const lines = createSelectionLines([0, 1, 5, 2, 5], new Set([2, 4]));
+    const actual = scopedProbeIndices(
+      lines,
+      { followingLines: 0, matches: line => line.name === 'match' },
+      {
+        ancestorLookback: 0,
+        followingLookahead: 0,
+        trailingLookahead: 0,
+        truncated: false,
+      }
+    );
+
+    expect(actual.ancestorIndices).toStrictEqual(new Set([0, 1, 3]));
+    expect(actual.indices).toStrictEqual([0, 1, 2, 3, 4]);
+  });
+
+  it('uses the larger of the scope and lookahead following windows', () => {
+    const lines = createSelectionLines([0, 1, 2, 3], new Set([0]));
+    const actual = scopedProbeIndices(
+      lines,
+      { followingLines: 2, matches: line => line.name === 'match' },
+      {
+        ancestorLookback: 0,
+        followingLookahead: 0,
+        trailingLookahead: 0,
+        truncated: false,
+      }
+    );
+
+    expect(actual.followingIndices).toStrictEqual(new Set([1, 2]));
+    expect(actual.indices).toStrictEqual([0, 1, 2]);
+  });
+
+  it('reports no trailing line for an empty truncated capture', () => {
+    const actual = scopedProbeIndices(
+      [],
+      { followingLines: 0, matches: () => false },
+      {
+        ancestorLookback: 0,
+        followingLookahead: 0,
         trailingLookahead: 2,
         truncated: true,
       }
     );
 
-    const indices = new Set<number>();
-    const ancestorIndices = new Set<number>();
-    const followingIndices = new Set<number>();
-    const ancestors: { depth: number; index: number; marked: boolean }[] = [];
-    let coveredFollowingEnd = -1;
+    expect(actual).toStrictEqual({
+      ancestorIndices: new Set(),
+      followingIndices: new Set(),
+      indices: [],
+      trailingIndex: undefined,
+    });
+  });
 
-    for (let index = 0; index < raw.length; index++) {
-      const line = raw[index]!;
-      let parent = ancestors.at(-1);
-
-      while (parent !== undefined && parent.depth >= line.depth) {
-        ancestors.pop();
-        parent = ancestors.at(-1);
-      }
-
-      if (line.match) {
-        indices.add(index);
-
-        for (let cursor = ancestors.length - 1; cursor >= 0; cursor--) {
-          const ancestor = ancestors[cursor]!;
-
-          if (ancestor.marked) {
-            break;
-          }
-
-          ancestor.marked = true;
-          indices.add(ancestor.index);
-          ancestorIndices.add(ancestor.index);
-        }
-
-        for (let cursor = Math.max(0, index - lookback); cursor < index; cursor++) {
-          if (raw[cursor]!.depth < line.depth) {
-            indices.add(cursor);
-            ancestorIndices.add(cursor);
-          }
-        }
-
-        const lastFollowing = Math.min(index + followingLines, raw.length - 1);
-        const followingStart = Math.max(index + 1, coveredFollowingEnd + 1);
-
-        for (let cursor = followingStart; cursor <= lastFollowing; cursor++) {
-          indices.add(cursor);
-          followingIndices.add(cursor);
-        }
-
-        coveredFollowingEnd = Math.max(coveredFollowingEnd, lastFollowing);
-      }
-
-      ancestors.push({ depth: line.depth, index, marked: line.match });
-    }
-
-    indices.add(raw.length - 1);
-    indices.add(raw.length - 2);
-
-    const expected: ScopedProbeSelection = {
-      ancestorIndices,
-      followingIndices,
-      indices: [...indices].toSorted((left, right) => left - right),
-      trailingIndex: raw.length - 1,
+  it('matches a brute-force selection across small randomized trees', () => {
+    let seed = 2_654_435_769;
+    const next = (): number => {
+      seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+      return seed / 4_294_967_296;
     };
 
-    expect(actual).toStrictEqual(expected);
-    expect(depthReads).toBeLessThan(lineCount * 50);
+    for (let caseIndex = 0; caseIndex < 200; caseIndex++) {
+      const { lines, options, raw } = generateRandomLookbackCase(next);
+      const actual = scopedProbeIndices(
+        lines,
+        { followingLines: options.followingLines, matches: line => line.name === 'match' },
+        options
+      );
+      const expected = referenceScopedProbeSelection(raw, {
+        followingLines: options.followingLines,
+        followingLookahead: options.followingLookahead,
+        lookback: options.ancestorLookback,
+        trailingLookahead: options.trailingLookahead,
+        truncated: options.truncated,
+      });
+
+      expect(actual).toStrictEqual(expected);
+    }
+  });
+
+  it('probes only scoped hidden-text candidates and keeps a checked snapshot unmarked', async () => {
+    const probeExpressions: string[] = [];
+    const session = createFakeSession({
+      'Accessibility.getFullAXTree': () => ({
+        nodes: [
+          { childIds: ['2', '3', '4'], nodeId: '1', role: { value: 'RootWebArea' } },
+          {
+            backendDOMNodeId: 11,
+            name: { value: 'Needle' },
+            nodeId: '2',
+            role: { value: 'button' },
+          },
+          {
+            backendDOMNodeId: 12,
+            name: { value: 'Unrelated' },
+            nodeId: '3',
+            role: { value: 'StaticText' },
+          },
+          {
+            backendDOMNodeId: 13,
+            name: { value: 'After' },
+            nodeId: '4',
+            role: { value: 'StaticText' },
+          },
+        ],
+      }),
+      'Page.createIsolatedWorld': () => ({ executionContextId: 5 }),
+      'Page.getFrameTree': () => frameTreePayload([FRAMES[0]!]),
+      'Runtime.evaluate': params => {
+        const expression = String(params?.['expression']);
+
+        probeExpressions.push(expression);
+
+        return hiddenProbeReply(expression, []);
+      },
+    });
+    const view = await captureAgentSnapshotView(
+      session,
+      { readableOrigins: ['https://app.example.com'] },
+      {
+        hiddenTextScope: {
+          followingLines: 0,
+          matches: line => line.name === 'Needle',
+        },
+      }
+    );
+
+    expect(hiddenProbeCandidateLists(probeExpressions)).toStrictEqual([['Needle']]);
+    expect(view.uncheckedTextNote).toBeUndefined();
+    expect(view.text).not.toContain(UNCHECKED_TEXT_NOTE);
+    expect(view.text).toMatch(/Needle[\s\S]*Unrelated[\s\S]*After/u);
+  });
+
+  it('still masks sensitive values when the scope selects no candidates', async () => {
+    const session = createFakeSession({
+      'Accessibility.getFullAXTree': () => ({
+        nodes: [
+          { childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+          {
+            backendDOMNodeId: 11,
+            name: { value: 'hunter2' },
+            nodeId: '2',
+            role: { value: 'StaticText' },
+          },
+        ],
+      }),
+      'Page.createIsolatedWorld': () => ({ executionContextId: 5 }),
+      'Page.getFrameTree': () => frameTreePayload([FRAMES[0]!]),
+      'Runtime.evaluate': () => ({
+        result: { value: JSON.stringify({ values: ['hunter2'] }) },
+      }),
+    });
+    const view = await captureAgentSnapshotView(
+      session,
+      { readableOrigins: ['https://app.example.com'] },
+      {
+        hiddenTextScope: {
+          followingLines: 0,
+          matches: () => false,
+        },
+      }
+    );
+
+    expect(view.text).not.toContain('hunter2');
+    expect(view.text).toContain('[masked]');
+  });
+
+  it('widens ancestor lookback geometrically as hidden ancestors are removed', async () => {
+    const siblingCount = 64;
+    const siblingNames = Array.from(
+      { length: siblingCount },
+      (_unused, index) => `Hidden sibling ${String(index)}`
+    );
+    const probeExpressions: string[] = [];
+    const session = createFakeSession({
+      'Accessibility.getFullAXTree': () => ({
+        nodes: [
+          {
+            childIds: [...siblingNames.map((_unused, index) => `s${String(index)}`), 'ancestor'],
+            nodeId: '1',
+            role: { value: 'generic' },
+          },
+          ...siblingNames.map((name, index) => ({
+            backendDOMNodeId: 100 + index,
+            name: { value: name },
+            nodeId: `s${String(index)}`,
+            role: { value: 'group' },
+          })),
+          {
+            childIds: ['match'],
+            name: { value: 'Hidden ancestor' },
+            nodeId: 'ancestor',
+            role: { value: 'group' },
+          },
+          {
+            backendDOMNodeId: 999,
+            name: { value: 'Needle' },
+            nodeId: 'match',
+            role: { value: 'button' },
+          },
+        ],
+      }),
+      'Page.createIsolatedWorld': () => ({ executionContextId: 5 }),
+      'Page.getFrameTree': () => frameTreePayload([FRAMES[0]!]),
+      'Runtime.evaluate': params => {
+        const expression = String(params?.['expression']);
+
+        probeExpressions.push(expression);
+
+        return hiddenProbeReply(expression, [...siblingNames, 'Hidden ancestor']);
+      },
+    });
+    const view = await captureAgentSnapshotView(
+      session,
+      { readableOrigins: ['https://app.example.com'] },
+      {
+        hiddenTextScope: {
+          followingLines: 0,
+          matches: line => line.name === 'Needle',
+        },
+      }
+    );
+    const probedCandidates = hiddenProbeCandidateLists(probeExpressions);
+
+    expect(probedCandidates.slice(0, 3)).toStrictEqual([
+      ['Hidden ancestor', 'Needle'],
+      ['Hidden sibling 63'],
+      ['Hidden sibling 61', 'Hidden sibling 62'],
+    ]);
+    expect(view.text).toContain('Needle');
+    for (const name of [...siblingNames, 'Hidden ancestor']) {
+      expect(view.text).not.toContain(name);
+    }
+  });
+
+  it('widens trailing lookahead geometrically across hidden tail lines', async () => {
+    const tailCount = 8;
+    const tailNames = Array.from(
+      { length: tailCount },
+      (_unused, index) => `Hidden tail ${String(index)}`
+    );
+    const probeExpressions: string[] = [];
+    const session = createFakeSession({
+      'Accessibility.getFullAXTree': () => ({
+        nodes: [
+          {
+            childIds: [
+              'match',
+              ...tailNames.map((_unused, index) => `t${String(index)}`),
+              'beyond',
+            ],
+            nodeId: '1',
+            role: { value: 'RootWebArea' },
+          },
+          {
+            backendDOMNodeId: 11,
+            name: { value: 'Needle' },
+            nodeId: 'match',
+            role: { value: 'button' },
+          },
+          ...tailNames.map((name, index) => ({
+            backendDOMNodeId: 100 + index,
+            name: { value: name },
+            nodeId: `t${String(index)}`,
+            role: { value: 'StaticText' },
+          })),
+          {
+            backendDOMNodeId: 999,
+            name: { value: 'Beyond the bound' },
+            nodeId: 'beyond',
+            role: { value: 'StaticText' },
+          },
+        ],
+      }),
+      'Page.createIsolatedWorld': () => ({ executionContextId: 5 }),
+      'Page.getFrameTree': () => frameTreePayload([FRAMES[0]!]),
+      'Runtime.evaluate': params => {
+        const expression = String(params?.['expression']);
+
+        probeExpressions.push(expression);
+
+        return hiddenProbeReply(expression, tailNames);
+      },
+    });
+    const view = await captureAgentSnapshotView(
+      session,
+      { readableOrigins: ['https://app.example.com'] },
+      {
+        hiddenTextScope: {
+          followingLines: 0,
+          matches: line => line.name === 'Needle',
+        },
+        maxLines: 1 + tailCount,
+      }
+    );
+
+    expect(hiddenProbeCandidateLists(probeExpressions)).toStrictEqual([
+      ['Needle', 'Hidden tail 7'],
+      ['Hidden tail 5', 'Hidden tail 6'],
+      ['Hidden tail 1', 'Hidden tail 2', 'Hidden tail 3', 'Hidden tail 4'],
+      ['Hidden tail 0'],
+    ]);
+    expect(view.truncated).toBe(true);
+    expect(view.text).toContain('Needle');
+    for (const name of tailNames) {
+      expect(view.text).not.toContain(name);
+    }
+  });
+
+  it('caps hidden-text probe rounds and probes the remaining names once', async () => {
+    // 2^16 hidden lines need 16 geometric rounds; the cap then finishes in one probe.
+    const tailCount = 65_536;
+    const tailPrefix = 'Hidden tail ';
+    const hiddenProbeExpressions: string[] = [];
+    const visibleNames = new Set(['Needle']);
+    const session = createFakeSession({
+      'Accessibility.getFullAXTree': () => ({
+        nodes: [
+          {
+            childIds: [
+              'lead',
+              'match',
+              ...Array.from({ length: tailCount }, (_unused, index) => `t${String(index)}`),
+            ],
+            nodeId: '1',
+            role: { value: 'RootWebArea' },
+          },
+          {
+            backendDOMNodeId: 10,
+            name: { value: 'Leading hidden' },
+            nodeId: 'lead',
+            role: { value: 'StaticText' },
+          },
+          {
+            backendDOMNodeId: 11,
+            name: { value: 'Needle' },
+            nodeId: 'match',
+            role: { value: 'button' },
+          },
+          ...Array.from({ length: tailCount }, (_unused, index) => ({
+            backendDOMNodeId: 100 + index,
+            name: { value: `${tailPrefix}${String(index)}` },
+            nodeId: `t${String(index)}`,
+            role: { value: 'StaticText' },
+          })),
+        ],
+      }),
+      'Page.createIsolatedWorld': () => ({ executionContextId: 5 }),
+      'Page.getFrameTree': () => frameTreePayload([FRAMES[0]!]),
+      'Runtime.evaluate': params => {
+        const expression = String(params?.['expression']);
+
+        hiddenProbeExpressions.push(expression);
+
+        return hiddenCandidatesReply(expression, visibleNames);
+      },
+    });
+    const view = await captureAgentSnapshotView(
+      session,
+      { readableOrigins: ['https://app.example.com'] },
+      {
+        hiddenTextScope: {
+          followingLines: 1,
+          matches: line => line.name === 'Needle',
+        },
+        maxLines: tailCount + 2,
+      }
+    );
+
+    expect(hiddenProbeCandidateLists(hiddenProbeExpressions)).toHaveLength(17);
+    expect(view.text).toContain('Needle');
+    expect(view.text).not.toContain('Leading hidden');
+    expect(view.text).not.toContain(`${tailPrefix}${String(tailCount - 1)}`);
   });
 
   it('runs no hidden-text probe when the snapshot prints no name', async () => {

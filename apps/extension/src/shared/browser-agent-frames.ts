@@ -1970,10 +1970,24 @@ const addAncestorLookback = (input: {
     return;
   }
 
-  // Indices of matches in the current window, with strictly decreasing depth.
-  const deque: number[] = [];
+  // Indices and depths of matches in the current window, with strictly decreasing depth.
+  const deque: { readonly index: number; readonly depth: number }[] = [];
   let head = 0;
   let nextToAdd = 1;
+
+  const pushMatch = (matchIndex: number, matchDepth: number): void => {
+    for (;;) {
+      const tail = deque.at(-1);
+
+      if (tail === undefined || deque.length <= head || tail.depth > matchDepth) {
+        break;
+      }
+
+      deque.pop();
+    }
+
+    deque.push({ depth: matchDepth, index: matchIndex });
+  };
 
   for (let index = 0; index < input.lines.length; index++) {
     const windowEnd = Math.min(input.lines.length - 1, index + input.lookback);
@@ -1982,18 +1996,7 @@ const addAncestorLookback = (input: {
       const candidate = input.lines[nextToAdd];
 
       if (candidate !== undefined && input.matches[nextToAdd] === true) {
-        while (deque.length > head) {
-          const tailIndex = deque.at(-1);
-          const tail = tailIndex === undefined ? undefined : input.lines[tailIndex];
-
-          if (tail !== undefined && tail.depth <= candidate.depth) {
-            deque.pop();
-          } else {
-            break;
-          }
-        }
-
-        deque.push(nextToAdd);
+        pushMatch(nextToAdd, candidate.depth);
       }
 
       nextToAdd++;
@@ -2002,7 +2005,7 @@ const addAncestorLookback = (input: {
     for (;;) {
       const front = deque[head];
 
-      if (front === undefined || front > index) {
+      if (front === undefined || front.index > index) {
         break;
       }
 
@@ -2010,10 +2013,9 @@ const addAncestorLookback = (input: {
     }
 
     const best = deque[head];
-    const bestDepth = best === undefined ? undefined : input.lines[best]?.depth;
     const line = input.lines[index];
 
-    if (line !== undefined && bestDepth !== undefined && line.depth < bestDepth) {
+    if (line !== undefined && best !== undefined && line.depth < best.depth) {
       input.add(index);
     }
   }

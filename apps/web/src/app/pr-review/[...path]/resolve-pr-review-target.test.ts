@@ -91,6 +91,12 @@ describe('resolvePrReviewTarget', () => {
       expect(resolve(['gitlab', 'group', '..', '9'])).toBeNull();
       expect(resolve(['gitlab', 'group', '-', '9'])).toBeNull();
     });
+
+    it('rejects a project path beyond the shared server length bound', () => {
+      expect(
+        resolve(['gitlab', ...Array.from({ length: 6 }, () => 'a'.repeat(200)), '9'])
+      ).toBeNull();
+    });
   });
 
   describe('Bitbucket', () => {

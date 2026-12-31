@@ -1,3 +1,4 @@
+import { isValidGitLabProjectPath } from '@kilocode/app-shared/provider-review';
 import { z } from 'zod';
 
 // The web has no PR review surface: review lives in the mobile app, and the
@@ -191,8 +192,9 @@ function gitlabTarget(
   mrIid: number,
   instance: string | null
 ): PrReviewTarget | null {
-  // GitLab names a project with at least a group and the project itself.
-  if (head.length < 2) {
+  // GitLab names a project with at least a group and the project itself, using
+  // the shared server contract so a path the app accepts is one the API does.
+  if (!isValidGitLabProjectPath(head.join('/'))) {
     return null;
   }
   const origin = resolveGitLabOrigin(instance);

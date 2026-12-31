@@ -136,11 +136,11 @@ function RootToaster() {
   // The floating tab bar is an absolute overlay over the screen bottom, so it
   // never appears in the reported bottom inset and a toast anchored to the
   // inset landed over the tab icons (2026-09-19 visual spot check, p1). The
-  // tabs layout owns its visibility and publishes `null` when hidden or
-  // unmounted and the rendered height while visible (including its small
-  // Android-only extra padding and reserved label lines), so the toast clears
-  // exactly what is on screen without recomputing visibility from raw route
-  // segments. See `lib/toast-offset.ts`.
+  // tabs layout is the single owner of the bar's visibility: it publishes the
+  // height the bar renders, and `null` whenever the bar is hidden or
+  // unmounted. Consuming that published height directly keeps the toast in
+  // step with what is on screen, including over a tab root beneath a form
+  // sheet. See `lib/toast-offset.ts`.
   const tabBarHeight = useRenderedTabBarHeight() ?? 0;
 
   return (

@@ -39,6 +39,7 @@ const createFakeSession = ({
   boxes = {},
   node = attachedField(),
   nodes,
+  releaseObjectPending = false,
   resolveNodeError,
   targets = {},
 }: {
@@ -49,6 +50,8 @@ const createFakeSession = ({
   node?: Element;
   /** Per-target nodes, keyed by backend node id or node id, for multi-field scenarios. */
   nodes?: Record<string, Element>;
+  /** Leaves `Runtime.releaseObject` unanswered, as when the browser delays acknowledging a release. */
+  releaseObjectPending?: boolean;
   /** A CDP rejection while resolving the ref's node to a remote object. */
   resolveNodeError?: string;
   targets?: Record<string, BrowserToolResolvedTarget>;
@@ -129,6 +132,11 @@ const createFakeSession = ({
 
       if (method === 'Runtime.releaseObject') {
         remoteNodes.delete(String(params?.['objectId'] ?? ''));
+
+        if (releaseObjectPending) {
+          // eslint-disable-next-line promise/avoid-new -- the test holds the release reply open.
+          return new Promise<never>(() => {});
+        }
 
         return {};
       }
@@ -975,6 +983,36 @@ describe('browser_select_option', () => {
       'Runtime.releaseObject',
     ]);
     expect(JSON.stringify(commands)).not.toContain('data-kilo-tool-target');
+  });
+
+  it('settles without waiting for the Runtime.releaseObject acknowledgement', async () => {
+    const select = makeSelect(['Tea', 'Coffee']);
+    const { commands, session } = createFakeSession({
+      nodes: { '5': select },
+      releaseObjectPending: true,
+      targets: { '#drink': selector(5, '#drink') },
+    });
+
+    // The release reply stays pending forever; the tool must not put it on the critical path.
+    // eslint-disable-next-line promise/avoid-new -- the timer bounds how long the tool may take to settle.
+    const timeout = new Promise(resolve => {
+      setTimeout(() => {
+        resolve('timed out');
+      }, 0);
+    });
+    const result = await Promise.race([
+      runInteractBrowserTool(
+        'browser_select_option',
+        { target: '#drink', values: ['Coffee'] },
+        session
+      ),
+      timeout,
+    ]);
+
+    expect(result).toEqual({ ok: true, value: 'Selected "Coffee" in "#drink".' });
+    expect(select.value).toBe('coffee');
+    expect(commands.filter(command => command.method === 'Runtime.releaseObject')).toHaveLength(1);
+    expect(commands.filter(command => command.method === 'Runtime.callFunctionOn')).toHaveLength(1);
   });
 
   it('surfaces the real options when nothing matches without mutating the selection', async () => {

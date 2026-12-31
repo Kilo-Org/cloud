@@ -913,7 +913,9 @@ const callResolvedNodeFunction = async (
 
     return { ok: true, value: response.data.result?.value };
   } finally {
-    await releaseRemoteObject(session, objectId);
+    // The `Runtime.releaseObject` reply is ignored, and CDP preserves command order on the session.
+    // The release is already queued before the next command, so waiting here adds nothing.
+    void releaseRemoteObject(session, objectId);
   }
 };
 

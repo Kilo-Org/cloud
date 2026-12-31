@@ -7,11 +7,19 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('#imports', () => ({ storage: {} }));
 
-vi.mock('../../src/shared/remote-mcp-storage', () => ({
-  loadRemoteMcpStoreRevision: vi.fn(),
-  loadRemoteMcpStoreSnapshot: vi.fn(),
-  updateRemoteMcpStore: vi.fn(),
-}));
+vi.mock('../../src/shared/remote-mcp-storage', () => {
+  const loadRemoteMcpStoreSnapshot = vi.fn<(storage: unknown) => Promise<RemoteMcpStoreSnapshot>>();
+  return {
+    loadRemoteMcpSnapshotWithRetry: (
+      storage: unknown,
+      signal: AbortSignal
+    ): Promise<RemoteMcpStoreSnapshot | null> =>
+      signal.aborted ? Promise.resolve(null) : loadRemoteMcpStoreSnapshot(storage),
+    loadRemoteMcpStoreRevision: vi.fn(),
+    loadRemoteMcpStoreSnapshot,
+    updateRemoteMcpStore: vi.fn(),
+  };
+});
 
 vi.mock('./remote-mcp-client', () => ({
   connectAndPersistRemoteMcpServer: vi.fn(),

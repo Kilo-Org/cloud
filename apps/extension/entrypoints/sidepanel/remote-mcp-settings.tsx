@@ -5,10 +5,10 @@ import { ChevronDown, ChevronRight, KeyRound, Plus, RefreshCw, Server, Trash2 } 
 import { useEffect, useState } from 'react';
 import type { JSX } from 'react';
 import { accountScopeGeneration } from '@/src/shared/account-scope';
-import type { RemoteMcpServer, RemoteMcpStore } from '../../src/shared/remote-mcp';
+import type { RemoteMcpServer, RemoteMcpStore } from './remote-mcp-settings-logic';
 import {
+  loadRemoteMcpSnapshotWithRetry,
   loadRemoteMcpStoreRevision,
-  loadRemoteMcpStoreSnapshot,
   updateRemoteMcpStore,
 } from '../../src/shared/remote-mcp-storage';
 import {
@@ -482,6 +482,7 @@ export const RemoteMcpSettings = (): JSX.Element => {
 
   useEffect(() => {
     let cancelled = false;
+    const abort = new AbortController();
     const generation = accountScopeGeneration();
     void (async () => {
       try {
@@ -497,8 +498,8 @@ export const RemoteMcpSettings = (): JSX.Element => {
             return;
           }
         }
-        const snapshot = await loadRemoteMcpStoreSnapshot(storage);
-        if (cancelled || accountScopeGeneration() !== generation) {
+        const snapshot = await loadRemoteMcpSnapshotWithRetry(storage, abort.signal);
+        if (cancelled || snapshot === null || accountScopeGeneration() !== generation) {
           return;
         }
         setStore(snapshot.store);
@@ -510,6 +511,7 @@ export const RemoteMcpSettings = (): JSX.Element => {
     })();
     return () => {
       cancelled = true;
+      abort.abort();
     };
   }, [jotaiStore, setHydratedRevision, setIsHydrated, setStore]);
 

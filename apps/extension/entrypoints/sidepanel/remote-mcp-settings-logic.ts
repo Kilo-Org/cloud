@@ -9,6 +9,8 @@ import type { RemoteMcpServerDraft } from '../../src/shared/remote-mcp-storage';
 import { upsertRemoteMcpServer } from '../../src/shared/remote-mcp-storage';
 import { normalizeRemoteMcpUrl } from '../../src/shared/remote-mcp-url';
 
+export type { RemoteMcpServer, RemoteMcpStore } from '../../src/shared/remote-mcp';
+
 export const getConnectButtonLabel = (status: RemoteMcpStatus): 'Connect' | 'Refresh' =>
   status === 'untested' || status === 'needs_auth' ? 'Connect' : 'Refresh';
 

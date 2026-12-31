@@ -102,7 +102,7 @@ import { ConversationTabs } from './conversation-tabs';
 import { MessageComposer } from './message-composer';
 import { useGatewayModels } from './use-gateway-models';
 import { accountScopeGeneration } from '@/src/shared/account-scope';
-import { loadRemoteMcpStoreSnapshot } from '@/src/shared/remote-mcp-storage';
+import { loadRemoteMcpSnapshotWithRetry } from '@/src/shared/remote-mcp-storage';
 import { buildRemoteMcpToolDefinitions } from '@/src/shared/remote-mcp-tools';
 import { refreshRemoteMcpServersOnMount } from './remote-mcp-client';
 import { executeRemoteMcpToolCall } from './agent-remote-mcp-tool-runtime';
@@ -759,7 +759,9 @@ export const AgentChatPanel = ({
     const generation = accountScopeGeneration();
 
     void (async (): Promise<void> => {
-      const snapshot = await loadRemoteMcpStoreSnapshot(storage).catch(() => null);
+      const snapshot = await loadRemoteMcpSnapshotWithRetry(storage, abort.signal).catch(
+        () => null
+      );
       if (cancelled || snapshot === null || accountScopeGeneration() !== generation) {
         return;
       }
@@ -789,7 +791,9 @@ export const AgentChatPanel = ({
       if (nextServers === undefined) {
         return;
       }
-      const refreshed = await loadRemoteMcpStoreSnapshot(storage).catch(() => null);
+      const refreshed = await loadRemoteMcpSnapshotWithRetry(storage, abort.signal).catch(
+        () => null
+      );
       if (cancelled || accountScopeGeneration() !== generation) {
         return;
       }

@@ -50,7 +50,9 @@ const createStorage = (server: RemoteMcpServer): RemoteMcpStorageArea => {
   const values = new Map<string, unknown>([[REMOTE_MCP_STORAGE_KEY, { servers: [server] }]]);
   return {
     getItem: key => {
-      expect(key).toBe(REMOTE_MCP_STORAGE_KEY);
+      if (key !== REMOTE_MCP_REVISION_STORAGE_KEY) {
+        expect(key).toBe(REMOTE_MCP_STORAGE_KEY);
+      }
       return values.get(key);
     },
     setItem: (key, next) => {
@@ -362,7 +364,7 @@ describe('oauth provider creation', () => {
     await expect(provider.tokens()).resolves.toStrictEqual(tokens);
     await expect(provider.tokens()).resolves.toStrictEqual(tokens);
 
-    expect(getItem).toHaveBeenCalledTimes(1);
+    expect(getItem.mock.calls.filter(([key]) => key === REMOTE_MCP_STORAGE_KEY)).toHaveLength(1);
     expect(values.get(REMOTE_MCP_STORAGE_KEY)).toMatchObject({
       servers: [{ auth: { oauth: { tokens }, type: 'oauth' }, id: baseServer().id }],
     });
@@ -379,7 +381,7 @@ describe('oauth provider creation', () => {
     await expect(provider.clientInformation()).resolves.toMatchObject({ client_id: 'client-abc' });
     await expect(provider.codeVerifier()).resolves.toBe('verifier-xyz');
 
-    expect(getItem).toHaveBeenCalledTimes(2);
+    expect(getItem.mock.calls.filter(([key]) => key === REMOTE_MCP_STORAGE_KEY)).toHaveLength(2);
   });
 
   it('updates the cache when invalidating tokens', async () => {

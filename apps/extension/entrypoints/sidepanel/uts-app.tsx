@@ -436,6 +436,12 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
   const pendingOrgRevocations = useRef(new Set<string>());
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stateRef = useRef<ViewState>(state);
+  /*
+   * Once this document has mounted a signed-in panel, every later admission must clear
+   * account-scoped memory even if an intermediate transition replaced the view without a
+   * cleanup barrier (unreadable storage, pending revocation, or a recheck).
+   */
+  const admittedAccountRef = useRef(false);
   /* The mirror is written with the state, so an async callback or a click always sees the latest transition. */
   const update = useCallback((next: ViewState): void => {
     stateRef.current = next;
@@ -550,6 +556,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
         pendingOrgRevocations.current.add(subject);
       }
       if (next?.kind === 'signedIn') {
+        admittedAccountRef.current = true;
         setAccountScope(next.grant.subject);
       }
       update(next ?? { kind: 'signedOut' });
@@ -751,22 +758,25 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
           }
           const sameAsPanel = previousGrant?.grantId === grant.grantId;
           if (!sameAsPanel) {
-            if (previousGrant === null) {
-              // Initial admission migrates storage later; only drop shared per-conversation state.
-              clearPerConversationAtoms();
-            } else {
-              // Another side panel may already have cleaned storage and claimed this grant.
-              // No cleanup barrier runs here: unmount the old grant's consumers and advance the
-              // scope before resetting memory, so old-account work in flight cannot repopulate it.
+            if (admittedAccountRef.current) {
+              /*
+               * Another side panel may already have cleaned storage and claimed this grant.
+               * No cleanup barrier runs here: unmount the old grant's consumers and advance the
+               * scope before resetting memory, so old-account work in flight cannot repopulate it.
+               */
               update({ kind: 'checking' });
               setAccountScope(null);
               await clearAccountScopedMemory(queryClient);
+            } else {
+              // Initial admission migrates storage later; only drop shared per-conversation state.
+              clearPerConversationAtoms();
             }
           }
           if (sameAsPanel) {
             if (pending !== null) {
               return runBarrierLocked(pending, signedInState(status));
             }
+            admittedAccountRef.current = true;
             setAccountScope(grant.subject);
             update(signedInState(status));
             return null;
@@ -843,6 +853,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
             update({ action: 'resume', canSignOut: false, grant: null, kind: 'unavailable' });
             return null;
           }
+          admittedAccountRef.current = true;
           setAccountScope(grant.subject);
           update(signedInState(status));
           return null;
@@ -926,7 +937,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
         await completeBarrier(outcome);
       }
     },
-    [completeBarrier, runBarrierLocked, target, update, withStoresLock]
+    [completeBarrier, queryClient, runBarrierLocked, target, update, withStoresLock]
   );
 
   const run = useCallback(

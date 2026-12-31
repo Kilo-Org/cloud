@@ -377,10 +377,47 @@ describe('UTS panel account lifecycle', () => {
     expect(store.get(remoteMcpHydratedAtom)).toBe(false);
   });
 
+  it('clears account-scoped memory when re-admitting after a signed-in panel left without cleanup', async () => {
+    renderApp();
+    await screen.findByText('signed in as synthetic@example.test');
+    const store = getDefaultStore();
+    store.set(remoteMcpStoreAtom, {
+      servers: [
+        {
+          allowInSafeMode: false,
+          auth: { token: 'account-a-token', type: 'bearer' },
+          cachedTools: [],
+          displayName: 'Account A server',
+          enabled: true,
+          id: 'server-a',
+          slug: 'server-a',
+          status: 'connected',
+          url: 'https://mcp.example.test',
+        },
+      ],
+    });
+    store.set(remoteMcpHydratedAtom, true);
+    state.nextChecks = [{ canSignOut: false, kind: 'unavailable', storage: 'unreadable' }];
+
+    state.channel?.dispatchEvent(new Event('message'));
+
+    expect(await screen.findByRole('heading', { name: 'Session check failed' })).toBeTruthy();
+    expect(screen.queryByText('signed in as synthetic@example.test')).toBeNull();
+    state.nextChecks = [signedIn(GRANT_1)];
+    state.stored = activeRecord(GRANT_1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
+    expect(state.clearAccountScopedMemory).toHaveBeenCalled();
+    expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [] });
+    expect(store.get(remoteMcpHydratedAtom)).toBe(false);
+  });
+
   it('unmounts the old panel and advances the account scope before resetting memory on a barrierless switch', async () => {
     const resetStarted = Promise.withResolvers<void>();
     const releaseReset = Promise.withResolvers<void>();
-    let scopeDuringReset: string | null | undefined;
+    let scopeDuringReset: string | null = null;
     renderApp();
     await screen.findByText('signed in as synthetic@example.test');
     state.clearAccountScopedMemory.mockImplementation(async () => {

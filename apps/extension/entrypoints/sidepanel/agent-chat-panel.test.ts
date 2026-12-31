@@ -301,6 +301,12 @@ vi.mock('@/src/shared/agent-workflows-storage', () => ({
 }));
 
 vi.mock('@/src/shared/remote-mcp-storage', () => ({
+  loadRemoteMcpSnapshotWithRetry: async (_storage: unknown, signal: AbortSignal) => {
+    if (signal.aborted) {
+      return null;
+    }
+    return panelFixture.loadRemoteMcpStoreSnapshot(_storage);
+  },
   loadRemoteMcpStoreSnapshot: panelFixture.loadRemoteMcpStoreSnapshot,
 }));
 

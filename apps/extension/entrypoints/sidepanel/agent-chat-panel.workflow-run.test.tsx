@@ -238,6 +238,8 @@ vi.mock('@/src/shared/agent-workflows-storage', () => ({
 }));
 
 vi.mock('@/src/shared/remote-mcp-storage', () => ({
+  loadRemoteMcpSnapshotWithRetry: async (_storage: unknown, signal: AbortSignal) =>
+    signal.aborted ? null : { revision: undefined, store: { servers: [] } },
   loadRemoteMcpStoreRevision: async () => undefined,
   loadRemoteMcpStoreSnapshot: async () => ({ revision: undefined, store: { servers: [] } }),
 }));

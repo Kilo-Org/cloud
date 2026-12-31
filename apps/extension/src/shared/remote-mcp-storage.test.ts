@@ -10,6 +10,7 @@ import {
   REMOTE_MCP_STORAGE_KEY,
   REMOTE_MCP_TOOLS_STORAGE_KEY,
   loadRemoteMcpOAuthState,
+  loadRemoteMcpSnapshotWithRetry,
   loadRemoteMcpStore,
   loadRemoteMcpStoreRevision,
   loadRemoteMcpStoreSnapshot,
@@ -526,6 +527,205 @@ describe('remote MCP storage', () => {
       tools: { [savedServer.id]: savedServer.cachedTools },
     });
     await expect(loadRemoteMcpStore(storage)).resolves.toStrictEqual({ servers: [savedServer] });
+    await expect(loadRemoteMcpStoreRevision(storage)).resolves.toBeTruthy();
+  });
+
+  it('leaves the sentinel instead of publishing a revision when a rollback restore fails', async () => {
+    const values = new Map<string, unknown>([
+      [REMOTE_MCP_STORAGE_KEY, { servers: [savedServerRecord] }],
+      [REMOTE_MCP_TOOLS_STORAGE_KEY, { tools: { [savedServer.id]: savedServer.cachedTools } }],
+    ]);
+    let toolsWrites = 0;
+    const storage: RemoteMcpStorageArea = {
+      getItem: key => values.get(key),
+      setItem: (key, value) => {
+        if (key === REMOTE_MCP_STORAGE_KEY) {
+          throw new Error('server write failed');
+        }
+        if (key === REMOTE_MCP_TOOLS_STORAGE_KEY) {
+          toolsWrites += 1;
+          if (toolsWrites > 1) {
+            throw new Error('tools restore failed');
+          }
+        }
+        values.set(key, value);
+      },
+    };
+
+    await expect(
+      updateRemoteMcpStore(storage, store => ({
+        result: undefined,
+        store: {
+          servers: store.servers.map(server => ({ ...server, cachedTools: [] })),
+        },
+      }))
+    ).rejects.toThrow('server write failed');
+    const revision = values.get(REMOTE_MCP_REVISION_STORAGE_KEY);
+    expect(revision).toBeTypeOf('string');
+    expect(String(revision).startsWith('in-progress:')).toBe(true);
+    await expect(loadRemoteMcpStoreRevision(storage)).resolves.toBeUndefined();
+    await expect(loadRemoteMcpStoreSnapshot(storage)).rejects.toThrow(
+      'Remote MCP store changed while loading.'
+    );
+    await expect(
+      updateRemoteMcpOAuthState(storage, savedServer.id, {
+        tokens: { access_token: 'oauth-token', token_type: 'Bearer' },
+      })
+    ).rejects.toThrow('Remote MCP store is busy; retry the update.');
+    expect(values.get(REMOTE_MCP_REVISION_STORAGE_KEY)).toBe(revision);
+    await expect(
+      updateRemoteMcpServerStatus(storage, savedServer.id, { status: 'needs_auth' })
+    ).rejects.toThrow('Remote MCP store is busy; retry the update.');
+    expect(values.get(REMOTE_MCP_REVISION_STORAGE_KEY)).toBe(revision);
+  });
+
+  it('recovers a stale in-progress sentinel into one coherent snapshot', async () => {
+    const storage = createStorage();
+    storage.values.set(REMOTE_MCP_STORAGE_KEY, { servers: [savedServerRecord] });
+    storage.values.set(REMOTE_MCP_TOOLS_STORAGE_KEY, {
+      tools: { [savedServer.id]: savedServer.cachedTools },
+    });
+    storage.values.set(REMOTE_MCP_REVISION_STORAGE_KEY, 'in-progress');
+
+    const snapshot = await loadRemoteMcpStoreSnapshot(storage);
+    expect(snapshot.revision).toBeTruthy();
+    expect(snapshot.revision).not.toBe('in-progress');
+    expect(snapshot.store.servers).toStrictEqual([savedServer]);
+    expect(storage.values.get(REMOTE_MCP_REVISION_STORAGE_KEY)).toBe(snapshot.revision);
+    await expect(loadRemoteMcpStoreSnapshot(storage)).resolves.toStrictEqual(snapshot);
+
+    storage.values.set(REMOTE_MCP_STORAGE_KEY, {
+      servers: [{ ...savedServerRecord, displayName: 'After stale crash' }],
+    });
+    storage.values.set(
+      REMOTE_MCP_REVISION_STORAGE_KEY,
+      `in-progress:${crypto.randomUUID()}:${Date.now() - 60_000}`
+    );
+    const recovered = await loadRemoteMcpStoreSnapshot(storage);
+    expect(recovered.revision).not.toBe(snapshot.revision);
+    expect(recovered.store.servers[0]?.displayName).toBe('After stale crash');
+  });
+
+  it('does not let a writer overwrite a sentinel another writer claimed without Web Locks', async () => {
+    vi.stubGlobal('navigator', {});
+    try {
+      const values = new Map<string, unknown>([
+        [REMOTE_MCP_STORAGE_KEY, { servers: [savedServerRecord] }],
+        [REMOTE_MCP_TOOLS_STORAGE_KEY, { tools: { [savedServer.id]: savedServer.cachedTools } }],
+      ]);
+      const foreignSentinel = `in-progress:${crypto.randomUUID()}:${Date.now()}`;
+      const storage: RemoteMcpStorageArea = {
+        getItem: key => values.get(key),
+        setItem: (key, value) => {
+          values.set(key, value);
+          if (key === REMOTE_MCP_STORAGE_KEY) {
+            // Another document claims the sentinel while this writer is writing its payload.
+            values.set(REMOTE_MCP_REVISION_STORAGE_KEY, foreignSentinel);
+          }
+        },
+      };
+
+      await expect(
+        updateRemoteMcpStore(storage, () => ({
+          result: undefined,
+          store: { servers: [{ ...savedServer, displayName: 'Stale writer' }] },
+        }))
+      ).rejects.toThrow('Remote MCP store was modified by another writer; retry the update.');
+      expect(values.get(REMOTE_MCP_REVISION_STORAGE_KEY)).toBe(foreignSentinel);
+      expect(values.get(REMOTE_MCP_STORAGE_KEY)).toStrictEqual({ servers: [savedServerRecord] });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('recovers a stale sentinel before an OAuth or status update instead of clobbering it', async () => {
+    const values = new Map<string, unknown>([
+      [REMOTE_MCP_STORAGE_KEY, { servers: [{ ...savedServer, auth: { type: 'none' } }] }],
+      [REMOTE_MCP_TOOLS_STORAGE_KEY, { tools: { [savedServer.id]: savedServer.cachedTools } }],
+      [
+        REMOTE_MCP_REVISION_STORAGE_KEY,
+        `in-progress:${crypto.randomUUID()}:${Date.now() - 60_000}`,
+      ],
+    ]);
+    const storage: RemoteMcpStorageArea = {
+      getItem: key => values.get(key),
+      setItem: (key, value) => {
+        values.set(key, value);
+      },
+    };
+
+    await expect(
+      updateRemoteMcpServerStatus(storage, savedServer.id, { status: 'needs_auth' })
+    ).resolves.toStrictEqual({ result: undefined, status: 'applied' });
+    expect(values.get(REMOTE_MCP_REVISION_STORAGE_KEY)).not.toContain('in-progress');
+    expect(
+      (values.get(REMOTE_MCP_STORAGE_KEY) as { readonly servers: readonly unknown[] }).servers[0]
+    ).toMatchObject({ status: 'needs_auth' });
+    expect(values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toStrictEqual({
+      tools: { [savedServer.id]: savedServer.cachedTools },
+    });
+  });
+
+  it('propagates a non-contention error from the snapshot retry helper', async () => {
+    const storage: RemoteMcpStorageArea = {
+      getItem: () => {
+        throw new Error('read failed');
+      },
+      setItem: () => {},
+    };
+    const abort = new AbortController();
+    await expect(loadRemoteMcpSnapshotWithRetry(storage, abort.signal)).rejects.toThrow(
+      'read failed'
+    );
+  });
+
+  it('retries a contended snapshot after backoff and clears the timer on abort', async () => {
+    vi.useFakeTimers();
+    try {
+      const sentinel = `in-progress:${crypto.randomUUID()}:${Date.now()}`;
+      const values = new Map<string, unknown>([[REMOTE_MCP_REVISION_STORAGE_KEY, sentinel]]);
+      const storage: RemoteMcpStorageArea = {
+        getItem: key => values.get(key),
+        setItem: (key, value) => {
+          values.set(key, value);
+        },
+      };
+      const abort = new AbortController();
+      const pending = loadRemoteMcpSnapshotWithRetry(storage, abort.signal);
+
+      await vi.advanceTimersByTimeAsync(375);
+      expect(vi.getTimerCount()).toBe(1);
+      abort.abort();
+      await expect(pending).resolves.toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+
+      let revisionReads = 0;
+      const retryValues = new Map<string, unknown>();
+      const retryStorage: RemoteMcpStorageArea = {
+        getItem: key => {
+          if (key !== REMOTE_MCP_REVISION_STORAGE_KEY) {
+            return retryValues.get(key);
+          }
+          revisionReads += 1;
+          return revisionReads <= 5 ? sentinel : 'rev-after-contention';
+        },
+        setItem: (key, value) => {
+          retryValues.set(key, value);
+        },
+      };
+      const retryAbort = new AbortController();
+      const retried = loadRemoteMcpSnapshotWithRetry(retryStorage, retryAbort.signal);
+      await vi.advanceTimersByTimeAsync(375);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(retried).resolves.toStrictEqual({
+        revision: 'rev-after-contention',
+        store: { servers: [] },
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('restores cached tools when switching auth to OAuth fails to save the server', async () => {
@@ -605,9 +805,13 @@ describe('remote MCP storage', () => {
     });
     expect(accesses).toStrictEqual([
       `get:${REMOTE_MCP_STORAGE_KEY}`,
+      `get:${REMOTE_MCP_REVISION_STORAGE_KEY}`,
       `get:${REMOTE_MCP_STORAGE_KEY}`,
       `set:${REMOTE_MCP_REVISION_STORAGE_KEY}`,
+      `get:${REMOTE_MCP_REVISION_STORAGE_KEY}`,
+      `get:${REMOTE_MCP_REVISION_STORAGE_KEY}`,
       `set:${REMOTE_MCP_STORAGE_KEY}`,
+      `get:${REMOTE_MCP_REVISION_STORAGE_KEY}`,
       `set:${REMOTE_MCP_REVISION_STORAGE_KEY}`,
     ]);
     expect(
@@ -672,7 +876,11 @@ describe('remote MCP storage', () => {
     const gatedStorage: RemoteMcpStorageArea = {
       getItem: key => storage.values.get(key),
       setItem: async (key, value) => {
-        if (key === REMOTE_MCP_REVISION_STORAGE_KEY && value !== 'in-progress' && !gated) {
+        if (
+          key === REMOTE_MCP_REVISION_STORAGE_KEY &&
+          !(typeof value === 'string' && value.startsWith('in-progress')) &&
+          !gated
+        ) {
           gated = true;
           finalRevisionStarted.resolve();
           await releaseFinalRevision.promise;
@@ -689,7 +897,10 @@ describe('remote MCP storage', () => {
     }));
     await finalRevisionStarted.promise;
 
-    // The payload is new while the revision still holds the in-progress sentinel.
+    // The payload is new while the revision still holds the owner-tagged in-progress sentinel.
+    const sentinel = storage.values.get(REMOTE_MCP_REVISION_STORAGE_KEY);
+    expect(sentinel).toBeTypeOf('string');
+    expect(String(sentinel).startsWith('in-progress:')).toBe(true);
     await expect(loadRemoteMcpStoreSnapshot(gatedStorage)).rejects.toThrow(
       'Remote MCP store changed while loading.'
     );
@@ -796,9 +1007,13 @@ describe('remote MCP storage', () => {
       })
     ).resolves.toStrictEqual({ result: undefined, status: 'applied' });
     expect(accesses).toStrictEqual([
+      `get:${REMOTE_MCP_REVISION_STORAGE_KEY}`,
       `get:${REMOTE_MCP_STORAGE_KEY}`,
       `set:${REMOTE_MCP_REVISION_STORAGE_KEY}`,
+      `get:${REMOTE_MCP_REVISION_STORAGE_KEY}`,
+      `get:${REMOTE_MCP_REVISION_STORAGE_KEY}`,
       `set:${REMOTE_MCP_STORAGE_KEY}`,
+      `get:${REMOTE_MCP_REVISION_STORAGE_KEY}`,
       `set:${REMOTE_MCP_REVISION_STORAGE_KEY}`,
     ]);
     expect(
@@ -816,10 +1031,15 @@ describe('remote MCP storage', () => {
       })
     ).resolves.toStrictEqual({ result: undefined, status: 'applied' });
     expect(accesses).toStrictEqual([
+      `get:${REMOTE_MCP_REVISION_STORAGE_KEY}`,
       `get:${REMOTE_MCP_STORAGE_KEY}`,
       `set:${REMOTE_MCP_REVISION_STORAGE_KEY}`,
+      `get:${REMOTE_MCP_REVISION_STORAGE_KEY}`,
+      `get:${REMOTE_MCP_REVISION_STORAGE_KEY}`,
       `set:${REMOTE_MCP_STORAGE_KEY}`,
+      `get:${REMOTE_MCP_REVISION_STORAGE_KEY}`,
       `set:${REMOTE_MCP_REVISION_STORAGE_KEY}`,
+      `get:${REMOTE_MCP_REVISION_STORAGE_KEY}`,
       `get:${REMOTE_MCP_STORAGE_KEY}`,
     ]);
   });
@@ -1122,6 +1342,9 @@ describe('serialized store updates', () => {
 
     const storage: RemoteMcpStorageArea = {
       getItem: key => {
+        if (key === REMOTE_MCP_REVISION_STORAGE_KEY) {
+          return storedValues.get(key);
+        }
         const load = Promise.withResolvers<unknown>();
         loads.push({ key, load });
         return load.promise;

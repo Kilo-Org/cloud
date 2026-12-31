@@ -36,6 +36,41 @@ const FORBIDDEN_ORGANIZATION_FIELDS: Record<string, true> = {
   team: true,
   teams: true,
 };
+const FORBIDDEN_USER_FIELDS: Record<string, true> = {
+  topRepositories: true,
+  starredRepositories: true,
+  repositoriesContributedTo: true,
+  organizations: true,
+  gists: true,
+  gist: true,
+  followers: true,
+  following: true,
+  watching: true,
+  contributionsCollection: true,
+  socialAccounts: true,
+  pinnedItems: true,
+  itemShowcase: true,
+  savedNotificationThreads: true,
+  lists: true,
+  sponsorshipsAsMaintainer: true,
+  sponsorshipsAsSponsor: true,
+  sponsors: true,
+  sponsoring: true,
+  sponsorsListing: true,
+  sponsorsActivities: true,
+  lifetimeReceivedSponsorshipValues: true,
+  enterprises: true,
+  organizationVerifiedDomainEmails: true,
+  copilotEndpoints: true,
+  gistComments: true,
+  issueComments: true,
+  repositoryDiscussionComments: true,
+  repositoryDiscussions: true,
+};
+const RESTRICTED_FRAGMENT_TYPES: Record<string, true> = {
+  User: true,
+  RepositoryOwner: true,
+};
 const ALLOWED_SEARCH_TYPES: Record<string, true> = {
   ISSUE: true,
   ISSUE_ADVANCED: true,
@@ -291,11 +326,14 @@ function inspectMutationInput(
  * - binds repository, organization, repositoryOwner, search, and resource
  *   arguments (owner/name, repositoryNameWithOwner, repo qualifiers, URLs) to
  *   the session repository;
- * - rejects organization member/team fields at every selection depth; and
+ * - rejects root node/nodes lookups outright so unbound IDs cannot be inspected;
+ * - restricts inline and named fragments with a User or RepositoryOwner type
+ *   condition to scalar leaf fields;
+ * - rejects organization member/team and user-level connection fields at every
+ *   selection depth and restricts nested User, Actor, and User-connection fields
+ *   to scalar leaves; and
  * - checks mutation repository selectors while collecting repository node IDs
  *   for caller verification, without rejecting foreign IDs inline.
- * Root node/nodes selections are walked for forbidden fields but their IDs are
- * not bound to the session repository.
  */
 export function authorizeLegacyGitHubGraphql(
   input: { contentType?: string; body?: Uint8Array },
@@ -313,6 +351,15 @@ export function authorizeLegacyGitHubGraphql(
     const repositoryNodeIds = new Set<string>();
     const inputBudget = { visited: 0 };
 
+    const scalarLeafVisitor = (field: FieldNode): LegacyGitHubGraphqlFailureReason | null =>
+      field.selectionSet ? 'operation_not_allowed' : null;
+
+    const restrictedFragmentVisitor = (
+      typeCondition: string,
+      visitField: (field: FieldNode) => LegacyGitHubGraphqlFailureReason | null
+    ): ((field: FieldNode) => LegacyGitHubGraphqlFailureReason | null) =>
+      Object.hasOwn(RESTRICTED_FRAGMENT_TYPES, typeCondition) ? scalarLeafVisitor : visitField;
+
     const walkSelection = (
       selectionSet: SelectionSetNode,
       depth: number,
@@ -323,12 +370,27 @@ export function authorizeLegacyGitHubGraphql(
       for (const node of selectionSet.selections) {
         if (++fieldCount > MAX_SELECTION_FIELDS) return 'invalid_upstream_request';
         if (node.kind === Kind.FIELD) {
+          const fieldName = node.name.value;
+          if (
+            Object.hasOwn(FORBIDDEN_ORGANIZATION_FIELDS, fieldName) ||
+            Object.hasOwn(FORBIDDEN_USER_FIELDS, fieldName)
+          ) {
+            return 'operation_not_allowed';
+          }
           const failure = visitField(node);
           if (failure !== null) return failure;
           continue;
         }
         if (node.kind === Kind.INLINE_FRAGMENT) {
-          const failure = walkSelection(node.selectionSet, depth + 1, activeFragments, visitField);
+          const fragmentVisitor = node.typeCondition
+            ? restrictedFragmentVisitor(node.typeCondition.name.value, visitField)
+            : visitField;
+          const failure = walkSelection(
+            node.selectionSet,
+            depth + 1,
+            activeFragments,
+            fragmentVisitor
+          );
           if (failure !== null) return failure;
           continue;
         }
@@ -341,7 +403,7 @@ export function authorizeLegacyGitHubGraphql(
           fragment.selectionSet,
           depth + 1,
           activeFragments,
-          visitField
+          restrictedFragmentVisitor(fragment.typeCondition.name.value, visitField)
         );
         activeFragments.delete(fragmentName);
         if (failure !== null) return failure;
@@ -355,9 +417,53 @@ export function authorizeLegacyGitHubGraphql(
       activeFragments: Set<string>
     ): LegacyGitHubGraphqlFailureReason | null => {
       if (!selectionSet) return null;
-      return walkSelection(selectionSet, depth, activeFragments, field =>
-        field.selectionSet ? 'operation_not_allowed' : null
-      );
+      return walkSelection(selectionSet, depth, activeFragments, scalarLeafVisitor);
+    };
+
+    const checkActorSelection = (
+      selectionSet: SelectionSetNode | undefined,
+      depth: number,
+      activeFragments: Set<string>
+    ): LegacyGitHubGraphqlFailureReason | null => {
+      if (!selectionSet) return null;
+      return walkSelection(selectionSet, depth, activeFragments, field => {
+        if (field.name.value === 'user' && field.selectionSet) {
+          return checkScalarLeafSelection(field.selectionSet, depth + 1, activeFragments);
+        }
+        return field.selectionSet ? 'operation_not_allowed' : null;
+      });
+    };
+
+    const checkUserConnectionEdgeSelection = (
+      selectionSet: SelectionSetNode | undefined,
+      depth: number,
+      activeFragments: Set<string>
+    ): LegacyGitHubGraphqlFailureReason | null => {
+      if (!selectionSet) return null;
+      return walkSelection(selectionSet, depth, activeFragments, field => {
+        if (field.name.value === 'node') {
+          return checkScalarLeafSelection(field.selectionSet, depth + 1, activeFragments);
+        }
+        return field.selectionSet ? 'operation_not_allowed' : null;
+      });
+    };
+
+    const checkUserConnectionSelection = (
+      selectionSet: SelectionSetNode | undefined,
+      depth: number,
+      activeFragments: Set<string>
+    ): LegacyGitHubGraphqlFailureReason | null => {
+      if (!selectionSet) return null;
+      return walkSelection(selectionSet, depth, activeFragments, field => {
+        const name = field.name.value;
+        if (name === 'pageInfo' || name === 'nodes') {
+          return checkScalarLeafSelection(field.selectionSet, depth + 1, activeFragments);
+        }
+        if (name === 'edges') {
+          return checkUserConnectionEdgeSelection(field.selectionSet, depth + 1, activeFragments);
+        }
+        return field.selectionSet ? 'operation_not_allowed' : null;
+      });
     };
 
     /**
@@ -374,7 +480,6 @@ export function authorizeLegacyGitHubGraphql(
       if (!selectionSet) return null;
       return walkSelection(selectionSet, depth, activeFragments, field => {
         const name = field.name.value;
-        if (Object.hasOwn(FORBIDDEN_ORGANIZATION_FIELDS, name)) return 'operation_not_allowed';
         if (name === 'repository') {
           const args = readArguments(field.arguments);
           if (
@@ -400,7 +505,6 @@ export function authorizeLegacyGitHubGraphql(
       if (!selectionSet) return null;
       return walkSelection(selectionSet, depth, activeFragments, field => {
         const name = field.name.value;
-        if (Object.hasOwn(FORBIDDEN_ORGANIZATION_FIELDS, name)) return 'operation_not_allowed';
         if (name === 'repository') {
           const args = readArguments(field.arguments);
           if (
@@ -424,9 +528,6 @@ export function authorizeLegacyGitHubGraphql(
       if (!selectionSet) return null;
       return walkSelection(selectionSet, depth, activeFragments, field => {
         const name = field.name.value;
-        // Enforce forbidden organization/member/team fields at every depth (including
-        // repository.owner ... on Organization, node(id:) ... on Organization, and fragments).
-        if (Object.hasOwn(FORBIDDEN_ORGANIZATION_FIELDS, name)) return 'operation_not_allowed';
         if (name === 'repository' && field.arguments && field.arguments.length > 0) {
           const args = readArguments(field.arguments);
           if (Object.hasOwn(args, 'owner') || Object.hasOwn(args, 'name')) {
@@ -464,6 +565,30 @@ export function authorizeLegacyGitHubGraphql(
         }
         if (name === 'owner') {
           return checkRepositoryOwnerSelection(field.selectionSet, depth + 1, activeFragments);
+        }
+        if (
+          name === 'user' ||
+          name === 'headRepositoryOwner' ||
+          name === 'enabledBy' ||
+          name === 'mergedBy' ||
+          name === 'creator'
+        ) {
+          return checkScalarLeafSelection(field.selectionSet, depth + 1, activeFragments);
+        }
+        if (name === 'author' || name === 'committer') {
+          return checkActorSelection(field.selectionSet, depth + 1, activeFragments);
+        }
+        if (
+          name === 'assignableUsers' ||
+          name === 'assignedActors' ||
+          name === 'assignees' ||
+          name === 'collaborators' ||
+          name === 'mentionableUsers' ||
+          name === 'participants' ||
+          name === 'stargazers' ||
+          name === 'watchers'
+        ) {
+          return checkUserConnectionSelection(field.selectionSet, depth + 1, activeFragments);
         }
         return checkNestedSelection(field.selectionSet, depth + 1, activeFragments);
       });
@@ -520,7 +645,7 @@ export function authorizeLegacyGitHubGraphql(
         return checkNestedSelection(field.selectionSet, 1, new Set());
       }
       if (name === 'node' || name === 'nodes') {
-        return checkNestedSelection(field.selectionSet, 1, new Set());
+        return 'operation_not_allowed';
       }
       return 'operation_not_allowed';
     };

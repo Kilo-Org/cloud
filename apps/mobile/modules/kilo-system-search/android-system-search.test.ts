@@ -455,3 +455,33 @@ describe('indexed fingerprint ledger', () => {
     expect(lookupWork(smallIndex)).toEqual({ reads: 2, found: 1 });
   });
 });
+
+describe('pending route clearing on index clear', () => {
+  it('clears the pending route slot before the index wipe and on every exit path', () => {
+    const body = memberFunctionBody('clearLocked');
+    const clearIndex = body.indexOf('backend.clear()');
+    const catchIndex = body.indexOf('catch (error: Throwable)');
+    const discardIndex = body.indexOf('discardLedger');
+    const persistIndex = body.indexOf('persistLedger');
+    expect(clearIndex).toBeGreaterThanOrEqual(0);
+    expect(catchIndex).toBeGreaterThan(clearIndex);
+    expect(discardIndex).toBeGreaterThan(catchIndex);
+    expect(persistIndex).toBeGreaterThan(discardIndex);
+    const beforeClear = body.slice(0, clearIndex);
+    const failureBranch = body.slice(catchIndex, discardIndex);
+    const successBranch = body.slice(discardIndex, persistIndex);
+    expect(beforeClear).toContain('clearPendingRouteSlot()');
+    expect(failureBranch).toContain('clearPendingRouteSlot()');
+    expect(successBranch).toContain('clearPendingRouteSlot()');
+  });
+
+  it('removes every pending route field under the pending route lock and spends the launch intent', () => {
+    const body = memberFunctionBody('clearPendingRouteSlot');
+    expect(body).toContain('launchIntentRead = true');
+    expect(body).toContain('synchronized(pendingRouteLock)');
+    expect(body).toContain('removePendingRoute()');
+    expect(MODULE_SOURCE).toMatch(
+      /private fun SharedPreferences\.Editor\.removePendingRoute\(\) = this\s+\.remove\(PENDING_ROUTE_KEY\)\s+\.remove\(PENDING_ROUTE_WRITTEN_AT_KEY\)\s+\.remove\(PENDING_ROUTE_WRITTEN_WALL_KEY\)\s+\.remove\(PENDING_ROUTE_BOOT_AT_KEY\)/
+    );
+  });
+});

@@ -606,8 +606,17 @@ describe('useModelPreferences (generation guard)', () => {
     expect(invalidateQueriesMock).toHaveBeenCalledTimes(1);
   });
 
-  it('stamps the last-selected generation when the serialized save takes the queue slot', async () => {
+  it('stamps the last-selected generation on the optimistic pick and again when the save takes the queue slot', async () => {
     const setLastSelected = useSetup()[0];
+    const hash = JSON.stringify(['modelPreferences', 'get', undefined]);
+    const beforeOptimistic = nextMutationGeneration(hash);
+    const context = (await setLastSelected?.onMutate?.({ model: 'chosen' })) as {
+      hash: string;
+    };
+    expect(context.hash).toBe(hash);
+    const afterOptimistic = nextMutationGeneration(hash);
+    expect(afterOptimistic).toBe(beforeOptimistic + 2);
+
     const queue: (() => Promise<unknown>)[] = [];
     chainSaveMock.mockImplementationOnce(
       (_key: string, op: () => Promise<unknown>) =>
@@ -621,9 +630,6 @@ describe('useModelPreferences (generation guard)', () => {
           });
         })
     );
-    const context = (await setLastSelected?.onMutate?.({ model: 'chosen' })) as {
-      hash: string;
-    };
     const pending = setLastSelected?.mutationFn?.({ model: 'chosen' });
     expect(queue).toHaveLength(1);
     // Another writer stamps the key while this save is queued; stamping at

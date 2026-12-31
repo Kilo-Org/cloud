@@ -4,7 +4,10 @@ import { useCallback, useMemo, useState } from 'react';
 
 import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
-import { isLatestMutationGeneration } from '@/lib/hooks/mutation-generations';
+import {
+  isLatestMutationGeneration,
+  nextMutationGeneration,
+} from '@/lib/hooks/mutation-generations';
 import {
   type FavoritesContext,
   useFavoritesController,
@@ -108,6 +111,9 @@ export function useModelPreferences(
     onMutate: async (selection: LastSelectedSelection): Promise<LastSelectedContext> => {
       const queryKey = trpc.modelPreferences.get.queryKey(input);
       const hash = hashKey(queryKey);
+      // Fence an older in-flight agent write's publication against this
+      // optimistic pick before the queued save takes the chain slot.
+      nextMutationGeneration(hash);
       await queryClient.cancelQueries({ queryKey });
       // Publish even before the first read settles. A scope with no entry has
       // shown no favorites yet, so seeding the list empty invents nothing the

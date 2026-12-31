@@ -717,12 +717,16 @@ describe('artifacts File Provider target plugin contract', () => {
 
   it('creates the target once and registers newly added sources on non-clean prebuilds', () => {
     const targets = new Map<string, object>();
+    const nativeTargets: Record<string, object> = {};
     const helpers = Object.fromEntries(XCODE_HELPERS.map(name => [name, vi.fn()]));
     helpers.addToPbxNativeTargetSection?.mockImplementation(
       (_project: object, options: { targetUuid: string; targetName: string }) => {
-        const target = { uuid: options.targetUuid };
-        targets.set(options.targetName, target);
-        return target;
+        // Like the real pbxproj section, the target body carries no uuid;
+        // `pbxTargetByName` returns that body, not the wrapper below.
+        const nativeTarget = { name: options.targetName };
+        targets.set(options.targetName, nativeTarget);
+        nativeTargets[options.targetUuid] = nativeTarget;
+        return { uuid: options.targetUuid };
       }
     );
     const fileRefs: Record<string, object> = {};
@@ -733,8 +737,18 @@ describe('artifacts File Provider target plugin contract', () => {
     const config = {
       modResults: {
         pbxTargetByName: (name: string) => targets.get(name),
+        pbxNativeTargetSection: () => nativeTargets,
         generateUuid: vi.fn(() => 'target-uuid'),
-        hash: { project: { objects: { PBXFileReference: fileRefs } } },
+        hash: {
+          project: {
+            objects: {
+              PBXFileReference: fileRefs,
+              PBXGroup: {
+                'group-uuid': { name: '"ArtifactsFileProvider"', path: '"ArtifactsFileProvider"' },
+              },
+            },
+          },
+        },
         addSourceFile,
       },
     };
@@ -794,10 +808,11 @@ describe('artifacts File Provider target plugin contract', () => {
       expect(helper).toHaveBeenCalledOnce();
     }
     expect(addSourceFile).toHaveBeenCalledOnce();
-    expect(addSourceFile).toHaveBeenCalledWith('ArtifactsFileProvider/ArtifactLockTerms.swift', {
-      target: 'target-uuid',
-      group: 'ArtifactsFileProvider',
-    });
+    expect(addSourceFile).toHaveBeenCalledWith(
+      'ArtifactsFileProvider/ArtifactLockTerms.swift',
+      { target: 'target-uuid' },
+      'group-uuid'
+    );
     expect(config.modResults.generateUuid).toHaveBeenCalledOnce();
 
     // Once registered, another non-clean prebuild leaves the source list alone.

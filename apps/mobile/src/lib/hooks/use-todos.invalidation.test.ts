@@ -390,6 +390,8 @@ describe('todo list mutation invalidation scopes', () => {
 
     expect(isInvalidated(listsKey('org-1'))).toBe(true);
     expect(isInvalidated(candidatesKey('session-1'))).toBe(true);
+    expect(isInvalidated(sessionCandidatesKey('item-1'))).toBe(true);
+    expect(isInvalidated(sessionCandidatesKey('item-2'))).toBe(true);
     expect(isInvalidated(upNextKey('org-1'))).toBe(true);
     expect(isInvalidated(sessionKey('session-1'))).toBe(false);
   });
@@ -403,6 +405,7 @@ describe('todo list mutation invalidation scopes', () => {
     expect(isInvalidated(listsKey('org-1'))).toBe(true);
     expect(isInvalidated(upNextKey('org-1'))).toBe(true);
     expect(isInvalidated(candidatesKey('session-1'))).toBe(false);
+    expect(isInvalidated(sessionCandidatesKey('item-1'))).toBe(false);
     expect(isInvalidated(sessionKey('session-1'))).toBe(false);
     expect(isInvalidated(itemsKey('list-1'))).toBe(false);
   });

@@ -830,6 +830,36 @@ describe('todos session links', () => {
     expect(candidates.map(candidate => candidate.sessionId)).toEqual(['ses_candidate_older_match']);
   });
 
+  it('bounds how many pages session candidates scans when the prefilter over-matches', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ name: 'Cloud', gitUrl: 'kilo-org/cloud' });
+    const item = await caller.items.create({ listId: list.id, title: 'Cloud task' });
+    await insertSession({
+      session_id: 'ses_candidate_deep_match',
+      git_url: 'https://github.com/kilo-org/cloud.git',
+      updated_at: '2026-01-01T00:00:00.000Z',
+    });
+    await db.insert(cli_sessions_v2).values(
+      Array.from({ length: 1001 }, (_, index) => ({
+        session_id: `ses_candidate_many_overmatch_${index}`,
+        kilo_user_id: USER_ID,
+        title: 'Nested repository',
+        created_on_platform: 'cloud-agent-web',
+        git_url: 'https://gitlab.com/group/kilo-org/cloud',
+        updated_at: '2026-10-01T00:00:00.000Z',
+      }))
+    );
+
+    let candidates: Awaited<ReturnType<typeof caller.items.sessionCandidates>> = [];
+    const sqls = await captureSelectSql(async () => {
+      candidates = await caller.items.sessionCandidates({ id: item.id });
+    });
+    const pageQueries = sqls.filter(query => query.includes('from "cli_sessions_v2"'));
+
+    expect(candidates).toEqual([]);
+    expect(pageQueries).toHaveLength(10);
+  });
+
   it('lists unlinked sessions when the list names no repository, scoped to its tenant', async () => {
     const caller = callerFor();
     const personalList = await caller.lists.create({ name: 'Personal' });

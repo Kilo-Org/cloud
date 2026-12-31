@@ -525,6 +525,16 @@ async function selectOpenItemsWithList(
 const CANDIDATES_LIMIT = 100;
 
 /**
+ * Upper bound on keyset pages scanned by `sessionCandidates`. The SQL prefilter
+ * can deliberately over-match repository URLs (percent escapes, query or
+ * fragment suffixes, GitLab `/-/` paths, nested paths on other hosts); without
+ * this cap a tenant with many such sessions would issue one sequential query
+ * per 100 rows for the whole history. 10 pages bounds the work while still
+ * scanning well past the candidate limit when a few rows need `sameGitProject`.
+ */
+const MAX_CANDIDATE_SCAN_PAGES = 10;
+
+/**
  * A narrowing SQL prefilter for sessions whose `git_url` could name the
  * list's repository. Trailing slashes and a trailing `.git` are stripped and
  * the value is case-folded before checking the project path at a path or colon
@@ -1093,7 +1103,9 @@ const itemsRouter = createTRPCRouter({
         gitUrl: string | null;
       }> = [];
       let cursor: { updatedAt: string; sessionId: string } | null = null;
-      while (candidates.length < CANDIDATES_LIMIT) {
+      let scannedPages = 0;
+      while (candidates.length < CANDIDATES_LIMIT && scannedPages < MAX_CANDIDATE_SCAN_PAGES) {
+        scannedPages += 1;
         const pageConditions: SQL | undefined = cursor
           ? and(
               ...conditions,

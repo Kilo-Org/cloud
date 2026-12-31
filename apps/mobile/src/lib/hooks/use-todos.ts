@@ -146,6 +146,9 @@ export async function invalidateTodoQueries(
       if (target.nameChanged || target.archivedChanged || target.gitUrlChanged) {
         addCandidates();
       }
+      if (target.gitUrlChanged) {
+        addSessionCandidates();
+      }
       break;
     }
     case 'lists.move': {

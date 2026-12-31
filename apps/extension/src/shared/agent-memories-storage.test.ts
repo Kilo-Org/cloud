@@ -405,6 +405,7 @@ describe('agent memories storage', () => {
       extractMemorySearchTokens(mutable);
       expect(toLowerCase).not.toHaveBeenCalled();
       extractMemorySearchTokens(added);
+      // eslint-disable-next-line vitest/prefer-called-times -- New token is extracted exactly once.
       expect(toLowerCase).toHaveBeenCalledOnce();
 
       toLowerCase.mockClear();
@@ -419,6 +420,7 @@ describe('agent memories storage', () => {
       extractMemorySearchTokens(unchanged);
       expect(toLowerCase).not.toHaveBeenCalled();
       extractMemorySearchTokens(updated);
+      // eslint-disable-next-line vitest/prefer-called-times -- Updated token is extracted exactly once.
       expect(toLowerCase).toHaveBeenCalledOnce();
 
       toLowerCase.mockClear();

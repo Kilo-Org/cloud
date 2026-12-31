@@ -9,7 +9,11 @@ import {
   CLOUD_AGENT_USER_FAILURE_MESSAGES,
   CLOUD_AGENT_WORKSPACE_FAILURE_MESSAGES,
   isCloudAgentModelCatalogUnavailableMessage,
+  formatGitHubRepositoryAuthorizationErrorMessage,
+  GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS,
   isCloudAgentRefusalStatus,
+  isGitHubRepositoryAccessDenialMessage,
+  isGitHubRepositoryAccessDenialReason,
   isTerminalCloudAgentAccessError,
   readCloudAgentErrorFields,
   sessionReadUnavailableMessage,
@@ -229,5 +233,73 @@ describe('isCloudAgentModelCatalogUnavailableMessage', () => {
     'The Kilo model catalog could not be loaded: detail',
   ])('rejects %s', message => {
     expect(isCloudAgentModelCatalogUnavailableMessage(message)).toBe(false);
+  });
+});
+
+describe('GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS', () => {
+  it('lists the exact installation-lookup denial reasons in order', () => {
+    expect(GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS).toEqual([
+      'no_installation_found',
+      'repository_not_installed',
+      'integration_mismatch',
+    ]);
+  });
+});
+
+describe('isGitHubRepositoryAccessDenialReason', () => {
+  it.each(GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS)('accepts %s', reason => {
+    expect(isGitHubRepositoryAccessDenialReason(reason)).toBe(true);
+  });
+
+  it.each([
+    'rpc_error',
+    'service_not_configured',
+    'database_not_configured',
+    'installation_login_repair_incomplete',
+    'invalid_repo_format',
+    'invalid_org_id',
+    'no_installation_found ',
+  ])('rejects %s', reason => {
+    expect(isGitHubRepositoryAccessDenialReason(reason)).toBe(false);
+  });
+});
+
+describe('formatGitHubRepositoryAuthorizationErrorMessage', () => {
+  it('formats the canonical wire message', () => {
+    expect(formatGitHubRepositoryAuthorizationErrorMessage('repository_not_installed')).toBe(
+      'GitHub repository authorization failed (repository_not_installed)'
+    );
+    expect(
+      formatGitHubRepositoryAuthorizationErrorMessage('installation_login_repair_incomplete')
+    ).toBe('GitHub repository authorization failed (installation_login_repair_incomplete)');
+  });
+});
+
+describe('isGitHubRepositoryAccessDenialMessage', () => {
+  it.each(GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS)('accepts the canonical %s message', reason => {
+    expect(
+      isGitHubRepositoryAccessDenialMessage(formatGitHubRepositoryAuthorizationErrorMessage(reason))
+    ).toBe(true);
+  });
+
+  it.each([
+    'rpc_error',
+    'service_not_configured',
+    'database_not_configured',
+    'installation_login_repair_incomplete',
+  ])('rejects the transient or service reason %s', reason => {
+    expect(
+      isGitHubRepositoryAccessDenialMessage(formatGitHubRepositoryAuthorizationErrorMessage(reason))
+    ).toBe(false);
+  });
+
+  it.each([
+    'GitHub repository authorization failed (repository_not_installed) extra',
+    'prefix GitHub repository authorization failed (repository_not_installed)',
+    'GitHub repository authorization failed (',
+    'GitHub repository authorization failed ()',
+    '',
+  ])('rejects a non-exact message %s', message => {
+    expect(isGitHubRepositoryAccessDenialMessage(message)).toBe(false);
   });
 });

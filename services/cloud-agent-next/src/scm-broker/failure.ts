@@ -1,4 +1,9 @@
 import {
+  GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS,
+  isGitHubRepositoryAccessDenialReason,
+  type GitHubRepositoryAccessDenialReason,
+} from '@kilocode/app-shared/cloud-agent-error';
+import {
   GITHUB_INSTALLATION_TOKEN_REJECTED,
   GITHUB_IP_ALLOW_LIST,
   type GitHubBrokerRejectionProvenance,
@@ -6,26 +11,6 @@ import {
 
 type ScmPlatform = 'github' | 'gitlab' | 'bitbucket';
 export type ScmFailureKind = 'denied' | 'transient';
-
-/**
- * The GitHub installation-lookup denials that mean the requested repository is
- * not accessible to the account's GitHub App installation. One account action
- * fixes all three: install the app on the repository or update its repository
- * access.
- */
-export const GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS = [
-  'no_installation_found',
-  'repository_not_installed',
-  'integration_mismatch',
-] as const;
-export type GitHubRepositoryAccessDenialReason =
-  (typeof GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS)[number];
-
-export function isGitHubRepositoryAccessDenialReason(
-  reason: string
-): reason is GitHubRepositoryAccessDenialReason {
-  return (GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS as readonly string[]).includes(reason);
-}
 
 /** A GitHub reason that names the provider's own access refusal. */
 export type GitHubCapabilityDenialReason =

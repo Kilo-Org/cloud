@@ -56,8 +56,8 @@ import {
   OrganizationAccessRevokedError,
   OrganizationMembershipUnavailableError,
 } from './organization-membership.js';
+import { isGitHubRepositoryAccessDenialReason } from '@kilocode/app-shared/cloud-agent-error';
 import {
-  isGitHubRepositoryAccessDenialReason,
   ScmCapabilityIssueError,
   type GitHubCapabilityDenialReason,
 } from '../../scm-broker/failure.js';

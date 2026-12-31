@@ -23,7 +23,7 @@ final class NotificationService: UNNotificationServiceExtension {
     self.contentHandler = contentHandler
     self.request = request
 
-    guard Self.shouldDropProgress(forPushUserInfo: request.content.userInfo) else {
+    guard !NotificationFocusFilterStorage.isAgentProgressAllowed() else {
       // Everything the user did not exclude is delivered untouched: this
       // extension only ever drops, it never rewrites copy or counts.
       contentHandler(request.content)
@@ -44,56 +44,5 @@ final class NotificationService: UNNotificationServiceExtension {
     }
     contentHandler = nil
     request = nil
-  }
-
-  /// True only for an agent-progress push the active Focus excluded. Needs-input
-  /// and every non-agent push are never dropped here.
-  private static func shouldDropProgress(forPushUserInfo userInfo: [AnyHashable: Any]) -> Bool {
-    guard agentKind(forPushUserInfo: userInfo) == .progress else {
-      return false
-    }
-    return !NotificationFocusFilterStorage.isAgentProgressAllowed()
-  }
-
-  private enum AgentNotificationKind {
-    case needsInput
-    case progress
-  }
-
-  /// A Swift mirror of `agentNotificationKindForPushData` in
-  /// `packages/notifications/src/push-presentation.ts`, limited to the pushes
-  /// that can be shown as a banner. Keep the two in step: a push this extension
-  /// misreads as progress would silence something the user asked to keep, and a
-  /// real progress push read as needs-input would leak past the Focus.
-  private static func agentKind(forPushUserInfo userInfo: [AnyHashable: Any]) -> AgentNotificationKind? {
-    guard let type = pushField("type", in: userInfo) as? String else {
-      return nil
-    }
-    switch type {
-    case "cloud_agent_session":
-      // The schema default is `status`; an omitted category is a status
-      // update, not a question for the user.
-      return pushField("category", in: userInfo) as? String == "attention" ? .needsInput : .progress
-    case "active_agents_glanceable":
-      // A data-only wake for the widget / Live Activity, never a banner: the
-      // filter governs what the user is shown, not whether the card updates.
-      return nil
-    default:
-      return nil
-    }
-  }
-
-  /// Expo merges a push's `data` object into the APNs payload, which is the
-  /// same object `expo-notifications` exposes to JavaScript as
-  /// `notification.request.content.data`; older Expo payloads nest it under
-  /// `body`. Read both so the kind never depends on the payload shape.
-  private static func pushField(_ key: String, in userInfo: [AnyHashable: Any]) -> Any? {
-    if let value = userInfo[key] {
-      return value
-    }
-    guard let body = userInfo["body"] as? [AnyHashable: Any] else {
-      return nil
-    }
-    return body[key]
   }
 }

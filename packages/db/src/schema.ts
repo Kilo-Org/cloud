@@ -8273,8 +8273,16 @@ export const cloud_agent_code_reviews = pgTable(
       .on(table.owned_by_organization_id, table.created_at.desc().nullsFirst())
       .concurrently()
       .where(sql`${table.owned_by_organization_id} IS NOT NULL`),
+    index('idx_cloud_agent_code_reviews_org_created_at_id')
+      .on(table.owned_by_organization_id, table.created_at.desc().nullsFirst(), table.id)
+      .concurrently()
+      .where(sql`${table.owned_by_organization_id} IS NOT NULL`),
     index('idx_cloud_agent_code_reviews_user_created_at')
       .on(table.owned_by_user_id, table.created_at.desc().nullsFirst())
+      .concurrently()
+      .where(sql`${table.owned_by_user_id} IS NOT NULL`),
+    index('idx_cloud_agent_code_reviews_user_created_at_id')
+      .on(table.owned_by_user_id, table.created_at.desc().nullsFirst(), table.id)
       .concurrently()
       .where(sql`${table.owned_by_user_id} IS NOT NULL`),
     // Partial owner/platform/status index: code review analytics scans one

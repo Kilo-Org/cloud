@@ -50,7 +50,11 @@ import {
 } from '../core';
 import { assertCouncilCreationAllowed } from '../core/council-entitlement';
 import { DEFAULT_LIST_LIMIT, DEFAULT_LIST_OFFSET } from '../core/constants';
-import { codeReviewLedgerIntent, settleCodeReviewLedgerRow } from '../code-review-ledger';
+import {
+  codeReviewLedgerIntent,
+  settleCodeReviewLedgerRow,
+  settleCodeReviewLedgerRows,
+} from '../code-review-ledger';
 import type {
   CodeReviewPlatform,
   CreateReviewParams,
@@ -552,7 +556,7 @@ export async function findSameHeadReviewForWebhook(
   params: Pick<CreateReviewParams, 'repoFullName' | 'prNumber' | 'headSha'> & {
     platformIntegrationId: string;
   }
-): Promise<CloudAgentCodeReview | null> {
+): Promise<Pick<CloudAgentCodeReview, 'id'> | null> {
   try {
     return await findConflictWinnerWithDatabase(db, scope, params);
   } catch (error) {
@@ -1134,68 +1138,40 @@ async function createInfraRetryAttemptIfMissingOn(
     };
   }
 
-  const [sourceAttempt] = await tx
+  const attempts = await tx
     .select()
     .from(cloud_agent_code_review_attempts)
-    .where(
-      and(
-        eq(cloud_agent_code_review_attempts.id, params.retryOfAttemptId),
-        eq(cloud_agent_code_review_attempts.code_review_id, params.codeReviewId)
-      )
-    )
-    .limit(1);
+    .where(eq(cloud_agent_code_review_attempts.code_review_id, params.codeReviewId))
+    .orderBy(desc(cloud_agent_code_review_attempts.attempt_number));
 
+  const sourceAttempt = attempts.find(attempt => attempt.id === params.retryOfAttemptId);
   if (!sourceAttempt) {
     throw new Error(
       `Code review attempt ${params.retryOfAttemptId} not found for review ${params.codeReviewId}`
     );
   }
 
-  const [existingForAttempt] = await tx
-    .select()
-    .from(cloud_agent_code_review_attempts)
-    .where(
-      and(
-        eq(cloud_agent_code_review_attempts.code_review_id, params.codeReviewId),
-        eq(cloud_agent_code_review_attempts.retry_reason, params.retryReason),
-        eq(cloud_agent_code_review_attempts.retry_of_attempt_id, params.retryOfAttemptId)
-      )
-    )
-    .limit(1);
-
+  const existingForAttempt = attempts.find(
+    attempt =>
+      attempt.retry_reason === params.retryReason &&
+      attempt.retry_of_attempt_id === params.retryOfAttemptId
+  );
   if (existingForAttempt) {
     return { outcome: 'existing-for-attempt', attempt: existingForAttempt };
   }
 
-  const [existingForReview] = await tx
-    .select()
-    .from(cloud_agent_code_review_attempts)
-    .where(
-      and(
-        eq(cloud_agent_code_review_attempts.code_review_id, params.codeReviewId),
-        eq(cloud_agent_code_review_attempts.retry_reason, params.retryReason)
-      )
-    )
-    .limit(1);
-
+  const existingForReview = attempts.find(attempt => attempt.retry_reason === params.retryReason);
   if (existingForReview) {
     return { outcome: 'existing-for-review', attempt: existingForReview };
   }
 
-  const [latest] = await tx
-    .select({
-      attempt_number: cloud_agent_code_review_attempts.attempt_number,
-    })
-    .from(cloud_agent_code_review_attempts)
-    .where(eq(cloud_agent_code_review_attempts.code_review_id, params.codeReviewId))
-    .orderBy(desc(cloud_agent_code_review_attempts.attempt_number))
-    .limit(1);
+  const latestAttemptNumber = attempts[0]?.attempt_number ?? 0;
 
   const [attempt] = await tx
     .insert(cloud_agent_code_review_attempts)
     .values({
       code_review_id: params.codeReviewId,
-      attempt_number: (latest?.attempt_number ?? 0) + 1,
+      attempt_number: latestAttemptNumber + 1,
       retry_of_attempt_id: params.retryOfAttemptId,
       retry_reason: params.retryReason,
       analytics_enabled_at_dispatch: sourceAttempt.analytics_enabled_at_dispatch,
@@ -1262,6 +1238,11 @@ type AttemptResolution = {
   sessionMismatch?: boolean;
   /** Session id on the attempt row before this callback's update. */
   previousSessionId: string | null;
+  /**
+   * Latest attempt observed while resolving implicit callbacks. Present for
+   * both implicit branches so callers skip a follow-up latest-attempt read.
+   */
+  latestAttempt?: CloudAgentCodeReviewAttempt | null;
 };
 
 async function getLatestAttemptOn(
@@ -1295,27 +1276,26 @@ async function getAttemptForReviewOn(
   return attempt ?? null;
 }
 
-async function getLockedAttemptForReviewOn(
-  tx: DrizzleTransaction,
-  codeReviewId: string,
-  attemptId: string
-): Promise<CloudAgentCodeReviewAttempt | null> {
-  const [attempt] = await tx
-    .select()
-    .from(cloud_agent_code_review_attempts)
-    .where(
-      and(
-        eq(cloud_agent_code_review_attempts.code_review_id, codeReviewId),
-        eq(cloud_agent_code_review_attempts.id, attemptId)
-      )
-    )
-    .for('update')
-    .limit(1);
-  return attempt ?? null;
-}
-
 function isInfraCodeReviewRetryAttempt(attempt: CloudAgentCodeReviewAttempt): boolean {
   return attempt.retry_reason === 'infra_failure' || attempt.retry_of_attempt_id !== null;
+}
+
+const CODE_REVIEW_ATTEMPT_COLUMNS = getTableColumns(cloud_agent_code_review_attempts);
+const CODE_REVIEW_ATTEMPT_COLUMN_NAMES = Object.keys(CODE_REVIEW_ATTEMPT_COLUMNS);
+
+/** Maps a raw `execute()` row with the same column decoders as a Drizzle query. */
+function mapSqlCodeReviewAttemptRow(row: Record<string, unknown>): CloudAgentCodeReviewAttempt {
+  const mapped: Record<string, unknown> = {};
+  for (const [key, column] of Object.entries(CODE_REVIEW_ATTEMPT_COLUMNS)) {
+    const value = row[key];
+    if (value === null || value === undefined) {
+      mapped[key] = null;
+      continue;
+    }
+    const decoder = column as { mapFromDriverValue?: (driverValue: unknown) => unknown };
+    mapped[key] = decoder.mapFromDriverValue ? decoder.mapFromDriverValue(value) : value;
+  }
+  return mapped as CloudAgentCodeReviewAttempt;
 }
 
 function attemptSessionMismatch(
@@ -1364,59 +1344,111 @@ async function claimAttemptForCallbackOn(
   options: { deferInfraRetryAttempt?: boolean } = {}
 ): Promise<AttemptResolution> {
   if (params.attemptId) {
-    // Read the attempt inside the transaction so the pre-update session comes
-    // from the locked row, never from a copy read before the review lock.
-    const explicitAttempt = await getLockedAttemptForReviewOn(
-      tx,
-      params.codeReviewId,
-      params.attemptId
+    const updateData = buildAttemptUpdateData(params);
+    const setSql = sql.join(
+      Object.entries(updateData).flatMap(([key, value]) => {
+        if (value === undefined) return [];
+        const column = CODE_REVIEW_ATTEMPT_COLUMNS[key as keyof typeof CODE_REVIEW_ATTEMPT_COLUMNS];
+        if (!column) return [];
+        const encoder = column as { mapToDriverValue?: (driverValue: unknown) => unknown };
+        const encoded =
+          value === null
+            ? null
+            : encoder.mapToDriverValue
+              ? encoder.mapToDriverValue(value)
+              : value;
+        return [sql`${sql.identifier(column.name)} = ${encoded}`];
+      }),
+      sql`, `
     );
-    if (!explicitAttempt) {
+    const lockedColumns = sql.join(
+      CODE_REVIEW_ATTEMPT_COLUMN_NAMES.map(
+        name => sql`${sql.identifier('locked')}.${sql.identifier(name)}`
+      ),
+      sql`, `
+    );
+    const updatedColumns = sql.join(
+      CODE_REVIEW_ATTEMPT_COLUMN_NAMES.map(
+        name => sql`${sql.identifier('attempt')}.${sql.identifier(name)}`
+      ),
+      sql`, `
+    );
+    const resolvedColumns = sql.join(
+      CODE_REVIEW_ATTEMPT_COLUMN_NAMES.map(name => sql.identifier(name)),
+      sql`, `
+    );
+    const terminalStatuses = sql.join(
+      TERMINAL_CODE_REVIEW_STATUSES.map(status => sql`${status}`),
+      sql`, `
+    );
+    const deferGuard = options.deferInfraRetryAttempt
+      ? sql`AND locked.retry_reason IS DISTINCT FROM 'infra_failure' AND locked.retry_of_attempt_id IS NULL`
+      : sql``;
+    // Lock the explicit attempt, skip terminal/deferred updates, and return
+    // either the updated row or the locked row in one round trip.
+    const result = await tx.execute(sql`
+      WITH locked AS (
+        SELECT ${lockedColumns}
+        FROM ${cloud_agent_code_review_attempts} AS locked
+        WHERE locked.id = ${params.attemptId}
+          AND locked.code_review_id = ${params.codeReviewId}
+        FOR UPDATE
+      ),
+      updated AS (
+        UPDATE ${cloud_agent_code_review_attempts} AS attempt
+        SET ${setSql}
+        FROM locked
+        WHERE attempt.id = locked.id
+          AND attempt.status NOT IN (${terminalStatuses})
+          ${deferGuard}
+        RETURNING true AS claimed, locked.session_id AS previous_session_id, ${updatedColumns}
+      )
+      SELECT claimed, previous_session_id, ${resolvedColumns}
+      FROM (
+        SELECT claimed, previous_session_id, ${resolvedColumns} FROM updated
+        UNION ALL
+        SELECT false AS claimed, locked.session_id AS previous_session_id, ${lockedColumns}
+        FROM locked
+        WHERE NOT EXISTS (SELECT 1 FROM updated)
+      ) AS resolved
+    `);
+    const resultRow = result.rows[0] as Record<string, unknown> | undefined;
+    if (!resultRow) {
       throw new Error(
         `Code review attempt ${params.attemptId} not found for review ${params.codeReviewId}`
       );
     }
-    if (
-      options.deferInfraRetryAttempt &&
-      isInfraCodeReviewRetryAttempt(explicitAttempt) &&
-      !isTerminalCodeReviewStatus(explicitAttempt.status)
-    ) {
-      return {
-        attempt: explicitAttempt,
-        claimed: false,
-        retryAttemptDeferred: true,
-        sessionMismatch: attemptSessionMismatch(explicitAttempt, params.sessionId),
-        previousSessionId: explicitAttempt.session_id,
-      };
-    }
-
-    const previousSessionId = explicitAttempt.session_id;
-    const sessionMismatch = attemptSessionMismatch(explicitAttempt, params.sessionId);
-    const [updated] = await tx
-      .update(cloud_agent_code_review_attempts)
-      .set(buildAttemptUpdateData(params))
-      .where(
-        and(
-          eq(cloud_agent_code_review_attempts.id, params.attemptId),
-          eq(cloud_agent_code_review_attempts.code_review_id, params.codeReviewId),
-          notInArray(cloud_agent_code_review_attempts.status, [...TERMINAL_CODE_REVIEW_STATUSES])
-        )
-      )
-      .returning();
-    if (updated) {
-      return { attempt: updated, claimed: true, sessionMismatch, previousSessionId };
-    }
-
-    return { attempt: explicitAttempt, claimed: false, sessionMismatch, previousSessionId };
+    const attempt = mapSqlCodeReviewAttemptRow(resultRow);
+    const claimed = resultRow.claimed === true;
+    const previousSessionId = (resultRow.previous_session_id as string | null) ?? null;
+    const retryAttemptDeferred =
+      !claimed &&
+      Boolean(
+        options.deferInfraRetryAttempt &&
+        isInfraCodeReviewRetryAttempt(attempt) &&
+        !isTerminalCodeReviewStatus(attempt.status)
+      );
+    return {
+      attempt,
+      claimed,
+      ...(retryAttemptDeferred ? { retryAttemptDeferred: true } : {}),
+      sessionMismatch:
+        params.sessionId !== undefined &&
+        previousSessionId !== null &&
+        previousSessionId !== params.sessionId,
+      previousSessionId,
+    };
   }
 
   if (params.status === 'running') {
     const latestAttempt = await getLatestAttemptOn(tx, params.codeReviewId);
     if (!latestAttempt) {
+      const inserted = await insertAttemptForCallbackOn(tx, params);
       return {
-        attempt: await insertAttemptForCallbackOn(tx, params),
+        attempt: inserted,
         claimed: true,
         previousSessionId: null,
+        latestAttempt: inserted,
       };
     }
 
@@ -1444,6 +1476,7 @@ async function claimAttemptForCallbackOn(
         claimed: false,
         sessionMismatch,
         previousSessionId: latestAttempt.session_id,
+        latestAttempt,
       };
     }
 
@@ -1464,6 +1497,7 @@ async function claimAttemptForCallbackOn(
         claimed: true,
         sessionMismatch,
         previousSessionId: latestAttempt.session_id,
+        latestAttempt: updated,
       };
     }
 
@@ -1474,40 +1508,24 @@ async function claimAttemptForCallbackOn(
       claimed: false,
       sessionMismatch: attemptSessionMismatch(stored, params.sessionId),
       previousSessionId: stored.session_id,
+      latestAttempt: stored,
     };
   }
 
-  let matchingAttempt: CloudAgentCodeReviewAttempt | undefined;
-  if (params.sessionId) {
-    [matchingAttempt] = await tx
-      .select()
-      .from(cloud_agent_code_review_attempts)
-      .where(
-        and(
-          eq(cloud_agent_code_review_attempts.code_review_id, params.codeReviewId),
-          eq(cloud_agent_code_review_attempts.session_id, params.sessionId)
-        )
-      )
-      .orderBy(desc(cloud_agent_code_review_attempts.attempt_number))
-      .limit(1);
-  }
-  if (!matchingAttempt && params.cliSessionId) {
-    [matchingAttempt] = await tx
-      .select()
-      .from(cloud_agent_code_review_attempts)
-      .where(
-        and(
-          eq(cloud_agent_code_review_attempts.code_review_id, params.codeReviewId),
-          eq(cloud_agent_code_review_attempts.cli_session_id, params.cliSessionId)
-        )
-      )
-      .orderBy(desc(cloud_agent_code_review_attempts.attempt_number))
-      .limit(1);
-  }
+  const attempts = await tx
+    .select()
+    .from(cloud_agent_code_review_attempts)
+    .where(eq(cloud_agent_code_review_attempts.code_review_id, params.codeReviewId))
+    .orderBy(desc(cloud_agent_code_review_attempts.attempt_number));
+  const latestAttempt = attempts[0];
+  const matchingAttempt =
+    (params.sessionId
+      ? attempts.find(attempt => attempt.session_id === params.sessionId)
+      : undefined) ??
+    (params.cliSessionId
+      ? attempts.find(attempt => attempt.cli_session_id === params.cliSessionId)
+      : undefined);
 
-  const latestAttempt = matchingAttempt
-    ? undefined
-    : await getLatestAttemptOn(tx, params.codeReviewId);
   if (
     !matchingAttempt &&
     params.sessionId &&
@@ -1519,15 +1537,18 @@ async function claimAttemptForCallbackOn(
       claimed: false,
       sessionMismatch: true,
       previousSessionId: latestAttempt.session_id,
+      latestAttempt,
     };
   }
 
   const targetAttempt = matchingAttempt ?? latestAttempt;
   if (!targetAttempt) {
+    const inserted = await insertAttemptForCallbackOn(tx, params);
     return {
-      attempt: await insertAttemptForCallbackOn(tx, params),
+      attempt: inserted,
       claimed: true,
       previousSessionId: null,
+      latestAttempt: inserted,
     };
   }
   if (
@@ -1541,6 +1562,7 @@ async function claimAttemptForCallbackOn(
       retryAttemptDeferred: true,
       sessionMismatch: attemptSessionMismatch(targetAttempt, params.sessionId),
       previousSessionId: targetAttempt.session_id,
+      latestAttempt,
     };
   }
 
@@ -1562,6 +1584,7 @@ async function claimAttemptForCallbackOn(
       claimed: true,
       sessionMismatch,
       previousSessionId: targetAttempt.session_id,
+      latestAttempt: latestAttempt && latestAttempt.id === updated.id ? updated : latestAttempt,
     };
   }
 
@@ -1572,6 +1595,7 @@ async function claimAttemptForCallbackOn(
     claimed: false,
     sessionMismatch: attemptSessionMismatch(stored, params.sessionId),
     previousSessionId: stored.session_id,
+    latestAttempt: latestAttempt && latestAttempt.id === targetAttempt.id ? stored : latestAttempt,
   };
 }
 
@@ -1711,7 +1735,12 @@ export async function transitionCodeReviewCallback(
       };
 
       const [review] = await tx
-        .select()
+        .select({
+          id: cloud_agent_code_reviews.id,
+          status: cloud_agent_code_reviews.status,
+          terminal_reason: cloud_agent_code_reviews.terminal_reason,
+          session_id: cloud_agent_code_reviews.session_id,
+        })
         .from(cloud_agent_code_reviews)
         .where(eq(cloud_agent_code_reviews.id, params.codeReviewId))
         .for('update')
@@ -1723,7 +1752,10 @@ export async function transitionCodeReviewCallback(
       const resolution = await claimAttemptForCallbackOn(tx, params, {
         deferInfraRetryAttempt: params.deferInfraRetryAttempt,
       });
-      const latestAttempt = await getLatestAttemptOn(tx, params.codeReviewId);
+      const latestAttempt =
+        resolution.latestAttempt !== undefined
+          ? resolution.latestAttempt
+          : await getLatestAttemptOn(tx, params.codeReviewId);
 
       // A superseded attempt is stale even when its guarded write matched no
       // row; report that before a deferred retry or not-claimed outcome.
@@ -2207,7 +2239,11 @@ export async function failCodeReviewAttemptAndParentForMissingPublication(params
   try {
     return await db.transaction(async tx => {
       const [review] = await tx
-        .select()
+        .select({
+          id: cloud_agent_code_reviews.id,
+          status: cloud_agent_code_reviews.status,
+          terminal_reason: cloud_agent_code_reviews.terminal_reason,
+        })
         .from(cloud_agent_code_reviews)
         .where(eq(cloud_agent_code_reviews.id, params.codeReviewId))
         .for('update')
@@ -2226,7 +2262,12 @@ export async function failCodeReviewAttemptAndParentForMissingPublication(params
       }
 
       const [attempt] = await tx
-        .select()
+        .select({
+          id: cloud_agent_code_review_attempts.id,
+          status: cloud_agent_code_review_attempts.status,
+          session_id: cloud_agent_code_review_attempts.session_id,
+          cli_session_id: cloud_agent_code_review_attempts.cli_session_id,
+        })
         .from(cloud_agent_code_review_attempts)
         .where(eq(cloud_agent_code_review_attempts.code_review_id, review.id))
         .orderBy(desc(cloud_agent_code_review_attempts.attempt_number))
@@ -3057,8 +3098,35 @@ async function findExistingReviewWithDatabase(
   scope: ReviewScope,
   headSha: string
 ): Promise<CloudAgentCodeReview | null> {
+  const {
+    council_result: _councilResult,
+    previous_summary_body: _previousSummaryBody,
+    repository_review_instructions_imports: _repositoryReviewInstructionsImports,
+    ...columns
+  } = getTableColumns(cloud_agent_code_reviews);
   const [review] = await database
-    .select()
+    .select(columns)
+    .from(cloud_agent_code_reviews)
+    .where(and(...reviewScopeConditions(scope), eq(cloud_agent_code_reviews.head_sha, headSha)))
+    .limit(1);
+
+  return review
+    ? {
+        ...review,
+        council_result: null,
+        previous_summary_body: null,
+        repository_review_instructions_imports: null,
+      }
+    : null;
+}
+
+async function findExistingReviewIdWithDatabase(
+  database: CodeReviewDatabase,
+  scope: ReviewScope,
+  headSha: string
+): Promise<Pick<CloudAgentCodeReview, 'id'> | null> {
+  const [review] = await database
+    .select({ id: cloud_agent_code_reviews.id })
     .from(cloud_agent_code_reviews)
     .where(and(...reviewScopeConditions(scope), eq(cloud_agent_code_reviews.head_sha, headSha)))
     .limit(1);
@@ -3082,9 +3150,9 @@ async function findConflictWinnerWithDatabase(
   params: Pick<CreateReviewParams, 'repoFullName' | 'prNumber' | 'headSha'> & {
     platformIntegrationId: string;
   }
-): Promise<CloudAgentCodeReview | null> {
+): Promise<Pick<CloudAgentCodeReview, 'id'> | null> {
   const [review] = await database
-    .select()
+    .select({ id: cloud_agent_code_reviews.id })
     .from(cloud_agent_code_reviews)
     .where(
       and(
@@ -3128,8 +3196,8 @@ export function findExistingReviewInTransaction(
   tx: DrizzleTransaction,
   scope: ReviewScope,
   headSha: string
-): Promise<CloudAgentCodeReview | null> {
-  return findExistingReviewWithDatabase(tx, scope, headSha);
+): Promise<Pick<CloudAgentCodeReview, 'id'> | null> {
+  return findExistingReviewIdWithDatabase(tx, scope, headSha);
 }
 
 /**
@@ -3207,7 +3275,7 @@ export async function createCodeReviewIfAbsentInTransaction(
   }
 
   const existing =
-    (await findExistingReviewWithDatabase(tx, scope, params.headSha)) ??
+    (await findExistingReviewIdWithDatabase(tx, scope, params.headSha)) ??
     (params.platformIntegrationId
       ? await findConflictWinnerWithDatabase(tx, scope, {
           platformIntegrationId: params.platformIntegrationId,
@@ -3734,14 +3802,26 @@ export async function settleCancelledReviews(
   cancelled: CancelledReviewRow[],
   terminalReason: 'superseded' | 'user_cancelled' | 'pull_request_closed'
 ): Promise<void> {
-  for (const row of cancelled) {
+  if (cancelled.length === 0) return;
+  if (cancelled.length === 1) {
+    const [row] = cancelled;
+    if (!row) return;
     await settleCodeReviewLedgerRow({
       reviewId: row.id,
       status: 'cancelled',
       terminalReason,
       triggerSource: row.triggerSource,
     });
+    return;
   }
+  await settleCodeReviewLedgerRows(
+    cancelled.map(row => ({
+      reviewId: row.id,
+      status: 'cancelled',
+      terminalReason,
+      triggerSource: row.triggerSource,
+    }))
+  );
 }
 
 export async function cancelActiveCodeReviewsForIntegration(

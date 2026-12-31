@@ -558,16 +558,29 @@ function buildCommands(kind, input, options = {}) {
       validateInputFields(input, ['suite']);
       const suite = requireString(input.suite, 'suite');
       if (!DB_SUITES.includes(suite)) fail(`unknown test-scripts-db suite ${suite}`);
-      const migrate = step('pnpm', ['drizzle', 'migrate'], { env: { NODE_ENV: 'development' } });
+      const dbEnv = {
+        NODE_ENV: 'test',
+        POSTGRES_URL: POSTGRES_BASE_URL,
+        POSTGRES_CONNECT_TIMEOUT: '30000',
+        JEST_MAX_WORKERS: '2',
+      };
+      const migrate = step('pnpm', ['drizzle', 'migrate'], {
+        env: { ...dbEnv, NODE_ENV: 'development' },
+      });
       if (suite === 'container-usage') {
         return {
-          steps: [migrate, step('pnpm', ['--filter', 'container-usage-meter', 'test:postgres'])],
+          steps: [
+            migrate,
+            step('pnpm', ['--filter', 'container-usage-meter', 'test:postgres'], { env: dbEnv }),
+          ],
         };
       }
       if (suite === 'session-ingest-do') {
         return {
           steps: [
-            step('pnpm', ['--filter', 'cloudflare-session-ingest', 'run', 'test:integration']),
+            step('pnpm', ['--filter', 'cloudflare-session-ingest', 'run', 'test:integration'], {
+              env: dbEnv,
+            }),
           ],
         };
       }
@@ -575,13 +588,18 @@ function buildCommands(kind, input, options = {}) {
         return {
           steps: [
             migrate,
-            step('pnpm', ['--filter', 'cloudflare-session-ingest', 'test:postgres']),
+            step('pnpm', ['--filter', 'cloudflare-session-ingest', 'test:postgres'], {
+              env: dbEnv,
+            }),
           ],
         };
       }
       if (suite === 'worker-utils') {
         return {
-          steps: [migrate, step('pnpm', ['--filter', '@kilocode/worker-utils', 'test:postgres'])],
+          steps: [
+            migrate,
+            step('pnpm', ['--filter', '@kilocode/worker-utils', 'test:postgres'], { env: dbEnv }),
+          ],
         };
       }
       fail(`unknown test-scripts-db suite ${suite}`);

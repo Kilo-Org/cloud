@@ -16,6 +16,7 @@ import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { buildNativePlan } from './kwf-plan.mjs';
+import { isLiveProcess } from './process-liveness.mjs';
 import {
   MAX_ANNOTATIONS,
   MAX_RESULT_BYTES,
@@ -1040,18 +1041,7 @@ test('SIGTERM cancels a one-step task and repeated signals still clean the group
     const exit = await withTimeout(repeat.exit, 4000, 'repeat exit');
     assert.equal(exit.code, 143);
     assert.ok(Date.now() - started < 2000, 'repeated SIGTERM escalates bounded');
-    await waitFor(
-      () => {
-        try {
-          process.kill(repeatPid, 0);
-          return false;
-        } catch {
-          return true;
-        }
-      },
-      3000,
-      'repeat group child killed'
-    );
+    await waitFor(() => !isLiveProcess(repeatPid), 3000, 'repeat group child killed');
   } finally {
     if (repeat.child.exitCode === null) repeat.child.kill('SIGKILL');
     if (repeatPid !== null) killPid(repeatPid);
@@ -1427,6 +1417,18 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     '@kilocode/worker-utils',
     'test:postgres',
   ]);
+  assert.equal(workerUtils.steps.at(-2).env.POSTGRES_URL, baseUrl);
+  assert.equal(workerUtils.steps.at(-2).env.NODE_ENV, 'development');
+  assert.equal(workerUtils.steps.at(-1).env.POSTGRES_URL, baseUrl);
+  assert.equal(workerUtils.steps.at(-1).env.NODE_ENV, 'test');
+  for (const suite of ['container-usage', 'session-ingest-pg', 'session-ingest-do']) {
+    const resolvedDb = resolveTaskCommand(task({ input: { kind: 'test-scripts-db', suite } }));
+    assert.equal(
+      resolvedDb.steps.at(-1).env.POSTGRES_URL,
+      baseUrl,
+      `test-scripts-db/${suite} must pass POSTGRES_URL`
+    );
+  }
   const mobileTest = resolveTaskCommand(
     task({ input: { kind: 'mobile-test-shard', shard: 1, total: 16 } })
   );

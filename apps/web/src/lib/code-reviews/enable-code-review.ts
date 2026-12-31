@@ -3,6 +3,7 @@ import {
   getAgentConfigForOwner,
   setAgentEnabledForOwner,
   type AgentConfigOwner,
+  type AgentConfigRow,
 } from '@/lib/agent-config/db/agent-configs';
 import { TRPCError } from '@trpc/server';
 import type { DeferredWorkGrantSettlement } from '@/lib/agent-config/db/agent-configs';
@@ -42,7 +43,12 @@ export async function setCodeReviewEnabled(params: {
    * repositories without advancing `config_revision` and recording an audit entry.
    */
   allowPartialEnable?: boolean;
-}): Promise<{ changed: boolean; skippedRepositories: SkippedGitLabRepository[] }> {
+}): Promise<{
+  changed: boolean;
+  skippedRepositories: SkippedGitLabRepository[];
+  /** The stored row after the toggle (and any GitLab pruning), for callers that map it. */
+  configRow: AgentConfigRow | null;
+}> {
   const existingConfig = await getAgentConfigForOwner(params.owner, 'code_review', params.platform);
 
   if (existingConfig) {
@@ -154,13 +160,20 @@ export async function setCodeReviewEnabled(params: {
         }
       }
     }
+    const configRow =
+      params.platform === 'gitlab' && params.isEnabled && skippedRepositories.length > 0
+        ? ((await getAgentConfigForOwner(params.owner, 'code_review', params.platform)) ?? written)
+        : written;
     return {
       changed: wasEnabled !== params.isEnabled,
       skippedRepositories,
+      configRow,
     };
   }
 
-  if (!params.isEnabled) return { changed: false, skippedRepositories: [] };
+  if (!params.isEnabled) {
+    return { changed: false, skippedRepositories: [], configRow: null };
+  }
 
   await createOrEnableAgentConfigForOwner({
     owner: params.owner,
@@ -170,5 +183,9 @@ export async function setCodeReviewEnabled(params: {
     config: createDefaultCodeReviewConfig(),
     workGrantConsent: params.workGrantConsent,
   });
-  return { changed: true, skippedRepositories: [] };
+  return {
+    changed: true,
+    skippedRepositories: [],
+    configRow: await getAgentConfigForOwner(params.owner, 'code_review', params.platform),
+  };
 }

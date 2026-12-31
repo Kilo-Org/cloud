@@ -176,6 +176,8 @@ beforeEach(() => {
     config_revision: 1,
     updated_at: new Date(),
     inserted: false,
+    config: {},
+    is_enabled: false,
   });
   mockFetchGitHubRepositoriesForUser.mockResolvedValue([]);
   mockFetchGitLabRepositoriesForUser.mockResolvedValue([]);

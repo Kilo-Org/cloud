@@ -23,7 +23,10 @@ import { parseGitLabWebhookMetadata } from '@/lib/integrations/platforms/gitlab/
 import { reconcileStoredGitLabWebhooks } from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
 import { isGitLabCredentialConnected } from '@/lib/integrations/gitlab-service';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { setCodeReviewEnabled } from '@/lib/code-reviews/enable-code-review';
+import {
+  setCodeReviewEnabled,
+  type SkippedGitLabRepository,
+} from '@/lib/code-reviews/enable-code-review';
 import { reviewWorkGrantConsent } from '@/lib/code-reviews/work-grant-consent';
 import {
   createManualCodeReviewJob,
@@ -166,6 +169,7 @@ async function writePersonalReviewConfig({
   return {
     success: true,
     webhookSync: webhookSyncResult,
+    writtenConfigRow,
   };
 }
 
@@ -319,7 +323,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
           input.repositorySelectionMode !== undefined ||
           input.selectedRepositoryIds !== undefined ||
           input.manuallyAddedRepositories !== undefined;
-        return await writePersonalReviewConfig({
+        const { writtenConfigRow: _writtenConfigRow, ...result } = await writePersonalReviewConfig({
           ctx,
           owner,
           platform,
@@ -363,6 +367,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
             logLabel: 'saveReviewConfig',
           },
         });
+        return result;
       } catch (error) {
         rethrowReviewConfigWriteError(error, {
           logMessage: 'Error saving review config:',
@@ -450,6 +455,8 @@ export const personalReviewAgentRouter = createTRPCRouter({
           platform: _ignored,
           selectedRepositoryDelta: _delta,
           sandboxAllocation: _sandboxAllocation,
+          isEnabled,
+          allowPartialEnable,
           ...rest
         } = input;
         const patch: CodeReviewFieldMergePatch = rest;
@@ -502,7 +509,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
         // doesn't touch selection (e.g. mobile updating `focusAreas`) must
         // not mutate integration metadata. Auto-configure is honored when
         // present, defaulting to true to match the full-save default.
-        return await writePersonalReviewConfig({
+        const { writtenConfigRow, ...writeResult } = await writePersonalReviewConfig({
           ctx,
           owner,
           platform,
@@ -551,6 +558,37 @@ export const personalReviewAgentRouter = createTRPCRouter({
             logLabel: 'patchReviewConfig',
           },
         });
+
+        let configRow: Awaited<ReturnType<typeof getAgentConfigForOwner>> = writtenConfigRow;
+        let skippedRepositories: SkippedGitLabRepository[] = [];
+        if (isEnabled !== undefined) {
+          if (isGitLab && isEnabled) {
+            await requireStoredGitLabReviewConfigScope(owner, writtenConfigRow.config);
+          }
+          const toggle = await setCodeReviewEnabled({
+            owner,
+            platform,
+            isEnabled,
+            createdBy: ctx.user.id,
+            workGrantConsent: isEnabled
+              ? reviewWorkGrantConsent(ctx, owner, platform, 'enable')
+              : undefined,
+            allowPartialEnable: allowPartialEnable === true,
+          });
+          configRow =
+            toggle.configRow ?? (await getAgentConfigForOwner(owner, 'code_review', platform));
+          skippedRepositories = toggle.skippedRepositories;
+        }
+
+        const config = configRow
+          ? mapStoredReviewConfig(platform, 'personal', configRow)
+          : buildDefaultReviewConfig(platform, 'personal');
+        return {
+          ...writeResult,
+          config,
+          isEnabled: config.isEnabled,
+          ...(skippedRepositories.length > 0 ? { skippedRepositories } : {}),
+        };
       } catch (error) {
         rethrowReviewConfigWriteError(error, {
           logMessage: 'Error patching review config:',
@@ -645,10 +683,16 @@ export const personalReviewAgentRouter = createTRPCRouter({
             : undefined,
           allowPartialEnable: input.allowPartialEnable === true,
         });
+        const configRow =
+          toggle.configRow ?? (await getAgentConfigForOwner(owner, 'code_review', platform));
+        const config = configRow
+          ? mapStoredReviewConfig(platform, 'personal', configRow)
+          : buildDefaultReviewConfig(platform, 'personal');
 
         return {
           success: true,
           isEnabled: input.isEnabled,
+          config,
           ...(toggle.skippedRepositories.length > 0
             ? { skippedRepositories: toggle.skippedRepositories }
             : {}),

@@ -55,6 +55,8 @@ const patchKeys = [
   'gateThreshold',
   'sandboxAllocation',
   'autoConfigureWebhooks',
+  'isEnabled',
+  'allowPartialEnable',
 ];
 
 describe('review config input schema builders', () => {
@@ -104,6 +106,8 @@ describe('review config input schema builders', () => {
       gateThreshold: z.boolean(),
       sandboxAllocation: z.boolean(),
       autoConfigureWebhooks: z.boolean(),
+      isEnabled: z.boolean(),
+      allowPartialEnable: z.boolean(),
       council: z.boolean().optional(),
     };
     const saveSchema = buildSaveReviewConfigInputSchema({
@@ -125,6 +129,8 @@ describe('review config input schema builders', () => {
     expect(Object.keys(saveSchema.shape)).toEqual([
       'organizationId',
       ...saveKeys.slice(0, 17),
+      'isEnabled',
+      'allowPartialEnable',
       'council',
       ...saveKeys.slice(17),
     ]);
@@ -177,6 +183,10 @@ describe('review config input schema builders', () => {
     expect(patchSchema.shape.autoConfigureWebhooks.safeParse('yes').success).toBe(false);
     expect(patchSchema.shape.council.safeParse(true).success).toBe(true);
     expect(patchSchema.shape.council.safeParse('yes').success).toBe(false);
+    expect(patchSchema.shape.isEnabled.safeParse(true).success).toBe(true);
+    expect(patchSchema.shape.isEnabled.safeParse('yes').success).toBe(false);
+    expect(patchSchema.shape.allowPartialEnable.safeParse(true).success).toBe(true);
+    expect(patchSchema.shape.allowPartialEnable.safeParse('yes').success).toBe(false);
 
     // Compile-time guard: colliding extension keys must not override fixed field types.
     type SaveInput = z.infer<typeof saveSchema>;

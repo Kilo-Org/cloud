@@ -2166,7 +2166,12 @@ describe('review agent config REVIEW.md setting', () => {
       isEnabled: true,
     });
 
-    expect(result).toEqual({ success: true, isEnabled: true });
+    expect(result).toMatchObject({ success: true, isEnabled: true });
+    expect(result.config).toMatchObject({
+      isEnabled: true,
+      reviewStyle: 'balanced',
+      repositorySelectionMode: 'all',
+    });
     const config = await db.query.agent_configs.findFirst({
       where: and(
         eq(agent_configs.agent_type, 'code_review'),
@@ -2249,7 +2254,8 @@ describe('review agent config REVIEW.md setting', () => {
       isEnabled: false,
     });
 
-    expect(result).toEqual({ success: true, isEnabled: false });
+    expect(result).toMatchObject({ success: true, isEnabled: false });
+    expect(result.config).toMatchObject({ isEnabled: false, reviewStyle: 'balanced' });
     const config = await db.query.agent_configs.findFirst({
       where: and(
         eq(agent_configs.agent_type, 'code_review'),
@@ -4828,6 +4834,33 @@ describe('personalReviewAgent.patchReviewConfig', () => {
       ),
     });
     expect(stored?.is_enabled).toBe(false);
+  });
+
+  it('enables in a combined patch, returns the mapped config, and keeps enable controls out of stored config', async () => {
+    const caller = await createCallerForUser(testUser.id);
+
+    const result = await caller.personalReviewAgent.patchReviewConfig({
+      platform: 'github',
+      reviewStyle: 'strict',
+      isEnabled: true,
+      allowPartialEnable: true,
+    });
+
+    expect(result).toMatchObject({
+      success: true,
+      isEnabled: true,
+      config: { isEnabled: true, reviewStyle: 'strict' },
+    });
+    const stored = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+    expect(stored?.is_enabled).toBe(true);
+    expect(stored?.config).toMatchObject({ review_style: 'strict' });
+    expect(stored?.config).not.toHaveProperty('isEnabled');
+    expect(stored?.config).not.toHaveProperty('allowPartialEnable');
   });
 
   it.each([

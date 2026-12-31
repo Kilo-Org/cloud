@@ -55,6 +55,7 @@ import type {
   CodeReviewCouncilConfig,
   StoredCodeReviewSandboxAllocation,
 } from '@kilocode/db/schema-types';
+import type { ReviewConfigWire } from '@/routers/code-review-config-mapping';
 import {
   COUNCIL_AGGREGATION_STRATEGIES,
   COUNCIL_MAX_REQUIRED_LABELS,
@@ -1017,10 +1018,27 @@ export function ReviewConfigForm({
     toggleFlowRefetchPendingRef.current = true;
   };
 
-  const handleToggleSuccess = async (data: {
-    isEnabled: boolean;
-    skippedRepositories?: SkippedRepository[];
-  }) => {
+  const cacheReviewConfig = useCallback(
+    (config: ReviewConfigWire<'organization'> | ReviewConfigWire<'personal'>) => {
+      const queryOptions = organizationId
+        ? trpc.organizations.reviewAgent.getReviewConfig.queryOptions({
+            organizationId,
+            platform,
+          })
+        : trpc.personalReviewAgent.getReviewConfig.queryOptions({ platform });
+      queryClient.setQueryData(queryOptions.queryKey, config);
+    },
+    [organizationId, platform, queryClient, trpc]
+  );
+
+  const applyToggleSuccess = async (
+    data: {
+      isEnabled: boolean;
+      skippedRepositories?: SkippedRepository[];
+      config?: ReviewConfigWire<'organization'> | ReviewConfigWire<'personal'>;
+    },
+    options: { configCached?: boolean; requireConfig?: boolean } = {}
+  ) => {
     setMutationError(null);
     const skipped = data.skippedRepositories ?? [];
     setSkippedRepositoriesOnEnable(skipped);
@@ -1036,8 +1054,34 @@ export function ReviewConfigForm({
       preserveDraftOnNextHydrationRef.current = true;
     }
     armToggleFlowRefetchHydration();
-    await refetch();
+    if (data.config) {
+      if (!options.configCached) {
+        cacheReviewConfig(data.config);
+      }
+      reconcileSkippedRepositoriesAfterSave(data.config);
+      return;
+    }
+    // A toggle response that omits the full config can still update the cached
+    // enable flag when no repositories were pruned, avoiding a redundant read.
+    if (
+      !options.requireConfig &&
+      data.isEnabled !== undefined &&
+      skipped.length === 0 &&
+      configData
+    ) {
+      cacheReviewConfig({ ...configData, isEnabled: data.isEnabled });
+      return;
+    }
+    armToggleFlowRefetchHydration();
+    const refreshed = await refetch();
+    reconcileSkippedRepositoriesAfterSave(refreshed.data);
   };
+
+  const handleToggleSuccess = (data: {
+    isEnabled: boolean;
+    skippedRepositories?: SkippedRepository[];
+    config?: ReviewConfigWire<'organization'> | ReviewConfigWire<'personal'>;
+  }) => applyToggleSuccess(data);
 
   const handleToggleError = (error: { message: string }) => {
     setMutationError(error.message);
@@ -1046,7 +1090,10 @@ export function ReviewConfigForm({
     });
   };
 
-  const handleSaveSuccess = async (data: { webhookSync?: WebhookSyncSummary | null }) => {
+  const handleSaveSuccess = async (data: {
+    webhookSync?: WebhookSyncSummary | null;
+    config?: ReviewConfigWire<'organization'> | ReviewConfigWire<'personal'>;
+  }) => {
     setMutationError(null);
     if (data.webhookSync) {
       setWebhookSyncResult(data.webhookSync);
@@ -1064,6 +1111,15 @@ export function ReviewConfigForm({
       }
     } else {
       toast.success('Review configuration saved');
+    }
+    if (data.config) {
+      skipNextSaveRefetchRef.current = false;
+      if (pendingToggleDraftSnapshotRef.current !== null) {
+        armToggleFlowRefetchHydration();
+      }
+      cacheReviewConfig(data.config);
+      reconcileSkippedRepositoriesAfterSave(data.config);
+      return;
     }
     if (skipNextSaveRefetchRef.current) {
       skipNextSaveRefetchRef.current = false;
@@ -1424,42 +1480,47 @@ export function ReviewConfigForm({
   const handleToggle = async (checked: boolean) => {
     if (!canManage || isMutationPending) return;
     setMutationError(null);
-    // Enabling with unsaved edits persists the on-screen selection and settings first so
-    // enabling never discards edits or enrolls a stale saved repository selection.
+    // Enabling with unsaved edits persists the on-screen selection and settings
+    // and enables in the same request, so it never discards edits, enrolls a
+    // stale saved selection, or needs a follow-up toggle/refetch round trip.
     if (checked && hasUnsavedChanges) {
       const patch = buildSavePatch();
       if (!patch) return;
       setIsToggleFlowPending(true);
-      let didSave = false;
       skipNextSaveRefetchRef.current = true;
       pendingToggleDraftSnapshotRef.current = currentConfigSnapshot;
       try {
-        if (organizationId) {
-          await orgSaveMutation.mutateAsync({ organizationId, ...patch });
-          didSave = true;
-          await orgToggleMutation.mutateAsync({
-            organizationId,
-            platform,
+        const saved = organizationId
+          ? await orgSaveMutation.mutateAsync({
+              organizationId,
+              ...patch,
+              isEnabled: true,
+              ...(isGitLab ? { allowPartialEnable: true } : {}),
+            })
+          : await personalSaveMutation.mutateAsync({
+              ...patch,
+              isEnabled: true,
+              ...(isGitLab ? { allowPartialEnable: true } : {}),
+            });
+        await applyToggleSuccess(
+          {
             isEnabled: true,
-            ...(isGitLab ? { allowPartialEnable: true } : {}),
-          });
-        } else {
-          await personalSaveMutation.mutateAsync(patch);
-          didSave = true;
-          await personalToggleMutation.mutateAsync({
-            platform,
-            isEnabled: true,
-            ...(isGitLab ? { allowPartialEnable: true } : {}),
-          });
-        }
+            config: saved.config,
+            skippedRepositories: saved.skippedRepositories,
+          },
+          { configCached: Boolean(saved.config), requireConfig: true }
+        );
       } catch {
-        // Mutation onError handlers already show the user-facing toast.
-        if (didSave) {
-          armToggleFlowRefetchHydration();
+        // Mutation onError handlers already show the user-facing toast. The
+        // server may have persisted the combined patch before the enable step
+        // failed, so recover the authoritative config instead of leaving a
+        // stale cache behind.
+        skipNextSaveRefetchRef.current = false;
+        armToggleFlowRefetchHydration();
+        try {
           const refreshed = await refetch();
           reconcileSkippedRepositoriesAfterSave(refreshed.data);
-        } else {
-          skipNextSaveRefetchRef.current = false;
+        } catch {
           savedDraftSnapshotBeforeToggleRef.current = null;
           toggleFlowRefetchPendingRef.current = false;
         }

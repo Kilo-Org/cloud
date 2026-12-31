@@ -7,7 +7,11 @@ import {
   COUNCIL_REQUIRED_LABEL_MAX_LENGTH,
   COUNCIL_SPECIALIST_ROLES,
   DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
+  ExcludedBaseBranchNameSchema,
   GATE_THRESHOLDS,
+  MAX_EXCLUDED_BASE_BRANCHES,
+  MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY,
+  MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
   REVIEW_STYLES,
 } from '@kilocode/app-shared/code-review';
 import {
@@ -2966,21 +2970,14 @@ export const RepositoryModelOverrideSchema = z.object({
 });
 export type RepositoryModelOverride = z.infer<typeof RepositoryModelOverrideSchema>;
 
-// A source branch name excluded from automatic reviews. Trim surrounding whitespace, then
-// reject remaining whitespace and Unicode control characters. Matching is exact and case-sensitive.
-export const ExcludedBaseBranchNameSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(255)
-  .refine(value => !/\s/.test(value), 'Use a branch name with no whitespace')
-  .refine(value => !/\p{Cc}/u.test(value), 'Use a branch name with no control characters');
-
-// Bound each list so a caller cannot grow the JSONB config unbounded. The per-repository list is
-// larger because it covers every repository the owner configures.
-export const MAX_EXCLUDED_BASE_BRANCHES = 100;
-export const MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY = 100;
-export const MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES = 1_000;
+// Canonical definitions live in @kilocode/app-shared/code-review and are re-exported here so
+// existing @kilocode/db/schema-types consumers stay unchanged.
+export {
+  ExcludedBaseBranchNameSchema,
+  MAX_EXCLUDED_BASE_BRANCHES,
+  MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY,
+  MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
+};
 
 // Per-repository source-branch exclusion. `repository_id` matches the platform repository ID by
 // exact value and type, exactly like `RepositoryModelOverrideSchema.repository_id`; the display

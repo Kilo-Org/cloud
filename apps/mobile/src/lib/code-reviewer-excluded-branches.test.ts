@@ -1,9 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { MAX_EXCLUDED_BASE_BRANCHES } from '@kilocode/app-shared/code-review';
+import { describe, expect, it, vi } from 'vitest';
 
-import {
-  decideGlobalExcludedBranchAdd,
-  MAX_EXCLUDED_BASE_BRANCHES,
-} from './code-reviewer-excluded-branches';
+import { decideGlobalExcludedBranchAdd } from './code-reviewer-excluded-branches';
 
 describe('decideGlobalExcludedBranchAdd', () => {
   it('treats blank and whitespace-only input as a silent no-op', () => {
@@ -78,5 +76,35 @@ describe('decideGlobalExcludedBranchAdd', () => {
       accepted: false,
       silent: true,
     });
+  });
+
+  it('follows the shared schema and limit from @kilocode/app-shared/code-review', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/app-shared/code-review', () => ({
+      ExcludedBaseBranchNameSchema: {
+        safeParse: (value: string) =>
+          value === 'blocked'
+            ? { success: false as const, error: new Error('blocked') }
+            : { success: true as const, data: value },
+      },
+      MAX_EXCLUDED_BASE_BRANCHES: 1,
+    }));
+    try {
+      const { decideGlobalExcludedBranchAdd: decide } =
+        await import('./code-reviewer-excluded-branches');
+      expect(decide({ value: 'blocked', existingBranches: [] })).toEqual({
+        accepted: false,
+        silent: false,
+        error: 'invalid',
+      });
+      expect(decide({ value: 'next', existingBranches: ['first'] })).toEqual({
+        accepted: false,
+        silent: false,
+        error: 'limit',
+      });
+    } finally {
+      vi.doUnmock('@kilocode/app-shared/code-review');
+      vi.resetModules();
+    }
   });
 });

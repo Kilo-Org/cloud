@@ -1,6 +1,10 @@
 import {
   CODE_REVIEW_ACTION_REQUIRED_REASONS,
   COUNCIL_MAX_SPECIALISTS,
+  ExcludedBaseBranchNameSchema as APP_SHARED_EXCLUDED_BASE_BRANCH_NAME_SCHEMA,
+  MAX_EXCLUDED_BASE_BRANCHES as APP_SHARED_MAX_EXCLUDED_BASE_BRANCHES,
+  MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY as APP_SHARED_MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY,
+  MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES as APP_SHARED_MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
 } from '@kilocode/app-shared/code-review';
 import {
   KiloPassOrgAgreementState as APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATE,
@@ -74,6 +78,10 @@ import {
   ENKRYPT_GUARDRAIL_DECISIONS,
   ENKRYPT_GUARDRAIL_DIRECTIONS,
   ENKRYPT_PII_GROUPS,
+  ExcludedBaseBranchNameSchema,
+  MAX_EXCLUDED_BASE_BRANCHES,
+  MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY,
+  MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
   ENKRYPT_REVISE_DETECTOR_ACTIONS,
   ENKRYPT_RULE_RISK_CATEGORIES,
   IMPACT_ADVOCATE_PROGRAM_KEY_BY_PRODUCT,
@@ -303,6 +311,19 @@ describe('security finding analysis schemas', () => {
     expect(TRIAGE_SUGGESTED_ACTIONS).toEqual(['dismiss', 'analyze_codebase', 'manual_review']);
     expect(TRIAGE_CONFIDENCE_LEVELS).toEqual(['high', 'medium', 'low']);
     expect(SANDBOX_SUGGESTED_ACTIONS).toEqual(['dismiss', 'open_pr', 'manual_review', 'monitor']);
+  });
+});
+
+describe('excluded base branch contract', () => {
+  it('re-exports the canonical schema and limits from @kilocode/app-shared/code-review', () => {
+    expect(ExcludedBaseBranchNameSchema).toBe(APP_SHARED_EXCLUDED_BASE_BRANCH_NAME_SCHEMA);
+    expect(MAX_EXCLUDED_BASE_BRANCHES).toBe(APP_SHARED_MAX_EXCLUDED_BASE_BRANCHES);
+    expect(MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY).toBe(
+      APP_SHARED_MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY
+    );
+    expect(MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES).toBe(
+      APP_SHARED_MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES
+    );
   });
 });
 

@@ -3,8 +3,33 @@ import { describe, expect, it } from 'vitest';
 import {
   applyCodeReviewConfigPatch,
   createCodeReviewConfigDefaults,
+  ExcludedBaseBranchNameSchema,
+  MAX_EXCLUDED_BASE_BRANCHES,
+  MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY,
+  MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
   type CodeReviewStoredConfig,
 } from './config';
+
+describe('ExcludedBaseBranchNameSchema and limits', () => {
+  it('trims and accepts valid branch names', () => {
+    expect(ExcludedBaseBranchNameSchema.parse('  release  ')).toBe('release');
+    expect(ExcludedBaseBranchNameSchema.safeParse('a'.repeat(255)).success).toBe(true);
+  });
+
+  it('rejects blank, over-long, whitespace-containing, and control-character names', () => {
+    expect(ExcludedBaseBranchNameSchema.safeParse('').success).toBe(false);
+    expect(ExcludedBaseBranchNameSchema.safeParse('   ').success).toBe(false);
+    expect(ExcludedBaseBranchNameSchema.safeParse('a'.repeat(256)).success).toBe(false);
+    expect(ExcludedBaseBranchNameSchema.safeParse('release candidate').success).toBe(false);
+    expect(ExcludedBaseBranchNameSchema.safeParse('release\u0007').success).toBe(false);
+  });
+
+  it('exposes the canonical count limits', () => {
+    expect(MAX_EXCLUDED_BASE_BRANCHES).toBe(100);
+    expect(MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY).toBe(100);
+    expect(MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES).toBe(1_000);
+  });
+});
 
 // Stored config snapshot covering every field the helper knows about, so each
 // test can assert "this field is preserved" cleanly.

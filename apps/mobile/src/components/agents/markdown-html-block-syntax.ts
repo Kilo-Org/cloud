@@ -7,7 +7,7 @@
  */
 
 /** The end of a line without consuming it: optional CR, then newline or end of value. */
-export const LINE_END_SOURCE = '\\r?(?:\\n|$)';
+const LINE_END_SOURCE = '\\r?(?:\\n|$)';
 
 /** Up to three spaces of block indentation. */
 export const BLOCK_INDENT_SOURCE = ' {0,3}';
@@ -34,7 +34,7 @@ export const THEMATIC_BREAK_SOURCE = `(?:(?:\\*[ \\t]*){3,}|(?:-[ \\t]*){3,}|(?:
 export const FENCE_OPENER_SOURCE = `(?:(\`{3,})([^\`\\n\\r]*)(?=${LINE_END_SOURCE})|(~{3,})([^\\n\\r]*)(?=${LINE_END_SOURCE}))`;
 
 /** An opening fence with optional blockquote prefixes; captures indent, marker, and info. */
-export const FENCE_OPEN_SOURCE = `(?:[ \\t]*>)*([ \\t]*)${FENCE_OPENER_SOURCE}`;
+const FENCE_OPEN_SOURCE = `(?:[ \\t]*>)*([ \\t]*)${FENCE_OPENER_SOURCE}`;
 
 /** A closing fence with optional blockquote prefixes; captures indent and marker. */
 export const FENCE_CLOSE_SOURCE = `(?:[ \\t]*>)*([ \\t]*)(\`{3,}|~{3,})(?=[ \\t]*${LINE_END_SOURCE})`;
@@ -50,7 +50,7 @@ export const BLANK_LINE_END_SOURCE = `[ \\t]*${LINE_END_SOURCE}`;
 
 const FENCE_OPEN = new RegExp(`^${FENCE_OPEN_SOURCE}`);
 
-export type FenceOpen = { indent: string; marker: string };
+type FenceOpen = { indent: string; marker: string };
 
 /** Parses an opening fence line, applying the backtick info-string rule. */
 export function matchFenceOpen(line: string): FenceOpen | null {

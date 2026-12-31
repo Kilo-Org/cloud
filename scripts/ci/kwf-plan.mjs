@@ -51,6 +51,8 @@ const INPUT_KEYS = new Set([
 
 const WORKSPACE_MEMBER_RE = /^[A-Za-z0-9._@/-]+$/;
 const SAFE_PATH_RE = /^[A-Za-z0-9._@()[\]/-]+$/;
+export const RELATED_WEB_SOURCE_SHARD_TOTAL = 4;
+const WEB_TEST_FILE_RE = /\.(test|spec)\.[cm]?[jt]sx?$/i;
 const ROOT_PROJECT = 'kilocode-monorepo';
 const PNPM_STORE_ENV = 'PNPM_STORE_DIR';
 
@@ -729,20 +731,24 @@ function buildTasksFromObligations({
       if (!SAFE_PATH_RE.test(file) || file.startsWith('/') || file.split('/').includes('..')) {
         fail(`invalid web test file ${file}`);
       }
-      addTask({
-        key: `ci/${row.id}`,
-        suite: 'ci',
-        profile: row.profile.lane,
-        obligations: [row.id],
-        timeoutSeconds: TIMEOUT_SECONDS.webTest,
-        input: {
-          kind: 'web-test-shard',
-          mode: 'related',
-          files: [file],
-          shard: 1,
-          shardTotal: 1,
-        },
-      });
+      const isTestFile = WEB_TEST_FILE_RE.test(file) || file.includes('/__tests__/');
+      const shardTotal = isTestFile ? 1 : RELATED_WEB_SOURCE_SHARD_TOTAL;
+      for (let shard = 1; shard <= shardTotal; shard++) {
+        addTask({
+          key: shardTotal === 1 ? `ci/${row.id}` : `ci/${row.id}/shard-${shard}`,
+          suite: 'ci',
+          profile: row.profile.lane,
+          obligations: [row.id],
+          timeoutSeconds: TIMEOUT_SECONDS.webTest,
+          input: {
+            kind: 'web-test-shard',
+            mode: 'related',
+            files: [file],
+            shard,
+            shardTotal,
+          },
+        });
+      }
       continue;
     }
     fail(`unknown web-test obligation ${row.id}`);
@@ -1036,6 +1042,41 @@ function makeCatalogTasks({ catalogSelection, event }, addTask) {
     timeoutSeconds: TIMEOUT_SECONDS.catalogPr,
     input: { kind: 'catalog-pr', catalog, tooling },
   });
+}
+
+function isRelatedWebShardPartition(obligation, coveringTasks) {
+  if (coveringTasks.length < 2) return false;
+  let total = null;
+  let file = null;
+  const shards = new Set();
+  for (const task of coveringTasks) {
+    const input = task.input;
+    if (
+      task.suite !== 'ci' ||
+      input?.kind !== 'web-test-shard' ||
+      input.mode !== 'related' ||
+      !Array.isArray(input.files) ||
+      input.files.length !== 1 ||
+      typeof input.files[0] !== 'string' ||
+      obligation !== `web-test/file:${input.files[0]}` ||
+      !Number.isInteger(input.shard) ||
+      !Number.isInteger(input.shardTotal) ||
+      input.shardTotal < 2 ||
+      input.shard < 1 ||
+      input.shard > input.shardTotal
+    ) {
+      return false;
+    }
+    if (total === null) total = input.shardTotal;
+    if (file === null) file = input.files[0];
+    if (total !== input.shardTotal || file !== input.files[0]) return false;
+    shards.add(input.shard);
+  }
+  if (coveringTasks.length !== total || shards.size !== total) return false;
+  for (let shard = 1; shard <= total; shard++) {
+    if (!shards.has(shard)) return false;
+  }
+  return true;
 }
 
 function suiteDispositions(suites) {
@@ -1343,20 +1384,24 @@ export function validateNativePlan(plan) {
   }
   if (edges > MAX_EDGES) problems.push(`dependency edges exceed ${MAX_EDGES}`);
   // Coverage and dependency validation.
-  const coveredByTask = new Map();
+  const coveredByTasks = new Map();
   for (const task of plan.tasks) {
     if (typeof task !== 'object' || task === null || Array.isArray(task)) continue;
     if (!Array.isArray(task.obligations)) continue;
     for (const obligation of task.obligations) {
-      if (coveredByTask.has(obligation)) {
-        problems.push(`obligation ${obligation} is covered by multiple tasks`);
-      }
-      coveredByTask.set(obligation, task.key);
+      const covering = coveredByTasks.get(obligation);
+      if (covering) covering.push(task);
+      else coveredByTasks.set(obligation, [task]);
+    }
+  }
+  for (const [obligation, covering] of coveredByTasks) {
+    if (covering.length > 1 && !isRelatedWebShardPartition(obligation, covering)) {
+      problems.push(`obligation ${obligation} is covered by multiple tasks`);
     }
   }
   for (const [suiteName, obligations] of suiteObligations) {
     for (const obligation of obligations) {
-      if (!coveredByTask.has(obligation)) {
+      if (!coveredByTasks.has(obligation)) {
         problems.push(`obligation ${obligation} of suite ${suiteName} has no task`);
       }
     }

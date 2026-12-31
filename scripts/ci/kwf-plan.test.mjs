@@ -18,7 +18,12 @@ import { fileURLToPath } from 'node:url';
 import { EXTENSION_IDENTITIES, MOBILE_IDENTITIES } from './full-inventory.mjs';
 import { evaluateFilters, matchesFilterPattern } from './match-path-filters.mjs';
 import { buildSelectedObligations, rowsByFamily } from './selected-obligations.mjs';
-import { GHA_DELEGATED_CI_OBLIGATIONS, buildNativePlan, validateNativePlan } from './kwf-plan.mjs';
+import {
+  GHA_DELEGATED_CI_OBLIGATIONS,
+  RELATED_WEB_SOURCE_SHARD_TOTAL,
+  buildNativePlan,
+  validateNativePlan,
+} from './kwf-plan.mjs';
 import { resolveTaskCommand } from './kwf-task.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -303,10 +308,11 @@ function normalizeSuites(plan) {
 }
 
 function suiteTaskObligations(plan, suiteName) {
-  return plan.tasks
-    .filter(task => task.suite === suiteName)
-    .flatMap(task => task.obligations)
-    .sort();
+  return [
+    ...new Set(
+      plan.tasks.filter(task => task.suite === suiteName).flatMap(task => task.obligations)
+    ),
+  ].sort();
 }
 
 const CASES = [
@@ -641,12 +647,37 @@ for (const caseDef of CASES) {
         `${caseDef.name}: delegated obligation ${obligation} has no native task`
       );
     }
-    const allTaskObligations = plan.tasks.flatMap(task => task.obligations);
-    assert.equal(
-      new Set(allTaskObligations).size,
-      allTaskObligations.length,
-      `${caseDef.name}: no obligation is covered twice`
-    );
+    const coveringTasksByObligation = new Map();
+    for (const task of plan.tasks) {
+      for (const obligation of task.obligations) {
+        const covering = coveringTasksByObligation.get(obligation) ?? [];
+        covering.push(task);
+        coveringTasksByObligation.set(obligation, covering);
+      }
+    }
+    for (const [obligation, covering] of coveringTasksByObligation) {
+      if (covering.length === 1) continue;
+      assert.ok(
+        obligation.startsWith('web-test/file:'),
+        `${caseDef.name}: only related web source obligations are sharded`
+      );
+      assert.equal(
+        covering.length,
+        RELATED_WEB_SOURCE_SHARD_TOTAL,
+        `${caseDef.name}: related web source obligation ${obligation} has every shard`
+      );
+      assert.deepEqual(
+        covering.map(task => task.input.shard).sort((a, b) => a - b),
+        Array.from({ length: RELATED_WEB_SOURCE_SHARD_TOTAL }, (_, index) => index + 1),
+        `${caseDef.name}: related web source obligation ${obligation} shards 1..${RELATED_WEB_SOURCE_SHARD_TOTAL}`
+      );
+      for (const task of covering) {
+        assert.equal(task.input.kind, 'web-test-shard');
+        assert.equal(task.input.mode, 'related');
+        assert.equal(task.input.shardTotal, RELATED_WEB_SOURCE_SHARD_TOTAL);
+        assert.deepEqual(task.input.files, [obligation.slice('web-test/file:'.length)]);
+      }
+    }
     assert.equal(
       plan.tasks.length,
       new Set(plan.tasks.map(task => task.key)).size,
@@ -655,6 +686,105 @@ for (const caseDef of CASES) {
     caseDef.spot?.(plan);
   });
 }
+
+test('related web source files fan out into parallel shard tasks', () => {
+  const { dir, base, git } = fixture;
+  const rel = 'apps/web/src/lib/auto-routing-custom-routers.ts';
+  try {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    const target = join(dir, rel);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, 'export const router = {};\n');
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'related web source']);
+    const headSha = git(['rev-parse', 'HEAD']).trim();
+    const plan = buildNativePlan(
+      {
+        version: 1,
+        event: 'pull_request',
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: base,
+        policySha: base,
+        prNumber: 31,
+      },
+      { cwd: dir, policyRoot: repoRoot }
+    );
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    const obligation = `web-test/file:${rel}`;
+    const tasks = plan.tasks.filter(task => task.obligations.includes(obligation));
+    assert.equal(tasks.length, RELATED_WEB_SOURCE_SHARD_TOTAL);
+    assert.deepEqual(
+      tasks.map(task => task.input.shard).sort((a, b) => a - b),
+      Array.from({ length: RELATED_WEB_SOURCE_SHARD_TOTAL }, (_, index) => index + 1)
+    );
+    for (const task of tasks) {
+      assert.deepEqual(task.obligations, [obligation]);
+      assert.equal(task.suite, 'ci');
+      assert.equal(task.profile, 'postgres');
+      assert.equal(task.key, `ci/${obligation}/shard-${task.input.shard}`);
+      assert.equal(task.input.kind, 'web-test-shard');
+      assert.equal(task.input.mode, 'related');
+      assert.deepEqual(task.input.files, [rel]);
+      assert.equal(task.input.shardTotal, RELATED_WEB_SOURCE_SHARD_TOTAL);
+    }
+    const shardTask = tasks.find(task => task.input.shard === 2);
+    const command = resolveTaskCommand(shardTask, { cwd: '/workspace/repo', runnerTemp: '/tmp' });
+    assert.equal(command.steps.at(-1).command, 'node');
+    const args = command.steps.at(-1).args;
+    assert.ok(args.includes('--shard=2/4'));
+    assert.ok(args.includes('--findRelatedTests'));
+    assert.ok(args.includes(`/workspace/repo/${rel}`));
+    assert.ok(args.includes('--passWithNoTests'));
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('related web test files stay a single web-test task', () => {
+  const { dir, base, git } = fixture;
+  const rel = 'apps/web/src/routers/foo.test.ts';
+  try {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    const target = join(dir, rel);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, 'export const test = true;\n');
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'related web test']);
+    const headSha = git(['rev-parse', 'HEAD']).trim();
+    const plan = buildNativePlan(
+      {
+        version: 1,
+        event: 'pull_request',
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: base,
+        policySha: base,
+        prNumber: 32,
+      },
+      { cwd: dir, policyRoot: repoRoot }
+    );
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    const obligation = `web-test/file:${rel}`;
+    const tasks = plan.tasks.filter(task => task.obligations.includes(obligation));
+    assert.equal(tasks.length, 1);
+    const [task] = tasks;
+    assert.equal(task.key, `ci/${obligation}`);
+    assert.equal(task.suite, 'ci');
+    assert.equal(task.profile, 'postgres');
+    assert.equal(task.input.kind, 'web-test-shard');
+    assert.equal(task.input.mode, 'related');
+    assert.deepEqual(task.input.files, [rel]);
+    assert.equal(task.input.shard, 1);
+    assert.equal(task.input.shardTotal, 1);
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
 
 test('sensitive CI policy paths trigger conservative full planning', () => {
   const { dir, base, git } = fixture;

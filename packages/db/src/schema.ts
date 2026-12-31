@@ -5925,6 +5925,9 @@ export const organization_audit_logs = pgTable(
       .using('gin', sql`("details"->'emails')`)
       .where(sql`jsonb_typeof(${table.details}->'emails') = 'array'`)
       .concurrently(),
+    index('IDX_organization_audit_logs_organization_id_created_at')
+      .on(table.organization_id, table.created_at)
+      .concurrently(),
   ]
 );
 

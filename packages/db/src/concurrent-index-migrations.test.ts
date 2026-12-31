@@ -856,6 +856,67 @@ describe('concurrent index migrations', () => {
     ]);
   });
 
+  it('keeps the organization audit log org/created composite index concurrent and additive', () => {
+    const migrationTag = '0660_organization_audit_logs_org_created_index';
+    const migration = readJournalEntries().find(entry => entry.tag === migrationTag);
+    if (!migration) throw new Error(`migration journal entry not found: ${migrationTag}`);
+    const snapshotPath = path.join(
+      META_DIR,
+      `${migration.idx.toString().padStart(4, '0')}_snapshot.json`
+    );
+    const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as {
+      tables: Record<
+        string,
+        {
+          indexes: Record<
+            string,
+            SnapshotIndex & { isUnique?: boolean; method?: string; with?: Record<string, unknown> }
+          >;
+        }
+      >;
+    };
+
+    const indexes = snapshot.tables['public.organization_audit_logs']?.indexes;
+    expect(indexes?.['IDX_organization_audit_logs_organization_id_created_at']).toEqual({
+      name: 'IDX_organization_audit_logs_organization_id_created_at',
+      columns: [
+        { expression: 'organization_id', isExpression: false, asc: true, nulls: 'last' },
+        { expression: 'created_at', isExpression: false, asc: true, nulls: 'last' },
+      ],
+      isUnique: false,
+      concurrently: true,
+      method: 'btree',
+      with: {},
+    });
+
+    // Existing indexes must remain in place alongside the composite.
+    for (const retained of [
+      'IDX_organization_audit_logs_organization_id',
+      'IDX_organization_audit_logs_action',
+      'IDX_organization_audit_logs_actor_id',
+      'IDX_organization_audit_logs_created_at',
+      'IDX_organization_audit_logs_details_email',
+      'IDX_organization_audit_logs_details_emails',
+    ]) {
+      expect(indexes?.[retained]).toBeDefined();
+    }
+
+    const statements = fs
+      .readFileSync(path.join(MIGRATIONS_DIR, `${migrationTag}.sql`), 'utf-8')
+      .split('--> statement-breakpoint')
+      .map(statement => statement.trim());
+    expect(statements).toEqual([
+      'COMMIT;',
+      'SET statement_timeout = 0;',
+      'SET lock_timeout = 0;',
+      'DROP INDEX CONCURRENTLY IF EXISTS "IDX_organization_audit_logs_organization_id_created_at";',
+      'CREATE INDEX CONCURRENTLY "IDX_organization_audit_logs_organization_id_created_at" ON "organization_audit_logs" USING btree ("organization_id","created_at");',
+      'RESET lock_timeout;',
+      'RESET statement_timeout;',
+      'BEGIN;',
+    ]);
+  });
+
   // Canonical pure-suite global schema-diff guard: do not duplicate this check in per-migration tests.
   it('has no pending schema diff against the latest migration snapshot', async () => {
     const entries = readJournalEntries();

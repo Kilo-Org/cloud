@@ -276,6 +276,19 @@ const additions: SshBackup = {
       updatedAt: 1,
     },
   ],
+  keys: [
+    {
+      id: 'key1',
+      label: 'work-key',
+      algorithm: 'ed25519',
+      source: 'imported',
+      privateKeyOpenssh: 'PRIVATE-KEY-MATERIAL',
+      publicKeyOpenssh: 'ssh-ed25519 AAAA',
+      fingerprintSha256: 'SHA256:key-fingerprint',
+      passphrase: 'SECRET-PASSPHRASE',
+      createdAt: 1,
+    },
+  ],
   knownHosts: [
     {
       id: 'k1',
@@ -321,6 +334,12 @@ describe('SshBackupAdditions', () => {
     expect(text).toContain('root@attacker.test:2222');
     expect(text).toContain('bank.test');
     expect(text).toContain('SHA256:swapped');
+    // Newly imported keys appear under the shared collection label.
+    expect(text).toContain('ssh.backup.counts.keys');
+    expect(text).toContain('work-key');
+    expect(text).toContain('ed25519 SHA256:key-fingerprint');
+    expect(text).not.toContain('PRIVATE-KEY-MATERIAL');
+    expect(text).not.toContain('SECRET-PASSPHRASE');
     // A line break in a command is spelled out, never drawn as a second row.
     expect(text).toContain(JSON.stringify(String.raw`curl x.test\nsh`).slice(1, -1));
     // The route, not the label the backup gave it.

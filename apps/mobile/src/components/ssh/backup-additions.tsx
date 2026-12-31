@@ -5,9 +5,16 @@ import { View } from 'react-native';
 
 import { Card } from '@/components/ui/card';
 import { Text } from '@/components/ui/text';
-import { untrustedBackupText as untrusted } from '@/lib/ssh/backup-display';
+import {
+  BACKUP_COLLECTION_LABEL_KEYS,
+  untrustedBackupText as untrusted,
+} from '@/lib/ssh/backup-display';
 import { type SshBackupPlan } from '@/lib/ssh/backup-merge';
-import { type SshBackup } from '@/lib/ssh/backup-payload';
+import {
+  BACKUP_COLLECTIONS,
+  type SshBackup,
+  type SshBackupCollection,
+} from '@/lib/ssh/backup-payload';
 import { forwardRoute } from '@/lib/ssh/forwards';
 import { hostTarget } from '@/lib/ssh/host-target';
 
@@ -24,10 +31,9 @@ type AdditionGroup = Readonly<{ label: string; rows: readonly AdditionRow[] }>;
 function additionGroups(t: TFunction, { additions, incoming }: SshBackupPlan): AdditionGroup[] {
   const hostLabels = new Map(incoming.hosts.map(host => [host.id, untrusted(host.label)]));
   const hostLabel = (id: string | null) => (id === null ? undefined : hostLabels.get(id));
-  return [
-    {
-      label: t('ssh.backup.counts.hosts'),
-      rows: additions.hosts.map(host => {
+  const rowsByCollection = {
+    hosts: () =>
+      additions.hosts.map(host => {
         const jump = hostLabel(host.jumpHostId);
         return {
           id: host.id,
@@ -36,27 +42,27 @@ function additionGroups(t: TFunction, { additions, incoming }: SshBackupPlan): A
           note: jump === undefined ? undefined : t('ssh.hosts.viaJump', { label: jump }),
         };
       }),
-    },
-    {
-      label: t('ssh.knownHosts.title'),
-      rows: additions.knownHosts.map(host => ({
+    keys: () =>
+      additions.keys.map(key => ({
+        id: key.id,
+        title: untrusted(key.label),
+        detail: untrusted(`${key.algorithm} ${key.fingerprintSha256}`),
+      })),
+    knownHosts: () =>
+      additions.knownHosts.map(host => ({
         id: host.id,
         title: untrusted(host.hostPattern),
         detail: untrusted(`${host.keyAlgorithm} ${host.fingerprintSha256}`),
       })),
-    },
-    {
-      label: t('ssh.backup.counts.snippets'),
-      rows: additions.snippets.map(snippet => ({
+    snippets: () =>
+      additions.snippets.map(snippet => ({
         id: snippet.id,
         title: untrusted(snippet.label),
         detail: untrusted(snippet.command),
         note: hostLabel(snippet.hostId) ?? t('ssh.snippets.everyHost'),
       })),
-    },
-    {
-      label: t('ssh.forwards.title'),
-      rows: additions.forwards.map((forward: SshBackup['forwards'][number]) => ({
+    forwards: () =>
+      additions.forwards.map((forward: SshBackup['forwards'][number]) => ({
         id: forward.id,
         title: hostLabel(forward.hostId) ?? '',
         detail: untrusted(forwardRoute(forward)),
@@ -65,8 +71,11 @@ function additionGroups(t: TFunction, { additions, incoming }: SshBackupPlan): A
           ...(forward.autoStart ? [t('ssh.forwards.autoStartShort')] : []),
         ].join(' · '),
       })),
-    },
-  ];
+  } satisfies Record<SshBackupCollection, () => AdditionRow[]>;
+  return BACKUP_COLLECTIONS.map(collection => ({
+    label: t(BACKUP_COLLECTION_LABEL_KEYS[collection]),
+    rows: rowsByCollection[collection](),
+  }));
 }
 
 /** One formatted row; unchanged rows skip rendering while another group updates. */

@@ -226,6 +226,7 @@ describe('benchmark project id', () => {
       `${BENCHMARK_PROJECT_PREFIX} / user/pool/not-a-uuid`,
       `${BENCHMARK_PROJECT_PREFIX} / user/Bad/pool/${ROUTER_ID}`,
       `${BENCHMARK_PROJECT_PREFIX} / team/p/${ROUTER_ID}`,
+      `${BENCHMARK_PROJECT_PREFIX} / user/pool/FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF`,
       'handbook',
       null,
     ]) {

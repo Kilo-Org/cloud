@@ -169,6 +169,35 @@ export {
 } from './todo-limits';
 
 export {
+  ORG_SCOPE_ALL_ORGS,
+  ORG_SCOPE_SELF,
+  PERSONAL_VIEW_ALL_USAGE,
+  PERSONAL_VIEW_PERSONAL_ONLY,
+  orgScopeOptions,
+  orgSelectionToken,
+  orgUsageScopeForSelection,
+  personalScopeChoices,
+  personalSelectionToken,
+  personalUsageScopeForSelection,
+  resolveOrgUsageScope,
+  resolvePersonalScopeSelection,
+  scopeIncludesUserDimension,
+  singleOrgIdForUserLabels,
+  usageScopeCoverageInput,
+  usageScopeQueryInput,
+  type AllOrganizationsUsageScope,
+  type OrganizationUsageScope,
+  type PersonalUsageScope,
+  type ResolveOrgUsageScopeOptions,
+  type SingleOrganizationUsageScope,
+  type UsageScope,
+  type UsageScopeChoice,
+  type UsageScopeCoverageInput,
+  type UsageScopeOrganization,
+  type UsageScopeQueryInput,
+} from './usage-scope';
+
+export {
   EMPTY_USAGE_FILTERS,
   USAGE_DIMENSION_FILTER_FIELDS,
   USAGE_FILTER_KEYS,

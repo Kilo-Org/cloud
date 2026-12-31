@@ -18,6 +18,11 @@ describe('control-derivations', () => {
     expect(resolvePersonalView('stale-org-id', orgs)).toBe(PERSONAL_VIEW_PERSONAL_ONLY);
   });
 
+  it('clamps all-usage to personal-only without organization memberships', () => {
+    expect(resolvePersonalView(PERSONAL_VIEW_ALL_USAGE, [])).toBe(PERSONAL_VIEW_PERSONAL_ONLY);
+    expect(resolvePersonalView(PERSONAL_VIEW_PERSONAL_ONLY, [])).toBe(PERSONAL_VIEW_PERSONAL_ONLY);
+  });
+
   it('never labels an unresolved child organization scope as the parent organization', () => {
     const base = {
       pageOrganizationId: 'parent-1',

@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Тегін модельдер қолжетімді",
       "eligibilityLimitedDescription": "Сіздің балансыңыз — {{balance}}. Барлық модельдерді пайдалану үшін Cloud Agent-ке кемінде {{minimum}} қажет; тегін және өз кілтіңізді пайдаланатын модельдер қолжетімді болып қалады.",
       "limitedAccessModelBlocked": "Таңдалған модельге кредит қажет. Бастау үшін тегін немесе BYOK моделін таңдаңыз.",
-      "limitedAccessPinnedModelBlocked": "Бұл агент ақылы модельді пайдаланады. Бастау үшін тегін немесе BYOK моделін не басқа агентті таңдаңыз."
+      "limitedAccessPinnedModelBlocked": "Бұл агент ақылы модельді пайдаланады. Бастау үшін тегін немесе BYOK моделін не басқа агентті таңдаңыз.",
+      "githubIdentityHintBody": "Kilo ботының орнына өз атыңыздан коммит жасаңыз.",
+      "githubIdentityHintConnect": "Сәйкестікті баптау",
+      "githubIdentityHintDismiss": "Сәйкестік туралы кеңесті жабу"
     },
     "environment": {
       "loadingEnvironments": "Орталар жүктелуде",

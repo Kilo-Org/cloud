@@ -222,12 +222,22 @@
  *
  *      One entry, following the same rule as 5, 8, 10, 11, 12, 15 and 17: 17 has shipped,
  *      so the shape change gets its own version rather than extending a released one.
+ *  19  a new personal-export-only source:
+ *        `impact_advocate_registration_attempts`
+ *                                 the advocate program registration attempts: the program
+ *                                 key, participant id, opaque tracking cookie value,
+ *                                 delivery state, request and response payloads, and the
+ *                                 response status code. The source has no organization
+ *                                 reading
+ *
+ *      One entry, following the same rule as 5, 8, 10, 11, 12, 15 and 17: 18 has shipped,
+ *      so the shape change gets its own version rather than extending a released one.
  *
  * The column's database default stays at 1 deliberately. Every insert sets this value
  * explicitly, so bumping the format never needs a migration, and a row written without it
  * is visibly stale rather than quietly wrong.
  */
-export const EXPORT_FILE_SCHEMA_VERSION = 18;
+export const EXPORT_FILE_SCHEMA_VERSION = 19;
 
 /**
  * Canonical export queue/download message contract, re-exported through this existing

@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Διαθέσιμα δωρεάν μοντέλα",
       "eligibilityLimitedDescription": "Το υπόλοιπό σου είναι {{balance}}. Ο Cloud Agent χρειάζεται τουλάχιστον {{minimum}} για να χρησιμοποιεί όλα τα μοντέλα· τα δωρεάν μοντέλα και τα μοντέλα BYOK παραμένουν διαθέσιμα.",
       "limitedAccessModelBlocked": "Το επιλεγμένο μοντέλο απαιτεί πιστώσεις. Επίλεξε ένα δωρεάν μοντέλο ή μοντέλο BYOK για να ξεκινήσεις.",
-      "limitedAccessPinnedModelBlocked": "Αυτός ο πράκτορας χρησιμοποιεί μοντέλο επί πληρωμή. Επίλεξε ένα δωρεάν μοντέλο ή μοντέλο BYOK ή άλλον πράκτορα για να ξεκινήσεις."
+      "limitedAccessPinnedModelBlocked": "Αυτός ο πράκτορας χρησιμοποιεί μοντέλο επί πληρωμή. Επίλεξε ένα δωρεάν μοντέλο ή μοντέλο BYOK ή άλλον πράκτορα για να ξεκινήσεις.",
+      "githubIdentityHintBody": "Κάνε καταχώριση ως ο εαυτός σου αντί για το bot του Kilo.",
+      "githubIdentityHintConnect": "Ρύθμιση ταυτότητας",
+      "githubIdentityHintDismiss": "Απόρριψη υπόδειξης ταυτότητας"
     },
     "environment": {
       "loadingEnvironments": "Φόρτωση περιβαλλόντων",

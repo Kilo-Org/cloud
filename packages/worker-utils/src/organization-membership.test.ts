@@ -3,12 +3,29 @@ import type { SQL } from 'drizzle-orm';
 import { organization_memberships, organizations } from '@kilocode/db/schema';
 import { describe, expect, it, vi } from 'vitest';
 
+// The shared predicates are imported through the lightweight
+// `@kilocode/db/organization-export-access` entrypoint. Importing the package
+// root would drag its Node `pg` client into Worker bundles and tests.
+vi.mock('@kilocode/db', () => {
+  throw new Error('@kilocode/db root entrypoint must not be imported');
+});
+
 import {
+  activeMembershipAccountCondition,
   findEffectiveOrganizationMemberRole,
   hasOrganizationAccess,
   inheritedParentMembershipJoinCondition,
+  liveOrganizationCondition,
   organizationMembershipJoinCondition,
 } from './organization-membership.js';
+
+describe('shared membership predicate exports', () => {
+  it('exposes the shared predicates from the lightweight db entrypoint', () => {
+    expect(typeof activeMembershipAccountCondition).toBe('function');
+    expect(typeof inheritedParentMembershipJoinCondition).toBe('function');
+    expect(typeof liveOrganizationCondition).toBe('function');
+  });
+});
 
 function renderSql(condition: unknown): string {
   return new PgDialect().sqlToQuery(condition as SQL).sql;

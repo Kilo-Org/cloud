@@ -2042,7 +2042,10 @@
       "eligibilityLimitedTitle": "النماذج المجانية متاحة",
       "eligibilityLimitedDescription": "رصيدك هو {{balance}}. يحتاج Cloud Agent إلى حد أدنى قدره {{minimum}} لاستخدام جميع النماذج؛ تبقى النماذج المجانية ونماذج BYOK متاحة.",
       "limitedAccessModelBlocked": "يحتاج النموذج المحدد إلى أرصدة. اختر نموذجًا مجانيًا أو نموذج BYOK للبدء.",
-      "limitedAccessPinnedModelBlocked": "يستخدم هذا الوكيل نموذجًا مدفوعًا. اختر نموذجًا مجانيًا أو نموذج BYOK أو وكيلًا آخر للبدء."
+      "limitedAccessPinnedModelBlocked": "يستخدم هذا الوكيل نموذجًا مدفوعًا. اختر نموذجًا مجانيًا أو نموذج BYOK أو وكيلًا آخر للبدء.",
+      "githubIdentityHintBody": "أودِع باسمك بدلًا من روبوت Kilo.",
+      "githubIdentityHintConnect": "إعداد الهوية",
+      "githubIdentityHintDismiss": "تجاهل تلميح الهوية"
     },
     "environment": {
       "loadingEnvironments": "جارٍ تحميل البيئات",

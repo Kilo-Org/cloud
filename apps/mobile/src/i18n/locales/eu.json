@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Doako modeloak erabilgarri",
       "eligibilityLimitedDescription": "Zure saldoa {{balance}} da. Cloud Agent-ek gutxienez {{minimum}} behar du modelo guztiak erabiltzeko; doako modeloak eta BYOK modeloak erabilgarri izaten jarraitzen dute.",
       "limitedAccessModelBlocked": "Aukeratutako modeloak kredituak behar ditu. Hasteko, aukeratu doako modelo bat edo BYOK modelo bat.",
-      "limitedAccessPinnedModelBlocked": "Agente honek ordainpeko modelo bat erabiltzen du. Hasteko, aukeratu doako modelo bat, BYOK modelo bat edo beste agente bat."
+      "limitedAccessPinnedModelBlocked": "Agente honek ordainpeko modelo bat erabiltzen du. Hasteko, aukeratu doako modelo bat, BYOK modelo bat edo beste agente bat.",
+      "githubIdentityHintBody": "Egin commita zure izenean, Kilo botaren ordez.",
+      "githubIdentityHintConnect": "Konfiguratu identitatea",
+      "githubIdentityHintDismiss": "Baztertu identitate-argibidea"
     },
     "environment": {
       "loadingEnvironments": "Inguruneak kargatzen",

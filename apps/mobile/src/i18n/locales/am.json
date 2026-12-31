@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "ነጻ ሞዴሎች ይገኛሉ",
       "eligibilityLimitedDescription": "የእርስዎ ቀሪ ሂሳብ {{balance}} ነው። Cloud Agent ሁሉንም ሞዴሎች ለመጠቀም ቢያንስ {{minimum}} ያስፈልገዋል፤ ነጻ እና BYOK ሞዴሎች አሁንም ይገኛሉ።",
       "limitedAccessModelBlocked": "የተመረጠው ሞዴል ክሬዲት ይፈልጋል። ለመጀመር ነጻ ወይም BYOK ሞዴል ይምረጡ።",
-      "limitedAccessPinnedModelBlocked": "ይህ ኤጀንት ክፍያ የሚጠይቅ ሞዴል ይጠቀማል። ለመጀመር ነጻ ወይም BYOK ሞዴል ወይም ሌላ ኤጀንት ይምረጡ።"
+      "limitedAccessPinnedModelBlocked": "ይህ ኤጀንት ክፍያ የሚጠይቅ ሞዴል ይጠቀማል። ለመጀመር ነጻ ወይም BYOK ሞዴል ወይም ሌላ ኤጀንት ይምረጡ።",
+      "githubIdentityHintBody": "ከKilo ቦት ይልቅ እንደ ራስዎ ይመዝገቡ።",
+      "githubIdentityHintConnect": "ማንነትዎን ያዋቅሩ",
+      "githubIdentityHintDismiss": "የማንነት ፍንጩን ዝለሉ"
     },
     "environment": {
       "loadingEnvironments": "የሥራ አካባቢዎችን በመጫን ላይ",

@@ -2602,7 +2602,10 @@
       "eligibilityLimitedTitle": "Dostupné bezplatné modely",
       "eligibilityLimitedDescription": "Tvoj zostatok je {{balance}}. Cloud Agent potrebuje minimálne {{minimum}} na používanie všetkých modelov; bezplatné modely a modely s vlastným kľúčom zostávajú dostupné.",
       "limitedAccessModelBlocked": "Vybraný model vyžaduje kredity. Ak chceš začať, vyber bezplatný model alebo model s vlastným kľúčom.",
-      "limitedAccessPinnedModelBlocked": "Tento agent používa platený model. Ak chceš začať, vyber bezplatný model, model s vlastným kľúčom alebo iného agenta."
+      "limitedAccessPinnedModelBlocked": "Tento agent používa platený model. Ak chceš začať, vyber bezplatný model, model s vlastným kľúčom alebo iného agenta.",
+      "githubIdentityHintBody": "Vytvor commit ako ty namiesto bota Kilo.",
+      "githubIdentityHintConnect": "Nastaviť identitu",
+      "githubIdentityHintDismiss": "Zavrieť nápovedu o identite"
     },
     "environment": {
       "loadingEnvironments": "Načítavajú sa prostredia",

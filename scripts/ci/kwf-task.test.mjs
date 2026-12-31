@@ -1965,6 +1965,28 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     webRelated.steps.at(-1).args.includes('/workspace/repo/apps/web/src/example.test.ts'),
     'related web test files resolve against executeTask cwd'
   );
+  const webRelatedShard = resolveTaskCommand(
+    task({
+      input: {
+        kind: 'web-test-shard',
+        mode: 'related',
+        files: ['apps/web/src/lib/auto-routing-custom-routers.ts'],
+        shard: 2,
+        shardTotal: 4,
+      },
+    }),
+    { cwd: '/workspace/repo', runnerTemp: '/tmp' }
+  );
+  const webRelatedShardArgs = webRelatedShard.steps.at(-1).args;
+  assert.ok(webRelatedShardArgs.includes('--shard=2/4'));
+  const relatedFlagIndex = webRelatedShardArgs.indexOf('--findRelatedTests');
+  assert.ok(relatedFlagIndex > 0);
+  assert.equal(
+    webRelatedShardArgs[relatedFlagIndex + 1],
+    '/workspace/repo/apps/web/src/lib/auto-routing-custom-routers.ts'
+  );
+  assert.ok(webRelatedShardArgs.includes('--passWithNoTests'));
+  assert.ok(!webRelated.steps.at(-1).args.some(arg => arg.startsWith('--shard=')));
   const trpcOnlyTypecheck = resolveTaskCommand(
     task({ input: { kind: 'mobile-typecheck', trpcOnly: true } })
   );

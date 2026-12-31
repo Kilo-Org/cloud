@@ -2549,7 +2549,10 @@
       "eligibilityLimitedTitle": "Models gratuïts disponibles",
       "eligibilityLimitedDescription": "El teu saldo és {{balance}}. Cloud Agent necessita com a mínim {{minimum}} per utilitzar tots els models; els models gratuïts i BYOK continuen disponibles.",
       "limitedAccessModelBlocked": "El model seleccionat necessita crèdits. Tria un model gratuït o BYOK per començar.",
-      "limitedAccessPinnedModelBlocked": "Aquest agent utilitza un model de pagament. Tria un model gratuït o BYOK o un altre agent per començar."
+      "limitedAccessPinnedModelBlocked": "Aquest agent utilitza un model de pagament. Tria un model gratuït o BYOK o un altre agent per començar.",
+      "githubIdentityHintBody": "Consigna com a tu mateix en lloc del bot de Kilo.",
+      "githubIdentityHintConnect": "Configura la identitat",
+      "githubIdentityHintDismiss": "Descarta l'indicació d'identitat"
     },
     "environment": {
       "loadingEnvironments": "S'estan carregant els entorns",

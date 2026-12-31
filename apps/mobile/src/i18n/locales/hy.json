@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Անվճար մոդելները հասանելի են",
       "eligibilityLimitedDescription": "Ձեր մնացորդը {{balance}} է։ Բոլոր մոդելներն օգտագործելու համար Cloud Agent-ին անհրաժեշտ է նվազագույնը {{minimum}}; անվճար և BYOK մոդելները մնում են հասանելի։",
       "limitedAccessModelBlocked": "Ընտրված մոդելը կրեդիտներ է պահանջում։ Սկսելու համար ընտրեք անվճար կամ BYOK մոդել։",
-      "limitedAccessPinnedModelBlocked": "Այս գործակալն օգտագործում է վճարովի մոդել։ Սկսելու համար ընտրեք անվճար կամ BYOK մոդել կամ այլ գործակալ։"
+      "limitedAccessPinnedModelBlocked": "Այս գործակալն օգտագործում է վճարովի մոդել։ Սկսելու համար ընտրեք անվճար կամ BYOK մոդել կամ այլ գործակալ։",
+      "githubIdentityHintBody": "Ամրագրեք որպես ինքներդ՝ Kilo բոտի փոխարեն։",
+      "githubIdentityHintConnect": "Կարգավորել ինքնությունը",
+      "githubIdentityHintDismiss": "Փակել ինքնության հուշումը"
     },
     "environment": {
       "loadingEnvironments": "Միջավայրերի բեռնում",

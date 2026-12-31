@@ -2453,7 +2453,10 @@
       "eligibilityLimitedTitle": "Àwọn àwòṣe ọ̀fẹ́ wà",
       "eligibilityLimitedDescription": "Ìdínlẹ́ rẹ jẹ́ {{balance}}. Cloud Agent nílò ó kéré tán {{minimum}} láti lo gbogbo àwọn àwòṣe; àwọn àwòṣe ọ̀fẹ́ àti BYOK máa wà ní àárín.",
       "limitedAccessModelBlocked": "Àwòṣe tí a yàn nílò kirẹ́dítì. Yan àwòṣe ọ̀fẹ́ tàbí BYOK láti bẹ̀rẹ̀.",
-      "limitedAccessPinnedModelBlocked": "Agent yìí ń lo àwòṣe tí a ń sanwó fún. Yan àwòṣe ọ̀fẹ́ tàbí BYOK tàbí agent mìíràn láti bẹ̀rẹ̀."
+      "limitedAccessPinnedModelBlocked": "Agent yìí ń lo àwòṣe tí a ń sanwó fún. Yan àwòṣe ọ̀fẹ́ tàbí BYOK tàbí agent mìíràn láti bẹ̀rẹ̀.",
+      "githubIdentityHintBody": "Ṣe àkọsílẹ̀ gẹ́gẹ́ bí ìwọ fúnra rẹ dípò bọ́ọ̀tù Kilo.",
+      "githubIdentityHintConnect": "Ṣètò ìdánimọ̀",
+      "githubIdentityHintDismiss": "Pa ìmọ̀ràn ìdánimọ̀ rẹ́"
     },
     "environment": {
       "loadingEnvironments": "Ń gbé àwọn àyíká iṣẹ́ wọlé",

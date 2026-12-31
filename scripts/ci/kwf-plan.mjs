@@ -51,6 +51,8 @@ const INPUT_KEYS = new Set([
 
 const WORKSPACE_MEMBER_RE = /^[A-Za-z0-9._@/-]+$/;
 const SAFE_PATH_RE = /^[A-Za-z0-9._@()[\]/-]+$/;
+export const RELATED_WEB_SOURCE_SHARD_TOTAL = 4;
+const WEB_TEST_FILE_RE = /\.(test|spec)\.[cm]?[jt]sx?$/i;
 const ROOT_PROJECT = 'kilocode-monorepo';
 const PNPM_STORE_ENV = 'PNPM_STORE_DIR';
 
@@ -745,20 +747,25 @@ function buildTasksFromObligations({
       if (!SAFE_PATH_RE.test(file) || file.startsWith('/') || file.split('/').includes('..')) {
         fail(`invalid web test file ${file}`);
       }
-      addTask({
-        key: `ci/${row.id}`,
-        suite: 'ci',
-        profile: row.profile.lane,
-        obligations: [row.id],
-        timeoutSeconds: TIMEOUT_SECONDS.webTest,
-        input: {
-          kind: 'web-test-shard',
-          mode: 'related',
-          files: [file],
-          shard: 1,
-          shardTotal: 1,
-        },
-      });
+      const isTestFile = WEB_TEST_FILE_RE.test(file) || file.includes('/__tests__/');
+      const shardTotal = isTestFile ? 1 : RELATED_WEB_SOURCE_SHARD_TOTAL;
+      for (let shard = 1; shard <= shardTotal; shard++) {
+        const obligation = shardTotal === 1 ? row.id : `${row.id}/shard-${shard}`;
+        addTask({
+          key: `ci/${obligation}`,
+          suite: 'ci',
+          profile: row.profile.lane,
+          obligations: [obligation],
+          timeoutSeconds: TIMEOUT_SECONDS.webTest,
+          input: {
+            kind: 'web-test-shard',
+            mode: 'related',
+            files: [file],
+            shard,
+            shardTotal,
+          },
+        });
+      }
       continue;
     }
     fail(`unknown web-test obligation ${row.id}`);
@@ -1340,6 +1347,18 @@ export function validateNativePlan(plan) {
         }
       } catch {
         problems.push(`task ${task.key} input is not JSON-serializable`);
+      }
+      if (task.input.kind === 'web-test-shard') {
+        const { shard, shardTotal } = task.input;
+        if (
+          !Number.isInteger(shard) ||
+          !Number.isInteger(shardTotal) ||
+          shardTotal < 1 ||
+          shard < 1 ||
+          shard > shardTotal
+        ) {
+          problems.push(`task ${task.key} has invalid web-test-shard shard ${shard}/${shardTotal}`);
+        }
       }
     }
   }

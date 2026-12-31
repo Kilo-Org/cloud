@@ -92,8 +92,6 @@ private const val APP_GROUP_PREFIX = SystemSearchContract.APP_GROUP_PREFIX
 
 private const val GLOBAL_SEARCH_PACKAGE = "com.google.android.googlequicksearchbox"
 private const val PAGE_SIZE = 100
-private const val TIMEOUT_SECONDS = 30L
-private const val TIMEOUT_MESSAGE = "The system search index did not respond."
 
 // Android rejects a picked identifier whose index read failed with
 // `SystemSearchContract.UNRESOLVED_ERROR_CODE`, so JavaScript can tell a tap it
@@ -1192,7 +1190,11 @@ private fun platformFailure(code: Int, message: String?): Throwable =
   CodedException(message ?: "The system search index failed with code $code.")
 
 private fun timeoutFailure(): CodedException =
-  CodedException(SystemSearchContract.TIMEOUT_ERROR_CODE, TIMEOUT_MESSAGE, null)
+  CodedException(
+    SystemSearchContract.TIMEOUT_ERROR_CODE,
+    SystemSearchContract.TIMEOUT_MESSAGE,
+    null
+  )
 
 private fun awaitPlatformDocuments(
   start: (BatchResultCallback<String, GenericDocument>) -> Unit
@@ -1217,7 +1219,7 @@ private fun awaitPlatformDocuments(
       latch.countDown()
     }
   })
-  if (!latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
+  if (!latch.await(SystemSearchContract.TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
   failure?.let { throw it }
   return values
 }
@@ -1234,7 +1236,7 @@ private fun <T> awaitPlatformResult(start: (Consumer<AppSearchResult<T>>) -> Uni
     }
     latch.countDown()
   }
-  if (!latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
+  if (!latch.await(SystemSearchContract.TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
   failure?.let { throw it }
   return value ?: throw CodedException("The system search index returned no result.")
 }
@@ -1250,7 +1252,7 @@ private fun awaitPlatformCompletion(start: (Consumer<AppSearchResult<Void>>) -> 
     }
     latch.countDown()
   }
-  if (!latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
+  if (!latch.await(SystemSearchContract.TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
   failure?.let { throw it }
 }
 
@@ -1279,12 +1281,12 @@ private fun awaitPlatformBatch(start: (BatchResultCallback<String, Void>) -> Uni
       latch.countDown()
     }
   })
-  if (!latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
+  if (!latch.await(SystemSearchContract.TIMEOUT_SECONDS, TimeUnit.SECONDS)) throw timeoutFailure()
   failure?.let { throw it }
 }
 
 private fun <T> ListenableFuture<T>.awaitFuture(): T = try {
-  get(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+  get(SystemSearchContract.TIMEOUT_SECONDS, TimeUnit.SECONDS)
 } catch (error: ExecutionException) {
   throw error.cause ?: error
 } catch (error: TimeoutException) {

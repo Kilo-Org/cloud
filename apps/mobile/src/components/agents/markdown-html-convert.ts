@@ -1,4 +1,16 @@
 import { blockLines, MARKDOWN_BLOCK_TAGS } from './markdown-html-block';
+import {
+  ATX_HEADING_SOURCE,
+  BLANK_LINE_END_SOURCE,
+  BLOCK_INDENT_SOURCE,
+  BLOCKQUOTE_SOURCE,
+  BULLET_LIST_MARKER_SOURCE,
+  FENCE_OPENER_SOURCE,
+  INDENTED_CODE_SOURCE,
+  ORDERED_LIST_MARKER_SOURCE,
+  SETEXT_UNDERLINE_SOURCE,
+  THEMATIC_BREAK_SOURCE,
+} from './markdown-html-block-syntax';
 import { type ConvertContext, inlineContent } from './markdown-html-inline';
 import {
   type HtmlElement,
@@ -8,15 +20,23 @@ import {
 } from './markdown-html-scan';
 import { parseMarkdownHtml } from './markdown-html-tree';
 
-const LINE_END = /[ \t]*(?:\n|$)/y;
+const LINE_END = new RegExp(BLANK_LINE_END_SOURCE, 'y');
 // A line a `<br>` cannot continue: a heading, a quote, a list item, a table
 // row, or indented code. The paragraph-only hard break would change its block.
-// Whitespace here is matched without the newline that ends the line, so the
-// pattern reads the same on the whole value as on the one line.
-const BREAK_BLOCKED_LINE = /(?: {4}|\t|[^\S\n]*(?:#|>|[-+*][^\S\n]|\d{1,9}[.)][^\S\n]))/y;
+// A hash run followed by a tag is blocked too: dropping a trailing `<br>`
+// could leave an empty heading behind.
+const BREAK_BLOCKED_LINE = new RegExp(
+  `(?:${INDENTED_CODE_SOURCE}|${BLOCK_INDENT_SOURCE}(?:${ATX_HEADING_SOURCE}|#{1,6}(?=<)|${BLOCKQUOTE_SOURCE}|${BULLET_LIST_MARKER_SOURCE}|${ORDERED_LIST_MARKER_SOURCE}))`,
+  'y'
+);
+// A list marker that can interrupt a paragraph: a non-empty item, and an
+// ordered list that starts at 1.
+const PARAGRAPH_LIST_SOURCE = '(?:[-+*][ \\t]+\\S|0{0,8}1[.)][ \\t]+\\S)';
 // A line that ends the paragraph before it, so a break before it draws nothing.
-const PARAGRAPH_ENDING_LINE =
-  /(?:[ \t]*(?:\n|$)| {0,3}(?:#{1,6}(?:\s|$)|>|[-+*][ \t]|\d{1,9}[.)][ \t]|`{3}|~{3}|<|[=-]+[ \t]*(?:\n|$)|(?:[*_][ \t]*){3,}(?:\n|$)))/y;
+const PARAGRAPH_ENDING_LINE = new RegExp(
+  `(?:${BLANK_LINE_END_SOURCE}|${BLOCK_INDENT_SOURCE}(?:${ATX_HEADING_SOURCE}|${BLOCKQUOTE_SOURCE}|${PARAGRAPH_LIST_SOURCE}|${FENCE_OPENER_SOURCE}|<|${SETEXT_UNDERLINE_SOURCE}|${THEMATIC_BREAK_SOURCE}))`,
+  'y'
+);
 const WHITESPACE = /\s/;
 // A tag still streaming in at the end of a value, whose close is not written
 // yet, so the conversion of the text before it can still change.
@@ -96,9 +116,14 @@ function rootBreak(
     at += 1;
   }
   let broke = false;
-  if (value[at] === '\n') {
+  if (value[at] === '\r' && value[at + 1] === '\n') {
+    broke = true;
+    at += 2;
+  } else if (value[at] === '\n') {
     broke = true;
     at += 1;
+  }
+  if (broke) {
     while (value[at] === ' ' || value[at] === '\t') {
       at += 1;
     }

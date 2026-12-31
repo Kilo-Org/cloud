@@ -2496,7 +2496,10 @@
       "eligibilityLimitedTitle": "Akwai samfuran kyauta",
       "eligibilityLimitedDescription": "Ma'auninka shine {{balance}}. Cloud Agent yana buƙatar aƙalla {{minimum}} don amfani da dukkan samfuran; samfuran kyauta da na maɓallin kanka suna samuwa.",
       "limitedAccessModelBlocked": "Samfurin da aka zaɓa yana buƙatar kuɗin amfani. Zaɓi samfurin kyauta ko na BYOK don farawa.",
-      "limitedAccessPinnedModelBlocked": "Wannan wakilin yana amfani da samfurin biyan kuɗi. Zaɓi samfurin kyauta ko na BYOK ko wani wakili don farawa."
+      "limitedAccessPinnedModelBlocked": "Wannan wakilin yana amfani da samfurin biyan kuɗi. Zaɓi samfurin kyauta ko na BYOK ko wani wakili don farawa.",
+      "githubIdentityHintBody": "Yi adanawa a matsayinka maimakon bot ɗin Kilo.",
+      "githubIdentityHintConnect": "Saita ainihi",
+      "githubIdentityHintDismiss": "Rufe alamar ainihi"
     },
     "environment": {
       "loadingEnvironments": "Ana loda muhallan aiki",

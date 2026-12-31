@@ -269,6 +269,70 @@ export const glanceableAgentsSnapshotSchema =
 
 export type GlanceableAgentsSnapshot = z.infer<typeof glanceableAgentsSnapshotSchema>;
 
+/**
+ * The snapshot fields that describe the frame rather than the work in it.
+ * Content equality ignores these while full equality compares every field
+ * declared in `glanceableAgentsSnapshotShape`.
+ */
+const GLANCEABLE_SNAPSHOT_EQUALITY_FRAME_FIELDS = [
+  'schemaVersion',
+  'revision',
+  'updatedAt',
+  'expiresAt',
+  'scopeKey',
+  'accountEpoch',
+  'organizationBound',
+] as const satisfies readonly (keyof GlanceableAgentsSnapshot)[];
+
+const glanceableSnapshotEqualityFrameFields: ReadonlySet<string> = new Set(
+  GLANCEABLE_SNAPSHOT_EQUALITY_FRAME_FIELDS
+);
+
+const GLANCEABLE_SNAPSHOT_FIELD_KEYS = Object.keys(
+  glanceableAgentsSnapshotShape
+) as (keyof GlanceableAgentsSnapshot)[];
+
+const GLANCEABLE_SNAPSHOT_CONTENT_FIELD_KEYS = GLANCEABLE_SNAPSHOT_FIELD_KEYS.filter(
+  key => !glanceableSnapshotEqualityFrameFields.has(key)
+);
+
+function sameGlanceableSnapshotFields(
+  a: GlanceableAgentsSnapshot,
+  b: GlanceableAgentsSnapshot,
+  keys: readonly (keyof GlanceableAgentsSnapshot)[]
+): boolean {
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  for (const key of keys) {
+    // An absent legacy optional value and an explicit null describe the same
+    // absence, so compare both as null.
+    if ((left[key] ?? null) !== (right[key] ?? null)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Compare every field declared in `glanceableAgentsSnapshotShape`, frame included. */
+export function sameGlanceableAgentsSnapshot(
+  a: GlanceableAgentsSnapshot,
+  b: GlanceableAgentsSnapshot
+): boolean {
+  return sameGlanceableSnapshotFields(a, b, GLANCEABLE_SNAPSHOT_FIELD_KEYS);
+}
+
+/**
+ * Compare every non-frame snapshot field, so a newly added work/content field
+ * is compared automatically. Frame fields are revision, timestamps, scope and
+ * auth metadata only.
+ */
+export function hasSameGlanceableSnapshotContent(
+  a: GlanceableAgentsSnapshot,
+  b: GlanceableAgentsSnapshot
+): boolean {
+  return sameGlanceableSnapshotFields(a, b, GLANCEABLE_SNAPSHOT_CONTENT_FIELD_KEYS);
+}
+
 export type GlanceableCounts = {
   running: number;
   needsInput: number;

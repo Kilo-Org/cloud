@@ -4,6 +4,7 @@ import {
   type GlanceableAgentsSnapshot,
   glanceableAgentsSnapshotSchema,
   isTerminalGlanceableStatus,
+  sameGlanceableAgentsSnapshot,
   shouldDiscardGlanceableRevision,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
@@ -93,32 +94,8 @@ function sameDetails(a: HomeWidgetDetails, b: HomeWidgetDetails): boolean {
   );
 }
 
-function sameSnapshot(a: GlanceableAgentsSnapshot, b: GlanceableAgentsSnapshot): boolean {
-  return (
-    // Widen the literal schema version so a future bump is compared instead of
-    // being elided as an unnecessary literal-to-literal check.
-    (a.schemaVersion as number) === (b.schemaVersion as number) &&
-    a.revision === b.revision &&
-    a.updatedAt === b.updatedAt &&
-    a.expiresAt === b.expiresAt &&
-    a.scopeKey === b.scopeKey &&
-    a.accountEpoch === b.accountEpoch &&
-    a.organizationBound === b.organizationBound &&
-    a.status === b.status &&
-    a.running === b.running &&
-    a.needsInput === b.needsInput &&
-    a.needsApproval === b.needsApproval &&
-    a.idle === b.idle &&
-    a.scheduled === b.scheduled &&
-    a.needsInputSince === b.needsInputSince &&
-    (a.scheduledAt ?? null) === (b.scheduledAt ?? null) &&
-    (a.newestResultKind ?? null) === (b.newestResultKind ?? null) &&
-    (a.newestResultAt ?? null) === (b.newestResultAt ?? null)
-  );
-}
-
 function sameData(a: HomeWidgetData, b: HomeWidgetData): boolean {
-  return sameSnapshot(a.snapshot, b.snapshot) && sameDetails(a.details, b.details);
+  return sameGlanceableAgentsSnapshot(a.snapshot, b.snapshot) && sameDetails(a.details, b.details);
 }
 
 function changed(): void {
@@ -433,7 +410,7 @@ export function persistGlanceableSnapshot(snapshot: GlanceableAgentsSnapshot): v
     return;
   }
   mirror(
-    sameSnapshot(snapshot, lastData.snapshot)
+    sameGlanceableAgentsSnapshot(snapshot, lastData.snapshot)
       ? lastData
       : { snapshot: lastData.snapshot, details: lastData.details, glanceableSnapshot: snapshot }
   );

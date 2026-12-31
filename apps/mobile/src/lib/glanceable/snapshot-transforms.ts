@@ -2,6 +2,7 @@ import {
   GLANCEABLE_SNAPSHOT_EXPIRY_MS,
   type GlanceableAgentsSnapshot,
   type GlanceableAgentsSnapshotStatus,
+  hasSameGlanceableSnapshotContent,
   isTerminalGlanceableStatus,
   NO_GLANCEABLE_WORK,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
@@ -54,16 +55,7 @@ export function hasSameGlanceableContent(
   b: { snapshot: GlanceableAgentsSnapshot; newestSessionTitle: string | null }
 ): boolean {
   return (
-    a.snapshot.status === b.snapshot.status &&
-    a.snapshot.running === b.snapshot.running &&
-    a.snapshot.needsInput === b.snapshot.needsInput &&
-    a.snapshot.needsApproval === b.snapshot.needsApproval &&
-    a.snapshot.idle === b.snapshot.idle &&
-    a.snapshot.scheduled === b.snapshot.scheduled &&
-    a.snapshot.needsInputSince === b.snapshot.needsInputSince &&
-    a.snapshot.scheduledAt === b.snapshot.scheduledAt &&
-    a.snapshot.newestResultKind === b.snapshot.newestResultKind &&
-    a.snapshot.newestResultAt === b.snapshot.newestResultAt &&
+    hasSameGlanceableSnapshotContent(a.snapshot, b.snapshot) &&
     a.newestSessionTitle === b.newestSessionTitle
   );
 }

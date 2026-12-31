@@ -9,6 +9,7 @@ import {
   GLANCEABLE_STATUS_KIND_RANK,
   glanceableAgentsSnapshotSchema,
   glanceableStatusKind,
+  hasSameGlanceableSnapshotContent,
   isEligibleGlanceableWork,
   isIdleOnlyGlanceableWork,
   isStartableGlanceableWork,
@@ -17,6 +18,7 @@ import {
   pickFrontApprovableSession,
   primaryGlanceableStatusKind,
   rankApprovableSessions,
+  sameGlanceableAgentsSnapshot,
   SESSION_CARD_FINISHED_DISMISS_MS,
   selectGlanceableWaitingSession,
   SESSION_LIVE_ACTIVITY_NAME,
@@ -1019,5 +1021,77 @@ describe('shared waiting and front-approval ranking', () => {
       { id: 'undated-2', status: 'permission' },
     ];
     expect(pickFrontApprovableSession(undated)?.id).toBe('undated-1');
+  });
+});
+
+describe('snapshot equality', () => {
+  const base = buildGlanceableSnapshot({
+    sessions: [{ status: 'busy' }],
+    userId: 'u1',
+    organizationId: null,
+    now: NOW,
+    previousRevision: 0,
+  });
+
+  it('compares every declared snapshot field', () => {
+    expect(sameGlanceableAgentsSnapshot(base, { ...base })).toBe(true);
+    expect(sameGlanceableAgentsSnapshot(base, { ...base, revision: base.revision + 1 })).toBe(
+      false
+    );
+    expect(
+      sameGlanceableAgentsSnapshot(base, {
+        ...base,
+        newestResultKind: 'needsInput',
+        newestResultAt: '2026-01-01T00:00:00.000Z',
+      })
+    ).toBe(false);
+    expect(
+      sameGlanceableAgentsSnapshot(base, { ...base, newestResultAt: '2026-01-01T00:00:00.000Z' })
+    ).toBe(false);
+  });
+
+  it('ignores only frame fields in content equality', () => {
+    expect(
+      hasSameGlanceableSnapshotContent(base, {
+        ...base,
+        revision: base.revision + 1,
+        updatedAt: new Date(NOW + 1000).toISOString(),
+        expiresAt: new Date(NOW + 1000 + GLANCEABLE_SNAPSHOT_EXPIRY_MS).toISOString(),
+        scopeKey: 'other-scope',
+        accountEpoch: 2,
+        organizationBound: !base.organizationBound,
+      })
+    ).toBe(true);
+    expect(hasSameGlanceableSnapshotContent(base, { ...base, status: 'waiting' })).toBe(false);
+    expect(
+      hasSameGlanceableSnapshotContent(base, {
+        ...base,
+        newestResultKind: 'needsInput',
+        newestResultAt: '2026-01-01T00:00:00.000Z',
+      })
+    ).toBe(false);
+    expect(
+      hasSameGlanceableSnapshotContent(base, {
+        ...base,
+        newestResultAt: '2026-01-01T00:00:00.000Z',
+      })
+    ).toBe(false);
+  });
+
+  it('treats absent legacy nullable fields as null', () => {
+    const {
+      scheduledAt: _scheduledAt,
+      newestResultKind: _newestResultKind,
+      newestResultAt: _newestResultAt,
+      ...legacy
+    } = base;
+    const withNulls = {
+      ...base,
+      scheduledAt: null,
+      newestResultKind: null,
+      newestResultAt: null,
+    };
+    expect(sameGlanceableAgentsSnapshot(legacy as typeof base, withNulls)).toBe(true);
+    expect(hasSameGlanceableSnapshotContent(legacy as typeof base, withNulls)).toBe(true);
   });
 });

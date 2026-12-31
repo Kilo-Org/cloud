@@ -374,16 +374,44 @@ class KiloSystemSearchModule : Module() {
    * AppSearch, so its ledger is discarded instead of kept.
    */
   private fun clearLocked() {
+    // Drop the pending slot and spend the launch tap before waiting on
+    // `indexLock`: an in-flight index operation can hold that lock across
+    // AppSearch calls, and a concurrent consume runs without it.
+    clearPendingRouteState()
     synchronized(indexLock) {
       val preferences = requirePreferences()
       try {
-        backend.clear()
-      } catch (error: Throwable) {
-        discardLedger(preferences)
-        throw error
+        try {
+          backend.clear()
+        } catch (error: Throwable) {
+          discardLedger(preferences)
+          throw error
+        }
+        persistLedger(preferences, FingerprintLedger.empty())
+        ledgerCache.invalidate()
+      } finally {
+        clearPendingRouteState()
       }
-      persistLedger(preferences, FingerprintLedger.empty())
-      ledgerCache.invalidate()
+    }
+  }
+
+  /**
+   * Drops the single-shot pending-route slot and spends the launch tap.
+   *
+   * Called before an index clear and again on every exit path, so a tap
+   * arriving while the wipe is in flight cannot outlive sign-out.
+   */
+  private fun clearPendingRouteState() {
+    val preferences = appContext.reactContext
+      ?.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+    synchronized(pendingRouteLock) {
+      launchIntentRead = true
+      appContext.currentActivity?.intent?.let { intent ->
+        if (pickedIdentifier(intent) != null) {
+          intent.data = null
+        }
+      }
+      preferences?.edit()?.removePendingRoute()?.apply()
     }
   }
 
@@ -449,7 +477,9 @@ class KiloSystemSearchModule : Module() {
     val resolved = resolveRoute(route.identifier)
     route.dropSlot?.let { clearPendingRoute(it.identifier) }
     if (route.spendLaunch) {
-      launchIntentRead = true
+      synchronized(pendingRouteLock) {
+        launchIntentRead = true
+      }
     }
     return resolved
   }
@@ -460,12 +490,12 @@ class KiloSystemSearchModule : Module() {
    * giving up then would forfeit the launch tap for the rest of the process's
    * life.
    */
-  private fun readLaunchTap(): LaunchTap {
+  private fun readLaunchTap(): LaunchTap = synchronized(pendingRouteLock) {
     if (launchIntentRead) {
-      return LaunchTap.Spent
+      return@synchronized LaunchTap.Spent
     }
-    val intent = appContext.currentActivity?.intent ?: return LaunchTap.Unavailable
-    return pickedIdentifier(intent)?.let { LaunchTap.Picked(it) } ?: LaunchTap.Spent
+    val intent = appContext.currentActivity?.intent ?: return@synchronized LaunchTap.Unavailable
+    pickedIdentifier(intent)?.let { LaunchTap.Picked(it) } ?: LaunchTap.Spent
   }
 
   /**

@@ -20,6 +20,7 @@ import {
   getOrganizationsQueryKey,
   getTabListQueryKey,
 } from '@/src/shared/side-panel-query-options';
+import { browser } from '#imports';
 import { clearAccountScopedState } from './account-state';
 import {
   clearAgentConversationCache,
@@ -227,6 +228,25 @@ describe('account scoped state cleanup', () => {
     expect(queryClient.getQueryData(getOrganizationsQueryKey('token-a'))).toBeUndefined();
     expect(queryClient.getQueryData(['side-panel', 'agent-conversations'])).toBeUndefined();
     expect(queryClient.getQueryData(getTabListQueryKey())).toStrictEqual([{ id: 1 }]);
+  });
+
+  it('falls back to snapshot key listing when storage getKeys is unavailable', async () => {
+    const local: { getKeys?: () => Promise<string[]> } = browser.storage.local;
+    const getKeys = local.getKeys;
+    delete local.getKeys;
+    try {
+      harness.localStore.set('local:kiloAgentConversations', { conversations: [] });
+      harness.localStore.set('local:kiloLocalAgentSettings', { enabled: true });
+
+      await clearAccountScopedState(createSidePanelQueryClient(), 'subject-a');
+
+      expect(harness.localStore.has('local:kiloAgentConversations')).toBe(false);
+      expect(harness.localStore.has('local:kiloLocalAgentSettings')).toBe(true);
+    } finally {
+      if (getKeys !== undefined) {
+        local.getKeys = getKeys;
+      }
+    }
   });
 
   it('clears cached agent conversation items', async () => {

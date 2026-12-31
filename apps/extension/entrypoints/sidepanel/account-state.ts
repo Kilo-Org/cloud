@@ -22,7 +22,15 @@ import { workflowRunRequestAtom } from './workflow-settings-state';
  * stores are cleared even when the storage removal fails.
  */
 const accountStorageKeys: AccountStorageKeys = {
-  getKeys: () => browser.storage.local.getKeys(),
+  getKeys: async () => {
+    const local = browser.storage.local;
+    // getKeys() is Chrome 130+ / Firefox 120+; fall back to the previous snapshot path on older browsers.
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- older MV3 browsers omit StorageArea.getKeys even though its type declares it.
+    if (typeof local.getKeys === 'function') {
+      return local.getKeys();
+    }
+    return Object.keys(await storage.snapshot('local'));
+  },
   removeItems: keys => storage.removeItems(keys),
 };
 

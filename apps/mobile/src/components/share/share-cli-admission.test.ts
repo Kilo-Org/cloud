@@ -63,7 +63,7 @@ describe('resolveShareDestinationAdmission', () => {
       resolveShareDestinationAdmission({
         createdOnPlatform: 'cloud-agent',
         live: false,
-        attachmentsCapable: false,
+        capabilities: { attachments: false },
         hasFiles: true,
       })
     ).toEqual({ ok: true });
@@ -72,7 +72,7 @@ describe('resolveShareDestinationAdmission', () => {
       resolveShareDestinationAdmission({
         createdOnPlatform: 'cloud-agent-web',
         live: false,
-        attachmentsCapable: false,
+        capabilities: { attachments: false },
         hasFiles: true,
       })
     ).toEqual({ ok: true });
@@ -83,7 +83,7 @@ describe('resolveShareDestinationAdmission', () => {
       resolveShareDestinationAdmission({
         createdOnPlatform: null,
         live: false,
-        attachmentsCapable: false,
+        capabilities: { attachments: false },
         hasFiles: true,
       })
     ).toEqual({ ok: true });
@@ -94,7 +94,7 @@ describe('resolveShareDestinationAdmission', () => {
       resolveShareDestinationAdmission({
         createdOnPlatform: 'cli',
         live: false,
-        attachmentsCapable: false,
+        capabilities: { attachments: false },
         hasFiles: false,
       })
     ).toEqual({
@@ -107,7 +107,7 @@ describe('resolveShareDestinationAdmission', () => {
       resolveShareDestinationAdmission({
         createdOnPlatform: 'cli',
         live: false,
-        attachmentsCapable: true,
+        capabilities: { attachments: true },
         hasFiles: true,
       })
     ).toEqual({
@@ -124,7 +124,7 @@ describe('resolveShareDestinationAdmission', () => {
       resolveShareDestinationAdmission({
         createdOnPlatform: 'cli',
         live: true,
-        attachmentsCapable: true,
+        capabilities: { attachments: true },
         hasFiles: true,
       })
     ).toEqual({ ok: true });
@@ -135,7 +135,7 @@ describe('resolveShareDestinationAdmission', () => {
       resolveShareDestinationAdmission({
         createdOnPlatform: 'cli',
         live: true,
-        attachmentsCapable: false,
+        capabilities: { attachments: false },
         hasFiles: true,
       })
     ).toEqual({
@@ -152,27 +152,21 @@ describe('resolveShareDestinationAdmission', () => {
       resolveShareDestinationAdmission({
         createdOnPlatform: 'cli',
         live: true,
-        attachmentsCapable: false,
+        capabilities: { attachments: false },
         hasFiles: false,
       })
     ).toEqual({ ok: true });
   });
 
-  it('rejects cli + live + incapable (attachments:false) + files', () => {
-    // Call sites pass `attachmentsCapable: false` only on an explicit
-    // `capabilities.attachments === false`; unknown capabilities are capable.
+  it('admits files when the capability is unknown (optimistic default)', () => {
     expect(
       resolveShareDestinationAdmission({
         createdOnPlatform: 'cli',
         live: true,
-        attachmentsCapable: false,
+        capabilities: undefined,
         hasFiles: true,
       })
-    ).toEqual({
-      ok: false,
-      title: CANT_RECEIVE_FILES_TITLE,
-      message: CANT_RECEIVE_FILES_MESSAGE,
-    });
+    ).toEqual({ ok: true });
   });
 
   it('accepts cli + live + capable + text-only', () => {
@@ -180,7 +174,7 @@ describe('resolveShareDestinationAdmission', () => {
       resolveShareDestinationAdmission({
         createdOnPlatform: 'cli',
         live: true,
-        attachmentsCapable: true,
+        capabilities: { attachments: true },
         hasFiles: false,
       })
     ).toEqual({ ok: true });

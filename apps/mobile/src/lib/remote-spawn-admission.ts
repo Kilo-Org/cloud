@@ -1,3 +1,4 @@
+import { cliAttachmentsBlocked } from '@/lib/cli-attachments';
 import { i18n } from '@/i18n';
 import { type InstancePickerInstance } from '@/lib/picker-bridge';
 import { type SharePayload } from '@/lib/share-payload';
@@ -107,10 +108,7 @@ export function resolveRemoteSpawnAdmission(input: {
   if (payload === null) {
     return { allowed: true };
   }
-  // Optimistic CLI-capability gate: an instance whose `attachments`
-  // capability is still unknown (`undefined`) may receive files; only an
-  // explicit `attachments: false` blocks the file payload.
-  if (payload.files.length > 0 && instance.capabilities?.attachments === false) {
+  if (cliAttachmentsBlocked(instance.capabilities, payload.files.length > 0)) {
     return {
       allowed: false,
       toast: remoteSpawnFilesNotSupportedToast(),

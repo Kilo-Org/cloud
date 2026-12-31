@@ -3982,7 +3982,7 @@ describe('browser tool session scripting backend', () => {
     await expect(
       session.callTool('kilo_browser_webmcp_call', { name: 'tool_127' })
     ).resolves.toStrictEqual({ ok: true, value: 'ran' });
-    expect(schemaReads).toBeLessThanOrEqual(4);
+    expect(schemaReads).toBe(2);
   });
 
   it('runs a supported tool through the scripting API and surfaces its value', async () => {

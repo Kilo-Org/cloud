@@ -21,7 +21,13 @@ import type {
   BrowserToolViewportState,
 } from './browser-tool-session';
 import { listInspectableTabsWithTabsApi } from './tab-debugger';
-import type { BrowserTabInfo, BrowserTabsApi, EvalTabResult, InspectableTab } from './tab-debugger';
+import type {
+  BrowserTabInfo,
+  BrowserTabsApi,
+  EvalTabResult,
+  InspectableTab,
+  WebMcpDiscoveryResult,
+} from './tab-debugger';
 import type { WebMcpToolCallEvent } from './agent-conversation';
 import type { WebMcpDiscover } from './web-mcp-tools';
 import { buildWebMcpToolRoute, readableWebMcpTools } from './web-mcp-tools';
@@ -1283,13 +1289,13 @@ const runWebMcpCall = async (
       return undefined;
     }
   };
-  const tabPromise = readTab();
-  // Both start before either answer is awaited: discovery and the tab lookup are independent.
-  const [discoverySettled, tabOutcome] = await Promise.allSettled([discover(tabId), tabPromise]);
   // A failed discovery is treated like an invalid result.
-  const discovered = discoverySettled.status === 'fulfilled' ? discoverySettled.value : undefined;
-  let tab = tabOutcome.status === 'fulfilled' ? tabOutcome.value : undefined;
-  let discovery = discovered;
+  let discovery: WebMcpDiscoveryResult | undefined = undefined;
+  try {
+    discovery = await discover(tabId);
+  } catch {
+    discovery = undefined;
+  }
 
   if (discovery === undefined || discovery.documentId === '') {
     return fail('WebMCP discovery returned an invalid result.');
@@ -1306,8 +1312,8 @@ const runWebMcpCall = async (
     discovery = refreshed;
   }
 
+  let tab: BrowserTabInfo | undefined = undefined;
   if (discovery.tabOrigin === undefined) {
-    // The pre-discovery lookup may describe the document the discovery replaced.
     tab = await readTab();
   }
 

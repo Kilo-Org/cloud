@@ -2143,7 +2143,7 @@ describe('browser-tool-page-actions', () => {
       expect(execute).not.toHaveBeenCalled();
     });
 
-    it('starts discovery and the tab lookup before awaiting either answer', async () => {
+    it('reads the tab only after discovery finishes without a verified origin', async () => {
       const discoveryGate = Promise.withResolvers<WebMcpDiscoveryResult | undefined>();
       const tabGate = Promise.withResolvers<BrowserTabInfo>();
       const discover = vi.fn(() => discoveryGate.promise);
@@ -2157,12 +2157,17 @@ describe('browser-tool-page-actions', () => {
         webMcpExecute: execute,
       });
 
-      // Both requests are already in flight before either one answers.
-      expect(discover).toHaveBeenCalledTimes(1);
-      expect(get).toHaveBeenCalledTimes(1);
-      expect(execute).not.toHaveBeenCalled();
+      // Discovery starts first; the tab lookup is deferred until its verified origin is known to be absent.
+      expect({
+        discoverCalls: discover.mock.calls.length,
+        executeCalls: execute.mock.calls.length,
+        getCalls: get.mock.calls.length,
+      }).toStrictEqual({ discoverCalls: 1, executeCalls: 0, getCalls: 0 });
 
       discoveryGate.resolve(discovery);
+      await flushTasks();
+      expect(get).toHaveBeenCalledTimes(1);
+
       tabGate.resolve(inspectableTab(1, 'Example', 'https://example.com/'));
 
       await expect(call).resolves.toMatchObject({ ok: true });
@@ -2206,15 +2211,17 @@ describe('browser-tool-page-actions', () => {
           },
         ],
       };
-      const discover = vi.fn().mockResolvedValueOnce(missing).mockResolvedValueOnce(refreshed);
-      let tabReads = 0;
-      const get = vi.fn(async () => {
-        tabReads += 1;
+      let discoveryCalls = 0;
+      const discover = vi.fn(async () => {
+        discoveryCalls += 1;
 
-        return tabReads === 1
-          ? inspectableTab(1, 'Old', 'https://old.example.com/')
-          : inspectableTab(1, 'New', 'https://new.example.com/');
+        return discoveryCalls === 1 ? missing : refreshed;
       });
+      const get = vi.fn(async () =>
+        discoveryCalls === 1
+          ? inspectableTab(1, 'Old', 'https://old.example.com/')
+          : inspectableTab(1, 'New', 'https://new.example.com/')
+      );
       const execute = vi.fn(async () => ({ ok: true, value: 'ran' }) as EvalTabResult);
 
       const result = await runPageBrowserTool(
@@ -2230,7 +2237,7 @@ describe('browser-tool-page-actions', () => {
       );
 
       expect(result).toMatchObject({ ok: true });
-      expect(get).toHaveBeenCalledTimes(2);
+      expect(get).toHaveBeenCalledTimes(1);
       expect(execute).toHaveBeenCalledTimes(1);
     });
 

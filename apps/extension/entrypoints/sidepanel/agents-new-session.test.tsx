@@ -370,9 +370,19 @@ describe('new session form', () => {
       expect(screen.getByRole('button', { name: 'Select repository' }).textContent).toContain(
         'org/repo'
       );
+      expect(screen.getByLabelText('Model', { exact: true }).textContent).toContain(
+        'Claude Sonnet 4.5'
+      );
     });
 
-    await act(() => Promise.resolve());
+    // Let every initial query notification and selection effect settle before
+    // Checking which renders prompt keystrokes cause.
+    await act(async () => {
+      // eslint-disable-next-line promise/avoid-new -- Flush the macrotask queue so pending query notifications settle
+      await new Promise(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
     const startDisabled = (): boolean =>
       screen.getByRole('button', { name: 'Start session' }).getAttribute('disabled') !== null;
     const before = agentsHookState.calls;

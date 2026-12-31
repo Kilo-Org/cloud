@@ -414,10 +414,9 @@ class KiloSystemSearchModule : Module() {
    */
   private fun clearPendingRouteSlot() {
     launchIntentRead = true
-    val context = appContext.reactContext ?: return
-    val preferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+    val store = preferences() ?: return
     synchronized(pendingRouteLock) {
-      preferences.edit().removePendingRoute().apply()
+      store.edit().removePendingRoute().apply()
     }
   }
 
@@ -653,11 +652,11 @@ class KiloSystemSearchModule : Module() {
    * `pendingRouteLock` with the read and the clear below.
    */
   private fun writePendingRoute(identifier: String): Boolean {
-    val context = appContext.reactContext ?: return false
+    val store = preferences() ?: return false
     val uptime = SystemClock.elapsedRealtime()
     val wall = System.currentTimeMillis()
     synchronized(pendingRouteLock) {
-      context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+      store
         .edit()
         .putString(PENDING_ROUTE_KEY, identifier)
         .putLong(PENDING_ROUTE_WRITTEN_AT_KEY, uptime)
@@ -687,19 +686,18 @@ class KiloSystemSearchModule : Module() {
    * version recorded a boot instant, counts as expired.
    */
   private fun readPendingRoute(): PendingRoute? {
-    val context = appContext.reactContext ?: return null
-    val preferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+    val store = preferences() ?: return null
     return synchronized(pendingRouteLock) {
-      val identifier = preferences.getString(PENDING_ROUTE_KEY, null) ?: return@synchronized null
-      val writtenUptime = preferences.getLong(PENDING_ROUTE_WRITTEN_AT_KEY, 0L)
-      val writtenWall = preferences.getLong(PENDING_ROUTE_WRITTEN_WALL_KEY, 0L)
-      val writtenBootAt = preferences.getLong(PENDING_ROUTE_BOOT_AT_KEY, 0L)
+      val identifier = store.getString(PENDING_ROUTE_KEY, null) ?: return@synchronized null
+      val writtenUptime = store.getLong(PENDING_ROUTE_WRITTEN_AT_KEY, 0L)
+      val writtenWall = store.getLong(PENDING_ROUTE_WRITTEN_WALL_KEY, 0L)
+      val writtenBootAt = store.getLong(PENDING_ROUTE_BOOT_AT_KEY, 0L)
       val uptime = SystemClock.elapsedRealtime()
       val wall = System.currentTimeMillis()
       val sameBoot = abs(wall - uptime - writtenBootAt) <= BOOT_INSTANT_MATCH_MS
       val age = if (sameBoot) uptime - writtenUptime else wall - writtenWall
       if (age < 0 || age > PENDING_ROUTE_MAX_AGE_MS) {
-        preferences.edit().removePendingRoute().apply()
+        store.edit().removePendingRoute().apply()
         Log.w(TAG, "Dropped a picked result the index could not resolve in time.")
         return@synchronized null
       }
@@ -716,13 +714,12 @@ class KiloSystemSearchModule : Module() {
    * never navigate.
    */
   private fun clearPendingRoute(identifier: String) {
-    val context = appContext.reactContext ?: return
-    val preferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+    val store = preferences() ?: return
     synchronized(pendingRouteLock) {
-      if (preferences.getString(PENDING_ROUTE_KEY, null) != identifier) {
+      if (store.getString(PENDING_ROUTE_KEY, null) != identifier) {
         return@synchronized
       }
-      preferences.edit().removePendingRoute().apply()
+      store.edit().removePendingRoute().apply()
     }
   }
 }

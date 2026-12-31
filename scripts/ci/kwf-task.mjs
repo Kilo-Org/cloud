@@ -2068,11 +2068,15 @@ function taskTempRoot(workDir) {
   if (canExecuteFilesIn(tmpdir())) return null;
   // Keep the fallback outside node_modules so a package-manager purge cannot
   // delete the active temp directory. Prefer a sibling of the workspace so
-  // repository tooling does not see it as workspace content.
-  const baseCandidates = [
-    resolve(dirname(workDir), `.ci-task-tmp-${basename(workDir)}`),
-    resolve(workDir, '.ci-task-tmp'),
-  ];
+  // repository tooling does not see it as workspace content; when the parent
+  // is not writable, use the workspace .git directory, which repository scans
+  // and formatters also ignore.
+  const baseCandidates = [resolve(dirname(workDir), `.ci-task-tmp-${basename(workDir)}`)];
+  const gitDir = resolve(workDir, '.git');
+  if (safeLstat(gitDir)?.isDirectory()) {
+    baseCandidates.push(resolve(gitDir, 'ci-task-tmp'));
+  }
+  baseCandidates.push(resolve(workDir, '.ci-task-tmp'));
   for (const base of baseCandidates) {
     try {
       mkdirSync(base, { recursive: true });

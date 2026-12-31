@@ -2815,6 +2815,50 @@ test('executeTask gives steps an executable temp directory when os.tmpdir() cann
   assert.ok(!existsSync(base), 'empty fallback base is removed after the task');
 });
 
+test('executeTask keeps an in-workspace temp fallback hidden in .git when the workspace parent is blocked', async () => {
+  const name = 'temp-git-fallback';
+  const workDir = join(rootDir, name);
+  mkdirSync(join(workDir, '.git'), { recursive: true });
+  writeFileSync(
+    join(workDir, 'package.json'),
+    `${JSON.stringify(
+      { name, private: true, scripts: { 'format:check': 'node env.js' } },
+      null,
+      2
+    )}\n`
+  );
+  writeFileSync(
+    join(workDir, 'env.js'),
+    "console.log(JSON.stringify({ tmpdir: process.env.TMPDIR ?? '' }));\n"
+  );
+  writeFileSync(resolve(dirname(workDir), `.ci-task-tmp-${name}`), 'not a directory');
+  const systems = ['TMP', 'TEMP', 'TMPDIR'];
+  const saved = Object.fromEntries(systems.map(system => [system, process.env[system]]));
+  const blocker = join(rootDir, 'temp-git-blocker');
+  writeFileSync(blocker, 'not a directory');
+  for (const system of systems) process.env[system] = blocker;
+  let result;
+  try {
+    result = await executeTask(installTask({ kind: 'format-check' }), {
+      cwd: workDir,
+      stream: false,
+    });
+  } finally {
+    for (const system of systems) {
+      if (saved[system] === undefined) delete process.env[system];
+      else process.env[system] = saved[system];
+    }
+  }
+  assert.equal(result.status, 'success', result.summary);
+  const observed = JSON.parse(result.outputTail.trim().split('\n').at(-1));
+  const base = join(workDir, '.git', 'ci-task-tmp');
+  assert.equal(dirname(observed.tmpdir), base);
+  assert.match(basename(observed.tmpdir), /^run-/);
+  assert.ok(!existsSync(observed.tmpdir), 'fallback temp directory is removed after the task');
+  assert.ok(!existsSync(base), 'empty fallback base is removed after the task');
+  assert.ok(existsSync(join(workDir, '.git')), '.git directory is preserved');
+});
+
 test('executeTask keeps the fallback temp directory alive across an install purge', async () => {
   const workDir = join(rootDir, 'temp-purge');
   mkdirSync(workDir, { recursive: true });

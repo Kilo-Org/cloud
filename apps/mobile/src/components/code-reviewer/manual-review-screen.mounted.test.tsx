@@ -47,6 +47,7 @@ const status = vi.hoisted(() => ({
   githubLoading: null as boolean | null,
   gitlabLoading: null as boolean | null,
   errorCode: null as string | null,
+  pendingWithoutData: false,
   pending: false,
   mutate: vi.fn(),
   refetch: vi.fn(),
@@ -236,22 +237,36 @@ function reviewerPermission() {
 
 vi.mock('@/lib/hooks/use-code-reviewer', () => ({
   PERSONAL_SCOPE: 'personal',
-  useGitHubStatus: () => ({
-    data: { connected: status.connected },
-    isLoading: status.githubLoading ?? status.loading,
-    isError: status.errorCode !== null,
-    error: { data: { code: status.errorCode } },
-    isFetching: false,
-    refetch: status.refetch,
-  }),
-  useGitLabStatus: () => ({
-    data: { connected: status.gitlabConnected },
-    isLoading: status.gitlabLoading ?? status.loading,
-    isError: status.errorCode !== null,
-    error: { data: { code: status.errorCode } },
-    isFetching: false,
-    refetch: status.refetch,
-  }),
+  useGitHubStatus: () => {
+    const isError = status.errorCode !== null;
+    return {
+      // An initial-load error or a paused pending query has no cached answer;
+      // a background refetch failure over cached data keeps that data.
+      data:
+        status.pendingWithoutData || (isError && !status.connected)
+          ? undefined
+          : { connected: status.connected },
+      isLoading: status.githubLoading ?? status.loading,
+      isError,
+      error: { data: { code: status.errorCode } },
+      isFetching: false,
+      refetch: status.refetch,
+    };
+  },
+  useGitLabStatus: () => {
+    const isError = status.errorCode !== null;
+    return {
+      data:
+        status.pendingWithoutData || (isError && !status.gitlabConnected)
+          ? undefined
+          : { connected: status.gitlabConnected },
+      isLoading: status.gitlabLoading ?? status.loading,
+      isError,
+      error: { data: { code: status.errorCode } },
+      isFetching: false,
+      refetch: status.refetch,
+    };
+  },
   useReviewConfig: (scope: string, platform: string, options?: { enabled?: boolean }) => {
     hookCalls.reviewConfigCalls.push({ scope, platform, enabled: options?.enabled });
     return { data: { modelSlug: 'model-x', thinkingEffort: null } };
@@ -396,6 +411,7 @@ beforeEach(() => {
   status.githubLoading = null;
   status.gitlabLoading = null;
   status.errorCode = null;
+  status.pendingWithoutData = false;
   status.pending = false;
   status.mutate.mockReset();
   status.refetch.mockClear();
@@ -530,6 +546,21 @@ describe.each(['android', 'ios'] as const)('ManualReviewScreen primary action on
     expect(findAllOfType(renderer.root, 'TextInput')).toHaveLength(0);
     expect(findAllOfType(renderer.root, 'Button')).toHaveLength(0);
     expect(findAllOfType(renderer.root, 'EmptyState')).toHaveLength(0);
+    unmount();
+  });
+
+  it('holds the loading shape for a paused pending status with no cached data', async () => {
+    // Offline or unsettled connectivity pauses the query: isLoading is false and
+    // there is no data yet, so it must not fall through to the connect prompt.
+    status.loading = false;
+    status.connected = false;
+    status.gitlabConnected = false;
+    status.pendingWithoutData = true;
+    const { renderer, unmount } = await renderScreen();
+    expect(findAllOfType(renderer.root, 'RowGroup')).toHaveLength(1);
+    expect(findAllOfType(renderer.root, 'Skeleton').length).toBeGreaterThan(0);
+    expect(findAllOfType(renderer.root, 'EmptyState')).toHaveLength(0);
+    expect(findAllOfType(renderer.root, 'ScrollView')).toHaveLength(0);
     unmount();
   });
 

@@ -7,6 +7,7 @@ import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import type * as AnnounceModule from '@/lib/a11y/announce';
 
 import { SheetHeader } from '@/components/sheet-header';
 import { SelectableText } from '@/components/ui/selectable-text';
@@ -27,6 +28,9 @@ const native = vi.hoisted(() => ({
   announce: vi.fn(),
   writes: 0,
   gate: null as Promise<unknown> | null,
+}));
+const a11yMock = vi.hoisted(() => ({
+  requestA11yFocus: vi.fn<(ref: { current: unknown }) => boolean>(() => true),
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ background: '#000', mutedForeground: '#999' }),
@@ -71,6 +75,10 @@ vi.mock('@/lib/trpc', () => ({
 vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { success: vi.fn(), error: vi.fn() },
 }));
+vi.mock('@/lib/a11y/announce', async importOriginal => {
+  const actual = await importOriginal<typeof AnnounceModule>();
+  return { ...actual, requestA11yFocus: a11yMock.requestA11yFocus };
+});
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
 }));
@@ -84,9 +92,16 @@ vi.mock('@/components/centered-state-surface', () => ({ StateSurface: 'View' }))
 vi.mock('@/components/ui/activity-indicator', () => ({
   ActivityIndicator: 'ActivityIndicator',
 }));
-vi.mock('@/components/sheet-header', () => ({
-  SheetHeader: 'SheetHeader',
-}));
+vi.mock('@/components/sheet-header', async () => {
+  const React = await import('react');
+  return {
+    SheetHeader: ({
+      titleRef,
+      ...props
+    }: Record<string, unknown> & { titleRef?: React.Ref<unknown> }) =>
+      React.createElement('SheetHeader', { ...props, ref: titleRef }),
+  };
+});
 vi.mock('@/components/ui/text', async () => {
   const React = await import('react');
   return {
@@ -123,6 +138,8 @@ beforeEach(() => {
   native.announce.mockClear();
   native.writes = 0;
   native.gate = null;
+  a11yMock.requestA11yFocus.mockReset();
+  a11yMock.requestA11yFocus.mockReturnValue(true);
 });
 
 type SheetOverrides = Partial<ComponentProps<typeof MessageDetailsSheet>>;
@@ -714,6 +731,63 @@ describe('MessageDetailsSheet mounted', () => {
     const selectable = renderer.root.findAll(node => node.type === SelectableText);
     expect(selectable).toHaveLength(1);
     expect(selectable[0]?.props.children).toBe('selectable body');
+
+    await unmount(renderer);
+  });
+
+  it('moves assistive focus into the Select text heading and restores it to the Select text button', async () => {
+    const renderer = await mountSheet(storedMessage(userInfo(), [textPart('selectable body')]));
+    a11yMock.requestA11yFocus.mockClear();
+
+    await act(async () => {
+      await Promise.resolve();
+      press(findByTestID(renderer.root, 'message-details-select-text')[0]);
+    });
+
+    expect(a11yMock.requestA11yFocus).toHaveBeenCalledTimes(1);
+    const headingRef = a11yMock.requestA11yFocus.mock.calls[0]?.[0];
+    expect(headingRef?.current).not.toBeNull();
+    const selectHeader = renderer.root.findAll(node => node.type === SheetHeader)[0];
+    expect(selectHeader?.props.titleRef).toBe(headingRef);
+
+    const sheet = renderer.root.findAll(node => (node.type as string) === 'BottomSheet')[0];
+    const onClose = sheet?.props.onClose as (() => void) | undefined;
+    await act(async () => {
+      await Promise.resolve();
+      onClose?.();
+    });
+
+    expect(a11yMock.requestA11yFocus).toHaveBeenCalledTimes(2);
+    const buttonRef = a11yMock.requestA11yFocus.mock.calls[1]?.[0];
+    expect(buttonRef?.current).not.toBeNull();
+    expect(buttonRef).not.toBe(headingRef);
+
+    await unmount(renderer);
+  });
+
+  it('resets Select text on hide without requesting focus on the hidden details button', async () => {
+    const message = storedMessage(userInfo(), [textPart('selectable body')]);
+    const renderer = await mountSheet(message);
+
+    await act(async () => {
+      await Promise.resolve();
+      press(findByTestID(renderer.root, 'message-details-select-text')[0]);
+    });
+    expect(a11yMock.requestA11yFocus).toHaveBeenCalledTimes(1);
+    a11yMock.requestA11yFocus.mockClear();
+
+    await act(async () => {
+      renderer.update(sheetElement(message, { visible: false }));
+      await Promise.resolve();
+    });
+    expect(a11yMock.requestA11yFocus).not.toHaveBeenCalled();
+    expect(headerTitles(renderer)).toContain('Message details');
+
+    await act(async () => {
+      renderer.update(sheetElement(message));
+      await Promise.resolve();
+    });
+    expect(a11yMock.requestA11yFocus).not.toHaveBeenCalled();
 
     await unmount(renderer);
   });

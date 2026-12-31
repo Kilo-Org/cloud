@@ -23,35 +23,6 @@ export const unstable_settings = {
 };
 
 /**
- * The reads the screens under this stack render. A render throw can come from
- * any of their payloads, and the crashed screen is unmounted by the time Retry
- * runs, so the recovery evicts inactive entries under each prefix and refreshes
- * only active reads (reconciling page one for infinite queries) instead of
- * rebuilding the payload that broke the render. The list covers the main roots
- * the stack's screens read: the tab itself (user, organizations, the pass and
- * agent-profile reads) plus the code-reviewer, profile-management (including
- * its GitHub and GitLab repository reads), security-agent, spend-alert and
- * Cloud Agent trigger screens. It is not exhaustive: `moderation`
- * (`report-receipts.tsx`, `blocked-people.tsx`), `userExports`
- * (`data-export.tsx`), and `byok` (`provider-keys.tsx`) are not included.
- */
-const PROFILE_STACK_QUERY_PREFIXES: readonly (readonly unknown[])[] = [
-  [['user']],
-  [['organizations']],
-  [['kiloPass']],
-  [['codingPlans']],
-  [['agentProfiles']],
-  [['personalReviewAgent']],
-  [['securityAgent']],
-  [['codeReviews']],
-  [['reviewMemory']],
-  [['spendAlerts']],
-  [['cloudAgentNext']],
-  [['cloudEnvironments']],
-  [['webhookTriggers']],
-];
-
-/**
  * The reads the profile tree declares for foreground freshness. They also
  * define the route's render-recovery scope.
  */
@@ -61,6 +32,32 @@ const PROFILE_FOREGROUND_REFRESH_KEYS: readonly (readonly unknown[])[] = [
   [['personalReviewAgent']],
   [['kiloPass']],
   [['agentProfiles']],
+];
+
+/**
+ * The reads the screens under this stack render. A render throw can come from
+ * any of their payloads, and the crashed screen is unmounted by the time Retry
+ * runs, so the recovery evicts inactive entries under each prefix and refreshes
+ * only active reads (reconciling page one for infinite queries) instead of
+ * rebuilding the payload that broke the render. The foreground-refresh roots
+ * are shared; the remaining entries cover the code-reviewer,
+ * profile-management (including its GitHub and GitLab repository reads),
+ * security-agent, spend-alert, Cloud Agent trigger, moderation, data-export
+ * and BYOK screens.
+ */
+const PROFILE_STACK_QUERY_PREFIXES: readonly (readonly unknown[])[] = [
+  ...PROFILE_FOREGROUND_REFRESH_KEYS,
+  [['codingPlans']],
+  [['securityAgent']],
+  [['codeReviews']],
+  [['reviewMemory']],
+  [['spendAlerts']],
+  [['cloudAgentNext']],
+  [['cloudEnvironments']],
+  [['webhookTriggers']],
+  [['moderation']],
+  [['userExports']],
+  [['byok']],
 ];
 
 /**

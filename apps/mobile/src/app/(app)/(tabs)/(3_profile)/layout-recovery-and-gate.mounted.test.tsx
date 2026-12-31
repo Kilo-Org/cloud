@@ -28,8 +28,13 @@ vi.mock('@/lib/profile-route-stack', async importOriginal => {
 // own suite covers. Here it must only still wrap the navigator: a screen throw
 // has to reach it while the scene gate under the Stack hides covered scenes.
 vi.mock('@/components/tab-stack-error-boundary', () => ({
-  TabStackErrorBoundary: ({ children }: { children: ReactElement }) =>
-    createElement('TabStackErrorBoundary', null, children),
+  TabStackErrorBoundary: ({
+    children,
+    queryPrefixes,
+  }: {
+    children: ReactElement;
+    queryPrefixes: readonly (readonly unknown[])[];
+  }) => createElement('TabStackErrorBoundary', { queryPrefixes }, children),
 }));
 vi.mock('@/components/app-unlock-screen', () => ({
   appUnlockScreenLayout: ({ children }: { children: ReactElement }) => children,
@@ -307,6 +312,35 @@ it('keeps the recovery boundary around the navigator that the gate covers', () =
     accessibilityElementsHidden: false,
     importantForAccessibility: 'auto',
   });
+  act(() => {
+    renderer.unmount();
+  });
+});
+
+it('passes every required recovery root to the boundary once', () => {
+  const renderer = mount();
+  const boundary = renderer.root.findByType('TabStackErrorBoundary' as never);
+  const prefixes = boundary.props.queryPrefixes as readonly (readonly unknown[])[];
+  const roots = prefixes.map(prefix => (prefix[0] as readonly string[])[0]);
+  expect(roots).toEqual([
+    'user',
+    'organizations',
+    'personalReviewAgent',
+    'kiloPass',
+    'agentProfiles',
+    'codingPlans',
+    'securityAgent',
+    'codeReviews',
+    'reviewMemory',
+    'spendAlerts',
+    'cloudAgentNext',
+    'cloudEnvironments',
+    'webhookTriggers',
+    'moderation',
+    'userExports',
+    'byok',
+  ]);
+  expect(new Set(roots).size).toBe(roots.length);
   act(() => {
     renderer.unmount();
   });

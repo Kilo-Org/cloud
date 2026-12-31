@@ -47,16 +47,35 @@ const persistedTitlesSchema = z.array(persistedTitleSchema);
 type UserSessionTitlesStore = {
   listeners: Set<() => void>;
   titles: Map<string, string>;
+  pendingTitles: Map<string, string>;
   revision: number;
 };
 
 const STORE_KEY = '__kiloUserSessionTitlesStore__';
-const globalScope = globalThis as typeof globalThis & { [STORE_KEY]?: UserSessionTitlesStore };
-const store: UserSessionTitlesStore = (globalScope[STORE_KEY] ??= {
-  listeners: new Set<() => void>(),
-  titles: new Map<string, string>(),
-  revision: 0,
-});
+type LegacyUserSessionTitlesStore = Omit<UserSessionTitlesStore, 'pendingTitles'> & {
+  pendingTitles?: Map<string, string>;
+};
+const globalScope = globalThis as typeof globalThis & {
+  [STORE_KEY]?: LegacyUserSessionTitlesStore;
+};
+const existingStore = globalScope[STORE_KEY];
+const store: UserSessionTitlesStore =
+  existingStore === undefined
+    ? {
+        listeners: new Set<() => void>(),
+        titles: new Map<string, string>(),
+        pendingTitles: new Map<string, string>(),
+        revision: 0,
+      }
+    : {
+        listeners: existingStore.listeners,
+        titles: existingStore.titles,
+        // A global store preserved across Fast Refresh or a module reload may
+        // predate the in-flight overlay and lack `pendingTitles`.
+        pendingTitles: existingStore.pendingTitles ?? new Map<string, string>(),
+        revision: existingStore.revision,
+      };
+globalScope[STORE_KEY] = store;
 
 // ── Encrypted KV (lazy) ─────────────────────────────────────────────────────
 
@@ -284,9 +303,43 @@ export function rememberUserSessionTitle(sessionId: string, title: string): void
   commit();
 }
 
-/** The recorded user title for `sessionId`, or undefined when none is stored. */
+/**
+ * Remember a title for an in-flight rename without writing it to the durable
+ * record. The optimistic cache update shows the attempted title immediately;
+ * this in-memory overlay keeps a placeholder-shaped one from being hidden as
+ * unnamed while the request settles. Drop it with `clearPendingUserSessionTitle`
+ * if the rename is rejected.
+ */
+export function setPendingUserSessionTitle(sessionId: string, title: string): void {
+  if (store.pendingTitles.get(sessionId) === title) {
+    return;
+  }
+  store.pendingTitles.set(sessionId, title);
+  bumpRevision();
+}
+
+/** Drop the in-flight title for `sessionId`, optionally only if it still matches. */
+export function clearPendingUserSessionTitle(sessionId: string, expectedTitle?: string): void {
+  const pending = store.pendingTitles.get(sessionId);
+  if (pending === undefined || (expectedTitle !== undefined && pending !== expectedTitle)) {
+    return;
+  }
+  store.pendingTitles.delete(sessionId);
+  bumpRevision();
+}
+
+/** The recorded or in-flight user title for `sessionId`, or undefined when none is stored. */
 export function getUserSessionTitle(sessionId: string): string | undefined {
-  return store.titles.get(sessionId);
+  return store.pendingTitles.get(sessionId) ?? store.titles.get(sessionId);
+}
+
+/**
+ * Whether `title` matches either the durable record or the in-flight attempt
+ * for `sessionId`. Both are checked so an in-flight attempt does not hide a
+ * previously confirmed placeholder title before the optimistic cache lands.
+ */
+export function matchesUserSessionTitle(sessionId: string, title: string): boolean {
+  return store.titles.get(sessionId) === title || store.pendingTitles.get(sessionId) === title;
 }
 
 /**
@@ -309,6 +362,7 @@ export async function clearUserSessionTitles(): Promise<void> {
   // entries into the now-empty map.
   hydrationEpoch += 1;
   store.titles.clear();
+  store.pendingTitles.clear();
   bumpRevision();
   lastWrite = chainSave(USER_SESSION_TITLES_KEY, async () => {
     const kv = await loadKv();
@@ -348,6 +402,7 @@ export function useUserSessionTitlesRevision(): number {
  */
 export function __resetUserSessionTitlesForTests(): void {
   store.titles.clear();
+  store.pendingTitles.clear();
   store.revision = 0;
   // Invalidate any hydration left in flight by the previous case.
   hydrationEpoch += 1;

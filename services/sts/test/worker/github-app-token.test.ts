@@ -46,12 +46,14 @@ import {
   prepareGithubAppTokenGrants,
   selectGithubAppTokenGrant,
 } from '../../src/github-app-tokens/grants';
+import { serveGithubAppToken } from '../../src/github-app-tokens/serve';
 import { handleRequest } from '../../src/http';
 import { policyIndex } from '../../src/policy';
 import { loadPolicies, type PolicyIndex } from '../../src/policy/load';
 import {
   githubAppTokenGrant,
   githubAppTokenGrants,
+  policyFileProblems,
   type GithubAppTokenGrant,
 } from '../../src/policy/schema';
 import type { MintAuthority } from '../../src/tokens/mint';
@@ -5625,6 +5627,22 @@ dynamic:
       throw new Error('missing kwf-webhook grants');
     }
 
+    // The duplicate-cloud exception is pinned to the webhook pair only: another workload,
+    // widened read-only permissions, or a higher read-only cap is refused at load time.
+    const duplicateCloud =
+      'dynamic github-app-token: repository Kilo-Org/cloud appears in more than one grant';
+    expect(policyFileProblems({ ...policy, workload: 'another-workload' })).toContain(
+      duplicateCloud
+    );
+    for (const readonlyOverride of [
+      { ...readonlyGrant, permissions: { ...readonlyGrant.permissions, actions: 'read' as const } },
+      { ...readonlyGrant, maxPerHour: 61 },
+    ]) {
+      expect(policyFileProblems({ ...policy, dynamic: [runnerGrant, readonlyOverride] })).toContain(
+        duplicateCloud
+      );
+    }
+
     expect(
       selectGithubAppTokenGrant(grants, {
         repositories: ['Kilo-Org/cloud'],
@@ -5719,6 +5737,37 @@ dynamic:
       })
     ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
     expect(installed.calls).toHaveLength(callsBeforeDenials);
+
+    // The HTTP service path selects each shipped grant by its requested permissions.
+    const servedPolicies: PolicyIndex = {
+      ...policyIndex,
+      get: (_environment, name) => policyIndex.get('production', name),
+    };
+    const servedCallsBefore = installed.calls.length;
+    expect(
+      await serveGithubAppToken(env, config, {
+        caller: {
+          workload: 'kwf-webhook',
+          identity: 'gcp',
+          run: null,
+          claims: {},
+        },
+        request: {
+          repositories: ['Kilo-Org/cloud'],
+          permissions: { contents: 'read', pull_requests: 'read' },
+        },
+        policies: servedPolicies,
+        waitUntil: () => undefined,
+      })
+    ).toMatchObject({ status: 'ok' });
+    const servedCreate = installed.calls
+      .slice(servedCallsBefore)
+      .find(call => call.method === 'POST');
+    expect(servedCreate?.path).toBe(`/app/installations/${KWF_INSTALLATION_ID}/access_tokens`);
+    expect(servedCreate?.body).toEqual({
+      repositories: ['cloud'],
+      permissions: { contents: 'read', pull_requests: 'read' },
+    });
   });
 
   it('counts a runless caller against maxPerHour alone', async () => {

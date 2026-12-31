@@ -1,4 +1,7 @@
-import { apiRequestLogBlobKey, apiRequestLogBlobSchema } from '@kilocode/db/schema-types';
+import {
+  apiRequestLogBlobKey as apiRequestLogBlobKeyForRow,
+  apiRequestLogBlobSchema,
+} from '@kilocode/db/schema-types';
 import type { UserDataExportSessionTranscriptRequest } from '@kilocode/worker-utils';
 import { keyCursorValues, type ExportCursor, type KeyCursor } from './contracts';
 import { TerminalExportError } from './errors';
@@ -1841,6 +1844,23 @@ const APP_REPORTED_MESSAGE_PAGE_SIZE = 1;
  * halve the time. See the note on the CPU ceiling in `worker.ts`.
  */
 const MICRODOLLAR_JOURNAL_PAGE_SIZE = 8_000;
+
+/** `YYYY/MM/DD/<id>.json`, using the UTC date of `created_at`. */
+export function apiRequestLogBlobKey(row: { id: string; created_at: string }): string;
+/** @deprecated Pass the row so callers share the canonical helper signature. */
+export function apiRequestLogBlobKey(createdAt: string, id: string): string;
+export function apiRequestLogBlobKey(
+  rowOrCreatedAt: { id: string; created_at: string } | string,
+  id?: string
+): string {
+  if (typeof rowOrCreatedAt === 'string') {
+    if (id === undefined) {
+      throw new TypeError('apiRequestLogBlobKey requires an id when given a timestamp');
+    }
+    return apiRequestLogBlobKeyForRow({ id, created_at: rowOrCreatedAt });
+  }
+  return apiRequestLogBlobKeyForRow(rowOrCreatedAt);
+}
 
 type ApiRequestLogRow = { id: string } & FieldValues<typeof API_REQUEST_LOG_FIELDS>;
 

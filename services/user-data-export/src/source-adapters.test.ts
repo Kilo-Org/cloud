@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { apiRequestLogBlobKey } from '@kilocode/db/schema-types';
 import {
+  apiRequestLogBlobKey as legacyApiRequestLogBlobKey,
   createSourceAdapters,
   sourceQueryDefinitions,
   sourceQueries,
@@ -3471,6 +3472,11 @@ describe('api request log export', () => {
   it('derives the UTC R2 key and exports metadata with payload fields', async () => {
     const key = apiRequestLogBlobKey(LOG_ROW);
     expect(key).toBe(`2026/08/03/${LOG_ID}.json`);
+    expect(legacyApiRequestLogBlobKey(LOG_ROW)).toBe(key);
+    expect(legacyApiRequestLogBlobKey(LOG_ROW.created_at, LOG_ID)).toBe(key);
+    expect(() =>
+      legacyApiRequestLogBlobKey(LOG_ROW.created_at, undefined as unknown as string)
+    ).toThrow(TypeError);
     const canary = {
       requestMarker: 'CANARY_REQUEST_PII',
       responseMarker: 'CANARY_RESPONSE_PII',

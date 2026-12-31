@@ -1,8 +1,9 @@
 import {
   apiRequestLogBlobKey as apiRequestLogBlobKeyForRow,
-  apiRequestLogBlobSchema,
+  apiRequestLogBlobSchema as sharedApiRequestLogBlobSchema,
 } from '@kilocode/db/schema-types';
 import type { UserDataExportSessionTranscriptRequest } from '@kilocode/worker-utils';
+import * as z from 'zod';
 import { keyCursorValues, type ExportCursor, type KeyCursor } from './contracts';
 import { TerminalExportError } from './errors';
 
@@ -1861,6 +1862,14 @@ export function apiRequestLogBlobKey(
   }
   return apiRequestLogBlobKeyForRow(rowOrCreatedAt);
 }
+
+/**
+ * Older export blobs stored opaque Enkrypt entries before the shared Enkrypt request log schema
+ * existed. Keep accepting them here so existing exports do not lose request/response fields.
+ */
+const apiRequestLogBlobSchema = sharedApiRequestLogBlobSchema.extend({
+  enkrypt: z.array(z.unknown()).optional(),
+});
 
 type ApiRequestLogRow = { id: string } & FieldValues<typeof API_REQUEST_LOG_FIELDS>;
 

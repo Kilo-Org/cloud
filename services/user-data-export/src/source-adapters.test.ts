@@ -3492,21 +3492,7 @@ describe('api request log export', () => {
           response: canary.responseMarker,
           response_truncated: true,
           error: { message: canary.errorMarker },
-          enkrypt: [
-            {
-              guardrail: 'input',
-              scan: 'blocking',
-              part: 'conversation',
-              request: {
-                text: canary.enkryptMarker,
-                detectors: {},
-                user_metadata: { organization_id: 'org-1' },
-              },
-              response: 'allowed',
-              status_code: 200,
-              error: null,
-            },
-          ],
+          enkrypt: [{ text: canary.enkryptMarker }],
         }),
       },
     });
@@ -3558,35 +3544,6 @@ describe('api request log export', () => {
           value: null,
         });
       }
-    }
-  });
-
-  it('emits null payload fields when an enkrypt entry does not match the shared schema', async () => {
-    const row = { ...LOG_ROW, id: 'invalid-enkrypt-id', created_at: '2026-08-02T00:00:00.000Z' };
-    const key = apiRequestLogBlobKey(row);
-    const { adapter } = logHarness({
-      rows: [row],
-      blobs: {
-        [key]: JSON.stringify({
-          version: 2,
-          request: { prompt: 'request' },
-          response: 'response',
-          response_truncated: false,
-          error: null,
-          enkrypt: [{ text: 'invalid-enkrypt' }],
-        }),
-      },
-    });
-
-    const page = await adapter.readPage?.(LOG_INPUT);
-
-    for (const field of ['request', 'response', 'response_truncated', 'error', 'enkrypt']) {
-      expect(page?.records).toContainEqual({
-        source: 'api_request_log_2',
-        id: 'invalid-enkrypt-id',
-        field,
-        value: null,
-      });
     }
   });
 

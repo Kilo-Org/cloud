@@ -190,15 +190,18 @@ export function useSessionMutations() {
     async (sessionId: string, title: string) => {
       const epoch = currentAuthEpoch();
       const input = { session_id: sessionId, title };
-      // Record the user's own title before the write so the render paths never
-      // hide it as the backend's unnamed placeholder (the rename API accepts any
-      // nonblank title, including one that looks like the placeholder).
-      rememberUserSessionTitle(sessionId, title);
       recordMutationEpoch(input, epoch);
       await chainSave(sessionId, async () => {
         assertCurrentMutationEpoch(epoch);
         await renameSessionMutationAsync(input);
         assertCurrentMutationEpoch(epoch);
+        // Record the user's own title once the write is confirmed so the render
+        // paths never hide it as the backend's unnamed placeholder (the rename
+        // API accepts any nonblank title, including one that looks like the
+        // placeholder). Recording only after success keeps rejected attempts out
+        // of both memory and the durable store, while the epoch check prevents a
+        // stale success from repopulating titles after an account boundary.
+        rememberUserSessionTitle(sessionId, title);
       });
     },
     [renameSessionMutationAsync]

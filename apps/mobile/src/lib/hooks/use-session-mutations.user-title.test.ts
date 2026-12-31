@@ -117,4 +117,17 @@ describe('useSessionMutations user rename titles', () => {
     expect(namedSessionTitle(chosen, 's1')).toBe(chosen);
     expect(namedSessionTitle(chosen, 's2')).toBeUndefined();
   });
+
+  it('does not record a rejected rename title and preserves the previous one', async () => {
+    const confirmed = 'New session - 2026-09-22T02:05:22.778Z';
+    const attempted = 'New session - 2026-09-22T03:05:22.778Z';
+    const { renameSessionAsync } = useSessionMutations();
+    await renameSessionAsync('s1', confirmed);
+    expect(namedSessionTitle(confirmed, 's1')).toBe(confirmed);
+
+    rpc.rename.mockRejectedValue(new Error('rename rejected'));
+    await expect(renameSessionAsync('s1', attempted)).rejects.toThrow('rename rejected');
+    expect(namedSessionTitle(confirmed, 's1')).toBe(confirmed);
+    expect(namedSessionTitle(attempted, 's1')).toBeUndefined();
+  });
 });

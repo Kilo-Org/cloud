@@ -1,9 +1,20 @@
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import { describe, expect, it } from 'vitest';
 import {
+  AUTOMATION_RUNTIME_PRINCIPAL_ROLES,
   automationWorkspaceId,
   readAutomationRuntimeSource,
   sameAutomationRun,
 } from './automation-runtime';
+import { INTERNAL_BOT_ORGANIZATION_ROLES } from './scopes';
+import {
+  UTS_REVIEW_SESSION_RESUME_SCOPE,
+  UTS_REVIEW_SESSION_START_SCOPE,
+  UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
+  UTS_WEBHOOK_CREATOR_EXECUTE_SCOPE,
+  UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE,
+  UTS_WEBHOOK_PERSONAL_EXECUTE_SCOPE,
+} from './work-grants';
 
 const grantId = 'c0d0a6a2-022d-4c62-9c27-ce89fca421d2';
 const resumeGrantId = '659026eb-cbe0-4bef-a995-f940ff6c564b';
@@ -130,5 +141,21 @@ describe('automation execution source', () => {
         firstRequest
       )
     ).toBeNull();
+  });
+});
+
+describe('automation runtime principal roles', () => {
+  it('maps every automation runtime scope to its canonical organization role set', () => {
+    expect(AUTOMATION_RUNTIME_PRINCIPAL_ROLES).toEqual({
+      [UTS_SECURITY_ANALYSIS_CONTROL_SCOPE]: INTERNAL_BOT_ORGANIZATION_ROLES,
+      [UTS_REVIEW_SESSION_START_SCOPE]: undefined,
+      [UTS_REVIEW_SESSION_RESUME_SCOPE]: undefined,
+      [UTS_WEBHOOK_PERSONAL_EXECUTE_SCOPE]: undefined,
+      [UTS_WEBHOOK_CREATOR_EXECUTE_SCOPE]: ORGANIZATION_SESSION_ACCESS_ROLES,
+      [UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE]: INTERNAL_BOT_ORGANIZATION_ROLES,
+    });
+    expect(UTS_WEBHOOK_PERSONAL_EXECUTE_SCOPE).toBe('cloud-agent-next:webhook.personal.execute');
+    expect(UTS_WEBHOOK_CREATOR_EXECUTE_SCOPE).toBe('cloud-agent-next:webhook.creator.execute');
+    expect(UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE).toBe('cloud-agent-next:webhook.org-bot.execute');
   });
 });

@@ -478,6 +478,30 @@ describe('automationRuntimePurpose authority locking and fencing', () => {
     ).resolves.toBeNull();
   });
 
+  it('admits org-bot webhook leases for owner and member principals and rejects other roles', async () => {
+    const source = orgBotSource();
+    for (const role of ['owner', 'member'] as const) {
+      await expect(
+        automationRuntimePurpose(
+          makeTx({ candidate: source.subject }).tx,
+          'production',
+          source,
+          authorities({ org: member('owner'), principal: member(role) })
+        )
+      ).resolves.toBe('webhook-trigger');
+    }
+    for (const role of ['admin', 'billing_manager'] as const) {
+      await expect(
+        automationRuntimePurpose(
+          makeTx({ candidate: source.subject }).tx,
+          'production',
+          source,
+          authorities({ org: member('owner'), principal: member(role) })
+        )
+      ).resolves.toBeNull();
+    }
+  });
+
   it('rejects creator webhook leases for non-member principals and subject mismatches', async () => {
     const source = creatorSource();
 

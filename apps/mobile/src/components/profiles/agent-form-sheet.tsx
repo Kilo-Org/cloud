@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- the agent form keeps its validation, dirty check, and every field group in one sheet, so Save and the fields it saves stay together */
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -156,7 +156,7 @@ export function AgentFormSheet({
   // A switch can only say "off", so a stored per-tool `ask` or per-pattern map is
   // the only rule the row cannot show through its switch; the note names it.
   const toolRules = readToolRules(source?.config.permission);
-  const { models } = useAvailableModels(organizationId);
+  const { models, hasDeliveredData } = useAvailableModels(organizationId);
   const { scrollRef, fieldLayout, scrollToField } = useFormFieldScroll<
     'slug' | 'name' | 'description'
   >();
@@ -173,10 +173,21 @@ export function AgentFormSheet({
   // The typed model lives only in `modelRef`, so derive its options on every
   // render for catalogue refreshes and `draftScope` rebinding.
   const variants = lookupVariants(modelRef.current);
-  // An unavailable catalogue cannot say whether the stored variant is stale, so
-  // keep it while the model still matches the mount snapshot.
+  // An unanswered catalogue cannot say whether the stored variant is stale, so
+  // keep it while the model still matches the model the sheet mounted (or
+  // rebound its draft scope) with. The snapshot is read after draft restoration,
+  // so a restored draft pair is not mistaken for a model edit. Once the
+  // catalogue has answered, even with an empty list, it is authoritative.
+  const [variantModelScope, setVariantModelScope] = useState(scope);
+  const variantModelRef = useRef(modelRef.current);
+  if (variantModelScope !== scope) {
+    setVariantModelScope(scope);
+    variantModelRef.current = modelRef.current;
+  }
   const preserveStoredVariant =
-    models.length === 0 && modelRef.current.trim() === initial.model.trim();
+    models.length === 0 &&
+    !hasDeliveredData &&
+    modelRef.current.trim() === variantModelRef.current.trim();
   const effectiveVariant = preserveStoredVariant || variants.includes(variant) ? variant : '';
   if (effectiveVariant !== variant) {
     setVariant(effectiveVariant);

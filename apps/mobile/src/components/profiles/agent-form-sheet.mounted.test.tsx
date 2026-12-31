@@ -496,6 +496,24 @@ describe('AgentFormSheet parity fields', () => {
     unmount();
   });
 
+  it('clears a stored effort when the catalog answers with no models', async () => {
+    h.useAvailableModels.mockReturnValue({ models: [], hasDeliveredData: true });
+    const base = agentSource();
+    const { renderer, unmount } = await mountSheet({
+      ...base,
+      config: { ...base.config, variant: 'high' },
+    });
+
+    changeText(renderer.root, 'Agent name', 'Renamed');
+    pressDone(renderer.root);
+
+    expect(h.onSave.mock.calls[0]?.[0]).toMatchObject({
+      config: { model: 'anthropic/claude' },
+    });
+    expect(h.onSave.mock.calls[0]?.[0].config).not.toHaveProperty('variant');
+    unmount();
+  });
+
   it('happy: lists the model variants and saves the picked effort', async () => {
     h.useAvailableModels.mockReturnValue({
       models: [modelOption('anthropic/claude', ['low', 'high'])],
@@ -900,6 +918,28 @@ describe('AgentFormSheet draft', () => {
     act(() => {
       renderer.unmount();
     });
+  });
+
+  it('preserves a draft-restored variant with a changed model while the catalog is unavailable', async () => {
+    h.useAvailableModels.mockReturnValue({ models: [] });
+    const base = agentSource();
+    writeFormDraft('profiles:agents:unavailable', 'model', 'openai/gpt');
+    writeFormDraft('profiles:agents:unavailable', 'variant', 'medium');
+
+    const { renderer, unmount } = await mountSheet(
+      {
+        ...base,
+        config: { ...base.config, variant: 'high' },
+      },
+      [],
+      'profiles:agents:unavailable'
+    );
+
+    pressDone(renderer.root);
+    expect(h.onSave.mock.calls[0]?.[0]).toMatchObject({
+      config: { model: 'openai/gpt', variant: 'medium' },
+    });
+    unmount();
   });
 
   it('derives the variant picker from the restored model draft', async () => {

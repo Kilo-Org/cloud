@@ -775,27 +775,28 @@ export const createBrowserTabGroupController = ({
 
   const shareActiveTabs = async (input: BrowserShareTabsInput): Promise<void> => {
     const initialSession = sessions.get(input.sessionHandle);
-    const initiallyOwned = new Set(initialSession?.tabs ?? []);
+
+    if (initialSession === undefined) {
+      return;
+    }
+
+    // Record every input tab before awaiting so removals and ownership changes during the batch remove it again.
+    for (const tabId of new Set(input.tabIds)) {
+      recordTab(initialSession, tabId);
+    }
+
     let shared = false;
 
     for (const tabId of input.tabIds) {
       const session = sessions.get(input.sessionHandle);
 
-      if (session === undefined) {
-        continue;
-      }
+      if (session !== undefined && session.tabs.includes(tabId)) {
+        shared = true;
 
-      // A tab this batch already owned that was removed or taken while a browser call was pending stays gone.
-      if (initiallyOwned.has(tabId) && !session.tabs.includes(tabId)) {
-        continue;
-      }
-
-      shared = true;
-      recordTab(session, tabId);
-
-      if (api.group !== undefined) {
-        // eslint-disable-next-line no-await-in-loop -- grouping one tab per call, order matters for the first group
-        await groupTab(session, tabId);
+        if (api.group !== undefined) {
+          // eslint-disable-next-line no-await-in-loop -- grouping one tab per call, order matters for the first group
+          await groupTab(session, tabId);
+        }
       }
     }
 

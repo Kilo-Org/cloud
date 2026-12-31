@@ -12924,7 +12924,7 @@ describe('a download the dialog answer starts', () => {
   });
 });
 
-describe('OpenerBatch', () => {
+describe('opener batch', () => {
   const seededSession = (tabs: readonly number[]): PersistedTabGroupSession[] => [
     { ended: false, sessionHandle: 'session-1', tabs: [...tabs], title: 'Work' },
   ];
@@ -12988,7 +12988,7 @@ describe('OpenerBatch', () => {
     };
     const writes: PersistedTabGroupSession[][] = [];
     const attempts: { readonly groupId?: number; readonly tabIds: readonly number[] }[] = [];
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     let failed = false;
     const controller = createBrowserTabGroupController({
       api: {

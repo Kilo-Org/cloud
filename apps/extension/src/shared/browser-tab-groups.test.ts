@@ -564,7 +564,7 @@ describe('browser tab groups', () => {
 });
 
 /** `storage.session` as two service workers share it: the second one starts with nothing in memory. */
-const createSessionStore = () => {
+const createRestartStore = () => {
   let stored: PersistedTabGroupSession[] | undefined = undefined;
   const persistence: BrowserTabGroupPersistence = {
     read: async () => stored,
@@ -740,7 +740,7 @@ describe('tab group revocation', () => {
 
 describe('browser tab groups across a service-worker restart', () => {
   it('gives a new worker the sessions, groups and tabs the old one stored', async () => {
-    const store = createSessionStore();
+    const store = createRestartStore();
     const before = createBrowserTabGroupController({
       api: { group: createGroupMock(9), update: createUpdateMock() },
       persistence: store.persistence,
@@ -764,7 +764,7 @@ describe('browser tab groups across a service-worker restart', () => {
   });
 
   it('keeps an ended group adoptable after the restart', async () => {
-    const store = createSessionStore();
+    const store = createRestartStore();
     const before = createBrowserTabGroupController({
       api: { group: createGroupMock(9), update: createUpdateMock() },
       persistence: store.persistence,
@@ -1004,7 +1004,7 @@ describe('browser tab groups across a service-worker restart', () => {
   });
 
   it('keeps only the newest 64 ended sessions', async () => {
-    const store = createSessionStore();
+    const store = createRestartStore();
     const controller = createBrowserTabGroupController({
       api: {},
       persistence: store.persistence,
@@ -1153,6 +1153,79 @@ describe('browser tab groups batching', () => {
     expect(store.sessions().find(session => session.sessionHandle === 's1')?.tabs).toStrictEqual([
       9,
     ]);
+  });
+
+  it('does not resurrect a later tab removed while an earlier grouping call is pending', async () => {
+    const store = createSessionStore([
+      { ended: false, sessionHandle: 's1', tabs: [7], title: 'Report' },
+    ]);
+    const gate = Promise.withResolvers<void>();
+    const reached = Promise.withResolvers<void>();
+    const calls: { readonly groupId?: number; readonly tabIds: readonly number[] }[] = [];
+    const controller = createBrowserTabGroupController({
+      api: {
+        group: async options => {
+          calls.push(options);
+
+          if (calls.length === 1) {
+            reached.resolve();
+            await gate.promise;
+          }
+
+          return 5;
+        },
+      },
+      persistence: store.persistence,
+    });
+    await controller.restore();
+    const batch = controller.shareActiveTabs({ sessionHandle: 's1', tabIds: [7, 8] });
+
+    await reached.promise;
+    controller.noteTabRemoved(8);
+    gate.resolve();
+    await batch;
+
+    expect(calls).toStrictEqual([{ tabIds: [7] }]);
+    expect(controller.tabsForSession('s1')).toStrictEqual([7]);
+    expect(store.sessions().find(session => session.sessionHandle === 's1')?.tabs).toStrictEqual([
+      7,
+    ]);
+  });
+
+  it('does not reclaim a later tab another session took while an earlier grouping call is pending', async () => {
+    const store = createSessionStore([
+      { ended: false, sessionHandle: 's1', tabs: [7], title: 'Report' },
+      { ended: false, sessionHandle: 's2', tabs: [], title: 'Other' },
+    ]);
+    const gate = Promise.withResolvers<void>();
+    const reached = Promise.withResolvers<void>();
+    const calls: { readonly groupId?: number; readonly tabIds: readonly number[] }[] = [];
+    const controller = createBrowserTabGroupController({
+      api: {
+        group: async options => {
+          calls.push(options);
+
+          if (calls.length === 1) {
+            reached.resolve();
+            await gate.promise;
+          }
+
+          return 5;
+        },
+      },
+      persistence: store.persistence,
+    });
+    await controller.restore();
+    const batch = controller.shareActiveTabs({ sessionHandle: 's1', tabIds: [7, 8] });
+
+    await reached.promise;
+    await controller.shareActiveTab({ sessionHandle: 's2', tabId: 8 });
+    gate.resolve();
+    await batch;
+
+    expect(calls).toStrictEqual([{ tabIds: [7] }, { tabIds: [8] }]);
+    expect(controller.tabsForSession('s1')).toStrictEqual([7]);
+    expect(controller.tabsForSession('s2')).toStrictEqual([8]);
   });
 
   it('reports no_session without persisting when the session is gone', async () => {

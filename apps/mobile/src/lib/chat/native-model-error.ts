@@ -1,13 +1,11 @@
 import { ModelError } from '@kilocode/harness-sdk';
 
+import { type NativeAvailability } from './native-model-client';
 import { LocalModelError, type LocalModelProblem, localModelProblemKey } from './local-model-error';
 
 type NativeModelProvider = 'apple' | 'android';
 
-type NativeAvailabilityLike = {
-  readonly status: 'available' | 'unavailable' | 'downloadable' | 'downloading';
-  readonly reason?: string;
-};
+type NativeAvailabilityLike = Pick<NativeAvailability, 'status' | 'reason'>;
 
 type NativeReasonEntry = {
   readonly problem: LocalModelProblem;

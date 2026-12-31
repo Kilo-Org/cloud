@@ -220,6 +220,12 @@ describe('Android Gemini Nano', () => {
 
     expect(android.availability).toHaveBeenCalledTimes(2);
     expect(second).toBe(first);
+
+    android.availability.mockResolvedValue({ ...android.available, accounting: true });
+    const third = await provider?.availability();
+    expect(android.availability).toHaveBeenCalledTimes(3);
+    expect(third).not.toBe(first);
+    expect(third?.accounting).toBe(true);
   });
 
   it('resolves every coalesced waiter as unavailable on rejection and retries next time', async () => {

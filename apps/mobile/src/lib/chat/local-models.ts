@@ -104,17 +104,9 @@ function systemFacts(availability: NativeAvailability | undefined): ModelFacts {
 }
 
 function sameAvailability(a: NativeAvailability, b: NativeAvailability): boolean {
-  return (
-    a.status === b.status &&
-    a.reason === b.reason &&
-    a.modelId === b.modelId &&
-    a.contextWindow === b.contextWindow &&
-    a.maxOutputTokens === b.maxOutputTokens &&
-    a.systemInstructions === b.systemInstructions &&
-    a.tokenCounting === b.tokenCounting &&
-    a.images === b.images &&
-    a.maxImages === b.maxImages &&
-    a.tools === b.tools
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  return [...keys].every(
+    key => a[key as keyof NativeAvailability] === b[key as keyof NativeAvailability]
   );
 }
 

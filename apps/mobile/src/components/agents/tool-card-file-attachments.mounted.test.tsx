@@ -252,7 +252,7 @@ describe('ToolCardFileAttachments mounted', () => {
 
     expect(shareLocalFile).toHaveBeenCalledTimes(1);
     expect(shareLocalFile).toHaveBeenCalledWith(
-      'file:///cache/tool-card-images/part-1-report.pdf',
+      'file:///cache/tool-card-images/file-part-1-report.pdf',
       {
         mimeType: 'application/pdf',
       }
@@ -277,7 +277,7 @@ describe('ToolCardFileAttachments mounted', () => {
     await pressShare(root);
 
     expect(shareLocalFile).toHaveBeenCalledWith(
-      'file:///cache/tool-card-images/part-1-report.pdf',
+      'file:///cache/tool-card-images/file-part-1-report.pdf',
       { mimeType: 'application/pdf' }
     );
 

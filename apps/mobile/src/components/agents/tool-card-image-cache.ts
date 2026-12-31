@@ -318,12 +318,26 @@ export function extensionForImageMime(mime: string): string {
  *  filenames can be restored to legacy `<partId>.<extension>` naming. */
 const DOT_MARKER = '_DOT_';
 
-function cacheFilenameForAttachment(partId: string, mime: string, filename?: string): string {
+function cacheFilenameForAttachment({
+  partId,
+  kind,
+  mime,
+  filename,
+}: Readonly<{
+  partId: string;
+  kind: ToolAttachmentKind;
+  mime: string;
+  filename?: string;
+}>): string {
+  // Images keep the legacy bare-part-id naming. Files add a bucket prefix so
+  // image and file attachments of one part never publish or evict the same
+  // on-disk file, even when their sanitized filenames match.
+  const id = kind === 'file' ? `file-${partId}` : partId;
   if (filename) {
-    return getSafeCacheFilename({ id: partId, filename });
+    return getSafeCacheFilename({ id, filename });
   }
   const safe = getSafeCacheFilename({
-    id: partId,
+    id,
     filename: `${DOT_MARKER}${extensionForMime(mime)}`,
   });
   const pattern = DOT_MARKER.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
@@ -381,7 +395,9 @@ function tempFilenameFor(finalName: string): string {
  * withdrawing, so no leftover `<final>.tmp-<n>` file outlives a reset. The URI
  * is recorded when the move resolves.
  *
- * When `filename` is provided (non-image attachments), the cache filename is
+ * Prefix file-bucket names with `file-` so mixed-type parts cannot collide on
+ * one on-disk file while images keep the legacy bare-part-id naming. When
+ * `filename` is provided (non-image attachments), the cache filename is
  * derived via `getSafeCacheFilename`. When absent (images), the legacy
  * `partId.extensionForImageMime(mime)` naming is used. The partId→uri map and
  * first-wins dedupe are unchanged.
@@ -430,7 +446,7 @@ function startAttachmentProbe(job: ProbeJob): void {
     }
     let tempFile: File | undefined = undefined;
     try {
-      const finalName = cacheFilenameForAttachment(partId, mime, filename);
+      const finalName = cacheFilenameForAttachment({ partId, kind, mime, filename });
       const directory = await ensureCacheDirectory(generation);
       if (generation !== cacheGeneration) {
         return;

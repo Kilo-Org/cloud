@@ -106,6 +106,10 @@ export function SessionShareSection({
   useEffect(
     () => () => {
       distributionRef.current = null;
+      presentationRef.current = {
+        ...presentationRef.current,
+        version: presentationRef.current.version + 1,
+      };
     },
     []
   );

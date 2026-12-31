@@ -9,9 +9,11 @@ import { i18n } from '@/i18n';
 
 import { holder } from './session-share-section.test-helpers';
 import {
+  beginShare,
   deferIdentityRead,
   findByTestID,
   findOne,
+  finishShare,
   pressAction,
   pressAndSettle,
   rejectIdentityRead,
@@ -363,6 +365,22 @@ describe('SessionShareSection created link', () => {
     expect(findByTestID(renderer.root, 'session-share-copy')).toHaveLength(1);
     expect(findByTestID(renderer.root, 'session-share-sheet')).toHaveLength(1);
     expect(findByTestID(renderer.root, 'session-share-state-retry')).toHaveLength(0);
+  });
+
+  it('ignores a retry result after a replacement publishes a new link', async () => {
+    const renderer = await renderCreatedLink();
+    holder.refetchResult = { isError: true, data: undefined };
+    await pressAndSettle(findOne(renderer, 'session-share-copy'));
+
+    const stale = deferIdentityRead();
+    rerenderSection(renderer);
+    pressAction(findOne(renderer, 'session-share-state-retry'));
+    beginShare();
+    await finishShare({ share_token: 'tok_2', public_id: 'share_2' });
+    await resolveIdentityRead(stale, { isError: false, data: { public_id: 'share_2' } });
+
+    expect(textContent(renderer.root).some(text => text.endsWith('/s/tok_2'))).toBe(true);
+    expect(findByTestID(renderer.root, 'session-share-url')).toHaveLength(1);
   });
 
   it('hands the URL to Copy and Share when the press-time read names the same capability', async () => {

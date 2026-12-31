@@ -10,9 +10,9 @@ const WORKFLOW_RE = /^[A-Za-z0-9_.-]+$/;
 const DEFAULT_MAX_COMMITS = 40;
 const MAX_ALLOWED_COMMITS = 100;
 const MAX_GH_BUFFER = 64 * 1024 * 1024;
-const WORKFLOW_RUNS_JQ =
+export const WORKFLOW_RUNS_JQ =
   '{workflow_runs: [.workflow_runs[] | {head_branch, event, status, conclusion, head_sha, created_at}]}';
-const CHECK_RUNS_JQ =
+export const CHECK_RUNS_JQ =
   '{check_runs: [.check_runs[] | {name, status, conclusion, app: {id: .app.id}}]}';
 
 export function parseArgs(argv = process.argv.slice(2), env = process.env) {

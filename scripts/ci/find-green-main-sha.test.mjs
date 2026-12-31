@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,7 +7,9 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  CHECK_RUNS_JQ,
   KWF_PUBLISHER_APP_ID,
+  WORKFLOW_RUNS_JQ,
   findLatestGreenMainSha,
   hasTrustedNativeCheckSuccess,
   parseArgs,
@@ -457,6 +459,250 @@ test('the CLI prints the selected SHA and exits non-zero when the API fails', ()
   }
 });
 
+test('the exported jq filters project raw workflow-run and check-run payloads', () => {
+  const rawWorkflowRuns = {
+    total_count: 2,
+    workflow_runs: [
+      {
+        id: 9001,
+        head_branch: 'main',
+        event: 'push',
+        status: 'completed',
+        conclusion: null,
+        head_sha: sha(1),
+        created_at: '2026-01-02T00:00:00Z',
+        updated_at: '2026-01-02T00:05:00Z',
+        run_attempt: 1,
+        head_commit: { id: sha(1), message: 'pending' },
+        repository: { full_name: REPO },
+      },
+      {
+        ...legacyRun(sha(2)),
+        id: 9002,
+        run_number: 42,
+        updated_at: '2026-01-01T00:05:00Z',
+        html_url: `https://github.com/${REPO}/actions/runs/9002`,
+      },
+    ],
+  };
+  const workflowProjected = JSON.parse(
+    execFileSync('jq', [WORKFLOW_RUNS_JQ], {
+      input: JSON.stringify(rawWorkflowRuns),
+      encoding: 'utf8',
+    })
+  );
+  assert.deepEqual(workflowProjected, {
+    workflow_runs: [
+      {
+        head_branch: 'main',
+        event: 'push',
+        status: 'completed',
+        conclusion: null,
+        head_sha: sha(1),
+        created_at: '2026-01-02T00:00:00Z',
+      },
+      {
+        head_branch: 'main',
+        event: 'push',
+        status: 'completed',
+        conclusion: 'success',
+        head_sha: sha(2),
+        created_at: '2026-01-01T00:00:00Z',
+      },
+    ],
+  });
+
+  const rawCheckRuns = {
+    total_count: 3,
+    check_runs: [
+      {
+        id: 7001,
+        name: 'kwf/ci',
+        status: 'completed',
+        conclusion: 'success',
+        app: {
+          id: KWF_PUBLISHER_APP_ID,
+          slug: 'kilo-kwf-publisher',
+          name: 'Kilo KWF Publisher',
+          owner: { login: 'Kilo-Org' },
+        },
+        check_suite: { id: 1 },
+        output: { title: 'ok', summary: 'ok' },
+      },
+      {
+        id: 7002,
+        name: 'kwf/ci',
+        status: 'in_progress',
+        conclusion: null,
+        app: { id: 15368, slug: 'github-actions', name: 'GitHub Actions' },
+      },
+      {
+        id: 7003,
+        name: 'other',
+        status: 'completed',
+        conclusion: 'success',
+        app: null,
+      },
+    ],
+  };
+  const checkProjected = JSON.parse(
+    execFileSync('jq', [CHECK_RUNS_JQ], {
+      input: JSON.stringify(rawCheckRuns),
+      encoding: 'utf8',
+    })
+  );
+  assert.deepEqual(checkProjected, {
+    check_runs: [
+      {
+        name: 'kwf/ci',
+        status: 'completed',
+        conclusion: 'success',
+        app: { id: KWF_PUBLISHER_APP_ID },
+      },
+      { name: 'kwf/ci', status: 'in_progress', conclusion: null, app: { id: 15368 } },
+      { name: 'other', status: 'completed', conclusion: 'success', app: { id: null } },
+    ],
+  });
+  assert.equal(hasTrustedNativeCheckSuccess(checkProjected, 'kwf/ci'), true);
+});
+
+test('the CLI runs the exported jq filters end to end on raw GitHub payloads', () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'green-main-cli-jq-'));
+  const bin = join(workspace, 'bin');
+  mkdirSync(bin, { recursive: true });
+  const workflowPayloadPath = join(workspace, 'workflow-runs.json');
+  const checkPayloadPath = join(workspace, 'check-runs.json');
+  const argsPath = join(workspace, 'args');
+  const script = fileURLToPath(new URL('./find-green-main-sha.mjs', import.meta.url));
+  try {
+    const pending = sha(3);
+    const green = sha(1);
+    const target = sha(2);
+    writeFileSync(
+      workflowPayloadPath,
+      JSON.stringify({
+        total_count: 3,
+        workflow_runs: [
+          {
+            id: 1,
+            head_sha: pending,
+            head_branch: 'main',
+            event: 'push',
+            status: 'completed',
+            conclusion: null,
+            created_at: '2026-01-03T00:00:00Z',
+            head_commit: { message: 'pending' },
+            repository: { full_name: REPO },
+          },
+          {
+            ...legacyRun(green),
+            id: 2,
+            run_attempt: 2,
+            head_commit: { message: 'green' },
+            repository: { full_name: REPO },
+          },
+          {
+            id: 3,
+            head_sha: pending,
+            head_branch: 'feature',
+            event: 'pull_request',
+            status: 'completed',
+            conclusion: 'success',
+            created_at: '2026-01-02T00:00:00Z',
+            head_commit: { message: 'feature' },
+          },
+        ],
+      })
+    );
+    writeFileSync(
+      checkPayloadPath,
+      JSON.stringify({
+        total_count: 2,
+        check_runs: [
+          {
+            id: 10,
+            name: 'kwf/ci',
+            status: 'completed',
+            conclusion: 'success',
+            app: { id: 15368, slug: 'github-actions', name: 'GitHub Actions' },
+            output: { title: 'forged' },
+          },
+          {
+            id: 11,
+            name: 'kwf/ci',
+            status: 'completed',
+            conclusion: 'success',
+            app: {
+              id: KWF_PUBLISHER_APP_ID,
+              slug: 'kilo-kwf-publisher',
+              name: 'Kilo KWF Publisher',
+            },
+            check_suite: { id: 7 },
+            output: { title: 'ok' },
+          },
+        ],
+      })
+    );
+    writeFileSync(
+      join(bin, 'gh'),
+      `#!/bin/sh
+printf '%s\\n' "$*" > "$GH_ARGS"
+jq_expr=""
+previous=""
+for arg in "$@"; do
+  if [ "$previous" = "--jq" ]; then jq_expr="$arg"; fi
+  previous="$arg"
+done
+case "$2" in
+  *"/check-runs?"*) payload="$GH_CHECK_PAYLOAD" ;;
+  *) payload="$GH_WORKFLOW_PAYLOAD" ;;
+esac
+if [ "\${GH_STUB_JQ:-}" = "1" ] && [ -n "$jq_expr" ]; then
+  jq "$jq_expr" < "$payload"
+else
+  cat "$payload"
+fi
+`,
+      { mode: 0o755 }
+    );
+    const runCli = args =>
+      spawnSync(process.execPath, [script, ...args], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          GH_ARGS: argsPath,
+          GH_WORKFLOW_PAYLOAD: workflowPayloadPath,
+          GH_CHECK_PAYLOAD: checkPayloadPath,
+          GH_STUB_JQ: '1',
+        },
+      });
+
+    const runsResult = runCli(['--repo', REPO, '--workflow', 'ci.yml']);
+    assert.equal(runsResult.status, 0, runsResult.stderr);
+    assert.equal(runsResult.stdout, `${green}\n`);
+    assert.match(readFileSync(argsPath, 'utf8'), /--jq \{workflow_runs:/);
+
+    const checkResult = runCli([
+      '--repo',
+      REPO,
+      '--workflow',
+      'ci.yml',
+      '--exact-sha',
+      target,
+      '--check-name',
+      'kwf/ci',
+    ]);
+    assert.equal(checkResult.status, 0, checkResult.stderr);
+    assert.equal(checkResult.stdout, `${target}\n`);
+    const checkArgs = readFileSync(argsPath, 'utf8');
+    assert.match(checkArgs, /commits\/[0-9a-f]{40}\/check-runs\?check_name=kwf%2Fci/);
+    assert.match(checkArgs, /--jq \{check_runs:/);
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
 test('the CLI succeeds on a GitHub response larger than the default execFileSync buffer', () => {
   const workspace = mkdtempSync(join(tmpdir(), 'green-main-cli-large-'));
   const bin = join(workspace, 'bin');
@@ -467,9 +713,13 @@ test('the CLI succeeds on a GitHub response larger than the default execFileSync
   try {
     const green = sha(1);
     const payload = JSON.stringify({
+      total_count: 1,
       workflow_runs: [
         {
           ...legacyRun(green),
+          id: 9003,
+          head_commit: { id: green, message: 'green' },
+          repository: { full_name: REPO },
           padding: 'x'.repeat(1_300_000),
         },
       ],
@@ -478,7 +728,20 @@ test('the CLI succeeds on a GitHub response larger than the default execFileSync
     writeFileSync(payloadPath, payload);
     writeFileSync(
       join(bin, 'gh'),
-      `#!/bin/sh\nprintf '%s\\n' "$*" > "$GH_ARGS"\ncat "$GH_PAYLOAD"\n`,
+      `#!/bin/sh
+printf '%s\\n' "$*" > "$GH_ARGS"
+jq_expr=""
+previous=""
+for arg in "$@"; do
+  if [ "$previous" = "--jq" ]; then jq_expr="$arg"; fi
+  previous="$arg"
+done
+if [ "\${GH_STUB_JQ:-}" = "1" ] && [ -n "$jq_expr" ]; then
+  jq "$jq_expr" < "$GH_PAYLOAD"
+else
+  cat "$GH_PAYLOAD"
+fi
+`,
       { mode: 0o755 }
     );
     const result = spawnSync(process.execPath, [script, '--repo', REPO, '--workflow', 'ci.yml'], {

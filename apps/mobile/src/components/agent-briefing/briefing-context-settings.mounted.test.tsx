@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { toast } from 'sonner-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { act, TestRenderer } from '@/test/renderer';
 import { waitFor } from '@/test/render-with-providers';
@@ -25,6 +26,11 @@ const COPY: Readonly<Record<string, string>> = {
   'agentBriefing.estimateLoadError': "Couldn't load the estimate.",
   'agentBriefing.enablePaid': 'Enable paid summaries',
   'common.retry': 'Retry',
+  'common.couldNotSaveSetting': 'Could not save setting.',
+};
+
+type MutationOptions = {
+  onError?: (error: Error, input: unknown, context: unknown) => void;
 };
 
 const paid = vi.hoisted(() => ({
@@ -49,6 +55,7 @@ const paid = vi.hoisted(() => ({
   // own, so only a placeholder may stand the settled answer in for it. Without
   // the card's `placeholderData`, a keystroke's new key therefore has no data.
   answerKey: undefined as string | undefined,
+  mutationOptions: undefined as MutationOptions | undefined,
 }));
 
 beforeEach(() => {
@@ -62,6 +69,7 @@ beforeEach(() => {
   paid.estimateCalls.length = 0;
   paid.formatting.money.length = 0;
   paid.formatting.numbers.length = 0;
+  paid.mutationOptions = undefined;
   paid.refetch.mockResolvedValue({
     data: {
       canGenerate: true,
@@ -95,6 +103,9 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({
+  announcingToast: { success: vi.fn(), error: vi.fn() },
+}));
 vi.mock('@tanstack/react-query', () => ({
   // The component only hands this to the real hook, which the mock replaces. The
   // mock marks a placeholder as present so the query stub below can tell a call
@@ -133,7 +144,12 @@ vi.mock('@tanstack/react-query', () => ({
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     agentBriefing: {
-      updateContextPreferences: { mutationOptions: () => ({}) },
+      updateContextPreferences: {
+        mutationOptions: (options: MutationOptions) => {
+          paid.mutationOptions = options;
+          return {};
+        },
+      },
       // The real options key the read on the model and both limits, so a
       // keystroke starts a new key here too.
       estimateSummary: {
@@ -573,6 +589,22 @@ it('settles the confirm flow when the dialog is dismissed', async () => {
 
   act(tap);
   await waitFor(() => paid.alert.mock.calls.length === 2);
+  act(() => {
+    mounted.unmount();
+  });
+});
+
+it('announces a failed save to screen readers while keeping the error toast', () => {
+  const mounted = mount(true);
+  const onError = paid.mutationOptions?.onError;
+  if (!onError) {
+    throw new Error('missing mutation error handler');
+  }
+  act(() => {
+    onError(new Error('save failed'), {}, undefined);
+  });
+  expect(announcingToast.error).toHaveBeenCalledWith('Could not save setting.');
+  expect(toast.error).not.toHaveBeenCalled();
   act(() => {
     mounted.unmount();
   });

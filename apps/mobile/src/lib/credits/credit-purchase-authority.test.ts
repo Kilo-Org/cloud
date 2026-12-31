@@ -44,7 +44,18 @@ describe('credit purchase authority', () => {
   });
 
   it('clears foreign dispatch state when admitting a request for another account', () => {
-    dispatchIntent('account-a');
+    const first = dispatchIntent('account-a');
+
+    const next = dispatchIntent('account-b');
+
+    expect(next).not.toBe(first);
+    expect(next.accountToken).toBe('account-b');
+    expect(canAttributeNativePurchaseOutcome(next)).toBe(true);
+  });
+
+  it('clears foreign dispatch state when only a retired intent remains', () => {
+    const first = dispatchIntent('account-a');
+    retireCreditPurchaseIntent(first);
 
     const next = dispatchIntent('account-b');
 
@@ -66,6 +77,8 @@ describe('credit purchase authority', () => {
 
     const { intent } = admitCreditPurchaseIntent('credits.usd10.v1', 'account-b');
     expect(intent.id).toBe('purchase-request-1');
-    expect(canAttributeNativePurchaseOutcome(intent)).toBe(false);
+    const dispatched = dispatchIntent('account-b');
+    expect(dispatched).toBe(intent);
+    expect(canAttributeNativePurchaseOutcome(dispatched)).toBe(true);
   });
 });

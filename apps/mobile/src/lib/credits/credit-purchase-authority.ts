@@ -48,18 +48,26 @@ const transportDisconnection = z.object({
   ]),
 });
 
+function isForeignAccountToken(recordAccountToken: string, accountToken: string): boolean {
+  return accountToken !== '' && recordAccountToken !== '' && recordAccountToken !== accountToken;
+}
+
 function dropForeignIntent(accountToken: string): boolean {
-  if (
-    state.intent === null ||
-    accountToken === '' ||
-    state.intent.accountToken === '' ||
-    state.intent.accountToken === accountToken
-  ) {
+  const droppedIntent =
+    state.intent !== null && isForeignAccountToken(state.intent.accountToken, accountToken);
+  const foreignDispatch =
+    droppedIntent ||
+    [...state.unsettledDispatches, ...state.ambiguousDispatches].some(record =>
+      isForeignAccountToken(record.accountToken, accountToken)
+    );
+  if (!foreignDispatch) {
     return false;
   }
-  state.intent = null;
+  if (droppedIntent) {
+    state.intent = null;
+  }
   clearCreditPurchaseDispatches();
-  return true;
+  return droppedIntent;
 }
 
 export function currentCreditPurchaseIntent(): CreditPurchaseIntent | null {

@@ -21,9 +21,8 @@ describe('sales demo SQL helpers', () => {
   test('isSalesDemoSettings defaults missing flags to false via COALESCE', () => {
     const compiled = dialect.sqlToQuery(isSalesDemoSettings(sql`settings`)).sql;
     expect(compiled).toContain('COALESCE(');
-    expect(compiled).toContain('->>');
-    expect(compiled).toContain("'is_sales_demo'");
-    expect(compiled).toContain("= 'true'");
+    expect(compiled).toContain("->'is_sales_demo'");
+    expect(compiled).toContain("= 'true'::jsonb");
     expect(compiled).toContain(', false)');
     expect(compiled).not.toContain('::boolean');
   });

@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { Suspense, lazy, useMemo, useState } from 'react';
 import { Boxes, Check, ChevronDown, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -10,13 +10,16 @@ import {
   type EnvironmentSummary,
 } from '@/hooks/useCloudAgentEnvironments';
 import { useCloudAgentSettingsCanManage } from '@/hooks/useCloudAgentSettings';
-import { EnvironmentDialog } from './EnvironmentDialog';
 import { environmentPickerOptions } from './environment-display';
 import {
   contextSegmentClassName,
   interactiveContextSegmentClassName,
   SegmentText,
 } from './session-context-segments';
+
+const EnvironmentDialog = lazy(() =>
+  import('./EnvironmentDialog').then(module => ({ default: module.EnvironmentDialog }))
+);
 
 type RepositoryEnvironmentChipProps = {
   organizationId?: string;
@@ -123,18 +126,22 @@ export function RepositoryEnvironmentChip({
           {label}
         </button>
       )}
-      <EnvironmentDialog
-        open={dialogOpen}
-        onOpenChange={setDialogOpen}
-        organizationId={organizationId}
-        repository={repository}
-        repositoryLabel={repositoryLabel}
-        environmentId={environment?.id ?? null}
-        selectedProfileId={selectedProfileId}
-        canManage={canManage}
-        onSaved={() => setDialogOpen(false)}
-        onDeleted={() => setDialogOpen(false)}
-      />
+      {dialogOpen && (
+        <Suspense fallback={null}>
+          <EnvironmentDialog
+            open={dialogOpen}
+            onOpenChange={setDialogOpen}
+            organizationId={organizationId}
+            repository={repository}
+            repositoryLabel={repositoryLabel}
+            environmentId={environment?.id ?? null}
+            selectedProfileId={selectedProfileId}
+            canManage={canManage}
+            onSaved={() => setDialogOpen(false)}
+            onDeleted={() => setDialogOpen(false)}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

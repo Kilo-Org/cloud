@@ -22,6 +22,13 @@ import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { useLiveAgentSessions } from '@/lib/hooks/use-agent-sessions';
 import type * as NeedsInputNotification from '@/lib/needs-input-notification';
+import {
+  clearNeedsInputPresentationState,
+  clearPostedNeedsInputNotification,
+  getPostedNeedsInputEntry,
+  markNeedsInputReplyResult,
+  readNeedsInputPresentation,
+} from '@/lib/needs-input-presentation';
 
 const state = vi.hoisted(() => ({
   auth: {
@@ -100,6 +107,7 @@ vi.mock('expo-router', () => ({
 vi.mock('expo-notifications', () => ({
   PermissionStatus: { GRANTED: 'granted' },
   getPermissionsAsync: vi.fn().mockResolvedValue({ status: 'granted' }),
+  getPresentedNotificationsAsync: vi.fn().mockResolvedValue([]),
   scheduleNotificationAsync: state.scheduleNotificationAsync,
   dismissNotificationAsync: state.dismissNotificationAsync,
 }));
@@ -177,6 +185,7 @@ beforeEach(() => {
   state.preferencesRequest.mockReset().mockResolvedValue({ agentAttention: true });
   state.scheduleNotificationAsync.mockClear();
   state.dismissNotificationAsync.mockClear();
+  clearNeedsInputPresentationState();
   planCalls.count = 0;
   state.mountSync = false;
   leases = 0;
@@ -407,6 +416,117 @@ describe('live query presentation and refresh contracts', () => {
     await waitForNotification(() => {
       expect(state.dismissNotificationAsync).toHaveBeenCalledWith('needs-input:ses_1');
     });
+  });
+
+  it('keeps the planner row when an external clear drops only the posted marker', async () => {
+    state.mountSync = true;
+    client.setQueryData(QUERY_KEY, {
+      sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+    });
+    await render();
+    await waitForNotification(() => {
+      expect(getPostedNeedsInputEntry('ses_1')?.posted).toBe(true);
+    });
+
+    clearPostedNeedsInputNotification('ses_1');
+    await act(async () => {
+      client.setQueryData(QUERY_KEY, {
+        sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+      });
+      await flush();
+    });
+    await act(async () => {
+      client.setQueryData(QUERY_KEY, {
+        sessions: [
+          makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' }),
+          makeCached({ id: 'ses_2', status: 'running' }),
+        ],
+      });
+      await flush();
+    });
+    expect(getPostedNeedsInputEntry('ses_1')).toEqual({
+      row: expect.objectContaining({ sessionId: 'ses_1' }),
+      posted: false,
+    });
+    expect(state.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not duplicate a server carrier after an OS swipe is detected', async () => {
+    state.mountSync = true;
+    client.setQueryData(QUERY_KEY, {
+      sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+    });
+    await render();
+    await waitForNotification(() => {
+      expect(getPostedNeedsInputEntry('ses_1')?.posted).toBe(true);
+    });
+
+    await act(async () => {
+      await expect(readNeedsInputPresentation('ses_1')).resolves.toBe('absent');
+      client.setQueryData(QUERY_KEY, {
+        sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+      });
+      await flush();
+    });
+    await act(async () => {
+      client.setQueryData(QUERY_KEY, {
+        sessions: [
+          makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' }),
+          makeCached({ id: 'ses_2', status: 'running' }),
+        ],
+      });
+      await flush();
+    });
+    expect(getPostedNeedsInputEntry('ses_1')).toEqual({
+      row: expect.objectContaining({ sessionId: 'ses_1' }),
+      posted: false,
+    });
+    expect(state.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('dismisses the answered result and retires its reply result after an answered clear', async () => {
+    state.mountSync = true;
+    client.setQueryData(QUERY_KEY, {
+      sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+    });
+    await render();
+    await waitForNotification(() => {
+      expect(getPostedNeedsInputEntry('ses_1')?.posted).toBe(true);
+    });
+
+    markNeedsInputReplyResult('ses_1', 'fcm-remote-1');
+    clearPostedNeedsInputNotification('ses_1');
+    await act(async () => {
+      client.setQueryData(QUERY_KEY, {
+        sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'running' })],
+      });
+      await flush();
+    });
+    await waitForNotification(() => {
+      expect(state.dismissNotificationAsync).toHaveBeenCalledWith('needs-input:ses_1');
+      expect(state.dismissNotificationAsync).toHaveBeenCalledWith('fcm-remote-1');
+    });
+  });
+
+  it('does not double-post when the mount remounts', async () => {
+    state.mountSync = true;
+    client.setQueryData(QUERY_KEY, {
+      sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+    });
+    await render();
+    await waitForNotification(() => {
+      expect(state.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
+    });
+
+    await act(async () => {
+      unmount();
+      await flush();
+    });
+    await render();
+    await act(async () => {
+      await flush();
+    });
+    expect(state.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
   });
 
   it('withholds the app-owned raise while the agentAttention preference is off', async () => {

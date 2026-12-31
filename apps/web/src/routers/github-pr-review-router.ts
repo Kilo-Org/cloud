@@ -33,6 +33,7 @@ import {
   recordOperationAcceptance,
   settleOperation,
 } from '@kilocode/db/operation-ledger';
+import PR_REVIEW_GRAPHQL_OPERATIONS from '@/lib/github-pr-review/github-graphql-operations.json';
 import type { createGitHubPrReviewOctokit } from '@/lib/github-pr-review/client';
 import { withControlPlaneReadBudget } from '@/lib/control-plane-read-budget';
 import {
@@ -41,8 +42,11 @@ import {
   buildInboxResult,
   buildOverviewDto,
   buildReviewThreadsResult,
+  mapReviewComment,
+  mapReviewThread,
   sliceFileLines,
   type GraphQlInboxNode,
+  type GraphQlReviewThreadInput,
   type OverviewGraphQlData,
 } from '@/lib/github-pr-review/mappers';
 import {
@@ -287,7 +291,7 @@ const EnableAutoMergeInput = AutoMergeNodeInput.extend({
 // Only the `User` inline fragment is selected on `requestedReviewer`: a
 // requested team has no login or avatar and is dropped by the mapper.
 const PULL_REQUEST_FRAGMENT_QUERY = /* GraphQL */ `
-  query PrReviewDecision($owner: String!, $name: String!, $number: Int!) {
+  query ${PR_REVIEW_GRAPHQL_OPERATIONS.PrReviewDecision}($owner: String!, $name: String!, $number: Int!) {
     repository(owner: $owner, name: $name) {
       pullRequest(number: $number) {
         reviewDecision
@@ -327,7 +331,7 @@ const PULL_REQUEST_FRAGMENT_QUERY = /* GraphQL */ `
 `;
 
 const REVIEW_THREADS_QUERY = /* GraphQL */ `
-  query PrReviewThreads(
+  query ${PR_REVIEW_GRAPHQL_OPERATIONS.PrReviewThreads}(
     $owner: String!
     $name: String!
     $number: Int!
@@ -408,7 +412,7 @@ const REVIEW_THREADS_QUERY = /* GraphQL */ `
 `;
 
 const REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY = /* GraphQL */ `
-  query PrReviewThreadComments($threadId: ID!, $first: Int!, $after: String) {
+  query ${PR_REVIEW_GRAPHQL_OPERATIONS.PrReviewThreadComments}($threadId: ID!, $first: Int!, $after: String) {
     node(id: $threadId) {
       ... on PullRequestReviewThread {
         comments(first: $first, after: $after) {
@@ -478,7 +482,7 @@ function buildThreadCommentsBatchQuery(threadCount: number): string {
       }`);
   }
   const selectionBlock = selections.join('\n');
-  return `query PrReviewThreadCommentsBatch(${variableDefs.join(', ')}) {${selectionBlock}\n}`;
+  return `query ${PR_REVIEW_GRAPHQL_OPERATIONS.PrReviewThreadCommentsBatch}(${variableDefs.join(', ')}) {${selectionBlock}\n}`;
 }
 
 // Canonical full-size batch document, validated against GitHub's GraphQL SDL.
@@ -507,7 +511,7 @@ function getThreadCommentsBatchQuery(threadCount: number): string {
 // page only. Node selection matches the live review-comment selection so
 // normalizeComment / normalizeReactions apply unchanged.
 const CONVERSATION_COMMENTS_QUERY = /* GraphQL */ `
-  query PrReviewConversationComments(
+  query ${PR_REVIEW_GRAPHQL_OPERATIONS.PrReviewConversationComments}(
     $owner: String!
     $name: String!
     $number: Int!
@@ -545,7 +549,7 @@ const CONVERSATION_COMMENTS_QUERY = /* GraphQL */ `
 `;
 
 const INBOX_QUERY = /* GraphQL */ `
-  query PrReviewInbox($q: String!, $first: Int!, $after: String) {
+  query ${PR_REVIEW_GRAPHQL_OPERATIONS.PrReviewInbox}($q: String!, $first: Int!, $after: String) {
     search(query: $q, type: ISSUE, first: $first, after: $after) {
       pageInfo {
         hasNextPage
@@ -579,7 +583,7 @@ const INBOX_QUERY = /* GraphQL */ `
 export const INBOX_SEARCH_QUERY = 'is:open is:pr review-requested:@me archived:false';
 
 const ENABLE_AUTO_MERGE_MUTATION = /* GraphQL */ `
-  mutation EnableAutoMerge($input: EnablePullRequestAutoMergeInput!) {
+  mutation ${PR_REVIEW_GRAPHQL_OPERATIONS.EnableAutoMerge}($input: EnablePullRequestAutoMergeInput!) {
     enablePullRequestAutoMerge(input: $input) {
       pullRequest {
         id
@@ -589,7 +593,7 @@ const ENABLE_AUTO_MERGE_MUTATION = /* GraphQL */ `
 `;
 
 const DISABLE_AUTO_MERGE_MUTATION = /* GraphQL */ `
-  mutation DisableAutoMerge($input: DisablePullRequestAutoMergeInput!) {
+  mutation ${PR_REVIEW_GRAPHQL_OPERATIONS.DisableAutoMerge}($input: DisablePullRequestAutoMergeInput!) {
     disablePullRequestAutoMerge(input: $input) {
       pullRequest {
         id
@@ -599,7 +603,7 @@ const DISABLE_AUTO_MERGE_MUTATION = /* GraphQL */ `
 `;
 
 const RESOLVE_THREAD_MUTATION = /* GraphQL */ `
-  mutation ResolveThread($input: ResolveReviewThreadInput!) {
+  mutation ${PR_REVIEW_GRAPHQL_OPERATIONS.ResolveThread}($input: ResolveReviewThreadInput!) {
     resolveReviewThread(input: $input) {
       thread {
         id
@@ -610,7 +614,7 @@ const RESOLVE_THREAD_MUTATION = /* GraphQL */ `
 `;
 
 const UNRESOLVE_THREAD_MUTATION = /* GraphQL */ `
-  mutation UnresolveThread($input: UnresolveReviewThreadInput!) {
+  mutation ${PR_REVIEW_GRAPHQL_OPERATIONS.UnresolveThread}($input: UnresolveReviewThreadInput!) {
     unresolveReviewThread(input: $input) {
       thread {
         id
@@ -621,7 +625,7 @@ const UNRESOLVE_THREAD_MUTATION = /* GraphQL */ `
 `;
 
 const ADD_REACTION_MUTATION = /* GraphQL */ `
-  mutation AddReaction($input: AddReactionInput!) {
+  mutation ${PR_REVIEW_GRAPHQL_OPERATIONS.AddReaction}($input: AddReactionInput!) {
     addReaction(input: $input) {
       reaction {
         content
@@ -631,7 +635,7 @@ const ADD_REACTION_MUTATION = /* GraphQL */ `
 `;
 
 const REMOVE_REACTION_MUTATION = /* GraphQL */ `
-  mutation RemoveReaction($input: RemoveReactionInput!) {
+  mutation ${PR_REVIEW_GRAPHQL_OPERATIONS.RemoveReaction}($input: RemoveReactionInput!) {
     removeReaction(input: $input) {
       reaction {
         content
@@ -805,56 +809,32 @@ function sliceJsonStringContentToByteLength(value: string, maxBytes: number): st
 // reserves the array separator before the next comment; the enclosing brackets
 // are accounted for by the response envelope.
 function serializedCommentByteSize(comment: ReturnType<typeof normalizeComment>): number {
-  return (
-    jsonByteLength({
-      commentId: comment.databaseId,
-      nodeId: comment.id,
-      author: comment.author
-        ? { login: comment.author.login, avatarUrl: comment.author.avatarUrl }
-        : null,
-      bodyMarkdown: comment.body,
-      createdAt: comment.createdAt,
-      reactions: comment.reactions.map(reaction => ({
-        content: reaction.content,
-        count: reaction.count,
-        viewerHasReacted: reaction.viewerHasReacted,
-      })),
-    }) + 1
-  );
+  return jsonByteLength(mapReviewComment(comment)) + 1;
 }
 
 // Serialized size of the fixed response envelope, including the optional
 // truncation markers and the actual cursor string. Subtracting this before
 // allocating content keeps JSON punctuation and flag keys inside the ceiling.
 function reviewThreadsEnvelopeByteLength(nextCursor: string | null): number {
-  return jsonByteLength({
-    threads: [],
-    conversation: [],
-    nextCursor,
-    truncated: true,
-    threadCommentsTruncated: true,
-    threadsTruncated: true,
-  });
+  return jsonByteLength(
+    buildReviewThreadsResult({
+      threads: [],
+      conversation: [],
+      page: 1,
+      hasNextPage: nextCursor !== null,
+      endCursor: nextCursor,
+      conversationTruncated: true,
+      threadCommentsTruncated: true,
+      threadsTruncated: true,
+    })
+  );
 }
 
 // Serialized metadata size of one review thread with both variable string
 // fields set to null and an empty comments array. The two null placeholders
 // are replaced by their escaped string fields' delta below.
 function threadMetadataBaseByteSize(node: GraphQlReviewThreadNode): number {
-  return jsonByteLength({
-    threadId: node.id,
-    isResolved: node.isResolved,
-    isOutdated: node.isOutdated,
-    subjectType: node.subjectType === 'FILE' ? 'FILE' : 'LINE',
-    path: null,
-    line: node.line ?? null,
-    startLine: node.startLine ?? null,
-    originalLine: node.originalLine ?? null,
-    originalStartLine: node.originalStartLine ?? null,
-    diffSide: node.diffSide === 'LEFT' || node.diffSide === 'RIGHT' ? node.diffSide : null,
-    diffHunk: null,
-    comments: [],
-  });
+  return jsonByteLength(mapReviewThread({ ...node, path: null, diffHunk: null, comments: [] }));
 }
 
 // A non-null JSON string field is `"..."` while null is 4 bytes, so its
@@ -2773,22 +2753,24 @@ export const githubPrReviewRouter = createTRPCRouter({
               threadCommentsTruncated = threadCommentsTruncated || commentsBudget.truncated;
             }
 
-            const threads = finalRetainedThreads.threads.map((entry, index) => ({
-              id: entry.node.id,
-              isResolved: entry.node.isResolved,
-              isOutdated: entry.node.isOutdated,
-              subjectType: entry.node.subjectType,
-              path: entry.path,
-              line: entry.node.line,
-              startLine: entry.node.startLine,
-              originalLine: entry.node.originalLine,
-              originalStartLine: entry.node.originalStartLine,
-              diffSide: entry.node.diffSide,
-              diffHunk: entry.diffHunk,
-              comments: finalCommentsByThread[index] ?? [],
-            }));
+            const threads: GraphQlReviewThreadInput[] = finalRetainedThreads.threads.map(
+              (entry, index) => ({
+                id: entry.node.id,
+                isResolved: entry.node.isResolved,
+                isOutdated: entry.node.isOutdated,
+                subjectType: entry.node.subjectType,
+                path: entry.path,
+                line: entry.node.line,
+                startLine: entry.node.startLine,
+                originalLine: entry.node.originalLine,
+                originalStartLine: entry.node.originalStartLine,
+                diffSide: entry.node.diffSide,
+                diffHunk: entry.diffHunk,
+                comments: finalCommentsByThread[index] ?? [],
+              })
+            );
             return buildReviewThreadsResult({
-              threads: threads as never,
+              threads,
               conversation: conversationComments,
               page: 1,
               hasNextPage: connection.pageInfo.hasNextPage,

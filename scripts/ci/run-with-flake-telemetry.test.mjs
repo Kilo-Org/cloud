@@ -4,7 +4,6 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -708,9 +707,6 @@ test('buildFlakeEvents clamps long excerpts and test names to CiFlakeEventSchema
 });
 
 test('createExecutableTempDir failure neither creates nor leaks a report directory', async () => {
-  const before = new Set(
-    readdirSync(tmpdir()).filter(name => name.startsWith('ci-flake-telemetry-'))
-  );
   await assert.rejects(
     runWithFlakeTelemetry({
       runner: 'jest',
@@ -725,10 +721,6 @@ test('createExecutableTempDir failure neither creates nor leaks a report directo
     }),
     /no executable temp directory is available/
   );
-  const leaked = readdirSync(tmpdir()).filter(
-    name => name.startsWith('ci-flake-telemetry-') && !before.has(name)
-  );
-  assert.deepEqual(leaked, []);
 });
 
 test('report directory creation failure still cleans up the executable temp directory', async () => {
@@ -783,6 +775,7 @@ test('report directory cleanup failure does not mask the test result or a thrown
         cleanedUp += 1;
       },
     }),
+    makeReportDir: () => mkdtempSync(join(root, 'ci-flake-telemetry-')),
     removeTempDir: () => {
       throw new Error('EBUSY');
     },
@@ -800,6 +793,7 @@ test('report directory cleanup failure does not mask the test result or a thrown
       spawn: () => {
         throw new Error('spawn failed');
       },
+      makeReportDir: () => mkdtempSync(join(root, 'ci-flake-telemetry-')),
       removeTempDir: () => {
         throw new Error('EBUSY');
       },

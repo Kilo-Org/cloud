@@ -307,6 +307,30 @@ describe('SessionNotifications', () => {
     expect(MODULE).toContain('SessionNotifications.restore(context, sessionId)');
   });
 
+  it('clears Approve only for the matching ask and reposts the stored card', () => {
+    const clear = body(NOTIFICATIONS, 'fun clearApproval(');
+    expect(clear).toContain('json.has(FINISHED_UNTIL)');
+    expect(clear).toContain('if (card.approvalKey != approvalKey)');
+    expect(clear).toContain('card.approvalKey = null');
+    expect(clear).toContain('card.approveLabel = null');
+    expect(clear).toContain('post(context, card, 0, force = true)');
+    expect(MODULE).toContain('AsyncFunction("clearSessionApproval")');
+    expect(MODULE).toContain('SessionNotifications.clearApproval(context, sessionId, approvalKey)');
+    expect(BRIDGE).toContain('clearSessionApproval(sessionId: string, approvalKey: string)');
+  });
+
+  it('retires the answered ask even when the stored entry cannot be read', () => {
+    const clear = body(NOTIFICATIONS, 'fun clearApproval(');
+    const guard = clear.indexOf('catch (error: JSONException)');
+    expect(guard, 'an unreadable entry must be caught').toBeGreaterThan(-1);
+    const recovery = clear.slice(guard);
+    expect(recovery).toContain(
+      'card = SessionNotificationCard().apply { this.approvalKey = approvalKey }'
+    );
+    expect(recovery).toContain('cancelWithEditor(');
+    expect(recovery).not.toContain('card = null');
+  });
+
   it('retires an earlier card before this post builds its own records', () => {
     // The retirement acts only on records the earlier build left, so it runs
     // before the post that builds this session's own records.

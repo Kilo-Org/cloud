@@ -2,7 +2,10 @@ import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { __resetVoiceInputLanguageTagCacheForTests } from './voice-input-language';
+import {
+  __resetVoiceInputLanguageTagCacheForTests,
+  invalidateVoiceRecognitionLocalesCache,
+} from './voice-input-language';
 import { useVoiceRecognitionLanguages } from './use-voice-recognition-languages';
 
 // The hook delegates to `getVoiceRecognitionLocales`, which calls
@@ -242,5 +245,28 @@ describe('useVoiceRecognitionLanguages', () => {
 
     secondRenderer.unmount();
     firstRenderer.unmount();
+  });
+
+  it('re-probes and updates mounted consumers when the cache is invalidated externally', async () => {
+    getSupportedLocalesMock.mockResolvedValue({ locales: ['de-DE'], installedLocales: [] });
+
+    const renderer = await mountHook();
+    await settle();
+    expect(hookApi().languages).toEqual(['de-DE']);
+
+    getSupportedLocalesMock.mockResolvedValue({ locales: ['fr-FR'], installedLocales: [] });
+    await act(async () => {
+      invalidateVoiceRecognitionLocalesCache();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(getSupportedLocalesMock).toHaveBeenCalledTimes(2);
+    expect(hookApi().languages).toEqual(['fr-FR']);
+    expect(hookApi().isLoading).toBe(false);
+    expect(hookApi().isError).toBe(false);
+
+    renderer.unmount();
   });
 });

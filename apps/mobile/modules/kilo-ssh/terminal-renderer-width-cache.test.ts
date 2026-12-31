@@ -1031,6 +1031,23 @@ describe('Android TerminalRenderer glyph width cache', () => {
 });
 
 describe('Android TerminalRenderer row metadata rendering', () => {
+  it('paints the palette default background on normal frames and foreground on reverse video', () => {
+    const row = createRenderRow(
+      Array.from('ab', ch => ch.charCodeAt(0)),
+      [1, 1],
+      {
+        columns: 2,
+      }
+    );
+    const normal = createRenderHarness({ rows: [row], columns: 2 });
+    normal.render();
+    expect(normal.canvas.calls[0]).toBe(`drawColor:${0xff000000 + 257}:SRC`);
+
+    const reversed = createRenderHarness({ rows: [row], columns: 2, reverseVideo: true });
+    reversed.render();
+    expect(reversed.canvas.calls[0]).toBe(`drawColor:${0xff000000 + 256}:SRC`);
+  });
+
   it('renders width-1 rows from row text without WcWidth, surrogate, or metadata work', () => {
     const row = createRenderRow(
       Array.from('abcd', ch => ch.charCodeAt(0)),
@@ -1200,5 +1217,187 @@ describe('Android terminal font prop updates', () => {
     expect(harness.terminal.calls).toEqual(['setTextSize:28', 'setTextSize:72', 'setTextSize:70']);
     expect(harness.events).toHaveLength(3);
     expect(harness.state.fontSizePx).toBe(70);
+  });
+});
+
+describe('Android terminal palette theme resets', () => {
+  it('resets OSC colors to the applied theme palette instead of the fallback scheme', () => {
+    const colorsSource = stripJavaComments(
+      readFileSync(
+        new URL('android/src/main/java/com/termux/terminal/TerminalColors.java', import.meta.url),
+        'utf8'
+      )
+    );
+    const themeSource = stripJavaComments(
+      readFileSync(
+        new URL(
+          'android/src/main/java/ai/kilo/reactnativessh/terminal/TerminalTheme.kt',
+          import.meta.url
+        ),
+        'utf8'
+      )
+    );
+    const extractBody = (source: string, marker: string): string => {
+      const start = source.indexOf(marker);
+      if (start === -1) throw new Error(`Missing declaration: ${marker}`);
+      const open = source.indexOf('{', start);
+      return source.slice(open + 1, findClosingBrace(source, open));
+    };
+
+    const resetIndexBody = extractBody(colorsSource, 'public void reset(int index)');
+    const resetBody = extractBody(colorsSource, 'public void reset()');
+    const constructorBody = extractBody(colorsSource, 'public TerminalColors()');
+    const colorsFactory = new Function(
+      'COLOR_SCHEME',
+      'TextStyle',
+      'System',
+      `
+        'use strict';
+        const mCurrentColors = new Array(TextStyle.NUM_INDEXED_COLORS).fill(0);
+        const mDefaultColors = new Array(TextStyle.NUM_INDEXED_COLORS).fill(0);
+        function reset() { ${resetBody} }
+        function resetIndex(index) { ${resetIndexBody} }
+        ${constructorBody}
+        return { current: mCurrentColors, defaults: mDefaultColors, reset, resetIndex };
+      `
+    ) as (
+      scheme: unknown,
+      style: unknown,
+      system: unknown
+    ) => {
+      current: number[];
+      defaults: number[];
+      reset(): void;
+      resetIndex(index: number): void;
+    };
+
+    const applyTreeBody = extractBody(themeSource, 'fun applyTo(emulator: TerminalEmulator)')
+      .replaceAll(/\bval\s+/g, 'let ')
+      .replaceAll('applyTo(', 'applyColors(');
+    const applyColorsBody = extractBody(
+      themeSource,
+      'private fun applyTo(colors: IntArray)'
+    ).replace(
+      /ansi\.take\(16\)\.forEachIndexed\s*\{\s*index,\s*color\s*->\s*colors\[index\]\s*=\s*color\s*\}/,
+      'ansi.slice(0, 16).forEach((color, index) => { colors[index] = color; });'
+    );
+    const applyTheme = new Function(
+      'emulator',
+      'foreground',
+      'background',
+      'cursor',
+      'ansi',
+      'TextStyle',
+      `
+        'use strict';
+        function applyColors(colors) { ${applyColorsBody} }
+        function applyTo(emulator) { ${applyTreeBody} }
+        applyTo(emulator);
+      `
+    ) as (
+      emulator: unknown,
+      foreground: number,
+      background: number,
+      cursor: number,
+      ansi: number[],
+      style: unknown
+    ) => void;
+
+    const staticDefaults = Array.from({ length: 259 }, (_value, index) => 0xff000000 + index);
+    const colors = colorsFactory(
+      { mDefaultColors: staticDefaults },
+      { NUM_INDEXED_COLORS: 259 },
+      {
+        arraycopy(
+          source: number[],
+          sourceOffset: number,
+          target: number[],
+          targetOffset: number,
+          length: number
+        ) {
+          for (let index = 0; index < length; index++) {
+            const value = source[sourceOffset + index];
+            if (value !== undefined) target[targetOffset + index] = value;
+          }
+        },
+      }
+    );
+
+    const style = {
+      COLOR_INDEX_FOREGROUND: 256,
+      COLOR_INDEX_BACKGROUND: 257,
+      COLOR_INDEX_CURSOR: 258,
+    };
+    const themeAnsi = Array.from({ length: 16 }, (_value, index) => 0xff200000 + index);
+    const emulator = {
+      mColors: { mCurrentColors: colors.current, mDefaultColors: colors.defaults },
+    };
+    applyTheme(emulator, 0xff111111, 0xff222222, 0xff333333, themeAnsi, style);
+
+    colors.current[257] = 0xffabcdef;
+    colors.resetIndex(257);
+    expect(colors.current[257]).toBe(0xff222222);
+
+    colors.current[257] = 0xffabcdef;
+    colors.current[0] = 0xffabcdef;
+    colors.reset();
+    expect(colors.current[257]).toBe(0xff222222);
+    expect(colors.current[0]).toBe(themeAnsi[0]);
+  });
+
+  it('applies the selection color and emulator palette through applyTheme from init', () => {
+    const applyThemeSource = extractKotlinFunction(terminalViewSource, 'applyTheme');
+    const header = /^fun\s+applyTheme\s*\(\s*theme\s*:\s*TerminalTheme\s*\)/.exec(applyThemeSource);
+    if (!header) throw new Error('Unexpected applyTheme signature');
+    const body = applyThemeSource
+      .slice(applyThemeSource.indexOf('{'))
+      .replaceAll(/\bthis\.theme\s*=\s*theme\b/g, 'state.theme = theme')
+      .replace(
+        /session\.emulator\?\.let\s*\{\s*theme\.applyTo\(it\)\s*\}/,
+        'if (session.emulator != null) theme.applyTo(session.emulator)'
+      );
+    const run = new Function(
+      'state',
+      'terminal',
+      'session',
+      'theme',
+      `'use strict'; function applyTheme(theme) ${body}; applyTheme(theme);`
+    ) as (
+      stateArg: { theme: unknown },
+      terminalArg: { setSelectionColor(color: number): void; invalidate(): void },
+      sessionArg: { emulator: unknown },
+      themeArg: { selection: number; applyTo(emulator: unknown): void }
+    ) => void;
+    const state = { theme: null as unknown };
+    const calls: string[] = [];
+    const terminal = {
+      setSelectionColor(color: number) {
+        calls.push(`selection:${color}`);
+      },
+      invalidate() {
+        calls.push('invalidate');
+      },
+    };
+    const emulator = {};
+    const applied: unknown[] = [];
+    const selectionColor = 0x12345678;
+    const theme = {
+      selection: selectionColor,
+      applyTo(target: unknown) {
+        applied.push(target);
+      },
+    };
+
+    run(state, terminal, { emulator }, theme);
+
+    expect(state.theme).toBe(theme);
+    expect(calls).toEqual([`selection:${selectionColor}`, 'invalidate']);
+    expect(applied).toEqual([emulator]);
+
+    const initBlock = /init\s*\{([\s\S]*?)\n {2}\}/.exec(terminalViewSource)?.[1] ?? '';
+    const attachIndex = initBlock.indexOf('terminal.attachSession(session)');
+    const applyIndex = initBlock.indexOf('applyTheme(theme)');
+    expect(attachIndex).toBeGreaterThan(-1);
+    expect(applyIndex).toBeGreaterThan(attachIndex);
   });
 });

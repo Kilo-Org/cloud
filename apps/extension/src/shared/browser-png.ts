@@ -28,17 +28,20 @@ const BYTE_MASK = 255;
 const CRC_POLYNOMIAL = 3_988_292_384;
 const CRC_ALL_ONES = 4_294_967_295;
 
+const IDAT_TYPE_BYTES = new Uint8Array([73, 68, 65, 84]);
+/** Whole 3-byte groups so every native btoa chunk but the last encodes without partial trailing groups. */
+const BASE64_CHUNK_BYTES = 3 * 16_384;
+/** Whole 4-character groups of the compact base64, matching BASE64_CHUNK_BYTES decoded bytes. */
+const BASE64_CHUNK_CHARS = 65_536;
+/** Piece size for converting bytes to a binary string without large argument spreads. */
+const BINARY_STRING_PIECE_CHARS = 2048;
+/** Bytes processed synchronously before yielding a macrotask to the worker event loop. */
+const YIELD_BYTE_BUDGET = 512 * 1024;
+/** Bytes of each compressed IDAT chunk folded into the checksum before yielding. */
+const CRC_SLICE_BYTES = 32 * 1024;
+
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const BASE64_PAD = 61;
-const BASE64_ENCODE_TABLE = (() => {
-  const table = new Uint8Array(BASE64_ALPHABET.length);
-
-  for (let index = 0; index < BASE64_ALPHABET.length; index += 1) {
-    table[index] = BASE64_ALPHABET.codePointAt(index) ?? 0;
-  }
-
-  return table;
-})();
 const BASE64_DECODE_TABLE = (() => {
   const table = new Int16Array(128).fill(-1);
 
@@ -48,7 +51,6 @@ const BASE64_DECODE_TABLE = (() => {
 
   return table;
 })();
-const TEXT_DECODER = new TextDecoder();
 
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -66,14 +68,44 @@ const CRC_TABLE = (() => {
   return table;
 })();
 
-const crc32 = (bytes: Uint8Array): number => {
-  let crc = CRC_ALL_ONES;
+const updateCrc32 = (
+  initial: number,
+  bytes: Uint8Array,
+  range?: { readonly end: number; readonly start: number }
+): number => {
+  let crc = initial;
+  const start = range?.start ?? 0;
+  const end = range?.end ?? bytes.length;
 
-  for (const byte of bytes) {
-    crc = (CRC_TABLE[(crc ^ byte) & BYTE_MASK] ?? 0) ^ (crc >>> 8);
+  for (let index = start; index < end; index += 1) {
+    crc = (CRC_TABLE[(crc ^ (bytes[index] ?? 0)) & BYTE_MASK] ?? 0) ^ (crc >>> 8);
   }
 
-  return (crc ^ CRC_ALL_ONES) >>> 0;
+  return crc;
+};
+
+const yieldToMacrotask = async (): Promise<void> => {
+  const { promise, resolve } = Promise.withResolvers<void>();
+
+  setTimeout(resolve, 0);
+  await promise;
+};
+
+/** Tracks bytes handled synchronously and reports when the budget asks for a macrotask yield. */
+const createByteBudget = () => {
+  let pending = 0;
+
+  return (bytes: number): boolean => {
+    pending += bytes;
+
+    if (pending < YIELD_BYTE_BUDGET) {
+      return false;
+    }
+
+    pending = 0;
+
+    return true;
+  };
 };
 
 /** Inflates and re-deflates IDAT payload views in one pass, without materializing scanlines. */
@@ -226,14 +258,28 @@ export const recompressPng = async (
 
     recompressed.set(image.before, 0);
     view.setUint32(beforeLength, dataLength);
-    recompressed.set([73, 68, 65, 84], beforeLength + 4);
+    recompressed.set(IDAT_TYPE_BYTES, beforeLength + 4);
+
+    let crc = updateCrc32(CRC_ALL_ONES, IDAT_TYPE_BYTES);
+    const consume = createByteBudget();
 
     for (const part of parts) {
       recompressed.set(part, offset);
       offset += part.length;
+
+      for (let start = 0; start < part.length; start += CRC_SLICE_BYTES) {
+        const end = Math.min(start + CRC_SLICE_BYTES, part.length);
+
+        crc = updateCrc32(crc, part, { end, start });
+
+        if (consume(end - start)) {
+          // eslint-disable-next-line no-await-in-loop -- Yield on a bounded byte budget so the worker stays responsive.
+          await yieldToMacrotask();
+        }
+      }
     }
 
-    view.setUint32(dataEnd, crc32(recompressed.subarray(beforeLength + 4, dataEnd)));
+    view.setUint32(dataEnd, (crc ^ CRC_ALL_ONES) >>> 0);
     recompressed.set(image.after, dataEnd + 4);
 
     return recompressed;
@@ -243,49 +289,78 @@ export const recompressPng = async (
   }
 };
 
-const encodeBase64 = (bytes: Uint8Array): string => {
-  const encoded = new Uint8Array(Math.ceil(bytes.length / 3) * 4);
-  let output = 0;
-  let index = 0;
+const encodeBase64 = async (bytes: Uint8Array): Promise<string> => {
+  const encoded: string[] = [];
+  const consume = createByteBudget();
 
-  for (; index + 2 < bytes.length; index += 3) {
-    const triple =
-      ((bytes[index] ?? 0) << 16) | ((bytes[index + 1] ?? 0) << 8) | (bytes[index + 2] ?? 0);
+  for (let start = 0; start < bytes.length; start += BASE64_CHUNK_BYTES) {
+    const end = Math.min(start + BASE64_CHUNK_BYTES, bytes.length);
+    const binaryParts: string[] = [];
 
-    encoded[output] = BASE64_ENCODE_TABLE[(triple >>> 18) & 63] ?? 0;
-    encoded[output + 1] = BASE64_ENCODE_TABLE[(triple >>> 12) & 63] ?? 0;
-    encoded[output + 2] = BASE64_ENCODE_TABLE[(triple >>> 6) & 63] ?? 0;
-    encoded[output + 3] = BASE64_ENCODE_TABLE[triple & 63] ?? 0;
-    output += 4;
+    for (let offset = start; offset < end; offset += BINARY_STRING_PIECE_CHARS) {
+      const pieceEnd = Math.min(offset + BINARY_STRING_PIECE_CHARS, end);
+
+      binaryParts.push(String.fromCodePoint(...bytes.subarray(offset, pieceEnd)));
+    }
+
+    encoded.push(btoa(binaryParts.join('')));
+
+    if (consume(end - start)) {
+      // eslint-disable-next-line no-await-in-loop -- Yield on a bounded byte budget so the worker stays responsive.
+      await yieldToMacrotask();
+    }
   }
 
-  const remaining = bytes.length - index;
-
-  if (remaining === 1) {
-    const triple = (bytes[index] ?? 0) << 16;
-
-    encoded[output] = BASE64_ENCODE_TABLE[(triple >>> 18) & 63] ?? 0;
-    encoded[output + 1] = BASE64_ENCODE_TABLE[(triple >>> 12) & 63] ?? 0;
-    encoded[output + 2] = BASE64_PAD;
-    encoded[output + 3] = BASE64_PAD;
-  } else if (remaining === 2) {
-    const triple = ((bytes[index] ?? 0) << 16) | ((bytes[index + 1] ?? 0) << 8);
-
-    encoded[output] = BASE64_ENCODE_TABLE[(triple >>> 18) & 63] ?? 0;
-    encoded[output + 1] = BASE64_ENCODE_TABLE[(triple >>> 12) & 63] ?? 0;
-    encoded[output + 2] = BASE64_ENCODE_TABLE[(triple >>> 6) & 63] ?? 0;
-    encoded[output + 3] = BASE64_PAD;
-  }
-
-  return TEXT_DECODER.decode(encoded);
+  return encoded.join('');
 };
 
-const decodeBase64 = (base64: string): Uint8Array<ArrayBuffer> => {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
+const decodeBase64 = async (base64: string): Promise<Uint8Array<ArrayBuffer>> => {
+  const compact = base64.replace(/[\t\n\f\r ]+/g, '');
+  const remainder = compact.length % 4;
 
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.codePointAt(index) ?? 0;
+  if (remainder === 1) {
+    throw new RangeError('invalid base64 length');
+  }
+
+  let padding = 0;
+
+  if (compact.endsWith('==')) {
+    padding = 2;
+  } else if (compact.endsWith('=')) {
+    padding = 1;
+  }
+  const bytes = new Uint8Array(Math.floor((compact.length * 3) / 4) - padding);
+  const consume = createByteBudget();
+  let output = 0;
+
+  for (let start = 0; start < compact.length; start += BASE64_CHUNK_CHARS) {
+    const end = Math.min(start + BASE64_CHUNK_CHARS, compact.length);
+    const chunk = compact.slice(start, end);
+    const binary = atob(
+      end === compact.length && remainder !== 0 ? chunk + '='.repeat(4 - remainder) : chunk
+    );
+
+    if (output + binary.length > bytes.length) {
+      throw new RangeError('invalid base64 length');
+    }
+
+    const view = bytes.subarray(output, output + binary.length);
+
+    for (let index = 0; index < binary.length; index += 1) {
+      // eslint-disable-next-line unicorn/prefer-code-point -- atob returns a Latin-1 binary string of single-byte code units.
+      view[index] = binary.charCodeAt(index);
+    }
+
+    output += binary.length;
+
+    if (consume(binary.length)) {
+      // eslint-disable-next-line no-await-in-loop -- Yield on a bounded byte budget so the worker stays responsive.
+      await yieldToMacrotask();
+    }
+  }
+
+  if (output !== bytes.length) {
+    throw new RangeError('invalid base64 length');
   }
 
   return bytes;
@@ -442,10 +517,10 @@ export const recompressPngBase64 = async (base64: string): Promise<string> => {
   }
 
   try {
-    const png = decodeBase64(base64);
+    const png = await decodeBase64(base64);
     const recompressed = await recompressPng(png);
 
-    return recompressed === png ? base64 : encodeBase64(recompressed);
+    return recompressed === png ? base64 : await encodeBase64(recompressed);
   } catch {
     // Not base64: there is nothing to re-encode.
     return base64;

@@ -1,4 +1,5 @@
-/* eslint-disable max-lines -- zero-copy stream recording helpers share PNG fixtures with the suite. */
+/* eslint-disable max-lines, import/no-nodejs-modules -- zero-copy stream recording helpers share PNG fixtures with the suite. */
+import { crc32 } from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
 import { recompressPng, recompressPngBase64 } from './browser-png';
 import {
@@ -132,6 +133,16 @@ const withBase64Whitespace = (base64: string): string => {
   return parts.join('\n \t');
 };
 
+const expectBoundedBase64Chunks = (lengths: readonly number[], groupSize: number): void => {
+  expect(lengths.length).toBeGreaterThan(1);
+  expect(Math.max(...lengths)).toBeLessThanOrEqual(65_536);
+  expect(
+    lengths.every(
+      (length, index) => length > 0 && (index === lengths.length - 1 || length % groupSize === 0)
+    )
+  ).toBe(true);
+};
+
 const idatRangesOf = (png: Uint8Array): { readonly length: number; readonly offset: number }[] => {
   const bytes = Buffer.from(png);
   const ranges: { readonly length: number; readonly offset: number }[] = [];
@@ -228,6 +239,27 @@ describe('png re-deflate', () => {
     expect(pngChunksOf(fast).types).toStrictEqual(['IHDR', 'gAMA', 'IDAT', 'IDAT', 'IDAT', 'IEND']);
     expect(pngChunksOf(recompressed).types).toStrictEqual(['IHDR', 'gAMA', 'IDAT', 'IEND']);
     expectSameImage(recompressed, fast);
+  });
+
+  it('writes matching CRC-32 trailers for every recompressed chunk', async () => {
+    const gamma = pngChunk('gAMA', new Uint8Array([0, 0, 177, 143]));
+    const fast = writeRgbPng({ extraChunks: [gamma], idatChunks: 3, level: 0 });
+    const recompressed = await recompressPng(fast);
+    const bytes = Buffer.from(recompressed);
+    let offset = 8;
+    let chunks = 0;
+
+    while (offset < bytes.length) {
+      const length = bytes.readUInt32BE(offset);
+      const end = offset + 8 + length;
+
+      expect(bytes.readUInt32BE(end)).toBe(crc32(bytes.subarray(offset + 4, end)) >>> 0);
+      offset = end + 4;
+      chunks += 1;
+    }
+
+    expect(offset).toBe(bytes.length);
+    expect(chunks).toBeGreaterThan(0);
   });
 
   it('leaves a PNG already compressed for size as it is', async () => {
@@ -420,6 +452,98 @@ describe('base64 png re-deflate', () => {
     expect(results).toStrictEqual(inputs);
     expect(atobSpy).not.toHaveBeenCalled();
     vi.restoreAllMocks();
+  });
+
+  it('encodes and decodes in bounded whole-group base64 chunks', async () => {
+    const extraLengths = [80_000, 79_998, 79_999];
+    const fixtures = await Promise.all(
+      extraLengths.map(async extraLength => {
+        const fast = writeRgbPng({
+          extraChunks: [pngChunk('tEXt', Buffer.alloc(extraLength, 0x61))],
+          level: 0,
+          size: { height: 32, width: 32 },
+        });
+
+        return {
+          base64: Buffer.from(fast).toString('base64'),
+          expected: Buffer.from(await recompressPng(fast)).toString('base64'),
+        };
+      })
+    );
+
+    let decodeLengths: number[] = [];
+    let encodeLengths: number[] = [];
+    const runs: { readonly decode: number[]; readonly encode: number[] }[] = [];
+    const unpaddedRemainders = new Set<number>();
+    const nativeAtob = globalThis.atob;
+    const nativeBtoa = globalThis.btoa;
+
+    vi.stubGlobal('atob', (input: string) => {
+      decodeLengths.push(input.length);
+
+      return nativeAtob(input);
+    });
+    vi.stubGlobal('btoa', (input: string) => {
+      encodeLengths.push(input.length);
+
+      return nativeBtoa(input);
+    });
+
+    const convert = async (input: string): Promise<string> => {
+      decodeLengths = [];
+      encodeLengths = [];
+
+      const result = await recompressPngBase64(input);
+
+      runs.push({ decode: [...decodeLengths], encode: [...encodeLengths] });
+
+      return result;
+    };
+
+    try {
+      for (const fixture of fixtures) {
+        const unpadded = fixture.base64.replace(/=+$/, '');
+
+        unpaddedRemainders.add(unpadded.length % 4);
+        // eslint-disable-next-line no-await-in-loop -- Conversion runs are recorded in order by the atob and btoa stubs.
+        await expect(convert(fixture.base64)).resolves.toBe(fixture.expected);
+        // eslint-disable-next-line no-await-in-loop -- Conversion runs are recorded in order by the atob and btoa stubs.
+        await expect(convert(unpadded)).resolves.toBe(fixture.expected);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect([...unpaddedRemainders].toSorted((left, right) => left - right)).toStrictEqual([
+      0, 2, 3,
+    ]);
+    expect(runs).toHaveLength(fixtures.length * 2);
+
+    for (const run of runs) {
+      expectBoundedBase64Chunks(run.decode, 4);
+      expectBoundedBase64Chunks(run.encode, 3);
+    }
+  });
+
+  it('yields to a macrotask while converting large payloads', async () => {
+    const extra = Buffer.alloc(700_000, 0x62);
+    const fast = writeRgbPng({
+      extraChunks: [pngChunk('tEXt', extra)],
+      level: 0,
+      size: { height: 32, width: 32 },
+    });
+    const base64 = Buffer.from(fast).toString('base64');
+    const timeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    let delays: readonly unknown[] = [];
+
+    try {
+      await recompressPngBase64(base64);
+      delays = timeoutSpy.mock.calls.map(call => call[1]);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+
+    expect(delays.some(delay => delay === 0)).toBe(true);
   });
 
   it('re-deflates speed-compressed PNGs with empty and one-byte leading IDAT chunks', async () => {

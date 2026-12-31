@@ -1928,6 +1928,52 @@ describe('browser-tool-page-actions', () => {
       });
     });
 
+    it('builds the requested tool without reading other discovered descriptors', async () => {
+      const otherReads: string[] = [];
+      const otherDescriptor: WebMcpToolDescriptor = {
+        get description() {
+          otherReads.push('description');
+          return 'Other tool';
+        },
+        get inputSchema() {
+          otherReads.push('inputSchema');
+          return { properties: {}, type: 'object' };
+        },
+        get name() {
+          return 'other_thing';
+        },
+        get origin() {
+          otherReads.push('origin');
+          return 'https://example.com';
+        },
+        get title() {
+          otherReads.push('title');
+          return 'Other thing';
+        },
+      };
+      const discover = vi.fn(async () => ({
+        documentId: 'document-1',
+        tools: [...discovery.tools, otherDescriptor],
+      }));
+      const execute = vi.fn(async () => ({ ok: true, value: 'page says hi' }) as EvalTabResult);
+
+      const result = await runPageBrowserTool(
+        'kilo_browser_webmcp_call',
+        { name: 'do_thing' },
+        undefined,
+        {
+          tabId: 1,
+          tabsApi: tabsWithOnePage().tabsApi,
+          webMcpDiscover: discover,
+          webMcpExecute: execute,
+        }
+      );
+
+      expect(result.ok).toBe(true);
+      expect(otherReads).toStrictEqual([]);
+      expect(execute).toHaveBeenCalledTimes(1);
+    });
+
     it('errors when the named tool is not registered', async () => {
       const discover = vi.fn(async () => discovery);
       const execute = vi.fn(async () => ({ ok: true, value: 'never' }) as EvalTabResult);

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- Covers WebMCP descriptor filtering, bounded inputs, and definition signatures in one suite. */
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_GATEWAY_TOOL_NAMES } from './agent-conversation';
 import type { WebMcpToolDescriptor } from './tab-debugger';
@@ -272,6 +273,88 @@ describe('webMCP tools', () => {
       expect(result.routes.size).toBe(0);
     }
   });
+
+  it('reads each descriptor field and traverses its schema only once', () => {
+    const reads = { description: 0, inputSchema: 0, name: 0, origin: 0, title: 0 };
+    let schemaKeyReads = 0;
+    const schema = new Proxy(objectSchema, {
+      ownKeys: target => {
+        schemaKeyReads += 1;
+        return Reflect.ownKeys(target);
+      },
+    });
+    const descriptor: WebMcpToolDescriptor = {
+      get description() {
+        reads.description += 1;
+        return 'Search the page for a term.';
+      },
+      get inputSchema() {
+        reads.inputSchema += 1;
+        return schema;
+      },
+      get name() {
+        reads.name += 1;
+        return 'search_page';
+      },
+      get origin() {
+        reads.origin += 1;
+        return 'https://example.com';
+      },
+      get title() {
+        reads.title += 1;
+        return 'Search Page';
+      },
+    };
+
+    const result = build([descriptor]);
+
+    expect(result.routes.has('search_page')).toBe(true);
+    expect(reads).toStrictEqual({
+      description: 1,
+      inputSchema: 1,
+      name: 1,
+      origin: 1,
+      title: 1,
+    });
+    expect(schemaKeyReads).toBeLessThanOrEqual(2);
+  });
+
+  it('builds definitions only for the requested tool when a name is given', () => {
+    const untouchedReads: string[] = [];
+    const other: WebMcpToolDescriptor = {
+      get description() {
+        untouchedReads.push('description');
+        return 'Other tool.';
+      },
+      get inputSchema() {
+        untouchedReads.push('inputSchema');
+        return { type: 'object' };
+      },
+      get name() {
+        return 'other_tool';
+      },
+      get origin() {
+        untouchedReads.push('origin');
+        return 'https://example.com';
+      },
+      get title() {
+        untouchedReads.push('title');
+        return 'Other Tool';
+      },
+    };
+
+    const result = buildWebMcpToolDefinitions({
+      documentId: 'doc-1',
+      tabId: 1,
+      tabOrigin: 'https://example.com',
+      toolName: 'search_page',
+      tools: [other, createTool()],
+    });
+
+    expect([...result.routes.keys()]).toStrictEqual(['search_page']);
+    expect(result.tools.map(tool => tool.function.name)).toStrictEqual(['search_page']);
+    expect(untouchedReads).toStrictEqual([]);
+  });
 });
 
 describe('web mcp definition signature', () => {
@@ -288,5 +371,29 @@ describe('web mcp definition signature', () => {
     });
 
     expect(signature).toBe('["do_thing","","","",{"type":"object"}]');
+  });
+
+  it('signs structured and JSON-string schemas identically regardless of key order', () => {
+    const structured = buildWebMcpDefinitionSignature({
+      description: 'Does a thing',
+      inputSchema: {
+        properties: { alpha: { type: 'string' }, beta: { type: 'number' } },
+        required: ['alpha', 'beta'],
+        type: 'object',
+      },
+      name: 'do_thing',
+      origin: 'https://example.com',
+      title: 'Do thing',
+    });
+    const fromJson = buildWebMcpDefinitionSignature({
+      description: 'Does a thing',
+      inputSchema:
+        '{"type":"object","required":["alpha","beta"],"properties":{"beta":{"type":"number"},"alpha":{"type":"string"}}}',
+      name: 'do_thing',
+      origin: 'https://example.com',
+      title: 'Do thing',
+    });
+
+    expect(fromJson).toBe(structured);
   });
 });

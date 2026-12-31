@@ -37,19 +37,8 @@ export const normalizeInputSchema = (inputSchema: unknown): Record<string, unkno
   return asRecord.success ? asRecord.data : undefined;
 };
 
-/** Whether a page's schema is small and shallow enough to walk recursively; the check itself never recurses. */
-const isBoundedSchema = (inputSchema: unknown): boolean => {
-  if (normalizeString(inputSchema).length > MAX_WEB_MCP_SCHEMA_LENGTH) {
-    return false;
-  }
-
-  const schema = normalizeInputSchema(inputSchema);
-
-  // No call can run a tool whose schema cannot be read.
-  if (schema === undefined) {
-    return false;
-  }
-
+/** Whether a parsed schema is small and shallow enough to walk recursively. */
+const isBoundedSchema = (schema: Record<string, unknown>): boolean => {
   const stack: { readonly depth: number; readonly value: unknown }[] = [
     { depth: 0, value: schema },
   ];
@@ -87,13 +76,65 @@ const isBoundedSchema = (inputSchema: unknown): boolean => {
   return true;
 };
 
+/** Parses a page schema once and returns it only when it fits the definition bounds. */
+const parseBoundedInputSchema = (inputSchema: unknown): Record<string, unknown> | undefined => {
+  let schema: unknown = inputSchema;
+
+  const asString = stringSchema.safeParse(schema);
+  if (asString.success) {
+    if (asString.data.length > MAX_WEB_MCP_SCHEMA_LENGTH) {
+      return undefined;
+    }
+
+    try {
+      schema = JSON.parse(asString.data) as unknown;
+    } catch {
+      return undefined;
+    }
+  }
+
+  const asRecord = jsonRecordSchema.safeParse(schema);
+  return asRecord.success && isBoundedSchema(asRecord.data) ? asRecord.data : undefined;
+};
+
+export interface NormalizedWebMcpTool {
+  readonly description: string;
+  readonly inputSchema: Record<string, unknown> | undefined;
+  readonly name: string;
+  readonly origin: string;
+  readonly title: string;
+}
+
+/**
+ * Reads and normalizes every page-chosen descriptor field once. `inputSchema`
+ * is only returned when the whole definition fits what one turn can carry.
+ */
+export const normalizeWebMcpTool = (
+  tool: WebMcpToolDescriptor,
+  normalizedName?: string
+): NormalizedWebMcpTool => {
+  const name = normalizedName ?? normalizeString(tool.name);
+  const title = normalizeString(tool.title);
+  const description = normalizeString(tool.description);
+  const origin = normalizeString(tool.origin);
+  const fitsFields =
+    name.length <= MAX_WEB_MCP_NAME_LENGTH &&
+    title.length <= MAX_WEB_MCP_TITLE_LENGTH &&
+    description.length <= MAX_WEB_MCP_DESCRIPTION_LENGTH;
+
+  return {
+    description,
+    inputSchema: fitsFields ? parseBoundedInputSchema(tool.inputSchema) : undefined,
+    name,
+    origin,
+    title,
+  };
+};
+
 /**
  * Whether a page's tool definition fits what one turn can carry. An oversized
  * one is left out whole: a shortened definition would no longer match the
  * signature the page's own copy is checked against.
  */
 export const isBoundedWebMcpTool = (tool: WebMcpToolDescriptor): boolean =>
-  normalizeString(tool.name).length <= MAX_WEB_MCP_NAME_LENGTH &&
-  normalizeString(tool.title).length <= MAX_WEB_MCP_TITLE_LENGTH &&
-  normalizeString(tool.description).length <= MAX_WEB_MCP_DESCRIPTION_LENGTH &&
-  isBoundedSchema(tool.inputSchema);
+  normalizeWebMcpTool(tool).inputSchema !== undefined;

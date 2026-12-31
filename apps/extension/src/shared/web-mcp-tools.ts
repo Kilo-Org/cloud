@@ -18,6 +18,7 @@ import {
   MAX_WEB_MCP_NAME_LENGTH,
   normalizeInputSchema,
   normalizeString,
+  normalizeWebMcpTool,
 } from './web-mcp-tool-bounds';
 
 /**
@@ -119,8 +120,11 @@ const isWebMcpGatewayToolName = (name: string): name is WebMcpGatewayToolName =>
  * messaging reorders object keys, so both sides sort keys before comparing:
  * JSON key order is not part of a tool definition.
  */
+function canonicalize(value: Record<string, unknown>): Record<string, unknown>;
 // oxlint-disable-next-line anti-slop/no-unknown-returns -- recursive canonicalizer over arbitrary third-party tool data: it mirrors an unknown input, so no narrower named type can describe the output.
-const canonicalize = (value: unknown): unknown => {
+function canonicalize(value: unknown): unknown;
+// oxlint-disable-next-line anti-slop/no-unknown-returns -- recursive canonicalizer over arbitrary third-party tool data: it mirrors an unknown input, so no narrower named type can describe the output.
+function canonicalize(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map(entry => canonicalize(entry));
   }
@@ -135,7 +139,12 @@ const canonicalize = (value: unknown): unknown => {
       .toSorted(([left], [right]) => (left < right ? -1 : Number(left > right)))
       .map(([key, entry]) => [key, canonicalize(entry)])
   );
-};
+}
+
+const buildSignatureFromNormalized = (
+  name: string,
+  fields: readonly [title: string, description: string, origin: string, canonicalSchema: unknown]
+): string => JSON.stringify([name, ...fields]);
 
 export const buildWebMcpDefinitionSignature = ({
   description,
@@ -150,24 +159,23 @@ export const buildWebMcpDefinitionSignature = ({
   readonly origin: string;
   readonly title: string;
 }): string =>
-  JSON.stringify(
-    canonicalize([
-      normalizeString(name),
-      normalizeString(title),
-      normalizeString(description),
-      normalizeString(origin),
-      normalizeInputSchema(inputSchema),
-    ])
-  );
+  buildSignatureFromNormalized(normalizeString(name), [
+    normalizeString(title),
+    normalizeString(description),
+    normalizeString(origin),
+    canonicalize(normalizeInputSchema(inputSchema)),
+  ]);
 
 export const buildWebMcpToolDefinitions = ({
   tabId,
   documentId,
   tabOrigin,
+  toolName,
   tools,
 }: {
   readonly tabId: number;
   readonly documentId: string;
+  readonly toolName?: string | undefined;
   readonly tabOrigin: string | undefined;
   readonly tools: readonly WebMcpToolDescriptor[];
 }): WebMcpToolBuildResult => {
@@ -195,37 +203,43 @@ export const buildWebMcpToolDefinitions = ({
 
   for (const tool of tools) {
     const name = normalizeString(tool.name);
-    const normalizedSchema = isBoundedWebMcpTool(tool)
-      ? normalizeInputSchema(tool.inputSchema)
-      : undefined;
-    const origin = normalizeString(tool.origin);
 
-    const hasInvalidName = !isWebMcpGatewayToolName(name) || seenNames.has(name);
-    const hasUnverifiedOrigin = origin === '' || origin !== verifiedTabOrigin;
+    if (toolName === undefined || name === toolName) {
+      const normalized = normalizeWebMcpTool(tool, name);
+      const normalizedSchema = normalized.inputSchema;
 
-    if (hasInvalidName || normalizedSchema === undefined || hasUnverifiedOrigin) {
-      omittedNames.push(name);
-    } else {
-      seenNames.add(name);
+      const hasInvalidName = !isWebMcpGatewayToolName(name) || seenNames.has(name);
+      const hasUnverifiedOrigin =
+        normalized.origin === '' || normalized.origin !== verifiedTabOrigin;
 
-      const title = normalizeString(tool.title);
-      const description = normalizeString(tool.description);
-      const definitionSignature = buildWebMcpDefinitionSignature(tool);
+      if (hasInvalidName || normalizedSchema === undefined || hasUnverifiedOrigin) {
+        omittedNames.push(name);
+      } else {
+        seenNames.add(name);
 
-      routes.set(name, {
-        definitionSignature,
-        documentId,
-        origin: verifiedTabOrigin,
-        tabId,
-      });
-      gatewayTools.push({
-        function: {
-          description: buildDescription(title, description),
-          name,
-          parameters: normalizedSchema,
-        },
-        type: 'function',
-      });
+        const canonicalSchema = canonicalize(normalizedSchema);
+        const definitionSignature = buildSignatureFromNormalized(name, [
+          normalized.title,
+          normalized.description,
+          normalized.origin,
+          canonicalSchema,
+        ]);
+
+        routes.set(name, {
+          definitionSignature,
+          documentId,
+          origin: verifiedTabOrigin,
+          tabId,
+        });
+        gatewayTools.push({
+          function: {
+            description: buildDescription(normalized.title, normalized.description),
+            name,
+            parameters: canonicalSchema,
+          },
+          type: 'function',
+        });
+      }
     }
   }
 

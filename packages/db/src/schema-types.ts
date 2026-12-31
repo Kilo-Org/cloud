@@ -14,13 +14,6 @@ import {
   MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
   REVIEW_STYLES,
 } from '@kilocode/app-shared/code-review';
-
-export {
-  ExcludedBaseBranchNameSchema,
-  MAX_EXCLUDED_BASE_BRANCHES,
-  MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY,
-  MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
-};
 import {
   MAX_AGENT_DESCRIPTION_LENGTH,
   RESERVED_AGENT_SLUGS,
@@ -2907,6 +2900,13 @@ export const RepositoryModelOverrideSchema = z.object({
   thinking_effort: z.string().min(1).max(50).nullable().optional(),
 });
 export type RepositoryModelOverride = z.infer<typeof RepositoryModelOverrideSchema>;
+
+export {
+  ExcludedBaseBranchNameSchema,
+  MAX_EXCLUDED_BASE_BRANCHES,
+  MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY,
+  MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
+} from '@kilocode/app-shared/code-review';
 
 // Per-repository source-branch exclusion. `repository_id` matches the platform repository ID by
 // exact value and type, exactly like `RepositoryModelOverrideSchema.repository_id`; the display

@@ -365,7 +365,9 @@ class ActiveAgentsLiveUpdateModule : Module() {
     // message category, which is what a notification that expects an answer
     // uses. A needs-input card takes both; a progress card keeps the status
     // category and the silent behaviour it had.
-    val needsInput = channelId == NEEDS_INPUT_CHANNEL_ID
+    // Older JS bundles omit the explicit flag; keep channel-id inference as the
+    // fallback for them.
+    val needsInput = card.needsInput ?: (channelId == NEEDS_INPUT_CHANNEL_ID)
     // The system template, coloured with the app's primary (olive by day, yellow
     // by night). The retry line after a failed approve draws in the destructive
     // red; everything else is the template's own text colour.
@@ -717,6 +719,7 @@ class LiveUpdateCard : Record {
   @Field val title: String = ""
   @Field val text: String = ""
   @Field val textIsError: Boolean = false
+  @Field val needsInput: Boolean? = null
   @Field val subText: String? = null
   @Field val compactText: String? = null
   @Field val openLabel: String = ""

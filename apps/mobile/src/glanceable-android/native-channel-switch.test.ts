@@ -40,6 +40,11 @@ describe('ActiveAgentsLiveUpdate channel switch', () => {
     expect(postedChannelId).not.toContain('activeNotifications');
   });
 
+  it('prefers the explicit needs-input flag and falls back to the channel id', () => {
+    const post = segment('private fun post(', 'private fun dismiss()');
+    expect(post).toContain('card.needsInput ?: (channelId == NEEDS_INPUT_CHANNEL_ID)');
+  });
+
   it('mirrors the posted channel on every post', () => {
     const post = segment('private fun post(', 'private fun dismiss()');
     expect(post).toContain('putString(POSTED_CHANNEL, channelId)');

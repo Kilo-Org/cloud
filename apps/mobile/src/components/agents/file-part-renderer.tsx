@@ -7,7 +7,6 @@ import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { toast } from 'sonner-native';
 
 import { CenteredState } from '@/components/centered-state';
 import { SheetHeader } from '@/components/sheet-header';
@@ -17,6 +16,7 @@ import { ImageViewer } from '@/components/ui/image-viewer';
 import { AlertCircle, File as FileIcon, Share } from '@/components/ui/icons';
 import { Image } from '@/components/ui/image';
 import { Text } from '@/components/ui/text';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { ICON_TARGET_BOX_CLASS, STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
@@ -451,7 +451,7 @@ export function FilePartRenderer({ part, onLongPress }: Readonly<FilePartRendere
       if (viewerVisibleRef.current || previewRef.current) {
         setShareError(message);
       } else {
-        toast.error(message);
+        announcingToast.error(message);
       }
     } finally {
       if (isCurrentAuthEpoch(epoch)) {
@@ -499,11 +499,11 @@ export function FilePartRenderer({ part, onLongPress }: Readonly<FilePartRendere
       }
       if (outcome === 'unavailable') {
         setPreviewUnavailable(true);
-        toast.error(t('agentChat.filePart.previewUnavailable'));
+        announcingToast.error(t('agentChat.filePart.previewUnavailable'));
       } else if (outcome === 'file-unavailable') {
-        toast.error(t('common.fileUnavailable'));
+        announcingToast.error(t('common.fileUnavailable'));
       } else if (outcome === 'failed') {
-        toast.error(t('agentChat.filePart.couldNotLoadFileRetry'));
+        announcingToast.error(t('agentChat.filePart.couldNotLoadFileRetry'));
       }
     } catch (error) {
       if (!isCurrentAuthFence(epoch)) {
@@ -577,17 +577,17 @@ export function FilePartRenderer({ part, onLongPress }: Readonly<FilePartRendere
     }
     if (resolved.status === 'error') {
       resolved.retry?.();
-      toast.error(t('agentChat.filePart.couldNotLoadFileRetry'));
+      announcingToast.error(t('agentChat.filePart.couldNotLoadFileRetry'));
       return;
     }
-    toast.error(t('agentChat.filePart.previewUnavailable'));
+    announcingToast.error(t('agentChat.filePart.previewUnavailable'));
   }
 
   // A markdown tap during the presign sets `preview` before the URL lands.
   // If the presign then fails, surface the failure instead of a silent no-op.
   useEffect(() => {
     if (preview !== null && resolved.status === 'error') {
-      toast.error(t('agentChat.filePart.couldNotLoadFileRetry'));
+      announcingToast.error(t('agentChat.filePart.couldNotLoadFileRetry'));
       closePreview();
     }
   }, [preview, resolved.status, t]);

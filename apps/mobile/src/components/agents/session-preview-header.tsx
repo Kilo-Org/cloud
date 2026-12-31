@@ -12,19 +12,8 @@ import {
 } from '@/lib/session-attention';
 
 import { formatSessionTotalCost } from './session-list-helpers';
-import { isTerminalSessionStatus } from './session-preview-polling';
+import { isTerminalSessionStatus, type SessionPreviewLiveRow } from './session-preview-polling';
 import { type SessionPreviewTarget } from './session-preview-state';
-
-/**
- * The DB row the preview polls while its session is live. Only the three
- * fields the header shows are named, so the polling query's own result type
- * stays the source.
- */
-type SessionPreviewLiveRow = {
-  status: string | null;
-  status_updated_at: string | null;
-  total_cost_microdollars: number | null;
-};
 
 type SessionPreviewHeaderMetaProps = {
   target: SessionPreviewTarget;

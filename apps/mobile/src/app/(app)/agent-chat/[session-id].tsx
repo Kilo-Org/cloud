@@ -70,15 +70,14 @@ export default function SessionDetailScreen() {
     via?: string;
     /**
      * C3b: set to `'1'` by the new-agent screen's `kilo remote` happy
-     * path. A transient `NOT_FOUND` from `cliSessionsV2.getWithRuntimeState` (the
-     * ingest row has not been written yet) is retried up to 8 times at
-     * 1s each before falling through to the permanent not-found screen —
-     * whether or not this param is present. The param only marks the
-     * spawn flow itself; every other open — including an open that began on
-     * the identity restored from storage — gets the same window, because the
-     * retry callback below applies `shouldRetrySessionNotFound` to every
-     * open. Access denials stay immediate because `UNAUTHORIZED`/`FORBIDDEN`
-     * are never retried.
+     * path. Together with `cloned=1`, it marks a pending-ingest open: a
+     * transient `NOT_FOUND` from `cliSessionsV2.getWithRuntimeState` (the
+     * ingest row has not been written yet) is retried up to 8 times at 1s
+     * each before falling through to the permanent not-found screen. Every
+     * other open treats `NOT_FOUND` as terminal on the first response, so
+     * stale or deleted sessions do not repeat the metadata read. Access
+     * denials stay immediate because `UNAUTHORIZED`/`FORBIDDEN` are never
+     * retried.
      */
     spawned?: string;
     /** `'1'` when the spawn cloned a session onto a remote CLI; its first page waits for the sync. */
@@ -109,6 +108,10 @@ export default function SessionDetailScreen() {
   const shareId = parseParam(rawShareId) ?? undefined;
   const autoSendParam = Array.isArray(autoSendRaw) ? autoSendRaw[0] : autoSendRaw;
   const spawnedMode = Array.isArray(modeParam) ? modeParam[0] : modeParam;
+  // A pending-ingest open is one the spawn/clone flow created while its
+  // ingest row may still be pending. It shares the retry window and the
+  // composer placeholder decision below.
+  const pendingIngest = spawned === '1' || cloned === '1';
   const resumeAt = parseResumeAnchor(resumeAtRaw);
   // Whether the relaunch repair opened this destination. It is keyed on the
   // destination this screen renders, never on the focused route's pathname: a
@@ -174,10 +177,10 @@ export default function SessionDetailScreen() {
     metadataQueryInput,
     {
       retry: (failureCount, error) => {
-        // One predicate answers for every open: a `NOT_FOUND` repeats
-        // within the shared 8×1s budget, whichever screen or link started
-        // the open, including an open that began on the identity restored
-        // from storage. The account boundary stays immediate because an
+        // Only pending-ingest opens repeat a transient `NOT_FOUND` within
+        // the shared 8×1s budget. Every other open treats it as terminal on
+        // the first response, so stale or deleted sessions perform a single
+        // metadata read. The account boundary stays immediate because an
         // access denial is `UNAUTHORIZED`/`FORBIDDEN`, which the predicate
         // never retries.
         const errorCode =
@@ -186,6 +189,7 @@ export default function SessionDetailScreen() {
         return shouldRetrySessionNotFound({
           attempt: failureCount,
           errorCode,
+          pendingIngest,
         });
       },
       // kilocode_change - C3b: TanStack Query's default retryDelay is
@@ -458,13 +462,14 @@ export default function SessionDetailScreen() {
   // store issued.
   const addressable = isAddressableStoredSessionId(sessionId);
 
-  // The remote-spawn params mark the opens the spawn itself created for a
-  // writer (`kilo remote`, and the clone onto its live CLI). Every other open
-  // here has no metadata row yet (this window implies `sessionQuery` has no
-  // data) and no resolved kind, so its bottom slot reserves the read-only
-  // footer's shape — the bar and the continue control a stored session ends in
-  // — rather than painting a composer the session may not get.
-  const isPendingWritable = spawned === '1' || cloned === '1';
+  // The pending-ingest marker holds the composer for the opens the spawn
+  // itself created for a writer (`kilo remote`, and the clone onto its live
+  // CLI). Every other open here has no metadata row yet (this window implies
+  // `sessionQuery` has no data) and no resolved kind, so its bottom slot
+  // reserves the read-only footer's shape — the bar and the continue control a
+  // stored session ends in — rather than painting a composer the session may
+  // not get.
+  const isPendingWritable = pendingIngest;
 
   if (
     !identityFailed &&

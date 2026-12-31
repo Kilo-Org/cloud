@@ -16,7 +16,7 @@ import {
 import { useAuth } from '@/lib/auth/auth-context';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { unregisterActivityTokensAndTombstone } from '@/lib/auth/logout-cleanup';
-import { writePrivacySnapshotAndEnd } from '@/lib/glanceable/cleanup';
+import { assertSelectionHandled, writePrivacySnapshotAndEnd } from '@/lib/glanceable/cleanup';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { type OrgListEntry } from '@/lib/hooks/use-organization-queries';
 import { resolveDefaultOrganizationId } from '@/lib/organization-default';
@@ -68,11 +68,6 @@ export type OrganizationSelection =
   | { readonly status: 'personal-defaulted' }
   /** Personal, the person's own choice; its marker is stored. */
   | { readonly status: 'personal-chosen' };
-
-/** Every phase, so a new one fails the exhaustive checks below instead of silently reading as Personal. */
-function assertSelectionHandled(selection: never): never {
-  throw new Error(`unhandled organization selection: ${JSON.stringify(selection)}`);
-}
 
 /** The organization id the selection publishes; null for every Personal or unresolved phase. */
 function publishedOrganizationId(selection: OrganizationSelection): string | null {

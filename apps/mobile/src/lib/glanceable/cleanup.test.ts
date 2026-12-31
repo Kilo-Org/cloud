@@ -373,6 +373,13 @@ describe('cleanup', () => {
         selectionStatus: 'personal-chosen',
       })
     ).toBe('confirmed');
+    // An unrecognized selection phase must fail loudly instead of reading as settled.
+    expect(() =>
+      planOrgFenceAction({
+        ...cachedMissing,
+        selectionStatus: 'unknown-phase' as never,
+      })
+    ).toThrow(/unhandled organization selection/);
   });
 
   it('keeps the original deadline through repeated org list failures', () => {

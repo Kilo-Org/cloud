@@ -1391,9 +1391,12 @@ const createTabResponseInterceptor = (
           // eslint-disable-next-line no-await-in-loop -- bounded retry of the one enable command after attachment loss
           await session.send('Fetch.enable', { patterns: [...DOWNLOAD_RESPONSE_PATTERNS] });
         } catch {
-          // eslint-disable-next-line no-await-in-loop -- failure cleanup releases the domain before returning
-          await disarm();
-          return false;
+          // A detach while Fetch.enable was in flight is retried on the new attachment; any other failure disarms.
+          if (disarmed || (epoch === attachmentEpoch && session.isAttached())) {
+            // eslint-disable-next-line no-await-in-loop -- failure cleanup releases the domain before returning
+            await disarm();
+            return false;
+          }
         }
 
         if (disarmed) {
@@ -2342,6 +2345,8 @@ export const createBrowserRuntime = ({
    */
   let interceptWriteDirty = false;
   let interceptWriteActive = false;
+  /** Whether the last write failed, so an unchanged transition still persists the whole record again. */
+  let interceptWriteFailed = false;
   let interceptWriteTail: Promise<void> = Promise.resolve();
   const releasedInterceptorTabs = createReleasedInterceptorTabs((session, tabId) =>
     groups.isTabAllowed(session, tabId)
@@ -2400,6 +2405,8 @@ export const createBrowserRuntime = ({
     latestSequence: number;
     latestUrl: string | undefined;
     pending: Promise<void> | undefined;
+    /** The sequence of the lookup or update that observed `latestUrl`, so a pending read cannot expose an older page. */
+    urlSequence: number;
     readonly read: () => Promise<void>;
     session: string;
     stopped: boolean;
@@ -2429,6 +2436,7 @@ export const createBrowserRuntime = ({
     }
 
     watch.latestUrl = url;
+    watch.urlSequence = sequence;
     const current = tabDownloadRegistrations.get(tabId);
 
     if (
@@ -2549,6 +2557,7 @@ export const createBrowserRuntime = ({
       },
       stopped: false,
       tabId,
+      urlSequence: 0,
     };
     updated?.addListener(listener);
     tabDownloadPageWatches.set(tabId, watch);
@@ -2576,6 +2585,7 @@ export const createBrowserRuntime = ({
   const snapshotDownloadTab = async (
     tabId: number
   ): Promise<{
+    readonly disposed?: true;
     readonly sequence: number | undefined;
     readonly tabId: number;
     readonly url: string;
@@ -2589,6 +2599,7 @@ export const createBrowserRuntime = ({
     const watch = ensureDownloadPageWatch(tabId);
     const sequence = watch.latestSequence;
     let url = '';
+    let lookupFailed = false;
 
     try {
       const info = tabsApi.get?.(tabId);
@@ -2599,7 +2610,8 @@ export const createBrowserRuntime = ({
         url = tab?.url ?? '';
       }
     } catch {
-      // The page url is an enrichment; the tab stays registered without it.
+      // The tab stays registered without a fresh page; the watcher's read retries the lookup.
+      lookupFailed = true;
     }
 
     // A lookup triggered by an update during the snapshot may still be in flight; wait for the freshest page.
@@ -2608,7 +2620,7 @@ export const createBrowserRuntime = ({
         break;
       }
 
-      if (watch.latestUrl !== undefined) {
+      if (watch.urlSequence === watch.latestSequence && watch.latestUrl !== undefined) {
         return { sequence: watch.latestSequence, tabId, url: watch.latestUrl };
       }
 
@@ -2622,7 +2634,11 @@ export const createBrowserRuntime = ({
       await pending;
 
       if (watch.pending === pending) {
-        if (watch.latestUrl !== undefined && watch.latestSequence !== sequence) {
+        if (
+          watch.urlSequence === watch.latestSequence &&
+          watch.latestUrl !== undefined &&
+          watch.latestSequence !== sequence
+        ) {
           return { sequence: watch.latestSequence, tabId, url: watch.latestUrl };
         }
 
@@ -2630,7 +2646,15 @@ export const createBrowserRuntime = ({
       }
     }
 
-    return { sequence: watch.latestSequence, tabId, url };
+    if (watch.stopped) {
+      return { disposed: true, sequence: undefined, tabId, url: '' };
+    }
+
+    if (lookupFailed) {
+      return { sequence: undefined, tabId, url: watch.latestUrl ?? '' };
+    }
+
+    return { sequence, tabId, url };
   };
 
   /**
@@ -2657,6 +2681,7 @@ export const createBrowserRuntime = ({
     if (
       observedSequence !== undefined &&
       watch.latestSequence !== observedSequence &&
+      watch.urlSequence === watch.latestSequence &&
       watch.latestUrl !== undefined
     ) {
       registeredPage = watch.latestUrl;
@@ -2667,6 +2692,7 @@ export const createBrowserRuntime = ({
     // Retire lookups from an earlier registration even when the new snapshot needs no read of its own.
     watch.latestSequence += 1;
     watch.latestUrl = registeredPage === '' ? undefined : registeredPage;
+    watch.urlSequence = registeredPage === '' ? 0 : watch.latestSequence;
     tabDownloadRegistrations.set(tabId, { generation, page: registeredPage, session, step });
     downloadHold.tab({ page: registeredPage, session, step, tabId });
 
@@ -2881,8 +2907,10 @@ export const createBrowserRuntime = ({
           try {
             // eslint-disable-next-line no-await-in-loop -- each retry saves the latest snapshot after the last settled
             await responseInterceptPersistence.write(snapshotInterceptState());
+            interceptWriteFailed = false;
           } catch {
-            // A write that fails leaves the previous record: a later change retries the whole record.
+            // A write that fails leaves the previous record: the next persist call retries the whole record.
+            interceptWriteFailed = true;
           }
         }
       } finally {
@@ -4103,7 +4131,8 @@ export const createBrowserRuntime = ({
       if (
         nextState.present !== previousState.present ||
         nextState.owner !== previousState.owner ||
-        !dormant
+        !dormant ||
+        interceptWriteFailed
       ) {
         persistInterceptState();
       }
@@ -4248,7 +4277,11 @@ export const createBrowserRuntime = ({
 
       const nextState = persistedInterceptorOwner(tabId);
 
-      if (nextState.present !== previousState.present || nextState.owner !== previousState.owner) {
+      if (
+        nextState.present !== previousState.present ||
+        nextState.owner !== previousState.owner ||
+        interceptWriteFailed
+      ) {
         persistInterceptState();
       }
 
@@ -6212,7 +6245,11 @@ export const createBrowserRuntime = ({
         /** The navigation this call sent, when it sent one: its expectation is re-dated at the settle's entry. */
         let navigateExpectation: DownloadHoldNavigation | null = null;
 
-        if (downloadHold !== undefined && downloadStep !== undefined) {
+        if (
+          downloadHold !== undefined &&
+          downloadStep !== undefined &&
+          holdTab?.disposed !== true
+        ) {
           // The tab's page and step go with the call, before the tool runs: a download it starts is
           // Attributed to this tab by its announcement, and the refusal names the step the model repeats.
           tabDownloadSteps.set(runTabId, downloadStep);
@@ -7576,6 +7613,11 @@ export const createBrowserRuntime = ({
 
       if (responseInterceptPersistence !== undefined) {
         await interceptWriteTail;
+
+        if (interceptWriteFailed) {
+          persistInterceptState();
+          await interceptWriteTail;
+        }
       }
     },
     tabInfo,

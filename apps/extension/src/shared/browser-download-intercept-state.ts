@@ -56,19 +56,16 @@ export const createStorageSessionResponseInterceptPersistence = (storageArea: {
     return parsed.success ? parsed.data : undefined;
   },
   write: async state => {
-    try {
-      const late: Record<string, InterceptedStop[]> = {};
+    const late: Record<string, InterceptedStop[]> = {};
 
-      for (const [session, stops] of Object.entries(state.late)) {
-        late[session] = stops.map(stop => ({ filename: stop.filename, url: stop.url }));
-      }
-
-      await storageArea.setItem(RESPONSE_INTERCEPT_STATE_KEY, {
-        armed: state.armed.map(tab => ({ ...tab })),
-        late,
-      });
-    } catch {
-      // A write that fails leaves the previous record: a woken worker owns no more tabs, never fewer.
+    for (const [session, stops] of Object.entries(state.late)) {
+      late[session] = stops.map(stop => ({ filename: stop.filename, url: stop.url }));
     }
+
+    // A failed write leaves the previous record; surfacing it lets the runtime retry the whole snapshot.
+    await storageArea.setItem(RESPONSE_INTERCEPT_STATE_KEY, {
+      armed: state.armed.map(tab => ({ ...tab })),
+      late,
+    });
   },
 });

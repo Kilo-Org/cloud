@@ -13080,28 +13080,29 @@ describe('guard-optimization', () => {
       late: {},
     });
 
+    let concurrent = false;
+    const timeout = Promise.withResolvers<boolean>();
+    const timer = setTimeout(() => {
+      timeout.resolve(false);
+    }, 100);
+
     try {
       await firstStarted.promise;
-      const timeout = Promise.withResolvers<boolean>();
-
-      setTimeout(() => {
-        timeout.resolve(false);
-      }, 100);
-      const concurrent = await Promise.race([secondStarted.promise, timeout.promise]);
-
+      concurrent = await Promise.race([secondStarted.promise, timeout.promise]);
+    } finally {
+      clearTimeout(timer);
       releaseFirst.resolve();
       await runtime.suspend();
-      expect(concurrent).toBe(true);
-      expect(writes).toBeGreaterThan(0);
-      expect(
-        cdp
-          .sent()
-          .filter(command => command.method === 'Fetch.enable')
-          .map(command => command.tabId)
-      ).toStrictEqual(expect.arrayContaining([firstTab, secondTab]));
-    } finally {
-      releaseFirst.resolve();
     }
+
+    expect(concurrent).toBe(true);
+    expect(writes).toBeGreaterThan(0);
+    expect(
+      cdp
+        .sent()
+        .filter(command => command.method === 'Fetch.enable')
+        .map(command => command.tabId)
+    ).toStrictEqual(expect.arrayContaining([firstTab, secondTab]));
   });
 
   it('waits for an in-flight restore before recording a failed hydration as partial', async () => {
@@ -13166,8 +13167,18 @@ describe('guard-optimization', () => {
 
     try {
       await parkedStarted.promise;
+      let suspended = false;
+      const suspending = (async (): Promise<void> => {
+        await runtime.suspend();
+        suspended = true;
+      })();
+
+      await flushMicrotasks();
+      expect(suspended).toBe(false);
+      expect(writes).toBe(0);
       releaseParked.resolve();
-      await runtime.suspend();
+      await suspending;
+      expect(suspended).toBe(true);
       expect(writes).toBe(0);
     } finally {
       releaseParked.resolve();
@@ -13352,5 +13363,319 @@ describe('guard-optimization', () => {
     await fastWaitFor(() => {
       expect(downloads.cancelled).toStrictEqual([122]);
     });
+  });
+
+  it('awaits a fresh page lookup instead of returning a stale cached page during the guard snapshot', async () => {
+    const downloads = createFakeDownloads();
+    const { hold } = holdFor(downloads);
+    const oldPage = `${MAIN_ORIGIN}/old`;
+    const freshPage = `${MAIN_ORIGIN}/fresh`;
+    const dashboard = `${MAIN_ORIGIN}/dashboard`;
+    const snapshot = Promise.withResolvers<BrowserTabInfo>();
+    const freshLookup = Promise.withResolvers<BrowserTabInfo>();
+    const snapshotRequested = Promise.withResolvers<void>();
+    const registrations: string[] = [];
+    const wrappedHold: DownloadHold = {
+      ...hold,
+      tab: input => {
+        if ('tabId' in input) {
+          registrations.push(input.page);
+        }
+
+        hold.tab(input);
+      },
+    };
+    let holdTabLookup = false;
+    let lookupsAfterWarm = 0;
+    const listeners = new Set<
+      Parameters<NonNullable<BrowserTabsApi['onUpdated']>['addListener']>[0]
+    >();
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => {
+        if (tabId !== TAB_ID) {
+          return { id: tabId, title: '', url: '' };
+        }
+
+        if (holdTabLookup) {
+          lookupsAfterWarm += 1;
+
+          if (lookupsAfterWarm === 2) {
+            snapshotRequested.resolve();
+
+            return snapshot.promise;
+          }
+
+          if (lookupsAfterWarm >= 3) {
+            return freshLookup.promise;
+          }
+        }
+
+        return { id: TAB_ID, title: 'Example', url: dashboard };
+      },
+      onUpdated: {
+        addListener: listener => {
+          listeners.add(listener);
+        },
+        removeListener: () => {
+          listeners.clear();
+        },
+      },
+      query: async () => [{ active: true, id: TAB_ID, title: 'Example', url: dashboard }],
+    };
+    const { cdp, runtime } = await createHarness({
+      downloadHold: wrappedHold,
+      downloadsApi: downloads.api,
+      tabsApi,
+    });
+
+    cdp.setHandlers({ 'Input.dispatchMouseEvent': () => ({}) });
+    await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+    holdTabLookup = true;
+    const clicked = runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+
+    await snapshotRequested.promise;
+    for (const listener of listeners) {
+      listener(TAB_ID, { status: 'complete' }, { url: 'about:blank' });
+    }
+
+    snapshot.resolve({ id: TAB_ID, title: 'Example', url: oldPage });
+    await flushMicrotasks();
+    freshLookup.resolve({ id: TAB_ID, title: 'Example', url: freshPage });
+    await expect(clicked).resolves.toMatchObject({ kind: 'result', result: { ok: true } });
+    expect(registrations.at(-1)).toBe(freshPage);
+    expect(registrations).not.toContain(oldPage);
+  });
+
+  it('retries the page read when the guard snapshot lookup fails', async () => {
+    const downloads = createFakeDownloads();
+    const { hold } = holdFor(downloads);
+    const freshPage = `${MAIN_ORIGIN}/fresh`;
+    const snapshotRequested = Promise.withResolvers<void>();
+    const registrations: string[] = [];
+    const wrappedHold: DownloadHold = {
+      ...hold,
+      tab: input => {
+        if ('tabId' in input) {
+          registrations.push(input.page);
+        }
+
+        hold.tab(input);
+      },
+    };
+    let lookups = 0;
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => {
+        if (tabId !== TAB_ID) {
+          return { id: tabId, title: '', url: '' };
+        }
+
+        lookups += 1;
+
+        if (lookups === 2) {
+          snapshotRequested.resolve();
+
+          return Promise.reject(new Error('tab lookup failed'));
+        }
+
+        return {
+          id: TAB_ID,
+          title: 'Example',
+          url: lookups >= 3 ? freshPage : `${MAIN_ORIGIN}/dashboard`,
+        };
+      },
+      onUpdated: {
+        addListener: () => {},
+        removeListener: () => {},
+      },
+      query: async () => [{ active: true, id: TAB_ID, title: 'Example', url: freshPage }],
+    };
+    const { cdp, runtime } = await createHarness({
+      downloadHold: wrappedHold,
+      downloadsApi: downloads.api,
+      tabsApi,
+    });
+
+    cdp.setHandlers({ 'Input.dispatchMouseEvent': () => ({}) });
+    const clicked = runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+
+    await snapshotRequested.promise;
+    await expect(clicked).resolves.toMatchObject({ kind: 'result', result: { ok: true } });
+    await fastWaitFor(() => {
+      expect(registrations.at(-1)).toBe(freshPage);
+    });
+  });
+
+  it('does not resurrect the page watch or hold registration for a tab disposed during the snapshot', async () => {
+    const downloads = createFakeDownloads();
+    const { hold } = holdFor(downloads);
+    const snapshot = Promise.withResolvers<BrowserTabInfo>();
+    const snapshotRequested = Promise.withResolvers<void>();
+    const registrations: string[] = [];
+    const wrappedHold: DownloadHold = {
+      ...hold,
+      tab: input => {
+        if ('tabId' in input) {
+          registrations.push(input.page);
+        }
+
+        hold.tab(input);
+      },
+    };
+    const listeners = new Set<
+      Parameters<NonNullable<BrowserTabsApi['onUpdated']>['addListener']>[0]
+    >();
+    let lookups = 0;
+    let deferLookup = false;
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => {
+        if (tabId !== TAB_ID) {
+          return { id: tabId, title: '', url: '' };
+        }
+
+        if (deferLookup) {
+          lookups += 1;
+
+          if (lookups === 2) {
+            snapshotRequested.resolve();
+
+            return snapshot.promise;
+          }
+        }
+
+        return { id: TAB_ID, title: 'Example', url: `${MAIN_ORIGIN}/dashboard` };
+      },
+      onUpdated: {
+        addListener: listener => {
+          listeners.add(listener);
+        },
+        removeListener: () => {
+          listeners.clear();
+        },
+      },
+      query: async () => [
+        { active: true, id: TAB_ID, title: 'Example', url: `${MAIN_ORIGIN}/dashboard` },
+      ],
+    };
+    const { cdp, runtime } = await createHarness({
+      downloadHold: wrappedHold,
+      downloadsApi: downloads.api,
+      tabsApi,
+    });
+
+    // Warm the tab's debugger session so its attach lookup is not the deferred snapshot.
+    await runtime.runTool({
+      agent: { authorized: [readGrant] },
+      arguments: {},
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_snapshot',
+    });
+    lookups = 0;
+    deferLookup = true;
+    cdp.setHandlers({ 'Input.dispatchMouseEvent': () => ({}) });
+    const clicked = runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+    const settled = (async (): Promise<void> => {
+      try {
+        await clicked;
+      } catch {
+        // The disposed call may reject after its tab is gone.
+      }
+    })();
+
+    await snapshotRequested.promise;
+    await runtime.disposeTab(TAB_ID);
+    const registrationsAfterDispose = registrations.length;
+    snapshot.resolve({ id: TAB_ID, title: 'Example', url: `${MAIN_ORIGIN}/dashboard` });
+    await settled;
+
+    expect(listeners.size).toBe(0);
+    expect(registrations).toHaveLength(registrationsAfterDispose);
+  });
+
+  it('retries Fetch.enable when the debugger detaches while the command is in flight', async () => {
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+    let enables = 0;
+
+    cdp.setHandlers({
+      'Fetch.enable': async () => {
+        enables += 1;
+
+        if (enables === 1) {
+          cdp.emitDetach(TAB_ID);
+
+          throw new Error('debugger detached');
+        }
+
+        return {};
+      },
+    });
+
+    const outcome = await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+      arguments: { url: `${MAIN_ORIGIN}/dashboard` },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_navigate',
+    });
+
+    expect(outcome).toMatchObject({ kind: 'result', result: { ok: true } });
+    expect(enables).toBe(2);
+    expect(cdp.commands()).not.toContain('Fetch.disable');
+  });
+
+  it('retries the persisted interceptor record after a failed write during teardown', async () => {
+    let writes = 0;
+    const written: unknown[] = [];
+    const persistence: ResponseInterceptPersistence = {
+      read: async () => ({ armed: [{ ownerSession: 'session-1', tabId: TAB_ID }], late: {} }),
+      write: async state => {
+        writes += 1;
+
+        if (writes === 1) {
+          throw new Error('storage write failed');
+        }
+
+        written.push(structuredClone(state));
+      },
+    };
+    const { runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: persistence,
+      share: false,
+    });
+
+    await runtime.suspend();
+
+    expect(writes).toBe(2);
+    expect(written).toStrictEqual([
+      {
+        armed: [{ ownerSession: 'session-1', tabId: TAB_ID }],
+        late: {},
+      },
+    ]);
   });
 });

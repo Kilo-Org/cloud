@@ -11,7 +11,9 @@
  * from here, so a provider difference never leaks past its mapper.
  */
 
-import type { CodeReviewPlatform } from '../code-review/enums';
+import { z } from 'zod';
+
+import { CODE_REVIEW_PLATFORMS, type CodeReviewPlatform } from '../code-review/enums';
 
 /**
  * The provider platforms the PR/MR review layer supports. Derived from the
@@ -20,36 +22,44 @@ import type { CodeReviewPlatform } from '../code-review/enums';
  */
 export type ProviderPrPlatform = CodeReviewPlatform;
 
-/** A GitHub pull request: the `owner/repo#number` triple the mobile tree already routes on. */
-export type GitHubPrRef = {
-  platform: 'github';
-  owner: string;
-  repo: string;
-  number: number;
-};
+/** The non-GitHub review platforms, derived from `CODE_REVIEW_PLATFORMS`. */
+export const nonGitHubProviderPrPlatformSchema = z.enum(CODE_REVIEW_PLATFORMS).exclude(['github']);
+
+export type NonGitHubProviderPrPlatform = z.infer<typeof nonGitHubProviderPrPlatformSchema>;
 
 /**
- * A GitLab merge request. `projectPath` is the FULL nested path, e.g.
- * `group/sub/repo` — never just the last segment. `instanceHint` identifies
- * which GitLab instance the user connected; it is display/matching only and
- * MUST never be used as an API base.
+ * The canonical runtime decoder for a provider-scoped PR/MR ref. `projectPath`
+ * is the FULL nested GitLab path, e.g. `group/sub/repo` — never just the last
+ * segment; `instanceHint` is display/matching only and MUST never be used as an
+ * API base.
  */
-export type GitLabMrRef = {
-  platform: 'gitlab';
-  projectPath: string;
-  mrIid: number;
-  instanceHint?: string;
-};
+export const providerPrRefSchema = z.discriminatedUnion('platform', [
+  z.object({
+    platform: z.literal('github'),
+    owner: z.string(),
+    repo: z.string(),
+    number: z.number(),
+  }),
+  z.object({
+    platform: z.literal('gitlab'),
+    projectPath: z.string(),
+    mrIid: z.number(),
+    instanceHint: z.string().optional(),
+  }),
+  z.object({
+    platform: z.literal('bitbucket'),
+    workspace: z.string(),
+    repoSlug: z.string(),
+    prId: z.number(),
+  }),
+]);
 
+export type ProviderPrRef = z.infer<typeof providerPrRefSchema>;
+/** A GitHub pull request: the `owner/repo#number` triple the mobile tree already routes on. */
+export type GitHubPrRef = Extract<ProviderPrRef, { platform: 'github' }>;
+export type GitLabMrRef = Extract<ProviderPrRef, { platform: 'gitlab' }>;
 /** A Bitbucket Cloud pull request: `workspace/repoSlug` plus the numeric `prId`. */
-export type BitbucketPrRef = {
-  platform: 'bitbucket';
-  workspace: string;
-  repoSlug: string;
-  prId: number;
-};
-
-export type ProviderPrRef = GitHubPrRef | GitLabMrRef | BitbucketPrRef;
+export type BitbucketPrRef = Extract<ProviderPrRef, { platform: 'bitbucket' }>;
 
 /**
  * The canonical cache/draft/recents key for one ref.

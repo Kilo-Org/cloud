@@ -1111,6 +1111,21 @@ describe('Android TerminalRenderer row metadata rendering', () => {
     });
     expect(harness.wcWidthCalls.count).toBe(0);
   });
+
+  it('paints the canvas background from the emulator palette on every render', () => {
+    const row = createRenderRow([0x41], [1], { columns: 1 });
+    const normal = createRenderHarness({ rows: [row], columns: 1 });
+
+    normal.render();
+
+    expect(normal.canvas.calls[0]).toBe(`drawColor:${0xff000000 + 257}:SRC`);
+
+    const reversed = createRenderHarness({ rows: [row], columns: 1, reverseVideo: true });
+
+    reversed.render();
+
+    expect(reversed.canvas.calls[0]).toBe(`drawColor:${0xff000000 + 256}:SRC`);
+  });
 });
 
 describe('Android terminal font prop updates', () => {

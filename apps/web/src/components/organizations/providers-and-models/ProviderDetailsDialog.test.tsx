@@ -183,13 +183,36 @@ describe('ProviderDetailsDialog virtualization', () => {
     );
   });
 
-  it('labels each model checkbox with the model name', () => {
+  it('labels each model checkbox with the model name and variant', () => {
     const document = renderStatic(createElement(ProviderDetailsDialog, dialogProps()));
     const labels = Array.from(document.querySelectorAll('tbody input[type="checkbox"]')).map(
       checkbox => checkbox.getAttribute('aria-label')
     );
 
-    expect(labels).toEqual(['Enable Model 0', 'Enable Model 1', 'Enable Model 2']);
+    expect(labels).toEqual([
+      'Enable Model 0 (vendor/model-0)',
+      'Enable Model 1 (vendor/model-1)',
+      'Enable Model 2 (vendor/model-2)',
+    ]);
+  });
+
+  it('disambiguates checkbox labels for variants sharing a model name', () => {
+    const rows = makeRows(2).map((row, index): ProviderModelRow => ({
+      ...row,
+      modelName: 'Shared Model',
+      variantId: index === 0 ? 'vendor/model' : 'vendor/model:free',
+    }));
+    const document = renderStatic(
+      createElement(ProviderDetailsDialog, dialogProps({ infoProviderModels: rows }))
+    );
+    const labels = Array.from(document.querySelectorAll('tbody input[type="checkbox"]')).map(
+      checkbox => checkbox.getAttribute('aria-label')
+    );
+
+    expect(labels).toEqual([
+      'Enable Shared Model (vendor/model)',
+      'Enable Shared Model (vendor/model:free)',
+    ]);
   });
 
   it('mounts only a bounded window of rows between measured-height spacer rows', () => {

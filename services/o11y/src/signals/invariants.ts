@@ -59,6 +59,7 @@ export const MONITORED_JOBS: readonly MonitoredJob[] = [
   { jobName: 'web.cleanup_code_indexing_search', maxGapMinutes: DAILY },
   { jobName: 'web.cleanup_device_auth', maxGapMinutes: DAILY },
   { jobName: 'web.cleanup_environment_setup_runs', maxGapMinutes: DAILY },
+  { jobName: 'web.cleanup_impact_advocate_registration_attempts', maxGapMinutes: DAILY },
   { jobName: 'web.cleanup_mcp_connect_events', maxGapMinutes: DAILY },
   { jobName: 'web.cleanup_pr_watches', maxGapMinutes: DAILY },
   { jobName: 'web.cleanup_stale_analyses', maxGapMinutes: SUB_HOURLY },

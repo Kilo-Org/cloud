@@ -280,6 +280,24 @@ describe('monitored jobs match the repository', () => {
     });
   });
 
+  it('monitors the advocate registration attempt cleanup at its daily schedule', () => {
+    const slug = 'cleanup-impact-advocate-registration-attempts';
+    const entry = scheduledJobs().get(slug);
+    if (entry === undefined) throw new Error(`expected ${slug} to be scheduled`);
+    expect(entry).toEqual({
+      jobName: 'web.cleanup_impact_advocate_registration_attempts',
+      schedule: '25 4 * * *',
+    });
+    expect(cronMaxIntervalMinutes(entry.schedule)).toBe(1440);
+    const monitored = MONITORED_JOBS.find(
+      job => job.jobName === 'web.cleanup_impact_advocate_registration_attempts'
+    );
+    expect(monitored).toEqual({
+      jobName: 'web.cleanup_impact_advocate_registration_attempts',
+      maxGapMinutes: 2880,
+    });
+  });
+
   it('lists exactly the scheduled emitted jobs, each tolerating one missed run', () => {
     const scheduled = scheduledJobs();
     const monitoredByName = new Map(MONITORED_JOBS.map(job => [job.jobName, job]));

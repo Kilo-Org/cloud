@@ -1656,16 +1656,24 @@ test('successful main CI selects the tested deployment SHA', () => {
     check.run,
     /local args=\(--repo "\$GITHUB_REPOSITORY" --workflow "\$workflow_file"\)/
   );
-  assert.match(
-    check.run,
-    /if \[ "\$workflow_file" = "ci\.yml" \]; then\s+args\+=\(--check-name kwf\/ci\)\s+if \[ "\$\{CI_LEGACY_GHA_SHARDS:-\}" != "true" \]; then args\+=\(--require-check-name\); fi\s+fi/
-  );
+  const nativeCheckRequireRe =
+    /if \[ "\$workflow_file" = "ci\.yml" \]; then\s+args\+=\(--check-name kwf\/ci\)\s+if \[ "\$\{CI_LEGACY_GHA_SHARDS:-\}" != "true" \]; then args\+=\(--require-check-name\); fi\s+fi/;
+  assert.match(check.run, nativeCheckRequireRe);
   assert.equal(
     check.env.CI_LEGACY_GHA_SHARDS,
     '${{ vars.CI_LEGACY_GHA_SHARDS }}',
     'the deploy gate passes the legacy-shard rollback switch to the selector'
   );
   assert.match(check.run, /node scripts\/ci\/find-green-main-sha\.mjs "\$\{args\[@\]\}"/);
+  const workersSelect = workers.jobs['admit-manual'].steps.find(step => step.id === 'select');
+  assert.ok(workersSelect, 'deploy-workers.yml admit-manual has a select step');
+  assert.match(workersSelect.run, nativeCheckRequireRe);
+  assert.equal(
+    workersSelect.env.CI_LEGACY_GHA_SHARDS,
+    '${{ vars.CI_LEGACY_GHA_SHARDS }}',
+    'deploy-workers.yml admit-manual passes the legacy-shard rollback switch to the selector'
+  );
+  assert.match(workersSelect.run, /node scripts\/ci\/find-green-main-sha\.mjs "\$\{args\[@\]\}"/);
   const selector = readFileSync(findGreenMainShaScript, 'utf8');
   assert.match(selector, /per_page=100&page=\$\{page\}/);
   assert.match(selector, /head_branch === 'main'/);

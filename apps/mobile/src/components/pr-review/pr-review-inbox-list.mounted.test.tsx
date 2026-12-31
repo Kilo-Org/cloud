@@ -1,4 +1,5 @@
 import {
+  announceForAccessibility,
   flashListProps,
   inboxChips,
   inboxState,
@@ -6,6 +7,7 @@ import {
   makeItem,
   metadataText,
   mountInboxList,
+  platformState,
 } from './pr-review-inbox-list.test-helpers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { act, type TestRenderer } from '@/test/renderer';
@@ -411,6 +413,69 @@ describe('PrReviewInboxList RECENT section', () => {
     const [empty] = renderer.root.findAll(node => String(node.type) === 'EmptyState');
     expect(empty).toBeDefined();
     expect(renderer.root.findAll(node => node.props.children === 'common.recent')).toHaveLength(1);
+  });
+});
+
+describe('PrReviewInboxList load-more failure announcement', () => {
+  beforeEach(() => {
+    platformState.OS = 'ios';
+    announceForAccessibility.mockReset();
+    inboxState.retryFailedPages.mockReset();
+    inboxState.query.isPending = false;
+    inboxState.query.isFetching = false;
+    inboxState.query.hasNextPage = true;
+    inboxState.query.isFetchingNextPage = false;
+    inboxState.items = [makeItem()];
+    inboxState.firstPageErrorState = null;
+    inboxState.firstPageErrorPlatform = null;
+    inboxState.organizationId = null;
+    inboxState.organizationScopeAccess = 'granted';
+    inboxState.laterPageError = true;
+  });
+
+  afterEach(() => {
+    platformState.OS = 'ios';
+  });
+
+  it('exposes the failure as a polite live region on Android without announcing imperatively', () => {
+    platformState.OS = 'android';
+    const renderer = mountInboxList();
+
+    const notice = renderer.root.find(
+      node => String(node.type) === 'Text' && node.props.children === 'common.couldNotLoadMore'
+    );
+    expect(notice.props.accessibilityLiveRegion).toBe('polite');
+    expect(String(notice.props.className)).toContain('text-center');
+    expect(String(notice.props.className)).toContain('text-xs');
+    expect(String(notice.props.className)).toContain('text-muted-foreground');
+    expect(announceForAccessibility).not.toHaveBeenCalled();
+
+    const retry = renderer.root.find(
+      node =>
+        String(node.type) === 'Button' &&
+        node.props.accessibilityLabel === 'common.retryLoadingMore'
+    );
+    expect(retry.props.accessibilityLabel).toBe('common.retryLoadingMore');
+    act(() => {
+      (retry.props.onPress as () => void)();
+    });
+    expect(inboxState.retryFailedPages).toHaveBeenCalledTimes(1);
+  });
+
+  it('announces the failure once on iOS when it mounts and does not repeat on re-render', () => {
+    const renderer = mountInboxList();
+
+    const notice = renderer.root.find(
+      node => String(node.type) === 'Text' && node.props.children === 'common.couldNotLoadMore'
+    );
+    expect(notice.props.accessibilityLiveRegion).toBeUndefined();
+    expect(announceForAccessibility).toHaveBeenCalledTimes(1);
+    expect(announceForAccessibility).toHaveBeenCalledWith('common.couldNotLoadMore');
+
+    act(() => {
+      renderer.update(createElement(PrReviewInboxList, { header: null, recents: null }));
+    });
+    expect(announceForAccessibility).toHaveBeenCalledTimes(1);
   });
 });
 

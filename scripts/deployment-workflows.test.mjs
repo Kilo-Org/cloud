@@ -51,6 +51,28 @@ const ci = workflow('ci');
 const extensionCi = workflow('extension-ci');
 const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';
 const mirrorCheckout = 'useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8';
+const findGreenMainShaScript = new URL('./ci/find-green-main-sha.mjs', import.meta.url);
+
+function installFindGreenMainSha(directory) {
+  mkdirSync(join(directory, 'scripts', 'ci'), { recursive: true });
+  copyFileSync(findGreenMainShaScript, join(directory, 'scripts', 'ci', 'find-green-main-sha.mjs'));
+  const info = join(directory, '.git', 'info');
+  if (existsSync(join(directory, '.git'))) {
+    mkdirSync(info, { recursive: true });
+    const excludePath = join(info, 'exclude');
+    const prior = existsSync(excludePath) ? readFileSync(excludePath, 'utf8') : '';
+    writeFileSync(excludePath, `${prior}\nscripts/ci/find-green-main-sha.mjs\n`);
+  }
+}
+
+function installGhStub(directory, body) {
+  const bin = join(directory, '.git', 'bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'gh'), `#!/usr/bin/env bash\nset -euo pipefail\n${body}\n`, {
+    mode: 0o700,
+  });
+  return bin;
+}
 // The UTS database rows keep migration-gate and untrusted events on the current runner
 // and route the five private-PostgreSQL rows to the configured warm pool.
 const utsWarmRunner =
@@ -1630,23 +1652,29 @@ test('Worker detection fetches the base shallowly and installs only for dependen
 test('successful main CI selects the tested deployment SHA', () => {
   const check = gate.jobs.check.steps.find(step => step.id === 'changes');
   assert.match(check.run, /find_latest_successful_main_push\(\)/);
-  assert.match(check.run, /actions\/workflows\/\$workflow_file\/runs\?per_page=100&page=\$page/);
   assert.match(
     check.run,
-    /sort_by\(\.created_at\) \| reverse \| \.\[\] \| select\(\.head_branch == "main" and \.event == "push" and \.status == "completed" and \.conclusion == "success"\)/
+    /local args=\(--repo "\$GITHUB_REPOSITORY" --workflow "\$workflow_file"\)/
   );
+  assert.match(
+    check.run,
+    /if \[ "\$workflow_file" = "ci\.yml" \]; then args\+=\(--check-name kwf\/ci\); fi/
+  );
+  assert.match(check.run, /node scripts\/ci\/find-green-main-sha\.mjs "\$\{args\[@\]\}"/);
+  const selector = readFileSync(findGreenMainShaScript, 'utf8');
+  assert.match(selector, /per_page=100&page=\$\{page\}/);
+  assert.match(selector, /head_branch !== 'main'/);
+  assert.match(selector, /KWF_PUBLISHER_APP_ID = 6230287/);
   assert.match(
     check.run,
     /if \[ "\$\{GITHUB_EVENT_NAME:-\}" = schedule \]; then\s+candidate_ref=refs\/remotes\/origin\/main/
   );
   assert.match(check.run, /find_latest_successful_main_push ci\.yml "\$candidate_ref"/);
   assert.match(check.run, /find_latest_successful_main_push "\$WORKFLOW_FILE"/);
-  assert.match(check.run, /\[ "\$run_count" -lt 100 \]/);
   assert.doesNotMatch(check.run, /gh run list/);
   assert.doesNotMatch(check.run, /--branch main/);
   assert.doesNotMatch(check.run, /--event push/);
   assert.doesNotMatch(check.run, /--status success/);
-  assert.match(check.run, /git merge-base --is-ancestor "\$sha" "\$ancestor_ref"/);
   assert.match(check.run, /git hash-object -t tree \/dev\/null/);
   assert.match(check.run, /git merge-base --is-ancestor "\$base_sha" "\$target_sha"/);
   const predicate = check.run.replace(/\\\n\s*/g, ' ');
@@ -1847,7 +1875,7 @@ test('deploy gate reads only Actions and contents before any candidate checkout 
     assert.deepEqual(
       job.permissions,
       manual
-        ? { actions: 'read', contents: 'read' }
+        ? { actions: 'read', checks: 'read', contents: 'read' }
         : { actions: 'read', contents: 'read', 'id-token': 'write' }
     );
     const steps = job.steps.filter(
@@ -6717,6 +6745,7 @@ test('deployment gate only deploys changes since the last complete run', () => {
     created_at: '2026-09-29T20:14:27Z',
   });
   let lastSummary = '';
+  let ghBin = '';
   const runGate = (
     lastSuccessSha,
     ciRuns = pages(['1', runs(successfulMainPush(git('rev-parse', 'HEAD')))]),
@@ -6758,6 +6787,7 @@ test('deployment gate only deploys changes since the last complete run', () => {
         encoding: 'utf8',
         env: {
           ...process.env,
+          PATH: `${ghBin}:${process.env.PATH}`,
           GITHUB_OUTPUT: outputPath,
           GITHUB_STEP_SUMMARY: summaryPath,
           GITHUB_REPOSITORY: 'example/repo',
@@ -6786,6 +6816,27 @@ test('deployment gate only deploys changes since the last complete run', () => {
 
   try {
     git('init', '-q');
+    installFindGreenMainSha(directory);
+    ghBin = installGhStub(
+      directory,
+      `if [ "$1" != api ]; then exit 1; fi
+url="$2"
+page="\${url##*page=}"
+case "$url" in
+  *'actions/workflows/ci.yml/runs?per_page=100&page='*)
+    if [ "\${FAIL_LOOKUP:-}" = "ci:$page" ]; then exit 1; fi
+    jq -c --arg page "$page" '.[$page]' <<< "$CI_RUNS"
+    ;;
+  *'actions/workflows/'*'/runs?per_page=100&page='*)
+    if [ "\${FAIL_LOOKUP:-}" = "legacy:$page" ]; then exit 1; fi
+    jq -c --arg page "$page" '.[$page]' <<< "$LEGACY_RUNS"
+    ;;
+  *'/check-runs?'*)
+    printf '{"check_runs":[]}\\n'
+    ;;
+  *) exit 1 ;;
+esac`
+    );
     for (const path of ['apps/mobile', 'apps/web', 'services/kiloclaw']) {
       mkdirSync(join(directory, path), { recursive: true });
       writeFileSync(join(directory, path, 'file'), 'initial');
@@ -7186,6 +7237,17 @@ test('queued scheduled tick resolves the current origin/main tip and skips alrea
     git(origin, 'config', 'uploadpack.allowFilter', 'true');
     mkdirSync(join(repo, 'apps/web'), { recursive: true });
     git(repo, 'init', '-q');
+    installFindGreenMainSha(repo);
+    const ghBin = installGhStub(
+      repo,
+      `if [ "$1" != api ]; then exit 1; fi
+url="$2"
+case "$url" in
+  *'actions/workflows/ci.yml/runs?per_page=100&page='*) printf '%s\\n' "$CI_RUNS" ;;
+  *'/check-runs?'*) printf '{"check_runs":[]}\\n' ;;
+  *) exit 1 ;;
+esac`
+    );
     writeFileSync(join(repo, 'apps/web/file'), 'one\n');
     git(repo, 'add', '.');
     git(repo, 'commit', '-qm', 'one');
@@ -7250,6 +7312,7 @@ test('queued scheduled tick resolves the current origin/main tip and skips alrea
           encoding: 'utf8',
           env: {
             ...gitEnv,
+            PATH: `${ghBin}:${process.env.PATH}`,
             GITHUB_OUTPUT: outputPath,
             GITHUB_STEP_SUMMARY: summaryPath,
             GITHUB_REPOSITORY: 'example/repo',
@@ -9599,6 +9662,7 @@ test('only Vercel stage, promotion, decision, db-gate, Worker deploy, proxy and 
       assert.deepEqual(deployment.jobs[id].permissions, {
         contents: 'read',
         actions: 'read',
+        checks: 'read',
         'id-token': 'write',
       });
     }
@@ -10949,7 +11013,12 @@ test('pinned Worker dispatch uses the existing protected production STS job', ()
     pinned_version_id: '${{ inputs.version_id }}',
     pinned_reason: '${{ inputs.reason }}',
   });
-  assert.deepEqual(caller.permissions, { contents: 'read', actions: 'read', 'id-token': 'write' });
+  assert.deepEqual(caller.permissions, {
+    contents: 'read',
+    actions: 'read',
+    checks: 'read',
+    'id-token': 'write',
+  });
   assert.deepEqual(job.permissions, { contents: 'read', 'id-token': 'write' });
   assert.equal(job.environment, workers.on.workflow_call.inputs.target_environment.default);
   assert.equal(job.environment, 'production');
@@ -11213,6 +11282,30 @@ test('manual deploy-workers dispatch requires an allowlisted operator and select
       },
     }).trim();
   git('init', '-q', '-b', 'main');
+  installFindGreenMainSha(dir);
+  installGhStub(
+    dir,
+    `if [ "$1" != api ]; then echo "unexpected gh invocation: $*" >&2; exit 99; fi
+url="$2"
+case "$url" in
+  "repos/Kilo-Org/cloud/actions/workflows/ci.yml/runs?per_page=100&page=1")
+    printf '%s\\n' "$FAKE_RUNS"
+    ;;
+  repos/Kilo-Org/cloud/commits/*)
+    suffix="\${url#repos/Kilo-Org/cloud/commits/}"
+    suffix="\${suffix#*/}"
+    if [ "$suffix" != "check-runs?check_name=kwf%2Fci&per_page=100" ]; then
+      echo "unexpected gh invocation: $*" >&2
+      exit 1
+    fi
+    printf '{"check_runs":[]}\\n'
+    ;;
+  *)
+    echo "unexpected gh invocation: $*" >&2
+    exit 1
+    ;;
+esac`
+  );
   writeFileSync(join(dir, 'a.txt'), 'v1\n');
   git('add', 'a.txt');
   git('commit', '-qm', 'green commit');
@@ -11235,36 +11328,20 @@ test('manual deploy-workers dispatch requires an allowlisted operator and select
     const summaryPath = join(dir, 'summary');
     writeFileSync(outputPath, '');
     writeFileSync(summaryPath, '');
-    const result = spawnSync(
-      'bash',
-      [
-        '-eo',
-        'pipefail',
-        '-c',
-        `gh() {
-          if [ "$1" != "api" ] || [ "$2" != "repos/Kilo-Org/cloud/actions/workflows/ci.yml/runs?per_page=100&page=1" ]; then
-            echo "unexpected gh invocation: $*" >&2
-            return 1
-          fi
-          printf '%s\\n' "$FAKE_RUNS"
-        }
-${selectStep.run}`,
-      ],
-      {
-        cwd: dir,
-        encoding: 'utf8',
-        env: {
-          PATH: process.env.PATH,
-          GITHUB_REPOSITORY: 'Kilo-Org/cloud',
-          GITHUB_OUTPUT: outputPath,
-          GITHUB_STEP_SUMMARY: summaryPath,
-          GH_TOKEN: 'dummy',
-          REQUESTED_SHA: requestedSha,
-          DEPLOY_GATE_PATH: 'legacy',
-          FAKE_RUNS: JSON.stringify({ workflow_runs: runsJson }),
-        },
-      }
-    );
+    const result = spawnSync('bash', ['-eo', 'pipefail', '-c', selectStep.run], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: {
+        PATH: `${join(dir, '.git', 'bin')}:${process.env.PATH}`,
+        GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+        GITHUB_OUTPUT: outputPath,
+        GITHUB_STEP_SUMMARY: summaryPath,
+        GH_TOKEN: 'dummy',
+        REQUESTED_SHA: requestedSha,
+        DEPLOY_GATE_PATH: 'legacy',
+        FAKE_RUNS: JSON.stringify({ workflow_runs: runsJson }),
+      },
+    });
     return { result, output: readFileSync(outputPath, 'utf8') };
   };
 
@@ -12374,6 +12451,7 @@ test('check-deployment-changes sets github_app_relay_changed only for relay sour
         encoding: 'utf8',
         env: {
           ...gitEnv,
+          PATH: `${join(directory, '.git', 'bin')}:${process.env.PATH}`,
           GITHUB_OUTPUT: outputPath,
           GITHUB_STEP_SUMMARY: summaryPath,
           GITHUB_REPOSITORY: 'example/repo',
@@ -12395,6 +12473,16 @@ test('check-deployment-changes sets github_app_relay_changed only for relay sour
 
   try {
     git('init', '-q');
+    installFindGreenMainSha(directory);
+    installGhStub(
+      directory,
+      `if [ "$1" != api ]; then exit 1; fi
+case "$2" in
+  *'actions/workflows/ci.yml/runs?per_page=100&page='*) printf '%s\\n' "$CI_RUNS" ;;
+  *'/check-runs?'*) printf '{"check_runs":[]}\\n' ;;
+  *) exit 1 ;;
+esac`
+    );
     for (const dir of [
       'apps/web',
       'services/github-app-relay/src',
@@ -12669,6 +12757,7 @@ test('check-deployment-changes sets github_egress_changed only for egress source
         encoding: 'utf8',
         env: {
           ...gitEnv,
+          PATH: `${join(directory, '.git', 'bin')}:${process.env.PATH}`,
           GITHUB_OUTPUT: outputPath,
           GITHUB_STEP_SUMMARY: summaryPath,
           GITHUB_REPOSITORY: 'example/repo',
@@ -12690,6 +12779,16 @@ test('check-deployment-changes sets github_egress_changed only for egress source
 
   try {
     git('init', '-q', '-b', 'main');
+    installFindGreenMainSha(directory);
+    installGhStub(
+      directory,
+      `if [ "$1" != api ]; then exit 1; fi
+case "$2" in
+  *'actions/workflows/ci.yml/runs?per_page=100&page='*) printf '%s\\n' "$CI_RUNS" ;;
+  *'/check-runs?'*) printf '{"check_runs":[]}\\n' ;;
+  *) exit 1 ;;
+esac`
+    );
     for (const rel of [
       'apps/web',
       '.github/workflows',

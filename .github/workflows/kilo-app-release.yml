@@ -31,6 +31,7 @@ jobs:
     permissions:
       contents: read # read the release tags
       actions: read # look up the kilo-app CI run of this commit
+      checks: read # read the kwf/kilo-app-ci Check Run of this commit
       id-token: write
     outputs:
       should_build: ${{ steps.check.outputs.should_build }}
@@ -274,6 +275,26 @@ jobs:
               ;;
           esac
 
+          # A trusted Native KWF Check Run for this exact commit proves the
+          # suite already ran and passed, even when the Actions run list lags or
+          # has no run that proves it. Only a completed success from the KWF
+          # publisher app counts; an API error falls back to the suite here.
+          reuse_check_run() {
+            local count
+            if ! count=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=kwf%2Fkilo-app-ci&per_page=100" \
+                --jq '[.check_runs[] | select(.name == "kwf/kilo-app-ci" and .status == "completed" and .conclusion == "success" and .app.id == 6230287)] | length'); then
+              echo "::warning::could not look up the kwf/kilo-app-ci Check Run for this commit — the suite runs in this workflow"
+              return 0
+            fi
+            if [ "${count:-0}" -gt 0 ]; then
+              echo "kwf/kilo-app-ci Check Run for $GITHUB_SHA passed — the suite is already validated"
+              echo "reuse=true" >> "$GITHUB_OUTPUT"
+              echo "suite_run=kwf-check-run" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            return 0
+          }
+
           # The runs list can lag behind the run it should describe, and a
           # lookup that matches nothing still prints an empty row
           # (`[null,null,""] | @tsv`). The id is therefore the field that
@@ -296,6 +317,7 @@ jobs:
             sleep 5
           done
           if [ -z "$ID" ]; then
+            reuse_check_run
             echo "No kilo-app CI run for this commit — the suite runs in this workflow."
             exit 0
           fi
@@ -305,6 +327,7 @@ jobs:
           echo "kilo-app CI run $ID for $GITHUB_SHA: status=$STATUS conclusion=${CONCLUSION:-none}"
 
           if [ "$STATUS" = "completed" ] && [ "$CONCLUSION" != "success" ]; then
+            reuse_check_run
             echo "The suite run for this commit concluded $CONCLUSION — the suite runs in this workflow instead."
             exit 0
           fi
@@ -312,6 +335,7 @@ jobs:
           # A run that has not concluded cannot validate this commit, and this
           # run started no suite to wait for, so the suite runs here instead.
           if [ "$STATUS" != "completed" ]; then
+            reuse_check_run
             echo "The suite run for this commit is still $STATUS — the suite runs in this workflow instead."
             exit 0
           fi
@@ -323,10 +347,12 @@ jobs:
           # so the shard job is the proof that this run executed the suite.
           if ! SHARD=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ID/jobs?per_page=100&filter=latest" \
               --jq '[.jobs[] | select(.name == "mobile-test (1/16)") | .conclusion // ""] | .[0] // ""'); then
+            reuse_check_run
             echo "::warning::could not read the jobs of kilo-app CI run $ID — the suite runs in this workflow"
             exit 0
           fi
           if [ "$SHARD" != "success" ]; then
+            reuse_check_run
             echo "kilo-app CI run $ID did not execute the mobile suite for this commit (mobile-test 1/16: ${SHARD:-absent}) — the suite runs in this workflow instead."
             exit 0
           fi
@@ -353,6 +379,7 @@ jobs:
     permissions:
       contents: read
       actions: read # read the suite run's status
+      checks: read # read the kwf/kilo-app-ci Check Run of this commit
     outputs:
       suite: ${{ steps.read.outputs.suite }}
     steps:
@@ -366,6 +393,21 @@ jobs:
           # Fail closed: until this step reads a passed run of this commit, the
           # answer is the in-workflow suite.
           echo "suite=fallback" >> "$GITHUB_OUTPUT"
+
+          if [ "$SUITE_RUN" = "kwf-check-run" ]; then
+            if ! COUNT=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=kwf%2Fkilo-app-ci&per_page=100" \
+                --jq '[.check_runs[] | select(.name == "kwf/kilo-app-ci" and .status == "completed" and .conclusion == "success" and .app.id == 6230287)] | length'); then
+              echo "::warning::could not read the kwf/kilo-app-ci Check Run for $GITHUB_SHA — the suite runs in this workflow"
+              exit 0
+            fi
+            if [ "${COUNT:-0}" -gt 0 ]; then
+              echo "kwf/kilo-app-ci Check Run for $GITHUB_SHA passed"
+              echo "suite=passed" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "The kwf/kilo-app-ci Check Run for $GITHUB_SHA did not pass — the suite runs in this workflow instead."
+            exit 0
+          fi
 
           if [ -z "$SUITE_RUN" ]; then
             echo "::error::check-changes selected an existing suite run but published no run id"

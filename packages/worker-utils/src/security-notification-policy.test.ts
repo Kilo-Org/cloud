@@ -75,6 +75,28 @@ describe('security notification policy', () => {
         minimumSeverity: SecuritySeverity.LOW,
       })
     ).toBe(false);
+
+    expect(
+      isOpenFindingEligibleForNewFindingNotification({
+        wasInserted: true,
+        effectiveStatus: 'fixed',
+        isAgentEnabled: true,
+        newFindingNotificationsEnabled: true,
+        severity: SecuritySeverity.CRITICAL,
+        minimumSeverity: SecuritySeverity.LOW,
+      })
+    ).toBe(false);
+
+    expect(
+      isOpenFindingEligibleForNewFindingNotification({
+        wasInserted: true,
+        effectiveStatus: 'ignored',
+        isAgentEnabled: true,
+        newFindingNotificationsEnabled: true,
+        severity: SecuritySeverity.CRITICAL,
+        minimumSeverity: SecuritySeverity.LOW,
+      })
+    ).toBe(false);
   });
 
   it('classifies breach before warning when first evaluation is after SLA deadline', () => {
@@ -123,6 +145,20 @@ describe('security notification policy', () => {
     expect(
       getEligibleSlaNotificationKind({
         status: 'fixed',
+        isAgentEnabled: true,
+        slaEnabled: true,
+        slaNotificationsEnabled: true,
+        severity: SecuritySeverity.CRITICAL,
+        minimumSeverity: SecuritySeverity.HIGH,
+        slaDueAt: '2026-06-11T12:00:00.000Z',
+        warningDays: 3,
+        now: '2026-06-10T12:00:00.000Z',
+      })
+    ).toBeNull();
+
+    expect(
+      getEligibleSlaNotificationKind({
+        status: 'ignored',
         isAgentEnabled: true,
         slaEnabled: true,
         slaNotificationsEnabled: true,

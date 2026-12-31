@@ -36,15 +36,20 @@ export async function retryPausedRead(queryClient: QueryClient, queryKey: QueryK
 export type PausedReadRetry = {
   /**
    * Runs one deliberate attempt. The returned promise always resolves: the
-   * read keeps its own error state, so a still-failing attempt has nobody to
+   * reads keep their own error state, so a still-failing attempt has nobody to
    * reject to, and an unhandled rejection would be the only result.
    */
   retry: () => Promise<void>;
   isRetrying: boolean;
 };
 
-/** Deliberate-retry state for one read; `retry` is inert while an attempt runs. */
-export function usePausedReadRetry(queryKey: QueryKey): PausedReadRetry {
+export type PausedReadsRetry = PausedReadRetry & {
+  lastAttemptFailed: boolean;
+  clearLastAttemptFailed: () => void;
+};
+
+/** Deliberate-retry state for a set of reads; `retry` is inert while an attempt runs. */
+export function usePausedReadsRetry(queryKeys: QueryKey[]): PausedReadsRetry {
   const queryClient = useQueryClient();
   // React state cannot arbitrate two taps in the same tick: both closures
   // would read the still-false `isRetrying` and both would start an attempt.
@@ -52,21 +57,39 @@ export function usePausedReadRetry(queryKey: QueryKey): PausedReadRetry {
   // state only mirrors it for the spinner.
   const inFlight = useRef(false);
   const [isRetrying, setIsRetrying] = useState(false);
+  const [lastAttemptFailed, setLastAttemptFailed] = useState(false);
+  const queryKeysRef = useRef(queryKeys);
+  queryKeysRef.current = queryKeys;
   const retry = useCallback(async () => {
     if (inFlight.current) {
       return;
     }
     inFlight.current = true;
     setIsRetrying(true);
+    setLastAttemptFailed(false);
     try {
-      await retryPausedRead(queryClient, queryKey);
+      const attempts = await Promise.allSettled(
+        queryKeysRef.current.map(queryKey => retryPausedRead(queryClient, queryKey))
+      );
+      // Each query retains its own error; wait for every request to settle
+      // before allowing another attempt.
+      setLastAttemptFailed(attempts.some(attempt => attempt.status === 'rejected'));
     } catch {
-      // Settled here, not rethrown: the query retains the failure and the
-      // screen re-derives its failure branch from it.
+      // Settled here, not rethrown: the queries retain their failures and the
+      // screen re-derives its failure branch from them.
     } finally {
       inFlight.current = false;
       setIsRetrying(false);
     }
-  }, [queryClient, queryKey]);
+  }, [queryClient]);
+  const clearLastAttemptFailed = useCallback(() => {
+    setLastAttemptFailed(false);
+  }, []);
+  return { retry, isRetrying, lastAttemptFailed, clearLastAttemptFailed };
+}
+
+/** Deliberate-retry state for one read; `retry` is inert while an attempt runs. */
+export function usePausedReadRetry(queryKey: QueryKey): PausedReadRetry {
+  const { retry, isRetrying } = usePausedReadsRetry([queryKey]);
   return { retry, isRetrying };
 }

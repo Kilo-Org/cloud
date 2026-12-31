@@ -3,7 +3,13 @@ import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { describe, expect, it, vi } from 'vitest';
 
-import { type PausedReadRetry, retryPausedRead, usePausedReadRetry } from './retry-paused-read';
+import {
+  type PausedReadRetry,
+  type PausedReadsRetry,
+  retryPausedRead,
+  usePausedReadRetry,
+  usePausedReadsRetry,
+} from './retry-paused-read';
 
 describe('retryPausedRead', () => {
   it('cancels the paused query first, then refetches it forced and raw keyed', async () => {
@@ -114,6 +120,64 @@ describe('usePausedReadRetry', () => {
       // it leaks into every later test in this worker.
       process.off('unhandledRejection', onUnhandled);
     }
+
+    act(() => {
+      ref.current?.unmount();
+    });
+  });
+});
+
+describe('usePausedReadsRetry', () => {
+  it('admits one batch for same-tick retries and tracks partial failures', async () => {
+    const queryClient = new QueryClient();
+    const firstKey = ['securityAgent', 'getPermissionStatus'] as const;
+    const secondKey = ['securityAgent', 'getConfig'] as const;
+    queryClient.setQueryData(firstKey, {});
+    queryClient.setQueryData(secondKey, {});
+    const cancelSpy = vi.spyOn(queryClient, 'cancelQueries').mockResolvedValue(undefined);
+    const querySpy = vi
+      .spyOn(queryClient, 'query')
+      .mockImplementation(options =>
+        options.queryKey[1] === 'getConfig'
+          ? Promise.reject(new Error('still offline'))
+          : Promise.resolve({})
+      );
+
+    const observed: PausedReadsRetry[] = [];
+    function Probe() {
+      observed.push(usePausedReadsRetry([firstKey, secondKey]));
+      return null;
+    }
+    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      ref.current = TestRenderer.create(
+        createElement(QueryClientProvider, { client: queryClient }, createElement(Probe))
+      );
+    });
+    const hook = observed.at(-1);
+    if (!hook) {
+      throw new Error('the hook did not render');
+    }
+
+    let first: Promise<void> = Promise.resolve();
+    let second: Promise<void> = Promise.resolve();
+    act(() => {
+      first = hook.retry();
+      second = hook.retry();
+    });
+    await act(async () => {
+      await Promise.all([first, second]);
+    });
+
+    expect(cancelSpy).toHaveBeenCalledTimes(2);
+    expect(querySpy).toHaveBeenCalledTimes(2);
+    expect(observed.at(-1)?.isRetrying).toBe(false);
+    expect(observed.at(-1)?.lastAttemptFailed).toBe(true);
+
+    act(() => {
+      observed.at(-1)?.clearLastAttemptFailed();
+    });
+    expect(observed.at(-1)?.lastAttemptFailed).toBe(false);
 
     act(() => {
       ref.current?.unmount();

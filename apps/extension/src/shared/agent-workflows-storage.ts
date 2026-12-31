@@ -274,49 +274,45 @@ const loadWorkflowList = async (
   const indexKey = scopedStoreKey(AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
   const revisionKey = scopedStoreKey(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY);
   const legacyKey = scopedStoreKey(AGENT_WORKFLOWS_STORAGE_KEY);
-  const indexRaw = await storageArea.getItem(indexKey);
+  const indexValues = await readWorkflowItems(storageArea, [indexKey, revisionKey]);
   if (accountScopeGeneration() !== accountGeneration) {
     return undefined;
   }
+  const indexRaw = indexValues.get(indexKey);
+  const revisionRaw = indexValues.get(revisionKey);
   const indexed = parseMetadataIndex(indexRaw);
-  if (indexed !== undefined) {
-    const revisionRaw = await storageArea.getItem(revisionKey);
+  if (indexed !== undefined && revisionRaw === indexed.revision) {
+    const keys = indexed.metadata.map(metadata => workflowItemStoreKey(account, metadata.id));
+    const items = await readWorkflowItems(storageArea, keys);
     if (accountScopeGeneration() !== accountGeneration) {
       return undefined;
     }
-    if (revisionRaw === indexed.revision) {
-      const keys = indexed.metadata.map(metadata => workflowItemStoreKey(account, metadata.id));
-      const items = await readWorkflowItems(storageArea, keys);
+    const workflows: AgentWorkflow[] = [];
+    let hasPerRecordValue = false;
+    for (const metadata of indexed.metadata) {
+      const rawRecord = items.get(workflowItemStoreKey(account, metadata.id));
+      if (rawRecord !== undefined && rawRecord !== null) {
+        hasPerRecordValue = true;
+      }
+      const workflow = parseWorkflowRecord(rawRecord, metadata.id);
+      if (workflow !== undefined) {
+        workflows.push(workflow);
+      }
+    }
+    if (indexed.metadata.length === 0) {
+      return workflows;
+    }
+    // An untouched legacy-written index has metadata but no per-record keys yet.
+    // Fall back to the legacy collection, but only expose workflows the index lists.
+    if (!hasPerRecordValue) {
+      const legacyRaw = await storageArea.getItem(legacyKey);
       if (accountScopeGeneration() !== accountGeneration) {
         return undefined;
       }
-      const workflows: AgentWorkflow[] = [];
-      let hasPerRecordValue = false;
-      for (const metadata of indexed.metadata) {
-        const rawRecord = items.get(workflowItemStoreKey(account, metadata.id));
-        if (rawRecord !== undefined && rawRecord !== null) {
-          hasPerRecordValue = true;
-        }
-        const workflow = parseWorkflowRecord(rawRecord, metadata.id);
-        if (workflow !== undefined) {
-          workflows.push(workflow);
-        }
-      }
-      if (indexed.metadata.length === 0) {
-        return workflows;
-      }
-      // An untouched legacy-written index has metadata but no per-record keys yet.
-      // Fall back to the legacy collection, but only expose workflows the index lists.
-      if (!hasPerRecordValue) {
-        const legacyRaw = await storageArea.getItem(legacyKey);
-        if (accountScopeGeneration() !== accountGeneration) {
-          return undefined;
-        }
-        const indexedIds = new Set(indexed.metadata.map(metadata => metadata.id));
-        return normalizeAgentWorkflows(legacyRaw).filter(workflow => indexedIds.has(workflow.id));
-      }
-      return workflows;
+      const indexedIds = new Set(indexed.metadata.map(metadata => metadata.id));
+      return normalizeAgentWorkflows(legacyRaw).filter(workflow => indexedIds.has(workflow.id));
     }
+    return workflows;
   }
   const legacyRaw = await storageArea.getItem(legacyKey);
   if (accountScopeGeneration() !== accountGeneration) {
@@ -545,32 +541,27 @@ export const loadAgentWorkflowMetadata = async (
   const workflowsKey = scopedStoreKey(AGENT_WORKFLOWS_STORAGE_KEY);
   const accountGeneration = accountScopeGeneration();
   const { generation } = entry;
-  const indexRaw = await storageArea.getItem(indexKey);
+  const indexValues = await readWorkflowItems(storageArea, [indexKey, revisionKey]);
   if (accountScopeGeneration() !== accountGeneration) {
     return [];
   }
+  const indexRaw = indexValues.get(indexKey);
+  const revisionRaw = indexValues.get(revisionKey);
   const indexed = parseMetadataIndex(indexRaw);
-  if (indexed !== undefined) {
-    const revisionRaw = await storageArea.getItem(revisionKey);
-    if (accountScopeGeneration() !== accountGeneration) {
-      return [];
-    }
+  if (indexed !== undefined && revisionRaw === indexed.revision) {
+    const value =
+      fresh &&
+      entry.metadata !== undefined &&
+      entry.metadata.source === 'index' &&
+      entry.metadata.raw === indexRaw
+        ? entry.metadata.value
+        : indexed.metadata;
 
-    if (revisionRaw === indexed.revision) {
-      const value =
-        fresh &&
-        entry.metadata !== undefined &&
-        entry.metadata.source === 'index' &&
-        entry.metadata.raw === indexRaw
-          ? entry.metadata.value
-          : indexed.metadata;
-
-      if (isEntryCurrent(storageArea, entry, generation)) {
-        entry.metadata = { raw: indexRaw, source: 'index', value };
-        entry.expiresAt = Date.now() + AGENT_WORKFLOWS_CACHE_TTL_MS;
-      }
-      return value;
+    if (isEntryCurrent(storageArea, entry, generation)) {
+      entry.metadata = { raw: indexRaw, source: 'index', value };
+      entry.expiresAt = Date.now() + AGENT_WORKFLOWS_CACHE_TTL_MS;
     }
+    return value;
   }
 
   // Missing, malformed, or stale index: transparently fall back to the canonical store.
@@ -696,34 +687,30 @@ const loadLegacyFallbackRaw = async (
   const indexKey = scopedStoreKey(AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
   const revisionKey = scopedStoreKey(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY);
   const legacyKey = scopedStoreKey(AGENT_WORKFLOWS_STORAGE_KEY);
-  const indexRaw = await storageArea.getItem(indexKey);
+  const indexValues = await readWorkflowItems(storageArea, [indexKey, revisionKey]);
   if (accountScopeGeneration() !== accountGeneration) {
     return undefined;
   }
+  const indexRaw = indexValues.get(indexKey);
+  const revisionRaw = indexValues.get(revisionKey);
   const indexed = parseMetadataIndex(indexRaw);
-  if (indexed !== undefined) {
-    const revisionRaw = await storageArea.getItem(revisionKey);
-    if (accountScopeGeneration() !== accountGeneration) {
+  if (indexed !== undefined && revisionRaw === indexed.revision) {
+    if (!indexed.metadata.some(metadata => metadata.id === id)) {
       return undefined;
     }
-    if (revisionRaw === indexed.revision) {
-      if (!indexed.metadata.some(metadata => metadata.id === id)) {
-        return undefined;
-      }
-      /*
-       * Only an untouched legacy-written index (no per-record keys exist yet) may fall
-       * back to the legacy collection. Once per-record storage is active, a missing or
-       * corrupt record must not resurface a stale legacy copy.
-       */
-      const hasPerRecordValues = await hasPerRecordWorkflowValues(
-        storageArea,
-        account,
-        indexed.metadata.map(metadata => metadata.id),
-        accountGeneration
-      );
-      if (hasPerRecordValues === undefined || hasPerRecordValues) {
-        return undefined;
-      }
+    /*
+     * Only an untouched legacy-written index (no per-record keys exist yet) may fall
+     * back to the legacy collection. Once per-record storage is active, a missing or
+     * corrupt record must not resurface a stale legacy copy.
+     */
+    const hasPerRecordValues = await hasPerRecordWorkflowValues(
+      storageArea,
+      account,
+      indexed.metadata.map(metadata => metadata.id),
+      accountGeneration
+    );
+    if (hasPerRecordValues === undefined || hasPerRecordValues) {
+      return undefined;
     }
   }
   const legacyRaw = await storageArea.getItem(legacyKey);

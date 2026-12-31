@@ -830,6 +830,81 @@ describe('workflow metadata index and cache', () => {
     expect(getItem).toHaveBeenNthCalledWith(2, AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY);
   });
 
+  it('reads the index and revision keys together in one batched call on cold loads', async () => {
+    const indexedWorkflow: AgentWorkflow = {
+      ...baseInput,
+      approvedScriptHash: undefined,
+      createdAt: 1,
+      description: 'Indexed',
+      id: 'wf-indexed',
+      name: 'Indexed',
+      updatedAt: 2,
+    };
+    const indexEntry = {
+      metadata: [
+        {
+          createdAt: indexedWorkflow.createdAt,
+          description: indexedWorkflow.description,
+          id: indexedWorkflow.id,
+          name: indexedWorkflow.name,
+          scopeOrigin: indexedWorkflow.scopeOrigin,
+          updatedAt: indexedWorkflow.updatedAt,
+        },
+      ],
+      revision: 'revision-1',
+    };
+    const makeIndexedStorage = () => {
+      const storage = createBatchedStorage();
+      storage.values.set(AGENT_WORKFLOWS_INDEX_STORAGE_KEY, indexEntry);
+      storage.values.set(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY, 'revision-1');
+      return storage;
+    };
+
+    const metadataStorage = makeIndexedStorage();
+    const metadataGetItems = vi.fn(metadataStorage.getItems!);
+    const metadataGetItem = vi.fn(metadataStorage.getItem);
+    metadataStorage.getItems = keys => metadataGetItems(keys);
+    metadataStorage.getItem = key => metadataGetItem(key);
+    await expect(loadAgentWorkflowMetadata(metadataStorage)).resolves.toStrictEqual([
+      expect.objectContaining({ id: 'wf-indexed' }),
+    ]);
+    expect(metadataGetItems.mock.calls[0]).toStrictEqual([
+      [AGENT_WORKFLOWS_INDEX_STORAGE_KEY, AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY],
+    ]);
+    expect(metadataGetItem).not.toHaveBeenCalled();
+
+    const listStorage = makeIndexedStorage();
+    listStorage.values.set(itemKey('wf-indexed'), indexedWorkflow);
+    const listGetItems = vi.fn(listStorage.getItems!);
+    const listGetItem = vi.fn(listStorage.getItem);
+    listStorage.getItems = keys => listGetItems(keys);
+    listStorage.getItem = key => listGetItem(key);
+    await expect(loadAgentWorkflows(listStorage)).resolves.toStrictEqual([indexedWorkflow]);
+    expect(listGetItems.mock.calls[0]).toStrictEqual([
+      [AGENT_WORKFLOWS_INDEX_STORAGE_KEY, AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY],
+    ]);
+    expect(listGetItem).not.toHaveBeenCalled();
+
+    const fallbackStorage = makeIndexedStorage();
+    fallbackStorage.values.set(AGENT_WORKFLOWS_STORAGE_KEY, [indexedWorkflow]);
+    const fallbackGetItems = vi.fn(fallbackStorage.getItems!);
+    const fallbackGetItem = vi.fn(fallbackStorage.getItem);
+    fallbackStorage.getItems = keys => fallbackGetItems(keys);
+    fallbackStorage.getItem = key => fallbackGetItem(key);
+    await expect(loadAgentWorkflowById(fallbackStorage, 'wf-indexed')).resolves.toStrictEqual(
+      indexedWorkflow
+    );
+    expect(fallbackGetItems.mock.calls[0]).toStrictEqual([
+      [AGENT_WORKFLOWS_INDEX_STORAGE_KEY, AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY],
+    ]);
+    expect(fallbackGetItem.mock.calls.map(([key]) => key)).not.toContain(
+      AGENT_WORKFLOWS_INDEX_STORAGE_KEY
+    );
+    expect(fallbackGetItem.mock.calls.map(([key]) => key)).not.toContain(
+      AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY
+    );
+  });
+
   it('ignores a well-formed stale index when its revision does not match canonical', async () => {
     const storage = createStorage();
     const stale: AgentWorkflow = {
@@ -1025,20 +1100,20 @@ describe('workflow metadata index and cache', () => {
 
       await loadAgentWorkflows(storage);
       await loadAgentWorkflows(storage);
-      // First load reads the missing index and the legacy collection; second load hits the cache.
-      expect(getItem).toHaveBeenCalledTimes(2);
+      // Cold loads read index and revision together plus the legacy collection.
+      expect(getItem).toHaveBeenCalledTimes(3);
 
       callbacks.get(AGENT_WORKFLOWS_STORAGE_KEY)?.();
       await loadAgentWorkflows(storage);
-      expect(getItem).toHaveBeenCalledTimes(4);
+      expect(getItem).toHaveBeenCalledTimes(6);
 
       invalidateAgentWorkflowsCache(storage);
       await loadAgentWorkflows(storage);
-      expect(getItem).toHaveBeenCalledTimes(6);
+      expect(getItem).toHaveBeenCalledTimes(9);
 
       now.mockReturnValue(1_000_000 + AGENT_WORKFLOWS_CACHE_TTL_MS + 1);
       await loadAgentWorkflows(storage);
-      expect(getItem).toHaveBeenCalledTimes(8);
+      expect(getItem).toHaveBeenCalledTimes(12);
     } finally {
       now.mockRestore();
     }
@@ -1335,7 +1410,7 @@ describe('workflow metadata index and cache', () => {
 
     await expect(pending).resolves.toMatchObject([{ id: 'stale' }]);
     await expect(loadAgentWorkflows(storage)).resolves.toMatchObject([{ id: 'fresh' }]);
-    expect(getItem).toHaveBeenCalledTimes(4);
+    expect(getItem).toHaveBeenCalledTimes(6);
   });
 
   it('keeps workflow settings uncached', async () => {
@@ -1999,13 +2074,9 @@ describe('workflow metadata index and cache', () => {
     };
     await saveAgentWorkflows(storage, [first]);
     const originalGetItem = storage.getItem;
-    let failingReads = 0;
     storage.getItem = key => {
       if (key === failingKey) {
-        failingReads += 1;
-        if (failingReads === 2) {
-          return Promise.reject(new Error(`${label} read failed`));
-        }
+        return Promise.reject(new Error(`${label} read failed`));
       }
       return originalGetItem(key);
     };

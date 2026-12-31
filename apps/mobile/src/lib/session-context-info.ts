@@ -7,6 +7,7 @@ import {
   resolveContextWindow,
 } from '@kilocode/cloud-agent-sdk/model-context-lengths';
 
+import { resolveModelOptionIdentity } from './model-id';
 import { chatTargetKind } from './chat/chat-target-kind';
 import { type SessionModelOption } from './hooks/use-session-model-options';
 
@@ -74,21 +75,11 @@ function buildContextLengthIndex(
       const kind = chatTargetKind(option.id);
       // A custom or on-device target id carries its own identity; gateway
       // metadata only names who serves an unprefixed Kilo model.
-      let fallbackProviderID: string | null = null;
-      let fallbackModelID: string | null = null;
-      if (kind !== 'kilo') {
-        fallbackProviderID = kind;
-        fallbackModelID = option.id;
-      } else if (option.showGatewayMetadata) {
-        fallbackProviderID = 'kilo';
-        fallbackModelID = option.id;
-      }
-      const providerID = option.modelRef?.providerID ?? fallbackProviderID;
-      const modelID = option.modelRef?.modelID ?? fallbackModelID;
-      if (providerID && modelID) {
+      const identity = resolveModelOptionIdentity(option, kind === 'kilo' ? undefined : kind);
+      if (identity?.providerID && identity.modelID) {
         providers.push({
-          id: providerID,
-          models: [{ id: modelID, limits: { context: option.contextWindow } }],
+          id: identity.providerID,
+          models: [{ id: identity.modelID, limits: { context: option.contextWindow } }],
         });
       }
     }

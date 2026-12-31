@@ -1,8 +1,8 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
-import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { useBriefingDismissals } from '@/lib/agent-briefing';
 import { briefingSyncDelayMs, readableBriefingOrganizationIds } from '@/lib/agent-briefing-state';
 import { purgeInaccessibleBriefingCache } from '@/lib/agent-briefing-cache';
@@ -230,7 +230,7 @@ export function BriefingSyncMount() {
           for (const reportId of failureReportIds) {
             if (!announcedDismissFailures.current.has(reportId)) {
               rememberAnnouncedDismissal(announcedDismissFailures.current, reportId);
-              toast.error(i18n.t('agentBriefing.dismissFailed'));
+              announcingToast.error(i18n.t('agentBriefing.dismissFailed'));
             }
           }
           // One journal write covers the whole batch, so its failure is one
@@ -243,7 +243,7 @@ export function BriefingSyncMount() {
             rememberAnnouncedDismissal(announcedDismissFailures.current, reportId);
           }
           if (unannouncedJournalFailure) {
-            toast.error(i18n.t('agentBriefing.dismissFailed'));
+            announcingToast.error(i18n.t('agentBriefing.dismissFailed'));
           }
         } else {
           setFailures(0);

@@ -13,6 +13,7 @@ import { act, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 import { BlockedPeopleScreen } from './blocked-people-screen';
+import { announceForA11y } from '@/lib/a11y/announce';
 import * as ReactQuery from '@tanstack/react-query';
 
 export type HiddenUsers = { blockedLogins: string[]; mutedLogins: string[] };
@@ -162,8 +163,8 @@ vi.mock('@tanstack/react-query', async importOriginal => {
 vi.mock('sonner-native', () => ({
   toast: { error: state.toastError, success: vi.fn() },
 }));
-vi.mock('@/lib/a11y/announcing-toast', () => ({
-  announcingToast: { success: vi.fn(), error: vi.fn() },
+vi.mock('@/lib/a11y/announce', () => ({
+  announceForA11y: vi.fn(),
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
@@ -262,6 +263,7 @@ export function resetState() {
   state.pending = null;
   state.pendingVariables = null;
   state.toastError.mockClear();
+  vi.mocked(announceForA11y).mockClear();
   state.refetch.mockReset();
   state.queryCacheListeners.clear();
   // A fresh client isolates per-client reconciliation state between tests.

@@ -5,6 +5,7 @@ import { act } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BriefingSyncMount } from './briefing-sync-mount';
+import { announceForA11y } from '@/lib/a11y/announce';
 import { purgeInaccessibleBriefingCache } from '@/lib/agent-briefing-cache';
 import { briefingDismissalsQueryKey } from '@/lib/agent-briefing-dismissals';
 import { renderWithProviders } from '@/test/render-with-providers';
@@ -60,6 +61,7 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock('sonner-native', () => ({ toast: { error: state.toastError, success: vi.fn() } }));
+vi.mock('@/lib/a11y/announce', () => ({ announceForA11y: vi.fn() }));
 vi.mock('@/lib/agent-briefing', () => ({
   useBriefingPreferences: state.briefingPreferences,
   useBriefingInvalidation: state.briefingInvalidation,
@@ -211,6 +213,10 @@ describe('BriefingSyncMount dismissal drain', () => {
     // The mount uses the app's real i18n instance (no `@/i18n` mock here), so
     // the toast reads back through the English catalog.
     expect(state.toastError).toHaveBeenCalledWith(
+      'Couldn’t dismiss this brief yet. It retries in the background.',
+      undefined
+    );
+    expect(announceForA11y).toHaveBeenCalledWith(
       'Couldn’t dismiss this brief yet. It retries in the background.'
     );
 
@@ -376,6 +382,11 @@ describe('BriefingSyncMount dismissal drain', () => {
     expect(state.dismissBatch).toHaveBeenCalledTimes(1);
     expect(state.toastError).toHaveBeenCalledTimes(2);
     expect(state.toastError).toHaveBeenCalledWith(
+      'Couldn’t dismiss this brief yet. It retries in the background.',
+      undefined
+    );
+    expect(announceForA11y).toHaveBeenCalledTimes(2);
+    expect(announceForA11y).toHaveBeenCalledWith(
       'Couldn’t dismiss this brief yet. It retries in the background.'
     );
 
@@ -409,7 +420,8 @@ describe('BriefingSyncMount dismissal drain', () => {
     await advance(0);
     expect(state.toastError).toHaveBeenCalledTimes(2);
     expect(state.toastError).toHaveBeenLastCalledWith(
-      'Couldn’t dismiss this brief yet. It retries in the background.'
+      'Couldn’t dismiss this brief yet. It retries in the background.',
+      undefined
     );
 
     act(() => {
@@ -469,6 +481,9 @@ describe('BriefingSyncMount dismissal drain', () => {
     // One journal write failure is one batch-level dismissal failure, not one
     // toast per report that had already settled on the server.
     expect(state.toastError).toHaveBeenCalledTimes(1);
+    expect(announceForA11y).toHaveBeenCalledWith(
+      'Couldn’t dismiss this brief yet. It retries in the background.'
+    );
     expect(state.dismissals.every(entry => !entry.synced)).toBe(true);
 
     await advance(2000);

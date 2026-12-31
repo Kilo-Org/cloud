@@ -4,7 +4,6 @@ import { hashKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-
 import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
-import { toast } from 'sonner-native';
 
 import { EmptyState } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
@@ -233,7 +232,7 @@ export function BlockedPeopleScreen() {
         if (context.stale || isListReconciling(queryClient, listHash)) {
           reconcileHiddenList();
         }
-        toast.error(error.message);
+        announcingToast.error(error.message);
       }
     },
   });
@@ -282,7 +281,7 @@ export function BlockedPeopleScreen() {
         if (context.stale || isListReconciling(queryClient, listHash)) {
           reconcileHiddenList();
         }
-        toast.error(error.message);
+        announcingToast.error(error.message);
       }
     },
   });

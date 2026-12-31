@@ -12,6 +12,7 @@ import {
   texts,
   unmountBlockedPeople,
 } from './blocked-people-screen.test-helpers';
+import { announceForA11y } from '@/lib/a11y/announce';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { act } from '@/test/renderer';
@@ -97,7 +98,8 @@ describe('BlockedPeopleScreen', () => {
       state.mutations.unblock?.onSettled?.();
     });
 
-    expect(state.toastError).toHaveBeenCalledWith('That account is no longer hidden');
+    expect(state.toastError).toHaveBeenCalledWith('That account is no longer hidden', undefined);
+    expect(announceForA11y).toHaveBeenCalledWith('That account is no longer hidden');
     expect(state.client.invalidateQueries).not.toHaveBeenCalled();
   });
 
@@ -292,7 +294,8 @@ describe('BlockedPeopleScreen', () => {
       unmute.onSettled?.();
     });
     expect(state.queryData).toEqual({ blockedLogins: ['spammer'], mutedLogins: ['loudmouth'] });
-    expect(state.toastError).toHaveBeenCalledWith('That account is no longer muted');
+    expect(state.toastError).toHaveBeenCalledWith('That account is no longer muted', undefined);
+    expect(announceForA11y).toHaveBeenCalledWith('That account is no longer muted');
     expect(state.client.invalidateQueries).not.toHaveBeenCalled();
   });
 
@@ -489,6 +492,7 @@ describe('BlockedPeopleScreen', () => {
       unblock.onError?.(new Error('stale failure'), input, context);
     });
     expect(state.toastError).not.toHaveBeenCalled();
+    expect(announceForA11y).not.toHaveBeenCalled();
   });
 
   it('reconciles instead of clearing the stale error notice when unblock succeeds', async () => {
@@ -577,7 +581,8 @@ describe('BlockedPeopleScreen', () => {
 
     expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
     expect(state.client.setQueryData).not.toHaveBeenCalled();
-    expect(state.toastError).toHaveBeenCalledWith('reveal failed');
+    expect(state.toastError).toHaveBeenCalledWith('reveal failed', undefined);
+    expect(announceForA11y).toHaveBeenCalledWith('reveal failed');
     expect(state.queryData).toEqual({
       blockedLogins: ['spammer'],
       mutedLogins: ['loudmouth'],

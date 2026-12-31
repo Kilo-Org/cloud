@@ -13,7 +13,16 @@ import {
   scopedFilePartCacheId,
   writeFilePartCacheData,
 } from '@/components/agents/file-part-cache-storage';
-import { canonicalPreviewUrl } from '@/components/agents/file-part-preview-cache';
+import {
+  canonicalPreviewUrl,
+  clearSharedPreviewCache,
+  evictSharedPreviewCacheEntry,
+  FILE_PART_PREVIEW_CACHE_MAX_ENTRIES,
+  FILE_PART_PREVIEW_CACHE_TTL_MS,
+  findSharedPreviewCacheEntry,
+  markPresentedPreviewUri,
+  storeSharedPreviewCacheEntry,
+} from '@/components/agents/file-part-preview-cache';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { stripDataUrlBase64Prefix } from '@/lib/base64-data-url';
 import {
@@ -22,7 +31,7 @@ import {
   getShareFailureKind,
   type MaterializedRemoteFile,
 } from '@/lib/share-remote-file';
-import { observeTempFileDeletion, registerTempFile } from '@/lib/temp-file-registry';
+import { registerTempFile } from '@/lib/temp-file-registry';
 import { isAllowedArtifactUrl } from '@/lib/url-authority';
 
 class CacheWriteStaleError extends Error {
@@ -68,39 +77,14 @@ function isDocumentMime(mime: string): mime is DocumentMime {
 const inFlight = new Set<string>();
 
 /** Maximum number of validated document preview copies indexed in memory. */
-export const DOCUMENT_PREVIEW_CACHE_MAX_ENTRIES = 64;
+export const DOCUMENT_PREVIEW_CACHE_MAX_ENTRIES = FILE_PART_PREVIEW_CACHE_MAX_ENTRIES;
 /** Inactivity window after which a cached document preview copy is evicted. */
-export const DOCUMENT_PREVIEW_CACHE_TTL_MS = 30 * 60 * 1000;
-
-type DocumentPreviewCacheEntry = {
-  uri: string;
-  lastAccessAt: number;
-};
-
-type DocumentPreviewCacheFence = {
-  generation: number;
-  authEpoch: number;
-};
+export const DOCUMENT_PREVIEW_CACHE_TTL_MS = FILE_PART_PREVIEW_CACHE_TTL_MS;
 
 type DocumentPreviewCacheSlot = {
   key: string;
   hit: boolean;
 };
-
-/** Map order is recency order (least recently used first). Entries keep only
- *  the on-disk URI and access time, never a data URL payload. */
-const documentPreviewCacheEntries = new Map<string, DocumentPreviewCacheEntry>();
-let documentPreviewCacheFence: DocumentPreviewCacheFence | undefined = undefined;
-/** The most recently handed-off platform viewer URIs. Deleting one while the
- *  viewer may still be reading it would truncate the presentation; retaining
- *  both the current and the superseded presentation protects a backgrounded
- *  viewer. Each mark expires with the cache inactivity window, and the temp
- *  reaper clears it when it drops the file. */
-const MAX_PRESENTED_DOCUMENT_PREVIEWS = 2;
-const presentedDocumentPreviews = new Map<string, number>();
-observeTempFileDeletion(uri => {
-  presentedDocumentPreviews.delete(uri);
-});
 
 type DocumentPreviewTarget = {
   /** MIME handed to `canPreview` and `preview`; Android matches a viewer by it. */
@@ -479,10 +463,10 @@ async function presentDocumentPreview({
   }
   if (ownedCopy !== undefined) {
     registerTempFile(ownedCopy.uri);
-    markDocumentPreviewPresented(ownedCopy.uri);
+    markPresentedPreviewUri(ownedCopy.uri);
   } else if (cache?.hit === true) {
     registerTempFile(file.uri);
-    markDocumentPreviewPresented(file.uri);
+    markPresentedPreviewUri(file.uri);
   }
   if (cache !== undefined) {
     storeDocumentPreview(cache.key, file.uri, fence);
@@ -599,202 +583,49 @@ function documentPreviewCacheKey(input: {
   ]);
 }
 
-function deleteCachedDocumentPreviewFile(uri: string): void {
-  try {
-    const file = new File(uri);
-    if (file.exists) {
-      file.delete();
-    }
-  } catch {
-    // Best-effort cache hygiene; ignore delete failures.
-  } finally {
-    releaseFilePartCacheFile(uri);
-  }
-}
-
-function isDocumentPreviewUriReferenced(uri: string): boolean {
-  for (const entry of documentPreviewCacheEntries.values()) {
-    if (entry.uri === uri) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function markDocumentPreviewPresented(uri: string, now = Date.now()): void {
-  // Record the fresh mark before pruning so an expired mark for this same URI
-  // cannot delete the file that was just presented.
-  presentedDocumentPreviews.delete(uri);
-  presentedDocumentPreviews.set(uri, now);
-  pruneExpiredDocumentPreviews(now);
-  while (presentedDocumentPreviews.size > MAX_PRESENTED_DOCUMENT_PREVIEWS) {
-    const oldest = presentedDocumentPreviews.keys().next().value;
-    if (oldest === undefined) {
-      break;
-    }
-    presentedDocumentPreviews.delete(oldest);
-    deleteCachedDocumentPreviewIfUnreferenced(oldest);
-  }
-}
-
-function isDocumentPreviewUriProtected(uri: string, now = Date.now()): boolean {
-  const presentedAt = presentedDocumentPreviews.get(uri);
-  if (presentedAt === undefined) {
-    return false;
-  }
-  if (now - presentedAt < DOCUMENT_PREVIEW_CACHE_TTL_MS) {
-    return true;
-  }
-  presentedDocumentPreviews.delete(uri);
-  return false;
-}
-
-function deleteCachedDocumentPreviewIfUnreferenced(uri: string): void {
-  if (!isDocumentPreviewUriReferenced(uri) && !isDocumentPreviewUriProtected(uri)) {
-    deleteCachedDocumentPreviewFile(uri);
-  }
-}
-
-function clearDocumentPreviewCacheEntries(presentedUris: Iterable<string> = []): void {
-  const uris = new Set<string>(presentedUris);
-  for (const entry of documentPreviewCacheEntries.values()) {
-    uris.add(entry.uri);
-  }
-  documentPreviewCacheEntries.clear();
-  for (const uri of uris) {
-    deleteCachedDocumentPreviewIfUnreferenced(uri);
-  }
-}
-
 /** Delete every cached document preview copy and its in-memory entry at an
  *  account boundary. */
 export function clearDocumentPreviewCache(): void {
-  const presentedUris = new Set(presentedDocumentPreviews.keys());
-  presentedDocumentPreviews.clear();
-  clearDocumentPreviewCacheEntries(presentedUris);
-  documentPreviewCacheFence = undefined;
-}
-
-function syncDocumentPreviewCacheFence(fence: FilePartCacheWriteFence): void {
-  if (documentPreviewCacheFence === undefined) {
-    documentPreviewCacheFence = { generation: fence.generation, authEpoch: fence.authEpoch };
-    return;
-  }
-  if (
-    documentPreviewCacheFence.generation !== fence.generation ||
-    documentPreviewCacheFence.authEpoch !== fence.authEpoch
-  ) {
-    const presentedUris = new Set(presentedDocumentPreviews.keys());
-    presentedDocumentPreviews.clear();
-    clearDocumentPreviewCacheEntries(presentedUris);
-    documentPreviewCacheFence = { generation: fence.generation, authEpoch: fence.authEpoch };
-  }
-}
-
-function pruneExpiredDocumentPreviews(now = Date.now()): void {
-  const expiredPresentedUris: string[] = [];
-  for (const [uri, presentedAt] of presentedDocumentPreviews) {
-    if (presentedAt <= now - DOCUMENT_PREVIEW_CACHE_TTL_MS) {
-      presentedDocumentPreviews.delete(uri);
-      expiredPresentedUris.push(uri);
-    }
-  }
-  // Expired presentation marks still belong to the cache: a copy whose entry
-  // was already evicted (for example by a failed repeat preview) is deleted
-  // here instead of leaking on disk.
-  for (const uri of expiredPresentedUris) {
-    deleteCachedDocumentPreviewIfUnreferenced(uri);
-  }
-  for (const [key, entry] of documentPreviewCacheEntries) {
-    if (now - entry.lastAccessAt < DOCUMENT_PREVIEW_CACHE_TTL_MS) {
-      break;
-    }
-    documentPreviewCacheEntries.delete(key);
-    deleteCachedDocumentPreviewIfUnreferenced(entry.uri);
-  }
-}
-
-function enforceDocumentPreviewCacheCapacity(): void {
-  while (documentPreviewCacheEntries.size > DOCUMENT_PREVIEW_CACHE_MAX_ENTRIES) {
-    const oldest = documentPreviewCacheEntries.entries().next().value;
-    if (oldest === undefined) {
-      break;
-    }
-    const [key, entry] = oldest;
-    documentPreviewCacheEntries.delete(key);
-    deleteCachedDocumentPreviewIfUnreferenced(entry.uri);
-  }
-}
-
-function touchDocumentPreviewEntry(
-  key: string,
-  entry: DocumentPreviewCacheEntry,
-  now = Date.now()
-): void {
-  entry.lastAccessAt = now;
-  documentPreviewCacheEntries.delete(key);
-  documentPreviewCacheEntries.set(key, entry);
+  clearSharedPreviewCache({
+    namespace: 'document',
+    clearPresentedUris: true,
+    resetFence: true,
+  });
 }
 
 function findCachedDocumentPreview(
   key: string,
   fence: FilePartCacheWriteFence
 ): string | undefined {
-  syncDocumentPreviewCacheFence(fence);
-  pruneExpiredDocumentPreviews();
-  const entry = documentPreviewCacheEntries.get(key);
-  if (entry === undefined) {
-    return undefined;
-  }
-  if (preparePreviewSource(entry.uri) === null) {
-    documentPreviewCacheEntries.delete(key);
-    deleteCachedDocumentPreviewIfUnreferenced(entry.uri);
-    return undefined;
-  }
-  touchDocumentPreviewEntry(key, entry);
-  return entry.uri;
+  return findSharedPreviewCacheEntry({ namespace: 'document', key, fence })?.uri;
 }
 
 function storeDocumentPreview(key: string, uri: string, fence: FilePartCacheWriteFence): void {
-  syncDocumentPreviewCacheFence(fence);
-  const now = Date.now();
-  const existing = documentPreviewCacheEntries.get(key);
-  if (existing !== undefined) {
-    documentPreviewCacheEntries.delete(key);
-    if (existing.uri !== uri) {
-      deleteCachedDocumentPreviewIfUnreferenced(existing.uri);
-    }
-  }
   // Two keys can resolve to the same deterministic on-disk file (for example,
   // two data payloads with the same attachment key and filename). Drop stale
   // keys pointing at the file this write just replaced so they cannot return
   // the new bytes as a cache hit.
-  for (const [otherKey, otherEntry] of documentPreviewCacheEntries) {
-    if (otherKey !== key && otherEntry.uri === uri) {
-      documentPreviewCacheEntries.delete(otherKey);
-    }
-  }
-  documentPreviewCacheEntries.set(key, { uri, lastAccessAt: now });
-  // Prune after recording the new entry so an expired entry sharing this URI
-  // cannot delete the file the fresh entry now references.
-  pruneExpiredDocumentPreviews(now);
-  enforceDocumentPreviewCacheCapacity();
+  storeSharedPreviewCacheEntry({
+    namespace: 'document',
+    key,
+    uri,
+    fence,
+    replaceAliases: true,
+  });
 }
 
 function evictCachedDocumentPreview(key: string): void {
-  const entry = documentPreviewCacheEntries.get(key);
-  if (entry === undefined) {
-    return;
-  }
-  documentPreviewCacheEntries.delete(key);
-  deleteCachedDocumentPreviewIfUnreferenced(entry.uri);
+  evictSharedPreviewCacheEntry('document', key);
 }
 
 /** Test-only: clear in-memory state between cases without touching disk. */
 export function __resetDocumentPreviewCacheForTests(): void {
-  documentPreviewCacheEntries.clear();
-  documentPreviewCacheFence = undefined;
-  presentedDocumentPreviews.clear();
+  clearSharedPreviewCache({
+    namespace: 'document',
+    clearPresentedUris: true,
+    resetFence: true,
+    deleteFiles: false,
+  });
 }
 
 async function writeDataUrlToCache(

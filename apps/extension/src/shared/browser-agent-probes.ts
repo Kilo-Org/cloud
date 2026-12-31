@@ -680,10 +680,13 @@ export const KEEP_CLOSED_ROOT_FUNCTION = `function () {
 }`;
 
 /**
- * `unproven` in its answer says that a candidate was not found hidden. A closed
- * shadow root can still hide it: around a slot that shows light text, which
- * nothing in the page's own tree tells, or as text of its own. `truncated` says
- * that a candidate counts as hidden only because the scan stopped before it.
+ * `unproven` in its answer says that closed-root discovery can still change a
+ * verdict: a printed name was found in neither the visible nor the hidden part
+ * of the page-owned trees, or an unread shadow host may hold a closed root that
+ * hides the name (a hidden duplicate, or light text shown through a hidden
+ * wrapper around a slot). A name found visible or hidden in readable trees
+ * needs no closed-root lookup unless such a host exists. `truncated` says that
+ * a candidate counts as hidden only because the scan stopped before it.
  */
 export const hiddenTextProbeExpression = (candidates: readonly string[]): string => `(() => {
   var CANDIDATES = new Set(${JSON.stringify(candidates)});
@@ -853,10 +856,15 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
   var visible = new Set();
   var hiddenLabels = new Set();
   var roots = [root];
+  var unreadHost = false;
   var LABEL_ATTRIBUTES = ['aria-label', 'alt', 'title', 'placeholder'];
   var visitElement = function (element) {
     var shadow = element.shadowRoot || closedRootOf(element);
     if (shadow) { roots.push(shadow); }
+    else {
+      var localName = element.localName || '';
+      if (localName.indexOf('-') !== -1 || element.hasAttribute('is')) { unreadHost = true; }
+    }
     for (var index = 0; index < LABEL_ATTRIBUTES.length; index += 1) {
       var raw = element.getAttribute(LABEL_ATTRIBUTES[index]);
       var text = raw === null || raw.length < minCandidateLength ? null : boundedCollapse(raw, maxCandidateLength);
@@ -924,7 +932,11 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
       HIDDEN.push(candidate);
     });
   }
-  return JSON.stringify({ hidden: HIDDEN, truncated: HIDDEN.length > found, unproven: seen.size < candidateCount });
+  var proven = 0;
+  CANDIDATES.forEach(function (candidate) {
+    if (candidate !== '' && (seen.has(candidate) || visible.has(candidate))) { proven += 1; }
+  });
+  return JSON.stringify({ hidden: HIDDEN, truncated: HIDDEN.length > found, unproven: unreadHost || proven < candidateCount });
 })()`;
 
 interface HiddenTextPayload {

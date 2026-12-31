@@ -708,7 +708,8 @@ describe('reading a frame’s hidden text', () => {
           for (const host of document.querySelectorAll('x-card')) {
             const root = host.attachShadow({ mode: 'closed' });
 
-            root.innerHTML = '<div aria-hidden="true"><slot></slot></div>';
+            root.innerHTML =
+              '<p style="display: none">Closed secret</p><div aria-hidden="true"><slot></slot></div>';
             roots.set(host, root);
           }
         },
@@ -721,11 +722,78 @@ describe('reading a frame’s hidden text', () => {
     try {
       // The page's own tree shows the slotted text under a visible host, so the first answer calls it visible.
       await expect(
-        readFrameHiddenText({ send }, 'main', ['Slotted text', 'Shown text'])
-      ).resolves.toStrictEqual(new Set(['Slotted text']));
+        readFrameHiddenText({ send }, 'main', ['Slotted text', 'Shown text', 'Closed secret'])
+      ).resolves.toStrictEqual(new Set(['Slotted text', 'Closed secret']));
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('reports visible names as proven without closed-root discovery or a second probe', async () => {
+    const page = probePage('<p>Visible one</p><p>Visible two</p>');
+    const sends: string[] = [];
+    const send = (method: string, params: Record<string, unknown> = {}) => {
+      sends.push(method);
+
+      switch (method) {
+        case 'Page.createIsolatedWorld': {
+          return Promise.resolve({ executionContextId: 9 });
+        }
+        case 'Runtime.evaluate': {
+          const result =
+            params['objectGroup'] === undefined
+              ? { value: page.run(String(params['expression'])).answer }
+              : { objectId: 'document-1' };
+
+          return Promise.resolve({ result });
+        }
+        default: {
+          return Promise.resolve({});
+        }
+      }
+    };
+
+    await expect(
+      readFrameHiddenText({ send }, 'main', ['Visible one', 'Visible two'])
+    ).resolves.toStrictEqual(new Set());
+    expect(
+      sends.filter(method =>
+        ['DOM.describeNode', 'DOM.resolveNode', 'Runtime.callFunctionOn'].includes(method)
+      )
+    ).toStrictEqual([]);
+    expect(sends.filter(method => method === 'Runtime.evaluate')).toHaveLength(1);
+  });
+
+  it('keeps closed-root discovery for unread shadow hosts while walking open roots', () => {
+    const visiblePage = probePage('<p>Visible one</p><p>Visible two</p>');
+    const unprovenOf = (page: ProbePage, candidates: readonly string[]): boolean => {
+      const answer: unknown = JSON.parse(page.run(hiddenTextProbeExpression(candidates)).answer);
+
+      return typeof answer === 'object' && answer !== null && 'unproven' in answer
+        ? answer.unproven === true
+        : false;
+    };
+
+    expect(unprovenOf(visiblePage, ['Visible one', 'Visible two'])).toBe(false);
+    expect(unprovenOf(visiblePage, ['Visible one', 'Absent'])).toBe(true);
+
+    const openHostPage = probePage(
+      '<p>Visible</p><x-open></x-open>',
+      {},
+      {
+        setup: document => {
+          attachShadows(document, { 'x-open': '<p>Inside</p>' });
+        },
+      }
+    );
+
+    expect(unprovenOf(openHostPage, ['Visible', 'Inside'])).toBe(false);
+
+    const unreadHostPage = probePage('<x-card>Visible</x-card>');
+    const customizedHostPage = probePage('<button is="x-button">Visible</button>');
+
+    expect(unprovenOf(unreadHostPage, ['Visible'])).toBe(true);
+    expect(unprovenOf(customizedHostPage, ['Visible'])).toBe(true);
   });
 
   it('sends nothing when the snapshot prints no name', async () => {

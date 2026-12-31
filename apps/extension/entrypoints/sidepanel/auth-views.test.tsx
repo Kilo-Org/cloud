@@ -5,6 +5,7 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import { getDefaultStore } from 'jotai';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountCredential } from '@/src/shared/account-credential';
+import { getOrganizationsQueryKey } from '@/src/shared/side-panel-query-options';
 import type { SidePanelMode } from '@/src/shared/side-panel-mode';
 import { UTS_TARGETS } from '@/src/shared/uts-target';
 import {
@@ -246,10 +247,10 @@ const credential: AccountCredential = {
   tokenFor: () => Promise.resolve('org-token'),
 };
 
-const renderSignedInView = () =>
+const renderSignedInView = (client?: QueryClient) =>
   render(
     <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      client={client ?? new QueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
       <SignedInView
         auth={{ email: 'user@example.com', identity: 'account-grant' }}
@@ -504,15 +505,26 @@ describe('SignedInView Agents panel mounting', () => {
       onDeleteConversation: () => {},
       onOpenConversation: () => {},
     });
-    state.fetchOrganizations = () => Promise.resolve([{ id: 'org-1', name: 'Acme' }]);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { gcTime: Infinity, retry: false, staleTime: Infinity } },
+    });
+    queryClient.setQueryData(getOrganizationsQueryKey('account-grant'), [
+      { id: 'org-1', name: 'Acme' },
+    ]);
 
-    const view = renderSignedInView();
+    const view = renderSignedInView(queryClient);
 
     await waitFor(() => {
       expect(screen.queryByTestId('agent-chat-panel')).not.toBeNull();
       expect(screen.queryByRole('button', { name: 'History' })).not.toBeNull();
-      // Wait for the organization query to settle so its render is part of the baseline.
       expect(screen.queryByTestId('select-org-1')).not.toBeNull();
+    });
+    // Drain any pending notification timer before capturing the render baseline.
+    await act(async () => {
+      // eslint-disable-next-line promise/avoid-new -- flush notification timers before capture
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
     });
     const historyButton = screen.getByRole('button', { name: 'History' });
     const { headerRenders } = state;

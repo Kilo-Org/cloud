@@ -1,66 +1,33 @@
-/**
- * The built-in tool presentations shared by the transcript card, the detail
- * sheet body, and the run row icon. Aliases collapse onto the presentation
- * they render; every other id — including prototype-inherited names — falls
- * back to `'generic'`.
- */
-export type ToolPresentationKind =
-  | 'read'
-  | 'edit'
-  | 'write'
-  | 'bash'
-  | 'glob'
-  | 'grep'
-  | 'websearch'
-  | 'list'
-  | 'patch'
-  | 'todo'
-  | 'task'
-  | 'suggest';
+import { BUILT_IN_TOOL_CATALOG, type ToolPresentationKind } from './tool-label-keys';
+
+export type { ToolPresentationKind } from './tool-label-keys';
 
 type BuiltInToolPresentationKind = ToolPresentationKind | 'generic';
 
-/** One representative tool name for each presentation kind. */
-export const CANONICAL_TOOL_NAMES = [
-  'read',
-  'edit',
-  'write',
-  'bash',
-  'glob',
-  'grep',
-  'websearch',
-  'list',
-  'patch',
-  'todoread',
-  'task',
-  'suggest',
-] as const;
+type BuiltInToolCatalog = typeof BUILT_IN_TOOL_CATALOG;
 
-export type CanonicalToolName = (typeof CANONICAL_TOOL_NAMES)[number];
+type CanonicalToolId = {
+  [K in keyof BuiltInToolCatalog]: BuiltInToolCatalog[K] extends { canonical: true } ? K : never;
+}[keyof BuiltInToolCatalog];
 
-const TOOL_PRESENTATION_KIND = {
-  read: 'read',
-  edit: 'edit',
-  write: 'write',
-  bash: 'bash',
-  glob: 'glob',
-  grep: 'grep',
-  websearch: 'websearch',
-  codesearch: 'websearch',
-  webfetch: 'websearch',
-  list: 'list',
-  patch: 'patch',
-  apply_patch: 'patch',
-  todoread: 'todo',
-  todowrite: 'todo',
-  task: 'task',
-  suggest: 'suggest',
-} satisfies Record<string, ToolPresentationKind>;
+/**
+ * One representative tool name for each presentation kind, derived from the
+ * single built-in tool catalog.
+ */
+export const CANONICAL_TOOL_NAMES: readonly CanonicalToolId[] = Object.entries(
+  BUILT_IN_TOOL_CATALOG
+)
+  .filter(([, entry]) => 'canonical' in entry && entry.canonical)
+  .map(([id]) => id as CanonicalToolId);
+
+export type CanonicalToolName = CanonicalToolId;
 
 export function getToolPresentationKind(tool: string): ToolPresentationKind | undefined {
-  return Object.hasOwn(TOOL_PRESENTATION_KIND, tool)
-    ? TOOL_PRESENTATION_KIND[tool as keyof typeof TOOL_PRESENTATION_KIND]
-    : undefined;
+  if (!Object.hasOwn(BUILT_IN_TOOL_CATALOG, tool)) {
+    return undefined;
+  }
+  const entry = BUILT_IN_TOOL_CATALOG[tool as keyof BuiltInToolCatalog];
+  return 'presentation' in entry ? entry.presentation : undefined;
 }
 
 export function resolveToolPresentationKind(tool: string): BuiltInToolPresentationKind {

@@ -23,6 +23,16 @@ struct LauncherSurfacesAction: Equatable {
  * Needs input and Open last session are dynamic — Needs input exists only while
  * an agent waits — so each is present only when both its url and label arrive.
  */
+/** The single declaration of the payload keys shared with JS and Android. */
+private enum LauncherPayloadKey {
+  static let newAgentUrl = "newAgentUrl"
+  static let newAgentLabel = "newAgentLabel"
+  static let needsInputUrl = "needsInputUrl"
+  static let needsInputLabel = "needsInputLabel"
+  static let openLastSessionUrl = "openLastSessionUrl"
+  static let openLastSessionLabel = "openLastSessionLabel"
+}
+
 struct KiloLauncherSurfacesPayload: Equatable {
   let newAgent: LauncherSurfacesAction
   let needsInput: LauncherSurfacesAction?
@@ -36,25 +46,29 @@ struct KiloLauncherSurfacesPayload: Equatable {
     }
     guard let newAgent = Self.action(
       object,
-      urlKey: "newAgentUrl",
-      labelKey: "newAgentLabel"
+      urlKey: LauncherPayloadKey.newAgentUrl,
+      labelKey: LauncherPayloadKey.newAgentLabel
     ) else {
       return nil
     }
     self.newAgent = newAgent
-    needsInput = Self.action(object, urlKey: "needsInputUrl", labelKey: "needsInputLabel")
+    needsInput = Self.action(
+      object,
+      urlKey: LauncherPayloadKey.needsInputUrl,
+      labelKey: LauncherPayloadKey.needsInputLabel
+    )
     openLastSession = Self.action(
       object,
-      urlKey: "openLastSessionUrl",
-      labelKey: "openLastSessionLabel"
+      urlKey: LauncherPayloadKey.openLastSessionUrl,
+      labelKey: LauncherPayloadKey.openLastSessionLabel
     )
   }
 
   /** Serializes only the neutral New agent action, omitting account-scoped dynamic links. */
   var neutralOnlyJson: String? {
     let object: [String: String] = [
-      "newAgentUrl": newAgent.url,
-      "newAgentLabel": newAgent.label,
+      LauncherPayloadKey.newAgentUrl: newAgent.url,
+      LauncherPayloadKey.newAgentLabel: newAgent.label,
     ]
     guard let data = try? JSONSerialization.data(withJSONObject: object),
           let json = String(data: data, encoding: .utf8) else {

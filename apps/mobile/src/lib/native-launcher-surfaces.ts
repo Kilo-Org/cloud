@@ -1,6 +1,8 @@
 import { requireOptionalNativeModule } from 'expo';
 
-import { LAUNCHER_NEW_AGENT_URL } from '@/lib/launcher-surfaces';
+import { LAUNCHER_NEW_AGENT_URL, type LauncherSurfacesPayload } from '@/lib/launcher-surfaces';
+
+export type { LauncherSurfacesPayload } from '@/lib/launcher-surfaces';
 
 /**
  * JS wrapper over the local `KiloLauncherSurfaces` native module: the launcher
@@ -15,15 +17,6 @@ import { LAUNCHER_NEW_AGENT_URL } from '@/lib/launcher-surfaces';
  */
 
 export const LAUNCHER_SURFACES_MODULE_NAME = 'KiloLauncherSurfaces';
-
-export type LauncherSurfacesPayload = {
-  newAgentUrl: string;
-  newAgentLabel: string;
-  needsInputUrl: string | null;
-  needsInputLabel: string;
-  openLastSessionUrl: string | null;
-  openLastSessionLabel: string;
-};
 
 type LauncherSurfacesModule = {
   setSurfaces: (payloadJson: string) => void;

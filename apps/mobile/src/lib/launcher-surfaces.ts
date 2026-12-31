@@ -17,6 +17,29 @@ import { parseTimestamp } from '@kilocode/app-shared/utils';
  * tab, with an id to `/(app)/agent-chat/<id>`.
  */
 export const LAUNCHER_SESSION_URL_PREFIX = 'kiloapp:///cloud/sessions';
+/**
+ * The canonical JSON payload keys shared by TypeScript, Android, and iOS.
+ * Each native platform reads and writes these exact keys; the parity test
+ * keeps the three declarations aligned.
+ */
+export const LAUNCHER_SURFACES_PAYLOAD_KEYS = [
+  'newAgentUrl',
+  'newAgentLabel',
+  'needsInputUrl',
+  'needsInputLabel',
+  'openLastSessionUrl',
+  'openLastSessionLabel',
+] as const;
+
+/** The launcher surfaces payload frozen by the JS side and parsed natively. */
+export type LauncherSurfacesPayload = {
+  newAgentUrl: string;
+  newAgentLabel: string;
+  needsInputUrl: string | null;
+  needsInputLabel: string;
+  openLastSessionUrl: string | null;
+  openLastSessionLabel: string;
+};
 
 /** Resolves to `/(app)/agent-chat/new`, the route the New agent FAB pushes. */
 export const LAUNCHER_NEW_AGENT_URL = `${LAUNCHER_SESSION_URL_PREFIX}/new`;

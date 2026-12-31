@@ -11,10 +11,14 @@ import { LOCAL_AGENT_SETTINGS_STORAGE_KEY } from './local-agents/settings';
 type MaybePromise<Value> = Promise<Value> | Value;
 type LocalStorageKey = `local:${string}`;
 
-export interface AccountStorageArea {
+export interface AccountStorageSnapshotArea {
   snapshot(base: 'local'): MaybePromise<Record<string, unknown>>;
   removeItems(keys: LocalStorageKey[]): MaybePromise<void>;
   setItem(key: LocalStorageKey, value: unknown): MaybePromise<void>;
+}
+
+export interface AccountStorageArea extends AccountStorageSnapshotArea {
+  getKeys(base: 'local'): MaybePromise<string[]>;
 }
 
 /*
@@ -63,7 +67,8 @@ export const clearAccountStorage = async (
   storageArea: AccountStorageArea,
   subject: string | null
 ): Promise<void> => {
-  const accountKeys = Object.keys(await storageArea.snapshot('local'))
+  const keys = await storageArea.getKeys('local');
+  const accountKeys = keys
     .map((key): LocalStorageKey => `local:${key}`)
     .filter(key => !DEVICE_OWNED_LOCAL_STORAGE_KEYS.has(key))
     .filter(key => !LIFECYCLE_LOCAL_STORAGE_KEYS.has(key))
@@ -82,7 +87,7 @@ export const clearAccountStorage = async (
  * already holds is left alone.
  */
 export const migrateAccountStorage = async (
-  storageArea: AccountStorageArea,
+  storageArea: AccountStorageSnapshotArea,
   subject: string
 ): Promise<void> => {
   const snapshot = await storageArea.snapshot('local');
@@ -134,7 +139,7 @@ export const migrateAccountStorage = async (
  * settings and the lifecycle markers stay where they are.
  */
 export const quarantineAccountStorage = async (
-  storageArea: AccountStorageArea,
+  storageArea: AccountStorageSnapshotArea,
   subject: string
 ): Promise<void> => {
   const snapshot = await storageArea.snapshot('local');

@@ -42,8 +42,16 @@ const harness = vi.hoisted(() => ({
 
 // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
 vi.mock('#imports', () => ({
+  browser: {
+    storage: {
+      local: {
+        getKeys: () => [...harness.localStore.keys()].map(key => key.replace(/^local:/, '')),
+      },
+    },
+  },
   storage: {
     getItem: (key: string) => harness.localStore.get(key) ?? null,
+    getKeys: () => [...harness.localStore.keys()].map(key => key.replace(/^local:/, '')),
     removeItem: (key: string) => {
       harness.localStore.delete(key);
     },

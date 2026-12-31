@@ -14,7 +14,7 @@ import {
 } from './account-storage';
 import type { AccountStorageArea } from './account-storage';
 
-/* Mirrors WXT storage: `snapshot('local')` returns unprefixed keys, `removeItems` takes `local:` keys. */
+/* Mirrors WXT storage: key enumeration returns unprefixed keys, `removeItems` takes `local:` keys. */
 const createLocalStorage = (
   initial: Record<string, unknown>
 ): { readonly local: Map<string, unknown>; readonly storage: AccountStorageArea } => {
@@ -23,6 +23,10 @@ const createLocalStorage = (
   return {
     local,
     storage: {
+      getKeys: base => {
+        expect(base).toBe('local');
+        return [...local.keys()];
+      },
       removeItems: keys => {
         for (const key of keys) {
           local.delete(key.slice('local:'.length));
@@ -40,6 +44,47 @@ const createLocalStorage = (
 };
 
 describe('account storage on sign-out', () => {
+  it('enumerates only keys during cleanup and does not read stored values', async () => {
+    const local = new Map<string, unknown>([
+      ['kiloAccountOwner', { grantId: 'grant-1', subject: 'user-1' }],
+      ['kiloAgentConversations:user-1', { conversations: [] }],
+      ['kiloAgentConversations:user-2', { conversations: [{ title: 'other' }] }],
+      ['kiloLocalAgentSettings', { enabled: true }],
+      ['kiloRemoteMcpTools', { tools: {} }],
+    ]);
+    let getKeysCalls = 0;
+    let snapshotCalls = 0;
+    const storage: AccountStorageArea = {
+      getKeys: base => {
+        expect(base).toBe('local');
+        getKeysCalls += 1;
+        return [...local.keys()];
+      },
+      removeItems: keys => {
+        for (const key of keys) {
+          local.delete(key.slice('local:'.length));
+        }
+      },
+      setItem: (key, value) => {
+        local.set(key.slice('local:'.length), value);
+      },
+      snapshot: () => {
+        snapshotCalls += 1;
+        throw new Error('snapshot must not be called during cleanup');
+      },
+    };
+
+    await clearAccountStorage(storage, 'user-1');
+
+    expect(getKeysCalls).toBe(1);
+    expect(snapshotCalls).toBe(0);
+    expect([...local.keys()]).toStrictEqual([
+      'kiloAccountOwner',
+      'kiloAgentConversations:user-2',
+      'kiloLocalAgentSettings',
+    ]);
+  });
+
   it('keeps quarantined legacy stores through a later cleanup', async () => {
     const { local, storage } = createLocalStorage({
       kiloAgentConversations: { conversations: [] },

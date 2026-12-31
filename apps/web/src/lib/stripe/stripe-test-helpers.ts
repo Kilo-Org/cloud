@@ -392,6 +392,7 @@ export const sampleStripeDispute = (
     enhanced_eligibility_types: [],
     evidence: {
       access_activity_log: null,
+      appeal: null,
       billing_address: null,
       cancellation_policy: null,
       cancellation_policy_disclosure: null,
@@ -426,7 +427,9 @@ export const sampleStripeDispute = (
       has_evidence: false,
       past_due: false,
       submission_count: 0,
+      submission_method: 'not_submitted',
     },
+    intended_submission_method: null,
     is_charge_refundable: false,
     livemode: false,
     metadata: {},

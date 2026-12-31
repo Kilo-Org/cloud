@@ -1,8 +1,8 @@
 diff --git a/cjs/resources/Checkout/Sessions.d.ts b/cjs/resources/Checkout/Sessions.d.ts
-index 6c175e0bf9af15c8fd9d87cdefda7363e41fbf9d..db30688ad03e0aa25b70833ac4b8b3144ac9133d 100644
+index 8cac60c..a1e385b 100644
 --- a/cjs/resources/Checkout/Sessions.d.ts
 +++ b/cjs/resources/Checkout/Sessions.d.ts
-@@ -5206,6 +5206,10 @@ export declare namespace Checkout {
+@@ -5296,6 +5296,10 @@ export declare namespace Checkout {
           * Specifies which fields in the response should be expanded.
           */
          expand?: Array<string>;
@@ -14,10 +14,10 @@ index 6c175e0bf9af15c8fd9d87cdefda7363e41fbf9d..db30688ad03e0aa25b70833ac4b8b314
  }
  export declare namespace Checkout {
 diff --git a/cjs/resources/Checkout/Sessions.js b/cjs/resources/Checkout/Sessions.js
-index 4d894ef842b16b2c3fd8cb03df5730e7971d297d..8a6ae42b315028ffef1aa3369b0c3f0a3549e472 100644
+index e402b49..2162d30 100644
 --- a/cjs/resources/Checkout/Sessions.js
 +++ b/cjs/resources/Checkout/Sessions.js
-@@ -407,6 +407,12 @@ class SessionResource extends StripeResource_js_1.StripeResource {
+@@ -409,6 +409,12 @@ class SessionResource extends StripeResource_js_1.StripeResource {
       * After it expires, a customer can't complete a Checkout Session and customers loading the Checkout Session see a message saying the Checkout Session is expired.
       */
      expire(id, params, options) {
@@ -31,7 +31,7 @@ index 4d894ef842b16b2c3fd8cb03df5730e7971d297d..8a6ae42b315028ffef1aa3369b0c3f0a
              responseSchema: {
                  kind: 'object',
 diff --git a/cjs/resources/InvoiceItems.d.ts b/cjs/resources/InvoiceItems.d.ts
-index dde0e734c09590565330280a3118141843d53da4..8829dd2ec91770517b69d317c0c01723636a26a9 100644
+index 7729e7a..333f704 100644
 --- a/cjs/resources/InvoiceItems.d.ts
 +++ b/cjs/resources/InvoiceItems.d.ts
 @@ -212,7 +212,7 @@ export declare namespace InvoiceItem {
@@ -44,7 +44,7 @@ index dde0e734c09590565330280a3118141843d53da4..8829dd2ec91770517b69d317c0c01723
               * The ID of the product this item is associated with.
               */
 diff --git a/cjs/resources/InvoiceLineItems.d.ts b/cjs/resources/InvoiceLineItems.d.ts
-index 0704dea83535980f227260c4c03034eb25336db0..09ccc46b6e9d4f30de3fd2d50d95879f6d72168e 100644
+index 0704dea..09ccc46 100644
 --- a/cjs/resources/InvoiceLineItems.d.ts
 +++ b/cjs/resources/InvoiceLineItems.d.ts
 @@ -260,7 +260,7 @@ export declare namespace InvoiceLineItem {
@@ -57,10 +57,10 @@ index 0704dea83535980f227260c4c03034eb25336db0..09ccc46b6e9d4f30de3fd2d50d95879f
               * The ID of the product this item is associated with.
               */
 diff --git a/esm/resources/Checkout/Sessions.d.ts b/esm/resources/Checkout/Sessions.d.ts
-index 6c175e0bf9af15c8fd9d87cdefda7363e41fbf9d..db30688ad03e0aa25b70833ac4b8b3144ac9133d 100644
+index 8cac60c..a1e385b 100644
 --- a/esm/resources/Checkout/Sessions.d.ts
 +++ b/esm/resources/Checkout/Sessions.d.ts
-@@ -5206,6 +5206,10 @@ export declare namespace Checkout {
+@@ -5296,6 +5296,10 @@ export declare namespace Checkout {
           * Specifies which fields in the response should be expanded.
           */
          expand?: Array<string>;
@@ -72,10 +72,10 @@ index 6c175e0bf9af15c8fd9d87cdefda7363e41fbf9d..db30688ad03e0aa25b70833ac4b8b314
  }
  export declare namespace Checkout {
 diff --git a/esm/resources/Checkout/Sessions.js b/esm/resources/Checkout/Sessions.js
-index 549ed237d1d8a566468a5d8827cf3d6a98958494..12ba10d0c3035ca579a10f40e9148819bb28548b 100644
+index ffed7bd..7ab50bb 100644
 --- a/esm/resources/Checkout/Sessions.js
 +++ b/esm/resources/Checkout/Sessions.js
-@@ -404,6 +404,12 @@ export class SessionResource extends StripeResource {
+@@ -406,6 +406,12 @@ export class SessionResource extends StripeResource {
       * After it expires, a customer can't complete a Checkout Session and customers loading the Checkout Session see a message saying the Checkout Session is expired.
       */
      expire(id, params, options) {
@@ -89,7 +89,7 @@ index 549ed237d1d8a566468a5d8827cf3d6a98958494..12ba10d0c3035ca579a10f40e9148819
              responseSchema: {
                  kind: 'object',
 diff --git a/esm/resources/InvoiceItems.d.ts b/esm/resources/InvoiceItems.d.ts
-index dde0e734c09590565330280a3118141843d53da4..8829dd2ec91770517b69d317c0c01723636a26a9 100644
+index 7729e7a..333f704 100644
 --- a/esm/resources/InvoiceItems.d.ts
 +++ b/esm/resources/InvoiceItems.d.ts
 @@ -212,7 +212,7 @@ export declare namespace InvoiceItem {
@@ -102,7 +102,7 @@ index dde0e734c09590565330280a3118141843d53da4..8829dd2ec91770517b69d317c0c01723
               * The ID of the product this item is associated with.
               */
 diff --git a/esm/resources/InvoiceLineItems.d.ts b/esm/resources/InvoiceLineItems.d.ts
-index 0704dea83535980f227260c4c03034eb25336db0..09ccc46b6e9d4f30de3fd2d50d95879f6d72168e 100644
+index 0704dea..09ccc46 100644
 --- a/esm/resources/InvoiceLineItems.d.ts
 +++ b/esm/resources/InvoiceLineItems.d.ts
 @@ -260,7 +260,7 @@ export declare namespace InvoiceLineItem {

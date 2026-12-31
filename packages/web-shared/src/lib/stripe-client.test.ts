@@ -100,7 +100,7 @@ describe('getStripeClient', () => {
 
     expect(stripeConstructor()).toHaveBeenCalledWith(
       'sk_test_fixture_one',
-      expect.objectContaining({ apiVersion: '2026-09-30.endive', maxNetworkRetries: 4 })
+      expect.objectContaining({ apiVersion: '2026-11-18.endive', maxNetworkRetries: 4 })
     );
   });
 

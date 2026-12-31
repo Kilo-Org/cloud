@@ -26,7 +26,7 @@ let cachedStripeClient: { secretKey: string; stripe: Stripe } | undefined;
 function stripeClientFor(secretKey: string): Stripe {
   if (cachedStripeClient?.secretKey === secretKey) return cachedStripeClient.stripe;
   const stripe = new Stripe(secretKey, {
-    apiVersion: '2026-09-30.endive',
+    apiVersion: '2026-11-18.endive',
     maxNetworkRetries: STRIPE_MAX_NETWORK_RETRIES,
   });
   if (fixtureInvoicesPath) answerInvoiceListsFromFixture(stripe);

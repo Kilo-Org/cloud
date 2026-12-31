@@ -80,7 +80,7 @@ catalog:
   # apps/web builds its CSS with this and the workspace override below forces one
   # copy across the tree, so both read the pin from here.
   postcss: 8.5.30
-  stripe: 23.0.0
+  stripe: 23.3.0
   tsx: 4.23.15
   # The compiler `@ttsc/unplugin` above peers; it moves with that entry.
   ttsc: 0.40.3
@@ -534,7 +534,7 @@ patchedDependencies:
   # React Native installs on-device JSI bindings through its TurboModule runtime hook.
   llama.rn@0.12.9: patches/llama.rn@0.12.9.patch
   # The version in the key must equal the `stripe` catalog pin above.
-  stripe@23.0.0: patches/stripe@23.0.0.patch
+  stripe@23.3.0: "patches/stripe\u004023.3.0.patch"
   # Android action sheet: the enclosing cancel touchable is not its own
   # accessibility element, so TalkBack reaches each option and Cancel separately
   # (both published entry points corrected). Revisit when upstream does this.

@@ -239,6 +239,7 @@ function attachedSchedule(
     },
     end_behavior: 'release',
     livemode: false,
+    pause_schedules: [],
     phases: [],
     released_at: null,
     released_subscription: null,

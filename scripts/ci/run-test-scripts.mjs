@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   RECORD_FLUSH_MAX_MS,
@@ -52,7 +52,11 @@ function createUnder(parent, prefix) {
  * files somewhere executable, preferring a sibling of the checkout so repo
  * scanners and nested-worktree commands are unaffected.
  */
-export function createExecutableTempDir({ env = process.env, cwd = process.cwd() } = {}) {
+export function createExecutableTempDir({
+  env = process.env,
+  cwd = process.cwd(),
+  removeDir = rmSync,
+} = {}) {
   const workspace = resolve(env.GITHUB_WORKSPACE || cwd);
   const candidates = [dirname(workspace), workspace, join(workspace, 'node_modules', '.cache')];
   let dir;
@@ -76,9 +80,15 @@ export function createExecutableTempDir({ env = process.env, cwd = process.cwd()
       TMPDIR: dir,
       TMP: dir,
       TEMP: dir,
-      GIT_CEILING_DIRECTORIES: ceiling ? `${dir}:${ceiling}` : dir,
+      GIT_CEILING_DIRECTORIES: ceiling ? `${dir}${delimiter}${ceiling}` : dir,
     },
-    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+    cleanup: () => {
+      try {
+        removeDir(dir, { recursive: true, force: true });
+      } catch {
+        // Cleanup is best effort; it must not mask the test outcome.
+      }
+    },
   };
 }
 
@@ -91,50 +101,60 @@ process.stderr.on('error', ignoreStdioError);
 // Parallel runner for `pnpm run test:scripts`. Each entry is an independent
 // unit suite with no shared mutable state; running them concurrently cuts wall
 // time from the sum (~97s) to the slowest single suite.
-const SUITES = [
-  ['test:web-rewrites', ['pnpm', 'run', 'test:web-rewrites']],
-  ['test:web-next-config', ['node', '--test', 'apps/web/next.config.test.mjs']],
-  ['test:dev-env', ['node', '--test', 'scripts/dev-env.test.mjs']],
-  [
-    'check-permission-policy-contracts',
+let cachedSuites;
+function scriptSuites() {
+  if (cachedSuites !== undefined) return cachedSuites;
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  cachedSuites = [
+    ['test:web-rewrites', ['pnpm', 'run', 'test:web-rewrites']],
+    ['test:web-next-config', ['node', '--test', 'apps/web/next.config.test.mjs']],
+    ['test:dev-env', ['node', '--test', 'scripts/dev-env.test.mjs']],
     [
-      'node',
-      '--test',
-      'scripts/check-permission-policy-etag.test.mjs',
-      'scripts/check-permission-policy-v2-contract.test.mjs',
+      'check-permission-policy-contracts',
+      [
+        'node',
+        '--test',
+        'scripts/check-permission-policy-etag.test.mjs',
+        'scripts/check-permission-policy-v2-contract.test.mjs',
+      ],
     ],
-  ],
-  [
-    'check-web-dependency-cycles',
-    ['node', '--test', 'scripts/check-web-dependency-cycles.test.mjs'],
-  ],
-  // `test:dev-local` as one entry serializes ~45 files behind the slowest
-  // file's process tree (36.9s). One entry per file runs the exact same files
-  // under this runner's concurrency; the root script is unchanged for direct
-  // invocation.
-  ...readdirSync('dev', { recursive: true })
-    .filter(name => name.endsWith('.test.ts'))
-    .sort()
-    .map(name => {
-      const file = join('dev', name);
-      return [`test:dev-local:${file}`, ['node_modules/.bin/tsx', '--test', file]];
-    }),
-  ['test:oxlint-plugins', ['pnpm', 'run', 'test:oxlint-plugins']],
-  ['test:mobile-artifacts', ['pnpm', 'run', 'test:mobile-artifacts']],
-  ['test:mobile-sbom', ['pnpm', 'run', 'test:mobile-sbom']],
-  ['test:kilo-app-release', ['pnpm', 'run', 'test:kilo-app-release']],
-  ['test:kilo-mcp-release', ['pnpm', 'run', 'test:kilo-mcp-release']],
-  ['test:kilo-extension-release', ['pnpm', 'run', 'test:kilo-extension-release']],
-  ['test:dependency-security', ['pnpm', 'run', 'test:dependency-security']],
-  ['test:pqc-attest', ['pnpm', 'run', 'test:pqc-attest']],
-  ['ci-wiring-inventory', ['node', '--test', 'scripts/ci-wiring-inventory.test.mjs']],
-  ['test:validate', ['pnpm', 'run', 'test:validate']],
-  ['main-module-guard', ['node', '--test', 'scripts/main-module-guard.test.mjs']],
-  ['android-prefs-commit-guard', ['node', '--test', 'scripts/android-prefs-commit-guard.test.mjs']],
-  ['android-prefs-json-guard', ['node', '--test', 'scripts/android-prefs-json-guard.test.mjs']],
-  ['execution-record-jest', ['node', '--test', 'scripts/ci/execution-record-jest.test.mjs']],
-  ['stress-changed-tests', ['node', '--test', 'scripts/ci/stress-changed-tests.test.mjs']],
-];
+    [
+      'check-web-dependency-cycles',
+      ['node', '--test', 'scripts/check-web-dependency-cycles.test.mjs'],
+    ],
+    // `test:dev-local` as one entry serializes ~45 files behind the slowest
+    // file's process tree (36.9s). One entry per file runs the exact same files
+    // under this runner's concurrency; the root script is unchanged for direct
+    // invocation.
+    ...readdirSync(join(repoRoot, 'dev'), { recursive: true })
+      .filter(name => name.endsWith('.test.ts'))
+      .sort()
+      .map(name => {
+        const file = join('dev', name);
+        return [`test:dev-local:${file}`, ['node_modules/.bin/tsx', '--test', file]];
+      }),
+    ['test:oxlint-plugins', ['pnpm', 'run', 'test:oxlint-plugins']],
+    ['test:mobile-artifacts', ['pnpm', 'run', 'test:mobile-artifacts']],
+    ['test:mobile-sbom', ['pnpm', 'run', 'test:mobile-sbom']],
+    ['test:kilo-app-release', ['pnpm', 'run', 'test:kilo-app-release']],
+    ['test:kilo-mcp-release', ['pnpm', 'run', 'test:kilo-mcp-release']],
+    ['test:kilo-extension-release', ['pnpm', 'run', 'test:kilo-extension-release']],
+    ['test:dependency-security', ['pnpm', 'run', 'test:dependency-security']],
+    ['test:pqc-attest', ['pnpm', 'run', 'test:pqc-attest']],
+    ['ci-wiring-inventory', ['node', '--test', 'scripts/ci-wiring-inventory.test.mjs']],
+    ['test:validate', ['pnpm', 'run', 'test:validate']],
+    ['main-module-guard', ['node', '--test', 'scripts/main-module-guard.test.mjs']],
+    [
+      'android-prefs-commit-guard',
+      ['node', '--test', 'scripts/android-prefs-commit-guard.test.mjs'],
+    ],
+    ['android-prefs-json-guard', ['node', '--test', 'scripts/android-prefs-json-guard.test.mjs']],
+    ['execution-record', ['node', '--test', 'scripts/ci/execution-record.test.mjs']],
+    ['execution-record-jest', ['node', '--test', 'scripts/ci/execution-record-jest.test.mjs']],
+    ['stress-changed-tests', ['node', '--test', 'scripts/ci/stress-changed-tests.test.mjs']],
+  ];
+  return cachedSuites;
+}
 
 const executionTreeFor = createExecutionTreeResolver();
 
@@ -171,7 +191,7 @@ export function selectScriptPartition(suites, shard) {
     .filter((_, index) => index % shard.total === shard.shard - 1);
 }
 
-export function expectedScriptCommands(shardValue, suites = SUITES) {
+export function expectedScriptCommands(shardValue, suites = scriptSuites()) {
   const shard = shardValue == null ? null : parseShard(['--shard', shardValue]);
   return selectScriptPartition(suites, shard).map(([name]) => name);
 }
@@ -189,7 +209,7 @@ export async function runTestScripts({
   env = process.env,
   stdout = process.stdout,
   stderr = process.stderr,
-  suites = SUITES,
+  suites = scriptSuites(),
   recordWriteTimeoutMs = RECORD_WRITE_TIMEOUT_MS,
 } = {}) {
   const shard = parseShard(argv);

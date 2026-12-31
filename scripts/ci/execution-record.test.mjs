@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -40,9 +40,69 @@ import {
   resolveExecutionTree,
 } from './execution-record.mjs';
 import { runWithFlakeTelemetry } from './run-with-flake-telemetry.mjs';
+import { createExecutableTempDir } from './run-test-scripts.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const FIXTURES_ROOT = join(REPO_ROOT, 'scripts', 'ci', 'execution-report-fixtures');
+const RUN_TEST_SCRIPTS_MODULE_URL = pathToFileURL(
+  join(REPO_ROOT, 'scripts', 'ci', 'run-test-scripts.mjs')
+).href;
+
+test('createExecutableTempDir can be imported from a cwd without dev/', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'ci-no-dev-cwd-'));
+  try {
+    const result = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '--eval',
+        `import { createExecutableTempDir } from ${JSON.stringify(RUN_TEST_SCRIPTS_MODULE_URL)}; if (typeof createExecutableTempDir !== 'function') process.exit(2);`,
+      ],
+      { cwd, encoding: 'utf8' }
+    );
+    assert.equal(result.status, 0, result.stderr);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('createExecutableTempDir joins GIT_CEILING_DIRECTORIES with the platform delimiter', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ci-ceiling-'));
+  const workspace = join(root, 'workspace');
+  mkdirSync(workspace);
+  try {
+    const temp = createExecutableTempDir({
+      env: { ...process.env, GITHUB_WORKSPACE: workspace, GIT_CEILING_DIRECTORIES: '/existing' },
+      cwd: workspace,
+    });
+    try {
+      assert.equal(temp.env.GIT_CEILING_DIRECTORIES, `${temp.dir}${delimiter}/existing`);
+    } finally {
+      temp.cleanup();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('createExecutableTempDir cleanup swallows removal errors', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ci-cleanup-error-'));
+  const workspace = join(root, 'workspace');
+  mkdirSync(workspace);
+  try {
+    const temp = createExecutableTempDir({
+      env: { ...process.env, GITHUB_WORKSPACE: workspace },
+      cwd: workspace,
+      removeDir: () => {
+        throw new Error('EBUSY');
+      },
+    });
+    assert.doesNotThrow(() => temp.cleanup());
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 const WRAPPER_CLI = join(REPO_ROOT, 'scripts', 'ci', 'run-with-flake-telemetry.mjs');
 const WRAPPER_MODULE_URL = pathToFileURL(WRAPPER_CLI).href;
 const SHA = 'b'.repeat(40);

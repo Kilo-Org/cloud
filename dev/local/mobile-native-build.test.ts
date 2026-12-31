@@ -5,10 +5,46 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
+  defaultProcessIdentity,
   hashRootNativeInputs,
   mobileLockfileSlice,
   withNativeBuildSemaphore,
 } from './mobile-native-build';
+
+function withNativeIdentityPlatformAndPath<T>(
+  platform: string,
+  pathValue: string,
+  run: () => T
+): T {
+  const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const originalPath = process.env.PATH;
+  Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+  process.env.PATH = pathValue;
+  try {
+    return run();
+  } finally {
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
+    Object.defineProperty(process, 'platform', platformDescriptor);
+  }
+}
+
+test('defaultProcessIdentity rejects invalid pids and uses one canonical format per platform', () => {
+  for (const pid of [0, -1, 1.5, Number.NaN]) {
+    assert.equal(defaultProcessIdentity(pid), undefined);
+  }
+  assert.equal(
+    withNativeIdentityPlatformAndPath('darwin', '', () => defaultProcessIdentity(process.pid)),
+    undefined
+  );
+  if (process.platform !== 'linux') return;
+  assert.match(defaultProcessIdentity(process.pid) ?? '', /^proc:\d+$/);
+  assert.match(
+    withNativeIdentityPlatformAndPath('linux', '', () => defaultProcessIdentity(process.pid)) ?? '',
+    /^proc:\d+$/
+  );
+  assert.equal(defaultProcessIdentity(9_999_999), undefined);
+});
 
 test('serializes native producers across different platform builds', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kilo-native-build-'));

@@ -215,15 +215,20 @@ function defaultPidAlive(pid: number): boolean {
   }
 }
 
-function defaultProcessIdentity(pid: number): string | undefined {
-  try {
-    const value = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' });
-    const identity = value.replace(/\s+/g, ' ').trim();
-    if (identity) return identity;
-  } catch {
-    // Minimal containers can lack procps while still exposing /proc.
+export function defaultProcessIdentity(pid: number): string | undefined {
+  if (!Number.isInteger(pid) || pid <= 0) return undefined;
+  if (process.platform !== 'linux') {
+    try {
+      const value = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
+        encoding: 'utf8',
+      });
+      const identity = value.replace(/\s+/g, ' ').trim();
+      if (identity) return identity;
+    } catch {
+      // ps is unavailable; no other portable start-time source remains.
+    }
+    return undefined;
   }
-  if (process.platform !== 'linux') return undefined;
   try {
     const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
     const fields = stat

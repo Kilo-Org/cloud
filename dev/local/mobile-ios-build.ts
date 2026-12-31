@@ -67,8 +67,9 @@ const DEFAULT_POLL_INTERVAL_MS = 1000;
 const DEFAULT_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 
 // Lock record persisted under each key's lock directory. Identity is
-// process-start identity (ps lstart) so PID reuse is detected. A
-// matching (pid, identity) is the source of truth for "still alive".
+// process-start identity (Linux /proc starttime, ps lstart elsewhere) so
+// PID reuse is detected. A matching (pid, identity) is the source of truth
+// for "still alive".
 export type LockRecord = {
   key: string;
   pid: number;
@@ -82,7 +83,8 @@ export type CacheLockDeps = {
   // Override the liveness probe. Default: process.kill(pid, 0) truthy
   // and ESRCH → false.
   pidAlive?: (pid: number) => boolean;
-  // Override the process identity probe. Default: `ps -o lstart= -p <pid>`.
+  // Override the process identity probe. Default: /proc start time on Linux,
+  // `ps -o lstart= -p <pid>` elsewhere.
   processIdentity?: (pid: number) => string | undefined;
   // Override the active-lock decision. Default: pidAlive(pid) AND
   // processIdentity(pid) === record.identity.
@@ -665,18 +667,20 @@ function defaultPidAlive(pid: number): boolean {
   }
 }
 
-function defaultProcessIdentity(pid: number): string | undefined {
+export function defaultProcessIdentity(pid: number): string | undefined {
   if (!Number.isInteger(pid) || pid <= 0) return undefined;
-  try {
-    const result = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
-      encoding: 'utf8',
-    });
-    const identity = result.replace(/\s+/g, ' ').trim();
-    if (identity) return identity;
-  } catch {
-    // Minimal containers can lack procps while still exposing /proc.
+  if (process.platform !== 'linux') {
+    try {
+      const result = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
+        encoding: 'utf8',
+      });
+      const identity = result.replace(/\s+/g, ' ').trim();
+      if (identity) return identity;
+    } catch {
+      // ps is unavailable; no other portable start-time source remains.
+    }
+    return undefined;
   }
-  if (process.platform !== 'linux') return undefined;
   try {
     const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
     const fields = stat

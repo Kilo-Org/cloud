@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -704,6 +705,107 @@ test('buildFlakeEvents clamps long excerpts and test names to CiFlakeEventSchema
   assert.equal(event.attempt2DurationMs, 13);
   assert.equal(event.event, 'merge_group');
   assert.equal(event.attempt1Excerpt.includes('\u001b'), false);
+});
+
+test('createExecutableTempDir failure neither creates nor leaks a report directory', async () => {
+  const before = new Set(
+    readdirSync(tmpdir()).filter(name => name.startsWith('ci-flake-telemetry-'))
+  );
+  await assert.rejects(
+    runWithFlakeTelemetry({
+      runner: 'jest',
+      root: '/repo',
+      cwd: '/repo',
+      command: ['jest'],
+      env: BASE_ENV,
+      createTempDir: () => {
+        throw new Error('no executable temp directory is available');
+      },
+      makeReportDir: () => assert.fail('report directory must not be created'),
+    }),
+    /no executable temp directory is available/
+  );
+  const leaked = readdirSync(tmpdir()).filter(
+    name => name.startsWith('ci-flake-telemetry-') && !before.has(name)
+  );
+  assert.deepEqual(leaked, []);
+});
+
+test('report directory creation failure still cleans up the executable temp directory', async () => {
+  let cleanedUp = 0;
+  await assert.rejects(
+    runWithFlakeTelemetry({
+      runner: 'jest',
+      root: '/repo',
+      cwd: '/repo',
+      command: ['jest'],
+      env: BASE_ENV,
+      createTempDir: () => ({
+        dir: '/tmp/executable-temp',
+        env: { ...BASE_ENV },
+        cleanup: () => {
+          cleanedUp += 1;
+        },
+      }),
+      makeReportDir: () => {
+        throw new Error('mkdtemp failed');
+      },
+    }),
+    /mkdtemp failed/
+  );
+  assert.equal(cleanedUp, 1);
+});
+
+test('report directory cleanup failure does not mask the test result or a thrown error', async t => {
+  const root = tempRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const runner = makeFakeRunner(t, {
+    runner: 'jest',
+    root,
+    report: jsonReport(
+      [reportEntry(join(root, 'src/a.test.ts'), 'passed', [passedAssertion('passes')])],
+      0
+    ),
+    exitCodes: [0],
+  });
+  let cleanedUp = 0;
+  const outcome = await runWithFlakeTelemetry({
+    runner: 'jest',
+    root,
+    cwd: root,
+    command: [runner.binary],
+    env: runner.env,
+    fetchImpl: () => assert.fail('no Axiom request on clean_pass'),
+    createTempDir: () => ({
+      dir: join(root, 'executable-temp'),
+      env: { ...runner.env },
+      cleanup: () => {
+        cleanedUp += 1;
+      },
+    }),
+    removeTempDir: () => {
+      throw new Error('EBUSY');
+    },
+  });
+  assert.deepEqual(outcome, { kind: 'clean_pass', exitCode: 0 });
+  assert.equal(cleanedUp, 1);
+
+  await assert.rejects(
+    runWithFlakeTelemetry({
+      runner: 'jest',
+      root,
+      cwd: root,
+      command: [runner.binary],
+      env: runner.env,
+      spawn: () => {
+        throw new Error('spawn failed');
+      },
+      removeTempDir: () => {
+        throw new Error('EBUSY');
+      },
+    }),
+    /spawn failed/
+  );
 });
 
 test('redactFlakeExcerpt scrubs quoted JSON and Jest/Vitest diff credentials as well as Bearer tokens', async () => {

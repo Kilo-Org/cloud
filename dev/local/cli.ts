@@ -185,18 +185,21 @@ function findReservedPorts(serviceNames: string[]): string[] {
   return reserved;
 }
 
-function processIdentity(pid: number): string | undefined {
-  try {
-    const identity = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
-      encoding: 'utf8',
-    })
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (identity) return identity;
-  } catch {
-    // Minimal containers can lack procps while still exposing /proc.
+export function processIdentity(pid: number): string | undefined {
+  if (!Number.isInteger(pid) || pid <= 0) return undefined;
+  if (process.platform !== 'linux') {
+    try {
+      const identity = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
+        encoding: 'utf8',
+      })
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (identity) return identity;
+    } catch {
+      // ps is unavailable; no other portable start-time source remains.
+    }
+    return undefined;
   }
-  if (process.platform !== 'linux') return undefined;
   try {
     const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
     const fields = stat

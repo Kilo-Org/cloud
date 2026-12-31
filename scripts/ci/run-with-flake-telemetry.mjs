@@ -449,6 +449,9 @@ export async function runWithFlakeTelemetry({
   now = () => new Date(),
   recordStream = null,
   recordWriteTimeoutMs = RECORD_WRITE_TIMEOUT_MS,
+  createTempDir = createExecutableTempDir,
+  makeReportDir = mkdtempSync,
+  removeTempDir = rmSync,
 }) {
   if (!SUPPORTED_RUNNERS.has(runner)) {
     throw new Error(`unsupported runner: ${runner}`);
@@ -457,11 +460,11 @@ export async function runWithFlakeTelemetry({
     throw new Error('missing test command');
   }
   const runnerRoot = resolve(root);
-  const reportDir = mkdtempSync(join(tmpdir(), 'ci-flake-telemetry-'));
-  const reportPath = join(reportDir, 'report.json');
-  const rerunReportPath = join(reportDir, 'rerun-report.json');
-  const executableTemp = createExecutableTempDir({ env, cwd });
-  const childEnv = executableTemp.env;
+  let executableTemp;
+  let childEnv;
+  let reportDir;
+  let reportPath;
+  let rerunReportPath;
   let recordsEnabled = false;
   try {
     recordsEnabled = executionRecordsEnabled(env);
@@ -503,6 +506,11 @@ export async function runWithFlakeTelemetry({
       },
     });
   try {
+    executableTemp = createTempDir({ env, cwd });
+    childEnv = executableTemp.env;
+    reportDir = makeReportDir(join(tmpdir(), 'ci-flake-telemetry-'));
+    reportPath = join(reportDir, 'report.json');
+    rerunReportPath = join(reportDir, 'rerun-report.json');
     const attempt1 = {
       command: command[0],
       args: [...command.slice(1), ...reporterArgsFor(runner, reportPath)],
@@ -742,8 +750,14 @@ export async function runWithFlakeTelemetry({
     log(`recovered ${failedFiles.length} flaky test file(s) on rerun`);
     return { kind: 'flaked_and_recovered', exitCode: 0, events };
   } finally {
-    executableTemp.cleanup();
-    rmSync(reportDir, { recursive: true, force: true });
+    if (reportDir !== undefined) {
+      try {
+        removeTempDir(reportDir, { recursive: true, force: true });
+      } catch {
+        // Cleanup is best effort; it must not mask the test outcome.
+      }
+    }
+    executableTemp?.cleanup();
   }
 }
 

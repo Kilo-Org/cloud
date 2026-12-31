@@ -16,6 +16,7 @@ import {
   buildXcodeBuildCommand,
   computeArtifactChecksum,
   defaultIsLockActive,
+  defaultProcessIdentity,
   ensureCurrentNativeProject,
   isValidManifest,
   locateProducedApp,
@@ -2322,6 +2323,37 @@ test('validateSimulatorClaim enforces worktree ownership and rejects corrupt rec
     fs.rmSync(worktree, { recursive: true, force: true });
     fs.rmSync(other, { recursive: true, force: true });
   }
+});
+
+function withLockIdentityPlatformAndPath<T>(platform: string, pathValue: string, run: () => T): T {
+  const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const originalPath = process.env.PATH;
+  Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+  process.env.PATH = pathValue;
+  try {
+    return run();
+  } finally {
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
+    Object.defineProperty(process, 'platform', platformDescriptor);
+  }
+}
+
+test('defaultProcessIdentity rejects invalid pids and uses one canonical format per platform', () => {
+  for (const pid of [0, -1, 1.5, Number.NaN]) {
+    assert.equal(defaultProcessIdentity(pid), undefined);
+  }
+  assert.equal(
+    withLockIdentityPlatformAndPath('darwin', '', () => defaultProcessIdentity(process.pid)),
+    undefined
+  );
+  if (process.platform !== 'linux') return;
+  assert.match(defaultProcessIdentity(process.pid) ?? '', /^proc:\d+$/);
+  assert.match(
+    withLockIdentityPlatformAndPath('linux', '', () => defaultProcessIdentity(process.pid)) ?? '',
+    /^proc:\d+$/
+  );
+  assert.equal(defaultProcessIdentity(9_999_999), undefined);
 });
 
 test('defaultIsLockActive requires both pidAlive and processIdentity match', () => {

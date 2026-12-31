@@ -17,6 +17,10 @@ vi.mock('expo', () => ({
   requireNativeModule: () => native,
 }));
 
+vi.mock('expo-crypto', () => ({
+  randomUUID: () => crypto.randomUUID(),
+}));
+
 function startedId(ids: string[]): string {
   const [id] = ids;
   if (!id) {
@@ -86,7 +90,7 @@ describe('sftp transfers', () => {
     await expect(
       download('sftp-1', '/remote/a.txt', 'file:///a.txt', { signal: controller.signal })
     ).resolves.toBe(42);
-    expect(startedId(native.downloadIds)).toMatch(/^transfer-\d+$/);
+    expect(startedId(native.downloadIds)).toMatch(/^transfer-[0-9a-f-]+$/);
 
     controller.abort();
     expect(native.cancelTransfer).not.toHaveBeenCalled();
@@ -139,5 +143,18 @@ describe('sftp transfers', () => {
     expect(onProgress).toHaveBeenCalledTimes(1);
     expect(onProgress).toHaveBeenCalledWith({ transferred: 3, total: 4 });
     expect(remove).toHaveBeenCalledTimes(1);
+  });
+
+  it('generates transfer IDs that do not collide across module reloads', async () => {
+    vi.resetModules();
+    const first = await import('./src/sftp');
+    await first.download('sftp-1', '/remote/a.txt', 'file:///a.txt');
+
+    vi.resetModules();
+    const second = await import('./src/sftp');
+    await second.download('sftp-1', '/remote/a.txt', 'file:///a.txt');
+
+    expect(native.downloadIds).toHaveLength(2);
+    expect(native.downloadIds[0]).not.toBe(native.downloadIds[1]);
   });
 });

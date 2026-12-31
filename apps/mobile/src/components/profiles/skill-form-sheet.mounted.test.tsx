@@ -17,6 +17,7 @@ import {
 import { act, type ReactTestInstance } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 import { resetFormDraftsForTests } from '@/lib/form-draft';
+import { SKILL_DESCRIPTION_MAX_LENGTH, SKILL_MARKDOWN_MAX_LENGTH } from '@/lib/agent-profile-forms';
 
 const h = vi.hoisted(() => ({
   onClose: vi.fn(),
@@ -67,6 +68,15 @@ function nameField(root: ReactTestInstance): ReactTestInstance {
   const field = findAll(root, 'FormField').find(node => node.props.label === 'Skill name');
   if (!field) {
     throw new Error('field Skill name was not rendered');
+  }
+  return field;
+}
+
+/** The skill content field as rendered. */
+function contentField(root: ReactTestInstance): ReactTestInstance {
+  const field = findAll(root, 'FormField').find(node => node.props.label === 'Skill content');
+  if (!field) {
+    throw new Error('field Skill content was not rendered');
   }
   return field;
 }
@@ -236,6 +246,47 @@ describe('SkillFormSheet refused save', () => {
     pressDone(renderer.root);
 
     expect(h.scrollTo).toHaveBeenCalledWith({ y: 888, animated: true });
+    expect(h.onSave).not.toHaveBeenCalled();
+
+    unmount();
+  });
+
+  it('shows the markdown bound for over-limit content', async () => {
+    const { renderer, unmount } = await mountSheet();
+    changeText(renderer.root, 'Skill name', 'my-skill');
+    changeText(renderer.root, 'Skill content', 'a'.repeat(SKILL_MARKDOWN_MAX_LENGTH + 1));
+
+    pressDone(renderer.root);
+
+    expect(nameField(renderer.root).props.error).toBeUndefined();
+    expect(contentField(renderer.root).props.error).toBe(
+      i18n.t('profiles.tooLong', { max: SKILL_MARKDOWN_MAX_LENGTH })
+    );
+    expect(h.onSave).not.toHaveBeenCalled();
+
+    unmount();
+  });
+
+  it('shows the description bound for an over-limit frontmatter description', async () => {
+    const { renderer, unmount } = await mountSheet();
+    changeText(renderer.root, 'Skill name', 'my-skill');
+    changeText(
+      renderer.root,
+      'Skill content',
+      [
+        '---',
+        'name: my-skill',
+        `description: ${'d'.repeat(SKILL_DESCRIPTION_MAX_LENGTH + 1)}`,
+        '---',
+        'Body',
+      ].join('\n')
+    );
+
+    pressDone(renderer.root);
+
+    expect(contentField(renderer.root).props.error).toBe(
+      i18n.t('profiles.tooLong', { max: SKILL_DESCRIPTION_MAX_LENGTH })
+    );
     expect(h.onSave).not.toHaveBeenCalled();
 
     unmount();

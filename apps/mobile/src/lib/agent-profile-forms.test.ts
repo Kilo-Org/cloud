@@ -14,6 +14,8 @@ import {
   MAX_PROFILE_SKILLS as SHARED_MAX_PROFILE_SKILLS,
   MAX_PROFILE_VARS as SHARED_MAX_PROFILE_VARS,
   MAX_SESSION_ENV_VAR_VALUE_LENGTH as SHARED_MAX_SESSION_ENV_VAR_VALUE_LENGTH,
+  MAX_SKILL_DESCRIPTION_LENGTH as SHARED_MAX_SKILL_DESCRIPTION_LENGTH,
+  MAX_SKILL_MARKDOWN_LENGTH as SHARED_MAX_SKILL_MARKDOWN_LENGTH,
   MAX_SKILL_NAME_LENGTH as SHARED_MAX_SKILL_NAME_LENGTH,
 } from '@kilocode/app-shared/agent-profile';
 
@@ -138,6 +140,14 @@ describe('parseSkillFrontmatter', () => {
       description: undefined,
     });
   });
+
+  it('matches the shared delimiter rules for trailing blanks and mismatched closers', () => {
+    expect(parseSkillFrontmatter('--- \t\nname: deploy\n--- \t')).toEqual({
+      name: 'deploy',
+      description: undefined,
+    });
+    expect(parseSkillFrontmatter('---\nname: deploy\n+++\nBody')).toEqual({});
+  });
 });
 
 describe('validateSkillInput', () => {
@@ -183,6 +193,44 @@ describe('validateSkillInput', () => {
   it('reports empty content', () => {
     expect(validateSkillInput({ name: 'my-skill', content: '   ' })).toEqual({
       error: 'no-content',
+    });
+  });
+
+  it('reports content over the shared markdown length bound', () => {
+    const over = 'a'.repeat(SHARED_MAX_SKILL_MARKDOWN_LENGTH + 1);
+    expect(validateSkillInput({ name: 'my-skill', content: over })).toEqual({
+      error: 'content-too-long',
+    });
+    expect(
+      validateSkillInput({
+        name: 'my-skill',
+        content: 'a'.repeat(SHARED_MAX_SKILL_MARKDOWN_LENGTH),
+      })
+    ).toEqual({ error: null });
+  });
+
+  it('reports a parsed frontmatter description over the shared description bound', () => {
+    const over = [
+      '---',
+      'name: my-skill',
+      `description: ${'d'.repeat(SHARED_MAX_SKILL_DESCRIPTION_LENGTH + 1)}`,
+      '---',
+      'Body',
+    ].join('\n');
+    expect(validateSkillInput({ name: 'my-skill', content: over })).toEqual({
+      error: 'description-too-long',
+    });
+
+    const atBound = [
+      '---',
+      'name: my-skill',
+      `description: ${'d'.repeat(SHARED_MAX_SKILL_DESCRIPTION_LENGTH)}`,
+      '---',
+      'Body',
+    ].join('\n');
+    expect(validateSkillInput({ name: 'my-skill', content: atBound })).toEqual({
+      error: null,
+      description: 'd'.repeat(SHARED_MAX_SKILL_DESCRIPTION_LENGTH),
     });
   });
 });

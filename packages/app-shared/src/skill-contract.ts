@@ -13,6 +13,15 @@ export type FrontmatterBlock =
   | { status: 'unterminated'; delimiter: FrontmatterDelimiter }
   | { status: 'ok'; delimiter: FrontmatterDelimiter; block: string; body: string };
 
+export type FrontmatterHeader = {
+  /** Exact header text from the opening through the closing delimiter line. */
+  key: string;
+  blockStart: number;
+  blockEnd: number;
+  /** Index where the markdown body starts, after the closing delimiter line. */
+  bodyStart: number;
+};
+
 /** The delimiter a line carries, ignoring one trailing `\r` and trailing blanks. */
 function delimiterOf(line: string): FrontmatterDelimiter | null {
   const end = line.endsWith('\r') ? line.length - 1 : line.length;
@@ -26,11 +35,12 @@ function delimiterOf(line: string): FrontmatterDelimiter | null {
   return prefix;
 }
 
-/**
- * Locate the frontmatter block of a markdown document. The closing line must
- * carry the same delimiter as the opening line.
- */
-export function locateFrontmatterBlock(markdown: string): FrontmatterBlock {
+type FrontmatterHeaderSearch =
+  | { status: 'none' }
+  | { status: 'unterminated'; delimiter: FrontmatterDelimiter }
+  | { status: 'ok'; delimiter: FrontmatterDelimiter; header: FrontmatterHeader };
+
+function searchFrontmatterHeader(markdown: string): FrontmatterHeaderSearch {
   const firstLineEnd = markdown.indexOf('\n');
   if (firstLineEnd === -1) return { status: 'none' };
 
@@ -45,8 +55,12 @@ export function locateFrontmatterBlock(markdown: string): FrontmatterBlock {
       return {
         status: 'ok',
         delimiter,
-        block: markdown.slice(firstLineEnd + 1, lineStart - 1),
-        body: lineEnd === -1 ? '' : markdown.slice(lineEnd + 1),
+        header: {
+          key: markdown.slice(0, end),
+          blockStart: firstLineEnd + 1,
+          blockEnd: lineStart - 1,
+          bodyStart: lineEnd === -1 ? markdown.length : lineEnd + 1,
+        },
       };
     }
     if (lineEnd === -1) break;
@@ -54,6 +68,34 @@ export function locateFrontmatterBlock(markdown: string): FrontmatterBlock {
   }
 
   return { status: 'unterminated', delimiter };
+}
+
+/**
+ * Locate a closed frontmatter header without slicing or scanning the markdown
+ * body that follows it.
+ */
+export function locateFrontmatterHeader(markdown: string): FrontmatterHeader | null {
+  const found = searchFrontmatterHeader(markdown);
+  return found.status === 'ok' ? found.header : null;
+}
+
+/**
+ * Locate the frontmatter block of a markdown document. The closing line must
+ * carry the same delimiter as the opening line.
+ */
+export function locateFrontmatterBlock(markdown: string): FrontmatterBlock {
+  const found = searchFrontmatterHeader(markdown);
+  if (found.status === 'none') return { status: 'none' };
+  if (found.status === 'unterminated') {
+    return { status: 'unterminated', delimiter: found.delimiter };
+  }
+  const { header } = found;
+  return {
+    status: 'ok',
+    delimiter: found.delimiter,
+    block: markdown.slice(header.blockStart, header.blockEnd),
+    body: markdown.slice(header.bodyStart),
+  };
 }
 
 function getFrontmatterValue(frontmatter: string, key: string): string | null {

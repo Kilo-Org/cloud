@@ -7,7 +7,12 @@
  * copy key plus the row subtitle's copy key.
  */
 
-import { type SkillInputError } from '@/lib/agent-profile-forms';
+import {
+  SKILL_DESCRIPTION_MAX_LENGTH,
+  SKILL_MARKDOWN_MAX_LENGTH,
+  SKILL_NAME_MAX_LENGTH,
+  type SkillInputError,
+} from '@/lib/agent-profile-forms';
 
 /** The `profiles.*` copy key for each `validateSkillInput` error code. */
 const SKILL_ERROR_KEYS = {
@@ -15,6 +20,8 @@ const SKILL_ERROR_KEYS = {
   'too-long': 'profiles.skillNameTooLong',
   'bad-name': 'profiles.skillNameInvalid',
   'no-content': 'profiles.skillContentRequired',
+  'content-too-long': 'profiles.tooLong',
+  'description-too-long': 'profiles.tooLong',
 } satisfies Record<SkillInputError, string>;
 
 /**
@@ -31,6 +38,8 @@ const SKILL_ERROR_FIELDS = {
   'too-long': 'name',
   'bad-name': 'name',
   'no-content': 'content',
+  'content-too-long': 'content',
+  'description-too-long': 'content',
 } satisfies Record<SkillInputError, 'name' | 'content'>;
 
 /** The field a refused skill input's error belongs under. */
@@ -49,6 +58,29 @@ export function skillNameErrorShown(error: SkillInputError | null): boolean {
  */
 export function skillContentErrorKey(error: SkillInputError | null): string | null {
   return error !== null && SKILL_ERROR_FIELDS[error] === 'content' ? SKILL_ERROR_KEYS[error] : null;
+}
+
+/** The bound the active error's copy names, or `undefined` for bounds-free errors. */
+export function skillErrorMax(error: SkillInputError): number | undefined {
+  switch (error) {
+    case 'too-long': {
+      return SKILL_NAME_MAX_LENGTH;
+    }
+    case 'content-too-long': {
+      return SKILL_MARKDOWN_MAX_LENGTH;
+    }
+    case 'description-too-long': {
+      return SKILL_DESCRIPTION_MAX_LENGTH;
+    }
+    case 'empty':
+    case 'bad-name':
+    case 'no-content': {
+      return undefined;
+    }
+    default: {
+      return undefined;
+    }
+  }
 }
 
 /** The skill fields the row subtitle reads. Structural, so tests need no tRPC type. */

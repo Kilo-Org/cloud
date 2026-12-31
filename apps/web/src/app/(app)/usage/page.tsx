@@ -18,7 +18,7 @@ import {
 } from '@/components/usage-analytics/dashboard-state';
 import { rootRouter } from '@/routers/root-router';
 import { withUsageReadScope } from '@/lib/usage-analytics/read-scope';
-import { getUserOrganizationsForSidebar } from '@kilocode/web-shared/lib/organizations/organizations';
+import { getRequestUserOrganizationsForSidebar } from '@/lib/organizations/server-component-organizations';
 
 /** A slow backend must not hold the page; the client loads what the server did not. */
 const USAGE_PAGE_PREFETCH_TIMEOUT_MS = 1500;
@@ -122,7 +122,7 @@ export default async function UsagePage({
           // selection. The lookup shares the prefetch deadline below.
           let inputs = candidateInputs;
           if (inputs.dashboard.personalScope === 'include-orgs') {
-            const organizations = await getUserOrganizationsForSidebar(user.id);
+            const organizations = await getRequestUserOrganizationsForSidebar(user.id);
             if (organizations.length === 0) {
               const clampedInputs = resolvePrefetchInputs(search, false);
               if (!clampedInputs) return;

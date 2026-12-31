@@ -1,10 +1,14 @@
 import type { AsyncLocalStorage as AsyncLocalStorageType } from 'node:async_hooks';
 import type * as React from 'react';
-import { getRequestUserOrganizationsWithSeats } from './server-component-organizations';
+import {
+  getRequestUserOrganizationsForSidebar,
+  getRequestUserOrganizationsWithSeats,
+} from './server-component-organizations';
 
 type CacheStorage = Map<unknown, Map<string, unknown>>;
 
 const mockGetUserOrganizationsWithSeats = jest.fn();
+const mockGetUserOrganizationsForSidebar = jest.fn();
 
 jest.mock('react', () => {
   const actual = jest.requireActual('react') as typeof React;
@@ -33,6 +37,8 @@ jest.mock('react', () => {
 
 jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
   getUserOrganizationsWithSeats: (...args: unknown[]) => mockGetUserOrganizationsWithSeats(...args),
+  getUserOrganizationsForSidebar: (...args: unknown[]) =>
+    mockGetUserOrganizationsForSidebar(...args),
 }));
 
 const reactMock = jest.requireMock('react') as {
@@ -112,5 +118,78 @@ describe('getRequestUserOrganizationsWithSeats', () => {
     await getRequestUserOrganizationsWithSeats('user-1');
     await getRequestUserOrganizationsWithSeats('user-1');
     expect(mockGetUserOrganizationsWithSeats).toHaveBeenCalledTimes(5);
+  });
+});
+
+describe('getRequestUserOrganizationsForSidebar', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('deduplicates concurrent and sequential calls within one server render', async () => {
+    const organizations = [{ organizationId: 'org-1', organizationName: 'Acme', role: 'owner' }];
+    let resolveQuery!: (value: unknown) => void;
+    mockGetUserOrganizationsForSidebar.mockReturnValueOnce(
+      new Promise(resolve => {
+        resolveQuery = resolve;
+      })
+    );
+
+    await withinServerRender(async () => {
+      const first = getRequestUserOrganizationsForSidebar('user-1');
+      const concurrent = getRequestUserOrganizationsForSidebar('user-1');
+      expect(mockGetUserOrganizationsForSidebar).toHaveBeenCalledTimes(1);
+
+      resolveQuery(organizations);
+      await expect(first).resolves.toBe(organizations);
+      await expect(concurrent).resolves.toBe(organizations);
+
+      const sequential = getRequestUserOrganizationsForSidebar('user-1');
+      await expect(sequential).resolves.toBe(organizations);
+      expect(mockGetUserOrganizationsForSidebar).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('shares an in-flight query with a page reading after the layout deadline', async () => {
+    const organizations = [{ organizationId: 'org-1', organizationName: 'Acme', role: 'owner' }];
+    let resolveQuery!: (value: unknown) => void;
+    mockGetUserOrganizationsForSidebar.mockReturnValueOnce(
+      new Promise(resolve => {
+        resolveQuery = resolve;
+      })
+    );
+
+    await withinServerRender(async () => {
+      const layoutPrefetch = getRequestUserOrganizationsForSidebar('user-1');
+      await Promise.race([layoutPrefetch, new Promise<void>(resolve => setTimeout(resolve, 0))]);
+
+      const pageRead = getRequestUserOrganizationsForSidebar('user-1');
+      expect(mockGetUserOrganizationsForSidebar).toHaveBeenCalledTimes(1);
+
+      resolveQuery(organizations);
+      await expect(pageRead).resolves.toBe(organizations);
+      await expect(layoutPrefetch).resolves.toBe(organizations);
+    });
+  });
+
+  it('keeps users, renders, and non-render calls isolated', async () => {
+    mockGetUserOrganizationsForSidebar.mockResolvedValue([
+      { organizationId: 'org-1', organizationName: 'Acme', role: 'owner' },
+    ]);
+
+    await withinServerRender(async () => {
+      await getRequestUserOrganizationsForSidebar('user-1');
+      await getRequestUserOrganizationsForSidebar('user-2');
+    });
+    expect(mockGetUserOrganizationsForSidebar).toHaveBeenCalledTimes(2);
+
+    await withinServerRender(async () => {
+      await getRequestUserOrganizationsForSidebar('user-1');
+    });
+    expect(mockGetUserOrganizationsForSidebar).toHaveBeenCalledTimes(3);
+
+    await getRequestUserOrganizationsForSidebar('user-1');
+    await getRequestUserOrganizationsForSidebar('user-1');
+    expect(mockGetUserOrganizationsForSidebar).toHaveBeenCalledTimes(5);
   });
 });

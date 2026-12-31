@@ -37,9 +37,11 @@ import {
   createOrganization,
   getOrganizationById,
   getOrganizationMembers,
-  getUserOrganizationsForSidebar,
 } from '@kilocode/web-shared/lib/organizations/organizations';
-import { getRequestUserOrganizationsWithSeats } from '@/lib/organizations/server-component-organizations';
+import {
+  getRequestUserOrganizationsForSidebar,
+  getRequestUserOrganizationsWithSeats,
+} from '@/lib/organizations/server-component-organizations';
 import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
 import {
   toClientOrganization,
@@ -370,7 +372,7 @@ export const organizationsRouter = createTRPCRouter({
   listSidebar: baseProcedure.meta({ mcpExcluded: true }).query(async opts => {
     assertOrganizationListingNotDelegated(opts.ctx);
     const { user } = opts.ctx;
-    const directOrganizations = await getUserOrganizationsForSidebar(user.id);
+    const directOrganizations = await getRequestUserOrganizationsForSidebar(user.id);
     const childrenByParentId = await loadInheritedChildrenByParentId(directOrganizations);
 
     await maybeScheduleGitForgeAutoEnroll(opts.ctx, user);

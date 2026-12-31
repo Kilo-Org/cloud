@@ -46,7 +46,7 @@ const mockGetServerComponentUserOrRedirect = jest.fn<
 const mockCreateTRPCContext =
   jest.fn<(opts?: { resolvedAuth?: unknown }) => Promise<Record<string, unknown>>>();
 const mockCaptureException = jest.fn();
-const mockGetUserOrganizationsForSidebar = jest.fn<(userId: string) => Promise<unknown[]>>();
+const mockGetRequestUserOrganizationsForSidebar = jest.fn<(userId: string) => Promise<unknown[]>>();
 const mockGetDashboard = jest.fn(async (_input: unknown) => DASHBOARD_DATA);
 const mockGetTimeseries = jest.fn(async (_input: unknown) => TIMESERIES_DATA);
 const mockGetTable = jest.fn(async (_input: unknown) => TABLE_DATA);
@@ -87,8 +87,8 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 jest.mock('@/lib/auth/server-component-auth', () => ({
   getServerComponentUserOrRedirect: mockGetServerComponentUserOrRedirect,
 }));
-jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
-  getUserOrganizationsForSidebar: mockGetUserOrganizationsForSidebar,
+jest.mock('@/lib/organizations/server-component-organizations', () => ({
+  getRequestUserOrganizationsForSidebar: mockGetRequestUserOrganizationsForSidebar,
 }));
 jest.mock('@/components/usage-analytics/UsageAnalyticsDashboard', () => ({
   UsageAnalyticsDashboard: mockUsageAnalyticsDashboard,
@@ -163,7 +163,7 @@ beforeEach(() => {
     user: { id: 'user-1' },
   });
   mockCreateTRPCContext.mockResolvedValue({ user: { id: 'user-1' } });
-  mockGetUserOrganizationsForSidebar.mockResolvedValue([
+  mockGetRequestUserOrganizationsForSidebar.mockResolvedValue([
     { organizationId: 'org-1', organizationName: 'Acme', role: 'owner' },
   ]);
   mockGetDashboard.mockResolvedValue(DASHBOARD_DATA);
@@ -269,7 +269,7 @@ describe('UsagePage overview prefetch', () => {
       'filter.include.mode': 'code',
     });
 
-    expect(mockGetUserOrganizationsForSidebar).toHaveBeenCalledWith('user-1');
+    expect(mockGetRequestUserOrganizationsForSidebar).toHaveBeenCalledWith('user-1');
     expect(mockDashboardQueryOptions).toHaveBeenCalledWith(inputs.dashboard);
     expect(mockTimeseriesQueryOptions).not.toHaveBeenCalled();
     expect(mockTableQueryOptions).not.toHaveBeenCalled();
@@ -279,12 +279,12 @@ describe('UsagePage overview prefetch', () => {
   });
 
   it('clamps all-usage prefetch to personal-only when the caller has no organizations', async () => {
-    mockGetUserOrganizationsForSidebar.mockResolvedValue([]);
+    mockGetRequestUserOrganizationsForSidebar.mockResolvedValue([]);
     const inputs = expectedInputs({ personalScope: 'personal-only' });
 
     const page = await loadPageElement({ personalView: 'all-usage' });
 
-    expect(mockGetUserOrganizationsForSidebar).toHaveBeenCalledWith('user-1');
+    expect(mockGetRequestUserOrganizationsForSidebar).toHaveBeenCalledWith('user-1');
     expect(mockDashboardQueryOptions).toHaveBeenCalledTimes(1);
     expect(mockDashboardQueryOptions).toHaveBeenCalledWith(inputs.dashboard);
     expect(hydratedQueryData(page, ['usageAnalytics', 'getDashboard', inputs.dashboard])).toEqual(
@@ -296,12 +296,12 @@ describe('UsagePage overview prefetch', () => {
     await loadPageElement();
     await loadPageElement({ personalView: '00000000-0000-4000-8000-000000000001' });
 
-    expect(mockGetUserOrganizationsForSidebar).not.toHaveBeenCalled();
+    expect(mockGetRequestUserOrganizationsForSidebar).not.toHaveBeenCalled();
   });
 
   it('skips the prefetch after a failed organization membership lookup without hydrating', async () => {
     const failure = new Error('organizations unavailable');
-    mockGetUserOrganizationsForSidebar.mockRejectedValue(failure);
+    mockGetRequestUserOrganizationsForSidebar.mockRejectedValue(failure);
 
     const page = await loadPageElement({ personalView: 'all-usage' });
 
@@ -315,7 +315,7 @@ describe('UsagePage overview prefetch', () => {
 
   it('skips the prefetch when the organization membership lookup is slow', async () => {
     let resolveOrganizations: (organizations: unknown[]) => void = () => {};
-    mockGetUserOrganizationsForSidebar.mockImplementation(
+    mockGetRequestUserOrganizationsForSidebar.mockImplementation(
       () =>
         new Promise(resolve => {
           resolveOrganizations = resolve;
@@ -324,7 +324,7 @@ describe('UsagePage overview prefetch', () => {
     const pagePromise = loadPageElement({ personalView: 'all-usage' });
 
     await jest.advanceTimersByTimeAsync(0);
-    expect(mockGetUserOrganizationsForSidebar).toHaveBeenCalledWith('user-1');
+    expect(mockGetRequestUserOrganizationsForSidebar).toHaveBeenCalledWith('user-1');
 
     await jest.advanceTimersByTimeAsync(1500);
     const page = await pagePromise;
@@ -533,7 +533,7 @@ describe('UsagePage overview prefetch', () => {
     mockHeaders.mockResolvedValue(new Headers({ rsc: '1' }));
     const page = await loadPageElement({ period: '30d', personalView: 'all-usage' });
 
-    expect(mockGetUserOrganizationsForSidebar).not.toHaveBeenCalled();
+    expect(mockGetRequestUserOrganizationsForSidebar).not.toHaveBeenCalled();
     expect(mockCreateTRPCContext).not.toHaveBeenCalled();
     expect(hydratedState(page).queries).toEqual([]);
     expect(

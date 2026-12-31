@@ -367,6 +367,7 @@ describe('bounded spending provider enforcement', () => {
     ['allow_fallbacks false', { allow_fallbacks: false }],
     ['require_parameters', { require_parameters: true }],
     ['max_price', { max_price: { prompt: 0.1 } }],
+    ['quantizations', { quantizations: ['fp8'] }],
   ];
   it.each(callerRestrictionRows)(
     'does not record a strike for a 503 with caller provider %s restriction',

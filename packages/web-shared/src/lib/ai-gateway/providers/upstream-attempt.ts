@@ -142,15 +142,7 @@ async function gatewayServesModel(provider: Provider, requestedModel: string) {
 function hasCallerProviderRestrictions(request: GatewayRequest): boolean {
   const provider = request.body.provider;
   if (!isRecord(provider)) return false;
-  return (
-    (Array.isArray(provider.only) && provider.only.length > 0) ||
-    (Array.isArray(provider.ignore) && provider.ignore.length > 0) ||
-    provider.zdr === true ||
-    provider.data_collection === 'deny' ||
-    provider.allow_fallbacks === false ||
-    provider.require_parameters === true ||
-    provider.max_price != null
-  );
+  return Object.values(provider).some(value => value !== undefined);
 }
 
 /** Sends one route's attempt and mutates the request with provider-specific transforms. */

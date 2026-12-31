@@ -80,7 +80,6 @@ import { checkOpenAiChatGptByok } from '@kilocode/web-shared/lib/ai-gateway/open
 import { checkClaudeBilling } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/routing';
 import { isKiloCatalogModelId } from '@kilocode/web-shared/lib/ai-gateway/byok/servable-catalog-model';
 import {
-  getOpenRouterChatModelIdsFromDatabase,
   getOpenRouterModelsMetadataFromDatabase,
   resolveOpenRouterModelAlias,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
@@ -123,10 +122,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/eligibility';
 import { getGatewaySettingsRefusal } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
-import {
-  AUTO_SMALL_FREE_MODEL_UPSTREAM_ID,
-  isAutoSmallFreeModel,
-} from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
+import { openRouterServesAllowedProvider as openRouterServesAllowedProviderForRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/free-model-route-eligibility';
 import {
   resolveEmbeddingOrDecisionRoute,
   resolveTranscriptionRoute,
@@ -873,26 +869,12 @@ async function selectProvider(
         freeModelCoolingDown?: boolean;
       }>
     | undefined;
-  const openRouterServesAllowedProvider = async (): Promise<boolean> => {
-    const openRouterModelId = (
-      isAutoSmallFreeModel(requestedModel)
-        ? AUTO_SMALL_FREE_MODEL_UPSTREAM_ID
-        : await resolveOpenRouterModelAlias(requestedModel)
-    ).toLowerCase();
-    const [openRouterModelIds, openRouterModels, providerConfig] = await Promise.all([
-      getOpenRouterChatModelIdsFromDatabase(),
-      getOpenRouterModelsMetadataFromDatabase(),
-      input.getRoutingProviderConfig(),
-    ]);
-    if (!openRouterModelIds.has(openRouterModelId)) return false;
-    if (!Object.hasOwn(openRouterModels, openRouterModelId)) return false;
-    const model = openRouterModels[openRouterModelId];
-    if (!model) return false;
-    const preferences = compileProviderPreferences(
-      withIgnoredProviders(providerConfig, input.kiloIgnoredProviders ?? [])
-    );
-    return model.endpoints.some(({ tag }) => !tag || preferences.allows(tag));
-  };
+  const openRouterServesAllowedProvider = () =>
+    openRouterServesAllowedProviderForRequest({
+      requestedModel,
+      getRoutingProviderConfig: () => input.getRoutingProviderConfig(),
+      kiloIgnoredProviders: input.kiloIgnoredProviders ?? [],
+    });
   /**
    * The gateway of Kilo's own route for the request. A free model cooling down on
    * Vercel may use Kilo's OpenRouter route instead when the organization allows

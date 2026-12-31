@@ -44,10 +44,7 @@ import {
   readAutoFreeStickyModel,
   type AutoFreeStickiness,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
-import {
-  getFreeModelCooldownGateways,
-  type FreeModelGateway,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache';
+import { getFreeModelCooldownGateways } from '@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache';
 import {
   getOpenRouterChatModelIdsFromDatabase,
   resolveOpenRouterModelAlias,
@@ -78,6 +75,15 @@ type ResolveAutoModelParams = {
   isSmallCandidateAllowed?: (modelId: string) => Promise<boolean>;
   /** The organization's gateway settings turn OpenRouter off, directly or by inference region. */
   openRouterDisabled?: boolean;
+  /**
+   * Which of Kilo's gateways would actually serve a free candidate for this request, following
+   * provider selection's endpoint restrictions and Vercel routing rules. Read only for candidates
+   * with remembered cooldown state.
+   */
+  getAutoFreeRouteGateways?: (modelId: string) => Promise<{
+    openRouter: boolean;
+    vercel: boolean;
+  }>;
   /** Picks the first fallback the caller admits, instead of only the tier's static alias. */
   resolveFallback?: (tier: AutoRouter) => Promise<string | null>;
   // Decisions are lazy so only the selected router captures the request body.
@@ -398,37 +404,50 @@ export async function resolveAutoModel(
       return { kind: 'no_free_models_available' };
     }
     const policyAllowed = candidates;
-    const coolingGateways = await getFreeModelCooldownGateways(
-      policyAllowed.map(({ candidate }) => candidate.model)
-    );
+    const cooldownModels = policyAllowed.map(({ candidate }) => candidate.model);
+    if (
+      params.openRouterDisabled !== true &&
+      !cooldownModels.includes(AUTO_FREE_FALLBACK_MODEL.model)
+    ) {
+      cooldownModels.push(AUTO_FREE_FALLBACK_MODEL.model);
+    }
+    const coolingGateways = await getFreeModelCooldownGateways(cooldownModels);
     const health = await Promise.all(
       policyAllowed.map(async entry => {
         const { candidate } = entry;
         const cooling = coolingGateways.get(candidate.model.toLowerCase());
         if (!cooling || cooling.size === 0) return true;
-        const openRouterAvailable = entry.openRouterServed && params.openRouterDisabled !== true;
-        const servingGateways: FreeModelGateway[] = [];
-        if (openRouterAvailable) servingGateways.push('openrouter');
-        if (entry.vercelServed === null) {
-          // A healthy OpenRouter route already keeps this candidate usable.
-          if (openRouterAvailable && !cooling.has('openrouter')) return true;
-          const vercelServed =
-            (params.openRouterDisabled === true ||
-              (await isVercelRoutingEnabledForModel(candidate.model))) &&
-            (await isVercelModel(candidate.model));
-          if (vercelServed) servingGateways.push('vercel');
-        } else if (entry.vercelServed) {
-          servingGateways.push('vercel');
-        }
-        return !(
-          servingGateways.length > 0 && servingGateways.every(gateway => cooling.has(gateway))
+        const gateways = params.getAutoFreeRouteGateways
+          ? await params.getAutoFreeRouteGateways(candidate.model)
+          : {
+              openRouter: entry.openRouterServed && params.openRouterDisabled !== true,
+              vercel: entry.vercelServed === true,
+            };
+        return (
+          (gateways.openRouter && !cooling.has('openrouter')) ||
+          (gateways.vercel && !cooling.has('vercel'))
         );
       })
     );
     const healthy = policyAllowed.filter((_, index) => health[index]);
-    // Keep the policy-allowed list when every candidate is cooling rather than refusing outright:
-    // the cooldown is best-effort routing memory, not a hard availability decision.
-    if (healthy.length > 0) candidates = healthy;
+    if (healthy.length > 0) {
+      candidates = healthy;
+    } else {
+      // A healthy fallback beats a cooling candidate that `sendUpstreamAttempt` would turn away.
+      // Keep the cooling policy-allowed list only when the fallback is disallowed or also cooling;
+      // the cooldown is best-effort routing memory, not a hard availability decision.
+      const fallbackCooling = coolingGateways
+        .get(AUTO_FREE_FALLBACK_MODEL.model.toLowerCase())
+        ?.has('openrouter');
+      const fallbackAllowed =
+        params.openRouterDisabled !== true &&
+        (policyAllowed.some(entry => entry.candidate.model === AUTO_FREE_FALLBACK_MODEL.model) ||
+          !isCandidateAllowed ||
+          (await isCandidateAllowed(AUTO_FREE_FALLBACK_MODEL.model)));
+      if (fallbackAllowed && !fallbackCooling) {
+        candidates = [FALLBACK_AUTO_FREE_CANDIDATE];
+      }
+    }
     // Stay on the model that last answered while it is still a candidate.
     const stickyModel = await stickyModelPromise;
     const stickyEntry = candidates.find(({ candidate }) => candidate.model === stickyModel);

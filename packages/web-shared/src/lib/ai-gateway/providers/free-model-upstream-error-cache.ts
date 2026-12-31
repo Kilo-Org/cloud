@@ -57,9 +57,13 @@ export function recordFreeModelUpstream503(model: string, providerType: Provider
   const cooldownKey = cacheKey(model, providerType);
   const currentStrikeKey = strikeKey(model, providerType);
   writeSessionCacheAfterResponse(CACHE, async redis => {
-    const strikes = await redis.incr(currentStrikeKey);
-    await redis.expire(currentStrikeKey, FREE_MODEL_UPSTREAM_STRIKE_WINDOW_SECONDS, 'NX');
-    if (strikes >= FREE_MODEL_UPSTREAM_STRIKE_THRESHOLD) {
+    const result = await redis
+      .multi()
+      .incr(currentStrikeKey)
+      .expire(currentStrikeKey, FREE_MODEL_UPSTREAM_STRIKE_WINDOW_SECONDS, 'NX')
+      .exec();
+    const strikes = Array.isArray(result) ? result[0] : undefined;
+    if (typeof strikes === 'number' && strikes >= FREE_MODEL_UPSTREAM_STRIKE_THRESHOLD) {
       await redis.set(cooldownKey, '1', { ex: FREE_MODEL_UPSTREAM_ERROR_TTL_SECONDS });
     }
   });

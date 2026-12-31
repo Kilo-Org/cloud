@@ -1,24 +1,30 @@
-import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
-import { after } from 'next/server';
-import { getDeferredRedisClient, getReplicaReadRedisClient } from '@kilocode/web-shared/lib/redis';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { RedisClient } from '@kilocode/web-shared/lib/redis';
-import {
-  FREE_MODEL_UPSTREAM_ERROR_TTL_SECONDS,
-  FREE_MODEL_UPSTREAM_STRIKE_THRESHOLD,
-  FREE_MODEL_UPSTREAM_STRIKE_WINDOW_SECONDS,
-  getFreeModelCooldownGateways,
-  isFreeGatewayRoute,
-  isFreeModelUpstreamCoolingDown,
-  recordFreeModelUpstream503,
-} from './free-model-upstream-error-cache';
+import type * as CacheModule from './free-model-upstream-error-cache';
 
 jest.mock('next/server', () => ({ after: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/redis', () => {
   const replicaReadClient = { exists: jest.fn(), mget: jest.fn() };
-  const deferredRedisClient = { set: jest.fn(), incr: jest.fn(), expire: jest.fn() };
+  const strikeCalls = { incr: jest.fn(), expire: jest.fn(), exec: jest.fn() };
+  const multiChain = {
+    incr(key: string) {
+      strikeCalls.incr(key);
+      return this;
+    },
+    expire(key: string, seconds: number, mode?: string) {
+      strikeCalls.expire(key, seconds, mode);
+      return this;
+    },
+    exec: () => strikeCalls.exec(),
+  };
+  const deferredRedisClient = {
+    set: jest.fn(),
+    multi: jest.fn(() => multiChain),
+  };
   return {
     replicaReadClient,
     deferredRedisClient,
+    strikeCalls,
     getRedisClient: jest.fn(async () => {
       throw new Error('cooldowns use the replica read and deferred clients');
     }),
@@ -27,18 +33,49 @@ jest.mock('@kilocode/web-shared/lib/redis', () => {
   };
 });
 
-const { replicaReadClient, deferredRedisClient } = jest.requireMock<{
+const { after: mockedAfter } = jest.requireMock<{
+  after: jest.Mock<(task: () => Promise<void> | void) => void>;
+}>('next/server');
+const {
+  replicaReadClient,
+  deferredRedisClient,
+  strikeCalls,
+  getReplicaReadRedisClient: mockedGetReplicaReadRedisClient,
+  getDeferredRedisClient: mockedGetDeferredRedisClient,
+} = jest.requireMock<{
   replicaReadClient: RedisClient;
   deferredRedisClient: RedisClient;
+  strikeCalls: { incr: jest.Mock; expire: jest.Mock; exec: jest.Mock<() => Promise<unknown[]>> };
+  getReplicaReadRedisClient: jest.Mock<() => Promise<RedisClient | null>>;
+  getDeferredRedisClient: jest.Mock<() => Promise<RedisClient | null>>;
 }>('@kilocode/web-shared/lib/redis');
-const mockedAfter = jest.mocked(after);
-const mockedGetReplicaReadRedisClient = jest.mocked(getReplicaReadRedisClient);
-const mockedGetDeferredRedisClient = jest.mocked(getDeferredRedisClient);
 const mockedExists = jest.mocked(replicaReadClient.exists);
 const mockedMget = jest.mocked(replicaReadClient.mget);
 const mockedSet = jest.mocked(deferredRedisClient.set);
-const mockedIncr = jest.mocked(deferredRedisClient.incr);
-const mockedExpire = jest.mocked(deferredRedisClient.expire);
+const mockedMulti = jest.mocked(deferredRedisClient.multi);
+const mockedIncr = strikeCalls.incr;
+const mockedExpire = strikeCalls.expire;
+const mockedExec = strikeCalls.exec;
+
+// Dynamic import in beforeAll ensures jest.mock factories register before the subject binds next/server and redis under SWC Jest.
+let FREE_MODEL_UPSTREAM_ERROR_TTL_SECONDS: typeof CacheModule.FREE_MODEL_UPSTREAM_ERROR_TTL_SECONDS;
+let FREE_MODEL_UPSTREAM_STRIKE_THRESHOLD: typeof CacheModule.FREE_MODEL_UPSTREAM_STRIKE_THRESHOLD;
+let FREE_MODEL_UPSTREAM_STRIKE_WINDOW_SECONDS: typeof CacheModule.FREE_MODEL_UPSTREAM_STRIKE_WINDOW_SECONDS;
+let getFreeModelCooldownGateways: typeof CacheModule.getFreeModelCooldownGateways;
+let isFreeGatewayRoute: typeof CacheModule.isFreeGatewayRoute;
+let isFreeModelUpstreamCoolingDown: typeof CacheModule.isFreeModelUpstreamCoolingDown;
+let recordFreeModelUpstream503: typeof CacheModule.recordFreeModelUpstream503;
+
+beforeAll(async () => {
+  const mod = await import('./free-model-upstream-error-cache');
+  FREE_MODEL_UPSTREAM_ERROR_TTL_SECONDS = mod.FREE_MODEL_UPSTREAM_ERROR_TTL_SECONDS;
+  FREE_MODEL_UPSTREAM_STRIKE_THRESHOLD = mod.FREE_MODEL_UPSTREAM_STRIKE_THRESHOLD;
+  FREE_MODEL_UPSTREAM_STRIKE_WINDOW_SECONDS = mod.FREE_MODEL_UPSTREAM_STRIKE_WINDOW_SECONDS;
+  getFreeModelCooldownGateways = mod.getFreeModelCooldownGateways;
+  isFreeGatewayRoute = mod.isFreeGatewayRoute;
+  isFreeModelUpstreamCoolingDown = mod.isFreeModelUpstreamCoolingDown;
+  recordFreeModelUpstream503 = mod.recordFreeModelUpstream503;
+});
 
 async function runAfterTasks() {
   for (const [task] of mockedAfter.mock.calls) {
@@ -48,6 +85,7 @@ async function runAfterTasks() {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockedExec.mockReset();
   jest.spyOn(console, 'warn').mockImplementation(() => {});
 });
 
@@ -69,20 +107,22 @@ describe('isFreeGatewayRoute', () => {
 });
 
 describe('recordFreeModelUpstream503', () => {
-  it('records a strike without activating a cooldown for a single 503', async () => {
-    mockedIncr.mockResolvedValue(1);
+  it('records a strike atomically without activating a cooldown for a single 503', async () => {
+    mockedExec.mockResolvedValue([1, 1]);
 
     recordFreeModelUpstream503('Vendor/Model:free', 'openrouter');
-    expect(mockedIncr).not.toHaveBeenCalled();
+    expect(mockedMulti).not.toHaveBeenCalled();
     await runAfterTasks();
 
     const strikeKey = expect.stringMatching(/^free-model-upstream-strike:v1:[0-9a-f]{64}$/);
+    expect(mockedMulti).toHaveBeenCalledTimes(1);
     expect(mockedIncr).toHaveBeenCalledWith(strikeKey);
     expect(mockedExpire).toHaveBeenCalledWith(
       strikeKey,
       FREE_MODEL_UPSTREAM_STRIKE_WINDOW_SECONDS,
       'NX'
     );
+    expect(mockedExec).toHaveBeenCalledTimes(1);
     expect(mockedSet).not.toHaveBeenCalled();
     expect(FREE_MODEL_UPSTREAM_STRIKE_THRESHOLD).toBe(3);
     expect(FREE_MODEL_UPSTREAM_STRIKE_WINDOW_SECONDS).toBe(30);
@@ -90,15 +130,20 @@ describe('recordFreeModelUpstream503', () => {
   });
 
   it('activates the cooldown after three qualifying 503s', async () => {
-    mockedIncr.mockResolvedValueOnce(1).mockResolvedValueOnce(2).mockResolvedValueOnce(3);
+    mockedExec
+      .mockResolvedValueOnce([1, 1])
+      .mockResolvedValueOnce([2, 1])
+      .mockResolvedValueOnce([3, 1]);
 
     recordFreeModelUpstream503('vendor/model:free', 'openrouter');
     recordFreeModelUpstream503('vendor/model:free', 'openrouter');
     recordFreeModelUpstream503('vendor/model:free', 'openrouter');
     await runAfterTasks();
 
+    expect(mockedMulti).toHaveBeenCalledTimes(3);
     expect(mockedIncr).toHaveBeenCalledTimes(3);
     expect(mockedExpire).toHaveBeenCalledTimes(3);
+    expect(mockedExec).toHaveBeenCalledTimes(3);
     expect(mockedSet).toHaveBeenCalledTimes(1);
     expect(mockedSet).toHaveBeenCalledWith(
       expect.stringMatching(/^free-model-upstream-error:v1:[0-9a-f]{64}$/),
@@ -109,7 +154,7 @@ describe('recordFreeModelUpstream503', () => {
   });
 
   it('does not activate the cooldown below the strike threshold', async () => {
-    mockedIncr.mockResolvedValue(2);
+    mockedExec.mockResolvedValue([2, 1]);
 
     recordFreeModelUpstream503('vendor/model:free', 'vercel');
     await runAfterTasks();
@@ -118,7 +163,7 @@ describe('recordFreeModelUpstream503', () => {
   });
 
   it('keys the model and gateway separately without exposing the model id', async () => {
-    mockedIncr.mockResolvedValue(1);
+    mockedExec.mockResolvedValue([1, 1]);
     recordFreeModelUpstream503('vendor/model:free', 'openrouter');
     recordFreeModelUpstream503('vendor/model:free', 'vercel');
     recordFreeModelUpstream503('vendor/other:free', 'openrouter');
@@ -140,7 +185,7 @@ describe('recordFreeModelUpstream503', () => {
   });
 
   it('fails open when Redis errors', async () => {
-    mockedIncr.mockRejectedValue(new Error('redis down'));
+    mockedExec.mockRejectedValue(new Error('redis down'));
 
     recordFreeModelUpstream503('vendor/model:free', 'openrouter');
     await expect(runAfterTasks()).resolves.toBeUndefined();

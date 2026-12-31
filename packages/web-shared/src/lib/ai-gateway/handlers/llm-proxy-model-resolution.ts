@@ -65,7 +65,14 @@ import {
   gatewaySettingsIneligibleCandidates,
   type GatewaySettingsRouting,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
-import { createBatchedProviderLookup } from '@kilocode/web-shared/lib/ai-gateway/model-provider-access';
+import {
+  createBatchedProviderLookup,
+  resolveModelProviderAccess,
+} from '@kilocode/web-shared/lib/ai-gateway/model-provider-access';
+import { openRouterServesAllowedProvider as openRouterServesAllowedProviderForRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/free-model-route-eligibility';
+import { withIgnoredProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
+import { getByokOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
+import { shouldRouteToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -170,6 +177,8 @@ type ModelResolutionContext = {
   organizationGroupPolicyPromise: Promise<EffectiveOrganizationModelPolicy | null>;
   /** The caller's stored keys, read at most once per request and shared with provider selection. */
   loadStoredByokKeys: () => Promise<StoredByokKeys>;
+  /** Whether the request carries a spending cap, which keeps Kilo's route off Vercel. */
+  boundedSpending: boolean;
   /** The validated product feature, copied onto the worker's classifier usage. */
   feature: string | null;
 };
@@ -653,10 +662,60 @@ async function resolveAutoModelId(
   };
 
   const openRouterDisabled = (await getGatewaySettingsRouting()) !== null;
+  const getAutoFreeRouteGateways = async (candidateModel: string) => {
+    const [{ settings, plan }, groupPolicy, caller, routing] = await Promise.all([
+      ctx.balanceAndSettingsPromise,
+      ctx.organizationGroupPolicyPromise,
+      ctx.callerPromise,
+      getGatewaySettingsRouting(),
+    ]);
+    const access = await resolveModelProviderAccess({
+      model: candidateModel,
+      groupPolicy,
+      settings,
+      requestProvider: ctx.request.body.provider,
+      effectivePrivacy: ctx.effectivePrivacy,
+    });
+    if (access.providerPreferencesExhausted) {
+      return { openRouter: false, vercel: false };
+    }
+    const organizationId = caller.kind === 'signed-in' ? caller.organizationId : undefined;
+    let isNonTrialEnterprise = false;
+    if (organizationId && plan === 'enterprise') {
+      isNonTrialEnterprise = await isNonTrialEnterpriseOrganization(organizationId, readDb);
+    }
+    const kiloIgnoredProviders = await getByokOnlyProviders(candidateModel, isNonTrialEnterprise);
+    const routingProvider = withIgnoredProviders(
+      access.effectiveProviderConfig ?? ctx.request.body.provider,
+      kiloIgnoredProviders
+    );
+    const gatewayOpenRouterDisabled = routing !== null;
+    const [openRouter, vercel] = await Promise.all([
+      gatewayOpenRouterDisabled
+        ? Promise.resolve(false)
+        : openRouterServesAllowedProviderForRequest({
+            requestedModel: candidateModel,
+            getRoutingProviderConfig: async () =>
+              access.effectiveProviderConfig ?? ctx.request.body.provider,
+            kiloIgnoredProviders,
+          }),
+      shouldRouteToVercel(
+        {
+          requestedModel: candidateModel,
+          request: ctx.request,
+          boundedSpending: ctx.boundedSpending,
+          openRouterDisabled: gatewayOpenRouterDisabled,
+        },
+        async () => routingProvider
+      ),
+    ]);
+    return { openRouter, vercel };
+  };
   const result = await applyResolvedAutoModel(
     {
       model: autoModel,
       openRouterDisabled,
+      getAutoFreeRouteGateways,
       modeHeader: ctx.headers.mode,
       sessionId: gatewaySessionId(ctx.request, ctx.headers.sessionId),
       apiKind: ctx.request.kind,

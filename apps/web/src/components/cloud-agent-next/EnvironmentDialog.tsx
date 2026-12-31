@@ -1,6 +1,13 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from 'react';
 import { toast } from 'sonner';
 import {
   AlertCircle,
@@ -93,6 +100,7 @@ type EnvironmentDialogProps = {
   canManage: boolean;
   onSaved: (environmentId: string) => void;
   onDeleted: () => void;
+  onCloseAutoFocus?: ComponentProps<typeof DialogContent>['onCloseAutoFocus'];
 };
 
 export function EnvironmentDialog({
@@ -100,6 +108,7 @@ export function EnvironmentDialog({
   onOpenChange,
   environmentId,
   repository,
+  onCloseAutoFocus,
   ...props
 }: EnvironmentDialogProps) {
   const [saving, setSaving] = useState(false);
@@ -121,7 +130,10 @@ export function EnvironmentDialog({
         if (!saving) onOpenChange(next);
       }}
     >
-      <DialogContent className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
+      <DialogContent
+        className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl"
+        onCloseAutoFocus={onCloseAutoFocus}
+      >
         {isLoading || isError ? (
           <>
             <DialogHeader className="p-6">
@@ -228,7 +240,7 @@ export function EnvironmentDetailPane({
 
 type EnvironmentFormProps = Omit<
   EnvironmentDialogProps,
-  'open' | 'onOpenChange' | 'environmentId' | 'repository'
+  'open' | 'onOpenChange' | 'environmentId' | 'repository' | 'onCloseAutoFocus'
 > & {
   /** The repositories a new environment starts with; a saved environment uses its own. */
   initialRepositories?: EnvironmentRepository[];

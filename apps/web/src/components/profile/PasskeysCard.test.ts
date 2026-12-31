@@ -112,10 +112,30 @@ jest.mock('@/components/ui/dialog', () => {
     return React.createElement(Context.Provider, { value: { open, onOpenChange } }, children);
   }
 
-  function DialogContent({ children }: any) {
+  function DialogContent({ children, onCloseAutoFocus }: any) {
     const context = React.useContext(Context);
+    const contentRef = React.useRef<HTMLDivElement>(null);
+    const callbackRef = React.useRef(onCloseAutoFocus);
+    callbackRef.current = onCloseAutoFocus;
+    const wasOpenRef = React.useRef(false);
+    React.useEffect(() => {
+      const isOpen = context?.open ?? false;
+      const wasOpen = wasOpenRef.current;
+      wasOpenRef.current = isOpen;
+      if (!wasOpen && isOpen) {
+        contentRef.current?.focus?.();
+      } else if (wasOpen && !isOpen) {
+        const event = {
+          defaultPrevented: false,
+          preventDefault() {
+            this.defaultPrevented = true;
+          },
+        };
+        callbackRef.current?.(event);
+      }
+    });
     if (!context?.open) return null;
-    return React.createElement('div', { role: 'dialog' }, children);
+    return React.createElement('div', { role: 'dialog', tabIndex: -1, ref: contentRef }, children);
   }
 
   const block = (tag: string) =>
@@ -166,6 +186,12 @@ function hasButton(container: ParentNode, text: string): boolean {
   return Array.from(container.querySelectorAll('button')).some(
     candidate => candidate.textContent?.trim() === text
   );
+}
+
+function spyFocus(element: HTMLElement) {
+  const focus = jest.fn();
+  Object.defineProperty(element, 'focus', { configurable: true, value: focus });
+  return focus;
 }
 
 /** The inline failure notices currently rendered, by their text. */
@@ -851,5 +877,65 @@ describe('PasskeysCard', () => {
     expect(hasButton(mounted.container, 'Add a passkey')).toBe(false);
     expect(alerts(mounted.container)).toContain('Could not load your passkeys. Try again.');
     expect(hasButton(mounted.container, 'Try again')).toBe(true);
+  });
+
+  it('restores focus to the Rename button when the rename dialog closes', () => {
+    mockQueryResult.data = { passkeys: [ROW] };
+    mounted = mountCard();
+    const opener = button(mounted.container, 'Rename');
+    const focus = spyFocus(opener);
+
+    act(() => opener.click());
+    expect(dialog()).not.toBeNull();
+    act(() => button(dialog()!, 'Cancel').click());
+
+    expect(dialog()).toBeNull();
+    expect(focus).toHaveBeenCalledTimes(1);
+  });
+
+  it('restores focus to the Remove button when removal is cancelled', () => {
+    mockQueryResult.data = { passkeys: [ROW] };
+    mounted = mountCard();
+    const opener = button(mounted.container, 'Remove');
+    const focus = spyFocus(opener);
+
+    act(() => opener.click());
+    expect(dialog()).not.toBeNull();
+    act(() => button(dialog()!, 'Cancel').click());
+
+    expect(dialog()).toBeNull();
+    expect(focus).toHaveBeenCalledTimes(1);
+  });
+
+  it('moves focus to Add a passkey after a successful removal', async () => {
+    mockQueryResult.data = { passkeys: [ROW] };
+    mounted = mountCard();
+    const removeOpener = button(mounted.container, 'Remove');
+    const removeFocus = spyFocus(removeOpener);
+    const addFocus = spyFocus(button(mounted.container, 'Add a passkey'));
+
+    act(() => removeOpener.click());
+    act(() => button(dialog()!, 'Yes, remove passkey').click());
+    await flush();
+
+    expect(dialog()).toBeNull();
+    expect(addFocus).toHaveBeenCalledTimes(1);
+    expect(removeFocus).not.toHaveBeenCalled();
+  });
+
+  it('restores focus to Add a passkey when the enrollment dialog closes', async () => {
+    mockQueryResult.data = { passkeys: [ROW] };
+    mockFetch.mockResolvedValueOnce(SENT);
+    mounted = mountCard();
+    const opener = button(mounted.container, 'Add a passkey');
+    const focus = spyFocus(opener);
+
+    act(() => opener.click());
+    await settle();
+    expect(dialog()).not.toBeNull();
+    act(() => button(dialog()!, 'Cancel').click());
+
+    expect(dialog()).toBeNull();
+    expect(focus).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,7 +1,7 @@
 'use client';
 
 import { KeyRound, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { browserSupportsWebAuthn } from '@simplewebauthn/browser';
 import { DEFAULT_PASSKEY_NAME } from '@kilocode/uts-contracts';
 import { useMutation, useQuery } from '@tanstack/react-query';
@@ -107,6 +107,15 @@ export function PasskeysCard({
   const [renameName, setRenameName] = useState('');
   const [removeTarget, setRemoveTarget] = useState<PasskeySummary | null>(null);
 
+  // The dialogs are controlled and have no DialogTrigger, so Radix has no
+  // trigger to restore focus to. Track the button that opened each dialog and
+  // restore focus to it on close.
+  const addButtonRef = useRef<HTMLButtonElement | null>(null);
+  const addOpenerRef = useRef<HTMLElement | null>(null);
+  const renameOpenerRef = useRef<HTMLElement | null>(null);
+  const removeOpenerRef = useRef<HTMLElement | null>(null);
+  const redirectRemoveToAddRef = useRef(false);
+
   const passkeys = passkeysQuery.data?.passkeys ?? [];
 
   const renameMutation = useMutation(
@@ -126,6 +135,9 @@ export function PasskeysCard({
   const removeMutation = useMutation(
     trpc.user.deletePasskey.mutationOptions({
       onSuccess: async () => {
+        // The removed row unmounts after the list refetches, so send focus to
+        // the stable Add a passkey button instead of the row's Remove button.
+        redirectRemoveToAddRef.current = true;
         setRemoveTarget(null);
         setRemoveFailure(null);
         await passkeysQuery.refetch();
@@ -140,8 +152,12 @@ export function PasskeysCard({
 
   const addControl = canCreatePasskeys ? (
     <Button
+      ref={addButtonRef}
       variant="outline"
-      onClick={enrollment.start}
+      onClick={event => {
+        addOpenerRef.current = event.currentTarget;
+        enrollment.start();
+      }}
       disabled={enrollment.phase.step !== 'idle'}
     >
       <Plus className="mr-2 h-4 w-4" />
@@ -225,7 +241,8 @@ export function PasskeysCard({
                           variant="outline"
                           size="sm"
                           disabled={removeMutation.isPending}
-                          onClick={() => {
+                          onClick={event => {
+                            renameOpenerRef.current = event.currentTarget;
                             setRenameTarget(passkey);
                             setRenameName(passkey.name ?? '');
                             setRenameFailure(null);
@@ -238,7 +255,9 @@ export function PasskeysCard({
                           variant="outline"
                           size="sm"
                           disabled={removeMutation.isPending}
-                          onClick={() => {
+                          onClick={event => {
+                            removeOpenerRef.current = event.currentTarget;
+                            redirectRemoveToAddRef.current = false;
                             setRemoveTarget(passkey);
                             setRemoveFailure(null);
                           }}
@@ -270,7 +289,14 @@ export function PasskeysCard({
       </CardContent>
 
       <Dialog open={!!renameTarget} onOpenChange={open => !open && setRenameTarget(null)}>
-        <DialogContent>
+        <DialogContent
+          onCloseAutoFocus={event => {
+            event.preventDefault();
+            const opener = renameOpenerRef.current;
+            renameOpenerRef.current = null;
+            if (opener?.isConnected) opener.focus();
+          }}
+        >
           <DialogHeader>
             <DialogTitle>Rename passkey</DialogTitle>
             <DialogDescription>
@@ -308,7 +334,16 @@ export function PasskeysCard({
       </Dialog>
 
       <Dialog open={!!removeTarget} onOpenChange={open => !open && setRemoveTarget(null)}>
-        <DialogContent>
+        <DialogContent
+          onCloseAutoFocus={event => {
+            event.preventDefault();
+            const redirectToAdd = redirectRemoveToAddRef.current;
+            redirectRemoveToAddRef.current = false;
+            const opener = redirectToAdd ? addButtonRef.current : removeOpenerRef.current;
+            removeOpenerRef.current = null;
+            if (opener?.isConnected) opener.focus();
+          }}
+        >
           <DialogHeader>
             <DialogTitle>Remove passkey</DialogTitle>
             <DialogDescription>
@@ -344,7 +379,14 @@ export function PasskeysCard({
         open={enrollment.phase.step !== 'idle'}
         onOpenChange={open => !open && enrollment.cancel()}
       >
-        <DialogContent>
+        <DialogContent
+          onCloseAutoFocus={event => {
+            event.preventDefault();
+            const opener = addOpenerRef.current;
+            addOpenerRef.current = null;
+            if (opener?.isConnected) opener.focus();
+          }}
+        >
           <DialogHeader>
             <DialogTitle>Add a passkey</DialogTitle>
           </DialogHeader>

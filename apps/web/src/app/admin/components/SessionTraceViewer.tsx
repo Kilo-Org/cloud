@@ -377,6 +377,7 @@ export function SessionTraceViewer() {
           <CardContent>
             <div className="flex gap-2">
               <Input
+                aria-label="Session ID"
                 placeholder="e.g., 550e8400-e29b-41d4-a716-446655440000, ses_abc123..., agent_..., or workspace_..."
                 value={inputValue}
                 onChange={e => setInputValue(e.target.value)}

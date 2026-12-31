@@ -430,6 +430,57 @@ describe('FindingAnalysisPanel completion-copy gate', () => {
   });
 });
 
+describe('FindingAnalysisPanel status card description', () => {
+  const sandbox = (isExploitable: boolean | 'unknown') => ({
+    sandboxAnalysis: {
+      extractionStatus: 'succeeded',
+      isExploitable,
+      summary: '',
+      exploitabilityReasoning: 'Detailed reasoning',
+      suggestedAction: 'fix',
+      modelUsed: 'model',
+      analysisAt: '2026-06-17T11:44:59.000Z',
+      suggestedFix: 'fix it',
+      usageLocations: ['src/a.ts'],
+      rawMarkdown: 'report',
+    },
+  });
+
+  it.each([
+    {
+      name: 'exploitable',
+      isExploitable: true as const,
+      descriptionKey: 'securityAgent.analysisState.exploitableDescription',
+    },
+    {
+      name: 'not-exploitable',
+      isExploitable: false as const,
+      descriptionKey: 'securityAgent.analysisState.notExploitableDescription',
+    },
+  ])(
+    'uses the state description for $name when only exploitability reasoning is present',
+    ({ isExploitable, descriptionKey }) => {
+      const tree = renderPanel(
+        analysisFixture({ status: 'completed', analysis: sandbox(isExploitable) })
+      );
+      const text = tree.root.findAllByType(Text).map(node => node.props.children);
+
+      expect(text).toContain(i18n.t(descriptionKey));
+      expect(text).toContain('Detailed reasoning');
+    }
+  );
+
+  it('uses exploitability reasoning for unknown when the sandbox summary is empty', () => {
+    const tree = renderPanel(
+      analysisFixture({ status: 'completed', analysis: sandbox('unknown') })
+    );
+    const text = tree.root.findAllByType(Text).map(node => node.props.children);
+
+    expect(text).toContain('Detailed reasoning');
+    expect(text).not.toContain(i18n.t('securityAgent.analysisState.unknownDescription'));
+  });
+});
+
 describe('FindingAnalysisPanel stale analysis action', () => {
   const staleCapability = {
     canStart: false,

@@ -1,5 +1,7 @@
 import {
   type FindingDeadlineState,
+  getSecurityAnalysisDynamicText,
+  type SecurityAnalysisDynamicText,
   type SecurityFindingAnalysisState,
   type SecurityRemediationAdmissionRejectionReason,
 } from '@kilocode/app-shared/security-agent';
@@ -7,7 +9,6 @@ import {
 import { i18n } from '@/i18n';
 import { formatDate } from '@/lib/format';
 import { type SecurityAnalysisCapacityState } from '@/lib/security-analysis-capacity';
-import { firstNonEmpty } from '@/lib/utils';
 
 // Analysis-state copy keys, translated at render time. English wording must
 // match packages/app-shared/src/security-agent/presentation.ts exactly.
@@ -27,18 +28,9 @@ const LABEL_KEYS = {
 } satisfies Record<SecurityFindingAnalysisState, string>;
 
 const TITLE_KEYS = {
-  queued: 'securityAgent.analysisState.queued',
-  analyzing: 'securityAgent.analysisState.analyzing',
-  failed: 'securityAgent.analysisState.failed',
-  'extraction-failed': 'securityAgent.analysisState.unknown',
-  exploitable: 'securityAgent.analysis.exploitable',
-  'not-exploitable': 'securityAgent.analysisState.notExploitable',
-  unknown: 'securityAgent.analysisState.unknown',
-  'safe-to-dismiss': 'securityAgent.analysisState.safeToDismiss',
+  ...LABEL_KEYS,
   'manual-review': 'securityAgent.analysisState.manualReviewTitle',
   'analysis-required': 'securityAgent.analysisState.analysisRequiredTitle',
-  completed: 'securityAgent.analysis.analyzed',
-  'not-analyzed': 'securityAgent.analysisState.notAnalyzed',
 } satisfies Record<SecurityFindingAnalysisState, string>;
 
 const DESCRIPTION_KEYS = {
@@ -55,18 +47,6 @@ const DESCRIPTION_KEYS = {
   completed: 'securityAgent.analysisState.completedDescription',
   'not-analyzed': 'securityAgent.analysisState.notAnalyzedDescription',
 } satisfies Record<SecurityFindingAnalysisState, string>;
-
-/**
- * Dynamic text that replaces the English fallback for a state, mirroring the
- * firstNonEmpty precedence in presentation.ts. Pass null/undefined to fall
- * back to the translated copy.
- */
-type SecurityAnalysisDynamicText = {
-  analysisError?: string | null;
-  sandboxSummary?: string | null;
-  sandboxReasoning?: string | null;
-  triageReasoning?: string | null;
-};
 
 /**
  * Why an Analyze action cannot run right now, for the accessibility layer.
@@ -96,17 +76,7 @@ export function getSecurityAnalysisDetailDescription(
   state: SecurityFindingAnalysisState,
   dynamic: SecurityAnalysisDynamicText = {}
 ): string {
-  const fallback = i18n.t(DESCRIPTION_KEYS[state]);
-  if (state === 'failed') {
-    return firstNonEmpty(dynamic.analysisError, fallback);
-  }
-  if (state === 'exploitable' || state === 'not-exploitable' || state === 'unknown') {
-    return firstNonEmpty(dynamic.sandboxSummary, dynamic.sandboxReasoning, fallback);
-  }
-  if (state === 'safe-to-dismiss' || state === 'manual-review' || state === 'analysis-required') {
-    return firstNonEmpty(dynamic.triageReasoning, fallback);
-  }
-  return fallback;
+  return getSecurityAnalysisDynamicText(state, dynamic) ?? i18n.t(DESCRIPTION_KEYS[state]);
 }
 
 // Catalog keys for the remediation-unavailable reason codes, mapped from

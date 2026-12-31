@@ -165,6 +165,53 @@ export function getSecurityFindingAnalysisState(
 
 type AnalysisStateVisual = { icon: FindingIconKey; tone: FindingTone; spinning?: boolean };
 
+/**
+ * Dynamic text that replaces the English fallback for an analysis state. Pass
+ * null/undefined fields to fall back to the static copy.
+ */
+export type SecurityAnalysisDynamicText = {
+  analysisError?: string | null | undefined;
+  sandboxSummary?: string | null | undefined;
+  sandboxReasoning?: string | null | undefined;
+  triageReasoning?: string | null | undefined;
+};
+
+/**
+ * Single source of the dynamic text precedence for analysis states. Only
+ * `unknown` falls back from the sandbox summary to the exploitability
+ * reasoning; `exploitable` and `not-exploitable` use the summary alone so they
+ * never repeat the separate Exploitability reasoning section. Returns null
+ * when the state has no dynamic text.
+ */
+export function getSecurityAnalysisDynamicText(
+  state: SecurityFindingAnalysisState,
+  dynamic: SecurityAnalysisDynamicText = {}
+): string | null {
+  switch (state) {
+    case 'failed':
+      return firstNonEmpty(dynamic.analysisError) || null;
+    case 'exploitable':
+    case 'not-exploitable':
+      return firstNonEmpty(dynamic.sandboxSummary) || null;
+    case 'unknown':
+      return firstNonEmpty(dynamic.sandboxSummary, dynamic.sandboxReasoning) || null;
+    case 'safe-to-dismiss':
+    case 'manual-review':
+    case 'analysis-required':
+      return firstNonEmpty(dynamic.triageReasoning) || null;
+    case 'queued':
+    case 'analyzing':
+    case 'extraction-failed':
+    case 'completed':
+    case 'not-analyzed':
+      return null;
+    default: {
+      const exhaustiveCheck: never = state;
+      throw new Error(`Unhandled security finding analysis state: ${String(exhaustiveCheck)}`);
+    }
+  }
+}
+
 // The twelve closed analysis states map to one visual. Each surface adds only
 // its own copy, so a new or re-toned state cannot diverge between the row and
 // the details panel.
@@ -183,111 +230,71 @@ const ANALYSIS_STATE_VISUALS: Record<SecurityFindingAnalysisState, AnalysisState
   'not-analyzed': { icon: 'brain', tone: 'neutral' },
 };
 
+type AnalysisStateCopy = { label: string; fallbackTooltip?: string };
+
+// Static copy per state; the dynamic text takes precedence when present.
+// `completed` and `not-analyzed` intentionally have no tooltip.
+const ANALYSIS_STATE_COPY: Record<SecurityFindingAnalysisState, AnalysisStateCopy> = {
+  queued: { label: 'Analysis queued', fallbackTooltip: 'Analysis is queued' },
+  analyzing: { label: 'Analyzing', fallbackTooltip: 'Analysis is running' },
+  failed: {
+    label: 'Analysis failed',
+    fallbackTooltip: 'Analysis failed. Retry to run it again.',
+  },
+  'extraction-failed': {
+    label: 'Needs review',
+    fallbackTooltip: 'Structured analysis result is unavailable. Review the technical report.',
+  },
+  exploitable: {
+    label: 'Exploitable',
+    fallbackTooltip: 'Codebase analysis confirmed this vulnerability is exploitable',
+  },
+  'not-exploitable': {
+    label: 'Unreachable',
+    fallbackTooltip: 'Codebase analysis found no reachable vulnerable path',
+  },
+  unknown: {
+    label: 'Needs review',
+    fallbackTooltip: 'Analysis could not confirm whether the vulnerable feature is reachable',
+  },
+  'safe-to-dismiss': {
+    label: 'Safe to dismiss',
+    fallbackTooltip: 'Triage determined this can be safely dismissed',
+  },
+  'manual-review': {
+    label: 'Needs review',
+    fallbackTooltip: 'Triage flagged this for manual review',
+  },
+  'analysis-required': {
+    label: 'Analysis required',
+    fallbackTooltip: 'Codebase analysis is required',
+  },
+  completed: { label: 'Analyzed' },
+  'not-analyzed': { label: 'Not analyzed' },
+};
+
 export function getSecurityAnalysisPresentation(
   finding: SecurityFinding
 ): FindingStatusPresentation {
   const analysisState = getSecurityFindingAnalysisState(finding.analysis_status, finding.analysis);
   const sandbox = finding.analysis?.sandboxAnalysis;
   const triage = finding.analysis?.triage;
+  const copy = ANALYSIS_STATE_COPY[analysisState];
+  const tooltip =
+    getSecurityAnalysisDynamicText(analysisState, {
+      analysisError: finding.analysis_error,
+      sandboxSummary: sandbox?.summary,
+      sandboxReasoning: sandbox?.exploitabilityReasoning,
+      triageReasoning: triage?.needsSandboxReasoning,
+    }) ??
+    copy.fallbackTooltip ??
+    null;
 
-  switch (analysisState) {
-    case 'queued': {
-      return {
-        ...ANALYSIS_STATE_VISUALS.queued,
-        label: 'Analysis queued',
-        tooltip: 'Analysis is queued',
-      };
-    }
-    case 'analyzing': {
-      return {
-        ...ANALYSIS_STATE_VISUALS.analyzing,
-        label: 'Analyzing',
-        tooltip: 'Analysis is running',
-      };
-    }
-    case 'failed': {
-      return {
-        ...ANALYSIS_STATE_VISUALS.failed,
-        label: 'Analysis failed',
-        tooltip: firstNonEmpty(finding.analysis_error, 'Analysis failed. Retry to run it again.'),
-      };
-    }
-    case 'extraction-failed': {
-      return {
-        ...ANALYSIS_STATE_VISUALS['extraction-failed'],
-        label: 'Needs review',
-        tooltip: 'Structured analysis result is unavailable. Review the technical report.',
-      };
-    }
-    case 'exploitable': {
-      return {
-        ...ANALYSIS_STATE_VISUALS.exploitable,
-        label: 'Exploitable',
-        tooltip: firstNonEmpty(
-          sandbox?.summary,
-          'Codebase analysis confirmed this vulnerability is exploitable'
-        ),
-      };
-    }
-    case 'not-exploitable': {
-      return {
-        ...ANALYSIS_STATE_VISUALS['not-exploitable'],
-        label: 'Unreachable',
-        tooltip: firstNonEmpty(
-          sandbox?.summary,
-          'Codebase analysis found no reachable vulnerable path'
-        ),
-      };
-    }
-    case 'unknown': {
-      return {
-        ...ANALYSIS_STATE_VISUALS.unknown,
-        label: 'Needs review',
-        tooltip: firstNonEmpty(
-          sandbox?.summary,
-          sandbox?.exploitabilityReasoning,
-          'Analysis could not confirm whether the vulnerable feature is reachable'
-        ),
-      };
-    }
-    case 'safe-to-dismiss': {
-      return {
-        ...ANALYSIS_STATE_VISUALS['safe-to-dismiss'],
-        label: 'Safe to dismiss',
-        tooltip: firstNonEmpty(
-          triage?.needsSandboxReasoning,
-          'Triage determined this can be safely dismissed'
-        ),
-      };
-    }
-    case 'manual-review': {
-      return {
-        ...ANALYSIS_STATE_VISUALS['manual-review'],
-        label: 'Needs review',
-        tooltip: firstNonEmpty(
-          triage?.needsSandboxReasoning,
-          'Triage flagged this for manual review'
-        ),
-      };
-    }
-    case 'analysis-required': {
-      return {
-        ...ANALYSIS_STATE_VISUALS['analysis-required'],
-        label: 'Analysis required',
-        tooltip: firstNonEmpty(triage?.needsSandboxReasoning, 'Codebase analysis is required'),
-      };
-    }
-    case 'completed': {
-      return { ...ANALYSIS_STATE_VISUALS.completed, label: 'Analyzed' };
-    }
-    case 'not-analyzed': {
-      return { ...ANALYSIS_STATE_VISUALS['not-analyzed'], label: 'Not analyzed' };
-    }
-    default: {
-      const exhaustiveCheck: never = analysisState;
-      throw new Error(`Unhandled security finding analysis state: ${String(exhaustiveCheck)}`);
-    }
-  }
+  return {
+    ...ANALYSIS_STATE_VISUALS[analysisState],
+    label: copy.label,
+    ...(tooltip === null ? {} : { tooltip }),
+  };
 }
 
 // Ported from FindingDetailDialog.tsx:272 (getSupersedingFindingId).

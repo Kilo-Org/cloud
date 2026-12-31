@@ -17,6 +17,7 @@ import {
   getRemediationStatusPresentation,
   getRemediationUnavailableCopy,
   getSecurityAnalysisDetailPresentation,
+  getSecurityAnalysisDynamicText,
   getSecurityAnalysisPresentation,
   getSecurityDeadlinePresentation,
   getSecurityFindingAnalysisState,
@@ -28,8 +29,10 @@ import {
   remediationNeedsAnalysisRefresh,
   SECURITY_REMEDIATION_ADMISSION_REJECTION_REASONS,
   SECURITY_REMEDIATION_ORIGINS,
+  type SecurityAnalysisDynamicText,
   type SecurityFinding,
   type SecurityFindingAnalysis,
+  type SecurityFindingAnalysisState,
   type SecurityRemediationSignal,
 } from './presentation';
 import {
@@ -273,6 +276,60 @@ describe('getSecurityAnalysisPresentation', () => {
   it('presents an unanalyzed finding as neutral', () => {
     const presentation = getSecurityAnalysisPresentation(makeFinding({ analysis_status: null }));
     expect(presentation).toMatchObject({ label: 'Not analyzed', tone: 'neutral', icon: 'brain' });
+  });
+
+  it('omits tooltips for completed and not-analyzed findings', () => {
+    const completed = getSecurityAnalysisPresentation(
+      makeFinding({ analysis_status: 'completed', analysis: null })
+    );
+    const notAnalyzed = getSecurityAnalysisPresentation(makeFinding({ analysis_status: null }));
+    expect(completed).not.toHaveProperty('tooltip');
+    expect(notAnalyzed).not.toHaveProperty('tooltip');
+  });
+
+  it('does not use sandbox reasoning for exploitable/not-exploitable tooltips', () => {
+    const exploitable = getSecurityAnalysisPresentation(
+      makeFinding({
+        analysis_status: 'completed',
+        analysis: makeAnalysis({
+          sandboxAnalysis: makeSandbox({
+            isExploitable: true,
+            summary: '',
+            exploitabilityReasoning: 'Detailed reasoning',
+          }),
+        }),
+      })
+    );
+    expect(exploitable.tooltip).toBe(
+      'Codebase analysis confirmed this vulnerability is exploitable'
+    );
+  });
+});
+
+describe('getSecurityAnalysisDynamicText', () => {
+  it.each<[SecurityFindingAnalysisState, SecurityAnalysisDynamicText, string | null]>([
+    ['failed', { analysisError: 'sandbox timed out' }, 'sandbox timed out'],
+    ['failed', {}, null],
+    ['exploitable', { sandboxSummary: 'Reachable', sandboxReasoning: 'Reasoning' }, 'Reachable'],
+    ['exploitable', { sandboxSummary: '', sandboxReasoning: 'Reasoning' }, null],
+    [
+      'not-exploitable',
+      { sandboxSummary: 'Unreachable', sandboxReasoning: 'Reasoning' },
+      'Unreachable',
+    ],
+    ['not-exploitable', { sandboxSummary: '', sandboxReasoning: 'Reasoning' }, null],
+    ['unknown', { sandboxSummary: 'Summary', sandboxReasoning: 'Reasoning' }, 'Summary'],
+    ['unknown', { sandboxSummary: '', sandboxReasoning: 'Reasoning' }, 'Reasoning'],
+    ['safe-to-dismiss', { triageReasoning: 'Dismiss reason' }, 'Dismiss reason'],
+    ['manual-review', { triageReasoning: 'Review reason' }, 'Review reason'],
+    ['analysis-required', { triageReasoning: 'Analyze reason' }, 'Analyze reason'],
+    ['queued', { sandboxSummary: 'Ignored' }, null],
+    ['analyzing', { sandboxSummary: 'Ignored' }, null],
+    ['extraction-failed', { sandboxSummary: 'Ignored' }, null],
+    ['completed', { sandboxSummary: 'Ignored' }, null],
+    ['not-analyzed', { sandboxSummary: 'Ignored' }, null],
+  ])('resolves %s with %j to %j', (state, dynamic, expected) => {
+    expect(getSecurityAnalysisDynamicText(state, dynamic)).toBe(expected);
   });
 });
 

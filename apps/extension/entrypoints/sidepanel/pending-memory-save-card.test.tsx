@@ -5,11 +5,13 @@
 import { createElement } from 'react';
 import { Provider, createStore } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import type { AgentMemory, PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
 
+const storageWatchMock = vi.hoisted(() => vi.fn((_key: string, _watcher: () => void) => vi.fn()));
+
 vi.mock('#imports', () => ({
-  storage: {},
+  storage: { watch: storageWatchMock },
 }));
 
 vi.mock('@/src/shared/agent-workflows-storage', () => ({
@@ -404,6 +406,36 @@ describe('memory save card subscriptions', () => {
 
     expect(mockUseAgentMemories).toHaveBeenLastCalledWith({ enabled: true });
     expect(getByRole('button', { name: 'Save memory' })).toBeDefined();
+  });
+
+  it('enables the subscription when a draft is written after mount', async () => {
+    const draft = memoryDraft();
+    const current: { draft?: PendingAgentMemoryDraft } = {};
+    installGatedMemories(() => current.draft);
+    const store = createStore();
+    const { getByRole } = render(createElement(PendingMemorySaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    await waitFor(() => {
+      // eslint-disable-next-line vitest/prefer-called-once, vitest/prefer-called-times -- conflicting rules
+      expect(mockLoadPendingAgentMemoryDraft).toHaveBeenCalledTimes(1);
+    });
+    expect(mockUseAgentMemories).toHaveBeenLastCalledWith({ enabled: false });
+
+    const watchCallback = storageWatchMock.mock.calls[0]?.[1];
+    expect(watchCallback).toBeTypeOf('function');
+    current.draft = draft;
+    mockLoadPendingAgentMemoryDraft.mockResolvedValue(draft);
+    await act(async () => {
+      watchCallback?.();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(mockUseAgentMemories).toHaveBeenLastCalledWith({ enabled: true });
+      expect(getByRole('button', { name: 'Save memory' })).toBeDefined();
+    });
   });
 
   it('performs a one-time persisted-draft check and enables the subscription when a draft exists', async () => {

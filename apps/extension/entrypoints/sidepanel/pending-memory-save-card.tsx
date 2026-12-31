@@ -5,7 +5,10 @@ import { useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { MAX_MEMORY_NOTE_LENGTH, sanitizeMemoryPageTitle } from '@/src/shared/agent-memories';
 import type { PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
-import { loadPendingAgentMemoryDraft } from '@/src/shared/agent-memories-storage';
+import {
+  captureMemoryWriteScope,
+  loadPendingAgentMemoryDraft,
+} from '@/src/shared/agent-memories-storage';
 import {
   decidePendingApproval,
   isStoreFullApprovalOutcome,
@@ -38,18 +41,25 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
 
   useEffect(() => {
     let cancelled = false;
-    void (async () => {
+    let checkGeneration = 0;
+    const checkPersistedDraft = async (): Promise<void> => {
+      const generation = ++checkGeneration;
       try {
         const persistedDraft = await loadPendingAgentMemoryDraft(storage);
-        if (!cancelled && persistedDraft !== undefined) {
-          setHasPersistedDraft(true);
+        if (!cancelled && generation === checkGeneration) {
+          setHasPersistedDraft(persistedDraft !== undefined);
         }
       } catch {
         // A failed existence check leaves the card hidden until a live approval arrives.
       }
-    })();
+    };
+    const unwatch = storage.watch(captureMemoryWriteScope().pendingDraftKey, () => {
+      void checkPersistedDraft();
+    });
+    void checkPersistedDraft();
     return () => {
       cancelled = true;
+      unwatch();
     };
   }, []);
 

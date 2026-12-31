@@ -10,7 +10,7 @@ import type { AgentWorkflow, PendingAgentWorkflowDraft } from '@/src/shared/agen
 import { deriveWorkflowSaveCardState } from './pending-workflow-save-card-state';
 
 vi.mock('#imports', () => ({
-  storage: {},
+  storage: { watch: vi.fn(() => vi.fn()) },
 }));
 
 vi.mock('@/src/shared/agent-workflows-storage', () => ({
@@ -52,6 +52,7 @@ vi.mock('./use-agent-memories', () => ({
   useAgentMemories: vi.fn(),
 }));
 
+import { storage } from '#imports';
 import {
   addAgentWorkflow,
   loadAgentWorkflows,
@@ -1156,14 +1157,11 @@ describe('memory save card reject', () => {
     expect(settle).toHaveBeenCalledTimes(1);
     expect(store.get(pendingApprovalAtom)).toBeUndefined();
     await waitFor(() => {
-      expect(mockClearPendingAgentMemoryDraft).toHaveBeenCalledWith(
-        {},
-        {
-          generation: 0,
-          memoriesKey: 'local:kiloAgentMemories',
-          pendingDraftKey: 'local:kiloPendingAgentMemoryDraft',
-        }
-      );
+      expect(mockClearPendingAgentMemoryDraft).toHaveBeenCalledWith(storage, {
+        generation: 0,
+        memoriesKey: 'local:kiloAgentMemories',
+        pendingDraftKey: 'local:kiloPendingAgentMemoryDraft',
+      });
     });
     expect(reload).toHaveBeenCalledWith();
   });
@@ -1231,7 +1229,7 @@ describe('memory save card approval', () => {
     });
 
     expect(mockAddAgentMemory).toHaveBeenCalledWith(
-      {},
+      storage,
       expect.objectContaining({ text: memDraft.text }),
       {
         generation: 0,
@@ -1239,14 +1237,11 @@ describe('memory save card approval', () => {
         pendingDraftKey: 'local:kiloPendingAgentMemoryDraft',
       }
     );
-    expect(mockClearPendingAgentMemoryDraft).toHaveBeenCalledWith(
-      {},
-      {
-        generation: 0,
-        memoriesKey: 'local:kiloAgentMemories',
-        pendingDraftKey: 'local:kiloPendingAgentMemoryDraft',
-      }
-    );
+    expect(mockClearPendingAgentMemoryDraft).toHaveBeenCalledWith(storage, {
+      generation: 0,
+      memoriesKey: 'local:kiloAgentMemories',
+      pendingDraftKey: 'local:kiloPendingAgentMemoryDraft',
+    });
     expect(settle).toHaveBeenCalledWith(expect.objectContaining({ status: 'approved' }));
     expect(queryByText('Saved to memory')).toBeNull();
     expect(queryByText('Done')).toBeNull();

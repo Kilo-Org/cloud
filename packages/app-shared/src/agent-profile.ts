@@ -419,7 +419,11 @@ export const mcpTimeoutInputSchema = z
   .min(MIN_MCP_TIMEOUT_MS)
   .max(MAX_MCP_TIMEOUT_MS);
 
-export const mcpRemoteUrlInputSchema = z.string().url();
+/** URL shape shared by editors that report format and length separately. */
+export const mcpRemoteUrlFormatSchema = z.string().url();
+
+/** User-supplied remote MCP URL: valid URL within the server length bound. */
+export const mcpRemoteUrlInputSchema = mcpRemoteUrlFormatSchema.max(MAX_MCP_URL_LENGTH);
 
 /** User-supplied local MCP config: env values are plaintext strings, encrypted at-rest on write. */
 export const mcpLocalConfigInputSchema = z.object({
@@ -437,7 +441,7 @@ export const mcpLocalConfigInputSchema = z.object({
 });
 
 export const mcpRemoteConfigInputSchema = z.object({
-  url: mcpRemoteUrlInputSchema.max(MAX_MCP_URL_LENGTH),
+  url: mcpRemoteUrlInputSchema,
   headers: z
     .record(
       z.string().max(MAX_MCP_ENV_OR_HEADER_KEY_LENGTH),

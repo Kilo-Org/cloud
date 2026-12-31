@@ -19,6 +19,7 @@ import {
   formatRecord,
   mcpLocalConfigInputSchema,
   mcpRemoteConfigInputSchema,
+  mcpRemoteUrlFormatSchema,
   mcpRemoteUrlInputSchema,
   type McpServerInput,
   mcpServerNameInputSchema,
@@ -192,10 +193,10 @@ export function validateMcpForm(
     if (url.length === 0) {
       return 'url-required';
     }
-    if (!mcpRemoteUrlInputSchema.safeParse(url).success) {
+    if (!mcpRemoteUrlFormatSchema.safeParse(url).success) {
       return 'url-invalid';
     }
-    if (!mcpRemoteConfigInputSchema.shape.url.safeParse(url).success) {
+    if (!mcpRemoteUrlInputSchema.safeParse(url).success) {
       return 'url-too-long';
     }
   }

@@ -48,6 +48,7 @@ import {
   formatCommand,
   formatRecord,
   mcpLocalConfigInputSchema,
+  mcpRemoteUrlInputSchema,
   mcpServerFullInputSchema,
   parseRecord,
   mergePermissions,
@@ -498,6 +499,13 @@ describe('MCP server form helpers', () => {
     expect(formatRecord({})).toBe('');
     const record = { API_KEY: MASKED_SECRET_VALUE, NODE_ENV: 'production' };
     expect(parseRecord(formatRecord(record))).toEqual({ ok: true, value: record });
+  });
+
+  it('applies the server URL length bound to the shared URL input schema', () => {
+    expect(mcpRemoteUrlInputSchema.safeParse('https://example.com/mcp').success).toBe(true);
+    expect(mcpRemoteUrlInputSchema.safeParse('not a url').success).toBe(false);
+    const longUrl = `https://example.com/${'a'.repeat(2048)}`;
+    expect(mcpRemoteUrlInputSchema.safeParse(longUrl).success).toBe(false);
   });
 
   it('round-trips quoted command arguments through formatCommand and commandParts', () => {

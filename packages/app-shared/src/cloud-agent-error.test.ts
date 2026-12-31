@@ -4,10 +4,15 @@ import {
   BYOK_INVALID_REQUEST_MESSAGE,
   CLOUD_AGENT_ASSISTANT_FAILURE_MESSAGES,
   CLOUD_AGENT_CONTROL_REASON_MESSAGES,
+  CLOUD_AGENT_EXECUTION_STOPPED_MESSAGES,
   CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE,
   CLOUD_AGENT_SAFE_FAILURE_MESSAGES,
   CLOUD_AGENT_USER_FAILURE_MESSAGES,
   CLOUD_AGENT_WORKSPACE_FAILURE_MESSAGES,
+  cloudAgentExecutionStoppedMessage,
+  cloudAgentMissingAgentMessage,
+  isCloudAgentExecutionStoppedMessage,
+  isCloudAgentMissingAgentMessage,
   isCloudAgentModelCatalogUnavailableMessage,
   isCloudAgentRefusalStatus,
   isTerminalCloudAgentAccessError,
@@ -229,5 +234,48 @@ describe('isCloudAgentModelCatalogUnavailableMessage', () => {
     'The Kilo model catalog could not be loaded: detail',
   ])('rejects %s', message => {
     expect(isCloudAgentModelCatalogUnavailableMessage(message)).toBe(false);
+  });
+});
+
+describe('isCloudAgentExecutionStoppedMessage', () => {
+  it.each(Object.values(CLOUD_AGENT_EXECUTION_STOPPED_MESSAGES))('accepts %s', message => {
+    expect(isCloudAgentExecutionStoppedMessage(message)).toBe(true);
+  });
+
+  it.each([...Object.values(CLOUD_AGENT_ASSISTANT_FAILURE_MESSAGES), BYOK_INVALID_REQUEST_MESSAGE])(
+    'accepts the retrying variant using canonical retry copy %s',
+    detail => {
+      expect(
+        isCloudAgentExecutionStoppedMessage(
+          cloudAgentExecutionStoppedMessage('no_progress', detail)
+        )
+      ).toBe(true);
+    }
+  );
+
+  it.each([
+    'Execution stopped while the model request kept retrying: arbitrary provider text. You can continue in this chat.',
+    'Execution stopped because it made no progress. You can continue in this chat. trailing',
+  ])('rejects non-canonical execution-stopped text %s', message => {
+    expect(isCloudAgentExecutionStoppedMessage(message)).toBe(false);
+  });
+});
+
+describe('isCloudAgentMissingAgentMessage', () => {
+  it.each(['a', 'foreman', 'a'.repeat(50)])('accepts canonical slug %s', slug => {
+    const message = cloudAgentMissingAgentMessage(slug);
+    expect(isCloudAgentMissingAgentMessage(message)).toBe(true);
+    expect(isCloudAgentMissingAgentMessage(`[BYOK] ${message}`)).toBe(true);
+  });
+
+  it.each([
+    'Agent "" was not found in the repository or profile',
+    'Agent "Foreman" was not found in the repository or profile',
+    'Agent "fore_man" was not found in the repository or profile',
+    `Agent "${'a'.repeat(51)}" was not found in the repository or profile`,
+    'Agent "foreman" was not found in the repository or profile trailing',
+    'Agent "foreman" was not found in the repository or profile: detail',
+  ])('rejects non-canonical missing-agent text %s', message => {
+    expect(isCloudAgentMissingAgentMessage(message)).toBe(false);
   });
 });

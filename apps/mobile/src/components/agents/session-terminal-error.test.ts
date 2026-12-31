@@ -2,6 +2,10 @@
 import { describe, expect, it } from 'vitest';
 
 import { type SdkStatusMessageCode } from '@kilocode/cloud-agent-sdk';
+import {
+  BYOK_INVALID_REQUEST_MESSAGE,
+  cloudAgentExecutionStoppedMessage,
+} from '@kilocode/app-shared/cloud-agent-error';
 
 import { i18n } from '@/i18n';
 
@@ -821,6 +825,18 @@ describe('sessionStatusErrorMessage', () => {
     ],
     // A bounded workspace failure appends its own detail to the projection.
     ['Workspace setup failed: Devcontainer workspace preparation failed'],
+    ['Execution stopped because it made no progress. You can continue in this chat.'],
+    ['Execution stopped because it reached its time limit. You can continue in this chat.'],
+    ['Execution stopped because the agent restarted. You can continue in this chat.'],
+    [
+      'Execution stopped because Kilo was not responding and was restarted. You can continue in this chat.',
+    ],
+    [
+      'Execution stopped while the model request kept retrying: Assistant request was rate limited. You can continue in this chat.',
+    ],
+    [cloudAgentExecutionStoppedMessage('no_progress', BYOK_INVALID_REQUEST_MESSAGE)],
+    ['Agent "foreman" was not found in the repository or profile'],
+    ['[BYOK] Agent "foreman" was not found in the repository or profile'],
   ] as const)('shows the safe projection copy for %s', raw => {
     expect(sessionStatusErrorMessage({ message: raw })).toBe(raw);
   });
@@ -837,6 +853,12 @@ describe('sessionStatusErrorMessage', () => {
     '[BYOK] Assistant request timed out: poison-text',
     'The Kilo model catalog could not be loaded (network error): poison-text',
     '[BYOK] The Kilo model catalog could not be loaded (HTTP 404) extra',
+    'Execution stopped because it made no progress. You can continue in this chat. poison-text',
+    'Execution stopped while the model request kept retrying: arbitrary provider text. You can continue in this chat.',
+    'Execution stopped while the model request kept retrying: Assistant request was rate limited. You can continue in this chat. poison-text',
+    'Agent "Foreman" was not found in the repository or profile',
+    'Agent "fore_man" was not found in the repository or profile',
+    'Agent "foreman" was not found in the repository or profile poison-text',
   ])('does not admit arbitrary provider text as safe BYOK copy: %s', message => {
     expect(sessionStatusErrorMessage({ message })).toBe('The response failed.');
   });

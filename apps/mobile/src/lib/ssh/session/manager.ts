@@ -11,14 +11,13 @@ import { attempt } from './attempt';
 import { fail } from './fail';
 import {
   canProceedWithSessionWork,
-  clearCredentials,
-  clearLiveSessionRuntime,
   createLiveSession,
   live,
   type LiveSession,
   openingNativeSessionIds,
   stillOpen,
 } from './live';
+import { clearCredentials, clearLiveSessionRuntime } from './live-runtime';
 import {
   cancelPromptsQuietlySync,
   closeShellQuietlySync,

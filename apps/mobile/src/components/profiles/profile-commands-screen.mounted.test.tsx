@@ -730,7 +730,7 @@ describe('ProfileCommandsScreen', () => {
     commitRow(renderer.root, 0);
 
     await waitFor(() => h.error.mock.calls.length > 0);
-    expect(h.error).toHaveBeenCalledWith("Couldn't save setup commands");
+    expect(h.error.mock.calls[0]?.[0]).toBe("Couldn't save setup commands");
     expect(findFields(renderer.root)[0]?.props.defaultValue).toBe('pnpm install');
 
     unmount();

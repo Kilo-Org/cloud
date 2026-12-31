@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -8,6 +9,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,6 +23,7 @@ import {
   MAX_ANNOTATIONS,
   MAX_RESULT_BYTES,
   computeTtscPluginKey,
+  computeTtscPluginKeys,
   executeTask,
   parseFailureAnnotations,
   resolveTaskCommand,
@@ -2148,61 +2151,109 @@ process.exit(0);
   );
 });
 
-test('executeTask restores and atomically publishes the keyed ttsc plugin cache', async () => {
+const pluginRestoreBody = [
+  "const { existsSync, readFileSync } = require('node:fs');",
+  "const file = 'node_modules/.cache/ttsc/plugins/marker.txt';",
+  "console.log(existsSync(file) ? `restored:${readFileSync(file, 'utf8').trim()}` : 'restored-miss');",
+  '',
+].join('\n');
+
+const pluginWriterBody = [
+  "const { mkdirSync, writeFileSync } = require('node:fs');",
+  "mkdirSync('node_modules/.cache/ttsc/plugins', { recursive: true });",
+  'writeFileSync(\'node_modules/.cache/ttsc/plugins/compiled-plugin.json\', \'{"kind":"plugin"}\\n\');',
+  "console.log('built plugin');",
+  '',
+].join('\n');
+
+test('computeTtscPluginKey matches the documented zero-dependency lockfile hash', () => {
+  const workDir = join(rootDir, 'ttsc-key-no-yaml');
+  mkdirSync(workDir, { recursive: true });
+  writePluginCacheFixtureFiles(workDir);
+  assert.equal(existsSync(join(workDir, 'node_modules', 'js-yaml', 'package.json')), false);
+  const expected = createHash('sha256');
+  expected.update(`${process.platform}\0${process.arch}\0${process.version}\0`);
+  for (const relativePath of [
+    'pnpm-lock.yaml',
+    'scripts/ttsc-plugin-key.mjs',
+    'scripts/build-key-inputs.mjs',
+    '.github/actions/ttsc-plugin-cache/action.yml',
+  ]) {
+    expected
+      .update(relativePath)
+      .update('\0')
+      .update(readFileSync(join(workDir, relativePath)))
+      .update('\0');
+  }
+  const key = computeTtscPluginKey(workDir);
+  assert.match(key, /^[0-9a-f]{64}$/);
+  assert.equal(key, expected.digest('hex'));
+  assert.equal(computeTtscPluginKey(workDir), key, 'the fallback key is deterministic');
+  assert.deepEqual(computeTtscPluginKeys(workDir), [key]);
+  const lockfile = readFileSync(join(workDir, 'pnpm-lock.yaml'), 'utf8');
+  writeFileSync(join(workDir, 'pnpm-lock.yaml'), `${lockfile}# dependency change\n`);
+  assert.notEqual(computeTtscPluginKey(workDir), key, 'the key covers pnpm-lock.yaml');
+});
+
+test('executeTask restores the ttsc plugin cache read-only from closure and fallback keys', async () => {
   const cacheDir = join(rootDir, 'ttsc-cache');
   mkdirSync(cacheDir, { recursive: true });
-  const publishBody = [
-    "const { mkdirSync, writeFileSync } = require('node:fs');",
-    "mkdirSync('node_modules/.cache/ttsc/plugins', { recursive: true });",
-    'writeFileSync(\'node_modules/.cache/ttsc/plugins/compiled-plugin.json\', \'{"kind":"plugin"}\\n\');',
-    "console.log('built plugin');",
-    '',
-  ].join('\n');
-  const restoreBody = [
-    "const { existsSync, readFileSync } = require('node:fs');",
-    "const file = 'node_modules/.cache/ttsc/plugins/compiled-plugin.json';",
-    "console.log(existsSync(file) ? `restored:${readFileSync(file, 'utf8').trim()}` : 'restored-miss');",
-    '',
-  ].join('\n');
+  const closureKey = 'a'.repeat(64);
+  const closureWorkDir = makePluginCacheWorkDir('ttsc-closure-hit', pluginRestoreBody);
+  writeFileSync(
+    join(closureWorkDir, 'scripts', 'ttsc-plugin-key.mjs'),
+    `console.log('key=${closureKey}');\n`
+  );
+  mkdirSync(join(closureWorkDir, 'node_modules', 'js-yaml'), { recursive: true });
+  writeFileSync(
+    join(closureWorkDir, 'node_modules', 'js-yaml', 'package.json'),
+    '{"name":"js-yaml"}\n'
+  );
+  mkdirSync(join(cacheDir, closureKey, 'plugins'), { recursive: true });
+  writeFileSync(join(cacheDir, closureKey, '.ready'), '');
+  writeFileSync(join(cacheDir, closureKey, 'plugins', 'marker.txt'), 'closure\n');
+  assert.deepEqual(computeTtscPluginKeys(closureWorkDir), [
+    closureKey,
+    computeTtscPluginKey(closureWorkDir),
+  ]);
+  const cacheBefore = readdirSync(cacheDir).sort();
+  const closureResult = await withPluginCacheEnv(cacheDir, () =>
+    executeTask(installTask({ kind: 'format-check' }), { cwd: closureWorkDir, stream: false })
+  );
+  assert.equal(closureResult.status, 'success');
+  assert.ok(closureResult.outputTail.includes('restored:closure'));
+  assert.deepEqual(readdirSync(cacheDir).sort(), cacheBefore, 'restore never writes to the cache');
 
-  const publisher = makePluginCacheWorkDir('ttsc-publish', publishBody);
-  const publishResult = await withPluginCacheEnv(cacheDir, () =>
-    executeTask(installTask({ kind: 'format-check' }), { cwd: publisher, stream: false })
+  const fallbackWorkDir = makePluginCacheWorkDir('ttsc-fallback-hit', pluginRestoreBody);
+  assert.equal(existsSync(join(fallbackWorkDir, 'node_modules', 'js-yaml', 'package.json')), false);
+  const fallbackKey = computeTtscPluginKey(fallbackWorkDir);
+  mkdirSync(join(cacheDir, fallbackKey, 'plugins'), { recursive: true });
+  writeFileSync(join(cacheDir, fallbackKey, '.ready'), '');
+  writeFileSync(join(cacheDir, fallbackKey, 'plugins', 'marker.txt'), 'fallback\n');
+  const fallbackCacheBefore = readdirSync(cacheDir).sort();
+  const fallbackResult = await withPluginCacheEnv(cacheDir, () =>
+    executeTask(installTask({ kind: 'format-check' }), { cwd: fallbackWorkDir, stream: false })
   );
-  assert.equal(publishResult.status, 'success');
-  assert.ok(publishResult.outputTail.includes('built plugin'));
-  const key = computeTtscPluginKey(publisher);
-  assert.match(key, /^[0-9a-f]{64}$/);
-  const entryDir = join(cacheDir, key);
-  assert.equal(existsSync(join(entryDir, '.ready')), true);
-  assert.equal(
-    readFileSync(join(entryDir, 'plugins', 'compiled-plugin.json'), 'utf8'),
-    '{"kind":"plugin"}\n'
-  );
-  assert.ok(
-    readdirSync(cacheDir).every(entry => !entry.startsWith(`.tmp-${key}-`)),
-    'publish removes its staging directory'
+  assert.equal(fallbackResult.status, 'success');
+  assert.ok(fallbackResult.outputTail.includes('restored:fallback'));
+  assert.deepEqual(
+    readdirSync(cacheDir).sort(),
+    fallbackCacheBefore,
+    'fallback restore never writes to the cache'
   );
 
-  const reader = makePluginCacheWorkDir('ttsc-restore', restoreBody);
-  const restoreResult = await withPluginCacheEnv(cacheDir, () =>
-    executeTask(installTask({ kind: 'format-check' }), { cwd: reader, stream: false })
+  const readOnlyCacheDir = join(rootDir, 'ttsc-cache-readonly');
+  mkdirSync(readOnlyCacheDir, { recursive: true });
+  const writer = makePluginCacheWorkDir('ttsc-writer', pluginWriterBody);
+  const writeResult = await withPluginCacheEnv(readOnlyCacheDir, () =>
+    executeTask(installTask({ kind: 'format-check' }), { cwd: writer, stream: false })
   );
-  assert.equal(restoreResult.status, 'success');
-  assert.ok(restoreResult.outputTail.includes('restored:{"kind":"plugin"}'));
-
-  // A concurrent publisher that left the entry directory without .ready makes
-  // renameSync fail with EEXIST/ENOTEMPTY; the task must still pass and clean up.
-  rmSync(join(entryDir, '.ready'), { force: true });
-  writeFileSync(join(entryDir, 'stale.txt'), 'stale\n');
-  const racer = makePluginCacheWorkDir('ttsc-race', publishBody);
-  const raceResult = await withPluginCacheEnv(cacheDir, () =>
-    executeTask(installTask({ kind: 'format-check' }), { cwd: racer, stream: false })
-  );
-  assert.equal(raceResult.status, 'success');
-  assert.ok(
-    readdirSync(cacheDir).every(entry => !entry.startsWith(`.tmp-${key}-`)),
-    'racing publish cleans up its staging directory'
+  assert.equal(writeResult.status, 'success');
+  assert.ok(writeResult.outputTail.includes('built plugin'));
+  assert.deepEqual(
+    readdirSync(readOnlyCacheDir),
+    [],
+    'executeTask never writes to KWF_TTSC_PLUGIN_CACHE_DIR on success'
   );
 
   // Key computation failures stay fail-open: the passing task still succeeds.
@@ -2221,26 +2272,61 @@ test('executeTask restores and atomically publishes the keyed ttsc plugin cache'
     )}\n`
   );
   writeFileSync(join(broken, 'ok.js'), "console.log('broken ok');\n");
-  const brokenResult = await withPluginCacheEnv(cacheDir, () =>
+  const brokenResult = await withPluginCacheEnv(readOnlyCacheDir, () =>
     executeTask(installTask({ kind: 'format-check' }), { cwd: broken, stream: false })
   );
   assert.equal(brokenResult.status, 'success');
 });
 
-test('computeTtscPluginKey works without js-yaml in the workspace', () => {
-  const workDir = join(rootDir, 'ttsc-key-no-yaml');
-  mkdirSync(workDir, { recursive: true });
-  writePluginCacheFixtureFiles(workDir);
-  assert.equal(existsSync(join(workDir, 'node_modules', 'js-yaml', 'package.json')), false);
+test('executeTask rejects symlinked ttsc cache data and cleans restore staging on failure', async () => {
+  const cacheDir = join(rootDir, 'ttsc-cache-symlink');
+  mkdirSync(cacheDir, { recursive: true });
+  const workDir = makePluginCacheWorkDir('ttsc-symlink-source', pluginRestoreBody);
   const key = computeTtscPluginKey(workDir);
-  assert.match(key, /^[0-9a-f]{64}$/);
-  assert.equal(computeTtscPluginKey(workDir), key, 'the fallback key is deterministic');
-  const lockfile = readFileSync(join(workDir, 'pnpm-lock.yaml'), 'utf8');
-  writeFileSync(join(workDir, 'pnpm-lock.yaml'), `${lockfile}# dependency change\n`);
-  assert.notEqual(computeTtscPluginKey(workDir), key, 'the key covers pnpm-lock.yaml');
+  const entryDir = join(cacheDir, key);
+  mkdirSync(join(entryDir, 'plugins'), { recursive: true });
+  writeFileSync(join(entryDir, '.ready'), '');
+  const outside = join(rootDir, 'ttsc-outside.txt');
+  writeFileSync(outside, 'outside-secret\n');
+  symlinkSync(outside, join(entryDir, 'plugins', 'evil.txt'));
+  const targetDir = join(workDir, 'node_modules', '.cache', 'ttsc', 'plugins');
+  mkdirSync(targetDir, { recursive: true });
+  writeFileSync(join(targetDir, 'existing.txt'), 'existing\n');
+  const result = await withPluginCacheEnv(cacheDir, () =>
+    executeTask(installTask({ kind: 'format-check' }), { cwd: workDir, stream: false })
+  );
+  assert.equal(result.status, 'success');
+  assert.ok(result.outputTail.includes('restored-miss'));
+  assert.equal(readFileSync(join(targetDir, 'existing.txt'), 'utf8'), 'existing\n');
+  assert.equal(readFileSync(outside, 'utf8'), 'outside-secret\n');
+  const ttscDir = join(workDir, 'node_modules', '.cache', 'ttsc');
+  assert.ok(
+    readdirSync(ttscDir).every(entry => !entry.startsWith('.plugins-restore-')),
+    'restore staging directory is cleaned up on failure'
+  );
+
+  const realCacheDir = join(rootDir, 'ttsc-cache-real');
+  mkdirSync(realCacheDir, { recursive: true });
+  const symlinkWorkDir = makePluginCacheWorkDir('ttsc-symlink-cache', pluginRestoreBody);
+  const symlinkKey = computeTtscPluginKey(symlinkWorkDir);
+  mkdirSync(join(realCacheDir, symlinkKey, 'plugins'), { recursive: true });
+  writeFileSync(join(realCacheDir, symlinkKey, '.ready'), '');
+  writeFileSync(join(realCacheDir, symlinkKey, 'plugins', 'marker.txt'), 'via-symlink\n');
+  const cacheLink = join(rootDir, 'ttsc-cache-link');
+  symlinkSync(realCacheDir, cacheLink, 'dir');
+  const symlinkCacheResult = await withPluginCacheEnv(cacheLink, () =>
+    executeTask(installTask({ kind: 'format-check' }), { cwd: symlinkWorkDir, stream: false })
+  );
+  assert.equal(symlinkCacheResult.status, 'success');
+  assert.ok(symlinkCacheResult.outputTail.includes('restored-miss'));
+  assert.equal(
+    existsSync(join(symlinkWorkDir, 'node_modules', '.cache', 'ttsc', 'plugins', 'marker.txt')),
+    false,
+    'symlinked cache directory is ignored'
+  );
 });
 
-test('executeTask never publishes ttsc plugins from a failing task', async () => {
+test('executeTask never writes ttsc plugins from a failing task', async () => {
   const cacheDir = join(rootDir, 'ttsc-cache-failure');
   mkdirSync(cacheDir, { recursive: true });
   const failBody = [
@@ -2256,5 +2342,5 @@ test('executeTask never publishes ttsc plugins from a failing task', async () =>
   );
   assert.equal(result.status, 'failure');
   assert.equal(existsSync(join(workDir, 'node_modules/.cache/ttsc/plugins/partial.bin')), true);
-  assert.deepEqual(readdirSync(cacheDir), [], 'no cache entry or staging directory is published');
+  assert.deepEqual(readdirSync(cacheDir), [], 'no cache entry or staging directory is written');
 });

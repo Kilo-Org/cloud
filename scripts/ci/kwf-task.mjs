@@ -89,7 +89,9 @@ const DEFAULT_SEED_MANIFEST_PATH = '/run/kwf-seed/manifest.json';
 const DEFAULT_SEED_STORE_DIR = '/run/kwf-seed/store';
 const TTSC_PLUGIN_CACHE_ENV = 'KWF_TTSC_PLUGIN_CACHE_DIR';
 const TTSC_PLUGIN_KEY_RE = /^[0-9a-f]{64}$/;
-const TTSC_CACHE_RACE_CODES = new Set(['EEXIST', 'ENOTEMPTY', 'ENOTDIR']);
+// The lockfile-wide fallback key shared with the trusted main pre-warmer.
+// Format: sha256 of "platform\0arch\0nodeVersion\0" followed by each path +
+// "\0" + file bytes + "\0", in the order below.
 const TTSC_KEY_FILES = Object.freeze([
   'pnpm-lock.yaml',
   'scripts/ttsc-plugin-key.mjs',
@@ -176,31 +178,7 @@ function ttscCacheWarning(message) {
 }
 
 export function computeTtscPluginKey(workDir) {
-  const script = resolve(workDir, 'scripts', 'ttsc-plugin-key.mjs');
-  const jsYaml = resolve(workDir, 'node_modules', 'js-yaml', 'package.json');
-  const scriptStats = safeLstat(script);
-  if (
-    safeLstat(jsYaml) !== null &&
-    scriptStats !== null &&
-    scriptStats.isFile() &&
-    !scriptStats.isSymbolicLink()
-  ) {
-    try {
-      const stdout = execFileSync(process.execPath, [script], {
-        cwd: workDir,
-        encoding: 'utf8',
-        maxBuffer: 1024 * 1024,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: 30000,
-      });
-      const match = /key=([0-9a-f]{64})/.exec(stdout);
-      if (match) return match[1];
-    } catch {
-      // Fall through to the lockfile-wide key below.
-    }
-  }
   const hash = createHash('sha256');
-  hash.update('ttsc-plugin-key\0');
   hash.update(`${process.platform}\0${process.arch}\0${process.version}\0`);
   for (const relativePath of TTSC_KEY_FILES) {
     const filePath = resolve(workDir, relativePath);
@@ -213,12 +191,41 @@ export function computeTtscPluginKey(workDir) {
   return hash.digest('hex');
 }
 
-function pluginCacheKeyFor(workDir) {
-  const key = computeTtscPluginKey(workDir);
-  if (typeof key !== 'string' || !TTSC_PLUGIN_KEY_RE.test(key)) {
-    throw new Error('plugin key must be a 64-character hex digest');
+function closureTtscPluginKey(workDir) {
+  const script = resolve(workDir, 'scripts', 'ttsc-plugin-key.mjs');
+  const jsYaml = resolve(workDir, 'node_modules', 'js-yaml', 'package.json');
+  const scriptStats = safeLstat(script);
+  if (
+    safeLstat(jsYaml) === null ||
+    scriptStats === null ||
+    !scriptStats.isFile() ||
+    scriptStats.isSymbolicLink()
+  ) {
+    return null;
   }
-  return key;
+  try {
+    const stdout = execFileSync(process.execPath, [script], {
+      cwd: workDir,
+      encoding: 'utf8',
+      maxBuffer: 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 30000,
+    });
+    const match = /key=([0-9a-f]{64})/.exec(stdout);
+    if (match && TTSC_PLUGIN_KEY_RE.test(match[1])) return match[1];
+  } catch {
+    // The lockfile fallback key below still covers this workspace.
+  }
+  return null;
+}
+
+export function computeTtscPluginKeys(workDir) {
+  const keys = [];
+  const closureKey = closureTtscPluginKey(workDir);
+  if (closureKey !== null) keys.push(closureKey);
+  const fallbackKey = computeTtscPluginKey(workDir);
+  if (!keys.includes(fallbackKey)) keys.push(fallbackKey);
+  return keys;
 }
 
 function ensureSafeDirectory(root, parts) {
@@ -232,19 +239,6 @@ function ensureSafeDirectory(root, parts) {
     }
     if (stats.isSymbolicLink() || !stats.isDirectory()) {
       throw new Error(`refusing symlink or non-directory at ${current}`);
-    }
-  }
-  return current;
-}
-
-function resolveSafeExisting(root, parts) {
-  let current = root;
-  for (const part of parts) {
-    current = resolve(current, part);
-    const stats = safeLstat(current);
-    if (stats === null) return null;
-    if (stats.isSymbolicLink()) {
-      throw new Error(`refusing symlink at ${current}`);
     }
   }
   return current;
@@ -298,15 +292,22 @@ function ttscEntryReady(entryDir) {
   return true;
 }
 
-function restoreTtscPlugins(workDir, cacheDir, key) {
-  const entryDir = resolve(cacheDir, key);
-  if (!ttscEntryReady(entryDir)) return;
-  const cachedPlugins = resolve(entryDir, 'plugins');
-  const stats = safeLstat(cachedPlugins);
-  if (stats === null) return;
-  if (stats.isSymbolicLink() || !stats.isDirectory()) {
-    throw new Error('cached plugins is not a real directory');
+function restoreTtscPlugins(workDir, cacheDir, keys) {
+  let cachedPlugins = null;
+  for (const key of keys) {
+    if (typeof key !== 'string' || !TTSC_PLUGIN_KEY_RE.test(key)) continue;
+    const entryDir = resolve(cacheDir, key);
+    if (!ttscEntryReady(entryDir)) continue;
+    const candidate = resolve(entryDir, 'plugins');
+    const stats = safeLstat(candidate);
+    if (stats === null) continue;
+    if (stats.isSymbolicLink() || !stats.isDirectory()) {
+      throw new Error('cached plugins is not a real directory');
+    }
+    cachedPlugins = candidate;
+    break;
   }
+  if (cachedPlugins === null) return;
   const ttscDir = ensureSafeDirectory(workDir, ['node_modules', '.cache', 'ttsc']);
   const targetDir = resolve(ttscDir, 'plugins');
   const stagingDir = resolve(
@@ -328,34 +329,6 @@ function restoreTtscPlugins(workDir, cacheDir, key) {
       rmSync(stagingDir, { recursive: true, force: true });
     } catch {
       // Best-effort cleanup of a failed restore staging directory.
-    }
-  }
-}
-
-function publishTtscPlugins(workDir, cacheDir, key) {
-  const entryDir = resolve(cacheDir, key);
-  if (ttscEntryReady(entryDir)) return;
-  const source = resolveSafeExisting(workDir, ['node_modules', '.cache', 'ttsc', 'plugins']);
-  if (source === null) return;
-  const sourceStats = lstatSync(source);
-  if (sourceStats.isSymbolicLink() || !sourceStats.isDirectory()) {
-    throw new Error('plugins source is not a real directory');
-  }
-  if (readdirSync(source).length === 0) return;
-  const tmpDir = resolve(cacheDir, `.tmp-${key}-${process.pid}-${randomBytes(6).toString('hex')}`);
-  try {
-    mkdirSync(tmpDir);
-    copyTreeSafely(source, resolve(tmpDir, 'plugins'));
-    writeFileSync(resolve(tmpDir, '.ready'), '');
-    renameSync(tmpDir, entryDir);
-  } catch (error) {
-    if (error && TTSC_CACHE_RACE_CODES.has(error.code)) return;
-    ttscCacheWarning(`publish skipped: ${error instanceof Error ? error.message : String(error)}`);
-  } finally {
-    try {
-      rmSync(tmpDir, { recursive: true, force: true });
-    } catch {
-      // Best-effort cleanup of a failed staging directory.
     }
   }
 }
@@ -1904,7 +1877,6 @@ export async function executeTask(
     COREPACK_ENABLE_STRICT: process.env.COREPACK_ENABLE_STRICT ?? '0',
   };
   const pluginCacheDir = ttscPluginCacheDir();
-  let pluginCacheKey = null;
   let pluginCacheAttempted = false;
   for (const current of resolved.steps) {
     if (externalTerminationSignal !== null) {
@@ -1996,23 +1968,12 @@ export async function executeTask(
     ) {
       pluginCacheAttempted = true;
       try {
-        pluginCacheKey = pluginCacheKeyFor(workDir);
-        restoreTtscPlugins(workDir, pluginCacheDir, pluginCacheKey);
+        restoreTtscPlugins(workDir, pluginCacheDir, computeTtscPluginKeys(workDir));
       } catch (error) {
-        pluginCacheKey = null;
         ttscCacheWarning(
           `restore skipped: ${error instanceof Error ? error.message : String(error)}`
         );
       }
-    }
-  }
-  if (status === 'success' && pluginCacheDir !== null && pluginCacheKey !== null) {
-    try {
-      publishTtscPlugins(workDir, pluginCacheDir, pluginCacheKey);
-    } catch (error) {
-      ttscCacheWarning(
-        `publish skipped: ${error instanceof Error ? error.message : String(error)}`
-      );
     }
   }
   const annotations =

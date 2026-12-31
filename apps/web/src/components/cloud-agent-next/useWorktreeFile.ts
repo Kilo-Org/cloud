@@ -57,6 +57,8 @@ export function useWorktreeFile({
   const selectedEntry = selectSavedWorktreeFile(snapshot, path, scope);
   const expectedRevision = selectedEntry?.revision ?? 1;
   const selectedScope = selectedEntry?.scope ?? scope;
+  const selectionKey =
+    selectedEntry === undefined ? null : JSON.stringify([expectedRevision, selectedScope ?? null]);
   const input = { cloudAgentSessionId, path, scope: selectedScope, expectedRevision };
   const coldKey = JSON.stringify([
     userId,
@@ -66,6 +68,7 @@ export function useWorktreeFile({
     path,
   ]);
   const startedColdKeys = useRef(new Set<string>());
+  const coldFailureSelection = useRef<string | null>(null);
   const [coldState, setColdState] = useState<ColdFileState | null>(null);
   const [transferredColdKey, setTransferredColdKey] = useState<string | null>(null);
 
@@ -115,12 +118,16 @@ export function useWorktreeFile({
       },
       () => {
         if (cancelled || current.controller.signal.aborted) return;
+        startedColdKeys.current.delete(coldKey);
         setColdState({ key: coldKey, status: 'error' });
       }
     );
     return () => {
       cancelled = true;
       startedColdKeys.current.delete(coldKey);
+      setColdState(current =>
+        current?.key === coldKey && current.status === 'loading' ? null : current
+      );
       current.subscribers -= 1;
       if (current.subscribers === 0 && !current.settled) {
         current.controller.abort();
@@ -137,6 +144,24 @@ export function useWorktreeFile({
   const coldTransferPending =
     coldPendingForKey || coldForCurrent?.status === 'loading' || coldNeedsTransfer;
   const coldFailed = coldForCurrent?.status === 'error';
+
+  useEffect(() => {
+    if (!coldFailed) {
+      coldFailureSelection.current = null;
+      return;
+    }
+    if (selectionKey === null) return;
+    if (coldFailureSelection.current === null) {
+      coldFailureSelection.current = selectionKey;
+      return;
+    }
+    if (coldFailureSelection.current !== selectionKey) {
+      coldFailureSelection.current = null;
+      setColdState(current =>
+        current?.key === coldKey && current.status === 'error' ? null : current
+      );
+    }
+  }, [coldFailed, coldKey, selectionKey]);
 
   useEffect(() => {
     if (!coldNeedsTransfer || coldResult === undefined) return;
@@ -200,6 +225,13 @@ export function useWorktreeFile({
     refetchInterval: false,
   });
   const exactHasOutcome = file.data !== undefined || file.isError;
+
+  useEffect(() => {
+    if (file.data === undefined || !coldFailed) return;
+    setColdState(current =>
+      current?.key === coldKey && current.status === 'error' ? null : current
+    );
+  }, [coldFailed, coldKey, file.data]);
   const result = exactHasOutcome ? file.data : coldTransferred ? undefined : coldResult;
   const fileError = exactHasOutcome ? file.isError : coldFailed;
   const state = getSavedWorktreeFileState({

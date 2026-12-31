@@ -1,10 +1,14 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { partialMatchKey, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
 import { useBriefingDismissals } from '@/lib/agent-briefing';
-import { briefingSyncDelayMs, readableBriefingOrganizationIds } from '@/lib/agent-briefing-state';
+import {
+  briefingSummaryStatusTerminalError,
+  briefingSyncDelayMs,
+  readableBriefingOrganizationIds,
+} from '@/lib/agent-briefing-state';
 import { purgeInaccessibleBriefingCache } from '@/lib/agent-briefing-cache';
 import { staleBriefingQueryKeys } from '@/lib/agent-briefing-stale';
 import { briefingDismissalKey, rememberAnnouncedDismissal } from '@/lib/agent-briefing-drain';
@@ -281,8 +285,18 @@ export function BriefingSyncMount() {
     if (!isActive || offline) {
       return;
     }
+    // A terminal summary-status error is final until the report itself
+    // changes; reconciling that entry would refetch past its disabled query
+    // and retry a response the server already settled.
+    const terminalSummaryStatusKeys = client
+      .getQueryCache()
+      .findAll({ queryKey: trpc.agentBriefing.summaryStatus.pathFilter().queryKey })
+      .filter(query => briefingSummaryStatusTerminalError(query.state.error))
+      .map(query => query.queryKey);
     for (const queryKey of staleBriefingQueryKeys(client, trpc.agentBriefing.pathKey())) {
-      void reconcileFirstPage(client, queryKey, { exact: true });
+      if (!terminalSummaryStatusKeys.some(key => partialMatchKey(queryKey, key))) {
+        void reconcileFirstPage(client, queryKey, { exact: true });
+      }
     }
   }, [client, isActive, offline, trpc]);
 

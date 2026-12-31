@@ -129,7 +129,13 @@ vi.mock('@tanstack/react-query', () => ({
       dataUpdatedAt: state.dataUpdatedAt,
     };
   },
-  useQueryClient: () => ({ removeQueries: state.removeQueries }),
+  useQueryClient: () => ({
+    removeQueries: state.removeQueries,
+    getQueryCache: () => ({
+      find: () =>
+        state.statusError === undefined ? undefined : { state: { error: state.statusError } },
+    }),
+  }),
 }));
 vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: announce }));
 // The failed read mark used to raise a bare `sonner-native` toast; spy on it so
@@ -404,7 +410,7 @@ it('falls back to polling the full report when the summary status procedure is m
   });
   expect(state.removeQueries).not.toHaveBeenCalled();
   expect(mounted.root.findAllByType('FlashList' as ElementType)).toHaveLength(1);
-  expect(state.statusOptions?.enabled).toBe(true);
+  expect(state.statusOptions?.enabled).toBe(false);
   expect(state.statusOptions?.refetchOnMount?.({ state: { error: state.statusError } })).toBe(
     false
   );
@@ -453,7 +459,7 @@ it('shows denied and invalidates on FORBIDDEN from summary status', () => {
   expect(briefingInvalidation.hook).toHaveBeenCalledWith(error);
   const queryError = mounted.root.findByType('QueryError' as ElementType);
   expect(queryError.props.variant).toBe('permission');
-  expect(state.statusOptions?.enabled).toBe(true);
+  expect(state.statusOptions?.enabled).toBe(false);
   expect(state.statusOptions?.refetchOnMount?.({ state: { error } })).toBe(false);
   expect(state.statusOptions?.refetchOnWindowFocus?.({ state: { error } })).toBe(false);
   expect(state.statusOptions?.refetchOnReconnect?.({ state: { error } })).toBe(false);

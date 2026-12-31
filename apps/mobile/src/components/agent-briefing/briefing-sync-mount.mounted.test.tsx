@@ -109,6 +109,9 @@ vi.mock('@/lib/trpc', () => {
         pathFilter: () => ({ queryKey: ['agentBriefing', 'list'] }),
         pathKey: () => ['agentBriefing', 'list'],
       },
+      summaryStatus: {
+        pathFilter: () => ({ queryKey: ['agentBriefing', 'summaryStatus'] }),
+      },
       pathKey: () => ['agentBriefing'],
     },
   };
@@ -840,6 +843,40 @@ describe('BriefingSyncMount dismissal drain', () => {
     unsubscribeList();
     unsubscribeFinite();
     unsubscribeFailed();
+  });
+
+  it('skips a stale summary-status entry holding a terminal error on activation', async () => {
+    const client = mountedClient();
+    state.dismissals = [];
+    client.setQueryData(DISMISSALS_KEY, []);
+    await rerender();
+
+    const summaryKey = ['agentBriefing', 'summaryStatus', 'report-1'];
+    let summaryCalls = 0;
+    const summaryObserver = new QueryObserver(client, {
+      queryKey: summaryKey,
+      queryFn: () => {
+        summaryCalls += 1;
+        return Promise.reject(
+          Object.assign(new Error('forbidden'), { data: { code: 'FORBIDDEN' } })
+        );
+      },
+      retry: false,
+    });
+    const unsubscribe = summaryObserver.subscribe(() => undefined);
+    await advance(0);
+    expect(summaryCalls).toBe(1);
+
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    state.isActive = false;
+    await rerender();
+    state.isActive = true;
+    await rerender();
+    await advance(0);
+
+    expect(summaryCalls).toBe(1);
+    expect(invalidate.mock.calls.some(([filters]) => filters?.queryKey === summaryKey)).toBe(false);
+    unsubscribe();
   });
 
   it('drops an unmounted retained briefing list on activation even when it was never invalidated', async () => {

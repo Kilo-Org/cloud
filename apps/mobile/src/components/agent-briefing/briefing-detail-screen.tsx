@@ -31,6 +31,7 @@ import { rememberAnnouncedDismissal } from '@/lib/agent-briefing-drain';
 import {
   briefingAccessDenied,
   briefingReportMissing,
+  briefingSummaryStatusTerminalError,
   selectBriefingDetailPhase,
 } from '@/lib/agent-briefing-state';
 import { useOfflineBannerState } from '@/lib/hooks/use-offline-banner-state';
@@ -38,10 +39,6 @@ import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { parseParam } from '@/lib/route-params';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 import { isMissingQueryProcedureError } from '@/lib/trpc-error';
-
-function isSummaryStatusTerminalError(error: unknown) {
-  return briefingAccessDenied(error) || briefingReportMissing(error);
-}
 
 export function BriefingDetailScreen() {
   const { 'report-id': rawReportId } = useLocalSearchParams<{ 'report-id': string }>();
@@ -108,31 +105,40 @@ export function BriefingDetailScreen() {
       : undefined;
   const summaryPolling =
     loadedReport?.summary.status === 'pending' || loadedReport?.summary.status === 'running';
+  const summaryStatusQueryKey = trpc.agentBriefing.summaryStatus.queryKey({ reportId });
   // Keep the queries array empty until a loaded report is polling so no cache
   // entry is created for terminal, missing, or not-yet-loaded reports. The
   // first entry reads `initialData` and seeds a fresh 15-second poll window.
+  // A terminal error in the cache disables the query too, so imperative
+  // refetches (stale reconciliation on foreground/reconnect) cannot bypass the
+  // automatic refetch predicates below.
+  const cachedSummaryStatusError = queryClient
+    .getQueryCache()
+    .find({ queryKey: summaryStatusQueryKey, exact: true })?.state.error;
+  const summaryStatusTerminalError = briefingSummaryStatusTerminalError(cachedSummaryStatusError);
   const summaryStatusOptions =
     loadedReport && summaryPolling
       ? trpc.agentBriefing.summaryStatus.queryOptions(
           { reportId },
           {
-            enabled: reportQueryEnabled,
+            enabled: reportQueryEnabled && !summaryStatusTerminalError,
             initialData: { status: loadedReport.summary.status },
             initialDataUpdatedAt: reportDataUpdatedAt,
             staleTime: 15_000,
             refetchInterval: current => {
-              if (isSummaryStatusTerminalError(current.state.error)) {
+              if (briefingSummaryStatusTerminalError(current.state.error)) {
                 return false;
               }
               const status = current.state.data?.status;
               return status === 'pending' || status === 'running' ? 15_000 : false;
             },
             refetchIntervalInBackground: false,
-            refetchOnMount: current => !isSummaryStatusTerminalError(current.state.error),
-            refetchOnWindowFocus: current => !isSummaryStatusTerminalError(current.state.error),
-            refetchOnReconnect: current => !isSummaryStatusTerminalError(current.state.error),
+            refetchOnMount: current => !briefingSummaryStatusTerminalError(current.state.error),
+            refetchOnWindowFocus: current =>
+              !briefingSummaryStatusTerminalError(current.state.error),
+            refetchOnReconnect: current => !briefingSummaryStatusTerminalError(current.state.error),
             retry: (failureCount: number, error: unknown) =>
-              !isSummaryStatusTerminalError(error) && failureCount < 3,
+              !briefingSummaryStatusTerminalError(error) && failureCount < 3,
           }
         )
       : undefined;

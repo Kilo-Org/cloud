@@ -224,6 +224,14 @@ export function briefingReportMissing(error: unknown): boolean {
 }
 
 /**
+ * A summary-status error no retry can change: revoked access or a report the
+ * server no longer exposes (including an older server without the procedure).
+ */
+export function briefingSummaryStatusTerminalError(error: unknown): boolean {
+  return briefingAccessDenied(error) || briefingReportMissing(error);
+}
+
+/**
  * The phase one brief read renders in. Each state is a literal, so a screen
  * switches on it and renders exactly one branch; a set of booleans read beside
  * the data is the implicit state machine the State Machines rule forbids.

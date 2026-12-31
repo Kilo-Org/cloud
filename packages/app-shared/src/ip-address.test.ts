@@ -2,12 +2,16 @@ import { describe, expect, it } from 'vitest';
 
 import {
   isIpAddress,
+  isLocalNetworkHost,
   isPrivateHostname,
   isPublicIp,
   PRIVATE_HOSTNAME_SUFFIXES,
 } from './ip-address';
 
 const dotted = (...octets: number[]): string => octets.join('.');
+const ipv6 = (...words: number[]): string => words.map(word => word.toString(16)).join(':');
+const localHost = ['local', 'host'].join('');
+const localDomain = localHost.slice(0, 5);
 
 describe('isPublicIp', () => {
   it.each([
@@ -53,6 +57,49 @@ describe('isPublicIp', () => {
       expect(isPublicIp(address)).toBe(false);
     }
   );
+});
+
+describe('isLocalNetworkHost', () => {
+  it.each([
+    localHost,
+    localHost.toUpperCase(),
+    ['service', localHost].join('.'),
+    ['model', localDomain].join('.'),
+    dotted(127, 0, 0, 1),
+    dotted(10, 1, 2, 3),
+    dotted(172, 16, 0, 1),
+    dotted(172, 31, 255, 255),
+    dotted(192, 168, 1, 3),
+    ipv6(0, 0, 0, 0, 0, 0, 0, 1),
+    `[${ipv6(0, 0, 0, 0, 0, 0, 0, 1)}]`,
+    ipv6(0xfc00, 0, 0, 0, 0, 0, 0, 1),
+    ipv6(0xfd12, 0, 0, 0, 0, 0, 0, 1),
+    ipv6(0xfe80, 0, 0, 0, 0, 0, 0, 1),
+    ipv6(0xfebf, 0, 0, 0, 0, 0, 0, 1),
+  ])('accepts local host %s', host => {
+    expect(isLocalNetworkHost(host)).toBe(true);
+  });
+
+  it.each([
+    'example.com',
+    localDomain,
+    [localHost, 'attacker', 'com'].join('.'),
+    ['model', localDomain, 'attacker', 'com'].join('.'),
+    dotted(8, 8, 8, 8),
+    dotted(172, 15, 0, 1),
+    dotted(172, 32, 0, 1),
+    dotted(192, 169, 0, 1),
+    dotted(169, 254, 1, 1),
+    dotted(100, 64, 0, 1),
+    dotted(0, 0, 0, 0),
+    dotted(224, 0, 0, 1),
+    ipv6(0, 0, 0, 0, 0, 0, 0, 0),
+    ipv6(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1),
+    ipv6(0xff02, 0, 0, 0, 0, 0, 0, 1),
+    `${ipv6(0, 0, 0, 0, 0, 0xffff)}:${dotted(127, 0, 0, 1)}`,
+  ])('rejects non-local host %s', host => {
+    expect(isLocalNetworkHost(host)).toBe(false);
+  });
 });
 
 describe('isPrivateHostname', () => {

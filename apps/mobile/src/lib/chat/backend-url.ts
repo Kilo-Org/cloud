@@ -1,3 +1,5 @@
+import { isLocalNetworkHost } from '@kilocode/app-shared/utils';
+
 export type BackendUrlProblem = 'invalidUrl' | 'publicHttp' | 'httpApprovalRequired';
 
 export class BackendUrlError extends Error {
@@ -31,32 +33,6 @@ function parsedBackendUrl(input: string): URL {
   }
 }
 
-/** Literal private addresses only; a public DNS name is never assumed private. */
-function isLocalBackendHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replaceAll(/^\[|\]$/g, '');
-  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) {
-    return true;
-  }
-  if (host === '::1' || /^(?:fc|fd)[\da-f]{2}:/.test(host) || /^fe[89ab][\da-f]:/.test(host)) {
-    return true;
-  }
-  const parts = host.split('.');
-  if (parts.length !== 4 || parts.some(part => !/^\d{1,3}$/.test(part))) {
-    return false;
-  }
-  const bytes = parts.map(Number);
-  if (bytes.some(byte => byte > 255)) {
-    return false;
-  }
-  const [first, second] = bytes;
-  return (
-    first === 127 ||
-    first === 10 ||
-    (first === 172 && second !== undefined && second >= 16 && second <= 31) ||
-    (first === 192 && second === 168)
-  );
-}
-
 export function normalizeBackendUrl(input: string, allowLocalHttp: boolean): string {
   const url = parsedBackendUrl(input);
   if (
@@ -72,7 +48,7 @@ export function normalizeBackendUrl(input: string, allowLocalHttp: boolean): str
     throw new BackendUrlError('invalidUrl');
   }
   if (url.protocol === 'http:') {
-    if (!isLocalBackendHost(url.hostname)) {
+    if (!isLocalNetworkHost(url.hostname)) {
       throw new BackendUrlError('publicHttp');
     }
     if (!allowLocalHttp) {

@@ -1,4 +1,8 @@
 import { type ApiKind } from '@kilocode/harness-sdk';
+import {
+  completionTokenFields,
+  defaultCompletionTokenField,
+} from '@kilocode/harness-sdk/plugins/remote-model';
 import { FlashList } from '@shopify/flash-list';
 import {
   type Dispatch,
@@ -61,7 +65,7 @@ export function BackendForm({
     apiKey: backend?.apiKey ?? '',
     headers: JSON.stringify(backend?.headers ?? {}, null, 2),
     apiKind: backend?.apiKind ?? 'chat_completions',
-    completionTokenField: backend?.completionTokenField ?? 'max_completion_tokens',
+    completionTokenField: backend?.completionTokenField ?? defaultCompletionTokenField,
     models: backend?.models.map(modelFields) ?? [],
   };
   const fields = fieldsRef as { current: BackendFormFields };
@@ -221,7 +225,7 @@ export function BackendForm({
       {apiKind === 'chat_completions' && (
         <View className="gap-2">
           <Text>{t('modelChat.backends.completionTokenFieldHelp')}</Text>
-          {(['max_completion_tokens', 'max_tokens'] as const).map(field => (
+          {completionTokenFields.map(field => (
             <ChoiceRow
               key={field}
               label={field}

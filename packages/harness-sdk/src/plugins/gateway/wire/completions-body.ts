@@ -158,10 +158,16 @@ const effortFields = (
   return { reasoning_effort: effort };
 };
 
+const completionTokenFields = ['max_completion_tokens', 'max_tokens'] as const;
+
+type CompletionTokenField = (typeof completionTokenFields)[number];
+
+const defaultCompletionTokenField = 'max_completion_tokens' satisfies CompletionTokenField;
+
 const toBody = (
   { prompt, model, maxTokens, effort, tools }: ModelRequest,
   remote = false,
-  completionTokenField: 'max_completion_tokens' | 'max_tokens' = 'max_completion_tokens'
+  completionTokenField: CompletionTokenField = defaultCompletionTokenField
 ): unknown =>
   ({
     model,
@@ -181,7 +187,13 @@ const toBody = (
 
 const remoteCompletionsBody = (
   request: ModelRequest,
-  completionTokenField: 'max_completion_tokens' | 'max_tokens' = 'max_completion_tokens'
+  completionTokenField: CompletionTokenField = defaultCompletionTokenField
 ): unknown => toBody(request, true, completionTokenField);
 
-export { toBody, remoteCompletionsBody };
+export {
+  completionTokenFields,
+  defaultCompletionTokenField,
+  toBody,
+  remoteCompletionsBody,
+  type CompletionTokenField,
+};

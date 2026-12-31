@@ -2,7 +2,13 @@ import { Effect, Layer, Schedule, Stream } from 'effect';
 import { describe, expect, it } from 'vitest';
 import { type ApiKind, ModelClient, RetryPolicy } from '../../index.js';
 import { fakeFetch, sampleRequest, sse } from '../gateway/fake.js';
-import { layerRemoteModel, remoteModelClient, type RemoteModelConfig } from './index.js';
+import {
+  completionTokenFields,
+  defaultCompletionTokenField,
+  layerRemoteModel,
+  remoteModelClient,
+  type RemoteModelConfig,
+} from './index.js';
 
 const retry = { schedule: Schedule.recurs(0) };
 const protocols: readonly {
@@ -243,7 +249,12 @@ it('keeps images as content blocks while sending text-only turns as strings', as
   });
 });
 
-it.each([undefined, 'max_completion_tokens', 'max_tokens'] as const)(
+it('exports the canonical completion token field contract', () => {
+  expect(completionTokenFields).toEqual(['max_completion_tokens', 'max_tokens']);
+  expect(defaultCompletionTokenField).toBe('max_completion_tokens');
+});
+
+it.each([undefined, ...completionTokenFields])(
   'serializes the explicit Chat Completions limit field %s',
   async completionTokenField => {
     const { fetch, calls } = fakeFetch([{ ok: true, status: 200, body: '', chunks: [] }]);
@@ -258,7 +269,7 @@ it.each([undefined, 'max_completion_tokens', 'max_tokens'] as const)(
       retry
     );
     await Effect.runPromise(Stream.runDrain(client.stream(sampleRequest())));
-    const field = completionTokenField ?? 'max_completion_tokens';
+    const field = completionTokenField ?? defaultCompletionTokenField;
     const body: unknown = JSON.parse(calls[0]?.request.body ?? '');
     expect(body).toHaveProperty(field, 1024);
     expect(body).not.toHaveProperty(

@@ -4,6 +4,11 @@ import type { FetchLike } from '../../core/fetch.js';
 import { ModelClient, ModelError, type ModelClientService } from '../../core/model.js';
 import { RetryPolicy, type RetryPolicyService } from '../../core/retry.js';
 import { modelStream } from '../gateway/stream.js';
+import {
+  completionTokenFields,
+  defaultCompletionTokenField,
+  type CompletionTokenField,
+} from '../gateway/wire/completions-body.js';
 import { remoteWireFor } from './wires.js';
 import { postRemote, safeRemoteError } from './http.js';
 
@@ -12,7 +17,7 @@ interface RemoteModelConfig {
   readonly baseUrl: string;
   readonly apiKind: ApiKind;
   /** Chat Completions output limit field; defaults to max_completion_tokens. */
-  readonly completionTokenField?: 'max_completion_tokens' | 'max_tokens';
+  readonly completionTokenField?: CompletionTokenField;
   /** Must honor redirect:'error' before sending credentials to any redirect target. */
   readonly fetch: FetchLike;
   /** Only credentials owned by this backend. Resolved again before each attempt. */
@@ -48,5 +53,5 @@ const layerRemoteModel = (
     Effect.map(RetryPolicy, retry => remoteModelClient(config, retry))
   );
 
-export type { RemoteModelConfig };
-export { layerRemoteModel, remoteModelClient };
+export type { CompletionTokenField, RemoteModelConfig };
+export { completionTokenFields, defaultCompletionTokenField, layerRemoteModel, remoteModelClient };

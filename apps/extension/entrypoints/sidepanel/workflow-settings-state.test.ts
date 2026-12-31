@@ -1,6 +1,6 @@
 /* eslint-disable sort-keys */
 import { describe, expect, it } from 'vitest';
-import type { AgentWorkflow } from '@/src/shared/agent-workflows';
+import type { AgentWorkflowMetadata } from '@/src/shared/agent-workflows';
 import {
   deriveWorkflowRunDisabledReason,
   deriveWorkflowSettingsView,
@@ -8,12 +8,11 @@ import {
 } from './workflow-settings-state';
 import { formatLocalListDate } from './format-local-date';
 
-const workflow = (overrides: Partial<AgentWorkflow> = {}): AgentWorkflow => ({
+const workflow = (overrides: Partial<AgentWorkflowMetadata> = {}): AgentWorkflowMetadata => ({
   id: 'wf-1',
   name: 'Test Workflow',
   description: 'A test workflow',
   scopeOrigin: 'https://example.com',
-  script: 'return 1;',
   createdAt: 1_700_000_000_000,
   updatedAt: 1_700_000_000_000,
   ...overrides,

@@ -284,7 +284,7 @@ vi.mock('@/src/shared/agent-workflows-storage', () => ({
     revisionKey: 'local:kiloAgentWorkflowsIndexRevision',
     workflowsKey: 'local:kiloAgentWorkflows',
   }),
-  loadAgentWorkflows: vi.fn(async () => []),
+  loadAgentWorkflowMetadata: vi.fn(async () => []),
   loadWorkflowSettings: vi.fn(async () => ({
     allowWorkflowsInSafeMode: true,
     autoApproveWorkflowChanges: true,
@@ -321,7 +321,7 @@ import { AgentConversationItemView } from './agent-conversation-events';
 // eslint-disable-next-line import/first
 import { loadAgentMemories } from '@/src/shared/agent-memories-storage';
 // eslint-disable-next-line import/first
-import { loadAgentWorkflows } from '@/src/shared/agent-workflows-storage';
+import { loadAgentWorkflowMetadata } from '@/src/shared/agent-workflows-storage';
 // eslint-disable-next-line import/first
 import { workflowRunRequestAtom } from './workflow-settings-state';
 // eslint-disable-next-line import/first
@@ -637,7 +637,6 @@ describe('system environment builder', () => {
           id: 'wf-1',
           name: 'Test Workflow',
           scopeOrigin: 'https://example.com',
-          script: 'return { done: true };',
           updatedAt: 1_700_000_000_000,
         },
       ],
@@ -660,7 +659,6 @@ describe('system environment builder', () => {
           id: 'wf-1',
           name: 'Test',
           scopeOrigin: 'https://other.example.com',
-          script: 'return { done: true };',
           updatedAt: 1_700_000_000_000,
         },
       ],
@@ -713,7 +711,6 @@ describe('system environment builder', () => {
           id: 'wf-1',
           name: 'Test Workflow',
           scopeOrigin: 'https://example.com',
-          script: 'return { done: true };',
           updatedAt: 1_700_000_000_000,
         },
       ],
@@ -1484,7 +1481,7 @@ describe('hidden panel idle work', () => {
     });
     fixture.query.mockReset().mockResolvedValue([{ id: 2 }]);
     const mockedMemories = vi.mocked(loadAgentMemories);
-    const mockedWorkflows = vi.mocked(loadAgentWorkflows);
+    const mockedWorkflows = vi.mocked(loadAgentWorkflowMetadata);
     const workflow = {
       approvedScriptHash: 'abc123',
       createdAt: 1_700_000_000_000,
@@ -1492,7 +1489,6 @@ describe('hidden panel idle work', () => {
       id: 'wf-1',
       name: 'Old Workflow Name',
       scopeOrigin: 'https://example.test',
-      script: 'return 1;',
       updatedAt: 1_700_000_000_000,
     };
     mockedMemories.mockClear();
@@ -1513,7 +1509,8 @@ describe('hidden panel idle work', () => {
     });
 
     const freshMemories = Promise.withResolvers<Awaited<ReturnType<typeof loadAgentMemories>>>();
-    const freshWorkflows = Promise.withResolvers<Awaited<ReturnType<typeof loadAgentWorkflows>>>();
+    const freshWorkflows =
+      Promise.withResolvers<Awaited<ReturnType<typeof loadAgentWorkflowMetadata>>>();
     mockedMemories.mockReturnValueOnce(freshMemories.promise);
     mockedWorkflows.mockReturnValueOnce(freshWorkflows.promise);
 

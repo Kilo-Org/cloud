@@ -830,6 +830,51 @@ describe('workflow metadata index and cache', () => {
     expect(getItem).toHaveBeenNthCalledWith(2, AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY);
   });
 
+  it('reads only the index and revision keys for a full metadata index of 100 workflows', async () => {
+    const workflows: AgentWorkflow[] = Array.from(
+      { length: MAX_WORKFLOW_COUNT },
+      (_unused, index) => ({
+        ...baseInput,
+        approvedScriptHash: undefined,
+        createdAt: index,
+        id: `wf-${index}`,
+        name: `Workflow ${index}`,
+        script: 's'.repeat(MAX_WORKFLOW_SCRIPT_LENGTH),
+        updatedAt: index,
+      })
+    );
+    const values = new Map<string, unknown>([
+      [
+        AGENT_WORKFLOWS_INDEX_STORAGE_KEY,
+        {
+          metadata: workflows.map(workflow => workflowMetadata(workflow)),
+          revision: 'revision-100',
+        },
+      ],
+      [AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY, 'revision-100'],
+    ]);
+    const getItem = vi.fn((key: string) => {
+      if (!values.has(key)) {
+        return Promise.reject(new Error(`unexpected read: ${key}`));
+      }
+      return Promise.resolve(values.get(key));
+    });
+    const storageArea: AgentWorkflowsStorageArea = {
+      getItem,
+      removeItem: vi.fn(),
+      setItem: vi.fn(),
+    };
+
+    const metadata = await loadAgentWorkflowMetadata(storageArea);
+    expect(metadata).toHaveLength(MAX_WORKFLOW_COUNT);
+    expect(metadata.every(entry => !('script' in entry))).toBe(true);
+    expect(getItem).toHaveBeenCalledTimes(2);
+    expect(getItem.mock.calls.map(([key]) => key)).toStrictEqual([
+      AGENT_WORKFLOWS_INDEX_STORAGE_KEY,
+      AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY,
+    ]);
+  });
+
   it('ignores a well-formed stale index when its revision does not match canonical', async () => {
     const storage = createStorage();
     const stale: AgentWorkflow = {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BUILTIN_GATEWAY_TOOL_NAMES } from './agent-conversation';
 import type { WebMcpToolDescriptor } from './tab-debugger';
 import { buildWebMcpDefinitionSignature, buildWebMcpToolDefinitions } from './web-mcp-tools';
@@ -164,6 +164,67 @@ describe('webMCP tools', () => {
     expect(result.tools).toStrictEqual([]);
     expect(result.routes.size).toBe(0);
     expect(result.warning).toContain('the limit is 128');
+  });
+
+  it('reads each accepted descriptor field and parses its schema once', () => {
+    const schemaText = JSON.stringify({
+      properties: { query: { type: 'string' } },
+      type: 'object',
+    });
+    const accesses = { description: 0, inputSchema: 0, name: 0, origin: 0, title: 0 };
+    const descriptor = {
+      get description() {
+        accesses.description += 1;
+        return 'Search the page for a term.';
+      },
+      get inputSchema() {
+        accesses.inputSchema += 1;
+        return schemaText;
+      },
+      get name() {
+        accesses.name += 1;
+        return 'search_page';
+      },
+      get origin() {
+        accesses.origin += 1;
+        return 'https://example.com';
+      },
+      get title() {
+        accesses.title += 1;
+        return 'Search Page';
+      },
+    } satisfies WebMcpToolDescriptor;
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    let parseCalls = 0;
+
+    try {
+      const result = build([descriptor]);
+      parseCalls = parseSpy.mock.calls.length;
+      expect(result.tools.map(tool => tool.function.name)).toStrictEqual(['search_page']);
+    } finally {
+      parseSpy.mockRestore();
+    }
+
+    expect(accesses).toStrictEqual({
+      description: 1,
+      inputSchema: 1,
+      name: 1,
+      origin: 1,
+      title: 1,
+    });
+    expect(parseCalls).toBe(1);
+  });
+
+  it('sorts nested schema keys when building the signature', () => {
+    const signature = buildWebMcpDefinitionSignature({
+      description: 'd',
+      inputSchema: { z: { b: 1, a: 2 }, a: [{ y: true, x: null }] },
+      name: 'n',
+      origin: 'o',
+      title: 't',
+    });
+
+    expect(signature).toBe('["n","t","d","o",{"a":[{"x":null,"y":true}],"z":{"a":2,"b":1}}]');
   });
 
   it('builds the definition signature from the tool definition', () => {

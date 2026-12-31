@@ -1295,6 +1295,7 @@ const runWebMcpCall = async (
     documentId: discovery.documentId,
     tabId: options.tabId,
     tabOrigin,
+    toolName: name,
     tools: discovery.tools,
   });
   const route = routes.get(name);

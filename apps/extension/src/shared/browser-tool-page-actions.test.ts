@@ -1928,6 +1928,155 @@ describe('browser-tool-page-actions', () => {
       });
     });
 
+    it('parses only the matching descriptor schema during a single-tool call', async () => {
+      let targetSchemaAccesses = 0;
+      let unrelatedSchemaAccesses = 0;
+      const target = {
+        description: 'Does a thing',
+        get inputSchema() {
+          targetSchemaAccesses += 1;
+          return JSON.stringify({ properties: {}, type: 'object' });
+        },
+        name: 'do_thing',
+        origin: 'https://example.com',
+        title: 'Do thing',
+      } satisfies WebMcpToolDescriptor;
+      const unrelated = {
+        description: 'Another thing',
+        get inputSchema() {
+          unrelatedSchemaAccesses += 1;
+          return { properties: {}, type: 'object' };
+        },
+        name: 'other_thing',
+        origin: 'https://example.com',
+        title: 'Other thing',
+      } satisfies WebMcpToolDescriptor;
+      const discover = vi.fn(async () => ({
+        documentId: 'document-1',
+        tools: [unrelated, target],
+      }));
+      const execute = vi.fn(async () => ({ ok: true, value: 'ok' }) as EvalTabResult);
+      const parseSpy = vi.spyOn(JSON, 'parse');
+      let parseCalls = 0;
+
+      try {
+        const result = await runPageBrowserTool(
+          'kilo_browser_webmcp_call',
+          { name: 'do_thing' },
+          undefined,
+          {
+            tabId: 1,
+            tabsApi: tabsWithOnePage().tabsApi,
+            webMcpDiscover: discover,
+            webMcpExecute: execute,
+          }
+        );
+
+        expect(result.ok).toBe(true);
+        expect(execute).toHaveBeenCalledTimes(1);
+      } finally {
+        parseCalls = parseSpy.mock.calls.length;
+        parseSpy.mockRestore();
+      }
+
+      expect(targetSchemaAccesses).toBe(1);
+      expect(unrelatedSchemaAccesses).toBe(0);
+      expect(parseCalls).toBe(1);
+    });
+
+    it('uses the first matching descriptor when duplicate names are discovered', async () => {
+      const discover = vi.fn(async () => ({
+        documentId: 'document-1',
+        tools: [
+          {
+            description: 'First copy',
+            inputSchema: { first: true },
+            name: 'do_thing',
+            origin: 'https://example.com',
+            title: 'First',
+          },
+          {
+            description: 'Second copy',
+            inputSchema: { second: true },
+            name: 'do_thing',
+            origin: 'https://example.com',
+            title: 'Second',
+          },
+        ] satisfies WebMcpToolDescriptor[],
+      }));
+      const execute = vi.fn(async () => ({ ok: true, value: 'ok' }) as EvalTabResult);
+
+      const result = await runPageBrowserTool(
+        'kilo_browser_webmcp_call',
+        { name: 'do_thing' },
+        undefined,
+        {
+          tabId: 1,
+          tabsApi: tabsWithOnePage().tabsApi,
+          webMcpDiscover: discover,
+          webMcpExecute: execute,
+        }
+      );
+
+      expect(result.ok).toBe(true);
+      expect(execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          definitionSignature: JSON.stringify([
+            'do_thing',
+            'First',
+            'First copy',
+            'https://example.com',
+            { first: true },
+          ]),
+        })
+      );
+    });
+
+    it('refuses a single-tool call when discovery exceeds the tool limit', async () => {
+      let schemaAccesses = 0;
+      const matching = {
+        description: 'Does a thing',
+        get inputSchema() {
+          schemaAccesses += 1;
+          return { properties: {}, type: 'object' };
+        },
+        name: 'do_thing',
+        origin: 'https://example.com',
+        title: 'Do thing',
+      } satisfies WebMcpToolDescriptor;
+      const filler = Array.from({ length: 128 }, (_, index) => ({
+        description: 'Filler',
+        inputSchema: { properties: {}, type: 'object' },
+        name: `filler_${index}`,
+        origin: 'https://example.com',
+        title: 'Filler',
+      })) satisfies WebMcpToolDescriptor[];
+      const discover = vi.fn(async () => ({
+        documentId: 'document-1',
+        tools: [matching, ...filler],
+      }));
+      const execute = vi.fn(async () => ({ ok: true, value: 'never' }) as EvalTabResult);
+
+      const result = await runPageBrowserTool(
+        'kilo_browser_webmcp_call',
+        { name: 'do_thing' },
+        undefined,
+        {
+          tabId: 1,
+          tabsApi: tabsWithOnePage().tabsApi,
+          webMcpDiscover: discover,
+          webMcpExecute: execute,
+        }
+      );
+
+      expect(result).toStrictEqual({
+        error: 'WebMCP tool "do_thing" is not available. List the page\'s WebMCP tools first.',
+        ok: false,
+      });
+      expect(execute).not.toHaveBeenCalled();
+      expect(schemaAccesses).toBe(0);
+    });
+
     it('errors when the named tool is not registered', async () => {
       const discover = vi.fn(async () => discovery);
       const execute = vi.fn(async () => ({ ok: true, value: 'never' }) as EvalTabResult);

@@ -4,10 +4,15 @@ import {
   BYOK_INVALID_REQUEST_MESSAGE,
   CLOUD_AGENT_ASSISTANT_FAILURE_MESSAGES,
   CLOUD_AGENT_CONTROL_REASON_MESSAGES,
+  CLOUD_AGENT_EXECUTION_STOPPED_MESSAGES,
   CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE,
   CLOUD_AGENT_SAFE_FAILURE_MESSAGES,
   CLOUD_AGENT_USER_FAILURE_MESSAGES,
   CLOUD_AGENT_WORKSPACE_FAILURE_MESSAGES,
+  cloudAgentExecutionStoppedMessage,
+  cloudAgentMissingAgentMessage,
+  isCloudAgentExecutionStoppedMessage,
+  isCloudAgentMissingAgentMessage,
   isCloudAgentModelCatalogUnavailableMessage,
   isCloudAgentRefusalStatus,
   isTerminalCloudAgentAccessError,
@@ -208,6 +213,54 @@ describe('CLOUD_AGENT_SAFE_FAILURE_MESSAGES', () => {
 
   it('keeps the BYOK invalid-request message out of the prefix-matching list', () => {
     expect(CLOUD_AGENT_SAFE_FAILURE_MESSAGES).not.toContain(BYOK_INVALID_REQUEST_MESSAGE);
+  });
+});
+
+describe('isCloudAgentExecutionStoppedMessage', () => {
+  it('accepts every canonical fixed execution-stopped message', () => {
+    for (const message of Object.values(CLOUD_AGENT_EXECUTION_STOPPED_MESSAGES)) {
+      expect(isCloudAgentExecutionStoppedMessage(message)).toBe(true);
+    }
+  });
+
+  it.each([
+    ...Object.values(CLOUD_AGENT_ASSISTANT_FAILURE_MESSAGES),
+    BYOK_INVALID_REQUEST_MESSAGE,
+    'The Kilo model catalog could not be loaded (network error)',
+    'The Kilo model catalog could not be loaded (HTTP 404)',
+  ])('accepts canonical retry message %s', retryMessage => {
+    const message = cloudAgentExecutionStoppedMessage('no_progress', retryMessage);
+    expect(isCloudAgentExecutionStoppedMessage(message)).toBe(true);
+  });
+
+  it.each([
+    `${CLOUD_AGENT_EXECUTION_STOPPED_MESSAGES.no_progress} extra`,
+    'Execution stopped while the model request kept retrying: Assistant request was rate limited: poison. You can continue in this chat.',
+    'Execution stopped while the model request kept retrying: Rate limit exceeded. You can continue in this chat.',
+    'Execution stopped while the model request kept retrying: The Kilo model catalog could not be loaded (unknown). You can continue in this chat.',
+    'Execution stopped while the model request kept retrying: . You can continue in this chat.',
+  ])('rejects bounded-copy drift %s', message => {
+    expect(isCloudAgentExecutionStoppedMessage(message)).toBe(false);
+  });
+});
+
+describe('isCloudAgentMissingAgentMessage', () => {
+  it.each(['a', 'foreman', 'a'.repeat(50)])('accepts canonical slug %s', slug => {
+    const message = cloudAgentMissingAgentMessage(slug);
+    expect(isCloudAgentMissingAgentMessage(message)).toBe(true);
+    expect(isCloudAgentMissingAgentMessage(`[BYOK] ${message}`)).toBe(true);
+  });
+
+  it.each([
+    'Agent "Foreman" was not found in the repository or profile',
+    'Agent "fore_man" was not found in the repository or profile',
+    'Agent "a".was not found in the repository or profile',
+    `Agent "${'a'.repeat(51)}" was not found in the repository or profile`,
+    'Agent "foreman" was not found in the repository or profile: detail',
+    'Agent not found: "foreman". Available agents: private-agent-name',
+    '[BYOK] [BYOK] Agent "foreman" was not found in the repository or profile',
+  ])('rejects %s', message => {
+    expect(isCloudAgentMissingAgentMessage(message)).toBe(false);
   });
 });
 

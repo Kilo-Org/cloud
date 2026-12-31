@@ -500,6 +500,66 @@ export const CLOUD_AGENT_SAFE_FAILURE_MESSAGES = [
   ...Object.values(CLOUD_AGENT_CONTROL_REASON_MESSAGES),
 ] as const;
 
+/** Canonical user-visible copy for every execution-stopped reason. */
+export const CLOUD_AGENT_EXECUTION_STOPPED_MESSAGES = {
+  agent_unresponsive:
+    'Execution stopped because Kilo was not responding and was restarted. You can continue in this chat.',
+  agent_restarted: 'Execution stopped because the agent restarted. You can continue in this chat.',
+  no_progress: 'Execution stopped because it made no progress. You can continue in this chat.',
+  execution_limit:
+    'Execution stopped because it reached its time limit. You can continue in this chat.',
+} as const;
+
+export type CloudAgentExecutionStoppedReason = keyof typeof CLOUD_AGENT_EXECUTION_STOPPED_MESSAGES;
+
+const CLOUD_AGENT_EXECUTION_RETRY_PREFIX =
+  'Execution stopped while the model request kept retrying: ';
+const CLOUD_AGENT_EXECUTION_RETRY_SUFFIX = '. You can continue in this chat.';
+
+/** Build the execution-stopped guidance the server emits for a reason. */
+export function cloudAgentExecutionStoppedMessage(
+  reason: CloudAgentExecutionStoppedReason,
+  safeRetryMessage?: string
+): string {
+  return safeRetryMessage === undefined
+    ? CLOUD_AGENT_EXECUTION_STOPPED_MESSAGES[reason]
+    : `${CLOUD_AGENT_EXECUTION_RETRY_PREFIX}${safeRetryMessage}${CLOUD_AGENT_EXECUTION_RETRY_SUFFIX}`;
+}
+
+export function isCloudAgentExecutionStoppedMessage(message: string): boolean {
+  const fixedMessages: readonly string[] = Object.values(CLOUD_AGENT_EXECUTION_STOPPED_MESSAGES);
+  if (fixedMessages.includes(message)) return true;
+  if (
+    !message.startsWith(CLOUD_AGENT_EXECUTION_RETRY_PREFIX) ||
+    !message.endsWith(CLOUD_AGENT_EXECUTION_RETRY_SUFFIX)
+  ) {
+    return false;
+  }
+  const retryMessage = message.slice(
+    CLOUD_AGENT_EXECUTION_RETRY_PREFIX.length,
+    message.length - CLOUD_AGENT_EXECUTION_RETRY_SUFFIX.length
+  );
+  return (
+    retryMessage === BYOK_INVALID_REQUEST_MESSAGE ||
+    (Object.values(CLOUD_AGENT_ASSISTANT_FAILURE_MESSAGES) as readonly string[]).includes(
+      retryMessage
+    ) ||
+    isCloudAgentModelCatalogUnavailableMessage(retryMessage)
+  );
+}
+
+const CLOUD_AGENT_MISSING_AGENT_MESSAGE_PATTERN =
+  /^(?:\[BYOK\] )?Agent "[a-z][a-z0-9-]{0,49}" was not found in the repository or profile$/;
+
+/** Build the canonical missing-agent guidance for a validated slug. */
+export function cloudAgentMissingAgentMessage(slug: string): string {
+  return `Agent "${slug}" was not found in the repository or profile`;
+}
+
+export function isCloudAgentMissingAgentMessage(message: string): boolean {
+  return CLOUD_AGENT_MISSING_AGENT_MESSAGE_PATTERN.test(message);
+}
+
 export const WORKSPACE_STOP_RETRY_MESSAGE = 'Could not stop workspace preparation. Try Stop again.';
 
 export function workspaceStopRetryMessage(error: unknown): string | undefined {

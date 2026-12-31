@@ -3,6 +3,8 @@ import {
   CLOUD_AGENT_ASSISTANT_FAILURE_MESSAGES,
   CLOUD_AGENT_SAFE_FAILURE_MESSAGES,
   CLOUD_AGENT_USER_FAILURE_MESSAGES,
+  isCloudAgentExecutionStoppedMessage,
+  isCloudAgentMissingAgentMessage,
   isCloudAgentModelCatalogUnavailableMessage,
   WORKSPACE_STOP_RETRY_MESSAGE,
 } from '@kilocode/app-shared/cloud-agent-error';
@@ -55,6 +57,9 @@ export function isSafeFailureMessage(message: string): boolean {
     message === BYOK_INVALID_REQUEST_MESSAGE ||
     message === `[BYOK] ${BYOK_INVALID_REQUEST_MESSAGE}`
   ) {
+    return true;
+  }
+  if (isCloudAgentExecutionStoppedMessage(message) || isCloudAgentMissingAgentMessage(message)) {
     return true;
   }
   if (

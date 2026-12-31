@@ -482,6 +482,18 @@ test('pr-test-flake-gate path filters cover every stress runner entry', () => {
   );
   const paths = workflow.on?.pull_request?.paths;
   assert.ok(Array.isArray(paths) && paths.length > 0, 'flake gate filters pull_request paths');
+  // The dependency-closure policy the stress runner consumes must live in a
+  // module whose edits trigger this workflow; otherwise policy changes bypass
+  // the gate entirely.
+  const closureOwners = ['scripts/ci/run-packed-tests.mjs', 'scripts/ci/pack-selected-tests.mjs'];
+  const definitionPattern =
+    /^export\s+(?:const|function)\s+(?:EXTRA_CLOSURES|installFiltersFor)\b/m;
+  const owners = closureOwners.filter(file =>
+    definitionPattern.test(
+      readFileSync(new URL(`./${posix.basename(file)}`, import.meta.url), 'utf8')
+    )
+  );
+  assert.ok(owners.length > 0, 'dependency closure policy is defined in an owned CI module');
   for (const required of [
     '.github/workflows/pr-test-flake-gate.yml',
     '.github/actions/ci-tools/action.yml',
@@ -491,6 +503,7 @@ test('pr-test-flake-gate path filters cover every stress runner entry', () => {
     'scripts/ci/run-packed-tests.mjs',
     'scripts/ci-wiring-suites.mjs',
     'scripts/validate.mjs',
+    ...owners,
   ]) {
     assert.ok(
       paths.some(pattern => posix.matchesGlob(required, pattern)),

@@ -493,49 +493,6 @@ export function packMatrix(
   return { matrix, expected, bins: packed };
 }
 
-export const EXTRA_CLOSURES = {
-  'auto-routing': ['auto-routing-benchmark...'],
-  'kilo-code-review-worker': ['cloudflare-sts...'],
-  'cloudflare-git-token-service': ['cloudflare-sts...'],
-  'github-app-relay': ['cloudflare-sts...'],
-  'cloudflare-scim-sync': ['cloudflare-sts...'],
-  'cloudflare-session-sync': ['cloudflare-sts...'],
-  kiloclaw: ['kiloclaw-controller...'],
-  'kilo-mcp': ['@kilocode/worker-utils...'],
-  'cloudflare-o11y': ['cloudflare-internal-read-proxy...'],
-  'cloudflare-session-ingest': ['notifications...', 'cloudflare-security-auto-analysis...'],
-  'cloudflare-sts': [
-    'cloudflare-git-token-service...',
-    'kilo-chat...',
-    'cloudflare-session-ingest...',
-    'cloud-agent-next...',
-    'cloudflare-ai-attribution...',
-    'auto-routing-benchmark...',
-    'auto-routing...',
-    'kilo-code-review-worker...',
-    'cloudflare-scim-sync...',
-    'cloudflare-session-sync...',
-    'user-data-export...',
-  ],
-  '@kilocode/uts-contracts': ['@kilocode/app-shared...'],
-  '@kilocode/worker-uts-auth': ['@kilocode/app-shared...'],
-  'cloudflare-uts': ['web...', 'cloudflare-sts...'],
-  'cloudflare-uts-feed': ['cloudflare-uts...'],
-};
-
-export function installFiltersFor(names) {
-  const filters = [];
-  const add = f => {
-    if (!filters.includes(f)) filters.push(f);
-  };
-  // Same order as the legacy step for one workspace: its closure, the root
-  // project, then the extra closures.
-  for (const name of names) add(`${name}...`);
-  add('kilocode-monorepo');
-  for (const name of names) for (const extra of EXTRA_CLOSURES[name] ?? []) add(extra);
-  return filters;
-}
-
 export function planFromEnv(rows, env = process.env, warn = m => console.error(`::warning::${m}`)) {
   return packMatrix(rows, {
     enabled: packingEnabled(env, warn),

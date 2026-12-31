@@ -122,6 +122,16 @@ async function resolveCatalogModel(
   return { model: DEFAULT_SECURITY_MODEL, entry: fallbackEntry, catalog };
 }
 
+/** Resolves a configured slug and returns the live catalog snapshot used for resolution. */
+export async function resolveGatewayModelWithCatalog(
+  model: string,
+  connection: GatewayConnection,
+  prefetchedCatalog?: GatewayCatalog | null
+): Promise<{ model: string; catalog: GatewayCatalog | null }> {
+  const resolved = await resolveCatalogModel(model, connection, prefetchedCatalog);
+  return { model: resolved.model, catalog: resolved.catalog };
+}
+
 /** Resolves a configured slug to a model the live catalog lists, falling back to the default. */
 export async function resolveGatewayModelSlug(
   model: string,

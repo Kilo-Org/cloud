@@ -451,7 +451,6 @@ async function processOwnerMessage(params: {
   const clearFailurePromises = new Map<string, Promise<void>>();
   const actorFailurePromises = new Map<string, Promise<void>>();
   const creditFailurePromises = new Map<string, Promise<void>>();
-  const clearTokenFailurePromises = new Map<string, Promise<void>>();
   const tokenFailurePromises = new Map<string, Promise<void>>();
   const actorResolutionPromises = new Map<
     string,
@@ -459,6 +458,7 @@ async function processOwnerMessage(params: {
   >();
   const creditBlockedOwners = new Set<string>();
   const tokenBlockedOwners = new Set<string>();
+  const tokenResolvedOwners = new Map<string, QueueOwner>();
 
   const ensureOwnerActorResolution = (
     owner: QueueOwner
@@ -508,16 +508,6 @@ async function processOwnerMessage(params: {
     if (!pending) {
       pending = markOwnerTokenFailure(db, owner);
       tokenFailurePromises.set(key, pending);
-    }
-    return pending;
-  };
-
-  const ensureClearOwnerTokenFailure = (owner: QueueOwner): Promise<void> => {
-    const key = queueOwnerKey(owner);
-    let pending = clearTokenFailurePromises.get(key);
-    if (!pending) {
-      pending = clearOwnerTokenFailure(db, owner);
-      clearTokenFailurePromises.set(key, pending);
     }
     return pending;
   };
@@ -738,7 +728,7 @@ async function processOwnerMessage(params: {
         return;
       }
 
-      await ensureClearOwnerTokenFailure(launchOwner);
+      tokenResolvedOwners.set(ownerKey, launchOwner);
 
       if (creditBlockedOwners.has(ownerKey)) {
         await failForCreditGate();
@@ -970,6 +960,12 @@ async function processOwnerMessage(params: {
       owner: params.owner,
     });
     throw rejected.reason;
+  }
+
+  for (const [ownerKey, owner] of tokenResolvedOwners) {
+    if (!tokenBlockedOwners.has(ownerKey)) {
+      await clearOwnerTokenFailure(db, owner);
+    }
   }
 
   logger.info('Processed owner auto-analysis message', {

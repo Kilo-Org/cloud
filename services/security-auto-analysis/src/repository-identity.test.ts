@@ -6,6 +6,7 @@ vi.mock('./github-egress', () => ({
 }));
 
 import {
+  INTERNAL_AUTH_UNAVAILABLE_REASON,
   isPermanentGitHubTokenFailure,
   MISSING_INTEGRATION_ID_REASON,
   resolveFindingRepository,
@@ -161,21 +162,49 @@ describe('resolveFindingRepository token failures', () => {
     expect(getTokenForRepositoryId).not.toHaveBeenCalled();
   });
 
-  it.each([
-    'no_installation_found',
-    'revoked',
-    'no_user_authorization',
-    'insufficient_user_access',
-    'credential_unreadable',
-  ])('classifies %s as permanent', reason => {
-    expect(isPermanentGitHubTokenFailure(reason)).toBe(true);
+  it('maps unauthenticated RPC admission refusal to transient internal_auth_unavailable when STS minting fails', async () => {
+    const getTokenForRepositoryId = vi.fn(async () => ({
+      success: false,
+      reason: 'no_installation_found',
+    }));
+    const environment = {
+      STS: {
+        mintTokens: vi.fn(async () => ({ ok: false, error: 'unavailable' })),
+      },
+      STS_BROKER_CALLER_HMAC_KEY: 'a'.repeat(64),
+      GIT_TOKEN_SERVICE: { getTokenForRepositoryId },
+    } as unknown as CloudflareEnv;
+
+    await expect(
+      resolveFindingRepository({
+        env: environment,
+        db: DB,
+        providerRepositoryId: REPOSITORY_ID,
+        userId: 'user-1',
+        expectedIntegrationId: 'integration-1',
+      })
+    ).resolves.toEqual({
+      status: 'token_unavailable',
+      reason: INTERNAL_AUTH_UNAVAILABLE_REASON,
+    });
+    expect(isPermanentGitHubTokenFailure(INTERNAL_AUTH_UNAVAILABLE_REASON)).toBe(false);
   });
+
+  it.each(['no_installation_found', 'integration_mismatch'])(
+    'classifies %s as permanent',
+    reason => {
+      expect(isPermanentGitHubTokenFailure(reason)).toBe(true);
+    }
+  );
 
   it.each([
     'refresh_failed',
     'database_not_configured',
     'repository_not_installed',
+    'invalid_repo_format',
+    'invalid_org_id',
     MISSING_INTEGRATION_ID_REASON,
+    INTERNAL_AUTH_UNAVAILABLE_REASON,
   ])('keeps %s transient/row-scoped', reason => {
     expect(isPermanentGitHubTokenFailure(reason)).toBe(false);
   });

@@ -1664,6 +1664,44 @@ describe('startSecurityAnalysis scheduled triage reuse', () => {
       selector: undefined,
     });
   });
+
+  it('reuses persisted scheduled triage on retry after a retired triage model fell back to default', async () => {
+    const fallbackFinding = {
+      ...scheduledFinding,
+      analysis: {
+        ...previousAnalysis,
+        triageModel: 'kilo-auto/efficient',
+        analysisModel: 'kilo-auto/efficient',
+      },
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      expect(url).toBe('https://backend.test/api/openrouter/models');
+      return Response.json({
+        data: [{ id: 'kilo-auto/efficient', opencode: { ai_sdk_provider: 'anthropic' } }],
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const cloudAgentFetch = vi.fn<typeof fetch>(async input => {
+      const request = new Request(input);
+      if (request.url.includes('/trpc/prepareSession')) return prepareSessionResponse();
+      return Response.json({ result: { data: { executionId: 'exec-123', status: 'running' } } });
+    });
+
+    await expect(
+      startSecurityAnalysis(
+        scheduledParams(cloudAgentFetch as never, {
+          finding: fallbackFinding as never,
+          triageModel: 'opencode-go/retired-model',
+          analysisModel: 'opencode-go/retired-model',
+        })
+      )
+    ).resolves.toMatchObject({ started: true, triageOnly: false });
+
+    expect(triageSecurityFinding).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(setFindingPending).mock.calls[0]?.[2]).toEqual(fallbackFinding.analysis);
+  });
 });
 
 describe('startSecurityAnalysis preloaded finding', () => {

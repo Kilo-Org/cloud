@@ -22,22 +22,26 @@ export const MISSING_INTEGRATION_ID_REASON = 'missing_platform_integration_id';
 export type GitHubTokenUnavailableReason = string;
 
 /**
- * Owner/integration-level failures that will not heal on their own within a retry window:
- * a disconnected installation, a revoked or unreadable user authorization, or insufficient
- * user access. A missing platform integration id is a per-finding orphan condition, handled on
- * that row alone. Transient failures such as `refresh_failed` and `database_not_configured` keep
- * the bounded per-row retry schedule.
+ * Returned when STS minting fails transiently so we never misclassify an unauthenticated RPC
+ * refusal as a permanent installation failure.
  */
-const PERMANENT_TOKEN_FAILURE_REASONS = new Set([
-  'no_installation_found',
-  'revoked',
-  'no_user_authorization',
-  'insufficient_user_access',
-  'credential_unreadable',
-]);
+export const INTERNAL_AUTH_UNAVAILABLE_REASON = 'internal_auth_unavailable';
+
+/**
+ * Owner/integration-level failures returned by `getTokenForRepositoryId` that will not heal on
+ * their own within a retry window: a disconnected installation (`no_installation_found`) or an
+ * inactive/mismatched integration (`integration_mismatch`). A missing platform integration id is a
+ * per-finding orphan condition, handled on that row alone. Transient failures such as
+ * `internal_auth_unavailable`, `refresh_failed`, and `database_not_configured` keep the bounded
+ * per-row retry schedule.
+ */
+const PERMANENT_TOKEN_FAILURE_REASONS: Record<string, true> = {
+  no_installation_found: true,
+  integration_mismatch: true,
+};
 
 export function isPermanentGitHubTokenFailure(reason: GitHubTokenUnavailableReason): boolean {
-  return PERMANENT_TOKEN_FAILURE_REASONS.has(reason);
+  return Object.hasOwn(PERMANENT_TOKEN_FAILURE_REASONS, reason);
 }
 
 /** A GitHub failure worth retrying later (rate limit, server error); never a skip. */
@@ -88,12 +92,21 @@ export async function resolveFindingRepository(params: {
     orgId: params.orgId,
     expectedIntegrationId: params.expectedIntegrationId,
   };
+  const hasStsMintConfig =
+    typeof params.env.STS === 'object' &&
+    params.env.STS !== null &&
+    'mintTokens' in params.env.STS &&
+    typeof params.env.STS.mintTokens === 'function' &&
+    Boolean(params.env.STS_BROKER_CALLER_HMAC_KEY);
   const auth = await gitTokenReadAuth(params.env, params.ctx);
   const lookup = await (auth === undefined
     ? params.env.GIT_TOKEN_SERVICE.getTokenForRepositoryId(request)
     : params.env.GIT_TOKEN_SERVICE.getTokenForRepositoryId(request, auth));
   if (!lookup.success) {
     if (lookup.reason === 'database_not_configured') throw new Error('database_not_configured');
+    if (hasStsMintConfig && auth === undefined && lookup.reason === 'no_installation_found') {
+      return { status: 'token_unavailable', reason: INTERNAL_AUTH_UNAVAILABLE_REASON };
+    }
     return { status: 'token_unavailable', reason: lookup.reason };
   }
 

@@ -1923,7 +1923,7 @@ describe('consumeOwnerBatch batched processing', () => {
     );
     const getTokenForRepositoryId = vi.fn(async (params: { repositoryId: number }) =>
       params.repositoryId === 4242
-        ? { success: false, reason: 'revoked' }
+        ? { success: false, reason: 'integration_mismatch' }
         : { success: true, token: 'github-token' }
     );
     vi.mocked(markOwnerTokenFailure).mockImplementation(async () => {
@@ -1940,6 +1940,7 @@ describe('consumeOwnerBatch batched processing', () => {
     );
 
     expect(markOwnerTokenFailure).toHaveBeenCalledTimes(1);
+    expect(clearOwnerTokenFailure).not.toHaveBeenCalled();
     expect(startSecurityAnalysis).not.toHaveBeenCalled();
     expect(updateQueueFromPending).toHaveBeenCalledTimes(2);
     for (const call of vi.mocked(updateQueueFromPending).mock.calls) {

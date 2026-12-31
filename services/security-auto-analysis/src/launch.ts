@@ -44,7 +44,12 @@ import {
 import { errorChain, firstBoundedErrorCode, logger, sanitizedExceptionName } from './logger.js';
 import { generateControlToken, generateTriageToken } from './token.js';
 import { triageSecurityFinding } from './triage.js';
-import { resolveGatewayModelSlug, type GatewayCatalog } from './gateway-model.js';
+import {
+  DEFAULT_SECURITY_MODEL,
+  resolveGatewayModelSlug,
+  resolveGatewayModelWithCatalog,
+  type GatewayCatalog,
+} from './gateway-model.js';
 import { readAnalysisCreditAdmission } from './credit-admission.js';
 import { securityBindingTarget } from './callback-credential.js';
 import {
@@ -274,22 +279,23 @@ export async function startSecurityAnalysis(
     finding.analysis?.manualTriageCommandId === params.manualCommandId;
   const analysis = finding.analysis;
   const persistedTriage = SecurityFindingTriageSchema.safeParse(analysis?.triage);
-  const replayingScheduledTriage =
+  const scheduledTriageCandidate =
     params.lifecycleClaim.source === 'scheduled' &&
     finding.analysis_status === null &&
     !finding.analysis_completed_at &&
     analysis != null &&
     analysis.sandboxAnalysis === undefined &&
     analysis.manualTriageCommandId === undefined &&
-    analysis.triageModel === params.triageModel &&
     persistedTriage.success &&
     !isFallbackTriage(persistedTriage.data) &&
     analysis.findingDataSnapshot !== undefined &&
     securityFindingAnalysisInputMatches(analysis.findingDataSnapshot, finding);
-  const existingTriage =
+  const replayingScheduledTriageDirect =
+    scheduledTriageCandidate && analysis.triageModel === params.triageModel;
+  let existingTriage =
     params.retrySandboxOnly || replayingManualTriage
       ? finding.analysis?.triage
-      : replayingScheduledTriage && persistedTriage.success
+      : replayingScheduledTriageDirect && persistedTriage.success
         ? persistedTriage.data
         : undefined;
 
@@ -349,6 +355,37 @@ export async function startSecurityAnalysis(
       };
     }
 
+    let triageModelUsed =
+      existingTriage !== undefined && analysis?.triageModel
+        ? analysis.triageModel
+        : params.triageModel;
+    let triageCatalog: GatewayCatalog | null | undefined;
+    if (
+      existingTriage === undefined &&
+      scheduledTriageCandidate &&
+      persistedTriage.success &&
+      analysis.triageModel === DEFAULT_SECURITY_MODEL &&
+      params.triageModel !== DEFAULT_SECURITY_MODEL
+    ) {
+      const resolved = await resolveGatewayModelWithCatalog(params.triageModel, {
+        backendBaseUrl: params.env.KILOCODE_BACKEND_BASE_URL,
+        authToken: await getTriageToken(),
+        headers: {
+          'X-KiloCode-Version': TRIAGE_SERVICE_VERSION,
+          'User-Agent': TRIAGE_SERVICE_USER_AGENT,
+          ...(finding.owned_by_organization_id && {
+            'X-KiloCode-OrganizationId': finding.owned_by_organization_id,
+          }),
+          ...traceHeaders(params.trace),
+        },
+      });
+      triageCatalog = resolved.catalog;
+      if (resolved.model === analysis.triageModel) {
+        existingTriage = persistedTriage.data;
+        triageModelUsed = resolved.model;
+      }
+    }
+
     // The pending write follows admission, and the caller's start-failed
     // transition releases the reservation this write records.
     const selector = params.env.ENVIRONMENT === 'production' ? 'sts' : undefined;
@@ -370,9 +407,6 @@ export async function startSecurityAnalysis(
         failureCode: 'PERMISSION_DENIED_PERMANENT',
       };
     }
-
-    let triageModelUsed = params.triageModel;
-    let triageCatalog: GatewayCatalog | null | undefined;
     const triage =
       existingTriage ??
       (await triageSecurityFinding({

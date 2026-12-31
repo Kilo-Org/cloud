@@ -782,13 +782,20 @@ export async function markOwnerCreditFailure(db: WorkerDb, owner: QueueOwner): P
 }
 
 export async function markOwnerTokenFailure(db: WorkerDb, owner: QueueOwner): Promise<void> {
-  await db
-    .update(security_analysis_owner_state)
-    .set({
-      blocked_until: sql`now() + interval '6 hours'`.mapWith(String),
-      block_reason: 'GITHUB_TOKEN_UNAVAILABLE',
-    })
-    .where(ownerWhereOwnerState(owner));
+  await db.execute(sql`
+    UPDATE security_analysis_owner_state
+    SET
+      blocked_until = CASE
+        WHEN block_reason = 'OPERATOR_PAUSE' AND blocked_until > now() THEN blocked_until
+        ELSE GREATEST(COALESCE(blocked_until, now()), now() + interval '6 hours')
+      END,
+      block_reason = CASE
+        WHEN block_reason = 'OPERATOR_PAUSE' AND blocked_until > now() THEN block_reason
+        ELSE 'GITHUB_TOKEN_UNAVAILABLE'
+      END,
+      updated_at = now()
+    WHERE ${ownerWhereOwnerState(owner)}
+  `);
 }
 
 export async function clearOwnerTokenFailure(db: WorkerDb, owner: QueueOwner): Promise<void> {

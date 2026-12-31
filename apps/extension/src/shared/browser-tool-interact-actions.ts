@@ -10,6 +10,7 @@ import {
 } from './browser-agent-checks';
 import {
   classifyFocusedElement,
+  classifyTargetAndFocus,
   classifyTargetElement,
   RETARGET_TO_CONTROL_FUNCTION,
 } from './browser-agent-probes';
@@ -147,6 +148,30 @@ const verifyTypingTargetAndFocus = async (input: {
     verifyTargetStillPlain(input),
     verifyFocusedStillPlain(input.session, input.guard, input.targetText),
   ]);
+
+  return targetBlocked ?? focusBlocked;
+};
+
+const verifyTypingStepTargetAndFocus = async (input: {
+  readonly guard: BrowserInteractAgentGuard | undefined;
+  readonly session: BrowserToolInteractSession;
+  readonly target: BrowserToolUniqueTarget;
+  readonly targetText: string;
+}): Promise<string | undefined> => {
+  const { guard, session, target, targetText } = input;
+
+  if (guard === undefined || isSensitiveExempt(guard, targetText)) {
+    return undefined;
+  }
+
+  const { focus, target: targetVerdict } = await classifyTargetAndFocus(
+    session,
+    targetText,
+    guard.mainFrameId,
+    target
+  );
+  const targetBlocked = targetVerdict.kind === 'plain' ? undefined : TARGET_CHANGED_SENSITIVE_ERROR;
+  const focusBlocked = focus.kind === 'plain' ? undefined : FOCUSED_CHANGED_SENSITIVE_ERROR;
 
   return targetBlocked ?? focusBlocked;
 };
@@ -1045,7 +1070,7 @@ const handleType = async (
   if (slowly === true) {
     for (const character of text) {
       // eslint-disable-next-line no-await-in-loop -- Re-verify before each character in case a key handler shifted focus or mutated the element
-      const stepBlocked = await verifyTypingTargetAndFocus({
+      const stepBlocked = await verifyTypingStepTargetAndFocus({
         guard: options.agentInteractGuard,
         session,
         target: resolved.target,

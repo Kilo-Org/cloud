@@ -6,6 +6,7 @@ import {
   readIsolatedFrames,
   readIsolatedScreenshotMask,
   readIsolatedSnapshotProbes,
+  readIsolatedTargetAndFocusProbe,
 } from './browser-agent-isolated-probe';
 import type { IsolatedAgentProbe, IsolatedProbeResult } from './browser-agent-isolated-probe';
 import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
@@ -106,7 +107,8 @@ const snapshotProbe = (): IsolatedAgentProbe => {
       case 'focused':
       case 'frame':
       case 'presence':
-      case 'target': {
+      case 'target':
+      case 'target-and-focus': {
         return Promise.resolve([]);
       }
     }
@@ -1900,5 +1902,79 @@ describe('isolated screenshot mask', () => {
         [SHOP, PAY]
       )
     ).resolves.toStrictEqual({ error: MASK_ERROR });
+  });
+});
+
+describe('combined target and focus probe', () => {
+  it('answers the target and focused element from one page-side evaluation', () => {
+    const answer = runInPage(
+      '<body><input id="name"><input id="pw" type="password"></body>',
+      'target-and-focus',
+      {
+        chrome: { dom: { openOrClosedShadowRoot: () => null } },
+        selector: '#name',
+        setup: window => {
+          const name = window.document.querySelector<HTMLElement>('#name');
+
+          name?.focus();
+        },
+      }
+    );
+    const combined = answer as { readonly focus: string; readonly target: string };
+
+    expect(JSON.parse(combined.target)).toStrictEqual({
+      probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
+    });
+    expect(JSON.parse(combined.focus)).toStrictEqual({
+      probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
+    });
+  });
+
+  it('reports a sensitive target and a sensitive focus in the same injection', () => {
+    const answer = runInPage(
+      '<body><input id="pw" type="password"><input id="name"></body>',
+      'target-and-focus',
+      {
+        chrome: { dom: { openOrClosedShadowRoot: () => null } },
+        selector: '#pw',
+        setup: window => {
+          const name = window.document.querySelector<HTMLElement>('#name');
+
+          name?.focus();
+        },
+      }
+    );
+    const combined = answer as { readonly focus: string; readonly target: string };
+
+    expect(JSON.parse(combined.target)).toMatchObject({
+      probe: { fields: [{ kind: 'password' }] },
+    });
+    expect(JSON.parse(combined.focus)).toStrictEqual({
+      probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
+    });
+  });
+
+  it('parses the two payloads of a combined probe answer independently', async () => {
+    const probe = fakeProbe({
+      0: {
+        'target-and-focus': {
+          focus: JSON.stringify({ probe: { fields: [], paymentFormSubmit: false } }),
+          target: JSON.stringify({
+            probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false },
+          }),
+        },
+      },
+    });
+
+    await expect(readIsolatedTargetAndFocusProbe(probe, '#pw')).resolves.toStrictEqual({
+      focus: { probe: { fields: [], paymentFormSubmit: false } },
+      target: { probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false } },
+    });
+  });
+
+  it('fails closed when the combined probe injects nothing', async () => {
+    const probe: IsolatedAgentProbe = () => Promise.resolve([]);
+
+    await expect(readIsolatedTargetAndFocusProbe(probe, '#pw')).resolves.toBeUndefined();
   });
 });

@@ -6,6 +6,7 @@ import {
   boundedDocumentExpression,
   classifyFocusedElement,
   classifyProbeValue,
+  classifyTargetAndFocus,
   classifyTargetElement,
   createIsolatedWorldCache,
   frameExecutionContext,
@@ -14,6 +15,7 @@ import {
   sensitiveTargetsOf,
   targetArgumentsOf,
 } from './browser-agent-probes';
+import type { IsolatedAgentProbe } from './browser-agent-isolated-probe';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
 
 interface RecordedSend {
@@ -1646,5 +1648,154 @@ describe('isolated-world caching', () => {
       sensitiveValues: ['4111'],
     });
     expect(worlds).toBe(2);
+  });
+});
+
+describe('combined target and focus classification', () => {
+  it('reads target and focus in one debugger evaluation', async () => {
+    const dom = new JSDOM(
+      '<!doctype html><body><input id="target"><input id="secret" type="password"></body>'
+    );
+    const target = queryElement<HTMLInputElement>(dom.window.document, '#target');
+    const secret = queryElement<HTMLInputElement>(dom.window.document, '#secret');
+
+    secret.focus();
+    const { sends, session } = createSession({
+      'DOM.resolveNode': () => ({ object: { objectId: 'obj-target' } }),
+      'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+      'Runtime.callFunctionOn': params => {
+        // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval, typescript-eslint/no-unsafe-type-assertion -- runs the combined page-side probe source against a real DOM
+        const load = new Function(
+          'document',
+          'HTMLElement',
+          'window',
+          `return (${String(params?.['functionDeclaration'])});`
+        ) as (
+          document: Document,
+          htmlElement: unknown,
+          window: unknown
+        ) => (this: Element) => unknown;
+        const value = load(dom.window.document, dom.window.HTMLElement, dom.window).call(target);
+
+        return { result: value === undefined ? {} : { value } };
+      },
+    });
+
+    await expect(
+      classifyTargetAndFocus(session, '#target', 'main', {
+        kind: 'selector',
+        nodeId: 7,
+        selector: '#target',
+      })
+    ).resolves.toStrictEqual({
+      focus: { kind: 'sensitive', reason: 'typing a password' },
+      target: { kind: 'plain' },
+    });
+    expect(sends.map(entry => entry.method)).toStrictEqual([
+      'Page.createIsolatedWorld',
+      'DOM.resolveNode',
+      'Runtime.callFunctionOn',
+    ]);
+  });
+
+  it('fails closed for both halves when the combined debugger probe fails', async () => {
+    const { session } = createSession(
+      {
+        'DOM.resolveNode': () => ({ object: { objectId: 'obj-target' } }),
+        'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+        'Runtime.callFunctionOn': () => {
+          throw new Error('probe failed');
+        },
+      },
+      () => Promise.resolve({ backendNodeId: 12, kind: 'ref', ref: 'e12' })
+    );
+
+    const verdicts = await classifyTargetAndFocus(session, 'e12', 'main');
+
+    expect(verdicts.target.kind).not.toBe('plain');
+    expect(verdicts.focus.kind).not.toBe('plain');
+  });
+
+  it('uses one scripting injection for a main-frame target and both verdicts', async () => {
+    const requests: { frameIds: readonly number[] | undefined; kind: string }[] = [];
+    const probe: IsolatedAgentProbe = (request, frameIds) => {
+      requests.push({ frameIds, kind: request.kind });
+
+      const result =
+        request.kind === 'target-and-focus'
+          ? JSON.stringify({
+              focus: JSON.stringify({ probe: { fields: [], paymentFormSubmit: false } }),
+              target: JSON.stringify({
+                probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false },
+              }),
+            })
+          : '{}';
+
+      return Promise.resolve([{ frameId: 0, result }]);
+    };
+    const session = {
+      isolatedProbe: probe,
+      resolveTarget: () => Promise.reject(new Error('unexpected target resolution')),
+      send: () => Promise.reject(new Error('no debugger protocol')),
+    };
+
+    const verdicts = await classifyTargetAndFocus(session, '#pw', 'main', {
+      kind: 'selector',
+      nodeId: 7,
+      selector: '#pw',
+    });
+
+    expect(requests).toStrictEqual([{ frameIds: [0], kind: 'target-and-focus' }]);
+    expect(verdicts.target.kind).toBe('sensitive');
+    expect(verdicts.focus).toStrictEqual({ kind: 'plain' });
+  });
+
+  it('falls back to separate scripting probes for a child-frame target', async () => {
+    const requests: { frameIds: readonly number[] | undefined; kind: string }[] = [];
+    const probe: IsolatedAgentProbe = (request, frameIds) => {
+      requests.push({ frameIds, kind: request.kind });
+
+      const result =
+        request.kind === 'focused'
+          ? JSON.stringify({ probe: { fields: [], paymentFormSubmit: false } })
+          : '{}';
+
+      return Promise.resolve([{ frameId: frameIds?.[0] ?? 0, result }]);
+    };
+    const session = {
+      isolatedProbe: probe,
+      resolveTarget: () => Promise.reject(new Error('unexpected target resolution')),
+      send: () => Promise.reject(new Error('no debugger protocol')),
+    };
+
+    const verdicts = await classifyTargetAndFocus(session, '#pw', 'main', {
+      frameId: 4,
+      kind: 'selector',
+      nodeId: 7,
+      selector: '#pw',
+    });
+
+    expect(requests.map(entry => entry.kind).toSorted()).toStrictEqual(['focused', 'target']);
+    expect(requests.find(entry => entry.kind === 'target')?.frameIds).toStrictEqual([4]);
+    expect(requests.find(entry => entry.kind === 'focused')?.frameIds).toStrictEqual([0]);
+    expect(verdicts.focus).toStrictEqual({ kind: 'plain' });
+  });
+
+  it('fails closed when the combined scripting answer is malformed', async () => {
+    const probe: IsolatedAgentProbe = () => Promise.resolve([{ frameId: 0, result: '{}' }]);
+    const session = {
+      isolatedProbe: probe,
+      resolveTarget: () => Promise.reject(new Error('unexpected target resolution')),
+      send: () => Promise.reject(new Error('no debugger protocol')),
+    };
+
+    const verdicts = await classifyTargetAndFocus(session, '#pw', 'main', {
+      kind: 'selector',
+      nodeId: 7,
+      selector: '#pw',
+    });
+
+    expect(verdicts.target.kind).not.toBe('plain');
+    expect(verdicts.focus.kind).not.toBe('plain');
   });
 });

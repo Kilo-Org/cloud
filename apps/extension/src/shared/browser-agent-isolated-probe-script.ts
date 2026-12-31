@@ -455,22 +455,8 @@ export const runIsolatedAgentProbe = (
     return false;
   };
 
-  if (kind === 'frame') {
-    // The content-script global is a sandbox over the page window, so the frame's own window is `window`.
-    // oxlint-disable-next-line unicorn/prefer-global-this
-    const parentFrameId = window === window.top ? null : frameIdOf(window.parent);
-    // The frame each `<iframe>`/`<frame>` hosts, in the document order the page-side snapshot numbers them in.
-    const owners = [...document.querySelectorAll('iframe, frame')].map(element =>
-      frameIdOf(element)
-    );
-
-    // `location.origin` names the URL's origin even in a sandboxed document, whose own origin is opaque (`null`).
-    // oxlint-disable-next-line unicorn/prefer-global-this -- `window` is the page window passed into the probe
-    return JSON.stringify({ origin: window.origin, owners, parentFrameId, url: location.href });
-  }
-
-  if (kind === 'target') {
-    const matches = document.querySelectorAll(selector);
+  const targetPayloadOf = (targetSelector: string): string => {
+    const matches = document.querySelectorAll(targetSelector);
     const [element] = matches;
 
     if (matches.length !== 1 || element === undefined) {
@@ -484,9 +470,9 @@ export const runIsolatedAgentProbe = (
       probe: classify(element),
       ...(owner ? { frameId: frameIdOf(element) } : {}),
     });
-  }
+  };
 
-  if (kind === 'focused') {
+  const focusedPayloadOf = (): string => {
     const shadowHostableNames = new Set([
       'article',
       'aside',
@@ -560,6 +546,35 @@ export const runIsolatedAgentProbe = (
     }
 
     return JSON.stringify({});
+  };
+
+  if (kind === 'frame') {
+    // The content-script global is a sandbox over the page window, so the frame's own window is `window`.
+    // oxlint-disable-next-line unicorn/prefer-global-this
+    const parentFrameId = window === window.top ? null : frameIdOf(window.parent);
+    // The frame each `<iframe>`/`<frame>` hosts, in the document order the page-side snapshot numbers them in.
+    const owners = [...document.querySelectorAll('iframe, frame')].map(element =>
+      frameIdOf(element)
+    );
+
+    // `location.origin` names the URL's origin even in a sandboxed document, whose own origin is opaque (`null`).
+    // oxlint-disable-next-line unicorn/prefer-global-this -- `window` is the page window passed into the probe
+    return JSON.stringify({ origin: window.origin, owners, parentFrameId, url: location.href });
+  }
+
+  if (kind === 'target') {
+    return targetPayloadOf(selector);
+  }
+
+  if (kind === 'focused') {
+    return focusedPayloadOf();
+  }
+
+  if (kind === 'target-and-focus') {
+    return JSON.stringify({
+      focus: focusedPayloadOf(),
+      target: targetPayloadOf(selector),
+    });
   }
 
   if (kind === 'hidden-text') {

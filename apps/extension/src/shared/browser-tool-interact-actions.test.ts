@@ -2048,6 +2048,82 @@ describe('agentInteractGuard target binding and pre-dispatch sensitivity re-chec
     ).toBe(false);
   });
 
+  it('verifies slow typing with one guard probe per character', async () => {
+    const field = attachedField();
+    const text = 'abc';
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': field },
+    });
+
+    const typed = await runInteractBrowserTool(
+      'browser_type',
+      { slowly: true, target: '#field', text },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#field', { kind: 'selector', nodeId: 10, selector: '#field' }],
+          ]),
+        },
+      }
+    );
+
+    expect(typed.ok).toBe(true);
+    const guardProbes = commands.filter(command => {
+      if (command.method !== 'Runtime.callFunctionOn' && command.method !== 'Runtime.evaluate') {
+        return false;
+      }
+
+      const source = String(
+        command.params?.['functionDeclaration'] ?? command.params?.['expression'] ?? ''
+      );
+
+      return source.includes('var probe = ');
+    });
+
+    // One pre-prepare target check, two post-focus checks, then one combined check per character.
+    expect(guardProbes).toHaveLength(3 + text.length);
+  });
+
+  it('blocks browser_type slowly when the target turns sensitive mid-typing', async () => {
+    const decoy = attachedField();
+    let keysDispatched = 0;
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': decoy },
+      onKeyUp: () => {
+        keysDispatched += 1;
+        decoy.type = 'password';
+      },
+    });
+
+    const typed = await runInteractBrowserTool(
+      'browser_type',
+      { slowly: true, target: '#decoy', text: 'ab' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#decoy', { kind: 'selector', nodeId: 10, selector: '#decoy' }],
+          ]),
+        },
+      }
+    );
+
+    expect(typed).toEqual({
+      error:
+        'The target element changed into a sensitive field before the action ran, so it was blocked. Take a new page snapshot and retry.',
+      ok: false,
+    });
+    expect(keysDispatched).toBe(1);
+    expect(
+      commands.some(
+        command => command.method === 'Input.dispatchKeyEvent' && command.params?.['key'] === 'b'
+      )
+    ).toBe(false);
+  });
+
   it('blocks browser_type when a decoy input redirects focus into a shadow-root password input', async () => {
     const decoy = attachedField();
     const host = document.createElement('div');

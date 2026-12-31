@@ -21,7 +21,15 @@ import type { EvalTabResult } from './tab-debugger';
  * element, and carries the JSON candidate array for a `hidden-text` probe.
  */
 export interface IsolatedProbeRequest {
-  readonly kind: 'boxes' | 'focused' | 'frame' | 'hidden-text' | 'presence' | 'target' | 'values';
+  readonly kind:
+    | 'boxes'
+    | 'focused'
+    | 'frame'
+    | 'hidden-text'
+    | 'presence'
+    | 'target'
+    | 'target-and-focus'
+    | 'values';
   readonly selector?: string;
 }
 
@@ -85,6 +93,10 @@ const targetPayloadSchema = z.object({
 const focusedPayloadSchema = z.object({
   frameId: z.number().nullable().optional(),
   probe: targetProbeSchema.optional(),
+});
+const targetAndFocusPayloadSchema = z.object({
+  focus: z.string(),
+  target: z.string(),
 });
 const presencePayloadSchema = z.object({ closed: z.boolean(), present: z.boolean() });
 const boxSchema = z.object({
@@ -187,6 +199,38 @@ export const readIsolatedFrames = async (probe: IsolatedAgentProbe): Promise<Iso
   return { complete: main.length > 0, frames: [...main, ...children], owners };
 };
 
+type TargetPayload = z.infer<typeof targetPayloadSchema>;
+type FocusedPayload = z.infer<typeof focusedPayloadSchema>;
+
+const targetAnswerOf = (
+  payload: TargetPayload | undefined
+): IsolatedTargetProbeAnswer | undefined => {
+  if (payload === undefined) {
+    return undefined;
+  }
+
+  return {
+    ...(payload.probe === undefined ? {} : { probe: payload.probe }),
+    ...('frameId' in payload
+      ? { hostedFrame: { frameId: payload.frameId === null ? undefined : String(payload.frameId) } }
+      : {}),
+  };
+};
+
+const focusAnswerOf = (
+  payload: FocusedPayload | undefined
+): { readonly frameId?: string; readonly probe?: IsolatedTargetProbe } | undefined => {
+  if (payload === undefined) {
+    return undefined;
+  }
+
+  if (payload.frameId !== undefined) {
+    return payload.frameId === null ? {} : { frameId: String(payload.frameId) };
+  }
+
+  return payload.probe === undefined ? {} : { probe: payload.probe };
+};
+
 /**
  * The combined answer for the one element a selector names in frame
  * `frameId`: its classification and, when it is an `<iframe>`/`<frame>`, its
@@ -199,18 +243,8 @@ export const readIsolatedTargetProbe = async (
   frameId: number = MAIN_FRAME_ID
 ): Promise<IsolatedTargetProbeAnswer | undefined> => {
   const [answer] = await runProbe(probe, { kind: 'target', selector }, [frameId]);
-  const payload = parsePayload(answer?.result, targetPayloadSchema);
 
-  if (payload === undefined) {
-    return undefined;
-  }
-
-  return {
-    ...(payload.probe === undefined ? {} : { probe: payload.probe }),
-    ...('frameId' in payload
-      ? { hostedFrame: { frameId: payload.frameId === null ? undefined : String(payload.frameId) } }
-      : {}),
-  };
+  return targetAnswerOf(parsePayload(answer?.result, targetPayloadSchema));
 };
 
 /**
@@ -225,17 +259,39 @@ export const readIsolatedFocusProbe = async (
   probe: IsolatedAgentProbe
 ): Promise<{ readonly frameId?: string; readonly probe?: IsolatedTargetProbe } | undefined> => {
   const [answer] = await runProbe(probe, { kind: 'focused' }, [MAIN_FRAME_ID]);
-  const payload = parsePayload(answer?.result, focusedPayloadSchema);
+
+  return focusAnswerOf(parsePayload(answer?.result, focusedPayloadSchema));
+};
+
+/** The combined target and focus answer from one main-frame injection. */
+export interface IsolatedTargetAndFocusProbeAnswer {
+  readonly focus?: { readonly frameId?: string; readonly probe?: IsolatedTargetProbe } | undefined;
+  readonly target?: IsolatedTargetProbeAnswer | undefined;
+}
+
+/**
+ * Reads one target element's classification and what has focus from a single
+ * `target-and-focus` injection in the main frame. Target and focus payloads
+ * parse independently, so a malformed half fails closed for that half alone.
+ */
+export const readIsolatedTargetAndFocusProbe = async (
+  probe: IsolatedAgentProbe,
+  selector: string
+): Promise<IsolatedTargetAndFocusProbeAnswer | undefined> => {
+  const [answer] = await runProbe(probe, { kind: 'target-and-focus', selector }, [MAIN_FRAME_ID]);
+  const payload = parsePayload(answer?.result, targetAndFocusPayloadSchema);
 
   if (payload === undefined) {
     return undefined;
   }
 
-  if (payload.frameId !== undefined) {
-    return payload.frameId === null ? {} : { frameId: String(payload.frameId) };
-  }
+  const target = targetAnswerOf(parsePayload(payload.target, targetPayloadSchema));
+  const focus = focusAnswerOf(parsePayload(payload.focus, focusedPayloadSchema));
 
-  return payload.probe === undefined ? {} : { probe: payload.probe };
+  return {
+    ...(focus === undefined ? {} : { focus }),
+    ...(target === undefined ? {} : { target }),
+  };
 };
 
 /** Whether one frame holds a password, one-time-code or payment field; `unknown` when it cannot be read. */

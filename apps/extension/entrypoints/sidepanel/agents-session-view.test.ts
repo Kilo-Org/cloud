@@ -5,8 +5,11 @@ import { createElement as h, StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render } from '@testing-library/react';
-import type * as React from 'react';
-import type { ReactElement } from 'react';
+import type {
+  ReactElement,
+  useCallback as UseCallback,
+  useSyncExternalStore as UseSyncExternalStore,
+} from 'react';
 import type { StandalonePermission, StandaloneQuestion } from '@kilocode/cloud-agent-sdk';
 import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
 import { AgentsBlockingCards } from './agents-blocking-cards';
@@ -812,7 +815,10 @@ vi.mock('./agents-provider', () => ({
 // eslint-disable-next-line jest/no-untyped-mock-factory, vitest/prefer-import-in-mock -- mock type inference is sufficient; dynamic import changes factory signature
 vi.mock('jotai', async () => {
   const actual = await vi.importActual('jotai');
-  const react = await vi.importActual<typeof React>('react');
+  const react = await vi.importActual<{
+    useCallback: typeof UseCallback;
+    useSyncExternalStore: typeof UseSyncExternalStore;
+  }>('react');
   const { useCallback, useSyncExternalStore } = react;
   return {
     ...(actual as object),

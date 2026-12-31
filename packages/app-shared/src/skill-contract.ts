@@ -61,7 +61,7 @@ function scanFrontmatter(markdown: string): FrontmatterScanResult {
         header: {
           key: markdown.slice(0, end),
           blockStart: firstLineEnd + 1,
-          blockEnd: lineStart - 1,
+          blockEnd: Math.max(firstLineEnd + 1, lineStart - 1),
         },
         bodyStart: lineEnd === -1 ? markdown.length : lineEnd + 1,
       };

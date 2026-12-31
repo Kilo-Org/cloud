@@ -20,7 +20,7 @@ describe('skillErrorKey', () => {
     expect(skillErrorKey('bad-name')).toBe('profiles.skillNameInvalid');
     expect(skillErrorKey('no-content')).toBe('profiles.skillContentRequired');
     expect(skillErrorKey('content-too-long')).toBe('profiles.tooLong');
-    expect(skillErrorKey('description-too-long')).toBe('profiles.tooLong');
+    expect(skillErrorKey('description-too-long')).toBe('agentChat.newSession.descriptionTooLong');
   });
 
   it('maps an uppercase name to the invalid-name copy', () => {
@@ -55,7 +55,9 @@ describe('skill field routing', () => {
 
     expect(skillContentErrorKey('no-content')).toBe('profiles.skillContentRequired');
     expect(skillContentErrorKey('content-too-long')).toBe('profiles.tooLong');
-    expect(skillContentErrorKey('description-too-long')).toBe('profiles.tooLong');
+    expect(skillContentErrorKey('description-too-long')).toBe(
+      'agentChat.newSession.descriptionTooLong'
+    );
     expect(skillContentErrorKey('empty')).toBeNull();
     expect(skillContentErrorKey('too-long')).toBeNull();
     expect(skillContentErrorKey('bad-name')).toBeNull();

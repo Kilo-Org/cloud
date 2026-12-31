@@ -20,7 +20,7 @@ const SKILL_ERROR_KEYS = {
   'bad-name': 'profiles.skillNameInvalid',
   'no-content': 'profiles.skillContentRequired',
   'content-too-long': 'profiles.tooLong',
-  'description-too-long': 'profiles.tooLong',
+  'description-too-long': 'agentChat.newSession.descriptionTooLong',
 } satisfies Record<SkillInputError, string>;
 
 /**
@@ -41,7 +41,7 @@ const SKILL_ERROR_FIELDS = {
   'description-too-long': 'content',
 } satisfies Record<SkillInputError, 'name' | 'content'>;
 
-/** The bound an oversized skill input names in `profiles.tooLong`. */
+/** The bound an oversized skill input names in its length message. */
 export function skillErrorMaxLength(error: SkillInputError | null): number | undefined {
   if (error === 'content-too-long') {
     return MAX_SKILL_MARKDOWN_LENGTH;

@@ -504,6 +504,11 @@ describe('skill frontmatter and companion contract', () => {
     });
     expect(locateFrontmatterHeader('---\nname: unterminated')).toBeNull();
     expect(locateFrontmatterHeader('# Just markdown')).toBeNull();
+    expect(locateFrontmatterHeader('---\n---')).toEqual({
+      key: '---\n---',
+      blockStart: 4,
+      blockEnd: 4,
+    });
   });
 
   it('rejects dot and empty path segments in companion files', () => {

@@ -17,7 +17,7 @@ import {
 import { act, type ReactTestInstance } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 import { resetFormDraftsForTests } from '@/lib/form-draft';
-import { MAX_SKILL_MARKDOWN_LENGTH } from '@/lib/agent-profile-forms';
+import { MAX_SKILL_DESCRIPTION_LENGTH, MAX_SKILL_MARKDOWN_LENGTH } from '@/lib/agent-profile-forms';
 
 const h = vi.hoisted(() => ({
   onClose: vi.fn(),
@@ -264,6 +264,48 @@ describe('SkillFormSheet refused save', () => {
     );
     expect(h.scrollTo).toHaveBeenCalledWith({ y: 888, animated: true });
     expect(h.onSave).not.toHaveBeenCalled();
+
+    unmount();
+  });
+
+  it('shows the frontmatter description error and clears it on edit', async () => {
+    const { renderer, unmount } = await mountSheet();
+    changeText(renderer.root, 'Skill name', 'my-skill');
+    const content = [
+      '---',
+      'name: my-skill',
+      `description: ${'d'.repeat(MAX_SKILL_DESCRIPTION_LENGTH + 1)}`,
+      '---',
+      'Body',
+    ].join('\n');
+    changeText(renderer.root, 'Skill content', content);
+    layoutField(renderer.root, 'Skill content', 900);
+
+    pressDone(renderer.root);
+
+    expect(contentField(renderer.root).props.error).toBe(
+      i18n.t('agentChat.newSession.descriptionTooLong')
+    );
+    expect(h.onSave).not.toHaveBeenCalled();
+
+    changeText(renderer.root, 'Skill content', '');
+    expect(contentField(renderer.root).props.error).toBeUndefined();
+
+    unmount();
+  });
+
+  it('clears a content size error when the content is emptied', async () => {
+    const { renderer, unmount } = await mountSheet();
+    changeText(renderer.root, 'Skill name', 'my-skill');
+    changeText(renderer.root, 'Skill content', 'a'.repeat(MAX_SKILL_MARKDOWN_LENGTH + 1));
+
+    pressDone(renderer.root);
+    expect(contentField(renderer.root).props.error).toBe(
+      i18n.t('profiles.tooLong', { max: MAX_SKILL_MARKDOWN_LENGTH })
+    );
+
+    changeText(renderer.root, 'Skill content', '');
+    expect(contentField(renderer.root).props.error).toBeUndefined();
 
     unmount();
   });

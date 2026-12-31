@@ -222,7 +222,7 @@ export function SkillFormSheet({
           containerOnLayout={fieldLayout('content')}
           onChangeText={value => {
             contentRef.current = value;
-            if (contentErrorKey !== null && value.trim().length > 0) {
+            if (contentErrorKey !== null) {
               setError(null);
             }
             if (nameEditedRef.current) {

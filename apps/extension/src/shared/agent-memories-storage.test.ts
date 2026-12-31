@@ -6,6 +6,8 @@ import {
   MAX_MEMORY_NOTE_LENGTH,
   MAX_MEMORY_PAGE_TITLE_LENGTH,
   agentMemoryInputSchema,
+  extractMemorySearchTokens,
+  invalidateMemorySearchTokenCache,
   sanitizeMemoryPageTitle,
   storedAgentMemoriesSchema,
 } from './agent-memories';
@@ -496,6 +498,70 @@ describe('agent memories storage', () => {
       expect(storage.values.has('local:kiloAgentMemories')).toBe(false);
     } finally {
       setAccountScope(null);
+    }
+  });
+
+  it('only evicts search tokens for deleted or changed memories', async () => {
+    invalidateMemorySearchTokenCache();
+    const storage = createStorage();
+    const toLowerCase = vi.spyOn(String.prototype, 'toLowerCase');
+    try {
+      const first: AgentMemory = { ...baseInput, id: 'first', text: 'alpha body' };
+      const second: AgentMemory = { ...baseInput, id: 'second', text: 'beta body' };
+      await saveAgentMemories(storage, [first, second]);
+      extractMemorySearchTokens(first);
+      extractMemorySearchTokens(second);
+      toLowerCase.mockClear();
+
+      const added = await addAgentMemory(storage, { ...baseInput, text: 'gamma body' });
+      extractMemorySearchTokens(first);
+      extractMemorySearchTokens(second);
+      expect(toLowerCase).not.toHaveBeenCalled();
+
+      // A newly added memory was never cached, so it tokenizes once on first use.
+      extractMemorySearchTokens(added);
+      // eslint-disable-next-line vitest/prefer-called-once -- Only the new memory tokenizes.
+      expect(toLowerCase).toHaveBeenCalledTimes(1);
+
+      toLowerCase.mockClear();
+      await deleteAgentMemory(storage, first.id);
+      extractMemorySearchTokens(second);
+      expect(toLowerCase).not.toHaveBeenCalled();
+      extractMemorySearchTokens(first);
+      // eslint-disable-next-line vitest/prefer-called-once -- Only the deleted memory is evicted.
+      expect(toLowerCase).toHaveBeenCalledTimes(1);
+
+      toLowerCase.mockClear();
+      await saveAgentMemories(storage, [second, added]);
+      extractMemorySearchTokens(second);
+      extractMemorySearchTokens(added);
+      expect(toLowerCase).not.toHaveBeenCalled();
+
+      const changed: AgentMemory = { ...added, text: 'delta body' };
+      await saveAgentMemories(storage, [second, changed]);
+      extractMemorySearchTokens(second);
+      expect(toLowerCase).not.toHaveBeenCalled();
+      extractMemorySearchTokens(changed);
+      // eslint-disable-next-line vitest/prefer-called-once -- Only the changed memory tokenizes.
+      expect(toLowerCase).toHaveBeenCalledTimes(1);
+
+      toLowerCase.mockClear();
+      await saveAgentMemories(storage, [changed]);
+      extractMemorySearchTokens(changed);
+      expect(toLowerCase).not.toHaveBeenCalled();
+      extractMemorySearchTokens(second);
+      // eslint-disable-next-line vitest/prefer-called-once -- Only the removed memory tokenizes.
+      expect(toLowerCase).toHaveBeenCalledTimes(1);
+
+      toLowerCase.mockClear();
+      invalidateAgentMemoriesCache();
+      extractMemorySearchTokens(changed);
+      extractMemorySearchTokens(second);
+      // eslint-disable-next-line vitest/prefer-called-times -- The public full-clear still evicts everything.
+      expect(toLowerCase).toHaveBeenCalledTimes(2);
+    } finally {
+      toLowerCase.mockRestore();
+      invalidateMemorySearchTokenCache();
     }
   });
 });

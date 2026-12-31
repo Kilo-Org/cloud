@@ -222,13 +222,17 @@ const isEntryCurrent = (
   entry.generation === generation &&
   entry.accountGeneration === accountScopeGeneration();
 
+const invalidateMemoriesSnapshot = (storageArea: AgentMemoriesStorageArea): void => {
+  const entry = cacheEntries.get(storageArea);
+  if (entry !== undefined) {
+    invalidateEntry(entry);
+  }
+};
+
 export const invalidateAgentMemoriesCache = (storageArea?: AgentMemoriesStorageArea): void => {
   invalidateMemorySearchTokenCache();
   if (storageArea !== undefined) {
-    const entry = cacheEntries.get(storageArea);
-    if (entry !== undefined) {
-      invalidateEntry(entry);
-    }
+    invalidateMemoriesSnapshot(storageArea);
     return;
   }
 
@@ -283,6 +287,12 @@ export const loadAgentMemoryById = async (
   return snapshot.byId.get(id);
 };
 
+const memoryTokenFieldsChanged = (before: AgentMemory, after: AgentMemory): boolean =>
+  before.createdAt !== after.createdAt ||
+  before.note !== after.note ||
+  before.pageUrl !== after.pageUrl ||
+  before.text !== after.text;
+
 export const saveAgentMemories = async (
   storageArea: AgentMemoriesStorageArea,
   memories: readonly AgentMemory[],
@@ -292,9 +302,29 @@ export const saveAgentMemories = async (
   if (!isScopeCurrent(scope)) {
     return;
   }
-  invalidateAgentMemoriesCache(storageArea);
+  const previous = await loadMemoriesForScope(storageArea, scope);
+  if (!isScopeCurrent(scope)) {
+    return;
+  }
+
+  const nextById = new Map(normalized.map(memory => [memory.id, memory] as const));
+  const evictedIds = new Set<string>();
+  for (const memory of previous) {
+    const next = nextById.get(memory.id);
+    if (next === undefined || memoryTokenFieldsChanged(memory, next)) {
+      evictedIds.add(memory.id);
+    }
+  }
+
+  invalidateMemoriesSnapshot(storageArea);
+  for (const id of evictedIds) {
+    invalidateMemorySearchTokenCache(id);
+  }
   await storageArea.setItem(scope.memoriesKey, normalized);
-  invalidateAgentMemoriesCache(storageArea);
+  invalidateMemoriesSnapshot(storageArea);
+  for (const id of evictedIds) {
+    invalidateMemorySearchTokenCache(id);
+  }
 };
 
 const loadMemoriesForScope = async (
@@ -336,9 +366,9 @@ export const addAgentMemory = async (
 
   const memory = toAgentMemory(agentMemorySchema.parse(candidate));
   if (isScopeCurrent(scope)) {
-    invalidateAgentMemoriesCache(storageArea);
+    invalidateMemoriesSnapshot(storageArea);
     await storageArea.setItem(scope.memoriesKey, [...memories, memory]);
-    invalidateAgentMemoriesCache(storageArea);
+    invalidateMemoriesSnapshot(storageArea);
   }
   return memory;
 };
@@ -352,12 +382,14 @@ export const deleteAgentMemory = async (
   if (!isScopeCurrent(scope)) {
     return;
   }
-  invalidateAgentMemoriesCache(storageArea);
+  invalidateMemoriesSnapshot(storageArea);
+  invalidateMemorySearchTokenCache(id);
   await storageArea.setItem(
     scope.memoriesKey,
     memories.filter(memory => memory.id !== id)
   );
-  invalidateAgentMemoriesCache(storageArea);
+  invalidateMemoriesSnapshot(storageArea);
+  invalidateMemorySearchTokenCache(id);
 };
 
 export const savePendingAgentMemoryDraft = async (

@@ -339,10 +339,12 @@ describe('the arguments a view is handed', () => {
     vi.resetModules();
     vi.doMock('@kilocode/harness-sdk/core', () => ({ waitField: 'defer' }));
     const { viewArguments: freshViewArguments } = await import('./remote-mcp-app');
-    expect(freshViewArguments({ defer: true, wait: false, city: 'Oslo' })).toEqual({
+    const input = { defer: true, wait: false, city: 'Oslo' };
+    expect(freshViewArguments(input)).toEqual({
       wait: false,
       city: 'Oslo',
     });
+    expect(input).toEqual({ defer: true, wait: false, city: 'Oslo' });
     vi.doUnmock('@kilocode/harness-sdk/core');
   });
 });

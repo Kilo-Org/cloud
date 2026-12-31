@@ -22,6 +22,15 @@ describe('the app-action result contract', () => {
     expect(appActionOutcome({ ok: true, action: 'OpenNeedsInput', message: '' })).toBe('completed');
     expect(
       appActionOutcome({
+        ok: true,
+        action: 'OpenSession',
+        sessionId: 'ses_1',
+        href: '/agents/ses_1',
+        message: '',
+      })
+    ).toBe('completed');
+    expect(
+      appActionOutcome({
         ok: false,
         action: 'StartAgent',
         retryable: false,

@@ -102,7 +102,9 @@ export type NativeAppActionResult = AppActionResult & { outcome: AppActionOutcom
 /** Maps a result onto the single outcome the native bridge reports. */
 export function appActionOutcome(result: AppActionResult): AppActionOutcome {
   if (result.ok) {
-    return nonBlank(result.sessionId) === null ? 'completed' : 'started';
+    return result.action === 'StartAgent' && nonBlank(result.sessionId) !== null
+      ? 'started'
+      : 'completed';
   }
   return result.code === 'start-cancelled' ? 'cancelled' : 'refused';
 }

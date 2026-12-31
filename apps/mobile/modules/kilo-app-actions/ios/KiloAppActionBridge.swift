@@ -241,7 +241,11 @@ public final class KiloAppActionBridge: @unchecked Sendable {
         throw KiloAppActionError.malformedResult
       }
       return sessionId
-    case .completed, .cancelled:
+    case .completed:
+      // Successful open actions are completed with an intentionally blank
+      // message, so only a present string is required for this outcome.
+      return nonBlank(decoded.message) ?? ""
+    case .cancelled:
       guard let message = nonBlank(decoded.message) else {
         throw KiloAppActionError.malformedResult
       }

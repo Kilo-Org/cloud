@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 
+import { KILO_ARTIFACT_STORAGE_ORIGIN } from '@kilocode/app-shared/utils';
 import { cli_sessions_v2, kilocode_users } from '@kilocode/db/schema';
 import { and, eq, or } from 'drizzle-orm';
 
@@ -74,10 +75,7 @@ export function tailPath(index: number): string {
 }
 
 /** The storage endpoint the crawl accepts: Kilo's pinned R2 S3 origin. */
-const STORAGE_ACCOUNT_ID = ['e115', 'e769', 'bcdd', '4c3d', '66af', '59d3', '332c', 'b394'].join(
-  ''
-);
-export const STORAGE_ORIGIN = `https://${STORAGE_ACCOUNT_ID}.r2.cloudflarestorage.com`;
+export const STORAGE_ORIGIN = KILO_ARTIFACT_STORAGE_ORIGIN;
 
 const TOKEN_EXPIRES_SECONDS = 3600;
 const POLL_TIMEOUT_MS = 30_000;

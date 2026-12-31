@@ -1164,6 +1164,7 @@ describe('screenshot geometry', () => {
   it('derives the device scale from the layout metrics', async () => {
     const session = createFakeSession({
       'Page.getLayoutMetrics': () => ({
+        cssContentSize: { height: 900, width: 800 },
         cssLayoutViewport: { clientHeight: 400, clientWidth: 800 },
         cssVisualViewport: { pageX: 12, pageY: 34 },
         layoutViewport: { clientHeight: 800, clientWidth: 1600 },
@@ -1171,6 +1172,7 @@ describe('screenshot geometry', () => {
     });
 
     await expect(readAgentScreenshotGeometry(session)).resolves.toStrictEqual({
+      contentSize: { height: 900, width: 800 },
       scale: 2,
       scroll: offsetOf(12, 34),
       viewport: { height: 400, width: 800 },
@@ -1191,6 +1193,23 @@ describe('screenshot geometry', () => {
       scale: 2,
       scroll: offsetOf(12, 34),
       viewport: undefined,
+    });
+  });
+
+  it('omits contentSize when the metrics carry an invalid content size', async () => {
+    const session = createFakeSession({
+      'Page.getLayoutMetrics': () => ({
+        cssContentSize: { height: 0, width: 800 },
+        cssLayoutViewport: { clientHeight: 400, clientWidth: 800 },
+        cssVisualViewport: { pageX: 12, pageY: 34 },
+        layoutViewport: { clientHeight: 800, clientWidth: 1600 },
+      }),
+    });
+
+    await expect(readAgentScreenshotGeometry(session)).resolves.toStrictEqual({
+      scale: 2,
+      scroll: offsetOf(12, 34),
+      viewport: { height: 400, width: 800 },
     });
   });
 });

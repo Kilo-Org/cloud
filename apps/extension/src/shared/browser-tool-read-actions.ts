@@ -1101,23 +1101,40 @@ const contentSizeSchema = z.object({
  */
 const fullPageClip = async (
   { agentScope, session }: BrowserReadActionDeps,
-  scale: number
+  scale: number,
+  geometry?: AgentScreenshotGeometry
 ): Promise<z.infer<typeof elementClipSchema> | undefined> => {
-  const measured = contentSizeSchema.safeParse(
-    await session.send('Page.getLayoutMetrics').catch(() => ({}))
-  );
+  let cssContentSize = geometry?.contentSize;
+  if (cssContentSize === undefined) {
+    // Agent geometry already read the layout metrics, so do not query them again.
+    if (geometry !== undefined) {
+      if (agentScope !== undefined) {
+        throw new Error(
+          'The size of the page could not be read, so no full-page screenshot was returned. Capture the viewport or one element instead.'
+        );
+      }
 
-  if (!measured.success) {
-    if (agentScope !== undefined) {
-      throw new Error(
-        'The size of the page could not be read, so no full-page screenshot was returned. Capture the viewport or one element instead.'
-      );
+      return undefined;
     }
 
-    return undefined;
+    const measured = contentSizeSchema.safeParse(
+      await session.send('Page.getLayoutMetrics').catch(() => ({}))
+    );
+
+    if (!measured.success) {
+      if (agentScope !== undefined) {
+        throw new Error(
+          'The size of the page could not be read, so no full-page screenshot was returned. Capture the viewport or one element instead.'
+        );
+      }
+
+      return undefined;
+    }
+
+    ({ cssContentSize } = measured.data);
   }
 
-  const { height: pageHeight, width: pageWidth } = measured.data.cssContentSize;
+  const { height: pageHeight, width: pageWidth } = cssContentSize;
   const maxSide = Math.floor(MAX_SCREENSHOT_SIDE / scale);
   const width = Math.min(pageWidth, maxSide);
   const height = Math.min(
@@ -1285,7 +1302,8 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
     // The contract's default is a CSS-pixel image: `css` renders the viewport at 1 pixel per CSS pixel even on a 2x
     // Tab, and only `device` returns the tab's own pixels.
     const requestedScale = scale ?? 'css';
-    const pageClip = fullPage === true ? await fullPageClip(deps, geometry?.scale ?? 1) : undefined;
+    const pageClip =
+      fullPage === true ? await fullPageClip(deps, geometry?.scale ?? 1, geometry) : undefined;
     const data = await readScreenshotData(deps, {
       clip,
       clipScale,

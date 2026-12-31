@@ -740,6 +740,7 @@ describe('hostile and sensitive input to the read tools', () => {
     const result = await runReadBrowserTool('browser_take_screenshot', { fullPage: true }, session);
     const capture = commands.find(command => command.method === 'Page.captureScreenshot');
 
+    expect(commands.filter(command => command.method === 'Page.getLayoutMetrics')).toHaveLength(1);
     expect(capture?.params?.['clip']).toStrictEqual({
       height: 16_384,
       scale: 1,
@@ -750,6 +751,14 @@ describe('hostile and sensitive input to the read tools', () => {
       y: 0,
     });
     expect(result.ok ? JSON.stringify(result.value) : '').toContain('1000x16384 CSS pixels');
+  });
+
+  it('keeps a panel full-page capture fail-open when layout metrics fail', async () => {
+    const { commands, session } = createSession({ layoutMetricsError: true });
+    const result = await runReadBrowserTool('browser_take_screenshot', { fullPage: true }, session);
+
+    expect(result.ok).toBe(true);
+    expect(commands.filter(command => command.method === 'Page.getLayoutMetrics')).toHaveLength(1);
   });
 });
 
@@ -1897,7 +1906,39 @@ describe('browser_take_screenshot', () => {
     );
 
     expect(result.ok).toBe(false);
+    expect(commands.filter(command => command.method === 'Page.getLayoutMetrics')).toHaveLength(1);
     expect(commands.map(command => command.method)).not.toContain('Page.captureScreenshot');
+  });
+
+  it('reads layout metrics once for an agent full-page capture', async () => {
+    const { commands, session } = createSession({
+      frameTree: frameTreeWithMain('https://app.example.com', 'https://app.example.com/dashboard'),
+      layoutMetrics: {
+        cssContentSize: { height: 5_000_000, width: 1000 },
+        cssLayoutViewport: { clientHeight: 600, clientWidth: 1000 },
+        cssVisualViewport: { pageX: 0, pageY: 0 },
+        layoutViewport: { clientHeight: 600, clientWidth: 1000 },
+      },
+    });
+    const result = await runReadBrowserTool(
+      'browser_take_screenshot',
+      { fullPage: true },
+      session,
+      { agentScope: { readableOrigins: ['https://app.example.com'] } }
+    );
+    const capture = commands.find(command => command.method === 'Page.captureScreenshot');
+
+    expect(commands.filter(command => command.method === 'Page.getLayoutMetrics')).toHaveLength(1);
+    expect(capture?.params?.['clip']).toStrictEqual({
+      height: 16_384,
+      scale: 1,
+      width: 1000,
+      // eslint-disable-next-line id-length -- CDP `clip` fields are named x and y
+      x: 0,
+      // eslint-disable-next-line id-length -- see above
+      y: 0,
+    });
+    expect(result.ok ? JSON.stringify(result.value) : '').toContain('1000x16384 CSS pixels');
   });
 
   it('rejects fullPage combined with a target', async () => {

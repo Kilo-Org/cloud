@@ -1342,7 +1342,13 @@ const boxModelSchema = z.object({
     .optional(),
 });
 
+const contentSizeSchema = z.object({
+  height: z.number().positive(),
+  width: z.number().positive(),
+});
+
 const layoutMetricsSchema = z.object({
+  cssContentSize: z.unknown().optional(),
   cssLayoutViewport: z
     .object({ clientHeight: z.number().optional(), clientWidth: z.number().optional() })
     .optional(),
@@ -2027,6 +2033,8 @@ export interface AgentScreenshotGeometry {
   readonly scroll: { readonly x: number; readonly y: number };
   /** The viewport in CSS pixels: the clip a CSS-pixel capture cuts, and never a device-pixel one. */
   readonly viewport: { readonly height: number; readonly width: number } | undefined;
+  /** The page's full CSS size when the metrics carried one, reused for full-page clipping. */
+  readonly contentSize?: { readonly height: number; readonly width: number } | undefined;
 }
 
 /**
@@ -2042,12 +2050,17 @@ export const readAgentScreenshotGeometry = async (
   const cssWidth = parsed.success ? parsed.data.cssLayoutViewport?.clientWidth : undefined;
   const cssHeight = parsed.success ? parsed.data.cssLayoutViewport?.clientHeight : undefined;
   const visual = parsed.success ? parsed.data.cssVisualViewport : undefined;
+  const contentSizeResult = parsed.success
+    ? contentSizeSchema.safeParse(parsed.data.cssContentSize)
+    : undefined;
+  const contentSize = contentSizeResult?.success === true ? contentSizeResult.data : undefined;
   const scale =
     layoutWidth !== undefined && cssWidth !== undefined && cssWidth > 0 && layoutWidth > 0
       ? layoutWidth / cssWidth
       : 1;
 
   return {
+    ...(contentSize === undefined ? {} : { contentSize }),
     scale,
     scroll: { x: visual?.pageX ?? 0, y: visual?.pageY ?? 0 },
     viewport:

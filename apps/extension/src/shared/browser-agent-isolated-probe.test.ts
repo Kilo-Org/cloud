@@ -225,26 +225,25 @@ describe('what a page can hide from the isolated probe', () => {
   });
 
   it('bounds an element-heavy walk at the total visited-node cap', () => {
-    let attributeReads = 0;
+    let attributeReads = (): number => 0;
     const rect = { height: 20, left: 10, top: 10, width: 100 };
     const filler = '<i></i>'.repeat(MAX_HIDDEN_TEXT_VISITED_NODES + 100);
     const answer = runInPage(`${filler}<p style="display: none">Late hidden</p>`, 'hidden-text', {
       selector: JSON.stringify(['Late hidden', 'Absent name']),
       setup: window => {
-        const original = window.Element.prototype.getAttribute;
+        const getAttribute = vi.spyOn(window.Element.prototype, 'getAttribute');
+        onTestFinished(() => {
+          getAttribute.mockRestore();
+        });
 
-        window.Element.prototype.getAttribute = function getAttribute(this: Element, name: string) {
-          attributeReads += 1;
-
-          return original.call(this, name);
-        };
+        attributeReads = () => getAttribute.mock.calls.length;
         window.Element.prototype.getClientRects = () =>
           [rect] as unknown as ReturnType<Element['getClientRects']>;
       },
     });
 
     expect(answer).toStrictEqual({ hidden: ['Late hidden', 'Absent name'] });
-    expect(attributeReads).toBeLessThanOrEqual(MAX_HIDDEN_TEXT_VISITED_NODES * 4 + 8);
+    expect(attributeReads()).toBeLessThanOrEqual(MAX_HIDDEN_TEXT_VISITED_NODES * 4 + 8);
   });
 
   it('counts short and whitespace-only text nodes toward the total visited-node cap', () => {

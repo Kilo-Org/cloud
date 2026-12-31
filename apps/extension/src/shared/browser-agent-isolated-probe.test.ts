@@ -219,6 +219,39 @@ describe('what a page can hide from the isolated probe', () => {
 
     expect(answer).toStrictEqual({ hidden: ['Slotted text', 'Slotted child'] });
   });
+
+  it('does not read closed shadow roots for text that matches no candidate', () => {
+    let reads = 0;
+    const answer = runInPage(
+      '<div id="host"></div><p style="opacity: 0">Secret</p>',
+      'hidden-text',
+      {
+        chrome: {
+          dom: {
+            openOrClosedShadowRoot: () => {
+              reads += 1;
+              return null;
+            },
+          },
+        },
+        selector: JSON.stringify(['Secret']),
+        setup: window => {
+          const host = window.document.querySelector<HTMLElement>('#host')!;
+          const rect = { height: 20, left: 10, top: 10, width: 100 };
+
+          window.Element.prototype.getClientRects = () =>
+            [rect] as unknown as ReturnType<Element['getClientRects']>;
+
+          for (let index = 0; index < 200; index += 1) {
+            host.appendChild(window.document.createTextNode(`unmatched text ${index}`));
+          }
+        },
+      }
+    );
+
+    expect(answer).toStrictEqual({ hidden: ['Secret'] });
+    expect(reads).toBeLessThan(20);
+  });
 });
 
 describe('isolated agent probe in the page', () => {

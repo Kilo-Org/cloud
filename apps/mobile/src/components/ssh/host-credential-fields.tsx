@@ -13,7 +13,7 @@ import { SSH_KEY_IMPORT_ROUTE, SSH_KEY_NEW_ROUTE } from '@/lib/ssh/routes';
 import { cn } from '@/lib/utils';
 
 type HostPasswordFieldsProps = Readonly<{
-  /** What the host holds today; the field keeps later edits in its own ref. */
+  /** The host's current draft; the field keeps later edits in its own ref. */
   password: string;
   savePassword: boolean;
   disabled: boolean;

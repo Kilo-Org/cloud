@@ -1,10 +1,8 @@
-import { useCallback, useRef } from 'react';
+import { useCallback } from 'react';
 import { type Href, useFocusEffect, useRouter } from 'expo-router';
 
-import {
-  type AgentSessionNavGuardState,
-  claimAgentPush,
-} from '@/components/agents/agent-session-nav-guard';
+import { claimAgentPush } from '@/components/agents/agent-session-nav-guard';
+import { useAgentSessionNavGuardState } from '@/components/agents/agent-session-nav-guard-context';
 import { getNewAgentSessionPath } from '@/components/agents/session-list-routes';
 
 /**
@@ -14,23 +12,28 @@ import { getNewAgentSessionPath } from '@/components/agents/session-list-routes'
  * `agent-chat/new` screen on the native stack.
  *
  * The guard state clears when the calling screen regains focus, so a tap right
- * after the user returns from the composer always navigates. `useFocusEffect`
- * works in a non-screen component too (the Agents list body already relies on
- * that for session rows).
+ * after the user returns from the composer always navigates. When a provider
+ * owns the shared state it owns that focus reset too, so a consumer mounting
+ * while the screen is focused cannot re-arm the guard for everyone. Without a
+ * provider the hook resets its local fallback itself; the `useFocusEffect`
+ * call works in a non-screen component too (the Agents list body already
+ * relies on that for session rows).
  */
 export function useNewSessionNavigator() {
   const router = useRouter();
-  const guardRef = useRef<AgentSessionNavGuardState>({ lastPushAt: 0 });
+  const { state: guardState, hasProvider } = useAgentSessionNavGuardState();
 
   useFocusEffect(
     useCallback(() => {
-      guardRef.current.lastPushAt = 0;
-    }, [])
+      if (!hasProvider) {
+        guardState.lastPushAt = 0;
+      }
+    }, [guardState, hasProvider])
   );
 
   const beginNewSessionNavigation = useCallback(
-    () => claimAgentPush(guardRef.current, Date.now()),
-    []
+    () => claimAgentPush(guardState, Date.now()),
+    [guardState]
   );
 
   // A push the navigator dropped leaves nothing for the window to protect, so
@@ -38,8 +41,8 @@ export function useNewSessionNavigator() {
   // a dropped push from an accepted one releases the window early; every other
   // entry point keeps the plain guard, which clears on the caller's next focus.
   const resetNewSessionGuard = useCallback(() => {
-    guardRef.current.lastPushAt = 0;
-  }, []);
+    guardState.lastPushAt = 0;
+  }, [guardState]);
 
   const openNewSessionHref = useCallback(
     (href: Href) => {

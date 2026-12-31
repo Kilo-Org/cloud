@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AGENT_SESSION_NAV_GUARD_MS } from '@/components/agents/agent-session-nav-guard';
 import { AgentSessionNavGuardProvider } from '@/components/agents/agent-session-nav-guard-context';
 import { getAgentSessionPath } from '@/components/agents/session-detail-routes';
+import { getNewAgentSessionPath } from '@/components/agents/session-list-routes';
 import { useAgentSessionNavigator } from '@/components/agents/use-agent-session-navigator';
+import { useNewSessionNavigator } from '@/components/agents/use-new-session-navigator';
 
 const router = vi.hoisted(() => ({ push: vi.fn() }));
 const focusEffects = vi.hoisted(() => [] as (() => void)[]);
@@ -31,6 +33,16 @@ function Consumer({ slot }: Readonly<{ slot: { navigate?: Navigate } }>) {
   return null;
 }
 
+type OpenNewSession = ReturnType<typeof useNewSessionNavigator>['openNewSession'];
+
+function NewSessionConsumer({ slot }: Readonly<{ slot: { openNewSession?: OpenNewSession } }>) {
+  const { openNewSession } = useNewSessionNavigator();
+  useEffect(() => {
+    slot.openNewSession = openNewSession;
+  }, [openNewSession, slot]);
+  return null;
+}
+
 function mount(children: ReactElement) {
   const mounted: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   act(() => {
@@ -50,6 +62,19 @@ function navigateWith(slot: { navigate?: Navigate }, ...args: Parameters<Navigat
   }
   act(() => {
     navigate(...args);
+  });
+}
+
+function openNewSessionWith(
+  slot: { openNewSession?: OpenNewSession },
+  organizationId: string | null
+) {
+  const openNewSession = slot.openNewSession;
+  if (!openNewSession) {
+    throw new Error('new-session navigator was not captured');
+  }
+  act(() => {
+    openNewSession(organizationId);
   });
 }
 
@@ -207,6 +232,48 @@ describe('useAgentSessionNavigator', () => {
     navigateWith(slot, 'ses_bare');
 
     expect(router.push).toHaveBeenCalledTimes(1);
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('shares one push window across new-session composer entry points under a provider', () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    const first: { openNewSession?: OpenNewSession } = {};
+    const second: { openNewSession?: OpenNewSession } = {};
+    const renderer = mount(
+      <AgentSessionNavGuardProvider>
+        <NewSessionConsumer slot={first} />
+        <NewSessionConsumer slot={second} />
+      </AgentSessionNavGuardProvider>
+    );
+
+    openNewSessionWith(first, null);
+    openNewSessionWith(second, 'org_abc');
+
+    expect(router.push).toHaveBeenCalledTimes(1);
+    expect(router.push).toHaveBeenCalledWith(getNewAgentSessionPath(null));
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('keeps a local new-session guard and focus reset outside a provider', () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    const slot: { openNewSession?: OpenNewSession } = {};
+    const renderer = mount(<NewSessionConsumer slot={slot} />);
+
+    openNewSessionWith(slot, 'org_abc');
+    openNewSessionWith(slot, 'org_abc');
+    expect(router.push).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      for (const effect of focusEffects) {
+        effect();
+      }
+    });
+    openNewSessionWith(slot, 'org_abc');
+    expect(router.push).toHaveBeenCalledTimes(2);
     act(() => {
       renderer.unmount();
     });

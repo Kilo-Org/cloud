@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { deflateRawSync } from 'node:zlib';
 import { existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,7 +17,9 @@ import {
   inspectJsBundles,
 } from './inspect-mobile-artifacts.mjs';
 
-const SENTINEL_ENTRY = 'base/res/raw/zz_unused_shrink_sentinel';
+const require = createRequire(import.meta.url);
+const { SHRINK_SENTINEL_NAME } = require('../apps/mobile/plugins/android-shrink-sentinel.js');
+const SENTINEL_ENTRY = `base/res/raw/${SHRINK_SENTINEL_NAME}`;
 // Every needle plus the debug-id marker, joined into one ASCII fixture.
 const BUNDLE_CONTENT = [...INSPECT_JS_NEEDLES, 'debugId'].join(' ');
 

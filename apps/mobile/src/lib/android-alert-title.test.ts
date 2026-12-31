@@ -11,6 +11,7 @@ const require = createRequire(import.meta.url);
 const withAndroidManifestFix: (
   config: ExportedConfig
 ) => ExportedConfig = require('../../plugins/withAndroidManifestFix.js');
+const { SHRINK_SENTINEL_NAME } = require('../../plugins/android-shrink-sentinel.js');
 const projectRoot = fileURLToPath(new URL('../..', import.meta.url));
 
 describe('Android native alert title', () => {
@@ -85,7 +86,7 @@ describe('Android native alert title', () => {
     expect(readFileSync(join(resDir, 'xml/kilo_data_extraction_rules.xml'), 'utf8')).toBe(
       firstExtraction
     );
-    expect(readFileSync(join(resDir, 'raw/zz_unused_shrink_sentinel'), 'utf8')).toBe(
+    expect(readFileSync(join(resDir, `raw/${SHRINK_SENTINEL_NAME}`), 'utf8')).toBe(
       'resource shrink sentinel'
     );
   });

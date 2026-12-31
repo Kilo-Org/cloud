@@ -28,9 +28,13 @@ import {
   rmSync,
   statSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const { SHRINK_SENTINEL_NAME } = require('../apps/mobile/plugins/android-shrink-sentinel.js');
 
 const BUNDLE_IDENTIFIER = 'com.kilocode.kiloapp';
 const ANDROID_PACKAGE = 'com.kilocode.kiloapp';
@@ -40,7 +44,6 @@ const BUNDLETOOL_URL =
   'https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar';
 const BUNDLETOOL_SHA256 = 'a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29';
 const DEBUGSYMBOLS_PREFIX = 'BUNDLE-METADATA/com.android.tools.build.debugsymbols/';
-const SHRINK_SENTINEL = 'zz_unused_shrink_sentinel';
 const REQUIRED_USAGE_DESCRIPTIONS = [
   'NSMicrophoneUsageDescription',
   'NSSpeechRecognitionUsageDescription',
@@ -328,13 +331,13 @@ function checkSymbols(aabPath) {
 }
 
 /**
- * Returns true when the AAB zip has no zz_unused_shrink_sentinel entry
- * (resource shrinking stripped the unused raw resource) and false when it does.
- * Kept side-effect free so tests can import it without touching `failures`.
+ * Returns true when the AAB zip has no shrink sentinel entry (resource shrinking
+ * stripped the unused raw resource) and false when it does. Kept side-effect
+ * free so tests can import it without touching `failures`.
  */
 export function checkResourceShrinking(aabPath) {
   const entries = listZipEntries(aabPath);
-  const sentinelPresent = entries.some(entry => entry.includes(SHRINK_SENTINEL));
+  const sentinelPresent = entries.some(entry => entry.includes(SHRINK_SENTINEL_NAME));
   return !sentinelPresent;
 }
 

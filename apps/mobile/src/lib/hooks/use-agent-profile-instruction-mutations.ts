@@ -1,6 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { toast } from 'sonner-native';
-
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { agentProfileMutationErrorMessage } from '@/lib/agent-profile-error-copy';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
@@ -85,7 +84,7 @@ export function useAgentProfileInstructionMutations(organizationId?: string) {
     });
   };
   const toastError = (error: { message: string }) => {
-    toast.error(agentProfileMutationErrorMessage(error.message));
+    announcingToast.error(agentProfileMutationErrorMessage(error.message));
   };
   /** Settles one toggle of a burst and reconciles the row once it drains dirty. */
   const settleToggle = (

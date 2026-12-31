@@ -85,6 +85,7 @@ const mocks = vi.hoisted(() => ({
     setInstructionEnabled: vi.fn(),
   },
   toastError: vi.fn(),
+  announceForAccessibility: vi.fn(),
 }));
 
 vi.mock('@/lib/trpc', () => {
@@ -164,6 +165,10 @@ vi.mock('@/lib/trpc', () => {
 });
 
 vi.mock('sonner-native', () => ({ toast: { error: mocks.toastError } }));
+
+vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: mocks.announceForAccessibility },
+}));
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -1787,6 +1792,7 @@ describe('useAgentProfileInstructionMutations', () => {
       mutation.mockReset().mockResolvedValue({ success: true });
     }
     mocks.toastError.mockReset();
+    mocks.announceForAccessibility.mockReset();
   });
 
   it('setInstructionEnabled updates metadata, full rows, and the single-instruction cache without invalidating', async () => {
@@ -1932,7 +1938,8 @@ describe('useAgentProfileInstructionMutations', () => {
     expect(queryClient.getQueryData(metadataKey)).toEqual(metadataRows);
     expect(queryClient.getQueryData(instructionsKey)).toEqual(fullRows);
     expect(queryClient.getQueryData(detailKey)).toEqual(detailRow);
-    expect(mocks.toastError).toHaveBeenCalledWith('Could not update instruction');
+    expect(mocks.toastError).toHaveBeenCalledWith('Could not update instruction', undefined);
+    expect(mocks.announceForAccessibility).toHaveBeenCalledWith('Could not update instruction');
     unmount();
   });
 
@@ -2002,7 +2009,8 @@ describe('useAgentProfileInstructionMutations', () => {
       ['inst-2', false],
     ]);
     expect(invalidateSpy).not.toHaveBeenCalled();
-    expect(mocks.toastError).toHaveBeenCalledWith('Could not update instruction');
+    expect(mocks.toastError).toHaveBeenCalledWith('Could not update instruction', undefined);
+    expect(mocks.announceForAccessibility).toHaveBeenCalledWith('Could not update instruction');
     unmount();
   });
 
@@ -2091,7 +2099,8 @@ describe('useAgentProfileInstructionMutations', () => {
         { profileId: 'profile-1', instructionId: 'inst-1', organizationId: 'org-1' },
       ],
     ]);
-    expect(mocks.toastError).toHaveBeenCalledWith('Could not update instruction');
+    expect(mocks.toastError).toHaveBeenCalledWith('Could not update instruction', undefined);
+    expect(mocks.announceForAccessibility).toHaveBeenCalledWith('Could not update instruction');
     unmount();
   });
 

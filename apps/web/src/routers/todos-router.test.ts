@@ -787,6 +787,49 @@ describe('todos session links', () => {
     expect(Object.keys(candidates[0]!).sort()).toEqual(['gitUrl', 'sessionId', 'title']);
   });
 
+  it('matches percent-encoded session repository paths to a decoded list repository', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ name: 'Encoded', gitUrl: 'org/山田-API' });
+    const item = await caller.items.create({ listId: list.id, title: 'Encoded task' });
+    const session = await insertSession({
+      session_id: 'ses_candidate_percent_encoded',
+      git_url: 'https://github.com/org/%E5%B1%B1%E7%94%B0-API.git',
+    });
+
+    expect(await caller.items.sessionCandidates({ id: item.id })).toEqual([
+      {
+        sessionId: session.session_id,
+        title: 'Linked session',
+        gitUrl: 'https://github.com/org/%E5%B1%B1%E7%94%B0-API.git',
+      },
+    ]);
+  });
+
+  it('filters repository matches before applying the candidate limit', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ name: 'Cloud', gitUrl: 'kilo-org/cloud' });
+    const item = await caller.items.create({ listId: list.id, title: 'Cloud task' });
+    await insertSession({
+      session_id: 'ses_candidate_older_match',
+      git_url: 'https://github.com/kilo-org/cloud.git',
+      updated_at: '2026-01-01T00:00:00.000Z',
+    });
+    await db.insert(cli_sessions_v2).values(
+      Array.from({ length: 101 }, (_, index) => ({
+        session_id: `ses_candidate_overmatch_${index}`,
+        kilo_user_id: USER_ID,
+        title: 'Nested repository',
+        created_on_platform: 'cloud-agent-web',
+        git_url: 'https://gitlab.com/group/kilo-org/cloud',
+        updated_at: '2026-10-01T00:00:00.000Z',
+      }))
+    );
+
+    const candidates = await caller.items.sessionCandidates({ id: item.id });
+
+    expect(candidates.map(candidate => candidate.sessionId)).toEqual(['ses_candidate_older_match']);
+  });
+
   it('lists unlinked sessions when the list names no repository, scoped to its tenant', async () => {
     const caller = callerFor();
     const personalList = await caller.lists.create({ name: 'Personal' });

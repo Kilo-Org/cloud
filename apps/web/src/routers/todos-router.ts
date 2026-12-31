@@ -26,6 +26,7 @@ import {
   min,
   ne,
   notExists,
+  or,
   sql,
   type SQL,
 } from 'drizzle-orm';
@@ -528,12 +529,15 @@ const CANDIDATES_LIMIT = 100;
  * list's repository. Trailing slashes and a trailing `.git` are stripped and
  * the value is case-folded before checking the project path at a path or colon
  * boundary, so clone URLs, ssh remotes, and bare `owner/repo` values all match
- * while unrelated repositories stay out of the sort. `sameGitProject` still
- * verifies exact equality after the query.
+ * while unrelated repositories stay out of the sort. Values needing the full
+ * `formatGitUrlProject` treatment (percent escapes, query/fragment suffixes,
+ * or a GitLab `/-/` suffix) also pass so the prefilter never drops a match;
+ * `sameGitProject` verifies exact equality before candidates are counted.
  */
 function sessionCandidateRepositoryCondition(repository: string): SQL {
   const project = formatGitUrlProject(repository).trim().toLowerCase();
   const escaped = escapeLikePattern(project);
+  const rawSessionUrl = sql`lower(btrim(${cli_sessions_v2.git_url}))`;
   const normalizedSessionUrl = sql`lower(
     regexp_replace(
       regexp_replace(btrim(${cli_sessions_v2.git_url}), '/+$', ''),
@@ -544,8 +548,13 @@ function sessionCandidateRepositoryCondition(repository: string): SQL {
   )`;
   return sql`(
     ${normalizedSessionUrl} = ${project}
+    OR ${rawSessionUrl} = ${project}
     OR ${normalizedSessionUrl} LIKE ${`%/${escaped}`} ESCAPE '\\'
     OR ${normalizedSessionUrl} LIKE ${`%:${escaped}`} ESCAPE '\\'
+    OR strpos(${cli_sessions_v2.git_url}, '%') > 0
+    OR strpos(${cli_sessions_v2.git_url}, '?') > 0
+    OR strpos(${cli_sessions_v2.git_url}, '#') > 0
+    OR strpos(${cli_sessions_v2.git_url}, '/-/') > 0
   )`;
 }
 
@@ -1078,18 +1087,55 @@ const itemsRouter = createTRPCRouter({
         ),
       ];
       if (listGitUrl !== null) conditions.push(sessionCandidateRepositoryCondition(listGitUrl));
-      const rows = await db
-        .select({
-          sessionId: cli_sessions_v2.session_id,
-          title: cli_sessions_v2.title,
-          gitUrl: cli_sessions_v2.git_url,
-        })
-        .from(cli_sessions_v2)
-        .where(and(...conditions))
-        .orderBy(desc(cli_sessions_v2.updated_at), asc(cli_sessions_v2.session_id))
-        .limit(CANDIDATES_LIMIT);
-      if (listGitUrl === null) return rows;
-      return rows.filter(row => row.gitUrl !== null && sameGitProject(row.gitUrl, listGitUrl));
+      const candidates: Array<{
+        sessionId: string;
+        title: string | null;
+        gitUrl: string | null;
+      }> = [];
+      let cursor: { updatedAt: string; sessionId: string } | null = null;
+      while (candidates.length < CANDIDATES_LIMIT) {
+        const pageConditions: SQL | undefined = cursor
+          ? and(
+              ...conditions,
+              or(
+                lt(cli_sessions_v2.updated_at, cursor.updatedAt),
+                and(
+                  eq(cli_sessions_v2.updated_at, cursor.updatedAt),
+                  gt(cli_sessions_v2.session_id, cursor.sessionId)
+                )
+              )
+            )
+          : and(...conditions);
+        const page = await db
+          .select({
+            sessionId: cli_sessions_v2.session_id,
+            title: cli_sessions_v2.title,
+            gitUrl: cli_sessions_v2.git_url,
+            updatedAt: cli_sessions_v2.updated_at,
+          })
+          .from(cli_sessions_v2)
+          .where(pageConditions)
+          .orderBy(desc(cli_sessions_v2.updated_at), asc(cli_sessions_v2.session_id))
+          .limit(CANDIDATES_LIMIT);
+        for (const row of page) {
+          if (
+            listGitUrl === null ||
+            (row.gitUrl !== null && sameGitProject(row.gitUrl, listGitUrl))
+          ) {
+            candidates.push({
+              sessionId: row.sessionId,
+              title: row.title,
+              gitUrl: row.gitUrl,
+            });
+            if (candidates.length === CANDIDATES_LIMIT) break;
+          }
+        }
+        if (page.length < CANDIDATES_LIMIT) break;
+        const last = page.at(-1);
+        if (!last) break;
+        cursor = { updatedAt: last.updatedAt, sessionId: last.sessionId };
+      }
+      return candidates;
     }),
 
   candidatesForSession: baseProcedure

@@ -84,6 +84,9 @@ vi.mock('@/lib/trpc', () => {
           candidatesForSession: {
             pathFilter: () => ({ queryKey: [['todos', 'items', 'candidatesForSession']] }),
           },
+          sessionCandidates: {
+            pathFilter: () => ({ queryKey: [['todos', 'items', 'sessionCandidates']] }),
+          },
           move: { mutationOptions },
           linkSession: { mutationOptions },
           unlinkSession: { mutationOptions },

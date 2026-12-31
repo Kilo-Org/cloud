@@ -38,6 +38,7 @@ export type TodoTrpcQueries = {
       upNext: TodoPathFilter;
       forSession: TodoPathFilter & TodoQueryKey<{ sessionId: string }>;
       candidatesForSession: TodoPathFilter;
+      sessionCandidates: TodoPathFilter;
     };
   };
 };
@@ -119,6 +120,7 @@ export async function invalidateTodoQueries(
   const addAllLists = () => add(lists.pathFilter());
   const addUpNext = () => add(trpc.todos.items.upNext.pathFilter());
   const addCandidates = () => add(trpc.todos.items.candidatesForSession.pathFilter());
+  const addSessionCandidates = () => add(trpc.todos.items.sessionCandidates.pathFilter());
 
   switch (target.kind) {
     case 'lists.create': {
@@ -212,6 +214,7 @@ export async function invalidateTodoQueries(
       addItem(target.itemId);
       addSession(target.sessionId);
       addUpNext();
+      addSessionCandidates();
       if (previous === undefined) {
         // The session's previous link was never cached (linking from the
         // to-do detail reads sessions from the stored session list), so the
@@ -231,6 +234,7 @@ export async function invalidateTodoQueries(
       addItem(target.itemId);
       addSession(target.sessionId);
       addUpNext();
+      addSessionCandidates();
       break;
     }
     default: {

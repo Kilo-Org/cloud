@@ -76,6 +76,10 @@ vi.mock('@/lib/trpc', () => {
             queryKey: queryKey('todos', 'items', 'candidatesForSession'),
             pathFilter: pathFilter('todos', 'items', 'candidatesForSession'),
           },
+          sessionCandidates: {
+            queryKey: queryKey('todos', 'items', 'sessionCandidates'),
+            pathFilter: pathFilter('todos', 'items', 'sessionCandidates'),
+          },
           create: { mutationOptions },
           update: { mutationOptions },
           move: { mutationOptions },
@@ -136,6 +140,7 @@ const candidatesKey = (sessionId: string) => [
   ['todos', 'items', 'candidatesForSession'],
   { sessionId },
 ];
+const sessionCandidatesKey = (id: string) => [['todos', 'items', 'sessionCandidates'], { id }];
 
 function list(id: string, overrides: Partial<TodoList> = {}): TodoList {
   return {
@@ -197,6 +202,8 @@ function seedQueries() {
   client.setQueryData(sessionKey('session-1'), null);
   client.setQueryData(sessionKey('session-2'), null);
   client.setQueryData(candidatesKey('session-1'), []);
+  client.setQueryData(sessionCandidatesKey('item-1'), []);
+  client.setQueryData(sessionCandidatesKey('item-2'), []);
 }
 
 beforeEach(() => {
@@ -508,6 +515,7 @@ describe('todo item mutation invalidation scopes', () => {
     expect(isInvalidated(sessionKey('session-2'))).toBe(false);
     expect(isInvalidated(upNextKey('org-1'))).toBe(true);
     expect(isInvalidated(listsKey('org-1'))).toBe(false);
+    expect(isInvalidated(sessionCandidatesKey('item-1'))).toBe(true);
   });
 
   it('refreshes cached item views when the previous link was never cached', async () => {
@@ -545,6 +553,7 @@ describe('todo item mutation invalidation scopes', () => {
     expect(isInvalidated(sessionKey('session-2'))).toBe(false);
     expect(isInvalidated(upNextKey('org-1'))).toBe(true);
     expect(isInvalidated(listsKey('org-1'))).toBe(false);
+    expect(isInvalidated(sessionCandidatesKey('item-1'))).toBe(true);
   });
 
   it('scopes removeWithUndo invalidation to the deleted item, list, and linked sessions', async () => {

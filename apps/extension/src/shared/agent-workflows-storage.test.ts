@@ -1025,20 +1025,20 @@ describe('workflow metadata index and cache', () => {
 
       await loadAgentWorkflows(storage);
       await loadAgentWorkflows(storage);
-      // First load reads the missing index and the legacy collection; second load hits the cache.
-      expect(getItem).toHaveBeenCalledTimes(2);
+      // First load reads the missing index and revision in parallel, then the legacy collection; second load hits the cache.
+      expect(getItem).toHaveBeenCalledTimes(3);
 
       callbacks.get(AGENT_WORKFLOWS_STORAGE_KEY)?.();
       await loadAgentWorkflows(storage);
-      expect(getItem).toHaveBeenCalledTimes(4);
+      expect(getItem).toHaveBeenCalledTimes(6);
 
       invalidateAgentWorkflowsCache(storage);
       await loadAgentWorkflows(storage);
-      expect(getItem).toHaveBeenCalledTimes(6);
+      expect(getItem).toHaveBeenCalledTimes(9);
 
       now.mockReturnValue(1_000_000 + AGENT_WORKFLOWS_CACHE_TTL_MS + 1);
       await loadAgentWorkflows(storage);
-      expect(getItem).toHaveBeenCalledTimes(8);
+      expect(getItem).toHaveBeenCalledTimes(12);
     } finally {
       now.mockRestore();
     }
@@ -1335,7 +1335,7 @@ describe('workflow metadata index and cache', () => {
 
     await expect(pending).resolves.toMatchObject([{ id: 'stale' }]);
     await expect(loadAgentWorkflows(storage)).resolves.toMatchObject([{ id: 'fresh' }]);
-    expect(getItem).toHaveBeenCalledTimes(4);
+    expect(getItem).toHaveBeenCalledTimes(6);
   });
 
   it('keeps workflow settings uncached', async () => {
@@ -1942,6 +1942,55 @@ describe('workflow metadata index and cache', () => {
     );
   });
 
+  it('reads index and revision together in a single getItems call on cold loads', async () => {
+    const storage = createBatchedStorage();
+    storage.values.set(AGENT_WORKFLOWS_INDEX_STORAGE_KEY, {
+      metadata: [],
+      revision: 'revision-1',
+    });
+    storage.values.set(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY, 'revision-1');
+    const getItems = vi.fn((keys: `local:${string}`[]) =>
+      keys.map(key => ({ key, value: storage.values.get(key) }))
+    );
+    const getItem = vi.fn((key: `local:${string}`) => storage.values.get(key));
+    const wrapped: AgentWorkflowsStorageArea = { ...storage, getItem, getItems };
+
+    await expect(loadAgentWorkflows(wrapped)).resolves.toStrictEqual([]);
+    expect(getItems).toHaveBeenCalledExactlyOnceWith([
+      AGENT_WORKFLOWS_INDEX_STORAGE_KEY,
+      AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY,
+    ]);
+    expect(getItem).not.toHaveBeenCalled();
+  });
+
+  it('starts index and revision reads concurrently when getItems is unavailable', async () => {
+    const indexRead = Promise.withResolvers<unknown>();
+    const revisionRead = Promise.withResolvers<unknown>();
+    const getItem = vi.fn((key: `local:${string}`) => {
+      if (key === AGENT_WORKFLOWS_INDEX_STORAGE_KEY) {
+        return indexRead.promise;
+      }
+      if (key === AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY) {
+        return revisionRead.promise;
+      }
+      return null;
+    });
+    const storage: AgentWorkflowsStorageArea = {
+      getItem,
+      removeItem: vi.fn(),
+      setItem: vi.fn(),
+    };
+
+    const pending = loadAgentWorkflows(storage);
+    expect(getItem.mock.calls.map(([key]) => key)).toStrictEqual([
+      AGENT_WORKFLOWS_INDEX_STORAGE_KEY,
+      AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY,
+    ]);
+    indexRead.resolve(null);
+    revisionRead.resolve(null);
+    await expect(pending).resolves.toStrictEqual([]);
+  });
+
   it('does not resurface deleted workflows from a leftover legacy collection', async () => {
     const storage = createBatchedStorage();
     const deleted: AgentWorkflow = {
@@ -2003,7 +2052,7 @@ describe('workflow metadata index and cache', () => {
     storage.getItem = key => {
       if (key === failingKey) {
         failingReads += 1;
-        if (failingReads === 2) {
+        if (failingReads === 1) {
           return Promise.reject(new Error(`${label} read failed`));
         }
       }

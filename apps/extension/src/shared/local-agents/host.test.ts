@@ -342,7 +342,7 @@ const createHarness = (options: { admitTabUpdates?: boolean; webNavigation?: boo
       clearTimeout: (_handle: number) => {
         /* The harness never lets a retry timer fire. */
       },
-      setTimeout: () => 0,
+      setTimeout: (_callback: () => void, _delayMs: number) => 0,
     },
     userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/140.0.0.0 Safari/537.36',
     watch: storage.watch,
@@ -610,6 +610,91 @@ describe('local agents host over a loopback endpoint', () => {
     expect(stored.endedSessions).toStrictEqual([
       expect.objectContaining({ sessionHandle, title: 'Work' }),
     ]);
+    host.stop();
+  });
+
+  it('does not call endSessions when a switch-off revokes no sessions', async () => {
+    const harness = createHarness();
+    harness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: false });
+    const host = startHost(harness);
+    await host.ready;
+
+    expect(harness.bridge.endSessions).not.toHaveBeenCalled();
+    host.stop();
+  });
+
+  it('does not rewrite status when offline retries only change attempt and backoff deadline', async () => {
+    const harness = createHarness();
+    seedEnabledWithEndpoint(harness.storage);
+    const scheduled = new Map<number, () => void>();
+    let nextTimer = 1;
+    harness.hostOptions.timers = {
+      clearTimeout: handle => {
+        scheduled.delete(handle);
+      },
+      setTimeout: callback => {
+        const handle = nextTimer;
+        nextTimer += 1;
+        scheduled.set(handle, callback);
+
+        return handle;
+      },
+    };
+    let statusWrites = 0;
+    let blockNextWrite = false;
+    const writeStarted = Promise.withResolvers<void>();
+    const releaseWrite = Promise.withResolvers<void>();
+    const baseStorage = { ...harness.storage };
+    harness.storage.setItem = (key, value) => {
+      if (key === LOCAL_AGENT_STATUS_STORAGE_KEY) {
+        statusWrites += 1;
+
+        if (blockNextWrite) {
+          blockNextWrite = false;
+          writeStarted.resolve();
+
+          return releaseWrite.promise.then(() => baseStorage.setItem(key, value));
+        }
+      }
+
+      return baseStorage.setItem(key, value);
+    };
+    const host = startHost(harness);
+    await host.ready;
+    const socket = await connectSocketIfNeeded(harness);
+
+    await vi.waitFor(async () => {
+      const status = await loadLocalAgentStatus(harness.storage);
+      expect(
+        status.some(
+          endpoint => endpoint.transport === 'loopback' && endpoint.state.kind === 'handshaking'
+        )
+      ).toBe(true);
+    });
+    await flushTasks();
+    const baseline = statusWrites;
+    // Drop the native endpoint's pending host-missing retry; only the loopback retry matters here.
+    scheduled.clear();
+
+    blockNextWrite = true;
+    socket.handlers.onClose();
+    await writeStarted.promise;
+
+    // The first backoff write is still blocked; retry and fail again so the queued
+    // Status publishes observe a later backoff attempt with the same visible kind.
+    harness.clock.now = 2000;
+    const retry = scheduled.values().next().value;
+    expect(retry).toBeDefined();
+    retry?.();
+    const [, nextSocket] = harness.sockets;
+    expect(nextSocket).toBeDefined();
+    nextSocket?.handlers.onClose();
+
+    releaseWrite.resolve();
+    await flushTasks();
+    await flushTasks();
+
+    expect(statusWrites).toBe(baseline + 1);
     host.stop();
   });
 

@@ -320,6 +320,32 @@ const statusOf = (
   return statuses;
 };
 
+/*
+ * Only the fields the settings panel renders decide whether a status write is
+ * needed. Retry counters and backoff deadlines churn on every reconnect attempt
+ * without changing what the user sees.
+ */
+const statusDedupeKey = (endpoints: LocalAgentEndpointStatus[]): string =>
+  JSON.stringify(
+    endpoints.map(endpoint => ({
+      ...(endpoint.transport === 'loopback'
+        ? {
+            address: endpoint.address,
+            hubId: endpoint.hubId,
+            ...(endpoint.lastConnectedAt === undefined
+              ? {}
+              : { lastConnectedAt: endpoint.lastConnectedAt }),
+          }
+        : {}),
+      endpointId: endpoint.endpointId,
+      state:
+        endpoint.state.kind === 'host_missing'
+          ? { kind: endpoint.state.kind, reason: endpoint.state.reason }
+          : { kind: endpoint.state.kind },
+      transport: endpoint.transport,
+    }))
+  );
+
 export const startLocalAgentsHost = (
   options: LocalAgentsHostApis = readLocalAgentsHostApis()
 ): LocalAgentsHost => {
@@ -389,7 +415,7 @@ export const startLocalAgentsHost = (
   const publishStatus = (): Promise<void> =>
     publish.enqueue(async () => {
       const endpoints = statusOf(connections, lastConnectedAt);
-      const serialized = JSON.stringify(endpoints);
+      const serialized = statusDedupeKey(endpoints);
 
       if (serialized === publishedStatus) {
         return;
@@ -654,12 +680,16 @@ export const startLocalAgentsHost = (
         const removed = await registry.removeController(controllerId);
 
         // A dropped connection's sessions cannot resume: their groups end like a Stop all, but the user did not stop them.
-        await bridge.endSessions(
-          (removed?.sessions ?? []).map(session => ({
-            controllerId,
-            sessionHandle: session.sessionHandle,
-          }))
-        );
+        const sessions = removed?.sessions ?? [];
+
+        if (sessions.length > 0) {
+          await bridge.endSessions(
+            sessions.map(session => ({
+              controllerId,
+              sessionHandle: session.sessionHandle,
+            }))
+          );
+        }
       })
     );
   };
@@ -732,7 +762,9 @@ export const startLocalAgentsHost = (
 
     // Every stopped session ends in the runtime too: its group turns grey (D12) and its leases are released.
     try {
-      await bridge.endSessions(revoked);
+      if (revoked.length > 0) {
+        await bridge.endSessions(revoked);
+      }
     } finally {
       // The rows are already gone, so a CLI that is not told now never learns its session stopped.
       for (const { controllerId, sessionHandle } of revoked) {
@@ -756,9 +788,11 @@ export const startLocalAgentsHost = (
     const sessions = removed?.sessions ?? [];
 
     try {
-      await bridge.endSessions(
-        sessions.map(session => ({ controllerId, sessionHandle: session.sessionHandle }))
-      );
+      if (sessions.length > 0) {
+        await bridge.endSessions(
+          sessions.map(session => ({ controllerId, sessionHandle: session.sessionHandle }))
+        );
+      }
     } finally {
       for (const session of sessions) {
         connection?.send(

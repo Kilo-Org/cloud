@@ -375,7 +375,7 @@ export const handleTabDebuggerRequest = async ({
     }
 
     if (request.type === RELEASE_BROWSER_CALLER_MESSAGE) {
-      const runtime = tabsApi === undefined ? undefined : runtimeFor(tabsApi);
+      const runtime = tabsApi === undefined ? undefined : browserRuntimes.get(tabsApi);
 
       return {
         ok: true,
@@ -385,7 +385,12 @@ export const handleTabDebuggerRequest = async ({
     }
 
     if (request.type === DISPOSE_BROWSER_CALLER_MESSAGE) {
-      const runtime = tabsApi === undefined ? undefined : runtimeFor(tabsApi);
+      let runtime: BrowserRuntime | undefined = undefined;
+      if (tabsApi !== undefined && request.caller.kind === 'agent') {
+        runtime = runtimeFor(tabsApi);
+      } else if (tabsApi !== undefined) {
+        runtime = browserRuntimes.get(tabsApi);
+      }
       const released = runtime?.disposeCaller(request.caller) ?? 0;
 
       // The session's storage deletion lands before the dispose answers, so a reader never sees the closed session.

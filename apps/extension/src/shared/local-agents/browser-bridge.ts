@@ -578,6 +578,10 @@ export const createRuntimeBrowserBridge = ({
     },
 
     endSessions: async sessions => {
+      if (sessions.length === 0) {
+        return;
+      }
+
       await runtime().restoreSessions();
       await Promise.all(sessions.map(session => closeOne(session)));
     },

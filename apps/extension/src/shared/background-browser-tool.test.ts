@@ -5,6 +5,7 @@ import {
   BROWSER_TOOL_MESSAGE,
   DISPOSE_BROWSER_CALLER_MESSAGE,
   EVAL_TAB_MESSAGE,
+  RELEASE_BROWSER_CALLER_MESSAGE,
   TAB_NOT_INSPECTABLE_ERROR,
   WEB_MCP_DISCOVER_MESSAGE,
 } from '@/src/shared/tab-debugger';
@@ -753,6 +754,126 @@ describe('background tab-group event wiring', () => {
         { ended: false, sessionHandle: 'session-1', tabs: [], title: 'Work' },
       ]);
     });
+  });
+});
+
+describe('idle caller cleanup messages', () => {
+  const trackedTabsApi = (tabs: Map<number, BrowserTabInfo>) => {
+    const listeners = { created: 0, groupRemoved: 0, removed: 0, updated: 0 };
+    const base = createFakeTabsApi(tabs);
+    const tabsApi: BrowserTabsApi = {
+      ...base.api,
+      onCreated: {
+        addListener: () => {
+          listeners.created += 1;
+        },
+        removeListener: () => undefined,
+      },
+      onRemoved: {
+        addListener: listener => {
+          listeners.removed += 1;
+          base.api.onRemoved?.addListener(listener);
+        },
+        removeListener: () => undefined,
+      },
+      onUpdated: {
+        addListener: () => {
+          listeners.updated += 1;
+        },
+        removeListener: () => undefined,
+      },
+    };
+    const tabGroupsApi: BrowserTabGroupsApi = {
+      onRemoved: {
+        addListener: () => {
+          listeners.groupRemoved += 1;
+        },
+        removeListener: () => undefined,
+      },
+      update: async () => undefined,
+    };
+
+    return { listeners, tabGroupsApi, tabsApi };
+  };
+
+  it('does not construct the runtime on a cache miss for release or non-agent dispose', async () => {
+    // Non-agent dispose still flushes the download hold even when no runtime was constructed.
+    const { api: debuggerApi } = createFakeDebuggerApi();
+    const { listeners, tabGroupsApi, tabsApi } = trackedTabsApi(new Map());
+    const flush = vi.fn(async () => undefined);
+    const hold = {
+      announce: () => undefined,
+      arm: () => undefined,
+      closeSession: () => undefined,
+      drain: () => [],
+      flush,
+      handle: () => false,
+      navigate: () => undefined,
+      needOf: () => undefined,
+      settle: async () => 'no_sign' as const,
+      tab: () => undefined,
+      tracked: () => undefined,
+    };
+    const panelCaller = {
+      conversationId: 'conversation-1',
+      kind: 'panel',
+      panelId: 'panel-1',
+    } as const;
+
+    const release = await handleTabDebuggerRequest({
+      debuggerApi,
+      downloadHold: hold,
+      request: { caller: panelCaller, type: RELEASE_BROWSER_CALLER_MESSAGE },
+      scriptingApi: undefined,
+      tabGroupsApi,
+      tabsApi,
+    });
+    const dispose = await handleTabDebuggerRequest({
+      debuggerApi,
+      downloadHold: hold,
+      request: { caller: panelCaller, type: DISPOSE_BROWSER_CALLER_MESSAGE },
+      scriptingApi: undefined,
+      tabGroupsApi,
+      tabsApi,
+    });
+
+    expect(release).toStrictEqual({
+      ok: true,
+      released: 0,
+      type: RELEASE_BROWSER_CALLER_MESSAGE,
+    });
+    expect(dispose).toStrictEqual({
+      ok: true,
+      released: 0,
+      type: DISPOSE_BROWSER_CALLER_MESSAGE,
+    });
+    expect(listeners).toStrictEqual({ created: 0, groupRemoved: 0, removed: 0, updated: 0 });
+    expect(flush).toHaveBeenCalledWith();
+  });
+
+  it('still constructs the runtime on a cache miss for agent dispose', async () => {
+    const { api: debuggerApi } = createFakeDebuggerApi();
+    const { listeners, tabGroupsApi, tabsApi } = trackedTabsApi(new Map());
+    const agentCaller = {
+      controllerId: 'controller-1',
+      kind: 'agent',
+      sessionHandle: 'session-1',
+    } as const;
+
+    const dispose = await handleTabDebuggerRequest({
+      debuggerApi,
+      request: { caller: agentCaller, type: DISPOSE_BROWSER_CALLER_MESSAGE },
+      scriptingApi: undefined,
+      tabGroupsApi,
+      tabsApi,
+    });
+
+    expect(dispose).toStrictEqual({
+      ok: true,
+      released: 0,
+      type: DISPOSE_BROWSER_CALLER_MESSAGE,
+    });
+    expect(listeners).toStrictEqual({ created: 1, groupRemoved: 1, removed: 1, updated: 1 });
   });
 });
 

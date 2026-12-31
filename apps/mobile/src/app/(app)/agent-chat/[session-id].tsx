@@ -333,34 +333,42 @@ export default function SessionDetailScreen() {
     [refreshSnapshot]
   );
 
-  const refreshSessionMetadata = useCallback((): Promise<SessionRuntimeStateResult> => {
-    const { coordinator: refreshCoordinator, target } = refreshSnapshot;
-    if (refreshCoordinator.refreshInFlight !== null) {
-      return refreshCoordinator.refreshInFlight;
-    }
-    const request = (async () => {
-      try {
-        if (target !== null) {
-          // Reuse the route's account-scoped query entry without a second
-          // request: fetchQuery targets the same queryHash, shares the raw read
-          // through the coordinator, and writes the result (or its retryable
-          // error) into the route's metadata cache.
-          return await queryClient.fetchQuery({
-            ...target.options,
-            queryKey: target.queryKey,
-            queryHash: target.queryHash,
-            staleTime: 0,
-            queryFn: fetchSessionMetadata,
-          });
-        }
-        return await fetchSessionMetadata();
-      } finally {
-        refreshCoordinator.refreshInFlight = null;
+  const refreshSessionMetadata = useCallback(
+    (options?: { force?: boolean }): Promise<SessionRuntimeStateResult> => {
+      const { coordinator: refreshCoordinator, target } = refreshSnapshot;
+      if (refreshCoordinator.refreshInFlight !== null) {
+        return refreshCoordinator.refreshInFlight;
       }
-    })();
-    refreshCoordinator.refreshInFlight = request;
-    return request;
-  }, [fetchSessionMetadata, queryClient, refreshSnapshot]);
+      const request = (async () => {
+        try {
+          if (target !== null) {
+            // Reuse the route's account-scoped query entry without a second
+            // request: fetchQuery targets the same queryHash, shares the raw read
+            // through the coordinator, and writes the result (or its retryable
+            // error) into the route's metadata cache. Non-forced foreground and
+            // focus refreshes inherit QueryClient's staleTime so quick focus
+            // regains stay cache hits, while the explicit review-decision
+            // follow-up can force a fresh read. Foreground refreshes never
+            // inherit the initial open's NOT_FOUND retry budget.
+            return await queryClient.fetchQuery({
+              ...target.options,
+              queryKey: target.queryKey,
+              queryHash: target.queryHash,
+              ...(options?.force ? { staleTime: 0 } : {}),
+              retry: false,
+              queryFn: fetchSessionMetadata,
+            });
+          }
+          return await fetchSessionMetadata();
+        } finally {
+          refreshCoordinator.refreshInFlight = null;
+        }
+      })();
+      refreshCoordinator.refreshInFlight = request;
+      return request;
+    },
+    [fetchSessionMetadata, queryClient, refreshSnapshot]
+  );
 
   const subscribeSessionMetadata = useCallback((listener: SessionMetadataRefreshListener) => {
     const listeners = sessionMetadataListenersRef.current?.listeners;
@@ -408,10 +416,15 @@ export default function SessionDetailScreen() {
     {
       onRefresh: async () => {
         if (resolvedPreferenceQueryKey !== null) {
-          void queryClient.invalidateQueries({
-            queryKey: resolvedPreferenceQueryKey,
-            exact: true,
-          });
+          void queryClient.refetchQueries(
+            {
+              queryKey: resolvedPreferenceQueryKey,
+              exact: true,
+              type: 'active',
+              stale: true,
+            },
+            { cancelRefetch: false }
+          );
         }
         if (canRefreshMetadata) {
           try {

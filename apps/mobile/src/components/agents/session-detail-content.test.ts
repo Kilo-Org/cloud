@@ -3682,11 +3682,13 @@ describe('session detail coordinated metadata refresh', () => {
       expect(directRuntimeStateQuery).not.toHaveBeenCalled();
       expect(subscribeSessionMetadata).toHaveBeenCalledTimes(1);
 
-      // The pending review decision schedules exactly one 4s follow-up.
+      // The pending review decision schedules exactly one 4s follow-up that
+      // bypasses the cache staleTime.
       await act(async () => {
         await vi.advanceTimersByTimeAsync(4000);
       });
       expect(refreshSessionMetadata).toHaveBeenCalledTimes(1);
+      expect(refreshSessionMetadata).toHaveBeenNthCalledWith(1, { force: true });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(4000);
       });
@@ -3708,11 +3710,14 @@ describe('session detail coordinated metadata refresh', () => {
         await Promise.resolve();
       });
       expect(refreshSessionMetadata).toHaveBeenCalledTimes(2);
+      // The focus-regain refresh omits force so it honors staleTime.
+      expect(refreshSessionMetadata).toHaveBeenNthCalledWith(2);
       expect(directRuntimeStateQuery).not.toHaveBeenCalled();
       await act(async () => {
         await vi.advanceTimersByTimeAsync(4000);
       });
       expect(refreshSessionMetadata).toHaveBeenCalledTimes(3);
+      expect(refreshSessionMetadata).toHaveBeenNthCalledWith(3, { force: true });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(4000);
       });
@@ -3923,6 +3928,7 @@ describe('session detail coordinated metadata refresh', () => {
       });
       // The delayed follow-up ran once through the shared route refresh.
       expect(refreshSessionMetadata).toHaveBeenCalledTimes(1);
+      expect(refreshSessionMetadata).toHaveBeenCalledWith({ force: true });
       expect(notify).toBeTypeOf('function');
     } finally {
       vi.useRealTimers();

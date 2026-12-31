@@ -303,7 +303,7 @@ type SessionDetailContentProps = {
    * `getWithRuntimeState` request and both route metadata and PR badge update
    * from its result. Standalone mounts fall back to the direct query.
    */
-  refreshSessionMetadata?: () => Promise<SessionMetadataRefreshResult>;
+  refreshSessionMetadata?: (options?: { force?: boolean }) => Promise<SessionMetadataRefreshResult>;
   /** Receives every coordinated metadata refresh result for this session. */
   subscribeSessionMetadata?: (
     listener: (result: SessionMetadataRefreshResult) => void
@@ -1074,7 +1074,7 @@ export function SessionDetailContent({
         followUpScheduled = true;
         pendingTimeout = setTimeout(() => {
           pendingTimeout = null;
-          void refetch(false);
+          void refetch(false, true);
         }, 4000);
       }
 
@@ -1086,14 +1086,19 @@ export function SessionDetailContent({
         scheduleFollowUp(result.associatedPr);
       }
 
-      const fetchMetadata = () =>
-        refreshSessionMetadata
-          ? refreshSessionMetadata()
-          : trpcClient.cliSessionsV2.getWithRuntimeState.query({ session_id: sessionId });
+      const fetchMetadata = (force = false) => {
+        if (!refreshSessionMetadata) {
+          return trpcClient.cliSessionsV2.getWithRuntimeState.query({ session_id: sessionId });
+        }
+        if (force) {
+          return refreshSessionMetadata({ force: true });
+        }
+        return refreshSessionMetadata();
+      };
 
-      async function refetch(allowFollowUp: boolean) {
+      async function refetch(allowFollowUp: boolean, force = false) {
         try {
-          const result = await fetchMetadata();
+          const result = await fetchMetadata(force);
           if (cancelled || subscribeSessionMetadata) {
             return;
           }

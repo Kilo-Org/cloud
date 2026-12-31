@@ -119,6 +119,68 @@ describe('UTS issuer', () => {
     expect(mintFromRequestSession).not.toHaveBeenCalled();
   });
 
+  it('accepts a valid JSON body padded to exactly 1024 UTF-8 bytes', async () => {
+    jest.mocked(mintFromRequestSession).mockResolvedValue({
+      kind: 'issued',
+      token: 'uts-token',
+      claims: fixtureBrowserMintClaims(),
+      expiresAt: 'expiry',
+    });
+    const json = JSON.stringify({ scope: 'kilo-gateway:inference' });
+    const body = `${json}${' '.repeat(1024 - Buffer.byteLength(json, 'utf8'))}`;
+    expect(Buffer.byteLength(body, 'utf8')).toBe(1024);
+
+    const response = await post(body);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ scope: 'kilo-gateway:inference' });
+    expect(mintFromRequestSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: { scope: 'kilo-gateway:inference', org: 'org' },
+      })
+    );
+  });
+
+  it('refuses a valid JSON body of exactly 1025 UTF-8 bytes before authorizing or minting', async () => {
+    const json = JSON.stringify({ scope: 'kilo-gateway:inference' });
+    const body = `${json}${' '.repeat(1025 - Buffer.byteLength(json, 'utf8'))}`;
+    expect(Buffer.byteLength(body, 'utf8')).toBe(1025);
+
+    const response = await post(body);
+
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: 'payload_too_large' });
+    expect(mockGetAuthorizedOrgContext).not.toHaveBeenCalled();
+    expect(mintFromRequestSession).not.toHaveBeenCalled();
+  });
+
+  it('refuses a 128-character unknown scope as unsupported_scope before authenticating', async () => {
+    const scope = 'x'.repeat(128);
+    expect(scope).toHaveLength(128);
+
+    const response = await post(JSON.stringify({ scope }));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: 'unsupported_scope',
+      scopes: ORG_RESOURCE_SCOPES,
+    });
+    expect(mockGetAuthorizedOrgContext).not.toHaveBeenCalled();
+    expect(mintFromRequestSession).not.toHaveBeenCalled();
+  });
+
+  it('refuses a 129-character scope as scope_required before authenticating', async () => {
+    const scope = 'x'.repeat(129);
+    expect(scope).toHaveLength(129);
+
+    const response = await post(JSON.stringify({ scope }));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'scope_required', scopes: ORG_RESOURCE_SCOPES });
+    expect(mockGetAuthorizedOrgContext).not.toHaveBeenCalled();
+    expect(mintFromRequestSession).not.toHaveBeenCalled();
+  });
+
   it('mints one exact scope with the organization and audits it', async () => {
     jest.mocked(mintFromRequestSession).mockResolvedValue({
       kind: 'issued',

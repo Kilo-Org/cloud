@@ -14,7 +14,6 @@ import {
 import {
   CODE_CHUNK_MOUNT_BATCH,
   CODE_FIRST_PAINT_CHUNKS,
-  FENCE_PREFIX_FINGERPRINT_MAX_CHARS,
   tokenizeCodeLines,
 } from './code-block-model';
 import { type MonoScrollTextMode } from './mono-scroll-block-model';
@@ -456,23 +455,20 @@ describe('CodeBlock', () => {
     await unmount(renderer);
   });
 
-  it('checks streamed fence continuity against a bounded prefix budget', async () => {
-    // Regression: the continuity check compared the whole accumulated fence
-    // text on every streamed delta (O(N) per delta, O(N^2) over a stream), so
-    // the mount state retained and rescanned the full prefix. The bounded
-    // fingerprint inspects at most its fixed character budget per delta.
+  it('checks streamed fence continuity once through the shared fence walk', async () => {
+    // Regression: the component kept a copy of the accumulated fence and ran
+    // its own prefix comparison on every streamed delta, duplicating the fence
+    // walk's exact extension probe. Mount continuity now follows the walk's
+    // generation, so one exact pass serves both and mounts keep batching.
+    clearFenceWalkCacheForTests();
     const code = Array.from({ length: 400 }, (_, index) => `const value${index} = ${index};`).join(
       '\n'
     );
-    expect(code.length).toBeGreaterThan(FENCE_PREFIX_FINGERPRINT_MAX_CHARS * 10);
-    const renderer = mountFirstCommit(blockElement({ code, language: 'typescript' }));
+    const renderer = await mount(blockElement({ code, language: 'typescript' }));
     await settleChunkMounts(renderer);
     const mountedBefore = codeLines(renderer.root).length;
     expect(mountedBefore).toBeGreaterThan(CODE_FIRST_PAINT_CHUNKS);
 
-    // Isolate the component's mount-progress check from the fence walk's
-    // cache-extension probe, which is a separate path.
-    clearFenceWalkCacheForTests();
     const extended = `${code}\nconst appended = true;`;
     let inspected = 0;
     const original = Reflect.get(String.prototype, 'startsWith') as (
@@ -497,10 +493,44 @@ describe('CodeBlock', () => {
     } finally {
       spy.mockRestore();
     }
-
-    // The append keeps its mounts rather than restarting at the first paint.
+    // One exact pass over the previous fence: the append keeps its mounts.
+    expect(inspected).toBeGreaterThan(0);
+    expect(inspected).toBeLessThanOrEqual(code.length);
     expect(codeLines(renderer.root).length).toBeGreaterThanOrEqual(mountedBefore);
-    expect(inspected).toBeLessThanOrEqual(FENCE_PREFIX_FINGERPRINT_MAX_CHARS);
+
+    await settleChunkMounts(renderer);
+    expect(codeLines(renderer.root)).toHaveLength(expectedChunkCount(extended, 'typescript'));
+    await unmount(renderer);
+  });
+
+  it('restarts at the bounded first paint when a middle region changes', async () => {
+    // Regression: the mount count was retained by a sampled five-anchor
+    // fingerprint. Editing a region between the sampled anchors left every
+    // anchor matching, so the large mount count carried into the render even
+    // though the highlight walk had to restart for the changed source.
+    const lines = Array.from({ length: 400 }, (_, index) => `const value${index} = ${index};`);
+    const code = lines.join('\n');
+    const renderer = await mount(blockElement({ code, language: 'typescript' }));
+    await settleChunkMounts(renderer);
+    expect(codeLines(renderer.root).length).toBeGreaterThan(CODE_FIRST_PAINT_CHUNKS);
+
+    const edited = [...lines];
+    edited[20] = 'const value20 = 99;';
+    updateFirstCommit(renderer, blockElement({ code: edited.join('\n'), language: 'typescript' }));
+    expect(codeLines(renderer.root)).toHaveLength(CODE_FIRST_PAINT_CHUNKS);
+    await unmount(renderer);
+  });
+
+  it('restarts at the bounded first paint when the fence language changes', async () => {
+    const code = Array.from({ length: 400 }, (_, index) => `const value${index} = ${index};`).join(
+      '\n'
+    );
+    const renderer = await mount(blockElement({ code, language: 'typescript' }));
+    await settleChunkMounts(renderer);
+    expect(codeLines(renderer.root).length).toBeGreaterThan(CODE_FIRST_PAINT_CHUNKS);
+
+    updateFirstCommit(renderer, blockElement({ code, language: null }));
+    expect(codeLines(renderer.root)).toHaveLength(CODE_FIRST_PAINT_CHUNKS);
     await unmount(renderer);
   });
 

@@ -20,15 +20,13 @@ import { LTR_TEXT_DIRECTION } from '@/lib/rtl-text';
 import { useTranscriptTextSelectable } from './bubble-text-selection-context';
 import { renderChunkChildren, renderSelectableChunkChildren } from './code-block-chunk-content';
 import {
-  chunkCodeLines,
+  chunkCodeLinesForMount,
   releaseFenceChunkWalk,
   retainFenceChunkWalk,
 } from './code-block-fence-walk';
 import {
   CODE_CHUNK_MOUNT_BATCH,
   CODE_FIRST_PAINT_CHUNKS,
-  createFencePrefixFingerprint,
-  matchesFencePrefixFingerprint,
   nextChunkMountCount,
 } from './code-block-model';
 import { useMonoScrollSheet } from './mono-scroll-block';
@@ -208,45 +206,45 @@ function CodeBlockImpl({
     () => prepareMonoScrollContent(code, maxLength),
     [code, maxLength]
   );
-  // How much of the fence is mounted right now, remembered with a bounded
-  // fingerprint of the text it was mounted for. The first paint mounts
-  // `CODE_FIRST_PAINT_CHUNKS` chunks — 128 lines, about a screen at this
-  // leading — so the sheet shows its header and the front of the code in the
-  // frame that opens it; the rest follows in
-  // bounded batches so no single commit carries the whole fence's spans (see
-  // `code-block-model.ts`).
-  const [mountProgress, setMountProgress] = useState(() => ({
-    fingerprint: createFencePrefixFingerprint(displayText),
-    chunks: CODE_FIRST_PAINT_CHUNKS,
-  }));
-  // A streamed fence only appends to the text it already had, so its mounts
-  // carry over and the batches continue; a replaced fence (a different part, an
-  // edited message) restarts from the bounded first paint. The reset is applied
-  // during render, not left to the batch effect: a replaced fence shorter than
-  // the first paint never runs that effect, so its text would stay in the state
-  // and a later fence that extends the replaced-away text would match it and
-  // resume its count, mounting more than one batch in a single commit. Setting
-  // the state during render re-renders this component alone before its children
-  // render, so the reset frame itself stays bounded.
-  const sameFence = matchesFencePrefixFingerprint(displayText, mountProgress.fingerprint);
-  if (!sameFence) {
-    setMountProgress({
-      fingerprint: createFencePrefixFingerprint(displayText),
-      chunks: CODE_FIRST_PAINT_CHUNKS,
-    });
-  }
-  const mountedChunkCount = sameFence ? mountProgress.chunks : CODE_FIRST_PAINT_CHUNKS;
-  // Highlight only the lines the mounted front needs. The lazy chunker walks
-  // the source in order and stops once `mountedChunkCount` chunks are complete,
-  // so a 200 KB fence never pays `highlightLine` for the thousands of lines
-  // below the first paint at mount — or again on a remount. `hasMoreChunks`
-  // reports a chunk past the mounted front, which schedules the next batch.
-  // Memoized so the chunk array keeps its identity and the code content below
-  // is not rebuilt (and its spans re-applied) on an unrelated re-render.
-  const { chunks: mountedChunks, hasMore: hasMoreChunks } = useMemo(
-    () => chunkCodeLines(displayText, language, mountedChunkCount),
-    [displayText, language, mountedChunkCount]
+  // How much of the fence is mounted right now, remembered against the fence
+  // walk's source lineage rather than a copy of the source itself. The first
+  // paint mounts `CODE_FIRST_PAINT_CHUNKS` chunks — 128 lines, about a screen at
+  // this leading — so the sheet shows its header and the front of the code in
+  // the frame that opens it; the rest follows in bounded batches so no single
+  // commit carries the whole fence's spans (see `code-block-model.ts`).
+  const [mountProgress, setMountProgress] = useState<{
+    generation: number | undefined;
+    chunks: number;
+  }>({ generation: undefined, chunks: CODE_FIRST_PAINT_CHUNKS });
+  // A streamed fence only appends to the text it already had, so its walk keeps
+  // its generation, its mounts carry over, and the batches continue; a replaced
+  // fence (a different part, an edited message) or a language change starts a
+  // new walk generation and restarts from the bounded first paint. The walk's
+  // exact extension check is the single source of truth for both highlight
+  // resumption and mount continuity, so the component never stores or rescans
+  // the accumulated source. The reset is applied during render, not left to the
+  // batch effect: a replaced fence shorter than the first paint never runs that
+  // effect, so its generation would stay in the state and a later fence that
+  // extends the replaced-away text would match it and resume its count,
+  // mounting more than one batch in a single commit. Setting the state during
+  // render re-renders this component alone before its children render, so the
+  // reset frame itself stays bounded.
+  const {
+    chunks: mountedChunks,
+    hasMore: hasMoreChunks,
+    generation: mountedGeneration,
+  } = useMemo(
+    () => chunkCodeLinesForMount(displayText, language, mountProgress),
+    [displayText, language, mountProgress]
   );
+  // `chunkCodeLines` capped this frame at the first paint when the lineage did
+  // not continue, so recording the new generation here keeps the reset frame
+  // bounded; on a streamed append the generation is unchanged and no state
+  // update happens during render.
+  if (mountProgress.generation !== mountedGeneration) {
+    setMountProgress({ generation: mountedGeneration, chunks: CODE_FIRST_PAINT_CHUNKS });
+  }
+  const mountedChunkCount = mountedChunks.length;
   // Drop this fence's resumable walk when the fence unmounts or its text is
   // replaced. A walk keeps every highlighted token it placed, so without this
   // the fences a user scrolled past pinned their highlighted code for the life
@@ -270,14 +268,14 @@ function CodeBlockImpl({
     }
     const timer = setTimeout(() => {
       setMountProgress({
-        fingerprint: createFencePrefixFingerprint(displayText),
+        generation: mountedGeneration,
         chunks: nextChunkMountCount(mountedChunkCount, mountedChunkCount + CODE_CHUNK_MOUNT_BATCH),
       });
     }, 0);
     return () => {
       clearTimeout(timer);
     };
-  }, [displayText, mountedChunkCount, hasMoreChunks]);
+  }, [displayText, language, mountedChunkCount, mountedGeneration, hasMoreChunks]);
   const [heightPin, setHeightPin] = useState<MonoScrollHeightPin | undefined>(undefined);
   const contentHeight = resolveMonoScrollPinnedHeight(heightPin, displayText);
   const textBase = baseColor ?? colors.foreground;

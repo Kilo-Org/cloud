@@ -83,5 +83,17 @@ describe('passkey enrollment wire contract', () => {
         options: null,
       }).success
     ).toBe(false);
+    expect(
+      passkeyEnrollmentOptionsSchema.safeParse({
+        challengeId: 'fixture-challenge-id',
+        options: [],
+      }).success
+    ).toBe(false);
+    expect(
+      passkeyEnrollmentOptionsSchema.safeParse({
+        challengeId: '',
+        options: { challenge: 'fixture', rp: { id: 'example.com', name: 'Example' } },
+      }).success
+    ).toBe(false);
   });
 });

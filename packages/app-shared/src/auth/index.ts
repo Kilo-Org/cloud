@@ -9,5 +9,6 @@ export * from './native-auth-contract';
 export * from './pending-link-contract';
 export * from './passkey-management-error-codes';
 export * from './passkey-management-operation';
+export * from './passkey-options-response';
 export * from './signin-page';
 export * from './app-shell';

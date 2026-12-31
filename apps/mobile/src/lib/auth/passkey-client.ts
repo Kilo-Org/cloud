@@ -1,5 +1,8 @@
 import { z } from 'zod';
-import { PASSKEY_MANAGEMENT_ERROR_CODES } from '@kilocode/app-shared/auth';
+import {
+  PASSKEY_MANAGEMENT_ERROR_CODES,
+  passkeyOptionsEnvelopeSchema,
+} from '@kilocode/app-shared/auth';
 
 import { buildAuthHeaders } from '@/lib/auth/auth-header';
 import { postAuth } from '@/lib/auth/auth-fetch';
@@ -146,10 +149,7 @@ export function classifyPasskeyError(error: unknown): PasskeyFailure {
  * `simplewebauthn` on the server and their full shape is the platform's
  * contract, not this client's to re-declare.
  */
-const ceremonyOptionsSchema = z.object({
-  challengeId: z.string().min(1),
-  options: z.unknown(),
-});
+const ceremonyOptionsSchema = passkeyOptionsEnvelopeSchema;
 
 const ticketSchema = z.object({ ticket: z.string().min(1) });
 

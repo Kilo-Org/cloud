@@ -71,9 +71,11 @@ type RepoPickerSheetProps = Readonly<{
   hasMore?: boolean;
   /** Load the next server page when the list nears its end. */
   onLoadMore?: () => void;
+  /** Retry only the provider whose next page failed from the footer action. */
+  onRetryLoadMore?: () => void;
   /** Whether the next server page is currently in flight. */
   isLoadingMore?: boolean;
-  /** Whether the last next-page request failed, so auto-load pauses and Retry shows. */
+  /** Whether the last next-page request failed, so the footer Retry shows. */
   isFetchNextPageError?: boolean;
 }>;
 
@@ -103,6 +105,7 @@ export function RepoPickerSheet({
   onSearchChange,
   hasMore,
   onLoadMore,
+  onRetryLoadMore,
   isLoadingMore,
   isFetchNextPageError = false,
 }: Readonly<RepoPickerSheetProps>) {
@@ -131,6 +134,9 @@ export function RepoPickerSheet({
     () => (serverSideSearch ? repositories : filterRepositoryOptions(repositories, deferredSearch)),
     [serverSideSearch, repositories, deferredSearch]
   );
+  // While a server search waits out the debounce, rows still belong to the
+  // previous committed query; keep an empty result pending instead of flashing it.
+  const searchPending = serverSideSearch && search !== committedSearch;
   const providerView = providers === undefined ? null : selectRepoPickerView(providers);
   // A succeeded provider with no matching rows must not show the empty state
   // while its sibling is still pending: there may be matching rows on the way.
@@ -138,9 +144,11 @@ export function RepoPickerSheet({
     providers !== undefined && (providers.github.isPending || providers.gitlab.isPending);
   const showLoading =
     providerView === null
-      ? isLoading
+      ? isLoading || (visibleRepos.length === 0 && searchPending)
       : providerView.kind === 'loading' ||
-        (providerView.kind === 'list' && visibleRepos.length === 0 && anyProviderPending);
+        (providerView.kind === 'list' &&
+          visibleRepos.length === 0 &&
+          (anyProviderPending || searchPending));
   const showError = providerView === null ? isError : providerView.kind === 'error';
   const effectiveError = providerView?.kind === 'error' ? providerView.error : error;
   const readError = selectProfileReadErrorView({ error: effectiveError, connectivity });
@@ -179,7 +187,7 @@ export function RepoPickerSheet({
       router.push(then);
     }
   };
-  const isSearching = deferredSearch.trim().length > 0;
+  const isSearching = (serverSideSearch ? committedSearch : deferredSearch).trim().length > 0;
   const handleSelect = useCallback(
     (repo: RepoOption) => {
       dismissSearchPickerKeyboard();
@@ -227,16 +235,16 @@ export function RepoPickerSheet({
   }, [onSearchChange, committedSearch]);
 
   const handleLoadMore = useCallback(() => {
-    if (hasMore === true && isLoadingMore !== true && !isFetchNextPageError) {
+    if (hasMore === true && isLoadingMore !== true) {
       onLoadMore?.();
     }
-  }, [hasMore, isLoadingMore, isFetchNextPageError, onLoadMore]);
+  }, [hasMore, isLoadingMore, onLoadMore]);
 
   const handleRetryLoadMore = useCallback(() => {
     if (isLoadingMore !== true && isFetchNextPageError) {
-      onLoadMore?.();
+      (onRetryLoadMore ?? onLoadMore)?.();
     }
-  }, [isLoadingMore, isFetchNextPageError, onLoadMore]);
+  }, [isLoadingMore, isFetchNextPageError, onLoadMore, onRetryLoadMore]);
 
   let body = null;
   if (showLoading) {

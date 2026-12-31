@@ -368,6 +368,7 @@ export function RepoBindingsScreen({
           onSearchChange={setRepoSearch}
           hasMore={repoOptions.hasMore}
           onLoadMore={repoOptions.handleLoadMore}
+          onRetryLoadMore={repoOptions.handleRetryFailedPage}
           isLoadingMore={repoOptions.isLoadingMore}
           isFetchNextPageError={repoOptions.isFetchNextPageError}
           selectedKey={selectedRepoKey}

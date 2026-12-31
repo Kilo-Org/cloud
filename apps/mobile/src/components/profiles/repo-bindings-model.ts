@@ -66,6 +66,111 @@ export function repositoryOptionKey(repo: RepoOption): string {
   return toRepositorySelectionKey(repo);
 }
 
+/** One provider page as the append-only merge consumes it. */
+export type RepoPageSource = Readonly<{ repositories: readonly RepoSource[] }>;
+
+/** One provider page already placed in the accumulated option list. */
+export type RepoPageEntry = Readonly<{
+  provider: RepoBindingPlatform;
+  pageIndex: number;
+  source: readonly RepoSource[];
+  options: readonly RepoOption[];
+}>;
+
+/** The accumulated, append-only provider pages and their flattened options. */
+export type RepoPagesState = Readonly<{
+  entries: readonly RepoPageEntry[];
+  repositories: readonly RepoOption[];
+}>;
+
+const EMPTY_REPO_PAGES_STATE: RepoPagesState = { entries: [], repositories: [] };
+
+function repoPageOptions(
+  provider: RepoBindingPlatform,
+  source: readonly RepoSource[]
+): readonly RepoOption[] {
+  return provider === 'github'
+    ? mergeRepositoryOptions(source, [])
+    : mergeRepositoryOptions([], source);
+}
+
+function repoPageKey(provider: RepoBindingPlatform, pageIndex: number): string {
+  return `${provider}:${pageIndex}`;
+}
+
+/**
+ * Add newly arrived provider pages to the end of the accumulated option list.
+ *
+ * Page indices cannot order the rows on their own: when one provider's next page
+ * arrives before its sibling's, sorting by `(provider, pageIndex)` on every
+ * update inserts the late sibling above rows already on screen. Instead, each
+ * provider page is appended once, in page order only among pages that arrive
+ * together (GitHub before GitLab), so already rendered rows never move. A page
+ * whose data changes in place (a refetch) updates its own rows without
+ * reordering the other pages.
+ */
+export function appendRepositoryPages(
+  previous: RepoPagesState | null,
+  githubPages: readonly RepoPageSource[] | undefined,
+  gitlabPages: readonly RepoPageSource[] | undefined
+): RepoPagesState {
+  const pagesFor = (provider: RepoBindingPlatform) =>
+    provider === 'github' ? githubPages : gitlabPages;
+
+  const seen = new Set<string>();
+  const existing: RepoPageEntry[] = [];
+  let changed = previous === null;
+  for (const entry of previous?.entries ?? []) {
+    const source = pagesFor(entry.provider)?.[entry.pageIndex]?.repositories;
+    if (source === undefined) {
+      changed = true;
+    } else {
+      seen.add(repoPageKey(entry.provider, entry.pageIndex));
+      if (source === entry.source) {
+        existing.push(entry);
+      } else {
+        changed = true;
+        existing.push({
+          ...entry,
+          source,
+          options: repoPageOptions(entry.provider, source),
+        });
+      }
+    }
+  }
+
+  const appended: RepoPageEntry[] = [];
+  const pageCount = Math.max(githubPages?.length ?? 0, gitlabPages?.length ?? 0);
+  for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
+    for (const provider of ['github', 'gitlab'] as const) {
+      const key = repoPageKey(provider, pageIndex);
+      const source = pagesFor(provider)?.[pageIndex]?.repositories;
+      if (source !== undefined && !seen.has(key)) {
+        seen.add(key);
+        appended.push({
+          provider,
+          pageIndex,
+          source,
+          options: repoPageOptions(provider, source),
+        });
+      }
+    }
+  }
+
+  if (previous !== null && !changed && appended.length === 0) {
+    return previous;
+  }
+  const entries = [...existing, ...appended];
+  if (entries.length === 0) {
+    return EMPTY_REPO_PAGES_STATE;
+  }
+  const repositories =
+    !changed && previous !== null
+      ? [...previous.repositories, ...appended.flatMap(entry => entry.options)]
+      : entries.flatMap(entry => entry.options);
+  return { entries, repositories };
+}
+
 /** The page size the picker fetches from the provider listing endpoints. */
 export const REPO_PICKER_PAGE_SIZE = 50;
 

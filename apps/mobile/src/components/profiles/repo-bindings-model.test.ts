@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { foldForSearch } from '@/i18n/fold-for-search';
 
 import {
+  appendRepositoryPages,
   filterRepositoryOptions,
   mergeRepositoryOptions,
   PROFILE_REPO_PINS_PAGE_SIZE,
@@ -60,6 +61,52 @@ describe('mergeRepositoryOptions', () => {
       'github:acme/api',
       'gitlab:acme/api',
     ]);
+  });
+});
+
+describe('appendRepositoryPages', () => {
+  const page = (fullNames: string[]) => ({
+    repositories: fullNames.map(fullName => ({ fullName, private: false })),
+  });
+
+  it('appends late provider pages below rows already rendered', () => {
+    const githubPage0 = page(['acme/gh-0']);
+    const gitlabPage0 = page(['acme/gl-0']);
+    const firstPage = appendRepositoryPages(null, [githubPage0], [gitlabPage0]);
+    expect(firstPage.repositories.map(repo => repo.fullName)).toEqual(['acme/gh-0', 'acme/gl-0']);
+
+    const gitlabPage1 = page(['acme/gl-1']);
+    const withGitlabNext = appendRepositoryPages(
+      firstPage,
+      [githubPage0],
+      [gitlabPage0, gitlabPage1]
+    );
+    expect(withGitlabNext.repositories.map(repo => repo.fullName)).toEqual([
+      'acme/gh-0',
+      'acme/gl-0',
+      'acme/gl-1',
+    ]);
+
+    const githubPage1 = page(['acme/gh-1']);
+    const withLateGithub = appendRepositoryPages(
+      withGitlabNext,
+      [githubPage0, githubPage1],
+      [gitlabPage0, gitlabPage1]
+    );
+    expect(withLateGithub.repositories.map(repo => repo.fullName)).toEqual([
+      'acme/gh-0',
+      'acme/gl-0',
+      'acme/gl-1',
+      'acme/gh-1',
+    ]);
+    expect(withLateGithub.repositories[0]).toBe(firstPage.repositories[0]);
+    expect(withLateGithub.repositories[2]).toBe(withGitlabNext.repositories[2]);
+  });
+
+  it('returns the same state when no page value changed', () => {
+    const githubPage0 = page(['acme/gh-0']);
+    const first = appendRepositoryPages(null, [githubPage0], []);
+    expect(appendRepositoryPages(first, [githubPage0], [])).toBe(first);
   });
 });
 

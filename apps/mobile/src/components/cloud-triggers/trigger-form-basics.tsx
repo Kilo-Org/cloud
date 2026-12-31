@@ -203,6 +203,7 @@ export function TriggerFormBasics({
           onSearchChange={setRepoSearch}
           hasMore={repositories.hasMore}
           onLoadMore={repositories.handleLoadMore}
+          onRetryLoadMore={repositories.handleRetryFailedPage}
           isLoadingMore={repositories.isLoadingMore}
           isFetchNextPageError={repositories.isFetchNextPageError}
           selectedKey={draft.repository.length === 0 ? null : `github:${draft.repository}`}

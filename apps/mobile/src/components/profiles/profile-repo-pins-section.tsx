@@ -271,6 +271,7 @@ export function ProfileRepoPinsSection({
           onSearchChange={setRepoSearch}
           hasMore={repoOptions.hasMore}
           onLoadMore={repoOptions.handleLoadMore}
+          onRetryLoadMore={repoOptions.handleRetryFailedPage}
           isLoadingMore={repoOptions.isLoadingMore}
           isFetchNextPageError={repoOptions.isFetchNextPageError}
           selectedKey={null}

@@ -1,12 +1,13 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import { toast } from 'sonner-native';
 
 import { pickReadError } from '@/components/profiles/profile-read-error-view';
 import {
-  mergeRepositoryOptions,
+  appendRepositoryPages,
   REPO_PICKER_PAGE_SIZE,
   type RepoOption,
+  type RepoPagesState,
   type RepoPickerProviders,
 } from '@/components/profiles/repo-bindings-model';
 import { withOrganization } from '@/lib/hooks/agent-profile-mutation-helpers';
@@ -171,30 +172,24 @@ export function useRepoOptions(
     enabled,
   });
 
-  // Merge page by page so appending a page only adds rows at the end of the
-  // list; merging all GitHub pages ahead of GitLab would insert new GitHub rows
-  // above the GitLab rows already on screen on every next-page load.
+  // Accumulate provider pages in arrival order so a late sibling page appends
+  // below rows already on screen instead of shifting them.
+  const queryIdentity = JSON.stringify([organizationId ?? null, search ?? null, limit, offset]);
+  const pagesStateRef = useRef<{ identity: string; state: RepoPagesState } | null>(null);
   const repositories = useMemo(() => {
     if (!enabled) {
+      pagesStateRef.current = null;
       return NO_REPOSITORIES;
     }
-    const githubPages = github.data?.pages;
-    const gitlabPages = gitlab.data?.pages;
-    const pageCount = Math.max(githubPages?.length ?? 0, gitlabPages?.length ?? 0);
-    if (pageCount === 0) {
-      return NO_REPOSITORIES;
+    const previous =
+      pagesStateRef.current?.identity === queryIdentity ? pagesStateRef.current.state : null;
+    const next = appendRepositoryPages(previous, github.data?.pages, gitlab.data?.pages);
+    if (previous !== null && next === previous) {
+      return previous.repositories.length === 0 ? NO_REPOSITORIES : previous.repositories;
     }
-    const merged: RepoOption[] = [];
-    for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
-      merged.push(
-        ...mergeRepositoryOptions(
-          githubPages?.[pageIndex]?.repositories ?? [],
-          gitlabPages?.[pageIndex]?.repositories ?? []
-        )
-      );
-    }
-    return merged;
-  }, [enabled, github.data, gitlab.data]);
+    pagesStateRef.current = { identity: queryIdentity, state: next };
+    return next.repositories.length === 0 ? NO_REPOSITORIES : next.repositories;
+  }, [enabled, queryIdentity, github.data, gitlab.data]);
 
   // A failed next page keeps its loaded pages and raises `isError`; that is a
   // footer failure with its own Retry, not a failed provider list.
@@ -241,21 +236,22 @@ export function useRepoOptions(
     isLoadingMore: github.isFetchingNextPage || gitlab.isFetchingNextPage,
     isFetchNextPageError: github.isFetchNextPageError || gitlab.isFetchNextPageError,
     handleLoadMore: () => {
-      // Retrying a failed next page only retries the provider that failed, so
-      // the sibling does not advance an extra page in the same gesture.
-      const retryingFailedPage = github.isFetchNextPageError || gitlab.isFetchNextPageError;
-      if (
-        github.hasNextPage &&
-        !github.isFetchingNextPage &&
-        (!retryingFailedPage || github.isFetchNextPageError)
-      ) {
+      // Auto-paging skips a provider whose next page failed so a persistent
+      // failure never retries on scroll, while the healthy sibling keeps paging.
+      if (github.hasNextPage && !github.isFetchingNextPage && !github.isFetchNextPageError) {
         void github.fetchNextPage();
       }
-      if (
-        gitlab.hasNextPage &&
-        !gitlab.isFetchingNextPage &&
-        (!retryingFailedPage || gitlab.isFetchNextPageError)
-      ) {
+      if (gitlab.hasNextPage && !gitlab.isFetchingNextPage && !gitlab.isFetchNextPageError) {
+        void gitlab.fetchNextPage();
+      }
+    },
+    handleRetryFailedPage: () => {
+      // Explicit footer Retry retries only the provider that failed, so a
+      // healthy sibling does not advance an extra page in the same gesture.
+      if (github.hasNextPage && !github.isFetchingNextPage && github.isFetchNextPageError) {
+        void github.fetchNextPage();
+      }
+      if (gitlab.hasNextPage && !gitlab.isFetchingNextPage && gitlab.isFetchNextPageError) {
         void gitlab.fetchNextPage();
       }
     },

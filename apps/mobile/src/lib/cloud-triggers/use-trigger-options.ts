@@ -90,7 +90,12 @@ export function useTriggerRepositories(
     isLoadingMore: query.isFetchingNextPage,
     isFetchNextPageError: query.isFetchNextPageError,
     handleLoadMore: () => {
-      if (query.hasNextPage && !query.isFetchingNextPage) {
+      if (query.hasNextPage && !query.isFetchingNextPage && !query.isFetchNextPageError) {
+        void query.fetchNextPage();
+      }
+    },
+    handleRetryFailedPage: () => {
+      if (query.hasNextPage && !query.isFetchingNextPage && query.isFetchNextPageError) {
         void query.fetchNextPage();
       }
     },

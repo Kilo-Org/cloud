@@ -181,6 +181,7 @@ function mountSheet(
     onSearchChange?: (search: string) => void;
     hasMore?: boolean;
     onLoadMore?: () => void;
+    onRetryLoadMore?: () => void;
     isLoadingMore?: boolean;
     isFetchNextPageError?: boolean;
   } = {}
@@ -202,6 +203,9 @@ function mountSheet(
         ...(options.onSearchChange === undefined ? {} : { onSearchChange: options.onSearchChange }),
         ...(options.hasMore === undefined ? {} : { hasMore: options.hasMore }),
         ...(options.onLoadMore === undefined ? {} : { onLoadMore: options.onLoadMore }),
+        ...(options.onRetryLoadMore === undefined
+          ? {}
+          : { onRetryLoadMore: options.onRetryLoadMore }),
         ...(options.isLoadingMore === undefined ? {} : { isLoadingMore: options.isLoadingMore }),
         ...(options.isFetchNextPageError === undefined
           ? {}
@@ -637,21 +641,25 @@ describe('RepoPickerSheet repository list', () => {
     expect(list?.props.onEndReached).toBeUndefined();
   });
 
-  it('pauses auto-load and offers a footer retry when the next page failed', () => {
+  it('keeps healthy paging alive and offers an explicit footer retry when the next page failed', () => {
     const onLoadMore = vi.fn<() => void>();
+    const onRetryLoadMore = vi.fn<() => void>();
     mountSheet(connectedServicesHref(), {
       repositories,
       hasMore: true,
       onLoadMore,
+      onRetryLoadMore,
       isFetchNextPageError: true,
     });
 
+    // Reaching the end still notifies the caller so a healthy sibling provider
+    // can advance its own next page.
     const [list] = nodesOfType('FlashList');
     const onEndReached = list?.props.onEndReached as (() => void) | undefined;
     act(() => {
       onEndReached?.();
     });
-    expect(onLoadMore).not.toHaveBeenCalled();
+    expect(onLoadMore).toHaveBeenCalledTimes(1);
 
     const [action] = nodesOfType('StateAction');
     const retryProps = (action?.props ?? {}) as StateActionProps;
@@ -659,7 +667,57 @@ describe('RepoPickerSheet repository list', () => {
     act(() => {
       retryProps.onPress?.();
     });
+    expect(onRetryLoadMore).toHaveBeenCalledTimes(1);
     expect(onLoadMore).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a pending state instead of the previous query empty state during debounce', async () => {
+    const onSearchChange = vi.fn<(search: string) => void>();
+    mountSheet(connectedServicesHref(), { repositories: [], onSearchChange });
+
+    expect(emptyStateProps().title).toBe(i18n.t('agentChat.repoPicker.noRepositories'));
+
+    const [field] = nodesOfType('SearchField');
+    if (!field) {
+      throw new Error('the search field did not render');
+    }
+    const { onChangeText } = field.props as SearchFieldProps;
+    await act(() => {
+      onChangeText?.('missing');
+    });
+
+    // The debounce has not committed the new query, but the empty state from
+    // the previous query must not flash for it.
+    expect(nodesOfType('RowSkeleton').length).toBeGreaterThan(0);
+    expect(nodesOfType('EmptyState')).toHaveLength(0);
+
+    await act(async () => {
+      await new Promise<void>(resolve => {
+        setTimeout(() => {
+          resolve();
+        }, REPO_SEARCH_DEBOUNCE_MS + 20);
+      });
+    });
+    expect(onSearchChange).toHaveBeenLastCalledWith('missing');
+    expect(emptyStateProps().title).toBe(i18n.t('common.noRepositoriesFound'));
+
+    // Clearing the search returns to the empty query; its own empty state must
+    // wait for the debounce instead of showing the connect action immediately.
+    await act(() => {
+      onChangeText?.('');
+    });
+    expect(nodesOfType('RowSkeleton').length).toBeGreaterThan(0);
+    expect(nodesOfType('EmptyState')).toHaveLength(0);
+
+    await act(async () => {
+      await new Promise<void>(resolve => {
+        setTimeout(() => {
+          resolve();
+        }, REPO_SEARCH_DEBOUNCE_MS + 20);
+      });
+    });
+    expect(onSearchChange).toHaveBeenLastCalledWith('');
+    expect(emptyStateProps().title).toBe(i18n.t('agentChat.repoPicker.noRepositories'));
   });
 
   it('scrolls back to the top and keeps row props stable when the search changes', async () => {

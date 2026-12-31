@@ -635,6 +635,38 @@ describe('useRepoSelectionToggle debounced delta sender', () => {
     expect(sender.serverSelection).toEqual(expect.arrayContaining([1, 2, 3, 4]));
     expect(sender.pendingSelection).toBeNull();
   });
+
+  it('releases the exact dispatched entry when a repair shares the optimistic selection', () => {
+    vi.useFakeTimers();
+    seedReviewConfigCache([1, 2]);
+    const key = `${PERSONAL_SCOPE}:github`;
+    const { toggleRepo, deltaOptions } = getToggleRepo(PERSONAL_SCOPE, 'github');
+
+    toggleRepo(3);
+    vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS);
+    const first = mutateMock.mock.calls[0]?.[0] as RepoSelectionSaveVars;
+
+    toggleRepo(4);
+    vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS);
+    const second = mutateMock.mock.calls[1]?.[0] as RepoSelectionSaveVars;
+
+    deltaOptions.onError?.(new Error('save failed'), first);
+    vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS);
+    const repair = mutateMock.mock.calls[2]?.[0] as RepoSelectionSaveVars;
+    expect(repair.optimisticSelection).toBe(second.optimisticSelection);
+
+    // Settle the repair before the newer save: matching by optimisticSelection
+    // reference would release `second` instead and fold the wrong patch.
+    deltaOptions.onSuccess?.({ success: true, webhookSync: null }, repair);
+    const sender = getRepoSelectionSender(key, currentAuthEpoch());
+    expect(sender.inFlight).toHaveLength(1);
+    expect(sender.serverSelection).toEqual([1, 2, 3]);
+
+    deltaOptions.onSuccess?.({ success: true, webhookSync: null }, second);
+    expect(sender.inFlight).toEqual([]);
+    expect(sender.serverSelection).toEqual([1, 2, 3, 4]);
+    expect(sender.pendingSelection).toBeNull();
+  });
 });
 
 describe('account boundary', () => {
@@ -675,6 +707,52 @@ describe('account boundary', () => {
     vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS);
 
     expect(mutateMock).not.toHaveBeenCalled();
+  });
+
+  it('releases an in-flight delta save that succeeds while sign-out is active', () => {
+    vi.useFakeTimers();
+    seedReviewConfigCache([1, 2]);
+    const key = `${PERSONAL_SCOPE}:github`;
+    const { toggleRepo, deltaOptions } = getToggleRepo(PERSONAL_SCOPE, 'github');
+
+    toggleRepo(3);
+    vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS);
+    const vars = mutateMock.mock.calls[0]?.[0] as RepoSelectionSaveVars;
+
+    setSignOutActive(true);
+    deltaOptions.onSuccess?.({ success: true, webhookSync: null }, vars);
+
+    const sender = getRepoSelectionSender(key, currentAuthEpoch());
+    expect(sender.inFlight).toEqual([]);
+    expect(sender.pendingSelection).toBeNull();
+    expect(sender.hasPending()).toBe(false);
+  });
+
+  it('reschedules a failed delta save after sign-out aborts', () => {
+    vi.useFakeTimers();
+    seedReviewConfigCache([1, 2]);
+    const key = `${PERSONAL_SCOPE}:github`;
+    const { toggleRepo, deltaOptions } = getToggleRepo(PERSONAL_SCOPE, 'github');
+
+    toggleRepo(3);
+    vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS);
+    const vars = mutateMock.mock.calls[0]?.[0] as RepoSelectionSaveVars;
+
+    setSignOutActive(true);
+    deltaOptions.onError?.(new Error('Network unreachable'), vars);
+
+    const sender = getRepoSelectionSender(key, currentAuthEpoch());
+    expect(sender.inFlight).toEqual([]);
+    expect(toastErrorMock).not.toHaveBeenCalled();
+
+    setSignOutActive(false);
+    vi.advanceTimersByTime(REPO_SELECTION_DEBOUNCE_MS);
+    expect(mutateMock).toHaveBeenCalledTimes(2);
+    expect(mutateMock.mock.calls[1]?.[0]).toMatchObject({
+      add: [3],
+      remove: [],
+      optimisticSelection: [1, 2, 3],
+    });
   });
 
   it('keeps the fetched selection when a refetch arrives under a later epoch', () => {

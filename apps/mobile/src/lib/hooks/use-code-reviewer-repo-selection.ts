@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { hashKey, useMutation, useQueryClient } from '@tanstack/react-query';
 
 import { i18n } from '@/i18n';
-import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { type ReviewConfigData, type ReviewerPlatform } from '@/lib/code-reviewer-config';
 import {
   getRepoSelectionSender,
@@ -131,16 +131,20 @@ function useSaveReviewConfigDelta(scope: string, platform: ReviewerPlatform) {
       return chainAccountSave(saveChainKey, () => sendDelta(vars));
     },
     onError: (error, vars) => {
-      if (!isRepoSelectionEpochCurrent(vars.authEpoch)) {
+      if (!isCurrentAuthEpoch(vars.authEpoch)) {
         return;
       }
       const sender = getRepoSelectionSender(saveChainKey, vars.authEpoch);
+      // Always drop the settled entry, even while a sign-out attempt is in
+      // flight; a failed sign-out keeps this account's sender alive.
       releaseRepoSelectionSave(sender, vars, false);
+      const saveActive = isRepoSelectionEpochCurrent(vars.authEpoch);
       // Roll back only when no newer toggle superseded this failed save and no
       // later save is still in flight. A newer toggle's own debounced send
       // reconciles against the unchanged server state, so clobbering it here
       // would lose that selection.
       if (
+        saveActive &&
         sender.inFlight.length === 0 &&
         sender.pendingSelection !== null &&
         sameSelection(sender.pendingSelection, vars.optimisticSelection)
@@ -156,12 +160,15 @@ function useSaveReviewConfigDelta(scope: string, platform: ReviewerPlatform) {
       } else {
         reconcilePendingRepoSelection(sender);
       }
+      if (!saveActive) {
+        return;
+      }
       // Same reason as the full config save: the server's sentence is English
       // and may name a refusal the app explains itself.
       announceReviewerSaveFailure(error, i18n.t('codeReviewer.configSaveFailed'), refusal);
     },
     onSuccess: (_result, vars) => {
-      if (!isRepoSelectionEpochCurrent(vars.authEpoch)) {
+      if (!isCurrentAuthEpoch(vars.authEpoch)) {
         return;
       }
       const sender = getRepoSelectionSender(saveChainKey, vars.authEpoch);

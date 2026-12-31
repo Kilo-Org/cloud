@@ -25,8 +25,10 @@ export type RepoSelectionSaveVars = RepoSelectionDelta & {
 };
 
 type RepoSelectionInFlight = {
+  // The unique dispatched vars object identifies this entry, even when a
+  // later repair dispatch shares the same optimisticSelection array.
+  vars: RepoSelectionSaveVars;
   patch: RepoSelectionDelta;
-  optimisticSelection: (number | string)[];
 };
 
 export type RepoSelectionSender = {
@@ -47,6 +49,8 @@ export type RepoSelectionSender = {
   mutateAsync?: ((vars: RepoSelectionSaveVars) => Promise<void>) | null;
   // The auth epoch this sender's selections belong to.
   epoch: number;
+  isIdle(): boolean;
+  hasPending(): boolean;
 };
 
 type RegisteredRepoSelectionSender = RepoSelectionSender & ReviewConfigSaveAuxSlot;
@@ -113,8 +117,8 @@ function recordRepoSelectionInFlight(
   vars: RepoSelectionSaveVars
 ): void {
   sender.inFlight.push({
+    vars,
     patch: { add: vars.add, remove: vars.remove },
-    optimisticSelection: vars.optimisticSelection,
   });
   notifyReviewConfigSaveState();
 }
@@ -218,9 +222,7 @@ export function releaseRepoSelectionSave(
   vars: RepoSelectionSaveVars,
   applied: boolean
 ): void {
-  const index = sender.inFlight.findIndex(
-    entry => entry.optimisticSelection === vars.optimisticSelection
-  );
+  const index = sender.inFlight.findIndex(entry => entry.vars === vars);
   if (index === -1) {
     return;
   }

@@ -8,5 +8,5 @@ export const SYSTEM_SEARCH_PULL_REQUEST_HREF_PREFIX = '/(app)/pr-review/';
 export const SYSTEM_SEARCH_FINDING_HREF_PREFIX = '/(app)/security-agent/';
 
 export const SYSTEM_SEARCH_MOVED_HREF_PREFIXES: readonly (readonly [string, string])[] = [
-  ['/(app)/(tabs)/(3_profile)/security-agent/', '/(app)/security-agent/'],
+  ['/(app)/(tabs)/(3_profile)/security-agent', '/(app)/security-agent'],
 ];

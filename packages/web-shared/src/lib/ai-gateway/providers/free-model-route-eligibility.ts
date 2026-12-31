@@ -1,4 +1,7 @@
 import {
+  AUTO_FREE_FALLBACK_MODEL,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config.constants';
+import {
   AUTO_SMALL_FREE_MODEL_UPSTREAM_ID,
   isAutoSmallFreeModel,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
@@ -41,5 +44,9 @@ export async function openRouterServesAllowedProvider({
   const preferences = compileProviderPreferences(
     withIgnoredProviders(providerConfig, [...kiloIgnoredProviders])
   );
+  // `openrouter/free` is a virtual router model whose OpenRouter catalog entry has no static endpoints.
+  if (openRouterModelId === AUTO_FREE_FALLBACK_MODEL.model && model.endpoints.length === 0) {
+    return preferences.only === undefined;
+  }
   return model.endpoints.some(({ tag }) => !tag || preferences.allows(tag));
 }

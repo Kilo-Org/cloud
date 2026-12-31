@@ -1,6 +1,9 @@
 // @jest-needs-db
 import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import type { getProvider as GetProviderFn } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
+import type {
+  openRouterServesAllowedProvider as OpenRouterServesAllowedProviderFn,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/free-model-route-eligibility';
 import { getProviderInput } from '@kilocode/web-shared/tests/helpers/get-provider-input.helper';
 import { firstRoute } from '@kilocode/web-shared/tests/helpers/get-provider-result.helper';
 import { AUTO_SMALL_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
@@ -85,6 +88,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-err
 
 // Dynamic imports in beforeAll are required because SWC Jest does not hoist jest.mock above static ESM imports when importing jest from @jest/globals.
 let getProvider: typeof GetProviderFn;
+let openRouterServesAllowedProvider: typeof OpenRouterServesAllowedProviderFn;
 let getOpenRouterChatModelIdsFromDatabase: jest.MockedFunction<
   (...args: unknown[]) => Promise<Set<string>>
 >;
@@ -116,6 +120,9 @@ beforeAll(async () => {
   ) as unknown as typeof isFreeModelUpstreamCoolingDown;
   getProvider = (await import('@kilocode/web-shared/lib/ai-gateway/providers/get-provider'))
     .getProvider;
+  openRouterServesAllowedProvider = (
+    await import('@kilocode/web-shared/lib/ai-gateway/providers/free-model-route-eligibility')
+  ).openRouterServesAllowedProvider;
 });
 
 const FREE_MODEL = 'vendor/model:free';
@@ -287,5 +294,38 @@ describe('getProvider free model gateway cooldown', () => {
     expect(isFreeModelUpstreamCoolingDown).not.toHaveBeenCalled();
     expect(route.provider.type).toBe('openrouter');
     expect(route.isFree).toBe(true);
+  });
+
+  test('allows zero-endpoint openrouter/free router model unless restricted by an only allowlist', async () => {
+    getOpenRouterChatModelIdsFromDatabase.mockResolvedValue(
+      new Set(['openrouter/free', 'vendor/empty-endpoints:free'])
+    );
+    getOpenRouterModelsMetadataFromDatabase.mockResolvedValue({
+      'openrouter/free': { id: 'openrouter/free', name: 'Free Models Router', endpoints: [] },
+      'vendor/empty-endpoints:free': {
+        id: 'vendor/empty-endpoints:free',
+        name: 'Empty Model',
+        endpoints: [],
+      },
+    });
+
+    await expect(
+      openRouterServesAllowedProvider({
+        requestedModel: 'openrouter/free',
+        getRoutingProviderConfig: async () => undefined,
+      })
+    ).resolves.toBe(true);
+    await expect(
+      openRouterServesAllowedProvider({
+        requestedModel: 'openrouter/free',
+        getRoutingProviderConfig: async () => ({ only: ['anthropic'] }),
+      })
+    ).resolves.toBe(false);
+    await expect(
+      openRouterServesAllowedProvider({
+        requestedModel: 'vendor/empty-endpoints:free',
+        getRoutingProviderConfig: async () => undefined,
+      })
+    ).resolves.toBe(false);
   });
 });

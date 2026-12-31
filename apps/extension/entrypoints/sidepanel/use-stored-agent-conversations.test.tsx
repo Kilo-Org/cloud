@@ -728,6 +728,147 @@ describe('useStoredAgentConversations persistence', () => {
     });
   });
 
+  it('hydrates multiple pending conversations in one batched read and store publication', async () => {
+    storedValues.set(conversationKey, {
+      activeConversationId: 'a',
+      conversations: [
+        { id: 'a', title: 'A', updatedAt: '2026-06-30T00:00:00.000Z' },
+        { hasUserMessage: true, id: 'b', title: 'B', updatedAt: '2026-06-29T00:00:00.000Z' },
+        { hasUserMessage: true, id: 'c', title: 'C', updatedAt: '2026-06-28T00:00:00.000Z' },
+        { hasUserMessage: true, id: 'd', title: 'D', updatedAt: '2026-06-27T00:00:00.000Z' },
+      ],
+      openConversationIds: ['a'],
+      version: 2,
+    });
+    for (const id of ['a', 'b', 'c', 'd']) {
+      storedValues.set(itemKey(id), {
+        events: [{ id: `${id}-1`, role: 'user', text: id, type: 'message' }],
+      });
+    }
+
+    renderHook();
+    await waitForInitialSync();
+    mockGetItems.mockClear();
+    const publications: StoredAgentConversationStore[] = [];
+    let lastPublished = hook?.[0];
+    observeHook = state => {
+      if (state[0] !== lastPublished) {
+        lastPublished = state[0];
+        publications.push(state[0]);
+      }
+    };
+    try {
+      await act(async () => {
+        hook![1](current =>
+          ['b', 'c', 'd'].reduce(
+            (store, conversationId) =>
+              openStoredConversation({
+                conversationId,
+                isActiveConversationEmpty: false,
+                store,
+              }),
+            current
+          )
+        );
+      });
+      await waitFor(() => {
+        expect(
+          hook?.[0].conversations
+            .filter(conversation => ['b', 'c', 'd'].includes(conversation.id))
+            .map(conversation => conversation.eventsLoaded)
+        ).toStrictEqual([true, true, true]);
+      });
+
+      expect(mockGetItems.mock.calls).toStrictEqual([[[itemKey('b'), itemKey('c'), itemKey('d')]]]);
+      expect(
+        publications.filter(store =>
+          ['b', 'c', 'd'].some(
+            conversationId =>
+              store.conversations.find(conversation => conversation.id === conversationId)
+                ?.eventsLoaded === true
+          )
+        )
+      ).toHaveLength(1);
+    } finally {
+      observeHook = undefined;
+    }
+  });
+
+  it('hydrates readable and skips unreadable conversations in one batch publication', async () => {
+    const brokenItem = { events: 'not-an-array' };
+    storedValues.set(conversationKey, {
+      activeConversationId: 'a',
+      conversations: [
+        { id: 'a', title: 'A', updatedAt: '2026-06-30T00:00:00.000Z' },
+        { hasUserMessage: true, id: 'b', title: 'B', updatedAt: '2026-06-29T00:00:00.000Z' },
+        { hasUserMessage: true, id: 'c', title: 'C', updatedAt: '2026-06-28T00:00:00.000Z' },
+        { hasUserMessage: true, id: 'd', title: 'D', updatedAt: '2026-06-27T00:00:00.000Z' },
+      ],
+      openConversationIds: ['a'],
+      version: 2,
+    });
+    storedValues.set(itemKey('a'), { events: [] });
+    storedValues.set(itemKey('b'), {
+      events: [{ id: 'b-1', role: 'user', text: 'B', type: 'message' }],
+    });
+    storedValues.set(itemKey('c'), brokenItem);
+    storedValues.set(itemKey('d'), {
+      events: [{ id: 'd-1', role: 'user', text: 'D', type: 'message' }],
+    });
+
+    renderHook();
+    await waitForInitialSync();
+    mockGetItems.mockClear();
+    const publications: StoredAgentConversationStore[] = [];
+    let lastPublished = hook?.[0];
+    observeHook = state => {
+      if (state[0] !== lastPublished) {
+        lastPublished = state[0];
+        publications.push(state[0]);
+      }
+    };
+    try {
+      await act(async () => {
+        hook![1](current =>
+          ['b', 'c', 'd'].reduce(
+            (store, conversationId) =>
+              openStoredConversation({
+                conversationId,
+                isActiveConversationEmpty: false,
+                store,
+              }),
+            current
+          )
+        );
+      });
+      await waitFor(() => {
+        expect({
+          ids: hook?.[0].conversations.map(conversation => conversation.id),
+          reserved: hook?.[0].reservedConversationIds,
+        }).toStrictEqual({
+          ids: ['a', 'b', 'd'],
+          reserved: ['c'],
+        });
+      });
+
+      expect(mockGetItems.mock.calls).toStrictEqual([[[itemKey('b'), itemKey('c'), itemKey('d')]]]);
+      expect(
+        publications.filter(store =>
+          ['b', 'c', 'd'].some(conversationId => {
+            const conversation = store.conversations.find(
+              candidate => candidate.id === conversationId
+            );
+            return conversation === undefined || conversation.eventsLoaded === true;
+          })
+        )
+      ).toHaveLength(1);
+      expect(storedValues.get(itemKey('c'))).toBe(brokenItem);
+      expect(removedKeys()).not.toContain(itemKey('c'));
+    } finally {
+      observeHook = undefined;
+    }
+  });
+
   it('keeps events appended while a closed conversation hydrates', async () => {
     let resolveHydrationRead: (() => void) | undefined;
     const hydrationRead = new Promise<void>(resolve => {

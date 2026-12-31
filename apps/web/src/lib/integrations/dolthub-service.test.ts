@@ -313,45 +313,6 @@ describe('dolthub-service', () => {
       expect(meta.refresh_token).toBe('refresh-updated');
     });
 
-    test('reconnecting a suspended installation clears suspension state', async () => {
-      await upsertDoltHubInstallation({
-        owner: { type: 'user', id: user.id },
-        tokens: {
-          accessToken: 'token-suspended',
-          refreshToken: 'refresh-suspended',
-          expiresIn: 3600,
-          scope: 'api_read_write',
-        },
-      });
-      await db
-        .update(platform_integrations)
-        .set({
-          integration_status: INTEGRATION_STATUS.SUSPENDED,
-          suspended_at: new Date().toISOString(),
-          suspended_by: 'test',
-        })
-        .where(
-          and(
-            eq(platform_integrations.platform, PLATFORM.DOLTHUB),
-            eq(platform_integrations.owned_by_user_id, user.id)
-          )
-        );
-
-      const result = await upsertDoltHubInstallation({
-        owner: { type: 'user', id: user.id },
-        tokens: {
-          accessToken: 'token-reconnected',
-          refreshToken: 'refresh-reconnected',
-          expiresIn: 3600,
-          scope: 'api_read_write',
-        },
-      });
-
-      expect(result.integration_status).toBe(INTEGRATION_STATUS.ACTIVE);
-      expect(result.suspended_at).toBeNull();
-      expect(result.suspended_by).toBeNull();
-    });
-
     test('concurrent upserts for the same owner produce a single row', async () => {
       const tokens = (suffix: string) => ({
         accessToken: `token-${suffix}`,

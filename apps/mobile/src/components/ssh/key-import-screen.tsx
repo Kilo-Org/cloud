@@ -35,7 +35,11 @@ type ImportFailure =
   | { readonly kind: 'wrongPassphrase' }
   | { readonly kind: 'unreadable'; readonly messageKey: ImportMessageKey };
 
-type ReadyKey = { readonly publicKey: string; readonly fingerprint: string };
+type ReadyKey = {
+  readonly label: string;
+  readonly publicKey: string;
+  readonly fingerprint: string;
+};
 function failureMessageKey(failure: ImportFailure | null): string | null {
   if (failure === null || failure.kind === 'wrongPassphrase') {
     return null;
@@ -178,6 +182,7 @@ export function SshKeyImportScreen() {
       }
       setCreatedKeyId(created.id);
       setReady({
+        label: created.label,
         publicKey: created.publicKeyOpenssh,
         fingerprint: created.fingerprintSha256,
       });
@@ -214,7 +219,7 @@ export function SshKeyImportScreen() {
         <Text className="text-sm text-muted-foreground">{t('ssh.keys.importDescription')}</Text>
         {ready !== null ? (
           <SshPublicKeyBlock
-            name={labelRef.current.trim()}
+            name={ready.label}
             publicKey={ready.publicKey}
             fingerprint={ready.fingerprint}
           />

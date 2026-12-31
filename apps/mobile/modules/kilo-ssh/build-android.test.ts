@@ -159,3 +159,11 @@ it('builds only the explicitly requested ABIs', () => {
     expect(cargoNdk).not.toContain(`--target ${abi}`);
   }
 });
+
+it('delegates the default ABI list to build-android.sh instead of duplicating it in Gradle', () => {
+  const gradle = readFileSync(join(moduleDir, 'android', 'build.gradle'), 'utf8');
+  for (const abi of ['armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64']) {
+    expect(gradle).not.toContain(abi);
+  }
+  expect(gradle).toContain("commandLine(['bash', 'scripts/build-android.sh'] + rustAbis)");
+});

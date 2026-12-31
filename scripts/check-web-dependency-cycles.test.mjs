@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -458,4 +458,142 @@ test('detects cycles across all supported non-.ts source extensions', async () =
   } finally {
     cleanup();
   }
+});
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const BASE_CONFIG = resolve(REPO_ROOT, 'tsconfig.base.json');
+const TSCONFIG_PATHS = [
+  'apps/ai-gateway/tsconfig.json',
+  'apps/web/tsconfig.json',
+  'packages/web-shared/tsconfig.json',
+];
+const EXPECTED_ALIASES = {
+  '@kilocode/db': 'packages/db/src/index.ts',
+  '@kilocode/db/*': 'packages/db/src/*',
+  '@kilocode/encryption': 'packages/encryption/src/index.ts',
+  '@kilocode/web-shared/*': 'packages/web-shared/src/*',
+  '@kilocode/worker-utils': 'packages/worker-utils/src/index.ts',
+  '@kilocode/worker-utils/*': 'packages/worker-utils/src/*',
+};
+
+function parseJsonc(source) {
+  let stripped = '';
+  let inString = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (inLineComment) {
+      if (ch === '\n') {
+        inLineComment = false;
+        stripped += ch;
+      }
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
+    if (inString) {
+      stripped += ch;
+      if (ch === '\\') {
+        stripped += source[++i];
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      stripped += ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      inLineComment = true;
+      i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      i++;
+      continue;
+    }
+    stripped += ch;
+  }
+  return JSON.parse(stripped.replace(/,\s*([}\]])/g, '$1'));
+}
+
+function loadTsconfig(relativePath) {
+  const absolutePath = resolve(REPO_ROOT, relativePath);
+  return { absolutePath, config: parseJsonc(readFileSync(absolutePath, 'utf8')) };
+}
+
+function canonicalTarget(absoluteConfigPath, target) {
+  return relative(REPO_ROOT, resolve(dirname(absoluteConfigPath), target))
+    .split('\\')
+    .join('/');
+}
+
+test('shared compiler options live in the repo-root base tsconfig', () => {
+  const base = parseJsonc(readFileSync(BASE_CONFIG, 'utf8'));
+  assert.equal(base.compilerOptions.strict, true);
+  assert.equal(base.compilerOptions.target, 'es2017');
+  assert.equal(base.compilerOptions.jsx, 'react-jsx');
+});
+
+test('consumer tsconfigs extend the base without re-declaring its options', () => {
+  const base = parseJsonc(readFileSync(BASE_CONFIG, 'utf8'));
+  for (const configPath of TSCONFIG_PATHS) {
+    const { absolutePath, config } = loadTsconfig(configPath);
+    assert.equal(typeof config.extends, 'string', `${configPath} must extend the shared base`);
+    assert.equal(
+      resolve(dirname(absolutePath), config.extends),
+      BASE_CONFIG,
+      `${configPath} must extend repo-root tsconfig.base.json`
+    );
+    const options = config.compilerOptions ?? {};
+    for (const key of Object.keys(base.compilerOptions)) {
+      assert.ok(
+        !(key in options),
+        `${configPath} redundantly declares shared compiler option ${key}`
+      );
+    }
+    assert.notEqual(options.strict, false, `${configPath} must not disable strict mode`);
+  }
+});
+
+test('shared workspace aliases resolve to identical canonical targets', () => {
+  for (const configPath of TSCONFIG_PATHS) {
+    const { absolutePath, config } = loadTsconfig(configPath);
+    const paths = config.compilerOptions?.paths ?? {};
+    for (const [alias, expectedTarget] of Object.entries(EXPECTED_ALIASES)) {
+      const targets = paths[alias];
+      assert.ok(Array.isArray(targets) && targets.length > 0, `${configPath} is missing ${alias}`);
+      assert.equal(
+        canonicalTarget(absolutePath, targets[0]),
+        expectedTarget,
+        `${configPath} maps ${alias} to a drifted target`
+      );
+    }
+  }
+});
+
+test('app-local @/* aliases stay scoped to the owning package', () => {
+  for (const configPath of ['apps/ai-gateway/tsconfig.json', 'apps/web/tsconfig.json']) {
+    const { absolutePath, config } = loadTsconfig(configPath);
+    const targets = config.compilerOptions?.paths?.['@/*'];
+    assert.ok(Array.isArray(targets) && targets.length > 0, `${configPath} is missing @/*`);
+    assert.equal(
+      canonicalTarget(absolutePath, targets[0]),
+      `${configPath.slice(0, configPath.lastIndexOf('/'))}/src/*`,
+      `${configPath} @/* must stay app-local`
+    );
+  }
+
+  const webShared = loadTsconfig('packages/web-shared/tsconfig.json').config;
+  assert.equal(webShared.compilerOptions?.paths?.['@/*'], undefined);
 });

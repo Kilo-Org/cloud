@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 /**
@@ -63,18 +64,47 @@ function parseProcessTable(output: string): ProcessRow[] {
  * every 500ms against a tree that is actively dying, and per-pid calls would
  * read a half-consistent tree.
  */
+function readLinuxProcessTable(): ProcessRow[] {
+  const rows: ProcessRow[] = [];
+  let entries: string[];
+  try {
+    entries = fs.readdirSync('/proc');
+  } catch {
+    return rows;
+  }
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    try {
+      const stat = fs.readFileSync(`/proc/${entry}/stat`, 'utf8');
+      const commStart = stat.indexOf('(');
+      const commEnd = stat.lastIndexOf(')');
+      if (commStart === -1 || commEnd <= commStart) continue;
+      const fields = stat.slice(commEnd + 2).split(' ');
+      const pid = Number(entry);
+      const ppid = Number(fields[1]);
+      if (!Number.isInteger(pid) || !Number.isInteger(ppid)) continue;
+      rows.push({ pid, ppid, command: stat.slice(commStart + 1, commEnd) });
+    } catch {
+      // Processes can exit between readdir and read; skip the race.
+    }
+  }
+  return rows;
+}
+
 function snapshotProcessTable(): ProcessRow[] {
   try {
-    return parseProcessTable(
+    const rows = parseProcessTable(
       execFileSync('ps', ['-Ao', 'pid=,ppid=,comm='], {
         encoding: 'utf-8',
         maxBuffer: 8 * 1024 * 1024,
         timeout: 2000, // restart polls this every 500ms; never let it wedge
       })
     );
+    if (rows.length > 0) return rows;
   } catch {
-    return [];
+    // Fall back to /proc when procps is unavailable.
   }
+  return readLinuxProcessTable();
 }
 
 function childrenByParent(rows: ProcessRow[]): Map<number, ProcessRow[]> {

@@ -65,6 +65,7 @@ import { isPortlessServiceHealthy } from './tunnel-health';
 import { describeForeignPortOwners, foreignPortOwners, listPortOwners } from './compose-port-owner';
 import type { PortOwner } from './compose-port-owner';
 import { probeDockerApi } from './docker-api-probe';
+import { processIdentity } from './process-identity';
 import {
   findRepoRoot,
   startServiceInTmux,
@@ -183,20 +184,6 @@ function findReservedPorts(serviceNames: string[]): string[] {
     }
   }
   return reserved;
-}
-
-function processIdentity(pid: number): string | undefined {
-  try {
-    return (
-      execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
-        encoding: 'utf8',
-      })
-        .replace(/\s+/g, ' ')
-        .trim() || undefined
-    );
-  } catch {
-    return undefined;
-  }
 }
 
 async function acquirePortOffsetLease(

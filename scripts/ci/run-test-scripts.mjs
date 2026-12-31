@@ -27,7 +27,6 @@ process.stderr.on('error', ignoreStdioError);
 const SUITES = [
   ['test:web-rewrites', ['pnpm', 'run', 'test:web-rewrites']],
   ['test:web-next-config', ['node', '--test', 'apps/web/next.config.test.mjs']],
-  ['tsconfig-parity', ['node', '--test', 'apps/ai-gateway/tsconfig-parity.test.mjs']],
   ['test:dev-env', ['node', '--test', 'scripts/dev-env.test.mjs']],
   [
     'check-permission-policy-contracts',

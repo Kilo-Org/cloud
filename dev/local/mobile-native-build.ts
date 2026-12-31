@@ -1,7 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+
+import { processIdentity as defaultProcessIdentity } from './process-identity';
 
 type NativeBuildOwner = {
   pid: number;
@@ -212,15 +213,6 @@ function defaultPidAlive(pid: number): boolean {
     return true;
   } catch (error) {
     return hasCode(error, 'EPERM');
-  }
-}
-
-function defaultProcessIdentity(pid: number): string | undefined {
-  try {
-    const value = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' });
-    return value.replace(/\s+/g, ' ').trim() || undefined;
-  } catch {
-    return undefined;
   }
 }
 

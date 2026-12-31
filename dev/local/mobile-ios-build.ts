@@ -14,6 +14,7 @@ import { z } from 'zod';
 
 import { hashRootNativeInputs, withNativeBuildSemaphore } from './mobile-native-build';
 import { fetchIosApp, remoteNativeRequired } from './mobile-remote-native';
+import { processIdentity as systemProcessIdentity } from './process-identity';
 
 // Compatibility dimensions hashed into the cache key. Any change must
 // invalidate the key so cached artifacts are not reused for an
@@ -666,16 +667,7 @@ function defaultPidAlive(pid: number): boolean {
 }
 
 function defaultProcessIdentity(pid: number): string | undefined {
-  if (!Number.isInteger(pid) || pid <= 0) return undefined;
-  try {
-    const result = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
-      encoding: 'utf8',
-    });
-    const identity = result.replace(/\s+/g, ' ').trim();
-    return identity || undefined;
-  } catch {
-    return undefined;
-  }
+  return systemProcessIdentity(pid);
 }
 
 // Read-only validation of a claim recorded by the simulator

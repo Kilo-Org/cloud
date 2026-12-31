@@ -15,9 +15,19 @@ import {
   bundleBufferHasDebugId,
   inspectJsBundles,
 } from './inspect-mobile-artifacts.mjs';
-import { PERMISSION_PROMPT_PLIST_KEYS } from '../apps/mobile/src/i18n/permission-prompt-locales.ts';
 
 const SENTINEL_ENTRY = 'base/res/raw/zz_unused_shrink_sentinel';
+// Independent of both the inspector and permission-prompt-copy.json so a
+// dropped required usage description fails this test instead of shrinking with it.
+const REQUIRED_USAGE_DESCRIPTIONS = [
+  'NSCameraUsageDescription',
+  'NSPhotoLibraryUsageDescription',
+  'NSLocalNetworkUsageDescription',
+  'NSMicrophoneUsageDescription',
+  'NSSpeechRecognitionUsageDescription',
+  'NSFaceIDUsageDescription',
+  'NSUserTrackingUsageDescription',
+];
 // Every needle plus the debug-id marker, joined into one ASCII fixture.
 const BUNDLE_CONTENT = [...INSPECT_JS_NEEDLES, 'debugId'].join(' ');
 
@@ -129,15 +139,14 @@ function runInspectionWithDownload(downloadScript, omittedUsageKey) {
   try {
     const plist = {
       CFBundleIdentifier: 'com.kilocode.kiloapp',
-      ...Object.fromEntries(
-        PERMISSION_PROMPT_PLIST_KEYS.filter(key => key !== omittedUsageKey).map(key => [
-          key,
-          'Prompt',
-        ])
-      ),
       NSAdvertisingAttributionReportEndpoint: 'https://appsflyer-skadnetwork.com/',
       AttributionCopyEndpoint: 'https://appsflyer-skadnetwork.com/',
     };
+    for (const key of REQUIRED_USAGE_DESCRIPTIONS) {
+      if (key !== omittedUsageKey) {
+        plist[key] = 'Prompt';
+      }
+    }
     writeZip(artifactPath, [
       [
         'Payload/Fixture.app/Info.plist',
@@ -197,7 +206,7 @@ writeFileSync(process.argv.at(-1), 'fixture download');`
 });
 
 test('inspection rejects a missing iOS permission usage description for every key', () => {
-  for (const omittedKey of PERMISSION_PROMPT_PLIST_KEYS) {
+  for (const omittedKey of REQUIRED_USAGE_DESCRIPTIONS) {
     const result = runInspectionWithDownload('process.exit(0);', omittedKey);
     assert.equal(result.status, 1, `${omittedKey}: ${result.stderr}`);
     assert.match(result.stderr, new RegExp(`Info\\.plist must contain a non-empty ${omittedKey}`));

@@ -32,8 +32,6 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { PERMISSION_PROMPT_PLIST_KEYS } from '../apps/mobile/src/i18n/permission-prompt-locales.ts';
-
 const BUNDLE_IDENTIFIER = 'com.kilocode.kiloapp';
 const ANDROID_PACKAGE = 'com.kilocode.kiloapp';
 const SKADNETWORK_ENDPOINT = 'https://appsflyer-skadnetwork.com/';
@@ -43,6 +41,17 @@ const BUNDLETOOL_URL =
 const BUNDLETOOL_SHA256 = 'a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29';
 const DEBUGSYMBOLS_PREFIX = 'BUNDLE-METADATA/com.android.tools.build.debugsymbols/';
 const SHRINK_SENTINEL = 'zz_unused_shrink_sentinel';
+// Keep this list explicit and independent of permission-prompt-copy.json so a
+// dropped NS*UsageDescription translation fails the artifact inspection.
+const REQUIRED_USAGE_DESCRIPTIONS = [
+  'NSCameraUsageDescription',
+  'NSPhotoLibraryUsageDescription',
+  'NSLocalNetworkUsageDescription',
+  'NSMicrophoneUsageDescription',
+  'NSSpeechRecognitionUsageDescription',
+  'NSFaceIDUsageDescription',
+  'NSUserTrackingUsageDescription',
+];
 const BLOCKED_PERMISSIONS = [
   'android.permission.READ_MEDIA_IMAGES',
   'android.permission.READ_MEDIA_VIDEO',
@@ -223,7 +232,7 @@ function inspectIos(ipaPath) {
       existsSync(join(appPath, 'PrivacyInfo.xcprivacy')),
       'PrivacyInfo.xcprivacy must exist in the .app bundle'
     );
-    for (const key of PERMISSION_PROMPT_PLIST_KEYS) {
+    for (const key of REQUIRED_USAGE_DESCRIPTIONS) {
       check(
         typeof plist[key] === 'string' && plist[key].length > 0,
         `Info.plist must contain a non-empty ${key}`

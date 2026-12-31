@@ -160,30 +160,30 @@ const CARD: LiveUpdateCard = {
 };
 
 describe('live-update bridge argument shape', () => {
-  it('forwards the card record, channel, alert and promotion gate on start', () => {
-    start(CARD, 'needs-input', true);
+  it('forwards the card record, channel, alert, promotion gate and explicit needs-input flag on start', () => {
+    start(CARD, 'needs-input', true, true);
 
     expect(mocks.native.start).toHaveBeenCalledTimes(1);
-    expect(mocks.native.start).toHaveBeenCalledWith(CARD, 'needs-input', true, true);
+    expect(mocks.native.start).toHaveBeenCalledWith(CARD, 'needs-input', true, true, true);
   });
 
-  it('defaults the update timeout to zero and forwards an explicit one', () => {
+  it('defaults the update timeout to zero and forwards an explicit one with the needs-input flag', () => {
     update(CARD, 'agent-progress', false);
-    expect(mocks.native.update).toHaveBeenLastCalledWith(CARD, 'agent-progress', false, 0);
+    expect(mocks.native.update).toHaveBeenLastCalledWith(CARD, 'agent-progress', false, 0, null);
 
-    update(CARD, 'needs-input', true, 8000);
-    expect(mocks.native.update).toHaveBeenLastCalledWith(CARD, 'needs-input', true, 8000);
+    update(CARD, 'needs-input', true, 8000, true);
+    expect(mocks.native.update).toHaveBeenLastCalledWith(CARD, 'needs-input', true, 8000, true);
   });
 
   it('mirrors the native promotion gate on start and leaves it to the native update', () => {
     mocks.native.isPromotionCapable.mockReturnValue(false);
-    start(CARD, 'agent-progress', false);
-    update(CARD, 'agent-progress', false);
+    start(CARD, 'agent-progress', false, false);
+    update(CARD, 'agent-progress', false, 0, false);
 
-    expect(mocks.native.start).toHaveBeenCalledWith(CARD, 'agent-progress', false, false);
+    expect(mocks.native.start).toHaveBeenCalledWith(CARD, 'agent-progress', false, false, false);
     // The native `update` carries the terminal timeout and reads the promotion
     // gate from its own `isPromotionCapable()`.
-    expect(mocks.native.update).toHaveBeenCalledWith(CARD, 'agent-progress', false, 0);
+    expect(mocks.native.update).toHaveBeenCalledWith(CARD, 'agent-progress', false, 0, false);
   });
 
   it('ends the notification through the native module', () => {

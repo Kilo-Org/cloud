@@ -114,14 +114,15 @@ function postNotification(
   const kind = agentNotificationKindForGlanceableSnapshot(snapshot);
   const card = cardFor(snapshot, terminalText);
   const channelId = androidChannelIdForAgentKind(kind);
+  const needsInput = kind === 'needs-input';
   if (method === 'start') {
-    startLiveUpdate(card, channelId, shouldAlert(kind));
+    startLiveUpdate(card, channelId, shouldAlert(kind), needsInput);
   } else {
     const timeoutMs =
       terminalText === undefined || terminalExpiresAt === null
         ? 0
         : Math.max(1, terminalExpiresAt - Date.now());
-    updateLiveUpdate(card, channelId, shouldAlert(kind), timeoutMs);
+    updateLiveUpdate(card, channelId, shouldAlert(kind), timeoutMs, needsInput);
   }
   notificationKind = kind;
   revision = snapshot.revision;

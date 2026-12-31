@@ -14,6 +14,8 @@ const MODULE_SOURCE = readFileSync(
 
 const BRIDGE_SOURCE = readFileSync(join(__dirname, 'live-update.ts'), 'utf8');
 
+const SINK_SOURCE = readFileSync(join(__dirname, 'android-sink.ts'), 'utf8');
+
 const KOTLIN_DIR = join(
   __dirname,
   '../../modules/active-agents-live-update/android/src/main/java/com/kilocode/activeagentsliveupdate'
@@ -142,6 +144,21 @@ describe('ActiveAgentsLiveUpdate native bridge arity', () => {
       declaredArity('setWidgetSnapshotWithRedraw')
     );
     expect(declaredArity('setWidgetSnapshotWithRedraw')).toBe(3);
+  });
+
+  it('passes the explicit needs-input flag alongside the legacy channel-id fallback', () => {
+    for (const name of ['start', 'update']) {
+      const block = registration(name);
+      expect(block, `${name} must accept the optional needs-input flag`).toMatch(
+        /needsInput: Boolean\? ->/
+      );
+    }
+    expect(MODULE_SOURCE).toContain('needsInput ?: (channelId == NEEDS_INPUT_CHANNEL_ID)');
+    expect(SINK_SOURCE).toContain("const needsInput = kind === 'needs-input'");
+    expect(BRIDGE_SOURCE).toMatch(
+      /nativeModule\?\.start\([^)]*isPromotionCapable\(\), needsInput \?\? null\)/
+    );
+    expect(BRIDGE_SOURCE).toMatch(/nativeModule\?\.update\([^)]*timeoutMs, needsInput \?\? null\)/);
   });
 
   it('exposes the device-lock read synchronously with no arguments', () => {

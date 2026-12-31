@@ -51,13 +51,15 @@ type LiveUpdateNativeModule = {
     card: LiveUpdateCard,
     channelId: AndroidNotificationChannelId,
     alerting: boolean,
-    promotion: boolean
+    promotion: boolean,
+    needsInput?: boolean | null
   ): void;
   update(
     card: LiveUpdateCard,
     channelId: AndroidNotificationChannelId,
     alerting: boolean,
-    timeoutMs: number
+    timeoutMs: number,
+    needsInput?: boolean | null
   ): void;
   end(): void;
   setWidgetSnapshot(snapshot: string, expiresAt: number): void;
@@ -144,24 +146,27 @@ export function buildNotificationActions(
  * Agents tab when nothing waits; a non-null `approveLabel` adds the Approve
  * action the receiver answers headlessly, and `newAgentLabel` the New agent one.
  */
+// eslint-disable-next-line max-params -- the card, its kind's channel and alert, and its kind's needs-input decision
 export function start(
   card: LiveUpdateCard,
   channelId: AndroidNotificationChannelId,
-  alerting: boolean
+  alerting: boolean,
+  needsInput?: boolean
 ): void {
-  nativeModule?.start(card, channelId, alerting, isPromotionCapable());
+  nativeModule?.start(card, channelId, alerting, isPromotionCapable(), needsInput ?? null);
 }
 
-// eslint-disable-next-line max-params -- the card, its kind's channel and alert, plus the native terminal timeout
+// eslint-disable-next-line max-params -- the card, its kind's channel and alert, its native terminal timeout, and its kind's needs-input decision
 export function update(
   card: LiveUpdateCard,
   channelId: AndroidNotificationChannelId,
   alerting: boolean,
-  timeoutMs = 0
+  timeoutMs = 0,
+  needsInput?: boolean
 ): void {
   // The native `update` carries the terminal timeout instead of the promotion
   // flag; it reads the promotion gate from its own `isPromotionCapable()`.
-  nativeModule?.update(card, channelId, alerting, timeoutMs);
+  nativeModule?.update(card, channelId, alerting, timeoutMs, needsInput ?? null);
 }
 
 export function end(): void {

@@ -49,8 +49,14 @@ const mocks = vi.hoisted(() => {
     newAgentLabel: string | null;
     newAgentUrl: string;
   };
-  let notification: (Card & { channelId: string; alerting: boolean; promotion: boolean }) | null =
-    null;
+  let notification:
+    | (Card & {
+        channelId: string;
+        alerting: boolean;
+        promotion: boolean;
+        needsInput: boolean | null;
+      })
+    | null = null;
 
   // Capture the requested bridge timeout, not Android's alarm cancellation behavior.
   let notificationDeadline: number | null = null;
@@ -66,9 +72,10 @@ const mocks = vi.hoisted(() => {
     channelId: string,
     alerting: boolean,
     promotion: boolean,
+    needsInput: boolean | null,
     timeoutMs = 0
   ): void {
-    notification = { ...card, channelId, alerting, promotion };
+    notification = { ...card, channelId, alerting, promotion, needsInput };
     notificationDeadline = timeoutMs > 0 ? Date.now() + timeoutMs : null;
     postedChannel = channelId;
   }
@@ -78,8 +85,14 @@ const mocks = vi.hoisted(() => {
   // The native `update` carries the terminal timeout and applies the promotion
   // gate from the capability check it re-runs instead of a JS flag.
   // eslint-disable-next-line max-params -- the fake models the native update bridge arguments
-  function postUpdate(card: Card, channelId: string, alerting: boolean, timeoutMs = 0): void {
-    post(card, channelId, alerting, isPromotionCapable(), timeoutMs);
+  function postUpdate(
+    card: Card,
+    channelId: string,
+    alerting: boolean,
+    timeoutMs = 0,
+    needsInput: boolean | null = null
+  ): void {
+    post(card, channelId, alerting, isPromotionCapable(), needsInput, timeoutMs);
   }
 
   return {
@@ -344,6 +357,7 @@ describe('androidSink start and update', () => {
       }),
       'needs-input',
       true,
+      true,
       true
     );
     expect(mocks.native.update).toHaveBeenLastCalledWith(
@@ -357,7 +371,8 @@ describe('androidSink start and update', () => {
       }),
       'agent-progress',
       false,
-      0
+      0,
+      false
     );
   });
 
@@ -378,7 +393,8 @@ describe('androidSink start and update', () => {
       }),
       'needs-input',
       false,
-      0
+      0,
+      true
     );
   });
 
@@ -396,7 +412,8 @@ describe('androidSink start and update', () => {
       }),
       'agent-progress',
       false,
-      true
+      true,
+      false
     );
   });
 
@@ -430,7 +447,8 @@ describe('androidSink start and update', () => {
       }),
       'needs-input',
       true,
-      0
+      0,
+      true
     );
   });
 
@@ -456,6 +474,7 @@ describe('androidSink start and update', () => {
       }),
       'needs-input',
       false,
+      true,
       true
     );
   });
@@ -479,6 +498,7 @@ describe('androidSink start and update', () => {
         compactText: expect.any(String),
       }),
       'needs-input',
+      true,
       true,
       true
     );
@@ -512,6 +532,7 @@ describe('androidSink start and update', () => {
       }),
       'needs-input',
       true,
+      true,
       true
     );
   });
@@ -538,6 +559,7 @@ describe('androidSink start and update', () => {
         compactText: expect.any(String),
       }),
       'needs-input',
+      true,
       true,
       true
     );
@@ -770,6 +792,7 @@ describe('androidSink approve action', () => {
       }),
       'needs-input',
       true,
+      true,
       true
     );
 
@@ -789,7 +812,8 @@ describe('androidSink approve action', () => {
       }),
       'agent-progress',
       false,
-      0
+      0,
+      false
     );
   });
 
@@ -816,6 +840,7 @@ describe('androidSink approve action', () => {
       }),
       'needs-input',
       true,
+      true,
       true
     );
   });
@@ -835,6 +860,7 @@ describe('androidSink approve action', () => {
         compactText: '1',
       }),
       'needs-input',
+      true,
       true,
       true
     );
@@ -864,7 +890,8 @@ describe('androidSink approve action', () => {
       }),
       'needs-input',
       true,
-      0
+      0,
+      true
     );
   });
 
@@ -892,7 +919,8 @@ describe('androidSink approve action', () => {
       }),
       'agent-progress',
       false,
-      expect.any(Number)
+      expect.any(Number),
+      false
     );
   });
 });
@@ -1147,6 +1175,7 @@ describe('renderStoredSnapshotWithNotice', () => {
         compactText: '2',
       }),
       'needs-input',
+      true,
       true,
       true
     );

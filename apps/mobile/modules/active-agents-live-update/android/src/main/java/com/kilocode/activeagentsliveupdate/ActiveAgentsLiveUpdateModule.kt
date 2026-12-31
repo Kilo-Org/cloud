@@ -94,9 +94,9 @@ class ActiveAgentsLiveUpdateModule : Module() {
     // `DurableWrites.durable` logs a failure instead of letting it become an
     // unhandled rejection. The queue is the receivers' too: a card write from a
     // broadcast lands in the same one order as a write from here.
-    AsyncFunction("start") { card: LiveUpdateCard, channelId: String, alerting: Boolean, promotion: Boolean ->
+    AsyncFunction("start") { card: LiveUpdateCard, channelId: String, alerting: Boolean, promotion: Boolean, needsInput: Boolean? ->
       DurableWrites.durable {
-        post(card, channelId, alerting, promotion, 0)
+        post(card, channelId, alerting, promotion, 0, needsInput)
       }
     }.runOnQueue(moduleQueue)
 
@@ -104,9 +104,9 @@ class ActiveAgentsLiveUpdateModule : Module() {
     // flag. The flag is redundant on this path: `post` gates promotion on
     // `PromotionGate.capable(context)` itself, which is the value the JS side
     // passes.
-    AsyncFunction("update") { card: LiveUpdateCard, channelId: String, alerting: Boolean, timeoutMs: Double ->
+    AsyncFunction("update") { card: LiveUpdateCard, channelId: String, alerting: Boolean, timeoutMs: Double, needsInput: Boolean? ->
       DurableWrites.durable {
-        post(card, channelId, alerting, PromotionGate.capable(context), timeoutMs.toLong())
+        post(card, channelId, alerting, PromotionGate.capable(context), timeoutMs.toLong(), needsInput)
       }
     }.runOnQueue(moduleQueue)
 
@@ -352,7 +352,8 @@ class ActiveAgentsLiveUpdateModule : Module() {
     channelId: String,
     alerting: Boolean,
     promotion: Boolean,
-    timeoutMs: Long
+    timeoutMs: Long,
+    needsInput: Boolean?
   ) {
     val openUrl = card.openUrl
     // Read the URL the shade card carries before this call can change it: a
@@ -371,7 +372,9 @@ class ActiveAgentsLiveUpdateModule : Module() {
     // message category, which is what a notification that expects an answer
     // uses. A needs-input card takes both; a progress card keeps the status
     // category and the silent behaviour it had.
-    val needsInput = channelId == NEEDS_INPUT_CHANNEL_ID
+    // Newer JS bundles pass the canonical kind decision explicitly; the
+    // channel-id comparison stays as the fallback for older JS bundles.
+    val needsInputCard = needsInput ?: (channelId == NEEDS_INPUT_CHANNEL_ID)
     // The system template, coloured with the app's primary (olive by day, yellow
     // by night). The retry line after a failed approve draws in the destructive
     // red; everything else is the template's own text colour.
@@ -399,7 +402,7 @@ class ActiveAgentsLiveUpdateModule : Module() {
       .setSubText(card.subText)
       .setContentIntent(contentIntent)
       .setOngoing(true)
-      .setCategory(if (needsInput) Notification.CATEGORY_MESSAGE else Notification.CATEGORY_STATUS)
+      .setCategory(if (needsInputCard) Notification.CATEGORY_MESSAGE else Notification.CATEGORY_STATUS)
 
     // Approve first, then Open, then New agent. An action the card does not
     // offer is omitted, not disabled: the JS side drops Approve once the wait is
@@ -422,7 +425,7 @@ class ActiveAgentsLiveUpdateModule : Module() {
       )
     }
 
-    if (needsInput) {
+    if (needsInputCard) {
       // Only the first entry into the kind alerts; a later update in the same
       // kind must not re-alert.
       builder.setOnlyAlertOnce(!alerting)
@@ -628,7 +631,7 @@ class ActiveAgentsLiveUpdateModule : Module() {
     const val APPROVE_SESSION_ID = "approve_session_id"
     const val APPROVE_PERMISSION_ID = "approve_permission_id"
 
-    /** The kind marker in the channel id the JS side creates for needs-input. */
+    /** Fallback kind marker for older JS bundles that omit the explicit needs-input flag. */
     const val NEEDS_INPUT_CHANNEL_ID = "needs-input"
     const val APPROVE_REQUEST_CODE = 1003
     const val NEW_AGENT_REQUEST_CODE = 1004

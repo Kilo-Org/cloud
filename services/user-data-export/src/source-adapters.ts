@@ -43,6 +43,52 @@ function fieldRecords<Fields extends FieldReaderMap, Row extends FieldValues<Fie
 }
 
 /**
+ * The shared uncompressed page budget documented beside the page sizes below.
+ */
+const PAGE_BYTE_BUDGET = 2 * 1024 * 1024;
+const FIELD_TRUNCATION_MARKER = '…[truncated]';
+
+/**
+ * Cap an exported string field to a fixed number of UTF-16 code units. Bot text and
+ * JSON columns are unbounded in the schema, so a single row can otherwise exceed the
+ * Worker's page memory budget. Truncated values end in an explicit marker rather than
+ * disappearing silently.
+ */
+function boundedString(
+  maxChars: number,
+  read: (value: unknown) => string | null
+): (value: unknown) => string | null {
+  return value => {
+    const text = read(value);
+    if (text === null || text.length <= maxChars) return text;
+    return `${text.slice(0, maxChars - FIELD_TRUNCATION_MARKER.length)}${FIELD_TRUNCATION_MARKER}`;
+  };
+}
+
+const boundedText = (maxChars: number) => boundedString(maxChars, warehouseText);
+const boundedJson = (maxChars: number) => boundedString(maxChars, jsonValue);
+
+/**
+ * Worst-case serialized bytes for one row of a source whose fields are bounded by the
+ * supplied limits. NUL is the widest single-character JSON escape, so a value of that
+ * length also covers every quote, slash and control-character expansion.
+ */
+function worstCaseRowBytes(source: string, fieldLimits: Readonly<Record<string, number>>): number {
+  const id = '00000000-0000-4000-8000-000000000000';
+  const records = Object.entries(fieldLimits).map(([field, maxChars]) => ({
+    source,
+    id,
+    field,
+    value: '\u0000'.repeat(maxChars),
+  }));
+  return new TextEncoder().encode(JSON.stringify(records)).byteLength;
+}
+
+function budgetedPageSize(source: string, fieldLimits: Readonly<Record<string, number>>): number {
+  return Math.max(1, Math.floor(PAGE_BYTE_BUDGET / worstCaseRowBytes(source, fieldLimits)));
+}
+
+/**
  * Contributor-champion rows are associated with a person through the membership's
  * explicit account link, a case-insensitive manual-email match on the contributor profile,
  * or a case-insensitive match between a pull request author email and the warehouse
@@ -803,19 +849,34 @@ const todoItemSessionQuery = compositeTextPageQuery({
  * Bot requests created by a person, including the prompt they sent and the steps
  * recorded for it. User-only: ownership is `created_by`, and an organization export
  * never exposes a member's bot conversation. `created_by` is declared for the probe but
- * neither selected nor emitted. See `USER_ONLY_SOURCES`.
+ * neither selected nor emitted. The text and JSON columns are unbounded in the schema,
+ * so every exported value is capped with an explicit truncation marker. See
+ * `USER_ONLY_SOURCES`.
  */
+const BOT_REQUEST_FIELD_LIMITS = {
+  platform: 1_024,
+  platform_thread_id: 1_024,
+  platform_message_id: 1_024,
+  user_message: 65_536,
+  status: 1_024,
+  error_message: 8_000,
+  model_used: 1_024,
+  steps: 131_072,
+  cloud_agent_session_id: 1_024,
+  response_time_ms: 32,
+} as const;
+
 const BOT_REQUEST_FIELDS = {
-  platform: warehouseText,
-  platform_thread_id: warehouseText,
-  platform_message_id: warehouseText,
-  user_message: warehouseText,
-  status: warehouseText,
-  error_message: warehouseText,
-  model_used: warehouseText,
-  steps: jsonValue,
-  cloud_agent_session_id: warehouseText,
-  response_time_ms: warehouseIntegerText,
+  platform: boundedText(BOT_REQUEST_FIELD_LIMITS.platform),
+  platform_thread_id: boundedText(BOT_REQUEST_FIELD_LIMITS.platform_thread_id),
+  platform_message_id: boundedText(BOT_REQUEST_FIELD_LIMITS.platform_message_id),
+  user_message: boundedText(BOT_REQUEST_FIELD_LIMITS.user_message),
+  status: boundedText(BOT_REQUEST_FIELD_LIMITS.status),
+  error_message: boundedText(BOT_REQUEST_FIELD_LIMITS.error_message),
+  model_used: boundedText(BOT_REQUEST_FIELD_LIMITS.model_used),
+  steps: boundedJson(BOT_REQUEST_FIELD_LIMITS.steps),
+  cloud_agent_session_id: boundedText(BOT_REQUEST_FIELD_LIMITS.cloud_agent_session_id),
+  response_time_ms: boundedString(BOT_REQUEST_FIELD_LIMITS.response_time_ms, warehouseIntegerText),
 } satisfies FieldReaderMap;
 
 const BOT_REQUEST_COLUMNS = ['id', ...Object.keys(BOT_REQUEST_FIELDS)];
@@ -836,25 +897,60 @@ LIMIT $3`,
 /**
  * Cloud agent sessions spawned by a person's bot requests, including their final
  * message and result metadata. User-only: ownership is resolved through the parent
- * `bot_requests` row. See `USER_ONLY_SOURCES`.
+ * `bot_requests` row. Text fields carry the same export-side cap as bot requests. See
+ * `USER_ONLY_SOURCES`.
  */
+const BOT_REQUEST_CLOUD_AGENT_SESSION_FIELD_LIMITS = {
+  bot_request_id: 1_024,
+  spawn_group_id: 1_024,
+  cloud_agent_session_id: 1_024,
+  kilo_session_id: 1_024,
+  execution_id: 1_024,
+  status: 1_024,
+  mode: 1_024,
+  github_repo: 1_024,
+  gitlab_project: 1_024,
+  callback_step: 32,
+  error_message: 8_000,
+  final_message: 65_536,
+  final_message_fetched_at: 32,
+  final_message_error: 8_000,
+  terminal_at: 32,
+  continuation_started_at: 32,
+} as const;
+
 const BOT_REQUEST_CLOUD_AGENT_SESSION_FIELDS = {
-  bot_request_id: warehouseText,
-  spawn_group_id: warehouseText,
-  cloud_agent_session_id: warehouseText,
-  kilo_session_id: warehouseText,
-  execution_id: warehouseText,
-  status: warehouseText,
-  mode: warehouseText,
-  github_repo: warehouseText,
-  gitlab_project: warehouseText,
-  callback_step: warehouseIntegerText,
-  error_message: warehouseText,
-  final_message: warehouseText,
-  final_message_fetched_at: value => optionalTimestamp(value, 'final_message_fetched_at'),
-  final_message_error: warehouseText,
-  terminal_at: value => optionalTimestamp(value, 'terminal_at'),
-  continuation_started_at: value => optionalTimestamp(value, 'continuation_started_at'),
+  bot_request_id: boundedText(BOT_REQUEST_CLOUD_AGENT_SESSION_FIELD_LIMITS.bot_request_id),
+  spawn_group_id: boundedText(BOT_REQUEST_CLOUD_AGENT_SESSION_FIELD_LIMITS.spawn_group_id),
+  cloud_agent_session_id: boundedText(
+    BOT_REQUEST_CLOUD_AGENT_SESSION_FIELD_LIMITS.cloud_agent_session_id
+  ),
+  kilo_session_id: boundedText(BOT_REQUEST_CLOUD_AGENT_SESSION_FIELD_LIMITS.kilo_session_id),
+  execution_id: boundedText(BOT_REQUEST_CLOUD_AGENT_SESSION_FIELD_LIMITS.execution_id),
+  status: boundedText(BOT_REQUEST_CLOUD_AGENT_SESSION_FIELD_LIMITS.status),
+  mode: boundedText(BOT_REQUEST_CLOUD_AGENT_SESSION_FIELD_LIMITS.mode),
+  github_repo: boundedText(BOT_REQUEST_CLOUD_AGENT_SESSION_FIELD_LIMITS.github_repo),
+  gitlab_project: boundedText(BOT_REQUEST_CLOUD_AGENT_SESSION_FIELD_LIMITS.gitlab_project),
+  callback_step: boundedString(
+    BOT_REQUEST_CLOUD_AGENT_SESSION_FIELD_LIMITS.callback_step,
+    warehouseIntegerText
+  ),
+  error_message: boundedText(BOT_REQUEST_CLOUD_AGENT_SESSION_FIELD_LIMITS.error_message),
+  final_message: boundedText(BOT_REQUEST_CLOUD_AGENT_SESSION_FIELD_LIMITS.final_message),
+  final_message_fetched_at: boundedString(
+    BOT_REQUEST_CLOUD_AGENT_SESSION_FIELD_LIMITS.final_message_fetched_at,
+    value => optionalTimestamp(value, 'final_message_fetched_at')
+  ),
+  final_message_error: boundedText(
+    BOT_REQUEST_CLOUD_AGENT_SESSION_FIELD_LIMITS.final_message_error
+  ),
+  terminal_at: boundedString(BOT_REQUEST_CLOUD_AGENT_SESSION_FIELD_LIMITS.terminal_at, value =>
+    optionalTimestamp(value, 'terminal_at')
+  ),
+  continuation_started_at: boundedString(
+    BOT_REQUEST_CLOUD_AGENT_SESSION_FIELD_LIMITS.continuation_started_at,
+    value => optionalTimestamp(value, 'continuation_started_at')
+  ),
 } satisfies FieldReaderMap;
 
 const BOT_REQUEST_CLOUD_AGENT_SESSION_COLUMNS = [
@@ -910,6 +1006,63 @@ LIMIT $3`,
   scope: ownerScopePredicate('user'),
   table: 'agent_briefing_snapshots',
   columns: AGENT_BRIEFING_SNAPSHOT_COLUMNS,
+} as const satisfies SourceQueryDefinition;
+
+/**
+ * A person's briefing schedule and notification preferences. User-only: the table's
+ * primary key is `kilo_user_id`, and internal scheduling bookkeeping (`next_run_at`)
+ * plus row timestamps are deliberately omitted. See `USER_ONLY_SOURCES`.
+ */
+const AGENT_BRIEFING_PREFERENCES_FIELDS = {
+  timezone: warehouseText,
+  night_start: warehouseText,
+  morning_start: warehouseText,
+  morning_end: warehouseText,
+  language: warehouseText,
+  notifications_enabled: warehouseBoolean,
+} satisfies FieldReaderMap;
+
+const AGENT_BRIEFING_PREFERENCES_COLUMNS = Object.keys(AGENT_BRIEFING_PREFERENCES_FIELDS);
+
+const agentBriefingPreferencesUserQuery = {
+  query: `SELECT ${AGENT_BRIEFING_PREFERENCES_COLUMNS.join(', ')}
+FROM agent_briefing_preferences
+WHERE kilo_user_id = $1
+ORDER BY kilo_user_id
+LIMIT $2`,
+  scope: ownerScopePredicate('user'),
+  table: 'agent_briefing_preferences',
+  columns: AGENT_BRIEFING_PREFERENCES_COLUMNS,
+} as const satisfies SourceQueryDefinition;
+
+/**
+ * Per-context briefing settings: whether each context is enabled and the model,
+ * duration and spend limits configured for it. User-only; `organization_id` is omitted
+ * as in briefing snapshots, and `context_key` identifies the context. See
+ * `USER_ONLY_SOURCES`.
+ */
+const AGENT_BRIEFING_CONTEXT_PREFERENCE_FIELDS = {
+  context_key: warehouseText,
+  enabled: warehouseBoolean,
+  model: warehouseText,
+  max_duration_seconds: warehouseIntegerText,
+  max_spend_microdollars: warehouseIntegerText,
+} satisfies FieldReaderMap;
+
+const AGENT_BRIEFING_CONTEXT_PREFERENCE_COLUMNS = Object.keys(
+  AGENT_BRIEFING_CONTEXT_PREFERENCE_FIELDS
+);
+
+const agentBriefingContextPreferencesUserQuery = {
+  query: `SELECT ${AGENT_BRIEFING_CONTEXT_PREFERENCE_COLUMNS.join(', ')}
+FROM agent_briefing_context_preferences
+WHERE kilo_user_id = $1
+  AND ($2::text IS NULL OR context_key > $2::text)
+ORDER BY context_key
+LIMIT $3`,
+  scope: ownerScopePredicate('user'),
+  table: 'agent_briefing_context_preferences',
+  columns: AGENT_BRIEFING_CONTEXT_PREFERENCE_COLUMNS,
 } as const satisfies SourceQueryDefinition;
 
 /**
@@ -2036,13 +2189,18 @@ const APP_REPORTED_MESSAGE_PAGE_SIZE = 1;
 const TODO_ITEMS_PAGE_SIZE = 25;
 
 /**
- * Bot requests can carry long prompts and step JSON, so keep pages conservative to stay
- * within the shared 2 MB page budget.
+ * Bot requests and their cloud agent sessions have no database-level length caps on
+ * their text and JSON columns, so each exported field is truncated to the bound declared
+ * beside its reader. The page size is derived from that bound's worst-case serialized
+ * row: NUL characters expand sixfold under JSON escaping, and the row is measured with
+ * full record envelopes, not raw character counts.
  */
-const BOT_REQUEST_PAGE_SIZE = 10;
+const BOT_REQUEST_PAGE_SIZE = budgetedPageSize('bot_requests', BOT_REQUEST_FIELD_LIMITS);
 
-/** Cloud agent session rows carry final messages, so keep pages conservative too. */
-const BOT_REQUEST_CLOUD_AGENT_SESSION_PAGE_SIZE = 10;
+const BOT_REQUEST_CLOUD_AGENT_SESSION_PAGE_SIZE = budgetedPageSize(
+  'bot_request_cloud_agent_sessions',
+  BOT_REQUEST_CLOUD_AGENT_SESSION_FIELD_LIMITS
+);
 
 /**
  * Briefing snapshots carry `facts` and `summary` JSON capped at 48 KB each
@@ -2204,6 +2362,10 @@ type BotRequestCloudAgentSessionRow = { id: string } & FieldValues<
   typeof BOT_REQUEST_CLOUD_AGENT_SESSION_FIELDS
 >;
 type AgentBriefingSnapshotRow = { id: string } & FieldValues<typeof AGENT_BRIEFING_SNAPSHOT_FIELDS>;
+type AgentBriefingPreferencesRow = FieldValues<typeof AGENT_BRIEFING_PREFERENCES_FIELDS>;
+type AgentBriefingContextPreferenceRow = { id: string } & FieldValues<
+  typeof AGENT_BRIEFING_CONTEXT_PREFERENCE_FIELDS
+>;
 type DeploymentEventRow = FieldValues<typeof DEPLOYMENT_EVENT_FIELDS> & {
   event_id: string;
 };
@@ -2572,6 +2734,16 @@ export const SOURCE_MANIFEST = {
     warehouseTable: 'agent_briefing_snapshots',
     queries: [['agentBriefingSnapshotUserQuery', agentBriefingSnapshotUserQuery]],
   },
+  agent_briefing_preferences: {
+    warehouseTable: 'agent_briefing_preferences',
+    queries: [['agentBriefingPreferencesUserQuery', agentBriefingPreferencesUserQuery]],
+  },
+  agent_briefing_context_preferences: {
+    warehouseTable: 'agent_briefing_context_preferences',
+    queries: [
+      ['agentBriefingContextPreferencesUserQuery', agentBriefingContextPreferencesUserQuery],
+    ],
+  },
 } as const satisfies Record<string, SourceManifestEntry>;
 
 type SourceManifestQueryPairs<Manifest extends Record<string, SourceManifestEntry>> =
@@ -2629,6 +2801,8 @@ const { warehouseProfileQuery: profileQueryDefinition, ...warehouseSourceDefinit
  * messages owned only by the submitting Kilo user.
  * `todo_lists`, `todo_items` and `todo_item_sessions` are the same shape: user-authored
  * to-do data owned by one Kilo user, even when a list names an organization workspace.
+ * The bot request/session and agent briefing tables likewise scope to one Kilo user: bot
+ * rows by `created_by` or their parent request, briefing rows by `kilo_user_id`.
  *
  * The three contributor-champion tables likewise describe an individual only: contributor
  * profiles, pull requests and program memberships, joined to the requester by an explicit
@@ -3975,6 +4149,62 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             fieldRecords({
               source: 'agent_briefing_snapshots',
               fields: AGENT_BRIEFING_SNAPSHOT_FIELDS,
+              id: row.id,
+              row,
+            })
+          ),
+          nextCursor: nextKeyCursor(rows, input.limit, row => [row.id]),
+        };
+      },
+    },
+    {
+      ...sourceAdapterIdentity('agent_briefing_preferences'),
+      async readPage(input): Promise<SourcePage> {
+        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
+        // export reaches a read. Briefing preferences belong to the individual.
+        if (input.subject.type !== 'user') {
+          throw new Error('agent_briefing_preferences has no organization scope');
+        }
+        if (input.cursor) return { records: [], nextCursor: null };
+        const rows: AgentBriefingPreferencesRow[] = await warehouseQuery(
+          agentBriefingPreferencesUserQuery.query,
+          [subjectScopeValue(input.subject), 1]
+        ).then(result => result.map(row => readFields(AGENT_BRIEFING_PREFERENCES_FIELDS, row)));
+        return {
+          records: rows.flatMap(row =>
+            fieldRecords({
+              source: 'agent_briefing_preferences',
+              fields: AGENT_BRIEFING_PREFERENCES_FIELDS,
+              row,
+            })
+          ),
+          nextCursor: null,
+        };
+      },
+    },
+    {
+      ...sourceAdapterIdentity('agent_briefing_context_preferences'),
+      async readPage(input): Promise<SourcePage> {
+        // Unreachable: `USER_ONLY_SOURCES` drops this source before an organization
+        // export reaches a read. Per-context briefing preferences belong to the individual.
+        if (input.subject.type !== 'user') {
+          throw new Error('agent_briefing_context_preferences has no organization scope');
+        }
+        const [after] = keyCursorValues(input.cursor, 1);
+        const rows: AgentBriefingContextPreferenceRow[] = await warehouseQuery(
+          agentBriefingContextPreferencesUserQuery.query,
+          [subjectScopeValue(input.subject), after, input.limit]
+        ).then(result =>
+          result.map(row => ({
+            id: requiredString(row.context_key, 'context_key'),
+            ...readFields(AGENT_BRIEFING_CONTEXT_PREFERENCE_FIELDS, row),
+          }))
+        );
+        return {
+          records: rows.flatMap(row =>
+            fieldRecords({
+              source: 'agent_briefing_context_preferences',
+              fields: AGENT_BRIEFING_CONTEXT_PREFERENCE_FIELDS,
               id: row.id,
               row,
             })

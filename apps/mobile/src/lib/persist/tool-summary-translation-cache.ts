@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import * as encryptedKv from '@/lib/persist/encrypted-kv';
 import { TOOL_SUMMARY_TRANSLATION_CACHE_SCOPE } from '@/lib/storage-keys';
+import * as limits from '@/lib/tool-summary-translation/limits';
 
 /**
  * Offline cache of translated tool summaries, keyed by the item's persistent id
@@ -40,10 +41,6 @@ export const TOOL_SUMMARY_TRANSLATION_CACHE_CAP = 200;
 export const TOOL_SUMMARY_TRANSLATION_SCOPE_CLEAR_TIMEOUT_MS = 1000;
 
 const ITEM_KEY_PREFIX = 'tt:';
-/** Longest source summary text a stored entry may carry. */
-export const TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH = 500;
-/** Longest translated summary a stored entry may carry. */
-export const TOOL_SUMMARY_TRANSLATION_MAX_TRANSLATION_LENGTH = 2000;
 
 export type CachedToolSummaryTranslation = {
   itemId: string;
@@ -61,8 +58,8 @@ const cachedToolSummaryTranslationSchema = z.object({
   itemId: z.string(),
   language: z.string(),
   modelId: z.string(),
-  text: z.string().max(TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH),
-  translation: z.string().max(TOOL_SUMMARY_TRANSLATION_MAX_TRANSLATION_LENGTH),
+  text: z.string().max(limits.TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH),
+  translation: z.string().max(limits.TOOL_SUMMARY_TRANSLATION_MAX_TRANSLATION_LENGTH),
   storedAt: z.number(),
 });
 

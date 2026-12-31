@@ -8,6 +8,8 @@ import { organizationIdFromStoredSelection } from '@/lib/organization-selection-
 import { ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 
+import * as limits from './limits';
+
 /**
  * The single Kilo gateway entry point for tool-summary translation, one
  * isolated request per summary. Loaded only through the runtime's dynamic
@@ -26,14 +28,6 @@ import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
 
 export const TOOL_SUMMARY_TRANSLATION_TIMEOUT_MS = 15_000;
 
-/** Longest single summary text accepted at the gateway boundary. */
-export const TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH = 500;
-/** Total source characters one batch may carry. */
-const MAX_BATCH_CHARS = 4000;
-/** Most distinct texts one batch may carry. */
-const MAX_BATCH_TEXTS = 20;
-/** Longest single translated entry accepted from the model. */
-export const TOOL_SUMMARY_TRANSLATION_MAX_TRANSLATION_LENGTH = 2000;
 /** Bounds for the completion budget sent with each request. */
 const MIN_MAX_TOKENS = 128;
 const MAX_MAX_TOKENS = 8192;
@@ -128,7 +122,8 @@ function parseTranslation(content: string): string | null {
     return null;
   }
   const translated = entry.data.trim();
-  return translated === '' || translated.length > TOOL_SUMMARY_TRANSLATION_MAX_TRANSLATION_LENGTH
+  return translated === '' ||
+    translated.length > limits.TOOL_SUMMARY_TRANSLATION_MAX_TRANSLATION_LENGTH
     ? null
     : translated;
 }
@@ -216,12 +211,15 @@ export async function requestToolSummaryTranslations({
   // dispatch requests for a batch the runtime should have rejected.
   let totalChars = 0;
   for (const text of texts) {
-    if (text.length > TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH) {
+    if (text.length > limits.TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH) {
       return nullResults(texts.length);
     }
     totalChars += text.length;
   }
-  if (texts.length > MAX_BATCH_TEXTS || totalChars > MAX_BATCH_CHARS) {
+  if (
+    texts.length > limits.TOOL_SUMMARY_TRANSLATION_MAX_BATCH_TEXTS ||
+    totalChars > limits.TOOL_SUMMARY_TRANSLATION_MAX_BATCH_CHARS
+  ) {
     return nullResults(texts.length);
   }
   // The batch is already fenced: no credential read, nothing sent.

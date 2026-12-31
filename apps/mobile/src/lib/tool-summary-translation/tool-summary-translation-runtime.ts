@@ -18,7 +18,10 @@ import type * as toolSummaryTranslationClient from './tool-summary-translation-c
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { type CachedToolSummaryTranslation } from '@/lib/persist/tool-summary-translation-cache';
 
+import * as limits from './limits';
 import { persistTranslations, readStoredTranslations } from './tool-summary-translation-store';
+
+export { TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH } from './limits';
 
 /** The default translation model: matches the web `kilo-auto/small` entry. */
 export const DEFAULT_TOOL_SUMMARY_TRANSLATION_MODEL = KILO_AUTO_MODEL_TIERS.small;
@@ -132,12 +135,6 @@ const CACHE_CAP = 500;
  * first request goes out. Ten rows mounted in one commit become one batch.
  */
 export const BATCH_WINDOW_MS = 40;
-/** One request carries at most this many distinct texts. */
-const MAX_BATCH_TEXTS = 20;
-/** Longest single summary text the translator will queue; longer rows stay in the source language. */
-export const TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH = 500;
-/** Total source characters one request may carry; overflow texts wait for the next batch. */
-const MAX_BATCH_CHARS = 4000;
 /** At most this many requests are in flight; the rest wait in the queue. */
 const MAX_IN_FLIGHT_BATCHES = 2;
 /**
@@ -722,7 +719,8 @@ function takeBatch(): FlushBatch | null {
     const isNewText = !seenTexts.has(item.text);
     const isOverflow =
       isNewText &&
-      (texts.length >= MAX_BATCH_TEXTS || batchChars + item.text.length > MAX_BATCH_CHARS);
+      (texts.length >= limits.TOOL_SUMMARY_TRANSLATION_MAX_BATCH_TEXTS ||
+        batchChars + item.text.length > limits.TOOL_SUMMARY_TRANSLATION_MAX_BATCH_CHARS);
     if (!isForeign && !isOverflow) {
       entry.queued = false;
       if (isNewText) {
@@ -898,7 +896,7 @@ export function ensureTranslation(input: {
   model: { id: string; name: string };
 }): void {
   const { itemId, text, language, model } = input;
-  if (text.trim() === '' || text.length > TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH) {
+  if (text.trim() === '' || text.length > limits.TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH) {
     return;
   }
   // Start the disk read now, before the batch window closes, so a hydrated

@@ -10,8 +10,8 @@ import {
   releaseTranslationInterest,
   retryUnresolvedTranslations,
   subscribe,
-  TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH,
 } from './tool-summary-translation-runtime';
+import * as limits from './tool-summary-translation-limits';
 
 /** A tool summary as a row shows it, and whether its translation is still on its way. */
 export type ToolSummaryTranslation = {
@@ -179,7 +179,7 @@ export function useToolSummaryTranslation(
     enabled &&
     config.enabled &&
     text !== '' &&
-    text.length <= TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH;
+    text.length <= limits.TOOL_SUMMARY_TRANSLATION_MAX_TEXT_LENGTH;
   const getSnapshot = (): string | undefined =>
     active ? getTranslation(itemId ?? '', text, language, config.model.id) : undefined;
   const translated = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);

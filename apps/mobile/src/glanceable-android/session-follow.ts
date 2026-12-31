@@ -28,6 +28,7 @@ import { areStructuredValuesEqual } from '@/lib/structural-equality';
 
 import { buildSessionNotificationCard } from './session-notification-card';
 import {
+  clearSessionApproval,
   dismissSessionCard,
   getStoredSessionCards,
   postSessionCard,
@@ -58,8 +59,14 @@ export type FollowResult = 'started' | 'followed' | 'refused';
  */
 type Followed = {
   content: SessionLiveActivityContentState | null;
-  approvalKey: string | null;
   ctx: SessionFollowContext;
+  /**
+   * Approval keys of a restored follow this JS runtime already answered. The
+   * native clear is queued on the module queue, so a tray sync can still read
+   * an answered key before that clear commits, and an abandoned post can put
+   * the old card back; only these keys are ignored so a newer ask still shows.
+   */
+  clearedApprovalKeys?: ReadonlySet<string>;
 };
 
 /** The followed sessions this process holds. */
@@ -136,7 +143,13 @@ function render(content: SessionLiveActivityContentState, ctx: SessionFollowCont
     // An out-of-order push must not undo newer content.
     return;
   }
-  followed.set(content.sessionId, { content, approvalKey: content.approvalKey, ctx });
+  followed.set(content.sessionId, {
+    content,
+    ctx,
+    ...(stored?.clearedApprovalKeys === undefined
+      ? {}
+      : { clearedApprovalKeys: stored.clearedApprovalKeys }),
+  });
   postSessionCard(buildSessionNotificationCard(content, ctx), 0);
   emit();
 }
@@ -175,7 +188,7 @@ export function restoreFollowedSessionCards(
   now: number = Date.now()
 ): void {
   const stored = getStoredSessionCards();
-  const kept = new Map<string, string | null>();
+  const kept = new Set<string>();
   // A finished card in its window: still in the shade, still cancelable by a
   // teardown, but no longer a follow.
   const finished: string[] = [];
@@ -183,7 +196,7 @@ export function restoreFollowedSessionCards(
     if (ctx === null || card.userId !== ctx.userId || card.organizationId !== ctx.organizationId) {
       dismissSessionCard(card.sessionId);
     } else if (card.finishedUntil === undefined) {
-      kept.set(card.sessionId, card.approvalKey);
+      kept.add(card.sessionId);
       restoreSessionCard(card.sessionId);
     } else if (card.finishedUntil > now) {
       finished.push(card.sessionId);
@@ -193,7 +206,7 @@ export function restoreFollowedSessionCards(
       dismissSessionCard(card.sessionId);
     }
   }
-  pruneSessionCards([...kept.keys(), ...finished]);
+  pruneSessionCards([...kept, ...finished]);
   let changed = false;
   for (const sessionId of followed.keys()) {
     if (!kept.has(sessionId)) {
@@ -203,9 +216,9 @@ export function restoreFollowedSessionCards(
     }
   }
   if (ctx !== null) {
-    for (const [sessionId, approvalKey] of kept) {
+    for (const sessionId of kept) {
       if (!followed.has(sessionId)) {
-        followed.set(sessionId, { content: null, approvalKey, ctx });
+        followed.set(sessionId, { content: null, ctx });
         changed = true;
       }
     }
@@ -219,7 +232,7 @@ export function restoreFollowedSessionCards(
   setAndroidSessionScope(ctx);
   if (kept.size > 0) {
     void registerAndroidSessionTokens(
-      [...kept.keys()].map(sessionId => ({
+      [...kept].map(sessionId => ({
         sessionId,
         userId: ctx.userId,
         organizationId: ctx.organizationId,
@@ -332,8 +345,19 @@ export function syncFollowedSessionCards(
   for (const [sessionId, stored] of followed) {
     const row = rowsById.get(sessionId);
     if (row !== undefined) {
+      // A restored follow has no JS content, so the native stored card is the
+      // authority for the approval it still shows while the row waits.
+      let approvalKey: string | null = null;
+      if (stored.content !== null) {
+        approvalKey = stored.content.approvalKey;
+      } else if (row.status === 'permission') {
+        const storedKey =
+          getStoredSessionCards().find(card => card.sessionId === sessionId)?.approvalKey ?? null;
+        approvalKey =
+          storedKey !== null && stored.clearedApprovalKeys?.has(storedKey) ? null : storedKey;
+      }
       const content = buildSessionLiveActivityContentState(row, {
-        approvalKey: stored.approvalKey,
+        approvalKey,
         updatedAt,
         statusSinceFallback: stored.content?.statusSince ?? updatedAt,
         // The tray row is the `activeSessions.list` row: it has no step, plan,
@@ -355,8 +379,10 @@ export function syncFollowedSessionCards(
               content.updatedAt >= current.updatedAt
                 ? content
                 : { ...content, updatedAt: current.updatedAt },
-            approvalKey: content.approvalKey,
             ctx: stored.ctx,
+            ...(stored.clearedApprovalKeys === undefined
+              ? {}
+              : { clearedApprovalKeys: stored.clearedApprovalKeys }),
           });
         } else {
           render(content, stored.ctx);
@@ -425,16 +451,21 @@ export async function approveFollowedSession(
     now: () => Date.now(),
   });
   if (result.kind === 'approved' || result.kind === 'gone') {
-    followed.set(sessionId, {
-      content:
-        stored.content === null
-          ? null
-          : { ...stored.content, awaitingPermission: false, approvalKey: null },
-      approvalKey: null,
-      ctx: stored.ctx,
-    });
+    const content =
+      stored.content === null
+        ? null
+        : { ...stored.content, awaitingPermission: false, approvalKey: null };
+    const clearedApprovalKeys = new Set<string>([
+      ...(stored.clearedApprovalKeys ?? []),
+      approvalKey,
+    ]);
+    followed.set(sessionId, { content, ctx: stored.ctx, clearedApprovalKeys });
     emit();
-    repost(sessionId);
+    if (content === null) {
+      clearSessionApproval(sessionId, approvalKey);
+    } else {
+      repost(sessionId);
+    }
     return true;
   }
   return false;

@@ -23,7 +23,12 @@ class TerminalTheme : Record {
   var ansi: List<Int> = DEFAULT_ANSI
 
   fun applyTo(emulator: TerminalEmulator) {
-    val colors = emulator.mColors.mCurrentColors
+    val palette = emulator.mColors
+    applyTo(palette.mCurrentColors)
+    applyTo(palette.mDefaultColors)
+  }
+
+  private fun applyTo(colors: IntArray) {
     colors[TextStyle.COLOR_INDEX_FOREGROUND] = foreground
     colors[TextStyle.COLOR_INDEX_BACKGROUND] = background
     colors[TextStyle.COLOR_INDEX_CURSOR] = cursor

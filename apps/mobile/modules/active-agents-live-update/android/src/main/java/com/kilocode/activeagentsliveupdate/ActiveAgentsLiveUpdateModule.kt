@@ -133,6 +133,12 @@ class ActiveAgentsLiveUpdateModule : Module() {
       }
     }.runOnQueue(moduleQueue)
 
+    AsyncFunction("clearSessionApproval") { sessionId: String, approvalKey: String ->
+      DurableWrites.durable {
+        SessionNotifications.clearApproval(context, sessionId, approvalKey)
+      }
+    }.runOnQueue(moduleQueue)
+
     AsyncFunction("dismissSession") { sessionId: String ->
       DurableWrites.durable {
         SessionNotifications.cancel(context, sessionId)

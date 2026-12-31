@@ -2,9 +2,9 @@ import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 import { FileIcon, Share2 } from '@/components/ui/icons';
 import { Pressable, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { toast } from 'sonner-native';
 
 import { Text } from '@/components/ui/text';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { cn } from '@/lib/utils';
 import { getShareFailureKind, shareLocalFile } from '@/lib/share-remote-file';
@@ -102,7 +102,7 @@ function FileChip({
     try {
       await shareLocalFile(fileUri, { mimeType: mime });
     } catch (error: unknown) {
-      toast.error(selectFilePartShareFailureMessage(getShareFailureKind(error), t));
+      announcingToast.error(selectFilePartShareFailureMessage(getShareFailureKind(error), t));
     }
   }
 

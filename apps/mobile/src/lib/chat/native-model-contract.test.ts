@@ -180,10 +180,27 @@ describe('native availability contract', () => {
       'func availability() -> [String: Any] {',
       'func countTokens('
     );
-    expect(swiftAvailability).toContain('AppleModelBudget.outputCeiling');
-    expect(swiftAvailability).toContain('"accounting": true');
-    for (const key of CANONICAL_KEYS.filter(entry => entry !== 'maxImages')) {
-      expect(swiftAvailability, `Swift availability payload omits ${key}`).toContain(`"${key}"`);
+    const swiftUnsupported = segment(
+      swiftAvailability,
+      'guard #available(iOS 26.0, *) else {',
+      'let model = SystemLanguageModel.default'
+    );
+    const swiftAvailable = segment(
+      swiftAvailability,
+      'var result: [String: Any] = [',
+      'return result'
+    );
+    for (const payload of [swiftUnsupported, swiftAvailable]) {
+      expect(payload).toContain('"accounting": true');
+      for (const key of CANONICAL_KEYS.filter(entry => entry !== 'maxImages')) {
+        expect(payload, `Swift availability payload omits ${key}`).toContain(`"${key}"`);
+      }
     }
+    expect(swiftUnsupported).toContain('"tokenCounting": false');
+    expect(swiftAvailable).toContain('"tokenCounting": false');
+    expect(swiftAvailable).toContain(
+      'if #available(iOS 26.4, *) { result["tokenCounting"] = true }'
+    );
+    expect(swiftAvailable).toContain('AppleModelBudget.outputCeiling');
   });
 });

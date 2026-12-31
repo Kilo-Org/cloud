@@ -58,7 +58,7 @@ internal class MlKitPromptBackend : PromptBackend {
       "maxOutputTokens" to MAX_OUTPUT_TOKENS,
       // beta2 has no SystemInstruction request field, on any model version.
       "systemInstructions" to false,
-      "tokenCounting" to false,
+      "tokenCounting" to true,
       // ML Kit has no image capability query. The Prompt API reads an image
       // with text on every device it supports; beta2 takes one per request.
       "images" to true,

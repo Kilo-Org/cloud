@@ -88,22 +88,25 @@ vi.mock('@/lib/hooks/use-organizations-list', () => ({
   }),
 }));
 
-vi.mock('@/lib/hooks/use-organization-queries', () => ({
-  isMoneyRole: (role?: string) => role === 'owner' || role === 'billing_manager',
-  useOrgBoundary: () => ({
-    organizationId: orgState.organizationId,
-    role: orgState.role,
-    org: orgState.org,
-    isResolving: false,
-    contextOrganizationId: orgState.organizationId,
-    orgs: orgState.org === null ? [] : [orgState.org],
-    isLoading: false,
-  }),
-  useOrgWithMembers: (organizationId: string | null) => {
-    orgWithMembersCalls.push(organizationId);
-    return { data: undefined, isPending: false };
-  },
-}));
+vi.mock('@/lib/hooks/use-organization-queries', async () => {
+  const { canManageOrganizationBilling } = await import('@kilocode/app-shared/organizations');
+  return {
+    isMoneyRole: canManageOrganizationBilling,
+    useOrgBoundary: () => ({
+      organizationId: orgState.organizationId,
+      role: orgState.role,
+      org: orgState.org,
+      isResolving: false,
+      contextOrganizationId: orgState.organizationId,
+      orgs: orgState.org === null ? [] : [orgState.org],
+      isLoading: false,
+    }),
+    useOrgWithMembers: (organizationId: string | null) => {
+      orgWithMembersCalls.push(organizationId);
+      return { data: undefined, isPending: false };
+    },
+  };
+});
 
 vi.mock('@/lib/hooks/use-org-deep-link-selection', () => ({
   useOrgDeepLinkSelection: () => undefined,

@@ -84,11 +84,14 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 vi.mock('@/components/ui/form-field', () => ({ FormField: 'FormField' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
-vi.mock('@/lib/hooks/use-organization-queries', () => ({
-  useOrgBoundary: () => boundary,
-  useOrgWithMembers: () => query,
-  isMoneyRole: (role: string) => role === 'owner' || role === 'billing_manager',
-}));
+vi.mock('@/lib/hooks/use-organization-queries', async () => {
+  const { canManageOrganizationBilling } = await import('@kilocode/app-shared/organizations');
+  return {
+    isMoneyRole: canManageOrganizationBilling,
+    useOrgBoundary: () => boundary,
+    useOrgWithMembers: () => query,
+  };
+});
 vi.mock('@/lib/hooks/use-organization-mutations', () => ({
   useOrganizationMutations: () => ({
     updateMinimumBalanceAlert: { mutate: saveMutate, isPending: false },

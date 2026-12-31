@@ -67,42 +67,48 @@ vi.mock('@kilocode/app-shared/utils', () => ({
   fromMicrodollars: (microdollars: number) => microdollars / 1_000_000,
 }));
 
-vi.mock('@/lib/hooks/use-organization-queries', () => ({
-  isMoneyRole: (role: string) => role === 'owner' || role === 'admin',
-  useOrgBoundary: () => ({
-    organizationId: 'org-1',
-    role: boundary.role,
-    org: {
+vi.mock('@/lib/hooks/use-organization-queries', async () => {
+  const { canManageOrganizationBilling } = await import('@kilocode/app-shared/organizations');
+  return {
+    isMoneyRole: canManageOrganizationBilling,
+    useOrgBoundary: () => ({
       organizationId: 'org-1',
-      organizationName: boundary.name,
-      parentOrganizationId: boundary.parentOrganizationId,
-      balance: boundary.balance,
-      requireSeats: boundary.requireSeats,
-      seatCount: boundary.seatCount,
-      plan: boundary.plan,
-      isTrialExpiredForEnforcement: boundary.isTrialExpiredForEnforcement,
-      trialStatus: boundary.trialStatus,
-      trialEndsAt: boundary.trialEndsAt,
+      role: boundary.role,
+      org: {
+        organizationId: 'org-1',
+        organizationName: boundary.name,
+        parentOrganizationId: boundary.parentOrganizationId,
+        balance: boundary.balance,
+        requireSeats: boundary.requireSeats,
+        seatCount: boundary.seatCount,
+        plan: boundary.plan,
+        isTrialExpiredForEnforcement: boundary.isTrialExpiredForEnforcement,
+        trialStatus: boundary.trialStatus,
+        trialEndsAt: boundary.trialEndsAt,
+      },
+      isResolving: false,
+    }),
+    useOrgWithMembers: () => membersQuery,
+    // Mirrors the hook's derivation over the same mocked membership payload: no
+    // payload behind a failed fetch is the only unavailable shape now.
+    useOrgParentLink: (
+      _organizationId: string | null,
+      listParentLink: string | null | undefined
+    ) => {
+      const membershipParentLink = membersQuery.data?.parent_organization_id;
+      const reportedParentLink = listParentLink ?? membershipParentLink;
+      return {
+        membership: membersQuery,
+        parentLink: reportedParentLink ?? (membershipParentLink === null ? null : undefined),
+        membershipUnavailable: membersQuery.data == null && membersQuery.isError,
+      };
     },
-    isResolving: false,
-  }),
-  useOrgWithMembers: () => membersQuery,
-  // Mirrors the hook's derivation over the same mocked membership payload: no
-  // payload behind a failed fetch is the only unavailable shape now.
-  useOrgParentLink: (_organizationId: string | null, listParentLink: string | null | undefined) => {
-    const membershipParentLink = membersQuery.data?.parent_organization_id;
-    const reportedParentLink = listParentLink ?? membershipParentLink;
-    return {
-      membership: membersQuery,
-      parentLink: reportedParentLink ?? (membershipParentLink === null ? null : undefined),
-      membershipUnavailable: membersQuery.data == null && membersQuery.isError,
-    };
-  },
-  useOrgKiloPassSummary: (_organizationId: string, enabled: boolean) => {
-    kiloPassQuery.enabled.push(enabled);
-    return { data: undefined, isError: false, refetch: vi.fn() };
-  },
-}));
+    useOrgKiloPassSummary: (_organizationId: string, enabled: boolean) => {
+      kiloPassQuery.enabled.push(enabled);
+      return { data: undefined, isError: false, refetch: vi.fn() };
+    },
+  };
+});
 
 vi.mock('@/lib/hooks/use-organization-mutations', () => ({
   useOrganizationMutations: () => ({ rename: { mutateAsync: vi.fn() } }),
@@ -464,6 +470,19 @@ describe('Organization hub usage entry', () => {
       onPress();
     });
     expect(routerPush).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/organization/usage');
+    unmount();
+  });
+
+  it('hands the usage card the organization entry point for a billing manager', async () => {
+    boundary.role = 'billing_manager';
+
+    const { renderer, unmount } = await renderHub();
+
+    const [card] = renderer.root.findAllByType('OrgUsageStats');
+    if (card === undefined) {
+      throw new Error('the hub shows the usage card');
+    }
+    expect(card.props.onPress).toBeTypeOf('function');
     unmount();
   });
 

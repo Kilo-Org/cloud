@@ -83,15 +83,18 @@ vi.mock('@/lib/navigation/sheet-header-top-inset', () => ({
 vi.mock('@/lib/hooks/use-organization-mutations', () => ({
   useOrganizationMutations: () => mutations,
 }));
-vi.mock('@/lib/hooks/use-organization-queries', () => ({
-  isActiveOrgMember: (member: { status: string }) => member.status === 'active',
-  isMoneyRole: (role: string) => role === 'owner' || role === 'admin' || role === 'billing_manager',
-  useOrgBoundary: () => boundary,
-  useOrgWithMembers: (_organizationId: string | null, enabled?: boolean) => {
-    query.enabledCalls.push(enabled);
-    return query;
-  },
-}));
+vi.mock('@/lib/hooks/use-organization-queries', async () => {
+  const { canManageOrganizationBilling } = await import('@kilocode/app-shared/organizations');
+  return {
+    isMoneyRole: canManageOrganizationBilling,
+    isActiveOrgMember: (member: { status: string }) => member.status === 'active',
+    useOrgBoundary: () => boundary,
+    useOrgWithMembers: (_organizationId: string | null, enabled?: boolean) => {
+      query.enabledCalls.push(enabled);
+      return query;
+    },
+  };
+});
 vi.mock('@/lib/utils', () => ({
   firstNonEmpty: (...args: (string | null | undefined)[]) =>
     args.find(value => value != null && value !== '') ?? '',

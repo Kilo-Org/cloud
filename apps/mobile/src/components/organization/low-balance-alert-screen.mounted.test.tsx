@@ -354,6 +354,17 @@ describe('low-balance-alert-screen.form', () => {
       expect(statusMessages(renderer)).toEqual([]);
       unmount();
     });
+
+    it('lets an admin role through to the form', async () => {
+      boundary.role = 'admin';
+      const { renderer, unmount } = await mountScreen();
+
+      expect(renderer.root.findAll(node => String(node.type) === 'PermissionDenied')).toHaveLength(
+        0
+      );
+      expect(renderer.root.findAll(node => String(node.type) === 'Switch')).toHaveLength(1);
+      unmount();
+    });
   });
 });
 

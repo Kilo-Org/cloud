@@ -83,22 +83,25 @@ vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
   useRouteForegroundRefresh: vi.fn(),
 }));
 
-vi.mock('@/lib/hooks/use-organization-queries', () => ({
-  isMoneyRole: (role?: string) => role === 'owner' || role === 'billing_manager',
-  useOrgBoundary: (override?: string) => {
-    const organizationId = override ?? account.organizationId;
-    const org = organizationList.entries.find(entry => entry.organizationId === organizationId);
-    return {
-      organizationId,
-      contextOrganizationId: account.organizationId,
-      role: org?.role,
-      org,
-      orgs: organizationList.entries,
-      isLoading: false,
-      isResolving: false,
-    };
-  },
-}));
+vi.mock('@/lib/hooks/use-organization-queries', async () => {
+  const { canManageOrganizationBilling } = await import('@kilocode/app-shared/organizations');
+  return {
+    isMoneyRole: canManageOrganizationBilling,
+    useOrgBoundary: (override?: string) => {
+      const organizationId = override ?? account.organizationId;
+      const org = organizationList.entries.find(entry => entry.organizationId === organizationId);
+      return {
+        organizationId,
+        contextOrganizationId: account.organizationId,
+        role: org?.role,
+        org,
+        orgs: organizationList.entries,
+        isLoading: false,
+        isResolving: false,
+      };
+    },
+  };
+});
 
 vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({

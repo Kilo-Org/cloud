@@ -107,11 +107,13 @@ vi.mock('expo-secure-store', () => ({
   deleteItemAsync: storage.remove,
 }));
 
-vi.mock('@/lib/hooks/use-organization-queries', () => ({
-  // Real semantics: owner/admin/billing_manager can manage billing.
-  isMoneyRole: (role: string | undefined) =>
-    role === 'owner' || role === 'admin' || role === 'billing_manager',
-}));
+vi.mock('@/lib/hooks/use-organization-queries', async () => {
+  const { canManageOrganizationBilling } = await import('@kilocode/app-shared/organizations');
+  return {
+    // Real semantics: owner/admin/billing_manager can manage billing.
+    isMoneyRole: canManageOrganizationBilling,
+  };
+});
 
 const routerPush = vi.hoisted(() => vi.fn());
 vi.mock('expo-router', () => ({

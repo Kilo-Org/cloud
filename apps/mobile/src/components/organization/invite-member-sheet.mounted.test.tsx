@@ -123,11 +123,14 @@ vi.mock('@/lib/analytics/posthog', () => ({
   ORGANIZATION_MEMBER_INVITED_EVENT: 'invited',
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({ useThemeColors: () => ({}) }));
-vi.mock('@/lib/hooks/use-organization-queries', () => ({
-  useOrgBoundary: () => boundary,
-  // canManageOrganizationBilling: an admin may invite, so it may open the sheet.
-  isMoneyRole: (role: string) => role === 'owner' || role === 'admin' || role === 'billing_manager',
-}));
+vi.mock('@/lib/hooks/use-organization-queries', async () => {
+  const { canManageOrganizationBilling } = await import('@kilocode/app-shared/organizations');
+  return {
+    // canManageOrganizationBilling: an admin may invite, so it may open the sheet.
+    isMoneyRole: canManageOrganizationBilling,
+    useOrgBoundary: () => boundary,
+  };
+});
 vi.mock('@/lib/hooks/use-organization-mutations', () => ({
   useOrganizationMutations: () => ({ invite }),
 }));

@@ -99,12 +99,15 @@ vi.mock('@/lib/analytics/posthog', () => ({
   ORGANIZATION_MEMBER_INVITED_EVENT: 'invited',
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({ useThemeColors: () => ({}) }));
-vi.mock('@/lib/hooks/use-organization-queries', () => ({
-  useOrgBoundary: () => boundary,
-  useOrgWithMembers: () => query,
-  isActiveOrgMember: (member: { status: string }) => member.status === 'active',
-  isMoneyRole: (role: string) => role === 'owner' || role === 'admin' || role === 'billing_manager',
-}));
+vi.mock('@/lib/hooks/use-organization-queries', async () => {
+  const { canManageOrganizationBilling } = await import('@kilocode/app-shared/organizations');
+  return {
+    isMoneyRole: canManageOrganizationBilling,
+    useOrgBoundary: () => boundary,
+    useOrgWithMembers: () => query,
+    isActiveOrgMember: (member: { status: string }) => member.status === 'active',
+  };
+});
 const mutations = vi.hoisted(() => {
   const updateMember = {
     mutate: vi.fn(),

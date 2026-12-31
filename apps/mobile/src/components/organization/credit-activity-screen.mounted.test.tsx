@@ -64,35 +64,38 @@ const navigation = vi.hoisted(() => ({
 }));
 const roleState = vi.hoisted(() => ({ role: 'owner' as string }));
 
-vi.mock('@/lib/hooks/use-organization-queries', () => ({
-  isMoneyRole: (role: string) => role === 'owner' || role === 'admin' || role === 'billing_manager',
-  useOrgBoundary: (override?: string) => {
-    const id = override ?? account.organizationId;
-    const orgs = ['org-1', 'org-b', 'org-c'].map(organizationId => ({
-      organizationId,
-      role: roleState.role,
-    }));
-    return {
-      organizationId: id,
-      role: roleState.role,
-      org: orgs.find(org => org.organizationId === id),
-      orgs,
-      isLoading: false,
-      isResolving: false,
-      isError: false,
-    };
-  },
-  useOrgCreditTransactionsPage: (id: string | null, enabled?: boolean) => {
-    route.queryIds.push(id);
-    route.queryEnabled.push(enabled);
-    return {
-      query: pageQuery,
-      entries: pageHook.entries,
-      hasMore: pageHook.hasMore,
-      isRetentionLimited: pageHook.isRetentionLimited,
-    };
-  },
-}));
+vi.mock('@/lib/hooks/use-organization-queries', async () => {
+  const { canManageOrganizationBilling } = await import('@kilocode/app-shared/organizations');
+  return {
+    isMoneyRole: canManageOrganizationBilling,
+    useOrgBoundary: (override?: string) => {
+      const id = override ?? account.organizationId;
+      const orgs = ['org-1', 'org-b', 'org-c'].map(organizationId => ({
+        organizationId,
+        role: roleState.role,
+      }));
+      return {
+        organizationId: id,
+        role: roleState.role,
+        org: orgs.find(org => org.organizationId === id),
+        orgs,
+        isLoading: false,
+        isResolving: false,
+        isError: false,
+      };
+    },
+    useOrgCreditTransactionsPage: (id: string | null, enabled?: boolean) => {
+      route.queryIds.push(id);
+      route.queryEnabled.push(enabled);
+      return {
+        query: pageQuery,
+        entries: pageHook.entries,
+        hasMore: pageHook.hasMore,
+        isRetentionLimited: pageHook.isRetentionLimited,
+      };
+    },
+  };
+});
 
 vi.mock('@/components/tab-screen', () => ({
   useTabBarBottomPadding: () => 0,

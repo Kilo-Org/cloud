@@ -86,61 +86,63 @@ const platform = vi.hoisted(() => ({ linkAllowed: true }));
 // them above the export), so they are exported after the declaration instead.
 export { boundary, hookCalls, parentLinkQuery, platform, queries, reads };
 
-vi.mock('@/lib/hooks/use-organization-queries', () => ({
-  isMoneyRole: (role?: string) =>
-    role === 'owner' || role === 'admin' || role === 'billing_manager',
-  useOrgBoundary: (organizationIdOverride?: string) => {
-    boundary.override = organizationIdOverride;
-    const organizationId = organizationIdOverride ?? 'org-1';
-    return {
-      organizationId,
-      role: boundary.role,
-      org: {
-        id: organizationId,
-        name: 'Acme',
-        plan: 'enterprise',
-        seatCount: boundary.seatCount,
-        requireSeats: boundary.requireSeats,
-        isTrialExpiredForEnforcement: boundary.isTrialExpiredForEnforcement,
-        trialStatus: boundary.trialStatus,
-        trialEndsAt: boundary.trialEndsAt,
-        parentOrganizationId: boundary.parentOrganizationId,
-      },
-      isResolving: boundary.isResolving,
-      isListFresh: boundary.isListFresh,
-    };
-  },
-  useOrgParentLink: (
-    organizationId: string | null,
-    listParentLink: string | null | undefined,
-    enabled = true
-  ) => {
-    hookCalls.parentLink.push({ organizationId, listParentLink, enabled });
-    const membershipParentLink = parentLinkQuery.hasData
-      ? (parentLinkQuery.dataParentLink ?? null)
-      : undefined;
-    const reportedParentLink = listParentLink ?? membershipParentLink;
-    const topLevelConfirmed = membershipParentLink === null;
-    const parentLink = reportedParentLink ?? (topLevelConfirmed ? null : undefined);
-    const membershipUnavailable = !parentLinkQuery.hasData && parentLinkQuery.isError;
-    return {
-      membership: {
-        data: parentLinkQuery.hasData
-          ? { parent_organization_id: membershipParentLink ?? null }
-          : undefined,
-        isError: parentLinkQuery.isError,
-        isFetching: parentLinkQuery.isFetching,
-        refetch: parentLinkQuery.refetch,
-      },
-      parentLink,
-      membershipUnavailable,
-    };
-  },
-  useOrgKiloPassSummary: (organizationId: string | null, enabled: boolean) => {
-    hookCalls.kiloPass.push({ organizationId, enabled });
-    return queries.kiloPass;
-  },
-}));
+vi.mock('@/lib/hooks/use-organization-queries', async () => {
+  const { canManageOrganizationBilling } = await import('@kilocode/app-shared/organizations');
+  return {
+    isMoneyRole: canManageOrganizationBilling,
+    useOrgBoundary: (organizationIdOverride?: string) => {
+      boundary.override = organizationIdOverride;
+      const organizationId = organizationIdOverride ?? 'org-1';
+      return {
+        organizationId,
+        role: boundary.role,
+        org: {
+          id: organizationId,
+          name: 'Acme',
+          plan: 'enterprise',
+          seatCount: boundary.seatCount,
+          requireSeats: boundary.requireSeats,
+          isTrialExpiredForEnforcement: boundary.isTrialExpiredForEnforcement,
+          trialStatus: boundary.trialStatus,
+          trialEndsAt: boundary.trialEndsAt,
+          parentOrganizationId: boundary.parentOrganizationId,
+        },
+        isResolving: boundary.isResolving,
+        isListFresh: boundary.isListFresh,
+      };
+    },
+    useOrgParentLink: (
+      organizationId: string | null,
+      listParentLink: string | null | undefined,
+      enabled = true
+    ) => {
+      hookCalls.parentLink.push({ organizationId, listParentLink, enabled });
+      const membershipParentLink = parentLinkQuery.hasData
+        ? (parentLinkQuery.dataParentLink ?? null)
+        : undefined;
+      const reportedParentLink = listParentLink ?? membershipParentLink;
+      const topLevelConfirmed = membershipParentLink === null;
+      const parentLink = reportedParentLink ?? (topLevelConfirmed ? null : undefined);
+      const membershipUnavailable = !parentLinkQuery.hasData && parentLinkQuery.isError;
+      return {
+        membership: {
+          data: parentLinkQuery.hasData
+            ? { parent_organization_id: membershipParentLink ?? null }
+            : undefined,
+          isError: parentLinkQuery.isError,
+          isFetching: parentLinkQuery.isFetching,
+          refetch: parentLinkQuery.refetch,
+        },
+        parentLink,
+        membershipUnavailable,
+      };
+    },
+    useOrgKiloPassSummary: (organizationId: string | null, enabled: boolean) => {
+      hookCalls.kiloPass.push({ organizationId, enabled });
+      return queries.kiloPass;
+    },
+  };
+});
 
 vi.mock('@/lib/hooks/use-org-billing-queries', () => ({
   useOrgSeatSubscription: (organizationId?: string) => {

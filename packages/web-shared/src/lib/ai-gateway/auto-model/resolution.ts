@@ -444,7 +444,12 @@ export async function resolveAutoModel(
         (policyAllowed.some(entry => entry.candidate.model === AUTO_FREE_FALLBACK_MODEL.model) ||
           !isCandidateAllowed ||
           (await isCandidateAllowed(AUTO_FREE_FALLBACK_MODEL.model)));
-      if (fallbackAllowed && !fallbackCooling) {
+      const fallbackRoutable =
+        fallbackAllowed &&
+        !fallbackCooling &&
+        (!params.getAutoFreeRouteGateways ||
+          (await params.getAutoFreeRouteGateways(AUTO_FREE_FALLBACK_MODEL.model)).openRouter);
+      if (fallbackRoutable) {
         candidates = [FALLBACK_AUTO_FREE_CANDIDATE];
       }
     }

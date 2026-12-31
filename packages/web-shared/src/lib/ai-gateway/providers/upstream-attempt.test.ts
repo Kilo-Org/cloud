@@ -390,6 +390,31 @@ describe('bounded spending provider enforcement', () => {
     }
   );
 
+  it('still records a strike when provider carries only permissive default values', async () => {
+    const result = await attempt(
+      'openrouter',
+      null,
+      0,
+      true,
+      {},
+      {
+        type: 'success',
+        response: jsonResponse(503, { error: { message: 'Service unavailable' } }),
+      },
+      {
+        data_collection: 'allow',
+        zdr: false,
+        allow_fallbacks: true,
+        require_parameters: false,
+        only: [],
+        ignore: [],
+      }
+    );
+
+    expect(result.type).toBe('success');
+    expect(recordFreeModelUpstream503).toHaveBeenCalledWith(model.id, 'openrouter');
+  });
+
   it('does not record a strike for a gateway-generated fetch failure 503', async () => {
     const result = await attempt(
       'openrouter',

@@ -1197,6 +1197,33 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
     expect(isAutoFreeCandidateAllowed).toHaveBeenCalledWith('poolside/laguna-s-2.1:free');
   });
 
+  it('skips openrouter/free fallback when effective provider preferences reject it', async () => {
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: { enabled: true } },
+    ]);
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([['poolside/laguna-s-2.1:free', new Set<FreeModelGateway>(['openrouter'])]])
+    );
+
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FREE_MODEL.id,
+        apiKind: 'chat_completions',
+        getAutoFreeRouteGateways: async modelId => ({
+          openRouter: modelId === 'poolside/laguna-s-2.1:free',
+          vercel: false,
+        }),
+      },
+      zeroBalancePromise
+    );
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'poolside/laguna-s-2.1:free', reasoning: { enabled: true } },
+    });
+  });
+
   it('selects a healthy openrouter/free fallback when every configured candidate is cooling', async () => {
     mockedGetConfiguredAutoFreeModels.mockResolvedValue([
       { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: { enabled: true } },

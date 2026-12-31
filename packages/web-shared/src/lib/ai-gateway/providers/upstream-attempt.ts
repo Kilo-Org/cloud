@@ -142,7 +142,35 @@ async function gatewayServesModel(provider: Provider, requestedModel: string) {
 function hasCallerProviderRestrictions(request: GatewayRequest): boolean {
   const provider = request.body.provider;
   if (!isRecord(provider)) return false;
-  return Object.values(provider).some(value => value !== undefined);
+  for (const [key, value] of Object.entries(provider)) {
+    if (value === undefined || value === null) continue;
+    switch (key) {
+      case 'data_collection':
+        if (value !== 'allow') return true;
+        break;
+      case 'zdr':
+      case 'require_parameters':
+        if (value === true) return true;
+        break;
+      case 'allow_fallbacks':
+        if (value === false) return true;
+        break;
+      case 'only':
+      case 'ignore':
+      case 'quantizations':
+        if (Array.isArray(value) && value.length > 0) return true;
+        break;
+      case 'order':
+      case 'sort':
+        break;
+      default:
+        if (value === false) break;
+        if (Array.isArray(value) && value.length === 0) break;
+        if (isRecord(value) && Object.keys(value).length === 0) break;
+        return true;
+    }
+  }
+  return false;
 }
 
 /** Sends one route's attempt and mutates the request with provider-specific transforms. */

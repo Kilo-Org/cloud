@@ -294,6 +294,7 @@ function ttscEntryReady(entryDir) {
 
 function restoreTtscPlugins(workDir, cacheDir, keys) {
   let cachedPlugins = null;
+  let matchedKey = null;
   for (const key of keys) {
     if (typeof key !== 'string' || !TTSC_PLUGIN_KEY_RE.test(key)) continue;
     const entryDir = resolve(cacheDir, key);
@@ -305,9 +306,10 @@ function restoreTtscPlugins(workDir, cacheDir, keys) {
       throw new Error('cached plugins is not a real directory');
     }
     cachedPlugins = candidate;
+    matchedKey = key;
     break;
   }
-  if (cachedPlugins === null) return;
+  if (cachedPlugins === null) return null;
   const ttscDir = ensureSafeDirectory(workDir, ['node_modules', '.cache', 'ttsc']);
   const targetDir = resolve(ttscDir, 'plugins');
   const stagingDir = resolve(
@@ -324,6 +326,7 @@ function restoreTtscPlugins(workDir, cacheDir, keys) {
       rmSync(targetDir, { recursive: true, force: true });
     }
     renameSync(stagingDir, targetDir);
+    return matchedKey;
   } finally {
     try {
       rmSync(stagingDir, { recursive: true, force: true });
@@ -1980,7 +1983,13 @@ export async function executeTask(
     ) {
       pluginCacheAttempted = true;
       try {
-        restoreTtscPlugins(workDir, pluginCacheDir, computeTtscPluginKeys(workDir));
+        const keys = computeTtscPluginKeys(workDir);
+        const restoredKey = restoreTtscPlugins(workDir, pluginCacheDir, keys);
+        if (restoredKey !== null) {
+          ttscCacheWarning(`hit key=${restoredKey.slice(0, 12)}`);
+        } else {
+          ttscCacheWarning(`miss keys=${keys.map(key => key.slice(0, 12)).join(',')}`);
+        }
       } catch (error) {
         ttscCacheWarning(
           `restore skipped: ${error instanceof Error ? error.message : String(error)}`

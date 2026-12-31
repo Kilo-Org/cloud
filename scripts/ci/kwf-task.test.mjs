@@ -2246,11 +2246,28 @@ test('executeTask restores the ttsc plugin cache read-only from closure and fall
   writeFileSync(join(cacheDir, fallbackKey, '.ready'), '');
   writeFileSync(join(cacheDir, fallbackKey, 'plugins', 'marker.txt'), 'fallback\n');
   const fallbackCacheBefore = readdirSync(cacheDir).sort();
-  const fallbackResult = await withPluginCacheEnv(cacheDir, () =>
-    executeTask(installTask({ kind: 'format-check' }), { cwd: fallbackWorkDir, stream: false })
-  );
+  const stderrChunks = [];
+  const origWrite = process.stderr.write.bind(process.stderr);
+  process.stderr.write = (chunk, ...rest) => {
+    stderrChunks.push(String(chunk));
+    return origWrite(chunk, ...rest);
+  };
+  let fallbackResult;
+  try {
+    fallbackResult = await withPluginCacheEnv(cacheDir, () =>
+      executeTask(installTask({ kind: 'format-check' }), { cwd: fallbackWorkDir, stream: false })
+    );
+  } finally {
+    process.stderr.write = origWrite;
+  }
   assert.equal(fallbackResult.status, 'success');
   assert.ok(fallbackResult.outputTail.includes('restored:fallback'));
+  assert.ok(
+    stderrChunks
+      .join('')
+      .includes(`kwf-task: ttsc plugin cache: hit key=${fallbackKey.slice(0, 12)}`),
+    'fallback restore logs cache hit key prefix'
+  );
   assert.deepEqual(
     readdirSync(cacheDir).sort(),
     fallbackCacheBefore,

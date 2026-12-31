@@ -243,9 +243,10 @@ const getExceptionMessage = (exceptionDetails: unknown): string => {
 };
 
 /**
- * Carries over the old eval guard: a value that cannot survive JSON is an
- * error, and a string longer than the guard is returned truncated with its
- * original length so the model can see how much it did not receive.
+ * Carries over the old eval guard: a string longer than the guard is returned
+ * truncated with its original length so the model can see how much it did not
+ * receive. Non-string values come from CDP with `returnByValue: true`, so they
+ * already crossed the JSON wire boundary and are forwarded directly.
  */
 export const serializeBrowserEvaluateResult = (value: unknown): EvalTabResult => {
   const stringValue = stringSchema.safeParse(value);
@@ -265,12 +266,6 @@ export const serializeBrowserEvaluateResult = (value: unknown): EvalTabResult =>
 
   if (value === undefined) {
     return { ok: true };
-  }
-
-  try {
-    JSON.stringify(value);
-  } catch {
-    return fail('Eval result was not JSON-serializable.');
   }
 
   return done(value);

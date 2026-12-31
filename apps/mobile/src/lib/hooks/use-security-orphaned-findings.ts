@@ -1,4 +1,7 @@
-import { isPersonalSecurityScope } from '@kilocode/app-shared/security-agent';
+import {
+  deletedSecurityAgentFindingsScopes,
+  isPersonalSecurityScope,
+} from '@kilocode/app-shared/security-agent';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { i18n } from '@/i18n';
@@ -7,6 +10,7 @@ import { MUTATE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { announceTrialRefusal } from '@/lib/refusal-toast';
 import { isTrialExpiredRefusal, knownServerErrorMessage } from '@/lib/server-error-copy';
 import { useBillingAction, useCanManageBilling } from '@/lib/trial-refusal';
+import { invalidateSecurityQueryScopes } from '@/lib/hooks/use-security-agent-commands';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
 /**
@@ -78,21 +82,13 @@ export function useDeleteFindingsByRepository(scope: string) {
     },
     onSettled: async () => {
       // Both lists change: the deleted repository leaves the orphan list, and
-      // the dashboard's counts drop by what was deleted.
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: trpc.securityAgent.getOrphanedRepositories.pathKey(),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getOrphanedRepositories.pathKey(),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: trpc.securityAgent.getDashboardStats.pathKey(),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getDashboardStats.pathKey(),
-        }),
-      ]);
+      // the dashboard's counts drop by what was deleted. Invalidate only the
+      // active owner scope, deferring findings reconciliation until settled.
+      await invalidateSecurityQueryScopes(
+        { trpc, queryClient, deferFindingsReconcile: true },
+        scope,
+        deletedSecurityAgentFindingsScopes
+      );
     },
   });
 }

@@ -17,6 +17,7 @@ const SECURITY_SCOPE_QUERY_SCOPES = [
   'dashboardStats',
   'lastSyncTime',
   'repositories',
+  'orphanedRepositories',
   'permissionStatus',
   'config',
 ] as const satisfies readonly SecurityQueryScope[];
@@ -102,11 +103,7 @@ function personalCommandMetadataKeys(trpc: ReturnType<typeof useTRPC>): (readonl
 }
 
 function personalRecoveryMetadataKeys(trpc: ReturnType<typeof useTRPC>): (readonly unknown[])[] {
-  return [
-    ...personalCommandMetadataKeys(trpc),
-    trpc.securityAgent.getOrphanedRepositories.queryKey(),
-    trpc.securityAgent.getAuditReport.queryKey(),
-  ];
+  return [...personalCommandMetadataKeys(trpc), trpc.securityAgent.getAuditReport.queryKey()];
 }
 
 function organizationRecoveryMetadataKeys(
@@ -118,7 +115,6 @@ function organizationRecoveryMetadataKeys(
     agent.getCommandStatuses.queryKey(ownerInput),
     agent.getCommandStatus.queryKey(ownerInput),
     agent.listActiveCommands.queryKey(ownerInput),
-    agent.getOrphanedRepositories.queryKey(ownerInput),
     agent.getAuditReport.queryKey(ownerInput),
   ];
 }

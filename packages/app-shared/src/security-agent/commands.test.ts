@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  deletedSecurityAgentFindingsScopes,
   getSecurityCommandFailureCategory,
   getSecurityCommandFailureMessage,
   getSecurityCommandInvalidationScopes,
@@ -51,6 +52,17 @@ describe('security agent command helpers', () => {
     for (const commandType of SECURITY_COMMAND_TYPES) {
       expect(getSecurityCommandInvalidationScopes(commandType).length).toBeGreaterThan(0);
     }
+  });
+
+  it('shares the canonical bulk-delete invalidation scope list', () => {
+    expect(deletedSecurityAgentFindingsScopes).toEqual([
+      'findings',
+      'findingDetails',
+      'stats',
+      'dashboardStats',
+      'orphanedRepositories',
+      'autoDismissEligible',
+    ]);
   });
 
   it('deduplicates recovered and locally tracked command ids', () => {

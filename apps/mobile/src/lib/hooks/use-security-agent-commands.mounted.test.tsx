@@ -49,6 +49,7 @@ const invalidationQueryKeys = [
   'getRepositoryCount',
   'getPermissionStatus',
   'getConfig',
+  'getOrphanedRepositories',
 ] as const;
 
 function makeInvalidationKeyStubs() {

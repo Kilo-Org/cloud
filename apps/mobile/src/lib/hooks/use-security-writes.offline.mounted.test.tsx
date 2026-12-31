@@ -17,6 +17,7 @@ import {
   useRetrySecurityRemediation,
   useStartSecurityRemediation,
 } from '@/lib/hooks/use-security-remediation';
+import { scheduleCacheMaintenance } from '@/lib/query/schedule-cache-maintenance';
 import { announceTrialRefusal } from '@/lib/refusal-toast';
 import { type SecurityAnalysis } from '@/lib/security-agent';
 import { trpcClient, TRPCProvider, useTRPC } from '@/lib/trpc';
@@ -309,6 +310,35 @@ describe('Security Agent finding writes while the device is offline', () => {
     expect(callsTo('securityAgent.deleteFindingsByRepository')).toBe(1);
     expect(failure).toBeInstanceOf(Error);
     expect(announceError).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates only the active personal scope after a repository deletion', async () => {
+    replyWith({ deletedCount: 2 });
+    const { view, holder } = await mountProbe();
+    const queryClient = queryClientRef.current;
+    const invalidateQueries = vi.spyOn(queryClient, 'invalidateQueries');
+    vi.mocked(scheduleCacheMaintenance).mockClear();
+
+    await act(async () => {
+      await holder.removeFindings?.('acme/widgets');
+    });
+    await waitFor(() => !holder.removalPending);
+
+    const invalidatedKeys = invalidateQueries.mock.calls.map(([filters]) =>
+      JSON.stringify(filters?.queryKey)
+    );
+    for (const procedure of [
+      'getOrphanedRepositories',
+      'getFinding',
+      'getStats',
+      'getDashboardStats',
+    ]) {
+      expect(invalidatedKeys.some(key => key.includes(procedure))).toBe(true);
+    }
+    expect(invalidatedKeys.some(key => key.includes('organizations'))).toBe(false);
+    expect(invalidatedKeys.some(key => key.includes('listFindings'))).toBe(false);
+    expect(scheduleCacheMaintenance).toHaveBeenCalledTimes(1);
+    view.unmount();
   });
 
   it('settles a refused offline analysis start instead of queuing it', async () => {

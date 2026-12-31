@@ -62,6 +62,7 @@ describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
       getRepositoryCount: { queryKey: makeKeyer('personal:getRepositoryCount') },
       getPermissionStatus: { queryKey: makeKeyer('personal:getPermissionStatus') },
       getConfig: { queryKey: makeKeyer('personal:getConfig') },
+      getOrphanedRepositories: { queryKey: makeKeyer('personal:getOrphanedRepositories') },
     };
     const organization = {
       listFindings: { queryKey: makeKeyer('org:listFindings') },
@@ -75,6 +76,7 @@ describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
       getRepositoryCount: { queryKey: makeKeyer('org:getRepositoryCount') },
       getPermissionStatus: { queryKey: makeKeyer('org:getPermissionStatus') },
       getConfig: { queryKey: makeKeyer('org:getConfig') },
+      getOrphanedRepositories: { queryKey: makeKeyer('org:getOrphanedRepositories') },
     };
     return {
       securityAgent: personal,
@@ -205,6 +207,44 @@ describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
       expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: countKey });
     }
   );
+
+  it.each([
+    {
+      scope: 'personal',
+      key: ['personal:getOrphanedRepositories'],
+    },
+    {
+      scope: 'org_1',
+      key: ['org:getOrphanedRepositories', { organizationId: 'org_1' }],
+    },
+  ])('invalidates orphaned repositories for $scope', async ({ scope, key }) => {
+    const invalidateQueries = vi.fn(() => Promise.resolve(undefined));
+    await invalidateSecurityQueryScopes(
+      {
+        trpc: asTrpcStub(makeScopeTrpcStub()),
+        queryClient: asQueryClient({ invalidateQueries }),
+      },
+      scope,
+      ['orphanedRepositories']
+    );
+
+    expect(invalidateQueries).toHaveBeenCalledTimes(1);
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: key });
+  });
+
+  it('treats autoDismissEligible as an explicit no-op', async () => {
+    const invalidateQueries = vi.fn(() => Promise.resolve(undefined));
+    await invalidateSecurityQueryScopes(
+      {
+        trpc: asTrpcStub(makeScopeTrpcStub()),
+        queryClient: asQueryClient({ invalidateQueries }),
+      },
+      'personal',
+      ['autoDismissEligible']
+    );
+
+    expect(invalidateQueries).not.toHaveBeenCalled();
+  });
 
   it('resolves only after every invalidation settles', async () => {
     let settle = (): void => undefined;

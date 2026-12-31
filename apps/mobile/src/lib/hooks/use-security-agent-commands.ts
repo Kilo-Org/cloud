@@ -132,69 +132,122 @@ export async function invalidateSecurityQueryScopes(
   scopes: readonly SecurityQueryScope[]
 ): Promise<void> {
   const { trpc, queryClient, findingId, deferFindingsReconcile = false } = deps;
-  const scopeSet = new Set(scopes);
   const pending: Promise<unknown>[] = [];
-  const invalidate = (name: SecurityQueryScope, getKey: () => readonly unknown[]) => {
-    if (scopeSet.has(name)) {
-      pending.push(queryClient.invalidateQueries({ queryKey: getKey() }));
+  const invalidate = (key: readonly unknown[]) => {
+    pending.push(queryClient.invalidateQueries({ queryKey: key }));
+  };
+
+  const findingsKeys: (readonly unknown[])[] = [];
+  const scheduleFindings = (key: readonly unknown[]) => {
+    findingsKeys.push(key);
+    if (!deferFindingsReconcile) {
+      scheduleCacheMaintenance(() => void reconcileFirstPage(queryClient, key));
     }
   };
 
-  let findingsKey: readonly unknown[] | undefined = undefined;
-  if (isPersonalSecurityScope(scope)) {
-    const agent = trpc.securityAgent;
-    if (scopeSet.has('findings')) {
-      const key = agent.listFindings.queryKey();
-      findingsKey = key;
-      if (!deferFindingsReconcile) {
-        scheduleCacheMaintenance(() => void reconcileFirstPage(queryClient, key));
-      }
-    }
-    invalidate('findingDetails', () =>
-      findingId ? agent.getFinding.queryKey({ id: findingId }) : agent.getFinding.queryKey()
-    );
-    invalidate('analysis', () =>
-      findingId ? agent.getAnalysis.queryKey({ findingId }) : agent.getAnalysis.queryKey()
-    );
-    invalidate('analysis', () => agent.getAnalysisCapacity.queryKey());
-    invalidate('stats', () => agent.getStats.queryKey());
-    invalidate('dashboardStats', () => agent.getDashboardStats.queryKey());
-    invalidate('lastSyncTime', () => agent.getLastSyncTime.queryKey());
-    invalidate('repositories', () => agent.getRepositories.queryKey());
-    invalidate('repositories', () => agent.getRepositoryCount.queryKey());
-    invalidate('permissionStatus', () => agent.getPermissionStatus.queryKey());
-    invalidate('config', () => agent.getConfig.queryKey());
-  } else {
-    const agent = trpc.organizations.securityAgent;
-    const ownerInput = { organizationId: scope };
-    if (scopeSet.has('findings')) {
-      const key = agent.listFindings.queryKey(ownerInput);
-      findingsKey = key;
-      if (!deferFindingsReconcile) {
-        scheduleCacheMaintenance(() => void reconcileFirstPage(queryClient, key));
-      }
-    }
-    invalidate('findingDetails', () =>
-      findingId
-        ? agent.getFinding.queryKey({ ...ownerInput, id: findingId })
-        : agent.getFinding.queryKey(ownerInput)
-    );
-    invalidate('analysis', () =>
-      findingId
-        ? agent.getAnalysis.queryKey({ ...ownerInput, findingId })
-        : agent.getAnalysis.queryKey(ownerInput)
-    );
-    invalidate('analysis', () => agent.getAnalysisCapacity.queryKey(ownerInput));
-    invalidate('stats', () => agent.getStats.queryKey(ownerInput));
-    invalidate('dashboardStats', () => agent.getDashboardStats.queryKey(ownerInput));
-    invalidate('lastSyncTime', () => agent.getLastSyncTime.queryKey(ownerInput));
-    invalidate('repositories', () => agent.getRepositories.queryKey(ownerInput));
-    invalidate('repositories', () => agent.getRepositoryCount.queryKey(ownerInput));
-    invalidate('permissionStatus', () => agent.getPermissionStatus.queryKey(ownerInput));
-    invalidate('config', () => agent.getConfig.queryKey(ownerInput));
+  const personalInvalidators = (agent: typeof trpc.securityAgent) =>
+    ({
+      findings: () => {
+        scheduleFindings(agent.listFindings.queryKey());
+      },
+      findingDetails: () => {
+        invalidate(
+          findingId ? agent.getFinding.queryKey({ id: findingId }) : agent.getFinding.queryKey()
+        );
+      },
+      analysis: () => {
+        invalidate(
+          findingId ? agent.getAnalysis.queryKey({ findingId }) : agent.getAnalysis.queryKey()
+        );
+        invalidate(agent.getAnalysisCapacity.queryKey());
+      },
+      stats: () => {
+        invalidate(agent.getStats.queryKey());
+      },
+      dashboardStats: () => {
+        invalidate(agent.getDashboardStats.queryKey());
+      },
+      lastSyncTime: () => {
+        invalidate(agent.getLastSyncTime.queryKey());
+      },
+      repositories: () => {
+        invalidate(agent.getRepositories.queryKey());
+        invalidate(agent.getRepositoryCount.queryKey());
+      },
+      orphanedRepositories: () => {
+        invalidate(agent.getOrphanedRepositories.queryKey());
+      },
+      // Mobile never queries auto-dismiss eligibility, and the server procedure
+      // carries no UTS scope metadata, so there is nothing to invalidate here.
+      autoDismissEligible: () => undefined,
+      permissionStatus: () => {
+        invalidate(agent.getPermissionStatus.queryKey());
+      },
+      config: () => {
+        invalidate(agent.getConfig.queryKey());
+      },
+    }) satisfies Record<SecurityQueryScope, () => void>;
+
+  const organizationInvalidators = (
+    agent: typeof trpc.organizations.securityAgent,
+    ownerInput: { organizationId: string }
+  ) =>
+    ({
+      findings: () => {
+        scheduleFindings(agent.listFindings.queryKey(ownerInput));
+      },
+      findingDetails: () => {
+        invalidate(
+          findingId
+            ? agent.getFinding.queryKey({ ...ownerInput, id: findingId })
+            : agent.getFinding.queryKey(ownerInput)
+        );
+      },
+      analysis: () => {
+        invalidate(
+          findingId
+            ? agent.getAnalysis.queryKey({ ...ownerInput, findingId })
+            : agent.getAnalysis.queryKey(ownerInput)
+        );
+        invalidate(agent.getAnalysisCapacity.queryKey(ownerInput));
+      },
+      stats: () => {
+        invalidate(agent.getStats.queryKey(ownerInput));
+      },
+      dashboardStats: () => {
+        invalidate(agent.getDashboardStats.queryKey(ownerInput));
+      },
+      lastSyncTime: () => {
+        invalidate(agent.getLastSyncTime.queryKey(ownerInput));
+      },
+      repositories: () => {
+        invalidate(agent.getRepositories.queryKey(ownerInput));
+        invalidate(agent.getRepositoryCount.queryKey(ownerInput));
+      },
+      orphanedRepositories: () => {
+        invalidate(agent.getOrphanedRepositories.queryKey(ownerInput));
+      },
+      // Mobile never queries auto-dismiss eligibility, and the server procedure
+      // carries no UTS scope metadata, so there is nothing to invalidate here.
+      autoDismissEligible: () => undefined,
+      permissionStatus: () => {
+        invalidate(agent.getPermissionStatus.queryKey(ownerInput));
+      },
+      config: () => {
+        invalidate(agent.getConfig.queryKey(ownerInput));
+      },
+    }) satisfies Record<SecurityQueryScope, () => void>;
+
+  const invalidators = isPersonalSecurityScope(scope)
+    ? personalInvalidators(trpc.securityAgent)
+    : organizationInvalidators(trpc.organizations.securityAgent, { organizationId: scope });
+
+  for (const name of new Set(scopes)) {
+    invalidators[name]();
   }
 
   await Promise.all(pending);
+  const findingsKey = findingsKeys[0];
   if (deferFindingsReconcile && findingsKey) {
     scheduleCacheMaintenance(() => void reconcileFirstPage(queryClient, findingsKey));
   }

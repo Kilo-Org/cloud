@@ -94,6 +94,15 @@ function clearOrgTokens(org: string): void {
   }
 }
 
+function clearOrgGrantTokens(org: string, expected: UtsAccount): void {
+  const prefix = `${org}\n`;
+  for (const [key, cached] of orgTokens) {
+    if (key.startsWith(prefix) && cached.grantId === expected.grantId) {
+      orgTokens.delete(key);
+    }
+  }
+}
+
 function clearVerifiedOrgGrant(org: string, expected?: UtsAccount): void {
   const cached = verifiedOrgGrants.get(org);
   if (cached === undefined) {
@@ -478,6 +487,7 @@ async function checkOrgGrant(
     } catch (error) {
       if (error instanceof UtsAuthError && error.reason === 'expired') {
         clearVerifiedOrgGrant(org, expected);
+        clearOrgGrantTokens(org, expected);
         // eslint-disable-next-line no-await-in-loop -- expiry cleanup must finish before the loop exits.
         await expireOrgGrantIfCurrent(target, accountId, organizationId, expected);
         return { kind: 'signedOut', reason: 'expired' };
@@ -1021,6 +1031,7 @@ async function startOrgBatch(batch: PendingOrgBatch): Promise<void> {
       releaseOrgScopeMints(plan.missing);
       if (error instanceof UtsAuthError && error.reason === 'expired') {
         clearVerifiedOrgGrant(plan.org, plan.expected);
+        clearOrgGrantTokens(plan.org, plan.expected);
         try {
           await expireOrgGrantIfCurrent(
             plan.target,

@@ -807,6 +807,59 @@ describe('utsOrgAccessToken', () => {
     expect(store.writeOrgSession).not.toHaveBeenCalled();
   });
 
+  it('does not serve cached tokens for a grant after expiry cleanup fails', async () => {
+    const grant = syntheticId(1);
+    const org = syntheticId(12);
+    const expected = { grantId: grant, subject: accountId };
+    let reads = 0;
+    store.readOrgSession.mockImplementation(async () => {
+      reads += 1;
+      // The first read verifies the grant; the second is expiry cleanup, which fails before clearing.
+      if (reads === 3) {
+        throw new Error('store unavailable');
+      }
+      return activeRecord(org, refreshTokenFor('M'), grant);
+    });
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) =>
+      mintedResult(grant, options.scopes, 'before')
+    );
+    const primed = await utsOrgAccessToken(
+      production,
+      accountId,
+      org,
+      scopeA,
+      expected,
+      new AbortController().signal
+    );
+    expect(primed).toBe('before-0');
+    authWire.mintTokens.mockRejectedValue(new UtsAuthError('expired'));
+
+    await expect(
+      utsOrgAccessToken(production, accountId, org, scopeB, expected, new AbortController().signal)
+    ).rejects.toMatchObject({ reason: 'expired' });
+
+    harness.lockRequests = 0;
+    store.readOrgSession.mockClear();
+    authWire.mintTokens.mockClear();
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) =>
+      mintedResult(grant, options.scopes, 'after')
+    );
+    const token = await utsOrgAccessToken(
+      production,
+      accountId,
+      org,
+      scopeA,
+      expected,
+      new AbortController().signal
+    );
+
+    expect(token).toBe('after-0');
+    expect(harness.lockRequests).toBeGreaterThan(0);
+    expect(store.readOrgSession).toHaveBeenCalledWith(env, accountId, org);
+    // eslint-disable-next-line vitest/prefer-called-once -- the installed linter also requires CalledTimes
+    expect(authWire.mintTokens).toHaveBeenCalledTimes(1);
+  });
+
   it('clears the live slot under the store lock when the same grant expires during mint', async () => {
     const grant = syntheticId(1);
     const org = syntheticId(11);

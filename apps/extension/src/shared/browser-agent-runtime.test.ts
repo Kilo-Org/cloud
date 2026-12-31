@@ -335,10 +335,6 @@ const createFakeCdp = (): FakeCdp => {
         const requested = (params ?? {})['expression'];
         const expression = typeof requested === 'string' ? requested : '';
 
-        if (expression.includes('visibilityState')) {
-          return { result: { value: 'visible' } };
-        }
-
         if (expression.includes('readyState')) {
           return { result: { value: 'complete' } };
         }
@@ -10343,11 +10339,12 @@ describe('agent browser calls on a page with a JavaScript dialog', () => {
     const payOrigin = 'https://pay.example.com';
 
     // A confirm opened by a cross-origin frame: its handler resumes in that frame when answered.
-    pageDialog(
-      cdp,
-      { frameId: 'pay', message: 'Pay now?', type: 'confirm', url: `${payOrigin}/checkout` },
-      'Runtime.evaluate'
-    );
+    pageDialog(cdp, {
+      frameId: 'pay',
+      message: 'Pay now?',
+      type: 'confirm',
+      url: `${payOrigin}/checkout`,
+    });
     cdp.setHandlers({
       'Page.getFrameTree': () => ({
         frameTree: {
@@ -10446,12 +10443,13 @@ describe('agent browser calls on a page with a JavaScript dialog', () => {
   it('refuses a dialog whose frame the browser never named, rather than guessing from its url', async () => {
     const { cdp, runtime } = await createHarness();
 
-    pageDialog(
-      cdp,
+    pageDialog(cdp, {
+      frameId: null,
       // A blank url alone would look like the tab's own origin; without the frame it is unknowable.
-      { frameId: null, message: 'Saved', type: 'alert', url: 'about:blank' },
-      'Runtime.evaluate'
-    );
+      message: 'Saved',
+      type: 'alert',
+      url: 'about:blank',
+    });
     await call(runtime, 'browser_click', { target: '#save' });
 
     await expect(call(runtime, 'browser_handle_dialog', { accept: true })).resolves.toMatchObject({
@@ -10486,11 +10484,12 @@ describe('agent browser calls on a page with a JavaScript dialog', () => {
     const { cdp, runtime } = await createHarness();
     const payOrigin = 'https://pay.example.com';
 
-    pageDialog(
-      cdp,
-      { frameId: 'pay', message: 'Pay now?', type: 'confirm', url: `${payOrigin}/checkout` },
-      'Runtime.evaluate'
-    );
+    pageDialog(cdp, {
+      frameId: 'pay',
+      message: 'Pay now?',
+      type: 'confirm',
+      url: `${payOrigin}/checkout`,
+    });
     cdp.setHandlers({
       'Page.getFrameTree': () => ({
         frameTree: {

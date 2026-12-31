@@ -196,7 +196,7 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
   );
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [nameError, setNameError] = useState<'required' | 'tooLong' | null>(null);
-  const [dirty, setDirty] = useState(false);
+  const [dirty, setDirty] = useState(() => isOrgGroupFormDirty(seed, initial));
   // A restored draft that arrived after this body mounted re-seeds the
   // uncontrolled fields and the search by remounting them under this key.
   const [applyGeneration, setApplyGeneration] = useState(0);
@@ -209,8 +209,12 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
   const saving = mutations.create.isPending || mutations.updateDetails.isPending;
   const removing = mutations.remove.isPending;
   const busy = saving || removing;
-  const guard = useMetadataLeaveGuard({ enabled: true, saving: busy, onDiscard: draft.clear });
-  const handleDirtyChange = guard.handleDirtyChange;
+  const guard = useMetadataLeaveGuard({
+    enabled: true,
+    isDirty: () => dirty,
+    saving: busy,
+    onDiscard: draft.clear,
+  });
   const { confirm, dialog } = useConfirmDialog();
   const queryClient = useQueryClient();
   const memberSearch = useOrgGroupMemberSearch({
@@ -237,15 +241,8 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
         initial
       );
       setDirty(next);
-      // Reported on every edit, not only on a change of this form's own verdict: a
-      // caller-driven leave whose pop the navigator dropped leaves the form mounted
-      // with `dirty` still true while the guard stands down, so a gated report would
-      // never re-arm it and a later Back would leave silently with the draft. The
-      // hook's `setState` bails out on an unchanged value, so repeating the verdict
-      // costs nothing.
-      handleDirtyChange(next);
     },
-    [handleDirtyChange, initial]
+    [initial]
   );
 
   /** The whole form into the durable draft, since a reload runs no cleanup. */
@@ -302,14 +299,6 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
     },
     [cancelPendingSearch]
   );
-
-  // The guard arms from the mount, not from the first keystroke: a body that
-  // opened on a restored draft (the reload this draft exists for) would
-  // otherwise let a Back leave without asking.
-  useEffect(() => {
-    syncDirty();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- one mount verdict over the content the body opened with
-  }, []);
 
   // The restored draft that arrived after an edit body mounted: applied once,
   // and only while the person has not typed into any field.
@@ -373,6 +362,7 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
   // copy goes before the screen leaves.
   const leaveAfterSave = () => {
     draft.clear();
+    setDirty(false);
     leaveToList();
   };
 
@@ -437,6 +427,7 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
       mutations.create.mutate(payload, {
         onSuccess: created => {
           draft.clear();
+          setDirty(false);
           // Members belong to a group that exists, so the created group opens
           // its own form for that step instead of dropping the selection. The
           // form it replaces is retired once that push has landed: swapping two

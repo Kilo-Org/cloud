@@ -130,9 +130,13 @@ export function ProfileOverviewScreen({
   // profile form sheets do. A read-only viewer cannot edit the form, so the
   // guard stays off for them. A save or delete already in flight owns the
   // route, so Back is dropped instead of offered a discard.
+  const [metadataDiscardCount, setMetadataDiscardCount] = useState(0);
   const metadataGuard = useMetadataLeaveGuard({
     enabled: canManage,
     saving: update.isPending || deleteProfile.isPending,
+    onDiscard: () => {
+      setMetadataDiscardCount(count => count + 1);
+    },
   });
   // The config-import sheet is a modal over this screen, so it holds no route
   // and no draft of its own.
@@ -283,7 +287,7 @@ export function ProfileOverviewScreen({
                   would be. A manager's slot renders nothing. */}
               <ProfileManageSlot permission={permission} />
               <ProfileMetadataForm
-                key={metadataFormKey(profile)}
+                key={`${metadataFormKey(profile)}:${metadataDiscardCount}`}
                 profile={profile}
                 isSaving={update.isPending}
                 onSave={saveMetadata}

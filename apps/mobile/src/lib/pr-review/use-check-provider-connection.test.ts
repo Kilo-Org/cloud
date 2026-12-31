@@ -222,6 +222,17 @@ describe('useCheckProviderConnection', () => {
     expect(status.orgGitlab).not.toHaveBeenCalled();
   });
 
+  it('checks the personal GitLab status when the organization is blank', async () => {
+    await expect(capturedMutationFn()({ platform: 'gitlab', organizationId: '' })).resolves.toEqual(
+      {
+        connected: false,
+        instanceUrl: null,
+      }
+    );
+    expect(status.personalGitlab).toHaveBeenCalledOnce();
+    expect(status.orgGitlab).not.toHaveBeenCalled();
+  });
+
   it('reconciles only page one of the checked provider and leaves the other provider untouched', async () => {
     const gitlabKey = providerKey('listInbox', 'gitlab');
     const bitbucketKey = providerKey('listInbox', 'bitbucket');

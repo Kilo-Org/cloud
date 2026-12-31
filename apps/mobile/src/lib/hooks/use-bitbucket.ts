@@ -1,6 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { isPersonal } from '@/lib/code-reviewer-config';
+import {
+  organizationBitbucketReadinessQueryOptions,
+  providerStatusOrganizationId,
+} from '@/lib/hooks/provider-status-query';
 import { orgAuditLogQueryKey } from '@/lib/hooks/use-org-billing-queries';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { trpcClient, useTRPC } from '@/lib/trpc';
@@ -47,11 +51,10 @@ function useBitbucketRefresh(scope: string) {
 
 export function useBitbucketReadiness(scope: string, enabled = true) {
   const trpc = useTRPC();
+  const organizationId = providerStatusOrganizationId(scope);
   return useQuery({
-    ...trpc.organizations.reviewAgent.getBitbucketReadiness.queryOptions({
-      organizationId: scope,
-    }),
-    enabled: enabled && !isPersonal(scope),
+    ...organizationBitbucketReadinessQueryOptions(trpc, organizationId ?? scope),
+    enabled: enabled && organizationId !== null,
   });
 }
 

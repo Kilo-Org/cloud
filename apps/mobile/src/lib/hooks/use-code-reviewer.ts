@@ -30,6 +30,11 @@ import {
   nextMutationGeneration,
 } from '@/lib/hooks/mutation-generations';
 import {
+  organizationGitLabStatusQueryOptions,
+  personalGitLabStatusQueryOptions,
+  providerStatusOrganizationId,
+} from '@/lib/hooks/provider-status-query';
+import {
   type ReviewerBillingRefusal,
   useReviewerBillingRefusal,
 } from '@/lib/hooks/reviewer-refusal';
@@ -133,15 +138,16 @@ export function useGitHubRepositories(scope: string, enabled: boolean) {
 
 export function useGitLabStatus(scope: string, { enabled = true }: { enabled?: boolean } = {}) {
   const trpc = useTRPC();
+  const organizationId = providerStatusOrganizationId(scope);
   const personal = useQuery({
-    ...trpc.personalReviewAgent.getGitLabStatus.queryOptions(),
-    enabled: enabled && isPersonal(scope),
+    ...personalGitLabStatusQueryOptions(trpc),
+    enabled: enabled && organizationId === null,
   });
   const org = useQuery({
-    ...trpc.organizations.reviewAgent.getGitLabStatus.queryOptions({ organizationId: scope }),
-    enabled: enabled && !isPersonal(scope),
+    ...organizationGitLabStatusQueryOptions(trpc, organizationId ?? scope),
+    enabled: enabled && organizationId !== null,
   });
-  return isPersonal(scope) ? personal : org;
+  return organizationId === null ? personal : org;
 }
 
 export function useGitLabRepositories(scope: string, enabled: boolean) {

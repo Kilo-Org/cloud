@@ -18,10 +18,18 @@ import { fileURLToPath } from 'node:url';
 import { EXTENSION_IDENTITIES, MOBILE_IDENTITIES } from './full-inventory.mjs';
 import { evaluateFilters, matchesFilterPattern } from './match-path-filters.mjs';
 import { buildSelectedObligations, rowsByFamily } from './selected-obligations.mjs';
-import { GHA_DELEGATED_CI_OBLIGATIONS, buildNativePlan, validateNativePlan } from './kwf-plan.mjs';
+import {
+  GHA_DELEGATED_CI_OBLIGATIONS,
+  GHA_DELEGATED_EXTENSION_OBLIGATIONS,
+  buildNativePlan,
+  validateNativePlan,
+} from './kwf-plan.mjs';
 import { resolveTaskCommand } from './kwf-task.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const NATIVE_EXTENSION_IDENTITIES = EXTENSION_IDENTITIES.filter(
+  identity => !GHA_DELEGATED_EXTENSION_OBLIGATIONS.includes(`extension/${identity}`)
+);
 const readRepo = rel => readFileSync(join(repoRoot, rel), 'utf8');
 const MOB_TEXT = readRepo('.github/workflows/kilo-app-ci.yml');
 const EXT_TEXT = readRepo('.github/workflows/extension-ci.yml');
@@ -331,13 +339,21 @@ const CASES = [
     mutate: { 'apps/extension/src/index.ts': 'export const ext = 2;\n' },
     spot: plan => {
       const suites = normalizeSuites(plan);
-      assert.equal(suites['extension-ci'].disposition, 'unsupported');
-      const hosted = plan.tasks.filter(
-        task => task.suite === 'extension-ci' && task.profile === 'hosted'
+      assert.equal(suites['extension-ci'].disposition, 'execute');
+      assert.ok(
+        !plan.tasks.some(task => task.suite === 'extension-ci' && task.profile === 'hosted'),
+        'hosted Chrome e2e shards stay on GitHub Actions'
       );
-      assert.equal(hosted.length, 4, 'all four Chrome e2e shards are explicit hosted tasks');
-      for (const task of hosted) {
-        assert.equal(task.input.kind, 'extension-e2e-shard');
+      assert.ok(
+        plan.tasks.some(
+          task => task.suite === 'extension-ci' && task.input.kind === 'extension-verify'
+        )
+      );
+      for (const obligation of GHA_DELEGATED_EXTENSION_OBLIGATIONS) {
+        assert.ok(
+          !suites['extension-ci'].obligations.includes(obligation),
+          `delegated extension obligation ${obligation} stays enforced by GHA`
+        );
       }
     },
   },
@@ -389,10 +405,16 @@ const CASES = [
           `conservative full mobile obligation ${identity}`
         );
       }
-      for (const identity of EXTENSION_IDENTITIES) {
+      for (const identity of NATIVE_EXTENSION_IDENTITIES) {
         assert.ok(
           suites['extension-ci'].obligations.includes(`extension/${identity}`),
           `conservative full extension obligation ${identity}`
+        );
+      }
+      for (const obligation of GHA_DELEGATED_EXTENSION_OBLIGATIONS) {
+        assert.ok(
+          !suites['extension-ci'].obligations.includes(obligation),
+          `delegated extension obligation ${obligation} stays enforced by GHA`
         );
       }
       for (let shard = 1; shard <= 56; shard++) {
@@ -409,7 +431,7 @@ const CASES = [
       }
       assert.ok(suites.ci.obligations.includes('uts-postgres/identity-store-1'));
       assert.equal(suites.ci.disposition, 'execute');
-      assert.equal(suites['extension-ci'].disposition, 'unsupported');
+      assert.equal(suites['extension-ci'].disposition, 'execute');
       assert.equal(suites['kilo-mcp-catalog'].disposition, 'execute');
       assert.deepEqual(suites['kilo-mcp-catalog'].obligations, ['catalog/pr']);
     },
@@ -422,7 +444,7 @@ const CASES = [
     spot: plan => {
       const suites = normalizeSuites(plan);
       assert.equal(suites['kilo-app-ci'].obligations.length, MOBILE_IDENTITIES.length);
-      assert.equal(suites['extension-ci'].obligations.length, EXTENSION_IDENTITIES.length);
+      assert.equal(suites['extension-ci'].obligations.length, NATIVE_EXTENSION_IDENTITIES.length);
       assert.equal(suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length, 56);
     },
   },
@@ -448,7 +470,7 @@ const CASES = [
     spot: plan => {
       const suites = normalizeSuites(plan);
       assert.equal(suites['kilo-app-ci'].obligations.length, MOBILE_IDENTITIES.length);
-      assert.equal(suites['extension-ci'].obligations.length, EXTENSION_IDENTITIES.length);
+      assert.equal(suites['extension-ci'].obligations.length, NATIVE_EXTENSION_IDENTITIES.length);
       assert.equal(suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length, 56);
       assert.equal(suites['kilo-mcp-catalog'].disposition, 'unsupported');
       assert.deepEqual(suites['kilo-mcp-catalog'].obligations, ['catalog/main-publish']);
@@ -603,7 +625,9 @@ for (const caseDef of CASES) {
       .filter(id => !GHA_DELEGATED_CI_OBLIGATIONS.includes(id))
       .sort();
     const expectedMobile = rowsByFamily(expectedDoc, 'mobile').sort();
-    const expectedExtension = rowsByFamily(expectedDoc, 'extension').sort();
+    const expectedExtension = rowsByFamily(expectedDoc, 'extension')
+      .filter(id => !GHA_DELEGATED_EXTENSION_OBLIGATIONS.includes(id))
+      .sort();
     const expectedCatalog = caseDef.catalog ?? [];
     const suites = normalizeSuites(plan);
     assert.deepEqual(suites.ci.obligations, expectedCi);
@@ -635,7 +659,10 @@ for (const caseDef of CASES) {
         `${caseDef.name}: suite ${suiteName} disposition`
       );
     }
-    for (const obligation of GHA_DELEGATED_CI_OBLIGATIONS) {
+    for (const obligation of [
+      ...GHA_DELEGATED_CI_OBLIGATIONS,
+      ...GHA_DELEGATED_EXTENSION_OBLIGATIONS,
+    ]) {
       assert.ok(
         !plan.tasks.some(task => task.obligations.includes(obligation)),
         `${caseDef.name}: delegated obligation ${obligation} has no native task`
@@ -695,7 +722,7 @@ test('sensitive CI policy paths trigger conservative full planning', () => {
       );
       assert.equal(
         suites['extension-ci'].obligations.length,
-        EXTENSION_IDENTITIES.length,
+        NATIVE_EXTENSION_IDENTITIES.length,
         `${rel} triggers full extension planning`
       );
       assert.equal(
@@ -861,7 +888,8 @@ test('invalid base selection keeps baseValid false and does not force full ident
     const suites = normalizeSuites(plan);
     assert.ok(suites.ci.obligations.includes('dedicated/format-check'));
     assert.ok(!suites['extension-ci'].obligations.includes('extension/verify'));
-    assert.ok(suites['extension-ci'].obligations.includes('extension/e2e-chrome-1/4'));
+    assert.deepEqual(suites['extension-ci'].obligations, []);
+    assert.equal(suites['extension-ci'].disposition, 'not_applicable');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -1098,7 +1126,7 @@ test('GHA-delegated CI obligations stay on GHA without poisoning suite ci', () =
   }
 });
 
-test('extension-ci and kilo-mcp-catalog main publish stay unsupported', () => {
+test('extension-ci runs verify natively while its Chrome e2e and catalog main publish stay on GHA', () => {
   const { dir, base, git } = fixture;
   const buildFor = ({ name, mutate, event, forceFull = false }) => {
     git(['reset', '--quiet', '--hard', base]);
@@ -1134,15 +1162,17 @@ test('extension-ci and kilo-mcp-catalog main publish stay unsupported', () => {
     });
     assert.deepEqual(validateNativePlan(extensionPlan), { ok: true, problems: [] });
     const extensionSuites = normalizeSuites(extensionPlan);
-    assert.equal(extensionSuites['extension-ci'].disposition, 'unsupported');
+    assert.equal(extensionSuites['extension-ci'].disposition, 'execute');
+    assert.deepEqual(extensionSuites['extension-ci'].obligations, [
+      'extension/build-firefox',
+      'extension/verify',
+    ]);
     assert.equal(
       extensionPlan.tasks.filter(
-        task =>
-          task.suite === 'extension-ci' &&
-          task.profile === 'hosted' &&
-          task.input.kind === 'extension-e2e-shard'
+        task => task.suite === 'extension-ci' && task.input.kind === 'extension-e2e-shard'
       ).length,
-      4
+      0,
+      'the hosted Chrome e2e shards stay enforced by extension-ci.yml on GitHub Actions'
     );
     assert.equal(extensionSuites.ci.disposition, 'execute');
 

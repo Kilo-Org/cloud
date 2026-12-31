@@ -19,6 +19,7 @@ import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { buildNativePlan } from './kwf-plan.mjs';
+import { isLiveProcess } from './process-liveness.mjs';
 import {
   procsForCpus,
   runOxlintParallel,
@@ -355,7 +356,6 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
     'mobile-i18n-catalogs',
     'mobile-check-unused',
     'extension-verify',
-    'extension-e2e-shard',
     'catalog-main',
   ]) {
     assert.ok(kinds.has(kind), `full plan emits ${kind}`);
@@ -363,9 +363,11 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
   const hosted = [...resolvedFull.values()].filter(command => !command.supported);
   assert.ok(hosted.length > 0, 'hosted/isolated obligations are explicit and unsupported');
   assert.ok(
-    hosted.some(command => command.kind === 'extension-e2e-shard'),
-    'extension e2e is unsupported on the native sandbox'
+    !kinds.has('extension-e2e-shard'),
+    'hosted extension e2e stays on GitHub Actions instead of native tasks'
   );
+  const extensionSuite = fullPlan.suites.find(suite => suite.name === 'extension-ci');
+  assert.equal(extensionSuite?.disposition, 'execute');
   const pythonTask = fullPlan.tasks.find(task =>
     task.input.members?.some(
       member => member.name === 'auto-routing-benchmark' && member.suite === 'python'
@@ -1606,18 +1608,7 @@ test('SIGTERM cancels a one-step task and repeated signals still clean the group
     const exit = await withTimeout(repeat.exit, 4000, 'repeat exit');
     assert.equal(exit.code, 143);
     assert.ok(Date.now() - started < 2000, 'repeated SIGTERM escalates bounded');
-    await waitFor(
-      () => {
-        try {
-          process.kill(repeatPid, 0);
-          return false;
-        } catch {
-          return true;
-        }
-      },
-      3000,
-      'repeat group child killed'
-    );
+    await waitFor(() => !isLiveProcess(repeatPid), 3000, 'repeat group child killed');
   } finally {
     if (repeat.child.exitCode === null) repeat.child.kill('SIGKILL');
     if (repeatPid !== null) killPid(repeatPid);

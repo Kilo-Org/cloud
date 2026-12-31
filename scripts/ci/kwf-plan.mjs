@@ -72,6 +72,19 @@ export const GHA_DELEGATED_CI_OBLIGATIONS = Object.freeze([
 
 const GHA_DELEGATED_CI_OBLIGATION_SET = new Set(GHA_DELEGATED_CI_OBLIGATIONS);
 
+// Chrome e2e shards need a hosted Chromium/xvfb runner the native sandbox does
+// not provide. extension-ci.yml still enforces them on pull requests, merge
+// groups and main pushes; the native plan keeps the executable verify task so
+// suite extension-ci stays green instead of reporting action_required.
+export const GHA_DELEGATED_EXTENSION_OBLIGATIONS = Object.freeze([
+  'extension/e2e-chrome-1/4',
+  'extension/e2e-chrome-2/4',
+  'extension/e2e-chrome-3/4',
+  'extension/e2e-chrome-4/4',
+]);
+
+const GHA_DELEGATED_EXTENSION_OBLIGATION_SET = new Set(GHA_DELEGATED_EXTENSION_OBLIGATIONS);
+
 const TIMEOUT_SECONDS = Object.freeze({
   repoChecks: 900,
   ciWiring: 600,
@@ -87,7 +100,6 @@ const TIMEOUT_SECONDS = Object.freeze({
   mobile: 900,
   mobileTest: 1200,
   extension: 900,
-  extensionE2e: 1800,
   catalogPr: 1200,
   catalogMain: 1200,
   hostedLong: 1800,
@@ -600,7 +612,11 @@ function buildTasksFromObligations({
   filters,
   mobile,
 }) {
-  const rows = doc.obligations.filter(row => !GHA_DELEGATED_CI_OBLIGATION_SET.has(row.id));
+  const rows = doc.obligations.filter(
+    row =>
+      !GHA_DELEGATED_CI_OBLIGATION_SET.has(row.id) &&
+      !GHA_DELEGATED_EXTENSION_OBLIGATION_SET.has(row.id)
+  );
   const tasks = [];
   const usedKeys = new Set();
   const seenRawKeys = new Set();
@@ -1004,21 +1020,7 @@ function makeExtensionTasks(rows, addTask) {
   for (const row of rows) {
     const suffix = row.id.slice('extension/'.length);
     if (suffix === 'build-firefox' || suffix === 'verify') continue;
-    const match = /^e2e-chrome-(\d+)\/(\d+)$/.exec(suffix);
-    if (!match) fail(`unknown extension obligation ${row.id}`);
-    const shard = Number(match[1]);
-    const total = Number(match[2]);
-    if (shard < 1 || total !== 4 || shard > total) {
-      fail(`invalid extension Chrome shard obligation ${row.id}`);
-    }
-    addTask({
-      key: `extension-ci/${row.id}`,
-      suite: 'extension-ci',
-      profile: 'hosted',
-      obligations: [row.id],
-      timeoutSeconds: TIMEOUT_SECONDS.extensionE2e,
-      input: { kind: 'extension-e2e-shard', shard, total },
-    });
+    fail(`unknown extension obligation ${row.id}`);
   }
 }
 

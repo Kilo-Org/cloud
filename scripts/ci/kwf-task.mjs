@@ -1715,20 +1715,89 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
       const tail = overflowed && overflowTail ? `\n${overflowTail}` : '';
       return `${chunks.join('')}${tail}`;
     };
+    const trackedPids = new Set();
+    if (child?.pid) trackedPids.add(child.pid);
+    const readProcessGroup = pid => {
+      try {
+        const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+        const close = stat.lastIndexOf(')');
+        if (close === -1) return null;
+        const fields = stat
+          .slice(close + 2)
+          .trim()
+          .split(/\s+/);
+        const ppid = Number(fields[1]);
+        const pgrp = Number(fields[2]);
+        if (!Number.isInteger(ppid) || !Number.isInteger(pgrp)) return null;
+        return { ppid, pgrp };
+      } catch {
+        return null;
+      }
+    };
     const killTree = signal => {
       if (!child?.pid) return;
-      if (process.platform !== 'win32') {
+      trackedPids.add(child.pid);
+      if (process.platform === 'win32') {
         try {
-          process.kill(-child.pid, signal);
-          return;
+          child.kill(signal);
         } catch {
-          // Fall back to the direct child below.
+          // The child may already be gone.
+        }
+        return;
+      }
+      // Commands such as pnpm create nested process groups and their
+      // descendants can outlive the direct child (reparented to init). Track
+      // every descendant ever observed so repeated signals and timeouts reach
+      // the whole tree.
+      const childrenByParent = new Map();
+      const processGroups = new Map();
+      let entries;
+      try {
+        entries = readdirSync('/proc');
+      } catch {
+        entries = null;
+      }
+      if (entries !== null) {
+        for (const entry of entries) {
+          if (!/^\d+$/.test(entry)) continue;
+          const pid = Number(entry);
+          const info = readProcessGroup(entry);
+          if (!info) continue;
+          processGroups.set(pid, info.pgrp);
+          const children = childrenByParent.get(info.ppid);
+          if (children) children.push(pid);
+          else childrenByParent.set(info.ppid, [pid]);
+        }
+        const queue = [...trackedPids];
+        while (queue.length > 0) {
+          const parent = queue.pop();
+          for (const pid of childrenByParent.get(parent) ?? []) {
+            if (pid === process.pid || trackedPids.has(pid)) continue;
+            trackedPids.add(pid);
+            queue.push(pid);
+          }
         }
       }
-      try {
-        child.kill(signal);
-      } catch {
-        // The child may already be gone.
+      const ownGroup = processGroups.get(process.pid);
+      const groups = new Set([child.pid]);
+      for (const pid of trackedPids) {
+        const group = processGroups.get(pid);
+        if (group !== undefined) groups.add(group);
+      }
+      for (const group of groups) {
+        if (group <= 0 || group === ownGroup) continue;
+        try {
+          process.kill(-group, signal);
+        } catch {
+          // The group may already be gone.
+        }
+      }
+      for (const pid of trackedPids) {
+        try {
+          process.kill(pid, signal);
+        } catch {
+          // The process may already be gone.
+        }
       }
     };
     const settleExit = (fallbackCode = null) => {

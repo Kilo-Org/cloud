@@ -17,7 +17,23 @@ def generateSystemSearchContract = tasks.register('generateSystemSearchContract'
 
   doLast {
     def contract = new JsonSlurper().parse(contractFile)
-    def quote = { value -> '"' + value.toString().replace('\\', '\\\\').replace('"', '\\"') + '"' }
+    def quote = { value ->
+      def escaped = value.toString().collect { ch ->
+        def code = ch.charAt(0) as int
+        switch (code) {
+          case 0x5c: return '\\\\'
+          case 0x22: return '\\"'
+          case 0x24: return '\\$'
+          case 0x0a: return '\\n'
+          case 0x0d: return '\\r'
+          case 0x09: return '\\t'
+          case 0x08: return '\\b'
+          default:
+            return code < 0x20 || code == 0x7f ? String.format('\\u%04x', code) : ch
+        }
+      }.join()
+      '"' + escaped + '"'
+    }
     def moved = contract.movedHrefPrefixes
       .collect { pair -> "${quote(pair[0])} to ${quote(pair[1])}" }
       .join(',\n  ')

@@ -3,8 +3,6 @@ import {
   MAX_EXCLUDED_BASE_BRANCHES,
 } from '@kilocode/app-shared/code-review';
 
-export { MAX_EXCLUDED_BASE_BRANCHES };
-
 /**
  * Owner-wide skipped base branch validation, mirroring the persistence schema
  * (`ExcludedBaseBranchNameSchema` and `MAX_EXCLUDED_BASE_BRANCHES`): trim the

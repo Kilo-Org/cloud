@@ -32,6 +32,7 @@
  *   allowlisted metadata keys plus `scriptChars`/`textChars` for other tool
  *   results.
  */
+import { ORGANIZATION_ID_HEADER } from '@kilocode/uts-contracts';
 import { chromium, expect } from '@playwright/test';
 import type { BrowserContext, Page, Request } from '@playwright/test';
 import { spawn, spawnSync } from 'node:child_process';
@@ -1455,7 +1456,7 @@ const startGatewayCapture = (
       postData = null;
     }
     const headers = request.headers();
-    const organizationHeader = headers['x-kilocode-organizationid'];
+    const organizationHeader = headers[ORGANIZATION_ID_HEADER];
     const entry: CapturedGatewayRequest = {
       index: requests.length,
       offsetMs: nowOffset(),

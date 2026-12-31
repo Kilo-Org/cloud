@@ -906,6 +906,21 @@ describe('useMutationOutbox concurrent store operations', () => {
     expect(store.isRetired()).toBe(true);
   });
 
+  it('retires a headless store even when a load waiter is pending', async () => {
+    const load = deferred<OutboxRow[]>();
+    listOutboxRowsMock.mockImplementationOnce(async () => load.promise);
+    const store = getMutationOutboxStore('waiter-user');
+    store.retain();
+    store.syncIdentity(false);
+    const waiter = store.waitUntilLoaded();
+
+    store.release();
+    load.resolve([safeRetryRow()]);
+    await waiter;
+    expect(store.isRetired()).toBe(true);
+    expect(getMutationOutboxStore('waiter-user')).not.toBe(store);
+  });
+
   it('keeps a subscribed store alive while a headless lease is held', async () => {
     const store = getMutationOutboxStore('mixed-user');
     store.retain();

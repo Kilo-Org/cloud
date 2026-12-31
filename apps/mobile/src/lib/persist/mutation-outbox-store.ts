@@ -94,7 +94,7 @@ export class MutationOutboxStore {
       return;
     }
     this.leases -= 1;
-    if (this.leases === 0 && this.listeners.size === 0 && this.waiters.length === 0) {
+    if (this.leases === 0 && this.listeners.size === 0) {
       this.retire();
     }
   }

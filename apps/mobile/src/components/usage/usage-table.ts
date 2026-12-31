@@ -2,7 +2,6 @@
 import { inferenceProviderName } from '@kilocode/app-shared/inference-provider-names';
 import {
   createEmptyUsageFilters,
-  MAX_USAGE_TABLE_LIMIT,
   USAGE_FILTER_KEYS,
   USAGE_UI_DIMENSIONS,
 } from '@kilocode/app-shared/utils';
@@ -65,9 +64,6 @@ export const DEFAULT_USAGE_TABLE_SORT: UsageTableSort = {
   key: 'datetime',
   direction: 'desc',
 };
-
-/** Backward-compatible name for the shared usage table row cap. */
-export { MAX_USAGE_TABLE_LIMIT as USAGE_TABLE_ROW_LIMIT };
 
 const EncodedUsageFiltersSchema = z.record(z.string(), z.array(z.string()));
 

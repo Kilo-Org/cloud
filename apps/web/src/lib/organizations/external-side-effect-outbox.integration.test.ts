@@ -18,6 +18,7 @@ import {
   enqueueWebhookTriggerErasure,
   INVITE_EMAIL_OUTBOX_MAX_RETRY_BACKOFF_MS,
   INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS,
+  KFACTORY_ORGANIZATION_ERASURE_MALFORMED_ERROR,
   rearmFailedKFactoryOrganizationErasures,
   reclaimStaleBotIdentityLinkPurges,
   reclaimStaleInviteEmails,
@@ -946,7 +947,7 @@ describe('rearmFailedKFactoryOrganizationErasures operation scoping', () => {
             attempts: 5,
             claimed_at: CLAIMED_AT,
             next_attempt_at: NEXT_ATTEMPT_AT,
-            last_error: 'kfactory_organization_erasure_malformed',
+            last_error: KFACTORY_ORGANIZATION_ERASURE_MALFORMED_ERROR,
           },
           {
             operation: 'send_org_invite_email',

@@ -38,6 +38,7 @@ jest.mock('@/lib/kfactory/erasure', () => {
 import {
   claimDueKFactoryOrganizationErasures,
   deleteKFactoryOrganizationErasure,
+  KFACTORY_ORGANIZATION_ERASURE_MALFORMED_ERROR,
   markInviteEmailFailed,
   markInviteEmailRetry,
   kfactoryOrganizationErasureOutboxId,
@@ -268,7 +269,7 @@ describe('KFactory organization erasure outbox drainer', () => {
     expect(mockMarkFailed).toHaveBeenCalledWith(expect.anything(), {
       id: 'outbox-1',
       claimedAt: '2026-12-27T17:00:00.000Z',
-      error: 'kfactory_organization_erasure_malformed',
+      error: KFACTORY_ORGANIZATION_ERASURE_MALFORMED_ERROR,
     });
     expect(mockWithKFactoryDatabase).not.toHaveBeenCalled();
     expect(mockDelete).not.toHaveBeenCalled();
@@ -286,7 +287,7 @@ describe('KFactory organization erasure outbox drainer', () => {
     expect(mockMarkFailed).toHaveBeenCalledWith(expect.anything(), {
       id: 'outbox-1',
       claimedAt: '2026-12-27T17:00:00.000Z',
-      error: 'kfactory_organization_erasure_malformed',
+      error: KFACTORY_ORGANIZATION_ERASURE_MALFORMED_ERROR,
     });
     expect(mockWithKFactoryDatabase).not.toHaveBeenCalled();
   });

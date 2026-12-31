@@ -40,6 +40,7 @@ const {
   reclaimStaleWebhookTriggerErasures,
   rearmFailedWebhookTriggerErasures,
   releaseWebhookTriggerErasureClaim,
+  WEBHOOK_TRIGGER_ERASURE_MALFORMED_ERROR,
 } = jest.requireMock<typeof OutboxModule>('@kilocode/db/external-side-effect-outbox');
 const {
   deleteWorkerTrigger,
@@ -780,7 +781,7 @@ describe('dispatchQueuedWebhookTriggerErasures', () => {
     expect(markFailed).toHaveBeenCalledWith(expect.anything(), {
       id: row.id,
       claimedAt: row.claimed_at!,
-      error: 'webhook_trigger_erasure_malformed',
+      error: WEBHOOK_TRIGGER_ERASURE_MALFORMED_ERROR,
     });
     expect(deleteWorker).not.toHaveBeenCalled();
   });
@@ -865,7 +866,7 @@ describe('dispatchQueuedWebhookTriggerErasures', () => {
     expect(markFailed).toHaveBeenCalledWith(expect.anything(), {
       id: row.id,
       claimedAt: row.claimed_at!,
-      error: 'webhook_trigger_erasure_malformed',
+      error: WEBHOOK_TRIGGER_ERASURE_MALFORMED_ERROR,
     });
     expect(deleteWorker).not.toHaveBeenCalled();
     expect(getExecutionUserIds).not.toHaveBeenCalled();

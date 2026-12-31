@@ -100,7 +100,7 @@ export function SshConfigImportPreview({
     },
     [windowHeight]
   );
-  const { handleScroll } = useFocusedInputReveal({
+  const { handleLayout, handleScroll } = useFocusedInputReveal({
     enabled: true,
     getScrollable,
     onLayout: handleFrameLayout,
@@ -174,7 +174,7 @@ export function SshConfigImportPreview({
   return (
     <Animated.View
       style={[FRAME_STYLE, sideInsetMarginStyle, keyboardInsetStyle]}
-      onLayout={handleFrameLayout}
+      onLayout={handleLayout}
     >
       <FlashList<PreviewRow>
         ref={listRef}

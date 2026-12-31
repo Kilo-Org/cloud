@@ -77,6 +77,47 @@ describe('usePrDiffContextLoader', () => {
     expect(queryFnMock).toHaveBeenCalledTimes(1);
   });
 
+  it('a continuation request starts from the separator remaining start line', async () => {
+    queryFnMock
+      .mockResolvedValueOnce({
+        lines: Array.from({ length: 20 }, (_, index) => `line-${10 + index}`),
+        totalLines: 40,
+      })
+      .mockResolvedValueOnce({
+        lines: Array.from({ length: 20 }, (_, index) => `line-${30 + index}`),
+        totalLines: 40,
+      });
+    const holder = await mountProbe();
+
+    act(() => {
+      current(holder).handleLoadContext(ITEM, 20);
+    });
+    await waitFor(() => current(holder).expandedContext['src/index.ts']?.[0]?.status === 'partial');
+
+    const continuation: ExpandSeparatorItem = {
+      ...ITEM,
+      context: { ...ITEM.context, startLine: 30 },
+    };
+    act(() => {
+      current(holder).handleLoadContext(continuation, 20);
+    });
+    await waitFor(() => {
+      const state = current(holder).expandedContext['src/index.ts']?.[0];
+      return state?.status === 'partial' && state.lines.length === 40;
+    });
+
+    const secondContext = queryFnMock.mock.calls[1]?.[0] as { queryKey?: unknown[] } | undefined;
+    expect(secondContext?.queryKey?.[2]).toMatchObject({ startLine: 30, endLine: 49 });
+    expect(current(holder).expandedContext['src/index.ts']?.[0]).toEqual({
+      status: 'partial',
+      lines: [
+        ...Array.from({ length: 20 }, (_, index) => `line-${10 + index}`),
+        ...Array.from({ length: 20 }, (_, index) => `line-${30 + index}`),
+      ],
+      totalLines: 40,
+    });
+  });
+
   it('a provider answer with lines lands as partial with those lines', async () => {
     queryFnMock.mockResolvedValue({ lines: ['line-a'], totalLines: 1 });
     const holder = await mountProbe();

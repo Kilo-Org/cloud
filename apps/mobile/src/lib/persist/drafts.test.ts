@@ -6,7 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // The drafts module imports the native encrypted-kv chain; the fake below is
 // an in-memory Map-backed KV that mirrors the real upsert/list semantics so
 // eviction and scope behavior behave like the SQLCipher store.
-const kvStore = new Map<string, { scope: string; k: string; v: string; updatedAt: number }>();
+const kvStore = new Map<
+  string,
+  { scope: string; k: string; v: string; updatedAt: number; hasVisibleText?: boolean | null }
+>();
 let nextUpdatedAt = 1;
 
 function isMockStorageEnvironmentError(value: unknown): boolean {
@@ -50,7 +53,15 @@ const kvMock = vi.hoisted(() => ({
   getItems: vi.fn(
     async (_scope: string, _keys: readonly string[]): Promise<Map<string, string>> => new Map()
   ),
-  setItem: vi.fn(async (_scope: string, _k: string, _v: string): Promise<void> => undefined),
+  setItem: vi.fn(
+    // eslint-disable-next-line max-params -- mock mirrors setItem's optional metadata argument
+    async (
+      _scope: string,
+      _k: string,
+      _v: string,
+      _options?: { hasVisibleText?: boolean | null }
+    ): Promise<void> => undefined
+  ),
   removeItem: vi.fn(async (_scope: string, _k: string): Promise<void> => undefined),
   removeItemIfValue: vi.fn(
     async (_scope: string, _k: string, _v: string): Promise<boolean> => false
@@ -66,7 +77,7 @@ const kvMock = vi.hoisted(() => ({
       _scope: string,
       _after: { k: string; updatedAt: number } | null,
       _limit: number
-    ): Promise<{ k: string; v: string; updatedAt: number }[]> => []
+    ): Promise<{ k: string; v: string; updatedAt: number; hasVisibleText?: boolean | null }[]> => []
   ),
 }));
 
@@ -155,8 +166,20 @@ function storageKey(scope: string, k: string): string {
   return `${scope}\u0000${k}`;
 }
 
-function seedStoredValue(scope: string, k: string, v: string): void {
-  kvStore.set(storageKey(scope, k), { scope, k, v, updatedAt: nextUpdatedAt });
+// eslint-disable-next-line max-params -- test helper mirrors kv row fields including visibility metadata
+function seedStoredValue(
+  scope: string,
+  k: string,
+  v: string,
+  hasVisibleText?: boolean | null
+): void {
+  kvStore.set(storageKey(scope, k), {
+    scope,
+    k,
+    v,
+    updatedAt: nextUpdatedAt,
+    hasVisibleText,
+  });
   nextUpdatedAt += 1;
 }
 
@@ -186,8 +209,15 @@ beforeEach(() => {
     }
     return found;
   });
-  kvMock.setItem.mockImplementation(async (scope, k, v) => {
-    kvStore.set(storageKey(scope, k), { scope, k, v, updatedAt: nextUpdatedAt });
+  // eslint-disable-next-line max-params -- mock mirrors setItem's optional metadata argument
+  kvMock.setItem.mockImplementation(async (scope, k, v, options) => {
+    kvStore.set(storageKey(scope, k), {
+      scope,
+      k,
+      v,
+      updatedAt: nextUpdatedAt,
+      hasVisibleText: options?.hasVisibleText ?? null,
+    });
     nextUpdatedAt += 1;
   });
   kvMock.removeItem.mockImplementation(async (scope, k) => {
@@ -230,7 +260,15 @@ beforeEach(() => {
   );
   kvMock.listBlankStringCandidates.mockImplementation(async (scope, after, limit) =>
     rowsForScope(scope)
-      .filter(entry => isBlankCandidateValue(entry.v))
+      .filter(entry => {
+        if (entry.hasVisibleText === true) {
+          return false;
+        }
+        if (entry.hasVisibleText === false) {
+          return true;
+        }
+        return isBlankCandidateValue(entry.v);
+      })
       .filter(
         entry =>
           after === null ||
@@ -238,7 +276,12 @@ beforeEach(() => {
           (entry.updatedAt === after.updatedAt && entry.k > after.k)
       )
       .slice(0, limit)
-      .map(entry => ({ k: entry.k, v: entry.v, updatedAt: entry.updatedAt }))
+      .map(entry => ({
+        k: entry.k,
+        v: entry.hasVisibleText === false ? '' : entry.v,
+        updatedAt: entry.updatedAt,
+        hasVisibleText: entry.hasVisibleText ?? null,
+      }))
   );
 });
 
@@ -524,7 +567,9 @@ describe('debounce', () => {
     expect(kvMock.setItem).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(300);
     expect(kvMock.setItem).toHaveBeenCalledTimes(1);
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'k', '"second"');
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'k', '"second"', {
+      hasVisibleText: true,
+    });
   });
 
   it('debounces per full storage key so a key switch never retargets an older timer', async () => {
@@ -532,17 +577,23 @@ describe('debounce', () => {
     saveDraft('u1', 'A', 'va');
     saveDraft('u1', 'B', 'vb');
     await flushDraft('u1', 'A');
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'A', '"va"');
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'A', '"va"', {
+      hasVisibleText: true,
+    });
     expect(kvMock.setItem).not.toHaveBeenCalledWith('draft:u1', 'B', expect.anything());
     await flushDraft('u1', 'B');
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'B', '"vb"');
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'B', '"vb"', {
+      hasVisibleText: true,
+    });
   });
 
   it('keeps the same entity key pending writes scoped to their own user', async () => {
     saveDraft('u1', 'k', 'a');
     saveDraft('u2', 'k', 'b');
     await flushDraft('u1', 'k');
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'k', '"a"');
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'k', '"a"', {
+      hasVisibleText: true,
+    });
     expect(kvMock.setItem).not.toHaveBeenCalledWith('draft:u2', 'k', expect.anything());
   });
 
@@ -550,7 +601,9 @@ describe('debounce', () => {
     vi.useFakeTimers();
     saveDraft('u1', 'k', 'forced');
     await flushDraft('u1', 'k');
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'k', '"forced"');
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'k', '"forced"', {
+      hasVisibleText: true,
+    });
     vi.advanceTimersByTime(DRAFT_DEBOUNCE_MS * 2);
     expect(kvMock.setItem).toHaveBeenCalledTimes(1);
   });
@@ -565,8 +618,12 @@ describe('flushAllDrafts', () => {
     await expect(flushAllDrafts()).resolves.toBeUndefined();
 
     expect(kvMock.setItem).toHaveBeenCalledTimes(2);
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'A', '"va"');
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'B', '{"nested":true}');
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'A', '"va"', {
+      hasVisibleText: true,
+    });
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'B', '{"nested":true}', {
+      hasVisibleText: true,
+    });
 
     // The map was drained, so no debounced timer fires the same write again and
     // a second flush has nothing left to force.
@@ -585,7 +642,9 @@ describe('flushAllDrafts', () => {
     await flushAllDrafts();
 
     expect(kvMock.setItem).toHaveBeenCalledTimes(1);
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'B', '"vb"');
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'B', '"vb"', {
+      hasVisibleText: true,
+    });
     expect(kvMock.setItem).not.toHaveBeenCalledWith('draft:u1', 'A', expect.anything());
 
     await vi.advanceTimersByTimeAsync(DRAFT_DEBOUNCE_MS * 2);
@@ -639,9 +698,16 @@ describe('clear', () => {
     const gate = new Promise<void>(resolve => {
       releaseSet = resolve;
     });
-    kvMock.setItem.mockImplementationOnce(async (scope, k, v) => {
+    // eslint-disable-next-line max-params -- mock mirrors setItem's optional metadata argument
+    kvMock.setItem.mockImplementationOnce(async (scope, k, v, options) => {
       await gate;
-      kvStore.set(storageKey(scope, k), { scope, k, v, updatedAt: nextUpdatedAt });
+      kvStore.set(storageKey(scope, k), {
+        scope,
+        k,
+        v,
+        updatedAt: nextUpdatedAt,
+        hasVisibleText: options?.hasVisibleText ?? null,
+      });
       nextUpdatedAt += 1;
     });
     const firstWrite = (async () => {
@@ -672,7 +738,9 @@ describe('size cap', () => {
     const exact = 'x'.repeat(DRAFT_MAX_BYTES - 2);
     saveDraft('u1', 'k', exact);
     await flushDraft('u1', 'k');
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'k', expect.any(String));
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'k', expect.any(String), {
+      hasVisibleText: true,
+    });
   });
 
   it('loads null and reports Sentry for a stored value over the cap', async () => {
@@ -1064,7 +1132,9 @@ describe('reply draft batch cache', () => {
     saveDraft('u1', 'reply:a', 'new');
 
     await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBe('new');
-    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'reply:a', JSON.stringify('new'));
+    expect(kvMock.setItem).toHaveBeenCalledWith('draft:u1', 'reply:a', JSON.stringify('new'), {
+      hasVisibleText: true,
+    });
     expect(kvMock.getItems).toHaveBeenCalledTimes(2);
   });
 
@@ -1097,9 +1167,16 @@ describe('reply draft batch cache', () => {
 
   it('waits for a save scheduled while an earlier write is settling', async () => {
     const gate = Promise.withResolvers<undefined>();
-    kvMock.setItem.mockImplementationOnce(async (scope, k, v) => {
+    // eslint-disable-next-line max-params -- mock mirrors setItem's optional metadata argument
+    kvMock.setItem.mockImplementationOnce(async (scope, k, v, options) => {
       await gate.promise;
-      kvStore.set(storageKey(scope, k), { scope, k, v, updatedAt: nextUpdatedAt });
+      kvStore.set(storageKey(scope, k), {
+        scope,
+        k,
+        v,
+        updatedAt: nextUpdatedAt,
+        hasVisibleText: options?.hasVisibleText ?? null,
+      });
       nextUpdatedAt += 1;
     });
 
@@ -1670,5 +1747,74 @@ describe('eviction at the entry cap', () => {
     expect(evicted).toContain('empty-late');
     expect(evicted).toHaveLength(2);
     expect(kvMock.removeItem).not.toHaveBeenCalled();
+  });
+
+  it('records draft visibility at write time for blank, visible, and structured values', async () => {
+    saveDraft('u1', 'blank', ' \t\n ');
+    await flushDraft('u1', 'blank');
+    expect(kvMock.setItem).toHaveBeenLastCalledWith('draft:u1', 'blank', JSON.stringify(' \t\n '), {
+      hasVisibleText: false,
+    });
+
+    saveDraft('u1', 'visible-non-ascii', 'é');
+    await flushDraft('u1', 'visible-non-ascii');
+    expect(kvMock.setItem).toHaveBeenLastCalledWith('draft:u1', 'visible-non-ascii', '"é"', {
+      hasVisibleText: true,
+    });
+
+    saveDraft('u1', 'structured', { title: '' });
+    await flushDraft('u1', 'structured');
+    expect(kvMock.setItem).toHaveBeenLastCalledWith('draft:u1', 'structured', '{"title":""}', {
+      hasVisibleText: true,
+    });
+  });
+
+  it('excludes visible non-ASCII drafts written via saveDraft from eviction reads and parsing', async () => {
+    for (let index = 0; index < DRAFT_MAX_ENTRIES; index += 1) {
+      const key = `visible-${index}`;
+      saveDraft('u1', key, 'é');
+      // eslint-disable-next-line no-await-in-loop -- each draft must land before the next key is seeded
+      await flushDraft('u1', key);
+    }
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      saveDraft('u1', 'overflow', 'v');
+      await flushDraft('u1', 'overflow');
+
+      expect(kvMock.listBlankStringCandidates).toHaveBeenCalledTimes(1);
+      expect(parseSpy).not.toHaveBeenCalled();
+      expect(kvMock.removeItems).toHaveBeenCalledWith('draft:u1', ['visible-0']);
+      const entries = await kvMock.listEntries('draft:u1');
+      expect(entries).toHaveLength(DRAFT_MAX_ENTRIES);
+      expect(entries.some(entry => entry.k === 'visible-0')).toBe(false);
+      expect(entries.some(entry => entry.k === 'overflow')).toBe(true);
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
+
+  it('evicts a known-blank draft written via saveDraft without parsing its value', async () => {
+    for (let index = 0; index < DRAFT_MAX_ENTRIES - 1; index += 1) {
+      seedStoredValue('draft:u1', `visible-${index}`, '"é"', true);
+    }
+    saveDraft('u1', 'blank', '   ');
+    await flushDraft('u1', 'blank');
+    expect(kvMock.setItem).toHaveBeenLastCalledWith('draft:u1', 'blank', '"   "', {
+      hasVisibleText: false,
+    });
+
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      saveDraft('u1', 'overflow', 'v');
+      await flushDraft('u1', 'overflow');
+
+      expect(parseSpy).not.toHaveBeenCalled();
+      expect(kvMock.removeItems).toHaveBeenCalledWith('draft:u1', ['blank']);
+      const entries = await kvMock.listEntries('draft:u1');
+      expect(entries).toHaveLength(DRAFT_MAX_ENTRIES);
+      expect(entries.some(entry => entry.k === 'blank')).toBe(false);
+    } finally {
+      parseSpy.mockRestore();
+    }
   });
 });

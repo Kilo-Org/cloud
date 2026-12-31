@@ -370,18 +370,20 @@ const ToolExchangePanel = ({
     ? 'mt-1 max-h-28 min-w-0 overflow-x-hidden overflow-y-auto whitespace-pre-wrap break-words font-mono text-xs leading-4 text-foreground-muted'
     : 'mt-1 max-h-28 min-w-0 overflow-x-hidden overflow-y-auto whitespace-pre-wrap break-words font-mono text-xs leading-4 text-status-red-300/80';
 
-  let argumentsText: string | undefined;
-  let imageDataUrl: string | undefined;
-  let resultText: string | undefined;
-
-  if (isExpanded) {
-    argumentsText = toolArguments === undefined ? undefined : formatToolArguments(toolArguments);
-    imageDataUrl = getImageDataUrl?.();
-    resultText = getToolExchangeResultText(result, imageDataUrl !== undefined);
-  }
+  const argumentsText =
+    isExpanded && toolArguments !== undefined ? formatToolArguments(toolArguments) : undefined;
+  const imageDataUrl = isExpanded ? getImageDataUrl?.() : undefined;
+  const resultText = isExpanded
+    ? getToolExchangeResultText(result, imageDataUrl !== undefined)
+    : undefined;
 
   return (
-    <details className={panelClassName}>
+    <details
+      className={panelClassName}
+      onToggle={event => {
+        setIsExpanded(event.currentTarget.open);
+      }}
+    >
       <summary
         className="flex cursor-pointer list-none items-center justify-between gap-2 outline-none transition focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background"
         onClick={() => {

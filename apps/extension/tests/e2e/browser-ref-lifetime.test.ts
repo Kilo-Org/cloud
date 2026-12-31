@@ -10,7 +10,12 @@ import {
   startFixtureServer,
 } from './extension-context-fixture';
 import { submitAgentMessage } from './agent-composer-e2e-helpers';
-import { openAuthedSidePanel, switchToDangerMode, toolPanel } from './side-panel-e2e-helpers';
+import {
+  expandToolPanel,
+  openAuthedSidePanel,
+  switchToDangerMode,
+  toolPanel,
+} from './side-panel-e2e-helpers';
 
 /*
  * A caller's element refs outlive its turn, like Playwright page handles: the
@@ -83,9 +88,9 @@ test('a ref snapped before a turn and another caller still clicks after both tur
     await expect(toolPanel(sidePanel, 'Page snapshot', 'completed')).toBeVisible();
     await expect(sidePanel.getByText('Snapshot taken.')).toBeVisible();
 
-    const snapshotText = await toolPanel(sidePanel, 'Page snapshot', 'completed').evaluate(
-      element => element.outerHTML
-    );
+    const snapshotPanel = toolPanel(sidePanel, 'Page snapshot', 'completed');
+    await expandToolPanel(snapshotPanel);
+    const snapshotText = await snapshotPanel.evaluate(element => element.outerHTML);
     const refs = [...snapshotText.matchAll(/\[ref=(e\d+)\]/gu)].map(match => match[1]);
 
     // The fixture's only interactive node is the button, so its ref is the one to click.

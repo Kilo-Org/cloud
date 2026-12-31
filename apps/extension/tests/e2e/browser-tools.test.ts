@@ -19,7 +19,12 @@ import { launchExtensionContext, startFixtureServer } from './extension-context-
 import { runFixtureCleanups } from './fixture-cleanup';
 import type { FixtureCleanup } from './fixture-cleanup';
 import { submitAgentMessage } from './agent-composer-e2e-helpers';
-import { openAuthedSidePanel, switchToDangerMode, toolPanel } from './side-panel-e2e-helpers';
+import {
+  expandToolPanel,
+  openAuthedSidePanel,
+  switchToDangerMode,
+  toolPanel,
+} from './side-panel-e2e-helpers';
 
 /*
  * The end-to-end proof for the exposure request: with the extension running,
@@ -213,6 +218,7 @@ test('safe mode read-only kilo_browser_snapshot shows the page snapshot', async 
 
     const panel = toolPanel(sidePanel, 'Page snapshot', 'completed');
     await expect(panel).toBeVisible();
+    await expandToolPanel(panel);
     await expect(panel).toContainText(/heading "Browser tools fixture"/u);
     await expect(sidePanel.getByText('The snapshot shows the fixture heading.')).toBeVisible();
 
@@ -263,6 +269,7 @@ test('safe mode refuses the state-changing kilo_browser_click and leaves the pag
 
     const panel = toolPanel(sidePanel, 'Click', 'failed');
     await expect(panel).toBeVisible();
+    await expandToolPanel(panel);
     await expect(panel).toContainText(/kilo_browser_click is not read-only/u);
     await expect(sidePanel.getByText('The click was refused.')).toBeVisible();
 
@@ -337,6 +344,7 @@ test('danger mode completes kilo_browser_click and a second snapshot shows the c
 
     const panel = toolPanel(sidePanel, 'Page snapshot', 'completed');
     await expect(panel).toBeVisible();
+    await expandToolPanel(panel);
     await expect(panel).toContainText(new RegExp(`heading "${changedHeading}"`, 'u'));
     await expect(sidePanel.getByText('The page changed after the click.')).toBeVisible();
     await expect(page.locator('#state')).toHaveText(changedHeading);
@@ -386,6 +394,7 @@ test('danger mode kilo_browser_navigate returns the new URL', async () => {
 
     const panel = toolPanel(sidePanel, 'Navigate to a URL', 'completed');
     await expect(panel).toBeVisible();
+    await expandToolPanel(panel);
     await expect(panel).toContainText(`${fixture.url}${secondPath}`);
     await expect(sidePanel.getByText('I navigated to the second page.')).toBeVisible();
     await expect.poll(() => page.url()).toContain(secondPath);
@@ -462,6 +471,7 @@ test('a snapshot of an uninspectable tab reports the error and the next snapshot
 
     const failed = toolPanel(sidePanel, 'Page snapshot', 'failed');
     await expect(failed).toBeVisible();
+    await expandToolPanel(failed);
     await expect(failed).toContainText(/not inspectable|cannot be inspected/iu);
     await expect(sidePanel.getByText('The tab could not be inspected.')).toBeVisible();
 
@@ -474,6 +484,7 @@ test('a snapshot of an uninspectable tab reports the error and the next snapshot
 
     const completed = toolPanel(sidePanel, 'Page snapshot', 'completed');
     await expect(completed).toBeVisible();
+    await expandToolPanel(completed);
     await expect(completed).toContainText(/heading "Browser tools fixture"/u);
     await expect(sidePanel.getByText('The page is readable again.')).toBeVisible();
   } finally {
@@ -589,6 +600,7 @@ test('safe mode hides private-key material in a captured response body', async (
 
     const panel = toolPanel(sidePanel, 'Show network request details', 'completed');
     await expect(panel).toBeVisible();
+    await expandToolPanel(panel);
     await expect(panel).toContainText('"account": "svc@example.com"');
     await expect(panel).toContainText('"material": "[REDACTED]"');
     await expect(panel).not.toContainText('MIIEfixtureBody');
@@ -601,6 +613,7 @@ test('safe mode hides private-key material in a captured response body', async (
     await submitAgentMessage(sidePanel, 'Show the second response body.');
 
     const textPanel = toolPanel(sidePanel, 'Show network request details', 'completed').last();
+    await expandToolPanel(textPanel);
     await expect(textPanel).toContainText('downloaded material');
     await expect(textPanel).toContainText('[REDACTED]');
     await expect(textPanel).not.toContainText('MIIEfixtureBody');

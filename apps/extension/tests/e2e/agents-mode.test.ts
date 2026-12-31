@@ -208,6 +208,7 @@ test('Agents transcript renders tool, reasoning, and code with the browser compo
       .locator('details.bg-surface-inset')
       .filter({ hasText: 'browser_screenshot completed' });
     await expect(shotPanel).toBeVisible({ timeout: 10_000 });
+    await shotPanel.locator('summary').click();
     await expect(shotPanel.locator('img')).toHaveAttribute('src', /^data:image\/png;base64,/u);
     // The image replaced the tool's text output, so the panel never shows it.
     await expect(shotPanel).not.toContainText('captured');

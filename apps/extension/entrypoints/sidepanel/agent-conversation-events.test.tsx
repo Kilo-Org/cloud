@@ -48,6 +48,16 @@ const expandToolDetails = (container: HTMLElement): void => {
   fireEvent.click(summary);
 };
 
+const getToolDetails = (container: HTMLElement): HTMLDetailsElement => {
+  const details = container.querySelector('details');
+
+  if (details === null) {
+    throw new Error('Expected a tool exchange details panel');
+  }
+
+  return details;
+};
+
 describe('conversation item memoization', () => {
   const createScreenshotExchange = (): Extract<
     GroupedConversationItem,
@@ -335,7 +345,9 @@ describe('collapsed tool exchange rendering', () => {
     try {
       const { container } = render(<AgentConversationItemView item={item} />);
 
-      expect(container.querySelector('details')).not.toBeNull();
+      const details = container.querySelector('details');
+      expect(details).not.toBeNull();
+      expect(details?.children).toHaveLength(1);
       expect(container.textContent).toContain('read');
       expect(container.textContent).toContain('completed');
       expect(container.textContent).toContain('src/auth.ts');
@@ -348,7 +360,13 @@ describe('collapsed tool exchange rendering', () => {
 
       expandToolDetails(container);
 
-      expect(jsonStringify).toHaveBeenCalled();
+      expect(details?.children).toHaveLength(2);
+      expect(jsonStringify).toHaveBeenCalledWith({ filePath: 'src/auth.ts' }, null, 2);
+      expect(jsonStringify).toHaveBeenCalledWith(
+        { content: 'export const guard = () => true;' },
+        null,
+        2
+      );
       expect(container.textContent).toContain('Arguments');
       expect(container.textContent).toContain('filePath');
       expect(container.textContent).toContain('Result');
@@ -356,6 +374,86 @@ describe('collapsed tool exchange rendering', () => {
     } finally {
       jsonStringify.mockRestore();
     }
+  });
+
+  it('mounts details when the native details element opens without a click', () => {
+    const toolCall = {
+      arguments: { filePath: 'src/auth.ts' },
+      id: 'tc-defer-3',
+      name: 'read',
+      source: 'agent' as const,
+      title: 'src/auth.ts',
+      type: 'tool-call' as const,
+    };
+    const result = {
+      id: 'tr-defer-3',
+      ok: true,
+      toolCallId: 'tc-defer-3',
+      type: 'tool-result' as const,
+      value: { content: 'export const guard = () => true;' },
+    };
+    const item: GroupedConversationItem = {
+      result,
+      toolCall,
+      type: 'tool-exchange',
+    };
+
+    const { container } = render(<AgentConversationItemView item={item} />);
+    const details = getToolDetails(container);
+
+    expect(details.children).toHaveLength(1);
+
+    details.open = true;
+    fireEvent(details, new Event('toggle'));
+    expect(details.children).toHaveLength(2);
+    expect(container.textContent).toContain('export const guard = () => true;');
+
+    details.open = false;
+    fireEvent(details, new Event('toggle'));
+    expect(details.children).toHaveLength(1);
+    expect(container.querySelector('pre')).toBeNull();
+  });
+
+  it('unmounts details again when the expanded row is collapsed', () => {
+    const toolCall = {
+      arguments: { filePath: 'src/auth.ts' },
+      id: 'tc-defer-2',
+      name: 'read',
+      source: 'agent' as const,
+      title: 'src/auth.ts',
+      type: 'tool-call' as const,
+    };
+    const result = {
+      id: 'tr-defer-2',
+      ok: true,
+      toolCallId: 'tc-defer-2',
+      type: 'tool-result' as const,
+      value: { content: 'export const guard = () => true;' },
+    };
+    const item: GroupedConversationItem = {
+      result,
+      toolCall,
+      type: 'tool-exchange',
+    };
+
+    const { container } = render(<AgentConversationItemView item={item} />);
+    const details = container.querySelector('details');
+
+    expect(details?.children).toHaveLength(1);
+
+    expandToolDetails(container);
+    expect(details?.children).toHaveLength(2);
+    expect(container.querySelector('pre')).not.toBeNull();
+
+    expandToolDetails(container);
+    expect(details?.children).toHaveLength(1);
+    expect(container.querySelector('pre')).toBeNull();
+    expect(container.textContent).not.toContain('Arguments');
+    expect(container.textContent).not.toContain('export const guard');
+
+    expandToolDetails(container);
+    expect(details?.children).toHaveLength(2);
+    expect(container.textContent).toContain('export const guard = () => true;');
   });
 });
 
@@ -400,13 +498,17 @@ describe('playwright browser tool exchange rendering', () => {
       name: 'kilo_browser_take_screenshot',
       tabId: 7,
     });
+    let imageDataUrlReads = 0;
     const result = {
       id: 'tr-1',
       ok: true,
       toolCallId: toolCall.id,
       type: 'tool-result' as const,
       value: {
-        dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+        get dataUrl() {
+          imageDataUrlReads += 1;
+          return 'data:image/png;base64,iVBORw0KGgo=';
+        },
         mediaType: 'image/png',
       },
     };
@@ -419,10 +521,12 @@ describe('playwright browser tool exchange rendering', () => {
     const { container } = render(<AgentConversationItemView item={item} />);
 
     expect(container.querySelector('img')).toBeNull();
+    expect(imageDataUrlReads).toBe(0);
     expandToolDetails(container);
 
     const image = container.querySelector('img');
     expect(image).not.toBeNull();
+    expect(imageDataUrlReads).toBeGreaterThan(0);
     expect(image?.getAttribute('src')).toContain('data:image/png;base64,');
     expect(image?.getAttribute('alt')).toBe('Image produced by kilo_browser_take_screenshot');
     expect(container.textContent).toContain('Take a screenshot');
@@ -566,10 +670,13 @@ describe('agent tool exchange rendering', () => {
       title: 'viewport',
       type: 'tool-call' as const,
     };
+    let imageDataUrlReads = 0;
     const result = {
       id: 'tr-agent-4',
-      imageDataUrl:
-        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      get imageDataUrl() {
+        imageDataUrlReads += 1;
+        return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+      },
       ok: true,
       toolCallId: 'tc-agent-4',
       type: 'tool-result' as const,
@@ -584,10 +691,12 @@ describe('agent tool exchange rendering', () => {
     const { container } = render(<AgentConversationItemView item={item} />);
 
     expect(container.querySelector('img')).toBeNull();
+    expect(imageDataUrlReads).toBe(0);
     expandToolDetails(container);
 
     const image = container.querySelector('img');
     expect(image).not.toBeNull();
+    expect(imageDataUrlReads).toBeGreaterThan(0);
     expect(image?.getAttribute('src')).toContain('data:image/png;base64,');
     expect(image?.getAttribute('alt')).toBe('Image produced by browser_screenshot');
     expect(container.textContent).not.toContain('captured');

@@ -1,8 +1,7 @@
-import {
-  canManageOrganizationBilling,
-  type OrganizationRole,
-} from '@kilocode/app-shared/organizations';
+import { CODE_REVIEW_PLATFORM_CAPABILITIES } from '@kilocode/app-shared/code-review';
+import { type OrganizationRole } from '@kilocode/app-shared/organizations';
 
+import { canManageProvider } from '@/lib/integrations/provider-catalog';
 import { type RepositoryPlatform } from './new-session-repository-state';
 
 /**
@@ -76,11 +75,12 @@ export type ConnectCardOffer = {
 /**
  * The connect action and restriction note for one provider.
  *
- * Bitbucket connects for an organization, never for a personal account, and
- * every one of its connect mutations takes organization billing authority, so
- * the card offers the action only where the server would accept it. The
- * Bitbucket group itself exists only in an organization session
- * (`resolveRepositoryGroups`), so this decides among organization members.
+ * Platforms scoped to an organization connect for the organization, never for
+ * a personal account, and their connect procedure admits only the roles the
+ * provider catalog names, so the card offers the action only where the server
+ * would accept it. The Bitbucket group itself exists only in an organization
+ * session (`resolveRepositoryGroups`), so this decides among organization
+ * members.
  *
  * `role` is `undefined` until the membership list answers. That state keeps the
  * action on purpose: the card never blocks on a verdict it does not have, and
@@ -101,7 +101,7 @@ export function connectCardOffer(
   role: OrganizationRole | undefined,
   needsReconnect = false
 ): ConnectCardOffer {
-  if (platform !== 'bitbucket') {
+  if (CODE_REVIEW_PLATFORM_CAPABILITIES[platform].scopes === 'all') {
     return {
       offersAction: true,
       noteKey: undefined,
@@ -109,7 +109,10 @@ export function connectCardOffer(
       compactContextKey: undefined,
     };
   }
-  if (role !== undefined && !canManageOrganizationBilling(role)) {
+  if (
+    role !== undefined &&
+    !canManageProvider({ provider: platform, scope: 'organization', role, action: 'connect' })
+  ) {
     // The member cannot connect it, so the note names the roles that can and the
     // step left to them instead of an action that can only end in a refusal.
     if (needsReconnect) {

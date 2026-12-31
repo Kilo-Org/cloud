@@ -1,9 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-
-import { load } from 'js-yaml';
 
 function withoutKeys(value, keys) {
   const result = { ...value };
@@ -196,6 +195,10 @@ export function changedDependencyWorkspaces(before, after) {
 }
 
 export function readDependencySnapshot(read) {
+  // Resolve js-yaml lazily so a caller without node_modules (for example, a
+  // pre-install dependency check) gets the fail-closed fallback in main instead
+  // of an import-time module-not-found crash.
+  const { load } = createRequire(import.meta.url)('js-yaml');
   const workspace = load(read('pnpm-workspace.yaml'));
   const patches = {};
   for (const path of Object.values(workspace.patchedDependencies ?? {})) {

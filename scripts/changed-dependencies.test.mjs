@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { posix } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, posix } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { load } from 'js-yaml';
 
 import { changedDependencyWorkspaces } from './changed-dependencies.mjs';
+
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 function snapshot() {
   return {
@@ -270,6 +275,24 @@ test('native-only patches do not affect web consumers through optional peers', (
     'apps/extension',
     'packages/shared',
   ]);
+});
+
+test('CLI falls back to every workspace when js-yaml is unavailable', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'changed-dependencies-'));
+  try {
+    mkdirSync(join(dir, 'scripts'));
+    const script = join(dir, 'scripts', 'changed-dependencies.mjs');
+    copyFileSync(join(repoRoot, 'scripts', 'changed-dependencies.mjs'), script);
+    const result = spawnSync(process.execPath, [script, 'HEAD'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      env: { ...process.env, NODE_PATH: '' },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), '*');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('an unsupported lockfile cannot silently skip tests', () => {

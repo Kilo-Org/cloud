@@ -4628,6 +4628,13 @@
       "when": 1798690002000,
       "tag": "0660_organizations_live_sales_demo_per_owner_v2",
       "breakpoints": true
+    },
+    {
+      "idx": 661,
+      "version": "7",
+      "when": 1798723453083,
+      "tag": "0661_revenue_kpi_indexes",
+      "breakpoints": true
     }
   ]
 }

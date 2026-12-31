@@ -256,6 +256,10 @@ describe('getRevenueKpiData service fee reporting', () => {
     const sqlText = collectSqlStrings(executeSpy.mock.calls[0]?.[0]).join(' ');
     expect(sqlText).toMatch(/FROM public\.credit_transactions\s+WHERE created_at >=/);
     expect(sqlText).toContain('EXISTS (');
+    expect(sqlText).not.toMatch(/SELECT\s+\*\s*,/);
+    expect(sqlText).toMatch(
+      /WITH credit_rows AS \(\s*SELECT\s+created_at,\s+kilo_user_id,\s+amount_microdollars,\s+is_free,\s+paid_credit_policy,\s+[\s\S]*?AS is_paid_reporting,\s+[\s\S]*?AS paid_principal\s+FROM public\.credit_transactions/
+    );
   });
 
   test('reports multiplier and first top-up categories from the promo catalogue', async () => {

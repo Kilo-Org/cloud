@@ -178,6 +178,23 @@ describe('security notification policy', () => {
     ).toBeNull();
   });
 
+  it('classifies SLA notification kinds from Date inputs', () => {
+    expect(
+      classifySlaNotificationKind({
+        now: new Date('2026-06-09T12:00:00.000Z'),
+        slaDueAt: new Date('2026-06-11T12:00:00.000Z'),
+        warningDays: 3,
+      })
+    ).toBe('sla_warning');
+    expect(
+      classifySlaNotificationKind({
+        now: new Date('2026-06-11T12:00:00.000Z'),
+        slaDueAt: new Date('2026-06-11T11:00:00.000Z'),
+        warningDays: 3,
+      })
+    ).toBe('sla_breach');
+  });
+
   it('returns null for missing or invalid SLA deadlines', () => {
     expect(
       classifySlaNotificationKind({
@@ -412,6 +429,9 @@ describe('security notification policy', () => {
     expect(
       parseSecurityNotificationConfigState({ configIsEnabled: true, configConfig: null })
     ).toEqual({ state: 'enabled', policy: DEFAULT_SECURITY_NOTIFICATION_POLICY });
+    expect(
+      parseSecurityNotificationConfigState({ configIsEnabled: true, configConfig: false }).state
+    ).toBe('malformed');
   });
 
   it('classifies config, recipient, and finding eligibility in canonical order', () => {
@@ -524,6 +544,21 @@ describe('security notification policy', () => {
         slaDueAt: '2026-06-11T12:00:00.000Z',
       })
     ).toEqual({ outcome: 'cancelled', reason: 'finding_ineligible' });
+    expect(
+      classifySecurityNotificationEligibility({
+        ...base,
+        configState: parseSecurityNotificationConfigState({
+          configIsEnabled: true,
+          configConfig: {
+            sla_enabled: true,
+            sla_notifications_enabled: true,
+          },
+        }),
+        kind: 'sla_breach',
+        slaDueAt: '2026-06-11T12:00:00.000Z',
+        now: '2026-06-11T12:00:00.000Z',
+      })
+    ).toEqual({ outcome: 'eligible' });
     expect(
       classifySecurityNotificationEligibility({
         ...base,

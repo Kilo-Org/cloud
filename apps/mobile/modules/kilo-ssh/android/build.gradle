@@ -35,7 +35,7 @@ dependencies {
 // The Rust core compiles for the ABIs the app packages. The list is the app's
 // own `reactNativeArchitectures`, so no slice is packaged without its library;
 // when unset, scripts/build-android.sh owns the default ABI list.
-def rustAbis = (findProperty('reactNativeArchitectures') ?: '')
+def rustAbis = (findProperty('reactNativeArchitectures')?.toString() ?: '')
     .split(',')
     .collect { it.trim() }
     .findAll { !it.isEmpty() }

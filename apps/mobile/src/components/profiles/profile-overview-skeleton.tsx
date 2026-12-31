@@ -19,7 +19,7 @@ const FIELD_BAR_CLASS = 'w-full rounded-md bg-muted-soft';
  * skeletons; the fields sit flat in the body as the loaded form does, and every
  * field slot reserves the input's own 44pt box.
  */
-export function ProfileOverviewSkeleton() {
+export function ProfileOverviewSkeleton({ canManage }: Readonly<{ canManage: boolean }>) {
   return (
     <View className="gap-6">
       <View className="gap-1.5">
@@ -47,10 +47,10 @@ export function ProfileOverviewSkeleton() {
           {OVERVIEW_SECTION_CATALOG.map(section => (
             <RowSkeleton key={section.key} tile subtitle />
           ))}
-          <RowSkeleton key="import" tile subtitle />
+          {canManage ? <RowSkeleton key="import" tile subtitle /> : null}
         </RowGroup>
       </View>
-      <Skeleton className={cn(INPUT_BOX_SHAPE_CLASS, FIELD_BAR_CLASS)} />
+      {canManage ? <Skeleton className={cn(INPUT_BOX_SHAPE_CLASS, FIELD_BAR_CLASS)} /> : null}
     </View>
   );
 }

@@ -271,7 +271,9 @@ export function ProfileOverviewScreen({
               refusal, and replaces the editor. */}
           {errorView ? errorState : null}
 
-          {!profileQuery.isError && profile === undefined ? <ProfileOverviewSkeleton /> : null}
+          {!profileQuery.isError && profile === undefined ? (
+            <ProfileOverviewSkeleton canManage={canManage} />
+          ) : null}
 
           {showContent ? (
             <>

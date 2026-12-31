@@ -236,7 +236,13 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
         return;
       }
 
-      record.owed = [...record.owed, report];
+      const nextOwed = mergeReports([report], record.owed);
+
+      if (sameValue(record.owed, nextOwed)) {
+        return;
+      }
+
+      record.owed = nextOwed;
       void write();
     },
     onSpent: need => {

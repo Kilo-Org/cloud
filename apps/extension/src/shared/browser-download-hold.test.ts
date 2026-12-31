@@ -7,6 +7,7 @@ import { z } from 'zod';
 import {
   ATTRIBUTION_WAIT_MS,
   createDownloadHold,
+  MAX_OWED_DOWNLOAD_REPORTS,
   SETTLE_QUIET_MS,
   targetOf,
   TRIPWIRE_MS,
@@ -21,7 +22,7 @@ import type {
 } from './browser-download-hold';
 import { DOWNLOAD_HOLD_STATE_KEY, startDownloadHold } from './browser-download-hold-host';
 import { installDownloadHoldOnGrant } from './browser-download-hold-listener';
-import { mergeReports, readState } from './browser-download-hold-record';
+import { mergeReports, mergeSession, readState } from './browser-download-hold-record';
 
 const page = 'https://app.example/reports';
 
@@ -1955,6 +1956,160 @@ describe('the recorded state', () => {
     // The file was still stopped, and the record keeps nothing: a closed session has no entry.
     expect(downloads.order.indexOf('cancel')).toBeLessThan(downloads.order.indexOf('suggest'));
     expect(storage.recordKeys()).toStrictEqual([]);
+  });
+
+  it('caps a burst of owed reports in memory and keeps the newest', async () => {
+    const downloads = makeDownloads();
+    const { hold, reports } = makeHold(downloads);
+
+    hold.tab(agentTab());
+    hold.arm(armedNeed({ url: 'https://app.example/reports/approved.pdf' }));
+
+    const burst = MAX_OWED_DOWNLOAD_REPORTS + 5;
+
+    for (let index = 0; index < burst; index += 1) {
+      hold.handle(
+        {
+          id: index + 1,
+          referrer: page,
+          url: `https://app.example/reports/file-${String(index)}.pdf`,
+        },
+        () => {}
+      );
+    }
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(reports).toHaveLength(burst);
+
+    const drained = hold.drain('session-1');
+
+    expect(drained).toHaveLength(MAX_OWED_DOWNLOAD_REPORTS);
+    expect(drained[0]?.filename).toBe('file-5.pdf');
+    expect(drained.at(-1)?.filename).toBe(`file-${String(burst - 1)}.pdf`);
+    expect(hold.drain('session-1')).toStrictEqual([]);
+  });
+
+  it('persists a bounded queue and skips a write when a duplicate report changes nothing', async () => {
+    const attachment = 'https://app.example/reports/other.pdf';
+    const stopped = {
+      filename: 'other.pdf',
+      kept: false,
+      since: Date.now(),
+      tabId: 7,
+      url: attachment,
+    };
+    const storage = makeStorage({
+      initial: {
+        'session-1': {
+          need: armedNeed({ url: 'https://app.example/reports/q4.pdf' }),
+          owed: [stopped],
+          tabs: [{ page, session: 'session-1', step, tabId: 7 }],
+        },
+      },
+    });
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(storage.writeCount()).toBe(0);
+
+    hold.handle({ id: 1, referrer: page, url: attachment }, () => {
+      downloads.order.push('suggest');
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // The record already carried the same report: deduplication left it unchanged, so no write was
+    // scheduled.
+    expect(storage.writeCount()).toBe(0);
+    expect(hold.drain('session-1').map(report => report.filename)).toStrictEqual(['other.pdf']);
+  });
+
+  it('bounds restored records that exceed the queue cap', async () => {
+    const stored = Array.from({ length: MAX_OWED_DOWNLOAD_REPORTS + 10 }, (_, index) => ({
+      filename: `file-${String(index)}.pdf`,
+      kept: false,
+      since: index,
+      tabId: 7,
+    }));
+    const storage = makeStorage({
+      initial: {
+        'session-1': {
+          owed: stored,
+          tabs: [{ page, session: 'session-1', step, tabId: 7 }],
+        },
+      },
+    });
+    const hold = startChrome(makeDownloads(), storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    const restored = hold.drain('session-1');
+
+    expect(restored).toHaveLength(MAX_OWED_DOWNLOAD_REPORTS);
+    expect(restored[0]?.filename).toBe('file-10.pdf');
+    expect(restored.at(-1)?.filename).toBe(`file-${String(MAX_OWED_DOWNLOAD_REPORTS + 9)}.pdf`);
+    expect(hold.drain('session-1')).toStrictEqual([]);
+  });
+});
+
+describe('bounded owed reports', () => {
+  const report = (
+    index: number,
+    kept = false,
+    tabId = 7
+  ): {
+    filename: string;
+    kept: boolean;
+    since: number;
+    tabId: number;
+  } => ({
+    filename: `file-${String(index)}.pdf`,
+    kept,
+    since: index,
+    tabId,
+  });
+
+  it('evicts the oldest stopped reports before any possibly-saved report', () => {
+    const reports = [
+      ...Array.from({ length: 10 }, (_, index) => report(index, true)),
+      ...Array.from({ length: MAX_OWED_DOWNLOAD_REPORTS }, (_, index) => report(index + 10, false)),
+    ];
+    const bounded = mergeReports([], reports);
+
+    expect(bounded).toHaveLength(MAX_OWED_DOWNLOAD_REPORTS);
+    expect(bounded.filter(entry => entry.kept)).toHaveLength(10);
+    expect(bounded[0]?.filename).toBe('file-0.pdf');
+    expect(bounded.some(entry => entry.filename === 'file-10.pdf')).toBe(false);
+    expect(bounded.at(-1)?.filename).toBe(`file-${String(reports.length - 1)}.pdf`);
+  });
+
+  it('drops the oldest possibly-saved reports once only kept reports exceed the cap', () => {
+    const bounded = mergeReports(
+      [],
+      Array.from({ length: MAX_OWED_DOWNLOAD_REPORTS + 5 }, (_, index) => report(index, true))
+    );
+
+    expect(bounded).toHaveLength(MAX_OWED_DOWNLOAD_REPORTS);
+    expect(bounded[0]?.filename).toBe('file-5.pdf');
+    expect(bounded.at(-1)?.filename).toBe(`file-${String(MAX_OWED_DOWNLOAD_REPORTS + 4)}.pdf`);
+  });
+
+  it('deduplicates and bounds stored and live reports together, keeping a possibly-saved report', () => {
+    const stored = Array.from({ length: MAX_OWED_DOWNLOAD_REPORTS + 10 }, (_, index) =>
+      report(index)
+    );
+    const merged = mergeSession({
+      detached: new Set(),
+      existing: { owed: [report(0, true)], tabs: [] },
+      stored: { owed: stored, tabs: [] },
+    });
+
+    expect(merged.owed).toHaveLength(MAX_OWED_DOWNLOAD_REPORTS);
+    expect(merged.owed[0]?.kept).toBe(true);
+    expect(merged.owed.some(entry => entry.filename === 'file-1.pdf')).toBe(false);
+    expect(merged.owed.some(entry => entry.filename === 'file-10.pdf')).toBe(false);
+    expect(merged.owed.some(entry => entry.filename === 'file-11.pdf')).toBe(true);
   });
 });
 

@@ -10,6 +10,7 @@
 import { z } from 'zod';
 import {
   approvalNeedSchema,
+  boundOwedReports,
   downloadHoldReportSchema,
   downloadHoldTabSchema,
 } from './browser-download-hold';
@@ -52,7 +53,7 @@ export const mergeSession = ({
 
   return {
     need: existing?.need ?? stored.need,
-    owed: [...stored.owed, ...(existing?.owed ?? [])],
+    owed: [...boundOwedReports([...stored.owed, ...(existing?.owed ?? [])])],
     tabs: [...recorded, ...live],
   };
 };
@@ -119,20 +120,7 @@ export const restoreSessions = ({
 export const mergeReports = (
   live: readonly DownloadHoldReport[],
   owed: HoldState[string]['owed']
-): HoldState[string]['owed'] => {
-  const merged = new Map<string, HoldState[string]['owed'][number]>();
-
-  for (const report of [...owed, ...live]) {
-    const key = JSON.stringify([report.filename, report.tabId]);
-    const first = merged.get(key);
-
-    if (first === undefined || (report.kept && !first.kept)) {
-      merged.set(key, report);
-    }
-  }
-
-  return [...merged.values()];
-};
+): HoldState[string]['owed'] => [...boundOwedReports([...owed, ...live])];
 
 /** The `storage.session` slice the record needs: the same area the tab leases live in. */
 export interface SessionStorageApi {

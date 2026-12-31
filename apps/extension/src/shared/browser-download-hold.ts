@@ -335,6 +335,50 @@ export const DOWNLOAD_SIGN_GRACE_MS = 30;
 /** How long an announcement stays claimable by a late item. */
 const ANNOUNCEMENT_TTL_MS = 5000;
 
+/**
+ * The most owed reports one session carries, in memory and in session storage. A burst of downloads without a drain
+ * otherwise grows the record without bound, amplifying whole-state writes and risking a storage quota failure.
+ */
+export const MAX_OWED_DOWNLOAD_REPORTS = 50;
+
+/**
+ * Deduplicates reports by `(filename, tabId)`, preferring `kept: true` over `kept: false`, and caps the result.
+ * The first occurrence keeps its position; when over the cap the oldest stopped reports are evicted before any
+ * possibly-saved report, and only then are the oldest possibly-saved reports evicted.
+ */
+export const boundOwedReports = <
+  Report extends Pick<DownloadHoldReport, 'filename' | 'kept' | 'tabId'>,
+>(
+  reports: readonly Report[]
+): readonly Report[] => {
+  const deduped = new Map<string, Report>();
+
+  for (const report of reports) {
+    const key = JSON.stringify([report.filename, report.tabId]);
+    const first = deduped.get(key);
+
+    if (first === undefined || (report.kept && !first.kept)) {
+      deduped.set(key, report);
+    }
+  }
+
+  const bounded = [...deduped.values()];
+
+  while (bounded.length > MAX_OWED_DOWNLOAD_REPORTS) {
+    const index = bounded.findIndex(report => !report.kept);
+
+    if (index === -1) {
+      break;
+    }
+
+    bounded.splice(index, 1);
+  }
+
+  return bounded.length > MAX_OWED_DOWNLOAD_REPORTS
+    ? bounded.slice(bounded.length - MAX_OWED_DOWNLOAD_REPORTS)
+    : bounded;
+};
+
 const HOLD_POLL_MS = 10;
 
 /**
@@ -601,7 +645,7 @@ export const createDownloadHold = ({
       return;
     }
 
-    owed.set(session, [...existing.filter(entry => entry !== queued), next]);
+    owed.set(session, [...boundOwedReports([...existing.filter(entry => entry !== queued), next])]);
     onReport?.(next, session);
   };
 

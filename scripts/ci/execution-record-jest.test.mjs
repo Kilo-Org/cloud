@@ -50,7 +50,7 @@ function makeFixtureProject(t, files) {
     throw new Error('required jest binary is not installed');
   }
   // Jest ignores fixture files under node_modules, so this scratch root must sit at the repo root.
-  const scratchRoot = join(process.cwd(), '.kilo-test-tmp');
+  const scratchRoot = join(REPO_ROOT, '.tmp');
   mkdirSync(scratchRoot, { recursive: true });
   const repoRoot = mkdtempSync(join(scratchRoot, 'ci-exec-jest-fixture-'));
   const root = join(repoRoot, 'apps', 'web');

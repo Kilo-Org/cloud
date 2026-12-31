@@ -1762,7 +1762,8 @@ function processRunning(pid: number): boolean {
     return state !== 'Z';
   } catch (error) {
     // The process exited between kill(0) and reading its /proc entry.
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ESRCH') return false;
     throw error;
   }
 }

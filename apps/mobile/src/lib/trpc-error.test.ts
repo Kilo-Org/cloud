@@ -1,10 +1,14 @@
 import { CONTROL_PLANE_TIMEOUT_MESSAGE } from '@kilocode/app-shared/control-plane';
+import { GUARDRAILS_UNAVAILABLE_MESSAGE } from '@kilocode/app-shared/organizations';
 import { RequestDeadlineError } from '@kilocode/event-service';
 import { describe, expect, it } from 'vitest';
 
 import {
   isAccountBlockedTrpcError,
   isControlPlaneTimeout,
+  isGuardrailsUnavailableError,
+  isGuardrailsUnavailableRefusal,
+  isPermissionDeniedError,
   readTrpcServerMessage,
   trpcErrorVariant,
 } from '@/lib/trpc-error';
@@ -300,5 +304,23 @@ describe('readTrpcServerMessage', () => {
     expect(readTrpcServerMessage(new Error('network down'))).toBeUndefined();
     expect(readTrpcServerMessage(undefined)).toBeUndefined();
     expect(readTrpcServerMessage(null)).toBeUndefined();
+  });
+});
+
+describe('isGuardrailsUnavailableError', () => {
+  it('classifies the shared refusal as an expected unavailable state, not a permission loss', () => {
+    const refusal = {
+      data: {
+        code: 'FORBIDDEN',
+        message: GUARDRAILS_UNAVAILABLE_MESSAGE,
+      },
+    };
+
+    expect(isGuardrailsUnavailableRefusal('FORBIDDEN', GUARDRAILS_UNAVAILABLE_MESSAGE)).toBe(true);
+    expect(isGuardrailsUnavailableError(refusal)).toBe(true);
+    expect(isPermissionDeniedError(refusal)).toBe(false);
+    expect(isPermissionDeniedError({ data: { code: 'FORBIDDEN', message: 'Not a member.' } })).toBe(
+      true
+    );
   });
 });

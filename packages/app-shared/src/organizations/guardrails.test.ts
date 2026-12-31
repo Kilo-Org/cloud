@@ -14,6 +14,7 @@ import {
   EnkryptPolicyRuleSchema,
   EnkryptReviseDetectorActionSchema,
   EnkryptTopicsSchema,
+  GUARDRAILS_UNAVAILABLE_MESSAGE,
   hasBlockingDetector,
   hasEnabledConfigurableInputDetector,
   hasRequiredPiiGroups,
@@ -37,6 +38,14 @@ describe('Enkrypt guardrail constants', () => {
       ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS.length
     );
     expect(new Set(ENKRYPT_PII_GROUPS).size).toBe(ENKRYPT_PII_GROUPS.length);
+  });
+});
+
+describe('GUARDRAILS_UNAVAILABLE_MESSAGE', () => {
+  it('pins the shared wire message mobile classifies by exact match', () => {
+    expect(GUARDRAILS_UNAVAILABLE_MESSAGE).toBe(
+      'AI Guardrails is not available for this organization.'
+    );
   });
 });
 

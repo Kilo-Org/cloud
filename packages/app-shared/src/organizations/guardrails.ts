@@ -11,6 +11,14 @@ export function isKiloEncryptEnabled(settings: KiloEncryptOrganizationSettings):
 }
 
 /**
+ * The tRPC refusal the server throws when an organization does not have the AI
+ * Guardrails feature. Mobile classifies this expected `FORBIDDEN` by exact
+ * message, so the server and client must share one canonical wire string.
+ */
+export const GUARDRAILS_UNAVAILABLE_MESSAGE =
+  'AI Guardrails is not available for this organization.';
+
+/**
  * The Enkrypt input detectors admins can configure, in the order the guardrail page shows them.
  * Policy violation detection was configurable too; its support was removed, but may be re-added in
  * the future.

@@ -124,6 +124,13 @@ export const homeWidgetResponseSchema = homeWidgetDataSchema.extend({
    * payload the producers are entitled to send.
    */
   presentationTimeline: z.array(homeWidgetTimelineEntrySchema).max(4).optional(),
+  /**
+   * The shared offline redraw timeline: the current frame plus activity
+   * expiry, happy staleness, presentation changes, retained scheduled-agent
+   * wakes, and the device's next local midnight. Optional so older producers
+   * and stored responses stay readable; native refresh prefers it when present.
+   */
+  redrawTimeline: z.array(homeWidgetTimelineEntrySchema).max(10).optional(),
 });
 export type HomeWidgetResponse = z.infer<typeof homeWidgetResponseSchema>;
 export type HomeWidgetSessionRow = GlanceableSessionRow & {
@@ -461,21 +468,78 @@ export function buildHomeWidgetPresentationTimeline(
   }));
 }
 
-function nextLocalMidnight(at: number): number {
-  const date = new Date(at);
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime();
+function localDateOrdinalInZone(formatter: Intl.DateTimeFormat, instant: number): number | null {
+  let year = Number.NaN;
+  let month = Number.NaN;
+  let day = Number.NaN;
+  for (const part of formatter.formatToParts(new Date(instant))) {
+    if (part.type === 'year') year = Number(part.value);
+    else if (part.type === 'month') month = Number(part.value);
+    else if (part.type === 'day') day = Number(part.value);
+  }
+  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) {
+    return null;
+  }
+  return Date.UTC(year, month - 1, day);
+}
+
+function nextLocalMidnight(at: number, timeZone?: string): number {
+  if (timeZone === undefined || timeZone === '') {
+    const date = new Date(at);
+    return new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime();
+  }
+  if (!Number.isFinite(at)) {
+    return Number.NaN;
+  }
+  let formatter: Intl.DateTimeFormat;
+  try {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+  } catch {
+    return nextLocalMidnight(at);
+  }
+  const current = localDateOrdinalInZone(formatter, at);
+  if (current === null) {
+    return Number.NaN;
+  }
+  const target = current + 24 * 60 * 60 * 1000;
+  // The first instant whose local calendar date is the next day. A binary search
+  // stays correct across a daylight-saving transition, including one that skips
+  // or repeats local midnight.
+  let low = at;
+  let high = at + 2 * 24 * 60 * 60 * 1000;
+  const highOrdinal = localDateOrdinalInZone(formatter, high);
+  if (highOrdinal === null || highOrdinal < target) {
+    return Number.NaN;
+  }
+  while (high - low > 1) {
+    const mid = Math.floor((low + high) / 2);
+    const ordinal = localDateOrdinalInZone(formatter, mid);
+    if (ordinal === null) {
+      return Number.NaN;
+    }
+    if (ordinal >= target) high = mid;
+    else low = mid;
+  }
+  return high;
 }
 
 /**
  * The one offline redraw-boundary policy for every widget surface: activity
  * expiry and happy staleness, shared presentation timeline boundaries, each
  * retained scheduled agent's wake, and the next local midnight. Returns finite
- * instants strictly after `now`, deduplicated and sorted ascending.
+ * instants strictly after `now`, deduplicated and sorted ascending. Pass the
+ * device's IANA `timeZone` whenever the boundary is computed off-device.
  */
 export function homeWidgetRedrawBoundaries(
   snapshot: GlanceableAgentsSnapshot,
   data: HomeWidgetData,
-  now: number
+  now: number,
+  timeZone?: string
 ): number[] {
   const boundaries: number[] = [];
   const add = (boundary: number): void => {
@@ -500,7 +564,26 @@ export function homeWidgetRedrawBoundaries(
       add(parseTimestamp(agent.scheduledAt).getTime());
     }
   }
-  add(nextLocalMidnight(now));
+  add(nextLocalMidnight(now, timeZone));
   // eslint-disable-next-line unicorn/no-array-sort -- the local array is owned by this call and Hermes lacks Array.prototype.toSorted
   return boundaries.sort((a, b) => a - b);
+}
+
+/**
+ * The shared offline redraw timeline used by native refresh payloads: the
+ * current frame plus every redraw boundary, each with the presentation policy
+ * evaluated at that instant.
+ */
+export function buildHomeWidgetRedrawTimeline(
+  data: HomeWidgetData,
+  now: number,
+  timeZone?: string
+): HomeWidgetTimelineEntry[] {
+  const times = Number.isFinite(now)
+    ? [now, ...homeWidgetRedrawBoundaries(data.snapshot, data, now, timeZone)]
+    : [now];
+  return times.map(at => ({
+    at,
+    home: buildHomeWidgetPresentation(data, at),
+  }));
 }

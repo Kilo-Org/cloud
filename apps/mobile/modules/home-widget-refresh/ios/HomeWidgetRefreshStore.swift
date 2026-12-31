@@ -85,7 +85,7 @@ enum HomeWidgetRefreshStore {
   /// Mutable widget state lives only in the App Group defaults; the Keychain
   /// config holds credentials and configuration so a background refresh can
   /// never leave a stale duplicate behind.
-  private static let mutableConfigKeys = ["data", "home", "presentationTimeline", "refreshAt", "refreshDelay", "locale"]
+  private static let mutableConfigKeys = ["data", "home", "presentationTimeline", "redrawTimeline", "refreshAt", "refreshDelay", "locale"]
   private static func sanitizedConfig(_ config: [String: Any]) -> [String: Any] {
     var sanitized = config
     for key in mutableConfigKeys { sanitized.removeValue(forKey: key) }
@@ -423,6 +423,7 @@ enum HomeWidgetRefreshStore {
     request.httpMethod = input == nil ? "GET" : "POST"
     request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    if input == nil { request.setValue(TimeZone.current.identifier, forHTTPHeaderField: "X-Timezone") }
     if let input { request.httpBody = try? JSONSerialization.data(withJSONObject: input) }
     return request
   }
@@ -633,11 +634,14 @@ enum HomeWidgetRefreshStore {
         defaults.set(refreshAt, forKey: "homeWidgetRefreshAt")
         defaults.set(max(900, refreshAt / 1000 - Date().timeIntervalSince1970), forKey: "homeWidgetRefreshDelay")
         let copy = config["copy"] as? [String: String] ?? [:]
-        var phases = payload["presentationTimeline"] as? [[String: Any]] ?? [["at": Date().timeIntervalSince1970 * 1000, "home": home]]
+        let redraw = payload["redrawTimeline"] as? [[String: Any]]
+        var phases = redraw ?? payload["presentationTimeline"] as? [[String: Any]] ?? [["at": Date().timeIntervalSince1970 * 1000, "home": home]]
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let expires = (snapshot["expiresAt"] as? String).flatMap { formatter.date(from: $0) }.map { $0.timeIntervalSince1970 * 1000 }
-        if let expires, expires > Date().timeIntervalSince1970 * 1000 {
+        // Older producers carry no redrawTimeline; keep their expiry frame as a fallback.
+        if redraw == nil, let expires, expires > Date().timeIntervalSince1970 * 1000,
+           !phases.contains(where: { ($0["at"] as? Double) == expires }) {
           let retained = phases.last?["home"] as? [String: Any] ?? home
           phases.append(["at": expires, "home": retained])
           phases.sort { ($0["at"] as? Double ?? 0) < ($1["at"] as? Double ?? 0) }

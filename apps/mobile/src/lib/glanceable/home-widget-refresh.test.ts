@@ -97,6 +97,15 @@ describe('UTS Home widget refresh', () => {
     expect(mocks.issue).toHaveBeenCalledTimes(1);
   });
 
+  it('publishes the shared offline redraw timeline in the native configure payload', async () => {
+    await syncHomeWidgetRefresh(CONTEXT);
+    const times = configuredPayload(0).redrawTimeline.map(entry => entry.at);
+    expect(times.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(times).size).toBe(times.length);
+    expect(times).toEqual([...times].sort((left, right) => left - right));
+    expect(times.every(at => Number.isFinite(at))).toBe(true);
+  });
+
   it('does not configure after a scope refusal', async () => {
     mocks.issue.mockRejectedValueOnce(new MobileUtsError('invalid_scope'));
     await syncHomeWidgetRefresh(CONTEXT);

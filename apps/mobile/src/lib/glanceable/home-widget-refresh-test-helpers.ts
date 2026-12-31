@@ -106,6 +106,7 @@ type NativePayload = {
   home: { awaitingUpdate: boolean; scheduledAt: string | null };
   refreshAt: number;
   presentationTimeline: { at: number }[];
+  redrawTimeline: { at: number }[];
 };
 
 /** The JSON text the native bridge parses, as `configure` received it. */

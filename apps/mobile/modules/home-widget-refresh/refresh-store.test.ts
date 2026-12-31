@@ -150,6 +150,15 @@ it('keeps the checked-in Swift contract in sync with the shared JSON contract', 
   expect(STORE_SOURCE).toContain('HomeWidgetContract.pendingActionTTL');
 });
 
+it('rebuilds native timelines from the shared redraw timeline and sends the device timezone', () => {
+  const requestBody = swiftBlock(STORE_SOURCE, 'static func request(');
+  expect(requestBody).toContain('X-Timezone');
+  expect(requestBody).toContain('TimeZone.current.identifier');
+  expect(refreshSnapshotBody).toContain('payload["redrawTimeline"] as? [[String: Any]]');
+  expect(refreshSnapshotBody).toContain('payload["presentationTimeline"] as? [[String: Any]]');
+  expect(refreshSnapshotBody).toContain('if redraw == nil');
+});
+
 it('speaks stale status in the native label without changing the visual status line', () => {
   expect(refreshSnapshotBody).toContain(
     '!expired, status == "content", presentation["stale"] as? Bool == true'
@@ -506,7 +515,14 @@ it('keeps Android mutable widget state only in dedicated preferences', () => {
     [...mutableKeys.matchAll(/"([^"]+)"/g)]
       .map(match => match[1] ?? '')
       .sort((a, b) => a.localeCompare(b))
-  ).toEqual(['data', 'home', 'presentationTimeline', 'refreshAt', 'refreshDelay']);
+  ).toEqual([
+    'data',
+    'home',
+    'presentationTimeline',
+    'redrawTimeline',
+    'refreshAt',
+    'refreshDelay',
+  ]);
 
   const readBody = swiftBlock(ANDROID_STORE_SOURCE, 'private fun readProtected(');
   expect(readBody).toContain(
@@ -735,7 +751,15 @@ it('keeps iOS mutable widget state only in App Group defaults', () => {
     [...mutableKeys.matchAll(/"([^"]+)"/g)]
       .map(match => match[1] ?? '')
       .sort((a, b) => a.localeCompare(b))
-  ).toEqual(['data', 'home', 'locale', 'presentationTimeline', 'refreshAt', 'refreshDelay']);
+  ).toEqual([
+    'data',
+    'home',
+    'locale',
+    'presentationTimeline',
+    'redrawTimeline',
+    'refreshAt',
+    'refreshDelay',
+  ]);
 
   const sanitizeBody = swiftBlock(STORE_SOURCE, 'private static func sanitizedConfig(');
   expect(sanitizeBody).toMatch(

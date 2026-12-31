@@ -5,6 +5,7 @@ import {
 import {
   buildHomeWidgetPresentation,
   buildHomeWidgetPresentationTimeline,
+  buildHomeWidgetRedrawTimeline,
   homeWidgetRefreshAt,
 } from '@kilocode/app-shared/home-widget';
 import { requireOptionalNativeModule } from 'expo';
@@ -267,6 +268,7 @@ async function configureHomeWidget(
       home: buildHomeWidgetPresentation(data, now),
       refreshAt: homeWidgetRefreshAt(data, now),
       presentationTimeline: buildHomeWidgetPresentationTimeline(data, now),
+      redrawTimeline: buildHomeWidgetRedrawTimeline(data, now),
     });
     try {
       if ((await module.configure(payload)) !== false) {

@@ -4,6 +4,7 @@ import {
   buildHomeWidgetDetails,
   buildHomeWidgetPresentation,
   buildHomeWidgetPresentationTimeline,
+  buildHomeWidgetRedrawTimeline,
   emptyHomeWidgetDetails,
   homeWidgetPresentationTimelineBoundaries,
   homeWidgetRedrawBoundaries,
@@ -737,16 +738,58 @@ describe('native Home presentation timeline', () => {
     const midnight = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime();
     const boundaries = homeWidgetRedrawBoundaries(data.snapshot, data, now);
     const expected = [
-      now + 30 * 60 * 1000,
-      Date.parse('2026-10-09T11:00:00Z'),
-      Date.parse('2026-10-09T11:15:00Z'),
-      Date.parse('2026-10-09T12:30:00Z'),
-      midnight,
-      Date.parse(data.snapshot.expiresAt),
+      ...new Set([
+        now + 30 * 60 * 1000,
+        Date.parse('2026-10-09T11:00:00Z'),
+        Date.parse('2026-10-09T11:15:00Z'),
+        Date.parse('2026-10-09T12:30:00Z'),
+        midnight,
+        Date.parse(data.snapshot.expiresAt),
+      ]),
     ].sort((a, b) => a - b);
     expect(boundaries).toEqual(expected);
     expect(new Set(boundaries).size).toBe(boundaries.length);
     expect(boundaries.every(at => Number.isFinite(at) && at > now)).toBe(true);
+  });
+
+  it('builds the native redraw timeline with scheduled agent wakes, expiry, and device-local midnight', () => {
+    const data = buildHomeWidgetData({
+      ...scope,
+      sessions: [{ status: 'scheduled', title: 'Wake', scheduledAt: '2026-10-09T11:00:00Z' }],
+    });
+    data.details.scheduledAgents = [
+      { title: 'No wake', scheduledAt: 'invalid' },
+      { title: 'Later', scheduledAt: '2026-10-09T12:30:00Z' },
+    ];
+    const timeline = buildHomeWidgetRedrawTimeline(data, now, 'UTC');
+    const times = timeline.map(entry => entry.at);
+    expect(times[0]).toBe(now);
+    expect(times).toContain(Date.parse('2026-10-09T11:00:00Z'));
+    expect(times).toContain(Date.parse('2026-10-09T12:30:00Z'));
+    expect(times).toContain(Date.parse(data.snapshot.expiresAt));
+    expect(times).toContain(Date.parse('2026-10-10T00:00:00Z'));
+    expect(new Set(times).size).toBe(times.length);
+    expect(times).toEqual([...times].sort((a, b) => a - b));
+    for (const entry of timeline) {
+      expect(entry.home).toEqual(buildHomeWidgetPresentation(data, entry.at));
+    }
+    expect(
+      homeWidgetResponseSchema.safeParse({
+        ...data,
+        home: buildHomeWidgetPresentation(data, now),
+        refreshAt: homeWidgetRefreshAt(data, now),
+        redrawTimeline: timeline,
+      }).success
+    ).toBe(true);
+  });
+
+  it('resolves the next local midnight in the device timezone supplied by the caller', () => {
+    const data = buildHomeWidgetData({ ...scope, sessions: [] });
+    const timesIn = (timeZone: string) =>
+      buildHomeWidgetRedrawTimeline(data, now, timeZone).map(entry => entry.at);
+    expect(timesIn('UTC')).toContain(Date.parse('2026-10-10T00:00:00Z'));
+    expect(timesIn('America/Los_Angeles')).toContain(Date.parse('2026-10-10T07:00:00Z'));
+    expect(timesIn('Asia/Tokyo')).toContain(Date.parse('2026-10-09T15:00:00Z'));
   });
 
   it('flips the stale flag exactly at the boundary the timeline publishes', () => {

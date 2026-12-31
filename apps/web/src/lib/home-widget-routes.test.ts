@@ -194,6 +194,14 @@ describe('dedicated native widget routes', () => {
     });
   });
 
+  it('forwards the device timezone to the shared redraw timeline', async () => {
+    const request = new NextRequest('https://example.test/api/mobile/widgets', {
+      headers: { 'X-Timezone': 'America/Los_Angeles' },
+    });
+    expect((await GET(request)).status).toBe(200);
+    expect(source).toHaveBeenCalledWith(principal, expect.any(AbortSignal), 'America/Los_Angeles');
+  });
+
   it('fails closed before a source read or registration when authentication is revoked', async () => {
     auth.mockRejectedValue(new TRPCError({ code: 'UNAUTHORIZED' }));
     expect((await GET(new NextRequest('https://example.test/api/mobile/widgets'))).status).toBe(

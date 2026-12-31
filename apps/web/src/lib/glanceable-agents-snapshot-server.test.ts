@@ -95,6 +95,44 @@ describe('buildHomeWidgetResponseForUser', () => {
     expect(snapshot.needsInputSince).toBe('2026-08-27T10:00:00.000Z');
   });
 
+  it('publishes the shared offline redraw timeline with scheduled wakes and device-local midnight', async () => {
+    const now = Date.now();
+    const firstWake = new Date(now + 10 * 60 * 1000).toISOString();
+    const secondWake = new Date(now + 20 * 60 * 1000).toISOString();
+    mockedListActiveSessions.mockResolvedValue({
+      sessions: [
+        {
+          id: 'ses_wake_1',
+          status: 'scheduled',
+          title: 'Wake',
+          connectionId: 'cloud-agent',
+          scheduledAt: firstWake,
+        },
+        {
+          id: 'ses_wake_2',
+          status: 'scheduled',
+          title: 'Later',
+          connectionId: 'cloud-agent',
+          scheduledAt: secondWake,
+        },
+      ],
+    });
+    const response = await buildHomeWidgetResponseForUser(
+      { userId: 'oauth/user-1', organizationId: null },
+      undefined,
+      'UTC'
+    );
+    const times = response.redrawTimeline?.map(entry => entry.at) ?? [];
+    const date = new Date(now);
+    const midnight = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + 1);
+    expect(times).toContain(Date.parse(firstWake));
+    expect(times).toContain(Date.parse(secondWake));
+    expect(times).toContain(midnight);
+    expect(times).toContain(Date.parse(response.snapshot.expiresAt));
+    expect(new Set(times).size).toBe(times.length);
+    expect(times).toEqual([...times].sort((a, b) => a - b));
+  });
+
   it('reports no wait when nothing needs input', async () => {
     mockedListActiveSessions.mockResolvedValue({
       sessions: [

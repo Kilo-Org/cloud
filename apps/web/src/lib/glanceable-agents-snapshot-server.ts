@@ -10,6 +10,7 @@ import {
   buildHomeWidgetData,
   buildHomeWidgetPresentation,
   buildHomeWidgetPresentationTimeline,
+  buildHomeWidgetRedrawTimeline,
   homeWidgetRefreshAt,
   type HomeWidgetResponse,
   type HomeWidgetSessionRow,
@@ -140,7 +141,8 @@ async function readScope(
 
 function homeWidgetResponse(
   { userId, organizationId }: HomeWidgetScope,
-  { rows, now }: ScopeRead
+  { rows, now }: ScopeRead,
+  timeZone?: string
 ): HomeWidgetResponse {
   const data = buildHomeWidgetData({ sessions: rows, userId, organizationId, now });
   return {
@@ -148,6 +150,7 @@ function homeWidgetResponse(
     home: buildHomeWidgetPresentation(data, now),
     refreshAt: homeWidgetRefreshAt(data, now),
     presentationTimeline: buildHomeWidgetPresentationTimeline(data, now),
+    redrawTimeline: buildHomeWidgetRedrawTimeline(data, now, timeZone),
   };
 }
 
@@ -157,9 +160,10 @@ function homeWidgetResponse(
  */
 export async function buildHomeWidgetResponseForUser(
   scope: HomeWidgetScope,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  timeZone?: string
 ): Promise<HomeWidgetResponse> {
-  return homeWidgetResponse(scope, await readScope(scope, signal));
+  return homeWidgetResponse(scope, await readScope(scope, signal), timeZone);
 }
 
 /**

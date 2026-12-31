@@ -318,6 +318,23 @@ describe('backfill-org-bot-keys-to-service-account', () => {
     expect(userInsert?.params?.[11]).not.toBe(downstream);
   });
 
+  it('lowercases mixed-case organization IDs in the apply-mode advisory lock key', async () => {
+    process.argv.push('--apply');
+    const mixedCaseOrgId = '00000000-0000-4000-8000-00000000000A';
+    const pools = installPools(
+      createAppHandler({ liveOrg: false, lockedOrg: false }),
+      createUtsHandler([{ org_id: mixedCaseOrgId, key_count: '1' }])
+    );
+
+    await main();
+
+    const appQueries = pools.app.clients[0]!.queries;
+    const lockQuery = appQueries.find(record => record.sql.includes('pg_advisory_xact_lock'));
+    expect(lockQuery?.params).toEqual([
+      'org_service_accounts:00000000-0000-4000-8000-00000000000a',
+    ]);
+  });
+
   it('skips a missing or deleted organization in apply mode without account queries or UTS writes', async () => {
     process.argv.push('--apply');
     const pools = installPools(

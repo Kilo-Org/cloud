@@ -245,7 +245,7 @@ export const createTabLeaseRegistry = ({
         releasedWhileLoading.tabs.has(lease.tabId) ||
         releasedWhileLoading.callers.has(browserCallerKey(lease.caller));
 
-      if (releasedSessionTab) {
+      if (releasedSessionTab || releasedWhileReading) {
         droppedStored = true;
       }
 
@@ -264,15 +264,14 @@ export const createTabLeaseRegistry = ({
       const releasedSessionTab =
         releasedSessionTabsWhileLoading.get(sessionHandle)?.has(tabId) === true;
 
-      if (releasedSessionTab) {
+      const releasedWhileReading =
+        releasedWhileLoading.tabs.has(tabId) || releasedWhileLoading.sessions.has(sessionHandle);
+
+      if (releasedSessionTab || releasedWhileReading) {
         droppedStored = true;
       }
 
-      if (
-        !releasedWhileLoading.tabs.has(tabId) &&
-        !releasedWhileLoading.sessions.has(sessionHandle) &&
-        !releasedSessionTab
-      ) {
+      if (!releasedWhileReading && !releasedSessionTab) {
         takenBetweenCalls.set(tabId, sessionHandle);
       }
     }
@@ -621,6 +620,12 @@ export const createTabLeaseRegistry = ({
 
     for (const tabId of queues.keys()) {
       removeQueued(tabId, waiter => waiter.key === key);
+    }
+
+    // Read the stored snapshot when a fresh worker sees a release first, so the matching lease
+    // Is cleared from storage instead of resurrecting after the worker sleeps.
+    if (!leasesLoaded && persistence !== undefined) {
+      void ready();
     }
 
     return released;

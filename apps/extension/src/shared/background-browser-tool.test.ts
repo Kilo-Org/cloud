@@ -903,8 +903,11 @@ describe('idle caller cleanup messages', () => {
         tabsApi,
       });
       expect(cleanup).toStrictEqual({ ok: true, released: 0, type });
+      await vi.waitFor(() => {
+        expect(stored.get(TAB_LEASES_STORAGE_KEY)).toStrictEqual({ leases: [], owedTaken: [] });
+      });
 
-      // The next lease operation starts the persisted read; the released lease must not come back.
+      // The next lease operation must not bring the released lease back.
       const claim = await handleTabDebuggerRequest({
         debuggerApi,
         request: { caller: nextCaller, tabId: 8, type: CLAIM_TAB_MESSAGE },

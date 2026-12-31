@@ -160,6 +160,18 @@ describe('tab leases', () => {
     expect(leases.holder(7)?.caller).toStrictEqual(panel('conversation-2'));
   });
 
+  it('clears a stored lease when releaseCaller is the first lease operation', async () => {
+    const persistence = createPersistence([
+      { caller: panel('conversation-1'), tabId: 7, title: 'Panel' },
+    ]);
+    const leases = createTabLeaseRegistry({ persistence });
+
+    expect(leases.releaseCaller(panel('conversation-1'))).toBe(0);
+    await leases.flush();
+
+    expect(persistence.stored()).toStrictEqual({ leases: [], owedTaken: [] });
+  });
+
   it("keeps another caller's stored lease when a caller that does not hold the tab releases it", async () => {
     const persistence = createPersistence([
       { caller: panel('conversation-1'), tabId: 7, title: 'Panel' },

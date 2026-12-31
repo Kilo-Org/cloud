@@ -40,6 +40,17 @@ export function setThemePreference(pref: ThemePreference): void {
   // component that hasn't mounted yet" over the tab bar).
   applyThemePreference(pref);
   store.set(pref);
+  // A failed write reverts the store's requested value without changing its
+  // durable snapshot, so subscribers never observe a transition to retrigger
+  // the root sync effect. Reapply the durable value once the write settles;
+  // on success this matches the preference already applied above.
+  void (async () => {
+    await store.whenPersisted();
+    const durable = store.get();
+    if (durable !== pref && !store.hasPendingWrite()) {
+      applyThemePreference(durable);
+    }
+  })();
 }
 
 export function useThemePreference() {

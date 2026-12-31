@@ -26,7 +26,7 @@ import {
   stillOpen,
 } from './live';
 import { closeShellQuietlySync, trackInFlightConnect, waitForSshClear } from './native-teardown';
-import { passwordFor } from './password';
+import { resolvePassword } from './password';
 import { patchSession, refreshSession, sessionById, setPhase } from './session-store';
 import { type SshCloseReason } from './types';
 
@@ -55,7 +55,9 @@ function usesStoredCredential(entry: LiveSession, host: SshHost): boolean {
   if (host.authMethod === 'key') {
     return true;
   }
-  return host.authMethod === 'password' && host.password !== null && !entry.passwords.has(host.id);
+  return (
+    host.authMethod === 'password' && resolvePassword(host, entry.passwords)?.source === 'stored'
+  );
 }
 
 function forgetOpeningIds(opened: readonly string[]): void {
@@ -281,8 +283,8 @@ async function authFor(entry: LiveSession, db: SshDatabase, host: SshHost): Prom
     return { kind: isSignOutActive() ? 'interrupted' : 'cancelled' };
   }
   if (host.authMethod === 'password') {
-    const password = passwordFor(host, entry.passwords);
-    if (password === null) {
+    const resolved = resolvePassword(host, entry.passwords);
+    if (resolved === null) {
       entry.authHostId = host.id;
       setPhase(entry, {
         kind: 'awaiting-password',
@@ -292,7 +294,7 @@ async function authFor(entry: LiveSession, db: SshDatabase, host: SshHost): Prom
       finishReconnect(entry, 'requires_input');
       return { kind: 'cancelled' };
     }
-    if (usesStoredCredential(entry, host)) {
+    if (resolved.source === 'stored') {
       // No key is sent here, so the prompt asks for the device unlock only.
       if (
         !(await requireKeyAccess(i18n.t('ssh.storage.lockedTitle'), entry.attemptAbort?.signal))
@@ -309,7 +311,7 @@ async function authFor(entry: LiveSession, db: SshDatabase, host: SshHost): Prom
         return { kind: isSignOutActive() ? 'interrupted' : 'cancelled' };
       }
     }
-    return { kind: 'auth', auth: { type: 'password', password } };
+    return { kind: 'auth', auth: { type: 'password', password: resolved.value } };
   }
 
   if (host.authMethod === 'key') {

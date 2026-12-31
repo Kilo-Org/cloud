@@ -2,7 +2,7 @@ import {
   MAX_EXCLUDED_BASE_BRANCHES,
   MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY,
   MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
-} from '@kilocode/db/schema-types';
+} from '@kilocode/app-shared/code-review';
 import { decideBranchExclusionAdd } from './branch-exclusion-add';
 
 const base = { repositoryEntryCount: 0 } as const;

@@ -68,6 +68,7 @@ import { RequestCookies } from 'next/dist/server/web/spec-extension/cookies';
 import type { ReadonlyRequestCookies } from 'next/dist/server/web/spec-extension/adapters/request-cookies';
 import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import type * as WebBrowserAuthority from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
   createBrowserBinding,
   publishBrowserAuthority,
@@ -2157,6 +2158,88 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+  });
+
+  async function expectJa4OverlapsAuthorityWrite(
+    method: 'createBrowserBindingWithContinuation' | 'storeBrowserContinuation',
+    invoke: () => Promise<Response>
+  ) {
+    const authorityModule = jest.requireMock<typeof WebBrowserAuthority>(
+      '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
+    );
+    const actual = jest.requireActual<typeof WebBrowserAuthority>(
+      '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
+    );
+    const original = actual[method] as (...args: unknown[]) => Promise<unknown>;
+    let releaseWrite!: () => void;
+    const writeGate = new Promise<void>(resolve => {
+      releaseWrite = resolve;
+    });
+    let writeEntered = false;
+    let writeFinished = false;
+    const spy = jest.spyOn(authorityModule, method) as jest.SpyInstance;
+    spy.mockImplementation(async (...args: unknown[]) => {
+      writeEntered = true;
+      await writeGate;
+      const result = await original(...args);
+      writeFinished = true;
+      return result;
+    });
+    const calls: string[] = [];
+    globalThis.fetch = jest.fn(async (input, init) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/internal/signup-ja4')) {
+        calls.push(url);
+        return new Response(null, { status: 204 });
+      }
+      return originalFetch(input, init);
+    }) as typeof fetch;
+    try {
+      const responsePromise = invoke();
+      for (let turn = 0; turn < 100 && !writeEntered; turn++) {
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+      expect(writeEntered).toBe(true);
+      // Let the sibling JA4 promise advance to its HTTP POST, if it is running concurrently.
+      for (let turn = 0; turn < 10; turn++) {
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+      // The JA4 POST starts while the authority write is still blocked, not after it resolves.
+      const overlapped = calls.length === 1 && !writeFinished;
+      releaseWrite();
+      const response = await responsePromise;
+      expect(overlapped).toBe(true);
+      expect(response.status).toBe(303);
+      expect(calls).toHaveLength(1);
+    } finally {
+      releaseWrite();
+      spy.mockRestore();
+    }
+  }
+
+  test('starts signup JA4 registration while a fresh binding write is still pending', async () => {
+    await expectJa4OverlapsAuthorityWrite('createBrowserBindingWithContinuation', () =>
+      start(
+        navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, {
+          'x-vercel-ja4-digest': JA4,
+        })
+      )
+    );
+  });
+
+  test('starts signup JA4 registration while a continuation write is still pending', async () => {
+    const user = await insertTestUser();
+    const { binding } = await signIn(user.id);
+    // A live authority without its credential cookie is the continuation-store path.
+    await expectJa4OverlapsAuthorityWrite('storeBrowserContinuation', () =>
+      start(
+        navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, {
+          cookie: binding,
+          'x-vercel-ja4-digest': JA4,
+        })
+      )
+    );
   });
 
   test('forwards canonical JA4 with the exact transaction tuple on the final admitted redirect', async () => {

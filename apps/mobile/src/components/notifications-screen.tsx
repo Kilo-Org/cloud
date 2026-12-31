@@ -14,6 +14,7 @@ import {
   Bot,
   KeyRound,
   ListTodo,
+  type LucideIcon,
   MessageSquare,
   RefreshCw,
   ShieldAlert,
@@ -189,35 +190,13 @@ function InlineRetry({ label, color, onPress }: InlineRetryProps) {
   );
 }
 
-/** One row per notification category. */
-const CATEGORY_META = [
-  {
-    key: 'agentAttention',
-    setting: NOTIFICATION_CATEGORY_SETTINGS.agentAttention,
-    subtitleKey: 'notifications.category.agentAttentionSubtitle',
-    icon: KeyRound,
-  },
-  {
-    key: 'agentUpdates',
-    setting: NOTIFICATION_CATEGORY_SETTINGS.agentUpdates,
-    subtitleKey: 'notifications.category.agentUpdatesSubtitle',
-    icon: Bot,
-  },
-  {
-    key: 'sessionStatus',
-    setting: NOTIFICATION_CATEGORY_SETTINGS.sessionStatus,
-    subtitleKey: 'notifications.category.sessionStatusSubtitle',
-    icon: ListTodo,
-  },
-  {
-    key: 'balanceAlerts',
-    setting: NOTIFICATION_CATEGORY_SETTINGS.balanceAlerts,
-    subtitleKey: 'notifications.category.balanceAlertsSubtitle',
-    icon: Wallet,
-  },
-  {
-    key: 'spendAlerts',
-    setting: NOTIFICATION_CATEGORY_SETTINGS.spendAlerts,
+/** Per-category presentation metadata; exhaustiveness checked against the canonical keys. */
+const CATEGORY_PRESENTATION = {
+  agentAttention: { subtitleKey: 'notifications.category.agentAttentionSubtitle', icon: KeyRound },
+  agentUpdates: { subtitleKey: 'notifications.category.agentUpdatesSubtitle', icon: Bot },
+  sessionStatus: { subtitleKey: 'notifications.category.sessionStatusSubtitle', icon: ListTodo },
+  balanceAlerts: { subtitleKey: 'notifications.category.balanceAlertsSubtitle', icon: Wallet },
+  spendAlerts: {
     subtitleKey: 'notifications.category.spendAlertsSubtitle',
     icon: Wallet,
     // A dedicated label for the device scene: the spend view owns a switch with
@@ -225,13 +204,28 @@ const CATEGORY_META = [
     // its own. The low-balance sheet uses the same `*A11y` pattern.
     accessibilityLabelKey: 'notifications.category.spendAlertsToggle',
   },
-  {
-    key: 'securityFindings',
-    setting: NOTIFICATION_CATEGORY_SETTINGS.securityFindings,
+  securityFindings: {
     subtitleKey: 'notifications.category.securityFindingsSubtitle',
     icon: ShieldAlert,
   },
-] as const;
+} satisfies Record<
+  NotificationCategoryKey,
+  { subtitleKey: string; icon: LucideIcon; accessibilityLabelKey?: string }
+>;
+
+/** One row per notification category, in canonical key order. */
+const CATEGORY_META = NOTIFICATION_CATEGORY_KEYS.map(key => {
+  const presentation = CATEGORY_PRESENTATION[key];
+  const accessibilityLabelKey =
+    'accessibilityLabelKey' in presentation ? presentation.accessibilityLabelKey : undefined;
+  return {
+    key,
+    setting: NOTIFICATION_CATEGORY_SETTINGS[key],
+    subtitleKey: presentation.subtitleKey,
+    icon: presentation.icon,
+    accessibilityLabelKey,
+  };
+});
 
 /**
  * The reason each gated category shows while the server marks it unavailable.
@@ -335,8 +329,7 @@ function CategoryRow({
   const subtitle = t(reasonKey ?? noCodeFallbackKey);
   // Most rows take the visible title as their control label; the spend row
   // carries its own so the device scene can address it unambiguously.
-  const accessibilityLabel =
-    'accessibilityLabelKey' in meta ? t(meta.accessibilityLabelKey) : title;
+  const accessibilityLabel = meta.accessibilityLabelKey ? t(meta.accessibilityLabelKey) : title;
   return (
     <SettingsTarget item={meta.setting}>
       <PreferenceRow

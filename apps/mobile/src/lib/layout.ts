@@ -86,7 +86,7 @@ export const TEXT_SMALL_LINE_HEIGHT_DP = 17.5;
 /**
  * The `EmptyState` stack's geometry: the card-style icon bubble, the full and
  * compact stack gaps, the copy gap between title and description, the action
- * slot's top gap (`pt-3`), and the gap a stacked secondary action keeps.
+ * slot's top gap (`pt-3`), and the gap between wrapped actions in an action row.
  * Components render these class strings and the layout estimator measures the
  * same dp values, so a class change cannot leave the estimate behind.
  */
@@ -100,5 +100,5 @@ export const EMPTY_STATE_COPY_GAP_CLASS = 'gap-1';
 export const EMPTY_STATE_COPY_GAP_DP = 3.5;
 export const EMPTY_STATE_ACTION_SLOT_GAP_CLASS = 'pt-3';
 export const EMPTY_STATE_ACTION_SLOT_GAP_DP = 10.5;
-export const EMPTY_STATE_SECONDARY_ACTION_GAP_CLASS = 'gap-3';
-export const EMPTY_STATE_SECONDARY_ACTION_GAP_DP = 10.5;
+export const EMPTY_STATE_SECONDARY_ACTION_GAP_CLASS = 'gap-2';
+export const EMPTY_STATE_SECONDARY_ACTION_GAP_DP = 7;

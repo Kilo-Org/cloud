@@ -178,21 +178,24 @@ describe('getEmptyStateFullHeight', () => {
     );
   });
 
-  it('counts the live empty state’s stacked history link under the primary action', () => {
-    // The accepted-empty body renders the history link under the New session
-    // button: a gap-3 block gap (10.5) plus the link's own box, which carries
-    // the platform touch target (44pt iOS, 48dp Android) as a px literal rather
-    // than a line of text. Modelling it as one 17.5 line under-counted the
+  it('counts a wrapped secondary action row under the primary action', () => {
+    // The no-match state with both a search and a filter active wraps two
+    // `StateAction`s in a `flex-row flex-wrap ... gap-2` row: a 7dp row gap
+    // plus a second compact `sm` button whose box carries the state-action
+    // target floor and its `py-1.5` padding (10.5dp) once a scaled label grows
+    // past it. Modelling the second action as one 17.5 line under-counted the
     // rendered control by 30dp and could keep the full form in a band that
-    // cannot hold it, leaving the link's target under the tab bar. A band that
-    // holds the single-action no-match state is then too short for the live
-    // one, and the estimate must say so.
-    expect(getEmptyStateFullHeight({ secondaryAction: true })).toBe(243);
-    // The gap plus the platform's target box, not one text line: the estimate
-    // has to carry the control's own frame.
+    // cannot hold it, leaving the wrapped control under the tab bar.
+    expect(getEmptyStateFullHeight({ secondaryAction: true })).toBe(240);
+    // The gap plus the action's own frame, not one text line: the estimate has
+    // to carry the control's own box.
+    expect(getEmptyStateFullHeight({ secondaryAction: true }) - getEmptyStateFullHeight()).toBe(55);
+    // At accessibility text sizes the wrapped action's box grows past the 48dp
+    // floor with the same label padding as the primary action.
     expect(
-      getEmptyStateFullHeight({ secondaryAction: true }) - getEmptyStateFullHeight()
-    ).toBeGreaterThanOrEqual(58);
+      getEmptyStateFullHeight({ fontScale: 3, secondaryAction: true }) -
+        getEmptyStateFullHeight({ fontScale: 3 })
+    ).toBe(Math.round(7 + 17.5 * 3 + 10.5));
     expect(getEmptyStateFullHeight({ secondaryAction: true })).toBeGreaterThan(
       getEmptyStateFullHeight()
     );

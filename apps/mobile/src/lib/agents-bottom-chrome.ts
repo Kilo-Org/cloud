@@ -95,8 +95,9 @@ export function getAgentsBottomBands({
  * The title fits one line; the live description
  * (`agents.sessionList.noSessionsYetDescription`) is longer than one line at
  * phone width, so it defaults to two. `secondaryAction` reserves a second action
- * row: the live empty state's stacked history link, and the no-match state when a
- * search and a filter are both active and it renders one clear control per cause.
+ * row: the no-match state when a search and a filter are both active wraps one
+ * clear control per cause onto a second row of its `flex-row flex-wrap gap-2`
+ * action row.
  */
 export function getEmptyStateFullHeight({
   fontScale = 1,
@@ -121,12 +122,16 @@ export function getEmptyStateFullHeight({
     STATE_ACTION_TARGET_DP,
     TEXT_SMALL_LINE_HEIGHT_DP * fontScale + STATE_ACTION_VERTICAL_PADDING_DP
   );
-  // The stacked secondary action's gap is a fixed rem value; its own box does
-  // not scale, so it stays at the state-action target until a scaled label
-  // grows past it.
+  // The wrapped secondary action's row gap is a fixed rem value; each action in
+  // the row is the same compact `sm` button as the primary, so its box keeps
+  // the state-action target floor and gains the same `py-1.5` padding once a
+  // scaled label grows past it.
   const secondary = secondaryAction
     ? EMPTY_STATE_SECONDARY_ACTION_GAP_DP +
-      Math.max(STATE_ACTION_TARGET_DP, TEXT_SMALL_LINE_HEIGHT_DP * fontScale)
+      Math.max(
+        STATE_ACTION_TARGET_DP,
+        TEXT_SMALL_LINE_HEIGHT_DP * fontScale + STATE_ACTION_VERTICAL_PADDING_DP
+      )
     : 0;
   return Math.round(
     EMPTY_STATE_ICON_BUBBLE_DP +

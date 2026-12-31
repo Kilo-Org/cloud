@@ -25,6 +25,7 @@ import {
 } from './part-detail-model';
 import { isPartStreaming, isReasoningPart, isToolPart } from './part-types';
 import { usePartDetailSheetModels } from './part-detail-sheet-models';
+import { ownsResultRowsViewport } from './tool-presentation';
 import { useToolCardImageUri } from './tool-card-image-cache';
 import { ToolDetailNotice, ToolPartDetailBoundary } from './tool-part-detail-boundary';
 import { ToolPartDetailBody } from './tool-part-detail-body';
@@ -256,9 +257,7 @@ function PartDetailSheetBody({
   const resultRowsOwnViewport =
     !centered &&
     toolPart !== null &&
-    patchModel === null &&
-    Boolean(resultModel?.rows.length) &&
-    ['glob', 'grep', 'list'].includes(toolPart.tool);
+    ownsResultRowsViewport(toolPart.tool, resultModel?.rows.length ?? 0, patchModel !== null);
   const sheetContext = useMemo(
     () => ({ mode: textMode, track: trackMonoBlock }),
     [textMode, trackMonoBlock]

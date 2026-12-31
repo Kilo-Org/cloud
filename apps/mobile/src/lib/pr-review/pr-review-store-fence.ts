@@ -15,11 +15,11 @@ export type StoreFenceKv = {
   listEntries: (scope: string) => Promise<{ k: string; updatedAt: number }[]>;
 };
 
-export type LegacyMigrationMarkerStatus = 'present' | 'absent' | 'unreadable';
-export type ClearFenceStatus = 'present' | 'absent' | 'unreadable';
-export type ClearedScopeStatus = 'empty' | 'non-empty' | 'unreadable';
+type LegacyMigrationMarkerStatus = 'present' | 'absent' | 'unreadable';
+type ClearFenceStatus = 'present' | 'absent' | 'unreadable';
+type ClearedScopeStatus = 'empty' | 'non-empty' | 'unreadable';
 
-export type PrReviewStoreFence = {
+type PrReviewStoreFence = {
   readLegacyMigrationMarker: (kv: StoreFenceKv) => Promise<LegacyMigrationMarkerStatus>;
   markLegacyMigration: (kv: StoreFenceKv | null) => Promise<boolean>;
   writeClearFence: (kv: StoreFenceKv | null) => Promise<boolean>;

@@ -47,6 +47,15 @@ export {
   SECURITY_SERVICE_UNAVAILABLE_MESSAGE,
 };
 
+// The catalog keys for the ledger markers and terminal refusals, shared so the
+// mapper and the retryability rules read one source instead of repeating copy
+// keys or matching translated sentences.
+export const SECURITY_LEDGER_PERSISTENCE_FAILED_COPY_KEY = 'common.actionNotRecorded';
+export const SECURITY_OPERATION_REPLAY_FAILED_COPY_KEY = 'securityAgent.mutations.replayFailed';
+export const SECURITY_SERVICE_NOT_CONFIGURED_COPY_KEY =
+  'securityAgent.mutations.serviceNotConfiguredResubmit';
+export const SECURITY_ACTION_BLOCKED_COPY_KEY = 'securityAgent.mutations.actionBlocked';
+
 /** Which security surface renders a mapped error; the in-progress copy differs. */
 type SecurityErrorSurface = 'sync' | 'dismiss';
 
@@ -175,6 +184,14 @@ const SECURITY_SYNC_PRECONDITION_COPY_KEYS = {
   repositoryNotFound: 'securityAgent.commandFailure.repositoryUnavailable',
 } as const satisfies Record<SecuritySyncPrecondition, string>;
 
+/** Stored copy keys whose failure is terminal and never invites a retry. */
+export const SECURITY_DISMISS_TERMINAL_COPY_KEYS: ReadonlySet<string> = new Set([
+  SECURITY_SERVICE_NOT_CONFIGURED_COPY_KEY,
+  SECURITY_ACTION_BLOCKED_COPY_KEY,
+  'agentChat.newSession.checkOrganizationAccess',
+  ...Object.values(SECURITY_SYNC_PRECONDITION_COPY_KEYS),
+]);
+
 /**
  * The sync precondition a failure was rejected for, or null when the failure is
  * not one. A precondition is not a transient fault: the copy that names it also
@@ -207,13 +224,13 @@ function markerKeyFor(error: Error, canManageBilling: boolean): string | null {
       return 'securityAgent.mutations.settleFailed';
     }
     case SECURITY_LEDGER_PERSISTENCE_FAILED_MESSAGE: {
-      return 'common.actionNotRecorded';
+      return SECURITY_LEDGER_PERSISTENCE_FAILED_COPY_KEY;
     }
     case SECURITY_OPERATION_REPLAY_FAILED_MESSAGE: {
-      return 'securityAgent.mutations.replayFailed';
+      return SECURITY_OPERATION_REPLAY_FAILED_COPY_KEY;
     }
     case SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE: {
-      return 'securityAgent.mutations.serviceNotConfiguredResubmit';
+      return SECURITY_SERVICE_NOT_CONFIGURED_COPY_KEY;
     }
     case SECURITY_SERVICE_UNAVAILABLE_MESSAGE: {
       return 'securityAgent.mutations.serviceUnavailable';
@@ -221,12 +238,12 @@ function markerKeyFor(error: Error, canManageBilling: boolean): string | null {
     // The remediation client's definitive non-5xx rejection: a stable server
     // sentence, mapped so a non-English device does not render it verbatim.
     case SECURITY_REMEDIATION_REJECTED_MESSAGE: {
-      return 'securityAgent.mutations.actionBlocked';
+      return SECURITY_ACTION_BLOCKED_COPY_KEY;
     }
     // The analysis client's definitive non-auth rejection: same stable sentence
     // contract, so a non-English device does not render it verbatim either.
     case SECURITY_ANALYSIS_REJECTED_MESSAGE: {
-      return 'securityAgent.mutations.actionBlocked';
+      return SECURITY_ACTION_BLOCKED_COPY_KEY;
     }
     default: {
       // The subscription gate and the organization procedures refuse a write
@@ -257,9 +274,7 @@ const IN_PROGRESS_KEY_BY_SURFACE = {
  * tell the reader to try again.
  */
 function fallbackKeyFor(retryable: boolean): string {
-  return retryable
-    ? 'securityAgent.mutations.actionFailed'
-    : 'securityAgent.mutations.actionBlocked';
+  return retryable ? 'securityAgent.mutations.actionFailed' : SECURITY_ACTION_BLOCKED_COPY_KEY;
 }
 
 function mapSecurityOperationError(
@@ -378,6 +393,34 @@ export function isSecurityTrialRefusal(error: unknown): boolean {
  */
 export function isSecurityTrialRefusalCopyKey(key: string | null | undefined): boolean {
   return key === trialRefusalCopyKey(true) || key === trialRefusalCopyKey(false);
+}
+
+/**
+ * Whether a stored failure's catalog key is one of the ledger markers whose
+ * copy invites the reader to try again.
+ */
+export function isSecurityRetryInvitingCopyKey(key: string | null | undefined): boolean {
+  return (
+    key === SECURITY_LEDGER_PERSISTENCE_FAILED_COPY_KEY ||
+    key === SECURITY_OPERATION_REPLAY_FAILED_COPY_KEY
+  );
+}
+
+/**
+ * Whether a stored dismiss failure's catalog key is retryable, or null when
+ * there is no key to classify (a legacy draft written before keys existed).
+ */
+export function securityDismissRetryableForCopyKey(key: string | null | undefined): boolean | null {
+  if (key == null) {
+    return null;
+  }
+  if (isSecurityRetryInvitingCopyKey(key)) {
+    return true;
+  }
+  if (isSecurityTrialRefusalCopyKey(key) || SECURITY_DISMISS_TERMINAL_COPY_KEYS.has(key)) {
+    return false;
+  }
+  return true;
 }
 
 /** Maps a sync failure onto retryable or terminal security copy. */

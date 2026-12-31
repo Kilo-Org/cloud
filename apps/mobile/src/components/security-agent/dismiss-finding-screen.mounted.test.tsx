@@ -21,7 +21,13 @@ import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { resetLeaveSettle } from '@/lib/navigation/leave-settle';
 import { type SecurityFinding } from '@/lib/security-agent';
-import { mapSecurityDismissOperationError } from '@/lib/security-agent-ledger';
+import {
+  mapSecurityDismissOperationError,
+  SECURITY_LEDGER_PERSISTENCE_FAILED_COPY_KEY,
+  SECURITY_LEDGER_PERSISTENCE_FAILED_MESSAGE,
+  SECURITY_OPERATION_REPLAY_FAILED_COPY_KEY,
+  SECURITY_OPERATION_REPLAY_FAILED_MESSAGE,
+} from '@/lib/security-agent-ledger';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
 import { TRIAL_ENDED_BILLING_COPY_KEY, TRIAL_ENDED_COPY_KEY } from '@/lib/trial-refusal-copy';
 import { SettingsRecoveryStatus } from './settings-recovery-status';
@@ -659,6 +665,65 @@ describe('DismissFindingScreen dismissal CTA states', () => {
 
     expect(doneDisabled()).toBe(false);
     expect(renderedTexts(root.root)).toContain(PERSISTENCE_FAILED_MESSAGE);
+  });
+
+  it.each([
+    [
+      'persistence failed',
+      SECURITY_LEDGER_PERSISTENCE_FAILED_MESSAGE,
+      SECURITY_LEDGER_PERSISTENCE_FAILED_COPY_KEY,
+    ],
+    [
+      'operation replay failed',
+      SECURITY_OPERATION_REPLAY_FAILED_MESSAGE,
+      SECURITY_OPERATION_REPLAY_FAILED_COPY_KEY,
+    ],
+  ] as const)(
+    'keeps the dismissal CTA live after a mapped %s marker in another language',
+    async (_label, marker, copyKey) => {
+      await i18n.changeLanguage('de');
+      try {
+        dismiss.isError = true;
+        dismiss.error = mapSecurityDismissOperationError(new Error(marker));
+        const root = renderScreen();
+        selectReason();
+
+        expect(doneDisabled()).toBe(false);
+        expect(renderedTexts(root.root)).toContain(i18n.t(copyKey));
+      } finally {
+        await i18n.changeLanguage('en');
+      }
+    }
+  );
+
+  it('derives retryability from a stored retry-inviting key over a stale retryable flag', () => {
+    dismissDraft.draft = {
+      reason: 'not_used',
+      comment: '',
+      lastError: i18n.t(SECURITY_LEDGER_PERSISTENCE_FAILED_COPY_KEY),
+      lastErrorKey: SECURITY_LEDGER_PERSISTENCE_FAILED_COPY_KEY,
+      retryable: false,
+    };
+
+    renderScreen();
+    selectReason();
+
+    expect(doneDisabled()).toBe(false);
+  });
+
+  it('derives terminal retryability from a stored terminal key over a stale retryable flag', () => {
+    dismissDraft.draft = {
+      reason: 'not_used',
+      comment: '',
+      lastError: CONFIGURATION_COPY,
+      lastErrorKey: 'securityAgent.mutations.serviceNotConfiguredResubmit',
+      retryable: true,
+    };
+
+    renderScreen();
+    selectReason();
+
+    expect(doneDisabled()).toBe(true);
   });
 
   it('disables the dismissal CTA and shows configuration-specific copy after a missing-configuration error', () => {

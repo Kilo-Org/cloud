@@ -8,12 +8,18 @@ import { describe, expect, it } from 'vitest';
 import { i18n } from '@/i18n';
 import { SECURITY_ANALYSIS_REJECTED_MESSAGE } from '@kilocode/app-shared/security-agent';
 import {
+  isSecurityRetryInvitingCopyKey,
   isSecurityTrialRefusal,
   isSecurityTrialRefusalCopyKey,
   localizedSecurityMarkerMessage,
   mapSecurityDismissOperationError,
   mapSecuritySyncOperationError,
+  SECURITY_ACTION_BLOCKED_COPY_KEY,
+  SECURITY_LEDGER_PERSISTENCE_FAILED_COPY_KEY,
+  SECURITY_OPERATION_REPLAY_FAILED_COPY_KEY,
+  SECURITY_SERVICE_NOT_CONFIGURED_COPY_KEY,
   securityConfigMutationMessage,
+  securityDismissRetryableForCopyKey,
   securityMutationCopyKey,
 } from '@/lib/security-agent-ledger';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
@@ -170,5 +176,46 @@ describe('isSecurityTrialRefusalCopyKey', () => {
     expect(isSecurityTrialRefusalCopyKey('common.actionNotRecorded')).toBe(false);
     expect(isSecurityTrialRefusalCopyKey(null)).toBe(false);
     expect(isSecurityTrialRefusalCopyKey(undefined)).toBe(false);
+  });
+});
+
+describe('isSecurityRetryInvitingCopyKey', () => {
+  it('recognises the two ledger markers whose copy invites a retry', () => {
+    expect(isSecurityRetryInvitingCopyKey(SECURITY_LEDGER_PERSISTENCE_FAILED_COPY_KEY)).toBe(true);
+    expect(isSecurityRetryInvitingCopyKey(SECURITY_OPERATION_REPLAY_FAILED_COPY_KEY)).toBe(true);
+  });
+
+  it('is false for other keys and missing values', () => {
+    expect(isSecurityRetryInvitingCopyKey(SECURITY_ACTION_BLOCKED_COPY_KEY)).toBe(false);
+    expect(isSecurityRetryInvitingCopyKey(TRIAL_ENDED_COPY_KEY)).toBe(false);
+    expect(isSecurityRetryInvitingCopyKey(null)).toBe(false);
+    expect(isSecurityRetryInvitingCopyKey(undefined)).toBe(false);
+  });
+});
+
+describe('securityDismissRetryableForCopyKey', () => {
+  it('returns null when there is no key to classify', () => {
+    expect(securityDismissRetryableForCopyKey(null)).toBeNull();
+    expect(securityDismissRetryableForCopyKey(undefined)).toBeNull();
+  });
+
+  it.each([
+    SECURITY_LEDGER_PERSISTENCE_FAILED_COPY_KEY,
+    SECURITY_OPERATION_REPLAY_FAILED_COPY_KEY,
+    'securityAgent.mutations.actionFailed',
+    'some.unknown.key',
+  ])('returns true for retry-inviting and unclassified key %s', key => {
+    expect(securityDismissRetryableForCopyKey(key)).toBe(true);
+  });
+
+  it.each([
+    TRIAL_ENDED_COPY_KEY,
+    TRIAL_ENDED_BILLING_COPY_KEY,
+    SECURITY_SERVICE_NOT_CONFIGURED_COPY_KEY,
+    SECURITY_ACTION_BLOCKED_COPY_KEY,
+    'agentChat.newSession.checkOrganizationAccess',
+    'securityAgent.mutations.syncNoRepositories',
+  ])('returns false for terminal key %s', key => {
+    expect(securityDismissRetryableForCopyKey(key)).toBe(false);
   });
 });

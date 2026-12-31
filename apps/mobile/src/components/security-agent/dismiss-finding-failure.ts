@@ -4,10 +4,13 @@ import {
   securityDismissFailureCopy,
 } from '@/lib/hooks/use-security-dismiss-draft';
 import {
+  isSecurityRetryInvitingCopyKey,
   isSecuritySyncRetryable,
   isSecurityTrialRefusal,
   SECURITY_LEDGER_PERSISTENCE_FAILED_MESSAGE,
   SECURITY_OPERATION_REPLAY_FAILED_MESSAGE,
+  securityDismissRetryableForCopyKey,
+  securityMutationCopyKey,
 } from '@/lib/security-agent-ledger';
 import { trialRefusalCopyKey } from '@/lib/trial-refusal-copy';
 
@@ -37,18 +40,22 @@ function markerInvitesRetry(message: string): boolean {
 
 /** Retryability for the dismissal form: the sync classification, plus the retry-inviting ledger markers. */
 export function isDismissFailureRetryable(error: unknown): boolean {
-  if (error instanceof Error && markerInvitesRetry(error.message)) {
+  if (isSecuritySyncRetryable(error)) {
     return true;
   }
-  return isSecuritySyncRetryable(error);
+  return isSecurityRetryInvitingCopyKey(securityMutationCopyKey(error));
 }
 
 /** Whether a persisted dismiss draft's recorded failure can still be retried. */
 export function isDismissDraftRetryable(
-  draft: Pick<SecurityDismissDraft, 'lastError' | 'retryable'>
+  draft: Pick<SecurityDismissDraft, 'lastError' | 'lastErrorKey' | 'retryable'>
 ): boolean {
-  // A draft written before this rule can still carry `retryable: false` for a
-  // marker whose copy invites the retry; read the stored message too.
+  const keyed = securityDismissRetryableForCopyKey(draft.lastErrorKey);
+  if (keyed !== null) {
+    return keyed;
+  }
+  // Legacy drafts written before `lastErrorKey` existed rely on the stored
+  // flag, plus the marker sentence fallback for pre-rule drafts.
   if (draft.retryable === false) {
     return draft.lastError != null && markerInvitesRetry(draft.lastError);
   }

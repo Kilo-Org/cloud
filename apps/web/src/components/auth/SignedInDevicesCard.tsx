@@ -75,6 +75,7 @@ export function SignedInDevicesCard({
 }) {
   const [disconnect, setDisconnect] = useState<DisconnectState>({ status: 'idle' });
   const busy = useRef(false);
+  const openerRef = useRef<HTMLElement | null>(null);
 
   const orgNames = useMemo(
     () => new Map(organizations.map(org => [org.id, org.name])),
@@ -343,7 +344,10 @@ export function SignedInDevicesCard({
                       variant="outline"
                       disabled={blockNewDisconnect}
                       aria-label={`${isRowPending ? 'Disconnecting' : 'Disconnect'} ${clientDisplayName(device.client_id)} ${device.device_label} · ${orgLabel}`}
-                      onClick={() => setDisconnect({ status: 'confirming', device })}
+                      onClick={event => {
+                        openerRef.current = event.currentTarget;
+                        setDisconnect({ status: 'confirming', device });
+                      }}
                     >
                       <LogOut className="mr-1.5 h-3.5 w-3.5" aria-hidden />
                       {isRowPending ? 'Disconnecting…' : 'Disconnect'}
@@ -380,7 +384,14 @@ export function SignedInDevicesCard({
             }
           }}
         >
-          <AlertDialogContent>
+          <AlertDialogContent
+            onCloseAutoFocus={event => {
+              event.preventDefault();
+              const opener = openerRef.current;
+              openerRef.current = null;
+              if (opener?.isConnected) opener.focus();
+            }}
+          >
             <AlertDialogHeader>
               <AlertDialogTitle>Disconnect sign-in?</AlertDialogTitle>
               <AlertDialogDescription>

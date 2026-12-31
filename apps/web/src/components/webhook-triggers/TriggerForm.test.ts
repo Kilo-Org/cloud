@@ -12,12 +12,15 @@ import {
 import type * as EnvironmentHooks from '@/hooks/useCloudAgentEnvironments';
 import type { TriggerForm as TriggerFormComponent, TriggerFormProps } from './TriggerForm';
 
+(globalThis as typeof globalThis & { React: typeof React }).React = React;
+
 const environmentsRefetch = jest.fn();
 const mockUseCloudAgentEnvironments = jest.fn<typeof EnvironmentHooks.useCloudAgentEnvironments>();
 let capturedRepositoryProps: { onValueChange?: (value: string) => void } = {};
 let capturedModelProps: { onValueChange?: (value: string) => void } = {};
 let capturedVariantProps: { variants?: string[]; onClear?: () => void } = {};
 let capturedProfileProps: { onRepoDefaultsClick?: () => void } = {};
+let mockDialogCloseAutoFocus: ((event: { preventDefault: () => void }) => void) | undefined;
 
 jest.mock('@/hooks/useCloudAgentEnvironments', () => {
   const actual = jest.requireActual<typeof EnvironmentHooks>('@/hooks/useCloudAgentEnvironments');
@@ -149,12 +152,21 @@ jest.mock('@/components/ui/select', () => ({
     ),
 }));
 jest.mock('@/components/ui/inline-delete-confirmation', () => ({
-  InlineDeleteConfirmation: () => null,
+  InlineDeleteConfirmation: ({ buttonText = 'Delete' }: { buttonText?: string }) =>
+    createElement('button', { type: 'button' }, buttonText),
 }));
 jest.mock('@/components/ui/dialog', () => ({
   Dialog: ({ children }: { children: React.ReactNode }) => createElement('div', {}, children),
-  DialogContent: ({ children }: { children: React.ReactNode }) =>
-    createElement('div', {}, children),
+  DialogContent: ({
+    children,
+    onCloseAutoFocus,
+  }: {
+    children: React.ReactNode;
+    onCloseAutoFocus?: (event: { preventDefault: () => void }) => void;
+  }) => {
+    mockDialogCloseAutoFocus = onCloseAutoFocus;
+    return createElement('div', {}, children);
+  },
   DialogDescription: ({ children }: { children: React.ReactNode }) =>
     createElement('p', {}, children),
   DialogFooter: ({ children }: { children: React.ReactNode }) => createElement('div', {}, children),
@@ -313,6 +325,7 @@ jest.mock('./ScheduleBuilder', () => ({ ScheduleBuilder: () => null }));
 jest.mock('./TimezoneSelector', () => ({ TimezoneSelector: () => null }));
 
 beforeEach(() => {
+  mockDialogCloseAutoFocus = undefined;
   environmentsRefetch.mockReset();
   mockUseCloudAgentEnvironments.mockReset();
   mockUseCloudAgentEnvironments.mockReturnValue({
@@ -605,6 +618,24 @@ describe('TriggerForm variants', () => {
     expect(capturedVariantProps.onClear).toBe(variantOnClear);
     expect(capturedProfileProps.onRepoDefaultsClick).toBe(profileDefaultsClick);
     expect(capturedVariantProps.variants).toBe(variants);
+  });
+
+  it('restores focus to the Delete Trigger button when the delete dialog closes', () => {
+    const { container } = render({ onDelete: async () => {} });
+    const deleteButton = Array.from(container.querySelectorAll('button')).find(
+      candidate => candidate.textContent === 'Delete Trigger'
+    );
+    expect(deleteButton).toBeDefined();
+    const focusSpy = jest.spyOn(deleteButton!, 'focus');
+    const preventDefault = jest.fn();
+
+    expect(mockDialogCloseAutoFocus).toBeDefined();
+    act(() => {
+      mockDialogCloseAutoFocus?.({ preventDefault });
+    });
+
+    expect(preventDefault).toHaveBeenCalled();
+    expect(focusSpy).toHaveBeenCalled();
   });
 
   it.each(['architect', 'code', 'ask', 'debug', 'orchestrator', 'plan', 'build'])(

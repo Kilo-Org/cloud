@@ -1,7 +1,7 @@
 'use client';
 
 import { Settings } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
@@ -43,6 +43,7 @@ type SettingsModalProps = {
 export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
   const { isOpen, onClose } = props;
   const { subscription, view, actions } = useKiloPassSubscriptionInfo();
+  const openerRef = useRef<HTMLElement | null>(null);
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const { openCancelFlow, isOpeningCancelFlow } = useKiloPassChurnkeyCancelFlow({
@@ -75,6 +76,18 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
       setTargetCadence(defaultTargetCadence);
     }
   }, [isOpen, defaultTargetTier, defaultTargetCadence]);
+
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      active !== document.documentElement
+    ) {
+      openerRef.current = active;
+    }
+  }, [isOpen]);
 
   const isCancelingPendingChange =
     cancelScheduledChange.isPending || isCancelingPendingChangeUntilRefetch;
@@ -222,7 +235,15 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
         }
       }}
     >
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent
+        className="sm:max-w-lg"
+        onCloseAutoFocus={event => {
+          event.preventDefault();
+          const opener = openerRef.current;
+          openerRef.current = null;
+          if (opener?.isConnected) opener.focus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Settings className="h-5 w-5 text-blue-400" />

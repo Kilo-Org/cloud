@@ -889,9 +889,10 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
   var visitedNodes = 0;
   var truncated = false;
   var nextNode = function (walker) {
-    if (visitedNodes >= MAX_VISITED_NODES) { truncated = true; return null; }
     var next = walker.nextNode();
-    if (next !== null) { visitedNodes += 1; }
+    if (next === null) { return null; }
+    if (visitedNodes >= MAX_VISITED_NODES) { truncated = true; return null; }
+    visitedNodes += 1;
     return next;
   };
   visitElement(root);

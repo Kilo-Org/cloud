@@ -630,12 +630,21 @@ describe('candidate-scoped hidden text probe', () => {
     );
     const result = page.run(hiddenTextProbeExpression(['Late hidden', 'Absent name']));
 
-    expect(result.treeWalkerNodesVisited).toBeLessThanOrEqual(MAX_HIDDEN_TEXT_VISITED_NODES);
+    // One lookahead node detects more nodes past the budget without processing it.
+    expect(result.treeWalkerNodesVisited).toBeLessThanOrEqual(MAX_HIDDEN_TEXT_VISITED_NODES + 1);
     // Four label attributes per visited element plus the ancestor aria-hidden
     // Lookups that resolve the hidden candidate's parent.
     expect(result.attributeReads).toBeLessThanOrEqual(4 * (MAX_HIDDEN_TEXT_VISITED_NODES + 1) + 3);
     expect([...result.hidden].toSorted()).toStrictEqual(['Absent name', 'Late hidden']);
     expect(JSON.parse(result.answer)).toMatchObject({ truncated: true });
+  });
+
+  it('does not report truncation when a frame has exactly the visited-node budget', () => {
+    const page = probePage('<i class="empty"></i>'.repeat(MAX_HIDDEN_TEXT_VISITED_NODES));
+    const result = page.run(hiddenTextProbeExpression(['Absent name']));
+
+    expect([...result.hidden]).toStrictEqual([]);
+    expect(JSON.parse(result.answer)).toMatchObject({ truncated: false });
   });
 
   it('does not report a visibility-visible descendant of a hidden body as hidden', () => {

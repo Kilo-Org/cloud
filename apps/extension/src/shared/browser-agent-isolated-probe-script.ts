@@ -582,6 +582,8 @@ export const runIsolatedAgentProbe = (
 
     const candidateSet = new Set(candidates);
     const MAX_TEXT_NODES = 5000;
+    // Mirrors `MAX_HIDDEN_TEXT_VISITED_NODES` in `browser-agent-probes.ts`.
+    const MAX_VISITED_NODES = 15000;
     const HIDDEN: string[] = [];
     const seen = new Set<string>();
     const WHITESPACE = /\s/u;
@@ -905,15 +907,29 @@ export const runIsolatedAgentProbe = (
           return 2;
         }
 
-        // eslint-disable-next-line typescript/no-unsafe-type-assertion -- nodeType 1 is an Element
-        visitElement(node as Element);
-
-        return 3;
+        return 1;
       },
     };
     const NO_WHITESPACE = /\S/u;
     let scannedTextNodes = 0;
+    let visitedNodes = 0;
     let truncated = false;
+    const nextNode = (walker: TreeWalker): Node | null => {
+      const next = walker.nextNode();
+
+      if (next === null) {
+        return null;
+      }
+
+      if (visitedNodes >= MAX_VISITED_NODES) {
+        truncated = true;
+        return null;
+      }
+
+      visitedNodes += 1;
+
+      return next;
+    };
     const recordCandidate = (text: string, parent: Element | null): void => {
       if (rootHidden || (parent !== null && isHiddenElement(parent))) {
         if (!seen.has(text)) {
@@ -955,13 +971,24 @@ export const runIsolatedAgentProbe = (
     // The walk appends each shadow root it meets, so a component's content is read after the document that hosts it.
     for (const walkRoot of roots) {
       const walker = document.createTreeWalker(walkRoot, 5, filter);
-      let node: Node | null = done ? null : walker.nextNode();
+      let node: Node | null = done || truncated ? null : nextNode(walker);
 
       while (node !== null && !done) {
-        const raw: string | null = node.nodeType === 3 ? (node.textContent ?? '') : null;
+        if (node.nodeType === 1) {
+          // eslint-disable-next-line typescript/no-unsafe-type-assertion -- nodeType 1 is an Element
+          visitElement(node as Element);
+          node = nextNode(walker);
+          continue;
+        }
 
-        done = raw !== null && visitTextNode(raw, renderedParentOf(node));
-        node = done ? null : walker.nextNode();
+        const raw = node.textContent ?? '';
+
+        done = visitTextNode(raw, renderedParentOf(node));
+        node = done ? null : nextNode(walker);
+      }
+
+      if (truncated) {
+        break;
       }
     }
 

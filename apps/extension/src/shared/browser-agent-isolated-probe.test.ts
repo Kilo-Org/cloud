@@ -9,7 +9,11 @@ import {
 } from './browser-agent-isolated-probe';
 import type { IsolatedAgentProbe, IsolatedProbeResult } from './browser-agent-isolated-probe';
 import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
-import { classifyFocusedElement, classifyTargetElement } from './browser-agent-probes';
+import {
+  MAX_HIDDEN_TEXT_VISITED_NODES,
+  classifyFocusedElement,
+  classifyTargetElement,
+} from './browser-agent-probes';
 import { readAgentFrames } from './browser-agent-frames';
 import { preflightAgentCall } from './browser-agent-gate';
 import { SENSITIVE_REASON } from './browser-agent-checks';
@@ -434,6 +438,29 @@ describe('isolated agent probe in the page', () => {
         },
       })
     ).toStrictEqual({ closed: false, present: true });
+  });
+
+  it('bounds hidden-text traversal on an element-heavy frame', () => {
+    const visibleRect = (): ReturnType<Element['getClientRects']> =>
+      [{ height: 20, left: 0, top: 0, width: 100 } as DOMRect] as unknown as DOMRectList;
+    const setup = (window: JSDOM['window']): void => {
+      window.Element.prototype.getClientRects = visibleRect;
+    };
+    const empty = '<i class="empty"></i>'.repeat(MAX_HIDDEN_TEXT_VISITED_NODES + 1000);
+    const truncated = runInPage(`${empty}<p style="display: none">Late hidden</p>`, 'hidden-text', {
+      selector: JSON.stringify(['Late hidden', 'Absent name']),
+      setup,
+    });
+
+    expect(truncated).toStrictEqual({ hidden: ['Late hidden', 'Absent name'] });
+
+    const exact = '<i class="empty"></i>'.repeat(MAX_HIDDEN_TEXT_VISITED_NODES);
+    const complete = runInPage(exact, 'hidden-text', {
+      selector: JSON.stringify(['Absent name']),
+      setup,
+    });
+
+    expect(complete).toStrictEqual({ hidden: [] });
   });
 
   it('reports hidden text with the debugger probe rules', () => {

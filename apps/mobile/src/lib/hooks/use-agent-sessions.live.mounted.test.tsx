@@ -22,6 +22,12 @@ import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { useLiveAgentSessions } from '@/lib/hooks/use-agent-sessions';
 import type * as NeedsInputNotification from '@/lib/needs-input-notification';
+import {
+  clearNeedsInputPresentationState,
+  clearPostedNeedsInputNotification,
+  getPostedNeedsInputEntry,
+  readNeedsInputPresentation,
+} from '@/lib/needs-input-presentation';
 
 const state = vi.hoisted(() => ({
   auth: {
@@ -100,6 +106,7 @@ vi.mock('expo-router', () => ({
 vi.mock('expo-notifications', () => ({
   PermissionStatus: { GRANTED: 'granted' },
   getPermissionsAsync: vi.fn().mockResolvedValue({ status: 'granted' }),
+  getPresentedNotificationsAsync: vi.fn().mockResolvedValue([]),
   scheduleNotificationAsync: state.scheduleNotificationAsync,
   dismissNotificationAsync: state.dismissNotificationAsync,
 }));
@@ -177,6 +184,7 @@ beforeEach(() => {
   state.preferencesRequest.mockReset().mockResolvedValue({ agentAttention: true });
   state.scheduleNotificationAsync.mockClear();
   state.dismissNotificationAsync.mockClear();
+  clearNeedsInputPresentationState();
   planCalls.count = 0;
   state.mountSync = false;
   leases = 0;
@@ -407,6 +415,81 @@ describe('live query presentation and refresh contracts', () => {
     await waitForNotification(() => {
       expect(state.dismissNotificationAsync).toHaveBeenCalledWith('needs-input:ses_1');
     });
+  });
+
+  it('re-alerts after an external clear drops the shared posted marker', async () => {
+    state.mountSync = true;
+    client.setQueryData(QUERY_KEY, {
+      sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+    });
+    await render();
+    await waitForNotification(() => {
+      expect(getPostedNeedsInputEntry('ses_1')?.posted).toBe(true);
+    });
+
+    clearPostedNeedsInputNotification('ses_1');
+    await act(async () => {
+      client.setQueryData(QUERY_KEY, {
+        sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+      });
+      await flush();
+    });
+    await waitForNotification(() => {
+      expect(state.scheduleNotificationAsync).toHaveBeenCalledTimes(2);
+    });
+    expect(state.scheduleNotificationAsync.mock.calls[1]?.[0]).toEqual(
+      expect.objectContaining({
+        content: expect.objectContaining({ interruptionLevel: 'timeSensitive' }),
+      })
+    );
+  });
+
+  it('re-alerts after an OS swipe is detected by readNeedsInputPresentation', async () => {
+    state.mountSync = true;
+    client.setQueryData(QUERY_KEY, {
+      sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+    });
+    await render();
+    await waitForNotification(() => {
+      expect(getPostedNeedsInputEntry('ses_1')?.posted).toBe(true);
+    });
+
+    await act(async () => {
+      await expect(readNeedsInputPresentation('ses_1')).resolves.toBe('absent');
+      client.setQueryData(QUERY_KEY, {
+        sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+      });
+      await flush();
+    });
+    await waitForNotification(() => {
+      expect(state.scheduleNotificationAsync).toHaveBeenCalledTimes(2);
+    });
+    expect(state.scheduleNotificationAsync.mock.calls[1]?.[0]).toEqual(
+      expect.objectContaining({
+        content: expect.objectContaining({ interruptionLevel: 'timeSensitive' }),
+      })
+    );
+  });
+
+  it('does not double-post when the mount remounts', async () => {
+    state.mountSync = true;
+    client.setQueryData(QUERY_KEY, {
+      sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+    });
+    await render();
+    await waitForNotification(() => {
+      expect(state.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
+    });
+
+    await act(async () => {
+      unmount();
+      await flush();
+    });
+    await render();
+    await act(async () => {
+      await flush();
+    });
+    expect(state.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
   });
 
   it('withholds the app-owned raise while the agentAttention preference is off', async () => {

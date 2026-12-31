@@ -12,9 +12,15 @@ import {
   shouldPublishForSession,
 } from './needs-input-notification';
 import {
+  clearNeedsInputPresentationState,
+  clearPostedNeedsInputNotification,
+  commitNeedsInputPlan,
+  getPostedNeedsInputEntry,
+  getPostedNeedsInputRows,
   markNeedsInputReplyResult,
   notificationIdentifierForSession,
   readNeedsInputPresentation,
+  reconcileNeedsInputPlan,
 } from './needs-input-presentation';
 
 const mocks = vi.hoisted(() => ({
@@ -73,6 +79,7 @@ function flushMicrotasks(): Promise<void> {
 beforeEach(() => {
   setSignOutActive(false);
   setTelemetrySink(null);
+  clearNeedsInputPresentationState();
   mocks.scheduleNotificationAsync.mockReset().mockResolvedValue(undefined);
   mocks.dismissNotificationAsync.mockReset().mockResolvedValue(undefined);
   mocks.getPresentedNotificationsAsync.mockReset().mockResolvedValue([]);
@@ -110,6 +117,124 @@ describe('readNeedsInputPresentation', () => {
       { request: { identifier: notificationIdentifierForSession('ses_1') } },
     ]);
     await expect(readNeedsInputPresentation('ses_1')).resolves.toBe('presented');
+  });
+
+  it('does not treat an in-flight optimistic post as presented or clear it', async () => {
+    const post = deferred();
+    mocks.scheduleNotificationAsync.mockReturnValue(post.promise);
+    const row = notifiedRow({ previews: 'full' });
+    commitNeedsInputPlan({ publish: [row], dismiss: [] });
+    const pending = applyNeedsInputNotifications({ publish: [row], dismiss: [], updates: [] });
+    await flushMicrotasks();
+
+    await expect(readNeedsInputPresentation('ses_1')).resolves.toBe('absent');
+    expect(mocks.getPresentedNotificationsAsync).not.toHaveBeenCalled();
+    expect(getPostedNeedsInputRows()).toEqual([row]);
+
+    mocks.getPresentedNotificationsAsync.mockResolvedValue([
+      { request: { identifier: notificationIdentifierForSession('ses_1') } },
+    ]);
+    post.resolve();
+    await pending;
+    await expect(readNeedsInputPresentation('ses_1')).resolves.toBe('presented');
+  });
+
+  it('keeps a newer replacement when an older OS read sees it absent', async () => {
+    let resolveOsRead: (value: unknown[]) => void = () => undefined;
+    await applyNeedsInputNotifications({ publish: [notifiedRow()], dismiss: [], updates: [] });
+    mocks.getPresentedNotificationsAsync.mockReturnValue(
+      new Promise(resolve => {
+        resolveOsRead = resolve;
+      })
+    );
+    const reading = readNeedsInputPresentation('ses_1');
+    await flushMicrotasks();
+
+    clearPostedNeedsInputNotification('ses_1');
+    const replacement = notifiedRow({ title: 'Newer raise' });
+    commitNeedsInputPlan({ publish: [replacement], dismiss: [] });
+    resolveOsRead([]);
+
+    await expect(reading).resolves.toBe('absent');
+    expect(getPostedNeedsInputRows()).toEqual([replacement]);
+  });
+
+  it('removes the shared marker from every clear path', async () => {
+    await applyNeedsInputNotifications({ publish: [notifiedRow()], dismiss: [], updates: [] });
+    clearPostedNeedsInputNotification('ses_1');
+    expect(getPostedNeedsInputRows()).toEqual([]);
+    expect(await readNeedsInputPresentation('ses_1')).toBe('absent');
+
+    await applyNeedsInputNotifications({ publish: [notifiedRow()], dismiss: [], updates: [] });
+    await applyNeedsInputNotifications({
+      publish: [],
+      dismiss: ['needs-input:ses_1'],
+      updates: [],
+    });
+    expect(getPostedNeedsInputRows()).toEqual([]);
+  });
+
+  it('does not let an older publish or reconcile write across an account boundary', async () => {
+    const post = deferred();
+    mocks.scheduleNotificationAsync.mockReturnValue(post.promise);
+    const row = notifiedRow({ previews: 'full' });
+    const commit = commitNeedsInputPlan({ publish: [row], dismiss: [] });
+    const pending = applyNeedsInputNotifications({ publish: [row], dismiss: [], updates: [] });
+    await flushMicrotasks();
+    clearNeedsInputPresentationState();
+    post.resolve();
+    await pending;
+    expect(getPostedNeedsInputRows()).toEqual([]);
+    reconcileNeedsInputPlan(
+      commit,
+      { publish: [row], dismiss: [] },
+      { published: [], dismissed: [] }
+    );
+    expect(getPostedNeedsInputRows()).toEqual([]);
+  });
+
+  it('clears a deferred dismiss+repost row when the post is skipped or fails', async () => {
+    mocks.getPermissionsAsync.mockResolvedValue({ status: 'denied' });
+    const row = notifiedRow();
+    commitNeedsInputPlan({ publish: [row], dismiss: ['needs-input:ses_1'] });
+    await applyNeedsInputNotifications({
+      publish: [row],
+      dismiss: ['needs-input:ses_1'],
+      updates: [],
+    });
+    expect(getPostedNeedsInputEntry('ses_1')).toBeUndefined();
+  });
+
+  it('keeps the staged row on a successful dismiss+repost', async () => {
+    const row = notifiedRow({ kind: 'permission' });
+    commitNeedsInputPlan({ publish: [row], dismiss: ['needs-input:ses_1'] });
+    await applyNeedsInputNotifications({
+      publish: [row],
+      dismiss: ['needs-input:ses_1'],
+      updates: [],
+    });
+    expect(getPostedNeedsInputEntry('ses_1')).toEqual({ row, posted: true });
+  });
+
+  it('does not restore a failed re-publish cleared while apply was in flight', async () => {
+    const previous = notifiedRow({ prUrl: null });
+    await applyNeedsInputNotifications({ publish: [previous], dismiss: [], updates: [] });
+    const post = deferred();
+    mocks.scheduleNotificationAsync.mockReturnValue(post.promise);
+    const replacement = notifiedRow({
+      prUrl: 'https://github.com/org/repo/pull/7',
+      previews: 'full',
+    });
+    const plan = { publish: [replacement], dismiss: [], updates: [] };
+    const commit = commitNeedsInputPlan(plan);
+    const pending = applyNeedsInputNotifications(plan);
+    await flushMicrotasks();
+
+    clearPostedNeedsInputNotification('ses_1');
+    post.reject(new Error('permission revoked'));
+    await pending;
+    reconcileNeedsInputPlan(commit, plan, { published: [], dismissed: [] });
+    expect(getPostedNeedsInputRows()).toEqual([]);
   });
 });
 

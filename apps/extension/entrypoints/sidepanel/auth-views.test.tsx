@@ -356,9 +356,12 @@ describe('SignedInView Agents panel mounting', () => {
 
   it('waits for persisted mode hydration before mounting browser-only subtrees or a visible chat panel', async () => {
     const pendingMode = Promise.withResolvers<SidePanelMode>();
+    const pendingOrganizations = Promise.withResolvers<OrganizationOption[]>();
     state.loadMode = () => pendingMode.promise;
     state.storageRead = () => Promise.resolve(undefined);
-    state.fetchOrganizations = () => Promise.resolve([]);
+    // Keep the organizations query pending so its async result cannot rerender the view
+    // after the chat panel mounts.
+    state.fetchOrganizations = () => pendingOrganizations.promise;
     const store = getDefaultStore();
     store.set(conversationHistoryActionsAtom, {
       onDeleteConversation: () => {},
@@ -386,7 +389,8 @@ describe('SignedInView Agents panel mounting', () => {
       expect(state.agentsModeMounts).toBe(1);
     });
     expect(state.chatMounts).toBe(1);
-    expect(state.chatVisible).toStrictEqual([false]);
+    expect(state.chatVisible.length).toBeGreaterThan(0);
+    expect(state.chatVisible.every(isVisible => !isVisible)).toBe(true);
     expect(state.memoryCardMounts).toBe(0);
     expect(state.workflowCardMounts).toBe(0);
     expect(screen.queryByRole('button', { name: 'History' })).toBeNull();

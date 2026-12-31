@@ -4,7 +4,7 @@ import { act } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type RepoBindingLike } from '@/components/profiles/repo-bindings-model';
-import { useRepoBindings } from '@/lib/hooks/use-repo-bindings';
+import { useRepoBindings, useRepoOptions } from '@/lib/hooks/use-repo-bindings';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 // ── Hoisted mocks ──────────────────────────────────────────────────────────
@@ -12,9 +12,47 @@ import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 const mocks = vi.hoisted(() => ({
   listRepoBindings: vi.fn(),
   inputs: undefined as unknown,
+  listGitHubRepositories: vi.fn(),
+  listGitLabRepositories: vi.fn(),
+  repoCalls: [] as {
+    scope: 'personal' | 'organization';
+    provider: 'github' | 'gitlab';
+    input: unknown;
+  }[],
 }));
 
 vi.mock('@/lib/trpc', () => {
+  const record =
+    (
+      scope: 'personal' | 'organization',
+      provider: 'github' | 'gitlab',
+      impl: (input: unknown) => unknown
+    ) =>
+    (input: unknown) => {
+      mocks.repoCalls.push({ scope, provider, input });
+      return impl(input);
+    };
+  const trpcClient = {
+    cloudAgentNext: {
+      listGitHubRepositories: {
+        query: record('personal', 'github', input => mocks.listGitHubRepositories(input)),
+      },
+      listGitLabRepositories: {
+        query: record('personal', 'gitlab', input => mocks.listGitLabRepositories(input)),
+      },
+    },
+    organizations: {
+      cloudAgentNext: {
+        listGitHubRepositories: {
+          query: record('organization', 'github', input => mocks.listGitHubRepositories(input)),
+        },
+        listGitLabRepositories: {
+          query: record('organization', 'gitlab', input => mocks.listGitLabRepositories(input)),
+        },
+      },
+    },
+  };
+  const queryKey = (name: string) => (input: unknown) => [name, input];
   const trpc = {
     agentProfiles: {
       pathFilter: () => ({ queryKey: ['agentProfiles'] }),
@@ -44,8 +82,26 @@ vi.mock('@/lib/trpc', () => {
         }),
       },
     },
+    cloudAgentNext: {
+      listGitHubRepositories: {
+        queryKey: queryKey('cloudAgentNext.listGitHubRepositories'),
+      },
+      listGitLabRepositories: {
+        queryKey: queryKey('cloudAgentNext.listGitLabRepositories'),
+      },
+    },
+    organizations: {
+      cloudAgentNext: {
+        listGitHubRepositories: {
+          queryKey: queryKey('organizations.cloudAgentNext.listGitHubRepositories'),
+        },
+        listGitLabRepositories: {
+          queryKey: queryKey('organizations.cloudAgentNext.listGitLabRepositories'),
+        },
+      },
+    },
   };
-  return { useTRPC: () => trpc };
+  return { useTRPC: () => trpc, trpcClient };
 });
 
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
@@ -53,6 +109,30 @@ vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
 // ── Helpers ────────────────────────────────────────────────────────────────
 
 type BindingsResult = ReturnType<typeof useRepoBindings>;
+type RepoOptionsResult = ReturnType<typeof useRepoOptions>;
+
+type RepoPage = {
+  repositories: { id: number; name: string; fullName: string; private: boolean }[];
+  integrationInstalled: boolean;
+  syncedAt: null;
+  total: number;
+  hasMore: boolean;
+};
+
+function repoPage(fullNames: string[], hasMore = false): RepoPage {
+  return {
+    repositories: fullNames.map((fullName, index) => ({
+      id: index + 1,
+      name: fullName,
+      fullName,
+      private: false,
+    })),
+    integrationInstalled: true,
+    syncedAt: null,
+    total: fullNames.length,
+    hasMore,
+  };
+}
 
 function binding(repoFullName: string): RepoBindingLike {
   return { repoFullName, platform: 'github', profileId: 'profile-1', profileName: 'Backend' };
@@ -77,6 +157,29 @@ function current(holder: { current: BindingsResult | null }): BindingsResult {
     throw new Error('probe did not render');
   }
   return result;
+}
+
+function currentRepoOptions(holder: { current: RepoOptionsResult | null }): RepoOptionsResult {
+  const result = holder.current;
+  if (!result) {
+    throw new Error('probe did not render');
+  }
+  return result;
+}
+
+function RepoOptionsProbe({
+  holder,
+  organizationId,
+  enabled = true,
+  params,
+}: {
+  holder: { current: RepoOptionsResult | null };
+  organizationId?: string;
+  enabled?: boolean;
+  params?: { search?: string; limit?: number; offset?: number };
+}) {
+  holder.current = useRepoOptions(organizationId, enabled, params);
+  return null;
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────
@@ -153,6 +256,93 @@ describe('useRepoBindings', () => {
 
     await waitFor(() => mocks.listRepoBindings.mock.calls.length > 0);
     expect(mocks.inputs).toEqual({ profileId: 'profile-1' });
+    unmount();
+  });
+});
+
+describe('useRepoOptions', () => {
+  beforeEach(() => {
+    mocks.repoCalls.length = 0;
+    mocks.listGitHubRepositories.mockReset();
+    mocks.listGitLabRepositories.mockReset();
+  });
+
+  it('fetches filtered pages for both providers and appends the next page', async () => {
+    const githubFirstPage = Array.from({ length: 50 }, (_, index) => `acme/gh-${index}`);
+    const gitlabFirstPage = Array.from({ length: 50 }, (_, index) => `acme/gl-${index}`);
+    mocks.listGitHubRepositories
+      .mockResolvedValueOnce(repoPage(githubFirstPage, true))
+      .mockResolvedValueOnce(repoPage(['acme/gh-next'], false));
+    mocks.listGitLabRepositories
+      .mockResolvedValueOnce(repoPage(gitlabFirstPage, true))
+      .mockResolvedValueOnce(repoPage(['acme/gl-next'], false));
+
+    const holder: { current: RepoOptionsResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(RepoOptionsProbe, {
+        holder,
+        params: { search: 'acme', limit: 50, offset: 0 },
+      })
+    );
+
+    await waitFor(() => currentRepoOptions(holder).repositories.length === 100);
+    const firstPage = currentRepoOptions(holder).repositories;
+    expect(firstPage[0]?.fullName).toBe('acme/gh-0');
+    expect(firstPage[49]?.fullName).toBe('acme/gh-49');
+    expect(firstPage[50]?.fullName).toBe('acme/gl-0');
+    expect(firstPage[99]?.fullName).toBe('acme/gl-49');
+    expect(currentRepoOptions(holder).hasMore).toBe(true);
+    expect(mocks.repoCalls).toEqual(
+      expect.arrayContaining([
+        {
+          scope: 'personal',
+          provider: 'github',
+          input: { forceRefresh: false, search: 'acme', limit: 50, offset: 0 },
+        },
+        {
+          scope: 'personal',
+          provider: 'gitlab',
+          input: { forceRefresh: false, search: 'acme', limit: 50, offset: 0 },
+        },
+      ])
+    );
+
+    await act(() => {
+      currentRepoOptions(holder).handleLoadMore();
+    });
+    await waitFor(() => currentRepoOptions(holder).repositories.length === 102);
+    const loaded = currentRepoOptions(holder).repositories;
+    expect(loaded[50]?.fullName).toBe('acme/gh-next');
+    expect(loaded[51]?.fullName).toBe('acme/gl-0');
+    expect(loaded[101]?.fullName).toBe('acme/gl-next');
+    expect(currentRepoOptions(holder).hasMore).toBe(false);
+    const nextPageCalls = mocks.repoCalls.filter(
+      call => (call.input as { offset?: number }).offset === 50
+    );
+    expect(nextPageCalls).toHaveLength(2);
+    unmount();
+  });
+
+  it('scopes organization provider pages to the organization with default page size and offset', async () => {
+    mocks.listGitHubRepositories.mockResolvedValue(repoPage(['acme/api']));
+    mocks.listGitLabRepositories.mockResolvedValue(repoPage([]));
+
+    const holder: { current: RepoOptionsResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(RepoOptionsProbe, { holder, organizationId: 'org-1' })
+    );
+
+    await waitFor(() => currentRepoOptions(holder).repositories.length === 1);
+    expect(mocks.repoCalls).toHaveLength(2);
+    for (const call of mocks.repoCalls) {
+      expect(call.scope).toBe('organization');
+      expect(call.input).toEqual({
+        organizationId: 'org-1',
+        forceRefresh: false,
+        limit: 50,
+        offset: 0,
+      });
+    }
     unmount();
   });
 });

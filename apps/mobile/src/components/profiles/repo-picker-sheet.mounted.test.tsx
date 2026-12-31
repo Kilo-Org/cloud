@@ -41,6 +41,9 @@ const flashListMock = vi.hoisted(
         item: { fullName?: string; platform?: string } | undefined,
         index: number
       ) => string;
+      onEndReached?: () => void;
+      onEndReachedThreshold?: number;
+      ListFooterComponent?: ReactNode;
       ref?: { current: unknown } | ((ref: unknown) => void);
     }) => {
       const handle = { scrollToOffset: flashListHandle.scrollToOffset };
@@ -174,6 +177,10 @@ function mountSheet(
     repositories?: readonly RepoOption[];
     selectedKey?: string | null;
     onSelect?: (repo: RepoOption) => void;
+    onSearchChange?: (search: string) => void;
+    hasMore?: boolean;
+    onLoadMore?: () => void;
+    isLoadingMore?: boolean;
   } = {}
 ) {
   const onClose = vi.fn<() => void>();
@@ -190,6 +197,10 @@ function mountSheet(
         onSelect: options.onSelect ?? vi.fn<(repo: RepoOption) => void>(),
         onClose,
         connectedServicesHref: href,
+        ...(options.onSearchChange === undefined ? {} : { onSearchChange: options.onSearchChange }),
+        ...(options.hasMore === undefined ? {} : { hasMore: options.hasMore }),
+        ...(options.onLoadMore === undefined ? {} : { onLoadMore: options.onLoadMore }),
+        ...(options.isLoadingMore === undefined ? {} : { isLoadingMore: options.isLoadingMore }),
       })
     );
   });
@@ -542,6 +553,69 @@ describe('RepoPickerSheet repository list', () => {
 
     expect(queryErrorProps().variant).toBe('server');
     expect(nodesOfType('FlashList')).toHaveLength(0);
+  });
+
+  it('forwards the deferred search to the caller and renders the server slice without filtering', async () => {
+    const onSearchChange = vi.fn<(search: string) => void>();
+    mountSheet(connectedServicesHref(), { repositories, onSearchChange });
+
+    expect(onSearchChange).toHaveBeenLastCalledWith('');
+
+    const [field] = nodesOfType('SearchField');
+    if (!field) {
+      throw new Error('the search field did not render');
+    }
+    await act(() => {
+      (field.props as SearchFieldProps).onChangeText?.('nothing-matches-locally');
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(onSearchChange).toHaveBeenLastCalledWith('nothing-matches-locally');
+    // The server decides matches: rows returned for the query render even when
+    // the local query text matches none of their names.
+    expect(nodesOfType('ChoiceRow')).toHaveLength(2);
+    expect(nodesOfType('EmptyState')).toHaveLength(0);
+  });
+
+  it('requests the next server page near the end only when more rows remain', () => {
+    const onLoadMore = vi.fn<() => void>();
+    mountSheet(connectedServicesHref(), { repositories, hasMore: true, onLoadMore });
+
+    const [list] = nodesOfType('FlashList');
+    const onEndReached = list?.props.onEndReached as (() => void) | undefined;
+    expect(onEndReached).toBeTypeOf('function');
+    act(() => {
+      onEndReached?.();
+    });
+
+    expect(onLoadMore).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not request another page while one is loading or none remains', () => {
+    const onLoadMore = vi.fn<() => void>();
+    mountSheet(connectedServicesHref(), {
+      repositories,
+      hasMore: true,
+      isLoadingMore: true,
+      onLoadMore,
+    });
+
+    const [list] = nodesOfType('FlashList');
+    const onEndReached = list?.props.onEndReached as (() => void) | undefined;
+    act(() => {
+      onEndReached?.();
+    });
+    expect(onLoadMore).not.toHaveBeenCalled();
+  });
+
+  it('omits the page-end callback when no more rows remain', () => {
+    const onLoadMore = vi.fn<() => void>();
+    mountSheet(connectedServicesHref(), { repositories, hasMore: false, onLoadMore });
+
+    const [list] = nodesOfType('FlashList');
+    expect(list?.props.onEndReached).toBeUndefined();
   });
 
   it('scrolls back to the top and keeps row props stable when the search changes', async () => {

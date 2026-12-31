@@ -12,6 +12,61 @@ type RepositoryPlatform = 'github' | 'gitlab' | 'bitbucket';
 
 type RepositoryWithFullName = { fullName: string };
 
+/** The largest page a repository list request may ask for. */
+export const REPOSITORY_LIST_MAX_LIMIT = 200;
+
+export type RepositoryPage<T> = {
+  repositories: T[];
+  total: number;
+  hasMore: boolean;
+};
+
+function foldRepositoryFullName(value: string): string {
+  return value
+    .normalize('NFKD')
+    .replaceAll(/\p{Diacritic}/gu, '')
+    .toLowerCase();
+}
+
+/**
+ * Filter and slice a provider repository snapshot for the picker. The query
+ * folds names the same way mobile search does (NFKD, diacritic strip,
+ * lowercase), `total` counts every match before slicing, and `hasMore` says
+ * whether rows remain past the returned slice. The input snapshot is never
+ * mutated or copied unless a matching slice is returned.
+ */
+export function filterAndPaginateRepositories<T extends RepositoryWithFullName>(params: {
+  repositories: readonly T[];
+  search?: string;
+  limit?: number;
+  offset?: number;
+}): RepositoryPage<T> {
+  const { repositories, search, limit, offset } = params;
+  const rawSearch = search?.trim() ?? '';
+  const foldedSearch = rawSearch === '' ? '' : foldRepositoryFullName(search ?? '').trim();
+  const matched =
+    foldedSearch === ''
+      ? repositories
+      : repositories.filter(repo => foldRepositoryFullName(repo.fullName).includes(foldedSearch));
+  const total = matched.length;
+  const start = Math.max(0, Math.trunc(offset ?? 0));
+  const requestedLimit =
+    limit === undefined
+      ? Math.max(0, total - start)
+      : Math.min(REPOSITORY_LIST_MAX_LIMIT, Math.max(1, Math.trunc(limit)));
+  const repositoriesPage = (
+    start === 0 && requestedLimit >= total
+      ? // Returning the already-matched array avoids a copy for an unfiltered full list.
+        matched
+      : matched.slice(start, start + requestedLimit)
+  ) as T[];
+  return {
+    repositories: repositoriesPage,
+    total,
+    hasMore: start + repositoriesPage.length < total,
+  };
+}
+
 type UsageRecord = {
   count: number;
   latestUsedAt: string;

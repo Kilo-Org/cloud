@@ -1,6 +1,6 @@
 import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import { type Href, useRouter } from 'expo-router';
-import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ScrollView, View, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -15,17 +15,14 @@ import {
   repositoryOptionKey,
   selectRepoPickerView,
 } from '@/components/profiles/repo-bindings-model';
+import { RepoOptionRow } from '@/components/profiles/repo-option-row';
 import { QueryError } from '@/components/query-error';
 import { SheetHeader } from '@/components/sheet-header';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
-import { ChoiceRow } from '@/components/ui/choice-row';
-import { Eyebrow } from '@/components/ui/eyebrow';
-import { GitBranch, Lock, Plug, RotateCcw, SearchX, Unlock } from '@/components/ui/icons';
+import { GitBranch, Plug, RotateCcw, SearchX } from '@/components/ui/icons';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { SearchField } from '@/components/ui/search-field';
-import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
-import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { CONTROL_TO_STATE_GAP_CLASS } from '@/lib/layout';
 import { dismissSearchPickerKeyboard, SEARCHABLE_PICKER_LIST_PROPS } from '@/lib/picker-list';
@@ -60,6 +57,19 @@ type RepoPickerSheetProps = Readonly<{
    * pick is not left with an empty list and no way forward.
    */
   connectedServicesHref: Href;
+  /**
+   * When supplied, the caller filters and pages on the server: the sheet
+   * forwards the deferred query here and renders `repositories` as the returned
+   * slice without client-side filtering. Without it the sheet keeps filtering
+   * the full in-memory list for callers that already hold one.
+   */
+  onSearchChange?: (search: string) => void;
+  /** Whether another server page is available for the current query. */
+  hasMore?: boolean;
+  /** Load the next server page when the list nears its end. */
+  onLoadMore?: () => void;
+  /** Whether the next server page is currently in flight. */
+  isLoadingMore?: boolean;
 }>;
 
 /** Content-shaped rows in the same slot and height as a loaded repo row. */
@@ -72,51 +82,6 @@ function RepoPickerSkeleton() {
     </View>
   );
 }
-
-/**
- * One repo option: a private/public lock, the full name, the provider badge and
- * a check on the selected row. The accessible name is the full name — plus the
- * localized privacy qualifier for a private row, because the lock is decorative
- * and a screen reader would otherwise read both kinds of row the same way.
- */
-const RepoOptionRow = memo(function RepoOptionRow({
-  repo,
-  isSelected,
-  onSelect,
-}: Readonly<{ repo: RepoOption; isSelected: boolean; onSelect: (repo: RepoOption) => void }>) {
-  const { t } = useTranslation();
-  const colors = useThemeColors();
-  const select = useCallback(() => {
-    onSelect(repo);
-  }, [onSelect, repo]);
-  return (
-    <ChoiceRow
-      accessibleName={
-        repo.private ? t('common.privateRepositoryA11y', { name: repo.fullName }) : repo.fullName
-      }
-      selected={isSelected}
-      onPress={select}
-    >
-      <View className="min-w-0 flex-1 flex-row items-center gap-2">
-        <View
-          className="shrink-0"
-          accessibilityElementsHidden
-          importantForAccessibility="no-hide-descendants"
-        >
-          {repo.private ? (
-            <Lock size={14} color={colors.mutedForeground} />
-          ) : (
-            <Unlock size={14} color={colors.mutedForeground} />
-          )}
-        </View>
-        <Text variant="mono" className="min-w-0 flex-1 text-xs" numberOfLines={1}>
-          {repo.fullName}
-        </Text>
-        <Eyebrow>{repo.platform === 'gitlab' ? 'GL' : 'GH'}</Eyebrow>
-      </View>
-    </ChoiceRow>
-  );
-});
 
 /**
  * The repo picker sheet: a search field over the merged GitHub + GitLab options
@@ -141,6 +106,10 @@ export function RepoPickerSheet({
   onSelect,
   onClose,
   connectedServicesHref,
+  onSearchChange,
+  hasMore,
+  onLoadMore,
+  isLoadingMore,
 }: Readonly<RepoPickerSheetProps>) {
   const { t } = useTranslation();
   const router = useRouter();
@@ -148,9 +117,10 @@ export function RepoPickerSheet({
   const connectivity = useCommittedConnectivityStatus();
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
+  const serverSideSearch = onSearchChange !== undefined;
   const visibleRepos = useMemo(
-    () => filterRepositoryOptions(repositories, deferredSearch),
-    [repositories, deferredSearch]
+    () => (serverSideSearch ? repositories : filterRepositoryOptions(repositories, deferredSearch)),
+    [serverSideSearch, repositories, deferredSearch]
   );
   const providerView = providers === undefined ? null : selectRepoPickerView(providers);
   // A succeeded provider with no matching rows must not show the empty state
@@ -238,6 +208,18 @@ export function RepoPickerSheet({
   useEffect(() => {
     listRef.current?.scrollToOffset({ offset: 0, animated: false });
   }, [deferredSearch]);
+
+  // Server-side callers own the query and receive the settled search value, so
+  // a typing burst does not fire one request per keystroke.
+  useEffect(() => {
+    onSearchChange?.(deferredSearch);
+  }, [deferredSearch, onSearchChange]);
+
+  const handleLoadMore = useCallback(() => {
+    if (hasMore === true && isLoadingMore !== true) {
+      onLoadMore?.();
+    }
+  }, [hasMore, isLoadingMore, onLoadMore]);
 
   let body = null;
   if (showLoading) {
@@ -346,6 +328,9 @@ export function RepoPickerSheet({
           maintainVisibleContentPosition={{ disabled: true }}
           keyExtractor={keyExtractor}
           renderItem={renderItem}
+          onEndReached={hasMore === true && onLoadMore !== undefined ? handleLoadMore : undefined}
+          onEndReachedThreshold={0.5}
+          ListFooterComponent={isLoadingMore === true ? <RowSkeleton /> : null}
         />
       ) : (
         <ScrollView

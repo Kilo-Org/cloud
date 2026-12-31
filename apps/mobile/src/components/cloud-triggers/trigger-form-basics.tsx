@@ -8,9 +8,11 @@
  */
 
 import { TRIGGER_ID_MAX_LENGTH } from '@kilocode/app-shared/utils';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
+import { REPO_PICKER_PAGE_SIZE } from '@/components/profiles/repo-bindings-model';
 import { RepoPickerSheet } from '@/components/profiles/repo-picker-sheet';
 import { FieldSelect } from '@/components/ui/field-select';
 import { FormField } from '@/components/ui/form-field';
@@ -55,7 +57,17 @@ export function TriggerFormBasics({
   onRepositoryPickerOpenChange,
 }: TriggerFormBasicsProps) {
   const { t } = useTranslation();
-  const repositories = useTriggerRepositories(organizationId, repositoryPickerOpen);
+  const [repoSearch, setRepoSearch] = useState('');
+  const repositories = useTriggerRepositories(organizationId, repositoryPickerOpen, {
+    search: repoSearch,
+    limit: REPO_PICKER_PAGE_SIZE,
+    offset: 0,
+  });
+  useEffect(() => {
+    if (!repositoryPickerOpen) {
+      setRepoSearch('');
+    }
+  }, [repositoryPickerOpen]);
   const isScheduled = draft.activation === 'scheduled';
   const { markTouched, shownProblem } = useTouchedProblems(problems);
   const repositoryError = triggerProblemText(shownProblem('repository'));
@@ -188,6 +200,10 @@ export function TriggerFormBasics({
           onRetry={() => {
             repositories.refetch();
           }}
+          onSearchChange={setRepoSearch}
+          hasMore={repositories.hasMore}
+          onLoadMore={repositories.handleLoadMore}
+          isLoadingMore={repositories.isLoadingMore}
           selectedKey={draft.repository.length === 0 ? null : `github:${draft.repository}`}
           onSelect={repository => {
             onRepositoryPickerOpenChange(false);

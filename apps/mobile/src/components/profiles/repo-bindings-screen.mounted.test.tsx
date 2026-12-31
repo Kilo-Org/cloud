@@ -95,7 +95,14 @@ vi.mock('@shopify/flash-list', () => ({
 vi.mock('@/lib/hooks/use-repo-bindings', () => ({
   useRepoBindings: () => h.bindingsQuery,
   useRepoBindingMutations: () => h.mutations,
-  useRepoOptions: () => h.repoOptions,
+  useRepoOptions: (_organizationId?: string, _enabled?: boolean, params?: { search?: string }) => {
+    const search = params?.search?.trim().toLowerCase() ?? '';
+    const repositories =
+      search === ''
+        ? h.repoOptions.repositories
+        : h.repoOptions.repositories.filter(repo => repo.fullName.toLowerCase().includes(search));
+    return { ...h.repoOptions, repositories };
+  },
 }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn<(href: string) => void>() }) }));
 vi.mock('@/lib/hooks/use-can-manage-profiles', () => ({

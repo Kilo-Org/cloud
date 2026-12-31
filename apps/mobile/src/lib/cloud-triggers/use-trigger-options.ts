@@ -9,29 +9,70 @@
  * repository never lists every environment of the account.
  */
 
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
-import { mergeRepositoryOptions, type RepoOption } from '@/components/profiles/repo-bindings-model';
+import {
+  mergeRepositoryOptions,
+  REPO_PICKER_PAGE_SIZE,
+  type RepoOption,
+} from '@/components/profiles/repo-bindings-model';
 import { type EnvironmentSummaryRow } from '@/lib/cloud-environments/environment-selection';
-import { useTRPC } from '@/lib/trpc';
+import { trpcClient, useTRPC } from '@/lib/trpc';
 
 import { type TriggerCapabilities } from './trigger-sandbox';
 
-/** The GitHub repositories a trigger can run in, in the picker's option shape. */
-export function useTriggerRepositories(organizationId: string | undefined, enabled: boolean) {
+export type TriggerRepositoriesQueryParams = Readonly<{
+  search?: string;
+  limit?: number;
+  offset?: number;
+}>;
+
+/**
+ * The GitHub repositories a trigger can run in, in the picker's option shape.
+ * Filtering and paging happen on the server; the merged list contains the
+ * loaded pages.
+ */
+export function useTriggerRepositories(
+  organizationId: string | undefined,
+  enabled: boolean,
+  params: TriggerRepositoriesQueryParams = {}
+) {
   const trpc = useTRPC();
-  const query = useQuery({
-    ...(organizationId === undefined
-      ? trpc.cloudAgentNext.listGitHubRepositories.queryOptions({ forceRefresh: false })
-      : trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions({
-          organizationId,
-          forceRefresh: false,
-        })),
+  const search = params.search;
+  const limit = params.limit ?? REPO_PICKER_PAGE_SIZE;
+  const offset = params.offset ?? 0;
+  const windowInput = {
+    forceRefresh: false,
+    ...(search === undefined ? {} : { search }),
+    limit,
+    offset,
+  };
+  const query = useInfiniteQuery({
+    queryKey:
+      organizationId === undefined
+        ? trpc.cloudAgentNext.listGitHubRepositories.queryKey(windowInput)
+        : trpc.organizations.cloudAgentNext.listGitHubRepositories.queryKey({
+            organizationId,
+            ...windowInput,
+          }),
+    queryFn: ({ pageParam, signal }: { pageParam: number; signal: AbortSignal }) =>
+      organizationId === undefined
+        ? trpcClient.cloudAgentNext.listGitHubRepositories.query(
+            { ...windowInput, offset: pageParam },
+            { signal }
+          )
+        : trpcClient.organizations.cloudAgentNext.listGitHubRepositories.query(
+            { organizationId, ...windowInput, offset: pageParam },
+            { signal }
+          ),
+    initialPageParam: offset,
+    getNextPageParam: (lastPage, _pages, lastPageParam) =>
+      lastPage.hasMore === true ? lastPageParam + lastPage.repositories.length : undefined,
     enabled,
   });
   const repositories = useMemo<RepoOption[]>(
-    () => mergeRepositoryOptions(query.data?.repositories ?? [], []),
+    () => mergeRepositoryOptions(query.data?.pages.flatMap(page => page.repositories) ?? [], []),
     [query.data]
   );
   return {
@@ -45,6 +86,13 @@ export function useTriggerRepositories(organizationId: string | undefined, enabl
     // denial is not a server fault) instead of reporting every failure the same
     // way.
     error: query.error,
+    hasMore: query.hasNextPage,
+    isLoadingMore: query.isFetchingNextPage,
+    handleLoadMore: () => {
+      if (query.hasNextPage && !query.isFetchingNextPage) {
+        void query.fetchNextPage();
+      }
+    },
     refetch: () => {
       void query.refetch();
     },

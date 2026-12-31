@@ -1,17 +1,18 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { toast } from 'sonner-native';
 
 import { pickReadError } from '@/components/profiles/profile-read-error-view';
 import {
   mergeRepositoryOptions,
+  REPO_PICKER_PAGE_SIZE,
   type RepoOption,
   type RepoPickerProviders,
 } from '@/components/profiles/repo-bindings-model';
 import { withOrganization } from '@/lib/hooks/agent-profile-mutation-helpers';
 import { type AgentRepoBinding } from '@/lib/hooks/agent-profile-types';
 import { keepPreviousDataForQueryKey } from '@/lib/hooks/use-agent-profiles';
-import { useTRPC } from '@/lib/trpc';
+import { trpcClient, useTRPC } from '@/lib/trpc';
 
 /** Stable empty fallbacks so an unsettled result is not a new array each render. */
 const NO_BINDINGS: AgentRepoBinding[] = [];
@@ -92,42 +93,96 @@ export function useRepoBindingMutations(organizationId?: string) {
   return { bind, unbind };
 }
 
+export type RepoOptionsQueryParams = Readonly<{
+  search?: string;
+  limit?: number;
+  offset?: number;
+}>;
+
 /**
  * The merged GitHub + GitLab repository options the Add form's repo picker
  * shows. The queries run only while `enabled` (the picker is open), matching the
  * web dialog's lazy fetch. GitHub rows come first, then GitLab.
+ *
+ * Filtering and paging happen on the server over the cached provider snapshot:
+ * each page of `limit` rows starts at `offset` (infinite paging advances it),
+ * and the merged option list contains only the loaded pages.
  */
-export function useRepoOptions(organizationId: string | undefined, enabled: boolean) {
+export function useRepoOptions(
+  organizationId: string | undefined,
+  enabled: boolean,
+  params: RepoOptionsQueryParams = {}
+) {
   const trpc = useTRPC();
+  const search = params.search;
+  const limit = params.limit ?? REPO_PICKER_PAGE_SIZE;
+  const offset = params.offset ?? 0;
+  const windowInput = {
+    forceRefresh: false,
+    ...(search === undefined ? {} : { search }),
+    limit,
+    offset,
+  };
 
-  const github = useQuery({
-    ...(organizationId === undefined
-      ? trpc.cloudAgentNext.listGitHubRepositories.queryOptions({ forceRefresh: false })
-      : trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions({
-          organizationId,
-          forceRefresh: false,
-        })),
+  const github = useInfiniteQuery({
+    queryKey:
+      organizationId === undefined
+        ? trpc.cloudAgentNext.listGitHubRepositories.queryKey(windowInput)
+        : trpc.organizations.cloudAgentNext.listGitHubRepositories.queryKey({
+            organizationId,
+            ...windowInput,
+          }),
+    queryFn: ({ pageParam, signal }: { pageParam: number; signal: AbortSignal }) =>
+      organizationId === undefined
+        ? trpcClient.cloudAgentNext.listGitHubRepositories.query(
+            { ...windowInput, offset: pageParam },
+            { signal }
+          )
+        : trpcClient.organizations.cloudAgentNext.listGitHubRepositories.query(
+            { organizationId, ...windowInput, offset: pageParam },
+            { signal }
+          ),
+    initialPageParam: offset,
+    getNextPageParam: (lastPage, _pages, lastPageParam) =>
+      lastPage.hasMore === true ? lastPageParam + lastPage.repositories.length : undefined,
     enabled,
   });
-  const gitlab = useQuery({
-    ...(organizationId === undefined
-      ? trpc.cloudAgentNext.listGitLabRepositories.queryOptions({ forceRefresh: false })
-      : trpc.organizations.cloudAgentNext.listGitLabRepositories.queryOptions({
-          organizationId,
-          forceRefresh: false,
-        })),
+  const gitlab = useInfiniteQuery({
+    queryKey:
+      organizationId === undefined
+        ? trpc.cloudAgentNext.listGitLabRepositories.queryKey(windowInput)
+        : trpc.organizations.cloudAgentNext.listGitLabRepositories.queryKey({
+            organizationId,
+            ...windowInput,
+          }),
+    queryFn: ({ pageParam, signal }: { pageParam: number; signal: AbortSignal }) =>
+      organizationId === undefined
+        ? trpcClient.cloudAgentNext.listGitLabRepositories.query(
+            { ...windowInput, offset: pageParam },
+            { signal }
+          )
+        : trpcClient.organizations.cloudAgentNext.listGitLabRepositories.query(
+            { organizationId, ...windowInput, offset: pageParam },
+            { signal }
+          ),
+    initialPageParam: offset,
+    getNextPageParam: (lastPage, _pages, lastPageParam) =>
+      lastPage.hasMore === true ? lastPageParam + lastPage.repositories.length : undefined,
     enabled,
   });
 
+  const githubRepositories = useMemo(
+    () => github.data?.pages.flatMap(page => page.repositories) ?? NO_REPOSITORIES,
+    [github.data]
+  );
+  const gitlabRepositories = useMemo(
+    () => gitlab.data?.pages.flatMap(page => page.repositories) ?? NO_REPOSITORIES,
+    [gitlab.data]
+  );
   const repositories = useMemo(
     () =>
-      enabled
-        ? mergeRepositoryOptions(
-            github.data?.repositories ?? NO_REPOSITORIES,
-            gitlab.data?.repositories ?? NO_REPOSITORIES
-          )
-        : NO_REPOSITORIES,
-    [enabled, github.data, gitlab.data]
+      enabled ? mergeRepositoryOptions(githubRepositories, gitlabRepositories) : NO_REPOSITORIES,
+    [enabled, githubRepositories, gitlabRepositories]
   );
 
   const providers = useMemo<RepoPickerProviders>(
@@ -167,6 +222,16 @@ export function useRepoOptions(organizationId: string | undefined, enabled: bool
     // the terminal one, because that is the cause no retry can clear.
     error: pickReadError([github.error, gitlab.error]),
     isRefetching: github.isRefetching || gitlab.isRefetching,
+    hasMore: github.hasNextPage || gitlab.hasNextPage,
+    isLoadingMore: github.isFetchingNextPage || gitlab.isFetchingNextPage,
+    handleLoadMore: () => {
+      if (github.hasNextPage && !github.isFetchingNextPage) {
+        void github.fetchNextPage();
+      }
+      if (gitlab.hasNextPage && !gitlab.isFetchingNextPage) {
+        void gitlab.fetchNextPage();
+      }
+    },
     refetch: () => {
       // Retry only the providers that have not succeeded yet, so a healthy
       // provider's rows stay in place instead of blanking during a refetch.

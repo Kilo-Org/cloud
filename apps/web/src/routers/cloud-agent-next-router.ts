@@ -59,7 +59,9 @@ import {
   fetchGitLabRepositoriesForUser,
 } from '@/lib/cloud-agent/gitlab-integration-helpers';
 import {
+  filterAndPaginateRepositories,
   fetchRepositoryUsageByKey,
+  REPOSITORY_LIST_MAX_LIMIT,
   sortRepositoriesByUsage,
 } from '@/lib/cloud-agent/order-repositories';
 import {
@@ -219,6 +221,12 @@ import {
 
 const WORKSPACE_ARTIFACT_NOT_FOUND_MESSAGE = 'Workspace artifact not found';
 const SESSION_NOT_FOUND_MESSAGE = WORKER_SESSION_NOT_FOUND_MESSAGE;
+
+const repositoryListWindowShape = {
+  search: z.string().optional(),
+  limit: z.number().int().min(1).max(REPOSITORY_LIST_MAX_LIMIT).optional(),
+  offset: z.number().int().min(0).optional(),
+};
 
 function messageResultUnavailable(): TRPCError {
   return new TRPCError({
@@ -1839,6 +1847,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .input(
       z.object({
         forceRefresh: z.boolean().optional().default(false),
+        ...repositoryListWindowShape,
       })
     )
     .output(
@@ -1860,6 +1869,8 @@ export const cloudAgentNextRouter = createTRPCRouter({
         errorMessage: z.string().optional(),
         unavailableReason: z.enum(GITHUB_INTEGRATION_UNAVAILABLE_REASONS).optional(),
         partial: z.boolean().optional(),
+        total: z.number().optional(),
+        hasMore: z.boolean().optional(),
       })
     )
     .query(async ({ ctx, input }) => {
@@ -1871,17 +1882,29 @@ export const cloudAgentNextRouter = createTRPCRouter({
           ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
         }),
       ]);
+      const repositories = sortRepositoriesByUsage({
+        platform: 'github',
+        repositories: result.repositories,
+        usageByKey,
+      });
+      const pageRequested =
+        input.search !== undefined || input.limit !== undefined || input.offset !== undefined;
+      const page = pageRequested
+        ? filterAndPaginateRepositories({
+            repositories,
+            ...(input.search === undefined ? {} : { search: input.search }),
+            ...(input.limit === undefined ? {} : { limit: input.limit }),
+            ...(input.offset === undefined ? {} : { offset: input.offset }),
+          })
+        : null;
       return {
-        repositories: sortRepositoriesByUsage({
-          platform: 'github',
-          repositories: result.repositories,
-          usageByKey,
-        }),
+        repositories: page?.repositories ?? repositories,
         integrationInstalled: result.integrationInstalled,
         syncedAt: result.syncedAt,
         errorMessage: result.errorMessage,
         unavailableReason: result.unavailableReason,
         partial: result.partial,
+        ...(page === null ? {} : { total: page.total, hasMore: page.hasMore }),
       };
     }),
 
@@ -1893,6 +1916,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .input(
       z.object({
         forceRefresh: z.boolean().optional().default(false),
+        ...repositoryListWindowShape,
       })
     )
     .output(
@@ -1908,6 +1932,8 @@ export const cloudAgentNextRouter = createTRPCRouter({
         integrationInstalled: z.boolean(),
         syncedAt: z.string().nullish(),
         errorMessage: z.string().optional(),
+        total: z.number().optional(),
+        hasMore: z.boolean().optional(),
       })
     )
     .query(async ({ ctx, input }) => {
@@ -1919,16 +1945,28 @@ export const cloudAgentNextRouter = createTRPCRouter({
           ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
         }),
       ]);
+      const repositories = sortRepositoriesByUsage({
+        platform: 'gitlab',
+        repositories: result.repositories,
+        usageByKey,
+        gitlabInstanceUrl: result.instanceUrl,
+      });
+      const pageRequested =
+        input.search !== undefined || input.limit !== undefined || input.offset !== undefined;
+      const page = pageRequested
+        ? filterAndPaginateRepositories({
+            repositories,
+            ...(input.search === undefined ? {} : { search: input.search }),
+            ...(input.limit === undefined ? {} : { limit: input.limit }),
+            ...(input.offset === undefined ? {} : { offset: input.offset }),
+          })
+        : null;
       return {
-        repositories: sortRepositoriesByUsage({
-          platform: 'gitlab',
-          repositories: result.repositories,
-          usageByKey,
-          gitlabInstanceUrl: result.instanceUrl,
-        }),
+        repositories: page?.repositories ?? repositories,
         integrationInstalled: result.integrationInstalled,
         syncedAt: result.syncedAt,
         errorMessage: result.errorMessage,
+        ...(page === null ? {} : { total: page.total, hasMore: page.hasMore }),
       };
     }),
 

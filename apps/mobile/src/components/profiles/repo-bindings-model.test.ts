@@ -74,6 +74,12 @@ describe('filterRepositoryOptions', () => {
     }
   });
 
+  it('accepts a readonly snapshot and returns it unchanged for a blank query without copying', () => {
+    const snapshot = Object.freeze([...options]) as readonly (typeof options)[number][];
+    expect(filterRepositoryOptions(snapshot, '')).toBe(snapshot);
+    expect(filterRepositoryOptions(snapshot, '   ')).toBe(snapshot);
+  });
+
   it('folds repository names once at build time and only folds the query per search', () => {
     const repos = mergeRepositoryOptions(
       [

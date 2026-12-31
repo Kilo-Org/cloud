@@ -18,7 +18,11 @@ import {
   pickerEmptyDescriptionKey,
 } from '@/components/profiles/repo-bindings-add-model';
 import { ProfilePickerSheet } from '@/components/profiles/repo-bindings-profile-sheet';
-import { type RepoOption, repositoryOptionKey } from '@/components/profiles/repo-bindings-model';
+import {
+  REPO_PICKER_PAGE_SIZE,
+  type RepoOption,
+  repositoryOptionKey,
+} from '@/components/profiles/repo-bindings-model';
 import {
   repoBindingKey,
   RepoBindingRow,
@@ -125,6 +129,7 @@ export function RepoBindingsScreen({
   const [selectedProfileId, setSelectedProfileId] = useState('');
   const [repoPickerOpen, setRepoPickerOpen] = useState(false);
   const [profilePickerOpen, setProfilePickerOpen] = useState(false);
+  const [repoSearch, setRepoSearch] = useState('');
 
   // The Add flow belongs to the permission and the read it opened under, and
   // the screen can learn either while that flow is on screen: the sheets are
@@ -146,7 +151,16 @@ export function RepoBindingsScreen({
     setProfilePickerOpen(false);
   }, [canManage, readErrorTerminal]);
 
-  const repoOptions = useRepoOptions(organizationId, isAdding);
+  const repoOptions = useRepoOptions(organizationId, isAdding, {
+    search: repoSearch,
+    limit: REPO_PICKER_PAGE_SIZE,
+    offset: 0,
+  });
+  useEffect(() => {
+    if (!repoPickerOpen) {
+      setRepoSearch('');
+    }
+  }, [repoPickerOpen]);
   const profileChoices = profileList.profiles;
   const selectedRepoKey = selectedRepo === null ? null : repositoryOptionKey(selectedRepo);
   const chosenRepo: ChosenRepo =
@@ -351,6 +365,10 @@ export function RepoBindingsScreen({
           onRetry={() => {
             repoOptions.refetch();
           }}
+          onSearchChange={setRepoSearch}
+          hasMore={repoOptions.hasMore}
+          onLoadMore={repoOptions.handleLoadMore}
+          isLoadingMore={repoOptions.isLoadingMore}
           selectedKey={selectedRepoKey}
           onSelect={repo => {
             setSelectedRepo(repo);

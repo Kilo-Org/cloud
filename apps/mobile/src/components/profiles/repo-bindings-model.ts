@@ -66,12 +66,15 @@ export function repositoryOptionKey(repo: RepoOption): string {
   return toRepositorySelectionKey(repo);
 }
 
+/** The page size the picker fetches from the provider listing endpoints. */
+export const REPO_PICKER_PAGE_SIZE = 50;
+
 /** Case- and diacritic-insensitive full-name search; a blank query returns every option. */
 export function filterRepositoryOptions(
   repositories: readonly RepoOption[],
   query: string
-): RepoOption[] {
-  return filterRepoPickerOptions({ repositories: [...repositories], search: query });
+): readonly RepoOption[] {
+  return filterRepoPickerOptions({ repositories, search: query });
 }
 
 /** The number of pinned repository rows the Overview mounts per page. */

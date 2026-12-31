@@ -10,6 +10,7 @@ import {
 } from '@jest/globals';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { SessionReadUnavailableError } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
+import type * as OrderRepositoriesModule from '@/lib/cloud-agent/order-repositories';
 import { CLOUD_AGENT_SELF_TARGET_REFUSAL_MESSAGE } from '@kilocode/web-shared/lib/trpc/cloud-agent-self-target';
 import {
   CLOUD_AGENT_SELF_TARGET_ERROR_CODE,
@@ -345,10 +346,17 @@ jest.mock('@/lib/cloud-agent/gitlab-integration-helpers', () => ({
   getGitLabInstanceUrlForUser: jest.fn(),
 }));
 
-jest.mock('@/lib/cloud-agent/order-repositories', () => ({
-  fetchRepositoryUsageByKey: mockFetchRepositoryUsageByKey,
-  sortRepositoriesByUsage: mockSortRepositoriesByUsage,
-}));
+jest.mock('@/lib/cloud-agent/order-repositories', () => {
+  const actual = jest.requireActual<typeof OrderRepositoriesModule>(
+    '@/lib/cloud-agent/order-repositories'
+  );
+  return {
+    fetchRepositoryUsageByKey: mockFetchRepositoryUsageByKey,
+    filterAndPaginateRepositories: actual.filterAndPaginateRepositories,
+    REPOSITORY_LIST_MAX_LIMIT: actual.REPOSITORY_LIST_MAX_LIMIT,
+    sortRepositoriesByUsage: mockSortRepositoriesByUsage,
+  };
+});
 
 jest.mock('@/lib/r2/cloud-agent-attachments', () => ({
   generateCloudAgentAttachmentUploadUrl: mockGenerateCloudAgentAttachmentUploadUrl,
@@ -483,8 +491,18 @@ let createCaller: (
     isEligible: boolean;
     accessLevel: 'full' | 'limited' | 'blocked';
   }>;
-  listGitHubRepositories: (input: { forceRefresh: boolean }) => Promise<unknown>;
-  listGitLabRepositories: (input: { forceRefresh: boolean }) => Promise<unknown>;
+  listGitHubRepositories: (input: {
+    forceRefresh: boolean;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }) => Promise<unknown>;
+  listGitLabRepositories: (input: {
+    forceRefresh: boolean;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }) => Promise<unknown>;
   listHostedWorkspaces: CloudAgentNextClient['listHostedWorkspaces'];
   getHostedWorkspace: CloudAgentNextClient['getHostedWorkspace'];
   getHostedWorkspaceStatus: CloudAgentNextClient['getHostedWorkspaceStatus'];
@@ -2875,6 +2893,98 @@ describe('cloudAgentNextRouter helper procedures', () => {
     );
     expect(mockSortRepositoriesByUsage).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['GitHub', 'listGitHubRepositories', mockFetchGitHubRepositoriesForUser],
+    ['GitLab', 'listGitLabRepositories', mockFetchGitLabRepositoriesForUser],
+  ] as const)(
+    'filters and paginates personal %s repositories without mutating the snapshot',
+    async (_, method, fetchRepositories) => {
+      const repositories = [
+        { id: 1, name: 'cafe', fullName: 'Acme/Café', private: false },
+        { id: 2, name: 'api', fullName: 'Acme/API', private: false },
+        { id: 3, name: 'cafe-2', fullName: 'Other/Cafe-2', private: true },
+      ];
+      fetchRepositories.mockResolvedValue({
+        repositories,
+        integrationInstalled: true,
+        syncedAt: null,
+      });
+      const caller = createCaller({ user: { id: 'user-repositories', is_admin: false } as User });
+
+      const first = (await caller[method]({
+        forceRefresh: false,
+        search: 'CAFÉ',
+        limit: 1,
+        offset: 0,
+      })) as {
+        repositories: { fullName: string }[];
+        total?: number;
+        hasMore?: boolean;
+      };
+      expect(first.repositories.map(repo => repo.fullName)).toEqual(['Acme/Café']);
+      expect(first.total).toBe(2);
+      expect(first.hasMore).toBe(true);
+
+      const second = (await caller[method]({
+        forceRefresh: false,
+        search: 'CAFÉ',
+        limit: 1,
+        offset: 1,
+      })) as typeof first;
+      expect(second.repositories.map(repo => repo.fullName)).toEqual(['Other/Cafe-2']);
+      expect(second.total).toBe(2);
+      expect(second.hasMore).toBe(false);
+      expect(repositories.map(repo => repo.fullName)).toEqual([
+        'Acme/Café',
+        'Acme/API',
+        'Other/Cafe-2',
+      ]);
+    }
+  );
+
+  it.each([
+    ['GitHub', 'listGitHubRepositories', mockFetchGitHubRepositoriesForUser],
+    ['GitLab', 'listGitLabRepositories', mockFetchGitLabRepositoriesForUser],
+  ] as const)(
+    'rejects out-of-range personal %s repository page windows',
+    async (_, method, fetchRepositories) => {
+      const caller = createCaller({ user: { id: 'user-repositories', is_admin: false } as User });
+
+      await expect(caller[method]({ forceRefresh: false, limit: 0 })).rejects.toThrow();
+      await expect(caller[method]({ forceRefresh: false, limit: 201 })).rejects.toThrow();
+      await expect(caller[method]({ forceRefresh: false, offset: -1 })).rejects.toThrow();
+      expect(fetchRepositories).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['GitHub', 'listGitHubRepositories', mockFetchGitHubRepositoriesForUser],
+    ['GitLab', 'listGitLabRepositories', mockFetchGitLabRepositoriesForUser],
+  ] as const)(
+    'keeps the legacy personal %s repository payload when no window is requested',
+    async (_, method, fetchRepositories) => {
+      const repositories = [
+        { id: 1, name: 'cafe', fullName: 'Acme/Café', private: false },
+        { id: 2, name: 'api', fullName: 'Acme/API', private: false },
+      ];
+      fetchRepositories.mockResolvedValue({
+        repositories,
+        integrationInstalled: true,
+        syncedAt: null,
+      });
+      const caller = createCaller({ user: { id: 'user-repositories', is_admin: false } as User });
+
+      const result = (await caller[method]({ forceRefresh: false })) as {
+        repositories: unknown[];
+        total?: number;
+        hasMore?: boolean;
+      };
+      expect(result.repositories).toEqual(repositories);
+      expect(result).not.toHaveProperty('total');
+      expect(result).not.toHaveProperty('hasMore');
+    }
+  );
 
   it('does not strip platformIntegrationId/githubAppType from GitHub repositories in the response', async () => {
     // Regression test: the tRPC .output() schema previously omitted these

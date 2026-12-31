@@ -32,9 +32,9 @@ export function filterRepoPickerOptions<T extends NamedRepository>({
   repositories,
   search,
 }: {
-  repositories: T[];
+  repositories: readonly T[];
   search: string;
-}): T[] {
+}): readonly T[] {
   if (search.trim() === '') {
     return repositories;
   }

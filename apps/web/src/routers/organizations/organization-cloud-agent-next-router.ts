@@ -47,8 +47,10 @@ import {
   sanitizeGitLabErrorName,
 } from '@/lib/cloud-agent/gitlab-repositories-failure';
 import {
+  filterAndPaginateRepositories,
   fetchRepositoryUsageByKey,
   orderRepositoriesByUsage,
+  REPOSITORY_LIST_MAX_LIMIT,
   sortRepositoriesByUsage,
 } from '@/lib/cloud-agent/order-repositories';
 import {
@@ -216,6 +218,12 @@ import {
 const WORKSPACE_ARTIFACT_NOT_FOUND_MESSAGE = 'Workspace artifact not found';
 const SESSION_NOT_FOUND_MESSAGE = WORKER_SESSION_NOT_FOUND_MESSAGE;
 const SESSION_ACCESS_DENIED_MESSAGE = 'Session access denied';
+
+const repositoryListWindowShape = {
+  search: z.string().optional(),
+  limit: z.number().int().min(1).max(REPOSITORY_LIST_MAX_LIMIT).optional(),
+  offset: z.number().int().min(0).optional(),
+};
 
 /**
  * The fixed 403 for an ordinary organization read the Worker refused, or
@@ -603,11 +611,13 @@ const AnswerPermissionInput = baseAnswerPermissionNextSchema.extend({
 const ListGitHubRepositoriesInput = z.object({
   organizationId: canonicalOrganizationIdSchema,
   forceRefresh: z.boolean().optional().default(false),
+  ...repositoryListWindowShape,
 });
 
 const ListGitLabRepositoriesInput = z.object({
   organizationId: canonicalOrganizationIdSchema,
   forceRefresh: z.boolean().optional().default(false),
+  ...repositoryListWindowShape,
 });
 
 const ListBitbucketRepositoriesInput = z.object({
@@ -2350,6 +2360,8 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         errorMessage: z.string().optional(),
         unavailableReason: z.enum(GITHUB_INTEGRATION_UNAVAILABLE_REASONS).optional(),
         partial: z.boolean().optional(),
+        total: z.number().optional(),
+        hasMore: z.boolean().optional(),
       })
     )
     .query(async ({ ctx, input }) => {
@@ -2386,17 +2398,29 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
               organizationId: input.organizationId,
               ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
             });
+      const repositories = sortRepositoriesByUsage({
+        platform: 'github',
+        repositories: result.repositories,
+        usageByKey,
+      });
+      const pageRequested =
+        input.search !== undefined || input.limit !== undefined || input.offset !== undefined;
+      const page = pageRequested
+        ? filterAndPaginateRepositories({
+            repositories,
+            ...(input.search === undefined ? {} : { search: input.search }),
+            ...(input.limit === undefined ? {} : { limit: input.limit }),
+            ...(input.offset === undefined ? {} : { offset: input.offset }),
+          })
+        : null;
       return {
-        repositories: sortRepositoriesByUsage({
-          platform: 'github',
-          repositories: result.repositories,
-          usageByKey,
-        }),
+        repositories: page?.repositories ?? repositories,
         integrationInstalled: result.integrationInstalled,
         syncedAt: result.syncedAt,
         errorMessage: result.errorMessage,
         unavailableReason: result.unavailableReason,
         partial: result.partial,
+        ...(page === null ? {} : { total: page.total, hasMore: page.hasMore }),
       };
     }),
 
@@ -2419,6 +2443,8 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         integrationInstalled: z.boolean(),
         syncedAt: z.string().nullish(),
         errorMessage: z.string().optional(),
+        total: z.number().optional(),
+        hasMore: z.boolean().optional(),
       })
     )
     .query(async ({ ctx, input }) => {
@@ -2435,16 +2461,28 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
               organizationId: input.organizationId,
               ...(ctx.headersList === undefined ? {} : { headersList: ctx.headersList }),
             });
+      const repositories = sortRepositoriesByUsage({
+        platform: 'gitlab',
+        repositories: result.repositories,
+        usageByKey,
+        gitlabInstanceUrl: result.instanceUrl,
+      });
+      const pageRequested =
+        input.search !== undefined || input.limit !== undefined || input.offset !== undefined;
+      const page = pageRequested
+        ? filterAndPaginateRepositories({
+            repositories,
+            ...(input.search === undefined ? {} : { search: input.search }),
+            ...(input.limit === undefined ? {} : { limit: input.limit }),
+            ...(input.offset === undefined ? {} : { offset: input.offset }),
+          })
+        : null;
       return {
-        repositories: sortRepositoriesByUsage({
-          platform: 'gitlab',
-          repositories: result.repositories,
-          usageByKey,
-          gitlabInstanceUrl: result.instanceUrl,
-        }),
+        repositories: page?.repositories ?? repositories,
         integrationInstalled: result.integrationInstalled,
         syncedAt: result.syncedAt,
         errorMessage: result.errorMessage,
+        ...(page === null ? {} : { total: page.total, hasMore: page.hasMore }),
       };
     }),
 

@@ -8,6 +8,7 @@ import { selectProfileReadErrorView } from '@/components/profiles/profile-read-e
 import { ProfileRowIdentity, profileRowLabel } from '@/components/profiles/profile-row-identity';
 import {
   PROFILE_REPO_PINS_PAGE_SIZE,
+  REPO_PICKER_PAGE_SIZE,
   type RepoBindingPlatform,
   type RepoOption,
   repoPlatformBadge,
@@ -78,7 +79,17 @@ export function ProfileRepoPinsSection({
   });
   const { bind, unbind } = useRepoBindingMutations(organizationId);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const repoOptions = useRepoOptions(organizationId, pickerOpen);
+  const [repoSearch, setRepoSearch] = useState('');
+  const repoOptions = useRepoOptions(organizationId, pickerOpen, {
+    search: repoSearch,
+    limit: REPO_PICKER_PAGE_SIZE,
+    offset: 0,
+  });
+  useEffect(() => {
+    if (!pickerOpen) {
+      setRepoSearch('');
+    }
+  }, [pickerOpen]);
   // Keyed by profile so a reused screen starts the new profile at the first
   // page during this render, without briefly mounting the previous expanded
   // page count.
@@ -257,6 +268,10 @@ export function ProfileRepoPinsSection({
           onRetry={() => {
             repoOptions.refetch();
           }}
+          onSearchChange={setRepoSearch}
+          hasMore={repoOptions.hasMore}
+          onLoadMore={repoOptions.handleLoadMore}
+          isLoadingMore={repoOptions.isLoadingMore}
           selectedKey={null}
           onSelect={repo => {
             void handlePin(repo);

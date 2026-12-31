@@ -93,6 +93,8 @@ const mocks = vi.hoisted(() => ({
   requireOptionalNativeModule: vi.fn(),
   whenLanguagePreferenceLoaded: vi.fn(),
   languageResolved: 'en' as string,
+  liveActivityEnabled: true,
+  whenLiveActivityPreferenceLoaded: vi.fn(),
   hasStoredMobileGrant: vi.fn(),
   homeWidgetRefresh: {
     clear: vi.fn(),
@@ -165,6 +167,14 @@ vi.mock('expo-constants', () => ({
 vi.mock('@/lib/hooks/use-language-preference', () => ({
   whenLanguagePreferenceLoaded: mocks.whenLanguagePreferenceLoaded,
   getResolvedLanguage: () => mocks.languageResolved,
+}));
+
+// The headless start settles the stored Live Activity switch before platform
+// sinks register. The real store needs the native SecureStore module, which
+// this test does not load, so the resolved value is supplied per case.
+vi.mock('@/lib/hooks/use-live-activity-preference', () => ({
+  getLiveActivityEnabled: () => mocks.liveActivityEnabled,
+  whenLiveActivityPreferenceLoaded: mocks.whenLiveActivityPreferenceLoaded,
 }));
 
 vi.mock('expo-secure-store', () => ({
@@ -370,6 +380,8 @@ beforeEach(() => {
   );
   mocks.whenLanguagePreferenceLoaded.mockResolvedValue(undefined);
   mocks.languageResolved = 'en';
+  mocks.liveActivityEnabled = true;
+  mocks.whenLiveActivityPreferenceLoaded.mockResolvedValue(true);
   mocks.lastResponse = null;
   mocks.listeners.clear();
   mocks.clearLastNotificationResponse.mockImplementation(() => {
@@ -2596,6 +2608,57 @@ describe('runBackgroundNotificationTask', () => {
     expect(platformLoader).toHaveBeenCalledTimes(1);
   });
 
+  it('settles a stored off Live Activity switch before platform sinks register', async () => {
+    mocks.liveActivityEnabled = false;
+    const loaded = await loadNotifications();
+    const mirror = await import('@/lib/glanceable/live-activity-switch');
+    let seenAtRegistration: boolean | undefined = undefined;
+    loaded._setGlanceableSinksLoaderForTests(() => {
+      seenAtRegistration = mirror.getLiveActivityEnabled();
+    });
+
+    await loaded.runBackgroundNotificationTask({
+      data: {
+        notification: null,
+        data: { dataString: JSON.stringify(activeGlanceablePush()) },
+      },
+      error: null,
+      executionInfo: {
+        eventId: 'switch-off',
+        taskName: 'active-agents-glanceable-background-task',
+      },
+    });
+
+    expect(seenAtRegistration).toBe(false);
+    expect(mirror.getLiveActivityEnabled()).toBe(false);
+  });
+
+  it('fails closed when the headless Live Activity switch cannot be confirmed', async () => {
+    mocks.liveActivityEnabled = true;
+    mocks.whenLiveActivityPreferenceLoaded.mockResolvedValue(false);
+    const loaded = await loadNotifications();
+    const mirror = await import('@/lib/glanceable/live-activity-switch');
+    let seenAtRegistration: boolean | undefined = undefined;
+    loaded._setGlanceableSinksLoaderForTests(() => {
+      seenAtRegistration = mirror.getLiveActivityEnabled();
+    });
+
+    await loaded.runBackgroundNotificationTask({
+      data: {
+        notification: null,
+        data: { dataString: JSON.stringify(activeGlanceablePush()) },
+      },
+      error: null,
+      executionInfo: {
+        eventId: 'switch-unconfirmed',
+        taskName: 'active-agents-glanceable-background-task',
+      },
+    });
+
+    expect(seenAtRegistration).toBe(false);
+    expect(mirror.getLiveActivityEnabled()).toBe(false);
+  });
+
   it('returns NoData for a non-glanceable payload without setup', async () => {
     mocks.languageResolved = 'de';
     const loaded = await loadNotifications();
@@ -2997,6 +3060,38 @@ describe('runGlanceableBackgroundRefresh', () => {
       expect(sink.surface.context).toEqual({ userId: 'u1', organizationId: 'org-9' });
     } finally {
       unregisterGlanceableSink(sink);
+    }
+  });
+
+  it('settles the stored Live Activity switch before the refresh publishes', async () => {
+    const loaded = await loadNotifications();
+    loaded.persist._resetGlanceablePersistForTests();
+    loaded.persist._setSecureStoreForTests({
+      getItemAsync: mocks.getItemAsync,
+      setItemAsync: mocks.setItemAsync,
+    });
+    mockRefreshScope();
+    mocks.liveActivityEnabled = false;
+    const mirror = await import('@/lib/glanceable/live-activity-switch');
+    let seenAtRegistration: boolean | undefined = undefined;
+    loaded._setGlanceableSinksLoaderForTests(() => {
+      seenAtRegistration = mirror.getLiveActivityEnabled();
+    });
+    const sink = makeFakeSink();
+    loaded.registry.registerGlanceableSink(sink);
+    mocks.activeSessionsList.mockResolvedValue({
+      sessions: [{ id: 'ses_run', status: 'busy' }],
+    });
+
+    try {
+      const result = await loaded.runGlanceableBackgroundRefresh();
+
+      expect(result).toBe(SUCCESS);
+      expect(seenAtRegistration).toBe(false);
+      expect(mirror.getLiveActivityEnabled()).toBe(false);
+      expect(sink.publish).toHaveBeenCalled();
+    } finally {
+      loaded.registry.unregisterGlanceableSink(sink);
     }
   });
 

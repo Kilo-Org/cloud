@@ -61,7 +61,14 @@ import {
   persistGlanceableSink,
   restorePersistedGlanceable,
 } from '@/lib/glanceable/persist';
-import { setNotificationPermissionGrantedValue } from '@/lib/glanceable/live-activity-switch';
+import {
+  setLiveActivityEnabledValue,
+  setNotificationPermissionGrantedValue,
+} from '@/lib/glanceable/live-activity-switch';
+import {
+  getLiveActivityEnabled as getStoredLiveActivityEnabled,
+  whenLiveActivityPreferenceLoaded,
+} from '@/lib/hooks/use-live-activity-preference';
 import { getActiveUserId, getSelectedOrganizationId } from '@/lib/glanceable/scope';
 import {
   getGlanceableSinks,
@@ -574,6 +581,12 @@ async function prepareHeadlessGlanceableRun(): Promise<void> {
   // written, or the names below revert the user's notification settings to
   // English until the app is next opened.
   await applyStoredLanguage();
+  // A headless start never evaluates the settings store, so the sink mirror
+  // would stay at its default-on value even when the persisted switch is off.
+  // Settle the stored switch before platform sinks register so their captured
+  // initial value is right, and fail closed when storage cannot confirm it.
+  const liveActivityConfirmed = await whenLiveActivityPreferenceLoaded();
+  setLiveActivityEnabledValue(liveActivityConfirmed && getStoredLiveActivityEnabled());
   ensureGlanceableSinksLoaded();
   // A headless start never evaluates the root layout, so the Android channels
   // the server routes pushes to (`agent-progress` among them) do not exist yet.

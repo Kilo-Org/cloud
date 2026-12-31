@@ -35,7 +35,7 @@ function localStripeBoundary(): Pick<Stripe.StripeConfig, 'host' | 'port' | 'pro
   ) {
     throw new Error('STRIPE_API_BASE_URL must be a loopback http origin');
   }
-  return { host: url.hostname, port: Number(url.port), protocol: 'http' };
+  return { host: url.hostname, port: url.port === '' ? 80 : Number(url.port), protocol: 'http' };
 }
 
 /** One client per key value: a rotated key builds a new client on the next call. */

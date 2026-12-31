@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { authDir, stsOrigin } from './auth/paths';
+import { authDir, readLocalPortOffset } from './auth/paths';
+import { rewriteLocalBasePorts } from './local-ports';
 import {
   applyPortOffset,
   candidatePortOffsets,
@@ -22,6 +23,7 @@ import {
   resolveSessionNextAuthUrl,
   resolveTargets,
   serviceCommand,
+  services,
   planTunnelRestart,
   writePersistedPortOffset,
 } from './services';
@@ -38,6 +40,45 @@ test('uses an automatic port offset for secondary worktrees by default', () => {
 
 test('never assigns default ports to a secondary worktree', () => {
   assert.equal(computePortOffset({ explicit: 'auto', isPrimary: false, slug: 'd' }), 5000);
+});
+
+test('auth accepts auto before the CLI resolves the numeric session offset', () => {
+  assert.equal(readLocalPortOffset({ KILO_PORT_OFFSET: 'auto' }), 0);
+  assert.equal(readLocalPortOffset({ KILO_PORT_OFFSET: '5000' }), 5000);
+  assert.throws(() => readLocalPortOffset({ KILO_PORT_OFFSET: '5001' }));
+  assert.throws(() => readLocalPortOffset({ KILO_PORT_OFFSET: 'invalid' }));
+});
+
+test('local URL rewriting covers every offset service in the dev stack', () => {
+  for (const { name, port } of services.values()) {
+    if (port === 0 || name === 'kiloclaw-docker-tcp') continue;
+    const base = name === 'nextjs' ? 3000 : port - portOffset;
+    assert.equal(
+      rewriteLocalBasePorts(`http://localhost:${base}`, 100),
+      `http://localhost:${base + 100}`,
+      name
+    );
+  }
+});
+
+test('local URL rewriting preserves paths, hosts, schemes, and unrelated ports', () => {
+  const urls =
+    'https://127.0.0.1:8901/kms,ws://localhost:8821?key=1,wss://host.docker.internal:8794#chat,http://{label}.kiloclaw.localhost:8795';
+  assert.equal(
+    rewriteLocalBasePorts(urls, 100),
+    'https://127.0.0.1:9001/kms,ws://localhost:8921?key=1,wss://host.docker.internal:8894#chat,http://{label}.kiloclaw.localhost:8895'
+  );
+  assert.equal(rewriteLocalBasePorts(urls, 0), urls);
+  for (const url of [
+    'http://localhost:23750',
+    'https://localhost:9901',
+    'http://localhost:87950',
+    'http://localhost:8795@example.org',
+    'http://example.test:3000',
+    'ftp://localhost:3000',
+  ]) {
+    assert.equal(rewriteLocalBasePorts(url, 100), url);
+  }
 });
 
 test('keeps the primary worktree on the default ports', () => {
@@ -211,7 +252,7 @@ test('runs the AI gateway app with the core services', () => {
     'env',
     `AI_GATEWAY_PORT=${3010 + portOffset}`,
     `AI_GATEWAY_WEB_PORT=${getService('nextjs').port}`,
-    `STS_URL=${stsOrigin}`,
+    `STS_URL=http://localhost:${getService('sts').port}`,
     `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'ai-gateway.identity')}`,
     `O11Y_SERVICE_URL=http://localhost:${getService('cloudflare-o11y').port}`,
     'STS_LOCAL_WORKLOAD=ai-gateway',
@@ -314,7 +355,7 @@ test('starts the AI gateway app before the web app that rewrites to it', () => {
   assert.deepEqual(web.command, [
     'env',
     `AI_GATEWAY_URL=http://localhost:${gateway.port}`,
-    `STS_URL=${stsOrigin}`,
+    `STS_URL=http://localhost:${getService('sts').port}`,
     `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'web.identity')}`,
     `O11Y_SERVICE_URL=http://localhost:${getService('cloudflare-o11y').port}`,
     'STS_LOCAL_WORKLOAD=web',
@@ -339,6 +380,10 @@ test('moves the web app and gateway cross-references with the port offset', () =
       'AI_GATEWAY_URL=http://localhost:7210',
     ]);
     assert.ok(getService('ai-gateway').command.includes('AI_GATEWAY_WEB_PORT=7200'));
+    assert.equal(getService('local-secret-manager').port, 13026);
+    assert.equal(getService('sts').port, 13025);
+    assert.equal(getService('uts').port, 13000);
+    assert.equal(getService('uts-feed').port, 13001);
     const o11y = getService('cloudflare-o11y');
     const origin = 'http://localhost:13029';
     assert.equal(o11y.port, 13029);
@@ -347,6 +392,7 @@ test('moves the web app and gateway cross-references with the port offset', () =
       o11y.command.includes('STS_BROKER_CALLER_HMAC_KEY:synthetic-local-sts-broker-caller-key-o11y')
     );
     for (const app of ['nextjs', 'ai-gateway']) {
+      assert.ok(getService(app).command.includes('STS_URL=http://localhost:13025'));
       assert.ok(getService(app).command.includes(`O11Y_SERVICE_URL=${origin}`));
     }
   } finally {

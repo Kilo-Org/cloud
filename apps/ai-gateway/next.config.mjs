@@ -9,7 +9,6 @@ if (process.env.VERCEL_TARGET_ENV === 'staging') {
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  distDir: process.env.KILO_NEXT_DIST_DIR || '.next',
   poweredByHeader: false,
 
   // Typechecking is enforced locally and in GitHub Actions CI. Hosted Vercel

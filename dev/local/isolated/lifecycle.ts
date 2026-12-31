@@ -1,30 +1,39 @@
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import {
-  createWriteStream,
+  closeSync,
+  constants,
+  copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { createConnection } from 'node:net';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { z } from 'zod';
 import { readRuntimeLocalStateVars } from '../../../services/cloud-agent-next/scripts/runtime-local-bundle';
 import { startBoundaryMocks, type BoundaryMocks } from './mocks';
 import {
   assertOwnsRoot,
   planIsolatedEnvironment,
-  readConnectionDescriptor,
+  readOwnedConnectionDescriptor,
   releasePortOffsetLease,
   writeConnectionDescriptor,
   writeIsolatedPlanFiles,
+  type ConnectionDescriptor,
   type IsolatedEnvironmentPlan,
 } from './plan';
 import {
   buildComposeEnv,
   buildInstanceEnv,
+  buildToolEnv,
   buildUtsVarOverrides,
-  nextDistDir,
   renderCloudAgentNextConfig,
   writeCloudAgentNextConfig,
   writeRenderedFiles,
@@ -38,9 +47,7 @@ type RunningService = {
   origin: string;
   logPath: string;
   child: ChildProcess;
-  tail: () => string;
-  exited: () => boolean;
-  exitCode: () => number | null;
+  spawnError?: Error;
 };
 
 export type RunningIsolatedEnvironment = {
@@ -51,7 +58,17 @@ export type RunningIsolatedEnvironment = {
   stop(): Promise<void>;
 };
 
-type PidRecord = { name: string; pid: number; port: number };
+const runtimeRecord = z.object({
+  dockerStarted: z.boolean(),
+  processes: z.array(
+    z.object({
+      pid: z.number().int().min(2),
+      port: z.number().int().min(1).max(65535),
+      startedAt: z.string().min(1),
+    })
+  ),
+});
+type RuntimeRecord = z.infer<typeof runtimeRecord>;
 
 function runSync(
   command: string,
@@ -60,17 +77,14 @@ function runSync(
 ): void {
   const result = spawnSync(command, args, {
     cwd: options.cwd,
-    env: { ...process.env, ...options.env },
+    env: options.env,
     encoding: 'utf8',
     timeout: options.timeoutMs ?? 180_000,
     maxBuffer: 8 * 1024 * 1024,
   });
   if (result.error !== undefined) throw result.error;
   if (result.status !== 0) {
-    const tail = `${result.stdout ?? ''}\n${result.stderr ?? ''}`.slice(-2000);
-    throw new Error(
-      `Command failed (${command} ${args.join(' ')}), exit ${result.status ?? 'signal'}: ${tail}`
-    );
+    throw new Error(`${command} ${args[0]} failed: ${result.status ?? result.signal}`);
   }
 }
 
@@ -82,7 +96,11 @@ function waitForCommandSuccess(
 ): void {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const result = spawnSync(command, args, { encoding: 'utf8', timeout: 5000 });
+    const result = spawnSync(command, args, {
+      env: buildToolEnv(),
+      encoding: 'utf8',
+      timeout: 5000,
+    });
     if (result.status === 0) return;
     if (Date.now() > deadline) {
       throw new Error(`Timed out waiting for ${label}: ${result.stderr || result.stdout}`);
@@ -115,17 +133,17 @@ function waitForTcp(port: number, timeoutMs: number, label: string): Promise<voi
   });
 }
 
-async function probeHttp(
+export async function probeHttp(
   url: string,
-  options: { expectStatus?: readonly number[]; anyUnder500?: boolean } = {}
+  options: { expectStatus?: readonly number[] } = {}
 ): Promise<boolean> {
   try {
     const response = await fetch(url, {
       redirect: 'manual',
       signal: AbortSignal.timeout(2500),
     });
-    if (options.expectStatus !== undefined) return options.expectStatus.includes(response.status);
-    return options.anyUnder500 === true ? response.status < 500 : true;
+    await response.body?.cancel();
+    return options.expectStatus?.includes(response.status) ?? response.status < 500;
   } catch {
     return false;
   }
@@ -136,27 +154,26 @@ async function waitForHttp(
   label: string,
   running: () => RunningService | undefined,
   timeoutMs: number,
-  options: { expectStatus?: readonly number[]; anyUnder500?: boolean } = {}
+  options: { expectStatus?: readonly number[] } = {}
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const service = running();
-    if (service?.exited()) {
+    if (service?.spawnError) throw service.spawnError;
+    if (service && (service.child.exitCode !== null || service.child.signalCode !== null)) {
       throw new Error(
-        `${label} exited before readiness (exit ${service.exitCode() ?? 'signal'}): ${service.tail()}`
+        `${label} exited before readiness: ${service.child.exitCode ?? service.child.signalCode}`
       );
     }
     if (await probeHttp(url, options)) return;
     if (Date.now() > deadline) {
-      throw new Error(
-        `Timed out waiting for ${label} at ${url}${service ? `: ${service.tail()}` : ''}`
-      );
+      throw new Error(`Timed out waiting for ${label} at ${url}`);
     }
-    await new Promise(resolve => setTimeout(resolve, 250));
+    await delay(250);
   }
 }
 
-function startLongRunning(input: {
+export function startLongRunning(input: {
   name: string;
   command: string;
   args: string[];
@@ -166,70 +183,59 @@ function startLongRunning(input: {
   port: number;
   origin: string;
 }): RunningService {
-  mkdirSync(join(input.logPath, '..'), { recursive: true, mode: 0o700 });
-  const log = createWriteStream(input.logPath, { flags: 'a', mode: 0o600 });
-  const child = spawn(input.command, input.args, {
-    cwd: input.cwd,
-    env: { ...process.env, ...input.env },
-    stdio: ['ignore', 'pipe', 'pipe'],
-    detached: process.platform !== 'win32',
-  });
-  let buffer = '';
-  let hasExited = false;
-  let code: number | null = null;
-  const record = (chunk: Buffer) => {
-    log.write(chunk);
-    buffer = `${buffer}${chunk.toString('utf8')}`.slice(-4000);
-  };
-  child.stdout?.on('data', record);
-  child.stderr?.on('data', record);
-  child.once('exit', exitCode => {
-    hasExited = true;
-    code = exitCode;
-  });
-  child.once('error', error => {
-    record(Buffer.from(`spawn error: ${error.message}\n`));
-    hasExited = true;
-  });
-  return {
-    name: input.name,
-    port: input.port,
-    origin: input.origin,
-    logPath: input.logPath,
-    child,
-    tail: () => buffer,
-    exited: () => hasExited,
-    exitCode: () => code,
-  };
-}
-
-function signalService(service: RunningService, signal: NodeJS.Signals): void {
-  const pid = service.child.pid;
-  if (pid === undefined) return;
+  mkdirSync(dirname(input.logPath), { recursive: true, mode: 0o700 });
+  const log = openSync(input.logPath, 'a', 0o600);
   try {
-    if (process.platform !== 'win32') process.kill(-pid, signal);
-    else service.child.kill(signal);
-  } catch {
-    try {
-      service.child.kill(signal);
-    } catch {
-      // Process already exited.
-    }
+    const child = spawn(input.command, input.args, {
+      cwd: input.cwd,
+      env: input.env,
+      stdio: ['ignore', log, log],
+      detached: true,
+    });
+    const { name, port, origin, logPath } = input;
+    const service: RunningService = { name, port, origin, logPath, child };
+    child.once('error', error => {
+      service.spawnError = error;
+    });
+    return service;
+  } finally {
+    closeSync(log);
   }
 }
 
-async function stopServices(services: Map<string, RunningService>): Promise<void> {
-  const list = [...services.values()].reverse();
-  for (const service of list) {
-    if (!service.exited()) signalService(service, 'SIGTERM');
+// Next writes both tsconfig.json and next-env.d.ts in its project directory, even with a custom distDir.
+export function prepareNextApp(
+  plan: Pick<IsolatedEnvironmentPlan, 'stateRoot' | 'worktreeRoot'>,
+  app: 'web' | 'ai-gateway'
+): string {
+  const source = join(plan.worktreeRoot, 'apps', app);
+  const directory = join(plan.stateRoot, 'apps', app);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  copyFileSync(join(source, 'tsconfig.json'), join(directory, 'tsconfig.json'));
+  // Turbopack resolves symlinked src/app routes back to the shared project's type files.
+  cpSync(join(source, 'src'), join(directory, 'src'), {
+    recursive: true,
+    mode: constants.COPYFILE_FICLONE,
+  });
+  for (const file of [
+    'public',
+    'node_modules',
+    'package.json',
+    'next.config.mjs',
+    'ai-gateway-rewrites.mjs',
+    'foreign-rsc-rewrite.mjs',
+    'postcss.config.mjs',
+    'mdx-components.tsx',
+    'sentry.edge.config.ts',
+  ]) {
+    const path = join(source, file);
+    if (existsSync(path)) symlinkSync(path, join(directory, file));
   }
-  const deadline = Date.now() + 8000;
-  while (Date.now() < deadline && list.some(service => !service.exited())) {
-    await new Promise(resolve => setTimeout(resolve, 100));
+  for (const name of ['packages', 'services', 'config']) {
+    const path = join(plan.stateRoot, name);
+    if (!existsSync(path)) symlinkSync(join(plan.worktreeRoot, name), path);
   }
-  for (const service of list) {
-    if (!service.exited()) signalService(service, 'SIGKILL');
-  }
+  return directory;
 }
 
 function nextBinary(worktreeRoot: string, app: 'web' | 'ai-gateway'): string {
@@ -246,7 +252,9 @@ function wranglerBinary(worktreeRoot: string, serviceDir: string): string {
   throw new Error(`Could not find the Wrangler binary for ${serviceDir}`);
 }
 
-function writeComposeEnvFile(plan: IsolatedEnvironmentPlan): string {
+type Stack = Pick<ConnectionDescriptor, 'instanceId' | 'root' | 'worktreeRoot' | 'names' | 'ports'>;
+
+function writeComposeEnvFile(plan: Stack): string {
   const path = join(plan.root, 'compose.env');
   const env = buildComposeEnv(plan);
   writeFileSync(
@@ -254,12 +262,12 @@ function writeComposeEnvFile(plan: IsolatedEnvironmentPlan): string {
     `${Object.entries(env)
       .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
       .join('\n')}\n`,
-    { mode: 0o600 }
+    { mode: 0o600, flag: 'wx' }
   );
   return path;
 }
 
-function composeArgs(plan: IsolatedEnvironmentPlan, composeEnvPath: string): string[] {
+function composeArgs(plan: Stack, composeEnvPath: string): string[] {
   return [
     'compose',
     '-p',
@@ -271,93 +279,193 @@ function composeArgs(plan: IsolatedEnvironmentPlan, composeEnvPath: string): str
   ];
 }
 
-function dockerContainerExists(name: string): boolean {
-  const result = spawnSync('docker', ['inspect', name], { encoding: 'utf8' });
-  return result.status === 0;
-}
-
-function composeDown(plan: IsolatedEnvironmentPlan, composeEnvPath: string): void {
-  if (!existsSync(composeEnvPath)) return;
-  spawnSync('docker', [...composeArgs(plan, composeEnvPath), 'down', '-v', '--remove-orphans'], {
-    cwd: plan.worktreeRoot,
+function listContainers(filter: string, format: string): string[] {
+  const output = execFileSync('docker', ['ps', '-a', '--filter', filter, '--format', format], {
+    env: buildToolEnv(),
     encoding: 'utf8',
-    timeout: 120_000,
+    timeout: 15_000,
   });
+  return output.trim().split('\n').filter(Boolean);
 }
 
-function removeIdentityContainer(plan: IsolatedEnvironmentPlan): void {
-  if (!dockerContainerExists(plan.names.containers.identityDb)) return;
-  const inspect = spawnSync(
-    'docker',
-    [
-      'inspect',
-      '--format',
-      '{{index .Config.Labels "kilo.isolated.instance"}}',
-      plan.names.containers.identityDb,
-    ],
-    { encoding: 'utf8' }
+function projectContainers(plan: Stack): string[] {
+  return listContainers(
+    `label=com.docker.compose.project=${plan.names.composeProject}`,
+    '{{.Names}}'
   );
-  const label = (inspect.stdout ?? '').trim();
+}
+
+export function composeDown(plan: Stack): void {
+  const { postgres, redis, redisHttp, localKms } = plan.names.containers;
+  const expected = new Set([postgres, redis, redisHttp, localKms]);
+  if (projectContainers(plan).some(name => !expected.has(name))) {
+    throw new Error(`Unexpected container in Compose project ${plan.names.composeProject}`);
+  }
+  const path = join(plan.root, 'compose.env');
+  if (!existsSync(path)) writeComposeEnvFile(plan);
+  runSync('docker', [...composeArgs(plan, path), 'down', '-v'], {
+    cwd: plan.worktreeRoot,
+    env: { ...buildToolEnv(), ...buildComposeEnv(plan) },
+    timeoutMs: 120_000,
+  });
+  if (projectContainers(plan).length !== 0) {
+    throw new Error(`Compose project ${plan.names.composeProject} still has containers`);
+  }
+}
+
+function removeIdentityContainer(plan: Stack): void {
+  const [container] = listContainers(
+    `name=^/${plan.names.containers.identityDb}$`,
+    '{{.ID}} {{.Label "kilo.isolated.instance"}}'
+  );
+  if (!container) return;
+  const [id, label] = container.split(' ');
   if (label !== plan.instanceId) {
     throw new Error(
       `Refusing to remove ${plan.names.containers.identityDb}: container label does not match ${plan.instanceId}`
     );
   }
-  const removed = spawnSync('docker', ['rm', '-f', plan.names.containers.identityDb], {
-    encoding: 'utf8',
-    timeout: 60_000,
+  runSync('docker', ['rm', '-fv', id], {
+    cwd: plan.worktreeRoot,
+    env: buildToolEnv(),
+    timeoutMs: 60_000,
   });
-  if (removed.status !== 0) {
-    throw new Error(`Failed to remove identity database container: ${removed.stderr}`);
+}
+
+function processGroups(): Map<number, Map<number, string>> {
+  const output = execFileSync('ps', ['-A', '-o', 'pid=,pgid=,stat=,lstart='], {
+    env: { ...buildToolEnv(), LC_ALL: 'C' },
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  const groups = new Map<number, Map<number, string>>();
+  for (const row of output.trim().split('\n')) {
+    const [pid, groupId, status, ...started] = row.trim().split(/\s+/);
+    if (status?.startsWith('Z')) continue;
+    const group = groups.get(Number(groupId)) ?? new Map<number, string>();
+    group.set(Number(pid), started.join(' '));
+    groups.set(Number(groupId), group);
   }
+  if (![...groups.values()].some(group => group.has(process.pid))) {
+    throw new Error('Cannot verify the local process table');
+  }
+  return groups;
 }
 
-function listeningPid(port: number): number | undefined {
-  const result = spawnSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'], {
-    encoding: 'utf8',
-  });
-  if (result.status !== 0 && result.status !== 1) return undefined;
-  const pid = Number((result.stdout ?? '').trim().split('\n')[0]);
-  return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+function writePidRecords(root: string, record: RuntimeRecord): void {
+  const path = join(root, 'pids.json');
+  writeFileSync(`${path}.tmp`, JSON.stringify(record), { mode: 0o600 });
+  renameSync(`${path}.tmp`, path);
 }
 
-function writePidRecords(
-  plan: IsolatedEnvironmentPlan,
-  services: Map<string, RunningService>
-): void {
-  const records: PidRecord[] = [...services.values()].flatMap(service =>
-    service.child.pid === undefined
-      ? []
-      : [{ name: service.name, pid: service.child.pid, port: service.port }]
-  );
-  writeFileSync(
-    join(plan.root, 'pids.json'),
-    `${JSON.stringify({ processes: records }, null, 2)}\n`,
-    {
-      mode: 0o600,
-    }
-  );
-}
-
-function killRecordedProcesses(plan: IsolatedEnvironmentPlan): void {
-  const path = join(plan.root, 'pids.json');
-  if (!existsSync(path)) return;
-  let records: PidRecord[] = [];
+function signalGroup(pid: number, signal: NodeJS.Signals): void {
   try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { processes?: PidRecord[] };
-    records = Array.isArray(parsed.processes) ? parsed.processes : [];
-  } catch {
-    return;
+    process.kill(-pid, signal);
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ESRCH')) throw error;
   }
-  for (const record of records.reverse()) {
-    const current = listeningPid(record.port);
-    if (current !== record.pid) continue;
-    try {
-      if (process.platform !== 'win32') process.kill(-record.pid, 'SIGTERM');
-      else process.kill(record.pid, 'SIGTERM');
-    } catch {
-      // Process already exited.
+}
+
+export function recordService(root: string, record: RuntimeRecord, service: RunningService): void {
+  const pid = service.child.pid;
+  if (pid === undefined) throw new Error(`Failed to spawn ${service.name}`);
+  try {
+    const startedAt = processGroups().get(pid)?.get(pid);
+    if (!startedAt) throw new Error(`Cannot identify the ${service.name} process group`);
+    record.processes.push({ pid, port: service.port, startedAt });
+    writePidRecords(root, record);
+  } catch (error) {
+    signalGroup(pid, 'SIGKILL');
+    throw error;
+  }
+}
+
+export async function stopServiceGroups(record: RuntimeRecord, graceMs = 8000): Promise<void> {
+  if (!record.processes.length) return;
+  const groups = processGroups();
+  let owned = record.processes.filter(({ pid, port, startedAt }) => {
+    const group = groups.get(pid);
+    if (!group) return false;
+    if (group.has(process.pid)) throw new Error('Refusing to stop the current process group');
+    if (group.has(pid)) {
+      if (group.get(pid) !== startedAt) throw new Error(`Process group ${pid} was reused`);
+    } else {
+      // A detached wrapper can exit before its Wrangler/workerd listener.
+      const listeners = execFileSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'], {
+        env: buildToolEnv(),
+        encoding: 'utf8',
+        timeout: 5000,
+      });
+      if (
+        !listeners
+          .trim()
+          .split(/\s+/)
+          .some(listener => group.has(Number(listener)))
+      ) {
+        throw new Error(`Cannot verify the listener for process group ${pid}`);
+      }
     }
+    return true;
+  });
+  for (const [signal, timeout] of [
+    ['SIGTERM', graceMs],
+    ['SIGKILL', 2000],
+  ] as const) {
+    for (const { pid } of owned) signalGroup(pid, signal);
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) {
+      const current = processGroups();
+      for (const { pid, startedAt } of owned) {
+        const leader = current.get(pid)?.get(pid);
+        if (leader && leader !== startedAt) throw new Error(`Process group ${pid} was reused`);
+      }
+      owned = owned.filter(({ pid }) => current.has(pid));
+      if (!owned.length) return;
+      await delay(100);
+    }
+  }
+  throw new Error('Isolated service processes are still running after SIGKILL');
+}
+
+type CleanupInput = { worktreeRoot: string; root: string; instanceId: string; ownerToken: string };
+
+async function teardown(
+  owner: CleanupInput,
+  descriptor: ConnectionDescriptor,
+  runtime: RuntimeRecord,
+  mocks?: BoundaryMocks
+): Promise<void> {
+  const { worktreeRoot, root, instanceId, portOffset } = descriptor;
+  try {
+    assertOwnsRoot(owner);
+    const steps: Array<() => void | Promise<void>> = [() => stopServiceGroups(runtime)];
+    if (mocks) steps.push(() => mocks.close());
+    if (runtime.dockerStarted) {
+      steps.push(
+        () => composeDown(descriptor),
+        () => removeIdentityContainer(descriptor)
+      );
+    }
+    const failures: unknown[] = [];
+    for (const step of steps) {
+      try {
+        await step();
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length) throw new AggregateError(failures, `Failed to clean up ${instanceId}`);
+    assertOwnsRoot(owner);
+    rmSync(root, { recursive: true });
+  } finally {
+    releasePortOffsetLease({
+      worktreeRoot,
+      root,
+      instanceId,
+      portOffset,
+      descriptor,
+      leasePath: join(worktreeRoot, '.wrangler', 'isolated', 'leases', `offset-${portOffset}.json`),
+    });
   }
 }
 
@@ -382,56 +490,38 @@ export async function startIsolatedEnvironment(input: {
     instanceId: input.instanceId,
   });
   const services = new Map<string, RunningService>();
+  const runtime: RuntimeRecord = { dockerStarted: false, processes: [] };
+  const owner = {
+    worktreeRoot: plan.worktreeRoot,
+    root: plan.root,
+    instanceId: plan.instanceId,
+    ownerToken: plan.secrets.ownershipToken,
+  };
   let mocks: BoundaryMocks | undefined;
   const certsDir = join(plan.root, 'certs');
-  const composeEnvPath = join(plan.root, 'compose.env');
-  let stopped = false;
-  const nextManagedFiles = [
-    'apps/web/tsconfig.json',
-    'apps/web/next-env.d.ts',
-    'apps/ai-gateway/tsconfig.json',
-    'apps/ai-gateway/next-env.d.ts',
-  ].map(relativePath => ({
-    path: join(plan.worktreeRoot, relativePath),
-    original: existsSync(join(plan.worktreeRoot, relativePath))
-      ? readFileSync(join(plan.worktreeRoot, relativePath), 'utf8')
-      : undefined,
-  }));
-  const restoreNextManagedFiles = () => {
-    for (const file of nextManagedFiles) {
-      if (file.original === undefined) {
-        if (existsSync(file.path)) rmSync(file.path, { force: true });
-      } else {
-        writeFileSync(file.path, file.original);
-      }
-    }
-  };
-
-  const stopOwned = async (removeRoot: boolean) => {
-    if (stopped) return;
-    if (existsSync(plan.root))
-      assertOwnsRoot({
-        root: plan.root,
-        instanceId: plan.instanceId,
-        ownerToken: plan.secrets.ownershipToken,
-      });
-    stopped = true;
-    await stopServices(services);
-    await mocks?.close().catch(() => undefined);
-    composeDown(plan, composeEnvPath);
-    removeIdentityContainer(plan);
-    restoreNextManagedFiles();
-    if (removeRoot && existsSync(plan.root)) rmSync(plan.root, { recursive: true, force: true });
-    releasePortOffsetLease(plan);
+  let stopping: Promise<void> | undefined;
+  const stop = () => {
+    stopping ??= teardown(owner, plan.descriptor, runtime, mocks).catch(error => {
+      stopping = undefined;
+      throw error;
+    });
+    return stopping;
   };
 
   try {
     progress(`planning ${plan.instanceId} root=${plan.root} offset=${plan.portOffset}`);
     writeIsolatedPlanFiles(plan);
+  } catch (error) {
+    releasePortOffsetLease(plan);
+    throw error;
+  }
+  try {
+    writePidRecords(plan.root, runtime);
+    writeConnectionDescriptor(plan);
     writeRenderedFiles(plan);
     mkdirSync(certsDir, { recursive: true, mode: 0o700 });
     const openssl = (args: string[]) => {
-      const result = spawnSync('openssl', args, { encoding: 'utf8' });
+      const result = spawnSync('openssl', args, { env: buildToolEnv(), encoding: 'utf8' });
       if (result.status !== 0) {
         throw new Error(`openssl failed: ${result.stderr || result.stdout}`);
       }
@@ -505,9 +595,17 @@ export async function startIsolatedEnvironment(input: {
     const env = buildInstanceEnv(plan, mocks);
     env.NODE_EXTRA_CA_CERTS = caCert;
     const composeEnv = buildComposeEnv(plan);
-    writeComposeEnvFile(plan);
+    const composeEnvPath = writeComposeEnvFile(plan);
 
     progress('starting compose infrastructure');
+    if (
+      projectContainers(plan).length !== 0 ||
+      listContainers(`name=^/${plan.names.containers.identityDb}$`, '{{.ID}}').length !== 0
+    ) {
+      throw new Error(`Docker resources for ${plan.instanceId} already exist`);
+    }
+    runtime.dockerStarted = true;
+    writePidRecords(plan.root, runtime);
     runSync(
       'docker',
       [
@@ -519,7 +617,7 @@ export async function startIsolatedEnvironment(input: {
         'redis-http',
         'local-kms',
       ],
-      { cwd: plan.worktreeRoot, env: { ...env, ...composeEnv } }
+      { cwd: plan.worktreeRoot, env: { ...buildToolEnv(), ...composeEnv } }
     );
     await Promise.all([
       waitForTcp(plan.ports.postgres, 60_000, 'postgres'),
@@ -593,6 +691,7 @@ export async function startIsolatedEnvironment(input: {
         port,
         origin,
       });
+      recordService(plan.root, runtime, service);
       services.set(input.name, service);
       return service;
     };
@@ -618,6 +717,7 @@ export async function startIsolatedEnvironment(input: {
         port: input.port,
         origin,
       });
+      recordService(plan.root, runtime, service);
       services.set(input.name, service);
       return service;
     };
@@ -660,8 +760,7 @@ export async function startIsolatedEnvironment(input: {
       `${plan.origins.utsFeed}/`,
       'uts-feed',
       () => services.get('uts-feed'),
-      readyTimeoutMs,
-      { anyUnder500: true }
+      readyTimeoutMs
     );
     startWorker({
       name: 'uts',
@@ -723,8 +822,7 @@ export async function startIsolatedEnvironment(input: {
         `${plan.origins[worker.originName]}/`,
         worker.name,
         () => services.get(worker.name),
-        readyTimeoutMs,
-        { anyUnder500: true }
+        readyTimeoutMs
       );
     }
 
@@ -742,8 +840,7 @@ export async function startIsolatedEnvironment(input: {
       `${plan.origins.fakeLlm}/`,
       'fake-llm',
       () => services.get('fake-llm'),
-      readyTimeoutMs,
-      { anyUnder500: true }
+      readyTimeoutMs
     );
 
     progress('starting Cloud Agent Next');
@@ -775,14 +872,13 @@ export async function startIsolatedEnvironment(input: {
       `${plan.origins.cloudAgentNext}/`,
       'cloud-agent-next',
       () => services.get('cloud-agent-next'),
-      readyTimeoutMs,
-      { anyUnder500: true }
+      readyTimeoutMs
     );
 
     progress('starting web app');
     startNodeService({
       name: 'web',
-      cwd: join(plan.worktreeRoot, 'apps/web'),
+      cwd: prepareNextApp(plan, 'web'),
       command: nextBinary(plan.worktreeRoot, 'web'),
       args: ['dev', '-H', '127.0.0.1', '-p', String(plan.ports.web)],
       port: plan.ports.web,
@@ -790,7 +886,6 @@ export async function startIsolatedEnvironment(input: {
       extraEnv: {
         NODE_ENV: 'development',
         PORT: String(plan.ports.web),
-        KILO_NEXT_DIST_DIR: nextDistDir(plan, 'web'),
         STS_LOCAL_IDENTITY_FILE: join(plan.authDir, 'web.identity'),
         STS_LOCAL_WORKLOAD: 'web',
       },
@@ -805,7 +900,7 @@ export async function startIsolatedEnvironment(input: {
     progress('starting AI gateway');
     startNodeService({
       name: 'ai-gateway',
-      cwd: join(plan.worktreeRoot, 'apps/ai-gateway'),
+      cwd: prepareNextApp(plan, 'ai-gateway'),
       command: nextBinary(plan.worktreeRoot, 'ai-gateway'),
       args: ['dev', '-H', '127.0.0.1', '-p', String(plan.ports.aiGateway)],
       port: plan.ports.aiGateway,
@@ -814,7 +909,6 @@ export async function startIsolatedEnvironment(input: {
         NODE_ENV: 'development',
         AI_GATEWAY_PORT: String(plan.ports.aiGateway),
         AI_GATEWAY_WEB_PORT: String(plan.ports.web),
-        KILO_NEXT_DIST_DIR: nextDistDir(plan, 'ai-gateway'),
         STS_LOCAL_IDENTITY_FILE: join(plan.authDir, 'ai-gateway.identity'),
         STS_LOCAL_WORKLOAD: 'ai-gateway',
       },
@@ -826,23 +920,18 @@ export async function startIsolatedEnvironment(input: {
       readyTimeoutMs
     );
 
-    writePidRecords(plan, services);
-    writeConnectionDescriptor(plan);
     progress(`ready ${plan.instanceId}`);
 
-    return {
-      plan,
-      mocks,
-      env,
-      services,
-      async stop() {
-        await stopOwned(true);
-      },
-    };
+    return { plan, mocks, env, services, stop };
   } catch (error) {
-    await stopOwned(true).catch(stopError => {
-      console.error(`[isolated] cleanup after failure failed: ${String(stopError)}`);
-    });
+    try {
+      await stop();
+    } catch (stopError) {
+      throw new AggregateError(
+        [error, stopError],
+        `Startup and cleanup failed for ${plan.instanceId}`
+      );
+    }
     throw error;
   }
 }
@@ -851,37 +940,14 @@ export async function startIsolatedEnvironment(input: {
  * Stops an instance using only its root record, for callers that no longer hold the process
  * handles (or a second cleanup pass after a crash). Refuses roots whose ownership doesn't match.
  */
-export function cleanupIsolatedInstance(input: {
-  root: string;
-  instanceId: string;
-  ownerToken: string;
-}): void {
-  if (!existsSync(input.root)) {
-    throw new Error(`Isolated instance root is missing: ${input.root}`);
+export async function cleanupIsolatedInstance(input: CleanupInput): Promise<void> {
+  if (!existsSync(input.root)) return;
+  const descriptor = readOwnedConnectionDescriptor(input);
+  const runtime = runtimeRecord.parse(
+    JSON.parse(readFileSync(join(input.root, 'pids.json'), 'utf8'))
+  );
+  if (runtime.processes.some(({ port }) => !Object.values(descriptor.ports).includes(port))) {
+    throw new Error('Recorded process does not belong to this instance');
   }
-  assertOwnsRoot(input);
-  const descriptor = readConnectionDescriptor(join(input.root, 'connection.json'));
-  if (descriptor.instanceId !== input.instanceId) {
-    throw new Error('Connection descriptor instance id does not match ownership');
-  }
-  const planShim = {
-    instanceId: input.instanceId,
-    worktreeRoot: descriptor.worktreeRoot,
-    root: input.root,
-    portOffset: descriptor.portOffset,
-    leasePath: join(
-      descriptor.worktreeRoot,
-      '.wrangler',
-      'isolated',
-      'leases',
-      `offset-${descriptor.portOffset}.json`
-    ),
-    names: descriptor.names,
-  } as IsolatedEnvironmentPlan;
-  killRecordedProcesses(planShim);
-  composeDown(planShim, join(input.root, 'compose.env'));
-  removeIdentityContainer(planShim);
-  assertOwnsRoot(input);
-  rmSync(input.root, { recursive: true, force: true });
-  releasePortOffsetLease(planShim);
+  await teardown(input, descriptor, runtime);
 }

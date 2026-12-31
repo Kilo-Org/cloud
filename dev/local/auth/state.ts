@@ -282,6 +282,7 @@ export function resolveLocalGitHubAppIdentityVars(
 }
 
 function readLocalAppEnvFiles(): Record<string, string> {
+  if (process.env.KILO_DEV_ISOLATED_INSTANCE) return {};
   const root = fileURLToPath(new URL('../../../', import.meta.url));
   const vars: Record<string, string> = {};
   for (const name of ['.env.local', '.env.development.local']) {

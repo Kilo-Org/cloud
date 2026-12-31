@@ -62,7 +62,6 @@ const privateDevRequestPaths = [
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  distDir: process.env.KILO_NEXT_DIST_DIR || '.next',
   reactStrictMode: true,
   poweredByHeader: false,
   allowedDevOrigins: localNetworkDevOrigins,

@@ -1,5 +1,7 @@
-import { createHash, createPublicKey, randomBytes, verify as verifySignature } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
+import { createRequire } from 'node:module';
+import type * as jose from '../../../services/uts/node_modules/jose';
 
 export type FormField = {
   name: string;
@@ -65,11 +67,12 @@ export function parseForms(html: string, pageUrl: URL): ParsedForm[] {
         const value = attribute(optAttrs, 'value') ?? '';
         options.push({ value, selected: /\bselected\b/i.test(optAttrs) });
       }
-      if (options.length === 0) continue;
+      const first = options[0];
+      if (first === undefined) continue;
       fields.push({
         name,
         type: 'select',
-        value: options.find(option => option.selected)?.value ?? options[0]!.value,
+        value: options.find(option => option.selected)?.value ?? first.value,
         checked: false,
         options,
       });
@@ -125,20 +128,52 @@ export class CookieJar {
   }
 }
 
+type BrowserRequest = { method?: string; headers?: Record<string, string>; body?: string };
+type Submission = {
+  form: ParsedForm;
+  fields?: Record<string, string | (() => Promise<string>)>;
+  includeAllCheckboxes?: boolean;
+};
+
+function checkOrigin(url: URL, origin: string, handoffOrigin?: string): void {
+  if (url.origin !== origin && url.origin !== handoffOrigin) {
+    throw new Error(`Unexpected navigation origin ${url.origin}`);
+  }
+  assertLoopbackUrl(url, 'Navigation target');
+}
+
+function redirectLocation(response: Response): string | undefined {
+  if (response.status < 300 || response.status >= 400) return undefined;
+  const location = response.headers.get('location');
+  if (!location) throw new Error('Redirect without Location');
+  return location;
+}
+
+function metaRefresh(html: string): string | undefined {
+  for (const [tag] of html.matchAll(/<meta\b[^>]*>/gi)) {
+    if (attribute(tag, 'http-equiv')?.toLowerCase() !== 'refresh') continue;
+    const content = attribute(tag, 'content') ?? '';
+    return /\burl\s*=\s*['"]?([^'"]+)/i.exec(content)?.[1]?.trim();
+  }
+  return undefined;
+}
+
 export class BrowserClient {
   readonly jar = new CookieJar();
   readonly origin: string;
   private readonly log: (message: string) => void;
 
   constructor(origin: string, log: (message: string) => void = () => undefined) {
-    this.origin = origin;
+    this.origin = assertLoopbackUrl(origin, 'Browser origin').origin;
     this.log = log;
   }
 
   async request(
     url: string | URL,
-    init: { method?: string; headers?: Record<string, string>; body?: string } = {}
+    init: BrowserRequest = {},
+    origin = this.origin
   ): Promise<Response> {
+    checkOrigin(new URL(url), origin);
     const headers: Record<string, string> = {
       accept: 'text/html,application/xhtml+xml',
       ...(init.headers ?? {}),
@@ -156,53 +191,84 @@ export class BrowserClient {
     return response;
   }
 
-  async submit(
-    form: ParsedForm,
-    overrides: {
-      fields?: Record<string, string | undefined>;
-      includeAllCheckboxes?: boolean;
-      postOrigin?: string;
-      referer?: string;
-    }
-  ): Promise<Response> {
+  private async formRequest(
+    { form, fields, includeAllCheckboxes }: Submission,
+    origin: string,
+    referer: string
+  ): Promise<{ url: URL; init: BrowserRequest }> {
+    const url = new URL(form.action);
+    checkOrigin(url, origin);
     const body = new URLSearchParams();
     for (const field of form.fields) {
       if (field.type === 'submit') continue;
       if (field.type === 'checkbox') {
-        if (field.checked || overrides.includeAllCheckboxes === true) {
+        if (field.checked || includeAllCheckboxes === true) {
           body.append(field.name, field.value);
         }
         continue;
       }
-      if (overrides.fields !== undefined && Object.hasOwn(overrides.fields, field.name)) {
-        const override = overrides.fields[field.name];
-        if (override !== undefined) body.append(field.name, override);
-        continue;
-      }
       body.append(field.name, field.value);
     }
-    if (overrides.fields !== undefined) {
-      for (const [name, value] of Object.entries(overrides.fields)) {
-        if (value === undefined) continue;
-        if (!body.has(name)) body.append(name, value);
-      }
+    for (const [name, value] of Object.entries(fields ?? {})) {
+      body.set(name, typeof value === 'function' ? await value() : value);
     }
-    const actionUrl = new URL(form.action);
-    const headers: Record<string, string> = {
-      'content-type': 'application/x-www-form-urlencoded',
-      origin: overrides.postOrigin ?? this.origin,
-    };
-    if (overrides.referer !== undefined) headers.referer = overrides.referer;
     if (form.method === 'GET') {
-      for (const [key, value] of body) actionUrl.searchParams.set(key, value);
-      return await this.request(actionUrl);
+      for (const [key, value] of body) url.searchParams.set(key, value);
+      return { url, init: {} };
     }
-    this.log(`submit form ${actionUrl.pathname}=${[...new Set(body.keys())].join(',')}`);
-    return await this.request(actionUrl, {
-      method: 'POST',
-      headers,
-      body: body.toString(),
-    });
+    this.log(`submit form ${url.pathname}=${[...new Set(body.keys())].join(',')}`);
+    return {
+      url,
+      init: {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded', origin, referer },
+        body: body.toString(),
+      },
+    };
+  }
+
+  async navigate(input: {
+    startUrl: URL;
+    initialRequest?: BrowserRequest;
+    formReferer?: string;
+    origin?: string;
+    handoffOrigin?: string;
+    maxSteps: number;
+    selectForm: (forms: ParsedForm[]) => Submission | undefined;
+  }): Promise<{ url: URL; response: Response; body: string }> {
+    const origin = assertLoopbackUrl(input.origin ?? this.origin, 'Navigation origin').origin;
+    const handoff =
+      input.handoffOrigin === undefined
+        ? undefined
+        : assertLoopbackUrl(input.handoffOrigin, 'Handoff origin').origin;
+    let url = input.startUrl;
+    let init = input.initialRequest ?? {};
+    for (let step = 0; step < input.maxSteps; step += 1) {
+      const response = await this.request(url, init, origin);
+      if (response.url) {
+        url = new URL(response.url);
+        checkOrigin(url, origin);
+      }
+      const location = redirectLocation(response);
+      const body = location === undefined ? await response.text() : '';
+      const target = location ?? (response.ok ? metaRefresh(body) : undefined);
+      if (target !== undefined) {
+        url = new URL(target, url);
+        checkOrigin(url, origin, handoff);
+        if (url.origin === handoff) return { url, response, body };
+        init = { headers: { referer: `${origin}/` } };
+        continue;
+      }
+      const submission = response.ok ? input.selectForm(parseForms(body, url)) : undefined;
+      if (!submission) {
+        if (handoff !== undefined) {
+          throw new Error(`No handoff at ${url.pathname} (${response.status}): ${snippet(body)}`);
+        }
+        return { url, response, body };
+      }
+      ({ url, init } = await this.formRequest(submission, origin, input.formReferer ?? url.href));
+    }
+    throw new Error(`Navigation exceeded ${input.maxSteps} steps at ${url.pathname}`);
   }
 }
 
@@ -214,14 +280,6 @@ function snippet(body: string): string {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 400);
-}
-
-async function responseSnippet(response: Response): Promise<string> {
-  try {
-    return snippet(await response.text());
-  } catch {
-    return '';
-  }
 }
 
 function callbackServer(): Promise<{
@@ -287,15 +345,15 @@ type Discovery = {
   jwks_uri: string;
 };
 
-function assertLoopbackUrl(value: string, label: string): URL {
-  const url = new URL(value);
+function assertLoopbackUrl(value: string | URL, label: string): URL {
+  const url = value instanceof URL ? value : new URL(value);
   if (
     url.protocol !== 'http:' ||
     !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ||
     url.username !== '' ||
     url.password !== ''
   ) {
-    throw new Error(`${label} is not a loopback http URL: ${value}`);
+    throw new Error(`${label} is not a loopback http URL`);
   }
   return url;
 }
@@ -308,85 +366,46 @@ async function verifyIdToken(input: {
   nonce: string;
   email: string;
 }): Promise<{ alg: string; emailVerified: boolean }> {
-  const [headerPart, payloadPart, signaturePart] = input.idToken.split('.');
-  if (headerPart === undefined || payloadPart === undefined || signaturePart === undefined) {
-    throw new Error('ID token is not a compact JWS');
+  const utsRequire = createRequire(new URL('../../../services/uts/package.json', import.meta.url));
+  const { createRemoteJWKSet, jwtVerify }: typeof jose = utsRequire('jose');
+  const keys = createRemoteJWKSet(assertLoopbackUrl(input.jwksUri, 'jwks_uri'));
+  const { protectedHeader, payload } = await jwtVerify(input.idToken, keys, {
+    algorithms: ['ML-DSA-87', 'EdDSA', 'RS256', 'ES256', 'PS256'],
+    issuer: input.issuer,
+    audience: input.clientId,
+    requiredClaims: ['iat', 'exp'],
+    maxTokenAge: 600,
+    clockTolerance: 5,
+  });
+  if (
+    payload.iat === undefined ||
+    payload.exp === undefined ||
+    !Number.isFinite(payload.exp) ||
+    payload.exp <= payload.iat ||
+    (payload.nbf !== undefined && (!Number.isFinite(payload.nbf) || payload.nbf >= payload.exp))
+  ) {
+    throw new Error('Invalid ID token lifetime');
   }
-  const header = JSON.parse(Buffer.from(headerPart, 'base64url').toString('utf8')) as {
-    alg: string;
-    kid?: string;
-  };
-  const payload = JSON.parse(Buffer.from(payloadPart, 'base64url').toString('utf8')) as Record<
-    string,
-    unknown
-  >;
-  const jwksResponse = await fetch(assertLoopbackUrl(input.jwksUri, 'jwks_uri'));
-  if (!jwksResponse.ok) throw new Error(`JWKS request failed: ${jwksResponse.status}`);
-  const jwks = (await jwksResponse.json()) as { keys: Array<Record<string, unknown>> };
-  const jwk = jwks.keys.find(key => header.kid === undefined || key.kid === header.kid);
-  if (jwk === undefined) throw new Error('No JWKS key matches the ID token kid');
-  const signingInput = Buffer.from(`${headerPart}.${payloadPart}`);
-  const signature = Buffer.from(signaturePart, 'base64url');
-  let valid = false;
-  if (header.alg === 'ML-DSA-87') {
-    const publicKey =
-      jwk.kty === 'OKP'
-        ? { kty: jwk.kty, crv: jwk.crv, x: jwk.x }
-        : { kty: jwk.kty, alg: jwk.alg, pub: jwk.pub };
-    const algorithm = jwk.kty === 'OKP' ? String(jwk.crv) : String(jwk.alg);
-    const key = await globalThis.crypto.subtle.importKey(
-      'jwk',
-      publicKey as never,
-      algorithm,
-      false,
-      ['verify']
-    );
-    valid = await globalThis.crypto.subtle.verify(algorithm, key, signature, signingInput);
-  } else if (header.alg === 'EdDSA' && jwk.kty === 'OKP') {
-    const key = await globalThis.crypto.subtle.importKey(
-      'jwk',
-      { kty: jwk.kty, crv: jwk.crv, x: jwk.x } as never,
-      String(jwk.crv),
-      false,
-      ['verify']
-    );
-    valid = await globalThis.crypto.subtle.verify(String(jwk.crv), key, signature, signingInput);
-  } else if (header.alg === 'RS256')
-    valid = verifySignature(
-      'RSA-SHA256',
-      signingInput,
-      createPublicKey({ key: jwk as never, format: 'jwk' }),
-      signature
-    );
-  else if (header.alg === 'ES256')
-    valid = verifySignature(
-      'sha256',
-      signingInput,
-      { key: createPublicKey({ key: jwk as never, format: 'jwk' }), dsaEncoding: 'ieee-p1363' },
-      signature
-    );
-  else if (header.alg === 'PS256')
-    valid = verifySignature(
-      'sha256',
-      signingInput,
-      { key: createPublicKey({ key: jwk as never, format: 'jwk' }), padding: 6, saltLength: 32 },
-      signature
-    );
-  if (!valid) throw new Error(`ID token signature verification failed (${header.alg})`);
-
-  if (payload.iss !== input.issuer) throw new Error('ID token issuer mismatch');
-  const aud = payload.aud;
-  const audienceMatches =
-    typeof aud === 'string'
-      ? aud === input.clientId
-      : Array.isArray(aud) && aud.includes(input.clientId);
-  if (!audienceMatches) throw new Error('ID token audience mismatch');
+  if (Array.isArray(payload.aud) && payload.aud.some(aud => typeof aud !== 'string')) {
+    throw new Error('Invalid ID token audience');
+  }
+  const multipleAudiences = Array.isArray(payload.aud) && payload.aud.length > 1;
+  if ((multipleAudiences || payload.azp !== undefined) && payload.azp !== input.clientId) {
+    throw new Error('ID token azp mismatch');
+  }
   if (payload.nonce !== input.nonce) throw new Error('ID token nonce mismatch');
   if (payload.email !== input.email) throw new Error('ID token email mismatch');
-  if (typeof payload.exp !== 'number' || payload.exp * 1000 < Date.now()) {
-    throw new Error('ID token is expired');
-  }
-  return { alg: header.alg, emailVerified: payload.email_verified === true };
+  return { alg: protectedHeader.alg, emailVerified: payload.email_verified === true };
+}
+
+async function visitCallback(url: URL): Promise<void> {
+  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(5000) });
+  if (!response.ok) throw new Error(`Loopback callback failed (${response.status})`);
+}
+
+function checkState(url: URL, expected: string, label: string): void {
+  const states = url.searchParams.getAll('state');
+  if (states.length !== 1 || states[0] !== expected) throw new Error(`${label} state mismatch`);
 }
 
 export async function driveToCallback(input: {
@@ -399,326 +418,54 @@ export async function driveToCallback(input: {
   logout?: boolean;
   stopBeforeCallback?: boolean;
 }): Promise<URL> {
-  let url = new URL(input.startUrl);
-  const uts = new URL(input.utsOrigin);
-  let codeRequested = false;
-  for (let step = 0; step < 40; step += 1) {
-    const response = await input.browser.request(url, {
-      headers: { referer: `${input.utsOrigin}/` },
-    });
-    if (response.status >= 300 && response.status < 400) {
-      const location = response.headers.get('location');
-      if (location === null) throw new Error('Redirect without Location');
-      const next = new URL(location, url);
-      if (next.origin === input.callbackOrigin) {
-        if (input.stopBeforeCallback !== true) {
-          await fetch(next, { signal: AbortSignal.timeout(5000) });
-        }
-        return next;
+  const { url } = await input.browser.navigate({
+    startUrl: new URL(input.startUrl),
+    initialRequest: { headers: { referer: `${input.utsOrigin}/` } },
+    origin: input.utsOrigin,
+    handoffOrigin: input.callbackOrigin,
+    maxSteps: 40,
+    selectForm(forms): Submission | undefined {
+      const posts = forms.filter(form => form.method === 'POST');
+      const withField = (...names: string[]) =>
+        posts.find(form => form.fields.some(field => names.includes(field.name)));
+      const consent = withField('decision', 'confirmation');
+      if (input.logout) {
+        const form = withField('logout_binding') ?? consent;
+        return form && { form };
       }
-      if (next.origin !== uts.origin && next.origin !== input.callbackOrigin) {
-        throw new Error(`Unexpected redirect origin ${next.origin}`);
-      }
-      url = next;
-      continue;
-    }
-    if (!response.ok) {
-      throw new Error(
-        `Authorization page returned ${response.status} at ${url.pathname}: ${await responseSnippet(response)}`
-      );
-    }
-    const html = await response.text();
-    if (/<meta[^>]+http-equiv=["']refresh["']/i.test(html)) {
-      const refresh = /url=([^"'>\s]+)/i.exec(html)?.[1];
-      if (refresh !== undefined) {
-        url = new URL(decodeHtml(refresh), url);
-        continue;
-      }
-    }
-    const forms = parseForms(html, url);
-    const emailForm = forms.find(
-      form =>
-        form.method === 'POST' &&
-        form.fields.some(field => field.name === 'email') &&
-        !form.fields.some(field => field.name === 'code')
-    );
-    const codeForm = forms.find(
-      form => form.method === 'POST' && form.fields.some(field => field.name === 'code')
-    );
-    const signupForm = forms.find(
-      form =>
-        form.method === 'POST' &&
-        (new URL(form.action).pathname.endsWith('/signin/create') ||
-          (/signin\/create/.test(form.action) && form.fields.some(field => field.name === 'id')))
-    );
-    const logoutForm = forms.find(
-      form => form.method === 'POST' && form.fields.some(field => field.name === 'logout_binding')
-    );
-    const consentForm = forms.find(
-      form =>
-        form.method === 'POST' &&
-        (form.fields.some(field => field.name === 'decision') ||
-          form.fields.some(field => field.name === 'confirmation'))
-    );
-    if (input.logout === true && (logoutForm !== undefined || consentForm !== undefined)) {
-      const response2 = await input.browser.submit(logoutForm ?? consentForm!, {
-        postOrigin: input.utsOrigin,
-        referer: url.toString(),
-      });
-      if (response2.status >= 300 && response2.status < 400) {
-        const location = response2.headers.get('location');
-        if (location !== null) {
-          const next = new URL(location, url);
-          if (next.origin === input.callbackOrigin) {
-            await fetch(next, { signal: AbortSignal.timeout(5000) });
-            return next;
-          }
-          url = next;
-          continue;
-        }
-      }
-      throw new Error(
-        `Logout confirmation returned ${response2.status}: ${await responseSnippet(response2)}`
-      );
-    }
-    if (consentForm !== undefined) {
-      const overrides: Record<string, string | undefined> = {};
-      for (const field of consentForm.fields) {
-        if (field.name === 'decision') overrides.decision = 'allow';
-        if (field.name === 'organization') {
-          const personal = field.options?.find(option => option.value === 'personal');
-          overrides.organization = personal?.value ?? field.value;
-        }
-      }
-      const submitted = await input.browser.submit(consentForm, {
-        fields: overrides,
-        includeAllCheckboxes: true,
-        postOrigin: input.utsOrigin,
-        referer: url.toString(),
-      });
-      if (submitted.status >= 300 && submitted.status < 400) {
-        const location = submitted.headers.get('location');
-        if (location === null) throw new Error('Consent redirect without Location');
-        const next = new URL(location, url);
-        if (next.origin === input.callbackOrigin) {
-          await fetch(next, { signal: AbortSignal.timeout(5000) });
-          return next;
-        }
-        if (next.origin !== uts.origin)
-          throw new Error(`Unexpected consent redirect ${next.origin}`);
-        url = next;
-        continue;
-      }
-      if (!submitted.ok) {
-        throw new Error(
-          `Consent submission failed (${submitted.status}): ${await responseSnippet(submitted)}`
-        );
-      }
-      const submittedHtml = await submitted.text();
-      const retryForm = parseForms(submittedHtml, url).find(form =>
-        form.fields.some(field => field.name === 'decision')
-      );
-      if (retryForm === undefined) {
-        throw new Error(`Consent page did not redirect: ${snippet(submittedHtml)}`);
-      }
-      url = url;
-      continue;
-    }
-    if (emailForm !== undefined) {
-      const submitted = await input.browser.submit(emailForm, {
-        fields: {
-          email: input.email,
-          'cf-turnstile-response': 'local-action:email-sign-in',
-        },
-        postOrigin: input.utsOrigin,
-        referer: url.toString(),
-      });
-      if (submitted.status >= 300 && submitted.status < 400) {
-        const location = submitted.headers.get('location');
-        if (location === null) throw new Error('Sign-in start redirect without Location');
-        url = new URL(location, url);
-        if (url.origin === input.callbackOrigin) {
-          await fetch(url, { signal: AbortSignal.timeout(5000) });
-          return url;
-        }
-        continue;
-      }
-      if (!submitted.ok) {
-        throw new Error(
-          `Email sign-in start failed (${submitted.status}): ${await responseSnippet(submitted)}`
-        );
-      }
-      url = new URL(submitted.url || url.toString());
-      const retryHtml = await submitted.text();
-      const nextForms = parseForms(retryHtml, url);
-      const nextCode = nextForms.find(form => form.fields.some(field => field.name === 'code'));
-      if (nextCode === undefined) {
-        throw new Error(`Email start did not reach code form: ${snippet(retryHtml)}`);
-      }
-      const code = await input.getCode(input.email);
-      const verified = await input.browser.submit(nextCode, {
-        fields: { code },
-        postOrigin: input.utsOrigin,
-        referer: url.toString(),
-      });
-      if (verified.status >= 300 && verified.status < 400) {
-        const location = verified.headers.get('location');
-        if (location === null) throw new Error('Email verification redirect without Location');
-        const next = new URL(location, url);
-        if (next.origin === input.callbackOrigin) {
-          await fetch(next, { signal: AbortSignal.timeout(5000) });
-          return next;
-        }
-        url = next;
-        continue;
-      }
-      if (!verified.ok) {
-        throw new Error(
-          `Email code verification failed (${verified.status}): ${await responseSnippet(verified)}`
-        );
-      }
-      url = new URL(verified.url || url.toString());
-      const verifiedHtml = await verified.text();
-      const formsAfterCode = parseForms(verifiedHtml, url);
-      const createForm = formsAfterCode.find(
-        form =>
-          form.method === 'POST' &&
-          (new URL(form.action).pathname.endsWith('/signin/create') ||
-            form.fields.some(field => field.name === 'id'))
-      );
-      if (createForm !== undefined) {
-        const created = await input.browser.submit(createForm, {
-          fields: { 'cf-turnstile-response': 'local-action:create-account' },
-          postOrigin: input.utsOrigin,
-          referer: url.toString(),
-        });
-        if (created.status >= 300 && created.status < 400) {
-          const location = created.headers.get('location');
-          if (location === null) throw new Error('Account create redirect without Location');
-          const next = new URL(location, url);
-          if (next.origin === input.callbackOrigin) {
-            await fetch(next, { signal: AbortSignal.timeout(5000) });
-            return next;
-          }
-          url = next;
-          continue;
-        }
-        if (!created.ok) {
-          throw new Error(
-            `Account creation failed (${created.status}): ${await responseSnippet(created)}`
-          );
-        }
-        url = new URL(created.url || url.toString());
-        const createdHtml = await created.text();
-        const afterCreate = parseForms(createdHtml, url);
-        const consentAfterCreate = afterCreate.find(form =>
-          form.fields.some(field => field.name === 'decision' || field.name === 'confirmation')
-        );
-        if (consentAfterCreate !== undefined) {
-          url = new URL(created.url || url.toString());
-          continue;
-        }
-        throw new Error(
-          `Account creation did not return to authorization: ${snippet(createdHtml)}`
-        );
-      }
-      url = new URL(verified.url || url.toString());
-      if (url.toString() === input.startUrl && codeRequested) {
-        throw new Error('Sign-in loop detected');
-      }
-      codeRequested = true;
-      continue;
-    }
-    if (codeForm !== undefined) {
-      const code = await input.getCode(input.email);
-      const verified = await input.browser.submit(codeForm, {
-        fields: { code },
-        postOrigin: input.utsOrigin,
-        referer: url.toString(),
-      });
-      if (verified.status >= 300 && verified.status < 400) {
-        const location = verified.headers.get('location');
-        if (location === null) throw new Error('Email verification redirect without Location');
-        url = new URL(location, url);
-        continue;
-      }
-      if (!verified.ok) {
-        throw new Error(
-          `Email code verification failed (${verified.status}): ${await responseSnippet(verified)}`
-        );
-      }
-      url = new URL(verified.url || url.toString());
-      const verifiedHtml = await verified.text();
-      const nextForm = parseForms(verifiedHtml, url).find(form => form.method === 'POST');
-      if (
-        nextForm !== undefined &&
-        nextForm.fields.some(
-          field => field.name === 'id' || field.name === 'decision' || field.name === 'confirmation'
-        )
-      ) {
-        // Handled by the next loop iteration via re-render below.
-        const submitted2 = nextForm.fields.some(field => field.name === 'id')
-          ? await input.browser.submit(nextForm, {
-              fields: { 'cf-turnstile-response': 'local-action:create-account' },
-              postOrigin: input.utsOrigin,
-              referer: url.toString(),
-            })
-          : await input.browser.submit(nextForm, {
-              fields: nextForm.fields.some(field => field.name === 'decision')
-                ? { decision: 'allow' }
-                : {},
-              includeAllCheckboxes: true,
-              postOrigin: input.utsOrigin,
-              referer: url.toString(),
-            });
-        if (submitted2.status >= 300 && submitted2.status < 400) {
-          const location = submitted2.headers.get('location');
-          if (location !== null) {
-            const nextAfter = new URL(location, url);
-            if (nextAfter.origin === input.callbackOrigin) {
-              await fetch(nextAfter, { signal: AbortSignal.timeout(5000) });
-              return nextAfter;
-            }
-            url = nextAfter;
-            continue;
+      if (consent) {
+        const fields: Record<string, string> = {};
+        for (const field of consent.fields) {
+          if (field.name === 'decision') fields.decision = 'allow';
+          if (
+            field.name === 'organization' &&
+            field.options?.some(option => option.value === 'personal')
+          ) {
+            fields.organization = 'personal';
           }
         }
-        if (!submitted2.ok) {
-          throw new Error(
-            `Sign-in follow-up failed (${submitted2.status}): ${await responseSnippet(submitted2)}`
-          );
-        }
+        return { form: consent, fields, includeAllCheckboxes: true };
       }
-      continue;
-    }
-    if (signupForm !== undefined) {
-      const submitted = await input.browser.submit(signupForm, {
-        fields: { 'cf-turnstile-response': 'local-action:create-account' },
-        postOrigin: input.utsOrigin,
-        referer: url.toString(),
-      });
-      if (submitted.status >= 300 && submitted.status < 400) {
-        const location = submitted.headers.get('location');
-        if (location === null) throw new Error('Sign-up redirect without Location');
-        const next = new URL(location, url);
-        if (next.origin === input.callbackOrigin) {
-          await fetch(next, { signal: AbortSignal.timeout(5000) });
-          return next;
-        }
-        url = next;
-        continue;
+      const code = withField('code');
+      if (code) return { form: code, fields: { code: () => input.getCode(input.email) } };
+      const signup =
+        posts.find(form => new URL(form.action).pathname.endsWith('/signin/create')) ??
+        withField('id');
+      if (signup) {
+        return { form: signup, fields: { 'cf-turnstile-response': 'local-action:create-account' } };
       }
-      if (!submitted.ok) {
-        throw new Error(
-          `Sign-up failed (${submitted.status}): ${await responseSnippet(submitted)}`
-        );
+      const email = withField('email');
+      if (email) {
+        return {
+          form: email,
+          fields: { email: input.email, 'cf-turnstile-response': 'local-action:email-sign-in' },
+        };
       }
-      url = new URL(submitted.url || url.toString());
-      continue;
-    }
-    throw new Error(`Unsupported sign-in page at ${url.pathname}: ${snippet(html)}`);
-  }
-  throw new Error('Authorization did not finish');
+      return undefined;
+    },
+  });
+  if (!input.stopBeforeCallback) await visitCallback(url);
+  return url;
 }
 
 function base64url(bytes: Uint8Array): string {
@@ -747,9 +494,10 @@ export async function verifyThirdPartyOidc(input: {
   log?: (message: string) => void;
 }): Promise<ThirdPartyOidcVerification> {
   const log = input.log ?? (() => undefined);
-  const discoveryResponse = await fetch(
-    new URL('/.well-known/openid-configuration', input.utsOrigin)
-  );
+  const issuer = assertLoopbackUrl(input.utsOrigin, 'UTS origin');
+  const discoveryResponse = await fetch(new URL('/.well-known/openid-configuration', issuer), {
+    redirect: 'error',
+  });
   if (!discoveryResponse.ok) {
     throw new Error(`OIDC discovery failed: ${discoveryResponse.status}`);
   }
@@ -764,13 +512,14 @@ export async function verifyThirdPartyOidc(input: {
     revocation_endpoint: discovery.revocation_endpoint,
     registration_endpoint: discovery.registration_endpoint,
     end_session_endpoint: discovery.end_session_endpoint,
-    jwks_uri: discovery.jwks_uri,
   })) {
-    assertLoopbackUrl(value, label);
+    checkOrigin(assertLoopbackUrl(value, label), issuer.origin);
   }
+  assertLoopbackUrl(discovery.jwks_uri, 'jwks_uri');
 
   const callback = await callbackServer();
   try {
+    const callbackOrigin = new URL(callback.redirectUri).origin;
     const registrationBody = {
       client_name: 'PF0 local OIDC verification',
       redirect_uris: [callback.redirectUri],
@@ -779,6 +528,7 @@ export async function verifyThirdPartyOidc(input: {
       token_endpoint_auth_method: 'none',
     };
     const registration = await fetch(discovery.registration_endpoint, {
+      redirect: 'error',
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(registrationBody),
@@ -816,19 +566,18 @@ export async function verifyThirdPartyOidc(input: {
       browser,
       startUrl: authorizationUrl.toString(),
       utsOrigin: input.utsOrigin,
-      callbackOrigin: new URL(callback.redirectUri).origin,
+      callbackOrigin,
       email: input.email,
       getCode: input.getCode,
     });
-    if (callbackUrl.searchParams.get('state') !== state) {
-      throw new Error('Authorization callback state mismatch');
-    }
+    checkState(callbackUrl, state, 'Authorization callback');
     const error = callbackUrl.searchParams.get('error');
     if (error !== null) throw new Error(`Authorization failed: ${error}`);
     const code = callbackUrl.searchParams.get('code');
     if (code === null) throw new Error('Authorization callback has no code');
 
     const exchange = await fetch(discovery.token_endpoint, {
+      redirect: 'error',
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
@@ -861,6 +610,7 @@ export async function verifyThirdPartyOidc(input: {
     if (!idToken.emailVerified) throw new Error('ID token email is not verified');
 
     const userinfoResponse = await fetch(discovery.userinfo_endpoint, {
+      redirect: 'error',
       headers: { authorization: `Bearer ${tokens.access_token}` },
     });
     if (!userinfoResponse.ok) throw new Error(`Userinfo failed: ${userinfoResponse.status}`);
@@ -876,6 +626,7 @@ export async function verifyThirdPartyOidc(input: {
     let currentRefreshToken = tokens.refresh_token;
     if (currentRefreshToken !== undefined) {
       const refreshed = await fetch(discovery.token_endpoint, {
+        redirect: 'error',
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
@@ -901,6 +652,7 @@ export async function verifyThirdPartyOidc(input: {
     let revocationRejected = false;
     if (currentRefreshToken !== undefined) {
       const revoke = await fetch(discovery.revocation_endpoint, {
+        redirect: 'error',
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
@@ -911,6 +663,7 @@ export async function verifyThirdPartyOidc(input: {
       });
       if (!revoke.ok) throw new Error(`Refresh revocation failed: ${revoke.status}`);
       const afterRevoke = await fetch(discovery.token_endpoint, {
+        redirect: 'error',
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
@@ -939,22 +692,21 @@ export async function verifyThirdPartyOidc(input: {
       browser,
       startUrl: logoutUrl.toString(),
       utsOrigin: input.utsOrigin,
-      callbackOrigin: new URL(callback.redirectUri).origin,
+      callbackOrigin,
       email: input.email,
       getCode: input.getCode,
       logout: true,
     });
-    if (logoutRedirect.searchParams.get('state') !== logoutState) {
-      throw new Error('Logout redirect state mismatch');
-    }
+    checkState(logoutRedirect, logoutState, 'Logout redirect');
 
     const promptNone = new URL(discovery.authorization_endpoint);
+    const promptState = base64url(randomBytes(8));
     promptNone.search = new URLSearchParams({
       client_id: clientId,
       redirect_uri: callback.redirectUri,
       response_type: 'code',
       scope: 'openid email',
-      state: base64url(randomBytes(8)),
+      state: promptState,
       nonce: base64url(randomBytes(8)),
       code_challenge: createHash('sha256')
         .update(base64url(randomBytes(16)))
@@ -964,14 +716,14 @@ export async function verifyThirdPartyOidc(input: {
     }).toString();
     const afterLogout = await browser.request(promptNone);
     let afterLogoutError = '';
-    if (afterLogout.status >= 300 && afterLogout.status < 400) {
-      const location = afterLogout.headers.get('location');
-      if (location !== null) {
-        const next = new URL(location, promptNone);
-        afterLogoutError = next.searchParams.get('error') ?? '';
-        if (next.origin === new URL(callback.redirectUri).origin) {
-          await fetch(next, { signal: AbortSignal.timeout(5000) });
-        }
+    const location = redirectLocation(afterLogout);
+    if (location !== undefined) {
+      const next = new URL(location, promptNone);
+      checkOrigin(next, issuer.origin, callbackOrigin);
+      checkState(next, promptState, 'Post-logout authorization');
+      afterLogoutError = next.searchParams.get('error') ?? '';
+      if (next.origin === callbackOrigin && afterLogoutError === 'login_required') {
+        await visitCallback(next);
       }
     } else if (afterLogout.status === 400) {
       const text = await afterLogout.text();

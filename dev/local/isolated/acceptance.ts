@@ -1,5 +1,6 @@
+import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -8,40 +9,115 @@ import { verifyThirdPartyOidc } from './oidc';
 import { assertOwnsRoot, readVerifiedBundleIdentity } from './plan';
 import { signInAndOnboardWebUser } from './product-flow';
 
-const worktreeRoot = resolve(process.env.KILO_ACCEPTANCE_WORKTREE ?? process.cwd());
-const bundleDir = process.env.KILO_ACCEPTANCE_BUNDLE;
-if (bundleDir === undefined || bundleDir === '') {
-  throw new Error('KILO_ACCEPTANCE_BUNDLE must point at a verified local runtime bundle');
-}
-
 function letterSuffix(bytes = 8): string {
   return [...randomBytes(bytes)].map(byte => String.fromCharCode(97 + (byte % 26))).join('');
 }
 
-function dockerContainerNamesFor(project: string): string[] {
-  const result = spawnSync(
-    'docker',
-    [
-      'ps',
-      '-a',
-      '--filter',
-      `label=com.docker.compose.project=${project}`,
-      '--format',
-      '{{.Names}}',
-    ],
-    { encoding: 'utf8' }
-  );
-  return (result.stdout ?? '')
+function dockerContainerNames(filter: string): string[] {
+  const result = spawnSync('docker', ['ps', '-a', '--filter', filter, '--format', '{{.Names}}'], {
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`Failed to list containers for ${filter}: ${result.stderr}`);
+  }
+  return result.stdout
     .split('\n')
     .map(line => line.trim())
     .filter(Boolean);
 }
 
-function dockerContainerExists(name: string): boolean {
-  return spawnSync('docker', ['inspect', name], { encoding: 'utf8' }).status === 0;
+export function assertDisjointPorts(first: Record<string, number>, second: Record<string, number>) {
+  const occupied = new Set(Object.values(first));
+  const overlappingPorts = Object.values(second).filter(port => occupied.has(port));
+  if (overlappingPorts.length > 0) {
+    throw new Error(`Ports overlap between instances: ${overlappingPorts.join(', ')}`);
+  }
+  return overlappingPorts;
+}
+
+type TeardownInstance = {
+  plan: Pick<
+    RunningIsolatedEnvironment['plan'],
+    'worktreeRoot' | 'root' | 'instanceId' | 'origins'
+  > & {
+    names: { composeProject: string; containers: { identityDb: string } };
+    secrets: { ownershipToken: string };
+  };
+  stop(): Promise<void>;
+};
+
+export async function verifyInstanceTeardown(
+  first: TeardownInstance,
+  second: TeardownInstance,
+  listContainers = dockerContainerNames
+) {
+  for (const [plan, other] of [
+    [first.plan, second.plan],
+    [second.plan, first.plan],
+  ]) {
+    const { worktreeRoot, root, instanceId } = plan;
+    const owner = { worktreeRoot, root, instanceId, ownerToken: plan.secrets.ownershipToken };
+    assertOwnsRoot(owner);
+    assert.throws(
+      () => assertOwnsRoot({ ...owner, ownerToken: other.secrets.ownershipToken }),
+      /ownership verification failed/,
+      `${instanceId} must reject the other instance's ownership token`
+    );
+  }
+
+  async function checkSecondProfile(phase: string) {
+    const response = await fetch(`${second.plan.origins.web}/api/profile`, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(15_000),
+    });
+    await response.body?.cancel();
+    if (response.status !== 401) {
+      throw new Error(`Expected signed-out profile status 401 ${phase}, got ${response.status}`);
+    }
+    return response.status;
+  }
+
+  async function stopOnce(instance: TeardownInstance) {
+    const { instanceId, names, root } = instance.plan;
+    await instance.stop();
+    const ownedContainersLeft = listContainers(
+      `label=com.docker.compose.project=${names.composeProject}`
+    );
+    const identity = names.containers.identityDb;
+    const identityContainerLeft = listContainers(`name=${identity}`).includes(identity);
+    const rootLeft = lstatSync(root, { throwIfNoEntry: false }) !== undefined;
+    if (ownedContainersLeft.length > 0 || identityContainerLeft || rootLeft) {
+      throw new Error(`Teardown of ${instanceId} left owned resources behind`);
+    }
+    return { ownedContainersLeft, identityContainerLeft, rootLeft };
+  }
+
+  async function stopAndVerify(instance: TeardownInstance) {
+    await stopOnce(instance);
+    return { ...(await stopOnce(instance)), idempotent: true };
+  }
+
+  const webStatus = await checkSecondProfile('before first teardown');
+  const firstTeardown = await stopAndVerify(first);
+  const afterStop = await checkSecondProfile('after first teardown');
+  const secondTeardown = await stopAndVerify(second);
+  return {
+    ownership: { wrongOwnerRefused: true },
+    otherInstance: { webStatus, ready: true },
+    firstTeardown,
+    otherInstanceAfterFirstStop: { webStatus: afterStop },
+    secondTeardown,
+  };
 }
 
 async function main(): Promise<void> {
+  const worktreeRoot = resolve(process.env.KILO_ACCEPTANCE_WORKTREE ?? process.cwd());
+  const bundleDir = process.env.KILO_ACCEPTANCE_BUNDLE;
+  if (bundleDir === undefined || bundleDir === '') {
+    throw new Error('KILO_ACCEPTANCE_BUNDLE must point at a verified local runtime bundle');
+  }
   const evidence: Record<string, unknown> = {
     startedAt: new Date().toISOString(),
     worktreeRoot,
@@ -68,20 +144,19 @@ async function main(): Promise<void> {
   const corruptBundleDir = join(worktreeRoot, '.wrangler', 'isolated', `corrupt-${letterSuffix()}`);
   mkdirSync(dirname(corruptBundleDir), { recursive: true, mode: 0o700 });
   await mkdir(corruptBundleDir, { recursive: true, mode: 0o700 });
-  await writeFile(
-    join(corruptBundleDir, 'manifest.json'),
-    JSON.stringify({ format: 1, lane: 'production', sandboxRevision: 'x', releases: [] })
-  );
-  let corruptBundleRejected = false;
   try {
-    await readVerifiedBundleIdentity(corruptBundleDir);
-  } catch {
-    corruptBundleRejected = true;
+    await writeFile(
+      join(corruptBundleDir, 'manifest.json'),
+      JSON.stringify({ format: 1, lane: 'production', sandboxRevision: 'x', releases: [] })
+    );
+    await assert.rejects(
+      readVerifiedBundleIdentity(corruptBundleDir),
+      /Unsupported runtime local bundle lane: production/
+    );
+    evidence.corruptBundleRejected = true;
   } finally {
     rmSync(corruptBundleDir, { recursive: true, force: true });
   }
-  if (!corruptBundleRejected) throw new Error('Corrupt/non-local bundle was not rejected');
-  evidence.corruptBundleRejected = corruptBundleRejected;
 
   const running: RunningIsolatedEnvironment[] = [];
   try {
@@ -102,10 +177,7 @@ async function main(): Promise<void> {
     running.push(second);
 
     const [a, b] = [first.plan, second.plan];
-    const overlappingPorts = Object.keys(a.ports).filter(key => a.ports[key] === b.ports[key]);
-    if (overlappingPorts.length > 0) {
-      throw new Error(`Ports overlap between instances: ${overlappingPorts.join(', ')}`);
-    }
+    const overlappingPorts = assertDisjointPorts(a.ports, b.ports);
     if (
       a.portOffset === b.portOffset ||
       a.names.composeProject === b.names.composeProject ||
@@ -174,56 +246,7 @@ async function main(): Promise<void> {
       deterministicModelIds: web.deterministicModelIds,
     };
 
-    const secondProfile = await fetch(`${b.origins.web}/api/profile`, {
-      redirect: 'manual',
-    });
-    evidence.otherInstance = {
-      webStatus: secondProfile.status,
-      ready: secondProfile.status === 401,
-    };
-    if (secondProfile.status !== 401) {
-      throw new Error(`Second instance is not signed-out/usable: ${secondProfile.status}`);
-    }
-
-    await first.stop();
-    const firstContainers = dockerContainerNamesFor(a.names.composeProject);
-    const firstIdentityExists = dockerContainerExists(a.names.containers.identityDb);
-    const firstRootExists = existsSync(a.root);
-    await first.stop();
-    evidence.firstTeardown = {
-      ownedContainersLeft: firstContainers,
-      identityContainerLeft: firstIdentityExists,
-      rootLeft: firstRootExists,
-      idempotent: true,
-    };
-    if (firstContainers.length > 0 || firstIdentityExists || firstRootExists) {
-      throw new Error('First teardown left owned resources behind');
-    }
-
-    const secondAfterFirstStop = await fetch(`${b.origins.web}/api/profile`, {
-      redirect: 'manual',
-    });
-    evidence.otherInstanceAfterFirstStop = { webStatus: secondAfterFirstStop.status };
-
-    await second.stop();
-    const secondContainers = dockerContainerNamesFor(b.names.composeProject);
-    evidence.secondTeardown = {
-      ownedContainersLeft: secondContainers,
-      identityContainerLeft: dockerContainerExists(b.names.containers.identityDb),
-      rootLeft: existsSync(b.root),
-      idempotent: true,
-    };
-    if (secondContainers.length > 0 || existsSync(b.root)) {
-      throw new Error('Second teardown left owned resources behind');
-    }
-
-    let wrongOwnerRefused = false;
-    try {
-      assertOwnsRoot({ root: a.root, instanceId: a.instanceId, ownerToken: 'wrong'.repeat(8) });
-    } catch {
-      wrongOwnerRefused = true;
-    }
-    evidence.ownership = { wrongOwnerRefused };
+    Object.assign(evidence, await verifyInstanceTeardown(first, second));
 
     evidence.verifiedBundle = {
       sandboxRevision: verifiedBundle.sandboxRevision,
@@ -240,14 +263,22 @@ async function main(): Promise<void> {
     writeFileSync(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`, { mode: 0o600 });
     console.log(JSON.stringify({ evidencePath, result: evidence.result }));
   } catch (error) {
+    const failures = [error];
     for (const instance of running) {
-      await instance.stop().catch(() => undefined);
+      try {
+        await instance.stop();
+      } catch (cleanupError) {
+        failures.push(cleanupError);
+      }
     }
+    if (failures.length > 1) throw new AggregateError(failures, 'Acceptance and cleanup failed');
     throw error;
   }
 }
 
-void main().catch(error => {
-  console.error(error);
-  process.exitCode = 1;
-});
+if (import.meta.main) {
+  void main().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

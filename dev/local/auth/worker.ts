@@ -6,10 +6,17 @@ import { parseArgs, parseEnv } from 'node:util';
 import { z } from 'zod';
 import { resolveAiGatewayOrigin } from '../../../apps/web/ai-gateway-rewrites.mjs';
 import { parseJsonc } from '../env-sync/parse';
+import { rewriteLocalBasePorts } from '../local-ports';
+import { mergeWorkerProfile } from '../wrangler-profile';
 import { getWranglerRegistryPath } from '../wrangler-registry';
 import { localBrokerCallerKey, localDirectBrokerCallers } from './broker-keys';
 import { localWorkloads } from './local-workloads';
-import { identityDatabaseName, identityRolePasswords, localAuthOrigins } from './paths';
+import {
+  identityDatabaseName,
+  identityRolePasswords,
+  localAuthOrigins,
+  readLocalPortOffset,
+} from './paths';
 import {
   localFactoryIdentityVars,
   localGitAssertionJwks,
@@ -37,19 +44,6 @@ const configSchema = z.looseObject({
     .array(z.looseObject({ image: z.string(), image_build_context: z.string().optional() }))
     .optional(),
 });
-
-const LOCAL_BASE_PORTS = new Set([
-  3000, 3010, 5432, 6379, 8079, 8787, 8794, 8800, 8801, 8802, 8804, 8808, 8809, 8810, 8811, 8813,
-  8815, 8816, 8817, 8818, 8821, 8825, 8826, 8828, 8900, 55432,
-]);
-
-export function rewriteLocalBasePorts(value: string, portOffset: number): string {
-  if (portOffset === 0) return value;
-  return value.replace(/http:\/\/localhost:(\d+)/g, (match, portText: string) => {
-    const port = Number(portText);
-    return LOCAL_BASE_PORTS.has(port) ? `http://localhost:${port + portOffset}` : match;
-  });
-}
 
 type LocalWorker = {
   caller?: string;
@@ -135,33 +129,6 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   'user-data-export': { caller: 'user-data-export', feed: true },
 };
 
-// Wrangler environments do not inherit these bindings from the deployed profile.
-const nonInherited = [
-  'vars',
-  'services',
-  'durable_objects',
-  'kv_namespaces',
-  'queues',
-  'r2_buckets',
-  'd1_databases',
-  'hyperdrive',
-  'analytics_engine_datasets',
-  'ai',
-  'vectorize',
-  'workflows',
-  'containers',
-  'secrets_store_secrets',
-  'federated_credentials',
-  'version_metadata',
-  'ratelimits',
-  'pipelines',
-  'mtls_certificates',
-  'dispatch_namespaces',
-  'browser',
-  'images',
-  'unsafe',
-];
-
 function localize(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(localize);
   if (value === null || typeof value !== 'object') return value;
@@ -197,16 +164,7 @@ export function renderLocalWorker(
   const profile = local.profile === undefined ? undefined : env?.[local.profile];
   if (local.profile !== undefined && profile === undefined)
     throw new Error(`Missing local profile for ${service}`);
-  const config = configSchema.parse(
-    profile === undefined
-      ? base
-      : {
-          ...Object.fromEntries(
-            Object.entries(base).filter(([key]) => !nonInherited.includes(key))
-          ),
-          ...profile,
-        }
-  );
+  const config = configSchema.parse(mergeWorkerProfile(base, profile));
   const isAuthWorker = service === 'sts' || service === 'uts' || service === 'uts-feed';
   const authOrigins = localAuthOrigins(portOffset);
   const port = config.dev?.port;
@@ -228,10 +186,15 @@ export function renderLocalWorker(
     KILO_PORT_OFFSET: String(portOffset),
   };
   for (const [key, value] of Object.entries(vars)) {
+    if (typeof value !== 'string') continue;
+    const host = value.startsWith('https://') ? new URL(value).hostname : undefined;
     if (key.endsWith('_AUTH') && value === 'legacy') delete vars[key];
-    if (typeof value !== 'string' || !value.startsWith('https://')) continue;
-    const host = new URL(value).hostname;
-    if (host === 'app.kilo.ai' || host === 'api.kilo.ai') vars[key] = web;
+    else if (
+      host === undefined ||
+      ['localhost', '127.0.0.1', 'host.docker.internal'].includes(host)
+    )
+      vars[key] = rewriteLocalBasePorts(value, portOffset);
+    else if (host === 'app.kilo.ai' || host === 'api.kilo.ai') vars[key] = web;
     else if (
       host === 'ai-gateway.kilo.ai' ||
       host === 'api.openrouter.ai' ||
@@ -260,12 +223,6 @@ export function renderLocalWorker(
     vars.SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL = origin;
   }
   if (service === 'uts') {
-    if (typeof vars.WEBAUTHN_ORIGINS === 'string') {
-      vars.WEBAUTHN_ORIGINS = vars.WEBAUTHN_ORIGINS.replaceAll(
-        `http://localhost:8800`,
-        authOrigins.utsOrigin
-      );
-    }
     // Local QA mints `/v1` sandbox PATs through the web BFF for any fixture account.
     vars.SANDBOX_V1_ENABLED_IDS = '*';
     const { d: _private, ...publicKey } = localWebJwk();
@@ -309,9 +266,6 @@ export function renderLocalWorker(
     );
   } else if (local.caller !== undefined) {
     vars.STS_BROKER_CALLER_HMAC_KEY = localBrokerCallerKey(local.caller);
-  }
-  for (const [key, value] of Object.entries(vars)) {
-    if (typeof value === 'string') vars[key] = rewriteLocalBasePorts(value, portOffset);
   }
   const bindings = (config.services ?? []).filter(
     binding => binding.binding !== 'STS' && binding.binding !== 'UTS_FEED'
@@ -392,12 +346,7 @@ async function main() {
   const dir = process.cwd();
   const service = args['fake-llm'] ? 'fake-llm' : basename(dir);
   const isAuthWorker = service === 'sts' || service === 'uts' || service === 'uts-feed';
-  const offset = z.coerce
-    .number()
-    .int()
-    .min(0)
-    .max(5000)
-    .parse(process.env.KILO_PORT_OFFSET ?? 0);
+  const offset = readLocalPortOffset();
   const varOverrides = parseWorkerVarOverrides(process.env.KILO_DEV_VAR_OVERRIDES);
   const rendered = renderLocalWorker(dir, offset, service) as Record<string, unknown>;
   rendered.vars = {
@@ -419,9 +368,11 @@ async function main() {
       ? join(configDir, 'state')
       : join(dir, '.wrangler', 'state');
   const registryPath = process.env.KILO_DEV_REGISTRY_PATH || getWranglerRegistryPath(root);
-  const devVars = localWorkers[service]?.useDevVars
-    ? [join(dir, '.dev.vars.dev'), join(dir, '.dev.vars')].find(existsSync)
-    : undefined;
+  const isolated = Boolean(process.env.KILO_DEV_ISOLATED_INSTANCE);
+  const devVars =
+    !isolated && localWorkers[service]?.useDevVars
+      ? [join(dir, '.dev.vars.dev'), join(dir, '.dev.vars')].find(existsSync)
+      : undefined;
   const varsPath = devVars ?? privateFile(`${service}.dev.vars`, () => '');
   const factory = service === 'git-token-service' ? localFactoryIdentityVars() : undefined;
   if (factory) {
@@ -450,7 +401,7 @@ async function main() {
   if (service === 'notifications') {
     const devVarsFile = join(dir, '.dev.vars');
     let pushSinkMode = process.env.PUSH_SINK_MODE;
-    if (!pushSinkMode && existsSync(devVarsFile)) {
+    if (!isolated && !pushSinkMode && existsSync(devVarsFile)) {
       const parsed = parseEnv(readFileSync(devVarsFile, 'utf8'));
       pushSinkMode = parsed.PUSH_SINK_MODE;
     }
@@ -470,7 +421,10 @@ async function main() {
     );
     writeFileSync(varsPath, `UTS_DEV_FIXTURE_HANDOFF=${handoff}\n`);
   }
-  const { identityDbPort } = localAuthOrigins(offset);
+  const identityDbPort =
+    service === 'uts' && process.env.UTS_PG_PORT
+      ? z.coerce.number().int().min(1).max(65535).parse(process.env.UTS_PG_PORT)
+      : localAuthOrigins(offset).identityDbPort;
   const identityDatabase = identityDatabaseName();
   const identityPasswords = identityRolePasswords();
   const identityLogins: ReadonlyArray<readonly [string, string, string]> = [

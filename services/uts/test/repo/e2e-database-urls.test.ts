@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import {
   E2E_HYPERDRIVE_BINDINGS,
@@ -16,6 +16,7 @@ import {
   LOCAL_ADMIN_HOST,
   LOCAL_ADMIN_PASSWORD,
   LOCAL_ADMIN_USER,
+  localAdminConfig,
   localAdminUrl,
 } from '../../scripts/local-postgres';
 
@@ -40,23 +41,76 @@ function withLogin(url: string): string {
 
 afterEach(() => {
   delete process.env[NAME];
-  delete process.env.UTS_PG_PORT;
+  vi.unstubAllEnvs();
 });
 
 describe('localAdminUrl', () => {
+  beforeEach(() => {
+    vi.stubEnv('UTS_PG_PORT', undefined);
+    vi.stubEnv('UTS_PG_DATABASE', undefined);
+    vi.stubEnv('UTS_ADMIN_USER', undefined);
+    vi.stubEnv('UTS_ADMIN_PASSWORD', undefined);
+  });
+
   it('uses the shared local admin defaults', () => {
     expect(localAdminUrl()).toBe('postgres://uts_admin:uts-local-admin@127.0.0.1:55432/uts');
   });
 
-  it('honors UTS_PG_PORT', () => {
+  it('round-trips reserved password characters without changing the connection target', () => {
+    const password = 'fixture@:/#?%2F &=';
+    process.env.UTS_ADMIN_USER = 'isolated_admin';
+    process.env.UTS_ADMIN_PASSWORD = password;
+    process.env.UTS_PG_DATABASE = 'isolated_1';
     process.env.UTS_PG_PORT = '55433';
-    expect(localAdminUrl()).toBe('postgres://uts_admin:uts-local-admin@127.0.0.1:55433/uts');
+    const url = new URL(localAdminUrl());
+    expect(url).toMatchObject({
+      username: 'isolated_admin',
+      host: '127.0.0.1:55433',
+      pathname: '/isolated_1',
+      search: '',
+      hash: '',
+    });
+    expect(decodeURIComponent(url.password)).toBe(password);
+    expect(localAdminConfig().password).toBe(password);
+  });
+
+  it.each(['UTS_ADMIN_USER', 'UTS_PG_DATABASE'])('rejects an invalid %s in both forms', name => {
+    process.env[name] = 'invalid@host';
+    expect(localAdminUrl).toThrow();
+    expect(localAdminConfig).toThrow();
   });
 
   it('refuses an out-of-range UTS_PG_PORT', () => {
     process.env.UTS_PG_PORT = '70000';
     expect(() => localAdminUrl()).toThrow();
   });
+});
+
+it('keeps local database passwords out of command arguments and output', () => {
+  const output = execFileSync(
+    'bash',
+    [
+      '-c',
+      `
+    docker() {
+      if [[ "$*" == *"$UTS_ADMIN_PASSWORD"* || "$*" == *"$UTS_PG_SUPERUSER_PASSWORD"* ]]; then
+        exit 1
+      fi
+      [[ $1 != container ]]
+    }
+    source scripts/local-db.sh up
+  `,
+    ],
+    {
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH,
+        UTS_ADMIN_PASSWORD: 'fixture-admin@:/#?',
+        UTS_PG_SUPERUSER_PASSWORD: 'fixture-superuser',
+      },
+    }
+  );
+  expect(output).not.toContain('fixture-');
 });
 
 describe('localDatabaseUrl', () => {

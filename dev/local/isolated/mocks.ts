@@ -1,8 +1,12 @@
 import { createHmac, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
+import { z } from 'zod';
 
 type JsonValue = Record<string, unknown>;
+const jsonObject = z.record(z.string(), z.unknown());
+const MAX_BODY_BYTES = 1024 * 1024;
 
 export type CapturedMail = {
   to: string;
@@ -31,13 +35,16 @@ export type BoundaryMocks = {
   close(): Promise<void>;
 };
 
-function readBody(req: IncomingMessage): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    req.on('data', chunk => chunks.push(Buffer.from(chunk)));
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    req.on('error', reject);
-  });
+async function readBody(req: IncomingMessage): Promise<string | undefined> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  // Keep the socket writable long enough to send a 413 on early return.
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) return undefined;
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size).toString('utf8');
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -49,22 +56,51 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(data);
 }
 
-function parseFormValue(value: string): Record<string, string> {
-  const params = new URLSearchParams(value);
-  const record: Record<string, string> = {};
-  for (const [key, entry] of params) record[key] = entry;
-  return record;
+function createMockServer(
+  handle: (req: IncomingMessage, res: ServerResponse, body: string, contentType: string) => void,
+  tls?: { key: string; cert: string }
+): Server {
+  const listener = async (req: IncomingMessage, res: ServerResponse) => {
+    try {
+      const body = await readBody(req);
+      if (body === undefined) {
+        res.setHeader('connection', 'close');
+        req.resume();
+        sendJson(res, 413, { message: 'Request body too large' });
+        return;
+      }
+      handle(req, res, body, req.headers['content-type'] ?? '');
+    } catch (error) {
+      if (res.destroyed || res.headersSent) {
+        res.destroy();
+      } else if (error instanceof SyntaxError || error instanceof z.ZodError) {
+        sendJson(res, 400, { message: 'Invalid request body' });
+      } else {
+        sendJson(res, 500, { message: 'Mock request failed' });
+      }
+    }
+  };
+  return tls ? createHttpsServer(tls, listener) : createServer(listener);
 }
 
-function listen(server: Server, port: number): Promise<void> {
-  return new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(port, '127.0.0.1', () => resolve());
-  });
+function parseParams(body: string, contentType: string): JsonValue {
+  return /application\/json/i.test(contentType)
+    ? jsonObject.parse(JSON.parse(body))
+    : Object.fromEntries(new URLSearchParams(body));
 }
 
-function closeServer(server: Server): Promise<void> {
-  return new Promise(resolve => server.close(() => resolve()));
+async function listen(server: Server, port: number, protocol = 'http'): Promise<string> {
+  await once(server.listen(port, '127.0.0.1'), 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing mock server address');
+  return `${protocol}://localhost:${address.port}`;
+}
+
+async function closeServer(server: Server): Promise<void> {
+  if (!server.listening) return;
+  const closed = server[Symbol.asyncDispose]();
+  server.closeAllConnections();
+  await closed;
 }
 
 function decodeQuotedPrintable(value: string): string {
@@ -73,19 +109,17 @@ function decodeQuotedPrintable(value: string): string {
     .replace(/=([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
 }
 
-type ParsedMailBody = {
-  to?: string;
-  from?: string;
-  subject?: string;
-  text?: string;
-  html?: string;
-};
+const mailBody = z.object({
+  to: z.string().optional(),
+  from: z.string().optional(),
+  subject: z.string().optional(),
+  text: z.string().optional(),
+  html: z.string().optional(),
+});
+type ParsedMailBody = z.infer<typeof mailBody>;
 
 function parseMailgunBody(body: string, contentType: string): ParsedMailBody {
-  if (contentType.includes('application/json')) {
-    return JSON.parse(body) as ParsedMailBody;
-  }
-  if (contentType.includes('multipart/form-data')) {
+  if (/multipart\/form-data/i.test(contentType)) {
     const boundary = /boundary="?([^";]+)"?/i.exec(contentType)?.[1];
     if (!boundary) return {};
     const result: ParsedMailBody = {};
@@ -98,7 +132,7 @@ function parseMailgunBody(body: string, contentType: string): ParsedMailBody {
       if (contentType.includes('quoted-printable') || /=([0-9A-Fa-f]{2})/.test(value)) {
         value = decodeQuotedPrintable(value);
       }
-      const name = match[1] as keyof ParsedMailBody;
+      const name = match[1];
       if (
         name === 'to' ||
         name === 'from' ||
@@ -111,7 +145,7 @@ function parseMailgunBody(body: string, contentType: string): ParsedMailBody {
     }
     return result;
   }
-  return parseFormValue(body);
+  return mailBody.parse(parseParams(body, contentType));
 }
 
 export async function startBoundaryMocks(input: {
@@ -121,46 +155,37 @@ export async function startBoundaryMocks(input: {
   stytchTls?: { key: string; cert: string };
 }): Promise<BoundaryMocks> {
   const messages: CapturedMail[] = [];
-  const mailWaiters: Array<() => void> = [];
+  const mailWaiters = new Set<() => void>();
+  let closed = false;
   const stripeSessions: Array<JsonValue & { id: string; metadata: Record<string, string> }> = [];
   const stripeCustomers = new Map<string, JsonValue>();
   const stripePaymentIntents = new Map<string, JsonValue>();
 
-  const mailgun = createServer(async (req, res) => {
-    try {
-      if (req.method !== 'POST' || !req.url?.includes('/messages')) {
-        sendJson(res, 404, { message: 'not found' });
-        return;
-      }
-      const body = await readBody(req);
-      const contentType = req.headers['content-type'] ?? '';
-      const parsed = parseMailgunBody(body, contentType);
-      const mail: CapturedMail = {
-        to: parsed.to ?? '',
-        from: parsed.from ?? '',
-        subject: parsed.subject ?? '',
-        text: parsed.text ?? '',
-        html: parsed.html ?? '',
-        createdAt: new Date().toISOString(),
-      };
-      messages.push(mail);
-      for (const waiter of mailWaiters.splice(0)) waiter();
-      sendJson(res, 200, { id: `<${randomUUID()}@local.test>`, message: 'Queued. Thank you.' });
-    } catch (error) {
-      sendJson(res, 500, { message: error instanceof Error ? error.message : String(error) });
+  const mailgun = createMockServer((req, res, body, contentType) => {
+    if (req.method !== 'POST' || !req.url?.includes('/messages')) {
+      sendJson(res, 404, { message: 'not found' });
+      return;
     }
+    const parsed = parseMailgunBody(body, contentType);
+    const mail: CapturedMail = {
+      to: parsed.to ?? '',
+      from: parsed.from ?? '',
+      subject: parsed.subject ?? '',
+      text: parsed.text ?? '',
+      html: parsed.html ?? '',
+      createdAt: new Date().toISOString(),
+    };
+    messages.push(mail);
+    for (const waiter of mailWaiters) waiter();
+    sendJson(res, 200, { id: `<${randomUUID()}@local.test>`, message: 'Queued. Thank you.' });
   });
 
-  const turnstile = createServer(async (req, res) => {
+  const turnstile = createMockServer((req, res, body, contentType) => {
     if (req.method !== 'POST') {
       sendJson(res, 405, { success: false, 'error-codes': ['method_not_allowed'] });
       return;
     }
-    const body = await readBody(req);
-    const contentType = req.headers['content-type'] ?? '';
-    const parsed = contentType.includes('application/json')
-      ? JSON.parse(body)
-      : parseFormValue(body);
+    const parsed = parseParams(body, contentType);
     const token = typeof parsed.response === 'string' ? parsed.response : '';
     const secret = typeof parsed.secret === 'string' ? parsed.secret : '';
     const success = token.length > 0 && secret.length > 0;
@@ -177,18 +202,12 @@ export async function startBoundaryMocks(input: {
     });
   });
 
-  const stytchHandler = async (req: IncomingMessage, res: ServerResponse) => {
+  const stytch = createMockServer((req, res, body) => {
     if (req.method !== 'POST' || req.url !== '/v1/fingerprint/lookup') {
       sendJson(res, 404, { status_code: 404, error_type: 'not_found', error_message: 'not found' });
       return;
     }
-    const body = await readBody(req);
-    let parsed: Record<string, unknown> = {};
-    try {
-      parsed = JSON.parse(body) as Record<string, unknown>;
-    } catch {
-      parsed = {};
-    }
+    const parsed = jsonObject.parse(JSON.parse(body));
     const telemetryId = typeof parsed.telemetry_id === 'string' ? parsed.telemetry_id : 'local';
     const now = new Date();
     const expires = new Date(now.getTime() + 30 * 60 * 1000);
@@ -216,161 +235,156 @@ export async function startBoundaryMocks(input: {
       expires_at: expires.toISOString(),
       status_code: 200,
     });
-  };
-  const stytch = input.stytchTls
-    ? createHttpsServer({ key: input.stytchTls.key, cert: input.stytchTls.cert }, stytchHandler)
-    : createServer(stytchHandler);
+  }, input.stytchTls);
 
-  const stripe = createServer(async (req, res) => {
+  const stripe = createMockServer((req, res, body, contentType) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
-    const body = await readBody(req);
-    const contentType = req.headers['content-type'] ?? '';
-    const params =
-      body === ''
-        ? {}
-        : contentType.includes('application/json')
-          ? JSON.parse(body)
-          : parseFormValue(body);
-    try {
-      if (req.method === 'POST' && url.pathname === '/v1/customers') {
-        const id = `cus_${randomUUID().slice(0, 12)}`;
-        const customer = {
-          id,
-          object: 'customer',
-          email: params.email ?? null,
-          metadata: params.metadata ?? {},
-          created: Math.floor(Date.now() / 1000),
-          livemode: false,
-        };
-        stripeCustomers.set(id, customer);
-        sendJson(res, 200, customer);
-        return;
-      }
-      if (req.method === 'GET' && url.pathname.startsWith('/v1/customers/')) {
-        const id = url.pathname.split('/').pop() ?? '';
-        sendJson(res, 200, stripeCustomers.get(id) ?? { id, object: 'customer', metadata: {} });
-        return;
-      }
-      if (req.method === 'POST' && url.pathname === '/v1/checkout/sessions') {
-        const id = `cs_test_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
-        const metadata: Record<string, string> = {};
-        for (const [key, value] of Object.entries(params)) {
-          if (key.startsWith('metadata[') && key.endsWith(']')) {
-            metadata[key.slice('metadata['.length, -1)] = String(value);
-          }
-        }
-        const paymentIntentId = `pi_test_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
-        const amountTotal = Number(params['line_items[0][price_data][unit_amount]'] ?? 0) || 500;
-        const session = {
-          id,
-          object: 'checkout.session',
-          mode: params.mode ?? 'payment',
-          status: 'open',
-          payment_status: 'unpaid',
-          customer: params.customer ?? null,
-          url: `http://localhost:${input.ports.stripe}/checkout/${id}`,
-          success_url: params.success_url ?? null,
-          cancel_url: params.cancel_url ?? null,
-          amount_total: amountTotal,
-          currency: 'usd',
-          metadata,
-          payment_intent: paymentIntentId,
-          created: Math.floor(Date.now() / 1000),
-          livemode: false,
-        } satisfies JsonValue & { id: string; metadata: Record<string, string> };
-        stripeSessions.push(session);
-        stripePaymentIntents.set(paymentIntentId, {
-          id: paymentIntentId,
-          object: 'payment_intent',
-          amount: amountTotal,
-          currency: 'usd',
-          status: 'succeeded',
-          customer: params.customer ?? null,
-          metadata,
-          latest_charge: `ch_test_${randomUUID().replace(/-/g, '').slice(0, 24)}`,
-        });
-        sendJson(res, 200, session);
-        return;
-      }
-      if (req.method === 'GET' && url.pathname.startsWith('/v1/checkout/sessions/')) {
-        const id = url.pathname.split('/').pop() ?? '';
-        const session = stripeSessions.find(candidate => candidate.id === id);
-        sendJson(
-          res,
-          200,
-          session ?? { id, object: 'checkout.session', status: 'open', metadata: {} }
-        );
-        return;
-      }
-      if (req.method === 'GET' && url.pathname.startsWith('/v1/payment_intents/')) {
-        const id = url.pathname.split('/').pop() ?? '';
-        sendJson(
-          res,
-          200,
-          stripePaymentIntents.get(id) ?? { id, object: 'payment_intent', metadata: {} }
-        );
-        return;
-      }
-      sendJson(res, 404, {
-        error: {
-          type: 'invalid_request_error',
-          message: `Unsupported local Stripe path ${req.method} ${url.pathname}`,
-        },
-      });
-    } catch (error) {
-      sendJson(res, 500, {
-        error: {
-          type: 'api_error',
-          message: error instanceof Error ? error.message : String(error),
-        },
-      });
+    const params = req.method === 'GET' && !body ? {} : parseParams(body, contentType);
+    if (req.method === 'POST' && url.pathname === '/v1/customers') {
+      const id = `cus_${randomUUID().slice(0, 12)}`;
+      const customer = {
+        id,
+        object: 'customer',
+        email: params.email ?? null,
+        metadata: params.metadata ?? {},
+        created: Math.floor(Date.now() / 1000),
+        livemode: false,
+      };
+      stripeCustomers.set(id, customer);
+      sendJson(res, 200, customer);
+      return;
     }
+    if (req.method === 'GET' && url.pathname.startsWith('/v1/customers/')) {
+      const id = url.pathname.split('/').pop() ?? '';
+      sendJson(res, 200, stripeCustomers.get(id) ?? { id, object: 'customer', metadata: {} });
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/checkout/sessions') {
+      const id = `cs_test_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
+      const metadata: Record<string, string> = {};
+      for (const [key, value] of Object.entries(params)) {
+        if (key.startsWith('metadata[') && key.endsWith(']')) {
+          metadata[key.slice('metadata['.length, -1)] = String(value);
+        }
+      }
+      const paymentIntentId = `pi_test_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
+      const amountTotal = Number(params['line_items[0][price_data][unit_amount]'] ?? 0) || 500;
+      const session = {
+        id,
+        object: 'checkout.session',
+        mode: params.mode ?? 'payment',
+        status: 'open',
+        payment_status: 'unpaid',
+        customer: params.customer ?? null,
+        url: `${origins.stripe}/checkout/${id}`,
+        success_url: params.success_url ?? null,
+        cancel_url: params.cancel_url ?? null,
+        amount_total: amountTotal,
+        currency: 'usd',
+        metadata,
+        payment_intent: paymentIntentId,
+        created: Math.floor(Date.now() / 1000),
+        livemode: false,
+      } satisfies JsonValue & { id: string; metadata: Record<string, string> };
+      stripeSessions.push(session);
+      stripePaymentIntents.set(paymentIntentId, {
+        id: paymentIntentId,
+        object: 'payment_intent',
+        amount: amountTotal,
+        currency: 'usd',
+        status: 'succeeded',
+        customer: params.customer ?? null,
+        metadata,
+        latest_charge: `ch_test_${randomUUID().replace(/-/g, '').slice(0, 24)}`,
+      });
+      sendJson(res, 200, session);
+      return;
+    }
+    if (req.method === 'GET' && url.pathname.startsWith('/v1/checkout/sessions/')) {
+      const id = url.pathname.split('/').pop() ?? '';
+      const session = stripeSessions.find(candidate => candidate.id === id);
+      sendJson(
+        res,
+        200,
+        session ?? { id, object: 'checkout.session', status: 'open', metadata: {} }
+      );
+      return;
+    }
+    if (req.method === 'GET' && url.pathname.startsWith('/v1/payment_intents/')) {
+      const id = url.pathname.split('/').pop() ?? '';
+      sendJson(
+        res,
+        200,
+        stripePaymentIntents.get(id) ?? { id, object: 'payment_intent', metadata: {} }
+      );
+      return;
+    }
+    sendJson(res, 404, {
+      error: {
+        type: 'invalid_request_error',
+        message: `Unsupported local Stripe path ${req.method} ${url.pathname}`,
+      },
+    });
   });
 
-  await Promise.all([
-    listen(mailgun, input.ports.mailgun),
-    listen(turnstile, input.ports.turnstile),
-    listen(stytch, input.ports.stytch),
-    listen(stripe, input.ports.stripe),
-  ]);
+  async function close() {
+    closed = true;
+    for (const waiter of mailWaiters) waiter();
+    const results = await Promise.allSettled([mailgun, turnstile, stytch, stripe].map(closeServer));
+    const failures = results.filter(result => result.status === 'rejected');
+    if (failures.length) {
+      throw new AggregateError(
+        failures.map(failure => failure.reason),
+        'Failed to close boundary mocks'
+      );
+    }
+  }
 
-  const base = (port: number) => `http://localhost:${port}`;
+  let origins: BoundaryMocks['origins'];
+  try {
+    origins = {
+      mailgun: await listen(mailgun, input.ports.mailgun),
+      turnstile: await listen(turnstile, input.ports.turnstile),
+      stytch: await listen(stytch, input.ports.stytch, input.stytchTls ? 'https' : 'http'),
+      stripe: await listen(stripe, input.ports.stripe),
+    };
+  } catch (error) {
+    try {
+      await close();
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [error, cleanupError],
+        'Failed to start and clean up boundary mocks'
+      );
+    }
+    throw error;
+  }
   return {
-    origins: {
-      mailgun: base(input.ports.mailgun),
-      turnstile: base(input.ports.turnstile),
-      stytch: input.stytchTls
-        ? `https://localhost:${input.ports.stytch}`
-        : base(input.ports.stytch),
-      stripe: base(input.ports.stripe),
-    },
+    origins,
     mail: {
       messages,
       waitForCode(to: string, timeoutMs = 30_000): Promise<string> {
-        const deadline = Date.now() + timeoutMs;
-        const codeFor = () => {
-          const mail = [...messages]
-            .reverse()
-            .find(message => message.to.toLowerCase().includes(to.toLowerCase()));
-          if (!mail) return undefined;
-          const haystack = `${mail.text}\n${mail.html}`;
-          const match = /(?<!\d)(\d{6})(?!\d)/.exec(haystack);
-          return match?.[1];
+        const { promise, resolve, reject } = Promise.withResolvers<string>();
+        const check = () => {
+          if (closed) {
+            reject(new Error('Mail mock closed while waiting for a sign-in code'));
+            return;
+          }
+          const mail = messages.findLast(message =>
+            message.to.toLowerCase().includes(to.toLowerCase())
+          );
+          if (!mail) return;
+          const code = /(?<!\d)(\d{6})(?!\d)/.exec(`${mail.text}\n${mail.html}`)?.[1];
+          if (code !== undefined) resolve(code);
         };
-        return new Promise((resolve, reject) => {
-          const check = () => {
-            const code = codeFor();
-            if (code !== undefined) {
-              resolve(code);
-              return;
-            }
-            if (Date.now() > deadline) {
-              reject(new Error(`Timed out waiting for a sign-in code for ${to}`));
-              return;
-            }
-            mailWaiters.push(check);
-          };
-          check();
+        const timer = setTimeout(() => {
+          reject(new Error(`Timed out waiting for a sign-in code for ${to}`));
+        }, timeoutMs);
+        mailWaiters.add(check);
+        check();
+        return promise.finally(() => {
+          clearTimeout(timer);
+          mailWaiters.delete(check);
         });
       },
     },
@@ -384,14 +398,7 @@ export async function startBoundaryMocks(input: {
         return `t=${timestamp},v1=${signature}`;
       },
     },
-    async close() {
-      await Promise.all([
-        closeServer(mailgun),
-        closeServer(turnstile),
-        closeServer(stytch),
-        closeServer(stripe),
-      ]);
-    },
+    close,
   };
 }
 

@@ -1,10 +1,15 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
-import { exportLocalTargetVars } from '../../../packages/env-config/src/adapters/local-dev';
-import { loadManifest } from '../../../packages/env-config/src/load';
+import { dirname, join, resolve } from 'node:path';
+import {
+  exportLocalTargetVars,
+  loadManifest,
+  parseEnvFile,
+  parseJsonc,
+} from '../../../packages/env-config/src/index';
 import { localBrokerCallerKey } from '../auth/broker-keys';
-import { parseJsonc } from '../env-sync/parse';
+import { rewriteLocalBasePorts } from '../local-ports';
+import { mergeWorkerProfile } from '../wrangler-profile';
 import type { BoundaryMocks } from './mocks';
 import { ISOLATED_BASE_PORTS, assertLoopbackOrigin, type IsolatedEnvironmentPlan } from './plan';
 
@@ -34,30 +39,30 @@ export function buildComposeEnv(plan: Pick<IsolatedEnvironmentPlan, 'names' | 'p
   } satisfies Record<string, string>;
 }
 
-/**
- * Environment for local host processes of one isolated instance (Cloud web/gateway, workers,
- * local auth, and boundary clients). Secrets are generated per attempt; every origin is the
- * offset loopback origin of this instance.
- */
-function parseEnvExample(path: string): Record<string, string> {
-  if (!existsSync(path)) return {};
-  const values: Record<string, string> = {};
-  for (const line of readFileSync(path, 'utf8').split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (trimmed === '' || trimmed.startsWith('#')) continue;
-    const match = /^([A-Z0-9_]+)=(.*)$/.exec(trimmed);
-    if (!match) continue;
-    let value = (match[2] ?? '').trim();
-    if (
-      (value.startsWith("'") && value.endsWith("'")) ||
-      (value.startsWith('"') && value.endsWith('"'))
-    ) {
-      value = value.slice(1, -1);
-    }
-    if (value === '') continue;
-    values[match[1]!] = value;
+export function buildToolEnv(parentEnv: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of [
+    'PATH',
+    'HOME',
+    'TMPDIR',
+    'TMP',
+    'TEMP',
+    'PNPM_HOME',
+    'COREPACK_HOME',
+    'XDG_RUNTIME_DIR',
+    'DOCKER_HOST',
+    'DOCKER_SOCKET',
+    'DOCKER_CONTEXT',
+    'DOCKER_CONFIG',
+    'DOCKER_CERT_PATH',
+    'DOCKER_TLS',
+    'DOCKER_TLS_VERIFY',
+    'DOCKER_DEFAULT_PLATFORM',
+  ]) {
+    const value = parentEnv[key];
+    if (value !== undefined) env[key] = value;
   }
-  return values;
+  return env;
 }
 
 function derivedBase64Secret(seed: string, name: string): string {
@@ -67,12 +72,19 @@ function derivedBase64Secret(seed: string, name: string): string {
 function localWebEnvDefaults(
   plan: Pick<IsolatedEnvironmentPlan, 'worktreeRoot' | 'portOffset' | 'secrets'>
 ): Record<string, string> {
-  const values: Record<string, string> = {};
   const testEnvPath = join(plan.worktreeRoot, 'apps', 'web', '.env.test');
   const examplePath = join(plan.worktreeRoot, '.env.local.example');
   const baseEnvPath = existsSync(testEnvPath) ? testEnvPath : examplePath;
-  for (const [key, value] of Object.entries(parseEnvExample(baseEnvPath))) {
-    values[key] = rewriteLoopbackPorts(value, plan) as string;
+  const values: Record<string, string> = existsSync(baseEnvPath)
+    ? Object.fromEntries(parseEnvFile(readFileSync(baseEnvPath, 'utf8')))
+    : {};
+  const manifestPath = join(plan.worktreeRoot, 'config', 'env');
+  if (existsSync(manifestPath)) {
+    const manifest = loadManifest(manifestPath);
+    for (const { key, value } of exportLocalTargetVars(manifest, 'local:web')) values[key] = value;
+  }
+  for (const [key, value] of Object.entries(values)) {
+    values[key] = rewriteLocalBasePorts(value, plan.portOffset);
   }
   for (const name of [
     'USER_DELETION_AUDIT_HMAC_KEY',
@@ -91,16 +103,10 @@ function localWebEnvDefaults(
   delete values.VERCEL_TARGET_ENV;
   delete values.IS_IN_AUTOMATED_TEST;
   values.NODE_ENV = 'development';
-  const manifestPath = join(plan.worktreeRoot, 'config', 'env');
-  if (existsSync(manifestPath)) {
-    const manifest = loadManifest(manifestPath);
-    for (const entry of exportLocalTargetVars(manifest, 'local:web')) {
-      values[entry.key] = rewriteLoopbackPorts(entry.value, plan) as string;
-    }
-  }
   return values;
 }
 
+// Pass this environment directly to child processes: overlaying it on process.env restores secrets.
 export function buildInstanceEnv(
   plan: IsolatedEnvironmentPlan,
   mocks: Pick<BoundaryMocks, 'origins'>
@@ -111,9 +117,9 @@ export function buildInstanceEnv(
   for (const [name, origin] of Object.entries({ ...origins, ...mocks.origins })) {
     assertLoopbackOrigin(origin, name);
   }
-  const defaults = localWebEnvDefaults(plan);
-  const env: Record<string, string> = {
-    ...defaults,
+  return {
+    ...buildToolEnv(),
+    ...localWebEnvDefaults(plan),
     KILO_PORT_OFFSET: String(plan.portOffset),
     KILO_DEV_AUTH_DIR: plan.authDir,
     KILO_DEV_CONFIG_DIR: plan.configDir,
@@ -164,7 +170,6 @@ export function buildInstanceEnv(
     UTS_PG_SUPERUSER_PASSWORD: plan.secrets.ownershipToken.slice(0, 32),
     ...(process.arch === 'arm64' ? { MINIFLARE_CONTAINER_EGRESS_IMAGE: ARM64_EGRESS_IMAGE } : {}),
   };
-  return env;
 }
 
 export function buildUtsVarOverrides(
@@ -184,13 +189,6 @@ export function buildUtsVarOverrides(
   };
 }
 
-const BASE_PORT_BY_KEY = new Map<string, number>([
-  ...Object.entries(ISOLATED_BASE_PORTS).map(
-    ([key, port]) => [String(port), port] as [string, number]
-  ),
-  ['3000', 3000],
-]);
-
 /**
  * Rewrites literal loopback origins in a rendered Worker config to the instance's offset ports.
  * Seeded development profiles still carry base `http://localhost:<base>` values.
@@ -199,17 +197,7 @@ export function rewriteLoopbackPorts(
   value: unknown,
   plan: Pick<IsolatedEnvironmentPlan, 'portOffset'>
 ): unknown {
-  if (typeof value === 'string') {
-    return value.replace(
-      /((?:https?|wss?):\/\/)(localhost|host\.docker\.internal|127\.0\.0\.1):(\d{2,5})/g,
-      (match, scheme: string, host: string, portText: string) => {
-        const basePort = Number(portText);
-        const known = BASE_PORT_BY_KEY.get(portText);
-        if (known === undefined) return match;
-        return `${scheme}${host}:${basePort + plan.portOffset}`;
-      }
-    );
-  }
+  if (typeof value === 'string') return rewriteLocalBasePorts(value, plan.portOffset);
   if (Array.isArray(value)) return value.map(item => rewriteLoopbackPorts(item, plan));
   if (value !== null && typeof value === 'object') {
     return Object.fromEntries(
@@ -286,8 +274,9 @@ export function renderCloudAgentNextConfig(
   const { env: envBlock, ...base } = original;
   const profile = envBlock?.dev;
   if (profile === undefined) throw new Error('Missing cloud-agent-next dev profile');
-  const merged: Record<string, unknown> = { ...base, ...profile };
+  const merged = mergeWorkerProfile(base, profile);
   delete merged.env;
+  delete merged.account_id;
   merged.main = resolve(directory, String(merged.main));
   merged.dev = {
     ...(typeof merged.dev === 'object' && merged.dev !== null ? merged.dev : {}),
@@ -365,10 +354,4 @@ export function writeCloudAgentNextConfig(
   writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
   writeFileSync(varsPath, '', { mode: 0o600 });
   return { configPath, varsPath };
-}
-
-export function nextDistDir(plan: IsolatedEnvironmentPlan, app: 'web' | 'ai-gateway'): string {
-  const appDir = join(plan.worktreeRoot, 'apps', app);
-  const target = join(plan.stateRoot, 'next', app);
-  return relative(appDir, target);
 }

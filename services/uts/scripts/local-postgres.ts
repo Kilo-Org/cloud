@@ -49,7 +49,7 @@ export const LOCAL_ADMIN_PASSWORD = env.LOCAL_ADMIN_PASSWORD;
 export const DEFAULT_UTS_PG_PORT = env.DEFAULT_UTS_PG_PORT;
 
 const portSchema = z.coerce.number().int().min(1).max(65535).default(DEFAULT_UTS_PG_PORT);
-const databaseSchema = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/);
+const identifierSchema = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/);
 
 /** The local Postgres port, honoring `UTS_PG_PORT` with the same validation as `local-db.sh`. */
 export function localAdminPort(): number {
@@ -58,26 +58,25 @@ export function localAdminPort(): number {
 
 /** The admin database name, honoring `UTS_PG_DATABASE` for an isolated identity store. */
 export function localAdminDatabase(): string {
-  const configured = process.env.UTS_PG_DATABASE;
-  return configured === undefined || configured === ''
-    ? LOCAL_ADMIN_DATABASE
-    : databaseSchema.parse(configured);
+  return identifierSchema.parse(process.env.UTS_PG_DATABASE || LOCAL_ADMIN_DATABASE);
 }
 
 /** The admin login, honoring `UTS_ADMIN_USER` for an isolated identity store. */
 export function localAdminUser(): string {
-  const configured = process.env.UTS_ADMIN_USER;
-  return configured === undefined || configured === '' ? LOCAL_ADMIN_USER : configured;
+  return identifierSchema.parse(process.env.UTS_ADMIN_USER || LOCAL_ADMIN_USER);
 }
 
 /** The admin password, honoring `UTS_ADMIN_PASSWORD` for an isolated CI database server. */
 export function localAdminPassword(): string {
-  return process.env.UTS_ADMIN_PASSWORD ?? LOCAL_ADMIN_PASSWORD;
+  return process.env.UTS_ADMIN_PASSWORD || LOCAL_ADMIN_PASSWORD;
 }
 
 /** The default local admin connection URL, honoring the local identity-store overrides. */
 export function localAdminUrl(): string {
-  return `postgres://${localAdminUser()}:${localAdminPassword()}@${LOCAL_ADMIN_HOST}:${localAdminPort()}/${localAdminDatabase()}`;
+  const user = encodeURIComponent(localAdminUser());
+  const password = encodeURIComponent(localAdminPassword());
+  const database = encodeURIComponent(localAdminDatabase());
+  return `postgres://${user}:${password}@${LOCAL_ADMIN_HOST}:${localAdminPort()}/${database}`;
 }
 
 /** The default local admin `pg` connection fields, honoring the local identity-store overrides. */

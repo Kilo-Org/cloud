@@ -1,62 +1,52 @@
 import assert from 'node:assert/strict';
 import { createHmac, randomBytes } from 'node:crypto';
-import { mkdtemp, mkdir, writeFile, readFile, rm, stat } from 'node:fs/promises';
+import {
+  mkdtemp,
+  mkdir,
+  writeFile,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  stat,
+  symlink,
+} from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import {
   ISOLATED_BASE_PORTS,
+  ISOLATED_MOCK_SERVICES,
+  MAX_PORT_OFFSET,
   assertLoopbackOrigin,
   assertOwnsRoot,
+  claimPortOffsetLease,
   offsetsCollide,
   offsetCollidesWithBasePorts,
   planIsolatedEnvironment,
   readConnectionDescriptor,
+  readOwnedConnectionDescriptor,
   readVerifiedBundleIdentity,
   releasePortOffsetLease,
   writeConnectionDescriptor,
   writeIsolatedPlanFiles,
 } from './plan';
+import { cleanupIsolatedInstance } from './lifecycle';
 import {
   buildComposeEnv,
   buildInstanceEnv,
   buildUtsVarOverrides,
-  nextDistDir,
   renderCloudAgentNextConfig,
   rewriteLoopbackPorts,
 } from './render';
 import { startBoundaryMocks } from './mocks';
+import { manifest, tempBundle } from './test-bundle';
 
-function manifest(overrides: Record<string, unknown> = {}) {
-  return {
-    format: 1,
-    lane: 'local',
-    sandboxRevision: 'isolated-test-1',
-    releases: [
-      {
-        harness: 'kilo',
-        descriptorSha256: 'a'.repeat(64),
-        cliVersion: '1.2.3',
-        observedCliVersion: '1.2.3',
-        wrapperVersion: '4.5.6',
-        wrapperSdkVersion: '7.8.9',
-        protocol: 'v1',
-        artifacts: [
-          { role: 'cli', sha256: 'b'.repeat(64), transferBytes: 100 },
-          { role: 'control', sha256: 'c'.repeat(64), transferBytes: 200 },
-        ],
-      },
-    ],
-    ...overrides,
-  };
-}
-
-async function tempBundle(root: string, name = 'bundle'): Promise<string> {
-  const dir = join(root, name);
-  await mkdir(dir, { recursive: true });
-  await writeFile(join(dir, 'manifest.json'), JSON.stringify(manifest()));
-  return dir;
+async function tempWorktree(t: TestContext) {
+  const worktreeRoot = await mkdtemp(join(tmpdir(), 'isolated-worktree-'));
+  t.after(() => rm(worktreeRoot, { recursive: true, force: true }));
+  return { worktreeRoot, bundleDir: await tempBundle(worktreeRoot) };
 }
 
 async function freePorts(count: number): Promise<number[]> {
@@ -80,7 +70,7 @@ async function freePorts(count: number): Promise<number[]> {
   return ports;
 }
 
-test('offset collision checks and loopback origin validation', () => {
+void test('offset collision checks and loopback origin validation', () => {
   assert.equal(offsetCollidesWithBasePorts(10), true);
   assert.equal(offsetCollidesWithBasePorts(100), true);
   assert.equal(offsetCollidesWithBasePorts(200), false);
@@ -88,13 +78,18 @@ test('offset collision checks and loopback origin validation', () => {
   assert.equal(offsetsCollide(300, 310), true);
   assert.equal(offsetsCollide(300, 300), false);
   assert.equal(offsetCollidesWithBasePorts(0), false);
+  for (const mock of Object.values(ISOLATED_MOCK_SERVICES)) {
+    const difference = mock - ISOLATED_BASE_PORTS.localKms;
+    assert.equal(offsetCollidesWithBasePorts(difference), true);
+    assert.equal(offsetsCollide(1000, 1000 + difference), true);
+  }
 
   assert.equal(assertLoopbackOrigin('http://localhost:3000', 'web'), 'http://localhost:3000');
   assert.equal(assertLoopbackOrigin('https://127.0.0.1:4443', 'stytch'), 'https://127.0.0.1:4443');
   for (const invalid of [
     'https://kilo.ai',
     'http://192.168.1.2:3000',
-    'http://user:pass@localhost:3000',
+    'http://user@localhost:3000',
     'http://localhost.evil.test:3000',
     'ftp://localhost:3000',
   ]) {
@@ -102,7 +97,7 @@ test('offset collision checks and loopback origin validation', () => {
   }
 });
 
-test('bundle identity accepts a verified local manifest and rejects corrupt inputs', async () => {
+void test('bundle identity accepts a verified local manifest and rejects corrupt inputs', async () => {
   const root = await mkdtemp(join(tmpdir(), 'isolated-plan-'));
   try {
     const dir = await tempBundle(root);
@@ -134,26 +129,20 @@ test('bundle identity accepts a verified local manifest and rejects corrupt inpu
   }
 });
 
-test('two concurrent plans from one bundle get distinct roots, ports, names and secrets', async () => {
+void test('two concurrent plans from one bundle get distinct roots, ports, names and secrets', async () => {
   const root = await mkdtemp(join(tmpdir(), 'isolated-instances-'));
   try {
     const bundleDir = await tempBundle(root);
     const worktreeRoot = join(root, 'worktree');
     await mkdir(worktreeRoot, { recursive: true });
-    const planA = await planIsolatedEnvironment({
-      worktreeRoot,
-      root: join(root, 'a'),
-      label: 'isolated test',
-      bundleDir,
-    });
-    const planB = await planIsolatedEnvironment({
-      worktreeRoot,
-      root: join(root, 'b'),
-      label: 'isolated test',
-      bundleDir,
-    });
+    const input = { worktreeRoot, label: 'isolated test', bundleDir };
+    const [planA, planB] = await Promise.all([
+      planIsolatedEnvironment(input),
+      planIsolatedEnvironment(input),
+    ]);
     try {
       assert.notEqual(planA.instanceId, planB.instanceId);
+      assert.notEqual(planA.root, planB.root);
       assert.notEqual(planA.portOffset, planB.portOffset);
       assert.notEqual(planA.origins.web, planB.origins.web);
       assert.notEqual(planA.origins.uts, planB.origins.uts);
@@ -161,8 +150,9 @@ test('two concurrent plans from one bundle get distinct roots, ports, names and 
       assert.notEqual(planA.names.database, planB.names.database);
       assert.notEqual(planA.secrets.nextauthSecret, planB.secrets.nextauthSecret);
       assert.notEqual(planA.secrets.ownershipToken, planB.secrets.ownershipToken);
+      const portsA = new Set(Object.values(planA.ports));
       assert.equal(
-        Object.keys(planA.ports).some(key => planB.ports[key] === planA.ports[key]),
+        Object.values(planB.ports).some(port => portsA.has(port)),
         false
       );
       assert.equal(planA.bundle.sandboxRevision, 'isolated-test-1');
@@ -179,36 +169,23 @@ test('two concurrent plans from one bundle get distinct roots, ports, names and 
         (await readFile(planA.descriptorPath, 'utf8')).includes(planA.secrets.nextauthSecret),
         false
       );
-      assertOwnsRoot({
+      const owner = {
+        worktreeRoot,
         root: planA.root,
         instanceId: planA.instanceId,
         ownerToken: planA.secrets.ownershipToken,
-      });
+      };
+      assert.deepEqual(readOwnedConnectionDescriptor(owner), descriptor);
       assert.throws(
-        () =>
-          assertOwnsRoot({
-            root: planA.root,
-            instanceId: planA.instanceId,
-            ownerToken: 'wrong'.repeat(8),
-          }),
+        () => assertOwnsRoot({ ...owner, ownerToken: 'wrong'.repeat(8) }),
         /ownership verification failed/
       );
       assert.throws(
-        () =>
-          assertOwnsRoot({
-            root: planB.root,
-            instanceId: planA.instanceId,
-            ownerToken: planA.secrets.ownershipToken,
-          }),
+        () => assertOwnsRoot({ ...owner, root: planB.root }),
         /ownership record is missing/
       );
       await assert.rejects(
-        planIsolatedEnvironment({
-          worktreeRoot,
-          root: join(root, 'c'),
-          bundleDir,
-          portOffset: planA.portOffset,
-        }),
+        planIsolatedEnvironment({ ...input, portOffset: planA.portOffset }),
         /No collision-free local port offset/
       );
     } finally {
@@ -221,18 +198,214 @@ test('two concurrent plans from one bundle get distinct roots, ports, names and 
   }
 });
 
-test('connection descriptors reject non-loopback origins', async () => {
+void test('an in-flight stale probe cannot reap a replacement or claim a colliding mock port', async t => {
+  const plan = await planIsolatedEnvironment(await tempWorktree(t));
+  const original = JSON.parse(await readFile(plan.leasePath, 'utf8'));
+  const preferredOffset = Object.values(ISOLATED_MOCK_SERVICES)
+    .flatMap(port => {
+      const difference = port - ISOLATED_BASE_PORTS.localKms;
+      return [plan.portOffset + difference, plan.portOffset - difference];
+    })
+    .find(
+      offset => offset > 0 && offset <= MAX_PORT_OFFSET && !offsetCollidesWithBasePorts(offset)
+    );
+  assert.ok(preferredOffset);
+
+  await writeFile(plan.leasePath, JSON.stringify({ ...original, pid: 2_147_483_647 }));
+  const pending = claimPortOffsetLease({
+    worktreeRoot: plan.worktreeRoot,
+    root: `${plan.root}-contender`,
+    instanceId: 'iso-contender',
+    preferredOffset,
+  });
+  releasePortOffsetLease(plan);
+  const replacement = claimPortOffsetLease({
+    worktreeRoot: plan.worktreeRoot,
+    root: `${plan.root}-replacement`,
+    instanceId: 'iso-replacement',
+    preferredOffset: plan.portOffset,
+  });
+  await Promise.all([assert.rejects(pending, /No collision-free local port offset/), replacement]);
+  assert.equal(JSON.parse(await readFile(plan.leasePath, 'utf8')).instanceId, 'iso-replacement');
+});
+
+void test('idle dead, expired PID-less and malformed lease files can be reclaimed', async t => {
+  const input = await tempWorktree(t);
+  const plan = await planIsolatedEnvironment(input);
+  const previous = {
+    offset: plan.portOffset,
+    root: plan.root,
+    instanceId: plan.instanceId,
+    createdAt: new Date(0).toISOString(),
+  };
+  for (const abandoned of [
+    '{',
+    '{}',
+    JSON.stringify(previous),
+    JSON.stringify({ ...previous, pid: 2_147_483_647 }),
+  ]) {
+    await writeFile(plan.leasePath, abandoned);
+    const next = await planIsolatedEnvironment({ ...input, portOffset: plan.portOffset });
+    releasePortOffsetLease(plan);
+    const current = JSON.parse(await readFile(plan.leasePath, 'utf8'));
+    assert.equal(current.instanceId, next.instanceId);
+    assert.equal(current.pid, process.pid);
+    releasePortOffsetLease(next);
+    await assert.rejects(stat(next.leasePath), { code: 'ENOENT' });
+  }
+});
+
+void test('age cannot evict a live owner, a starting legacy plan or a surviving mock listener', async t => {
+  const input = await tempWorktree(t);
+  const plan = await planIsolatedEnvironment(input);
+  const previous = {
+    offset: plan.portOffset,
+    root: plan.root,
+    instanceId: plan.instanceId,
+    createdAt: new Date(0).toISOString(),
+  };
+  const assertRetained = async (record: typeof previous & { pid?: number }) => {
+    const contents = JSON.stringify(record);
+    await writeFile(plan.leasePath, contents);
+    await assert.rejects(
+      planIsolatedEnvironment({ ...input, portOffset: plan.portOffset }),
+      /No collision-free local port offset/
+    );
+    assert.equal(await readFile(plan.leasePath, 'utf8'), contents);
+  };
+  await assertRetained({ ...previous, pid: process.pid });
+  await assertRetained({ ...previous, createdAt: new Date().toISOString() });
+  const server = createServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject).listen(plan.ports.mailgun, '127.0.0.1', resolve);
+  });
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  await assertRetained({ ...previous, pid: 2_147_483_647 });
+});
+
+void test('neither startup nor stale release can take a replaced lease', async t => {
+  const plan = await planIsolatedEnvironment(await tempWorktree(t));
+  const lease = JSON.parse(await readFile(plan.leasePath, 'utf8'));
+  for (const replacement of [
+    { ...lease, instanceId: 'iso-other' },
+    { ...lease, root: `${plan.root}-other` },
+    { ...lease, createdAt: new Date(0).toISOString() },
+    {},
+  ]) {
+    const contents = JSON.stringify(replacement);
+    await writeFile(plan.leasePath, contents);
+    assert.throws(() => writeIsolatedPlanFiles(plan), /lease ownership verification failed/);
+    releasePortOffsetLease(plan);
+    assert.equal(await readFile(plan.leasePath, 'utf8'), contents);
+  }
+  await assert.rejects(stat(plan.root), { code: 'ENOENT' });
+});
+
+void test('only fresh direct children of the isolated base can become owned roots', async t => {
+  const input = await tempWorktree(t);
+  const base = join(input.worktreeRoot, '.wrangler', 'isolated');
+  const outside = await tempWorktree(t);
+  for (const root of [
+    input.worktreeRoot,
+    outside.worktreeRoot,
+    input.bundleDir,
+    base,
+    join(base, 'leases'),
+    join(base, 'other', 'nested'),
+  ]) {
+    await assert.rejects(planIsolatedEnvironment({ ...input, root }), /direct child/);
+  }
+  const root = join(base, 'custom');
+  const plan = await planIsolatedEnvironment({ ...input, root });
+  await mkdir(root);
+  await writeFile(plan.ownershipPath, 'not ours');
+  await assert.rejects(planIsolatedEnvironment({ ...input, root }), /already exists/);
+  assert.throws(() => writeIsolatedPlanFiles(plan), { code: 'EEXIST' });
+  assert.deepEqual(await readdir(root), ['ownership.json']);
+  assert.equal(await readFile(plan.ownershipPath, 'utf8'), 'not ours');
+
+  await rename(root, join(base, 'original'));
+  assert.throws(() => writeIsolatedPlanFiles({ ...plan, ownershipPath: plan.secretsPath }), {
+    code: 'EEXIST',
+  });
+  await assert.rejects(stat(root), { code: 'ENOENT' });
+  writeIsolatedPlanFiles(plan);
+  assert.equal((await stat(root)).mode & 0o777, 0o700);
+  assert.throws(() => writeIsolatedPlanFiles(plan), { code: 'EEXIST' });
+});
+
+void test('symlinks at the root, its ancestors or the leases directory cannot redirect writes', async t => {
+  const target = await tempWorktree(t);
+  for (const relative of ['.wrangler', '.wrangler/isolated', '.wrangler/isolated/leases']) {
+    const input = await tempWorktree(t);
+    const path = join(input.worktreeRoot, relative);
+    await mkdir(join(path, '..'), { recursive: true });
+    await symlink(target.worktreeRoot, path, 'dir');
+    await assert.rejects(planIsolatedEnvironment(input), /symlink/);
+  }
+  const input = await tempWorktree(t);
+  const plan = await planIsolatedEnvironment(input);
+  await symlink(target.worktreeRoot, plan.root, 'dir');
+  await assert.rejects(planIsolatedEnvironment({ ...input, root: plan.root }), /symlink/);
+  assert.throws(() => writeIsolatedPlanFiles(plan), /symlink/);
+  assert.deepEqual(await readdir(target.worktreeRoot), ['bundle']);
+});
+
+void test('cleanup checks the trusted worktree, owner and descriptor before touching resources', async t => {
+  const plan = await planIsolatedEnvironment(await tempWorktree(t));
+  writeIsolatedPlanFiles(plan);
+  writeConnectionDescriptor(plan);
+  const owner = {
+    worktreeRoot: plan.worktreeRoot,
+    root: plan.root,
+    instanceId: plan.instanceId,
+    ownerToken: plan.secrets.ownershipToken,
+  };
+  const other = await tempWorktree(t);
+  await assert.rejects(
+    cleanupIsolatedInstance({ ...owner, worktreeRoot: other.worktreeRoot }),
+    /direct child/
+  );
+  await assert.rejects(
+    cleanupIsolatedInstance({ ...owner, ownerToken: 'wrong' }),
+    /ownership verification failed/
+  );
+  for (const mismatch of [
+    { worktreeRoot: other.worktreeRoot },
+    { root: other.worktreeRoot },
+    { stateRoot: other.worktreeRoot },
+    { registryPath: other.worktreeRoot },
+    { instanceId: 'iso-other' },
+    { portOffset: plan.portOffset + 1 },
+    { names: { ...plan.names, composeProject: 'other' } },
+    { ports: { ...plan.ports, web: 3000 } },
+  ]) {
+    await writeFile(plan.descriptorPath, JSON.stringify({ ...plan.descriptor, ...mismatch }));
+    await assert.rejects(cleanupIsolatedInstance(owner), /descriptor does not match ownership/);
+  }
+  await writeFile(plan.descriptorPath, JSON.stringify(plan.descriptor));
+  const moved = join(other.worktreeRoot, 'moved');
+  await rename(plan.root, moved);
+  await symlink(moved, plan.root, 'dir');
+  await assert.rejects(cleanupIsolatedInstance(owner), /symlink/);
+  assert.equal(
+    readConnectionDescriptor(join(moved, 'connection.json')).instanceId,
+    plan.instanceId
+  );
+  assert.equal(JSON.parse(await readFile(plan.leasePath, 'utf8')).instanceId, plan.instanceId);
+});
+
+void test('connection descriptors reject non-loopback origins', async () => {
   const root = await mkdtemp(join(tmpdir(), 'isolated-descriptor-'));
   try {
     const bundleDir = await tempBundle(root);
     const plan = await planIsolatedEnvironment({
       worktreeRoot: root,
-      root: join(root, 'instance'),
       bundleDir,
     });
-    releasePortOffsetLease(plan);
     writeIsolatedPlanFiles(plan);
     writeConnectionDescriptor(plan);
+    releasePortOffsetLease(plan);
     const raw = JSON.parse(await readFile(plan.descriptorPath, 'utf8')) as {
       origins: Record<string, string>;
     };
@@ -244,13 +417,13 @@ test('connection descriptors reject non-loopback origins', async () => {
   }
 });
 
-test('instance env, compose env and cloud-agent config are offset and isolated', async () => {
+void test('instance env, compose env and cloud-agent config are offset and isolated', async () => {
   const root = await mkdtemp(join(tmpdir(), 'isolated-render-'));
   try {
     const bundleDir = await tempBundle(root);
+    await symlink(join(process.cwd(), 'services'), join(root, 'services'), 'dir');
     const plan = await planIsolatedEnvironment({
-      worktreeRoot: process.cwd(),
-      root: join(root, 'instance'),
+      worktreeRoot: root,
       bundleDir,
     });
     try {
@@ -289,7 +462,6 @@ test('instance env, compose env and cloud-agent config are offset and isolated',
         rewriteLoopbackPorts('ws://localhost:8821', plan),
         `ws://localhost:${8821 + plan.portOffset}`
       );
-      assert.equal(nextDistDir(plan, 'web').startsWith('.'), true);
 
       const config = renderCloudAgentNextConfig(plan, {
         RUNTIME_STARTUP_MODE: 'downloaded',
@@ -340,7 +512,7 @@ test('instance env, compose env and cloud-agent config are offset and isolated',
   }
 });
 
-test('local boundary mocks cover mail, turnstile, stytch and stripe', async () => {
+void test('local boundary mocks cover mail, turnstile, stytch and stripe', async () => {
   const [mailgun, turnstile, stytch, stripe] = await freePorts(4);
   const secret = `whsec_${randomBytes(16).toString('hex')}`;
   const tlsCert = await mkdtemp(join(tmpdir(), 'isolated-mocks-'));

@@ -1,18 +1,19 @@
 import { randomBytes } from 'node:crypto';
 import { connect, createServer } from 'node:net';
 import {
-  closeSync,
   existsSync,
+  lstatSync,
   mkdirSync,
-  openSync,
   readFileSync,
   readdirSync,
-  realpathSync,
+  rmSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
+import { basename, dirname, join, relative, resolve, isAbsolute } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
+import { withProcessLock } from '../process-lock';
 import {
   expectedSandboxRuntimeVersions,
   readRuntimeLocalBundleManifest,
@@ -58,40 +59,18 @@ export const ISOLATED_MOCK_SERVICES = {
 
 export type IsolatedMockServiceName = keyof typeof ISOLATED_MOCK_SERVICES;
 
-const ISOLATED_CORE_SERVICES: readonly IsolatedServiceName[] = [
-  'web',
-  'aiGateway',
-  'postgres',
-  'redis',
-  'redisHttp',
-  'uts',
-  'utsFeed',
-  'sts',
-  'localSecretManager',
-  'cloudAgentNext',
-  'fakeLlm',
-  'sessionIngest',
-  'sessionSync',
-  'gitTokenService',
-  'notifications',
-  'containerUsageMeter',
-  'eventService',
-  'localKms',
-  'identityDb',
-];
-
-const basePortValues = Object.values(ISOLATED_BASE_PORTS);
-const basePortSet = new Set<number>(basePortValues);
+const basePorts = { ...ISOLATED_BASE_PORTS, ...ISOLATED_MOCK_SERVICES };
+const basePortValues = Object.values(basePorts);
 const basePortDifferences = new Set<number>(
   basePortValues.flatMap(left => basePortValues.map(right => Math.abs(left - right)))
 );
 
 export const MAX_PORT_OFFSET = 5000;
 
-function shiftedPorts(offset: number): Record<IsolatedServiceName, number> {
+function shiftedPorts(offset: number) {
   return Object.fromEntries(
-    ISOLATED_CORE_SERVICES.map(name => [name, ISOLATED_BASE_PORTS[name] + offset])
-  ) as Record<IsolatedServiceName, number>;
+    Object.entries(basePorts).map(([name, port]) => [name, port + offset])
+  ) as Record<keyof typeof basePorts, number>;
 }
 
 /**
@@ -100,7 +79,7 @@ function shiftedPorts(offset: number): Record<IsolatedServiceName, number> {
  */
 export function offsetCollidesWithBasePorts(offset: number): boolean {
   if (!Number.isInteger(offset) || offset <= 0 || offset > MAX_PORT_OFFSET) return false;
-  return basePortValues.some(port => basePortSet.has(port + offset));
+  return basePortDifferences.has(offset);
 }
 
 export function offsetsCollide(left: number, right: number): boolean {
@@ -280,6 +259,7 @@ export const ownershipRecordSchema = z
     version: z.literal(1),
     instanceId: instanceIdSchema,
     root: z.string().min(1),
+    portOffset: z.number().int().min(1).max(MAX_PORT_OFFSET),
     composeProject: z.string().min(1),
     database: z.string().min(1),
     ownerToken: z.string().min(32),
@@ -324,25 +304,38 @@ export const DECLARED_ISOLATED_DEVIATIONS: readonly string[] = [
   'local-only-runtime-bundle-import-into-fresh-state-root',
 ];
 
-function resolveInstanceRoot(worktreeRoot: string, root: string | undefined, instanceId: string) {
-  const defaultRoot = join(worktreeRoot, '.wrangler', 'isolated', instanceId);
-  const resolved = resolve(root ?? defaultRoot);
-  if (!isAbsolute(resolved)) throw new Error('Instance root must be absolute');
-  if (resolved === resolve(worktreeRoot))
-    throw new Error('Instance root cannot be the worktree root');
-  const rel = relative(resolve(worktreeRoot), resolved);
-  if (rel === '' || rel.startsWith('..')) {
-    // Roots outside the worktree are allowed, but never the filesystem root.
-    if (resolved === '/' || resolved.length < 3) throw new Error('Instance root is unsafe');
+function assertDirectoryIfPresent(path: string): void {
+  const entry = lstatSync(path, { throwIfNoEntry: false });
+  if (entry && !entry.isDirectory()) {
+    throw new Error(`Expected a real directory, not a symlink or file: ${path}`);
   }
-  if (!/^[A-Za-z0-9._/-]+$/.test(resolved)) {
-    throw new Error('Instance root must use a simple local path');
+}
+
+function isolatedBase(worktreeRoot: string): string {
+  const worktree = resolve(worktreeRoot);
+  const wrangler = join(worktree, '.wrangler');
+  const base = join(wrangler, 'isolated');
+  for (const path of [worktree, wrangler, base]) assertDirectoryIfPresent(path);
+  return base;
+}
+
+function assertSafeInstanceRoot(worktreeRoot: string, root: string): void {
+  const base = isolatedBase(worktreeRoot);
+  if (
+    resolve(root) !== root ||
+    dirname(root) !== base ||
+    basename(root).toLowerCase() === 'leases' ||
+    !/^[A-Za-z0-9._/-]+$/.test(root)
+  ) {
+    throw new Error(`Instance root must be a direct child of ${base}, excluding leases`);
   }
-  return resolved;
+  assertDirectoryIfPresent(root);
 }
 
 function leasesDirectory(worktreeRoot: string): string {
-  return join(worktreeRoot, '.wrangler', 'isolated', 'leases');
+  const dir = join(isolatedBase(worktreeRoot), 'leases');
+  assertDirectoryIfPresent(dir);
+  return dir;
 }
 
 type LeaseRecord = z.infer<typeof leaseRecordSchema>;
@@ -352,6 +345,7 @@ const leaseRecordSchema = z
     offset: z.number().int().min(1).max(MAX_PORT_OFFSET),
     instanceId: instanceIdSchema,
     root: z.string().min(1),
+    pid: z.number().int().positive().max(2_147_483_647).optional(),
     createdAt: z.string().datetime(),
   })
   .strict();
@@ -381,15 +375,71 @@ function isPortReachable(port: number): Promise<boolean> {
 }
 
 async function portsAvailable(offset: number): Promise<boolean> {
-  const ports = [
-    ...Object.values(shiftedPorts(offset)),
-    ...Object.values(ISOLATED_MOCK_SERVICES).map(port => port + offset),
-  ];
-  for (const port of ports) {
+  for (const port of Object.values(shiftedPorts(offset))) {
     if (await isPortReachable(port)) return false;
     if (!(await canBindPort(port))) return false;
   }
   return true;
+}
+
+// Hold the lock only for synchronous scans and mutations, never while probing ports.
+function withLeaseLock<T>(worktreeRoot: string, mutate: (dir: string) => T): T {
+  const deadline = Date.now() + 6000;
+  for (;;) {
+    const dir = leasesDirectory(worktreeRoot);
+    try {
+      return withProcessLock(join(dir, '.lock'), 'Isolated port leases', () => mutate(dir));
+    } catch (error) {
+      if (
+        !(error instanceof Error) ||
+        (error.cause as NodeJS.ErrnoException | undefined)?.code !== 'ELOCKED' ||
+        Date.now() >= deadline
+      ) {
+        throw error;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
+}
+
+function readLease(path: string) {
+  const entry = lstatSync(path, { throwIfNoEntry: false });
+  if (!entry) return undefined;
+  if (!entry.isFile()) throw new Error(`Expected a regular lease file: ${path}`);
+  const contents = readFileSync(path, 'utf8');
+  let record: LeaseRecord | undefined;
+  try {
+    record = leaseRecordSchema.safeParse(JSON.parse(contents)).data;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  return { contents, record };
+}
+
+function readLeases(dir: string) {
+  const leases = [];
+  for (const file of readdirSync(dir)) {
+    const match = /^offset-([1-9]\d{0,3})\.json$/.exec(file);
+    if (!match || Number(match[1]) > MAX_PORT_OFFSET) continue;
+    const path = join(dir, file);
+    const lease = readLease(path);
+    if (lease) leases.push({ path, offset: Number(match[1]), ...lease });
+  }
+  return leases;
+}
+
+function leaseOwnerAlive(record: LeaseRecord): boolean {
+  // Older leases have no PID. Allow startup time before relying on listener probes.
+  if (record.pid === undefined) return Date.now() - Date.parse(record.createdAt) < 600_000;
+  try {
+    process.kill(record.pid, 0);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ESRCH') return false;
+    if (code === 'EPERM') return true;
+    throw error;
+  }
 }
 
 export async function claimPortOffsetLease(input: {
@@ -397,21 +447,16 @@ export async function claimPortOffsetLease(input: {
   instanceId: string;
   root: string;
   preferredOffset?: number;
-}): Promise<{ offset: number; leasePath: string }> {
-  const leaseDir = leasesDirectory(input.worktreeRoot);
-  mkdirSync(leaseDir, { recursive: true, mode: 0o700 });
+}): Promise<{ offset: number; leasePath: string; createdAt: string }> {
+  assertSafeInstanceRoot(input.worktreeRoot, input.root);
+  if (existsSync(input.root)) throw new Error(`Instance root already exists: ${input.root}`);
+  mkdirSync(leasesDirectory(input.worktreeRoot), { recursive: true, mode: 0o700 });
 
-  const activeOffsets: number[] = [];
-  for (const file of readdirSync(leaseDir)) {
-    if (!file.endsWith('.json')) continue;
-    try {
-      const record = leaseRecordSchema.parse(
-        JSON.parse(readFileSync(join(leaseDir, file), 'utf8'))
-      );
-      activeOffsets.push(record.offset);
-    } catch {
-      // Ignore malformed/abandoned lease files; they cannot collide with a valid claim.
-    }
+  const stale = new Map<string, string>();
+  for (const lease of withLeaseLock(input.worktreeRoot, readLeases)) {
+    if (lease.record?.offset === lease.offset && leaseOwnerAlive(lease.record)) continue;
+    // A crashed launcher can leave detached services or containers running.
+    if (await portsAvailable(lease.offset)) stale.set(lease.path, lease.contents);
   }
 
   const candidates: number[] = [];
@@ -425,44 +470,104 @@ export async function claimPortOffsetLease(input: {
     for (let offset = 100; offset < start; offset += 100) candidates.push(offset);
   }
 
-  for (const offset of candidates) {
-    if (!Number.isInteger(offset) || offset <= 0 || offset > MAX_PORT_OFFSET) continue;
-    if (offsetCollidesWithBasePorts(offset)) continue;
-    if (activeOffsets.some(active => offsetsCollide(active, offset))) continue;
-    const leasePath = join(leaseDir, `offset-${offset}.json`);
-    let fd: number | undefined;
-    try {
-      fd = openSync(leasePath, 'wx', 0o600);
-      const record: LeaseRecord = {
-        offset,
-        instanceId: input.instanceId,
-        root: input.root,
-        createdAt: new Date().toISOString(),
-      };
-      writeFileSync(fd, `${JSON.stringify(record)}\n`);
-      closeSync(fd);
-      fd = undefined;
-      if (!(await portsAvailable(offset))) {
-        unlinkSync(leasePath);
-        continue;
+  while (candidates.length > 0) {
+    const lease = withLeaseLock(input.worktreeRoot, leaseDir => {
+      const active = readLeases(leaseDir).filter(current => {
+        if (stale.get(current.path) !== current.contents) return true;
+        unlinkSync(current.path);
+        return false;
+      });
+      stale.clear();
+      if (
+        active.some(
+          ({ record }) => record?.root === input.root || record?.instanceId === input.instanceId
+        )
+      ) {
+        throw new Error('Isolated instance root or id is already leased');
       }
-      return { offset, leasePath };
-    } catch (error) {
-      if (fd !== undefined) closeSync(fd);
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'EEXIST') continue;
-      throw error;
+      for (;;) {
+        const offset = candidates.shift();
+        if (offset === undefined) return undefined;
+        if (!Number.isInteger(offset) || offset <= 0 || offset > MAX_PORT_OFFSET) continue;
+        if (offsetCollidesWithBasePorts(offset)) continue;
+        if (active.some(other => other.offset === offset || offsetsCollide(other.offset, offset)))
+          continue;
+        const leasePath = join(leaseDir, `offset-${offset}.json`);
+        const record: LeaseRecord = {
+          offset,
+          instanceId: input.instanceId,
+          root: input.root,
+          pid: process.pid,
+          createdAt: new Date().toISOString(),
+        };
+        writeFileSync(leasePath, `${JSON.stringify(record)}\n`, { flag: 'wx', mode: 0o600 });
+        return { offset, leasePath, createdAt: record.createdAt };
+      }
+    });
+    if (!lease) break;
+    let available = false;
+    try {
+      available = await portsAvailable(lease.offset);
+      if (available) return lease;
+    } finally {
+      if (!available) {
+        releasePortOffsetLease({
+          ...input,
+          portOffset: lease.offset,
+          leasePath: lease.leasePath,
+          descriptor: lease,
+        });
+      }
     }
   }
   throw new Error('No collision-free local port offset is available for an isolated instance');
 }
 
-export function releasePortOffsetLease(plan: Pick<IsolatedEnvironmentPlan, 'leasePath'>): void {
-  try {
-    unlinkSync(plan.leasePath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  }
+type LeaseOwner = Pick<
+  IsolatedEnvironmentPlan,
+  'worktreeRoot' | 'root' | 'instanceId' | 'leasePath' | 'portOffset'
+> & {
+  descriptor: Pick<ConnectionDescriptor, 'createdAt'>;
+};
+
+function ownsLease(dir: string, plan: LeaseOwner): boolean {
+  if (plan.leasePath !== join(dir, `offset-${plan.portOffset}.json`)) return false;
+  const record = readLease(plan.leasePath)?.record;
+  return (
+    record?.offset === plan.portOffset &&
+    record.root === plan.root &&
+    record.instanceId === plan.instanceId &&
+    record.createdAt === plan.descriptor.createdAt
+  );
+}
+
+export function releasePortOffsetLease(plan: LeaseOwner): void {
+  if (!existsSync(leasesDirectory(plan.worktreeRoot))) return;
+  withLeaseLock(plan.worktreeRoot, dir => {
+    if (ownsLease(dir, plan)) unlinkSync(plan.leasePath);
+  });
+}
+
+function environmentNames(instanceId: string): EnvironmentNames {
+  const shortId = instanceId.slice(-8);
+  const composeProject = instanceId.replace(/^iso-/, 'kilo-iso-').slice(0, 63);
+  return {
+    composeProject,
+    database: `cloud_${shortId.replace(/[^a-z0-9]/g, '_')}`,
+    redisKeyPrefix: `${instanceId}:`,
+    containers: {
+      postgres: `${composeProject}-postgres-1`,
+      redis: `${composeProject}-redis-1`,
+      redisHttp: `${composeProject}-redis-http-1`,
+      localKms: `${composeProject}-local-kms-1`,
+      identityDb: `${composeProject}-uts-postgres`,
+    },
+    volumes: {
+      postgres: `${composeProject}_postgres_data`,
+      redis: `${composeProject}_redis_data`,
+      localKms: `${composeProject}_local_kms_data`,
+    },
+  };
 }
 
 export async function planIsolatedEnvironment(input: {
@@ -480,7 +585,7 @@ export async function planIsolatedEnvironment(input: {
   const instanceId = instanceIdSchema.parse(
     input.instanceId ?? `iso-${instanceSlug(input.label)}-${randomBytes(4).toString('hex')}`
   );
-  const root = resolveInstanceRoot(worktreeRoot, input.root, instanceId);
+  const root = input.root ?? join(worktreeRoot, '.wrangler', 'isolated', instanceId);
   const lease = await claimPortOffsetLease({
     worktreeRoot,
     instanceId,
@@ -489,13 +594,7 @@ export async function planIsolatedEnvironment(input: {
   });
   const portOffset = lease.offset;
 
-  const ports = {
-    ...shiftedPorts(portOffset),
-    mailgun: ISOLATED_MOCK_SERVICES.mailgun + portOffset,
-    turnstile: ISOLATED_MOCK_SERVICES.turnstile + portOffset,
-    stytch: ISOLATED_MOCK_SERVICES.stytch + portOffset,
-    stripe: ISOLATED_MOCK_SERVICES.stripe + portOffset,
-  };
+  const ports = shiftedPorts(portOffset);
   const origins: Record<string, string> = {
     web: `http://localhost:${ports.web}`,
     aiGateway: `http://localhost:${ports.aiGateway}`,
@@ -523,29 +622,10 @@ export async function planIsolatedEnvironment(input: {
   };
   for (const [name, origin] of Object.entries(origins)) assertLoopbackOrigin(origin, name);
 
-  const shortId = instanceId.slice(-8);
-  const composeProject = `${instanceId}`.replace(/^iso-/, 'kilo-iso-').slice(0, 63);
-  const names: EnvironmentNames = {
-    composeProject,
-    database: `cloud_${shortId.replace(/[^a-z0-9]/g, '_')}`,
-    redisKeyPrefix: `${instanceId}:`,
-    containers: {
-      postgres: `${composeProject}-postgres-1`,
-      redis: `${composeProject}-redis-1`,
-      redisHttp: `${composeProject}-redis-http-1`,
-      localKms: `${composeProject}-local-kms-1`,
-      identityDb: `${composeProject}-uts-postgres`,
-    },
-    volumes: {
-      postgres: `${composeProject}_postgres_data`,
-      redis: `${composeProject}_redis_data`,
-      localKms: `${composeProject}_local_kms_data`,
-    },
-  };
-
+  const names = environmentNames(instanceId);
   const secrets = generateSecrets();
   const stateRoot = join(root, 'state');
-  const createdAt = new Date().toISOString();
+  const createdAt = lease.createdAt;
   const deviations = [...DECLARED_ISOLATED_DEVIATIONS];
 
   const descriptor = connectionDescriptorSchema.parse({
@@ -567,7 +647,8 @@ export async function planIsolatedEnvironment(input: {
     version: 1,
     instanceId,
     root,
-    composeProject,
+    portOffset,
+    composeProject: names.composeProject,
     database: names.database,
     ownerToken: secrets.ownershipToken,
     createdAt,
@@ -600,30 +681,45 @@ export async function planIsolatedEnvironment(input: {
 }
 
 export function writeIsolatedPlanFiles(plan: IsolatedEnvironmentPlan): void {
-  mkdirSync(plan.root, { recursive: true, mode: 0o700 });
-  for (const dir of [
-    plan.authDir,
-    plan.configDir,
-    plan.stateRoot,
-    plan.logsDir,
-    dirname(plan.descriptorPath),
-  ]) {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-  }
-  writeFileSync(plan.secretsPath, `${JSON.stringify(plan.secrets, null, 2)}\n`, { mode: 0o600 });
-  writeFileSync(plan.ownershipPath, `${JSON.stringify(plan.ownership, null, 2)}\n`, {
-    mode: 0o600,
+  assertSafeInstanceRoot(plan.worktreeRoot, plan.root);
+  const created = withLeaseLock(plan.worktreeRoot, dir => {
+    if (!ownsLease(dir, plan)) throw new Error('Isolated port lease ownership verification failed');
+    mkdirSync(plan.root, { mode: 0o700 });
+    return lstatSync(plan.root);
   });
+  if (!created.isDirectory()) throw new Error(`Expected a fresh instance directory: ${plan.root}`);
+  try {
+    for (const dir of [plan.authDir, plan.configDir, plan.stateRoot, plan.logsDir]) {
+      mkdirSync(dir, { mode: 0o700 });
+    }
+    writeFileSync(plan.secretsPath, `${JSON.stringify(plan.secrets, null, 2)}\n`, {
+      flag: 'wx',
+      mode: 0o600,
+    });
+    writeFileSync(plan.ownershipPath, `${JSON.stringify(plan.ownership, null, 2)}\n`, {
+      flag: 'wx',
+      mode: 0o600,
+    });
+  } catch (error) {
+    assertSafeInstanceRoot(plan.worktreeRoot, plan.root);
+    const current = lstatSync(plan.root, { throwIfNoEntry: false });
+    if (current?.dev === created.dev && current.ino === created.ino) {
+      rmSync(plan.root, { recursive: true });
+    }
+    throw error;
+  }
 }
 
 export function writeConnectionDescriptor(plan: IsolatedEnvironmentPlan): void {
-  mkdirSync(plan.root, { recursive: true, mode: 0o700 });
+  assertOwnsRoot({ ...plan, ownerToken: plan.secrets.ownershipToken });
   writeFileSync(plan.descriptorPath, `${JSON.stringify(plan.descriptor, null, 2)}\n`, {
+    flag: 'wx',
     mode: 0o600,
   });
 }
 
 export function readConnectionDescriptor(path: string): ConnectionDescriptor {
+  if (!lstatSync(path).isFile()) throw new Error('Expected a regular connection descriptor file');
   const raw = JSON.parse(readFileSync(path, 'utf8')) as unknown;
   const descriptor = connectionDescriptorSchema.parse(raw);
   for (const [name, origin] of Object.entries(descriptor.origins)) {
@@ -632,27 +728,55 @@ export function readConnectionDescriptor(path: string): ConnectionDescriptor {
   return descriptor;
 }
 
-export function assertOwnsRoot(input: {
+type RootOwner = {
+  worktreeRoot: string;
   root: string;
   instanceId: string;
   ownerToken: string;
-}): void {
+};
+
+export function assertOwnsRoot(input: RootOwner): OwnershipRecord {
+  assertSafeInstanceRoot(input.worktreeRoot, input.root);
   const ownershipPath = join(input.root, 'ownership.json');
-  if (!existsSync(ownershipPath)) {
-    throw new Error(`Refusing to clean up ${input.root}: ownership record is missing`);
+  if (!lstatSync(ownershipPath, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(
+      `Refusing to clean up ${input.root}: ownership record is missing or not a regular file`
+    );
   }
   const record = ownershipRecordSchema.parse(
     JSON.parse(readFileSync(ownershipPath, 'utf8')) as unknown
   );
-  const actualRoot = realpathSync(input.root);
-  const recordedRoot = existsSync(record.root) ? realpathSync(record.root) : resolve(record.root);
   if (
     record.instanceId !== input.instanceId ||
     record.ownerToken !== input.ownerToken ||
-    recordedRoot !== actualRoot
+    record.root !== input.root
   ) {
     throw new Error(`Refusing to clean up ${input.root}: ownership verification failed`);
   }
+  return record;
+}
+
+export function readOwnedConnectionDescriptor(input: RootOwner): ConnectionDescriptor {
+  const owner = assertOwnsRoot(input);
+  const descriptor = readConnectionDescriptor(join(input.root, 'connection.json'));
+  if (
+    descriptor.worktreeRoot !== resolve(input.worktreeRoot) ||
+    descriptor.root !== owner.root ||
+    descriptor.stateRoot !== join(owner.root, 'state') ||
+    descriptor.registryPath !== join(owner.root, 'wrangler-registry') ||
+    descriptor.instanceId !== owner.instanceId ||
+    descriptor.createdAt !== owner.createdAt ||
+    descriptor.portOffset !== owner.portOffset ||
+    descriptor.names.composeProject !== owner.composeProject ||
+    descriptor.names.database !== owner.database ||
+    !isDeepStrictEqual(descriptor.names, environmentNames(owner.instanceId)) ||
+    !isDeepStrictEqual(descriptor.ports, shiftedPorts(owner.portOffset))
+  ) {
+    throw new Error(
+      `Refusing to clean up ${input.root}: connection descriptor does not match ownership`
+    );
+  }
+  return descriptor;
 }
 
 export function descriptorWithinRoot(descriptorPath: string, root: string): void {

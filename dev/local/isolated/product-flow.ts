@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { BrowserClient, driveToCallback, parseForms } from './oidc';
+import { BrowserClient, driveToCallback } from './oidc';
 
 export type WebSessionJourney = {
   signedOutProfileStatus: number;
@@ -18,50 +18,6 @@ export type WebSessionJourney = {
   cookieHeader: string;
 };
 
-async function followWebRedirects(
-  browser: BrowserClient,
-  startUrl: URL,
-  webOrigin: string
-): Promise<{ response: Response; url: URL; body: string }> {
-  let url = startUrl;
-  let response = await browser.request(url);
-  for (let step = 0; step < 12; step += 1) {
-    if (response.status >= 300 && response.status < 400) {
-      const location = response.headers.get('location');
-      if (location === null) break;
-      const next = new URL(location, url);
-      if (next.origin !== webOrigin) {
-        throw new Error(`${url.pathname} redirected outside the web origin: ${next.origin}`);
-      }
-      url = next;
-      response = await browser.request(url);
-      continue;
-    }
-    break;
-  }
-  const body = await response.text();
-  const refreshMatch =
-    /<meta[^>]+http-equiv=["']refresh["'][^>]+content=["'][^"']*url=([^"'\s>]+)/i.exec(body);
-  if (response.ok && refreshMatch?.[1] !== undefined) {
-    const next = new URL(refreshMatch[1].replaceAll('&amp;', '&'), url);
-    return await followWebRedirects(browser, next, webOrigin);
-  }
-  if (response.ok) {
-    const form = parseForms(body, url)[0];
-    if (form !== undefined && form.fields.every(field => field.type === 'submit')) {
-      const submitted = await browser.submit(form, {
-        postOrigin: webOrigin,
-        referer: `${webOrigin}/users/sign_in`,
-      });
-      const location = submitted.headers.get('location');
-      if (submitted.status >= 300 && submitted.status < 400 && location !== null) {
-        return await followWebRedirects(browser, new URL(location, url), webOrigin);
-      }
-    }
-  }
-  return { response, url, body };
-}
-
 async function finishWebSignIn(input: {
   browser: BrowserClient;
   callbackUrl: URL;
@@ -73,7 +29,13 @@ async function finishWebSignIn(input: {
 }): Promise<WebSessionJourney> {
   const { browser, web, log } = input;
   log(`web sign-in callback reached: ${input.callbackUrl.pathname}`);
-  const callback = await followWebRedirects(browser, input.callbackUrl, web);
+  const callback = await browser.navigate({
+    startUrl: input.callbackUrl,
+    formReferer: `${web}/users/sign_in`,
+    maxSteps: 12,
+    selectForm: ([form]) =>
+      form?.fields.every(field => field.type === 'submit') ? { form } : undefined,
+  });
   if (callback.url.pathname.startsWith('/api/auth/uts/callback')) {
     throw new Error(
       `Web sign-in callback did not complete (${callback.response.status}): ${callback.body
@@ -171,52 +133,25 @@ export async function signInAndOnboardWebUser(input: {
     throw new Error('Expected the isolated instance to start signed out');
   }
 
-  const startResponse = await browser.request(`${web}/api/auth/uts/start`, {
-    method: 'POST',
-    headers: {
-      origin: web,
-      referer: `${web}/users/sign_in`,
-      'content-type': 'application/x-www-form-urlencoded',
-      'sec-fetch-site': 'same-origin',
-      'sec-fetch-mode': 'navigate',
-      'sec-fetch-dest': 'document',
-    },
-    body: '',
-  });
-
-  let authorizeUrl: URL | undefined;
-  if (startResponse.status >= 300 && startResponse.status < 400) {
-    const location = startResponse.headers.get('location');
-    if (location === null) throw new Error('Web sign-in start returned no Location');
-    authorizeUrl = new URL(location, web);
-  } else {
-    const body = await startResponse.text();
-    const refreshMatch =
-      /<meta[^>]+http-equiv=["']refresh["'][^>]+content=["'][^"']*url=([^"'\s>]+)/i.exec(body);
-    if (refreshMatch?.[1] !== undefined) {
-      authorizeUrl = new URL(refreshMatch[1].replaceAll('&amp;', '&'), web);
-    } else {
-      const url = new URL(`${web}/api/auth/uts/start`);
-      const form = parseForms(body, url)[0];
-      if (form === undefined) {
-        throw new Error(
-          `Web sign-in start returned ${startResponse.status} without an authorization handoff: ${body
-            .replace(/<[^>]+>/g, ' ')
-            .replace(/\s+/g, ' ')
-            .slice(0, 400)}`
-        );
-      }
-      const submitted = await browser.submit(form, {
-        postOrigin: web,
+  const { url: authorizeUrl } = await browser.navigate({
+    startUrl: new URL('/api/auth/uts/start', web),
+    initialRequest: {
+      method: 'POST',
+      headers: {
+        origin: web,
         referer: `${web}/users/sign_in`,
-      });
-      const location = submitted.headers.get('location');
-      if (submitted.status < 300 || submitted.status >= 400 || location === null) {
-        throw new Error(`Web sign-in continuation returned ${submitted.status}`);
-      }
-      authorizeUrl = new URL(location, web);
-    }
-  }
+        'content-type': 'application/x-www-form-urlencoded',
+        'sec-fetch-site': 'same-origin',
+        'sec-fetch-mode': 'navigate',
+        'sec-fetch-dest': 'document',
+      },
+      body: '',
+    },
+    handoffOrigin: input.utsOrigin,
+    formReferer: `${web}/users/sign_in`,
+    maxSteps: 12,
+    selectForm: ([form]) => form && { form },
+  });
 
   const callbackUrl = await driveToCallback({
     browser,

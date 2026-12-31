@@ -6,7 +6,8 @@ const portOffsetSchema = z.coerce.number().int().min(0).max(5000);
 const LOCAL_HOST = 'localhost';
 
 export function readLocalPortOffset(env: Record<string, string | undefined> = process.env): number {
-  return portOffsetSchema.parse(env.KILO_PORT_OFFSET ?? 0);
+  const offset = env.KILO_PORT_OFFSET;
+  return offset === 'auto' ? 0 : portOffsetSchema.parse(offset ?? 0);
 }
 
 export function localServiceOrigin(port: number, offset: number): string {
@@ -63,11 +64,6 @@ export function identityRolePasswords(
   };
 }
 
-export const portOffset = readLocalPortOffset();
-const origins = localAuthOrigins(portOffset);
 export const authDir = localAuthDir();
-export const stsOrigin = origins.stsOrigin;
-export const managerOrigin = origins.managerOrigin;
-export const utsOrigin = origins.utsOrigin;
-export const feedOrigin = origins.feedOrigin;
-export const identityDbPort = origins.identityDbPort;
+export const { stsOrigin, managerOrigin, utsOrigin, feedOrigin } =
+  localAuthOrigins(readLocalPortOffset());

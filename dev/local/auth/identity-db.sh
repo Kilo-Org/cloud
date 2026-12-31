@@ -1,8 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../../../services/uts"
-export UTS_PG_CONTAINER="${UTS_PG_CONTAINER:-kilo-dev-identity-postgres}"
-export UTS_PG_PORT="${UTS_PG_PORT:-55432}"
+offset="${KILO_PORT_OFFSET:-0}"
+if [[ "$offset" == auto ]]; then offset=0; fi
+if [[ ! "$offset" =~ ^[0-9]{1,4}$ ]] || (( 10#$offset > 5000 )); then
+  echo 'KILO_PORT_OFFSET must be auto or an integer between 0 and 5000' >&2
+  exit 1
+fi
+offset=$((10#$offset))
+container=kilo-dev-identity-postgres
+if (( offset > 0 )); then container="${container}-${offset}"; fi
+export UTS_PG_CONTAINER="${UTS_PG_CONTAINER:-$container}"
+export UTS_PG_PORT="${UTS_PG_PORT:-$((55432 + offset))}"
 export UTS_PG_DATABASE="${UTS_PG_DATABASE:-uts}"
 export UTS_PG_APP_A_PASSWORD="${UTS_PG_APP_A_PASSWORD:-uts-local-app}"
 export UTS_PG_PAT_A_PASSWORD="${UTS_PG_PAT_A_PASSWORD:-uts-local-pat}"

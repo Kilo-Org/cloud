@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import { LOCAL_AI_GATEWAY_BASE_PORT } from '../../apps/web/ai-gateway-rewrites.mjs';
-import { authDir, feedOrigin, managerOrigin, stsOrigin, utsOrigin } from './auth/paths';
+import { authDir, localAuthOrigins } from './auth/paths';
 import { localBrokerCallerKey, localDirectBrokerCallers } from './auth/broker-keys';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
@@ -624,6 +624,7 @@ function aiGatewayPort(): number {
 
 function buildServiceDefs(): ServiceDef[] {
   const repoRoot = REPO_ROOT;
+  const { feedOrigin, managerOrigin, stsOrigin, utsOrigin } = localAuthOrigins(portOffset);
   const o11yPort = readWranglerPort(path.join(repoRoot, 'services/o11y')) + portOffset;
   const o11yOrigin = `http://localhost:${o11yPort}`;
   const defs: ServiceDef[] = [];

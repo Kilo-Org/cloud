@@ -44,6 +44,8 @@ if (typeof globalThis.cancelAnimationFrame === 'undefined') {
 const mockRouterPush = jest.fn();
 const mockQueryOptions = jest.fn<(options: unknown) => void>();
 const mockPartitionRepositories = jest.fn();
+const mockCreateRepositoryLookup = jest.fn();
+const mockFindUniqueRepository = jest.fn();
 let mockDefaultCommands: { name: string; description?: string }[] = [];
 
 jest.mock('./repository-partitions', () => {
@@ -53,6 +55,14 @@ jest.mock('./repository-partitions', () => {
     partitionRepositories: (...args: Parameters<typeof actual.partitionRepositories>) => {
       mockPartitionRepositories(...args);
       return actual.partitionRepositories(...args);
+    },
+    createRepositoryLookup: (...args: Parameters<typeof actual.createRepositoryLookup>) => {
+      mockCreateRepositoryLookup(...args);
+      return actual.createRepositoryLookup(...args);
+    },
+    findUniqueRepository: (...args: Parameters<typeof actual.findUniqueRepository>) => {
+      mockFindUniqueRepository(...args);
+      return actual.findUniqueRepository(...args);
     },
   };
 });
@@ -281,9 +291,14 @@ jest.mock('@/hooks/useCloudAgentProfiles', () => ({
     error: null,
     refetch: jest.fn(),
   }),
-  useProfile: (profileId: string) => ({
-    data: mockProfileDetailsById.get(profileId) ?? mockProfile,
-  }),
+  useProfileAgents: (profileId: string) => {
+    const profile = mockProfileDetailsById.get(profileId) ?? mockProfile;
+    return { data: (profile as { agents?: unknown } | undefined)?.agents };
+  },
+  useProfileKiloCommands: (profileId: string) => {
+    const profile = mockProfileDetailsById.get(profileId) ?? mockProfile;
+    return { data: (profile as { kiloCommands?: unknown } | undefined)?.kiloCommands };
+  },
   useRepoBindings: () => ({ data: mockRepoBindings }),
 }));
 
@@ -568,6 +583,13 @@ function collectRepositoryFullNames(node: unknown, names: string[]) {
   const element = node as { props?: Record<string, unknown> };
   const repo = element.props?.repo as { fullName?: string } | undefined;
   if (repo?.fullName) names.push(repo.fullName);
+  const repositories = element.props?.repositories;
+  if (Array.isArray(repositories)) {
+    for (const repository of repositories) {
+      const fullName = (repository as { fullName?: string } | undefined)?.fullName;
+      if (fullName) names.push(fullName);
+    }
+  }
   collectRepositoryFullNames(element.props?.children, names);
 }
 
@@ -1087,6 +1109,58 @@ describe('NewSessionPanel compute price', () => {
       cleanup();
     }
   });
+
+  it('waits for initial repository selection before requesting sandbox options', async () => {
+    mockBillingMode = 'paid';
+    const { context, cleanup } = await renderContext('org-123');
+    try {
+      expect(context?.textContent).toContain('Compute price');
+      const sandboxOptions = mockQueryOptions.mock.calls
+        .map(([options]) => options as Record<string, unknown>)
+        .filter(options => String(options.__testKind ?? '').endsWith('getSandboxSelectionOptions'));
+      const enabledEmptyRequests = sandboxOptions.filter(
+        options =>
+          options.enabled !== false &&
+          !(options.input as { repositoryFullName?: string } | undefined)?.repositoryFullName
+      );
+      expect(enabledEmptyRequests).toHaveLength(0);
+      expect(sandboxOptions).toContainEqual(
+        expect.objectContaining({
+          enabled: true,
+          input: expect.objectContaining({ repositoryFullName: 'acme/repo' }),
+        })
+      );
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('requests the default sandbox options once selection resolves without a repository', async () => {
+    jest.clearAllMocks();
+    mockBillingMode = 'paid';
+    mockRepositories = [];
+    mockEnvironments = [];
+    mockEnvironmentListFailed = false;
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+    act(() => root.render(createElement(NewSessionPanel, { organizationId: 'org-123' })));
+    try {
+      await waitForStartButton(dom.container);
+      const sandboxOptions = mockQueryOptions.mock.calls
+        .map(([options]) => options as Record<string, unknown>)
+        .filter(options => String(options.__testKind ?? '').endsWith('getSandboxSelectionOptions'));
+      expect(
+        sandboxOptions.some(
+          options =>
+            options.enabled === true &&
+            !(options.input as { repositoryFullName?: string } | undefined)?.repositoryFullName
+        )
+      ).toBe(true);
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+    }
+  });
 });
 
 describe.each([
@@ -1301,6 +1375,46 @@ describe('NewSessionPanel layered profile preview', () => {
       expect(dom.container.textContent).toContain('base description');
       expect(dom.container.textContent).not.toContain('top description');
       expect(dom.container.textContent).not.toContain('/top-disabled');
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+      mockCombinedProfiles = undefined;
+      mockRepoBindings = [];
+      mockProfileDetailsById.clear();
+    }
+  });
+
+  it('queries only the agents and slash commands collections for each profile layer', async () => {
+    jest.clearAllMocks();
+    mockEligibility = { isEligible: true, accessLevel: 'full', balance: 0 };
+    mockProfile = undefined;
+    mockEnvironmentListFailed = false;
+    mockRepositories = [mockRepository];
+    mockEnvironments = [];
+    mockCombinedProfiles = {
+      effectiveDefaultId: 'default-profile',
+      allProfiles: [
+        { id: 'base-profile', name: 'Base Profile', ownerType: 'organization' },
+        { id: 'default-profile', name: 'Default Profile', ownerType: 'organization' },
+      ],
+    };
+    mockRepoBindings = [
+      { platform: 'github', repoFullName: mockRepository.fullName, profileId: 'base-profile' },
+    ];
+    mockProfileDetailsById.set('base-profile', { agents: [], kiloCommands: [] });
+    mockProfileDetailsById.set('default-profile', { agents: [], kiloCommands: [] });
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => {
+        root.render(createElement(NewSessionPanel, { organizationId: 'org-123' }));
+      });
+      await waitForStartButton(dom.container);
+      const queryKinds = mockQueryOptions.mock.calls.map(([options]) =>
+        String((options as { __testKind?: string }).__testKind ?? '')
+      );
+      expect(queryKinds).not.toContain('agentProfiles.get');
     } finally {
       act(() => root.unmount());
       dom.cleanup();
@@ -1712,6 +1826,44 @@ describe.each(scenarios)('$label NewSessionPanel repository work', scenario => {
       });
       expect(pickerRepoNames).toContain('acme/refreshed');
       expect(pickerRepoNames).not.toContain('acme/second');
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('uses the memoized catalog lookup for prompt URLs on each edit', async () => {
+    mockRepositories = [
+      { ...mockRepository, id: 'repo-1', fullName: 'acme/first' },
+      { ...mockRepository, id: 'repo-2', fullName: 'acme/second' },
+    ];
+    mockCreateRepositoryLookup.mockClear();
+    mockFindUniqueRepository.mockClear();
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() =>
+        root.render(createElement(NewSessionPanel, { organizationId: scenario.organizationId }))
+      );
+      await waitForStartButton(dom.container);
+      const lookupBuilds = mockCreateRepositoryLookup.mock.calls.length;
+      expect(lookupBuilds).toBeGreaterThan(0);
+
+      act(() =>
+        changeTextareaValue(dom.container, 'Please inspect https://github.com/acme/second')
+      );
+      expect(dom.container.textContent).toContain('acme/second');
+      expect(mockFindUniqueRepository).toHaveBeenCalled();
+      expect(mockCreateRepositoryLookup).toHaveBeenCalledTimes(lookupBuilds);
+
+      act(() =>
+        changeTextareaValue(dom.container, 'Please inspect https://github.com/acme/second today')
+      );
+      act(() => changeTextareaValue(dom.container, 'Now https://github.com/acme/first'));
+      expect(dom.container.textContent).toContain('acme/first');
+      expect(mockCreateRepositoryLookup).toHaveBeenCalledTimes(lookupBuilds);
+      expect(mockFindUniqueRepository.mock.calls.length).toBeGreaterThanOrEqual(3);
     } finally {
       act(() => root.unmount());
       dom.cleanup();

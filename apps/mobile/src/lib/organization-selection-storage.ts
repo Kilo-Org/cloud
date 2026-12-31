@@ -93,9 +93,13 @@ export type GatedOrganizationSelectionRead =
   | { readonly status: 'unreadable' };
 
 /**
- * Reads the selection through a lock-accessible gated store, keeping the
- * class-marker proof of absence and the unreadable-versus-absent distinction
- * while sharing the selection write synchronization.
+ * Reads the canonical selection through a lock-accessible gated store, keeping
+ * the class-marker proof of absence and the unreadable-versus-absent
+ * distinction while sharing the selection write synchronization. The legacy
+ * Personal marker is deliberately not read here: it was written under the
+ * default class, so a locked device would report the whole selection as
+ * unreadable, and its only possible meaning (Personal) is already the scope
+ * callers derive from an absent canonical value.
  */
 export function readGatedOrganizationSelection(
   resolveStore: () => GatedReadStore,
@@ -115,21 +119,10 @@ export function readGatedOrganizationSelection(
     if (canonical.status === 'unreadable') {
       return { status: 'unreadable' };
     }
-    if (canonical.value !== null) {
-      return { status: 'value', selection: decodeOrganizationSelection(canonical.value) };
-    }
     if (isStale()) {
       throw STALE_SELECTION_READ;
     }
-    const legacy = await readGatedValueForUpdate(
-      resolveStore,
-      ORGANIZATION_PERSONAL_STORAGE_KEY,
-      checkClass
-    );
-    if (legacy.status === 'unreadable') {
-      return { status: 'unreadable' };
-    }
-    return { status: 'value', selection: decodeOrganizationSelection(null, legacy.value) };
+    return { status: 'value', selection: decodeOrganizationSelection(canonical.value) };
   });
 }
 

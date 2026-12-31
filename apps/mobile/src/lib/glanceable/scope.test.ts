@@ -7,7 +7,11 @@ import {
 import { PERSONAL_ORGANIZATION_SELECTION_MARKER } from '@/lib/organization-selection-value';
 import { writeOrganizationSelection } from '@/lib/organization-selection-storage';
 import { setProtectedDataAvailable } from '@/lib/protected-data';
-import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
+import {
+  ACTIVE_USER_ID_KEY,
+  ORGANIZATION_PERSONAL_STORAGE_KEY,
+  ORGANIZATION_STORAGE_KEY,
+} from '@/lib/storage-keys';
 
 import {
   _setScopeStoreForTests,
@@ -263,6 +267,29 @@ describe('readSignedInScope', () => {
       userId: 'u1',
       organizationId: null,
     });
+  });
+
+  it('does not read the legacy Personal marker while the device is locked', async () => {
+    setProtectedDataAvailable(false);
+    mocks.getItemAsync.mockImplementation((key: string) => {
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return Promise.resolve(WIDGET_STORE_CLASS_MARKER.value);
+      }
+      if (key === ACTIVE_USER_ID_KEY) {
+        return Promise.resolve('u1');
+      }
+      if (key === ORGANIZATION_PERSONAL_STORAGE_KEY) {
+        return Promise.reject(new Error('legacy marker is not lock-readable'));
+      }
+      return Promise.resolve(null);
+    });
+
+    await expect(readSignedInScope(keychain)).resolves.toEqual({
+      status: 'known',
+      userId: 'u1',
+      organizationId: null,
+    });
+    expect(mocks.getItemAsync).not.toHaveBeenCalledWith(ORGANIZATION_PERSONAL_STORAGE_KEY);
   });
 
   it('does not read a null organization id as the personal scope before the upgrade', async () => {

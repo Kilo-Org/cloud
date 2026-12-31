@@ -18,6 +18,7 @@ import {
 } from '@/components/usage-analytics/dashboard-state';
 import { rootRouter } from '@/routers/root-router';
 import { withUsageReadScope } from '@/lib/usage-analytics/read-scope';
+import { getUserOrganizationsForSidebar } from '@kilocode/web-shared/lib/organizations/organizations';
 
 /** A slow backend must not hold the page; the client loads what the server did not. */
 const USAGE_PAGE_PREFETCH_TIMEOUT_MS = 1500;
@@ -61,9 +62,11 @@ function toURLSearchParams(search: UsagePageSearchParams): URLSearchParams {
  * Query inputs for the personal usage overview the page renders first. Deep
  * links to an org-specific personal scope are clamped against the caller's
  * organizations list on the client, so those pages let the client fetch.
+ * "All Usage" is likewise clamped to personal-only when the caller has no
+ * organizations, matching `resolvePersonalScopeSelection`.
  * Other views (`compute`, `spend-alerts`) do not run the usage report queries.
  */
-function resolvePrefetchInputs(search: UsagePageSearchParams) {
+function resolvePrefetchInputs(search: UsagePageSearchParams, hasOrganizations = true) {
   const state = parseDashboardStateFromParams(toURLSearchParams(search));
   const tabs = usageViewTabs({
     hasEnterpriseUsageViews: false,
@@ -71,10 +74,11 @@ function resolvePrefetchInputs(search: UsagePageSearchParams) {
     canManageSpendAlerts: true,
   });
   if (resolveUsageView(state.usageView, tabs) !== 'overview') return null;
-  if (
-    state.personalView !== PERSONAL_VIEW_PERSONAL_ONLY &&
-    state.personalView !== PERSONAL_VIEW_ALL_USAGE
-  ) {
+  const personalView =
+    state.personalView === PERSONAL_VIEW_ALL_USAGE && !hasOrganizations
+      ? PERSONAL_VIEW_PERSONAL_ONLY
+      : state.personalView;
+  if (personalView !== PERSONAL_VIEW_PERSONAL_ONLY && personalView !== PERSONAL_VIEW_ALL_USAGE) {
     return null;
   }
   return personalUsageQueryInputs({
@@ -84,8 +88,7 @@ function resolvePrefetchInputs(search: UsagePageSearchParams) {
     filters: state.filters,
     chartMetric: state.chartMetric,
     groupBy: state.groupBy,
-    personalScope:
-      state.personalView === PERSONAL_VIEW_ALL_USAGE ? 'include-orgs' : 'personal-only',
+    personalScope: personalView === PERSONAL_VIEW_ALL_USAGE ? 'include-orgs' : 'personal-only',
   });
 }
 
@@ -100,20 +103,33 @@ export default async function UsagePage({
   // `router.replace`) trigger RSC requests that re-render this page with the
   // new searchParams. The mounted dashboard hooks already fetch those keys, so
   // only prefetch on initial document loads to avoid doubling usage DB load.
-  const candidateInputs = resolvePrefetchInputs(search);
-  const inputs = candidateInputs && (await headers()).get('rsc') !== '1' ? candidateInputs : null;
+  const isClientNavigation = (await headers()).get('rsc') === '1';
+  const candidateInputs = isClientNavigation ? null : resolvePrefetchInputs(search);
 
   // Seed the overview queries so the settled zero-usage states paint on first
   // render instead of a full page of loading skeletons. A failed or slow
   // prefetch is non-fatal: the client queries still fetch and retry.
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  if (inputs) {
+  if (candidateInputs) {
     const deadlineAt = Date.now() + USAGE_PAGE_PREFETCH_TIMEOUT_MS;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;
     try {
       const prefetch = withUsageReadScope(
         async () => {
+          // "All Usage" needs at least one organization membership; resolve
+          // that server-side so the prefetched key matches the clamped client
+          // selection. The lookup shares the prefetch deadline below.
+          let inputs = candidateInputs;
+          if (inputs.dashboard.personalScope === 'include-orgs') {
+            const organizations = await getUserOrganizationsForSidebar(user.id);
+            if (organizations.length === 0) {
+              const clampedInputs = resolvePrefetchInputs(search, false);
+              if (!clampedInputs) return;
+              inputs = clampedInputs;
+            }
+          }
+          if (Date.now() >= deadlineAt) return;
           const ctx = await createTRPCContext({ resolvedAuth: auth });
           if (Date.now() >= deadlineAt) return;
           const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });

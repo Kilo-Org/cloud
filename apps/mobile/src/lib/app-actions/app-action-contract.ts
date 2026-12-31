@@ -55,6 +55,19 @@ export type AppActionRequest =
   | { action: 'OpenSession'; sessionId: string }
   | { action: 'OpenPullRequest'; pullRequest: string };
 
+/** The explicit outcome the native bridge reports alongside the result. */
+export const APP_ACTION_OUTCOMES = ['started', 'completed', 'cancelled', 'refused'] as const;
+
+export type AppActionOutcome = (typeof APP_ACTION_OUTCOMES)[number];
+
+/** The result field names the Swift bridge decodes from the native answer. */
+export const APP_ACTION_RESULT_FIELDS = {
+  outcome: 'outcome',
+  sessionId: 'sessionId',
+  message: 'message',
+  retryable: 'retryable',
+} as const;
+
 /**
  * What a run reports back to its caller. `message` is filled by the caller
  * from the existing catalog keys; this contract never carries copy.
@@ -82,6 +95,17 @@ export type AppActionResult =
         | 'start-failed';
       message: string;
     };
+
+/** The native answer: the unchanged result fields plus the explicit outcome. */
+export type NativeAppActionResult = AppActionResult & { outcome: AppActionOutcome };
+
+/** Maps a result onto the single outcome the native bridge reports. */
+export function appActionOutcome(result: AppActionResult): AppActionOutcome {
+  if (result.ok) {
+    return nonBlank(result.sessionId) === null ? 'completed' : 'started';
+  }
+  return result.code === 'start-cancelled' ? 'cancelled' : 'refused';
+}
 
 /** The four query fields an action URL or payload can carry. */
 type AppActionField = 'prompt' | 'repository' | 'sessionId' | 'pullRequest';

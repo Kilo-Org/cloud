@@ -198,17 +198,21 @@ public final class KiloAppActionBridge: @unchecked Sendable {
     }
   }
 
+  /// The explicit outcome the JS contract emits alongside the result.
+  private enum Outcome: String, Decodable {
+    case started
+    case completed
+    case cancelled
+    case refused
+  }
+
   /// The fields this side reads from the JS `AppActionResult`.
   private struct Answer: Decodable {
-    let ok: Bool?
+    let outcome: Outcome?
     let sessionId: String?
     let message: String?
     let retryable: Bool?
-    let code: String?
   }
-
-  /// The result code a declined confirmation reports.
-  private static let cancelledCode = "start-cancelled"
 
   /// The dispatcher may answer with the result or with a promise of it; both
   /// are accepted, and a rejected promise propagates its JS error.
@@ -228,25 +232,26 @@ public final class KiloAppActionBridge: @unchecked Sendable {
   @JavaScriptActor
   private static func result(from answer: borrowing JavaScriptValue) throws -> String {
     let decoded = try decode(answer)
-    guard let ok = decoded.ok else {
+    guard let outcome = decoded.outcome else {
       throw KiloAppActionError.malformedResult
     }
-    if ok {
-      if let sessionId = nonBlank(decoded.sessionId) {
-        return sessionId
+    switch outcome {
+    case .started:
+      guard let sessionId = nonBlank(decoded.sessionId) else {
+        throw KiloAppActionError.malformedResult
       }
+      return sessionId
+    case .completed, .cancelled:
       guard let message = nonBlank(decoded.message) else {
         throw KiloAppActionError.malformedResult
       }
       return message
+    case .refused:
+      throw KiloAppActionError.refused(
+        message: nonBlank(decoded.message),
+        retryable: decoded.retryable ?? false
+      )
     }
-    if decoded.code == cancelledCode, let message = nonBlank(decoded.message) {
-      return message
-    }
-    throw KiloAppActionError.refused(
-      message: nonBlank(decoded.message),
-      retryable: decoded.retryable ?? false
-    )
   }
 
   /// Reads the answer as the `AppActionResult` object, or as its JSON text —
@@ -267,17 +272,15 @@ public final class KiloAppActionBridge: @unchecked Sendable {
       throw KiloAppActionError.malformedResult
     }
     let object = answer.getObject()
-    let ok = object.getProperty("ok")
+    let outcome = object.getProperty("outcome")
     let sessionId = object.getProperty("sessionId")
     let message = object.getProperty("message")
     let retryable = object.getProperty("retryable")
-    let code = object.getProperty("code")
     return Answer(
-      ok: ok.isBool() ? ok.getBool() : nil,
+      outcome: outcome.isString() ? Outcome(rawValue: outcome.getString()) : nil,
       sessionId: sessionId.isString() ? sessionId.getString() : nil,
       message: message.isString() ? message.getString() : nil,
-      retryable: retryable.isBool() ? retryable.getBool() : nil,
-      code: code.isString() ? code.getString() : nil
+      retryable: retryable.isBool() ? retryable.getBool() : nil
     )
   }
 

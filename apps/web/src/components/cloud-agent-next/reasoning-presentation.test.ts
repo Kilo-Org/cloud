@@ -244,6 +244,19 @@ it.each([
   });
 });
 
+function sliceCopiesAtLeastPrefix(slice: jest.SpyInstance, prefixLength: number): number {
+  if (prefixLength < 100) return 0;
+  const minimum = prefixLength - 2;
+  return slice.mock.calls.filter((args, callIndex) => {
+    const context = slice.mock.contexts[callIndex];
+    const value = slice.mock.results[callIndex]?.value;
+    if (typeof context !== 'string' || typeof value !== 'string') return false;
+    const start = typeof args[0] === 'number' ? args[0] : 0;
+    const end = typeof args[1] === 'number' ? args[1] : context.length;
+    return start === 0 && end >= minimum && value.length >= minimum;
+  }).length;
+}
+
 function measureStringWork<T>(run: () => T): { result: T; scannedChars: number } {
   const spies: jest.SpyInstance[] = [
     jest.spyOn(String.prototype, 'trim'),
@@ -345,23 +358,16 @@ it('streams headings with special title syntax without rescanning growing titles
   const slice = jest.spyOn(String.prototype, 'slice');
   try {
     for (let index = 0; index < 250; index++) {
+      const previousLength = accumulated.length;
       accumulated += `${title}${index} `;
       getReasoningSummary(accumulated);
       getReasoningPresentation(accumulated);
-      if (index === 0) slice.mockClear();
+      if (index > 0) {
+        expect(sliceCopiesAtLeastPrefix(slice, previousLength)).toBe(0);
+      }
+      slice.mockClear();
     }
     streamed = getReasoningView(accumulated);
-    const fullTextSlices = slice.mock.calls.filter((_, callIndex) => {
-      const context = slice.mock.contexts[callIndex];
-      const value = slice.mock.results[callIndex]?.value;
-      return (
-        typeof context === 'string' &&
-        context.length === accumulated.length &&
-        typeof value === 'string' &&
-        value.length === context.length
-      );
-    }).length;
-    expect(fullTextSlices).toBe(0);
   } finally {
     slice.mockRestore();
     clearReasoningPresentationCache();
@@ -371,28 +377,30 @@ it('streams headings with special title syntax without rescanning growing titles
 
 it('does not rescan the body when a transient bold heading toggles', () => {
   clearReasoningPresentationCache();
-  let accumulated = '';
+  let accumulated = '**';
   let streamed: ReturnType<typeof getReasoningView> | undefined;
   const slice = jest.spyOn(String.prototype, 'slice');
   try {
     for (let index = 0; index < 200; index++) {
-      accumulated += `**part ${index}** text ${index} `;
-      getReasoningSummary(accumulated);
-      getReasoningPresentation(accumulated);
-      if (index === 0) slice.mockClear();
+      let previousLength = accumulated.length;
+      accumulated += `part ${index}**`;
+      const headingView = getReasoningView(accumulated);
+      expect(headingView.presentation.title).toContain(`part ${index}`);
+      expect(headingView.summary.hasBody).toBe(false);
+      if (index > 0) {
+        expect(sliceCopiesAtLeastPrefix(slice, previousLength)).toBe(0);
+      }
+      slice.mockClear();
+
+      previousLength = accumulated.length;
+      accumulated += ` text ${index} `;
+      const bodyView = getReasoningView(accumulated);
+      expect(bodyView.presentation.title).toBeUndefined();
+      expect(bodyView.presentation.body).toContain(`text ${index}`);
+      expect(sliceCopiesAtLeastPrefix(slice, previousLength)).toBe(0);
+      slice.mockClear();
     }
     streamed = getReasoningView(accumulated);
-    const fullTextSlices = slice.mock.calls.filter((_, callIndex) => {
-      const context = slice.mock.contexts[callIndex];
-      const value = slice.mock.results[callIndex]?.value;
-      return (
-        typeof context === 'string' &&
-        context.length === accumulated.length &&
-        typeof value === 'string' &&
-        value.length === context.length
-      );
-    }).length;
-    expect(fullTextSlices).toBe(0);
   } finally {
     slice.mockRestore();
     clearReasoningPresentationCache();
@@ -406,33 +414,53 @@ it('does not allocate copies of the full previous text when validating extension
   const slice = jest.spyOn(String.prototype, 'slice');
   try {
     for (let index = 0; index < 250; index++) {
+      const previousLength = accumulated.length;
       accumulated += `chunk ${index} with some reasoning text\n`;
       getReasoningSummary(accumulated);
-      if (index === 0) slice.mockClear();
+      if (index > 0) {
+        expect(sliceCopiesAtLeastPrefix(slice, previousLength)).toBe(0);
+      }
+      slice.mockClear();
     }
-    const fullTextSlices = slice.mock.calls.filter((_, callIndex) => {
-      const context = slice.mock.contexts[callIndex];
-      const value = slice.mock.results[callIndex]?.value;
-      return (
-        typeof context === 'string' &&
-        context.length === accumulated.length &&
-        typeof value === 'string' &&
-        value.length === context.length
-      );
-    }).length;
-    expect(fullTextSlices).toBe(0);
   } finally {
     slice.mockRestore();
     clearReasoningPresentationCache();
   }
 });
 
+it('measures the exact prefix comparison work when validating stream extensions', () => {
+  clearReasoningPresentationCache();
+  let accumulated = '';
+  let comparedChars = 0;
+  let expectedComparedChars = 0;
+  const startsWith = jest.spyOn(String.prototype, 'startsWith');
+  try {
+    for (let index = 0; index < 100; index++) {
+      expectedComparedChars += accumulated.length;
+      accumulated += `chunk ${index} with some reasoning text\n`;
+      startsWith.mockClear();
+      getReasoningSummary(accumulated);
+      for (const callIndex of startsWith.mock.calls.keys()) {
+        const context = startsWith.mock.contexts[callIndex];
+        const search = startsWith.mock.calls[callIndex]?.[0];
+        if (typeof context !== 'string' || typeof search !== 'string') continue;
+        comparedChars += search.length;
+      }
+    }
+  } finally {
+    startsWith.mockRestore();
+    clearReasoningPresentationCache();
+  }
+  expect(comparedChars).toBe(expectedComparedChars);
+});
+
 it('rejects an extension whose interior changed beyond the edge characters', () => {
   clearReasoningPresentationCache();
   const prefix = `${'a'.repeat(200)}A${'a'.repeat(200)}`;
   expect(getReasoningPresentation(prefix)).toEqual({ body: prefix });
-  const extended = `${'a'.repeat(200)}B${'a'.repeat(200)}tail`;
+  const extended = `${'a'.repeat(200)}B${'a'.repeat(200)}taila`;
   const presentation = getReasoningPresentation(extended);
+  expect(extended.endsWith(prefix.at(-1) ?? '')).toBe(true);
   clearReasoningPresentationCache();
   expect(presentation).toEqual({ body: extended });
   clearReasoningPresentationCache();
@@ -576,6 +604,51 @@ describe('reasoning presentation cache', () => {
     const first = getReasoningPresentation(firstText);
     getReasoningPresentation(secondText);
     expect(getReasoningPresentation(firstText)).not.toBe(first);
+  });
+
+  it('trims map-only entries before slot-backed entries when enforcing the budget', () => {
+    const eachLength = Math.floor(REASONING_CACHE_MAX_CHARS / 64);
+    const streams = Array.from({ length: 8 }, (_, index) =>
+      String.fromCharCode(97 + index).repeat(eachLength)
+    );
+    const cached = streams.map(text => getReasoningPresentation(text));
+    const tinyText = 'tiny';
+    const tiny = getReasoningPresentation(tinyText);
+    const filler = 'z'.repeat(1_000);
+    getReasoningPresentation(`${filler}0`);
+    getReasoningPresentation(`${filler}1`);
+    expect(getReasoningPresentation(streams[1])).toBe(cached[1]);
+    expect(getReasoningPresentation(tinyText)).toBe(tiny);
+  });
+
+  it('keeps incremental parser state for streams longer than the weighted budget', () => {
+    const start = 'x'.repeat(Math.floor(REASONING_CACHE_MAX_CHARS / 8) + 1);
+    const first = getReasoningPresentation(start);
+    expect(getReasoningPresentation(start)).toBe(first);
+    const extended = `${start}\nmore`;
+    const view = getReasoningView(extended);
+    expect(view.presentation.title).toBeUndefined();
+    expect(view.presentation.body).toBe(extended);
+    expect(getReasoningPresentation(extended)).toBe(view.presentation);
+  });
+
+  it('skips exact cache map hashing for growing streams without same-length keys', () => {
+    getReasoningPresentation('u'.repeat(10_000));
+    const mapGet = jest.spyOn(Map.prototype, 'get');
+    try {
+      let accumulated = '';
+      for (let index = 0; index < 100; index++) {
+        accumulated += `stream line ${index} with reasoning\n`;
+        getReasoningSummary(accumulated);
+        getReasoningPresentation(accumulated);
+      }
+      const stringLookups = mapGet.mock.calls.filter(
+        ([key]) => typeof key === 'string' && key.length >= 100
+      );
+      expect(stringLookups).toHaveLength(0);
+    } finally {
+      mapGet.mockRestore();
+    }
   });
 
   it('refreshes cache recency on cache hits', () => {

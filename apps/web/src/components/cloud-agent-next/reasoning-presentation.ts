@@ -63,14 +63,27 @@ function retainedCharsForLength(length: number): number {
 }
 
 const reasoningCache = new Map<string, ReasoningCacheEntry>();
+// Counts cached exact entries by source length so growing streams can skip
+// hashing their full text on Map lookups when no same-length key can exist.
+const reasoningCacheLengths = new Map<number, number>();
 const reasoningStreamSlots: ReasoningCacheEntry[] = [];
 let reasoningRetainedChars = 0;
 
 export function clearReasoningPresentationCache(): void {
   for (const entry of reasoningCache.values()) entry.inCache = false;
   reasoningCache.clear();
+  reasoningCacheLengths.clear();
   reasoningStreamSlots.length = 0;
   reasoningRetainedChars = 0;
+}
+
+function trackCachedLength(length: number, delta: 1 | -1): void {
+  const next = (reasoningCacheLengths.get(length) ?? 0) + delta;
+  if (next > 0) {
+    reasoningCacheLengths.set(length, next);
+  } else {
+    reasoningCacheLengths.delete(length);
+  }
 }
 
 const REDACTED_MARKER = '[REDACTED]';
@@ -1303,6 +1316,7 @@ function isInStreamSlots(entry: ReasoningCacheEntry): boolean {
 function detachCacheEntry(key: string, entry: ReasoningCacheEntry): void {
   if (reasoningCache.get(key) !== entry) return;
   reasoningCache.delete(key);
+  trackCachedLength(entry.text.length, -1);
   entry.inCache = false;
   if (!isInStreamSlots(entry)) reasoningRetainedChars -= entry.chars;
 }
@@ -1325,14 +1339,15 @@ function trimRetainedBudget(protectedEntry?: ReasoningCacheEntry): void {
   while (reasoningRetainedChars > REASONING_CACHE_MAX_CHARS) {
     let evictedFromMap = false;
     for (const [key, entry] of reasoningCache) {
-      if (entry === protectedEntry) continue;
+      if (entry === protectedEntry || isInStreamSlots(entry)) continue;
       detachCacheEntry(key, entry);
       evictedFromMap = true;
       break;
     }
     if (evictedFromMap) continue;
-    const oldestSlot = reasoningStreamSlots.find(entry => entry !== protectedEntry) ?? undefined;
+    const oldestSlot = reasoningStreamSlots.find(entry => entry !== protectedEntry);
     if (!oldestSlot) break;
+    if (oldestSlot.inCache) detachCacheEntry(oldestSlot.text, oldestSlot);
     removeStreamSlot(oldestSlot);
   }
 }
@@ -1375,9 +1390,11 @@ function insertCachedReasoningEntry(entry: ReasoningCacheEntry): void {
   const alreadyRetained = entry.inCache || isInStreamSlots(entry);
   if (entry.inCache) {
     reasoningCache.delete(entry.text);
+    trackCachedLength(entry.text.length, -1);
     entry.inCache = false;
   }
   reasoningCache.set(entry.text, entry);
+  trackCachedLength(entry.text.length, 1);
   entry.inCache = true;
   if (!alreadyRetained) reasoningRetainedChars += entry.chars;
   while (reasoningCache.size > REASONING_CACHE_MAX_ENTRIES) {
@@ -1422,10 +1439,12 @@ function acquireReasoningEntry(text: string, now: number): ReasoningCacheEntry {
     return slot;
   }
 
-  const cached = getCachedReasoningEntry(text, now);
-  if (cached) {
-    moveSlotToRecent(cached, now, false);
-    return cached;
+  if ((reasoningCacheLengths.get(text.length) ?? 0) > 0) {
+    const cached = getCachedReasoningEntry(text, now);
+    if (cached) {
+      moveSlotToRecent(cached, now, false);
+      return cached;
+    }
   }
 
   let extensionSlot: ReasoningCacheEntry | undefined;
@@ -1451,15 +1470,20 @@ function acquireReasoningEntry(text: string, now: number): ReasoningCacheEntry {
     extensionSlot.expiresAt = now + REASONING_CACHE_TTL_MS;
     extensionSlot.presentation = undefined;
     extensionSlot.summary = undefined;
-    if (extensionSlot.chars <= REASONING_CACHE_MAX_CHARS) {
+    // Keep a single bounded stream slot even when the conservative weight
+    // exceeds the shared budget, preserving incremental parsing for long
+    // streams. moveSlotToRecent evicts the other retained entries.
+    if (text.length <= REASONING_CACHE_MAX_CHARS) {
       moveSlotToRecent(extensionSlot, now, false);
     }
     return extensionSlot;
   }
 
   const entry = createReasoningEntry(text, now);
-  if (entry.chars <= REASONING_CACHE_MAX_CHARS) {
-    insertCachedReasoningEntry(entry);
+  if (text.length <= REASONING_CACHE_MAX_CHARS) {
+    if (entry.chars <= REASONING_CACHE_MAX_CHARS) {
+      insertCachedReasoningEntry(entry);
+    }
     moveSlotToRecent(entry, now, false);
   }
   return entry;

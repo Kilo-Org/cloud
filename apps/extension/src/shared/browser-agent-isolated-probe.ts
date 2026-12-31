@@ -18,7 +18,8 @@ import type { EvalTabResult } from './tab-debugger';
 
 /**
  * What one probe run asks the page; `selector` names a `target` probe's
- * element, and carries the JSON candidate array for a `hidden-text` probe.
+ * element, and carries the JSON candidate array for a `hidden-text` probe,
+ * which also collects sensitive field values.
  */
 export interface IsolatedProbeRequest {
   readonly kind: 'boxes' | 'focused' | 'frame' | 'hidden-text' | 'presence' | 'target' | 'values';
@@ -105,8 +106,10 @@ const boxesPayloadSchema = z.object({
   ),
   viewport: z.object({ height: z.number(), width: z.number() }).optional(),
 });
-const hiddenTextPayloadSchema = z.object({ hidden: z.array(z.string()).optional() });
-const sensitiveValuesPayloadSchema = z.object({ values: z.array(z.string()).optional() });
+const snapshotPayloadSchema = z.object({
+  hidden: z.array(z.string()).optional(),
+  values: z.array(z.string()).optional(),
+});
 const capturedScreenshotSchema = z.object({ dataUrl: z.string() }).loose();
 
 const parsePayload = <Payload>(value: unknown, schema: z.ZodType<Payload>): Payload | undefined => {
@@ -265,9 +268,10 @@ export interface IsolatedSnapshotProbes {
 
 /**
  * The hidden text among `candidates` and the sensitive field values across
- * `frameIds`, read in the content-script world: the two probe kinds run
- * concurrently per listed frame, and an unreadable or malformed answer yields
- * nothing instead of failing the snapshot.
+ * `frameIds`, read in the content-script world: one combined probe runs per
+ * listed frame, including when `candidates` is empty so sensitive fields are
+ * still collected, and an unreadable or malformed answer yields nothing
+ * instead of failing the snapshot.
  */
 export const readIsolatedSnapshotProbes = async (
   probe: IsolatedAgentProbe,
@@ -280,27 +284,26 @@ export const readIsolatedSnapshotProbes = async (
     return { hiddenText: new Set(), sensitiveValues: [] };
   }
 
-  const hiddenPromise =
-    candidates.length === 0
-      ? Promise.resolve<readonly IsolatedProbeResult[]>([])
-      : runProbe(probe, { kind: 'hidden-text', selector: JSON.stringify(candidates) }, ids);
-  const valuesPromise = runProbe(probe, { kind: 'values' }, ids);
-  const [hiddenResults, valueResults] = await Promise.all([hiddenPromise, valuesPromise]);
+  const results = await runProbe(
+    probe,
+    { kind: 'hidden-text', selector: JSON.stringify(candidates) },
+    ids
+  );
   const hiddenText = new Set<string>();
   const sensitiveValues = new Set<string>();
 
-  for (const { result } of hiddenResults) {
-    const payload = parsePayload(result, hiddenTextPayloadSchema);
+  const collectHidden = candidates.length > 0;
 
-    for (const text of payload?.hidden ?? []) {
-      if (text !== '') {
-        hiddenText.add(text);
+  for (const { result } of results) {
+    const payload = parsePayload(result, snapshotPayloadSchema);
+
+    if (collectHidden) {
+      for (const text of payload?.hidden ?? []) {
+        if (text !== '') {
+          hiddenText.add(text);
+        }
       }
     }
-  }
-
-  for (const { result } of valueResults) {
-    const payload = parsePayload(result, sensitiveValuesPayloadSchema);
 
     for (const value of payload?.values ?? []) {
       if (value !== '') {

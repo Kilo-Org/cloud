@@ -92,8 +92,17 @@ const snapshotProbe = (): IsolatedAgentProbe => {
     switch (request.kind) {
       case 'hidden-text': {
         return Promise.resolve([
-          { frameId: 0, result: JSON.stringify({ hidden: ['Secret', ''] }) },
-          { frameId: 4, result: JSON.stringify({ hidden: ['Secret', 'Other'] }) },
+          {
+            frameId: 0,
+            result: JSON.stringify({ hidden: ['Secret', ''], values: ['hunter2', ''] }),
+          },
+          {
+            frameId: 4,
+            result: JSON.stringify({
+              hidden: ['Secret', 'Other'],
+              values: ['4111 1111 1111 1111'],
+            }),
+          },
         ]);
       }
       case 'values': {
@@ -207,7 +216,7 @@ describe('what a page can hide from the isolated probe', () => {
       selector: JSON.stringify(['Ghost label', 'Ghost text', 'Shown text']),
     });
 
-    expect(answer).toStrictEqual({ hidden: ['Ghost text', 'Ghost label'] });
+    expect(answer).toStrictEqual({ hidden: ['Ghost text', 'Ghost label'], values: [] });
   });
 
   it('finds page text a closed shadow root shows only inside a hidden wrapper', () => {
@@ -217,7 +226,7 @@ describe('what a page can hide from the isolated probe', () => {
       selector: JSON.stringify(['Slotted text', 'Slotted child', 'Shown text']),
     });
 
-    expect(answer).toStrictEqual({ hidden: ['Slotted text', 'Slotted child'] });
+    expect(answer).toStrictEqual({ hidden: ['Slotted text', 'Slotted child'], values: [] });
   });
 });
 
@@ -452,7 +461,7 @@ describe('isolated agent probe in the page', () => {
           };
         },
       })
-    ).toStrictEqual({ hidden: ['Invisible', 'Gone', 'Aria hidden', 'Unseen'] });
+    ).toStrictEqual({ hidden: ['Invisible', 'Gone', 'Aria hidden', 'Unseen'], values: [] });
   });
 
   it('reads sensitive values inside open and readable closed shadow roots', () => {
@@ -484,17 +493,101 @@ describe('isolated agent probe in the page', () => {
     ).toStrictEqual({ values: ['nested-secret', 'closed-secret'] });
   });
 
-  it('runs hidden-text and sensitive-value probes across readable frames', async () => {
+  it('runs hidden-text and sensitive-value probes in one probe across readable frames', async () => {
     await expect(
-      readIsolatedSnapshotProbes(snapshotProbe(), [0, 4], ['Secret', 'Other'])
+      readIsolatedSnapshotProbes(snapshotProbe(), [0, 4, 0], ['Secret', 'Other'])
     ).resolves.toStrictEqual({
       hiddenText: new Set(['Secret', 'Other']),
       sensitiveValues: ['hunter2', '4111 1111 1111 1111'],
     });
     expect(snapshotProbeCalls).toStrictEqual([
       { frameIds: [0, 4], kind: 'hidden-text', selector: JSON.stringify(['Secret', 'Other']) },
-      { frameIds: [0, 4], kind: 'values', selector: undefined },
     ]);
+  });
+
+  it('collects sensitive values with empty candidates and skips probing when no frames are readable', async () => {
+    await expect(readIsolatedSnapshotProbes(snapshotProbe(), [0], [])).resolves.toStrictEqual({
+      hiddenText: new Set(),
+      sensitiveValues: ['hunter2', '4111 1111 1111 1111'],
+    });
+    expect(snapshotProbeCalls).toStrictEqual([
+      { frameIds: [0], kind: 'hidden-text', selector: '[]' },
+    ]);
+
+    await expect(
+      readIsolatedSnapshotProbes(snapshotProbe(), [], ['Secret'])
+    ).resolves.toStrictEqual({
+      hiddenText: new Set(),
+      sensitiveValues: [],
+    });
+    expect(snapshotProbeCalls).toStrictEqual([]);
+  });
+
+  it('collects hidden text and sensitive values in one pass across shadow roots', () => {
+    const page =
+      '<p style="opacity: 0">First hidden</p>' +
+      '<x-card></x-card>' +
+      '<input type="password" value="after-secret">' +
+      '<p>Visible</p>';
+    const answer = runInPage(page, 'hidden-text', {
+      ...closedCard(
+        '<input type="password" value="closed-secret"><p style="opacity: 0">Closed hidden</p>'
+      ),
+      selector: JSON.stringify(['First hidden', 'Closed hidden']),
+    });
+
+    expect(answer).toStrictEqual({
+      hidden: ['First hidden', 'Closed hidden'],
+      values: ['after-secret', 'closed-secret'],
+    });
+  });
+
+  it('keeps collecting sensitive values after hidden candidates truncate and fails closed', () => {
+    const filler = '<span>abcdefghij</span>'.repeat(5001);
+    const page = `${filler}<input type="password" value="late-secret">`;
+    const answer = runInPage(page, 'hidden-text', {
+      selector: JSON.stringify(['Never seen']),
+      setup: window => {
+        window.Element.prototype.getClientRects = () =>
+          [{ height: 20, left: 0, top: 0, width: 100 } as DOMRect] as unknown as DOMRectList;
+      },
+    });
+
+    expect(answer).toStrictEqual({ hidden: ['Never seen'], values: ['late-secret'] });
+  });
+
+  it('reads hidden text and sensitive values without a separate all-elements scan', () => {
+    const { chrome, setup } = closedCard('<input type="password" value="closed-secret">');
+    const selected: string[] = [];
+    const answer = runInPage(
+      '<p style="opacity: 0">Hidden</p><x-card></x-card><input type="password" value="open-secret">',
+      'hidden-text',
+      {
+        chrome,
+        selector: JSON.stringify(['Hidden']),
+        setup: window => {
+          setup(window);
+
+          // eslint-disable-next-line typescript/no-deprecated, typescript/unbound-method -- wraps the test DOM's querySelectorAll to observe selector use
+          const original = window.Element.prototype.querySelectorAll;
+
+          Object.defineProperty(window.Element.prototype, 'querySelectorAll', {
+            configurable: true,
+            value(this: Element, selector: string) {
+              selected.push(selector);
+
+              return original.call(this, selector);
+            },
+          });
+        },
+      }
+    );
+
+    expect(answer).toStrictEqual({
+      hidden: ['Hidden'],
+      values: ['open-secret', 'closed-secret'],
+    });
+    expect(selected).not.toContain('*');
   });
 
   it('includes sensitive field boxes inside open and readable closed shadow roots', () => {

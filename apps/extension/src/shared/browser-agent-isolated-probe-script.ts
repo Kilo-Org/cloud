@@ -563,7 +563,7 @@ export const runIsolatedAgentProbe = (
   }
 
   if (kind === 'hidden-text') {
-    // Mirrors `hiddenTextProbeExpression` in `browser-agent-probes.ts`: only the printed names the snapshot is about to show are checked, and a node walk past the cap fails closed by hiding every candidate neither seen visible nor hidden.
+    // Mirrors `hiddenTextProbeExpression` in `browser-agent-probes.ts`: only the printed names the snapshot is about to show are checked, and a node walk past the cap fails closed by hiding every candidate neither seen visible nor hidden. The same TreeWalker pass also collects sensitive field values across the document and shadow roots.
     let candidates: string[] = [];
 
     try {
@@ -583,6 +583,7 @@ export const runIsolatedAgentProbe = (
     const candidateSet = new Set(candidates);
     const MAX_TEXT_NODES = 5000;
     const HIDDEN: string[] = [];
+    const values: string[] = [];
     const seen = new Set<string>();
     const WHITESPACE = /\s/u;
     const boundedCollapse = (value: string, maxLength: number): string | null => {
@@ -836,8 +837,8 @@ export const runIsolatedAgentProbe = (
     };
     const root: Element | null = document.body ?? document.documentElement;
 
-    if (root === null || candidateSet.size === 0) {
-      return JSON.stringify({ hidden: [] });
+    if (root === null) {
+      return JSON.stringify({ hidden: [], values });
     }
 
     let candidateCount = 0;
@@ -863,21 +864,31 @@ export const runIsolatedAgentProbe = (
       }
     }
 
-    if (candidateCount === 0) {
-      return JSON.stringify({ hidden: [] });
-    }
-
-    const rootHidden = isHiddenRoot(root);
+    let collectHidden = candidateCount > 0;
+    const rootHidden = collectHidden && isHiddenRoot(root);
     const nonRendered = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD']);
     const visible = new Set<string>();
     const hiddenLabels = new Set<string>();
     const roots: Node[] = [root];
     // An attribute names an element without painting text, so only the element's own visibility decides it, never its colour.
     const visitElement = (element: Element): void => {
+      if (isSensitiveField(element)) {
+        // eslint-disable-next-line typescript/no-unsafe-type-assertion -- input, textarea and select all carry value
+        const value = String((element as HTMLInputElement).value);
+
+        if (value !== '') {
+          values.push(value);
+        }
+      }
+
       const shadow = shadowRootOf(element);
 
       if (shadow !== null) {
         roots.push(shadow);
+      }
+
+      if (!collectHidden) {
+        return;
       }
 
       for (const attribute of ['aria-label', 'alt', 'title', 'placeholder']) {
@@ -924,14 +935,15 @@ export const runIsolatedAgentProbe = (
         visible.add(text);
       }
     };
-    const visitTextNode = (raw: string, parent: Element | null): boolean => {
-      if (raw.length < minCandidateLength || !NO_WHITESPACE.test(raw)) {
-        return false;
+    const visitTextNode = (raw: string, parent: Element | null): void => {
+      if (!collectHidden || raw.length < minCandidateLength || !NO_WHITESPACE.test(raw)) {
+        return;
       }
 
       if (scannedTextNodes >= MAX_TEXT_NODES) {
         truncated = true;
-        return true;
+        collectHidden = false;
+        return;
       }
 
       scannedTextNodes += 1;
@@ -945,23 +957,25 @@ export const runIsolatedAgentProbe = (
         recordCandidate(text, parent);
       }
 
-      return seen.size >= candidateCount;
+      if (seen.size >= candidateCount) {
+        collectHidden = false;
+      }
     };
-
-    let done = false;
 
     visitElement(root);
 
     // The walk appends each shadow root it meets, so a component's content is read after the document that hosts it.
+    // It keeps going after hidden candidates settle or truncate so sensitive values are still collected.
     for (const walkRoot of roots) {
       const walker = document.createTreeWalker(walkRoot, 5, filter);
-      let node: Node | null = done ? null : walker.nextNode();
+      let node: Node | null = walker.nextNode();
 
-      while (node !== null && !done) {
-        const raw: string | null = node.nodeType === 3 ? (node.textContent ?? '') : null;
+      while (node !== null) {
+        if (node.nodeType === 3 && collectHidden) {
+          visitTextNode(node.textContent ?? '', renderedParentOf(node));
+        }
 
-        done = raw !== null && visitTextNode(raw, renderedParentOf(node));
-        node = done ? null : walker.nextNode();
+        node = walker.nextNode();
       }
     }
 
@@ -982,7 +996,7 @@ export const runIsolatedAgentProbe = (
       }
     }
 
-    return JSON.stringify({ hidden: HIDDEN });
+    return JSON.stringify({ hidden: HIDDEN, values });
   }
 
   if (kind === 'values') {

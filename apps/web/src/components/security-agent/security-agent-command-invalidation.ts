@@ -1,4 +1,5 @@
 import {
+  DELETED_SECURITY_FINDINGS_INVALIDATION_SCOPES,
   getSecurityCommandInvalidationScopes,
   type SecurityCommandType,
   type SecurityQueryScope,
@@ -7,16 +8,8 @@ import {
 export type SecurityAgentCommandType = SecurityCommandType;
 export type SecurityAgentInvalidationScope = SecurityQueryScope;
 
-// Not part of the shared scope table (web-only bulk-delete flow; mobile has
-// no orphaned-repository cleanup surface yet).
-export const deletedSecurityAgentFindingsScopes = [
-  'findings',
-  'findingDetails',
-  'stats',
-  'dashboardStats',
-  'orphanedRepositories',
-  'autoDismissEligible',
-] as const satisfies readonly SecurityAgentInvalidationScope[];
+// Re-exported from the shared contract so web and mobile bulk deletion stay aligned.
+export const deletedSecurityAgentFindingsScopes = DELETED_SECURITY_FINDINGS_INVALIDATION_SCOPES;
 
 export function getSecurityAgentInvalidationScopesForCommand(
   commandType: SecurityAgentCommandType

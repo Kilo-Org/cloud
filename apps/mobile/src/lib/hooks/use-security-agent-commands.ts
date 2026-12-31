@@ -138,6 +138,88 @@ export function invalidateSecurityAgentCommandObserver(
   });
 }
 
+type SecurityScopeProcedureName =
+  | 'listFindings'
+  | 'getFinding'
+  | 'getAnalysis'
+  | 'getAnalysisCapacity'
+  | 'getStats'
+  | 'getDashboardStats'
+  | 'getLastSyncTime'
+  | 'getRepositories'
+  | 'getRepositoryCount'
+  | 'getOrphanedRepositories'
+  | 'getPermissionStatus'
+  | 'getConfig';
+
+// Every shared scope requires an explicit procedure list so adding a scope to
+// the shared contract cannot be silently omitted on mobile.
+const SECURITY_SCOPE_PROCEDURES = {
+  findings: ['listFindings'],
+  findingDetails: ['getFinding'],
+  analysis: ['getAnalysis', 'getAnalysisCapacity'],
+  stats: ['getStats'],
+  dashboardStats: ['getDashboardStats'],
+  lastSyncTime: ['getLastSyncTime'],
+  repositories: ['getRepositories', 'getRepositoryCount'],
+  orphanedRepositories: ['getOrphanedRepositories'],
+  // Mobile has no getAutoDismissEligible query or UTS read scope.
+  autoDismissEligible: [],
+  permissionStatus: ['getPermissionStatus'],
+  config: ['getConfig'],
+} satisfies Record<SecurityQueryScope, readonly SecurityScopeProcedureName[]>;
+
+type SecurityAgentClient = ReturnType<typeof useTRPC>['securityAgent'];
+type OrganizationSecurityAgentClient = ReturnType<typeof useTRPC>['organizations']['securityAgent'];
+type SecurityScopeProcedureKeys = Record<SecurityScopeProcedureName, () => readonly unknown[]>;
+
+function personalScopeProcedureKeys(agent: SecurityAgentClient, findingId?: string) {
+  return {
+    listFindings: () => agent.listFindings.queryKey(),
+    getFinding: () =>
+      findingId ? agent.getFinding.queryKey({ id: findingId }) : agent.getFinding.queryKey(),
+    getAnalysis: () =>
+      findingId ? agent.getAnalysis.queryKey({ findingId }) : agent.getAnalysis.queryKey(),
+    getAnalysisCapacity: () => agent.getAnalysisCapacity.queryKey(),
+    getStats: () => agent.getStats.queryKey(),
+    getDashboardStats: () => agent.getDashboardStats.queryKey(),
+    getLastSyncTime: () => agent.getLastSyncTime.queryKey(),
+    getRepositories: () => agent.getRepositories.queryKey(),
+    getRepositoryCount: () => agent.getRepositoryCount.queryKey(),
+    getOrphanedRepositories: () => agent.getOrphanedRepositories.queryKey(),
+    getPermissionStatus: () => agent.getPermissionStatus.queryKey(),
+    getConfig: () => agent.getConfig.queryKey(),
+  } satisfies SecurityScopeProcedureKeys;
+}
+
+function organizationScopeProcedureKeys(
+  agent: OrganizationSecurityAgentClient,
+  organizationId: string,
+  findingId?: string
+) {
+  const ownerInput = { organizationId };
+  return {
+    listFindings: () => agent.listFindings.queryKey(ownerInput),
+    getFinding: () =>
+      findingId
+        ? agent.getFinding.queryKey({ ...ownerInput, id: findingId })
+        : agent.getFinding.queryKey(ownerInput),
+    getAnalysis: () =>
+      findingId
+        ? agent.getAnalysis.queryKey({ ...ownerInput, findingId })
+        : agent.getAnalysis.queryKey(ownerInput),
+    getAnalysisCapacity: () => agent.getAnalysisCapacity.queryKey(ownerInput),
+    getStats: () => agent.getStats.queryKey(ownerInput),
+    getDashboardStats: () => agent.getDashboardStats.queryKey(ownerInput),
+    getLastSyncTime: () => agent.getLastSyncTime.queryKey(ownerInput),
+    getRepositories: () => agent.getRepositories.queryKey(ownerInput),
+    getRepositoryCount: () => agent.getRepositoryCount.queryKey(ownerInput),
+    getOrphanedRepositories: () => agent.getOrphanedRepositories.queryKey(ownerInput),
+    getPermissionStatus: () => agent.getPermissionStatus.queryKey(ownerInput),
+    getConfig: () => agent.getConfig.queryKey(ownerInput),
+  } satisfies SecurityScopeProcedureKeys;
+}
+
 // Invalidates only the query families mapped to `scopes`, branching on personal vs. organization
 // procedures (their input shapes are nominally distinct). Exported so the push consumer reuses it.
 // When `findingId` is supplied, findingDetails and analysis invalidate only that finding.
@@ -154,71 +236,33 @@ export async function invalidateSecurityQueryScopes(
   scopes: readonly SecurityQueryScope[]
 ): Promise<void> {
   const { trpc, queryClient, findingId, deferFindingsReconcile = false } = deps;
-  const scopeSet = new Set(scopes);
+  const requestedScopes = new Set(scopes);
+  const requestedProcedures = [...requestedScopes].flatMap(name => SECURITY_SCOPE_PROCEDURES[name]);
   const pending: Promise<unknown>[] = [];
-  const invalidate = (name: SecurityQueryScope, getKey: () => readonly unknown[]) => {
-    if (scopeSet.has(name)) {
-      pending.push(queryClient.invalidateQueries({ queryKey: getKey() }));
+  const findingsKeys: (readonly unknown[])[] = [];
+  const queueInvalidation = (procedure: SecurityScopeProcedureName, key: readonly unknown[]) => {
+    if (procedure === 'listFindings') {
+      findingsKeys.push(key);
+      if (!deferFindingsReconcile) {
+        scheduleCacheMaintenance(() => void reconcileFirstPage(queryClient, key));
+      }
+      return;
     }
+    pending.push(queryClient.invalidateQueries({ queryKey: key }));
   };
 
-  let findingsKey: readonly unknown[] | undefined = undefined;
-  if (isPersonalSecurityScope(scope)) {
-    const agent = trpc.securityAgent;
-    if (scopeSet.has('findings')) {
-      const key = agent.listFindings.queryKey();
-      findingsKey = key;
-      if (!deferFindingsReconcile) {
-        scheduleCacheMaintenance(() => void reconcileFirstPage(queryClient, key));
-      }
-    }
-    invalidate('findingDetails', () =>
-      findingId ? agent.getFinding.queryKey({ id: findingId }) : agent.getFinding.queryKey()
-    );
-    invalidate('analysis', () =>
-      findingId ? agent.getAnalysis.queryKey({ findingId }) : agent.getAnalysis.queryKey()
-    );
-    invalidate('analysis', () => agent.getAnalysisCapacity.queryKey());
-    invalidate('stats', () => agent.getStats.queryKey());
-    invalidate('dashboardStats', () => agent.getDashboardStats.queryKey());
-    invalidate('lastSyncTime', () => agent.getLastSyncTime.queryKey());
-    invalidate('repositories', () => agent.getRepositories.queryKey());
-    invalidate('repositories', () => agent.getRepositoryCount.queryKey());
-    invalidate('permissionStatus', () => agent.getPermissionStatus.queryKey());
-    invalidate('config', () => agent.getConfig.queryKey());
-  } else {
-    const agent = trpc.organizations.securityAgent;
-    const ownerInput = { organizationId: scope };
-    if (scopeSet.has('findings')) {
-      const key = agent.listFindings.queryKey(ownerInput);
-      findingsKey = key;
-      if (!deferFindingsReconcile) {
-        scheduleCacheMaintenance(() => void reconcileFirstPage(queryClient, key));
-      }
-    }
-    invalidate('findingDetails', () =>
-      findingId
-        ? agent.getFinding.queryKey({ ...ownerInput, id: findingId })
-        : agent.getFinding.queryKey(ownerInput)
-    );
-    invalidate('analysis', () =>
-      findingId
-        ? agent.getAnalysis.queryKey({ ...ownerInput, findingId })
-        : agent.getAnalysis.queryKey(ownerInput)
-    );
-    invalidate('analysis', () => agent.getAnalysisCapacity.queryKey(ownerInput));
-    invalidate('stats', () => agent.getStats.queryKey(ownerInput));
-    invalidate('dashboardStats', () => agent.getDashboardStats.queryKey(ownerInput));
-    invalidate('lastSyncTime', () => agent.getLastSyncTime.queryKey(ownerInput));
-    invalidate('repositories', () => agent.getRepositories.queryKey(ownerInput));
-    invalidate('repositories', () => agent.getRepositoryCount.queryKey(ownerInput));
-    invalidate('permissionStatus', () => agent.getPermissionStatus.queryKey(ownerInput));
-    invalidate('config', () => agent.getConfig.queryKey(ownerInput));
+  const keys = isPersonalSecurityScope(scope)
+    ? personalScopeProcedureKeys(trpc.securityAgent, findingId)
+    : organizationScopeProcedureKeys(trpc.organizations.securityAgent, scope, findingId);
+  for (const procedure of requestedProcedures) {
+    queueInvalidation(procedure, keys[procedure]());
   }
 
   await Promise.all(pending);
-  if (deferFindingsReconcile && findingsKey) {
-    scheduleCacheMaintenance(() => void reconcileFirstPage(queryClient, findingsKey));
+  if (deferFindingsReconcile) {
+    for (const findingsKey of findingsKeys) {
+      scheduleCacheMaintenance(() => void reconcileFirstPage(queryClient, findingsKey));
+    }
   }
 }
 

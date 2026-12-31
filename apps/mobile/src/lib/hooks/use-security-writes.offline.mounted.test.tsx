@@ -17,6 +17,7 @@ import {
   useRetrySecurityRemediation,
   useStartSecurityRemediation,
 } from '@/lib/hooks/use-security-remediation';
+import { scheduleCacheMaintenance } from '@/lib/query/schedule-cache-maintenance';
 import { announceTrialRefusal } from '@/lib/refusal-toast';
 import { type SecurityAnalysis } from '@/lib/security-agent';
 import { trpcClient, TRPCProvider, useTRPC } from '@/lib/trpc';
@@ -309,6 +310,35 @@ describe('Security Agent finding writes while the device is offline', () => {
     expect(callsTo('securityAgent.deleteFindingsByRepository')).toBe(1);
     expect(failure).toBeInstanceOf(Error);
     expect(announceError).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates the shared bulk-delete scopes for the active scope on settlement', async () => {
+    replyWith({ deletedCount: 2 });
+    const { view, holder } = await mountProbe();
+    const queryClient = queryClientRef.current;
+    const invalidateQueries = vi.spyOn(queryClient, 'invalidateQueries');
+    vi.mocked(scheduleCacheMaintenance).mockClear();
+
+    await act(async () => {
+      await holder.removeFindings?.('acme/widgets');
+    });
+    await waitFor(() => !holder.removalPending);
+
+    const invalidatedProcedures = invalidateQueries.mock.calls.map(([filters]) =>
+      JSON.stringify(filters?.queryKey)
+    );
+    for (const procedure of [
+      'getFinding',
+      'getStats',
+      'getDashboardStats',
+      'getOrphanedRepositories',
+    ]) {
+      expect(invalidatedProcedures.some(key => key.includes(procedure))).toBe(true);
+    }
+    expect(invalidatedProcedures.every(key => !key.includes('organizations'))).toBe(true);
+    expect(scheduleCacheMaintenance).toHaveBeenCalled();
+
+    view.unmount();
   });
 
   it('settles a refused offline analysis start instead of queuing it', async () => {

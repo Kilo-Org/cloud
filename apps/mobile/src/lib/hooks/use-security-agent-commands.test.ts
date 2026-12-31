@@ -60,6 +60,7 @@ describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
       getLastSyncTime: { queryKey: makeKeyer('personal:getLastSyncTime') },
       getRepositories: { queryKey: makeKeyer('personal:getRepositories') },
       getRepositoryCount: { queryKey: makeKeyer('personal:getRepositoryCount') },
+      getOrphanedRepositories: { queryKey: makeKeyer('personal:getOrphanedRepositories') },
       getPermissionStatus: { queryKey: makeKeyer('personal:getPermissionStatus') },
       getConfig: { queryKey: makeKeyer('personal:getConfig') },
     };
@@ -73,6 +74,7 @@ describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
       getLastSyncTime: { queryKey: makeKeyer('org:getLastSyncTime') },
       getRepositories: { queryKey: makeKeyer('org:getRepositories') },
       getRepositoryCount: { queryKey: makeKeyer('org:getRepositoryCount') },
+      getOrphanedRepositories: { queryKey: makeKeyer('org:getOrphanedRepositories') },
       getPermissionStatus: { queryKey: makeKeyer('org:getPermissionStatus') },
       getConfig: { queryKey: makeKeyer('org:getConfig') },
     };
@@ -132,6 +134,37 @@ describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
     expect(invalidateQueries).not.toHaveBeenCalledWith({
       queryKey: ['personal:getAnalysis'],
     });
+  });
+
+  it.each([
+    { scope: 'personal', key: ['personal:getOrphanedRepositories'] },
+    { scope: 'org_1', key: ['org:getOrphanedRepositories', { organizationId: 'org_1' }] },
+  ])('invalidates orphaned repositories for $scope', async ({ scope, key }) => {
+    const invalidateQueries = vi.fn(() => Promise.resolve(undefined));
+    await invalidateSecurityQueryScopes(
+      {
+        trpc: asTrpcStub(makeScopeTrpcStub()),
+        queryClient: asQueryClient({ invalidateQueries }),
+      },
+      scope,
+      ['orphanedRepositories']
+    );
+
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: key });
+  });
+
+  it('treats autoDismissEligible as an explicit no-op on mobile', async () => {
+    const invalidateQueries = vi.fn(() => Promise.resolve(undefined));
+    await invalidateSecurityQueryScopes(
+      {
+        trpc: asTrpcStub(makeScopeTrpcStub()),
+        queryClient: asQueryClient({ invalidateQueries }),
+      },
+      'personal',
+      ['autoDismissEligible']
+    );
+
+    expect(invalidateQueries).not.toHaveBeenCalled();
   });
 
   it.each([

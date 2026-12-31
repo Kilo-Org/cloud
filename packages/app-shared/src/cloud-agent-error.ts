@@ -512,3 +512,34 @@ export function workspaceStopRetryMessage(error: unknown): string | undefined {
   }
   return undefined;
 }
+
+/**
+ * The GitHub installation-lookup denials that mean the requested repository is
+ * not accessible to the account's GitHub App installation. One account action
+ * fixes all three: install the app on the repository or update its repository
+ * access.
+ */
+export const GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS = [
+  'no_installation_found',
+  'repository_not_installed',
+  'integration_mismatch',
+] as const;
+
+export type GitHubRepositoryAccessDenialReason =
+  (typeof GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS)[number];
+
+export function isGitHubRepositoryAccessDenialReason(
+  reason: string
+): reason is GitHubRepositoryAccessDenialReason {
+  return (GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS as readonly string[]).includes(reason);
+}
+
+export function formatGitHubRepositoryAuthorizationErrorMessage(reason: string): string {
+  return `GitHub repository authorization failed (${reason})`;
+}
+
+export function isGitHubRepositoryAccessDenialMessage(message: string): boolean {
+  return GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS.some(
+    reason => message === formatGitHubRepositoryAuthorizationErrorMessage(reason)
+  );
+}

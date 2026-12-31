@@ -8,7 +8,11 @@ import {
   CLOUD_AGENT_SAFE_FAILURE_MESSAGES,
   CLOUD_AGENT_USER_FAILURE_MESSAGES,
   CLOUD_AGENT_WORKSPACE_FAILURE_MESSAGES,
+  formatGitHubRepositoryAuthorizationErrorMessage,
+  GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS,
   isCloudAgentModelCatalogUnavailableMessage,
+  isGitHubRepositoryAccessDenialMessage,
+  isGitHubRepositoryAccessDenialReason,
   isCloudAgentRefusalStatus,
   isTerminalCloudAgentAccessError,
   readCloudAgentErrorFields,
@@ -229,5 +233,44 @@ describe('isCloudAgentModelCatalogUnavailableMessage', () => {
     'The Kilo model catalog could not be loaded: detail',
   ])('rejects %s', message => {
     expect(isCloudAgentModelCatalogUnavailableMessage(message)).toBe(false);
+  });
+});
+
+describe('GitHub repository authorization denial contract', () => {
+  it('exposes the user-resolvable access denial reasons', () => {
+    expect(GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS).toEqual([
+      'no_installation_found',
+      'repository_not_installed',
+      'integration_mismatch',
+    ]);
+  });
+
+  it.each(GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS)(
+    'recognizes %s as an access denial reason and message',
+    reason => {
+      expect(isGitHubRepositoryAccessDenialReason(reason)).toBe(true);
+      expect(formatGitHubRepositoryAuthorizationErrorMessage(reason)).toBe(
+        `GitHub repository authorization failed (${reason})`
+      );
+      expect(
+        isGitHubRepositoryAccessDenialMessage(`GitHub repository authorization failed (${reason})`)
+      ).toBe(true);
+    }
+  );
+
+  it('rejects non-denial reasons and messages', () => {
+    expect(isGitHubRepositoryAccessDenialReason('installation_login_repair_incomplete')).toBe(
+      false
+    );
+    expect(
+      isGitHubRepositoryAccessDenialMessage(
+        formatGitHubRepositoryAuthorizationErrorMessage('installation_login_repair_incomplete')
+      )
+    ).toBe(false);
+    expect(
+      isGitHubRepositoryAccessDenialMessage(
+        'GitHub repository authorization failed (repository_not_installed) extra'
+      )
+    ).toBe(false);
   });
 });

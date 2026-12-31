@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { formatGitHubRepositoryAuthorizationErrorMessage } from '@kilocode/app-shared/cloud-agent-error';
 import {
   bitbucketCloneUrl,
   sameRepositoryIdentity,
@@ -74,7 +75,7 @@ async function assertGitHubAccess(
         reason === 'rpc_error'
           ? 'SERVICE_UNAVAILABLE'
           : 'BAD_REQUEST',
-      message: `GitHub repository authorization failed (${reason})`,
+      message: formatGitHubRepositoryAuthorizationErrorMessage(reason),
     });
   }
 }

@@ -45,6 +45,7 @@ import {
   isProfileAgentVisibleInPicker,
   resolvePinnedAgentModel,
 } from '@kilocode/app-shared/agent-profile';
+import { isFreeOrByokModel } from '@kilocode/app-shared/cloud-agent';
 import { useOrganizationDefaults } from '@/app/api/organizations/hooks';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import {
@@ -241,7 +242,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
 
   const modelOptions = useMemo<ModelOption[]>(() => {
     if (!hasLimitedAccess) return allModelOptions;
-    return allModelOptions.filter(option => option.isFree || option.hasUserByokAvailable);
+    return allModelOptions.filter(option => isFreeOrByokModel(option));
   }, [allModelOptions, hasLimitedAccess]);
 
   const [prompt, setPrompt] = useState(() => discardedPrompt ?? '');
@@ -1188,9 +1189,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   // Submit readiness follows the submitted model and the composer's catalog
   // rules, matching what the session creation request sends.
   const limitedAccessModelIsAllowed =
-    hasLimitedAccess &&
-    !!displayModelOption &&
-    (displayModelOption.isFree || displayModelOption.hasUserByokAvailable);
+    hasLimitedAccess && !!displayModelOption && isFreeOrByokModel(displayModelOption);
   const isModelCatalogLoaded = modelsData !== undefined;
   // Both notes require the catalog: it decides what a model costs, and the
   // failed case has its own note.

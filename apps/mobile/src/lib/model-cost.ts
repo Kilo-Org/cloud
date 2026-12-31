@@ -1,3 +1,4 @@
+import { isFreeOrByokModel } from '@kilocode/app-shared/cloud-agent';
 import { type OpenRouterCatalogPricing } from '@kilocode/app-shared/model-variants';
 
 import { i18n } from '@/i18n';
@@ -56,7 +57,7 @@ export function modelPickerCostLabel(option: {
   hasUserByokAvailable?: boolean;
   pricing?: OpenRouterCatalogPricing;
 }): string | null {
-  if (option.isFree === true || option.hasUserByokAvailable === true) {
+  if (isFreeOrByokModel(option)) {
     return null;
   }
   return formatModelCostPer1M(option.pricing);

@@ -1,4 +1,4 @@
-import { meetsCloudAgentMinimumBalance } from '@kilocode/app-shared/cloud-agent';
+import { isFreeOrByokModel, meetsCloudAgentMinimumBalance } from '@kilocode/app-shared/cloud-agent';
 import {
   computeCloudAgentNextBalanceCheckEligibility,
   type BalanceCheckModelEligibility,
@@ -277,7 +277,7 @@ export async function resolveModelAndBalanceAdmission(params: {
     const eligibility = unwrapSettled(params.eligibilityResult);
     if (eligibility) {
       if (eligibility.reconnectRequired) return admissionOutcome(403);
-      if (eligibility.isFree || eligibility.hasUserByokAvailable) return admissionOutcome(204);
+      if (isFreeOrByokModel(eligibility)) return admissionOutcome(204);
     }
   }
   if (params.balance !== undefined) {

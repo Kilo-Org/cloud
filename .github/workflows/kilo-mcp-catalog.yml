@@ -3,24 +3,23 @@ name: Kilo MCP catalog
 # Keeps services/kilo-mcp/catalog.json and the generated
 # .kilo/skills/kilo-mcp/SKILL.md in lockstep with the tRPC router graph.
 #
-# - Native KWF CI (`kwf/kilo-mcp-catalog`) now runs `catalog/pr` on pull
-#   requests and the merge queue. This workflow keeps the `push: main` publish
-#   path below and accepts `workflow_dispatch` for manual recovery; its
-#   `catalog (PR)` job is gated to manual dispatch only.
-#
-# - Manual PR-compatibility job (`catalog (PR)`): retained for workflow_dispatch
-#   recovery. Native KWF CI runs `catalog/pr` on pull requests and the merge
-#   queue. This job still regenerates the catalog and skill using committed
-#   summaries only (missing summaries or stale artifacts fail), and the separate
-#   workflow_run publisher commits generated files back to eligible same-repo PR
-#   branches while forks receive a patch and a recovery comment. The dump
-#   preserves author-edited summaries and never touches Vectorize or the
-#   embedding script. `Check catalog workflow wiring` runs on catalog changes
-#   (`catalog == 'true'`): the closure, pattern and static guards always run,
-#   while the shell-behavior temp-repo tests self-skip when
-#   `CATALOG_TOOLING == 'false'`; the publisher boundary and runtime tests stay
-#   gated on `tooling == 'true'`. Router and schema changes run the wiring
-#   guard, the dump, the skill regeneration and the drift check.
+# - Read-only PR job: regenerates the catalog and the skill using committed
+#   summaries only. Missing summaries or stale artifacts fail the check.
+#   The separate workflow_run publisher commits the generated files back to
+#   eligible same-repo PR branches. Forks receive a patch and a recovery comment.
+#   The dump preserves author-edited summaries, and this job never touches
+#   Vectorize or the embedding script.
+#   `catalog (PR)` is a REQUIRED check on main, so this workflow runs on every
+#   PR (no pull_request path filter). The single PR job detects catalog and
+#   tooling changes itself after a warm checkout and exits in seconds with no
+#   install or dump when nothing catalog-relevant changed, so an unrelated PR
+#   gets a fast, green check instead of "Expected". `Check catalog workflow
+#   wiring` runs on every catalog-relevant PR (`catalog == 'true'`): the
+#   closure, pattern and static guards always run, while the shell-behavior
+#   temp-repo tests self-skip when `CATALOG_TOOLING == 'false'`. The publisher
+#   boundary and runtime tests stay gated on `tooling == 'true'`. Router and
+#   schema changes run the wiring guard, the dump, the skill regeneration and
+#   the drift check.
 # - Merge job: gated to main pushes only, so PRs structurally cannot reach it
 #   (requirement 10). The workflow triggers on every main push — the merge job
 #   is required on main and must always report — and its own change-detection
@@ -40,10 +39,13 @@ name: Kilo MCP catalog
 # (same pattern as scripts/stacked-ci.test.mjs in .github/workflows/ci.yml).
 
 on:
-  # No paths filter: the merge job is required on main, so every main push
-  # triggers the workflow and the job gates its own work against the pushed
-  # diff. Pull-request and merge-queue catalog checks run on native KWF CI.
-  workflow_dispatch:
+  # No paths filter: `catalog (PR)` is a required status check, and a
+  # path-filtered workflow leaves that check "Expected" (blocking) on every PR
+  # it skips. The job gates its own work instead. Same for push: the merge job
+  # is required on main, so every main push triggers the workflow and the job
+  # gates its own work against the pushed diff.
+  pull_request:
+  merge_group:
   push:
     branches: [main]
 
@@ -59,7 +61,7 @@ permissions:
 jobs:
   # Fast change detection on a 2-vCPU runner for main pushes: the heavy
   # preparation and Vectorize-upsert work starts only when a catalog source
-  # path changed. Manual dispatches detect inside the `catalog (PR)` job itself,
+  # path changed. Pull requests detect inside the `catalog (PR)` job itself,
   # so no second hop is paid there. The checkout is shallow, blobless and
   # sparse because the diff compares trees only: a blobless checkout of the
   # whole tree downloads every file it writes and takes about 30 seconds,
@@ -309,8 +311,7 @@ jobs:
   # PR-controlled code beyond the checkout the dump already required.
   catalog-pr:
     name: catalog (PR)
-    # Native KWF CI owns `catalog/pr` on pull requests and the merge queue.
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'pull_request'
     # Always the normal PR warm lane (21 GiB, full host pnpm seed store):
     # the fast lane's 8 GiB cap and small store cannot hold the web/tRPC
     # install and root-router dump. Forks and cold runs fall back to

@@ -585,10 +585,11 @@ function publishingJobs(workflow) {
 }
 
 test('each required check has one publisher across workflows and native KWF CI', () => {
-  // Native KWF CI owns pull-request and merge-queue runs for the mobile suite
-  // and the catalog check. Their GHA workflows stay callable for release and
-  // manual compatibility, so their job names remain the single publisher.
-  const nativeWorkflows = new Set(['kilo-app-ci.yml', 'kilo-mcp-catalog.yml']);
+  // Native KWF CI owns pull-request and merge-queue runs for the mobile suite.
+  // Its GHA workflow stays callable for release and manual compatibility, so
+  // its job names remain the single publisher; the catalog workflow keeps its
+  // PR trigger for the auto-commit publisher.
+  const nativeWorkflows = new Set(['kilo-app-ci.yml']);
   const directory = new URL('../.github/workflows/', import.meta.url);
   const publishers = new Map(requiredContexts.map(name => [name, []]));
   for (const file of readdirSync(directory)
@@ -7449,11 +7450,7 @@ const gateContext = ({
         },
       },
     },
-    vars: {
-      CI_DEPLOY_GATE: gate,
-      BLACKSMITH_TEST_SELECTION: '1',
-      CI_LEGACY_GHA_SHARDS: 'true',
-    },
+    vars: { CI_DEPLOY_GATE: gate, BLACKSMITH_TEST_SELECTION: '1' },
     runner: { name: runner, os: 'Linux', arch: 'X64' },
     matrix: { suite: 'migration-gate', part: 'other', workspace: { name: 'web', suite: 'python' } },
     steps,

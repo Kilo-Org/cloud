@@ -2,6 +2,10 @@ import {
   type ProfileSelectorOwnerType,
   type ProfileSelectorProfile,
 } from '@/components/agents/profile-selector-model';
+import {
+  type AgentProfileListCombined,
+  type AgentProfileListItem,
+} from '@/lib/hooks/agent-profile-types';
 
 /**
  * The recovery model for a `Save as profile` whose response never arrived.
@@ -82,23 +86,9 @@ function sameSaveContent(a: SaveContent, b: SaveContent): boolean {
   });
 }
 
-/** One list row this module reads: the description and the counts the saved profile reports. */
-type RecoveryRow = Readonly<{
-  id: string;
-  name: string;
-  description: string | null;
-  varCount: number;
-  commandCount: number;
-  isDefault: boolean;
-}>;
-
-/** The combined list read: one bucket per owner, the shape an org context receives. */
-type ProfileScopeData = Readonly<{
-  orgProfiles: readonly RecoveryRow[];
-  personalProfiles: readonly RecoveryRow[];
-}>;
-
-function isScopeData(data: readonly RecoveryRow[] | ProfileScopeData): data is ProfileScopeData {
+function isScopeData(
+  data: readonly AgentProfileListItem[] | AgentProfileListCombined
+): data is AgentProfileListCombined {
   return 'orgProfiles' in data;
 }
 
@@ -107,9 +97,9 @@ function isScopeData(data: readonly RecoveryRow[] | ProfileScopeData): data is P
  * organization bucket of the combined read.
  */
 function scopeRowsOf(
-  data: readonly RecoveryRow[] | ProfileScopeData,
+  data: readonly AgentProfileListItem[] | AgentProfileListCombined,
   organizationId: string | undefined
-): readonly RecoveryRow[] {
+): readonly AgentProfileListItem[] {
   if (!isScopeData(data)) {
     return data;
   }
@@ -117,13 +107,13 @@ function scopeRowsOf(
 }
 
 /** The ids one owner scope lists, the set a lost attempt's diff compares against. */
-export function profileIds(rows: readonly RecoveryRow[]): ReadonlySet<string> {
+export function profileIds(rows: readonly AgentProfileListItem[]): ReadonlySet<string> {
   return new Set(rows.map(row => row.id));
 }
 
 /** The list read, the owner scope and the two contents a recovery compares. */
 export type LostSaveQuery = Readonly<{
-  data: readonly RecoveryRow[] | ProfileScopeData;
+  data: readonly AgentProfileListItem[] | AgentProfileListCombined;
   organizationId: string | undefined;
   attempt: UnknownSaveAttempt;
   /** The content this save is sending now; a mismatch leaves the collision unrecovered. */

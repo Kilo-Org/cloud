@@ -42,6 +42,18 @@ type ChatComposerControlState = {
 };
 
 /**
+ * Single derivation of the toolbar/voice/paperclip lock: disabled, the
+ * session-level send gate, or this composer's in-flight send.
+ */
+export function isChatComposerControlLocked(
+  disabled: boolean,
+  sendDisabled = false,
+  isSending = false
+): boolean {
+  return disabled || sendDisabled || isSending;
+}
+
+/**
  * Pure projection of the Cloud Agent `ChatComposer` control surface. Keeping
  * the rules in one place lets the component stay a thin presenter and makes
  * every state — happy, blocked, and listening — testable without rendering
@@ -87,7 +99,7 @@ export function resolveChatComposerControlState(
   // pills would be inert), even though focus or a typed draft would otherwise
   // reveal it.
   const sendGated = disabled || sendDisabled;
-  const toolbarDisabled = sendGated || isSending;
+  const toolbarDisabled = isChatComposerControlLocked(disabled, sendDisabled, isSending);
   const voiceDisabled = toolbarDisabled;
   const paperclipDisabled =
     toolbarDisabled || voiceInputActive || attachmentsCount >= attachmentMax;

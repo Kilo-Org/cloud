@@ -49,6 +49,14 @@ vi.mock('expo-secure-store', () => ({
   deleteItemAsync: async () => undefined,
 }));
 
+// The recents reader reads the encrypted KV store, which has no native chain
+// in the node test environment.
+vi.mock('@/lib/persist/encrypted-kv', () => ({
+  getItem: async () => null,
+  setItem: async () => undefined,
+  clearScope: async () => undefined,
+}));
+
 const appState = vi.hoisted(() => ({
   listeners: [] as ((state: string) => void)[],
 }));
@@ -314,6 +322,28 @@ describe('the App Intents catalog and the privacy lock', () => {
         ]);
       });
     });
+    mounted.unmount();
+  });
+
+  it('skips scanning and republishing on an unchanged foreground resume', async () => {
+    seedSession('Fix login bug');
+    const mounted = await mountSync();
+    expect(nativeSearch.indexedSystemSearchFingerprints).toHaveBeenCalledOnce();
+    expect(nativeBridge.replaceNativeSessionCatalog).toHaveBeenCalledOnce();
+    nativeSearch.indexedSystemSearchFingerprints.mockClear();
+    nativeSearch.applySystemSearchUpdate.mockClear();
+    nativeBridge.replaceNativeSessionCatalog.mockClear();
+
+    await act(async () => {
+      for (const listener of appState.listeners) {
+        listener('active');
+      }
+      await Promise.resolve();
+    });
+
+    expect(nativeSearch.indexedSystemSearchFingerprints).not.toHaveBeenCalled();
+    expect(nativeSearch.applySystemSearchUpdate).not.toHaveBeenCalled();
+    expect(nativeBridge.replaceNativeSessionCatalog).not.toHaveBeenCalled();
     mounted.unmount();
   });
 

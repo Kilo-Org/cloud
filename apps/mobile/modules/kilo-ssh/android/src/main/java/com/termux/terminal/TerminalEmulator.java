@@ -256,7 +256,7 @@ public final class TerminalEmulator {
     private int mLastEmittedCodePoint = -1;
     private int mRepEmittedThisAppend;
 
-    public final TerminalColors mColors = new TerminalColors();
+    public final TerminalColors mColors;
 
     private static final String LOG_TAG = "TerminalEmulator";
 
@@ -313,6 +313,10 @@ public final class TerminalEmulator {
     }
 
     public TerminalEmulator(TerminalOutput session, int columns, int rows, Integer transcriptRows, TerminalSessionClient client) {
+        this(session, columns, rows, transcriptRows, client, TerminalColors.COLOR_SCHEME.mDefaultColors);
+    }
+
+    public TerminalEmulator(TerminalOutput session, int columns, int rows, Integer transcriptRows, TerminalSessionClient client, int[] defaultColors) {
         mSession = session;
         mScreen = mMainBuffer = new TerminalBuffer(columns, getTerminalTranscriptRows(transcriptRows), rows);
         mAltBuffer = new TerminalBuffer(columns, rows, rows);
@@ -320,6 +324,7 @@ public final class TerminalEmulator {
         mRows = rows;
         mColumns = columns;
         mTabStop = new boolean[mColumns];
+        mColors = new TerminalColors(defaultColors);
         reset();
     }
 
@@ -480,8 +485,36 @@ public final class TerminalEmulator {
      * @param length the number of bytes in the array to process
      */
     public void append(byte[] buffer, int length) {
+        append(buffer, 0, length);
+    }
+
+    /**
+     * Accept a range of bytes and process them without copying the range.
+     *
+     * @param buffer a byte array containing the bytes to be processed
+     * @param offset the first byte in the array to process
+     * @param length the number of bytes to process
+     */
+    public void append(byte[] buffer, int offset, int length) {
         mRepEmittedThisAppend = 0;
-        for (int i = 0; i < length; i++)
+        appendRange(buffer, offset, length);
+    }
+
+    /**
+     * Continue a logical append with another byte range without resetting the
+     * per-append CSI REP emission budget.
+     *
+     * @param buffer a byte array containing the bytes to be processed
+     * @param offset the first byte in the array to process
+     * @param length the number of bytes to process
+     */
+    public void appendContinued(byte[] buffer, int offset, int length) {
+        appendRange(buffer, offset, length);
+    }
+
+    private void appendRange(byte[] buffer, int offset, int length) {
+        int end = offset + length;
+        for (int i = offset; i < end; i++)
             processByte(buffer[i]);
     }
 

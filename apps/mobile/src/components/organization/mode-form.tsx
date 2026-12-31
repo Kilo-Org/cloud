@@ -12,6 +12,7 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import {
+  BUILT_IN_MODE_SLUGS,
   isOrgModeFormDirty,
   isOrgModeFormDraft,
   type OrgMode,
@@ -216,7 +217,7 @@ function ModeFormBody({
   // keystroke re-renders it. Seeded from the same content, so a restored draft
   // renders its identifier hint immediately.
   const [hintInputs, setHintInputs] = useState({ name: seed.name, slug: seed.slug });
-  const [dirty, setDirty] = useState(false);
+  const [dirty, setDirty] = useState(() => isOrgModeFormDirty(seed, initial));
   // A restored draft that arrived after this body mounted re-seeds the
   // uncontrolled fields by remounting them under this key.
   const [applyGeneration, setApplyGeneration] = useState(0);
@@ -232,7 +233,12 @@ function ModeFormBody({
   const removing = mutations.remove.isPending;
   const busy = saving || removing;
   const unstoredBuiltIn = isBuiltIn && !isOverridden;
-  const guard = useMetadataLeaveGuard({ enabled: true, saving: busy, onDiscard: draft.clear });
+  const guard = useMetadataLeaveGuard({
+    enabled: true,
+    isDirty: () => dirty,
+    saving: busy,
+    onDiscard: draft.clear,
+  });
   const { confirm, dialog } = useConfirmDialog();
 
   const currentValues = (nextGroups: readonly ModeToolGroup[] = groups): OrgModeFormValues => ({
@@ -243,8 +249,8 @@ function ModeFormBody({
   // One list for the suggestion and the save, so the placeholder cannot offer
   // an identifier the save would then derive differently: the suggestion below
   // and `save` both read `takenSlugs`, re-derived from the current
-  // `existingModes`.
-  const takenSlugs = existingModes.map(m => m.slug);
+  // `existingModes` plus the built-in slugs every organization reserves.
+  const takenSlugs = [...new Set([...existingModes.map(m => m.slug), ...BUILT_IN_MODE_SLUGS])];
   // Derived every render, not stored: a create route may mount while the modes
   // query is still pending (an empty list) and a later refetch replaces the
   // list, and the placeholder must follow the list the save will actually read.
@@ -258,13 +264,6 @@ function ModeFormBody({
   const syncDirty = (nextGroups: readonly ModeToolGroup[] = groups) => {
     const next = isOrgModeFormDirty(currentValues(nextGroups), initial);
     setDirty(next);
-    // Reported on every edit, not only on a change of this form's own verdict: a
-    // caller-driven leave whose pop the navigator dropped leaves the form mounted
-    // with `dirty` still true while the guard stands down, so a gated report would
-    // never re-arm it and a later Back would leave silently with the draft. The
-    // hook's `setState` bails out on an unchanged value, so repeating the verdict
-    // costs nothing.
-    guard.handleDirtyChange(next);
   };
 
   /** One edit: the person's text is now theirs, so record the verdict and the draft. */
@@ -273,14 +272,6 @@ function ModeFormBody({
     syncDirty(nextGroups);
     draft.save(currentValues(nextGroups));
   };
-
-  // The guard arms from the mount, not from the first keystroke: a body that
-  // opened on a restored draft (the reload this draft exists for) would
-  // otherwise let a Back leave without asking.
-  useEffect(() => {
-    syncDirty();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- one mount verdict over the content the body opened with
-  }, []);
 
   // The restored draft that arrived after an edit body mounted: applied once,
   // and only while the person has not typed into any field.
@@ -319,6 +310,7 @@ function ModeFormBody({
   // copy goes before the screen leaves.
   const leaveAfterSave = () => {
     draft.clear();
+    setDirty(false);
     leaveToList();
   };
 
@@ -326,10 +318,11 @@ function ModeFormBody({
     // One target for the whole save: the same fact decides the derivation, the
     // refusal and the mutation, so the three cannot disagree. An unstored
     // built-in has no stored row yet, so its first save creates the override.
+    const builtInTarget = isBuiltIn && mode !== undefined ? { builtInSlug: mode.slug } : {};
     const target: OrgModeFormTarget =
       mode === undefined || unstoredBuiltIn
-        ? { kind: 'create' }
-        : { kind: 'update', modeId: mode.id };
+        ? { kind: 'create', ...builtInTarget }
+        : { kind: 'update', modeId: mode.id, ...builtInTarget };
     // Slug strings, not the router output records: `orgModeFormSaveValues`
     // takes just the slugs, so the form narrows before the call.
     const next = orgModeFormSaveValues(currentValues(), target.kind, takenSlugs);

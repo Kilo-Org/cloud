@@ -1,6 +1,10 @@
 import { requireOptionalNativeModule } from 'expo';
 import { z } from 'zod';
 
+import { type FollowScope } from '@/lib/glanceable/scope';
+
+import SESSION_CARD_CONTRACT from './session-notification-contract.json';
+
 /**
  * The session-notification half of the local `ActiveAgentsLiveUpdate` native
  * module: one followed session's ongoing notification
@@ -13,7 +17,7 @@ import { z } from 'zod';
  */
 
 /** The account and organization a card was followed under. */
-export type SessionCardScope = { userId: string; organizationId: string | null };
+export type SessionCardScope = FollowScope;
 
 /** One followed session's notification, as the native module draws it. */
 export type SessionNotificationCard = {
@@ -57,9 +61,10 @@ export type SessionNotificationCard = {
    */
   chronometer: boolean;
   /**
-   * A Working card that is not quiet yet: the epoch time its quiet window ends,
-   * else 0. At that time the native side posts the card again with
-   * `quietText`, and its timer counts from `quietWhenMs` (the last activity).
+   * A Working card with a known activity: the epoch time its quiet window ends,
+   * else 0. At that time the native side swaps to `quietText`, and its timer
+   * counts from `quietWhenMs` (the last activity). The native side owns this
+   * transition so repeated posts serialize identically across it.
    */
   quietAtMs: number;
   quietWhenMs: number;
@@ -82,26 +87,42 @@ export type SessionNotificationCard = {
 const storedOptionalStringSchema = z
   .string()
   .nullable()
-  .transform(value => (value === null || value.length === 0 ? null : value));
+  .transform(value =>
+    value === null || value === SESSION_CARD_CONTRACT.absentOptionalString ? null : value
+  );
 
-const storedSessionCardSchema = z.object({
-  sessionId: z.string().min(1),
+export type StoredSessionCard = {
+  sessionId: string;
   /**
    * The account the card was followed under. A record written before the card
    * kept it has no `userId`, and reads as absent: such a card cannot be placed
    * in a scope, so the restore cancels it.
    */
-  userId: storedOptionalStringSchema.optional(),
-  organizationId: storedOptionalStringSchema,
-  approvalKey: storedOptionalStringSchema,
+  userId?: string | null;
+  organizationId: string | null;
+  approvalKey: string | null;
   /**
    * Set on a finished card: the epoch time its window ends. It is kept so a
    * teardown can cancel it, and is never followed again.
    */
-  finishedUntil: z.number().optional(),
-});
+  finishedUntil?: number;
+};
 
-export type StoredSessionCard = z.infer<typeof storedSessionCardSchema>;
+function contractSchema<T>(schema: z.ZodTypeAny): z.ZodType<T> {
+  // Computed keys from the shared contract widen to an index signature in
+  // TypeScript; zod still validates each field at runtime.
+  return schema as z.ZodType<T>;
+}
+
+const storedSessionCardSchema = contractSchema<StoredSessionCard>(
+  z.object({
+    [SESSION_CARD_CONTRACT.keys.sessionId]: z.string().min(1),
+    [SESSION_CARD_CONTRACT.keys.userId]: storedOptionalStringSchema.optional(),
+    [SESSION_CARD_CONTRACT.keys.organizationId]: storedOptionalStringSchema,
+    [SESSION_CARD_CONTRACT.keys.approvalKey]: storedOptionalStringSchema,
+    [SESSION_CARD_CONTRACT.finishedUntilKey]: z.number().optional(),
+  })
+);
 
 const storedSessionCardsSchema = z.array(z.unknown());
 
@@ -109,6 +130,7 @@ type SessionNotificationNativeModule = {
   postSession(cardJson: string, dismissAfterMs: number): void;
   dismissSession(sessionId: string): void;
   restoreSession(sessionId: string): void;
+  clearSessionApproval(sessionId: string, approvalKey: string): void;
   pruneSessions(keepJson: string): void;
   getSessionCards(): string;
 };
@@ -116,9 +138,20 @@ type SessionNotificationNativeModule = {
 const nativeModule =
   requireOptionalNativeModule<SessionNotificationNativeModule>('ActiveAgentsLiveUpdate');
 
+/** Encode a card with the wire keys from the shared Android/JS contract. */
+function serializeSessionCard(card: SessionNotificationCard): string {
+  return JSON.stringify(
+    Object.fromEntries(
+      Object.entries(SESSION_CARD_CONTRACT.keys).map(
+        ([field, key]) => [key, card[field as keyof SessionNotificationCard]] as const
+      )
+    )
+  );
+}
+
 /** Post or update one followed session's ongoing notification. */
 export function postSessionCard(card: SessionNotificationCard, dismissAfterMs = 0): void {
-  nativeModule?.postSession(JSON.stringify(card), dismissAfterMs);
+  nativeModule?.postSession(serializeSessionCard(card), dismissAfterMs);
 }
 
 export function restoreSessionCard(sessionId: string): void {
@@ -128,6 +161,14 @@ export function restoreSessionCard(sessionId: string): void {
 /** Cancel one session's notification and forget its stored card. */
 export function dismissSessionCard(sessionId: string): void {
   nativeModule?.dismissSession(sessionId);
+}
+
+/**
+ * Clear Approve from a restored session's stored card when it still shows the
+ * answered request, then repost the card and retire the old action record.
+ */
+export function clearSessionApproval(sessionId: string, approvalKey: string): void {
+  nativeModule?.clearSessionApproval(sessionId, approvalKey);
 }
 
 /**

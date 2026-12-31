@@ -47,6 +47,7 @@ const STAGE_WORKFLOWS = [
 // Anything else, including mixed diffs, fails closed and stages.
 const CI_ONLY_GLOBAL_PATHS = [
   '.github/workflows/ci.yml',
+  '.github/actions/ci-tools/',
   '.github/actions/pnpm-store/',
   '.github/actions/ttsc-plugin-cache/',
   'scripts/affected-workspaces.mjs',

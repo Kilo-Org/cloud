@@ -15,6 +15,10 @@ import {
 } from '@kilocode/github-egress-client/contract';
 import type { StsEnvironment } from '@kilocode/sts-contracts';
 import { failureResponse, type Verifier, type VerifyResult } from '@kilocode/verify';
+import {
+  parseTraceContext,
+  traceHeaders,
+} from '../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 import { createLimits, type LimitConfig, type Limits } from './limits';
 import { UpstreamError, type Upstream, type UpstreamResponse } from './upstream';
 
@@ -453,6 +457,9 @@ export function createEgress(
     for (const name of FORWARDED_REQUEST_HEADERS) {
       const value = request.headers.get(name);
       if (value !== null) forwardHeaders.set(name, value);
+    }
+    for (const [name, value] of Object.entries(traceHeaders(parseTraceContext(request.headers)))) {
+      forwardHeaders.set(name, value);
     }
     if (contentLength !== null) forwardHeaders.set('content-length', contentLength);
 

@@ -1,8 +1,10 @@
 import pLimit from 'p-limit';
 import { and, eq, isNull, lte, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 
+import { unblockedAccountSql } from '@kilocode/db';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { maintenance_windows, type MaintenanceWindow } from '@kilocode/db/schema';
+import { kilocode_users, maintenance_windows, type MaintenanceWindow } from '@kilocode/db/schema';
 import type { MaintenanceWindowNotificationKind } from '@kilocode/db/schema-types';
 import { SOFT_DELETED_EMAIL_SUFFIX } from '@kilocode/db/user-soft-delete-reasons';
 import {
@@ -18,6 +20,7 @@ import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/uti
 const DEFAULT_MAX_SENDS_PER_RUN = 500;
 const STALE_CLAIM_INTERVAL = sql`interval '15 minutes'`;
 const SOFT_DELETED_EMAIL_NOT_LIKE = `%${SOFT_DELETED_EMAIL_SUFFIX}`;
+const maintenanceRecipientUser = alias(kilocode_users, 'u');
 
 type MaintenanceRecipient = {
   recipient: string;
@@ -175,7 +178,7 @@ async function noticeRecipients(
     ${audience.join}
     WHERE m.role IN ('owner', 'admin')
       AND u.is_bot = false
-      AND u.blocked_reason IS NULL
+      AND ${unblockedAccountSql(maintenanceRecipientUser)}
       AND u.google_user_email IS NOT NULL
       AND u.google_user_email NOT LIKE ${SOFT_DELETED_EMAIL_NOT_LIKE}
       AND organizations.deleted_at IS NULL
@@ -211,7 +214,7 @@ async function noticeRecipientsRemain(window: MaintenanceWindow): Promise<boolea
       ${audience.join}
       WHERE m.role IN ('owner', 'admin')
         AND u.is_bot = false
-        AND u.blocked_reason IS NULL
+        AND ${unblockedAccountSql(maintenanceRecipientUser)}
         AND u.google_user_email IS NOT NULL
         AND u.google_user_email NOT LIKE ${SOFT_DELETED_EMAIL_NOT_LIKE}
         AND organizations.deleted_at IS NULL
@@ -244,7 +247,7 @@ async function cancellationRecipients(
       AND n.sent_at IS NOT NULL
       AND n.failed_reason IS NULL
       AND u.is_bot = false
-      AND u.blocked_reason IS NULL
+      AND ${unblockedAccountSql(maintenanceRecipientUser)}
       AND u.google_user_email NOT LIKE ${SOFT_DELETED_EMAIL_NOT_LIKE}
       AND NOT EXISTS (
         SELECT 1 FROM maintenance_window_notifications c
@@ -283,7 +286,7 @@ async function cancellationRecipientsRemain(
           OR n.claimed_at >= ${nowIso}::timestamptz - ${STALE_CLAIM_INTERVAL}
         )
         AND u.is_bot = false
-        AND u.blocked_reason IS NULL
+        AND ${unblockedAccountSql(maintenanceRecipientUser)}
         AND u.google_user_email NOT LIKE ${SOFT_DELETED_EMAIL_NOT_LIKE}
         AND NOT EXISTS (
           SELECT 1 FROM maintenance_window_notifications c

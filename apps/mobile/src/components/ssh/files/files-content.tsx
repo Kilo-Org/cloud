@@ -22,6 +22,7 @@ import {
 import { useSessionTransfers } from '@/lib/ssh/files/use-file-actions';
 import { type SftpBrowserPhase } from '@/lib/ssh/files/use-sftp-browser';
 import { type SshSession } from '@/lib/ssh/session/types';
+import { registerTempFile } from '@/lib/temp-file-registry';
 
 type FilesContentViewProps = Readonly<{
   sessionId: string;
@@ -109,6 +110,7 @@ const SessionTransfersTray = memo(function SessionTransfersTray({
       }
       void (async () => {
         try {
+          registerTempFile(uri);
           await shareLocalFile(uri);
         } catch {
           toast.error(t('ssh.files.shareFailed'));

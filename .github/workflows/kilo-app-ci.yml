@@ -1,24 +1,16 @@
 name: kilo-app CI
 
-# The mobile suite runs on every PR and every main push (no path filters), and
-# the `mobile-changes` job gates the work. An unrelated PR or push still reports
-# the suite checks as skipped (a skipped job satisfies a required check) instead
-# of leaving them "Expected". A push that carries an app path is inside the
-# detection below, so its run executes the suite, and the release of that commit
-# consumes this run's conclusion instead of executing the suite again. A change
-# that only edits a lint plugin skips the suite jobs (the Detect step marks it
-# lint-only), and a release that finds such a run for its commit falls back to
-# running the suite in its own workflow. The notifications copy of the catalog
-# audit reads the services tree beside the push package, and the `i18n-catalogs`
-# job runs the audit and its test for exactly those paths when no mobile family
-# selected them; `i18n-leftover` runs the same audit for a mobile change. The
-# release runs on a twice-daily schedule and a manual dispatch, and a scheduled
-# or manual run of main stands on the tip of main and reuses that commit's push
-# run as well, but only a run that passed and whose shard job proves the suite
-# executed. The release calls the suite through `workflow_call` for any reuse it
-# cannot prove: no run for the commit, a run that ended without a pass (a
-# cancelled run carries no verdict about its commit), a run still in flight, and
-# a run for a commit that touched no app path and so skipped the suite.
+# Native KWF CI (`kwf/kilo-app-ci`) runs the mobile suite on pull requests, the
+# merge queue, and main pushes. This workflow keeps its job graph for
+# `workflow_call` (used by `kilo-app-release.yml`) and manual `workflow_dispatch`
+# runs; it no longer triggers on pull requests, merge groups, or pushes because
+# those runs are redundant with the native suite.
+#
+# The `mobile-changes` detection step still owns the app path patterns: the KWF
+# planner reads them directly, and the release caller's own workflow uses the
+# same patterns through `scripts/ci/kwf-plan.mjs`. A change that only edits a
+# lint plugin marks the change lint-only, and the notifications copy of the
+# catalog audit reads the services tree beside the push package.
 #
 # Check names must stay unique across workflows: the `main-tests` ruleset
 # matches a required context by name and app, so two workflows publishing the
@@ -37,10 +29,7 @@ name: kilo-app CI
 # and main push, so this workflow needs no formatter job of its own.
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-  merge_group:
+  workflow_dispatch:
   workflow_call:
     inputs:
       force_full:
@@ -71,7 +60,7 @@ jobs:
   mobile-changes:
     # ci.yml runs this suite for a main push while the deploy gate enforces.
     if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/kilo-app-ci.yml@refs/heads/main' && vars.CI_DEPLOY_GATE == 'enforce') }}
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     # Allow for a cold partial clone and change detection.
     timeout-minutes: 10
     permissions:
@@ -209,9 +198,11 @@ jobs:
       # never parses the lockfile and needs no installed dependencies.
       # `trpc_only` marks a change whose only route to the app is the tRPC
       # declaration program: none of the explicit families matched, and the
-      # workspace selection drops the direct apps/mobile -> packages/trpc
-      # manifest edge without selecting anything else for the app. Any error
-      # in that second selection keeps trpc_only=false.
+      # workspace selection projects the direct apps/mobile -> packages/trpc
+      # manifest edge away without selecting anything else for the app. That
+      # projection rides the same single-pass selection document
+      # (`without_reader_edge`), and any error reading it keeps
+      # trpc_only=false.
       - name: Detect mobile-relevant changes
         id: detect
         env:
@@ -308,13 +299,16 @@ jobs:
           # gate cannot supply its own skip verdict.
           # Install hooks and manifest scripts run before the probe in the same job.
           if grep -Eq '^apps/mobile/|^packages/app-shared/|^packages/event-service/|^packages/notifications/|^packages/cloud-agent-sdk/|^pnpm-lock\.yaml$|^\.github/workflows/kilo-app-ci\.yml$|^\.github/workflows/ci\.yml$|^scripts/stacked-ci\.test\.mjs$|^scripts/ci/resolve-base-sha\.mjs$|^scripts/ci/trpc-program-probe\.mjs$|^scripts/ci/trpc-program-probe\.test\.mjs$|^scripts/trpc-declaration-key\.mjs$|^scripts/build-key-inputs\.mjs$|^scripts/affected-workspaces\.mjs$|^scripts/ci-wiring-suites\.mjs$|^scripts/validate\.mjs$|^\.github/actions/trpc-declarations/' <<< "$changed" ||
-             grep -Eq '^scripts/check-pnpm\.mjs$|^scripts/prepare\.sh$|(^|/)package\.json$|^patches/|^\.pnpmfile\.cjs$|^pnpm-workspace\.yaml$|^\.npmrc$' <<< "$changed"; then
+             grep -Eq '^\.github/actions/ci-tools/|^scripts/check-pnpm\.mjs$|^scripts/prepare\.sh$|(^|/)package\.json$|^patches/|^\.pnpmfile\.cjs$|^pnpm-workspace\.yaml$|^\.npmrc$' <<< "$changed"; then
             echo "mobile=true" >> "$GITHUB_OUTPUT"
             echo "trpc_only=false" >> "$GITHUB_OUTPUT"
           # The app also reads every workspace it depends on, directly or
           # through a relative import, and its tests may read other
           # workspaces' files as data. A detection error runs the suite.
-          elif ! affected=$(node scripts/affected-workspaces.mjs "$resolved_base") \
+          # The omitted-edge projection is computed in the same pass from the
+          # same diff and import graph, so one selector call answers both the
+          # selection and whether the app is reached only through tRPC.
+          elif ! affected=$(node scripts/affected-workspaces.mjs "$resolved_base" --also-omit-reader-edge apps/mobile:packages/trpc) \
             || ! selected=$(jq -r '.full or (.packages + .test_only_packages | index("kilo-app") != null)' <<< "$affected"); then
             echo "mobile=true" >> "$GITHUB_OUTPUT"
             echo "trpc_only=false" >> "$GITHUB_OUTPUT"
@@ -324,264 +318,32 @@ jobs:
           else
             echo "mobile=true" >> "$GITHUB_OUTPUT"
             trpc_only=false
-            if projection=$(node scripts/affected-workspaces.mjs "$resolved_base" --omit-reader-edge apps/mobile:packages/trpc) \
-              && projected=$(jq -r '.full or (.packages + .test_only_packages | index("kilo-app") != null)' <<< "$projection") \
+            if projected=$(jq -r '(.without_reader_edge // error("missing without_reader_edge")) | (.full or (.packages + .test_only_packages | index("kilo-app") != null))' <<< "$affected") \
               && [ "$projected" = false ]; then
               trpc_only=true
             fi
             echo "trpc_only=$trpc_only" >> "$GITHUB_OUTPUT"
           fi
 
-  # One harness SDK build per run. The mobile-test shards below import
-  # packages/harness-sdk/dist at run time, and the type-aware checks resolve its
-  # declarations. Building it inside each job made a cache miss pay the typia
-  # compile once per job, because the shards start together and actions/cache
-  # saves at the end of a job, so no job can hit another's save. The action
-  # runs only when the suite needs its artifact. On a mobile change the
-  # producer starts alongside prepare-trpc, not behind it.
+  # No producer jobs sit between change detection and the suite. The harness
+  # SDK build and the tRPC declarations are content-keyed Actions caches, so
+  # every job that reads one restores it directly through its composite action
+  # (which still builds on a miss). The extra jobs added a serial hop to every
+  # run: scheduling a second wave of runners and downloading artifacts cost
+  # more than the cache restore the leaves now do themselves. The type-aware
+  # checks restore the declarations and the build; the shards and the
+  # unused-export check restore only the harness SDK build they import.
   #
-  # One tRPC declaration build per run, for the same reason: typecheck and lint
-  # both need packages/trpc/dist, they start together, and both used to run the
-  # action, so on a cache miss they compiled the same declaration program twice
-  # and raced to save the one key (the loser logged "Unable to reserve cache").
-  # Here the build happens once and both checks download the tree.
-  # `prepare-trpc` stays behind change detection because only `mobile-typecheck`
-  # and `mobile-lint` read its tree, and those two checks are not the workflow's
-  # critical path.
-  #
-  # The two producers are separate jobs, not two steps of one job, because
-  # neither build reads the other's output: one job made every consumer wait for
-  # both in sequence, so a declaration miss delayed the shards that never open
-  # packages/trpc/dist. `mobile-typecheck` and `mobile-lint` read both trees
-  # and wait for both producers; `check-unused` and the `mobile-test` shards
-  # import only the harness SDK build, so they wait for `prepare-harness-sdk`
-  # alone.
-  prepare-harness-sdk:
-    needs: mobile-changes
-    if: needs.mobile-changes.outputs.mobile == 'true'
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
-    timeout-minutes: 20
-    steps:
-      - name: Fast warm checkout
-        if: ${{ startsWith(runner.name, 'kwf-spot-') }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          REF: ${{ github.ref }}
-          SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
-          MIRROR="/run/kwf-warm/cloud.git"
-          URL="https://github.com/${REPO}.git"
-          mkdir -p "$CACHE/objects/info"
-          if [ ! -f "$CACHE/config" ]; then git init --bare -q "$CACHE"; fi
-          if [ -d "$MIRROR/objects" ] && mhead="$(git -c safe.directory="$MIRROR" -C "$MIRROR" rev-parse --verify HEAD 2>/dev/null)"; then
-            printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
-            git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
-          else
-            MIRROR=""
-            rm -f "$CACHE/objects/info/alternates"
-          fi
-          if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
-            export GIT_CONFIG_COUNT=1
-            export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
-            export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-            if [ -n "$MIRROR" ] && [ ! -f "$MIRROR/shallow" ] && git -C "$CACHE" rev-parse --verify refs/heads/kwf-mirror >/dev/null 2>&1; then
-              git -C "$CACHE" update-ref -d refs/heads/kwf-cache 2>/dev/null || true
-              rm -f "$CACHE/shallow"
-              git -C "$CACHE" fetch -q --no-tags --negotiation-tip=refs/heads/kwf-mirror "$URL" "$SHA" 2>/dev/null || \
-                git -C "$CACHE" fetch -q --no-tags --negotiation-tip=refs/heads/kwf-mirror "$URL" "$REF" 2>/dev/null || true
-            else
-              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
-                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF" 2>/dev/null || true
-            fi
-            if ! git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1; then
-              MIRROR=""
-              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-              git init --bare -q "$CACHE"
-              git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$SHA" 2>/dev/null || \
-                git -C "$CACHE" fetch -q --no-tags --depth=1 "$URL" "$REF"
-            fi
-            unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
-            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null
-          fi
-          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
-          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-          git init -q "$GITHUB_WORKSPACE"
-          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
-            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
-          git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
-          mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
-          { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
-          if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then printf '%s\n' "$SHA" > "$GITHUB_WORKSPACE/.git/shallow"; fi
-          GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
-          touch "$CACHE/.ready"
-
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
-        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
-        with:
-          persist-credentials: false
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-
-      - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
-
-      - name: Setup Node
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
-        with:
-          node-version-file: '.nvmrc'
-
-      # Only the harness SDK's dependency closure and the root project are
-      # installed. The composite action below builds `@kilocode/harness-sdk`
-      # alone, and that package has no workspace dependency: its build program
-      # reads its own sources and, through the key script, the root `tsgo`.
-      # Widen the filter when a step here imports a workspace outside the
-      # closure.
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile --filter '@kilocode/harness-sdk...' --filter kilocode-monorepo
-
-      - name: Restore or build the harness SDK
-        uses: ./.github/actions/harness-sdk-build
-
-      # A directory path makes the directory the artifact root, so a consumer
-      # that unpacks into packages/harness-sdk/dist gets the tree the build
-      # wrote, with no extra path segment.
-      - name: Upload the harness SDK build
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: harness-sdk-dist
-          path: packages/harness-sdk/dist
-          retention-days: 1
-          if-no-files-found: error
-
-  prepare-trpc:
-    needs: mobile-changes
-    if: needs.mobile-changes.outputs.mobile == 'true'
-    outputs:
-      types_changed: ${{ steps.trpc.outputs.types_changed }}
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
-    timeout-minutes: 20
-    steps:
-      - name: Fast warm checkout
-        if: ${{ startsWith(runner.name, 'kwf-spot-') }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          REF: ${{ github.ref }}
-          SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
-          MIRROR="/run/kwf-warm/cloud.git"
-          URL="https://github.com/${REPO}.git"
-          mkdir -p "$CACHE/objects/info"
-          if [ ! -f "$CACHE/config" ]; then git init --bare -q "$CACHE"; fi
-          if [ -d "$MIRROR/objects" ] && mhead="$(git -c safe.directory="$MIRROR" -C "$MIRROR" rev-parse --verify HEAD 2>/dev/null)"; then
-            printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
-            git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
-          else
-            MIRROR=""
-            rm -f "$CACHE/objects/info/alternates"
-          fi
-          have_depth2() {
-            if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then return 1; fi
-            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1 || return 1
-            for p in $(git -C "$CACHE" show -s --format=%P "$SHA" 2>/dev/null); do
-              git -C "$CACHE" rev-list --objects --no-walk "$p" >/dev/null 2>&1 || return 1
-            done
-          }
-          if ! have_depth2; then
-            export GIT_CONFIG_COUNT=1
-            export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
-            export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-            if [ -n "$MIRROR" ] && [ ! -f "$MIRROR/shallow" ] && git -C "$CACHE" rev-parse --verify refs/heads/kwf-mirror >/dev/null 2>&1; then
-              git -C "$CACHE" update-ref -d refs/heads/kwf-cache 2>/dev/null || true
-              rm -f "$CACHE/shallow"
-              git -C "$CACHE" fetch -q --no-tags --negotiation-tip=refs/heads/kwf-mirror "$URL" "$SHA" 2>/dev/null || \
-                git -C "$CACHE" fetch -q --no-tags --negotiation-tip=refs/heads/kwf-mirror "$URL" "$REF" 2>/dev/null || true
-            else
-              git -C "$CACHE" fetch -q --no-tags --depth=2 "$URL" "$SHA" 2>/dev/null || \
-                git -C "$CACHE" fetch -q --no-tags --depth=2 "$URL" "$REF" 2>/dev/null || true
-            fi
-            if ! have_depth2; then
-              MIRROR=""
-              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-              git init --bare -q "$CACHE"
-              git -C "$CACHE" fetch -q --no-tags --depth=2 "$URL" "$SHA" 2>/dev/null || \
-                git -C "$CACHE" fetch -q --no-tags --depth=2 "$URL" "$REF"
-            fi
-            unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
-            have_depth2
-          fi
-          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
-          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-          git init -q "$GITHUB_WORKSPACE"
-          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
-            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
-          git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
-          mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
-          { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
-          if [ -f "$CACHE/shallow" ]; then
-            for p in "$SHA" $(git -C "$CACHE" show -s --format=%P "$SHA" 2>/dev/null); do
-              if grep -qxF "$p" "$CACHE/shallow"; then printf '%s\n' "$p" >> "$GITHUB_WORKSPACE/.git/shallow"; fi
-            done
-          fi
-          GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
-          touch "$CACHE/.ready"
-
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
-        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-
-      - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
-
-      - name: Setup Node
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
-        with:
-          node-version-file: '.nvmrc'
-
-      # Only the two dependency closures this job reads and the root project are
-      # installed. The composite action below builds `@kilocode/trpc` alone, but
-      # that declaration program also reads web-shared and apps/web sources
-      # through their path aliases. Widen the filter when a step here imports a
-      # workspace outside these closures.
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile --filter '@kilocode/trpc...' --filter 'web...' --filter kilocode-monorepo
-
-      - name: Restore or build tRPC declarations
-        id: trpc
-        uses: ./.github/actions/trpc-declarations
-        with:
-          probe-base: ${{ needs.mobile-changes.outputs.trpc_only == 'true' && needs.mobile-changes.outputs.base || '' }}
-
-      # Same directory-root rule as the harness SDK artifact in the job above.
-      - name: Upload the tRPC declarations
-        if: needs.mobile-changes.outputs.trpc_only != 'true' || steps.trpc.outputs.types_changed != 'false'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: trpc-declarations
-          path: packages/trpc/dist
-          retention-days: 1
-          # A cache hit that restored nothing must fail here, not in a consumer.
-          if-no-files-found: error
-
   # A lint-only change (every path under tools/oxlint) skips this job: a lint
   # plugin cannot change the app's type program, and `mobile-lint` still loads
   # it. The job stays in the workflow so the required `mobile-typecheck` context
   # reports on every run.
   mobile-typecheck:
-    needs: [mobile-changes, prepare-harness-sdk, prepare-trpc]
-    if: needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.lint_only != 'true' && (needs.mobile-changes.outputs.trpc_only != 'true' || needs.prepare-trpc.outputs.types_changed == 'true')
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
+    needs: mobile-changes
+    if: needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.lint_only != 'true'
+    outputs:
+      types_changed: ${{ steps.trpc.outputs.types_changed }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 15
     steps:
       - name: Fast warm checkout
@@ -646,7 +408,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -656,53 +420,58 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
-      # Only the workspaces the app depends on and the root one are installed:
-      # `tsgo` resolves the app's sources and the declarations of its workspace
-      # dependencies, and the two trees it needs from the builders arrive as
-      # artifacts below. Widen the filter when a step here imports a workspace
-      # outside the closure. Install scripts are skipped: no step here reads a
-      # script product, and the native artefacts the app's postinstalls
-      # download serve only the native build.
+      # The declarations and the harness SDK build restore from their content
+      # caches and build here on a miss. The declaration action hashes its
+      # program with `tsrs` from the root project and reads web and the tRPC
+      # closure through their path aliases, so those closures are installed
+      # too. Install scripts are skipped: no step here reads a script product,
+      # and the native artefacts the app's postinstalls download serve only the
+      # native build.
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile --ignore-scripts --filter 'kilo-app...' --filter kilocode-monorepo
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter 'kilo-app...' --filter '@kilocode/trpc...' --filter 'web...' --filter kilocode-monorepo
 
-      - name: Download the tRPC declarations
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      - name: Restore or build the tRPC declarations
+        id: trpc
+        uses: ./.github/actions/trpc-declarations
         with:
-          name: trpc-declarations
-          path: packages/trpc/dist
+          probe-base: ${{ needs.mobile-changes.outputs.trpc_only == 'true' && needs.mobile-changes.outputs.base || '' }}
 
-      - name: Download the harness SDK build
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: harness-sdk-dist
-          path: packages/harness-sdk/dist
+      - name: Restore or build the harness SDK
+        if: steps.trpc.outputs.types_changed != 'false'
+        uses: ./.github/actions/harness-sdk-build
 
       # The app's typed-route declarations are generated, not committed, and this
       # job never starts Metro; without them `Href` is plain `string`, so a route
       # that builds its own href cannot fail the check below. `expo customize
       # tsconfig.json` runs the same generator with no server, no bundler and no
-      # network, and reads the app's committed `.env`. `tsgo` accepts an include
+      # network, and reads the app's committed `.env`. `tsrs` accepts an include
       # glob that matches nothing, so the step fails unless the declarations
       # exist and list the sign-in route.
       - name: Generate the Expo Router types
+        if: steps.trpc.outputs.types_changed != 'false'
         run: |
           pnpm --filter kilo-app exec expo customize tsconfig.json > /dev/null
           grep -q '}/login`' apps/mobile/.expo/types/router.d.ts
 
       - name: Typecheck
+        if: steps.trpc.outputs.types_changed != 'false'
         run: pnpm --filter kilo-app run typecheck
 
-      # The release preflight is the only other job that evaluates app.config.ts,
-      # and it runs on the twice-daily schedule. Read the config here so a broken
-      # import fails the PR.
+      # mobile-test's shard 1 runs `pnpm assert:all`, which evaluates
+      # app.config.ts through `expo config --json`, so a broken import fails
+      # every run whose shards execute. mobile-test skips a trpc_only change,
+      # and that is the only non-lint-only selection where mobile-typecheck
+      # runs without the shards; read the config there so the two cover the
+      # selection table. The release preflight is the only other job that
+      # evaluates app.config.ts, and it runs on the twice-daily schedule.
       - name: Read Expo config
+        if: needs.mobile-changes.outputs.trpc_only == 'true' && steps.trpc.outputs.types_changed != 'false'
         run: pnpm --filter kilo-app exec expo config --type public > /dev/null
 
   mobile-lint:
-    needs: [mobile-changes, prepare-harness-sdk, prepare-trpc]
-    if: needs.mobile-changes.outputs.mobile == 'true' && (needs.mobile-changes.outputs.trpc_only != 'true' || needs.prepare-trpc.outputs.types_changed == 'true')
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
+    needs: mobile-changes
+    if: needs.mobile-changes.outputs.mobile == 'true'
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 15
     steps:
       - name: Fast warm checkout
@@ -767,7 +536,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -777,27 +548,70 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
-      # Only the workspaces the app depends on and the root one are installed:
-      # the lint runs the app config's oxlint against its own sources.
-      # Widen the filter when a step here imports a workspace outside the closure.
-      # Install scripts are skipped for the reason the typecheck job states.
+      # The type-aware lint resolves both declaration trees. Restoring and
+      # building them here through their composite actions removes the serial
+      # producer job; the declaration action's program reads web and the tRPC
+      # closure through their path aliases, so those closures are installed
+      # too. Install scripts are skipped for the reason the typecheck job
+      # states.
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile --ignore-scripts --filter 'kilo-app...' --filter kilocode-monorepo
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter 'kilo-app...' --filter '@kilocode/trpc...' --filter 'web...' --filter kilocode-monorepo
 
-      - name: Download the tRPC declarations
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      - name: Restore or build the tRPC declarations
+        id: trpc
+        uses: ./.github/actions/trpc-declarations
         with:
-          name: trpc-declarations
-          path: packages/trpc/dist
+          probe-base: ${{ needs.mobile-changes.outputs.trpc_only == 'true' && needs.mobile-changes.outputs.base || '' }}
 
-      - name: Download the harness SDK build
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: harness-sdk-dist
-          path: packages/harness-sdk/dist
+      - name: Restore or build the harness SDK
+        if: steps.trpc.outputs.types_changed != 'false'
+        uses: ./.github/actions/harness-sdk-build
 
+      # The single oxlint process leaves most of the warm runner's 16 vCPUs
+      # idle on its type-aware pass. Discover the exact file set it would lint,
+      # split it evenly across 4 processes with 4 threads each, and fail after
+      # printing every chunk's log if any chunk reports a problem.
       - name: Lint
-        run: pnpm --filter kilo-app run lint
+        if: steps.trpc.outputs.types_changed != 'false'
+        run: |
+          set +e -uo pipefail
+          dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
+          ./node_modules/.bin/oxlint --config apps/mobile/.oxlintrc.json --debug=files \
+            apps/mobile/src apps/mobile/modules > "$dir/files" 2> "$dir/discover.err"
+          if [ $? -ne 0 ] || [ ! -s "$dir/files" ]; then
+            echo "::error::oxlint file discovery failed"
+            cat "$dir/discover.err"
+            exit 1
+          fi
+          total=$(nproc 2>/dev/null || echo 4)
+          if [ "$total" -ge 8 ]; then procs=4; else procs=2; fi
+          threads=$(( total / procs ))
+          if [ "$threads" -lt 1 ]; then threads=1; fi
+          for i in $(seq 0 $((procs - 1))); do
+            awk -v i="$i" -v n="$procs" 'NR % n == i' "$dir/files" > "$dir/chunk-$i"
+          done
+          pids=()
+          status=0
+          for i in $(seq 0 $((procs - 1))); do
+            if [ -s "$dir/chunk-$i" ]; then
+              xargs -d '\n' -a "$dir/chunk-$i" ./node_modules/.bin/oxlint \
+                --config apps/mobile/.oxlintrc.json --threads="$threads" \
+                > "$dir/lint-$i.log" 2>&1 &
+              pids+=("$!")
+            fi
+          done
+          for p in "${pids[@]}"; do
+            if ! wait "$p"; then status=1; fi
+          done
+          for i in $(seq 0 $((procs - 1))); do
+            if [ -s "$dir/lint-$i.log" ]; then
+              echo "::group::oxlint chunk $i"
+              cat "$dir/lint-$i.log"
+              echo "::endgroup::"
+            fi
+          done
+          exit "$status"
 
   # Required check `i18n-leftover` on main, so this job keeps its name: it is
   # the only workflow that publishes that context, and a rename would leave a
@@ -805,7 +619,7 @@ jobs:
   i18n-leftover:
     needs: mobile-changes
     if: needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.trpc_only != 'true'
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 15
     steps:
       - name: Fast warm checkout
@@ -870,7 +684,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -888,18 +704,40 @@ jobs:
       - name: Install dependencies
         run: pnpm --filter kilocode-monorepo --filter kilo-app install --frozen-lockfile --ignore-scripts
 
-      - name: Check i18n catalogs and leftover copy
-        run: pnpm --filter kilo-app run check:i18n
-      - name: Check for silently-dropped NativeWind classes
-        run: pnpm --filter kilo-app run check:classes
-      - name: Test the NativeWind class checker
-        run: node --test tools/nativewind/check-classes.test.mjs
-      - name: Test the i18n catalog checker
-        run: node --test tools/i18n/check-catalogs.test.mjs
-      - name: Test the plural audit
-        run: node --test tools/i18n/check-plurals.test.mjs
-      - name: Test the shared source walk
-        run: node --test tools/lib/source-files.test.mjs
+      # Six independent checks run concurrently on the one warm runner; each
+      # writes its own log and the step fails after printing every failed log.
+      - name: Check i18n catalogs and leftover copy, NativeWind, and audits
+        run: |
+          set +e -uo pipefail
+          dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
+          names=()
+          pids=()
+          run() {
+            local name="$1"
+            shift
+            names+=("$name")
+            "$@" > "$dir/$name.log" 2>&1 &
+            pids+=("$!")
+          }
+          run i18n pnpm --filter kilo-app run check:i18n
+          run classes pnpm --filter kilo-app run check:classes
+          run nativewind-test node --test tools/nativewind/check-classes.test.mjs
+          run catalog-test node --test tools/i18n/check-catalogs.test.mjs
+          run plural-test node --test tools/i18n/check-plurals.test.mjs
+          run source-walk-test node --test tools/lib/source-files.test.mjs
+          status=0
+          for i in "${!pids[@]}"; do
+            if ! wait "${pids[$i]}"; then
+              status=1
+            fi
+          done
+          for i in "${!names[@]}"; do
+            echo "::group::${names[$i]}"
+            cat "$dir/${names[$i]}.log"
+            echo "::endgroup::"
+          done
+          exit "$status"
 
   # `i18n-leftover` runs the same catalog audit for a mobile change; this job
   # covers the services half of the push catalog's scan, which no mobile family
@@ -915,7 +753,7 @@ jobs:
   i18n-catalogs:
     needs: mobile-changes
     if: inputs.force_full || (needs.mobile-changes.outputs.catalogs == 'true' && (needs.mobile-changes.outputs.mobile != 'true' || needs.mobile-changes.outputs.trpc_only == 'true'))
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 10
     steps:
       - name: Fast warm checkout
@@ -980,7 +818,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -1007,9 +847,9 @@ jobs:
   # Required check `check-unused` on main, so this job keeps its name for the
   # same reason as `i18n-leftover`: no other workflow publishes it.
   check-unused:
-    needs: [mobile-changes, prepare-harness-sdk]
+    needs: mobile-changes
     if: needs.mobile-changes.outputs.mobile == 'true'
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 15
     steps:
       - name: Fast warm checkout
@@ -1074,7 +914,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -1091,16 +933,13 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts --filter 'kilo-app...' --filter kilocode-monorepo
 
-      - name: Download the harness SDK build
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: harness-sdk-dist
-          path: packages/harness-sdk/dist
+      - name: Restore or build the harness SDK
+        uses: ./.github/actions/harness-sdk-build
 
       - name: Check unused exports
         run: pnpm --filter kilo-app run check:unused
 
-  # Six shards run the mobile Vitest suite in parallel; the `mobile-test-result`
+  # Twenty-four shards run the mobile Vitest suite in parallel; the `mobile-test-result`
   # job below reports the combined result under that check name. The name is
   # prefixed because ci.yml publishes the required `test` context and two
   # publishers of one required name would mask each other's failure.
@@ -1111,14 +950,15 @@ jobs:
   #
   # A shard peaks at 0.6 GB, so the 4 vCPU medium runner fits the suite.
   mobile-test:
-    needs: [mobile-changes, prepare-harness-sdk]
+    needs: mobile-changes
     if: needs.mobile-changes.outputs.mobile == 'true' && needs.mobile-changes.outputs.lint_only != 'true' && needs.mobile-changes.outputs.trpc_only != 'true'
-    name: mobile-test (${{ matrix.shard }}/6)
+    name: mobile-test (${{ matrix.shard }}/24)
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
+        shard:
+          [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 20
     env:
       BLACKSMITH_TEST_SELECTION: ${{ inputs.force_full && '0' || ((((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION) }}
@@ -1186,7 +1026,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -1197,35 +1039,38 @@ jobs:
           node-version-file: '.nvmrc'
 
       # Only the workspaces the app depends on and the root one are installed:
-      # the suite imports the app and its workspace dependencies, and the
-      # harness SDK build arrives as an artifact. Widen the filter when a test
-      # imports a workspace outside the closure. Install scripts are skipped
-      # for the reason the typecheck job states: the suite mocks or type-only
-      # imports the packages whose postinstalls download native artefacts.
+      # the suite imports the app and its workspace dependencies. Widen the
+      # filter when a test imports a workspace outside the closure. Install
+      # scripts are skipped for the reason the typecheck job states: the suite
+      # mocks or type-only imports the packages whose postinstalls download
+      # native artefacts.
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts --filter 'kilo-app...' --filter kilocode-monorepo
 
       # The tests import the harness SDK build at run time. The tRPC build
       # holds only type declarations, which Vitest does not read.
-      - name: Download the harness SDK build
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: harness-sdk-dist
-          path: packages/harness-sdk/dist
+      - name: Restore or build the harness SDK
+        uses: ./.github/actions/harness-sdk-build
+
+      # The four invariant assertion scripts are identical across every shard;
+      # run them once on shard 1 instead of repeating them on all twenty-four shards.
+      - name: Run mobile invariant assertions
+        if: matrix.shard == 1
+        run: pnpm --filter kilo-app run assert:all
 
       - name: Test
         env:
           SHARD: ${{ matrix.shard }}
-        run: node scripts/ci/run-with-flake-telemetry.mjs --runner vitest --root apps/mobile -- pnpm --filter kilo-app run test --shard="$SHARD/6"
+        run: node scripts/ci/run-with-flake-telemetry.mjs --runner vitest --root apps/mobile -- pnpm --filter kilo-app run test:vitest --shard="$SHARD/24"
 
   # Skipped shards (no mobile change) pass; a failed or cancelled shard fails
-  # this job. It needs both producers for the same reason: a producer that
-  # failed its job only skips the jobs that consume it, and a skipped check
-  # passes, so this job carries that failure to the gate. The catalog job
-  # belongs here too: its paths never select a shard, so without this needs
-  # entry a failed audit would leave the required check green.
+  # this job. A failed cache restore or build now fails its own leaf check, so
+  # no skipped required check can hide it. The catalog job belongs here too:
+  # its paths never select a shard, so without this needs entry a failed audit
+  # would leave the required check green. The typecheck job is needed for the
+  # trpc-only probe verdict its declaration action publishes.
   mobile-test-result:
-    needs: [mobile-changes, prepare-harness-sdk, prepare-trpc, mobile-test, i18n-catalogs]
+    needs: [mobile-changes, mobile-test, mobile-typecheck, i18n-catalogs]
     if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/kilo-app-ci.yml@refs/heads/main' && vars.CI_DEPLOY_GATE == 'enforce') }}
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || 'ubuntu-latest' }}
     timeout-minutes: 5
@@ -1234,13 +1079,13 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
           TRPC_ONLY: ${{ needs.mobile-changes.outputs.trpc_only }}
-          TYPES_CHANGED: ${{ needs.prepare-trpc.outputs.types_changed }}
+          TYPES_CHANGED: ${{ needs.mobile-typecheck.outputs.types_changed }}
         run: |
           echo "$RESULTS"
           if jq -e 'any(.[]; . == "failure" or . == "cancelled")' <<< "$RESULTS" > /dev/null; then
             exit 1
           fi
           if [ "$TRPC_ONLY" = 'true' ] && [ "$TYPES_CHANGED" != 'true' ] && [ "$TYPES_CHANGED" != 'false' ]; then
-            echo "::error::prepare-trpc published no types_changed verdict for a trpc-only change"
+            echo "::error::mobile-typecheck published no types_changed verdict for a trpc-only change"
             exit 1
           fi

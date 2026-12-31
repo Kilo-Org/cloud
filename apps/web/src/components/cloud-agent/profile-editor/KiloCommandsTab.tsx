@@ -37,6 +37,7 @@ export function KiloCommandsTab({
 }: Props) {
   const [isAdding, setIsAdding] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const { deleteKiloCommand } = useProfileMutations({ organizationId });
 
   return (
     <div className="space-y-2 p-4">
@@ -56,6 +57,7 @@ export function KiloCommandsTab({
             command={cmd}
             profileId={profileId}
             organizationId={organizationId}
+            deleteKiloCommand={deleteKiloCommand}
             readOnly={readOnly}
             onEdit={() => {
               setEditingId(cmd.id);
@@ -99,16 +101,17 @@ function KiloCommandRow({
   command,
   profileId,
   organizationId,
+  deleteKiloCommand,
   readOnly = false,
   onEdit,
 }: {
   command: ProfileKiloCommand;
   profileId: string;
   organizationId: string | undefined;
+  deleteKiloCommand: ReturnType<typeof useProfileMutations>['deleteKiloCommand'];
   readOnly?: boolean;
   onEdit: () => void;
 }) {
-  const { deleteKiloCommand } = useProfileMutations({ organizationId });
   const [deleting, setDeleting] = useState(false);
 
   return (

@@ -237,8 +237,8 @@ export type OrgModeFormErrors = Readonly<{
  * that a cleared field would drop.
  */
 export type OrgModeFormTarget =
-  | Readonly<{ kind: 'create' }>
-  | Readonly<{ kind: 'update'; modeId: string }>;
+  | Readonly<{ kind: 'create'; builtInSlug?: string }>
+  | Readonly<{ kind: 'update'; modeId: string; builtInSlug?: string }>;
 
 /** Whether a file pattern the person typed compiles as a regular expression. */
 function isValidRegExp(source: string): boolean {
@@ -282,6 +282,12 @@ export function validateOrgModeForm(
     slugError = 'identifierInvalid';
   } else if (slug.length > MODE_SLUG_MAX_LENGTH) {
     slugError = 'identifierTooLong';
+  } else if (
+    BUILT_IN_MODE_SLUGS.has(slug) &&
+    target.builtInSlug !== slug &&
+    !existingModes.some(mode => mode.id === editingModeId && mode.slug === slug)
+  ) {
+    slugError = 'identifierTaken';
   } else if (existingModes.some(mode => mode.slug === slug && mode.id !== editingModeId)) {
     slugError = 'identifierTaken';
   }

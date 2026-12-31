@@ -1,5 +1,17 @@
-import { type ApiKind } from '@kilocode/harness-sdk';
-import { useReducer, useRef, useState } from 'react';
+import {
+  type ApiKind,
+  completionTokenFields,
+  defaultCompletionTokenField,
+} from '@kilocode/harness-sdk';
+import { FlashList } from '@shopify/flash-list';
+import {
+  type Dispatch,
+  type SetStateAction,
+  useCallback,
+  useReducer,
+  useRef,
+  useState,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -19,6 +31,17 @@ import { BackendHeadersField } from './backend-headers-field';
 import { BackendModelList } from './backend-model-list';
 import { useBackendFormActions } from './use-backend-form-actions';
 
+const DISCOVERED_ROW_HEIGHT = 60;
+const DISCOVERED_LIST_MAX_HEIGHT = 240;
+
+function discoveredModelKey(model: BackendModel | undefined, index: number): string {
+  return model?.id ?? String(index);
+}
+
+function DiscoveredRowSeparator() {
+  return <View className="h-4" />;
+}
+
 export function BackendForm({
   backend,
   onSave,
@@ -30,23 +53,55 @@ export function BackendForm({
   onDirtyChange?: (dirty: boolean) => void;
 }>) {
   const { t } = useTranslation();
-  const [discovered, setDiscovered] = useState<BackendModel[]>([]);
+  const [discovered, setDiscoveredState] = useState<BackendModel[]>([]);
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<string | null>(null);
-  const fields = useRef<BackendFormFields>({
+  const [status, setStatusState] = useState<string | null>(null);
+  // Lazily build the draft once: rebuilding it in a useRef initializer would
+  // clone the model list (and mint row keys) on every render.
+  const fieldsRef = useRef<BackendFormFields | null>(null);
+  fieldsRef.current ??= {
     name: backend?.name ?? '',
     baseUrl: backend?.baseUrl ?? '',
     apiKey: backend?.apiKey ?? '',
     headers: JSON.stringify(backend?.headers ?? {}, null, 2),
     apiKind: backend?.apiKind ?? 'chat_completions',
-    completionTokenField: backend?.completionTokenField ?? 'max_completion_tokens',
+    completionTokenField: backend?.completionTokenField ?? defaultCompletionTokenField,
     models: backend?.models.map(modelFields) ?? [],
-  });
+  };
+  const fields = fieldsRef as { current: BackendFormFields };
   // The draft lives in `fields`; this only schedules a render after edits that
   // change rendered controls, so the display never drifts from the draft.
   const [, rerender] = useReducer((count: number) => count + 1, 0);
   const approvedUrl = useRef(backend?.allowLocalHttp ? backend.baseUrl : null);
   const reportDirty = useBackendFormDirty(fields, onDirtyChange);
+
+  const statusRef = useRef<string | null>(null);
+  const setStatus = useCallback((next: string | null) => {
+    if (statusRef.current === next) {
+      return;
+    }
+    statusRef.current = next;
+    setStatusState(next);
+  }, []);
+
+  const discoveredRef = useRef<BackendModel[]>([]);
+  const setDiscovered = useCallback<Dispatch<SetStateAction<BackendModel[]>>>(next => {
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Dispatch accepts either a value or an updater; the ref mirrors the resolved state for guarded clears.
+    const resolved = typeof next === 'function' ? next(discoveredRef.current) : next;
+    if (resolved === discoveredRef.current) {
+      return;
+    }
+    discoveredRef.current = resolved;
+    setDiscoveredState(resolved);
+  }, []);
+  const clearDiscovered = useCallback(() => {
+    if (discoveredRef.current.length === 0) {
+      return;
+    }
+    discoveredRef.current = [];
+    setDiscoveredState([]);
+  }, []);
+
   const { run } = useBackendFormActions({
     fields,
     approvedUrl,
@@ -56,34 +111,71 @@ export function BackendForm({
     setDiscovered,
   });
 
-  const addModel = (model?: BackendModel) => {
-    if (model && fields.current.models.some(current => current.id.trim() === model.id)) {
-      return;
-    }
-    const next = modelFields(model);
-    fields.current.models = [...fields.current.models, next];
-    rerender();
-    setStatus(null);
-    reportDirty();
-  };
+  const addModel = useCallback(
+    (model?: BackendModel) => {
+      if (model && fields.current.models.some(current => current.id.trim() === model.id)) {
+        return;
+      }
+      const next = modelFields(model);
+      fields.current.models = [...fields.current.models, next];
+      rerender();
+      setStatus(null);
+      reportDirty();
+    },
+    [fields, rerender, setStatus, reportDirty]
+  );
 
-  const updateModel = (key: string, patch: Partial<BackendFormFields['models'][number]>) => {
-    fields.current.models = fields.current.models.map(item =>
-      item.key === key ? { ...item, ...patch } : item
-    );
-    rerender();
-    setStatus(null);
-    reportDirty();
-  };
+  const updateModel = useCallback(
+    (key: string, patch: Partial<BackendFormFields['models'][number]>) => {
+      const model = fields.current.models.find(item => item.key === key);
+      if (!model) {
+        return;
+      }
+      // Mutate the row in place: the row's text inputs are uncontrolled and its
+      // switches keep local state, so no parent commit is needed.
+      Object.assign(model, patch);
+      setStatus(null);
+      reportDirty();
+    },
+    [fields, setStatus, reportDirty]
+  );
 
-  const removeModel = (key: string) => {
-    fields.current.models = fields.current.models.filter(item => item.key !== key);
-    rerender();
-    setStatus(null);
-    reportDirty();
-  };
+  const removeModel = useCallback(
+    (key: string) => {
+      fields.current.models = fields.current.models.filter(item => item.key !== key);
+      rerender();
+      setStatus(null);
+      reportDirty();
+    },
+    [fields, rerender, setStatus, reportDirty]
+  );
+
+  const renderDiscovered = useCallback(
+    ({ item }: { item: BackendModel | undefined }) => {
+      if (!item) {
+        return null;
+      }
+      return (
+        <Button
+          variant="outline"
+          disabled={busy}
+          onPress={() => {
+            addModel(item);
+          }}
+        >
+          <Text>{t('modelChat.backends.addDiscovered', { model: item.name })}</Text>
+        </Button>
+      );
+    },
+    [addModel, busy, t]
+  );
 
   const { apiKind, completionTokenField, models } = fields.current;
+  const discoveredListHeight = Math.min(
+    discovered.length * DISCOVERED_ROW_HEIGHT,
+    DISCOVERED_LIST_MAX_HEIGHT
+  );
+  const discoveredListStyle = { flex: 0, height: discoveredListHeight };
 
   return (
     <View className="gap-4">
@@ -107,7 +199,7 @@ export function BackendForm({
           fields.current.baseUrl = baseUrl;
           approvedUrl.current = null;
           setStatus(null);
-          setDiscovered([]);
+          clearDiscovered();
           reportDirty();
         }}
       />
@@ -124,7 +216,7 @@ export function BackendForm({
               fields.current.apiKind = kind;
               rerender();
               setStatus(null);
-              setDiscovered([]);
+              clearDiscovered();
               reportDirty();
             }}
           />
@@ -133,7 +225,7 @@ export function BackendForm({
       {apiKind === 'chat_completions' && (
         <View className="gap-2">
           <Text>{t('modelChat.backends.completionTokenFieldHelp')}</Text>
-          {(['max_completion_tokens', 'max_tokens'] as const).map(field => (
+          {completionTokenFields.map(field => (
             <ChoiceRow
               key={field}
               label={field}
@@ -159,7 +251,7 @@ export function BackendForm({
         onChangeText={apiKey => {
           fields.current.apiKey = apiKey;
           setStatus(null);
-          setDiscovered([]);
+          clearDiscovered();
           reportDirty();
         }}
       />
@@ -169,7 +261,7 @@ export function BackendForm({
         onChangeText={headers => {
           fields.current.headers = headers;
           setStatus(null);
-          setDiscovered([]);
+          clearDiscovered();
           reportDirty();
         }}
       />
@@ -185,18 +277,17 @@ export function BackendForm({
         <Text>{t('modelChat.backends.discover')}</Text>
       </Button>
       <Text className="text-sm text-muted-foreground">{t('modelChat.backends.discoveryHelp')}</Text>
-      {discovered.map(model => (
-        <Button
-          key={model.id}
-          variant="outline"
-          disabled={busy}
-          onPress={() => {
-            addModel(model);
-          }}
-        >
-          <Text>{t('modelChat.backends.addDiscovered', { model: model.name })}</Text>
-        </Button>
-      ))}
+      {discovered.length > 0 && (
+        <FlashList<BackendModel>
+          nestedScrollEnabled
+          keyboardShouldPersistTaps="handled"
+          style={discoveredListStyle}
+          data={discovered}
+          keyExtractor={discoveredModelKey}
+          renderItem={renderDiscovered}
+          ItemSeparatorComponent={DiscoveredRowSeparator}
+        />
+      )}
       <BackendModelList
         models={models}
         busy={busy}

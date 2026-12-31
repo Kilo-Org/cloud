@@ -22,20 +22,27 @@ const mockSelection = {
   },
   options: [],
 };
+const mockQueryOptions: Array<Record<string, unknown>> = [];
 
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { __kind?: string }) =>
-    options.__kind === 'rates' ? { data: mockRates } : { data: mockSelection },
+  useQuery: (options: { __kind?: string } & Record<string, unknown>) => {
+    mockQueryOptions.push(options);
+    return options.__kind === 'rates' ? { data: mockRates } : { data: mockSelection };
+  },
 }));
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     organizations: {
       cloudAgentNext: {
-        getSandboxSelectionOptions: { queryOptions: () => ({ __kind: 'selection' }) },
+        getSandboxSelectionOptions: {
+          queryOptions: (input: unknown) => ({ __kind: 'selection', input }),
+        },
       },
     },
     cloudAgentNext: {
-      getSandboxSelectionOptions: { queryOptions: () => ({ __kind: 'selection' }) },
+      getSandboxSelectionOptions: {
+        queryOptions: (input: unknown) => ({ __kind: 'selection', input }),
+      },
     },
     computeBilling: { rates: { queryOptions: () => ({ __kind: 'rates' }) } },
   }),
@@ -48,11 +55,15 @@ const { NewSessionComputePrice } = require('./NewSessionComputePrice') as {
   NewSessionComputePrice: typeof NewSessionComputePriceComponent;
 };
 
-function render(): string {
+function render(
+  props: Partial<React.ComponentProps<typeof NewSessionComputePriceComponent>> = {}
+): string {
+  mockQueryOptions.length = 0;
   return renderToStaticMarkup(
     createElement(NewSessionComputePrice, {
       repository: undefined,
       environment: null,
+      ...props,
     })
   );
 }
@@ -98,5 +109,30 @@ describe('NewSessionComputePrice', () => {
     mockRates = [{ instance: 'standard-3', hourlyUsd: 0.18, available: false }];
     expect(render()).toContain('Compute: Included');
     expect(render()).not.toContain('Price unavailable');
+  });
+
+  it('defers the sandbox options query and hides the price until enabled', () => {
+    const markup = render({ enabled: false });
+    expect(markup).toBe('');
+    const selection = mockQueryOptions.find(options => options.__kind === 'selection');
+    expect(selection).toMatchObject({ enabled: false, input: {} });
+  });
+
+  it('scopes the enabled query to the selected repository and uses the empty default without one', () => {
+    const withRepository = render({
+      repository: { platform: 'github', fullName: 'acme/repo' },
+      enabled: true,
+    });
+    expect(withRepository).toContain('Compute price: ~$0.18/hr');
+    expect(mockQueryOptions.find(options => options.__kind === 'selection')).toMatchObject({
+      enabled: true,
+      input: { repositoryType: 'github', repositoryFullName: 'acme/repo' },
+    });
+
+    render({ repository: undefined, enabled: true });
+    expect(mockQueryOptions.find(options => options.__kind === 'selection')).toMatchObject({
+      enabled: true,
+      input: {},
+    });
   });
 });

@@ -26,17 +26,23 @@ import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { buildGitHubInstallState } from './github-install-state';
 import { getGitHubAppName } from '@/lib/integrations/platforms/github/github-app-name';
 import { useConfirm } from '@/components/ui/confirm';
+import { PENDING_APPROVAL_STATUS } from '@/lib/integrations/core/constants';
 import { OrganizationGitHubInstallations } from './OrganizationGitHubInstallations';
 import { GitHubIdentityCard } from './GitHubIdentityCard';
 import {
   APP_RETURN_PATH,
-  INSTALLATION_LISTING_TOO_LARGE_MESSAGE,
-  INSTALLATION_UNAVAILABLE_MESSAGE,
   appReturnBasePath,
   buildAppReturnHref,
   buildAppReturnOutcomeView,
   buildInstallStateRecoveryHref,
+  getGitHubAppInstallationErrorMessage,
 } from './github-app-outcome';
+import {
+  createReturnRefreshGate,
+  isModelCatalogEnabled,
+  isPendingInstallationCheckEnabled,
+  type ReturnRefreshGate,
+} from './github-integration-query-gating';
 
 type GitHubIntegrationDetailsProps = {
   organizationId?: string;
@@ -114,49 +120,36 @@ function GitHubIntegrationOutcomeToasts({
     }
     if (error === 'pending_installation_exists' && existingPendingOrg) {
       toast.error('Cannot create installation request', {
-        description: `You already have a pending GitHub installation in another organization. Please complete or cancel that installation first.`,
+        description: getGitHubAppInstallationErrorMessage(error),
         duration: 8000,
       });
-    } else if (error === 'not_installation_admin') {
-      toast.error(
-        'Only a GitHub admin of that account can connect it. Ask an organization admin to install Kilo.',
-        { duration: 8000 }
-      );
-    } else if (error === 'installation_already_claimed') {
-      toast.error(
-        'That GitHub installation is already connected to another Kilo account. Disconnect it there first.',
-        { duration: 8000 }
-      );
-    } else if (error === 'installation_unavailable') {
-      toast.error(INSTALLATION_UNAVAILABLE_MESSAGE, { duration: 8000 });
-    } else if (error === 'installation_listing_too_large') {
-      toast.error(INSTALLATION_LISTING_TOO_LARGE_MESSAGE, { duration: 8000 });
-    } else if (error === 'multiple_installations_disabled') {
-      toast.error('This organization can currently connect only one GitHub organization.', {
-        duration: 8000,
-      });
-    } else if (error === 'shared_installation_disabled') {
-      toast.error('Shared access is not approved for this organization.', { duration: 8000 });
-    } else if (error === 'incompatible_workflow') {
-      toast.error('An existing workflow is not yet compatible with shared access.', {
-        duration: 8000,
-      });
-    } else if (error === 'github_authorization_required') {
-      toast.error('GitHub did not return an authorization. Start the connection again.', {
-        duration: 8000,
-      });
-    } else if (error === 'already_connected_to_another_account') {
-      toast.error('This GitHub identity is already connected to another Kilo account.');
-    } else if (error === 'disconnect_existing_identity_first') {
-      toast.error('Disconnect your current GitHub identity before connecting another account.');
+    } else if (
+      error === 'already_connected_to_another_account' ||
+      error === 'disconnect_existing_identity_first'
+    ) {
+      const installationMessage = getGitHubAppInstallationErrorMessage(error);
+      if (installationMessage) {
+        toast.error(installationMessage);
+      }
     } else if (error === 'install_state_user_mismatch') {
       // Handled by the fromApp fallback card or non-app mismatch landing.
-    } else if (error) {
+    } else if (error === 'pending_installation_exists') {
       const userConnectionMessage = getGitHubUserConnectionErrorMessage(
         error,
         new URLSearchParams(window.location.search).get('flow')
       );
       toast.error(userConnectionMessage ?? `GitHub connection failed: ${error}`);
+    } else if (error) {
+      const installationMessage = getGitHubAppInstallationErrorMessage(error);
+      if (installationMessage) {
+        toast.error(installationMessage, { duration: 8000 });
+      } else {
+        const userConnectionMessage = getGitHubUserConnectionErrorMessage(
+          error,
+          new URLSearchParams(window.location.search).get('flow')
+        );
+        toast.error(userConnectionMessage ?? `GitHub connection failed: ${error}`);
+      }
     }
   }, [success, userConnectionSuccess, error, pendingApproval, existingPendingOrg]);
 
@@ -165,10 +158,56 @@ function GitHubIntegrationOutcomeToasts({
 
 type SelectedRepository = { id: number; full_name: string };
 
-export function SelectedRepositoryBadges({ repositories }: { repositories: SelectedRepository[] }) {
-  const [isExpanded, setIsExpanded] = useState(false);
-  const hasMore = repositories.length > 10;
-  const visibleRepositories = isExpanded ? repositories : repositories.slice(0, 10);
+const SELECTED_REPOSITORY_INITIAL_COUNT = 10;
+const SELECTED_REPOSITORY_PAGE_SIZE = 50;
+
+type SelectedRepositoryBadgesProps = {
+  repositories: SelectedRepository[];
+  totalCount?: number;
+  /** Returning `false` signals the load was discarded and must not expand the visible page. */
+  onLoadMore?: () => boolean | void | Promise<boolean | void>;
+};
+
+export function SelectedRepositoryBadges({
+  repositories,
+  totalCount,
+  onLoadMore,
+}: SelectedRepositoryBadgesProps) {
+  const [visibleCount, setVisibleCount] = useState(SELECTED_REPOSITORY_INITIAL_COUNT);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const canonicalTotal = totalCount ?? repositories.length;
+  const effectiveVisibleCount = Math.min(visibleCount, repositories.length);
+  const availableTotal = Math.max(repositories.length, canonicalTotal);
+  const hasUnloaded = canonicalTotal > repositories.length && onLoadMore !== undefined;
+  const hasLoadedMore = effectiveVisibleCount < repositories.length;
+  const visibleRepositories = repositories.slice(0, effectiveVisibleCount);
+  const showLess =
+    effectiveVisibleCount > SELECTED_REPOSITORY_INITIAL_COUNT && !hasLoadedMore && !hasUnloaded;
+  const remaining = Math.max(
+    0,
+    (hasUnloaded ? availableTotal : repositories.length) - effectiveVisibleCount
+  );
+  const showLoadMore = (hasLoadedMore || hasUnloaded) && remaining > 0;
+
+  const handleShowMore = async () => {
+    if (!hasLoadedMore && hasUnloaded && onLoadMore) {
+      if (isLoadingMore) return;
+      setIsLoadingMore(true);
+      let applied = true;
+      try {
+        applied = (await onLoadMore()) !== false;
+      } catch (error) {
+        toast.error('Failed to load repositories', {
+          description: error instanceof Error ? error.message : 'Unknown error',
+        });
+        return;
+      } finally {
+        setIsLoadingMore(false);
+      }
+      if (!applied) return;
+    }
+    setVisibleCount(count => count + SELECTED_REPOSITORY_PAGE_SIZE);
+  };
 
   return (
     <>
@@ -177,16 +216,29 @@ export function SelectedRepositoryBadges({ repositories }: { repositories: Selec
           {repo.full_name}
         </Badge>
       ))}
-      {hasMore && (
+      {showLess ? (
         <Button
           type="button"
           variant="outline"
           size="sm"
-          aria-expanded={isExpanded}
-          onClick={() => setIsExpanded(expanded => !expanded)}
+          aria-expanded="true"
+          onClick={() => setVisibleCount(SELECTED_REPOSITORY_INITIAL_COUNT)}
         >
-          {isExpanded ? 'Show less' : `+${repositories.length - 10} more`}
+          Show less
         </Button>
+      ) : (
+        showLoadMore && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-expanded="false"
+            disabled={isLoadingMore}
+            onClick={() => void handleShowMore()}
+          >
+            {`+${remaining} more`}
+          </Button>
+        )
       )}
     </>
   );
@@ -270,6 +322,10 @@ function GitHubIntegrationDetailsContent({
   const queryClient = useQueryClient();
   const confirm = useConfirm();
   const input = organizationId ? { organizationId } : undefined;
+  const installationQueryInput = {
+    ...(organizationId ? { organizationId } : {}),
+    includeRepositoriesPreview: true,
+  };
   const hasAppOutcome = Boolean(success || pendingApproval || error);
   // A shell install returns to the shell page instead of the Cloud sessions page.
   const appBasePath = appReturnBasePath(appReturnPath);
@@ -291,25 +347,55 @@ function GitHubIntegrationDetailsContent({
     data: installationData,
     isLoading,
     refetch,
-  } = useQuery(trpc.githubApps.getInstallation.queryOptions(input));
+  } = useQuery(trpc.githubApps.getInstallation.queryOptions(installationQueryInput));
 
   const installation = installationData?.installation;
+  const [loadedInstallationRepositories, setLoadedInstallationRepositories] = useState<{
+    installationId: string;
+    repositories: SelectedRepository[];
+  } | null>(null);
+  const [repositoriesResetVersion, setRepositoriesResetVersion] = useState(0);
+  const repositoriesLoadVersionRef = useRef(0);
+  const currentInstallationIdRef = useRef(installation?.id);
+  currentInstallationIdRef.current = installation?.id;
+  const displayedInstallationRepositories =
+    installation && loadedInstallationRepositories?.installationId === installation.id
+      ? loadedInstallationRepositories.repositories
+      : (installation?.repositories ?? []);
+  const loadInstallationRepositories = async (): Promise<boolean> => {
+    if (!installation) return false;
+    const installationId = installation.id;
+    const version = repositoriesLoadVersionRef.current;
+    const result = await queryClient.fetchQuery({
+      ...trpc.githubApps.listRepositories.queryOptions({
+        ...(organizationId ? { organizationId } : {}),
+        integrationId: installationId,
+      }),
+      staleTime: 0,
+    });
+    if (
+      repositoriesLoadVersionRef.current !== version ||
+      currentInstallationIdRef.current !== installationId
+    ) {
+      return false;
+    }
+    setLoadedInstallationRepositories({
+      installationId,
+      repositories: result.repositories,
+    });
+    return true;
+  };
   const isInstalled = installationData?.installed;
   const status = installation?.status;
-  const isPendingApproval = status === 'awaiting_installation';
+  const isPendingApproval = status === PENDING_APPROVAL_STATUS.AWAITING_INSTALLATION;
   const isMismatchLanding = error === 'install_state_user_mismatch' && !fromApp;
   const isFromAppOutcomeLanding = Boolean(fromApp && hasAppOutcome);
 
-  // Fetch models for the model selector only when the installed management card renders.
+  // Fetch models for the model selector only when the installed management card renders,
+  // or speculatively while the installation query is still unresolved on initial load.
   const { data: openRouterModels, isLoading: isLoadingModels } = useModelSelectorList(
     organizationId,
-    Boolean(
-      !isMismatchLanding &&
-      !isFromAppOutcomeLanding &&
-      isInstalled &&
-      installation &&
-      !isPendingApproval
-    )
+    isModelCatalogEnabled(installationData, isMismatchLanding, isFromAppOutcomeLanding)
   );
 
   const modelOptions = useMemo<ModelOption[]>(() => {
@@ -327,6 +413,10 @@ function GitHubIntegrationDetailsContent({
   const displayedModel = installationData?.installation?.modelSlug ?? '';
   const installationDetectedRef = useRef(false);
   const launchedInstallStates = useRef(new Set<string>());
+  const returnRefreshGateRef = useRef<ReturnRefreshGate | null>(null);
+  if (returnRefreshGateRef.current === null) {
+    returnRefreshGateRef.current = createReturnRefreshGate();
+  }
 
   const { data: onboardingAppType } = useQuery({
     ...trpc.githubApps.getAppType.queryOptions(input),
@@ -344,20 +434,24 @@ function GitHubIntegrationDetailsContent({
   // Check if user has pending installation in another org.
   const { data: pendingCheck } = useQuery({
     ...trpc.githubApps.checkUserPendingInstallation.queryOptions(input),
-    enabled: Boolean(
-      installationData &&
-      !isMismatchLanding &&
-      !isFromAppOutcomeLanding &&
-      !isPendingApproval &&
-      !(isInstalled && installation)
+    enabled: isPendingInstallationCheckEnabled(
+      installationData,
+      isMismatchLanding,
+      isFromAppOutcomeLanding
     ),
   });
+
+  useEffect(() => {
+    repositoriesLoadVersionRef.current += 1;
+    setLoadedInstallationRepositories(null);
+    setRepositoriesResetVersion(version => version + 1);
+  }, [installationData]);
 
   const uninstallApp = useMutation(
     trpc.githubApps.uninstallApp.mutationOptions({
       onSuccess: () => {
         void queryClient.invalidateQueries({
-          queryKey: trpc.githubApps.getInstallation.queryKey(input),
+          queryKey: trpc.githubApps.getInstallation.queryKey(installationQueryInput),
         });
         void queryClient.invalidateQueries({
           queryKey: trpc.githubApps.listIntegrations.queryKey(input),
@@ -370,7 +464,7 @@ function GitHubIntegrationDetailsContent({
     trpc.githubApps.cancelPendingInstallation.mutationOptions({
       onSuccess: () => {
         void queryClient.invalidateQueries({
-          queryKey: trpc.githubApps.getInstallation.queryKey(input),
+          queryKey: trpc.githubApps.getInstallation.queryKey(installationQueryInput),
         });
         void queryClient.invalidateQueries({
           queryKey: trpc.githubApps.checkUserPendingInstallation.queryKey(input),
@@ -382,12 +476,23 @@ function GitHubIntegrationDetailsContent({
   const refreshInstallation = useMutation(
     trpc.githubApps.refreshInstallation.mutationOptions({
       onSuccess: () => {
+        repositoriesLoadVersionRef.current += 1;
+        setLoadedInstallationRepositories(null);
+        setRepositoriesResetVersion(version => version + 1);
         void queryClient.invalidateQueries({
-          queryKey: trpc.githubApps.getInstallation.queryKey(input),
+          queryKey: trpc.githubApps.getInstallation.queryKey(installationQueryInput),
         });
         void queryClient.invalidateQueries({
           queryKey: trpc.githubApps.listIntegrations.queryKey(input),
         });
+        if (installation) {
+          void queryClient.invalidateQueries({
+            queryKey: trpc.githubApps.listRepositories.queryKey({
+              ...(organizationId ? { organizationId } : {}),
+              integrationId: installation.id,
+            }),
+          });
+        }
       },
     })
   );
@@ -396,7 +501,7 @@ function GitHubIntegrationDetailsContent({
     trpc.githubApps.updateModel.mutationOptions({
       onSuccess: () => {
         void queryClient.invalidateQueries({
-          queryKey: trpc.githubApps.getInstallation.queryKey(input),
+          queryKey: trpc.githubApps.getInstallation.queryKey(installationQueryInput),
         });
       },
     })
@@ -408,9 +513,13 @@ function GitHubIntegrationDetailsContent({
     if (!appReturnPath) return;
 
     const refreshOnReturn = () => {
-      if (document.visibilityState === 'visible') {
-        void refetch();
-      }
+      if (document.visibilityState !== 'visible') return;
+      const gate = returnRefreshGateRef.current;
+      if (!gate || !gate.tryBegin(Date.now())) return;
+      void Promise.resolve(refetch()).then(
+        () => gate.finish(),
+        () => gate.finish()
+      );
     };
 
     window.addEventListener('focus', refreshOnReturn);
@@ -638,8 +747,7 @@ function GitHubIntegrationDetailsContent({
             <div className="space-y-1">
               <h3 className="text-lg font-semibold">Account mismatch</h3>
               <p className="text-muted-foreground text-sm">
-                This connection was started from the Kilo App signed in as a different account. Sign
-                in to the web with that account, or start again from the app.
+                {getGitHubAppInstallationErrorMessage('install_state_user_mismatch')}
               </p>
             </div>
             <Button asChild variant="outline" className="mt-2">
@@ -875,8 +983,10 @@ function GitHubIntegrationDetailsContent({
                       <span className="text-sm font-medium">Selected Repositories:</span>
                       <div className="flex flex-wrap gap-2">
                         <SelectedRepositoryBadges
-                          key={installation.installationId}
-                          repositories={installation.repositories}
+                          key={`${installation.installationId}:${repositoriesResetVersion}`}
+                          repositories={displayedInstallationRepositories}
+                          totalCount={installation.repositoryCount}
+                          onLoadMore={loadInstallationRepositories}
                         />
                       </div>
                     </div>

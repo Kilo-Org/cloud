@@ -465,6 +465,56 @@ describe('recomputeOrganizationBalances', () => {
     expect(updatedOrg!.microdollars_used).toBe(5_000_000);
   });
 
+  it('ignores non-positive Exa usage rows when summing charges', async () => {
+    const org = await createTestOrg(ownerId, {
+      total_microdollars_acquired: 5_000_000,
+      microdollars_used: 1_000_000,
+      microdollars_balance: 4_000_000,
+    });
+    orgId = org.id;
+
+    await db.insert(creditTransactionsTable).values({
+      kilo_user_id: ownerId,
+      organization_id: orgId,
+      amount_microdollars: 5_000_000,
+      is_free: true,
+      original_baseline_microdollars_used: 0,
+      created_at: '2024-01-01T00:00:00Z',
+    });
+    await db.insert(exa_usage_log).values([
+      {
+        kilo_user_id: ownerId,
+        organization_id: orgId,
+        path: '/search',
+        cost_microdollars: 1_000_000,
+        charged_to_balance: true,
+      },
+      {
+        kilo_user_id: ownerId,
+        organization_id: orgId,
+        path: '/search',
+        cost_microdollars: 0,
+        charged_to_balance: true,
+      },
+      {
+        kilo_user_id: ownerId,
+        organization_id: orgId,
+        path: '/search',
+        cost_microdollars: -500_000,
+        charged_to_balance: true,
+      },
+    ]);
+
+    const result = await recomputeOrganizationBalances({
+      organizationId: orgId,
+      dryRun: true,
+    });
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.org_update.microdollars_used).toBe(1_000_000);
+  });
+
   it('fetches the five per-organization history queries concurrently', async () => {
     const org = await createTestOrg(ownerId, {
       total_microdollars_acquired: 1_000_000,
@@ -508,6 +558,348 @@ describe('recomputeOrganizationBalances', () => {
     } finally {
       findFirst.mockRestore();
     }
+  });
+
+  it('reconstructs baselines with strict created_at boundaries when usage ties a transaction timestamp', async () => {
+    const org = await createTestOrg(ownerId, {
+      total_microdollars_acquired: 2_000,
+      microdollars_used: 150,
+      microdollars_balance: 1_850,
+    });
+    orgId = org.id;
+
+    const tiedTimestamp = '2025-01-01T00:00:00.000000Z';
+    const laterTimestamp = '2025-01-02T00:00:00.000000Z';
+    await db.insert(microdollar_usage).values([
+      {
+        kilo_user_id: ownerId,
+        organization_id: orgId,
+        cost: 100,
+        input_tokens: 1,
+        output_tokens: 1,
+        cache_write_tokens: 0,
+        cache_hit_tokens: 0,
+        created_at: tiedTimestamp,
+      },
+      {
+        kilo_user_id: ownerId,
+        organization_id: orgId,
+        cost: 50,
+        input_tokens: 1,
+        output_tokens: 1,
+        cache_write_tokens: 0,
+        cache_hit_tokens: 0,
+        created_at: laterTimestamp,
+      },
+    ]);
+    const inserted = await db
+      .insert(creditTransactionsTable)
+      .values([
+        {
+          kilo_user_id: ownerId,
+          organization_id: orgId,
+          amount_microdollars: 1_000,
+          is_free: true,
+          created_at: tiedTimestamp,
+        },
+        {
+          kilo_user_id: ownerId,
+          organization_id: orgId,
+          amount_microdollars: 1_000,
+          is_free: true,
+          created_at: laterTimestamp,
+        },
+      ])
+      .returning({ id: creditTransactionsTable.id });
+    const [tiedTxn, laterTxn] = inserted;
+
+    const result = await recomputeOrganizationBalances({
+      organizationId: orgId,
+      dryRun: true,
+    });
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const baselines = new Map(
+      result.updatesForOriginalBaseline.map(update => [update.id, update.baseline])
+    );
+    expect(baselines.get(tiedTxn.id)).toBe(0);
+    expect(baselines.get(laterTxn.id)).toBe(100);
+  });
+
+  it('reuses repair boundaries across bucket queries when a transaction arrives mid-run', async () => {
+    const org = await createTestOrg(ownerId, {
+      total_microdollars_acquired: 2_000,
+      microdollars_used: 100,
+      microdollars_balance: 1_900,
+    });
+    orgId = org.id;
+
+    await db.insert(microdollar_usage).values({
+      kilo_user_id: ownerId,
+      organization_id: orgId,
+      cost: 100,
+      input_tokens: 1,
+      output_tokens: 1,
+      cache_write_tokens: 0,
+      cache_hit_tokens: 0,
+      created_at: '2025-01-02T00:00:00.000000Z',
+    });
+    const lots = await db
+      .insert(creditTransactionsTable)
+      .values([
+        {
+          kilo_user_id: ownerId,
+          organization_id: orgId,
+          amount_microdollars: 1_000,
+          is_free: true,
+          created_at: '2025-01-01T00:00:00.000000Z',
+        },
+        {
+          kilo_user_id: ownerId,
+          organization_id: orgId,
+          amount_microdollars: 1_000,
+          is_free: true,
+          created_at: '2025-01-10T00:00:00.000000Z',
+        },
+      ])
+      .returning({ id: creditTransactionsTable.id });
+
+    const originalExecute = db.execute.bind(db);
+    let inserted = false;
+    const executeSpy = jest.spyOn(db, 'execute').mockImplementation((async (
+      query: Parameters<typeof db.execute>[0]
+    ) => {
+      const result = await originalExecute(query);
+      if (!inserted) {
+        inserted = true;
+        await db.insert(creditTransactionsTable).values({
+          kilo_user_id: ownerId,
+          organization_id: orgId,
+          amount_microdollars: 1_000,
+          is_free: true,
+          credit_source: 'grant',
+          original_baseline_microdollars_used: 0,
+          created_at: '2025-01-05T00:00:00.000000Z',
+        });
+      }
+      return result;
+    }) as typeof db.execute);
+
+    let result: Awaited<ReturnType<typeof recomputeOrganizationBalances>> | undefined;
+    try {
+      result = await recomputeOrganizationBalances({
+        organizationId: orgId,
+        dryRun: true,
+      });
+    } finally {
+      executeSpy.mockRestore();
+    }
+
+    expect(inserted).toBe(true);
+    expect(result?.success).toBe(true);
+    if (!result || !result.success) return;
+    const baselines = new Map(
+      result.updatesForOriginalBaseline.map(update => [update.id, update.baseline])
+    );
+    expect(baselines.get(lots[0].id)).toBe(0);
+    expect(baselines.get(lots[1].id)).toBe(100);
+  });
+
+  it('runs only the five phase-one aggregates for normalized lots with no drift', async () => {
+    const org = await createTestOrg(ownerId, {
+      total_microdollars_acquired: 1_000,
+      microdollars_used: 200,
+      microdollars_balance: 800,
+    });
+    orgId = org.id;
+
+    await db.insert(microdollar_usage).values({
+      kilo_user_id: ownerId,
+      organization_id: orgId,
+      cost: 200,
+      input_tokens: 1,
+      output_tokens: 1,
+      cache_write_tokens: 0,
+      cache_hit_tokens: 0,
+      created_at: '2025-02-01T00:00:00.000Z',
+    });
+    await db.insert(creditTransactionsTable).values({
+      kilo_user_id: ownerId,
+      organization_id: orgId,
+      amount_microdollars: 1_000,
+      is_free: true,
+      consumed_microdollars: 100,
+      original_baseline_microdollars_used: 0,
+      expiration_baseline_microdollars_used: 0,
+      created_at: '2025-01-01T00:00:00.000Z',
+    });
+
+    const { spy, stats } = trackSelectConcurrency();
+    let result: Awaited<ReturnType<typeof recomputeOrganizationBalances>> | undefined;
+    try {
+      result = await recomputeOrganizationBalances({
+        organizationId: orgId,
+        organization: org,
+        dryRun: true,
+      });
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(result?.success).toBe(true);
+    if (!result || !result.success) return;
+    expect(stats()).toEqual({ active: 0, maxActive: 5, started: 5 });
+    expect(result.updatesForOriginalBaseline).toEqual([]);
+    expect(result.updatesForExpirationBaseline).toEqual([]);
+  });
+
+  it('shifts expiration baselines for positive normalized lots when usage drifts', async () => {
+    const org = await createTestOrg(ownerId, {
+      total_microdollars_acquired: 1_000,
+      microdollars_used: 0,
+      microdollars_balance: 1_000,
+    });
+    orgId = org.id;
+
+    await db.insert(microdollar_usage).values({
+      kilo_user_id: ownerId,
+      organization_id: orgId,
+      cost: 200,
+      input_tokens: 1,
+      output_tokens: 1,
+      cache_write_tokens: 0,
+      cache_hit_tokens: 0,
+      created_at: '2025-02-01T00:00:00.000Z',
+    });
+    const lots = await db
+      .insert(creditTransactionsTable)
+      .values([
+        {
+          kilo_user_id: ownerId,
+          organization_id: orgId,
+          amount_microdollars: 500,
+          is_free: true,
+          consumed_microdollars: 100,
+          original_baseline_microdollars_used: 0,
+          expiration_baseline_microdollars_used: 10,
+          created_at: '2025-01-01T00:00:00.000Z',
+        },
+        {
+          kilo_user_id: ownerId,
+          organization_id: orgId,
+          amount_microdollars: 500,
+          is_free: true,
+          consumed_microdollars: 100,
+          original_baseline_microdollars_used: 0,
+          expiration_baseline_microdollars_used: null,
+          created_at: '2025-01-02T00:00:00.000Z',
+        },
+      ])
+      .returning({ id: creditTransactionsTable.id });
+
+    const result = await recomputeOrganizationBalances({
+      organizationId: orgId,
+      dryRun: true,
+    });
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.updatesForOriginalBaseline).toEqual([]);
+    const expirations = new Map(
+      result.updatesForExpirationBaseline.map(update => [update.id, update])
+    );
+    expect(expirations.get(lots[0].id)).toEqual({
+      id: lots[0].id,
+      baseline: 210,
+      db: 10,
+    });
+    expect(expirations.get(lots[1].id)).toEqual({
+      id: lots[1].id,
+      baseline: 200,
+      db: null,
+    });
+  });
+
+  it('replays computeExpiration for legacy untracked expiring lots', async () => {
+    const org = await createTestOrg(ownerId, {
+      total_microdollars_acquired: 1_000,
+      microdollars_used: 150,
+      microdollars_balance: 850,
+    });
+    orgId = org.id;
+
+    await db.insert(microdollar_usage).values([
+      {
+        kilo_user_id: ownerId,
+        organization_id: orgId,
+        cost: 50,
+        input_tokens: 1,
+        output_tokens: 1,
+        cache_write_tokens: 0,
+        cache_hit_tokens: 0,
+        created_at: '2024-01-05T00:00:00.000Z',
+      },
+      {
+        kilo_user_id: ownerId,
+        organization_id: orgId,
+        cost: 100,
+        input_tokens: 1,
+        output_tokens: 1,
+        cache_write_tokens: 0,
+        cache_hit_tokens: 0,
+        created_at: '2024-01-15T00:00:00.000Z',
+      },
+    ]);
+    const lots = await db
+      .insert(creditTransactionsTable)
+      .values([
+        {
+          kilo_user_id: ownerId,
+          organization_id: orgId,
+          amount_microdollars: 100,
+          is_free: true,
+          description: 'early lot',
+          expiry_date: '2024-02-01T00:00:00.000Z',
+          created_at: '2024-01-01T00:00:00.000Z',
+        },
+        {
+          kilo_user_id: ownerId,
+          organization_id: orgId,
+          amount_microdollars: 100,
+          is_free: true,
+          description: 'later lot',
+          expiry_date: '2024-03-01T00:00:00.000Z',
+          created_at: '2024-01-10T00:00:00.000Z',
+        },
+      ])
+      .returning({ id: creditTransactionsTable.id });
+    await db.insert(creditTransactionsTable).values({
+      kilo_user_id: ownerId,
+      organization_id: orgId,
+      amount_microdollars: 0,
+      is_free: true,
+      description: 'processed expiration marker',
+      credit_category: 'credits_expired',
+      original_transaction_id: lots[0].id,
+      created_at: '2024-03-02T00:00:00.000Z',
+    });
+
+    const result = await recomputeOrganizationBalances({
+      organizationId: orgId,
+      dryRun: true,
+    });
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.updatesForExpirationBaseline).toEqual([
+      { id: lots[1].id, baseline: 100, db: null },
+    ]);
+    const originals = new Map(
+      result.updatesForOriginalBaseline.map(update => [update.id, update.baseline])
+    );
+    expect(originals.get(lots[0].id)).toBe(0);
+    expect(originals.get(lots[1].id)).toBe(50);
   });
 });
 

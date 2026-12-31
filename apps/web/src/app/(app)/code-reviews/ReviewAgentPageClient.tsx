@@ -30,7 +30,7 @@ import { useFeatureFlagEnabled } from 'posthog-js/react';
 import { type PersonalReviewPlatform } from '@kilocode/app-shared/code-review';
 import { CODE_REVIEW_MD_CONVERSION_FLAG } from '@kilocode/app-shared/feature-flags';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { PageContainer } from '@/components/layouts/PageContainer';
 import { GitLabLogo } from '@/components/auth/GitLabLogo';
 import { GitHubLogo } from '@/components/auth/GitHubLogo';
@@ -220,7 +220,6 @@ type ReviewAgentPageClientProps = {
   userName: string;
   successMessage?: string;
   errorMessage?: string;
-  initialPlatform?: Platform;
   localCodeReviewDevelopmentEnabled?: boolean;
 };
 
@@ -285,12 +284,13 @@ const SETUP_COPY: Record<
 export function ReviewAgentPageClient({
   successMessage,
   errorMessage,
-  initialPlatform = 'github',
   localCodeReviewDevelopmentEnabled = false,
 }: ReviewAgentPageClientProps) {
   const trpc = useTRPC();
   const router = useRouter();
-  const selectedPlatform = initialPlatform;
+  const searchParams = useSearchParams();
+  const selectedPlatform: Platform =
+    searchParams?.get('platform') === 'gitlab' ? 'gitlab' : 'github';
 
   // Gates the Custom Instructions -> REVIEW.md conversion button/dialog (route enforces the same
   // flag server-side; this just hides the entry point).
@@ -298,17 +298,28 @@ export function ReviewAgentPageClient({
   const conversionUiEnabled = localCodeReviewDevelopmentEnabled || !!conversionFlagEnabled;
 
   const handlePlatformChange = (platform: Platform) => {
-    const params = new URLSearchParams();
-    if (platform !== 'github') {
-      params.set('platform', platform);
+    const params = new URLSearchParams(searchParams?.toString() ?? '');
+    if (platform === 'gitlab') {
+      params.set('platform', 'gitlab');
+    } else {
+      params.delete('platform');
     }
     const queryString = params.toString();
-    router.push(`/code-reviews${queryString ? `?${queryString}` : ''}`);
+    router.replace(`/code-reviews${queryString ? `?${queryString}` : ''}`, { scroll: false });
   };
 
-  // Fetch GitHub App installation status
-  const githubStatusQuery = useQuery(trpc.personalReviewAgent.getGitHubStatus.queryOptions());
-  const gitlabStatusQuery = useQuery(trpc.personalReviewAgent.getGitLabStatus.queryOptions());
+  // Fetch the active provider's connection status only; the inactive tab's
+  // status query enables when selected and stays cached across tab switches.
+  const githubStatusQuery = useQuery(
+    trpc.personalReviewAgent.getGitHubStatus.queryOptions(undefined, {
+      enabled: selectedPlatform === 'github',
+    })
+  );
+  const gitlabStatusQuery = useQuery(
+    trpc.personalReviewAgent.getGitLabStatus.queryOptions(undefined, {
+      enabled: selectedPlatform === 'gitlab',
+    })
+  );
   const configQuery = useQuery(
     trpc.personalReviewAgent.getReviewConfig.queryOptions({ platform: selectedPlatform })
   );
@@ -493,6 +504,7 @@ export function ReviewAgentPageClient({
                   <CodeReviewJobsCard
                     platform="github"
                     localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
+                    councilUiEnabled={localCodeReviewDevelopmentEnabled}
                     defaultModelSlug={selectedConfigData?.modelSlug}
                     defaultThinkingEffort={selectedConfigData?.thinkingEffort}
                   />
@@ -596,6 +608,7 @@ export function ReviewAgentPageClient({
                   <CodeReviewJobsCard
                     platform="gitlab"
                     localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
+                    councilUiEnabled={localCodeReviewDevelopmentEnabled}
                     defaultModelSlug={selectedConfigData?.modelSlug}
                     defaultThinkingEffort={selectedConfigData?.thinkingEffort}
                   />

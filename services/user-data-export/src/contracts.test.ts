@@ -1,3 +1,5 @@
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import { ORGANIZATION_EXPORT_ROLES } from '@kilocode/db/organization-export-access';
 import {
@@ -16,6 +18,10 @@ import {
 } from './contracts';
 import { __test__ } from './databases';
 
+function renderSql(condition: SQL): string {
+  return new PgDialect().sqlToQuery(condition).sql;
+}
+
 // The Worker re-authorises an organization download against live membership rather than
 // trusting the request path, so it must reach the same verdict as the router. Both now
 // build from one shared predicate; this pins the values so a change is a visible
@@ -26,23 +32,39 @@ describe('organization export roles', () => {
   });
 
   it('builds the membership predicate from the shared list', () => {
-    const predicate = __test__.callerMayAccess('user-1');
+    const predicate = new PgDialect().sqlToQuery(__test__.callerMayAccess('user-1'));
     // Every role in the shared list reaches the SQL, and nothing else does. A stale
     // literal would leave 'member' or 'billing_manager' able to download.
     for (const role of ORGANIZATION_EXPORT_ROLES) {
-      expect(predicate.queryChunks.some(chunk => JSON.stringify(chunk).includes(role))).toBe(true);
+      expect(predicate.params).toContain(role);
     }
-    const rendered = JSON.stringify(predicate.queryChunks);
-    expect(rendered).not.toContain('billing_manager');
-    expect(rendered).not.toContain('"member"');
+    expect(predicate.params).not.toContain('billing_manager');
+    expect(predicate.params).not.toContain('member');
   });
 
   // The inheritance branch is what the Worker's own copy was missing, which is how an
   // export came to generate, show as ready, and refuse every download.
   it('carries the parent-organization branch', () => {
-    const rendered = JSON.stringify(__test__.callerMayAccess('user-1').queryChunks);
+    const rendered = renderSql(__test__.callerMayAccess('user-1'));
     expect(rendered).toContain('parent_organization_id');
-    expect(rendered).toContain('deleted_at IS NULL');
+    expect(rendered).toContain('"export_access_org"."deleted_at" is null');
+    expect(rendered).toContain('"export_access_parent_org"."deleted_at" is null');
+  });
+
+  it('excludes suspended and soft-deleted service accounts on both branches', () => {
+    const rendered = renderSql(__test__.callerMayAccess('user-1'));
+    const statusChecks = rendered.split(`"organization_service_accounts"."status" <> 'active'`);
+    const deletedChecks = rendered.split(
+      `"organization_service_accounts"."deleted_at" IS NOT NULL`
+    );
+    expect(statusChecks).toHaveLength(3);
+    expect(deletedChecks).toHaveLength(3);
+    expect(rendered).toContain(
+      `"organization_service_accounts"."kilo_user_id" = "export_access_direct"."kilo_user_id"`
+    );
+    expect(rendered).toContain(
+      `"organization_service_accounts"."kilo_user_id" = "export_access_parent"."kilo_user_id"`
+    );
   });
 });
 

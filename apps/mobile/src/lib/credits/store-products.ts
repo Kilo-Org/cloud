@@ -1,5 +1,7 @@
+import { type QueryClient } from '@tanstack/react-query';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
+import { type useTRPC } from '@/lib/trpc';
 import { type CreditStorefront } from './storefront';
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
@@ -8,6 +10,55 @@ type RouterOutputs = inferRouterOutputs<MobileRouter>;
 export type BackendStoreCreditProductsResponse = RouterOutputs['credits']['getMobileStoreProducts'];
 
 export type BackendStoreCreditProduct = BackendStoreCreditProductsResponse['products'][number];
+
+/** The recovery inputs both credit-pack purchase owners derive from the catalog. */
+type StoreCreditRecoveryCatalog = {
+  appAccountToken: string;
+  appleProductIds: string[];
+  googleProductIds: string[];
+};
+
+/**
+ * Derives the account token and store SKU lists every credit-pack recovery path
+ * matches against. `recoveryGoogleProductIds` is the legacy Play catalog, so an
+ * explicit array (even empty) wins over the products' own Google ids.
+ */
+export function getStoreCreditRecoveryCatalog(
+  catalog: BackendStoreCreditProductsResponse | undefined
+): StoreCreditRecoveryCatalog {
+  return {
+    appAccountToken: catalog?.appAccountToken ?? '',
+    appleProductIds: catalog?.products.map(product => product.appleProductId) ?? [],
+    googleProductIds:
+      catalog?.recoveryGoogleProductIds ??
+      catalog?.products.map(product => product.googleProductId) ??
+      [],
+  };
+}
+
+/**
+ * The store credit catalog query options shared by every caller of
+ * `getMobileStoreProducts`. Callers layer their own `enabled`/`staleTime` on
+ * top; the procedure input itself must stay identical across purchase paths.
+ */
+export function getStoreCreditCatalogQueryOptions(trpc: ReturnType<typeof useTRPC>) {
+  return trpc.credits.getMobileStoreProducts.queryOptions({ supportsCreditExpiry: true });
+}
+
+/**
+ * Invalidates the balance and credit queries a completed purchase changes.
+ * Callers decide whether to await it; rejections propagate to the caller.
+ */
+export async function invalidateCreditPurchaseQueries(
+  queryClient: QueryClient,
+  trpc: ReturnType<typeof useTRPC>
+): Promise<void> {
+  await Promise.all([
+    queryClient.invalidateQueries(trpc.user.getContextBalance.pathFilter()),
+    queryClient.invalidateQueries(trpc.user.getCreditBlocks.pathFilter()),
+    queryClient.invalidateQueries(trpc.user.getCreditSummary.pathFilter()),
+  ]);
+}
 
 /**
  * A store product as the native SDK returns it: the store's product id plus its
@@ -87,6 +138,8 @@ export function getStoreCreditExpiryCaption(
   return { key: first, expires: first === 'credits.playOneYearExpiry' };
 }
 
+const EMPTY_STORE_CREDIT_PRODUCTS: StoreCreditProduct[] = [];
+
 export function joinStoreCreditProducts(params: {
   /**
    * Part of the loader contract this mirrors from the Kilo Pass join. The
@@ -125,10 +178,10 @@ export function getStoreCreditProductsState(params: {
   queryErrorMessage: string | null;
 }) {
   const isError = params.storeErrorMessage !== null || params.isError;
-  const hasStorePrices = (params.data ?? []).some(product => product.storeProductId !== null);
+  const hasStorePrices = params.data?.some(product => product.storeProductId !== null) ?? false;
 
   return {
-    products: isError ? [] : (params.data ?? []),
+    products: isError ? EMPTY_STORE_CREDIT_PRODUCTS : (params.data ?? EMPTY_STORE_CREDIT_PRODUCTS),
     isError,
     errorMessageKey: params.storeErrorMessage ?? params.queryErrorMessage,
     // True when the store failed to answer or priced no pack at all. A partial

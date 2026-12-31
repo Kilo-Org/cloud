@@ -1,4 +1,29 @@
 {
+  "cloud-infra-read": {
+    "cloudflare-deploy": {
+      "permissionGroups": [
+        "accessAppsAndPoliciesRead",
+        "d1Read",
+        "hyperdriveRead",
+        "queuesRead",
+        "workersKvStorageRead",
+        "workersR2StorageRead",
+        "zoneRead"
+      ],
+      "zones": [
+        "kiloapps.io",
+        "kiloapps.ai",
+        "kiloclaw.ai",
+        "kilosessions.ai",
+        "kilousercontent.com"
+      ],
+      "intendedScripts": [],
+      "intendedRoutes": [],
+      "ttlSeconds": 900,
+      "maxActive": 1,
+      "maxPerHour": 6
+    }
+  },
   "bouncer-infra-read": {
     "cloudflare-deploy": {
       "permissionGroups": [

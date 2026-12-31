@@ -1,4 +1,5 @@
 import {
+  POSTHOG_MAX_PROJECTED_TEXT_CHARS,
   PosthogFlagStatusValueSchema,
   type PosthogDependentFlagProjection,
   type PosthogFlagProjection,
@@ -9,7 +10,6 @@ import {
 import { z } from 'zod';
 import { redactSensitive } from '../upstream';
 
-const MAX_PROJECTED_TEXT_CHARS = 120;
 const MAX_PROJECTED_LIST_ITEMS = 100;
 
 function normalizePosthogStatus(raw: string): PosthogFlagStatusValue {
@@ -23,13 +23,7 @@ function normalizePosthogStatus(raw: string): PosthogFlagStatusValue {
  * top-level flag `key` and dependent flag `key` are passed through unchanged; multivariate variant
  * keys are passed through `sanitizeText`.
  */
-function sanitizeText(raw: string): string {
-  return redactSensitive(raw).trim().slice(0, MAX_PROJECTED_TEXT_CHARS);
-}
-
-function sanitizeList(raw: readonly string[]): string[] {
-  return raw.slice(0, MAX_PROJECTED_LIST_ITEMS).map(sanitizeText);
-}
+type RedactText = (text: string) => string;
 
 /**
  * Upstream PostHog response schemas that project straight to the privacy-preserving contract
@@ -61,101 +55,118 @@ const EvaluationContext = z.union([
   z.object({ name: z.string() }).transform(context => context.name),
 ]);
 
-const FlagGroup = z
-  .object({
-    rollout_percentage: NullableNumber,
-    properties: CountOf,
-    variant: NullableText,
-  })
-  .transform(group => ({
-    rolloutPercentage: group.rollout_percentage,
-    propertyCount: group.properties,
-    variant: group.variant === null ? null : sanitizeText(group.variant),
-  }));
+export function createPosthogUpstreamFlagSchema(
+  redact: RedactText = redactSensitive
+): z.ZodType<PosthogFlagProjection> {
+  const sanitizeText = (raw: string): string =>
+    redact(raw).trim().slice(0, POSTHOG_MAX_PROJECTED_TEXT_CHARS);
+  const sanitizeList = (raw: readonly string[]): string[] =>
+    raw.slice(0, MAX_PROJECTED_LIST_ITEMS).map(sanitizeText);
 
-const MultivariateVariant = z
-  .object({ key: z.string(), rollout_percentage: NullableNumber })
-  .transform(variant => ({
-    key: sanitizeText(variant.key),
-    rolloutPercentage: variant.rollout_percentage,
-  }));
+  const FlagGroup = z
+    .object({
+      rollout_percentage: NullableNumber,
+      properties: CountOf,
+      variant: NullableText,
+    })
+    .transform(group => ({
+      rolloutPercentage: group.rollout_percentage,
+      propertyCount: group.properties,
+      variant: group.variant === null ? null : sanitizeText(group.variant),
+    }));
 
-const FlagFilters = z
-  .object({
-    groups: z.array(FlagGroup).nullish(),
-    payloads: z.record(z.string(), z.unknown()).nullish(),
-    holdout: z.unknown().optional(),
-    super_groups: z.array(z.unknown()).nullish(),
-    multivariate: z.object({ variants: z.array(MultivariateVariant).nullish() }).nullish(),
-  })
-  .nullish();
+  const MultivariateVariant = z
+    .object({ key: z.string(), rollout_percentage: NullableNumber })
+    .transform(variant => ({
+      key: sanitizeText(variant.key),
+      rolloutPercentage: variant.rollout_percentage,
+    }));
 
-export const PosthogUpstreamFlagSchema = z
-  .object({
-    id: z.number().int(),
-    key: z.string(),
-    name: NullableText,
-    active: z.boolean(),
-    archived: Flag,
-    deleted: Flag,
-    status: NullableText,
-    version: z
-      .number()
-      .int()
-      .nullish()
-      .transform(value => value ?? null),
-    created_at: NullableText,
-    updated_at: NullableText,
-    last_called_at: NullableText,
-    tags: z
-      .array(z.string())
-      .nullish()
-      .transform(value => value ?? []),
-    evaluation_runtime: NullableText,
-    evaluation_contexts: z
-      .array(EvaluationContext)
-      .nullish()
-      .transform(value => value ?? []),
-    is_remote_configuration: Flag,
-    has_encrypted_payloads: Flag,
-    is_used_in_replay_settings: Flag,
-    experiment_set: CountOf,
-    surveys: CountOf,
-    features: CountOf,
-    filters: FlagFilters,
-  })
-  .transform((flag): PosthogFlagProjection => ({
-    id: flag.id,
-    key: flag.key,
-    name: flag.name === null ? null : sanitizeText(flag.name),
-    active: flag.active,
-    archived: flag.archived,
-    deleted: flag.deleted,
-    status: flag.status === null ? null : normalizePosthogStatus(flag.status),
-    version: flag.version,
-    createdAt: flag.created_at,
-    updatedAt: flag.updated_at,
-    lastCalledAt: flag.last_called_at,
-    tags: sanitizeList(flag.tags),
-    evaluationRuntime: flag.evaluation_runtime,
-    evaluationContexts: sanitizeList(flag.evaluation_contexts),
-    isRemoteConfiguration: flag.is_remote_configuration,
-    hasEncryptedPayloads: flag.has_encrypted_payloads,
-    isUsedInReplaySettings: flag.is_used_in_replay_settings,
-    experimentCount: flag.experiment_set,
-    surveyCount: flag.surveys,
-    earlyAccessFeatureCount: flag.features,
-    payloadKeys: sanitizeList(Object.keys(flag.filters?.payloads ?? {})),
-    hasHoldout: flag.filters?.holdout !== undefined && flag.filters.holdout !== null,
-    hasSuperGroups: (flag.filters?.super_groups?.length ?? 0) > 0,
-    groups: flag.filters?.groups ?? [],
-    multivariateVariants: flag.filters?.multivariate?.variants ?? [],
-  }));
+  const FlagFilters = z
+    .object({
+      groups: z.array(FlagGroup).nullish(),
+      payloads: z.record(z.string(), z.unknown()).nullish(),
+      holdout: z.unknown().optional(),
+      super_groups: z.array(z.unknown()).nullish(),
+      multivariate: z.object({ variants: z.array(MultivariateVariant).nullish() }).nullish(),
+    })
+    .nullish();
 
-export const PosthogUpstreamFlagListSchema = z.object({
-  count: z.number().int().nonnegative(),
-  results: z.array(PosthogUpstreamFlagSchema),
-});
+  return z
+    .object({
+      id: z.number().int(),
+      key: z.string(),
+      name: NullableText,
+      active: z.boolean(),
+      archived: Flag,
+      deleted: Flag,
+      status: NullableText,
+      version: z
+        .number()
+        .int()
+        .nullish()
+        .transform(value => value ?? null),
+      created_at: NullableText,
+      updated_at: NullableText,
+      last_called_at: NullableText,
+      tags: z
+        .array(z.string())
+        .nullish()
+        .transform(value => value ?? []),
+      evaluation_runtime: NullableText,
+      evaluation_contexts: z
+        .array(EvaluationContext)
+        .nullish()
+        .transform(value => value ?? []),
+      is_remote_configuration: Flag,
+      has_encrypted_payloads: Flag,
+      is_used_in_replay_settings: Flag,
+      experiment_set: CountOf,
+      surveys: CountOf,
+      features: CountOf,
+      filters: FlagFilters,
+    })
+    .transform((flag): PosthogFlagProjection => ({
+      id: flag.id,
+      key: flag.key,
+      name: flag.name === null ? null : sanitizeText(flag.name),
+      active: flag.active,
+      archived: flag.archived,
+      deleted: flag.deleted,
+      status: flag.status === null ? null : normalizePosthogStatus(flag.status),
+      version: flag.version,
+      createdAt: flag.created_at,
+      updatedAt: flag.updated_at,
+      lastCalledAt: flag.last_called_at,
+      tags: sanitizeList(flag.tags),
+      evaluationRuntime: flag.evaluation_runtime,
+      evaluationContexts: sanitizeList(flag.evaluation_contexts),
+      isRemoteConfiguration: flag.is_remote_configuration,
+      hasEncryptedPayloads: flag.has_encrypted_payloads,
+      isUsedInReplaySettings: flag.is_used_in_replay_settings,
+      experimentCount: flag.experiment_set,
+      surveyCount: flag.surveys,
+      earlyAccessFeatureCount: flag.features,
+      payloadKeys: sanitizeList(Object.keys(flag.filters?.payloads ?? {})),
+      hasHoldout: flag.filters?.holdout !== undefined && flag.filters.holdout !== null,
+      hasSuperGroups: (flag.filters?.super_groups?.length ?? 0) > 0,
+      groups: flag.filters?.groups ?? [],
+      multivariateVariants: flag.filters?.multivariate?.variants ?? [],
+    }));
+}
+
+export function createPosthogUpstreamFlagListSchema(
+  redact: RedactText = redactSensitive
+): z.ZodType<{ count: number; results: PosthogFlagProjection[] }> {
+  return z.object({
+    count: z.number().int().nonnegative(),
+    results: z.array(createPosthogUpstreamFlagSchema(redact)),
+  });
+}
+
+/** Stateless defaults: module-level schemas never retain cross-request redaction entries. */
+export const PosthogUpstreamFlagSchema = createPosthogUpstreamFlagSchema();
+export const PosthogUpstreamFlagListSchema = createPosthogUpstreamFlagListSchema();
 
 /** Matches only the fields that survive projection, so redacted/dropped data is never probed. */
 export function matchesProjectedFlagSearch(flag: PosthogFlagProjection, search: string): boolean {

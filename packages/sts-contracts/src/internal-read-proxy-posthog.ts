@@ -9,7 +9,13 @@ import internalReadProxyCliContract from './internal-read-proxy-cli';
  * free-text status reasons.
  */
 
+/** Server-pinned PostHog host and project; callers never choose either. */
+export const POSTHOG_API_BASE = 'https://us.posthog.com';
+export const POSTHOG_PROJECT_ID = '141915';
+
 export const POSTHOG_MAX_OFFSET = internalReadProxyCliContract.bounds.posthog.maxOffset;
+
+export const POSTHOG_MAX_PROJECTED_TEXT_CHARS = 120;
 
 export const PosthogFlagIdSchema = z
   .number()
@@ -67,7 +73,7 @@ export type PosthogFlagStatusValue = z.infer<typeof PosthogFlagStatusValueSchema
 export const PosthogFlagProjectionSchema = z.strictObject({
   id: z.number().int(),
   key: z.string(),
-  name: z.string().max(120).nullable(),
+  name: z.string().max(POSTHOG_MAX_PROJECTED_TEXT_CHARS).nullable(),
   active: z.boolean(),
   archived: z.boolean(),
   deleted: z.boolean(),

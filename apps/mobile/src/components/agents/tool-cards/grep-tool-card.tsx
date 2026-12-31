@@ -1,5 +1,6 @@
 import { FileSearch } from '@/components/ui/icons';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
+import { type ReactNode } from 'react';
 
 import { type ResultRowsModel } from '../tool-list-model';
 import { renderResultRowsToolCardBody } from './result-rows-tool-card-body';
@@ -14,8 +15,9 @@ import { ToolCardRow } from './tool-card-row';
 export function GrepToolCardBody({
   part,
   resultModel,
-}: Readonly<{ part: ToolPart; resultModel?: ResultRowsModel }>) {
-  return renderResultRowsToolCardBody({ part, kind: 'grep', resultModel });
+  header,
+}: Readonly<{ part: ToolPart; resultModel?: ResultRowsModel; header?: ReactNode }>) {
+  return renderResultRowsToolCardBody({ part, kind: 'grep', resultModel, header });
 }
 
 export function GrepToolCard({ part }: Readonly<{ part: ToolPart }>) {

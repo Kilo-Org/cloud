@@ -9,6 +9,7 @@ import { EventServiceProvider } from '@/components/event-service-provider';
 import { PickerLaunchRestoreMount } from '@/components/agents/picker-launch-restore-mount';
 import { BriefingSyncMount } from '@/components/agent-briefing/briefing-sync-mount';
 import { LauncherSurfacesMount } from '@/components/launcher-surfaces-mount';
+import { LiveSessionAttentionProvider } from '@/lib/live-session-attention-context';
 import { ScreenErrorBoundary } from '@/components/screen-error-boundary';
 import { SharePayloadNavigator } from '@/components/share/share-payload-navigator';
 import { SshSessionRuntime } from '@/components/ssh/session/ssh-session-runtime';
@@ -151,198 +152,207 @@ export default function AppLayout() {
 
   return (
     <UserWebConnectionProvider>
-      <ActiveSessionsLiveSyncMount />
-      <ArtifactMirrorSyncMount />
-      <SystemSearchIndexMount />
-      <GlanceablePublisherMount />
-      <LauncherSurfacesMount />
-      <CachePersistenceMount />
-      <LeaveSettleMount />
-      <BriefingSyncMount />
-      <ToolSummaryTranslationRetryMount />
-      <StorePurchaseRecoveryMount />
-      <ForegroundReconciliationMount />
-      <SshSessionRuntime />
-      <AppWideFreshnessMount />
-      <SharePayloadNavigator />
-      <PickerLaunchRestoreMount />
-      <TourAutoOpen />
-      <EventServiceProvider>
-        {/* The root stack draws no tab bar: the tabs live inside `(tabs)`,
-              whose layout publishes its own decision for every tab screen. */}
-        <TabBarLabelContext value={null}>
-          <Stack
-            screenLayout={appScreenLayout}
-            screenOptions={{
-              contentStyle: { backgroundColor: colors.background },
-              headerShown: false,
-              headerStyle: { backgroundColor: colors.background },
-              headerTintColor: colors.foreground,
-            }}
-          >
-            <Stack.Screen name="(tabs)" />
-            {/* The profile tree's screens land without a transition when the
-                  stack repair pushes them (`profile-route-stack.ts`), so a
-                  profile link opened without its parents does not slide the
-                  rebuilt screens past the reader. */}
-            {getProfileRouteNames('app').map(name => (
-              <Stack.Screen key={name} name={name} options={profileStackRepairScreenOptions} />
-            ))}
-            <Stack.Screen
-              name="model-catalog/[owner]/[repo]"
-              options={{
-                // Back from a model detail belongs to the catalog list, and
-                // the screen's own rule names it (`lib/chat/model-catalog-back`).
-                // A native swipe pop bypasses that rule and reveals whatever
-                // route sits beneath a detail opened without the list, so the
-                // header control is this screen's only Back affordance.
-                gestureEnabled: false,
-              }}
-            />
-            <Stack.Screen name="pr-review/index" options={{ headerShown: false }} />
-            <Stack.Screen
-              name="pr-review/[owner]/[repo]/[number]"
-              options={{ headerShown: false }}
-            />
-            <Stack.Screen name={NEW_SESSION_ROUTE_NAME} options={{ headerShown: false }} />
-            <Stack.Screen name="agent-chat/[session-id]" />
-            <Stack.Screen name="native-remote" />
-            <Stack.Screen name="ssh/index" />
-            <Stack.Screen name="ssh/host/new" />
-            <Stack.Screen name="ssh/host/[host-id]" />
-            <Stack.Screen name="ssh/import" />
-            <Stack.Screen name="ssh/backup/export" />
-            <Stack.Screen name="ssh/backup/import" />
-            <Stack.Screen name="ssh/key/new" />
-            <Stack.Screen name="ssh/key/import" />
-            <Stack.Screen name="ssh/known-hosts" />
-            <Stack.Screen name="ssh/snippets" />
-            {/* A sandbox terminal is a live shell too: a swipe back would end
-              its pty, and the session it belongs to is where it is reopened. */}
-            <Stack.Screen
-              name="ssh/sandbox/[session-id]"
-              options={{ gestureEnabled: false, headerShown: false }}
-            />
-            {/* A session screen is a live shell: a swipe back would hide it,
-              not end it, and the switcher is how a person leaves one. */}
-            <Stack.Screen
-              name="ssh/session/[session-id]/index"
-              options={{ gestureEnabled: false, headerShown: false }}
-            />
-            {/* The file browser is a view of the same live session: leaving it
-              returns to the terminal, and a swipe back must not end it. */}
-            <Stack.Screen
-              name="ssh/session/[session-id]/files"
-              options={{ gestureEnabled: false, headerShown: false }}
-            />
-            {/* A prompt is a question the connection cannot proceed without, so
-              it presents as a sheet that cannot be swiped away. */}
-            <Stack.Screen
-              name="ssh/prompt/[session-id]"
-              options={{ ...sheetOptions, gestureEnabled: false }}
-            />
-            <Stack.Screen name="session-changes/[session-id]" options={{ headerShown: false }} />
-            <Stack.Screen name="shared/[token]" options={{ headerShown: false }} />
-            <Stack.Screen name="agent-chat/model-picker" options={searchSheetOptions} />
-            <Stack.Screen name="agent-chat/repo-picker" options={searchSheetOptions} />
-            <Stack.Screen name="agent-chat/branch-picker" options={pickerSheetOptions} />
-            {/* The mode picker has always pinned its one detent on both
-                  platforms; only the other pickers move to it on Android. */}
-            <Stack.Screen
-              name="agent-chat/mode-picker"
-              options={{ ...sheetOptions, sheetAllowedDetents: [0.5] }}
-            />
-            <Stack.Screen name="agent-chat/instance-picker" options={pickerSheetOptions} />
-            <Stack.Screen name="agent-chat/folder-picker" options={pickerSheetOptions} />
-            <Stack.Screen name="agent-chat/profile-picker" options={pickerSheetOptions} />
-            <Stack.Screen name="context-picker" options={pickerSheetOptions} />
-            <Stack.Screen name="todos/[list-id]" />
-            <Stack.Screen name="todos/item/[item-id]" />
-            <Stack.Screen
-              name="todos/list-settings"
-              options={{ ...sheetOptions, gestureEnabled: false }}
-            />
-            <Stack.Screen name="agent-briefing/index" />
-            <Stack.Screen name="agent-briefing/[report-id]" />
-            <Stack.Screen name="agent-briefing/settings" />
-            <Stack.Screen name="share-gate" options={sheetOptions} />
-            {/* The token form's leave guard must see the dismissal before the
-                native surface tears down. A formSheet's swipe-down dismissal
-                starts natively and races usePreventRemove (measured on the
-                emulator: the screen is removed natively before the guard's
-                route pop), so the sheet presents as a modal on Android and
-                Back is the one dismissal the guard answers. iOS keeps the
-                formSheet, where preventNativeDismiss holds the swipe. */}
-            <Stack.Screen
-              name="bitbucket-connect"
-              options={Platform.OS === 'android' ? guardedModalOptions : sheetOptions}
-            />
-            <Stack.Screen name="language-picker" options={searchSheetOptions} />
-            <Stack.Screen name="transcription-model-picker" options={pickerSheetOptions} />
-            <Stack.Screen name="voice-language-picker" options={searchSheetOptions} />
-            <Stack.Screen
-              name="kilo-pass"
-              options={{
-                presentation: 'modal',
+      <LiveSessionAttentionProvider>
+        <ActiveSessionsLiveSyncMount />
+        <ArtifactMirrorSyncMount />
+        <SystemSearchIndexMount />
+        <GlanceablePublisherMount />
+        <LauncherSurfacesMount />
+        <CachePersistenceMount />
+        <LeaveSettleMount />
+        <BriefingSyncMount />
+        <ToolSummaryTranslationRetryMount />
+        <StorePurchaseRecoveryMount />
+        <ForegroundReconciliationMount />
+        <SshSessionRuntime />
+        <AppWideFreshnessMount />
+        <SharePayloadNavigator />
+        <PickerLaunchRestoreMount />
+        <TourAutoOpen />
+        <EventServiceProvider>
+          {/* The root stack draws no tab bar: the tabs live inside `(tabs)`,
+                whose layout publishes its own decision for every tab screen. */}
+          <TabBarLabelContext value={null}>
+            <Stack
+              screenLayout={appScreenLayout}
+              screenOptions={{
+                contentStyle: { backgroundColor: colors.background },
                 headerShown: false,
+                headerStyle: { backgroundColor: colors.background },
+                headerTintColor: colors.foreground,
               }}
-            />
-            <Stack.Screen
-              name="credits"
-              options={{
-                presentation: 'modal',
-                headerShown: false,
-              }}
-            />
-            {/* The development-only Buy credits fixture renders the same screen
-                  as `credits`, so it takes the same presentation. Pushed, it
-                  would paint the sheet header at the window top — inside the
-                  top inset — and the design gate would measure that instead of
-                  the page sheet a reader actually gets from Profile. */}
-            <Stack.Screen
-              name="credits-pack-prices-fixture"
-              options={{
-                presentation: 'modal',
-                headerShown: false,
-              }}
-            />
-            {/* Full-screen card, not `modal`: keeps `tour` aligned with
-                `consent` so external deep links arriving while the tour is
-                open are never promoted into stacked iOS page sheets. */}
-            <Stack.Screen
-              name="tour"
-              options={{
-                headerShown: false,
-                // A swipe-back dismissal would bypass the tour's own dismissal
-                // (which records the per-account decision). Match `consent`:
-                // the only exits are the tour's own controls and
-                // Android hardware Back, both of which record first.
-                gestureEnabled: false,
-              }}
-            />
-            {/* Full-screen card, not `modal`: onboarding is the stack's first
-                route and review mode renders a pushed `ScreenHeader`. Marking
-                it `modal` promotes routes pushed above it on iOS regular-width
-                displays (iPad, unfolded iPhone Duo) into floating page sheets. */}
-            <Stack.Screen
-              name="consent"
-              options={{
-                headerShown: false,
-                gestureEnabled: false,
-              }}
-            />
+            >
+              <Stack.Screen name="(tabs)" />
+              {/* The profile tree's screens land without a transition when the
+                    stack repair pushes them (`profile-route-stack.ts`), so a
+                    profile link opened without its parents does not slide the
+                    rebuilt screens past the reader. */}
+              {getProfileRouteNames('app').map(name => (
+                <Stack.Screen key={name} name={name} options={profileStackRepairScreenOptions} />
+              ))}
+              <Stack.Screen
+                name="model-catalog/[owner]/[repo]"
+                options={{
+                  // Back from a model detail belongs to the catalog list, and
+                  // the screen's own rule names it (`lib/chat/model-catalog-back`).
+                  // A native swipe pop bypasses that rule and reveals whatever
+                  // route sits beneath a detail opened without the list, so the
+                  // header control is this screen's only Back affordance.
+                  gestureEnabled: false,
+                }}
+              />
+              <Stack.Screen name="pr-review/index" options={{ headerShown: false }} />
+              <Stack.Screen
+                name="pr-review/[owner]/[repo]/[number]"
+                options={{ headerShown: false }}
+              />
+              <Stack.Screen name={NEW_SESSION_ROUTE_NAME} options={{ headerShown: false }} />
+              <Stack.Screen name="agent-chat/[session-id]" />
+              <Stack.Screen name="native-remote" />
+              <Stack.Screen name="ssh/index" />
+              <Stack.Screen name="ssh/host/new" />
+              <Stack.Screen name="ssh/host/[host-id]" />
+              <Stack.Screen name="ssh/import" />
+              <Stack.Screen name="ssh/backup/export" />
+              <Stack.Screen name="ssh/backup/import" />
+              <Stack.Screen name="ssh/key/new" />
+              <Stack.Screen name="ssh/key/import" />
+              <Stack.Screen name="ssh/known-hosts" />
+              <Stack.Screen name="ssh/snippets" />
+              {/* A sandbox terminal is a live shell too: a swipe back would end
+                its pty, and the session it belongs to is where it is reopened. */}
+              <Stack.Screen
+                name="ssh/sandbox/[session-id]"
+                options={{ gestureEnabled: false, headerShown: false }}
+              />
+              {/* A session screen is a live shell: a swipe back would hide it,
+                not end it, and the switcher is how a person leaves one. */}
+              <Stack.Screen
+                name="ssh/session/[session-id]/index"
+                options={{ gestureEnabled: false, headerShown: false }}
+              />
+              {/* The file browser is a view of the same live session: leaving it
+                returns to the terminal, and a swipe back must not end it. */}
+              <Stack.Screen
+                name="ssh/session/[session-id]/files"
+                options={{ gestureEnabled: false, headerShown: false }}
+              />
+              {/* A prompt is a question the connection cannot proceed without, so
+                it presents as a sheet that cannot be swiped away. */}
+              <Stack.Screen
+                name="ssh/prompt/[session-id]"
+                options={{ ...sheetOptions, gestureEnabled: false }}
+              />
+              <Stack.Screen name="session-changes/[session-id]" options={{ headerShown: false }} />
+              <Stack.Screen name="shared/[token]" options={{ headerShown: false }} />
+              <Stack.Screen name="agent-chat/model-picker" options={searchSheetOptions} />
+              <Stack.Screen name="agent-chat/repo-picker" options={searchSheetOptions} />
+              <Stack.Screen name="agent-chat/branch-picker" options={pickerSheetOptions} />
+              {/* The mode picker has always pinned its one detent on both
+                    platforms; only the other pickers move to it on Android. */}
+              <Stack.Screen
+                name="agent-chat/mode-picker"
+                options={{ ...sheetOptions, sheetAllowedDetents: [0.5] }}
+              />
+              <Stack.Screen name="agent-chat/instance-picker" options={pickerSheetOptions} />
+              <Stack.Screen name="agent-chat/folder-picker" options={pickerSheetOptions} />
+              <Stack.Screen name="agent-chat/profile-picker" options={pickerSheetOptions} />
+              <Stack.Screen name="context-picker" options={pickerSheetOptions} />
+              <Stack.Screen name="todos/[list-id]" />
+              <Stack.Screen name="todos/item/[item-id]" />
+              <Stack.Screen
+                name="todos/list-settings"
+                options={{ ...sheetOptions, gestureEnabled: false }}
+              />
+              <Stack.Screen name="agent-briefing/index" />
+              <Stack.Screen name="agent-briefing/[report-id]" />
+              <Stack.Screen name="agent-briefing/settings" />
+              <Stack.Screen name="share-gate" options={sheetOptions} />
+              {/* The token form's leave guard must see the dismissal before the
+                  native surface tears down. A formSheet's swipe-down dismissal
+                  starts natively and races usePreventRemove (measured on the
+                  emulator: the screen is removed natively before the guard's
+                  route pop), so the sheet presents as a modal on Android and
+                  Back is the one dismissal the guard answers. iOS keeps the
+                  formSheet, where preventNativeDismiss holds the swipe. */}
+              <Stack.Screen
+                name="bitbucket-connect"
+                options={Platform.OS === 'android' ? guardedModalOptions : sheetOptions}
+              />
+              <Stack.Screen name="language-picker" options={searchSheetOptions} />
+              <Stack.Screen name="transcription-model-picker" options={pickerSheetOptions} />
+              <Stack.Screen name="voice-language-picker" options={searchSheetOptions} />
+              <Stack.Screen
+                name="kilo-pass"
+                options={{
+                  presentation: 'modal',
+                  headerShown: false,
+                }}
+              />
+              <Stack.Screen
+                name="kilo-pass-referrals"
+                options={{
+                  presentation: 'modal',
+                  headerShown: false,
+                }}
+              />
+              <Stack.Screen
+                name="credits"
+                options={{
+                  presentation: 'modal',
+                  headerShown: false,
+                }}
+              />
+              {/* The development-only Buy credits fixture renders the same screen
+                    as `credits`, so it takes the same presentation. Pushed, it
+                    would paint the sheet header at the window top — inside the
+                    top inset — and the design gate would measure that instead of
+                    the page sheet a reader actually gets from Profile. */}
+              <Stack.Screen
+                name="credits-pack-prices-fixture"
+                options={{
+                  presentation: 'modal',
+                  headerShown: false,
+                }}
+              />
+              {/* Full-screen card, not `modal`: keeps `tour` aligned with
+                  `consent` so external deep links arriving while the tour is
+                  open are never promoted into stacked iOS page sheets. */}
+              <Stack.Screen
+                name="tour"
+                options={{
+                  headerShown: false,
+                  // A swipe-back dismissal would bypass the tour's own dismissal
+                  // (which records the per-account decision). Match `consent`:
+                  // the only exits are the tour's own controls and
+                  // Android hardware Back, both of which record first.
+                  gestureEnabled: false,
+                }}
+              />
+              {/* Full-screen card, not `modal`: onboarding is the stack's first
+                  route and review mode renders a pushed `ScreenHeader`. Marking
+                  it `modal` promotes routes pushed above it on iOS regular-width
+                  displays (iPad, unfolded iPhone Duo) into floating page sheets. */}
+              <Stack.Screen
+                name="consent"
+                options={{
+                  headerShown: false,
+                  gestureEnabled: false,
+                }}
+              />
 
-            <Stack.Screen
-              name="consent-details"
-              options={{
-                headerShown: false,
-              }}
-            />
-            <Stack.Screen name="legal/[document]" options={{ headerShown: false }} />
-            <Stack.Screen name="changelog" options={{ headerShown: false }} />
-          </Stack>
-        </TabBarLabelContext>
-      </EventServiceProvider>
+              <Stack.Screen
+                name="consent-details"
+                options={{
+                  headerShown: false,
+                }}
+              />
+              <Stack.Screen name="legal/[document]" options={{ headerShown: false }} />
+              <Stack.Screen name="changelog" options={{ headerShown: false }} />
+            </Stack>
+          </TabBarLabelContext>
+        </EventServiceProvider>
+      </LiveSessionAttentionProvider>
     </UserWebConnectionProvider>
   );
 }

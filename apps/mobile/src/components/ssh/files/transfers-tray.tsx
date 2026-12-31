@@ -1,5 +1,5 @@
 import { type TFunction } from 'i18next';
-import { useEffect } from 'react';
+import { memo, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
@@ -35,8 +35,7 @@ export function TransfersTray({
   onShare,
   onClear,
 }: TransfersTrayProps) {
-  const { t, i18n } = useTranslation();
-  const colors = useThemeColors();
+  const { t } = useTranslation();
   if (transfers.length === 0) {
     return null;
   }
@@ -61,41 +60,61 @@ export function TransfersTray({
       </View>
 
       {transfers.map(transfer => (
-        <View key={transfer.id} className="flex-row items-center gap-2 py-1.5">
-          <View className="w-4 items-center">
-            {transfer.kind === 'upload' ? (
-              <ArrowUp size={16} color={colors.mutedForeground} />
-            ) : (
-              <Download size={16} color={colors.mutedForeground} />
-            )}
-          </View>
-          <View className="min-w-0 flex-1 gap-0.5">
-            <Text className="text-sm text-foreground" numberOfLines={1}>
-              {transfer.name}
-            </Text>
-            <Text
-              className={
-                transfer.status === 'failed'
-                  ? 'text-xs text-destructive'
-                  : 'text-xs text-muted-foreground'
-              }
-              numberOfLines={2}
-            >
-              {transferStatusLabel(transfer, t, i18n.language)}
-            </Text>
-            {transfer.status === 'active' ? <TransferBar transfer={transfer} /> : null}
-          </View>
-          <TransferAction
-            transfer={transfer}
-            onCancel={onCancel}
-            onRetry={onRetry}
-            onShare={onShare}
-          />
-        </View>
+        <TransferRow
+          key={transfer.id}
+          transfer={transfer}
+          onCancel={onCancel}
+          onRetry={onRetry}
+          onShare={onShare}
+        />
       ))}
     </View>
   );
 }
+
+const TransferRow = memo(function TransferRow({
+  transfer,
+  onCancel,
+  onRetry,
+  onShare,
+}: Readonly<{
+  transfer: SshTransfer;
+  onCancel: (id: string) => void;
+  onRetry: (id: string) => void;
+  onShare: (transfer: SshTransfer) => void;
+}>) {
+  const { t, i18n } = useTranslation();
+  const colors = useThemeColors();
+
+  return (
+    <View className="flex-row items-center gap-2 py-1.5">
+      <View className="w-4 items-center">
+        {transfer.kind === 'upload' ? (
+          <ArrowUp size={16} color={colors.mutedForeground} />
+        ) : (
+          <Download size={16} color={colors.mutedForeground} />
+        )}
+      </View>
+      <View className="min-w-0 flex-1 gap-0.5">
+        <Text className="text-sm text-foreground" numberOfLines={1}>
+          {transfer.name}
+        </Text>
+        <Text
+          className={
+            transfer.status === 'failed'
+              ? 'text-xs text-destructive'
+              : 'text-xs text-muted-foreground'
+          }
+          numberOfLines={2}
+        >
+          {transferStatusLabel(transfer, t, i18n.language)}
+        </Text>
+        {transfer.status === 'active' ? <TransferBar transfer={transfer} /> : null}
+      </View>
+      <TransferAction transfer={transfer} onCancel={onCancel} onRetry={onRetry} onShare={onShare} />
+    </View>
+  );
+});
 
 function TransferAction({
   transfer,

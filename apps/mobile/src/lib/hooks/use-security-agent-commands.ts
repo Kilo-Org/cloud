@@ -7,7 +7,7 @@ import {
   securityCommandIdsKey,
   type SecurityQueryScope,
 } from '@kilocode/app-shared/security-agent';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { type QueryClient, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { i18n } from '@/i18n';
@@ -28,6 +28,50 @@ import { isMissingQueryProcedureError } from '@/lib/trpc-error';
 
 const COMMAND_POLL_INTERVAL_MS = 3000;
 const EMPTY_COMMANDS: readonly SecurityCommand[] = [];
+// Bound the session-pinned processed-id cache: only recent terminal/untracked
+// ids need to be remembered while the active list catches up.
+const MAX_PROCESSED_COMMAND_IDS = 500;
+
+export type SecuritySyncActivity = {
+  syncRunning: boolean;
+  updatedAt: number;
+  readFailedAt: number;
+};
+
+export const EMPTY_SYNC_ACTIVITY: SecuritySyncActivity = {
+  syncRunning: false,
+  updatedAt: 0,
+  readFailedAt: 0,
+};
+
+export function securitySyncActivityKey(scope: string) {
+  return ['security-agent-sync-activity', scope] as const;
+}
+
+function securityProcessedCommandIdsKey(scope: string) {
+  return ['security-agent-processed-command-ids', scope] as const;
+}
+
+function readProcessedTerminalIds(queryClient: QueryClient, scope: string): Set<string> {
+  const ids = queryClient.getQueryData<string[]>(securityProcessedCommandIdsKey(scope)) ?? [];
+  return new Set(ids);
+}
+
+function recordProcessedTerminalIds(
+  queryClient: QueryClient,
+  scope: string,
+  ids: readonly string[]
+): void {
+  queryClient.setQueryData<string[]>(securityProcessedCommandIdsKey(scope), previous =>
+    mergeTrackedCommandIds(previous ?? [], ids).slice(-MAX_PROCESSED_COMMAND_IDS)
+  );
+}
+
+export function hasActiveSyncCommand(commands: readonly SecurityCommand[] | undefined): boolean {
+  return (commands ?? []).some(
+    command => command.commandType === 'sync' && isActiveSecurityCommand(command)
+  );
+}
 
 // Compatibility: per-command polling fallback for servers without getCommandStatuses; remove when all deployed servers serve the batch procedure.
 let batchProcedureUnavailable = false;
@@ -42,6 +86,15 @@ export function activeCommandPollInterval(
 ): number | false {
   const anyActive = commands?.some(command => isActiveSecurityCommand(command));
   return anyActive ? COMMAND_POLL_INTERVAL_MS : false;
+}
+
+// Status queries keep polling until their first successful response: a failed
+// initial poll leaves `data` undefined, and stopping there would strand the
+// active commands still reported by the recovered active list.
+function observerCommandPollInterval(
+  commands: readonly SecurityCommand[] | undefined
+): number | false {
+  return commands === undefined ? COMMAND_POLL_INTERVAL_MS : activeCommandPollInterval(commands);
 }
 
 // Registers a freshly created command for background tracking (polling, invalidation, toast).
@@ -125,6 +178,7 @@ export async function invalidateSecurityQueryScopes(
     invalidate('analysis', () =>
       findingId ? agent.getAnalysis.queryKey({ findingId }) : agent.getAnalysis.queryKey()
     );
+    invalidate('analysis', () => agent.getAnalysisCapacity.queryKey());
     invalidate('stats', () => agent.getStats.queryKey());
     invalidate('dashboardStats', () => agent.getDashboardStats.queryKey());
     invalidate('lastSyncTime', () => agent.getLastSyncTime.queryKey());
@@ -152,6 +206,7 @@ export async function invalidateSecurityQueryScopes(
         ? agent.getAnalysis.queryKey({ ...ownerInput, findingId })
         : agent.getAnalysis.queryKey(ownerInput)
     );
+    invalidate('analysis', () => agent.getAnalysisCapacity.queryKey(ownerInput));
     invalidate('stats', () => agent.getStats.queryKey(ownerInput));
     invalidate('dashboardStats', () => agent.getDashboardStats.queryKey(ownerInput));
     invalidate('lastSyncTime', () => agent.getLastSyncTime.queryKey(ownerInput));
@@ -193,7 +248,7 @@ export function useSecurityAgentCommands(scope: string): void {
   const queryClient = useQueryClient();
   const isPersonal = isPersonalSecurityScope(scope);
   const trackedIdsKey = securityCommandIdsKey(scope);
-  const processedTerminalIdsRef = useRef<Set<string>>(new Set());
+  const processedIdsKey = securityProcessedCommandIdsKey(scope);
   const [batchUnavailable, setBatchUnavailable] = useState(batchProcedureUnavailable);
 
   const personalActive = useQuery({
@@ -208,7 +263,8 @@ export function useSecurityAgentCommands(scope: string): void {
     enabled: !isPersonal,
     refetchInterval: false,
   });
-  const recoveredCommands = (isPersonal ? personalActive.data : orgActive.data) ?? EMPTY_COMMANDS;
+  const activeQuery = isPersonal ? personalActive : orgActive;
+  const recoveredCommands = activeQuery.data ?? EMPTY_COMMANDS;
 
   // A local-only cache slot for the tracked id list — read reactively via
   // `useQuery` so writes from `trackSecurityAgentCommand` (called by
@@ -221,21 +277,32 @@ export function useSecurityAgentCommands(scope: string): void {
     enabled: false,
   });
 
+  // A local-only cache slot for processed terminal ids, pinned with
+  // `gcTime: Infinity` via a disabled observer so ids survive unmounts until
+  // `queryClient.clear()` at sign-out or account switch.
+  useQuery({
+    queryKey: processedIdsKey,
+    queryFn: () => queryClient.getQueryData<string[]>(processedIdsKey) ?? [],
+    initialData: () => queryClient.getQueryData<string[]>(processedIdsKey) ?? [],
+    staleTime: Infinity,
+    gcTime: Infinity,
+    enabled: false,
+  });
+
   useEffect(() => {
     // `listActiveCommands` can lag `getCommandStatuses` and still report a terminal command as
     // active. Filtering those ids stops us re-adding one already toasted and dropped, which the
-    // `processedTerminalIdsRef` gate would otherwise strand in `trackedIds`.
+    // processed-id cache gate would otherwise strand in `trackedIds`.
+    const processedIds = readProcessedTerminalIds(queryClient, scope);
     const merged = mergeTrackedCommandIds(
-      recoveredCommands
-        .map(command => command.id)
-        .filter(id => !processedTerminalIdsRef.current.has(id)),
+      recoveredCommands.map(command => command.id).filter(id => !processedIds.has(id)),
       trackedIds
     );
     if (!sameIds(merged, trackedIds)) {
       queryClient.setQueryData(trackedIdsKey, merged);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- recoveredCommands is derived per render; comparing by content via sameIds avoids the loop
-  }, [recoveredCommands, trackedIds, queryClient, trackedIdsKey]);
+  }, [recoveredCommands, trackedIds, queryClient, trackedIdsKey, scope]);
 
   const useBatchPath = !batchUnavailable;
   const { batchIds, overflowBatchIds, perCommandIds } = useMemo(() => {
@@ -253,7 +320,7 @@ export function useSecurityAgentCommands(scope: string): void {
   const personalBatchStatus = useQuery({
     ...trpc.securityAgent.getCommandStatuses.queryOptions({ commandIds: batchIds }),
     enabled: isPersonal && useBatchPath && batchIds.length > 0,
-    refetchInterval: query => activeCommandPollInterval(query.state.data),
+    refetchInterval: query => observerCommandPollInterval(query.state.data),
   });
   const orgBatchStatus = useQuery({
     ...trpc.organizations.securityAgent.getCommandStatuses.queryOptions({
@@ -261,7 +328,7 @@ export function useSecurityAgentCommands(scope: string): void {
       commandIds: batchIds,
     }),
     enabled: !isPersonal && useBatchPath && batchIds.length > 0,
-    refetchInterval: query => activeCommandPollInterval(query.state.data),
+    refetchInterval: query => observerCommandPollInterval(query.state.data),
   });
   const batchStatusQuery = isPersonal ? personalBatchStatus : orgBatchStatus;
 
@@ -276,7 +343,7 @@ export function useSecurityAgentCommands(scope: string): void {
           })),
       enabled: useBatchPath,
       refetchInterval: (query: { state: { data?: SecurityCommandBatch } }) =>
-        activeCommandPollInterval(query.state.data),
+        observerCommandPollInterval(query.state.data),
     })),
   });
 
@@ -290,7 +357,7 @@ export function useSecurityAgentCommands(scope: string): void {
             commandId,
           })),
       refetchInterval: (query: { state: { data?: SecurityCommand } }) =>
-        query.state.data && isActiveSecurityCommand(query.state.data)
+        query.state.data === undefined || isActiveSecurityCommand(query.state.data)
           ? COMMAND_POLL_INTERVAL_MS
           : false,
     })),
@@ -324,21 +391,20 @@ export function useSecurityAgentCommands(scope: string): void {
       trackedIds,
       batchChunks,
       perCommandResults,
-      processedTerminalIds: processedTerminalIdsRef.current,
+      processedTerminalIds: readProcessedTerminalIds(queryClient, scope),
     });
 
     if (terminalCommands.length === 0 && unavailableIds.length === 0) {
       return;
     }
     if (unavailableIds.length > 0) {
+      recordProcessedTerminalIds(queryClient, scope, unavailableIds);
       announcingToast.error(i18n.t('securityAgent.queuedActionUntracked'));
-      for (const id of unavailableIds) {
-        processedTerminalIdsRef.current.add(id);
-      }
     }
 
+    const terminalIds = new Set(terminalCommands.map(command => command.id));
+    recordProcessedTerminalIds(queryClient, scope, [...terminalIds]);
     for (const command of terminalCommands) {
-      processedTerminalIdsRef.current.add(command.id);
       if (command.status === 'failed') {
         announcingToast.error(getSecurityCommandFailureMessage(command));
       } else {
@@ -351,7 +417,6 @@ export function useSecurityAgentCommands(scope: string): void {
       );
     }
 
-    const terminalIds = new Set(terminalCommands.map(command => command.id));
     const completedIds = new Set([...terminalIds, ...unavailableIds]);
     queryClient.setQueryData(
       trackedIdsKey,
@@ -369,6 +434,76 @@ export function useSecurityAgentCommands(scope: string): void {
     batchIds,
     overflowBatchIds,
     perCommandIds,
+  ]);
+
+  useEffect(() => {
+    const polledById = new Map<string, SecurityCommand>();
+    const addPolled = (commands: readonly SecurityCommand[] | undefined) => {
+      for (const command of commands ?? []) {
+        // A later polled source supersedes an earlier one for the same id: a
+        // stale batch entry must not keep a command active after its
+        // per-command status reported terminal.
+        polledById.set(command.id, command);
+      }
+    };
+    addPolled(batchStatusQuery.data);
+    for (const query of overflowBatchQueries) {
+      addPolled(query.data);
+    }
+    for (const query of commandStatusQueries) {
+      if (query.data) {
+        addPolled([query.data]);
+      }
+    }
+    const processedIds = readProcessedTerminalIds(queryClient, scope);
+    const recovered = recoveredCommands.filter(
+      command => !processedIds.has(command.id) && !polledById.has(command.id)
+    );
+    const syncRunning = hasActiveSyncCommand([...polledById.values(), ...recovered]);
+    const updatedAt = Math.max(
+      activeQuery.dataUpdatedAt,
+      batchStatusQuery.dataUpdatedAt,
+      ...overflowBatchQueries.map(query => query.dataUpdatedAt),
+      ...commandStatusQueries.map(query => query.dataUpdatedAt)
+    );
+    const readFailedAt = Math.max(
+      activeQuery.errorUpdatedAt,
+      isMissingQueryProcedureError(batchStatusQuery.error) ? 0 : batchStatusQuery.errorUpdatedAt,
+      ...overflowBatchQueries.map(query =>
+        isMissingQueryProcedureError(query.error) ? 0 : query.errorUpdatedAt
+      ),
+      ...commandStatusQueries.map(query => query.errorUpdatedAt)
+    );
+    queryClient.setQueryData<SecuritySyncActivity>(securitySyncActivityKey(scope), previous => {
+      const next: SecuritySyncActivity = {
+        syncRunning,
+        updatedAt: Math.max(previous?.updatedAt ?? 0, updatedAt),
+        readFailedAt: Math.max(previous?.readFailedAt ?? 0, readFailedAt),
+      };
+      if (
+        previous &&
+        previous.syncRunning === next.syncRunning &&
+        previous.updatedAt === next.updatedAt &&
+        previous.readFailedAt === next.readFailedAt
+      ) {
+        return previous;
+      }
+      return next;
+    });
+  }, [
+    activeQuery.data,
+    activeQuery.dataUpdatedAt,
+    activeQuery.errorUpdatedAt,
+    batchStatusQuery.data,
+    batchStatusQuery.dataUpdatedAt,
+    batchStatusQuery.error,
+    batchStatusQuery.errorUpdatedAt,
+    overflowBatchQueries,
+    commandStatusQueries,
+    recoveredCommands,
+    trackedIds,
+    scope,
+    queryClient,
   ]);
 }
 

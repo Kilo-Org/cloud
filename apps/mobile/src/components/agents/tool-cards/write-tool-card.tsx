@@ -11,6 +11,7 @@ import { ReadMarkdownBody } from '../read-markdown-body';
 import { isMarkdownPath } from '../read-tool-markdown';
 import { toolInputFields } from '../tool-input-fields';
 import { ToolCardRow } from './tool-card-row';
+import { ToolDiagnostics } from './tool-diagnostics';
 import { ToolErrorText } from './tool-error-text';
 
 const WRITE_CODE_CHARACTER_CAP = 50_000;
@@ -52,6 +53,7 @@ export function WriteToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
   return (
     <View className="gap-2">
       {body}
+      <ToolDiagnostics part={part} />
       <ToolErrorText error={error} />
     </View>
   );

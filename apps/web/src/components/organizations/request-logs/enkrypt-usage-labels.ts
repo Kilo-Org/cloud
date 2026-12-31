@@ -1,6 +1,6 @@
 import type { EnkryptDetectorId } from '@kilocode/db/schema-types';
 import type { inferRouterOutputs } from '@trpc/server';
-import { DETECTOR_DETAILS } from '@/components/organizations/guardrails/EnkryptDetectorList';
+import { DETECTOR_DETAILS } from '@/components/organizations/guardrails/enkrypt-detector-details';
 import type { EnkryptUsageOutcome } from '@/lib/request-logs/filters';
 import type { RootRouter } from '@/routers/root-router';
 import type { StepTone } from './routing-labels';

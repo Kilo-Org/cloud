@@ -71,15 +71,16 @@ function readMobileFile(relativePath: string): string {
 }
 
 const extensionSource = readMobileFile(`targets/${TARGET_NAME}/${TARGET_NAME}Extension.swift`);
+const coreSource = readMobileFile(`targets/${TARGET_NAME}/ArtifactMirrorCore.swift`);
+const contractSource = readMobileFile(`targets/${TARGET_NAME}/ArtifactMirrorContract.swift`);
+const swiftSource = `${extensionSource}\n${coreSource}\n${contractSource}`;
 const iosAppContract: { appGroupIdentifier: string } = JSON.parse(
   readMobileFile('plugins/ios-app-contract.json')
 );
 
 /** One `static let <name> = "<value>"` from the extension source. */
 function swiftStringConstant(name: string): string {
-  const value = new RegExp(String.raw`static let ${name} = "([^"]+)"`, 'u').exec(
-    extensionSource
-  )?.[1];
+  const value = new RegExp(String.raw`static let ${name} = "([^"]+)"`, 'u').exec(swiftSource)?.[1];
   if (!value) {
     throw new Error(`${TARGET_NAME}Extension.swift declares no static let ${name}`);
   }
@@ -88,7 +89,7 @@ function swiftStringConstant(name: string): string {
 
 /** One `static let <name> = <digits>` from the extension source. */
 function swiftNumberConstant(name: string): number {
-  const value = new RegExp(String.raw`static let ${name} = (\d+)`, 'u').exec(extensionSource)?.[1];
+  const value = new RegExp(String.raw`static let ${name} = (\d+)`, 'u').exec(swiftSource)?.[1];
   if (!value) {
     throw new Error(`${TARGET_NAME}Extension.swift declares no static let ${name}`);
   }
@@ -101,19 +102,19 @@ function swiftNumberConstant(name: string): number {
  * a closure inside a function ends at its own closing brace.
  */
 function swiftBlockBody(header: string): string {
-  const start = extensionSource.indexOf(header);
+  const start = swiftSource.indexOf(header);
   if (start === -1) {
     throw new Error(`${TARGET_NAME}Extension.swift declares no "${header}"`);
   }
   let depth = 0;
-  for (let index = start + header.length - 1; index < extensionSource.length; index += 1) {
-    const character = extensionSource[index];
+  for (let index = start + header.length - 1; index < swiftSource.length; index += 1) {
+    const character = swiftSource[index];
     if (character === '{') {
       depth += 1;
     } else if (character === '}') {
       depth -= 1;
       if (depth === 0) {
-        return extensionSource.slice(start + header.length, index);
+        return swiftSource.slice(start + header.length, index);
       }
     }
   }
@@ -386,7 +387,8 @@ function decodeSwiftValue(swiftType: string, value: unknown): Decoded {
   if (swiftType === 'Int') {
     return Number.isInteger(value) ? { ok: true, value } : { ok: false, reason: 'not an Int' };
   }
-  const elementType = /^\[(\w+)\]$/u.exec(swiftType)?.[1];
+  const elementType =
+    /^\[(\w+)\]$/u.exec(swiftType)?.[1] ?? (swiftType === 'ArtifactFileArray' ? 'File' : undefined);
   if (elementType) {
     if (!Array.isArray(value)) {
       return { ok: false, reason: 'not an array' };
@@ -644,6 +646,11 @@ describe('artifacts File Provider browse (iOS)', () => {
     expect(swiftContract.sessionsDirectoryName).toBe(ARTIFACT_MIRROR_SESSIONS_DIR_NAME);
     expect(swiftContract.manifestFileName).toBe(ARTIFACT_MIRROR_MANIFEST_FILE_NAME);
     expect(swiftContract.supportedManifestVersion).toBe(ARTIFACT_MIRROR_MANIFEST_VERSION);
+    expect(contractSource).toContain('enum ArtifactMirrorContract {');
+    expect(contractSource).toContain('enum ManifestKey: String, CodingKey {');
+    expect(coreSource).toContain('ArtifactMirrorContract.directoryName');
+    expect(coreSource).toContain('ArtifactMirrorContract.manifestFileName');
+    expect(coreSource).toContain('keyedBy: ArtifactMirrorContract.ManifestKey.self');
 
     // The extension can only reach the container its entitlement names: a group
     // that differs from the app's own is a location that stays empty. The
@@ -651,8 +658,8 @@ describe('artifacts File Provider browse (iOS)', () => {
     // contract, and the Swift reader takes it from its own bundle.
     const entitlements = readMobileFile(`targets/${TARGET_NAME}/${TARGET_NAME}.entitlements`);
     expect(entitlements).toContain(`<string>${swiftContract.appGroupIdentifier}</string>`);
-    expect(extensionSource).toContain('NSExtensionFileProviderDocumentGroup');
-    expect(extensionSource).toContain('Bundle.main.infoDictionary?["NSExtension"]');
+    expect(coreSource).toContain('NSExtensionFileProviderDocumentGroup');
+    expect(coreSource).toContain('Bundle.main.infoDictionary?["NSExtension"]');
     expect(readMobileFile('plugins/withArtifactFileProvider.js')).toContain(
       'NSExtensionFileProviderDocumentGroup: APP_GROUP_IDENTIFIER'
     );
@@ -902,10 +909,10 @@ describe('artifacts File Provider browse (iOS)', () => {
     expect(safePathBody).toContain('segments.allSatisfy { isSafeComponent(String($0)) }');
     // Both call sites: the resolver above, and the parser that turns an item
     // identifier back into a session and file id.
-    expect(extensionSource).toContain(
-      'guard ArtifactPath.isSafePath(sessionId: sessionId, fileId: fileId),'
+    expect(swiftSource).toContain(
+      'guard ArtifactPath.isSafePath(sessionId: sessionId, fileId: fileId) else'
     );
-    expect(extensionSource).toContain(
+    expect(swiftSource).toContain(
       'if ArtifactPath.isSafePath(sessionId: sessionId, fileId: fileId) {'
     );
 

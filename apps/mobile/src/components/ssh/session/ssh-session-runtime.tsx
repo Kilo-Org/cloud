@@ -4,7 +4,6 @@ import { AppState } from 'react-native';
 import { useAuth } from '@/lib/auth/auth-context';
 import { startSshBackgroundSessions } from '@/lib/ssh/background';
 import { reconnectDelayMs } from '@/lib/ssh/session/backoff';
-import { setActiveSshAccountUserId } from '@/lib/ssh/session/owner';
 import { rehydrateSshSessions } from '@/lib/ssh/session/rehydrate';
 import { startSshReconnectTriggers } from '@/lib/ssh/session/reconnect-triggers';
 import { sessionsRehydrated } from '@/lib/ssh/session/session-store';
@@ -28,7 +27,6 @@ export function SshSessionRuntime() {
     if (isSigningOut || !utsUserId) {
       return undefined;
     }
-    setActiveSshAccountUserId(utsUserId);
     const lifecycle = { cancelled: false, inFlight: false };
     const isCancelled = () => lifecycle.cancelled;
     let retries = 0;

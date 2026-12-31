@@ -12,17 +12,40 @@ import {
 } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
+import { userRouter } from './user-router';
+
+const testRouter = createTRPCRouter({ user: userRouter });
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
 
 type TransactionRow = typeof credit_transactions.$inferInsert;
 
-async function captureQueryValues<T>(run: () => Promise<T>): Promise<{
+async function captureQueryValues<T>(
+  run: () => Promise<T>,
+  options?: { overlapWatchValues?: unknown[]; overlapTimeoutMs?: number }
+): Promise<{
   result: T;
   values: unknown[];
   texts: string[];
+  maxInFlight: number;
 }> {
   const values: unknown[] = [];
   const texts: string[] = [];
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let overlapReleased = false;
+  const overlapWaiters: (() => void)[] = [];
+  const overlapTimers: ReturnType<typeof setTimeout>[] = [];
+  const releaseOverlap = () => {
+    if (overlapReleased) return;
+    overlapReleased = true;
+    for (const release of overlapWaiters.splice(0)) release();
+    for (const timer of overlapTimers.splice(0)) clearTimeout(timer);
+  };
+  const overlapWatchValues = options?.overlapWatchValues ?? [];
+  const overlapTimeoutMs = options?.overlapTimeoutMs ?? 2000;
   const original = Client.prototype.query as unknown as (
     this: InstanceType<typeof Client>,
     ...args: unknown[]
@@ -38,17 +61,69 @@ async function captureQueryValues<T>(run: () => Promise<T>): Promise<{
       const configText = (config as { text?: unknown }).text;
       if (typeof configText === 'string') texts.push(configText);
     }
+    const queryValues: unknown[] = [];
     if (Array.isArray(params)) {
-      values.push(...params);
+      queryValues.push(...params);
     } else if (config && typeof config === 'object' && 'values' in config) {
       const configValues = (config as { values?: unknown }).values;
-      if (Array.isArray(configValues)) values.push(...configValues);
+      if (Array.isArray(configValues)) queryValues.push(...configValues);
     }
-    return original.apply(this, args);
+    values.push(...queryValues);
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    if (inFlight >= 2) releaseOverlap();
+    const watched =
+      overlapWatchValues.length > 0 &&
+      queryValues.some(value => overlapWatchValues.includes(value));
+    const finish = (callback: () => void) => {
+      if (watched && !overlapReleased) {
+        overlapWaiters.push(callback);
+        overlapTimers.push(setTimeout(releaseOverlap, overlapTimeoutMs));
+      } else {
+        callback();
+      }
+    };
+    const lastArg = args[args.length - 1];
+    const callback = typeof lastArg === 'function' ? lastArg : undefined;
+    try {
+      if (callback) {
+        const result = original.apply(this, [
+          ...args.slice(0, -1),
+          (...callbackArgs: unknown[]) => {
+            finish(() => {
+              inFlight -= 1;
+              (callback as (...values: unknown[]) => void)(...callbackArgs);
+            });
+          },
+        ]);
+        return result;
+      }
+      const result = original.apply(this, args);
+      if (result && typeof (result as Promise<unknown>).finally === 'function') {
+        return Promise.resolve(result)
+          .then(async value => {
+            if (watched && !overlapReleased) {
+              await new Promise<void>(resolve => {
+                overlapWaiters.push(resolve);
+                overlapTimers.push(setTimeout(releaseOverlap, overlapTimeoutMs));
+              });
+            }
+            return value;
+          })
+          .finally(() => {
+            inFlight -= 1;
+          });
+      }
+      inFlight -= 1;
+      return result;
+    } catch (error) {
+      inFlight -= 1;
+      throw error;
+    }
   } as unknown as typeof Client.prototype.query);
 
   try {
-    return { result: await run(), values, texts };
+    return { result: await run(), values, texts, maxInFlight };
   } finally {
     spy.mockRestore();
   }
@@ -373,10 +448,12 @@ describe('user router - credit deduction history', () => {
     expect(first.values).not.toContain(sourceBId);
     expect(first.values).not.toContain(instanceBId);
 
-    const second = await captureQueryValues(() =>
-      pageCaller.user.getCreditDeductionHistory({
-        cursor: first.result.nextCursor ?? undefined,
-      })
+    const second = await captureQueryValues(
+      () =>
+        pageCaller.user.getCreditDeductionHistory({
+          cursor: first.result.nextCursor ?? undefined,
+        }),
+      { overlapWatchValues: [sourceAId, sourceBId, instanceBId] }
     );
 
     expect(second.result.deductions.map(row => row.id)).toEqual([item26Id, item24Id, item23Id]);
@@ -386,6 +463,9 @@ describe('user router - credit deduction history', () => {
     expect(second.values).toContain(sourceBId);
     expect(second.values).toContain(instanceBId);
     expect(second.values).not.toContain(instanceAId);
+    // The source-grant and instance-name enrichment queries are issued in the
+    // same tick so they overlap instead of running as sequential round-trips.
+    expect(second.maxInFlight).toBeGreaterThanOrEqual(2);
 
     const combined = [...first.result.deductions, ...second.result.deductions];
     expect(combined.map(row => row.id)).toEqual(expectedIds);
@@ -520,5 +600,30 @@ describe('user router - credit summary first purchase', () => {
     expect(lower).toContain('is_free');
     expect(values).toContain(paidCase!.user.id);
     expect(values).toContain('settlement');
+  });
+
+  it('expires due personal credits before answering the balance and expiring groups', async () => {
+    const expiry = new Date(Date.now() - 60_000).toISOString();
+    const user = await insertTestUser({
+      total_microdollars_acquired: 5_000_000,
+      microdollars_used: 0,
+      next_credit_expiration_at: expiry,
+    });
+    userIds.push(user.id);
+    await db.insert(credit_transactions).values({
+      kilo_user_id: user.id,
+      amount_microdollars: 5_000_000,
+      is_free: false,
+      expiry_date: expiry,
+      expiration_baseline_microdollars_used: 0,
+      original_baseline_microdollars_used: 0,
+      description: 'Paid credits due one minute ago',
+    });
+    const caller = await createCallerForUser(user.id);
+
+    const summary = await caller.user.getCreditSummary({});
+
+    expect(summary.totalBalance_mUsd).toBe(0);
+    expect(summary.expiringCreditGroups).toEqual([]);
   });
 });

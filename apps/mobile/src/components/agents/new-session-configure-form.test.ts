@@ -142,6 +142,10 @@ vi.mock('@/components/agents/new-session-cloud-create-error', () => ({
   NewSessionCloudCreateError: 'NewSessionCloudCreateError',
 }));
 
+vi.mock('@/components/agents/new-session-eligibility-notice', () => ({
+  NewSessionEligibilityNotice: 'NewSessionEligibilityNotice',
+}));
+
 vi.mock('@/components/agents/advanced-config-panel', () => ({
   AdvancedConfigPanel: 'AdvancedConfigPanel',
 }));
@@ -468,6 +472,46 @@ describe('NewSessionConfigureForm', () => {
     expect(footer).toBeDefined();
     expect(findElementByType(footer, 'NewSessionStartButton')).not.toBeNull();
     expect(findElementByComponent(footer, OrganizationPlanRefusal)).toBeNull();
+  });
+
+  it('shows the eligibility notice in the scroll body under the composer and never in the footer', async () => {
+    const { NewSessionConfigureForm } = await import('./new-session-configure-form');
+    const onAddCredits = vi.fn<() => void>();
+
+    // eslint-disable-next-line new-cap -- plain function call, matching repo test convention
+    const element = NewSessionConfigureForm({
+      ...defaultProps(),
+      runOnInstance: null,
+      showRunOnSelector: true,
+      eligibilityNotice: { balance: 0.25, minimumBalance: 1, onAddCredits },
+    }) as Node;
+
+    const scrollBody = findElement(element, 'ScrollView');
+    expect(findElementByType(scrollBody, 'NewSessionEligibilityNotice')).toMatchObject({
+      balance: 0.25,
+      minimumBalance: 1,
+      onAddCredits,
+    });
+    const lift = findElementByType(element, 'KeyboardLiftView');
+    const footer = (lift?.children as Node[] | undefined)?.[1] as Node | undefined;
+    expect(lift).not.toBeNull();
+    expect(footer).toBeDefined();
+    expect(findElementByType(footer, 'NewSessionEligibilityNotice')).toBeNull();
+  });
+
+  it('omits the eligibility notice on a remote target even when handed one', async () => {
+    const { NewSessionConfigureForm } = await import('./new-session-configure-form');
+    const onAddCredits = vi.fn<() => void>();
+
+    // eslint-disable-next-line new-cap -- plain function call, matching repo test convention
+    const element = NewSessionConfigureForm({
+      ...defaultProps(),
+      runOnInstance: INSTANCE,
+      showRunOnSelector: true,
+      eligibilityNotice: { balance: 0.25, minimumBalance: 1, onAddCredits },
+    }) as Node;
+
+    expect(findElementByType(element, 'NewSessionEligibilityNotice')).toBeNull();
   });
 
   it('hands the plan refusal the billing step for a reader who may change the plan', async () => {

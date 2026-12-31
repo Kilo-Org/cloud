@@ -30,6 +30,13 @@ const backupSchema = z.strictObject({ ...backupHeader, ...backupCollections });
 export type SshBackup = z.infer<typeof backupSchema>;
 export type SshBackupCollection = keyof typeof backupCollections;
 export const BACKUP_COLLECTIONS = Object.keys(backupCollections) as readonly SshBackupCollection[];
+export const BACKUP_COLLECTION_LABELS = {
+  hosts: 'ssh.backup.counts.hosts',
+  keys: 'ssh.backup.counts.keys',
+  knownHosts: 'ssh.knownHosts.title',
+  snippets: 'ssh.backup.counts.snippets',
+  forwards: 'ssh.forwards.title',
+} as const satisfies Record<SshBackupCollection, string>;
 
 export class InvalidSshExportError extends Error {
   override readonly name = 'InvalidExport';

@@ -31,15 +31,18 @@ function sanitizedErrorName(error: unknown): string {
 
 /** One structured line per unexpected register exception: bounded operation and error name only. */
 function reportRegisterError(operation: RegisterOperation, error: unknown): void {
+  const errorName = sanitizedErrorName(error);
   console.error(
     JSON.stringify({
       event: 'uts.dbsc.register.error',
       route: ROUTE,
       operation,
-      errorName: sanitizedErrorName(error),
+      errorName,
     })
   );
-  captureException(error, { tags: { route: ROUTE, operation } });
+  const sanitizedError = new Error(`DBSC register failed during ${operation} (${errorName})`);
+  sanitizedError.name = errorName;
+  captureException(sanitizedError, { tags: { route: ROUTE, operation } });
 }
 
 /**

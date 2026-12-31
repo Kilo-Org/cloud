@@ -3,6 +3,7 @@ package com.termux.terminal;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -124,18 +125,45 @@ public class TerminalRowTest {
     }
 
     @Test
-    public void clearReleasesMetadataAndRestoresAsciiFastPath() {
+    public void clearReusesMetadataAndRestoresAsciiFastPath() {
         TerminalRow row = new TerminalRow(6, 0);
+        row.mText[6] = 'x';
+        row.mText[7] = 'y';
+        row.mText[8] = 'z';
         row.setChar(0, WIDE, 0);
         assertNotNull(row.mCellWidth);
         assertNotNull(row.mColumnStart);
+        int[] cellWidth = row.mCellWidth;
+        int[] columnStart = row.mColumnStart;
 
         row.clear(0);
 
-        assertNull(row.mCellWidth);
-        assertNull(row.mColumnStart);
+        assertSame(cellWidth, row.mCellWidth);
+        assertSame(columnStart, row.mColumnStart);
         assertTrue(!row.mHasNonOneWidthOrSurrogateChars);
         assertEquals(6, row.getSpaceUsed());
-        for (int column = 0; column <= 6; column++) assertEquals(column, row.findStartOfColumn(column));
+        for (int column = 0; column < 6; column++) {
+            assertEquals(' ', row.mText[column]);
+            assertEquals(1, row.mCellWidth[column]);
+            assertEquals(column, row.mColumnStart[column]);
+            assertEquals(column, row.findStartOfColumn(column));
+            assertEquals(1, row.getCellWidth(column));
+        }
+        assertEquals('x', row.mText[6]);
+        assertEquals('y', row.mText[7]);
+        assertEquals('z', row.mText[8]);
+        assertEquals(6, row.findStartOfColumn(6));
+
+        row.setChar(0, WIDE, 0);
+        assertSame(cellWidth, row.mCellWidth);
+        assertSame(columnStart, row.mColumnStart);
+        assertEquals(2, row.mCellWidth[0]);
+        assertEquals(0, row.mCellWidth[1]);
+        assertEquals(5, row.getSpaceUsed());
+
+        TerminalRow asciiRow = new TerminalRow(4, 0);
+        asciiRow.clear(0);
+        assertNull(asciiRow.mCellWidth);
+        assertNull(asciiRow.mColumnStart);
     }
 }

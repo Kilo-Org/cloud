@@ -12,7 +12,10 @@ import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import * as z from 'zod';
 import { TRPCError } from '@trpc/server';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import {
+  getUserFromAuth,
+  type VerifiedCloudAgentBearerAuth,
+} from '@kilocode/web-shared/lib/user/server';
 import {
   adminProcedure,
   baseProcedure,
@@ -75,6 +78,119 @@ describe('createTRPCContext resolvedAuth', () => {
       expect.objectContaining({ uts: { scope: 'kilo-api:profile.read' } })
     );
   });
+
+  test('omits browserSso for legacy API bearer tokens while legacy SSO rollout is deferred', async () => {
+    const user = defineTestUser({ id: 'user-legacy-bearer' });
+    const context = await createTRPCContext({
+      req: new Request('https://example.test/api/trpc/usageAnalytics.getTable', {
+        headers: { authorization: 'Bearer legacy-token' },
+      }),
+      resolvedAuth: {
+        user,
+        authFailedResponse: null,
+        credential: 'human_bearer',
+      },
+    });
+
+    expect(context.authViaToken).toBe(true);
+    expect(context.userBearerFamily).toBeUndefined();
+    expect(context.browserSso).toBeUndefined();
+  });
+});
+
+describe('createTRPCContext workspaceFolders.grantStatus bearer policy', () => {
+  afterEach(() => {
+    mockedGetUserFromAuth.mockReset();
+  });
+
+  const grantStatusUrl = 'https://example.test/api/trpc/workspaceFolders.grantStatus';
+  const grantStatusInfo = {
+    type: 'query' as const,
+    calls: [{ path: 'workspaceFolders.grantStatus' }],
+  };
+
+  test('requests policy verification and forwards the proof for a single grantStatus call', async () => {
+    const user = defineTestUser({ id: 'user-grant-status' });
+    const verifiedCloudAgentAuth = {
+      fixture: 'verified-cloud-agent-auth',
+    } as unknown as VerifiedCloudAgentBearerAuth;
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      verifiedCloudAgentAuth,
+    });
+
+    const context = await createTRPCContext({
+      req: new Request(grantStatusUrl),
+      info: grantStatusInfo,
+    });
+
+    expect(mockedGetUserFromAuth).toHaveBeenCalledWith(
+      expect.objectContaining({ verifyBearerForPolicy: true })
+    );
+    expect(context.verifiedCloudAgentAuth).toBe(verifiedCloudAgentAuth);
+  });
+
+  test('requests policy verification from the exact pathname when call info is absent', async () => {
+    const user = defineTestUser({ id: 'user-grant-status-pathname' });
+    mockedGetUserFromAuth.mockResolvedValue({ user, authFailedResponse: null });
+
+    await createTRPCContext({ req: new Request(grantStatusUrl) });
+
+    expect(mockedGetUserFromAuth).toHaveBeenCalledWith(
+      expect.objectContaining({ verifyBearerForPolicy: true })
+    );
+  });
+
+  const ordinaryCases: Array<{
+    label: string;
+    info: { type?: 'query' | 'mutation'; calls?: ReadonlyArray<{ path: string }> };
+    url: string;
+    uts?: { scope: 'kilo-api:profile.read' };
+  }> = [
+    {
+      label: 'another procedure',
+      info: { type: 'query', calls: [{ path: 'user.getMe' }] },
+      url: 'https://example.test/api/trpc/user.getMe',
+    },
+    {
+      label: 'a mixed batch',
+      info: {
+        type: 'query',
+        calls: [{ path: 'workspaceFolders.grantStatus' }, { path: 'user.getMe' }],
+      },
+      url: 'https://example.test/api/trpc/workspaceFolders.grantStatus,user.getMe',
+    },
+    {
+      label: 'a mutation',
+      info: { type: 'mutation', calls: [{ path: 'workspaceFolders.grantStatus' }] },
+      url: grantStatusUrl,
+    },
+    {
+      label: 'a UTS-scoped request',
+      info: grantStatusInfo,
+      url: grantStatusUrl,
+      uts: { scope: 'kilo-api:profile.read' },
+    },
+  ];
+
+  test.each(ordinaryCases)(
+    'does not request policy verification for $label',
+    async ({ info, url, uts }) => {
+      const user = defineTestUser({ id: 'user-ordinary-auth' });
+      mockedGetUserFromAuth.mockResolvedValue({ user, authFailedResponse: null });
+
+      await createTRPCContext({
+        req: new Request(url),
+        info,
+        ...(uts === undefined ? {} : { uts }),
+      });
+
+      expect(mockedGetUserFromAuth).toHaveBeenCalledWith(
+        expect.not.objectContaining({ verifyBearerForPolicy: true })
+      );
+    }
+  );
 });
 
 const testRouter = createTRPCRouter({

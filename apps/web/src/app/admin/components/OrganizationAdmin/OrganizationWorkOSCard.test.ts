@@ -72,9 +72,11 @@ beforeAll(async () => {
   ({ OrganizationWorkOSCard: WorkOSCard } = await import('./OrganizationWorkOSCard'));
 });
 
-function render() {
+function render(props: { initialPlan?: string } = {}) {
   mockQueryOptions.length = 0;
-  const html = renderToStaticMarkup(createElement(WorkOSCard, { organizationId: 'org-1' }));
+  const html = renderToStaticMarkup(
+    createElement(WorkOSCard, { organizationId: 'org-1', ...props })
+  );
   return { html, queryOptions: mockQueryOptions[0] };
 }
 
@@ -103,6 +105,36 @@ describe('OrganizationWorkOSCard', () => {
     mockSSOQuery = { data: undefined, isLoading: true, error: null };
     const { queryOptions } = render();
     expect(queryOptions?.enabled).toBe(true);
+  });
+
+  it('enables the SSO config query while loading when initialPlan is enterprise', () => {
+    mockOrganization = undefined;
+    mockSSOQuery = { data: undefined, isLoading: true, error: null };
+    const { queryOptions, html } = render({ initialPlan: 'enterprise' });
+    expect(queryOptions?.enabled).toBe(true);
+    expect(html).toContain('Loading WorkOS configuration');
+  });
+
+  it.each(['free', 'teams', 'enterprise-trial'])(
+    'disables the SSO config query while loading with non-enterprise initialPlan %s',
+    plan => {
+      mockOrganization = undefined;
+      mockSSOQuery = { data: undefined, isLoading: false, error: null };
+      const { queryOptions, html } = render({ initialPlan: plan });
+      expect(queryOptions?.enabled).toBe(false);
+      expect(html).toBe('');
+    }
+  );
+
+  it('lets the loaded organization plan override initialPlan', () => {
+    mockOrganization = { plan: 'free', sso_domains: [] };
+    mockSSOQuery = { data: undefined, isLoading: false, error: null };
+    expect(render({ initialPlan: 'enterprise' }).queryOptions?.enabled).toBe(false);
+    expect(render({ initialPlan: 'enterprise' }).html).toBe('');
+
+    mockOrganization = { plan: 'enterprise', sso_domains: [] };
+    mockSSOQuery = { data: undefined, isLoading: true, error: null };
+    expect(render({ initialPlan: 'free' }).queryOptions?.enabled).toBe(true);
   });
 
   it('preserves enterprise loading, error, enrolled, and unenrolled states', () => {

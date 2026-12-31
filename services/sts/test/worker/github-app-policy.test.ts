@@ -1,5 +1,8 @@
 import {
   GITHUB_APP_PERMISSION_NAMES,
+  GITHUB_APP_TOKEN_MAX_REPOSITORIES,
+  GITHUB_REPOSITORY_NAME_MAX_LENGTH,
+  GITHUB_REPOSITORY_OWNER_MAX_LENGTH,
   STS_GITHUB_APP_RELAY_INSTALLATIONS,
   type GithubAppPermissionLevel,
   type GithubAppPermissionName,
@@ -17,6 +20,7 @@ import {
   CI_META_JANITOR_BUNDLE_EXCEPTION,
   FORBIDDEN_GITHUB_APP_WRITE_PERMISSIONS,
   GITHUB_APP_TOKEN_GRANT,
+  JobWorkflowRefSchema,
   KWF_GH_RUNNER_ALLOWED_PERMISSIONS,
   KWF_PUBLISHER_PERMISSION_CAPS,
   KWF_PUBLISHER_WRITE_PERMISSIONS,
@@ -104,6 +108,34 @@ describe('github-app-token grant schema', () => {
     ]) {
       expect(all.has(name)).toBe(true);
     }
+  });
+
+  it('bounds grant repositories by the contract count and GitHub owner/name limits', () => {
+    const fields = (repositories: string[]): string => `    installation: kilo-maintainer
+    repositories: [${repositories.join(', ')}]
+    permissions: { contents: read }
+    maxPerHour: 4`;
+    const owner = 'a'.repeat(GITHUB_REPOSITORY_OWNER_MAX_LENGTH);
+    const name = 'b'.repeat(GITHUB_REPOSITORY_NAME_MAX_LENGTH);
+    const repositories = (count: number, repositoryName = name): string[] =>
+      Array.from(
+        { length: count },
+        (_, index) => `${owner}/${`${index}`.padStart(repositoryName.length, repositoryName)}`
+      );
+    expect(schemaFails(fields(repositories(GITHUB_APP_TOKEN_MAX_REPOSITORIES)))).toBe(false);
+    expect(schemaFails(fields(repositories(GITHUB_APP_TOKEN_MAX_REPOSITORIES + 1)))).toBe(true);
+    expect(schemaFails(fields(repositories(1, `${name}b`)))).toBe(true);
+    expect(schemaFails(fields([`${owner}a/${name}`]))).toBe(true);
+  });
+
+  it('bounds jobWorkflowRefs owner and repository names by the contract limits', () => {
+    const workflow = (owner: string, repository: string): string =>
+      `${owner}/${repository}/.github/workflows/publish.yml@refs/heads/main`;
+    const owner = 'a'.repeat(GITHUB_REPOSITORY_OWNER_MAX_LENGTH);
+    const repository = 'b'.repeat(GITHUB_REPOSITORY_NAME_MAX_LENGTH);
+    expect(JobWorkflowRefSchema.safeParse(workflow(owner, repository)).success).toBe(true);
+    expect(JobWorkflowRefSchema.safeParse(workflow(`${owner}a`, repository)).success).toBe(false);
+    expect(JobWorkflowRefSchema.safeParse(workflow(owner, `${repository}b`)).success).toBe(false);
   });
 
   it('loads an explicit repository and permission list on a main-only production job', () => {
@@ -908,6 +940,63 @@ ${permissions}
     );
   });
 
+  it('reserves checks write for the isolated production publisher on cloud', () => {
+    const source = compiledPolicies['kwf-publisher.yaml'];
+    const checks = source.dynamic.find(entry => entry.permissions.checks === 'write');
+    if (!checks) throw new Error('missing checks grant');
+    const isolated = { ...source, dynamic: [checks] };
+    expect(policyFileProblems(PolicySchema.parse(isolated))).toEqual([]);
+    const denial = `dynamic ${GITHUB_APP_TOKEN_GRANT}: checks write requires the isolated production publisher grant on Kilo-Org/cloud`;
+    for (const change of [
+      { repositories: ['Kilo-Org/kilocode'] },
+      { repositories: ['Kilo-Org/kilo-workflow'] },
+      { repositories: ['Kilo-Org/cloud', 'Kilo-Org/bouncer'] },
+      { installation: 'kwf-readonly' },
+      ...['contents', 'workflows', 'pull_requests'].map(name => ({
+        permissions: { checks: 'write', [name]: 'write' },
+      })),
+      { permissions: { checks: 'write', contents: 'read' } },
+    ]) {
+      const document = { ...source, dynamic: [{ ...checks, ...change }] };
+      expect(policyFileProblems(PolicySchema.parse(document)), JSON.stringify(change)).toContain(
+        denial
+      );
+    }
+    for (const change of [
+      { workload: 'kwf-fixer' },
+      { identity: { ...source.identity, subject: '105242345012212103848' } },
+      {
+        identity: {
+          ...source.identity,
+          serviceAccountEmail: 'kwf-fixer@kilocode.iam.gserviceaccount.com',
+        },
+      },
+      { environments: ['production', 'development'] },
+    ]) {
+      expect(policyFileProblems(PolicySchema.parse({ ...isolated, ...change }))).toContain(denial);
+    }
+    expect(
+      problems(policy(grant(validFields.replace('contents: write', 'checks: write'))))
+    ).toContain(denial);
+    expect(
+      policyFileProblems(PolicySchema.parse({ ...source, dynamic: [checks, checks] }))
+    ).toContain('dynamic lists the publisher checks grant twice');
+    const readonly = {
+      ...checks,
+      installation: 'kwf-readonly',
+      permissions: { contents: 'read' },
+      maxPerHour: 30,
+    };
+    for (const dynamic of [
+      [checks, readonly],
+      [readonly, checks],
+    ]) {
+      expect(policyFileProblems(PolicySchema.parse({ ...source, dynamic }))).toContain(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: repository Kilo-Org/cloud appears in more than one grant`
+      );
+    }
+  });
+
   it('admits kwf-publisher writes only for the kwf-publisher GCP workload and refuses forbidden permissions and the minting key', () => {
     const publisherPolicy = (
       workload: string,
@@ -991,7 +1080,6 @@ ${permissions}
     for (const [name, cap] of [
       ['actions', 'no access'],
       ['administration', 'no access'],
-      ['checks', 'read'],
       ['statuses', 'read'],
     ] as const) {
       expect(

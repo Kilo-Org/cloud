@@ -107,7 +107,7 @@ function aggregateUsage(rows: LeaderboardModelProviderUsageRow[]): ModelProvider
   }
 
   // `sumCost` is accumulated in microdollars (1e-6 USD) from
-  // `usage_daily.cost_microdollars`. `costPerRequest` converts to dollars and
+  // `leaderboard_usage_daily.cost_microdollars`. `costPerRequest` converts to dollars and
   // excludes errored requests from the denominator; `costPerMillionTokens` needs
   // no explicit conversion because microdollars per dollar and tokens per
   // million cancel, yielding dollars per million tokens.
@@ -144,7 +144,7 @@ export const leaderboardModelProviderUsageReport: PublicReport<ModelProviderUsag
       // provider filters; failing keeps the last good report in the in-process
       // cache instead of caching nothing.
       if (modelProviderRows.length === 0) {
-        throw new Error('usage_daily has no built days in the leaderboard window');
+        throw new Error('leaderboard_usage_daily has no usage in the leaderboard window');
       }
       const usage = aggregateUsage(modelProviderRows);
       if (usage.length === 0) {

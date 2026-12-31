@@ -129,6 +129,37 @@ export async function publishRuntimeHandoff(input: {
   return handoff;
 }
 
+/**
+ * Publish the exact-SHA handoff for `sourceSha`, and additionally for the last
+ * runtime-input commit when a newer CI-green commit republished inputs whose
+ * own push CI failed. Deployments key their handoff by the runtime-input commit.
+ */
+export async function publishRuntimeHandoffSet(input: {
+  store: ArtifactObjectStore;
+  sourceSha: string;
+  runtimeSourceSha?: string;
+  base: RuntimeBase;
+  descriptor: RuntimeReleaseDescriptor;
+  kilo2Descriptor?: RuntimeReleaseDescriptor;
+}): Promise<{ handoff: RuntimeHandoff; runtimeSourceHandoff?: RuntimeHandoff }> {
+  const handoff = await publishRuntimeHandoff({
+    store: input.store,
+    sourceSha: input.sourceSha,
+    base: input.base,
+    descriptor: input.descriptor,
+    kilo2Descriptor: input.kilo2Descriptor,
+  });
+  if (!input.runtimeSourceSha || input.runtimeSourceSha === input.sourceSha) return { handoff };
+  const runtimeSourceHandoff = await publishRuntimeHandoff({
+    store: input.store,
+    sourceSha: input.runtimeSourceSha,
+    base: input.base,
+    descriptor: input.descriptor,
+    kilo2Descriptor: input.kilo2Descriptor,
+  });
+  return { handoff, runtimeSourceHandoff };
+}
+
 export async function loadRuntimeHandoff(
   store: ArtifactObjectStore,
   sourceSha: string,

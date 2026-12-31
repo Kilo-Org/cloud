@@ -7,10 +7,12 @@ it('offers and matches provider headquarters by country code', () => {
       { headquarters: 'us' },
       { headquarters: 'DE' },
       { headquarters: 'US' },
+      { headquarters: 'kp' },
       {},
     ])
-  ).toEqual(['DE', 'US']);
+  ).toEqual(['DE', 'KP', 'US']);
   expect(matchesHeadquarters({ headquarters: 'us' }, ['US'])).toBe(true);
+  expect(matchesHeadquarters({ headquarters: 'kp' }, ['KP'])).toBe(true);
   expect(matchesHeadquarters({ headquarters: 'US' }, ['DE'])).toBe(false);
   expect(matchesHeadquarters({}, ['DE'])).toBe(false);
   expect(matchesHeadquarters({}, [])).toBe(true);

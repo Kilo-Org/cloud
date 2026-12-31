@@ -3,7 +3,7 @@ import { isAvailableAsync as isAppleAuthAvailableAsync } from 'expo-apple-authen
 import { useRouter } from 'expo-router';
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { type LayoutChangeEvent, Platform, Pressable, View } from 'react-native';
+import { Platform, Pressable, View } from 'react-native';
 import { toast } from 'sonner-native';
 
 import { EmailOtpForm } from '@/components/login/email-otp-form';
@@ -19,13 +19,9 @@ import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 import { pendingLinkOptions } from '@/lib/auth/pending-link';
 import { type EmailCodeRefusal, useNativeAuth } from '@/lib/auth/use-native-auth';
 import { passkeysSupported } from '@/lib/auth/passkey-client';
-import {
-  beginLoginEmail,
-  holdLoginEmail,
-  holdSsoRecovery,
-  type SsoRecoveryDraft,
-} from '@/lib/login-draft';
+import { beginLoginEmail, holdSsoRecovery, readLoginDraft } from '@/lib/login-draft';
 import { type LegalDocument } from '@/lib/legal-document';
+import { ltrValueTextStyle } from '@/lib/rtl-text';
 import { cn } from '@/lib/utils';
 
 /**
@@ -40,8 +36,6 @@ const survivesCodeStepRetry = (refusal: EmailCodeRefusal | undefined) =>
 
 export function IdleAuth({
   start,
-  initialEmail = '',
-  initialSsoRecovery = null,
   compact = false,
   header,
   onBusyChange,
@@ -53,8 +47,6 @@ export function IdleAuth({
   onBelowFieldHeightChange,
 }: Readonly<{
   start: (mode: 'signin' | 'sso', email?: string, pendingLinkToken?: string) => Promise<void>;
-  initialEmail?: string;
-  initialSsoRecovery?: SsoRecoveryDraft | null;
   /** Tightens the vertical rhythm on short viewports so the legal footer stays in view. */
   compact?: boolean;
   /** The brand lockup (and any shell notice) shown above the sign-in step. */
@@ -122,59 +114,13 @@ export function IdleAuth({
   const verifyAttemptRef = useRef(0);
   const [appleAvailable, setAppleAvailable] = useState(false);
   const [browserAuthStarting, setBrowserAuthStarting] = useState(false);
-  const emailRef = useRef(initialEmail);
   // Derived emphasis only: the field stays uncontrolled, so this boolean tracks
   // whether it holds non-whitespace text without owning its value.
-  const [hasEmail, setHasEmail] = useState(/\S/.test(initialEmail));
+  const [hasEmail, setHasEmail] = useState(() => /\S/.test(readLoginDraft().email));
   const browserAuthStartingRef = useRef(false);
-
-  // The tall layout centers the brand lockup and step content between the
-  // language pill and the legal footer. Once a measured height change alters
-  // their size, freeze the previous centered top offset instead of
-  // re-centering: the brand header and field stay anchored while the extra
-  // content grows or shrinks downward in the column. Measuring the group
-  // catches every height change — async provider availability, header
-  // notices, inline errors, recovery cards, pending-link panels, and step
-  // swaps — rather than enumerating the state behind them.
-  const [tallAnchorTop, setTallAnchorTop] = useState<number | null>(null);
-  const lastGroupLayoutRef = useRef<{ y: number; height: number } | null>(null);
-  const rebaseNextLayoutRef = useRef(false);
-
-  useEffect(() => {
-    if (compact) {
-      lastGroupLayoutRef.current = null;
-      rebaseNextLayoutRef.current = false;
-      setTallAnchorTop(null);
-    }
-  }, [compact]);
-
-  const handleGroupLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      if (compact || tallAnchorTop !== null) {
-        return;
-      }
-      const { y, height } = event.nativeEvent.layout;
-      const previous = lastGroupLayoutRef.current;
-      if (previous === null) {
-        lastGroupLayoutRef.current = { y, height };
-        if (ssoRecovery) {
-          rebaseNextLayoutRef.current = false;
-        }
-        return;
-      }
-      if (Math.abs(height - previous.height) <= 0.5) {
-        lastGroupLayoutRef.current = { y, height };
-        return;
-      }
-      if (rebaseNextLayoutRef.current) {
-        rebaseNextLayoutRef.current = false;
-        lastGroupLayoutRef.current = { y, height };
-        return;
-      }
-      setTallAnchorTop(Math.max(0, previous.y));
-    },
-    [compact, ssoRecovery, tallAnchorTop]
-  );
+  // A restored SSO-recovery draft must reach the hook before the sync effect may
+  // clear it back to null in the draft store.
+  const ssoRecoveryRestorePendingRef = useRef(false);
 
   const reportBelowFieldHeight = useCallback(
     (height: number) => {
@@ -254,25 +200,22 @@ export function IdleAuth({
 
   // Restore an SSO-recovery banner that survived an RTL language reload.
   useEffect(() => {
-    if (initialSsoRecovery) {
-      rebaseNextLayoutRef.current = true;
-      handleSsoError(initialSsoRecovery.email, initialSsoRecovery.ssoOrganizationId);
+    const restored = readLoginDraft().ssoRecovery;
+    if (restored) {
+      ssoRecoveryRestorePendingRef.current = true;
+      handleSsoError(restored.email, restored.ssoOrganizationId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one-shot restore on mount
   }, []);
 
-  // Seed the module-level email draft so a restored email survives a second
-  // RTL reload (the first reload restores it into the field, but only a
-  // change event re-seeds the draft).
-  useEffect(() => {
-    if (initialEmail) {
-      holdLoginEmail(initialEmail);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- one-shot seed on mount
-  }, []);
-
   // Keep the module-level draft in sync so an RTL reload can persist it.
   useEffect(() => {
+    if (ssoRecoveryRestorePendingRef.current) {
+      if (ssoRecovery === null) {
+        return;
+      }
+      ssoRecoveryRestorePendingRef.current = false;
+    }
     holdSsoRecovery(ssoRecovery);
   }, [ssoRecovery]);
 
@@ -297,7 +240,7 @@ export function IdleAuth({
   const showDivider = showApple || googleConfigured || showPasskey;
   const authBusy = busy !== undefined || browserAuthStarting;
   // The code step for a pending link goes to the existing account's address, not the typed one.
-  const otpEmail = pendingLink ? pendingLink.email : emailRef.current;
+  const otpEmail = pendingLink ? pendingLink.email : readLoginDraft().email;
 
   // Report the form's busy state to the login shell so it can disable the
   // language Globe while the OTP form, the pending-link screen, or a busy auth
@@ -315,8 +258,8 @@ export function IdleAuth({
     setBrowserAuthStarting(true);
     onSignInStart?.();
     try {
-      // Read the live ref at press time: typing updates emailRef without re-rendering IdleAuth.
-      const currentEmail = pendingLink ? pendingLink.email : emailRef.current;
+      // Read the live draft at press time: typing updates login-draft without re-rendering IdleAuth.
+      const currentEmail = pendingLink ? pendingLink.email : readLoginDraft().email;
       await start('signin', currentEmail, pendingLink?.token);
     } finally {
       browserAuthStartingRef.current = false;
@@ -340,37 +283,23 @@ export function IdleAuth({
   };
 
   // One shell for every step so the header stays mounted in the same wrapper
-  // across step and state changes. On tall viewports the group grows to fill
-  // the band and centres the brand lockup and step content between the top
-  // language pill and the pinned legal footer until a measured height change
-  // pins the previous centered top offset, so later height changes grow or
-  // shrink downward instead of re-centering and moving the header and field.
+  // across step and state changes. On tall viewports the group is anchored
+  // from the top so the brand lockup and field never shift as provider
+  // availability, headers, errors, or step content changes, while the legal
+  // footer stays grounded at the bottom via `mt-auto`.
   // `grow` keeps a content-sized basis, so a taller step (keyboard open, large
   // type, long copy) expands the scrolling content instead of clipping above
   // the top edge. Compact viewports keep the top-down scrolling flow.
   const renderStep = (content: ReactNode, footer?: ReactNode) => {
     const group = (
-      <View
-        className={compact ? 'gap-3' : 'gap-6'}
-        onLayout={compact ? undefined : handleGroupLayout}
-      >
+      <View className={compact ? 'gap-3' : 'gap-6'}>
         {header}
         {content}
       </View>
     );
     return (
       <View className={compact ? 'gap-3' : 'grow gap-6'}>
-        {compact ? (
-          group
-        ) : (
-          <View
-            className={tallAnchorTop === null ? 'grow justify-center' : 'grow'}
-            // eslint-disable-next-line react-native/no-inline-styles -- the measured centered top stays fixed once state changes can grow the group
-            style={tallAnchorTop === null ? undefined : { paddingTop: tallAnchorTop }}
-          >
-            {group}
-          </View>
-        )}
+        {compact ? group : <View className="grow">{group}</View>}
         {footer}
       </View>
     );
@@ -534,15 +463,14 @@ export function IdleAuth({
       )}
 
       {showDivider && (
-        // The default border token vanishes into the warm light canvas and
-        // the near-black dark surface, so the rule takes a concrete neutral
-        // hairline that keeps the same readable weight in both schemes.
+        // The rule uses the Focus border token, which tracks the control
+        // boundary in both schemes and stays legible against each canvas.
         <View className="flex-row items-center gap-3">
-          <View className="h-px flex-1 bg-neutral-300 dark:bg-neutral-700" />
+          <View className="h-px flex-1 bg-border" />
           <Text variant="muted" className="text-xs">
             {t('login.or')}
           </Text>
-          <View className="h-px flex-1 bg-neutral-300 dark:bg-neutral-700" />
+          <View className="h-px flex-1 bg-border" />
         </View>
       )}
 
@@ -558,23 +486,27 @@ export function IdleAuth({
           autoCorrect={false}
           autoComplete="email"
           textContentType="emailAddress"
-          // Seed from the live ref, not the mount-time draft: the field remounts
-          // when an address error (or SSO recovery) returns the view from OTP, and
-          // an uncontrolled field reads `defaultValue` only on mount. Using the
-          // ref keeps the rejected address visible under its own error instead of
-          // blanking the field while `emailRef` still holds it.
-          defaultValue={emailRef.current || undefined}
+          // An address is written left to right even under a right-to-left
+          // interface: without a pinned base direction the bidi algorithm can
+          // reorder the local and domain parts around the `@`. The value still
+          // sits on the label's right start edge in RTL; only its characters
+          // and cursor keep LTR order.
+          style={ltrValueTextStyle()}
+          // Seed from the live draft: the field remounts when an address error
+          // (or SSO recovery) returns the view from OTP, and an uncontrolled
+          // field reads `defaultValue` only on mount. Reading the store keeps
+          // the rejected address visible under its own error.
+          defaultValue={readLoginDraft().email || undefined}
           // Small-phone IME (Defect B / QB-A1): the IME's Go key must submit
           // the same way the "Continue" button does, instead of only
           // dismissing the keyboard as `actionDone` previously did.
           returnKeyType="go"
           onSubmitEditing={() => {
             if (!authBusy) {
-              void handleSendCode(emailRef.current);
+              void handleSendCode(readLoginDraft().email);
             }
           }}
           onChangeText={value => {
-            emailRef.current = value;
             setHasEmail(/\S/.test(value));
             // Clear the validation message as soon as the user starts fixing it.
             clearEmailError();
@@ -589,7 +521,7 @@ export function IdleAuth({
             const { height, y } = event.nativeEvent.layout;
             setEmailInputBottom(y + height);
           }}
-          className="bg-card dark:bg-card"
+          className="bg-card dark:bg-secondary"
         />
         {/* The action's own box, so what the keyboard can cover below the input is
             the message (the field block past the input) plus this action. The
@@ -602,25 +534,25 @@ export function IdleAuth({
         >
           <Button
             // Continue keeps its primary Button role in every state. While
-            // the field is empty it recedes onto the shared muted neutral
-            // pair (bg-muted with muted-foreground ink), matching Button's
-            // built-in disabled primary treatment so active provider rows
-            // lead. Entering an address or starting an OTP send promotes it
-            // to the full Focus primary fill (bg-primary with
-            // primary-foreground ink).
+            // the field is empty it recedes onto the Focus muted surface and
+            // ink pair (bg-muted with text-muted-foreground), matching the
+            // shared Button's own disabled-primary treatment so the active
+            // provider rows lead. Entering an address or starting an OTP
+            // send promotes it to the full Focus primary fill (bg-primary
+            // with primary-foreground ink).
             variant="default"
             size="lg"
             className={hasEmail || busy === 'otp-send' ? undefined : 'bg-muted shadow-none'}
             disabled={authBusy}
             loading={busy === 'otp-send'}
-            onPress={() => void handleSendCode(emailRef.current)}
+            onPress={() => void handleSendCode(readLoginDraft().email)}
             accessibilityLabel={t('login.continueWithEmail')}
           >
             <Text
-              // The empty-field state pairs its muted neutral fill with the
-              // muted foreground ink so the label stays legible in both light
-              // and dark schemes without competing with the active sign-in
-              // controls.
+              // The empty-field state pairs the muted fill with muted
+              // foreground ink so the label maintains WCAG AA contrast in both
+              // light and dark schemes without competing with the active
+              // sign-in controls.
               className={hasEmail || busy === 'otp-send' ? undefined : 'text-muted-foreground'}
             >
               {t('common.continue')}
@@ -631,9 +563,9 @@ export function IdleAuth({
           // A secondary disclosure that opens the browser sign-in options.
           // A quiet borderless surface and direction-aware chevron give it
           // a tappable affordance without an underline that clips RTL
-          // diacritics, while its secondary ink keeps it quieter than the
-          // muted empty-state Continue fill and visually distinct from the
-          // bordered provider rows. Button's default size carries the 44px
+          // diacritics, while its secondary ink keeps it visually distinct
+          // from the bordered provider rows. Button's default size carries
+          // the 44px
           // minimum touch target.
           variant="ghost"
           className={cn(

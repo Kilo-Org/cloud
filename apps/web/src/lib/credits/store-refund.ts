@@ -48,6 +48,13 @@ const STORE_REFUND_NOTIFICATION_TYPES: Record<KiloPassPaymentProvider, readonly 
   [KiloPassPaymentProvider.GooglePlay]: ['voided_purchase'],
 };
 
+export function isStoreRefundNotificationType(
+  paymentProvider: KiloPassPaymentProvider,
+  notificationType: string
+): boolean {
+  return STORE_REFUND_NOTIFICATION_TYPES[paymentProvider].includes(notificationType);
+}
+
 /**
  * The notification types that mean the store reinstated a refund it had
  * reversed. Apple requires the reversed purchase's content back, consumables

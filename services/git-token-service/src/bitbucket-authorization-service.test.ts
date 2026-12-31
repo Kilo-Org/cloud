@@ -18,6 +18,7 @@ const database = vi.hoisted(() => ({
   updates: [] as Array<Record<string, unknown>>,
   returnedCredential: undefined as Record<string, unknown> | undefined,
   locks: 0,
+  selects: 0,
   depth: 0,
   leaseDenied: false,
   releaseDenied: false,
@@ -46,6 +47,7 @@ vi.mock('@kilocode/db/client', async importOriginal => {
           query.leftJoin = () => query;
           query.where = () => query;
           query.limit = async () => {
+            database.selects += 1;
             const row = database.rows ? database.rows.shift() : database.row;
             return row ? [row] : [];
           };
@@ -112,6 +114,7 @@ import {
   BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS,
   BitbucketAuthorizationService,
   buildBitbucketAuthorizationQuery,
+  buildBitbucketOAuthCredentialUpdateCondition,
   buildLiveBitbucketOAuthParentCondition,
 } from './bitbucket-authorization-service.js';
 
@@ -168,7 +171,7 @@ function credential(
     credential_version: 1,
     revoked_at: null,
     revocation_reason: null,
-    last_used_at: null,
+    last_used_at: null as string | null,
     created_at: now,
     updated_at: now,
   };
@@ -297,6 +300,7 @@ describe('BitbucketAuthorizationService', () => {
     database.updates = [];
     database.returnedCredential = undefined;
     database.locks = 0;
+    database.selects = 0;
     database.depth = 0;
     database.leaseDenied = false;
     database.releaseDenied = false;
@@ -339,6 +343,110 @@ describe('BitbucketAuthorizationService', () => {
 
     await expect(service().getAuthorization({ userId: 'user-1' })).resolves.toEqual({
       status: 'reconnect_required',
+    });
+  });
+
+  it('skips the last_used_at write when the credential timestamp is fresh', async () => {
+    const row = activeRow();
+    row.credential.last_used_at = new Date().toISOString();
+    database.row = row;
+
+    await expect(service().getAuthorization({ userId: 'user-1' })).resolves.toMatchObject({
+      status: 'available',
+      token: 'access-token',
+    });
+    expect(database.updates).toEqual([]);
+  });
+
+  it('performs one conditional last_used_at update when the timestamp is stale', async () => {
+    const row = activeRow();
+    row.credential.last_used_at = null;
+    database.row = row;
+
+    await expect(service().getAuthorization({ userId: 'user-1' })).resolves.toMatchObject({
+      status: 'available',
+      token: 'access-token',
+    });
+    expect(database.updates).toHaveLength(1);
+    expect(database.updates[0]).toEqual({ last_used_at: expect.any(String) });
+  });
+
+  it('guards the stale last_used_at update with the staleness predicate and full live fence', () => {
+    const db = getWorkerDb('postgres://query-builder');
+    const staleBefore = '2026-07-13T12:00:00.000Z';
+    const query = db
+      .update(platform_oauth_credentials)
+      .set({ last_used_at: '2026-07-13T12:05:00.000Z' })
+      .where(
+        buildBitbucketOAuthCredentialUpdateCondition(
+          db,
+          { userId: 'user-1' },
+          'integration-1',
+          'credential-1',
+          1,
+          staleBefore
+        )
+      )
+      .toSQL();
+
+    expect(query.sql).toContain('"platform_oauth_credentials"."id" =');
+    expect(query.sql).toContain('"platform_oauth_credentials"."platform_integration_id" =');
+    expect(query.sql).toContain('"platform_oauth_credentials"."credential_version" =');
+    expect(query.sql).toContain('"platform_oauth_credentials"."revoked_at" is null');
+    expect(query.sql).toContain(
+      '("platform_oauth_credentials"."last_used_at" is null or "platform_oauth_credentials"."last_used_at" <='
+    );
+    expect(query.sql).toContain('exists (select');
+    expect(query.params).toContain(staleBefore);
+  });
+
+  it('refuses fresh token release when the read-only live fence matches zero rows', async () => {
+    const row = activeRow();
+    row.credential.last_used_at = new Date().toISOString();
+    database.rows = [row, undefined, row];
+
+    await expect(service().getAuthorization({ userId: 'user-1' })).resolves.toEqual({
+      status: 'temporarily_unavailable',
+    });
+    expect(database.updates).toEqual([]);
+
+    database.rows = [row, undefined, undefined];
+    await expect(service().getAuthorization({ userId: 'user-1' })).resolves.toEqual({
+      status: 'not_connected',
+    });
+    expect(database.updates).toEqual([]);
+  });
+
+  it('allows release when a concurrent read refreshed last_used_at for the same credential version', async () => {
+    const stale = activeRow();
+    stale.credential.last_used_at = null;
+    const refreshed = activeRow();
+    refreshed.credential.last_used_at = new Date().toISOString();
+    database.rows = [stale, refreshed];
+    database.lastUsedDenied = true;
+
+    await expect(service().getAuthorization({ userId: 'user-1' })).resolves.toMatchObject({
+      status: 'available',
+      token: 'access-token',
+      credentialId: 'credential-1',
+    });
+    expect(database.updates).toHaveLength(1);
+  });
+
+  it('refuses release when a zero-row update reloads a different credential version', async () => {
+    const stale = activeRow();
+    stale.credential.last_used_at = null;
+    const refreshed = activeRow();
+    refreshed.credential = {
+      ...refreshed.credential,
+      credential_version: 2,
+      last_used_at: new Date().toISOString(),
+    };
+    database.rows = [stale, refreshed];
+    database.lastUsedDenied = true;
+
+    await expect(service().getAuthorization({ userId: 'user-1' })).resolves.toEqual({
+      status: 'temporarily_unavailable',
     });
   });
 
@@ -761,6 +869,7 @@ describe('BitbucketAuthorizationService KMS credentials', () => {
     database.updates = [];
     database.returnedCredential = undefined;
     database.locks = 0;
+    database.selects = 0;
     database.depth = 0;
     database.leaseDenied = false;
     database.releaseDenied = false;
@@ -922,6 +1031,84 @@ describe('BitbucketAuthorizationService KMS credentials', () => {
     vi.stubGlobal('fetch', fetchMock);
     return fetchMock;
   }
+
+  it('reads provider client values before opening the refresh-lease transaction', async () => {
+    const kms = fakeKmsBinding();
+    database.row = await kmsRow(kms, { expiresInMs: -1 });
+    database.returnedCredential = {
+      ...credential(2 * 60 * 60 * 1000),
+      credential_version: 2,
+      last_used_at: new Date().toISOString(),
+    };
+    stubBitbucketRefresh();
+    const stsReadDepths: number[] = [];
+    const baseSts = testSts({ BITBUCKET_CLIENT_SECRET: 'fixture-value' });
+    const sts = {
+      ...baseSts,
+      getBundle: async (...args: Parameters<typeof baseSts.getBundle>) => {
+        stsReadDepths.push(database.depth);
+        return baseSts.getBundle(...args);
+      },
+    };
+
+    await expect(
+      kmsService({
+        ...noRsaWriterKey,
+        KMS_GCP: kms.binding,
+        STS: sts,
+      }).getAuthorization({ userId: 'user-1' }, BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS)
+    ).resolves.toMatchObject({ status: 'available', token: 'next-access-token' });
+    expect(stsReadDepths).toEqual([0]);
+  });
+
+  it('does not claim a refresh lease when client configuration is missing', async () => {
+    const kms = fakeKmsBinding();
+    database.row = await kmsRow(kms, { expiresInMs: -1 });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      kmsService({
+        KMS_GCP: kms.binding,
+        BITBUCKET_CLIENT_ID: '',
+        ...noRsaWriterKey,
+        STS: testSts({ BITBUCKET_CLIENT_SECRET: 'fixture-value' }),
+      }).getAuthorization({ userId: 'user-1' }, BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS)
+    ).resolves.toEqual({ status: 'temporarily_unavailable' });
+    expect(database.leaseClaims).toBe(0);
+    expect(database.leaseReleases).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('reuses the freshly refreshed KMS access token without a second decrypt or fence select', async () => {
+    const kms = fakeKmsBinding();
+    const row = await kmsRow(kms, { expiresInMs: -1 });
+    database.row = row;
+    database.returnedCredential = {
+      ...credential(2 * 60 * 60 * 1000),
+      credential_version: 2,
+      last_used_at: new Date().toISOString(),
+      access_token_encrypted: await kms.seal('stored-access-token', aad('access')),
+      refresh_token_encrypted: await kms.seal('stored-refresh-token', aad('refresh')),
+    };
+    stubBitbucketRefresh();
+    const decrypts = () => kms.calls.filter(call => call.url.endsWith(':decrypt')).length;
+
+    await expect(
+      kmsService({
+        ...noRsaWriterKey,
+        KMS_GCP: kms.binding,
+        STS: testSts({ BITBUCKET_CLIENT_SECRET: 'client-secret' }),
+      }).getAuthorization({ userId: 'user-1' }, BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS)
+    ).resolves.toMatchObject({
+      status: 'available',
+      token: 'next-access-token',
+      credentialId: 'credential-1',
+      workspace: { slug: 'acme' },
+    });
+    expect(decrypts()).toBe(1);
+    expect(database.selects).toBe(4);
+  });
 
   it('seals a refreshed credential under scm-oauth that the KMS reader opens with no RSA key', async () => {
     const kms = fakeKmsBinding();

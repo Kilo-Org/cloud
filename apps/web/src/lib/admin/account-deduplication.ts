@@ -1,11 +1,10 @@
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, unblockedAccountSql } from '@kilocode/db';
 import { isNotNull, sql } from 'drizzle-orm';
+import { ACCOUNT_DEDUPLICATION_MIN_ACCOUNTS } from './account-deduplication-query';
 
 /** Accounts returned for one normalized email; larger groups state their full count. */
 export const MAX_ACCOUNTS_PER_GROUP = 50;
-
-const MIN_ACCOUNTS = 2;
 
 export const ACCOUNT_DEDUPLICATION_CACHE_TTL_MS = 60_000;
 export const ACCOUNT_DEDUPLICATION_CACHE_MAX_ENTRIES = 1;
@@ -103,7 +102,7 @@ async function queryDuplicateGroupSummaries(): Promise<AccountDeduplicationSumma
     FROM ${kilocode_users}
     WHERE ${isNotNull(kilocode_users.normalized_email)}
     GROUP BY ${kilocode_users.normalized_email}
-    HAVING count(*) >= ${MIN_ACCOUNTS}
+    HAVING count(*) >= ${ACCOUNT_DEDUPLICATION_MIN_ACCOUNTS}
     ORDER BY ${kilocode_users.normalized_email}
     LIMIT ${ACCOUNT_DEDUPLICATION_MAX_CACHED_GROUPS + 1}
   `);

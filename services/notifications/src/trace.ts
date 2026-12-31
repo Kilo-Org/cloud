@@ -7,13 +7,8 @@
  * adds sanitization for trace context carried across RPC hops.
  */
 
-import {
-  parseTraceparent,
-  validateTracestate,
-  type TraceContext,
-} from '../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
-
 export {
+  parseQueueTraceContext as sanitizeTraceContext,
   parseTraceContext,
   parseTraceparent,
   traceHeaders,
@@ -24,24 +19,3 @@ export type {
   TraceContext,
   TraceContextHeaders,
 } from '../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
-
-/**
- * Re-validate a trace context received over RPC or another JS hop. A malformed
- * `traceparent` drops the whole context; a malformed `tracestate` drops only itself.
- */
-export function sanitizeTraceContext(raw: unknown): TraceContext | undefined {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
-  const carrier = raw as Record<string, unknown>;
-  const traceparent = parseTraceparent(
-    typeof carrier['traceparent'] === 'string' ? carrier['traceparent'] : null
-  );
-  if (!traceparent) return undefined;
-  const tracestate = validateTracestate(
-    typeof carrier['tracestate'] === 'string' ? carrier['tracestate'] : null
-  );
-  return {
-    traceparent: traceparent.traceparent,
-    ...(tracestate === undefined ? {} : { tracestate }),
-    traceId: traceparent.traceId,
-  };
-}

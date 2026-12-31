@@ -70,7 +70,7 @@ Before adding an external service, OAuth flow, remote MCP server, credential, or
 ## Commands
 
 ```bash
-pnpm typecheck        # type checking via tsgo
+pnpm typecheck        # type checking via tsrs
 pnpm lint             # oxlint
 pnpm test             # vitest
 pnpm format           # oxfmt

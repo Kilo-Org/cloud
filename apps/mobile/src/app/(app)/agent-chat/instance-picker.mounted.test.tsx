@@ -16,6 +16,7 @@ import InstancePickerScreen from './instance-picker';
 import { i18n } from '@/i18n';
 
 import { type InstancePickerInstance } from '@/lib/picker-bridge';
+import { REMOTE_INSTANCE_LIST_STALE_TIME_MS } from '@/lib/resolve-live-instance';
 
 const fetchInstances = vi.hoisted(() =>
   vi.fn<() => Promise<{ instances: InstancePickerInstance[] }>>()
@@ -28,6 +29,9 @@ const bridge = vi.hoisted(() => ({
 }));
 const insets = vi.hoisted(() => ({ top: 0, bottom: 0, left: 0, right: 0 }));
 const router = vi.hoisted(() => ({ back: vi.fn() }));
+const focusEffect = vi.hoisted(() => ({
+  callback: null as EffectCallback | null,
+}));
 
 // FlatList and FlashList both render through a callback, so a host-string mock
 // would drop every row and the ListHeaderComponent. This mock mirrors the real
@@ -71,6 +75,7 @@ vi.mock('expo-router', () => ({
   useNavigation: () => ({ isFocused: () => true }),
   useFocusEffect: (effect: EffectCallback) => {
     // The route focus effect runs on mount and clears the bridge on unmount.
+    focusEffect.callback = effect;
     useEffect(effect, [effect]);
   },
 }));
@@ -216,6 +221,17 @@ async function mount(suppliedClient?: QueryClient): Promise<TestRenderer.ReactTe
   return ref.current;
 }
 
+/** Run the route focus effect again, as Expo Router does on a later focus. */
+async function refocus(): Promise<void> {
+  await act(() => {
+    const cleanup = focusEffect.callback?.();
+    if (typeof cleanup === 'function') {
+      cleanup();
+    }
+  });
+  await settle();
+}
+
 /** The FlashList the success state renders, so a test can inspect its list props. */
 function flashListOf(root: TestRenderer.ReactTestInstance): {
   props: { contentContainerStyle?: { paddingBottom?: number } };
@@ -237,6 +253,7 @@ describe('InstancePickerScreen list', () => {
     bridge.onSelect.mockClear();
     router.back.mockClear();
     insets.bottom = 0;
+    focusEffect.callback = null;
   });
 
   it('fetches instances once when opening with a cold cache', async () => {
@@ -250,6 +267,22 @@ describe('InstancePickerScreen list', () => {
   });
 
   it('fetches instances once when opening with a stale cached list', async () => {
+    let now = 1_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryData(['instance-picker'], { instances: [CLI_INSTANCE] });
+    now += REMOTE_INSTANCE_LIST_STALE_TIME_MS;
+    const renderer = await mount(queryClient);
+
+    expect(fetchInstances).toHaveBeenCalledTimes(1);
+    nowSpy.mockRestore();
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('fetches instances once when opening with an invalidated cached list', async () => {
     const queryClient = createTestQueryClient();
     queryClient.setQueryData(['instance-picker'], { instances: [CLI_INSTANCE] });
     await queryClient.invalidateQueries({ queryKey: ['instance-picker'], refetchType: 'none' });
@@ -262,12 +295,32 @@ describe('InstancePickerScreen list', () => {
     });
   });
 
-  it('fetches instances once when opening with a fresh cached list', async () => {
+  it('does not fetch when opening with a fresh cached list', async () => {
     const queryClient = createTestQueryClient();
     queryClient.setQueryData(['instance-picker'], { instances: [CLI_INSTANCE] });
     const renderer = await mount(queryClient);
 
+    expect(fetchInstances).not.toHaveBeenCalled();
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('reads freshness at focus time, skipping a focus inside the window and refetching after it', async () => {
+    let now = 1_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const renderer = await mount();
     expect(fetchInstances).toHaveBeenCalledTimes(1);
+
+    now += REMOTE_INSTANCE_LIST_STALE_TIME_MS - 1_000;
+    await refocus();
+    expect(fetchInstances).toHaveBeenCalledTimes(1);
+
+    now += 1_001;
+    await refocus();
+    expect(fetchInstances).toHaveBeenCalledTimes(2);
+    nowSpy.mockRestore();
 
     act(() => {
       renderer.unmount();
@@ -281,6 +334,7 @@ describe('InstancePickerScreen list', () => {
     for (const options of queryOptionsCalls) {
       expect(options.refetchInterval).toBe(10_000);
       expect(options.refetchOnWindowFocus ?? false).toBe(false);
+      expect(options.staleTime).toBe(REMOTE_INSTANCE_LIST_STALE_TIME_MS);
     }
 
     act(() => {

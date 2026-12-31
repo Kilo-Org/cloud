@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HfRequestError } from './hf-request';
 import {
   clearSmallestDownloadCache,
+  createSmallestDownloadBatcher,
   invalidateSmallestDownload,
   loadHfModelDetail,
   loadRepoGgufFiles,
@@ -10,6 +11,7 @@ import {
   SMALLEST_CACHE_MAX_ENTRIES,
   SMALLEST_CACHE_TTL_MS,
   SMALLEST_CONCURRENCY,
+  SMALLEST_PUBLISH_WINDOW_MS,
   smallestDownloadKey,
 } from './hf-smallest-batch';
 
@@ -396,6 +398,86 @@ describe('the smallest-file cache', () => {
     ]);
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });
+
+  it('drops an in-flight tree fetch on invalidation so later callers start fresh', async () => {
+    const stale = Promise.withResolvers<Response>();
+    const fresh = Promise.withResolvers<Response>();
+    fetchMock
+      .mockImplementationOnce(() => stale.promise)
+      .mockImplementationOnce(() => fresh.promise);
+    const signal = new AbortController().signal;
+
+    const first = loadRepoGgufFiles(REPO, REVISION, signal);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    invalidateSmallestDownload(REPO);
+    const second = loadRepoGgufFiles(REPO, REVISION, signal);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    stale.resolve(
+      Response.json([
+        {
+          type: 'file',
+          path: 'Stale-Q4_K_M.gguf',
+          size: SIZE,
+          lfs: { oid: 'a'.repeat(64) },
+        },
+      ])
+    );
+
+    const third = loadRepoGgufFiles(REPO, REVISION, signal);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    fresh.resolve(okResponse());
+    const [freshFiles, thirdFiles] = await Promise.all([second, third]);
+    expect(freshFiles.map(file => file.path)).toEqual(['Model-Q4_K_M.gguf']);
+    expect(thirdFiles).toBe(freshFiles);
+
+    const cached = await loadRepoGgufFiles(REPO, REVISION, signal);
+    expect(cached).toBe(freshFiles);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops in-flight tree fetches when the cache is cleared', async () => {
+    const stale = Promise.withResolvers<Response>();
+    const fresh = Promise.withResolvers<Response>();
+    fetchMock
+      .mockImplementationOnce(() => stale.promise)
+      .mockImplementationOnce(() => fresh.promise);
+    const signal = new AbortController().signal;
+
+    const first = loadRepoGgufFiles(REPO, REVISION, signal);
+    clearSmallestDownloadCache();
+    const second = loadRepoGgufFiles(REPO, REVISION, signal);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    stale.resolve(okResponse());
+    const third = loadRepoGgufFiles(REPO, REVISION, signal);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    fresh.resolve(okResponse());
+    const [secondFiles, thirdFiles] = await Promise.all([second, third]);
+    expect(thirdFiles).toBe(secondFiles);
+  });
+
+  it('aborts a dropped in-flight tree fetch', async () => {
+    fetchMock.mockImplementation(
+      (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          rejectOnAbort(init, reject);
+        })
+    );
+
+    const invalidated = loadRepoGgufFiles(REPO, REVISION, new AbortController().signal);
+    invalidateSmallestDownload(REPO);
+    await expect(invalidated).rejects.toMatchObject({ name: 'AbortError' });
+
+    const cleared = loadRepoGgufFiles('acme/second', REVISION, new AbortController().signal);
+    clearSmallestDownloadCache();
+    await expect(cleared).rejects.toMatchObject({ name: 'AbortError' });
+  });
 });
 
 describe('sharing repository trees across parameter counts and views', () => {
@@ -540,5 +622,67 @@ describe('sharing repository trees across parameter counts and views', () => {
     const files = await loadRepoGgufFiles(REPO, REVISION, new AbortController().signal);
     expect(treeRequestUrls()).toEqual([treeUrl(REPO, REVISION), treeUrl(REPO, REVISION)]);
     expect(files.map(file => file.path)).toEqual(['Model-Q4_K_M.gguf']);
+  });
+});
+
+describe('coalescing settled row sizes', () => {
+  it('commits a burst of results once per window with the latest value per key', () => {
+    vi.useFakeTimers();
+    const commits: ReadonlyMap<string, number | undefined>[] = [];
+    const batcher = createSmallestDownloadBatcher({
+      onCommit: updates => {
+        commits.push(updates);
+      },
+    });
+
+    batcher.add('a', 1);
+    batcher.add('b', 2);
+    batcher.add('a', 3);
+    batcher.add('c', undefined);
+    expect(commits).toHaveLength(0);
+
+    vi.advanceTimersByTime(SMALLEST_PUBLISH_WINDOW_MS - 1);
+    expect(commits).toHaveLength(0);
+
+    vi.advanceTimersByTime(1);
+    expect(commits).toHaveLength(1);
+    expect([...(commits[0] ?? [])]).toEqual([
+      ['a', 3],
+      ['b', 2],
+      ['c', undefined],
+    ]);
+
+    batcher.add('d', 4);
+    vi.advanceTimersByTime(SMALLEST_PUBLISH_WINDOW_MS);
+    expect(commits).toHaveLength(2);
+    expect(commits[1]?.get('d')).toBe(4);
+  });
+
+  it('flush commits pending results immediately and cancels the scheduled window', () => {
+    vi.useFakeTimers();
+    const onCommit = vi.fn<(updates: ReadonlyMap<string, number | undefined>) => void>();
+    const batcher = createSmallestDownloadBatcher({ onCommit });
+
+    batcher.add('a', 1);
+    batcher.flush();
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit.mock.calls[0]?.[0]?.get('a')).toBe(1);
+
+    batcher.flush();
+    vi.advanceTimersByTime(SMALLEST_PUBLISH_WINDOW_MS * 2);
+    expect(onCommit).toHaveBeenCalledTimes(1);
+  });
+
+  it('dispose drops pending results and ignores later adds', () => {
+    vi.useFakeTimers();
+    const onCommit = vi.fn<(updates: ReadonlyMap<string, number | undefined>) => void>();
+    const batcher = createSmallestDownloadBatcher({ onCommit });
+
+    batcher.add('a', 1);
+    batcher.dispose();
+    batcher.add('b', 2);
+    vi.advanceTimersByTime(SMALLEST_PUBLISH_WINDOW_MS * 2);
+
+    expect(onCommit).not.toHaveBeenCalled();
   });
 });

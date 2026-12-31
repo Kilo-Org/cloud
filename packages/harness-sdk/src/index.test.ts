@@ -83,6 +83,13 @@ it('exports the canonical API kind tuple from the root and core entry points', (
   expect(sdk.apiKinds).toStrictEqual(['messages', 'responses', 'chat_completions']);
 });
 
+it('exports the canonical completion token field contract from the root and core entry points', () => {
+  expect(sdk.completionTokenFields).toBe(core.completionTokenFields);
+  expect(sdk.defaultCompletionTokenField).toBe(core.defaultCompletionTokenField);
+  expect(sdk.completionTokenFields).toStrictEqual(['max_completion_tokens', 'max_tokens']);
+  expect(sdk.defaultCompletionTokenField).toBe('max_completion_tokens');
+});
+
 it('exports every call a consumer makes', () => {
   const missing = [...functions, ...tags].filter(name => !(name in sdk));
 

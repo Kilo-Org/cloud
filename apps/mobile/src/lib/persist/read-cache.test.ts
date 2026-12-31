@@ -37,6 +37,14 @@ const kvMock = vi.hoisted(() => {
     removeItem: vi.fn(async (scope: string, k: string) => {
       scopes.get(scope)?.delete(k);
     }),
+    removeItemIfValue: vi.fn(async (scope: string, k: string, v: string) => {
+      const bucket = scopes.get(scope);
+      if (bucket?.get(k) !== v) {
+        return false;
+      }
+      bucket.delete(k);
+      return true;
+    }),
     getItems: vi.fn(async (scope: string, keys: readonly string[]) => {
       const bucket = scopes.get(scope);
       const found = new Map<string, string>();
@@ -70,6 +78,9 @@ const kvMock = vi.hoisted(() => {
     listEntries: vi.fn(async (scope: string) =>
       [...(scopes.get(scope)?.keys() ?? [])].map(k => ({ k, updatedAt: 0 }))
     ),
+    listKeysByPrefix: vi.fn(async (scope: string, prefix: string) =>
+      [...(scopes.get(scope)?.keys() ?? [])].filter(k => k.startsWith(prefix)).sort()
+    ),
     clearScope: vi.fn(async (scope: string) => {
       scopes.delete(scope);
     }),
@@ -87,10 +98,12 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
   getItem: kvMock.getItem,
   setItem: kvMock.setItem,
   removeItem: kvMock.removeItem,
+  removeItemIfValue: kvMock.removeItemIfValue,
   getItems: kvMock.getItems,
   setItems: kvMock.setItems,
   removeItems: kvMock.removeItems,
   listEntries: kvMock.listEntries,
+  listKeysByPrefix: kvMock.listKeysByPrefix,
   clearScope: kvMock.clearScope,
   clearScopePrefix: kvMock.clearScopePrefix,
 }));
@@ -210,7 +223,7 @@ function storedClient(queries: readonly PersistedEntry[], timestamp = Date.now()
 }
 
 /** A manifest written by the persister for these entries. */
-function storedManifest(queries: readonly PersistedEntry[]): string {
+function storedManifest(queries: readonly PersistedEntry[], timestamp = Date.now()): string {
   const manifestQueries: Record<string, unknown> = {};
   for (const query of queries) {
     manifestQueries[query.queryHash] = {
@@ -223,7 +236,7 @@ function storedManifest(queries: readonly PersistedEntry[]): string {
   }
   return JSON.stringify({
     format: 'read-cache-manifest-v1',
-    timestamp: Date.now(),
+    timestamp,
     buster: '',
     queries: manifestQueries,
   });
@@ -702,6 +715,56 @@ describe('dehydration filter', () => {
         queryLike({ status: 'success', data: {} }, briefingPreferencesKey)
       )
     ).toBe(false);
+  });
+
+  it('revalidates each briefing validator when a payload mutates in place', () => {
+    const listReport = { context: { organizationId: null as string | null } };
+    const listData = { reports: [listReport] };
+    const reportData = { context: { organizationId: null as string | null } };
+    const preferencesContext = { context: { organizationId: null as string | null } };
+    const preferencesData = { contexts: [preferencesContext] };
+    const listQuery = queryLike({ status: 'success', data: listData }, briefingListKey);
+    const reportQuery = queryLike({ status: 'success', data: reportData }, briefingReportKey);
+    const preferencesQuery = queryLike(
+      { status: 'success', data: preferencesData },
+      briefingPreferencesKey
+    );
+
+    expect(shouldPersistReadCacheQuery(listQuery)).toBe(true);
+    expect(shouldPersistReadCacheQuery(reportQuery)).toBe(true);
+    expect(shouldPersistReadCacheQuery(preferencesQuery)).toBe(true);
+    listReport.context.organizationId = 'org-1';
+    reportData.context.organizationId = 'org-1';
+    preferencesContext.context.organizationId = 'org-1';
+    expect(shouldPersistReadCacheQuery(listQuery)).toBe(false);
+    expect(shouldPersistReadCacheQuery(reportQuery)).toBe(false);
+    expect(shouldPersistReadCacheQuery(preferencesQuery)).toBe(false);
+  });
+
+  it('keeps briefing validators separate and rejects non-object payloads', () => {
+    // Shape passes the report validator (personal context) but fails the list
+    // validator (one report names an organization).
+    const shared = {
+      context: { organizationId: null },
+      reports: [{ context: { organizationId: 'org-1' } }],
+    };
+    expect(
+      shouldPersistReadCacheQuery(queryLike({ status: 'success', data: shared }, briefingListKey))
+    ).toBe(false);
+    expect(
+      shouldPersistReadCacheQuery(queryLike({ status: 'success', data: shared }, briefingReportKey))
+    ).toBe(true);
+    for (const data of [null, undefined, 42, 'briefing']) {
+      expect(
+        shouldPersistReadCacheQuery(queryLike({ status: 'success', data }, briefingListKey))
+      ).toBe(false);
+      expect(
+        shouldPersistReadCacheQuery(queryLike({ status: 'success', data }, briefingReportKey))
+      ).toBe(false);
+      expect(
+        shouldPersistReadCacheQuery(queryLike({ status: 'success', data }, briefingPreferencesKey))
+      ).toBe(false);
+    }
   });
 });
 
@@ -1266,18 +1329,19 @@ describe('publication fence', () => {
         [orphanKey, '{"orphan":true}'],
       ])
     );
-    const listed = Promise.withResolvers<{ k: string; updatedAt: number }[]>();
-    kv.listEntries.mockImplementationOnce(() => listed.promise);
+    const listed = Promise.withResolvers<string[]>();
+    kv.listKeysByPrefix.mockImplementationOnce(() => listed.promise);
     const persister = createReadCachePersister({ queryClient, userId: 'u1', epoch });
 
     const save = persister.persistClient(makePersistedClient({ id: 'u1' }));
     await vi.waitFor(() => {
-      expect(kv.listEntries).toHaveBeenCalledWith(scope);
+      expect(kv.listKeysByPrefix).toHaveBeenCalledWith(scope, 'read-cache:q:');
     });
     bumpAuthEpoch();
-    listed.resolve([{ k: orphanKey, updatedAt: 0 }]);
+    listed.resolve([orphanKey]);
     await save;
 
+    expect(kv.listEntries).not.toHaveBeenCalled();
     expect(kv.removeItems).not.toHaveBeenCalled();
     expect(kv.setItems).not.toHaveBeenCalled();
     expect(scopes.get(scope)?.has(orphanKey)).toBe(true);
@@ -1428,7 +1492,7 @@ describe('manifest layout', () => {
   });
 
   it('sweeps orphaned prefixed rows before replacing an unparseable manifest', async () => {
-    const { scopes } = createFakeKv();
+    const { kv, scopes } = createFakeKv();
     const orphanKey = [
       ['cliSessionsV2', 'recentRepositories'],
       { type: 'query', input: { organizationId: null } },
@@ -1454,6 +1518,8 @@ describe('manifest layout', () => {
     expect(scopes.get(scope)?.has(entryKey(orphanKey))).toBe(false);
     expect(scopes.get(scope)?.get('read-cache')).toContain('read-cache-manifest-v1');
     expect(scopes.get(scope)?.has(entryKey(GET_ME_QUERY_KEY))).toBe(true);
+    expect(kv.listKeysByPrefix).toHaveBeenCalledWith(scope, 'read-cache:q:');
+    expect(kv.listEntries).not.toHaveBeenCalled();
   });
 
   it('restores manifest entries in one batched read and skips corrupt or missing entries', async () => {
@@ -1491,6 +1557,111 @@ describe('manifest layout', () => {
     expect(keys).toContain(entryKey(GET_ME_QUERY_KEY));
     expect(keys).toContain(entryKey(recentKey));
     expect(keys).toContain(entryKey(missingKey));
+  });
+
+  it('rejects an expired manifest before reading or parsing any entry', async () => {
+    const { kv, scopes } = createFakeKv();
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    const entry = persistedEntryAt(GET_ME_QUERY_KEY, { id: 'u1' }, 1_000);
+    const scope = readCacheScope('u1');
+    scopes.set(
+      scope,
+      new Map([
+        ['read-cache', storedManifest([entry], Date.now() - READ_CACHE_MAX_AGE_MS - 1)],
+        [entryKey(GET_ME_QUERY_KEY), JSON.stringify(entry)],
+        ['other', 'keep'],
+      ])
+    );
+    const queryClient = new QueryClient();
+
+    await restorePersistedCacheOnColdStart(queryClient);
+
+    expect(kv.getItems).not.toHaveBeenCalled();
+    expect(queryClient.getQueryData(GET_ME_QUERY_KEY)).toBeUndefined();
+    expect(scopes.get(scope)?.has('read-cache')).toBe(false);
+    expect(scopes.get(scope)?.has(entryKey(GET_ME_QUERY_KEY))).toBe(false);
+    expect(scopes.get(scope)?.has('other')).toBe(true);
+  });
+
+  it('does not delete a newer manifest or its entries when cold-start takeover races expired cleanup', async () => {
+    const { kv, scopes } = createFakeKv();
+    store.set(ACTIVE_USER_ID_KEY, 'u1');
+    const oldEntry = persistedEntryAt(GET_ME_QUERY_KEY, { id: 'u1' }, 1_000);
+    const scope = readCacheScope('u1');
+    const expiredRaw = storedManifest([oldEntry], Date.now() - READ_CACHE_MAX_AGE_MS - 1);
+    const freshEntry = persistedEntryAt(GET_ME_QUERY_KEY, { id: 'u1' }, Date.now());
+    const freshRaw = storedManifest([freshEntry], Date.now());
+    scopes.set(
+      scope,
+      new Map([
+        ['read-cache', expiredRaw],
+        [entryKey(GET_ME_QUERY_KEY), JSON.stringify(oldEntry)],
+      ])
+    );
+    const manifestRead = Promise.withResolvers<string | null>();
+    kv.getItem.mockImplementationOnce(() => manifestRead.promise);
+    const queryClient = new QueryClient();
+
+    const restore = restorePersistedCacheOnColdStart(queryClient);
+    await vi.waitFor(() => {
+      expect(kv.getItem).toHaveBeenCalledWith(scope, 'read-cache');
+    });
+    // The authenticated mount takes over and publishes a fresh snapshot before
+    // the old read's cleanup runs.
+    takeOverColdStartRestore();
+    scopes.set(
+      scope,
+      new Map([
+        ['read-cache', freshRaw],
+        [entryKey(GET_ME_QUERY_KEY), JSON.stringify(freshEntry)],
+      ])
+    );
+    manifestRead.resolve(expiredRaw);
+    await restore;
+
+    expect(scopes.get(scope)?.get('read-cache')).toBe(freshRaw);
+    expect(scopes.get(scope)?.get(entryKey(GET_ME_QUERY_KEY))).toBe(JSON.stringify(freshEntry));
+  });
+
+  it('keeps a manifest replaced while an expired read is in flight and its entries', async () => {
+    const { kv, scopes } = createFakeKv();
+    const oldEntry = persistedEntryAt(GET_ME_QUERY_KEY, { id: 'u1' }, 1_000);
+    const freshEntry = persistedEntryAt(GET_ME_QUERY_KEY, { id: 'u1' }, Date.now());
+    const scope = readCacheScope('u1');
+    const expiredRaw = storedManifest([oldEntry], Date.now() - READ_CACHE_MAX_AGE_MS - 1);
+    const freshRaw = storedManifest([freshEntry], Date.now());
+    scopes.set(
+      scope,
+      new Map([
+        ['read-cache', expiredRaw],
+        [entryKey(GET_ME_QUERY_KEY), JSON.stringify(oldEntry)],
+      ])
+    );
+    const queryClient = makeAuthoritativeQueryClient('u1');
+    const persister = createReadCachePersister({
+      queryClient,
+      userId: 'u1',
+      epoch: currentAuthEpoch(),
+    });
+    const manifestRead = Promise.withResolvers<string | null>();
+    kv.getItem.mockImplementationOnce(() => manifestRead.promise);
+
+    const restore = persister.restoreClient();
+    await vi.waitFor(() => {
+      expect(kv.getItem).toHaveBeenCalledWith(scope, 'read-cache');
+    });
+    scopes.set(
+      scope,
+      new Map([
+        ['read-cache', freshRaw],
+        [entryKey(GET_ME_QUERY_KEY), JSON.stringify(freshEntry)],
+      ])
+    );
+    manifestRead.resolve(expiredRaw);
+    await restore;
+
+    expect(scopes.get(scope)?.get('read-cache')).toBe(freshRaw);
+    expect(scopes.get(scope)?.get(entryKey(GET_ME_QUERY_KEY))).toBe(JSON.stringify(freshEntry));
   });
 
   it('still restores a legacy single-blob value on upgrade', async () => {
@@ -1532,7 +1703,7 @@ describe('manifest layout', () => {
   });
 
   it('sweeps orphaned prefixed rows on removeClient even when a valid manifest exists', async () => {
-    const { scopes } = createFakeKv();
+    const { kv, scopes } = createFakeKv();
     const queryClient = makeAuthoritativeQueryClient('u1');
     const persister = createReadCachePersister({
       queryClient,
@@ -1553,6 +1724,8 @@ describe('manifest layout', () => {
     expect(scope?.has(entryKey(GET_ME_QUERY_KEY))).toBe(false);
     expect(scope?.has(orphanKey)).toBe(false);
     expect(scope?.has(unrelatedKey)).toBe(true);
+    expect(kv.listKeysByPrefix).toHaveBeenCalledWith(readCacheScope('u1'), 'read-cache:q:');
+    expect(kv.listEntries).not.toHaveBeenCalled();
   });
 });
 

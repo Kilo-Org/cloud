@@ -18,18 +18,21 @@ import {
 } from '@kilocode/db/schema';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { deleteUsageRows } from '@kilocode/db/microdollar-usage-v2';
-import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
 
 import {
   demoOrganizationSettings,
+  isLegacyTruthySalesDemoSettings,
   isSalesDemoOrganizationSettings,
   isSalesDemoSettings,
 } from './sales-demo-settings';
 import { populateSalesDemoUsage } from './sales-demo-usage';
+import { ALREADY_OWNS_DEMO } from './sales-demo-conflict';
+
+export { ALREADY_OWNS_DEMO };
 
 export const SALES_DEMO_MEMBER_COUNT = 25;
 
-export const ALREADY_OWNS_DEMO = 'ALREADY_OWNS_DEMO';
 export const NOT_LIVE_SALES_DEMO = 'NOT_LIVE_SALES_DEMO';
 
 /**
@@ -160,6 +163,32 @@ export async function findLiveSalesDemoOwnedBy(
   return row ?? null;
 }
 
+/**
+ * Finds a live sales demo owned by the user using the retained legacy partial
+ * unique index predicate, which also matches legacy truthy text flags such as
+ * `"true"` or `"yes"`. The strict predicate above never returns those rows, so
+ * they can only surface as a conflict when the legacy index blocks an insert.
+ * The text predicate avoids casting so malformed settings cannot abort the lookup.
+ */
+async function findLiveLegacySalesDemoOwnedBy(
+  userId: string,
+  txn?: DrizzleTransaction
+): Promise<Organization | null> {
+  const dbOrTx = txn ?? db;
+  const [row] = await dbOrTx
+    .select()
+    .from(organizations)
+    .where(
+      and(
+        eq(organizations.created_by_kilo_user_id, userId),
+        isNull(organizations.deleted_at),
+        isLegacyTruthySalesDemoSettings(sql`${organizations.settings}`)
+      )
+    )
+    .limit(1);
+  return row ?? null;
+}
+
 export async function createSalesDemoOrganization(args: {
   targetUser: User;
   adminUser: User;
@@ -187,14 +216,16 @@ export async function createSalesDemoOrganization(args: {
       free_trial_end_at: oneYearFromNow.toISOString(),
       settings: demoOrganizationSettings(now),
     })
-    .onConflictDoNothing({
-      target: [organizations.created_by_kilo_user_id],
-      where: sql`(${organizations.settings}->>'is_sales_demo')::boolean = true AND ${organizations.deleted_at} IS NULL`,
-    })
+    // Do not name an arbiter: the retained legacy partial unique index and the
+    // v2 index both cover live demo rows, and an arbiter tied to one predicate
+    // would let a conflict on the other escape as a 23505.
+    .onConflictDoNothing()
     .returning();
 
   if (!organization) {
-    const winner = await findLiveSalesDemoOwnedBy(targetUser.id, txn);
+    const winner =
+      (await findLiveSalesDemoOwnedBy(targetUser.id, txn)) ??
+      (await findLiveLegacySalesDemoOwnedBy(targetUser.id, txn));
     if (winner) {
       throw new Error(ALREADY_OWNS_DEMO, {
         cause: { organizationId: winner.id, organizationName: winner.name },
@@ -203,17 +234,33 @@ export async function createSalesDemoOrganization(args: {
     throw new Error('Failed to create sales demo organization');
   }
 
-  await txn.insert(organization_memberships).values({
-    organization_id: organization.id,
-    kilo_user_id: targetUser.id,
-    role: 'owner',
-    invited_by: adminUser.id,
-  });
-
   const demoIds = await ensureSalesDemoUsers(txn);
-  for (const demoId of demoIds) {
-    await addUserToOrganization(organization.id, demoId, 'member', txn);
-  }
+
+  // The organization was just created in this transaction and has no parent or
+  // SSO policy, so all memberships can be inserted in one statement without the
+  // per-member organization locks and SSO eligibility checks. The owner row
+  // comes first so that an id collision keeps it as the owner.
+  await txn
+    .insert(organization_memberships)
+    .values([
+      {
+        organization_id: organization.id,
+        kilo_user_id: targetUser.id,
+        role: 'owner',
+        invited_by: adminUser.id,
+      },
+      ...demoIds.map(demoId => ({
+        organization_id: organization.id,
+        kilo_user_id: demoId,
+        role: 'member' as const,
+        invited_by: adminUser.id,
+      })),
+    ])
+    .onConflictDoNothing();
+
+  // One bump initializes the settings row at revision 1 instead of revising it
+  // once per member.
+  await bumpOrganizationGroupPolicyRevision(txn, organization.id, adminUser.id);
 
   await populateSalesDemoUsage(txn, {
     organization,

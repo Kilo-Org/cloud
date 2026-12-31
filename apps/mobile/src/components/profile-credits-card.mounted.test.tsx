@@ -5,11 +5,12 @@
 // safe because sign-out clears the React Query cache (`queryClient.clear()`), so
 // a new owner refetches and never reuses the previous owner's cached balance.
 
-import { createElement, type ElementType, type ReactNode } from 'react';
+import { createElement, type ElementType, type ReactNode, useState } from 'react';
 import type * as ReactModule from 'react';
 import { Platform, Pressable } from 'react-native';
 import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
 import { onlineManager, type QueryClient } from '@tanstack/react-query';
+import { CONTROL_PLANE_TIMEOUT_MESSAGE } from '@kilocode/app-shared/control-plane';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
@@ -36,8 +37,8 @@ const CAPTION_LINE_DP = 14.1;
 // ── Hoisted mocks ──────────────────────────────────────────────────────────
 
 const getContextBalanceQueryFn = vi.hoisted(() => vi.fn());
-const personalCreditBlocksQueryFn = vi.hoisted(() => vi.fn());
-const orgCreditBlocksQueryFn = vi.hoisted(() => vi.fn());
+const personalCreditSummaryQueryFn = vi.hoisted(() => vi.fn());
+const orgExpiringCreditsQueryFn = vi.hoisted(() => vi.fn());
 const refetchUserId = vi.hoisted(() => vi.fn());
 const currentUser = vi.hoisted(() => ({
   userId: undefined as string | undefined,
@@ -71,18 +72,18 @@ vi.mock('@/lib/trpc', () => ({
           queryFn: getContextBalanceQueryFn,
         }),
       },
-      getCreditBlocks: {
+      getCreditSummary: {
         queryOptions: () => ({
-          queryKey: ['user', 'getCreditBlocks'] as const,
-          queryFn: personalCreditBlocksQueryFn,
+          queryKey: ['user', 'getCreditSummary'] as const,
+          queryFn: personalCreditSummaryQueryFn,
         }),
       },
     },
     organizations: {
-      getCreditBlocks: {
+      getExpiringCredits: {
         queryOptions: (input: { organizationId: string }) => ({
-          queryKey: ['organizations', 'getCreditBlocks', input] as const,
-          queryFn: orgCreditBlocksQueryFn,
+          queryKey: ['organizations', 'getExpiringCredits', input] as const,
+          queryFn: orgExpiringCreditsQueryFn,
         }),
       },
     },
@@ -182,10 +183,10 @@ vi.mock('expo-haptics', () => ({ selectionAsync: vi.fn() }));
 const balancePreference = vi.hoisted(() => ({ loaded: true }));
 
 vi.mock('@/lib/hooks/use-hide-balance-preference', async () => {
-  const { useState } = await vi.importActual<typeof ReactModule>('react');
+  const { useState: useMockedState } = await vi.importActual<typeof ReactModule>('react');
   return {
     useHideBalancePreference: () => {
-      const [hideBalance, setHideBalance] = useState(false);
+      const [hideBalance, setHideBalance] = useMockedState(false);
       return { hideBalance, hasLoaded: balancePreference.loaded, setHideBalance };
     },
   };
@@ -274,11 +275,15 @@ const organizationScope: {
  * drives on screen. A test that switches accounts calls it directly, so the
  * card's balance behavior is observed without the picker owning the card.
  */
+let setCardOrgList: ((next: CreditsCardOrgList) => void) | undefined = undefined;
+
 function CardHarness({ orgList }: Readonly<{ orgList: CreditsCardOrgList }>) {
   const organization = useOrganization();
+  const [currentOrgList, setCurrentOrgList] = useState(orgList);
+  setCardOrgList = setCurrentOrgList;
   organizationSwitch.set = organization.setOrganizationId;
   organizationScope.current = organization;
-  return createElement(CreditsCard, { enabled: true, orgList });
+  return createElement(CreditsCard, { enabled: true, orgList: currentOrgList });
 }
 
 async function mountCard(
@@ -428,6 +433,7 @@ beforeEach(() => {
   listState.isFetching = false;
   listState.isError = false;
   organizationScope.current = undefined;
+  setCardOrgList = undefined;
   routerPush.mockReset();
   storage.read.mockReset().mockImplementation(async (key: string) => {
     await Promise.resolve();
@@ -443,13 +449,13 @@ beforeEach(() => {
   });
   getContextBalanceQueryFn.mockReset();
   getContextBalanceQueryFn.mockResolvedValue(null);
-  personalCreditBlocksQueryFn.mockReset();
-  orgCreditBlocksQueryFn.mockReset();
-  orgCreditBlocksQueryFn.mockResolvedValue({ creditBlocks: [] });
+  personalCreditSummaryQueryFn.mockReset();
+  orgExpiringCreditsQueryFn.mockReset();
+  orgExpiringCreditsQueryFn.mockResolvedValue({ expiringCreditGroups: [] });
   refetchUserId.mockReset();
   currentUser.userId = undefined;
   currentUser.isError = false;
-  personalCreditBlocksQueryFn.mockResolvedValue({ creditBlocks: [] });
+  personalCreditSummaryQueryFn.mockResolvedValue({ expiringCreditGroups: [] });
 });
 
 describe('CreditsCard balance state', () => {
@@ -457,8 +463,8 @@ describe('CreditsCard balance state', () => {
     currentUser.userId = 'user-a';
     const pendingBalance = Promise.withResolvers<{ balance: number }>();
     getContextBalanceQueryFn.mockReturnValue(pendingBalance.promise);
-    personalCreditBlocksQueryFn.mockResolvedValue({
-      creditBlocks: [{ balance_mUsd: 2_000_000, expiry_date: '2099-12-17T12:00:00Z' }],
+    personalCreditSummaryQueryFn.mockResolvedValue({
+      expiringCreditGroups: [{ balance_mUsd: 2_000_000, expiry_date: '2099-12-17T12:00:00Z' }],
     });
     const { renderer, texts, unmount } = await mountCard();
     try {
@@ -482,8 +488,8 @@ describe('CreditsCard balance state', () => {
     currentUser.userId = 'user-a';
     balancePreference.loaded = false;
     getContextBalanceQueryFn.mockResolvedValue({ balance: 7 });
-    personalCreditBlocksQueryFn.mockResolvedValue({
-      creditBlocks: [{ balance_mUsd: 2_000_000, expiry_date: '2099-12-17T12:00:00Z' }],
+    personalCreditSummaryQueryFn.mockResolvedValue({
+      expiringCreditGroups: [{ balance_mUsd: 2_000_000, expiry_date: '2099-12-17T12:00:00Z' }],
     });
     const { texts, unmount } = await mountCard();
     try {
@@ -560,17 +566,17 @@ describe('CreditsCard balance state', () => {
   });
 
   it.each([
-    { name: 'empty credits', creditBlocks: [] },
+    { name: 'empty credits', expiringCreditGroups: [] },
     {
       name: 'nonexpiring credits',
-      creditBlocks: [{ balance_mUsd: 10_000_000, expiry_date: null }],
+      expiringCreditGroups: [{ balance_mUsd: 10_000_000, expiry_date: null }],
     },
   ])(
     'keeps the expiry note visible for $name when amounts are hidden',
-    async ({ creditBlocks }) => {
+    async ({ expiringCreditGroups }) => {
       currentUser.userId = 'user-a';
       getContextBalanceQueryFn.mockResolvedValue({ balance: 10 });
-      personalCreditBlocksQueryFn.mockResolvedValue({ creditBlocks });
+      personalCreditSummaryQueryFn.mockResolvedValue({ expiringCreditGroups });
       const { renderer, texts, unmount } = await mountCard();
       await waitFor(() => texts().includes('No expiring credits.'));
 
@@ -585,8 +591,8 @@ describe('CreditsCard balance state', () => {
   it('masks the expiry amount and keeps its date and explanation visible', async () => {
     currentUser.userId = 'user-a';
     getContextBalanceQueryFn.mockResolvedValue({ balance: 10 });
-    personalCreditBlocksQueryFn.mockResolvedValue({
-      creditBlocks: [{ balance_mUsd: 2_000_000, expiry_date: '2099-12-17T12:00:00Z' }],
+    personalCreditSummaryQueryFn.mockResolvedValue({
+      expiringCreditGroups: [{ balance_mUsd: 2_000_000, expiry_date: '2099-12-17T12:00:00Z' }],
     });
     const { renderer, texts, unmount } = await mountCard();
     const explanation =
@@ -610,8 +616,8 @@ describe('CreditsCard balance state', () => {
   it('reserves the expiry note while the credit blocks load', async () => {
     currentUser.userId = 'user-a';
     getContextBalanceQueryFn.mockResolvedValue({ balance: 10 });
-    const pending = Promise.withResolvers<{ creditBlocks: [] }>();
-    personalCreditBlocksQueryFn.mockReturnValue(pending.promise);
+    const pending = Promise.withResolvers<{ expiringCreditGroups: [] }>();
+    personalCreditSummaryQueryFn.mockReturnValue(pending.promise);
     const { renderer, texts, unmount } = await mountCard();
     await waitFor(() => texts().includes('$10.00'));
 
@@ -620,7 +626,7 @@ describe('CreditsCard balance state', () => {
     await pressLabel(renderer, 'Hide balance');
     expect(texts()).toContain('SKELETON');
     await act(async () => {
-      pending.resolve({ creditBlocks: [] });
+      pending.resolve({ expiringCreditGroups: [] });
       await pending.promise;
     });
     await waitFor(() => texts().includes('No expiring credits.'));
@@ -639,13 +645,17 @@ describe('CreditsCard balance state', () => {
       if (context === 'organization') {
         listState.payload = orgs;
         savedMetadata.set(ORGANIZATION_STORAGE_KEY, 'org-a');
-        orgCreditBlocksQueryFn.mockRejectedValue(new Error('Unavailable'));
+        orgExpiringCreditsQueryFn.mockRejectedValue(new Error('Unavailable'));
       } else {
-        personalCreditBlocksQueryFn.mockRejectedValue(new Error('Unavailable'));
+        personalCreditSummaryQueryFn.mockRejectedValue(new Error('Unavailable'));
       }
       const { renderer, texts, unmount } = await mountCard(createTestQueryClient(), orgs);
       await waitFor(() => texts().includes('Credit expiry unavailable.'));
       expect(texts()).not.toContain('No expiring credits.');
+      const [failureText] = renderer.root.findAll(
+        node => Object.is(node.type, 'Text') && node.props.children === 'Credit expiry unavailable.'
+      );
+      expect(failureText?.props.variant).toBe('caption');
       await pressLabel(renderer, 'Hide balance');
       expect(texts()).toContain('Credit expiry unavailable.');
       unmount();
@@ -661,8 +671,8 @@ describe('CreditsCard balance state', () => {
     ] as OrgListEntry[];
     listState.payload = orgs;
     savedMetadata.set(ORGANIZATION_STORAGE_KEY, 'org-a');
-    orgCreditBlocksQueryFn.mockResolvedValue({
-      creditBlocks: [{ balance_mUsd: 2_000_000, expiry_date: '2099-12-17T12:00:00Z' }],
+    orgExpiringCreditsQueryFn.mockResolvedValue({
+      expiringCreditGroups: [{ balance_mUsd: 2_000_000, expiry_date: '2099-12-17T12:00:00Z' }],
     });
     const { texts, unmount } = await mountCard(createTestQueryClient(), orgs);
     const previousNote =
@@ -672,15 +682,15 @@ describe('CreditsCard balance state', () => {
         .map(text => readable(text))
         .includes(previousNote)
     );
-    const pending = Promise.withResolvers<{ creditBlocks: [] }>();
-    orgCreditBlocksQueryFn.mockReturnValue(pending.promise);
+    const pending = Promise.withResolvers<{ expiringCreditGroups: [] }>();
+    orgExpiringCreditsQueryFn.mockReturnValue(pending.promise);
     await switchAccountTo('org-b');
     await waitFor(() => texts().includes('$10.00') && texts().includes('SKELETON'));
 
     expect(texts()).not.toContain(previousNote);
     expect(texts()).not.toContain('No expiring credits.');
     await act(async () => {
-      pending.resolve({ creditBlocks: [] });
+      pending.resolve({ expiringCreditGroups: [] });
       await pending.promise;
     });
     await waitFor(() => texts().includes('No expiring credits.'));
@@ -696,8 +706,8 @@ describe('CreditsCard balance state', () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
     currentUser.userId = 'user-a';
     getContextBalanceQueryFn.mockResolvedValue({ balance: 0 });
-    personalCreditBlocksQueryFn.mockResolvedValue({
-      creditBlocks: [
+    personalCreditSummaryQueryFn.mockResolvedValue({
+      expiringCreditGroups: [
         { balance_mUsd: 1_900_000, expiry_date: '2026-06-17T12:00:00Z' },
         { balance_mUsd: 3_000_000, expiry_date: '2026-10-17T12:00:00Z' },
         { balance_mUsd: 7_000_000, expiry_date: null },
@@ -732,11 +742,11 @@ describe('CreditsCard balance state', () => {
     // The personal query keeps its own future grant, so a subtitle built from
     // it would read $5.00 expiring 1/17/2027, and one that summed both sources
     // would read $7.00 expiring 12/17/2026.
-    personalCreditBlocksQueryFn.mockResolvedValue({
-      creditBlocks: [{ balance_mUsd: 5_000_000, expiry_date: '2027-01-17T12:00:00Z' }],
+    personalCreditSummaryQueryFn.mockResolvedValue({
+      expiringCreditGroups: [{ balance_mUsd: 5_000_000, expiry_date: '2027-01-17T12:00:00Z' }],
     });
-    orgCreditBlocksQueryFn.mockResolvedValue({
-      creditBlocks: [
+    orgExpiringCreditsQueryFn.mockResolvedValue({
+      expiringCreditGroups: [
         { balance_mUsd: 1_900_000, expiry_date: '2026-06-17T12:00:00Z' },
         { balance_mUsd: 2_000_000, expiry_date: '2026-12-17T12:00:00Z' },
       ],
@@ -768,7 +778,7 @@ describe('CreditsCard balance state', () => {
     currentUser.userId = 'user-a';
     savedMetadata.set(ORGANIZATION_STORAGE_KEY, 'org-a');
     getContextBalanceQueryFn.mockResolvedValue({ balance: 0 });
-    orgCreditBlocksQueryFn.mockResolvedValue({ creditBlocks: [] });
+    orgExpiringCreditsQueryFn.mockResolvedValue({ expiringCreditGroups: [] });
     const orgs = [
       { organizationId: 'org-a', organizationName: 'Acme', role: 'owner', balance: 0 },
     ] as OrgListEntry[];
@@ -941,8 +951,8 @@ describe('CreditsCard balance state', () => {
   it('keeps the expiry zone on its date when the sentence wraps in a right-to-left language', async () => {
     currentUser.userId = 'user-A';
     getContextBalanceQueryFn.mockResolvedValue({ balance: 2 });
-    personalCreditBlocksQueryFn.mockResolvedValue({
-      creditBlocks: [{ balance_mUsd: 2_000_000, expiry_date: '2027-08-27T12:00:00Z' }],
+    personalCreditSummaryQueryFn.mockResolvedValue({
+      expiringCreditGroups: [{ balance_mUsd: 2_000_000, expiry_date: '2027-08-27T12:00:00Z' }],
     });
     await i18n.changeLanguage('ar');
     try {
@@ -1011,8 +1021,8 @@ describe('CreditsCard balance state', () => {
   it('shows the nearest paid or bonus deadline and masks its amount with the balance', async () => {
     currentUser.userId = 'user-A';
     getContextBalanceQueryFn.mockResolvedValue({ balance: 65 });
-    personalCreditBlocksQueryFn.mockResolvedValue({
-      creditBlocks: [
+    personalCreditSummaryQueryFn.mockResolvedValue({
+      expiringCreditGroups: [
         { balance_mUsd: 10_000_000, expiry_date: '2027-10-15T00:00:00Z' },
         { balance_mUsd: 5_000_000, expiry_date: '2027-10-15T00:00:00Z' },
         { balance_mUsd: 50_000_000, expiry_date: '2028-10-15T00:00:00Z' },
@@ -1089,28 +1099,108 @@ describe('CreditsCard organization balance source', () => {
       });
       try {
         await waitFor(
-          () => texts().includes('$36.12') && orgCreditBlocksQueryFn.mock.calls.length === 1
+          () => texts().includes('$36.12') && orgExpiringCreditsQueryFn.mock.calls.length === 1
         );
         expect(getContextBalanceQueryFn).not.toHaveBeenCalled();
-        expect(orgCreditBlocksQueryFn).toHaveBeenCalledTimes(1);
+        expect(orgExpiringCreditsQueryFn).toHaveBeenCalledTimes(1);
       } finally {
         unmount();
       }
     }
   );
 
-  it('waits for the organization role before starting the member balance read', async () => {
+  it('starts the member balance read in parallel while the organization role is still loading', async () => {
     currentUser.userId = 'user-1';
     savedMetadata.set(ORGANIZATION_STORAGE_KEY, 'org-a');
     listState.payload = billingManagerOrgs;
+    const pendingBalance = Promise.withResolvers<{ balance: number }>();
+    getContextBalanceQueryFn.mockReturnValue(pendingBalance.promise);
 
     const { texts, unmount } = await mountCard(createTestQueryClient());
     try {
       await waitFor(
-        () => texts().includes('SKELETON') && orgCreditBlocksQueryFn.mock.calls.length === 1
+        () =>
+          getContextBalanceQueryFn.mock.calls.length === 1 &&
+          orgExpiringCreditsQueryFn.mock.calls.length === 1 &&
+          texts().includes('SKELETON')
       );
-      expect(getContextBalanceQueryFn).not.toHaveBeenCalled();
-      expect(orgCreditBlocksQueryFn).toHaveBeenCalledTimes(1);
+      expect(getContextBalanceQueryFn).toHaveBeenCalledTimes(1);
+      expect(orgExpiringCreditsQueryFn).toHaveBeenCalledTimes(1);
+      expect(texts()).toContain('SKELETON');
+      expect(texts()).not.toContain('$0.00');
+    } finally {
+      unmount();
+      pendingBalance.resolve({ balance: 0 });
+    }
+  });
+
+  it('keeps the balance skeleton until the organization role settles even after the parallel read answers', async () => {
+    currentUser.userId = 'user-1';
+    savedMetadata.set(ORGANIZATION_STORAGE_KEY, 'org-a');
+    listState.payload = billingManagerOrgs;
+    getContextBalanceQueryFn.mockResolvedValue({ balance: 7 });
+
+    const { texts, unmount } = await mountCard(createTestQueryClient());
+    try {
+      await waitFor(() => getContextBalanceQueryFn.mock.calls.length === 1);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(texts()).toContain('SKELETON');
+      expect(texts()).not.toContain('$7.00');
+      expect(texts()).not.toContain('$0.00');
+    } finally {
+      unmount();
+    }
+  });
+
+  it('keeps a refused membership list failure when the parallel member read timed out', async () => {
+    currentUser.userId = 'user-1';
+    savedMetadata.set(ORGANIZATION_STORAGE_KEY, 'org-a');
+    listState.payload = billingManagerOrgs;
+    getContextBalanceQueryFn.mockRejectedValue(
+      Object.assign(new Error(CONTROL_PLANE_TIMEOUT_MESSAGE), {
+        data: { code: 'INTERNAL_SERVER_ERROR', message: CONTROL_PLANE_TIMEOUT_MESSAGE },
+      })
+    );
+
+    const { labels, texts, unmount } = await mountCard(createTestQueryClient());
+    try {
+      await waitFor(() => getContextBalanceQueryFn.mock.calls.length === 1);
+      await act(async () => {
+        setCardOrgList?.({
+          status: 'error',
+          error: trpcError('FORBIDDEN'),
+          retry: vi.fn<() => void>(),
+        });
+        await Promise.resolve();
+      });
+      await waitFor(() => texts().includes("You don't have permission to view this balance."));
+      expect(labels()).not.toContain('Failed to load balance. Tap to retry.');
+    } finally {
+      unmount();
+    }
+  });
+
+  it('keeps a retryable membership list failure when the parallel member read was refused', async () => {
+    currentUser.userId = 'user-1';
+    savedMetadata.set(ORGANIZATION_STORAGE_KEY, 'org-a');
+    listState.payload = billingManagerOrgs;
+    getContextBalanceQueryFn.mockRejectedValue(trpcError('FORBIDDEN'));
+
+    const { labels, texts, unmount } = await mountCard(createTestQueryClient());
+    try {
+      await waitFor(() => getContextBalanceQueryFn.mock.calls.length === 1);
+      await act(async () => {
+        setCardOrgList?.({
+          status: 'error',
+          error: trpcError('INTERNAL_SERVER_ERROR'),
+          retry: vi.fn<() => void>(),
+        });
+        await Promise.resolve();
+      });
+      await waitFor(() => labels().includes('Failed to load balance. Tap to retry.'));
+      expect(texts()).not.toContain("You don't have permission to view this balance.");
     } finally {
       unmount();
     }
@@ -1126,7 +1216,7 @@ describe('CreditsCard organization balance source', () => {
       await waitFor(
         () =>
           getContextBalanceQueryFn.mock.calls.length === 1 &&
-          personalCreditBlocksQueryFn.mock.calls.length === 1
+          personalCreditSummaryQueryFn.mock.calls.length === 1
       );
       expect(texts()).toContain('SKELETON');
       expect(texts()).not.toContain('$0.00');
@@ -1244,8 +1334,8 @@ describe('CreditsCard organization balance source', () => {
 
       expect(retryOrganizations).toHaveBeenCalledTimes(1);
       expect(refetchUserId).toHaveBeenCalledTimes(1);
-      // The role is still unknown until the list answers, so the member balance
-      // read is neither started nor manually fetched past that gate.
+      // A failed list leaves no role to choose a source by, so the member
+      // balance read stays off and the retry cannot fetch past that gate.
       expect(getContextBalanceQueryFn).not.toHaveBeenCalled();
     } finally {
       unmount();
@@ -1529,8 +1619,8 @@ describe('CreditsCard organization selection gate', () => {
     async ({ expected, arrange }) => {
       currentUser.userId = 'user-1';
       getContextBalanceQueryFn.mockResolvedValue({ balance: 5 });
-      personalCreditBlocksQueryFn.mockResolvedValue({ creditBlocks: [] });
-      orgCreditBlocksQueryFn.mockResolvedValue({ creditBlocks: [] });
+      personalCreditSummaryQueryFn.mockResolvedValue({ expiringCreditGroups: [] });
+      orgExpiringCreditsQueryFn.mockResolvedValue({ expiringCreditGroups: [] });
       arrange();
 
       const { renderer, unmount } = await mountCard(createTestQueryClient(), orgs);
@@ -1541,8 +1631,8 @@ describe('CreditsCard organization selection gate', () => {
         });
 
         expect(getContextBalanceQueryFn).not.toHaveBeenCalled();
-        expect(personalCreditBlocksQueryFn).not.toHaveBeenCalled();
-        expect(orgCreditBlocksQueryFn).not.toHaveBeenCalled();
+        expect(personalCreditSummaryQueryFn).not.toHaveBeenCalled();
+        expect(orgExpiringCreditsQueryFn).not.toHaveBeenCalled();
         expect(renders(balanceBlock(renderer), 'SKELETON')).toBe(true);
         expect(renders(noteSlot(renderer), 'SKELETON')).toBe(true);
       } finally {
@@ -1806,7 +1896,7 @@ describe('CreditsCard balance row', () => {
   async function mountAtCardWidth(width: number) {
     currentUser.userId = 'user-a';
     getContextBalanceQueryFn.mockResolvedValue({ balance: 12.34 });
-    personalCreditBlocksQueryFn.mockResolvedValue({ creditBlocks: [] });
+    personalCreditSummaryQueryFn.mockResolvedValue({ expiringCreditGroups: [] });
     const mounted = await mountCard();
     const box = cardBox(mounted.renderer);
     await act(() => {
@@ -1871,7 +1961,7 @@ describe('CreditsCard balance row', () => {
     currentUser.userId = 'user-a';
     const pending = Promise.withResolvers<{ balance: number }>();
     getContextBalanceQueryFn.mockReturnValue(pending.promise);
-    personalCreditBlocksQueryFn.mockResolvedValue({ creditBlocks: [] });
+    personalCreditSummaryQueryFn.mockResolvedValue({ expiringCreditGroups: [] });
     const { renderer, texts, unmount } = await mountCard();
     try {
       const box = cardBox(renderer);
@@ -1904,9 +1994,9 @@ describe('CreditsCard balance row', () => {
     currentUser.userId = 'user-a';
     getContextBalanceQueryFn.mockResolvedValue({ balance: 12.34 });
     const pending = Promise.withResolvers<{
-      creditBlocks: { balance_mUsd: number; expiry_date: string | null }[];
+      expiringCreditGroups: { balance_mUsd: number; expiry_date: string | null }[];
     }>();
-    personalCreditBlocksQueryFn.mockReturnValue(pending.promise);
+    personalCreditSummaryQueryFn.mockReturnValue(pending.promise);
     const { renderer, texts, unmount } = await mountCard();
     try {
       // A funded note is a sentence that wraps to two `caption` lines at this
@@ -1918,7 +2008,7 @@ describe('CreditsCard balance row', () => {
 
       await act(async () => {
         pending.resolve({
-          creditBlocks: [{ balance_mUsd: 2_000_000, expiry_date: '2099-12-17T12:00:00Z' }],
+          expiringCreditGroups: [{ balance_mUsd: 2_000_000, expiry_date: '2099-12-17T12:00:00Z' }],
         });
         await pending.promise;
       });
@@ -1927,7 +2017,7 @@ describe('CreditsCard balance row', () => {
       expect(slotHeight(noteSlot(renderer))).toBeCloseTo(28.2, 5);
     } finally {
       unmount();
-      pending.resolve({ creditBlocks: [] });
+      pending.resolve({ expiringCreditGroups: [] });
     }
   });
 
@@ -1938,8 +2028,8 @@ describe('CreditsCard balance row', () => {
     windowDims.fontScale = 2;
     currentUser.userId = 'user-a';
     getContextBalanceQueryFn.mockResolvedValue({ balance: 12.34 });
-    personalCreditBlocksQueryFn.mockResolvedValue({
-      creditBlocks: [{ balance_mUsd: 2_000_000, expiry_date: '2099-12-17T12:00:00Z' }],
+    personalCreditSummaryQueryFn.mockResolvedValue({
+      expiringCreditGroups: [{ balance_mUsd: 2_000_000, expiry_date: '2099-12-17T12:00:00Z' }],
     });
     const { texts, renderer, unmount } = await mountCard();
     try {
@@ -1963,7 +2053,7 @@ describe('CreditsCard balance row', () => {
     insets.right = 59;
     currentUser.userId = 'user-a';
     getContextBalanceQueryFn.mockReturnValue(Promise.withResolvers<{ balance: number }>().promise);
-    personalCreditBlocksQueryFn.mockResolvedValue({ creditBlocks: [] });
+    personalCreditSummaryQueryFn.mockResolvedValue({ expiringCreditGroups: [] });
     const { renderer, unmount } = await mountCard();
     try {
       // No layout event: this is the arm the first frame paints.
@@ -1983,7 +2073,7 @@ describe('CreditsCard balance row', () => {
     insets.right = 0;
     currentUser.userId = 'user-a';
     getContextBalanceQueryFn.mockReturnValue(Promise.withResolvers<{ balance: number }>().promise);
-    personalCreditBlocksQueryFn.mockResolvedValue({ creditBlocks: [] });
+    personalCreditSummaryQueryFn.mockResolvedValue({ expiringCreditGroups: [] });
     const { renderer, unmount } = await mountCard();
     try {
       expect(classesOf(balanceBlock(renderer))).toContain('flex-row');

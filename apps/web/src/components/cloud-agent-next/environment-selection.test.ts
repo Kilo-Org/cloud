@@ -7,6 +7,7 @@ import {
   selectEnvironment,
   selectedEnvironment,
 } from './environment-selection';
+import * as environmentSelection from './environment-selection';
 
 const BASE = {
   name: 'Environment',
@@ -121,6 +122,12 @@ describe('buildRequestedEnvironment', () => {
         { 'acme/web': 'x' }
       )
     ).toBeUndefined();
+  });
+});
+
+describe('environment-selection module surface', () => {
+  it('does not expose a raw selector that skips additional-repository branches', () => {
+    expect(Object.hasOwn(environmentSelection, 'requestedEnvironmentForSelection')).toBe(false);
   });
 });
 

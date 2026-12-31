@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, TestRenderer } from '@/test/renderer';
+import { isPendingClearStorageKey, pendingClearStorageValue } from '@/test/pending-clear-storage';
 
 import { PR_REVIEW_FOOTER_KEY } from '@/lib/storage-keys';
 
@@ -69,6 +70,28 @@ function deferredRead<T>(): { promise: Promise<T>; resolve: (value: T) => void }
   return { promise, resolve };
 }
 
+function mockStoredRead(read: { promise: Promise<string | null> }): void {
+  getItemAsync.mockImplementation(
+    // eslint-disable-next-line typescript-eslint/promise-function-async -- the held read is released by the test
+    (key: string) =>
+      isPendingClearStorageKey(key)
+        ? Promise.resolve(pendingClearStorageValue(key, [PR_REVIEW_FOOTER_KEY]))
+        : read.promise
+  );
+}
+
+function mockStoredValue(value: string | null): void {
+  getItemAsync.mockImplementation(
+    // eslint-disable-next-line typescript-eslint/promise-function-async -- the test double resolves immediately
+    (key: string) =>
+      Promise.resolve(
+        isPendingClearStorageKey(key)
+          ? pendingClearStorageValue(key, [PR_REVIEW_FOOTER_KEY])
+          : value
+      )
+  );
+}
+
 // The store is a module-level singleton that starts its one disk read as it is
 // constructed, so each case loads a fresh copy to start cold with the mocks
 // above in effect. A static import cannot reset the module registry, so this
@@ -120,7 +143,7 @@ describe('pr-review-footer store', () => {
 
   it('defaults to on when SecureStore returns null', async () => {
     const read = deferredRead<string | null>();
-    getItemAsync.mockReturnValue(read.promise);
+    mockStoredRead(read);
     const mod = await loadModule();
     const renderer = await renderProbe(mod.usePrReviewFooterPreference);
 
@@ -140,7 +163,7 @@ describe('pr-review-footer store', () => {
 
   it("turns off only for the stored string 'false'", async () => {
     const read = deferredRead<string | null>();
-    getItemAsync.mockReturnValue(read.promise);
+    mockStoredRead(read);
     const mod = await loadModule();
     const renderer = await renderProbe(mod.usePrReviewFooterPreference);
 
@@ -158,7 +181,7 @@ describe('pr-review-footer store', () => {
   });
 
   it('reads the stored value for the getter with no renderer', async () => {
-    getItemAsync.mockResolvedValue('false');
+    mockStoredValue('false');
     // The getter is the settings-registry read path and runs before any
     // subscriber mounts: loading the module constructs the store, and
     // construction starts its read.
@@ -170,7 +193,10 @@ describe('pr-review-footer store', () => {
   });
 
   it('persists each set value and clears back to the default from off on sign-out', async () => {
-    getItemAsync.mockResolvedValue(null);
+    // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+    getItemAsync.mockImplementation((key: string) =>
+      Promise.resolve(pendingClearStorageValue(key, [PR_REVIEW_FOOTER_KEY]))
+    );
     const mod = await loadModule();
     const renderer = await renderProbe(mod.usePrReviewFooterPreference);
     await vi.waitFor(() => {

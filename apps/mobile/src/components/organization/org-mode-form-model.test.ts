@@ -174,6 +174,24 @@ describe('validateOrgModeForm', () => {
     expect(validateOrgModeForm(values({ slug: 'docs' }), existing, updateMode2)).toEqual({});
   });
 
+  it('reserves built-in slugs for custom modes but allows a built-in override', () => {
+    expect(validateOrgModeForm(values({ slug: 'code' }), existing, create)).toEqual({
+      slug: 'identifierTaken',
+    });
+    expect(validateOrgModeForm(values({ slug: 'code' }), existing, updateMode1)).toEqual({
+      slug: 'identifierTaken',
+    });
+    expect(
+      validateOrgModeForm(values({ slug: 'code' }), [], { kind: 'create', builtInSlug: 'code' })
+    ).toEqual({});
+    expect(
+      validateOrgModeForm(values({ slug: 'code' }), [{ id: 'mode-1', slug: 'code' }], {
+        kind: 'update',
+        modeId: 'mode-1',
+      })
+    ).toEqual({});
+  });
+
   it('refuses a file restriction that is not a regular expression', () => {
     expect(
       validateOrgModeForm(

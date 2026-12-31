@@ -5,7 +5,7 @@
   "scripts": {
     "deploy:prod": "wrangler deploy",
     "dev": "node --import tsx ../../dev/local/auth/worker.ts",
-    "typecheck": "tsgo --noEmit",
+    "typecheck": "tsrs --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/security-auto-analysis/src",
     "types": "wrangler types --env-interface CloudflareEnv worker-configuration.d.ts",
     "test": "vitest run",
@@ -30,7 +30,7 @@
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:",
     "@types/node": "catalog:",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "jsonc-parser": "3.3.1",
     "typescript": "catalog:",
     "vitest": "catalog:vitest5",

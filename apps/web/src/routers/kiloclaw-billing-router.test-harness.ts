@@ -198,8 +198,15 @@ export const { KiloClawApiError: MockKiloClawApiError } = jest.requireMock<{
 }>('@/lib/kiloclaw/kiloclaw-internal-client');
 
 beforeAll(async () => {
-  const mod = await import('@/routers/test-utils');
-  createCallerForUser = mod.createCallerForUser;
+  const [{ createTRPCRouter }, { createCallerForRouter }, { kiloclawRouter }, { kiloPassRouter }] =
+    await Promise.all([
+      import('@kilocode/web-shared/lib/trpc/init'),
+      import('@/routers/router-test-caller'),
+      import('@/routers/kiloclaw-router'),
+      import('@/routers/kilo-pass-router'),
+    ]);
+  const testRouter = createTRPCRouter({ kiloclaw: kiloclawRouter, kiloPass: kiloPassRouter });
+  createCallerForUser = (userId: string) => createCallerForRouter(testRouter, userId);
 });
 
 // ── Helpers ────────────────────────────────────────────────────────────────

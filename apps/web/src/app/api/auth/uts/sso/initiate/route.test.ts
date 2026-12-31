@@ -629,6 +629,154 @@ describe('signup JA4 forwarding on /api/auth/uts/sso/initiate', () => {
   });
 });
 
+describe('JA4 registration waits for the authority write outcome on initiate', () => {
+  const JA4 = 't13d1516h2_8daaf6cafe';
+  let originalFetch: typeof fetch;
+
+  beforeEach(() => {
+    originalFetch = globalThis.fetch;
+    jest.mocked(stsServiceTokenWithin).mockReset();
+    jest.mocked(stsServiceTokenWithin).mockResolvedValue('sts-sso-ja4-token');
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  async function flushEventLoop(): Promise<void> {
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+
+  test.each(['create_binding', 'recover_authority', 'store_continuation'] as const)(
+    '%s starts the JA4 fetch only after the DB write succeeds and waits for it',
+    async operation => {
+      const dbGate = Promise.withResolvers<unknown>();
+      const ja4Gate = Promise.withResolvers<Response>();
+      const fetchCalls: Array<{ url: string; body: string | null }> = [];
+      globalThis.fetch = jest.fn(async (input, init) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        fetchCalls.push({
+          url,
+          body: typeof init?.body === 'string' ? init.body : null,
+        });
+        return ja4Gate.promise;
+      }) as typeof fetch;
+
+      if (operation === 'create_binding') {
+        authorityRead.mockResolvedValue({ kind: 'unbound' });
+        binding.mockReturnValue(
+          dbGate.promise as unknown as ReturnType<typeof createBrowserBindingWithContinuation>
+        );
+      } else if (operation === 'recover_authority') {
+        authorityRead.mockResolvedValue({ kind: 'ended', authority: ENDED });
+        recover.mockReturnValue(
+          dbGate.promise as unknown as ReturnType<typeof recoverBrowserAuthority>
+        );
+      } else {
+        authorityRead.mockResolvedValue({ kind: 'initial', authority: AUTHORITY });
+        store.mockReturnValue(
+          dbGate.promise as unknown as ReturnType<typeof storeBrowserContinuation>
+        );
+      }
+
+      const responsePromise = GET(initiate(undefined, { headers: { 'x-vercel-ja4-digest': JA4 } }));
+
+      // While the database write is pending, no JA4 registration may be sent.
+      await flushEventLoop();
+      expect(fetchCalls).toHaveLength(0);
+
+      if (operation === 'create_binding') {
+        dbGate.resolve({ cookie: 'kilo-web-binding-test=binding; Path=/; HttpOnly; SameSite=Lax' });
+      } else if (operation === 'recover_authority') {
+        dbGate.resolve({ authority: AUTHORITY, setCookies: [] });
+      } else {
+        dbGate.resolve(true);
+      }
+      await flushEventLoop();
+      expect(fetchCalls).toHaveLength(1);
+      expect(fetchCalls[0]?.url).toBe(`${ISSUER}/internal/signup-ja4`);
+      const sentBody = JSON.parse(fetchCalls[0]?.body ?? '{}');
+      expect(sentBody.ja4).toBe(JA4);
+      // The request must not have produced a redirect while the JA4 fetch is pending.
+      const pending = await Promise.race([
+        responsePromise.then(() => 'settled' as const),
+        flushEventLoop().then(() => 'pending' as const),
+      ]);
+      expect(pending).toBe('pending');
+
+      ja4Gate.resolve(new Response(null, { status: 204 }));
+      const response = await responsePromise;
+      expect(response.status).toBe(303);
+      const location = new URL(response.headers.get('location') ?? '');
+      expect(sentBody.state).toBe(location.searchParams.get('state'));
+      expect(sentBody.code_challenge).toBe(location.searchParams.get('code_challenge'));
+      expect(fetchCalls).toHaveLength(1);
+    }
+  );
+
+  test.each([
+    ['create_binding', 503, 'reject'],
+    ['recover_authority', 503, 'undefined'],
+    ['store_continuation', 429, 'false'],
+  ] as const)(
+    'a %s refusal answers %s without starting JA4 registration',
+    async (operation, expectedStatus, outcome) => {
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      const dbGate = Promise.withResolvers<unknown>();
+      const fetchCalls: string[] = [];
+      if (operation === 'create_binding') {
+        authorityRead.mockResolvedValue({ kind: 'unbound' });
+        binding.mockReturnValue(
+          dbGate.promise as unknown as ReturnType<typeof createBrowserBindingWithContinuation>
+        );
+      } else if (operation === 'recover_authority') {
+        authorityRead.mockResolvedValue({ kind: 'ended', authority: ENDED });
+        recover.mockReturnValue(
+          dbGate.promise as unknown as ReturnType<typeof recoverBrowserAuthority>
+        );
+      } else {
+        authorityRead.mockResolvedValue({ kind: 'initial', authority: AUTHORITY });
+        store.mockReturnValue(
+          dbGate.promise as unknown as ReturnType<typeof storeBrowserContinuation>
+        );
+      }
+      globalThis.fetch = jest.fn(input => {
+        fetchCalls.push(
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        );
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }) as typeof fetch;
+      try {
+        const responsePromise = GET(
+          initiate(undefined, { headers: { 'x-vercel-ja4-digest': JA4 } })
+        );
+        await flushEventLoop();
+        expect(fetchCalls).toHaveLength(0);
+
+        if (outcome === 'reject') dbGate.reject(new Error('binding failed'));
+        else if (outcome === 'undefined') dbGate.resolve(undefined);
+        else dbGate.resolve(false);
+        const response = await responsePromise;
+        expect(response.status).toBe(expectedStatus);
+        expect(response.headers.get('location')).toBeNull();
+        expect(fetchCalls).toHaveLength(0);
+        if (operation === 'create_binding') {
+          expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+            tags: {
+              route: '/api/auth/uts/sso/initiate',
+              operation: 'create_binding',
+              errorName: 'Error',
+            },
+          });
+        }
+      } finally {
+        errorSpy.mockRestore();
+      }
+    }
+  );
+});
+
 describe('unexpected error reporting on /api/auth/uts/sso/initiate', () => {
   function errorEvents(spy: jest.SpyInstance): Array<Record<string, unknown>> {
     return spy.mock.calls.flatMap(call => {
@@ -701,7 +849,7 @@ describe('unexpected error reporting on /api/auth/uts/sso/initiate', () => {
         expect(logged).not.toContain(CONNECTION);
         expect(captureException).toHaveBeenCalledTimes(1);
         expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
-          tags: { route: '/api/auth/uts/sso/initiate', operation },
+          tags: { route: '/api/auth/uts/sso/initiate', operation, errorName: 'Error' },
         });
       } finally {
         errorSpy.mockRestore();
@@ -731,8 +879,19 @@ describe('unexpected error reporting on /api/auth/uts/sso/initiate', () => {
       const logged = errorSpy.mock.calls.map(call => String(call[0])).join('\n');
       expect(logged).not.toContain('database secret');
       expect(logged).not.toContain(CONNECTION);
-      expect(captureException).toHaveBeenCalledWith(failure, {
-        tags: { route: '/api/auth/uts/sso/initiate', operation: 'create_binding' },
+      expect(captureException).toHaveBeenCalledTimes(1);
+      const [reportedError, options] = jest.mocked(captureException).mock.calls[0] ?? [];
+      expect(reportedError).not.toBe(failure);
+      expect(reportedError).toBeInstanceOf(Error);
+      expect((reportedError as Error).message).toBe('UTS SSO initiate failed: create_binding');
+      expect((reportedError as Error).name).toBe('Error');
+      expect(options).toEqual({
+        tags: {
+          route: '/api/auth/uts/sso/initiate',
+          operation: 'create_binding',
+          errorName: 'Error',
+          errorCode: '23505',
+        },
       });
     } finally {
       errorSpy.mockRestore();
@@ -756,11 +915,84 @@ describe('unexpected error reporting on /api/auth/uts/sso/initiate', () => {
       expect(events).toHaveLength(1);
       expect(events[0]?.errorName).toBe(expectedName);
       expect(events[0]).not.toHaveProperty('errorCode');
-      expect(captureException).toHaveBeenCalledWith(thrown, {
-        tags: { route: '/api/auth/uts/sso/initiate', operation: 'read_authority' },
+      expect(captureException).toHaveBeenCalledTimes(1);
+      const [reportedError, options] = jest.mocked(captureException).mock.calls[0] ?? [];
+      expect(reportedError).not.toBe(thrown);
+      expect(reportedError).toBeInstanceOf(Error);
+      expect((reportedError as Error).message).toBe('UTS SSO initiate failed: read_authority');
+      expect((reportedError as Error).name).toBe(expectedName);
+      expect(options).toEqual({
+        tags: {
+          route: '/api/auth/uts/sso/initiate',
+          operation: 'read_authority',
+          errorName: expectedName,
+        },
       });
     } finally {
       errorSpy.mockRestore();
+    }
+  });
+
+  test('canary markers in error fields and connection identifiers never reach logs or Sentry', async () => {
+    const canary = 'CANARY_PII_MARKER_7f3a';
+    const makeFailure = () => {
+      const failure = new Error(`${canary} message`) as Error &
+        Record<string, unknown> & {
+          cause?: unknown;
+        };
+      failure.name = CONNECTION;
+      failure.stack = `${canary} stack`;
+      failure.cause = new Error(`${canary} cause`);
+      failure.extra = canary;
+      return failure;
+    };
+
+    for (const thrown of [makeFailure(), { canary, name: CONNECTION }]) {
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      jest.mocked(captureException).mockClear();
+      try {
+        authorityRead.mockRejectedValueOnce(thrown);
+        const response = await GET(initiate());
+        expect(response.status).toBe(503);
+
+        const logged = errorSpy.mock.calls.map(call => String(call[0])).join('\n');
+        expect(logged).not.toContain(canary);
+        expect(logged).not.toContain(CONNECTION);
+        const events = errorEvents(errorSpy);
+        expect(events).toHaveLength(1);
+        expect(events[0]?.errorName).toBe(thrown instanceof Error ? 'Error' : 'NonError');
+
+        expect(captureException).toHaveBeenCalledTimes(1);
+        const [reportedError, options] = jest.mocked(captureException).mock.calls[0] ?? [];
+        expect(reportedError).not.toBe(thrown);
+        expect(reportedError).toBeInstanceOf(Error);
+        const reported = reportedError as Error;
+        expect(reported.message).toBe('UTS SSO initiate failed: read_authority');
+        expect(reported.name).toBe(thrown instanceof Error ? 'Error' : 'NonError');
+        expect((reported as Error & { cause?: unknown }).cause).toBeUndefined();
+        expect(
+          Object.getOwnPropertyNames(reported).filter(
+            key => !['stack', 'message', 'name'].includes(key)
+          )
+        ).toEqual([]);
+        expect(options).toEqual({
+          tags: {
+            route: '/api/auth/uts/sso/initiate',
+            operation: 'read_authority',
+            errorName: thrown instanceof Error ? 'Error' : 'NonError',
+          },
+        });
+        const captured = JSON.stringify({
+          message: reported.message,
+          name: reported.name,
+          stack: reported.stack,
+          options,
+        });
+        expect(captured).not.toContain(canary);
+        expect(captured).not.toContain(CONNECTION);
+      } finally {
+        errorSpy.mockRestore();
+      }
     }
   });
 

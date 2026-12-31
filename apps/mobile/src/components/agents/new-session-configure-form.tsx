@@ -14,6 +14,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LaunchFolderField } from '@/components/agents/folder-selector';
 import { AdvancedConfigPanel } from '@/components/agents/advanced-config-panel';
 import { NewSessionCloudCreateError } from '@/components/agents/new-session-cloud-create-error';
+import { NewSessionEligibilityNotice } from '@/components/agents/new-session-eligibility-notice';
 import { type NewSessionConfigureFormProps } from '@/components/agents/new-session-configure-form-props';
 import { NewSessionProfileRow } from '@/components/agents/new-session-environment-row';
 import { NewSessionPrompt } from '@/components/agents/new-session-prompt';
@@ -147,6 +148,7 @@ export function NewSessionConfigureForm({
   recents,
   selectedRepo,
   organizationId,
+  githubIdentityHint,
   profile,
   isProfileLoading,
   isProfileError,
@@ -173,6 +175,7 @@ export function NewSessionConfigureForm({
   onRetryCloudCreate,
   planRefusal = null,
   planRefusalAction,
+  eligibilityNotice = null,
   remoteSpawnFailure = null,
   onRetryRemoteSpawn,
 }: Readonly<NewSessionConfigureFormProps & NewSessionProfileOverrideProps>) {
@@ -326,6 +329,9 @@ export function NewSessionConfigureForm({
         {planRefusal !== null ? (
           <OrganizationPlanRefusal message={planRefusal} action={planRefusalAction} />
         ) : null}
+        {!isRemote && eligibilityNotice !== null ? (
+          <NewSessionEligibilityNotice {...eligibilityNotice} />
+        ) : null}
         {accountSection}
         <NewSessionRunTarget
           showRunOnSelector={showRunOnSelector}
@@ -379,6 +385,7 @@ export function NewSessionConfigureForm({
           value={selectedRepo}
           organizationId={organizationId}
           isCloneEntry={isCloneEntry}
+          githubIdentityHint={githubIdentityHint}
         />
       ) : null}
 
@@ -455,7 +462,7 @@ export function NewSessionConfigureForm({
         setFooterHeight(event.nativeEvent.layout.height);
       }}
     >
-      <ScreenFooter keyboard="host">
+      <ScreenFooter keyboard="host" className="bg-secondary">
         {/* One gap between the bar's blocks, and none above the first: the
             bar's own top pad is the space under its hairline, so a short
             window keeps that height for the form above it. */}

@@ -17,6 +17,7 @@ vi.mock('./tool-card-image-cache', () => ({
   isToolCardImagePending: () => false,
   useToolCardImageUri: (id: string) => cache.get(id),
 }));
+vi.mock('@shopify/flash-list', () => ({ FlashList: 'FlashList' }));
 vi.mock('react-native', () => ({
   I18nManager: { isRTL: false },
   Modal: 'Modal',
@@ -49,6 +50,16 @@ vi.mock('@/components/ui/image-viewer', () => ({ ImageViewer: 'ImageViewer' }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ background: '#000', mutedForeground: '#666' }),
 }));
+vi.mock('@/lib/trpc', () => ({
+  trpcClient: {
+    cloudAgentNext: { getSessionToolPartDetail: { query: vi.fn() } },
+    organizations: { cloudAgentNext: { getSessionToolPartDetail: { query: vi.fn() } } },
+  },
+  useTRPC: () => ({}),
+}));
+vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'ActivityIndicator' }));
+vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'AccessibleStatus' }));
+vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/lib/share-remote-file', () => ({
   getShareFailureKind: vi.fn(() => 'general'),
   shareLocalFile: vi.fn(),

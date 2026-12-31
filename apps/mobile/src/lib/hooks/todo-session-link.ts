@@ -30,8 +30,14 @@ export async function linkStartedTodoSession(input: {
   sessionId: string;
   /** The to-do's title: the started session's initial name. */
   title?: string;
+  /**
+   * Whether this helper owns the started session's cache refresh. A caller that
+   * coordinates the refresh itself passes false; all other callers keep the
+   * rename-driven refresh.
+   */
+  refreshSessions?: boolean;
 }): Promise<void> {
-  const { queryClient, trpc, todoId, sessionId, title } = input;
+  const { queryClient, trpc, todoId, sessionId, title, refreshSessions = true } = input;
   const epoch = currentAuthEpoch();
   const isCurrent = () => isCurrentAuthEpoch(epoch) && !isSignOutActive();
   const link = { id: todoId, sessionId, origin: 'started' as const };
@@ -79,7 +85,9 @@ export async function linkStartedTodoSession(input: {
       return;
     }
     rememberUserSessionTitle(sessionId, sessionTitle);
-    await invalidateAgentSessionQueries(queryClient, trpc);
+    if (refreshSessions) {
+      await invalidateAgentSessionQueries(queryClient, trpc);
+    }
   };
   await Promise.all([
     invalidateTodoQueries(queryClient, trpc, {

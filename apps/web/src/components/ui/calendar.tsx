@@ -9,10 +9,54 @@ import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { buttonVariants } from '@/components/ui/button-variants';
 
+type DayPickerProps = React.ComponentProps<typeof DayPicker>;
+type DayPickerComponents = NonNullable<DayPickerProps['components']>;
+type DayPickerFormatters = NonNullable<DayPickerProps['formatters']>;
+type CalendarRootProps = React.ComponentProps<NonNullable<DayPickerComponents['Root']>>;
+type CalendarChevronProps = React.ComponentProps<NonNullable<DayPickerComponents['Chevron']>>;
+type CalendarWeekNumberProps = React.ComponentProps<NonNullable<DayPickerComponents['WeekNumber']>>;
+
 const rtlChevronClassNames = [
   'rtl:**:[.rdp-button\\_next>svg]:rotate-180',
   'rtl:**:[.rdp-button\\_previous>svg]:rotate-180',
 ] as const;
+
+const defaultClassNames = getDefaultClassNames();
+
+const defaultFormatters: DayPickerFormatters = {
+  formatMonthDropdown: date => date.toLocaleString('default', { month: 'short' }),
+};
+
+function CalendarRoot({ className, rootRef, ...props }: CalendarRootProps) {
+  return <div data-slot="calendar" ref={rootRef} className={cn(className)} {...props} />;
+}
+
+function CalendarChevron({ className, orientation, ...props }: CalendarChevronProps) {
+  if (orientation === 'left') {
+    return <ChevronLeftIcon className={cn('size-4', className)} {...props} />;
+  }
+
+  if (orientation === 'right') {
+    return <ChevronRightIcon className={cn('size-4', className)} {...props} />;
+  }
+
+  return <ChevronDownIcon className={cn('size-4', className)} {...props} />;
+}
+
+function CalendarWeekNumber({ children, ...props }: CalendarWeekNumberProps) {
+  return (
+    <td {...props}>
+      <div className="flex size-8 items-center justify-center text-center">{children}</div>
+    </td>
+  );
+}
+
+const defaultComponents = {
+  Root: CalendarRoot,
+  Chevron: CalendarChevron,
+  DayButton: CalendarDayButton,
+  WeekNumber: CalendarWeekNumber,
+};
 
 function Calendar({
   className,
@@ -26,8 +70,6 @@ function Calendar({
 }: React.ComponentProps<typeof DayPicker> & {
   buttonVariant?: React.ComponentProps<typeof Button>['variant'];
 }) {
-  const defaultClassNames = getDefaultClassNames();
-
   return (
     <DayPicker
       showOutsideDays={showOutsideDays}
@@ -37,10 +79,7 @@ function Calendar({
         className
       )}
       captionLayout={captionLayout}
-      formatters={{
-        formatMonthDropdown: date => date.toLocaleString('default', { month: 'short' }),
-        ...formatters,
-      }}
+      formatters={formatters ? { ...defaultFormatters, ...formatters } : defaultFormatters}
       classNames={{
         root: cn('w-fit', defaultClassNames.root),
         months: cn('relative flex flex-col gap-4 md:flex-row', defaultClassNames.months),
@@ -110,31 +149,7 @@ function Calendar({
         hidden: cn('invisible', defaultClassNames.hidden),
         ...classNames,
       }}
-      components={{
-        Root: ({ className, rootRef, ...props }) => {
-          return <div data-slot="calendar" ref={rootRef} className={cn(className)} {...props} />;
-        },
-        Chevron: ({ className, orientation, ...props }) => {
-          if (orientation === 'left') {
-            return <ChevronLeftIcon className={cn('size-4', className)} {...props} />;
-          }
-
-          if (orientation === 'right') {
-            return <ChevronRightIcon className={cn('size-4', className)} {...props} />;
-          }
-
-          return <ChevronDownIcon className={cn('size-4', className)} {...props} />;
-        },
-        DayButton: CalendarDayButton,
-        WeekNumber: ({ children, ...props }) => {
-          return (
-            <td {...props}>
-              <div className="flex size-8 items-center justify-center text-center">{children}</div>
-            </td>
-          );
-        },
-        ...components,
-      }}
+      components={components ? { ...defaultComponents, ...components } : defaultComponents}
       {...props}
     />
   );
@@ -146,8 +161,6 @@ function CalendarDayButton({
   modifiers,
   ...props
 }: React.ComponentProps<typeof DayButton>) {
-  const defaultClassNames = getDefaultClassNames();
-
   const ref = React.useRef<HTMLButtonElement>(null);
   React.useEffect(() => {
     if (modifiers.focused) ref.current?.focus();

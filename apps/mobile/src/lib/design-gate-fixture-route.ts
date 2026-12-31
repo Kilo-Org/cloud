@@ -6,6 +6,16 @@ const BYOK_KILO_CREDITS_FALLBACK_FIXTURE =
 const CODE_REVIEWER_AUTO_RESOLVE_FIXTURE =
   /(?:^|\/)dev\/code-reviewer-auto-resolve-fixture\/([^/?#]+)\/?$/;
 const ORG_MODES_FIXTURE = /(?:^|\/)dev\/org-modes-fixture\/([^/?#]+)\/?$/;
+const CODE_REVIEW_ATTEMPT_PICKER_FIXTURE =
+  /(?:^|\/)dev\/code-review-attempt-picker-fixture\/([^/?#]+)\/?$/;
+const PROVIDERS_GATEWAYS_FIXTURE = /(?:^|\/)dev\/providers-gateways-fixture\/([^/?#]+)\/?$/;
+const BITBUCKET_OAUTH_FIXTURE = /(?:^|\/)dev\/bitbucket-oauth-fixture\/([^/?#]+)\/?$/;
+const CODE_REVIEWER_COMPUTE_FIXTURE = /(?:^|\/)dev\/code-reviewer-compute-fixture\/([^/?#]+)\/?$/;
+const CODE_REVIEWER_EXCLUDED_BRANCHES_FIXTURE =
+  /(?:^|\/)dev\/code-reviewer-excluded-branches-fixture\/([^/?#]+)\/?$/;
+const RUNTIME_CONTINUATION_FIXTURE = /(?:^|\/)dev\/runtime-continuation-fixture\/([^/?#]+)\/?$/;
+const TRIGGER_SKIP_IF_RUNNING_FIXTURE =
+  /(?:^|\/)dev\/trigger-skip-if-running-fixture\/([^/?#]+)\/?$/;
 
 /**
  * The development-only design-gate fixture routes that map a link state onto
@@ -36,6 +46,34 @@ export function designGateFixtureRoute(path: string): string | null {
   const orgModes = ORG_MODES_FIXTURE.exec(path);
   if (orgModes) {
     return `/(auth)/org-modes-fixture?state=${orgModes[1]}`;
+  }
+  const codeReviewAttemptPicker = CODE_REVIEW_ATTEMPT_PICKER_FIXTURE.exec(path);
+  if (codeReviewAttemptPicker) {
+    return `/(auth)/code-review-attempt-picker-fixture?state=${codeReviewAttemptPicker[1]}`;
+  }
+  const providersGateways = PROVIDERS_GATEWAYS_FIXTURE.exec(path);
+  if (providersGateways) {
+    return `/(auth)/providers-gateways-fixture?state=${providersGateways[1]}`;
+  }
+  const bitbucketOAuth = BITBUCKET_OAUTH_FIXTURE.exec(path);
+  if (bitbucketOAuth) {
+    return `/(auth)/bitbucket-oauth-fixture?state=${bitbucketOAuth[1]}`;
+  }
+  const codeReviewerCompute = CODE_REVIEWER_COMPUTE_FIXTURE.exec(path);
+  if (codeReviewerCompute) {
+    return `/(auth)/code-reviewer-compute-fixture?state=${codeReviewerCompute[1]}`;
+  }
+  const codeReviewerExcludedBranches = CODE_REVIEWER_EXCLUDED_BRANCHES_FIXTURE.exec(path);
+  if (codeReviewerExcludedBranches) {
+    return `/(auth)/code-reviewer-excluded-branches-fixture?state=${codeReviewerExcludedBranches[1]}`;
+  }
+  const runtimeContinuation = RUNTIME_CONTINUATION_FIXTURE.exec(path);
+  if (runtimeContinuation) {
+    return `/(auth)/runtime-continuation-fixture?state=${runtimeContinuation[1]}`;
+  }
+  const triggerSkipIfRunning = TRIGGER_SKIP_IF_RUNNING_FIXTURE.exec(path);
+  if (triggerSkipIfRunning) {
+    return `/(auth)/trigger-skip-if-running-fixture?state=${triggerSkipIfRunning[1]}`;
   }
   return null;
 }

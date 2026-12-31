@@ -1,13 +1,24 @@
 import * as React from 'react';
-import { expect } from 'vitest';
+import { afterEach, expect } from 'vitest';
 
 import { type SessionContextInfo } from '@/lib/session-context-info';
+import { act, TestRenderer } from '@/test/renderer';
 
 import { SessionContextMetrics } from './session-context-metrics';
 
+const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
+
+afterEach(() => {
+  for (const renderer of mountedRenderers.splice(0)) {
+    act(() => {
+      renderer.unmount();
+    });
+  }
+});
+
 /**
- * Walks the element tree these tests render by calling the component as a plain
- * function, and returns every element the predicate accepts.
+ * Walks the rendered element tree, and returns every element the predicate
+ * accepts.
  */
 export function findAll(
   node: unknown,
@@ -25,24 +36,40 @@ export function findAll(
       }
       return;
     }
-    if (React.isValidElement(value)) {
-      const element = value as React.ReactElement<{ children?: unknown }>;
-      if (predicate(element)) {
-        matches.push(element);
-      }
-      // These suites call components as plain functions, so a child component
-      // element is still unrendered here. Invoke it the same way to reach what
-      // it paints; the components under test use no hooks.
-      if (typeof element.type === 'function') {
-        walk((element.type as (props: unknown) => unknown)(element.props));
-        return;
-      }
-      walk(element.props.children);
+    if (typeof value !== 'object' || !('type' in value) || !('props' in value)) {
+      return;
     }
+    const element = value as unknown as React.ReactElement<{ children?: unknown }>;
+    if (predicate(element)) {
+      matches.push(element);
+    }
+    const renderedChildren = (value as { children?: unknown }).children;
+    if (Array.isArray(renderedChildren)) {
+      walk(renderedChildren);
+      return;
+    }
+    walk(element.props.children);
   }
 
   walk(node);
   return matches;
+}
+
+export function childrenOf(el: React.ReactElement): React.ReactElement[] {
+  // TestRenderer instances expose their rendered children directly, while a
+  // genuine React element keeps them under `props.children`.
+  const renderedChildren = (el as unknown as { children?: unknown }).children;
+  const rawChildren =
+    renderedChildren === undefined
+      ? (el.props as { children?: unknown } | null)?.children
+      : renderedChildren;
+  if (rawChildren == null) {
+    return [];
+  }
+  const children = Array.isArray(rawChildren) ? rawChildren : [rawChildren];
+  return children.filter(
+    (child): child is React.ReactElement => typeof child === 'object' && child !== null
+  );
 }
 
 export function info(partial: Partial<SessionContextInfo> = {}): SessionContextInfo {
@@ -56,11 +83,40 @@ export function info(partial: Partial<SessionContextInfo> = {}): SessionContextI
   };
 }
 
+function hostRootOf(renderer: TestRenderer.ReactTestRenderer): React.ReactElement {
+  let node = renderer.root;
+  while (typeof node.type !== 'string') {
+    const child = node.children.find(
+      (entry): entry is TestRenderer.ReactTestInstance => typeof entry !== 'string'
+    );
+    if (child === undefined) {
+      throw new Error('expected a rendered host element');
+    }
+    node = child;
+  }
+  return node as unknown as React.ReactElement;
+}
+
+export function renderMounted(props: React.ComponentProps<typeof SessionContextMetrics>): {
+  renderer: TestRenderer.ReactTestRenderer;
+  root: React.ReactElement;
+} {
+  const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+  act(() => {
+    ref.current = TestRenderer.create(React.createElement(SessionContextMetrics, props));
+  });
+  const renderer = ref.current;
+  if (renderer === undefined) {
+    throw new Error('the context pill did not render');
+  }
+  mountedRenderers.push(renderer);
+  return { renderer, root: hostRootOf(renderer) };
+}
+
 export function render(
   props: React.ComponentProps<typeof SessionContextMetrics>
 ): React.ReactElement {
-  // eslint-disable-next-line new-cap
-  return SessionContextMetrics(props) as React.ReactElement;
+  return renderMounted(props).root;
 }
 
 export type TestProps = {

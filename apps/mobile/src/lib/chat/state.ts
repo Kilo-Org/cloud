@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the chat state store keeps its authoritative snapshots, sync/coalesced watcher channels, move index, and list notification together. */
 import { type Part } from '@kilocode/cloud-agent-sdk';
 import { type Effort, type Turn } from '@kilocode/harness-sdk';
 
@@ -149,15 +150,27 @@ export type ChatState = {
  */
 const states = new Map<string, ChatState>();
 
-const watchers = new Map<string, Set<() => void>>();
+type WatcherChannel = {
+  readonly watchers: Map<string, Set<() => void>>;
+  readonly byTarget: Map<string, Set<string>>;
+};
 
-/**
- * Which watched ids currently resolve to each session, so a change notifies
- * only the watchers of that session rather than scanning every watcher. Moves
- * are rare, so the index is rebuilt on a move and read on every change.
- */
-const watchersByTarget = new Map<string, Set<string>>();
+function createWatcherChannel(): WatcherChannel {
+  return { watchers: new Map(), byTarget: new Map() };
+}
 
+/** Every synchronous subscriber, including non-UI readers. */
+const syncWatchers: WatcherChannel = { watchers: new Map(), byTarget: new Map() };
+
+/** Subscribers to everything except answer-only deltas (the settled screen). */
+const settledWatchers = createWatcherChannel();
+
+/** Subscribers to the live answer, coalesced to at most one frame. */
+const answerWatchers = createWatcherChannel();
+
+const watcherChannels = [syncWatchers, settledWatchers, answerWatchers];
+
+const pendingAnswerFrames = new Map<string, () => void>();
 /**
  * Where a chat that moved points, so a screen watching the one it left follows
  * to the one it became.
@@ -197,29 +210,39 @@ export function resolveSessionId(sessionId: string): string {
   return current;
 }
 
-function indexWatcher(sessionId: string): void {
-  const target = resolveSessionId(sessionId);
-  const watched = watchersByTarget.get(target) ?? new Set<string>();
+/**
+ * Each channel indexes watched ids by the session they resolve to, so a change
+ * notifies only that session's subscribers rather than scanning every watcher.
+ * Moves are rare, so each index is rebuilt on a move and read on every change.
+ */
+function indexWatcherIn(channel: WatcherChannel, sessionId: string, target: string): void {
+  const watched = channel.byTarget.get(target) ?? new Set<string>();
   watched.add(sessionId);
-  watchersByTarget.set(target, watched);
+  channel.byTarget.set(target, watched);
 }
 
-function unindexWatcher(sessionId: string): void {
+function unindexWatcherIn(channel: WatcherChannel, sessionId: string): void {
   const target = resolveSessionId(sessionId);
-  const watched = watchersByTarget.get(target);
+  const watched = channel.byTarget.get(target);
   if (watched === undefined) {
     return;
   }
   watched.delete(sessionId);
   if (watched.size === 0) {
-    watchersByTarget.delete(target);
+    channel.byTarget.delete(target);
   }
 }
 
+function indexWatcher(channel: WatcherChannel, sessionId: string): void {
+  indexWatcherIn(channel, sessionId, resolveSessionId(sessionId));
+}
+
 function reindexWatchers(): void {
-  watchersByTarget.clear();
-  for (const sessionId of watchers.keys()) {
-    indexWatcher(sessionId);
+  for (const channel of watcherChannels) {
+    channel.byTarget.clear();
+    for (const sessionId of channel.watchers.keys()) {
+      indexWatcherIn(channel, sessionId, resolveSessionId(sessionId));
+    }
   }
 }
 
@@ -232,19 +255,27 @@ function reindexWatchers(): void {
  * arrived on, and may not even be mounted, so the registry says when a chat
  * changed and the list reads the database again.
  */
-const listWatchers = new Set<() => void>();
+const listWatchers = new Set<(changed: readonly string[]) => void>();
 
 let listNotificationScheduled = false;
 
-function scheduleListNotification(): void {
+/** Sessions whose rows changed since the last coalesced notification. */
+const pendingListChanges = new Set<string>();
+
+function scheduleListNotification(affected: readonly string[] = []): void {
+  for (const sessionId of affected) {
+    pendingListChanges.add(sessionId);
+  }
   if (listNotificationScheduled) {
     return;
   }
   listNotificationScheduled = true;
   queueMicrotask(() => {
     listNotificationScheduled = false;
+    const changed = [...pendingListChanges];
+    pendingListChanges.clear();
     for (const watcher of listWatchers) {
-      watcher();
+      watcher(changed);
     }
   });
 }
@@ -252,12 +283,17 @@ function scheduleListNotification(): void {
 /**
  * Tells the list of chats to read the database again, for a change that is not
  * a working transition: a chat started, moved, or named for the first time.
+ *
+ * `affected` names the sessions whose rows may have changed, so a listener can
+ * refresh those summaries without reloading every page it has loaded.
  */
-export function notifyChatsChanged(): void {
-  scheduleListNotification();
+export function notifyChatsChanged(affected: readonly string[] = []): void {
+  scheduleListNotification(affected);
 }
 
-export function watchChats(watcher: () => void): () => void {
+type ChatListWatcher = (changed: readonly string[]) => void;
+
+export function watchChats(watcher: ChatListWatcher): () => void {
   listWatchers.add(watcher);
   return () => {
     listWatchers.delete(watcher);
@@ -298,58 +334,194 @@ export const NOTHING = {
   kiloTools: { kind: 'reading' },
 } satisfies Omit<ChatState, 'sessionId' | 'model' | 'effort' | 'selection' | 'status'>;
 
-function publish(sessionId: string): void {
+function notifyChannel(channel: WatcherChannel, sessionId: string): void {
   const target = resolveSessionId(sessionId);
-  const watched = watchersByTarget.get(target);
+  const watched = channel.byTarget.get(target);
   if (watched === undefined) {
     return;
   }
   /* A watcher stays registered under the id it first watched, so the index
-     has to follow any chain of moves onto the chat the id resolves to now. */
-  for (const watchedId of watched) {
-    for (const watcher of watchers.get(watchedId) ?? []) {
-      watcher();
+     has to follow any chain of moves onto the chat the id resolves to now.
+     Snapshot the ids and skip a watcher removed by an earlier subscriber in
+     this pass, so reentrant unsubscribes cannot receive stale notifications. */
+  // oxlint-disable-next-line unicorn/no-useless-spread -- snapshot so reentrant watcher edits are safe
+  for (const watchedId of [...watched]) {
+    const group = channel.watchers.get(watchedId);
+    if (group !== undefined) {
+      // oxlint-disable-next-line unicorn/no-useless-spread -- snapshot so reentrant unsubscribes are safe
+      for (const watcher of [...group]) {
+        if (group.has(watcher)) {
+          watcher();
+        }
+      }
     }
   }
 }
 
-/** Changes what a chat looks like, and tells whoever is watching. */
-export function change(sessionId: string, into: Partial<ChatState>): void {
-  const target = resolveSessionId(sessionId);
-  const previous = snapshotOf(target);
-  const next = { ...previous, ...into };
-  states.set(target, next);
-  publish(target);
-  // Only when a chat starts or stops working: every word of an answer is a
-  // change too, and a list that read the database once per word would read it
-  // hundreds of times for one answer. Opening a chat settles to idle without
-  // changing anything the list shows, so that transition is left alone too.
-  const startedOrStoppedWorking =
-    previous.status !== next.status && (previous.status === 'working' || next.status === 'working');
-  if (startedOrStoppedWorking) {
-    scheduleListNotification();
+function cancelPendingAnswerFrame(target: string): void {
+  const cancel = pendingAnswerFrames.get(target);
+  if (cancel === undefined) {
+    return;
+  }
+  pendingAnswerFrames.delete(target);
+  cancel();
+}
+
+function schedulePendingAnswerFrame(target: string): void {
+  if (pendingAnswerFrames.has(target)) {
+    return;
+  }
+  if ((answerWatchers.byTarget.get(target)?.size ?? 0) === 0) {
+    return;
+  }
+  const run = () => {
+    pendingAnswerFrames.delete(target);
+    notifyChannel(answerWatchers, target);
+  };
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- environment probe: node tests have no requestAnimationFrame
+  if (typeof requestAnimationFrame === 'function') {
+    const frame = requestAnimationFrame(run);
+    pendingAnswerFrames.set(target, () => {
+      cancelAnimationFrame(frame);
+    });
+  } else {
+    const timer = setTimeout(run, 0);
+    pendingAnswerFrames.set(target, () => {
+      clearTimeout(timer);
+    });
   }
 }
 
-/**
- * Points a chat that moved at the one it became, and drops the state it left.
- *
- * A move renames and reorders the list row even when the chat stays idle, so
- * the list is told here rather than waiting for a working transition.
- */
-export function moveState(from: string, to: string): void {
-  movedTo.set(from, to);
-  states.delete(from);
-  // Rebuild before publishing: the index is what tells publish which watched
-  // ids now follow the moved chat.
-  reindexWatchers();
-  publish(from);
-  scheduleListNotification();
+function publish(sessionId: string, answerOnly: boolean): void {
+  const target = resolveSessionId(sessionId);
+  notifyChannel(syncWatchers, target);
+  if (!answerOnly) {
+    notifyChannel(settledWatchers, target);
+  }
+  if (answerOnly) {
+    schedulePendingAnswerFrame(target);
+  } else {
+    cancelPendingAnswerFrame(target);
+    notifyChannel(answerWatchers, target);
+  }
 }
 
-/** The state a screen draws, whether or not the chat has opened yet. */
-export function snapshotOf(sessionId: string): ChatState {
-  const target = resolveSessionId(sessionId);
+function sameStreamingTail(previous: Part, next: Part): boolean {
+  if (
+    previous.id !== next.id ||
+    previous.sessionID !== next.sessionID ||
+    previous.messageID !== next.messageID ||
+    previous.type !== next.type
+  ) {
+    return false;
+  }
+  if (previous.type === 'text' && next.type === 'text') {
+    return next.text.startsWith(previous.text);
+  }
+  if (previous.type === 'reasoning' && next.type === 'reasoning') {
+    // A delta spreads the previous reasoning part and keeps its start time;
+    // closing the reasoning at done replaces the time object and is structural.
+    return next.text.startsWith(previous.text) && previous.time === next.time;
+  }
+  return false;
+}
+
+/**
+ * Whether an answering update is a streaming delta: a text or reasoning tail
+ * grew (or the first text/reasoning part arrived), with every earlier part
+ * untouched. Tool calls, tool results, closing timestamps and replaced parts
+ * are structural and notify immediately.
+ */
+function isAnsweringDelta(previous: readonly Part[], next: readonly Part[]): boolean {
+  if (previous === next) {
+    return true;
+  }
+  if (next.length === previous.length) {
+    if (next.length === 0) {
+      return true;
+    }
+    for (let index = 0; index < next.length - 1; index += 1) {
+      if (previous[index] !== next[index]) {
+        return false;
+      }
+    }
+    const previousTail = previous.at(-1);
+    const nextTail = next.at(-1);
+    return (
+      previousTail !== undefined &&
+      nextTail !== undefined &&
+      sameStreamingTail(previousTail, nextTail)
+    );
+  }
+  if (next.length === previous.length + 1) {
+    for (let index = 0; index < previous.length; index += 1) {
+      if (previous[index] !== next[index]) {
+        return false;
+      }
+    }
+    const added = next[previous.length];
+    return added?.type === 'text' || added?.type === 'reasoning';
+  }
+  return false;
+}
+
+/** A streamed answer waiting for its frame, and how to cancel that frame. */
+type PendingAnswer = {
+  answering: readonly Part[];
+  cancel: () => void;
+};
+
+const pendingAnswers = new Map<string, PendingAnswer>();
+
+/** Schedules one cancellable frame callback, with a timer fallback outside the app. */
+function scheduleFrame(frame: () => void): () => void {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- environment probe: node tests have no requestAnimationFrame
+  if (typeof globalThis.requestAnimationFrame === 'function') {
+    const id = globalThis.requestAnimationFrame(() => {
+      frame();
+    });
+    return () => {
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- environment probe: the native pair is installed together
+      if (typeof globalThis.cancelAnimationFrame === 'function') {
+        globalThis.cancelAnimationFrame(id);
+      }
+    };
+  }
+  const id = setTimeout(frame, 16);
+  return () => {
+    clearTimeout(id);
+  };
+}
+
+/** Cancels a pending streamed answer and gives its parts back, if it had any. */
+function retirePendingAnswer(target: string): readonly Part[] | undefined {
+  const pending = pendingAnswers.get(target);
+  if (pending === undefined) {
+    return undefined;
+  }
+  pendingAnswers.delete(target);
+  pending.cancel();
+  return pending.answering;
+}
+
+/**
+ * Materializes a pending streamed answer for a synchronous read without
+ * cancelling its frame, so watchers still receive the notification.
+ */
+function materializePendingAnswer(target: string): void {
+  const pending = pendingAnswers.get(target);
+  if (pending === undefined) {
+    return;
+  }
+  const held = states.get(target);
+  if (held === undefined || held.answering === pending.answering) {
+    return;
+  }
+  states.set(target, { ...held, answering: pending.answering });
+}
+
+/** The held state for a target, creating the opening state when none exists. */
+function stateFor(target: string): ChatState {
   const held = states.get(target);
   if (held !== undefined) {
     return held;
@@ -366,23 +538,143 @@ export function snapshotOf(sessionId: string): ChatState {
   return fresh;
 }
 
-export function watch(sessionId: string, watcher: () => void): () => void {
-  let held = watchers.get(sessionId);
+/**
+ * Publishes streamed answer text and reasoning at most once per animation
+ * frame. The latest parts are kept synchronously for readers; a later ordinary
+ * change publishes them immediately instead of waiting for the cancelled frame.
+ */
+export function changeAnswer(sessionId: string, answering: readonly Part[]): void {
+  const target = resolveSessionId(sessionId);
+  const held = pendingAnswers.get(target);
+  if (held !== undefined) {
+    held.answering = answering;
+    return;
+  }
+  stateFor(target);
+  cancelPendingAnswerFrame(target);
+  const pending: PendingAnswer = { answering, cancel: () => undefined };
+  pendingAnswers.set(target, pending);
+  pending.cancel = scheduleFrame(() => {
+    /* A frame left over from before a move, forget or reopen must not touch
+       whichever chat now lives under this id. */
+    if (pendingAnswers.get(target) !== pending) {
+      return;
+    }
+    pendingAnswers.delete(target);
+    const current = states.get(target);
+    if (current !== undefined && current.answering !== pending.answering) {
+      states.set(target, { ...current, answering: pending.answering });
+    }
+    publishAnswerFrame(target);
+  });
+}
+
+/** Publishes an already-coalesced answer frame to sync and live subscribers. */
+function publishAnswerFrame(target: string): void {
+  cancelPendingAnswerFrame(target);
+  notifyChannel(syncWatchers, target);
+  notifyChannel(answerWatchers, target);
+}
+
+/** Changes what a chat looks like, and tells whoever is watching. */
+export function change(sessionId: string, into: Partial<ChatState>): void {
+  const target = resolveSessionId(sessionId);
+  const pending = retirePendingAnswer(target);
+  const previous = stateFor(target);
+  const base = pending === undefined ? previous : { ...previous, answering: pending };
+  const next = { ...base, ...into };
+  const keys = Object.keys(into);
+  const answerOnly =
+    keys.length === 1 &&
+    keys[0] === 'answering' &&
+    isAnsweringDelta(base.answering, next.answering);
+  states.set(target, next);
+  publish(target, answerOnly);
+  // Only when a chat starts or stops working: every word of an answer is a
+  // change too, and a list that read the database once per word would read it
+  // hundreds of times for one answer. Opening a chat settles to idle without
+  // changing anything the list shows, so that transition is left alone too.
+  const startedOrStoppedWorking =
+    previous.status !== next.status && (previous.status === 'working' || next.status === 'working');
+  if (startedOrStoppedWorking) {
+    scheduleListNotification([target]);
+  }
+}
+
+/**
+ * Points a chat that moved at the one it became, and drops the state it left.
+ *
+ * A move renames and reorders the list row even when the chat stays idle, so
+ * the list is told here rather than waiting for a working transition.
+ */
+export function moveState(from: string, to: string): void {
+  retirePendingAnswer(from);
+  cancelPendingAnswerFrame(from);
+  cancelPendingAnswerFrame(to);
+  movedTo.set(from, to);
+  states.delete(from);
+  // Rebuild before publishing: the index is what tells publish which watched
+  // ids now follow the moved chat.
+  reindexWatchers();
+  publish(from, false);
+  scheduleListNotification([from, to]);
+}
+
+/** The state a screen draws, whether or not the chat has opened yet. */
+export function snapshotOf(sessionId: string): ChatState {
+  const target = resolveSessionId(sessionId);
+  materializePendingAnswer(target);
+  return stateFor(target);
+}
+
+function subscribe(channel: WatcherChannel, sessionId: string, watcher: () => void): () => void {
+  let held = channel.watchers.get(sessionId);
   if (held === undefined) {
     held = new Set<() => void>();
-    watchers.set(sessionId, held);
-    indexWatcher(sessionId);
+    channel.watchers.set(sessionId, held);
+    indexWatcher(channel, sessionId);
   }
   held.add(watcher);
   return () => {
-    held.delete(watcher);
+    if (!held.delete(watcher)) {
+      return;
+    }
     /* A chat that nothing watches any more holds nothing here. Without this the
-       map keeps one empty set for every session a screen ever visited. */
-    if (held.size === 0) {
-      watchers.delete(sessionId);
-      unindexWatcher(sessionId);
+       map keeps one empty set for every session a screen ever visited, and a
+       second cleanup must not remove a set registered after this one went. */
+    if (held.size === 0 && channel.watchers.get(sessionId) === held) {
+      channel.watchers.delete(sessionId);
+      unindexWatcherIn(channel, sessionId);
+      if (
+        channel === answerWatchers &&
+        (answerWatchers.byTarget.get(resolveSessionId(sessionId))?.size ?? 0) === 0
+      ) {
+        cancelPendingAnswerFrame(resolveSessionId(sessionId));
+      }
     }
   };
+}
+
+/** Subscribes to every change, synchronously. Existing non-UI readers use this. */
+export function watch(sessionId: string, watcher: () => void): () => void {
+  return subscribe(syncWatchers, sessionId, watcher);
+}
+
+/**
+ * Subscribes to every change except answer-only deltas. A screen drawing the
+ * settled transcript uses this so streaming tokens never re-render it.
+ */
+export function watchSettled(sessionId: string, watcher: () => void): () => void {
+  return subscribe(settledWatchers, sessionId, watcher);
+}
+
+/**
+ * Subscribes to the live answer. Streaming deltas coalesce to at most one
+ * notification per animation frame; structural and terminal changes notify
+ * immediately, and a pending frame is cancelled or superseded on move/unmount.
+ */
+export function watchAnswer(sessionId: string, watcher: () => void): () => void {
+  return subscribe(answerWatchers, sessionId, watcher);
 }
 
 /** Forgets a chat, which is what closing or deleting one does. */
@@ -397,8 +689,11 @@ export function forgetState(sessionId: string): void {
     }
   }
   for (const from of stale) {
+    cancelPendingAnswerFrame(from);
     movedTo.delete(from);
   }
+  cancelPendingAnswerFrame(sessionId);
+  retirePendingAnswer(sessionId);
   states.delete(sessionId);
   if (stale.length > 0) {
     reindexWatchers();

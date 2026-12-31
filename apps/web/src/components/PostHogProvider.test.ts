@@ -305,8 +305,6 @@ afterEach(() => {
   mounted?.cleanup();
   mounted = undefined;
   jest.restoreAllMocks();
-  delete (globalThis as typeof globalThis & { __KILO_EAGER_POSTHOG__?: unknown })
-    .__KILO_EAGER_POSTHOG__;
   setNodeEnv(originalNodeEnv);
   if (originalPostHogKey === undefined) delete process.env.NEXT_PUBLIC_POSTHOG_KEY;
   else process.env.NEXT_PUBLIC_POSTHOG_KEY = originalPostHogKey;
@@ -675,11 +673,7 @@ describe('PostHogProvider', () => {
     expect((globalThis.window as typeof window & { posthog?: unknown }).posthog).toBeUndefined();
   });
 
-  it('bounds deferred calls queued before the SDK attaches', () => {
-    (
-      globalThis as typeof globalThis & { __KILO_EAGER_POSTHOG__?: typeof posthog }
-    ).__KILO_EAGER_POSTHOG__ = mockPostHog as unknown as typeof posthog;
-
+  it('bounds deferred calls queued before the SDK attaches', async () => {
     const totalCalls = 1000;
     function BurstCaller() {
       const client = usePostHog();
@@ -692,6 +686,7 @@ describe('PostHogProvider', () => {
     }
 
     renderProvider('/pricing', undefined, '/pricing', createElement(BurstCaller));
+    await flushAsyncWork();
 
     const replayed = mockPostHog.capture.mock.calls
       .map(call => call[0])
@@ -863,15 +858,23 @@ describe('PostHogProvider', () => {
     expect(entry.container.textContent).toBe('changed');
   });
 
-  it('initializes synchronously when a route eagerly provides the SDK', () => {
+  it('always loads the SDK through a dynamic import even if a global SDK is present', async () => {
     (
       globalThis as typeof globalThis & { __KILO_EAGER_POSTHOG__?: typeof posthog }
     ).__KILO_EAGER_POSTHOG__ = mockPostHog as unknown as typeof posthog;
 
-    renderProvider('/vscode-marketplace');
+    try {
+      renderProvider('/vscode-marketplace');
 
-    expect(mockPostHog.init).toHaveBeenCalledTimes(1);
-    expect((globalThis.window as typeof window & { posthog?: unknown }).posthog).toBe(mockPostHog);
+      expect(mockPostHog.init).not.toHaveBeenCalled();
+
+      await flushAsyncWork();
+
+      expect(mockPostHog.init).toHaveBeenCalledTimes(1);
+    } finally {
+      delete (globalThis as typeof globalThis & { __KILO_EAGER_POSTHOG__?: unknown })
+        .__KILO_EAGER_POSTHOG__;
+    }
   });
 
   it('does not statically import the PostHog SDK into the shared initial client graph', () => {

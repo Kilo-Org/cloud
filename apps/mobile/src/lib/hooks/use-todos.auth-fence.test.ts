@@ -32,7 +32,11 @@ let client = new QueryClient();
 
 vi.mock('react', async () => {
   const actual = await vi.importActual<typeof React>('react');
-  return { ...actual, useCallback: <T extends (...args: never[]) => unknown>(fn: T) => fn };
+  return {
+    ...actual,
+    useCallback: <T extends (...args: never[]) => unknown>(fn: T) => fn,
+    useMemo: <T>(factory: () => T) => factory(),
+  };
 });
 vi.mock('@tanstack/react-query', async importOriginal => {
   const actual = await importOriginal<typeof ReactQuery>();

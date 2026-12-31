@@ -371,7 +371,9 @@
       "linkAnother": "Poveži drugog provajdera",
       "linkAnotherSubtitle": "Otvara stranicu povezanih naloga na kilo.ai",
       "emptyTitle": "Nema načina prijave",
-      "emptyDescription": "Poveži provajdera da bi se prijavljivao preko njega."
+      "emptyDescription": "Poveži provajdera da bi se prijavljivao preko njega.",
+      "manageConnectedApps": "Upravljaj povezanim aplikacijama",
+      "manageConnectedAppsSubtitle": "Pregledaj aplikacije trećih strana povezane sa tvojim nalogom"
     },
     "providerKeys": {
       "title": "Ključevi provajdera",
@@ -464,7 +466,11 @@
         "disableConfirm": "Koristi ID-ove modela provajdera",
         "enabled": "Ključ sada servira ID-ove modela iz Kilo kataloga",
         "disabled": "Ključ sada servira ID-ove modela provajdera"
-      }
+      },
+      "priority": "Prioritet {{position}}",
+      "moveUp": "Pomeri {{provider}} gore",
+      "moveDown": "Pomeri {{provider}} dole",
+      "reordered": "{{provider}} je premešten na prioritet {{position}} od {{total}}."
     },
     "dataExport": {
       "title": "Tvoji podaci",
@@ -1407,7 +1413,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer je isključen za Bitbucket, pa je ovaj pregled otkazan. Ponovo ga uključi, pa ponovo pokreni pregled.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket pull request se promenio, pa je ovaj pregled zamenjen.",
       "cancelReasonCancelled": "Ovaj pregled je otkazan.",
-      "cancelReasonInterrupted": "Ovaj pregled je prekinut."
+      "cancelReasonInterrupted": "Ovaj pregled je prekinut.",
+      "gitlabCredentialRejected": "GitLab je odbio povezane akreditive tokom pripreme ovog pregleda.",
+      "selectAttempt": "Izaberi pokušaj",
+      "attemptNumber": "Pokušaj {{number}}"
     },
     "reviewMemory": {
       "title": "Memorija pregleda",
@@ -1675,6 +1684,87 @@
       "title": "Reši ispravljene niti pregleda",
       "githubSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, reši tu nit pregleda. To uključuje ručni pregled koji objavljuje na PR. Niti sa odgovorima, niti drugih autora, kao i nalazi bez sigurnih dokaza ostaju otvoreni.",
       "gitlabSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, reši tu nit pregleda. Samo automatski pregledi rešavaju niti; ručni pregled ih ostavlja otvorenim. Niti sa odgovorima, niti drugih autora, kao i nalazi bez sigurnih dokaza ostaju otvoreni."
+    },
+    "excludedBranches": {
+      "title": "Preskočene osnovne grane",
+      "hint": "Recenzent koda neće automatski pregledati pull zahteve sa ovih grana ni u jednom repozitorijumu. Nazivi su tačni i razlikuju mala i velika slova.",
+      "fieldLabel": "Naziv grane",
+      "placeholder": "naziv-grane",
+      "listLabel": "Preskočene grane",
+      "add": "Dodaj",
+      "remove": "Ukloni {{branch}}",
+      "emptyTitle": "Nema preskočenih grana",
+      "invalid": "Koristi naziv grane od 1 do 255 znakova bez razmaka i kontrolnih znakova.",
+      "limit": "Možeš preskočiti do {{max}} grana u svim repozitorijumima.",
+      "count_one": "{{displayCount}} grana",
+      "count_few": "{{displayCount}} grane",
+      "count_other": "{{displayCount}} grana"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket veza",
+      "attentionTitle": "Bitbucket pristup zahteva pažnju",
+      "attentionOverviewDescription": "Ova Bitbucket veza zahteva pažnju pre nego što repozitorijumi budu dostupni.",
+      "reconnectDescription": "Bitbucket OAuth veza ne može da koristi trenutni kredencijal. Isključi Bitbucket iz Kilo-a, pa ga ponovo poveži putem OAuth-a.",
+      "readOnlyTitle": "Integracija organizacije samo za čitanje",
+      "readOnlyWorkspaceSelection": "Možeš da vidiš Bitbucket vezu. Vlasnik organizacije ili menadžer za naplatu mora da izabere radni prostor pre nego što pristup repozitorijumima bude dostupan.",
+      "readOnlyReconnect": "Možeš da vidiš Bitbucket vezu. Vlasnik organizacije ili menadžer za naplatu mora da isključi Bitbucket i ponovo ga poveže putem OAuth-a.",
+      "waitingOtherUserTitle": "Izbor radnog prostora čeka drugog korisnika",
+      "waitingOtherUserDescription": "Samo korisnik koji je povezao Bitbucket može da izabere radni prostor. Zamoli ga da ga izabere pre nego što pristup repozitorijumima bude dostupan.",
+      "noWorkspacesTitle": "Nema dostupnih Bitbucket radnih prostora",
+      "noWorkspacesDescription": "Isključi Bitbucket, pa ponovo poveži OAuth sa nalogom koji može da pristupi radnom prostoru.",
+      "chooseWorkspaceTitle": "Izaberi radni prostor",
+      "chooseWorkspaceDescription": "Izaberi Bitbucket radni prostor koji ova Kilo organizacija treba da koristi.",
+      "workspaceGroupLabel": "Bitbucket radni prostor",
+      "selectWorkspace": "Izaberi radni prostor",
+      "selectFailed": "Nije moguće izabrati Bitbucket radni prostor. Pokušaj ponovo.",
+      "manageConnection": "Upravljaj vezom",
+      "disconnectTitle": "Isključiti Bitbucket?",
+      "disconnectMessage": "Kilo će prestati da pregleda Bitbucket pull zahteve za ovu organizaciju. Možeš ponovo da povežeš u bilo kom trenutku.",
+      "disconnectFailed": "Nije moguće isključiti Bitbucket. Pokušaj ponovo."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Upravljani vebhuk nije mogao biti automatski uklonjen; obriši ga u GitLab-u ili ponovo sinhronizuj vebhukove.",
+      "followUp": "Popravi pristup ili podešavanja projekta u GitLab-u, zatim ih ponovo izaberi i sačuvaj.",
+      "toast_few": "Recenzent koda je omogućen; {{count}} repozitorijuma su isključena. Pregledaj detalje ispod.",
+      "toast_other": "Recenzent koda je omogućen; {{count}} repozitorijuma je isključeno. Pregledaj detalje ispod.",
+      "title_few": "{{count}} repozitorijuma su isključena dok se omogućava Code Reviewer",
+      "title_other": "{{count}} repozitorijuma je isključeno dok se omogućava Code Reviewer",
+      "description_one": "Code Reviewer je omogućen za ostale izabrane repozitorijume. Repozitorijum ispod nije mogao biti podešen i uklonjen je iz tvog izbora:",
+      "description_few": "Code Reviewer je omogućen za ostale izabrane repozitorijume. Repozitorijumi ispod nisu mogli biti podešeni i uklonjeni su iz tvog izbora:",
+      "description_other": "Code Reviewer je omogućen za ostale izabrane repozitorijume. Repozitorijumi ispod nisu mogli biti podešeni i uklonjeni su iz tvog izbora:",
+      "toast_one": "Code Reviewer je omogućen; {{count}} repozitorijum je isključen. Pogledaj detalje ispod.",
+      "title_one": "{{count}} repozitorijum je isključen prilikom omogućavanja Code Reviewer-a"
+    },
+    "compute": {
+      "description": "Izaberi mašinu na kojoj se pokreće svaki pregled koda. $t(organization.auditLog.detail.dataCollection.followSetting) koristi namenski računar za preglede.",
+      "kiloDefaultDescription": "Namenski računarski resursi za preglede",
+      "rowTitle": "Alokacija",
+      "rowLabel": "Računarski resursi: {{value}}",
+      "savedUnavailable": "Sačuvana alokacija računarskih resursa nije dostupna. Izaberi Kilo podrazumevano ili drugu opciju.",
+      "loadFailed": "Nije moguće učitati opcije računarskih resursa.",
+      "reason": {
+        "kiloHosted": "Kilo-hostovane veličine kontejnera nisu dostupne za preglede koda. Izaberi Kilo podrazumevano ili BYOC alokaciju.",
+        "unsupportedProvider": "Ovaj provajder računarskih resursa nije dostupan za preglede koda. Izaberi Kilo podrazumevano ili podržanu BYOC alokaciju.",
+        "disabled": "Izbor računarskih resursa nije omogućen za ovu organizaciju.",
+        "notOffered": "Ova alokacija računarskih resursa više nije ponuđena."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "Izabrani računarski resurs nije dostupan",
+      "fallbackDefaultReason": "Izabrana dodela računarskih resursa nije dostupna.",
+      "fallbackRunsOnDefault": "Pregledi koda se izvršavaju na Kilo podrazumevanom računarstvu.",
+      "byocTitle": "Pregledi koda koriste tvoje računarske resurse u oblaku",
+      "byocDescription": "Svaki pregled koda se izvršava na {{compute}}. Tvoj provajder oblaka naplaćuje te računarske resurse tvom nalogu; Kilo krediti pokrivaju samo korišćenje modela.",
+      "errorTitle": "Cena Cloud Agent-a nije dostupna",
+      "errorDescription": "Pregledi koda koriste Cloud Agent. Nismo mogli da proverimo naplatu računarskih resursa za ovaj nalog.",
+      "policyTitle": "Računarski resursi za pregled koda",
+      "policyIncluded": "Uključeno",
+      "policyRollout": "Bez naplate (uvođenje)",
+      "policyUnavailable": "Nedostupno za preglede koda",
+      "paidTitle": "Pregledi koda koriste plaćene Cloud Agents",
+      "paidDescription": "Svaki pregled koda koristi računarske resurse Cloud Agenta, koji su plaćeni resurs.",
+      "paidUsage": "Korišćenje računarskih resursa: {{rate}}. Troškovi računarskih resursa se naplaćuju sa tvojih Kilo kredita, odvojeno od korišćenja modela.",
+      "priceUnavailable": "Cena nije dostupna"
     }
   },
   "securityAgent": {
@@ -2455,7 +2545,14 @@
       "manualOverrides": "Ručno zamena",
       "openSettingsToReview": "Otvorite Podešavanja za pregled",
       "profileSelection": "Izbor profila",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Besplatni modeli su dostupni",
+      "eligibilityLimitedDescription": "Tvoje stanje je {{balance}}. Cloud Agent zahteva minimum od {{minimum}} da bi koristio sve modele; besplatni i BYOK modeli ostaju dostupni.",
+      "limitedAccessModelBlocked": "Izabrani model zahteva kredite. Izaberi besplatan ili BYOK model da započneš.",
+      "limitedAccessPinnedModelBlocked": "Ovaj agent koristi plaćeni model. Izaberi besplatan ili BYOK model ili drugog agenta da započneš.",
+      "githubIdentityHintBody": "Komituj u svoje ime umesto Kilo bota.",
+      "githubIdentityHintConnect": "Podesi identitet",
+      "githubIdentityHintDismiss": "Odbaci nagoveštaj identiteta"
     },
     "environment": {
       "loadingEnvironments": "Učitavanje okruženja",
@@ -2544,7 +2641,9 @@
       "updatedFileCount_one": "Ažuriran je {{displayCount}} fajl.",
       "updatedFileCount": "Ažurirano je {{displayCount}} datoteka.",
       "updatedFileCount_other": "Ažurirano je {{displayCount}} datoteka.",
-      "updatedFileCount_few": "Ažurirana su {{displayCount}} fajla."
+      "updatedFileCount_few": "Ažurirana su {{displayCount}} fajla.",
+      "subtask": "Podzadatak",
+      "subtaskPrompt": "Upit: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Alat {{label}}, {{status}}",
@@ -2694,7 +2793,13 @@
         "header": "Naslov",
         "question": "Pitanje",
         "options": "Opcije"
-      }
+      },
+      "fileDiagnostics": "Dijagnostika datoteke",
+      "diagnosticError": "Greška",
+      "loadingFullOutput": "Prikazuje se pregled. Učitava se ceo izlaz…",
+      "fullOutputUnavailable": "Ceo izlaz više nije dostupan. Prikazuje se pregled.",
+      "fullOutputTooLarge": "Ceo izlaz je prevelik da bi se ovde prikazao. Prikazuje se pregled.",
+      "fullOutputFailed": "Učitavanje celog izlaza nije uspelo. Prikazuje se pregled."
     },
     "messageErrorBoundary": {
       "failedToRender": "Prikaz sadržaja nije uspeo."
@@ -3169,6 +3274,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skraćen."
+    },
+    "runtimeContinuation": {
+      "title": "Automatski nastavljeno",
+      "interrupted": "Prethodni odgovor je prekinut.",
+      "restarted": "Server se ponovo pokrenuo dok je agent radio.",
+      "output-limit": "Odgovor je dostigao ograničenje izlaznih tokena."
     }
   },
   "bootstrap": {
@@ -3387,7 +3498,51 @@
     "productsUnavailablePlay": "Google Play proizvodi nisu dostupni",
     "purchaseDifferentAccountPlay": "Ova Google Play kupovina nije povezana sa vašim Kilo nalogom. Prijavite se na Google nalog korišćen za kupovinu, a zatim pokušajte ponovo.",
     "purchaseMissingPurchaseToken": "Google Play kupovina nije sadržala token kupovine.",
-    "shareReferral": "Podeli preporuku"
+    "shareReferral": "Podeli preporuku",
+    "referrals": {
+      "appliedBonusValue": "Vrednost primenjenog bonusa",
+      "appliedRewards": "Primenjene nagrade",
+      "eligibilityActiveDescription": "Sada možete da delite. Zarađene nagrade ostaju na čekanju do sledećeg podobnog ličnog mesečnog osnovnog izdavanja Kilo Pass, a zatim se najstarija nagrada na čekanju automatski primenjuje.",
+      "eligibilityActiveTitle": "Spremni ste za sledeće podobno mesečno izdavanje.",
+      "eligibilityInactiveDescription": "Možete nastaviti da delite. Zarađene nagrade ostaju na čekanju dok se ne kreira podobno lično mesečno osnovno izdavanje Kilo Pass, a zatim se najstarija nagrada na čekanju automatski primenjuje.",
+      "eligibilityInactiveTitle": "Nagrade ostaju na čekanju dok se vaš mesečni Kilo Pass ne aktivira.",
+      "eligibilityLabel": "Podobnost",
+      "eligibilityNoPassDescription": "Svaka nagrada se automatski primenjuje na vaš sledeći podobni mesečni bonus kredita kada imate aktivan mesečni Kilo Pass.",
+      "eligibilityNoPassTitle": "Svaki Kilo korisnik može da preporuči — nagrada zahteva aktivan Kilo Pass.",
+      "eligibilityPausedDescription": "Otkazani ili pauzirani planovi ostavljaju zarađene nagrade na čekanju dok se mesečni Kilo Pass ne nastavi ili ne obnovi uz podobno osnovno izdavanje, a zatim se najstarija nagrada na čekanju automatski primenjuje.",
+      "eligibilityPausedTitle": "Nagrade čekaju vaše sledeće podobno mesečno izdavanje.",
+      "eligibilityYearlyDescription": "Možete nastaviti da delite i zarađujete. Nagrade na čekanju primenjuju se automatski samo na buduće podobno mesečno izdavanje Kilo Pass.",
+      "eligibilityYearlyTitle": "Godišnji planovi još ne mogu da primene nagrade za preporuke.",
+      "errorTitle": "Nije moguće učitati nagrade za preporuke",
+      "historyLabel": "Istorija nagrada",
+      "loadingLabel": "Učitavanje Kilo Pass nagrada za preporuke",
+      "noRewardsDescription": "Podelite svoj Kilo Pass link za preporuku da biste zaradili budući mesečni bonus koji ostaje na čekanju dok se automatski ne primeni.",
+      "noRewardsTitle": "Još nema nagrada za preporuke",
+      "pendingBonusValue": "Vrednost bonusa na čekanju",
+      "pendingRewards": "Nagrade na čekanju",
+      "referrerCapReachedDescription": "{{granted}} od {{limit}} dodeljenih nagrada za podeljene preporuke. Možete nastaviti da delite — podobni primaoci preporuke i dalje mogu da zarade svoju nagradu, ali vi nećete zaraditi još jednu nagradu za podeljenu preporuku.",
+      "referrerCapReachedTitle": "Ograničenje nagrada za preporuke je dostignuto",
+      "referrerRewardsGranted": "Dodeljene nagrade za podeljene preporuke",
+      "referrerRewardsGrantedValue": "{{granted}} od {{limit}}",
+      "rewardApplied": "Primenjena {{date}}",
+      "rewardEarned": "Zarađena {{date}}",
+      "rewardExpires": "Ističe {{date}}",
+      "rewardReviewRequired": "Potrebna je provera podrške pre promene ove nagrade.",
+      "roleReferee": "Preporuka koju ste koristili",
+      "roleReferrer": "Preporuka koju ste podelili",
+      "rowTitle": "Nagrade za preporuke",
+      "statusApplied": "Primenjena",
+      "statusCanceled": "Otkazana nagrada",
+      "statusExpired": "Istekla nagrada",
+      "statusPending": "Čeka izdavanje",
+      "statusReviewRequired": "Potrebna je provera",
+      "statusReversed": "Poništena",
+      "summaryLabel": "Sažetak nagrada",
+      "tierUnknown": "Plan Kilo Pass",
+      "title": "Preporuke za Kilo Pass",
+      "totalBonusValue": "Ukupna vrednost bonusa",
+      "totalRewards": "Ukupne nagrade"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -5079,7 +5234,8 @@
     "metadataFailureProvider": "greška provajdera",
     "metadataFailureTool": "greška alata",
     "metadataStopped": "Poslednji potez je zaustavljen",
-    "metadataFailureOther": "neodređena greška"
+    "metadataFailureOther": "neodređena greška",
+    "capped": "Prikazuju se najnoviji izveštaji."
   },
   "systemSearch": {
     "couldNotOpenResult": "Nije moguće otvoriti ovaj rezultat pretrage"
@@ -5168,7 +5324,29 @@
     },
     "topProjects": "Najčešći projekti",
     "topUsers": "Najčešći korisnici",
-    "unattributed": "Nedodeljeno"
+    "unattributed": "Nedodeljeno",
+    "activeUsers": "Aktivni korisnici",
+    "activeBots": "Aktivni botovi",
+    "activeBotsCount_one": "+ {{displayCount}} aktivan bot",
+    "activeBotsCount_few": "+ {{displayCount}} bota",
+    "activeBotsCount_other": "+ {{displayCount}} botova",
+    "featureAdoption": {
+      "title": "Usvajanje funkcija",
+      "description": "Pogledajte koje su funkcije organizacije konfigurisane ili su korišćene.",
+      "featuresAdopted": "usvojenih funkcija",
+      "progressA11y": "{{percent}}% usvojenih funkcija",
+      "emptyTitle": "Još nema podataka o usvajanju funkcija",
+      "emptyDescription": "Detalji usvajanja se pojavljuju kada organizacija konfiguriše ili koristi Enterprise funkciju.",
+      "notEnabled": "Nije omogućeno",
+      "notUsed": "Nije korišćeno",
+      "sourceControlTitle": "Kontrola izvornog koda",
+      "sourceControlDescription": "Povežite GitHub ili GitLab da biste u Kilo uneli repozitorijume i razvojne tokove rada.",
+      "codeReviewerDescription": "Pokrenite preglede uz pomoć AI za pull zahteve ili merge zahteve.",
+      "securityAgentDescription": "Pratite repozitorijume radi bezbednosnih nalaza i mogućnosti za otklanjanje problema.",
+      "teamWorkflowTitle": "Timski tok rada",
+      "teamWorkflowDescription": "Povežite Slack, Discord ili Linear da biste Kilo uveli u tok rada svog tima.",
+      "cloudAgentDescription": "Pokrenite sesiju Cloud Agent za razvojne poslove organizacije."
+    }
   },
   "integrations": {
     "title": "Integracije",
@@ -5224,6 +5402,7 @@
     "triggers": {
       "title": "Okidači i vebhukovi",
       "subtitle": "Automatizujte pokretanja Cloud Agent-a pomoću vebhuk poziva ili po rasporedu.",
+      "capped": "Prikazuju se najnoviji okidači.",
       "new": "Novi okidač",
       "create": "Napravite okidač",
       "emptyTitle": "Još nema okidača",
@@ -5301,7 +5480,18 @@
         "authHeaderRequired": "Unesite naziv zaglavlja.",
         "authSecretRequired": "Unesite zajedničku tajnu.",
         "authSecretTooShort": "Koristite najmanje 16 znakova."
-      }
+      },
+      "skipIfRunning": "Preskoči ako je prethodno pokretanje još u toku",
+      "skipIfRunningDescriptionWebhook": "Zahtevi vebhuka se potvrđuju i preskaču dok je pokretanje u toku.",
+      "skipIfRunningDescriptionScheduled": "Zakazana pokretanja se preskaču dok se trenutno pokretanje ne završi.",
+      "sandboxHelp": "Automatski koristi podrazumevane vrednosti repozitorijuma Cloud Agent-a i organizacije. Izbor sandbox-a može da utiče na troškove Compute-a.",
+      "sandboxLoading": "Učitavanje opcija sandbox-a...",
+      "sandboxLoadFailed": "Nije moguće učitati opcije sandbox-a. Pokušajte ponovo da biste promenili sandbox ili izaberite Automatski.",
+      "sandboxUnavailableSaved": "Sačuvani sandbox se više ne nudi. Zadržava se dok ne izaberete drugi sandbox ili Automatski.",
+      "sandboxUnavailableSelected": "Izabrani sandbox nije dostupan. Izaberite drugi sandbox ili Automatski.",
+      "sandboxRetry": "Ponovo učitajte opcije sandbox-a",
+      "sandboxDedicatedLegacy": "Namenski Standard (nasleđeni)",
+      "sandboxUnavailableSuffix": "(nedostupan)"
     }
   },
   "sessionShare": {
@@ -5430,7 +5620,28 @@
     "autoRoutingModeDescription": "Izaberite Najbolja tačnost po ceni, Najbolja tačnost ili Najjeftinije, ili nasledite način svakog člana.",
     "customRoutersTitle": "Prilagođeni ruteri",
     "customRoutersDescription": "Usmeravajte zahteve kroz grupu modela koju izaberete, uz status ulaza i napredak benčmarka.",
-    "openAutoRouting": "Otvori automatsko usmeravanje"
+    "openAutoRouting": "Otvori automatsko usmeravanje",
+    "enableNewModels": "Omogući nove modele podrazumevano",
+    "enableNewModelsNote": "Članovi mogu da koriste nove modele čim ih omogućeni pružalac ponudi.",
+    "disableNewModelsNote": "Novi modeli ostaju isključeni dok ih administrator ne uključi na kartici Modeli. Svaki novi model je naveden u dnevniku revizije.",
+    "newModelsAutoTierRefusal": "Zamenite svaki Organization Auto nivo koji se koristi kao ruta ili rezervna opcija pre nego što isključite nove modele podrazumevano.",
+    "providersFilteredEmpty": "Nijedan pružalac ne odgovara ovim filterima.",
+    "providerFiltersTitle": "Filteri pružalaca",
+    "providerFiltersOpen": "Filteri",
+    "providerFilterNoTraining": "Bez obuke",
+    "providerFilterZdr": "Nulto zadržavanje podataka (ZDR)",
+    "providerFilterReported": "Prijavljeno",
+    "providerFilterNotGuaranteed": "Nije zagarantovano",
+    "providerFilterLocation": "Sedište",
+    "providerFilterLocationEmpty": "Nema dostupnih informacija o sedištu.",
+    "providerFilterChipNoTraining": "Bez obuke: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Lokacija: {{value}}",
+    "providerFilterRemove": "Ukloni {{filter}}",
+    "providerMetadataError": "Detalji pružaoca nisu mogli da se učitaju.",
+    "providerMetadataErrorDescription": "Pokušajte ponovo da biste videli oznake politike i filtere sedišta.",
+    "providerBadgeSafetyOnly": "Samo bezbednost",
+    "providerBadgeByokRequired": "Potreban BYOK"
   },
   "settingsSearch": {
     "placeholder": "Pretraga podešavanja",
@@ -5463,7 +5674,14 @@
     "billingDateRenewsAt": "Obnavlja se",
     "attentionPastDue": "Potrebno je izvršiti plaćanje pre {{date}}.",
     "attentionPendingCancellation": "Pristup ostaje aktivan do {{date}}.",
-    "staleRefresh": "Nije moguće osvežiti vaše planove za kodiranje."
+    "staleRefresh": "Nije moguće osvežiti vaše planove za kodiranje.",
+    "cancelDialogTitle": "Otkazati {{plan}}?",
+    "cancelDialogMessage": "Vaša pretplata na {{plan}} ostaje aktivna do {{date}}. Tada se naplata zaustavlja, Kilo briše instalirani {{provider}} ključ ako ga niste zamenili, i opoziva akreditiv izdat za ovu pretplatu.",
+    "cancelAtPeriodEnd": "Otkaži na kraju perioda",
+    "keepSubscription": "Zadrži pretplatu",
+    "cancelled": "Pretplata na plan za kodiranje biće otkazana na kraju perioda",
+    "detailEmptyTitle": "Pretplata nije pronađena",
+    "detailEmptyDescription": "Ova pretplata na plan za kodiranje više nije dostupna."
   },
   "ssh": {
     "title": "SSH",

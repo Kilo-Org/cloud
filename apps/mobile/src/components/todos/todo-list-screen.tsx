@@ -2,7 +2,7 @@ import * as Haptics from 'expo-haptics';
 import { notificationHaptic, selectionHaptic } from '@/lib/haptics';
 import { AGENTS_SESSIONS_HREF } from '@/lib/agents-sessions-route';
 import { useRouter } from 'expo-router';
-import { type ReactNode, useCallback, useMemo, useState } from 'react';
+import { type ReactNode, useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, type ScrollViewInstance, View } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
@@ -90,6 +90,9 @@ export function TodoListScreen({ listId }: Readonly<{ listId: string }>) {
   const { review, startNow, isStarting } = useStartTodo();
   const [showCompleted, setShowCompleted] = useState(false);
   const scrollRef = useAnimatedRef<ScrollViewInstance>();
+  const updateMutate = update.mutate;
+  const latestListRef = useRef(list);
+  latestListRef.current = list;
 
   const openItems = useMemo(
     () => (items.data ?? []).filter(item => item.doneAt === null),
@@ -115,25 +118,27 @@ export function TodoListScreen({ listId }: Readonly<{ listId: string }>) {
       if (item.doneAt === null) {
         notificationHaptic(Haptics.NotificationFeedbackType.Success);
       }
-      update.mutate({ id: item.id, done: item.doneAt === null });
+      updateMutate({ id: item.id, done: item.doneAt === null });
     },
-    [update]
+    [updateMutate]
   );
   const handleStart = useCallback(
     (item: TodoItem) => {
-      if (list) {
-        review(item, list);
+      const currentList = latestListRef.current;
+      if (currentList) {
+        review(item, currentList);
       }
     },
-    [list, review]
+    [review]
   );
   const handleStartNow = useCallback(
     (item: TodoItem) => {
-      if (list) {
-        void startNow(item, list);
+      const currentList = latestListRef.current;
+      if (currentList) {
+        void startNow(item, currentList);
       }
     },
-    [list, startNow]
+    [startNow]
   );
 
   const renderOpenItem = useCallback(

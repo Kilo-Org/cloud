@@ -19,6 +19,7 @@ let mockActiveTab = 'models';
 let mockCatalog: { id: string; context_length: number }[] | undefined;
 let mockHasUnsavedChanges = false;
 let mockInfoModelIdOverride: string | null | undefined;
+let mockGatewaySettings: { available: true; data_region: string | null } | undefined;
 let mockInfoProviderSlug: string | null = null;
 let mockProviders: unknown[] = [];
 
@@ -102,7 +103,9 @@ jest.mock('./useProvidersAndModelsAllowListsState', () => ({
   }),
 }));
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({ data: undefined }),
+  useQuery: (options: unknown) => ({
+    data: options === 'gateway-settings' ? mockGatewaySettings : undefined,
+  }),
 }));
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
@@ -211,10 +214,12 @@ jest.mock('./ProvidersTab', () => ({
 jest.mock('./ModelDetailsDialog', () => ({
   ModelDetailsDialog: ({
     canEdit,
+    dataRegion,
     infoBaseModel,
     footer,
   }: {
     canEdit: boolean;
+    dataRegion: string | null;
     infoBaseModel: { context_length: number | null } | null;
     footer: React.ReactNode;
   }) =>
@@ -224,6 +229,7 @@ jest.mock('./ModelDetailsDialog', () => ({
         'data-dialog': 'model',
         'data-canedit': String(canEdit),
         'data-context': infoBaseModel?.context_length ?? 'unknown',
+        'data-region': dataRegion ?? 'global',
       },
       footer
     ),
@@ -311,6 +317,8 @@ beforeEach(() => {
   mockHasUnsavedChanges = false;
   mockInfoModelIdOverride = undefined;
   mockInfoProviderSlug = null;
+  mockGatewaySettings = undefined;
+  mockGetGatewaySettingsQueryOptions.mockReturnValue('gateway-settings');
   mockProviders = [];
   mockUseOrganizationWithMembers.mockReturnValue({ data: mockOrganization });
 });
@@ -346,6 +354,23 @@ describe('model details context window', () => {
     mockCatalog = catalog;
     expect(renderPage()).toContain(`data-context="${expected}"`);
   });
+});
+
+describe('inference region of the details dialogs', () => {
+  it.each([
+    { gateway: undefined, expected: 'eu' },
+    { gateway: { available: true as const, data_region: 'us' }, expected: 'us' },
+    { gateway: { available: true as const, data_region: null }, expected: 'global' },
+  ])(
+    'uses the stored region only until gateway settings load ($expected)',
+    ({ gateway, expected }) => {
+      mockUseOrganizationWithMembers.mockReturnValue({
+        data: { ...mockOrganization, settings: { data_region: 'eu' } },
+      });
+      mockGatewaySettings = gateway;
+      expect(renderPage()).toContain(`data-region="${expected}"`);
+    }
+  );
 });
 
 describe('provider details model rows', () => {
@@ -451,8 +476,15 @@ describe('OrganizationProvidersAndModelsPage initial render and tab mounting', (
       initialOrganization: { plan: 'enterprise', settings: {} },
     });
 
+    expect(mockUseOrganizationWithMembers).toHaveBeenCalledWith('org_123');
     expect(html).toContain('data-tab="models"');
     expect(html).not.toContain('data-card="auto-routing"');
+  });
+
+  it('keeps withMembers observed when initialOrganization is omitted', () => {
+    renderPage('member');
+
+    expect(mockUseOrganizationWithMembers).toHaveBeenCalledWith('org_123');
   });
 
   it('renders the Teams routing view immediately from initialOrganization while withMembers is pending', () => {

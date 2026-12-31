@@ -9,16 +9,24 @@ import {
   clearFilePartCache,
   clearFilePartRenewing,
   clearFilePartResolveFailed,
+  type FilePartCacheEntry,
   getEarliestRenewableExpiresAt,
   getFilePartCacheEntry,
+  getFilePartRenewDueInMs,
+  hasActiveFilePartSubscribers,
+  hasAnyActiveFilePartSubscribers,
+  isFilePartRenewDue,
   isUsableFilePartUrl,
   listDueFilePartCacheEntries,
+  listDueFilePartRenewals,
   listFilePartCacheEntries,
+  markFilePartRenewFailed,
   markFilePartRenewing,
   markFilePartResolveFailed,
   overwriteFilePartCacheEntry,
   useFilePartCache,
 } from '@/components/agents/file-part-cache';
+import type * as Base64DataUrlModule from '@/lib/base64-data-url';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 
 type FileInstance = {
@@ -119,8 +127,22 @@ vi.mock('@/lib/share-remote-file', () => ({
     `${id}-${filename.replaceAll(/[^a-zA-Z0-9._-]/g, '_')}`,
 }));
 
+const base64DataUrlMock = vi.hoisted(() => ({ stripCalls: 0 }));
+
+vi.mock('@/lib/base64-data-url', async importOriginal => {
+  const actual = await importOriginal<typeof Base64DataUrlModule>();
+  return {
+    ...actual,
+    stripDataUrlBase64Prefix: (...args: Parameters<typeof actual.stripDataUrlBase64Prefix>) => {
+      base64DataUrlMock.stripCalls += 1;
+      return actual.stripDataUrlBase64Prefix(...args);
+    },
+  };
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
+  base64DataUrlMock.stripCalls = 0;
   fileInstances.length = 0;
   expoFileSystemMock.deletedUris.length = 0;
   expoFileSystemMock.resetFileSystem();
@@ -203,6 +225,28 @@ describe('cacheFilePart', () => {
       expect(getFilePartCacheEntry('part-1')?.url).toBe(expectedCacheUri('part-1', 'report.pdf'));
     });
     expect(file?.written).toEqual({ content: 'QUJD', encoding: 'base64' });
+  });
+
+  it('strips each base64 data: payload exactly once and writes that payload', async () => {
+    const payloads = ['QUJD', 'QUJ=', 'QQ=='];
+    for (const [index, base64] of payloads.entries()) {
+      const partId = `part-strip-once-${index}`;
+      cacheFilePart(partId, {
+        url: `data:application/pdf;base64,${base64}`,
+        mime: 'application/pdf',
+        filename: `${partId}.pdf`,
+      });
+
+      expect(base64DataUrlMock.stripCalls).toBe(index + 1);
+      expect(fileInstances[index]?.written).toEqual({ content: base64, encoding: 'base64' });
+    }
+
+    await vi.waitFor(() => {
+      expect(getFilePartCacheEntry('part-strip-once-2')?.url).toBe(
+        expectedCacheUri('part-strip-once-2', 'part-strip-once-2.pdf')
+      );
+    });
+    expect(base64DataUrlMock.stripCalls).toBe(payloads.length);
   });
 
   it('stores an http(s) URL as-is without writing to disk', () => {
@@ -348,6 +392,24 @@ describe('overwriteFilePartCacheEntry', () => {
     expect(fileInstances[1]?.written).toEqual({ content: 'REVG', encoding: 'base64' });
     expect(expoFileSystemMock.deletedUris).not.toContain(cacheUri);
     expect(getFilePartCacheEntry('part-data-same-name')?.url).toBe(cacheUri);
+  });
+
+  it('strips a base64 data: payload once when overwriting', async () => {
+    const base64 = 'REVG';
+    overwriteFilePartCacheEntry('part-overwrite-single-strip', {
+      url: `data:application/pdf;base64,${base64}`,
+      mime: 'application/pdf',
+      filename: 'report.pdf',
+    });
+
+    expect(base64DataUrlMock.stripCalls).toBe(1);
+    expect(fileInstances[0]?.written).toEqual({ content: base64, encoding: 'base64' });
+    await vi.waitFor(() => {
+      expect(getFilePartCacheEntry('part-overwrite-single-strip')?.url).toBe(
+        expectedCacheUri('part-overwrite-single-strip', 'report.pdf')
+      );
+    });
+    expect(base64DataUrlMock.stripCalls).toBe(1);
   });
 
   it('keeps attachmentRef and clears resolveFailed after a failed resolve', () => {
@@ -648,6 +710,102 @@ describe('renewable deadline index', () => {
       renderer.unmount();
     }
   });
+
+  it('evaluates renewal eligibility and delay with backoff and non-finite expiries', () => {
+    const ref = { messageUuid: uuid, filename: 'a.png' };
+    const base: FilePartCacheEntry = {
+      url: `${R2_URL}/a.png`,
+      mime: 'image/png',
+      attachmentRef: ref,
+    };
+
+    expect(isFilePartRenewDue({ ...base, urlExpiresAt: 200_000 }, 100_000)).toBe(true);
+    expect(isFilePartRenewDue({ ...base, urlExpiresAt: 220_000 }, 100_000)).toBe(true);
+    expect(isFilePartRenewDue({ ...base, urlExpiresAt: 250_000 }, 100_000)).toBe(false);
+    expect(isFilePartRenewDue({ ...base, urlExpiresAt: Number.NaN }, 100_000)).toBe(true);
+    expect(isFilePartRenewDue(base, 100_000)).toBe(true);
+    expect(isFilePartRenewDue({ url: `${R2_URL}/a.png`, mime: 'image/png' }, 100_000)).toBe(false);
+    expect(
+      isFilePartRenewDue({ ...base, urlExpiresAt: 220_000, renewRetryAt: 150_000 }, 100_000)
+    ).toBe(false);
+    expect(
+      isFilePartRenewDue({ ...base, urlExpiresAt: 220_000, renewRetryAt: 150_000 }, 150_000)
+    ).toBe(true);
+    expect(
+      isFilePartRenewDue({ ...base, urlExpiresAt: 220_000, renewRetryAt: Number.NaN }, 100_000)
+    ).toBe(true);
+    expect(
+      isFilePartRenewDue({ ...base, urlExpiresAt: Number.NaN, renewRetryAt: 150_000 }, 100_000)
+    ).toBe(false);
+    expect(
+      isFilePartRenewDue({ ...base, urlExpiresAt: Number.NaN, renewRetryAt: 150_000 }, 150_000)
+    ).toBe(true);
+
+    expect(getFilePartRenewDueInMs(200_000, 100_000)).toBe(0);
+    expect(getFilePartRenewDueInMs(220_000, 100_000)).toBe(0);
+    expect(getFilePartRenewDueInMs(250_000, 100_000)).toBe(30_000);
+    expect(getFilePartRenewDueInMs(Number.NEGATIVE_INFINITY, 100_000)).toBe(0);
+  });
+
+  it('indexes retry backoff without replacing the actual expiry or hiding siblings', async () => {
+    const renderers: TestRenderer.ReactTestRenderer[] = [];
+    cacheRenewable('part-a', 'a.png', 1_000);
+    renderers.push(await mountProbe('part-a'));
+    cacheRenewable('part-b', 'b.png', 2_500);
+    renderers.push(await mountProbe('part-b'));
+
+    markFilePartRenewFailed('part-a', 1, 5_000);
+
+    const failed = getFilePartCacheEntry('part-a');
+    expect(failed?.urlExpiresAt).toBe(1_000);
+    expect(failed?.renewRetryAt).toBe(5_000);
+    expect(failed?.renewFailureCount).toBe(1);
+    expect(failed).not.toHaveProperty('renewing');
+    expect(getEarliestRenewableExpiresAt()).toBe(2_500);
+    expect(listDueFilePartCacheEntries(3_000).map(({ partId }) => partId)).toEqual(['part-b']);
+    expect(listDueFilePartRenewals(3_000).map(({ partId }) => partId)).toEqual(['part-b']);
+    expect(
+      listDueFilePartCacheEntries(5_000 + 120_000)
+        .map(({ partId }) => partId)
+        .toSorted()
+    ).toEqual(['part-a', 'part-b']);
+    expect(
+      listDueFilePartRenewals(5_000)
+        .map(({ partId }) => partId)
+        .toSorted()
+    ).toEqual(['part-a', 'part-b']);
+
+    overwriteFilePartCacheEntry('part-a', {
+      url: `${R2_URL}/a-fresh.png`,
+      mime: 'image/png',
+      filename: 'a.png',
+      urlExpiresAt: 9_000,
+    });
+    const renewed = getFilePartCacheEntry('part-a');
+    expect(renewed).not.toHaveProperty('renewRetryAt');
+    expect(renewed).not.toHaveProperty('renewFailureCount');
+    expect(getEarliestRenewableExpiresAt()).toBe(2_500);
+    for (const renderer of renderers) {
+      renderer.unmount();
+    }
+  });
+
+  it('drops retry metadata when the cache entry expires', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    cacheRenewable('part-retry-ttl', 'retry.png', 5_000_000);
+    const renderer = await mountProbe('part-retry-ttl');
+    markFilePartRenewFailed('part-retry-ttl', 2, 1_100_000);
+    expect(getFilePartCacheEntry('part-retry-ttl')?.renewRetryAt).toBe(1_100_000);
+    renderer.unmount();
+
+    now.mockReturnValue(1_000_000 + 30 * 60 * 1000 + 1);
+    expect(getFilePartCacheEntry('part-retry-ttl')).toBeUndefined();
+
+    cacheRenewable('part-retry-ttl', 'retry.png', 5_000_000);
+    const fresh = getFilePartCacheEntry('part-retry-ttl');
+    expect(fresh).not.toHaveProperty('renewRetryAt');
+    expect(fresh).not.toHaveProperty('renewFailureCount');
+  });
 });
 describe('isUsableFilePartUrl', () => {
   const r2Host = R2_HOST;
@@ -803,6 +961,21 @@ describe('useFilePartCache', () => {
     expect(getFilePartCacheEntry('part-b')).toBeUndefined();
 
     renderer.unmount();
+  });
+
+  it('keeps mounted subscribers registered across a cache reset', async () => {
+    const renderer = await mountProbe('part-reset');
+    expect(hasActiveFilePartSubscribers('part-reset')).toBe(true);
+    expect(hasAnyActiveFilePartSubscribers()).toBe(true);
+
+    __resetFilePartCacheForTests();
+
+    expect(hasActiveFilePartSubscribers('part-reset')).toBe(true);
+    expect(hasAnyActiveFilePartSubscribers()).toBe(true);
+
+    renderer.unmount();
+    expect(hasActiveFilePartSubscribers('part-reset')).toBe(false);
+    expect(hasAnyActiveFilePartSubscribers()).toBe(false);
   });
 });
 

@@ -43,6 +43,7 @@ import {
 
 const listStyle = { flex: 1 } satisfies ViewStyle;
 const listContentContainerStyle = { paddingVertical: 8 } satisfies ViewStyle;
+const EMPTY_ANCHOR_IDS: readonly (string | null)[] = [];
 
 // Prevent `onStartReached` from firing while an older page is already in
 // flight. The manager dedupes too, but the UI guard keeps us from issuing
@@ -143,12 +144,6 @@ export function SessionMessageList<T>({
   followTailNonce,
   chromeGrowthDp,
 }: Readonly<SessionMessageListProps<T>>) {
-  // Rows are already present when the list mounts (the resume never mounts a
-  // blank list), so the resume decision is derivable at render.
-  const anchorIds = useMemo(
-    () => items.map(item => getSessionTranscriptItemMessageId(item as SessionTranscriptItem)),
-    [items]
-  );
   // Follow the newest message at mount exactly as before UNLESS the resume has
   // work to do: an anchor that is already a row (scroll), or one that may still
   // arrive with an older page (load-older). An anchor the session no longer has
@@ -157,6 +152,17 @@ export function SessionMessageList<T>({
   const { resumeAnchor, followTailAtMount } = useMemo(
     () => resolveSessionMessageListOpenMode(resumeAt, items, hasOlderMessages),
     [resumeAt, items, hasOlderMessages]
+  );
+  // Rows are already present when the list mounts (the resume never mounts a
+  // blank list), so the resume decision is derivable at render. Without an
+  // active resume anchor the resume hook ignores the ids, so skip the O(N)
+  // mapping on every streaming update and reuse one stable empty array.
+  const anchorIds = useMemo(
+    () =>
+      resumeAnchor === null
+        ? EMPTY_ANCHOR_IDS
+        : items.map(item => getSessionTranscriptItemMessageId(item as SessionTranscriptItem)),
+    [resumeAnchor, items]
   );
   // FlashList v2 renders the list in chronological order (oldest → newest).
   // `startRenderingFromBottom` keeps the viewport anchored at the newest

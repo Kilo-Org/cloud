@@ -568,6 +568,225 @@ describe('RepositoryOverrideSection', () => {
     expect(addButtonRenderCount).toBe(initialAddRenders);
   });
 
+  it('mounts bounded card bodies only for intersecting slots and keeps them mounted', async () => {
+    const manyCards = Array.from({ length: 60 }, (_, index) =>
+      card(index + 100, `acme/repo-${String(index).padStart(3, '0')}`, 'model-a', [])
+    );
+    type MockObserver = {
+      callback: (entries: Array<{ isIntersecting: boolean; target: Element }>) => void;
+      targets: Element[];
+      rootMargin: string;
+      disconnected: boolean;
+    };
+    const observers: MockObserver[] = [];
+    const globals = globalThis as typeof globalThis & {
+      IntersectionObserver?: typeof IntersectionObserver;
+    };
+    const previousObserver = globals.IntersectionObserver;
+    class MockIntersectionObserver {
+      callback: MockObserver['callback'];
+      rootMargin: string;
+      targets: Element[] = [];
+      disconnected = false;
+      root = null;
+      thresholds = [];
+
+      constructor(callback: MockObserver['callback'], options?: IntersectionObserverInit) {
+        this.callback = callback;
+        this.rootMargin = options?.rootMargin ?? '';
+        observers.push(this as unknown as MockObserver);
+      }
+
+      observe(target: Element) {
+        this.targets.push(target);
+      }
+
+      unobserve() {}
+
+      disconnect() {
+        this.disconnected = true;
+      }
+
+      takeRecords() {
+        return [];
+      }
+    }
+    globals.IntersectionObserver =
+      MockIntersectionObserver as unknown as typeof IntersectionObserver;
+
+    try {
+      await render(makeProps({ cards: manyCards }));
+
+      expect(observers).toHaveLength(manyCards.length);
+      const overscan = Number.parseInt(observers[0]?.rootMargin ?? '', 10);
+      expect(overscan).toBeGreaterThan(0);
+      expect(overscan).toBeLessThanOrEqual(1_000);
+      const renderedCards = () => container.querySelectorAll('[data-repository-override-card]');
+      const renderedPlaceholders = () =>
+        container.querySelectorAll<HTMLElement>('[data-repository-override-placeholder]');
+      expect(renderedCards()).toHaveLength(0);
+      const placeholders = renderedPlaceholders();
+      expect(placeholders).toHaveLength(manyCards.length);
+      expect(placeholders[0]?.style.minHeight).not.toBe('');
+      expect(renderCounts.size).toBe(0);
+
+      await act(async () => {
+        observers
+          .slice(0, 2)
+          .forEach(observer =>
+            observer.callback([{ isIntersecting: true, target: observer.targets[0] as Element }])
+          );
+      });
+      await flush();
+
+      expect(renderedCards()).toHaveLength(2);
+      expect(renderedPlaceholders()).toHaveLength(manyCards.length - 2);
+      expect(renderCounts.get('model:model-a')).toBe(2);
+      expect(observers.slice(0, 2).every(observer => observer.disconnected)).toBe(true);
+
+      const updatedCards = manyCards.map((entry, index) =>
+        index === 1 ? card(101, 'acme/repo-001', 'model-b', []) : entry
+      );
+      await render(makeProps({ cards: updatedCards }));
+      expect(renderedCards()).toHaveLength(2);
+      expect(renderCounts.get('model:model-b')).toBe(1);
+
+      await act(async () => {
+        const observer = observers[2];
+        if (!observer) throw new Error('Third observer missing');
+        observer.callback([{ isIntersecting: false, target: observer.targets[0] as Element }]);
+      });
+      await flush();
+      expect(renderedCards()).toHaveLength(2);
+
+      await act(async () => {
+        const observer = observers[30];
+        if (!observer) throw new Error('Offscreen observer missing');
+        observer.callback([{ isIntersecting: true, target: observer.targets[0] as Element }]);
+      });
+      await flush();
+      expect(renderedCards()).toHaveLength(3);
+    } finally {
+      if (previousObserver === undefined) {
+        delete (globals as { IntersectionObserver?: typeof IntersectionObserver })
+          .IntersectionObserver;
+      } else {
+        globals.IntersectionObserver = previousObserver;
+      }
+    }
+  });
+
+  it('keeps offscreen placeholders focusable and searchable by repository name', async () => {
+    const manyCards = Array.from({ length: 12 }, (_, index) =>
+      card(index + 100, `acme/repo-${String(index).padStart(3, '0')}`, 'model-a', [])
+    );
+    const globals = globalThis as typeof globalThis & {
+      IntersectionObserver?: typeof IntersectionObserver;
+    };
+    const previousObserver = globals.IntersectionObserver;
+    class MockIntersectionObserver {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+      takeRecords() {
+        return [];
+      }
+    }
+    globals.IntersectionObserver =
+      MockIntersectionObserver as unknown as typeof IntersectionObserver;
+    const focusCalls: Element[] = [];
+    const elementPrototype = (globalThis as typeof globalThis & { HTMLElement: typeof HTMLElement })
+      .HTMLElement.prototype;
+    const originalFocus = elementPrototype.focus;
+    elementPrototype.focus = function focus(this: HTMLElement) {
+      focusCalls.push(this);
+    };
+
+    try {
+      await render(makeProps({ cards: manyCards }));
+
+      const placeholder = container.querySelector<HTMLElement>(
+        '[data-repository-override-placeholder="n:100"]'
+      );
+      expect(placeholder?.textContent).toContain('acme/repo-000');
+      const trigger = placeholder?.querySelector<HTMLButtonElement>('button');
+      expect(trigger?.getAttribute('aria-label')).toContain('acme/repo-000');
+
+      if (!trigger) throw new Error('Placeholder focus trigger missing');
+      await act(async () => {
+        trigger.dispatchEvent(new Event('focusin', { bubbles: true }));
+      });
+      await flush();
+
+      expect(container.querySelectorAll('[data-repository-override-card]')).toHaveLength(1);
+      expect(container.querySelectorAll('[data-repository-override-placeholder]')).toHaveLength(
+        manyCards.length - 1
+      );
+      const mountedCard = container.querySelector<HTMLElement>('[data-repository-override-card]');
+      expect(mountedCard?.getAttribute('tabindex')).toBe('-1');
+      expect(focusCalls).toContain(mountedCard);
+      expect(renderCounts.get('model:model-a')).toBe(1);
+    } finally {
+      elementPrototype.focus = originalFocus;
+      if (previousObserver === undefined) {
+        delete (globals as { IntersectionObserver?: typeof IntersectionObserver })
+          .IntersectionObserver;
+      } else {
+        globals.IntersectionObserver = previousObserver;
+      }
+    }
+  });
+
+  it('does not rerender the picker command on scrolls within the mounted window', async () => {
+    const manyRepositories = Array.from({ length: 300 }, (_, index) => ({
+      id: index + 100,
+      full_name: `acme/repo-${String(index).padStart(3, '0')}`,
+    }));
+    await render(makeProps({ cards: [], repositories: manyRepositories }));
+    await toggleAddPicker();
+
+    const initialCommandRenders = commandRenderCount;
+    expect(initialCommandRenders).toBe(1);
+    const list = container.querySelector<HTMLElement>('[data-testid="command-list"]');
+    if (!list) throw new Error('Command list missing');
+    const initialOptions = optionTexts();
+
+    await scrollListTo(list, 22);
+    expect(commandRenderCount).toBe(initialCommandRenders);
+    expect(optionTexts()).toEqual(initialOptions);
+
+    await scrollListTo(list, 440);
+    expect(commandRenderCount).toBe(initialCommandRenders + 1);
+    expect(optionTexts()[0]).toBe(manyRepositories[6]?.full_name);
+
+    await scrollListTo(list, 460);
+    expect(commandRenderCount).toBe(initialCommandRenders + 1);
+  });
+
+  it('recomputes the mounted picker window when repositories change while open', async () => {
+    const manyRepositories = Array.from({ length: 200 }, (_, index) => ({
+      id: index + 100,
+      full_name: `acme/repo-${String(index).padStart(3, '0')}`,
+    }));
+    await render(makeProps({ cards: [], repositories: manyRepositories }));
+    await toggleAddPicker();
+
+    const list = container.querySelector<HTMLElement>('[data-testid="command-list"]');
+    if (!list) throw new Error('Command list missing');
+    await scrollListTo(list, 1_000_000);
+    expect(optionTexts()).toContain(manyRepositories[199]?.full_name);
+
+    const replacement = Array.from({ length: 30 }, (_, index) => ({
+      id: index + 500,
+      full_name: `acme/replacement-${String(index).padStart(3, '0')}`,
+    }));
+    await render(makeProps({ cards: [], repositories: replacement }));
+
+    const options = optionTexts();
+    expect(options).toContain(replacement[29]?.full_name);
+    expect(options).not.toContain(manyRepositories[199]?.full_name);
+  });
+
   it('does not render the picker command until the popover opens', async () => {
     const manyRepositories = Array.from({ length: 200 }, (_, index) => ({
       id: index + 100,

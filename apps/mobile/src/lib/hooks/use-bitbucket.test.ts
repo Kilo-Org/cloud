@@ -5,10 +5,13 @@ import type * as InfiniteRetentionModule from '@/lib/query/infinite-retention';
 import {
   useBitbucketReadiness,
   useConnectBitbucket,
+  useDisconnectBitbucket,
   useReplaceBitbucketToken,
+  useSelectBitbucketWorkspace,
 } from './use-bitbucket';
 
 type MutationOptions = {
+  mutationFn?: (vars: never) => Promise<unknown>;
   onSuccess?: () => Promise<void>;
 };
 
@@ -16,6 +19,8 @@ const invalidateQueriesMock = vi.fn(() => Promise.resolve());
 const reconcileFirstPageMock = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 const connectMutateMock = vi.hoisted(() => vi.fn(() => Promise.resolve({ success: true })));
 const replaceTokenMutateMock = vi.hoisted(() => vi.fn(() => Promise.resolve({ success: true })));
+const selectWorkspaceMutateMock = vi.hoisted(() => vi.fn(() => Promise.resolve({ success: true })));
+const disconnectMutateMock = vi.hoisted(() => vi.fn(() => Promise.resolve({ success: true })));
 
 // One object for every `useQueryClient` call, so an assertion can name the
 // client the hook handed the reconcile.
@@ -64,7 +69,9 @@ vi.mock('@/lib/trpc', () => ({
     organizations: {
       bitbucket: {
         connect: { mutate: connectMutateMock },
+        disconnect: { mutate: disconnectMutateMock },
         replaceToken: { mutate: replaceTokenMutateMock },
+        selectWorkspace: { mutate: selectWorkspaceMutateMock },
       },
     },
   },
@@ -106,6 +113,28 @@ function replaceTokenOptions(scope: string): MutationOptions {
   return lastCapturedOptions;
 }
 
+function selectWorkspaceOptions(scope: string): MutationOptions {
+  lastCapturedOptions = null;
+  // eslint-disable-next-line react-hooks/rules-of-hooks
+  useSelectBitbucketWorkspace(scope);
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+  if (!lastCapturedOptions) {
+    throw new Error('mutation options for useSelectBitbucketWorkspace were not captured');
+  }
+  return lastCapturedOptions;
+}
+
+function disconnectOptions(scope: string): MutationOptions {
+  lastCapturedOptions = null;
+  // eslint-disable-next-line react-hooks/rules-of-hooks
+  useDisconnectBitbucket(scope);
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+  if (!lastCapturedOptions) {
+    throw new Error('mutation options for useDisconnectBitbucket were not captured');
+  }
+  return lastCapturedOptions;
+}
+
 beforeEach(() => {
   lastCapturedOptions = null;
   lastQueryOptions = null;
@@ -113,6 +142,8 @@ beforeEach(() => {
   reconcileFirstPageMock.mockClear();
   connectMutateMock.mockClear();
   replaceTokenMutateMock.mockClear();
+  selectWorkspaceMutateMock.mockClear();
+  disconnectMutateMock.mockClear();
 });
 
 describe('useBitbucketReadiness enablement', () => {
@@ -127,6 +158,11 @@ describe('useBitbucketReadiness enablement', () => {
   it('keeps the query disabled for the personal scope', () => {
     expect(readinessOptions(PERSONAL_SCOPE).enabled).toBe(false);
     expect(readinessOptions(PERSONAL_SCOPE, true).enabled).toBe(false);
+  });
+
+  it('keeps the query disabled for a blank organization scope', () => {
+    expect(readinessOptions('').enabled).toBe(false);
+    expect(readinessOptions('', true).enabled).toBe(false);
   });
 });
 
@@ -164,6 +200,54 @@ describe('useReplaceBitbucketToken audit log refresh', () => {
 
   it('leaves the audit log alone for the personal scope', async () => {
     await replaceTokenOptions(PERSONAL_SCOPE).onSuccess?.();
+
+    expect(reconcileFirstPageMock).not.toHaveBeenCalled();
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(5);
+  });
+});
+
+describe('useSelectBitbucketWorkspace', () => {
+  it('sends the workspace uuid and slug for the organization', async () => {
+    const options = selectWorkspaceOptions(ORG_ID);
+    const mutationFn = options.mutationFn as unknown as (vars: {
+      workspaceUuid: string;
+      workspaceSlug: string;
+    }) => Promise<unknown>;
+
+    await mutationFn({ workspaceUuid: 'ws-uuid', workspaceSlug: 'acme' });
+
+    expect(selectWorkspaceMutateMock).toHaveBeenCalledExactlyOnceWith({
+      organizationId: ORG_ID,
+      workspaceUuid: 'ws-uuid',
+      workspaceSlug: 'acme',
+    });
+  });
+
+  it('refreshes the connection reads without reconciling the audit log', async () => {
+    await selectWorkspaceOptions(ORG_ID).onSuccess?.();
+
+    expect(reconcileFirstPageMock).not.toHaveBeenCalled();
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(5);
+  });
+});
+
+describe('useDisconnectBitbucket', () => {
+  it('sends the integration id for the organization', async () => {
+    const options = disconnectOptions(ORG_ID);
+    const mutationFn = options.mutationFn as unknown as (vars: {
+      integrationId: string;
+    }) => Promise<unknown>;
+
+    await mutationFn({ integrationId: 'oauth-1' });
+
+    expect(disconnectMutateMock).toHaveBeenCalledExactlyOnceWith({
+      organizationId: ORG_ID,
+      integrationId: 'oauth-1',
+    });
+  });
+
+  it('refreshes the connection reads without reconciling the audit log', async () => {
+    await disconnectOptions(ORG_ID).onSuccess?.();
 
     expect(reconcileFirstPageMock).not.toHaveBeenCalled();
     expect(invalidateQueriesMock).toHaveBeenCalledTimes(5);

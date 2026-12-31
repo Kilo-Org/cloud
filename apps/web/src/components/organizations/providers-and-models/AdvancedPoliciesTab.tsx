@@ -58,6 +58,12 @@ export function AdvancedPoliciesTab({ organizationId, canEdit, settings, dataCol
           queryKey: trpc.organizations.settings.getProvidersAndModelsSummary.pathKey(),
         }),
         queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() }),
+        queryClient.invalidateQueries({
+          queryKey: trpc.organizations.getSummary.queryKey({ organizationId }),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: trpc.organizations.getPaymentSummary.queryKey({ organizationId }),
+        }),
       ]);
       toast.success('Advanced policies saved');
     },
@@ -205,7 +211,7 @@ function GatewayPoliciesCard({
           id={`${id}-region`}
           disabled={disabled}
           label="Inference region"
-          help="Models run only in the selected region, through the Vercel AI Gateway. Models not available there return an error."
+          help="Models run only in the selected region, through the Vercel AI Gateway. Models not available there return an error. Some providers charge more for regional inference; see the model details for prices."
         >
           <Select
             value={settings.data_region ?? GLOBAL_REGION}

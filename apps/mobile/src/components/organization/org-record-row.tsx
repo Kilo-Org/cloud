@@ -3,7 +3,7 @@ import { Pressable, View } from 'react-native';
 import { RowChevron } from '@/components/ui/row-chevron';
 import { Text } from '@/components/ui/text';
 import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
-import { ltrValueTextStyle } from '@/lib/rtl-text';
+import { hasRtlScript, ltrValueTextStyle } from '@/lib/rtl-text';
 import { cn } from '@/lib/utils';
 
 type OrgRecordRowProps = Readonly<{
@@ -55,7 +55,11 @@ export function OrgRecordRow({
           )}
         </View>
         {meta === undefined ? null : (
-          <Text variant="caption" style={ltrValueTextStyle()} numberOfLines={1}>
+          <Text
+            variant="caption"
+            style={hasRtlScript(meta) ? undefined : ltrValueTextStyle()}
+            numberOfLines={1}
+          >
             {meta}
           </Text>
         )}

@@ -305,6 +305,8 @@ vi.mock('@/components/agents/use-text-height', () => ({
 }));
 
 vi.mock('@/components/agents/chat-composer-input-state', () => ({
+  isChatComposerControlLocked: (disabled: boolean, sendDisabled = false, isSending = false) =>
+    disabled || sendDisabled || isSending,
   // The real gate (hasText → canSend) is covered by chat-composer-input-state
   // tests; this suite isolates the restore → send path. `canSend` follows the
   // live draft (textRef, the first useRef slot) so an empty draft stays
@@ -400,18 +402,21 @@ vi.mock('@/lib/share-prefill', () => ({
   useSharePrefill: () => ({ failed: false, retry: () => undefined, dismiss: () => undefined }),
 }));
 
-// The voice hook options (getDraft/onDraftChange) are captured so a test can
+// The voice hook options (getDraft/onTranscript) are captured so a test can
 // drive the transcript-into-draft path through the composer's wiring; the
 // draft module stays unmocked (pure logic) so the real splice runs.
 const voiceHookOptions = vi.hoisted(() => ({
   current: null as {
     getDraft: () => string;
-    onDraftChange: (draft: string) => void;
+    onTranscript: (transcript: string) => void;
   } | null,
 }));
 
 vi.mock('@/lib/voice-input/use-voice-input', () => ({
-  useVoiceInput: (options: { getDraft: () => string; onDraftChange: (draft: string) => void }) => {
+  useVoiceInput: (options: {
+    getDraft: () => string;
+    onTranscript: (transcript: string) => void;
+  }) => {
     voiceHookOptions.current = options;
     return {
       available: false,
@@ -941,7 +946,7 @@ describe('ChatComposer draft restore', () => {
 
     onStop();
     await settle();
-    voice.onDraftChange('Gateway transcription online');
+    voice.onTranscript('Gateway transcription online');
     expect(setNativeProps).toHaveBeenCalledTimes(1);
 
     // The first re-render lets the stop-remount machine bump `inputEpoch`

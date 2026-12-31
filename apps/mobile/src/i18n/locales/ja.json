@@ -369,7 +369,9 @@
       "linkAnother": "別のプロバイダーを連携",
       "linkAnotherSubtitle": "kilo.aiの連携済みアカウントページを開きます",
       "emptyTitle": "サインイン方法がありません",
-      "emptyDescription": "プロバイダーを連携すると、そのプロバイダーでサインインできます。"
+      "emptyDescription": "プロバイダーを連携すると、そのプロバイダーでサインインできます。",
+      "manageConnectedApps": "連携済みのアプリを管理",
+      "manageConnectedAppsSubtitle": "アカウントに連携されたサードパーティアプリを確認"
     },
     "providerKeys": {
       "title": "プロバイダーキー",
@@ -462,7 +464,11 @@
         "disableConfirm": "プロバイダーのモデルIDを使用",
         "enabled": "キーはKiloカタログのモデルIDを提供するようになりました",
         "disabled": "キーはプロバイダーのモデルIDを提供するようになりました"
-      }
+      },
+      "priority": "優先度 {{position}}",
+      "moveUp": "{{provider}} を上に移動",
+      "moveDown": "{{provider}} を下に移動",
+      "reordered": "{{provider}} を {{total}} 件中 {{position}} の優先度に移動しました。"
     },
     "dataExport": {
       "title": "あなたのデータ",
@@ -878,7 +884,10 @@
       "cancelReasonBitbucketReviewerDisabled": "BitbucketでCode Reviewerがオフになったため、このレビューはキャンセルされました。再度有効にしてから、レビューを再実行してください。",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucketのプルリクエストが変更されたため、このレビューは置き換えられました。",
       "cancelReasonCancelled": "このレビューはキャンセルされました。",
-      "cancelReasonInterrupted": "このレビューは中断されました。"
+      "cancelReasonInterrupted": "このレビューは中断されました。",
+      "gitlabCredentialRejected": "このレビューの準備中に、接続された認証情報がGitLabによって拒否されました。",
+      "selectAttempt": "試行を選択",
+      "attemptNumber": "試行 {{number}}"
     },
     "reviewList": {
       "configureProvider": "プロバイダーを設定",
@@ -1079,6 +1088,79 @@
       "title": "修正済みのレビュースレッドを解決",
       "githubSubtitle": "後続のレビューで以前のKiloの指摘が修正済みであることが確認された場合、そのレビュースレッドを解決します。これには、プルリクエストに公開される手動レビューも含まれます。返信のあるスレッド、他の作成者によるスレッド、確たる証拠のない指摘は未解決のままになります。",
       "gitlabSubtitle": "後続のレビューで以前のKiloの指摘が修正済みであることが確認された場合、そのレビュースレッドを解決します。スレッドを解決するのは自動レビューのみで、手動レビューでは未解決のままになります。返信のあるスレッド、他の作成者によるスレッド、確たる証拠のない指摘は未解決のままになります。"
+    },
+    "excludedBranches": {
+      "title": "スキップするベースブランチ",
+      "hint": "コードレビューアーは、どのリポジトリでも、これらのブランチからのプルリクエストを自動的にレビューしません。名前は完全一致で、大文字と小文字を区別します。",
+      "fieldLabel": "ブランチ名",
+      "placeholder": "ブランチ名",
+      "listLabel": "スキップするブランチ",
+      "add": "追加",
+      "remove": "{{branch}}を削除",
+      "emptyTitle": "スキップするブランチはありません",
+      "invalid": "ブランチ名は1〜255文字で、空白文字や制御文字を含まない名前にしてください。",
+      "limit": "すべてのリポジトリで最大{{max}}件のブランチをスキップできます。",
+      "count_other": "{{displayCount}}件のブランチ"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket接続",
+      "attentionTitle": "Bitbucketのアクセスに注意が必要です",
+      "attentionOverviewDescription": "リポジトリを利用できるようにする前に、このBitbucket接続の確認が必要です。",
+      "reconnectDescription": "BitbucketのOAuth接続は現在の認証情報を使用できません。KiloからBitbucketの接続を解除してから、OAuthで再接続してください。",
+      "readOnlyTitle": "読み取り専用の組織連携",
+      "readOnlyWorkspaceSelection": "Bitbucket接続を表示できます。リポジトリへのアクセスが利用可能になる前に、組織のオーナーまたは請求管理者がワークスペースを選択する必要があります。",
+      "readOnlyReconnect": "Bitbucket接続を表示できます。組織のオーナーまたは請求管理者がBitbucketの接続を解除し、OAuthで再度接続する必要があります。",
+      "waitingOtherUserTitle": "ワークスペースの選択が他のユーザーの対応待ちです",
+      "waitingOtherUserDescription": "Bitbucketを接続したユーザーのみがワークスペースを選択できます。リポジトリへのアクセスが利用可能になる前に、そのユーザーに選択を依頼してください。",
+      "noWorkspacesTitle": "利用可能なBitbucketワークスペースがありません",
+      "noWorkspacesDescription": "Bitbucketの接続を解除してから、ワークスペースにアクセスできるアカウントでOAuthで再接続してください。",
+      "chooseWorkspaceTitle": "ワークスペースを選択",
+      "chooseWorkspaceDescription": "このKilo組織で使用するBitbucketワークスペースを選択してください。",
+      "workspaceGroupLabel": "Bitbucketワークスペース",
+      "selectWorkspace": "ワークスペースを選択",
+      "selectFailed": "Bitbucketワークスペースを選択できませんでした。もう一度お試しください。",
+      "manageConnection": "接続を管理",
+      "disconnectTitle": "Bitbucketの接続を解除しますか？",
+      "disconnectMessage": "Kiloはこの組織のBitbucketプルリクエストのレビューを停止します。いつでも再度接続できます。",
+      "disconnectFailed": "Bitbucketの接続を解除できませんでした。もう一度お試しください。"
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "管理対象のWebhookを自動で削除できませんでした。GitLabで削除するか、Webhookを再同期してください。",
+      "followUp": "GitLabでアクセス権またはプロジェクト設定を修正してから、それらを再度選択して保存してください。",
+      "toast_other": "コードレビュアーが有効になりました。{{count}}件のリポジトリがオフになりました。詳細を以下で確認してください。",
+      "title_other": "Code Reviewerを有効にしている間に{{count}}件のリポジトリがオフになりました",
+      "description_other": "Code Reviewerは選択した他のリポジトリで有効になっています。以下のリポジトリはセットアップできなかったため、選択から削除されました:"
+    },
+    "compute": {
+      "description": "各コードレビューが実行されるマシンを選択してください。$t(organization.auditLog.detail.dataCollection.followSetting)は専用のレビューコンピュートを使用します。",
+      "kiloDefaultDescription": "専用のレビューコンピュート",
+      "rowTitle": "割り当て",
+      "rowLabel": "コンピュート: {{value}}",
+      "savedUnavailable": "保存されたコンピュート割り当ては利用できません。Kiloのデフォルトまたは別のオプションを選択してください。",
+      "loadFailed": "コンピュートオプションを読み込めませんでした。",
+      "reason": {
+        "kiloHosted": "Kiloホスト型のコンテナサイズはコードレビューでは利用できません。KiloのデフォルトまたはBYOC割り当てを選択してください。",
+        "unsupportedProvider": "このコンピュートプロバイダーはコードレビューでは利用できません。KiloのデフォルトまたはサポートされているBYOC割り当てを選択してください。",
+        "disabled": "この組織ではコンピュートの選択が有効になっていません。",
+        "notOffered": "このコンピュート割り当ては提供されなくなりました。"
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "選択したコンピュートは利用できません",
+      "fallbackDefaultReason": "選択したコンピュートアロケーションは利用できません。",
+      "fallbackRunsOnDefault": "コードレビューはKiloデフォルトのコンピュートで実行されます。",
+      "byocTitle": "コードレビューにはあなたのクラウドコンピュートを使用します",
+      "byocDescription": "各コードレビューは{{compute}}で実行されます。そのコンピュートの料金はクラウドプロバイダーからあなたのアカウントに請求されます。Kiloクレジットはモデル利用分のみをカバーします。",
+      "errorTitle": "Cloud Agentの料金情報を利用できません",
+      "errorDescription": "コードレビューにはCloud Agentsを使用します。このアカウントのコンピュート請求を確認できませんでした。",
+      "policyTitle": "コードレビューのコンピュート",
+      "policyIncluded": "含まれる",
+      "policyRollout": "無料（ロールアウト）",
+      "policyUnavailable": "コードレビューでは利用できません",
+      "paidTitle": "コードレビューには有料のCloud Agentsを使用します",
+      "paidDescription": "各コードレビューでは、有料リソースであるCloud Agentコンピュートを使用します。",
+      "paidUsage": "コンピュート使用量: {{rate}}。コンピュートの費用は、モデル利用とは別にKiloクレジットに請求されます。",
+      "priceUnavailable": "料金情報を利用できません"
     }
   },
   "securityAgent": {
@@ -1822,7 +1904,14 @@
       "manualOverrides": "手動オーバーライド",
       "openSettingsToReview": "設定を開いて確認してください",
       "profileSelection": "プロフィールの選択",
-      "profileLayerAccessibility": "{{label}}：{{detail}}"
+      "profileLayerAccessibility": "{{label}}：{{detail}}",
+      "eligibilityLimitedTitle": "無料モデルが利用可能",
+      "eligibilityLimitedDescription": "残高は{{balance}}です。Cloud Agentで全モデルを利用するには最低{{minimum}}が必要です。無料モデルとBYOKモデルは引き続き利用できます。",
+      "limitedAccessModelBlocked": "選択したモデルにはクレジットが必要です。開始するには、無料モデルまたはBYOKモデルを選択してください。",
+      "limitedAccessPinnedModelBlocked": "このエージェントは有料モデルを使用しています。開始するには、無料モデルもしくはBYOKモデル、または別のエージェントを選択してください。",
+      "githubIdentityHintBody": "Kiloボットの代わりに、自分自身としてコミットします。",
+      "githubIdentityHintConnect": "IDを設定",
+      "githubIdentityHintDismiss": "IDのヒントを閉じる"
     },
     "environment": {
       "loadingEnvironments": "環境を読み込み中",
@@ -1909,7 +1998,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "{{displayCount}}件のファイルを更新しました。",
-      "updatedFileCount_other": "{{displayCount}}件のファイルを更新しました。"
+      "updatedFileCount_other": "{{displayCount}}件のファイルを更新しました。",
+      "subtask": "サブタスク",
+      "subtaskPrompt": "プロンプト: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}}、ツール、{{status}}",
@@ -2053,7 +2144,13 @@
         "header": "見出し",
         "question": "質問",
         "options": "選択肢"
-      }
+      },
+      "fileDiagnostics": "ファイル診断",
+      "diagnosticError": "エラー",
+      "loadingFullOutput": "プレビューを表示しています。出力全体を読み込み中…",
+      "fullOutputUnavailable": "出力全体は利用できなくなりました。プレビューを表示しています。",
+      "fullOutputTooLarge": "出力全体が大きすぎるため、ここには表示できません。プレビューを表示しています。",
+      "fullOutputFailed": "出力全体を読み込めませんでした。プレビューを表示しています。"
     },
     "messageErrorBoundary": {
       "failedToRender": "コンテンツを表示できませんでした。"
@@ -2513,6 +2610,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "結果は切り捨てられました。"
+    },
+    "runtimeContinuation": {
+      "title": "自動的に続行されました",
+      "interrupted": "前回の応答は中断されました。",
+      "restarted": "エージェントの処理中にサーバーが再起動しました。",
+      "output-limit": "応答が出力トークンの上限に達しました。"
     }
   },
   "bootstrap": {
@@ -2727,7 +2830,51 @@
     "productsUnavailablePlay": "Google Play製品を利用できません",
     "purchaseDifferentAccountPlay": "このGoogle Play購入はKiloアカウントにリンクされていません。購入に使用したGoogle Accountにサインインして、もう一度お試しください。",
     "purchaseMissingPurchaseToken": "Google Playの購入に購入トークンが含まれていませんでした。",
-    "shareReferral": "紹介を共有"
+    "shareReferral": "紹介を共有",
+    "referrals": {
+      "appliedBonusValue": "適用済みボーナス額",
+      "appliedRewards": "適用済みの報酬",
+      "eligibilityActiveDescription": "現在シェアできます。獲得した報酬は、次回の対象となる個人向け月次Kilo Passの基本発行まで保留され、その後、最も古い保留中の報酬が自動的に適用されます。",
+      "eligibilityActiveTitle": "次回の対象となる月次発行の準備ができています。",
+      "eligibilityInactiveDescription": "引き続きシェアできます。獲得した報酬は、対象となる個人向け月次Kilo Passの基本発行が作成されるまで保留され、その後、最も古い保留中の報酬が自動的に適用されます。",
+      "eligibilityInactiveTitle": "月次パスが有効になるまで、報酬は保留されます。",
+      "eligibilityLabel": "対象条件",
+      "eligibilityNoPassDescription": "有効な月次Kilo Passがある場合、各報酬は次回の対象となる月次クレジットボーナスに自動的に適用されます。",
+      "eligibilityNoPassTitle": "Kiloユーザーなら誰でも紹介できます — 報酬の適用には有効なKilo Passが必要です。",
+      "eligibilityPausedDescription": "解約中または一時停止中のプランでは、獲得した報酬は、月次パスが再開するか、対象となる基本発行で更新されるまで保留され、その後、最も古い保留中の報酬が自動的に適用されます。",
+      "eligibilityPausedTitle": "報酬は次回の対象となる月次発行を待っています。",
+      "eligibilityYearlyDescription": "引き続きシェアして報酬を獲得できます。保留中の報酬は、将来の対象となる月次Kilo Pass発行にのみ自動的に適用されます。",
+      "eligibilityYearlyTitle": "年次プランでは、まだ紹介報酬を適用できません。",
+      "errorTitle": "紹介報酬を読み込めませんでした",
+      "historyLabel": "報酬履歴",
+      "loadingLabel": "Kilo Passの紹介報酬を読み込み中",
+      "noRewardsDescription": "Kilo Passの紹介リンクをシェアすると、将来の月次ボーナスを獲得できます。そのボーナスは自動的に適用されるまで保留されます。",
+      "noRewardsTitle": "紹介報酬はまだありません",
+      "pendingBonusValue": "保留中のボーナス額",
+      "pendingRewards": "保留中の報酬",
+      "referrerCapReachedDescription": "{{limit}} 件中 {{granted}} 件の紹介者報酬が付与されました。引き続きシェアできます — 対象となる被紹介者は引き続き報酬を獲得できますが、あなたはこれ以上紹介者報酬を獲得できません。",
+      "referrerCapReachedTitle": "紹介報酬の上限に達しました",
+      "referrerRewardsGranted": "付与済みの紹介者報酬",
+      "referrerRewardsGrantedValue": "{{limit}} 件中 {{granted}} 件",
+      "rewardApplied": "{{date}} に適用",
+      "rewardEarned": "{{date}} に獲得",
+      "rewardExpires": "{{date}} に失効",
+      "rewardReviewRequired": "この報酬が変更される前に、サポートによる確認が必要です。",
+      "roleReferee": "利用した紹介",
+      "roleReferrer": "シェアした紹介",
+      "rowTitle": "紹介報酬",
+      "statusApplied": "適用済み",
+      "statusCanceled": "キャンセル済み",
+      "statusExpired": "期限切れ",
+      "statusPending": "発行待ち",
+      "statusReviewRequired": "確認が必要",
+      "statusReversed": "取り消し済み",
+      "summaryLabel": "報酬の概要",
+      "tierUnknown": "Kilo Passプラン",
+      "title": "Kilo Passの紹介",
+      "totalBonusValue": "合計ボーナス額",
+      "totalRewards": "合計報酬"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -4898,7 +5045,8 @@
     "metadataFailureProvider": "プロバイダーエラー",
     "metadataFailureTool": "ツールエラー",
     "metadataStopped": "前回のターンが停止されました",
-    "metadataFailureOther": "不明なエラー"
+    "metadataFailureOther": "不明なエラー",
+    "capped": "最新のブリーフィングを表示しています。"
   },
   "systemSearch": {
     "couldNotOpenResult": "この検索結果を開けませんでした"
@@ -4987,7 +5135,27 @@
     },
     "topProjects": "上位のプロジェクト",
     "topUsers": "上位のユーザー",
-    "unattributed": "未帰属"
+    "unattributed": "未帰属",
+    "activeUsers": "アクティブユーザー",
+    "activeBots": "アクティブボット",
+    "activeBotsCount_other": "+ {{displayCount}}ボット",
+    "featureAdoption": {
+      "title": "機能の採用状況",
+      "description": "組織のどの機能が設定されているか、または使用されているかを確認します。",
+      "featuresAdopted": "採用済みの機能",
+      "progressA11y": "機能の{{percent}}%が採用済み",
+      "emptyTitle": "機能の採用データはまだありません",
+      "emptyDescription": "組織がEnterprise機能を設定または使用すると、採用の詳細が表示されます。",
+      "notEnabled": "有効になっていません",
+      "notUsed": "未使用",
+      "sourceControlTitle": "ソース管理",
+      "sourceControlDescription": "GitHubまたはGitLabを接続して、リポジトリと開発ワークフローをKiloに取り込みます。",
+      "codeReviewerDescription": "プルリクエストまたはマージリクエストでAI支援レビューを実行します。",
+      "securityAgentDescription": "リポジトリを監視して、Security Findingsと修復の機会を検出します。",
+      "teamWorkflowTitle": "チームワークフロー",
+      "teamWorkflowDescription": "Slack、Discord、またはLinearを接続して、Kiloをチームのワークフローに組み込みます。",
+      "cloudAgentDescription": "組織の開発作業のためにCloud Agentセッションを開始します。"
+    }
   },
   "integrations": {
     "title": "連携",
@@ -5043,6 +5211,7 @@
     "triggers": {
       "title": "トリガーとウェブフック",
       "subtitle": "ウェブフック呼び出しまたはスケジュールからCloud Agentの実行を自動化します。",
+      "capped": "最新のトリガーを表示しています。",
       "new": "新規トリガー",
       "create": "トリガーを作成",
       "emptyTitle": "トリガーはまだありません",
@@ -5120,7 +5289,18 @@
         "authHeaderRequired": "ヘッダー名を入力してください。",
         "authSecretRequired": "共有シークレットを入力してください。",
         "authSecretTooShort": "16文字以上使用してください。"
-      }
+      },
+      "skipIfRunning": "前の実行がまだ進行中の場合はスキップ",
+      "skipIfRunningDescriptionWebhook": "実行が進行中の間、ウェブフックリクエストは確認応答され、スキップされます。",
+      "skipIfRunningDescriptionScheduled": "スケジュール実行は、現在の実行が完了するまでスキップされます。",
+      "sandboxHelp": "自動では、Cloud Agentのリポジトリと組織のデフォルトが使用されます。サンドボックスの選択により、コンピュート料金が変わる場合があります。",
+      "sandboxLoading": "サンドボックスのオプションを読み込み中...",
+      "sandboxLoadFailed": "サンドボックスのオプションを読み込めませんでした。サンドボックスを変更するには再試行するか、自動を選択してください。",
+      "sandboxUnavailableSaved": "保存されたサンドボックスは提供されなくなりました。別のサンドボックスまたは自動を選択しない限り、そのまま保持されます。",
+      "sandboxUnavailableSelected": "選択したサンドボックスは利用できません。別のサンドボックスまたは自動を選択してください。",
+      "sandboxRetry": "サンドボックスのオプションを再試行",
+      "sandboxDedicatedLegacy": "Dedicated Standard（レガシー）",
+      "sandboxUnavailableSuffix": "（利用不可）"
     }
   },
   "sessionShare": {
@@ -5249,7 +5429,28 @@
     "autoRoutingModeDescription": "「コストあたりの最高精度」「最高精度」「最安」から選択するか、各メンバーのモードを継承します。",
     "customRoutersTitle": "カスタムルーター",
     "customRoutersDescription": "選択したモデルのプール全体にリクエストをルーティングし、エントリーのステータスとベンチマークの進捗を表示します。",
-    "openAutoRouting": "自動ルーティングを開く"
+    "openAutoRouting": "自動ルーティングを開く",
+    "enableNewModels": "新しいモデルをデフォルトで有効にする",
+    "enableNewModelsNote": "有効なプロバイダーが新しいモデルを提供すると、メンバーはすぐに使用できます。",
+    "disableNewModelsNote": "新しいモデルは、管理者が「モデル」タブで有効にするまで無効のままです。新しいモデルはそれぞれ監査ログに記録されます。",
+    "newModelsAutoTierRefusal": "新しいモデルをデフォルトで無効にする前に、ルートまたはフォールバックとして使用されている組織の Auto ティアを置き換えてください。",
+    "providersFilteredEmpty": "このフィルターに一致するプロバイダーはありません。",
+    "providerFiltersTitle": "プロバイダーフィルター",
+    "providerFiltersOpen": "フィルター",
+    "providerFilterNoTraining": "トレーニングなし",
+    "providerFilterZdr": "ゼロデータ保持（ZDR）",
+    "providerFilterReported": "報告あり",
+    "providerFilterNotGuaranteed": "保証なし",
+    "providerFilterLocation": "本社",
+    "providerFilterLocationEmpty": "本社情報はありません。",
+    "providerFilterChipNoTraining": "トレーニングなし：{{value}}",
+    "providerFilterChipZdr": "ZDR：{{value}}",
+    "providerFilterChipLocation": "所在地：{{value}}",
+    "providerFilterRemove": "{{filter}}を削除",
+    "providerMetadataError": "プロバイダーの詳細を読み込めませんでした",
+    "providerMetadataErrorDescription": "ポリシーバッジと本社フィルターを表示するには、再試行してください。",
+    "providerBadgeSafetyOnly": "安全性のみ",
+    "providerBadgeByokRequired": "BYOK必須"
   },
   "settingsSearch": {
     "placeholder": "設定を検索",
@@ -5282,7 +5483,14 @@
     "billingDateRenewsAt": "更新日",
     "attentionPastDue": "{{date}} までに未払い分のお支払いが必要です。",
     "attentionPendingCancellation": "{{date}} までアクセスは有効です。",
-    "staleRefresh": "コーディングプランを更新できませんでした。"
+    "staleRefresh": "コーディングプランを更新できませんでした。",
+    "cancelDialogTitle": "{{plan}}をキャンセルしますか？",
+    "cancelDialogMessage": "{{plan}} サブスクリプションは {{date}} まで有効です。その時点で請求は停止し、{{provider}} キーを置き換えていない場合、Kilo はインストール済みのキーを削除し、このサブスクリプション用に発行された認証情報を取り消します。",
+    "cancelAtPeriodEnd": "期間終了時にキャンセル",
+    "keepSubscription": "サブスクリプションを維持",
+    "cancelled": "コーディングプランのサブスクリプションは期間終了時にキャンセルされます",
+    "detailEmptyTitle": "サブスクリプションが見つかりません",
+    "detailEmptyDescription": "このコーディングプランのサブスクリプションは利用できなくなりました。"
   },
   "ssh": {
     "title": "SSH",

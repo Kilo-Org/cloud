@@ -27,8 +27,6 @@ import {
 import { useDetailScreenBottomPadding } from '@/lib/screen-insets';
 import {
   type SessionChangesFilePatch,
-  sessionChangesQuoteLinesForParsedPatch,
-  type SessionChangesResolvedQuoteLine,
   type SessionChangesReviewLine,
   sessionChangesReviewLineForParsedLine,
   sessionChangesReviewLineKey,
@@ -146,35 +144,24 @@ export function SessionChangesFileView({
   const language = useMemo(() => languageForPath(path), [path]);
   const patch = patchState?.status === 'available' ? patchState.patch : null;
   const parsed = useMemo(() => (patch === null ? null : parsePatch(patch)), [patch]);
-  const parsedView = useMemo(() => {
-    if (parsed === null || patch === null) {
-      return {
-        rows: [] as FileRow[],
-        quoteLines: new Map<string, SessionChangesResolvedQuoteLine>(),
-      };
-    }
-    return {
-      rows: buildFileRows(parsed),
-      quoteLines: sessionChangesQuoteLinesForParsedPatch(patch, parsed),
-    };
-  }, [parsed, patch]);
-  const rows = parsedView.rows;
-  const commentedLines = useMemo(
+  const rows = useMemo(() => (parsed === null ? [] : buildFileRows(parsed)), [parsed]);
+  const commentMarkers = useMemo(
     () =>
-      new Set(
-        comments.map(comment =>
-          sessionChangesReviewLineKey(comment.anchor.range.side, comment.anchor.range.startLine)
-        )
-      ),
+      [
+        ...new Set(
+          comments.map(comment =>
+            sessionChangesReviewLineKey(comment.anchor.range.side, comment.anchor.range.startLine)
+          )
+        ),
+      ].sort(),
     [comments]
   );
+  const commentedLines = useMemo(() => new Set(commentMarkers), [commentMarkers]);
   // `DiffLine` is memoized on `onTap` identity, so each row keeps one handler
   // for the component's lifetime while the handler itself reads the latest
   // prop through a ref. Otherwise every state change re-renders every row.
   const tapLineRef = useRef(onTapLine);
   tapLineRef.current = onTapLine;
-  const quoteLinesRef = useRef(parsedView.quoteLines);
-  quoteLinesRef.current = parsedView.quoteLines;
   const tapHandlers = useRef(new Map<string, () => void>());
   const tapHandlerFor = (side: SessionChangesReviewSide, lineNumber: number): (() => void) => {
     const key = sessionChangesReviewLineKey(side, lineNumber);
@@ -183,12 +170,7 @@ export function SessionChangesFileView({
       return existing;
     }
     const handler = () => {
-      const quoteLine = quoteLinesRef.current.get(key);
-      tapLineRef.current({
-        side,
-        lineNumber,
-        ...(quoteLine === undefined ? {} : { quoteLine }),
-      });
+      tapLineRef.current({ side, lineNumber });
     };
     tapHandlers.current.set(key, handler);
     return handler;
@@ -262,7 +244,7 @@ export function SessionChangesFileView({
           data={rows}
           keyExtractor={row => row.key}
           getItemType={row => row.kind}
-          extraData={`${diffFontMetrics.scale}:${commentsDisabledReason === undefined ? 'on' : 'off'}:${comments.length}`}
+          extraData={`${diffFontMetrics.scale}:${commentsDisabledReason === undefined ? 'on' : 'off'}:${commentMarkers.join(',')}`}
           contentContainerStyle={{ paddingBottom: bottomPadding }}
           refreshControl={refreshControl}
           renderItem={({ item }) => {

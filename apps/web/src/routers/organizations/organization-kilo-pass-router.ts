@@ -1,15 +1,20 @@
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
-import { kilo_pass_org_agreements, organizations } from '@kilocode/db/schema';
+import { kilo_pass_org_agreements, type Organization } from '@kilocode/db/schema';
 import { TRPCError } from '@trpc/server';
 import { desc, eq } from 'drizzle-orm';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  KILO_PASS_CADENCES,
   KILO_PASS_ORG_AGREEMENT_STATES,
+  KILO_PASS_ORG_BONUS_MODES,
   KILO_PASS_ORG_BONUS_STATES,
   KILO_PASS_ORG_PROCESSING_CONDITIONS,
+  KILO_PASS_ORG_PROCESSING_RUN_STATES,
   KILO_PASS_ORG_SUMMARY_STATES,
   KILO_PASS_TIERS,
+  KiloPassOrgAgreementState,
+  type KiloPassOrgTerms,
 } from '@kilocode/app-shared/commerce';
 import { organizationKiloPassService } from '@/lib/kilo-pass-org/service';
 import { getActiveKiloPassSeatSubscription } from '@/lib/kilo-pass-org/seat-subscription';
@@ -24,7 +29,6 @@ import { OrganizationKiloPassCheckoutScheduleError } from '@/lib/kilo-pass-org/c
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
-import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
   ipCountryFromHeaders,
   ja4FromHeaders,
@@ -61,17 +65,20 @@ const OrganizationKiloPassStateSchema = z.enum(KILO_PASS_ORG_SUMMARY_STATES);
 const CommercialStateSchema = z.enum(KILO_PASS_ORG_AGREEMENT_STATES);
 const BonusStateSchema = z.enum(KILO_PASS_ORG_BONUS_STATES);
 const ProcessingConditionSchema = z.enum(KILO_PASS_ORG_PROCESSING_CONDITIONS);
-const TermsSchema = z.object({
+const TermsSchema: z.ZodType<KiloPassOrgTerms> = z.object({
   tier: TierSchema,
   tierName: z.string().min(1),
   pricePerPassUsd: z.number().nonnegative(),
   baseCreditsPerPassUsd: z.number().nonnegative(),
   bonusCreditsPerPassUsd: z.number().nonnegative(),
   unlockSpendPerPassUsd: z.number().nonnegative(),
-  bonusMode: z.enum(['after_base', 'upfront']),
+  bonusMode: z.enum(KILO_PASS_ORG_BONUS_MODES),
 });
 
 const TimestampSchema = z.iso.datetime();
+const WindowSchema = z.object({ startsAt: TimestampSchema, endsAt: TimestampSchema });
+const AllocationKindSchema = z.enum(['parent', 'child']);
+const CadenceSchema = z.enum(KILO_PASS_CADENCES);
 const SummaryOutputSchema = z.object({
   state: OrganizationKiloPassStateSchema,
   commercialState: CommercialStateSchema.nullable(),
@@ -79,7 +86,7 @@ const SummaryOutputSchema = z.object({
   agreement: z
     .object({
       tier: TierSchema,
-      cadence: z.enum(['monthly', 'yearly']),
+      cadence: CadenceSchema,
       paidSeatCount: z.number().int().nonnegative(),
       planVersion: z.number().int().nonnegative(),
       paidThrough: TimestampSchema.nullable(),
@@ -89,7 +96,7 @@ const SummaryOutputSchema = z.object({
 });
 const SetupOutputSchema = z.object({
   paidSeatCount: z.number().int().nonnegative(),
-  cadence: z.enum(['monthly', 'yearly']),
+  cadence: CadenceSchema,
   renewalAt: TimestampSchema,
   planVersion: z.number().int().nonnegative(),
   children: z.array(z.object({ id: z.uuid(), name: z.string().min(1) })),
@@ -99,7 +106,7 @@ const CurrentAllocationSchema = z.object({
   organizationId: z.uuid(),
   organizationName: z.string().min(1),
   passCount: z.number().int().nonnegative(),
-  kind: z.enum(['parent', 'child']),
+  kind: AllocationKindSchema,
   hasProratedCredits: z.boolean(),
   baseCreditsMicrodollars: z.number().int().nonnegative(),
   qualifyingSpendMicrodollars: z.number().int().nonnegative(),
@@ -111,7 +118,7 @@ const UsageOutputSchema = z
   .object({
     tier: TierSchema,
     terms: TermsSchema,
-    currentWindow: z.object({ startsAt: TimestampSchema, endsAt: TimestampSchema }),
+    currentWindow: WindowSchema,
     currentAllocations: z.array(CurrentAllocationSchema),
   })
   .nullable();
@@ -120,19 +127,19 @@ const DetailOutputSchema = z.object({
   commercialState: CommercialStateSchema,
   processingCondition: ProcessingConditionSchema,
   tier: TierSchema,
-  cadence: z.enum(['monthly', 'yearly']),
+  cadence: CadenceSchema,
   terms: TermsSchema,
   paidSeatCount: z.number().int().nonnegative(),
   nextPaidSeatCount: z.number().int().nonnegative(),
   planVersion: z.number().int().nonnegative(),
   paidThrough: TimestampSchema.nullable(),
-  currentWindow: z.object({ startsAt: TimestampSchema, endsAt: TimestampSchema }).nullable(),
+  currentWindow: WindowSchema.nullable(),
   nextWindowStartsAt: TimestampSchema.nullable(),
   latestRun: z
     .object({
       id: z.uuid(),
-      state: z.enum(['pending', 'running', 'succeeded', 'blocked', 'failed']),
-      window: z.object({ startsAt: TimestampSchema, endsAt: TimestampSchema }),
+      state: z.enum(KILO_PASS_ORG_PROCESSING_RUN_STATES),
+      window: WindowSchema,
       failureCode: z.string().nullable(),
       attemptCount: z.number().int().nonnegative(),
     })
@@ -143,7 +150,7 @@ const DetailOutputSchema = z.object({
       organizationId: z.uuid(),
       organizationName: z.string().min(1),
       passCount: z.number().int().nonnegative(),
-      kind: z.enum(['parent', 'child']),
+      kind: AllocationKindSchema,
     })
   ),
 });
@@ -157,26 +164,30 @@ const UpdateAllocationOutputSchema = z.object({
   nextWindowStartsAt: TimestampSchema,
 });
 const CancelOutputSchema = z.object({
-  state: z.literal('cancel_at_period_end'),
+  state: z.literal(KiloPassOrgAgreementState.CancelAtPeriodEnd),
   effectiveAt: TimestampSchema,
 });
-const ResumeOutputSchema = z.object({ state: z.literal('active') });
+const ResumeOutputSchema = z.object({ state: z.literal(KiloPassOrgAgreementState.Active) });
 const RetryRunOutputSchema = z.object({
   runId: z.uuid(),
-  window: z.object({ startsAt: TimestampSchema, endsAt: TimestampSchema }),
+  window: WindowSchema,
 });
 
-/** Billing access applies only to the parent agreement owner, never a child org. */
-async function requireParentOrganization(organizationId: string): Promise<void> {
-  const [organization] = await db
-    .select({ parentOrganizationId: organizations.parent_organization_id })
-    .from(organizations)
-    .where(eq(organizations.id, organizationId));
+export type OrganizationKiloPassServiceOutputs = {
+  getSummary: z.infer<typeof SummaryOutputSchema>;
+  getSetup: z.infer<typeof SetupOutputSchema>;
+  getDetail: z.infer<typeof DetailOutputSchema>;
+  getUsage: z.infer<typeof UsageOutputSchema>;
+  createCheckout: z.infer<typeof CheckoutOutputSchema>;
+  updateAllocation: z.infer<typeof UpdateAllocationOutputSchema>;
+  cancel: z.infer<typeof CancelOutputSchema>;
+  resume: z.infer<typeof ResumeOutputSchema>;
+  retryRun: z.infer<typeof RetryRunOutputSchema>;
+};
 
-  if (!organization) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-  }
-  if (organization.parentOrganizationId !== null) {
+/** Billing access applies only to the parent agreement owner, never a child org. */
+function assertParentOrganization(organization: Organization): void {
+  if (organization.parent_organization_id !== null) {
     throw new TRPCError({
       code: 'UNAUTHORIZED',
       message: 'Kilo Pass for Organizations can only be managed from the parent organization',
@@ -185,8 +196,8 @@ async function requireParentOrganization(organizationId: string): Promise<void> 
 }
 
 const organizationParentBillingProcedure = organizationBillingProcedure.use(
-  async ({ input, next }) => {
-    await requireParentOrganization(input.organizationId);
+  async ({ ctx, next }) => {
+    assertParentOrganization(ctx.organization);
     return next();
   }
 );
@@ -194,8 +205,8 @@ const organizationParentBillingProcedure = organizationBillingProcedure.use(
 // Checkout and cancellation are payments on the support never-list: only a real
 // owner or billing_manager membership passes.
 const organizationParentBillingMemberProcedure = organizationBillingMemberProcedure.use(
-  async ({ input, next }) => {
-    await requireParentOrganization(input.organizationId);
+  async ({ ctx, next }) => {
+    assertParentOrganization(ctx.organization);
     return next();
   }
 );
@@ -252,7 +263,6 @@ export const organizationKiloPassRouter = createTRPCRouter({
     )
     .output(CheckoutOutputSchema)
     .mutation(async ({ input, ctx }) => {
-      const organization = await getOrganizationById(input.organizationId);
       await assertChargeAllowed({
         userId: ctx.user.id,
         organizationId: input.organizationId,
@@ -266,15 +276,13 @@ export const organizationKiloPassRouter = createTRPCRouter({
           params =>
             createOrganizationKiloPassCheckout({
               ...params,
-              attempt: organization
-                ? {
-                    accountCreatedAt: organization.created_at,
-                    accountUsedMicrodollars: organization.microdollars_used,
-                    ip: ctx.ip,
-                    ipCountry: ipCountryFromHeaders(ctx.headersList),
-                    ja4: ja4FromHeaders(ctx.headersList),
-                  }
-                : undefined,
+              attempt: {
+                accountCreatedAt: ctx.organization.created_at,
+                accountUsedMicrodollars: ctx.organization.microdollars_used,
+                ip: ctx.ip,
+                ipCountry: ipCountryFromHeaders(ctx.headersList),
+                ja4: ja4FromHeaders(ctx.headersList),
+              },
             })
         );
       } catch (error) {
@@ -305,7 +313,7 @@ export const organizationKiloPassRouter = createTRPCRouter({
   billingHistory: organizationParentBillingProcedure
     .input(BillingHistoryInputSchema)
     .output(billingHistoryResponseSchema)
-    .query(async ({ input }) => {
+    .query(async ({ input, ctx }) => {
       const agreements = await db
         .select({
           itemId: kilo_pass_org_agreements.provider_seat_add_on_item_id,
@@ -333,7 +341,11 @@ export const organizationKiloPassRouter = createTRPCRouter({
         ? billedAgreements.map(agreement => agreement.subscriptionId as string)
         : undefined;
 
-      const customerId = await getOrCreateStripeCustomerIdForOrganization(input.organizationId);
+      const customerId = await getOrCreateStripeCustomerIdForOrganization(
+        input.organizationId,
+        undefined,
+        { organization: ctx.organization }
+      );
       const stripe = await getStripeClient();
       const history = await listKiloPassOrganizationInvoices({
         customerId,

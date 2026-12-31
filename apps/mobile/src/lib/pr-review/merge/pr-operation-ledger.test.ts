@@ -7,12 +7,14 @@
 
 import { describe, expect, it } from 'vitest';
 
+import { i18n } from '@/i18n';
 import { OPERATION_IN_PROGRESS_MESSAGE } from '@/lib/operation-markers';
 import {
   isPrMutationRetryable,
   isPrOperationPersistenceFailed,
   mapPrOperationError,
   PR_OPERATION_AMBIGUOUS_MESSAGE,
+  PR_OPERATION_NOT_RECORDED_COPY_KEY,
   PR_OPERATION_PERSISTENCE_FAILED_MESSAGE,
   prOperationNotAdmittedError,
   prOperationToastMessage,
@@ -70,7 +72,7 @@ describe('mapPrOperationError', () => {
     surface => {
       const mapped = mapPrOperationError(PERSISTENCE_FAILED, surface);
       expect(mapped).toBeInstanceOf(Error);
-      expect(mapped.message).toBe(PR_OPERATION_PERSISTENCE_FAILED_MESSAGE);
+      expect(mapped.message).toBe(i18n.t(PR_OPERATION_NOT_RECORDED_COPY_KEY));
     }
   );
 
@@ -93,7 +95,7 @@ describe('prOperationToastMessage', () => {
 
   it('returns the terminal could-not-record copy for the persistence-failure marker', () => {
     expect(prOperationToastMessage(PERSISTENCE_FAILED, 'merge')).toBe(
-      PR_OPERATION_PERSISTENCE_FAILED_MESSAGE
+      i18n.t(PR_OPERATION_NOT_RECORDED_COPY_KEY)
     );
   });
 

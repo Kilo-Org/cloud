@@ -55,6 +55,21 @@ describe('live activity switch', () => {
     expect(listener).toHaveBeenCalledTimes(1);
   });
 
+  it('reconciles a listener that subscribed while the switch was silently held off', () => {
+    const listener = vi.fn<() => void>();
+
+    setLiveActivityEnabledValue(false, { notify: false });
+    subscribeLiveActivityEnabled(listener);
+
+    setLiveActivityEnabledValue(true);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(getLiveActivityEnabled()).toBe(true);
+
+    setLiveActivityEnabledValue(false);
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(getLiveActivityEnabled()).toBe(false);
+  });
+
   it('stops notifying an unsubscribed listener', () => {
     const listener = vi.fn<() => void>();
     const unsubscribe = subscribeLiveActivityEnabled(listener);

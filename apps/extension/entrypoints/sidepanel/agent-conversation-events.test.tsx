@@ -735,6 +735,8 @@ describe('streaming markdown rendering', () => {
       'See [the docs][docs].\n\nOther paragraph.\n\n[docs]: https://example.test/docs\n',
       'Claim[^1].\n\nMore text.\n\n[^1]: Footnote detail.\n',
       '- ```ts\n  const value = 1;\n  ```\n\nAfter list code.\n',
+      '- > ```\n  > code\n\n- next\n',
+      '- outer\n  - inner\n  ```\n  code\n  ```\n\n- next\n',
       '10. ```ts\n    const value = 1;\n    ```\n\nAfter longer marker.\n',
       '```\n> ```\nstill code\n```\n\nAfter quoted-looking line.\n',
       '> ```\n> code\n> ```\n\nAfter blockquote code.\n',

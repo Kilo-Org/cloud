@@ -314,17 +314,22 @@ const parseFenceRun = (
   };
 };
 
-const parseFenceContainers = (content: string, existingListIndent: number) => {
+const parseFenceContainers = (content: string, existingListIndents: readonly number[]) => {
   const containers: FenceContainer[] = [];
   let rest = content;
+  let consumedColumns = 0;
 
-  if (existingListIndent > 0) {
-    const consumed = consumeIndentColumns(rest, existingListIndent);
+  for (const indent of existingListIndents) {
+    const delta = indent - consumedColumns;
+    const consumed = consumeIndentColumns(rest, delta);
 
-    if (consumed !== null) {
-      containers.push({ indent: existingListIndent, type: 'list' });
-      rest = consumed;
+    if (consumed === null) {
+      break;
     }
+
+    containers.push({ indent: delta, type: 'list' });
+    rest = consumed;
+    consumedColumns = indent;
   }
 
   for (;;) {
@@ -349,9 +354,12 @@ const parseFenceContainers = (content: string, existingListIndent: number) => {
 const matchFenceOpen = (
   content: string,
   blockType: BlockType,
-  listIndent: number
+  listIndents: readonly number[]
 ): FenceState | null => {
-  const { containers, rest } = parseFenceContainers(content, blockType === 'list' ? listIndent : 0);
+  const { containers, rest } = parseFenceContainers(
+    content,
+    blockType === 'list' ? listIndents : []
+  );
   const run = parseFenceRun(rest);
 
   if (run === null) {
@@ -365,33 +373,41 @@ const matchFenceOpen = (
   return { char: run.char, containers, length: run.length };
 };
 
-type FenceLineResult = 'closing' | 'container-ended' | 'content';
+type FenceLineResult =
+  | { readonly type: 'closing' }
+  | { readonly type: 'container-ended'; readonly containers: readonly FenceContainer[] }
+  | { readonly type: 'content' };
 
 const classifyFenceLine = (content: string, fence: FenceState): FenceLineResult => {
-  if (isBlankContent(content) && fence.containers.every(container => container.type === 'list')) {
-    return 'content';
+  const blank = isBlankContent(content);
+
+  if (blank && fence.containers.every(container => container.type === 'list')) {
+    return { type: 'content' };
   }
 
   let rest = content;
+  const matched: FenceContainer[] = [];
 
   for (const container of fence.containers) {
     if (container.type === 'quote') {
       const quote = /^ {0,3}> ?/u.exec(rest);
 
       if (quote === null) {
-        return 'container-ended';
+        return { containers: matched, type: 'container-ended' };
       }
 
       rest = rest.slice(quote[0].length);
-    } else {
+    } else if (!blank) {
       const consumed = consumeIndentColumns(rest, container.indent);
 
       if (consumed === null) {
-        return 'container-ended';
+        return { containers: matched, type: 'container-ended' };
       }
 
       rest = consumed;
     }
+
+    matched.push(container);
   }
 
   const run = parseFenceRun(rest);
@@ -402,10 +418,24 @@ const classifyFenceLine = (content: string, fence: FenceState): FenceLineResult 
     run.length >= fence.length &&
     /^[ \t]*$/u.test(run.info)
   ) {
-    return 'closing';
+    return { type: 'closing' };
   }
 
-  return 'content';
+  return { type: 'content' };
+};
+
+const listIndentsFromContainers = (containers: readonly FenceContainer[]): number[] => {
+  const indents: number[] = [];
+  let total = 0;
+
+  for (const container of containers) {
+    if (container.type === 'list') {
+      total += container.indent;
+      indents.push(total);
+    }
+  }
+
+  return indents;
 };
 
 const continuesBlockAfterBlank = (blockType: BlockType, content: string): boolean => {
@@ -460,7 +490,7 @@ export class StreamingMarkdownController {
   private generation: number;
   private lastNonBlankLineEnd = 0;
   private lastText = '';
-  private listIndent = 0;
+  private listIndents: number[] = [];
   private nextSegmentId = 0;
   private pending: PendingBoundary | null = null;
   private scannedEnd = 0;
@@ -555,7 +585,7 @@ export class StreamingMarkdownController {
     this.segmentStart = end;
     this.pending = null;
     this.blockType = 'none';
-    this.listIndent = 0;
+    this.listIndents = [];
   }
 
   private enableFullRender(): void {
@@ -603,7 +633,7 @@ export class StreamingMarkdownController {
     if (this.fence !== null) {
       const fenceResult = classifyFenceLine(content, this.fence);
 
-      if (fenceResult === 'content') {
+      if (fenceResult.type === 'content') {
         if (!isBlankContent(content)) {
           this.lastNonBlankLineEnd = lineEnd;
         }
@@ -611,31 +641,36 @@ export class StreamingMarkdownController {
         return;
       }
 
-      if (fenceResult === 'closing') {
-        const listIndent = this.fence.containers.reduce(
-          (total, container) => (container.type === 'list' ? total + container.indent : total),
-          0
-        );
+      if (fenceResult.type === 'closing') {
+        const listIndents = listIndentsFromContainers(this.fence.containers);
 
         this.fence = null;
         this.definitionLabel = null;
 
-        if (listIndent > 0) {
+        if (listIndents.length > 0) {
           this.blockType = 'list';
-          this.listIndent = listIndent;
+          this.listIndents = listIndents;
         } else {
           this.blockType = 'none';
-          this.listIndent = 0;
+          this.listIndents = [];
         }
 
         this.lastNonBlankLineEnd = lineEnd;
         return;
       }
 
+      const listIndents = listIndentsFromContainers(fenceResult.containers);
+
       this.fence = null;
       this.definitionLabel = null;
-      this.blockType = 'none';
-      this.listIndent = 0;
+
+      if (listIndents.length > 0) {
+        this.blockType = 'list';
+        this.listIndents = listIndents;
+      } else {
+        this.blockType = 'none';
+        this.listIndents = [];
+      }
     }
 
     if (isBlankContent(content)) {
@@ -668,7 +703,7 @@ export class StreamingMarkdownController {
       }
     }
 
-    const fence = matchFenceOpen(content, this.blockType, this.listIndent);
+    const fence = matchFenceOpen(content, this.blockType, this.listIndents);
 
     if (fence !== null) {
       this.definitionLabel = null;
@@ -692,7 +727,7 @@ export class StreamingMarkdownController {
     this.fullRender = false;
     this.lastNonBlankLineEnd = 0;
     this.lastText = '';
-    this.listIndent = 0;
+    this.listIndents = [];
     this.nextSegmentId = 0;
     this.pending = null;
     this.scannedEnd = 0;
@@ -731,7 +766,16 @@ export class StreamingMarkdownController {
       const marker = parseListMarker(rest);
 
       if (marker !== null) {
-        this.listIndent = marker.contentIndent;
+        const markerIndent = leadingWhitespaceWidth(content);
+
+        let currentIndent = this.listIndents.at(-1);
+
+        while (currentIndent !== undefined && markerIndent < currentIndent) {
+          this.listIndents.pop();
+          currentIndent = this.listIndents.at(-1);
+        }
+
+        this.listIndents.push(marker.contentIndent + markerIndent - leadingWhitespaceWidth(rest));
       }
 
       // Unindented lines without a blank separator are lazy list continuations.
@@ -743,13 +787,13 @@ export class StreamingMarkdownController {
 
     if (marker !== null) {
       this.blockType = 'list';
-      this.listIndent = marker.contentIndent;
+      this.listIndents = [marker.contentIndent];
       return;
     }
 
     if (isAtxHeading(rest)) {
       this.blockType = 'none';
-      this.listIndent = 0;
+      this.listIndents = [];
       return;
     }
 
@@ -760,10 +804,12 @@ export class StreamingMarkdownController {
 
     if (leading >= 4) {
       this.blockType = this.blockType === 'none' ? 'indented-code' : 'paragraph';
+      this.listIndents = [];
       return;
     }
 
     this.blockType = 'paragraph';
+    this.listIndents = [];
   }
 }
 

@@ -1,5 +1,5 @@
 'use client';
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { Button } from '@/components/ui/button';
@@ -90,6 +90,7 @@ export function FilterGeneratorPopover({
   granularity = 'day',
 }: FilterGeneratorPopoverProps) {
   const [open, setOpen] = useState(false);
+  const fieldSelectId = useId();
   const [dimension, setDimension] = useState<Dimension>('feature');
   const [direction, setDirection] = useState<FilterDirection>('include');
 
@@ -164,9 +165,11 @@ export function FilterGeneratorPopover({
       <PopoverContent className="w-80 max-w-[calc(100vw-2rem)] p-0" align="start">
         <div className="flex flex-col gap-2 border-b p-3">
           <div className="flex items-center gap-2">
-            <span className="text-muted-foreground text-xs">Field</span>
+            <label htmlFor={fieldSelectId} className="text-muted-foreground text-xs">
+              Field
+            </label>
             <Select value={dimension} onValueChange={v => setDimension(v as Dimension)}>
-              <SelectTrigger className="h-8 flex-1">
+              <SelectTrigger id={fieldSelectId} className="h-8 flex-1">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

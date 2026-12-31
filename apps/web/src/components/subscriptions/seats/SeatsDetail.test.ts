@@ -8,6 +8,19 @@ import {
 } from './SeatsDetail';
 import { getScheduledSeatDecrease } from './scheduled-seat-decrease';
 
+jest.mock('@/components/ui/dialog', () => {
+  const mockReact = jest.requireActual('react') as typeof React;
+  const Container = ({ children }: { children?: React.ReactNode }) =>
+    mockReact.createElement('div', null, children);
+  return {
+    Dialog: Container,
+    DialogContent: Container,
+    DialogHeader: Container,
+    DialogTitle: Container,
+    DialogFooter: Container,
+  };
+});
+
 type QueryOptionsInput = {
   trpc?: { context?: { skipBatch?: boolean } };
   enabled?: boolean;
@@ -303,6 +316,12 @@ describe('SeatsDetail', () => {
       { organizationId: 'org-1', cursor: 'cursor-1' },
       { context: { skipBatch: true } }
     );
+  });
+
+  test('labels the seat-count input in the change-seat dialog', () => {
+    const html = render();
+
+    expect(html).toContain('aria-label="Seat count"');
   });
 });
 

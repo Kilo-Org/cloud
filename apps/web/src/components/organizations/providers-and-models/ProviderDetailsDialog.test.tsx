@@ -183,6 +183,15 @@ describe('ProviderDetailsDialog virtualization', () => {
     );
   });
 
+  it('labels each model checkbox with the model name', () => {
+    const document = renderStatic(createElement(ProviderDetailsDialog, dialogProps()));
+    const labels = Array.from(document.querySelectorAll('tbody input[type="checkbox"]')).map(
+      checkbox => checkbox.getAttribute('aria-label')
+    );
+
+    expect(labels).toEqual(['Enable Model 0', 'Enable Model 1', 'Enable Model 2']);
+  });
+
   it('mounts only a bounded window of rows between measured-height spacer rows', () => {
     const rows = makeRows(604);
     const document = renderStatic(

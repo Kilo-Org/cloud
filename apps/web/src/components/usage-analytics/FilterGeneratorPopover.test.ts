@@ -117,8 +117,8 @@ jest.mock('@/components/ui/select', () => {
     children?: React.ReactNode;
   }) =>
     mockReact.createElement(SelectContext.Provider, { value: { value, onValueChange } }, children);
-  const SelectTrigger = ({ children }: { children?: React.ReactNode }) =>
-    mockReact.createElement('span', null, children);
+  const SelectTrigger = ({ id, children }: { id?: string; children?: React.ReactNode }) =>
+    mockReact.createElement('span', { id }, children);
   const SelectValue = () => {
     const context = mockReact.useContext(SelectContext);
     return mockReact.createElement('span', { 'data-select-value': context.value }, context.value);
@@ -342,6 +342,23 @@ beforeEach(() => {
 afterEach(() => {
   mounted?.cleanup();
   mounted = undefined;
+});
+
+describe('FilterGeneratorPopover field label', () => {
+  it('associates the Field label with the select trigger', async () => {
+    const { container } = await mountPopover();
+    await openPopover(container);
+
+    const label = Array.from(container.querySelectorAll('label')).find(
+      candidate => candidate.textContent === 'Field'
+    );
+    expect(label).toBeDefined();
+    expect(label?.getAttribute('for')).toBeTruthy();
+    const trigger = Array.from(container.querySelectorAll('[id]')).find(
+      candidate => candidate.id === label?.getAttribute('for')
+    );
+    expect(trigger).toBeDefined();
+  });
 });
 
 describe('FilterGeneratorPopover breakdown query scoping', () => {

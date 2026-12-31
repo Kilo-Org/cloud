@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, useMemo, useState } from 'react';
+import React, { memo, useId, useMemo, useState } from 'react';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -50,13 +50,15 @@ export const TimezoneSelector = memo(function TimezoneSelector({
 }: TimezoneSelectorProps) {
   const [open, setOpen] = useState(false);
   const timezones = useMemo(() => getTimezones(), []);
+  const triggerId = useId();
 
   return (
     <div className="space-y-2">
-      <Label>Timezone</Label>
+      <Label htmlFor={triggerId}>Timezone</Label>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <Button
+            id={triggerId}
             variant="outline"
             role="combobox"
             aria-expanded={open}

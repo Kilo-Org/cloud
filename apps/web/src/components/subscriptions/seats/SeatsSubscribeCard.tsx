@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { usePostHog } from 'posthog-js/react';
 import { toast } from 'sonner';
 import { Loader2 } from 'lucide-react';
@@ -51,6 +51,7 @@ export function SeatsSubscribeCard({
   const [seatCount, setSeatCount] = useState<number | null>(null);
   const seededFromDefaults = useRef(false);
   const hog = usePostHog();
+  const seatCountInputId = useId();
 
   const seatUsageQuery = useOrganizationSeatUsage(organizationId, {
     enabled: initialUsedSeats === undefined,
@@ -185,12 +186,15 @@ export function SeatsSubscribeCard({
 
         <div className="bg-muted/5 rounded-xl p-3 md:p-4">
           <div className="flex flex-col items-center justify-center gap-3 text-center md:flex-row md:gap-4">
-            <div className="text-base font-medium md:text-sm">Number of seats</div>
+            <label htmlFor={seatCountInputId} className="text-base font-medium md:text-sm">
+              Number of seats
+            </label>
 
             <div className="flex flex-col items-center gap-2.5 md:flex-row md:gap-3">
               <div className="flex items-center gap-1.5">
                 <Button
                   type="button"
+                  aria-label="Decrease seat count"
                   variant="ghost"
                   size="sm"
                   disabled={decrementDisabled}
@@ -204,6 +208,7 @@ export function SeatsSubscribeCard({
                 </Button>
 
                 <Input
+                  id={seatCountInputId}
                   value={effectiveSeatCount}
                   inputMode="numeric"
                   disabled={isPending}
@@ -218,6 +223,7 @@ export function SeatsSubscribeCard({
 
                 <Button
                   type="button"
+                  aria-label="Increase seat count"
                   variant="ghost"
                   size="sm"
                   disabled={incrementDisabled}

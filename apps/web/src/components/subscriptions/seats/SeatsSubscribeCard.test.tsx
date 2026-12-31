@@ -43,10 +43,16 @@ jest.mock('@/components/ui/button', () => ({
     onClick?: () => void;
     disabled?: boolean;
     type?: 'button' | 'submit';
+    'aria-label'?: string;
   }) =>
     mockReact.createElement(
       'button',
-      { type: props.type ?? 'button', onClick: props.onClick, disabled: props.disabled },
+      {
+        type: props.type ?? 'button',
+        onClick: props.onClick,
+        disabled: props.disabled,
+        'aria-label': props['aria-label'],
+      },
       props.children
     ),
 }));
@@ -54,9 +60,11 @@ jest.mock('@/components/ui/input', () => ({
   Input: (props: {
     value?: number;
     disabled?: boolean;
+    id?: string;
     onChange?: (event: { target: { value: string } }) => void;
   }) =>
     mockReact.createElement('input', {
+      id: props.id,
       value: props.value,
       disabled: props.disabled,
       onChange: props.onChange,
@@ -134,6 +142,23 @@ afterEach(() => {
   jest.clearAllMocks();
   mockSeatUsageData = { usedSeats: 5 };
   mockResubscribeDefaultsData = undefined;
+});
+
+describe('SeatsSubscribeCard seat controls', () => {
+  test('associates the seat-count label with its input and names the stepper buttons', async () => {
+    await withSeatsSubscribeCard(async container => {
+      const label = container.querySelector('label');
+      const input = container.querySelector('input');
+      expect(label?.textContent).toBe('Number of seats');
+      expect(label?.getAttribute('for')).toBeTruthy();
+      expect(label?.getAttribute('for')).toBe(input?.id);
+      const buttonLabels = Array.from(container.querySelectorAll('button')).map(button =>
+        button.getAttribute('aria-label')
+      );
+      expect(buttonLabels).toContain('Decrease seat count');
+      expect(buttonLabels).toContain('Increase seat count');
+    });
+  });
 });
 
 describe('SeatsSubscribeCard above-maximum seats', () => {

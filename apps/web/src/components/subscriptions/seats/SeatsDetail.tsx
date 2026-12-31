@@ -368,6 +368,7 @@ export function SeatsDetail({
               <Minus className="h-4 w-4" />
             </Button>
             <Input
+              aria-label="Seat count"
               className="w-20 text-center"
               value={seatCount}
               onChange={event => setSeatCount(event.target.value)}

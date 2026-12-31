@@ -9,10 +9,91 @@
  */
 export const MAX_TOOL_IMAGES = 50;
 
+export const TOOL_IMAGE_CHANGE_JOURNAL_MAX_ENTRIES = 64;
+export const TOOL_IMAGE_CHANGE_JOURNAL_TTL_MS = 60_000;
+
 const toolImages = new Map<string, string>();
 let toolImagesRevision = 0;
 
+interface ToolImageChangeRecord {
+  readonly partIds: readonly string[];
+  readonly sequence: number;
+  readonly timestamp: number;
+}
+
+const toolImageChanges: ToolImageChangeRecord[] = [];
+let toolImageChangeSequence = 0;
+const EMPTY_CHANGED_PART_IDS: ReadonlySet<string> = new Set();
+
+const pruneToolImageChanges = (now: number): void => {
+  while (toolImageChanges.length > 0) {
+    const oldest = toolImageChanges[0];
+    if (oldest === undefined || now - oldest.timestamp < TOOL_IMAGE_CHANGE_JOURNAL_TTL_MS) {
+      break;
+    }
+    toolImageChanges.shift();
+  }
+};
+
+const recordToolImageChanges = (partIds: readonly string[], now: number): void => {
+  if (partIds.length === 0) {
+    return;
+  }
+  pruneToolImageChanges(now);
+  toolImageChangeSequence += 1;
+  toolImageChanges.push({
+    partIds: partIds.length === 1 ? partIds : [...new Set(partIds)],
+    sequence: toolImageChangeSequence,
+    timestamp: now,
+  });
+  while (toolImageChanges.length > TOOL_IMAGE_CHANGE_JOURNAL_MAX_ENTRIES) {
+    toolImageChanges.shift();
+  }
+};
+
+export interface ToolImageChanges {
+  readonly changedPartIds: ReadonlySet<string>;
+  readonly cursor: number;
+  readonly stale: boolean;
+}
+
 export const getToolImagesRevision = (): number => toolImagesRevision;
+
+/** Current journal position; pass it to `getToolImageChangesSince` later. */
+export const getToolImagesCursor = (): number => {
+  pruneToolImageChanges(Date.now());
+  return toolImageChangeSequence;
+};
+
+export const getToolImageChangesSince = (cursor: number): ToolImageChanges => {
+  pruneToolImageChanges(Date.now());
+  const currentCursor = toolImageChangeSequence;
+  if (cursor === currentCursor) {
+    return { changedPartIds: EMPTY_CHANGED_PART_IDS, cursor: currentCursor, stale: false };
+  }
+
+  const oldest = toolImageChanges[0];
+  if (
+    !Number.isInteger(cursor) ||
+    cursor < 0 ||
+    cursor > currentCursor ||
+    oldest === undefined ||
+    cursor < oldest.sequence - 1
+  ) {
+    return { changedPartIds: EMPTY_CHANGED_PART_IDS, cursor: currentCursor, stale: true };
+  }
+
+  const changedPartIds = new Set<string>();
+  for (const record of toolImageChanges) {
+    if (record.sequence <= cursor) {
+      continue;
+    }
+    for (const partId of record.partIds) {
+      changedPartIds.add(partId);
+    }
+  }
+  return { changedPartIds, cursor: currentCursor, stale: false };
+};
 
 export const rememberToolImage = (
   partId: string,
@@ -24,22 +105,31 @@ export const rememberToolImage = (
   if (!attachment.dataUrl.startsWith('data:image/')) {
     return;
   }
+  const previousDataUrl = toolImages.get(partId);
   toolImages.delete(partId);
   toolImages.set(partId, attachment.dataUrl);
+  const changedPartIds: string[] = [];
+  if (previousDataUrl !== attachment.dataUrl) {
+    changedPartIds.push(partId);
+  }
   while (toolImages.size > MAX_TOOL_IMAGES) {
     const [oldest] = toolImages.keys();
     if (oldest === undefined) {
       break;
     }
     toolImages.delete(oldest);
+    changedPartIds.push(oldest);
   }
   toolImagesRevision += 1;
+  recordToolImageChanges(changedPartIds, Date.now());
 };
 
 export const getToolImage = (partId: string): string | undefined => toolImages.get(partId);
 
 /** Clears remembered images and bumps the revision so cached renders refresh. */
 export const clearToolImages = (): void => {
+  const changedPartIds = [...toolImages.keys()];
   toolImages.clear();
   toolImagesRevision += 1;
+  recordToolImageChanges(changedPartIds, Date.now());
 };

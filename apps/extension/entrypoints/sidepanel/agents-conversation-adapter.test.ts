@@ -5,6 +5,8 @@ import {
   clearToolImages,
   MAX_TOOL_IMAGES,
   rememberToolImage,
+  TOOL_IMAGE_CHANGE_JOURNAL_MAX_ENTRIES,
+  TOOL_IMAGE_CHANGE_JOURNAL_TTL_MS,
 } from '@/src/shared/agent-tool-images';
 import {
   AGENT_CONVERSATION_CACHE_MAX_ENTRIES,
@@ -46,6 +48,34 @@ const assistantInfo = (
   tokens: { cache: { read: 0, write: 0 }, input: 0, output: 0, reasoning: 0 },
   ...overrides,
 });
+
+const completedToolPart = (
+  id: string,
+  counter?: { reads: number }
+): Extract<Part, { type: 'tool' }> => {
+  const state = {
+    input: { path: `src/${id}.ts` },
+    metadata: {},
+    output: `output-${id}`,
+    status: 'completed' as const,
+    time: { end: 2100, start: 2000 },
+    title: 'read',
+  };
+  return {
+    callID: `call-${id}`,
+    id,
+    get state() {
+      if (counter !== undefined) {
+        counter.reads += 1;
+      }
+      return state;
+    },
+    messageID: `msg-${id}`,
+    sessionID: 'ses-1',
+    tool: 'read',
+    type: 'tool' as const,
+  } as Extract<Part, { type: 'tool' }>;
+};
 
 describe('agent conversation mapping', () => {
   beforeEach(() => {
@@ -1389,5 +1419,355 @@ describe('conversation item memoization', () => {
 
     toAgentConversationItemList(firstStatic.messages, [tailMessage]);
     expect(firstStatic.reads()).toBeGreaterThan(readsAfterFirst);
+  });
+
+  it('updates only completed tools whose images changed and preserves unrelated tool identity', () => {
+    const changedReads = { reads: 0 };
+    const unrelatedReads = { reads: 0 };
+    const message: StoredMessage = {
+      info: assistantInfo('msg-tool-images', { time: { completed: 2100, created: 2000 } }),
+      parts: [
+        completedToolPart('p-changed', changedReads),
+        completedToolPart('p-unrelated', unrelatedReads),
+      ],
+    };
+    const initial = toAgentConversationItems([message]);
+    const unrelatedReadsAfterInitial = unrelatedReads.reads;
+    expect(unrelatedReadsAfterInitial).toBeGreaterThan(0);
+
+    rememberToolImage('p-changed', {
+      dataUrl: 'data:image/png;base64,ONE',
+      mime: 'image/png',
+    });
+    const withImage = toAgentConversationItems([message]);
+    expect(withImage[0]).toMatchObject({ result: { imageDataUrl: 'data:image/png;base64,ONE' } });
+    expect(withImage[0]).not.toBe(initial[0]);
+    expect(withImage[1]).toBe(initial[1]);
+    expect(hasImageDataUrl(initial[0])).toBe(false);
+    expect(unrelatedReads.reads).toBe(unrelatedReadsAfterInitial);
+
+    const changedReadsAfterAttach = changedReads.reads;
+    rememberToolImage('p-changed', {
+      dataUrl: 'data:image/png;base64,TWO',
+      mime: 'image/png',
+    });
+    const replaced = toAgentConversationItems([message]);
+    expect(replaced[0]).toMatchObject({ result: { imageDataUrl: 'data:image/png;base64,TWO' } });
+    expect(withImage[0]).toMatchObject({ result: { imageDataUrl: 'data:image/png;base64,ONE' } });
+    expect(replaced[1]).toBe(initial[1]);
+    expect(unrelatedReads.reads).toBe(unrelatedReadsAfterInitial);
+    expect(changedReads.reads).toBeGreaterThan(changedReadsAfterAttach);
+
+    clearToolImages();
+    const cleared = toAgentConversationItems([message]);
+    expect(hasImageDataUrl(cleared[0])).toBe(false);
+    expect(cleared[1]).toBe(initial[1]);
+    expect(unrelatedReads.reads).toBe(unrelatedReadsAfterInitial);
+  });
+
+  it('keeps cached tool items for invalid and identical image writes', () => {
+    const reads = { reads: 0 };
+    const message: StoredMessage = {
+      info: assistantInfo('msg-same-image', { time: { completed: 2100, created: 2000 } }),
+      parts: [completedToolPart('p-same', reads)],
+    };
+    const initial = toAgentConversationItems([message]);
+    const readsAfterInitial = reads.reads;
+    expect(readsAfterInitial).toBeGreaterThan(0);
+
+    rememberToolImage('p-same', {
+      dataUrl: 'data:text/plain;base64,AA==',
+      mime: 'text/plain',
+    });
+    rememberToolImage('p-same', {
+      dataUrl: 'https://example.com/shot.png',
+      mime: 'image/png',
+    });
+    expect(toAgentConversationItems([message])[0]).toBe(initial[0]);
+    expect(reads.reads).toBe(readsAfterInitial);
+
+    rememberToolImage('p-same', {
+      dataUrl: 'data:image/png;base64,SAME',
+      mime: 'image/png',
+    });
+    const withImage = toAgentConversationItems([message]);
+    expect(withImage[0]).toMatchObject({ result: { imageDataUrl: 'data:image/png;base64,SAME' } });
+    const readsAfterAttach = reads.reads;
+    expect(readsAfterAttach).toBeGreaterThan(readsAfterInitial);
+
+    rememberToolImage('p-same', {
+      dataUrl: 'data:image/png;base64,SAME',
+      mime: 'image/png',
+    });
+    const repeated = toAgentConversationItems([message]);
+    expect(repeated[0]).toBe(withImage[0]);
+    expect(reads.reads).toBe(readsAfterAttach);
+  });
+
+  it('updates only the affected historical tool and keeps other historical items stable', () => {
+    const changedReads = { reads: 0 };
+    const stableReads = { reads: 0 };
+    const staticMessages: StoredMessage[] = [
+      {
+        info: assistantInfo('msg-static-a', { time: { completed: 2100, created: 2000 } }),
+        parts: [completedToolPart('p-static-a', changedReads)],
+      },
+      {
+        info: assistantInfo('msg-static-b', { time: { completed: 2100, created: 2000 } }),
+        parts: [completedToolPart('p-static-b', stableReads)],
+      },
+    ];
+    const initial = toAgentConversationItemList(staticMessages);
+    const stableReadsAfterInitial = stableReads.reads;
+    const stableItem = initial.at(1);
+    expect(initial.at(0)).toBeDefined();
+    expect(stableItem).toBeDefined();
+
+    rememberToolImage('p-static-a', {
+      dataUrl: 'data:image/png;base64,STATIC',
+      mime: 'image/png',
+    });
+    const withImage = toAgentConversationItemList(staticMessages);
+    expect(withImage.at(0)).toMatchObject({
+      result: { imageDataUrl: 'data:image/png;base64,STATIC' },
+    });
+    expect(withImage.at(0)).not.toBe(initial.at(0));
+    expect(withImage.at(1)).toBe(stableItem);
+    expect(hasImageDataUrl(initial.at(0))).toBe(false);
+    expect(stableReads.reads).toBe(stableReadsAfterInitial);
+
+    for (let index = 0; index < MAX_TOOL_IMAGES; index += 1) {
+      rememberToolImage(`p-static-filler-${index}`, {
+        dataUrl: `data:image/png;base64,${index}`,
+        mime: 'image/png',
+      });
+    }
+    const afterEviction = toAgentConversationItemList(staticMessages);
+    expect(hasImageDataUrl(afterEviction.at(0))).toBe(false);
+    expect(afterEviction.at(1)).toBe(stableItem);
+    expect(stableReads.reads).toBe(stableReadsAfterInitial);
+    expect(withImage.at(0)).toMatchObject({
+      result: { imageDataUrl: 'data:image/png;base64,STATIC' },
+    });
+  });
+
+  it('updates committed and tail tool images in streaming messages, including duplicate part ids', () => {
+    const otherReads = { reads: 0 };
+    const committedDupReads = { reads: 0 };
+    const tailDupReads = { reads: 0 };
+    const info = assistantInfo('msg-stream-images');
+    const otherPart = completedToolPart('p-stream-other', otherReads);
+    const committedDup = completedToolPart('p-stream-dup', committedDupReads);
+    const tailDup = completedToolPart('p-stream-dup', tailDupReads);
+    const firstText = {
+      id: 'p-stream-text',
+      messageID: info.id,
+      sessionID: 'ses-1',
+      text: 'one',
+      type: 'text' as const,
+    };
+    const makeMessage = (parts: Part[]): StoredMessage => ({ info, parts });
+    const initial = toAgentConversationItemList(
+      [],
+      [makeMessage([otherPart, committedDup, tailDup])]
+    );
+    const otherReadsAfterInitial = otherReads.reads;
+    const otherItem = initial.at(0);
+    expect(otherReadsAfterInitial).toBeGreaterThan(0);
+    expect(initial.at(1)).toBeDefined();
+    expect(initial.at(2)).toBeDefined();
+    expect(hasImageDataUrl(initial.at(1))).toBe(false);
+    expect(hasImageDataUrl(initial.at(2))).toBe(false);
+
+    rememberToolImage('p-stream-dup', {
+      dataUrl: 'data:image/png;base64,DUP',
+      mime: 'image/png',
+    });
+    const withDupImage = toAgentConversationItemList(
+      [],
+      [makeMessage([otherPart, committedDup, tailDup])]
+    );
+    expect(withDupImage.at(0)).toBe(otherItem);
+    expect(withDupImage.at(1)).toMatchObject({
+      result: { imageDataUrl: 'data:image/png;base64,DUP' },
+    });
+    expect(withDupImage.at(2)).toMatchObject({
+      result: { imageDataUrl: 'data:image/png;base64,DUP' },
+    });
+    expect(withDupImage.at(1)).not.toBe(initial.at(1));
+    expect(withDupImage.at(2)).not.toBe(initial.at(2));
+    expect(otherReads.reads).toBe(otherReadsAfterInitial);
+    expect(hasImageDataUrl(initial.at(1))).toBe(false);
+    expect(hasImageDataUrl(initial.at(2))).toBe(false);
+
+    const appended = toAgentConversationItemList(
+      [],
+      [makeMessage([otherPart, committedDup, tailDup, firstText])]
+    );
+    expect(appended.at(0)).toBe(otherItem);
+    expect(appended.at(1)).toMatchObject({
+      result: { imageDataUrl: 'data:image/png;base64,DUP' },
+    });
+    expect(appended.at(2)).toMatchObject({
+      result: { imageDataUrl: 'data:image/png;base64,DUP' },
+    });
+    const textItem = appended.at(3);
+    expect(textItem).toMatchObject({ event: { id: 'p-stream-text', text: 'one' } });
+
+    rememberToolImage('p-stream-dup', {
+      dataUrl: 'data:image/png;base64,DUP-NEXT',
+      mime: 'image/png',
+    });
+    const replaced = toAgentConversationItemList(
+      [],
+      [makeMessage([otherPart, committedDup, tailDup, firstText])]
+    );
+    expect(replaced.at(0)).toBe(otherItem);
+    expect(replaced.at(1)).toMatchObject({
+      result: { imageDataUrl: 'data:image/png;base64,DUP-NEXT' },
+    });
+    expect(replaced.at(2)).toMatchObject({
+      result: { imageDataUrl: 'data:image/png;base64,DUP-NEXT' },
+    });
+    expect(replaced.at(3)).toBe(textItem);
+    expect(otherReads.reads).toBe(otherReadsAfterInitial);
+
+    clearToolImages();
+    const cleared = toAgentConversationItemList(
+      [],
+      [makeMessage([otherPart, committedDup, tailDup, firstText])]
+    );
+    expect(cleared.at(0)).toBe(otherItem);
+    expect(hasImageDataUrl(cleared.at(1))).toBe(false);
+    expect(hasImageDataUrl(cleared.at(2))).toBe(false);
+    expect(cleared.at(3)).toBe(textItem);
+    expect(otherReads.reads).toBe(otherReadsAfterInitial);
+    expect(withDupImage.at(1)).toMatchObject({
+      result: { imageDataUrl: 'data:image/png;base64,DUP' },
+    });
+  });
+
+  it('reuses historical and streaming completed tools when unrelated images change', () => {
+    const historyReads = { reads: 0 };
+    const tailToolReads = { reads: 0 };
+    const historyMessage: StoredMessage = {
+      info: assistantInfo('msg-history-tool', { time: { completed: 2100, created: 2000 } }),
+      parts: [completedToolPart('p-history-tool', historyReads)],
+    };
+    const countedStatic = countArrayReads([historyMessage]);
+    const info = assistantInfo('msg-stream-tool');
+    const tailTool = completedToolPart('p-tail-tool', tailToolReads);
+    const makeStreamingMessage = (text: string): StoredMessage => ({
+      info,
+      parts: [
+        tailTool,
+        {
+          id: 'p-stream-tail-text',
+          messageID: info.id,
+          sessionID: 'ses-1',
+          text,
+          type: 'text' as const,
+        },
+      ],
+    });
+    const first = toAgentConversationItemList(countedStatic.messages, [
+      makeStreamingMessage('one'),
+    ]);
+    const staticReadsAfterFirst = countedStatic.reads();
+    const historyReadsAfterFirst = historyReads.reads;
+    const tailToolReadsAfterFirst = tailToolReads.reads;
+    const historyItem = first.at(0);
+    const tailToolItem = first.at(1);
+    expect(staticReadsAfterFirst).toBeGreaterThan(0);
+    expect(historyReadsAfterFirst).toBeGreaterThan(0);
+    expect(tailToolReadsAfterFirst).toBeGreaterThan(0);
+
+    rememberToolImage('p-unrelated-stream-image', {
+      dataUrl: 'data:image/png;base64,OTHER',
+      mime: 'image/png',
+    });
+    const second = toAgentConversationItemList(countedStatic.messages, [
+      makeStreamingMessage('two'),
+    ]);
+    expect(second.at(0)).toBe(historyItem);
+    expect(second.at(1)).toBe(tailToolItem);
+    expect(second.at(2)).toMatchObject({ event: { id: 'p-stream-tail-text', text: 'two' } });
+    expect(countedStatic.reads()).toBe(staticReadsAfterFirst);
+    expect(historyReads.reads).toBe(historyReadsAfterFirst);
+    expect(tailToolReads.reads).toBe(tailToolReadsAfterFirst);
+
+    for (let index = 0; index < MAX_TOOL_IMAGES; index += 1) {
+      rememberToolImage(`p-stream-filler-${index}`, {
+        dataUrl: `data:image/png;base64,${index}`,
+        mime: 'image/png',
+      });
+    }
+    const third = toAgentConversationItemList(countedStatic.messages, [
+      makeStreamingMessage('three'),
+    ]);
+    expect(third.at(0)).toBe(historyItem);
+    expect(third.at(1)).toBe(tailToolItem);
+    expect(third.at(2)).toMatchObject({ event: { id: 'p-stream-tail-text', text: 'three' } });
+    expect(countedStatic.reads()).toBe(staticReadsAfterFirst);
+    expect(historyReads.reads).toBe(historyReadsAfterFirst);
+    expect(tailToolReads.reads).toBe(tailToolReadsAfterFirst);
+    expect(first.at(2)).toMatchObject({ event: { id: 'p-stream-tail-text', text: 'one' } });
+  });
+
+  it('rebuilds completed tools when the change journal overflows', () => {
+    const counter = { reads: 0 };
+    const message: StoredMessage = {
+      info: assistantInfo('msg-journal-tool', { time: { completed: 2100, created: 2000 } }),
+      parts: [completedToolPart('p-journal-target', counter)],
+    };
+    rememberToolImage('p-journal-target', {
+      dataUrl: 'data:image/png;base64,INITIAL',
+      mime: 'image/png',
+    });
+    const initial = toAgentConversationItems([message]);
+    expect(initial[0]).toMatchObject({
+      result: { imageDataUrl: 'data:image/png;base64,INITIAL' },
+    });
+
+    for (let index = 0; index < TOOL_IMAGE_CHANGE_JOURNAL_MAX_ENTRIES + 1; index += 1) {
+      rememberToolImage(`p-journal-filler-${index}`, {
+        dataUrl: `data:image/png;base64,${index}`,
+        mime: 'image/png',
+      });
+    }
+    const afterOverflow = toAgentConversationItems([message]);
+    expect(hasImageDataUrl(afterOverflow[0])).toBe(false);
+    expect(hasImageDataUrl(initial[0])).toBe(true);
+  });
+
+  it('rebuilds completed tools when the change journal TTL expires', () => {
+    const counter = { reads: 0 };
+    const message: StoredMessage = {
+      info: assistantInfo('msg-ttl-tool', { time: { completed: 2100, created: 2000 } }),
+      parts: [completedToolPart('p-ttl-tool', counter)],
+    };
+    const base = Date.now();
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(base);
+    try {
+      rememberToolImage('p-ttl-tool', {
+        dataUrl: 'data:image/png;base64,TTL-ONE',
+        mime: 'image/png',
+      });
+      const initial = toAgentConversationItems([message]);
+      expect(initial[0]).toMatchObject({
+        result: { imageDataUrl: 'data:image/png;base64,TTL-ONE' },
+      });
+      rememberToolImage('p-ttl-tool', {
+        dataUrl: 'data:image/png;base64,TTL-TWO',
+        mime: 'image/png',
+      });
+      nowSpy.mockReturnValue(base + TOOL_IMAGE_CHANGE_JOURNAL_TTL_MS + 1);
+      const refreshed = toAgentConversationItems([message]);
+      expect(refreshed[0]).toMatchObject({
+        result: { imageDataUrl: 'data:image/png;base64,TTL-TWO' },
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

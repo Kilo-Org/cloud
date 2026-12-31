@@ -5,7 +5,12 @@ import type {
   ConversationItemList,
   GroupedConversationItem,
 } from '@/src/shared/agent-conversation';
-import { getToolImage, getToolImagesRevision } from '@/src/shared/agent-tool-images';
+import {
+  getToolImage,
+  getToolImageChangesSince,
+  getToolImagesCursor,
+  getToolImagesRevision,
+} from '@/src/shared/agent-tool-images';
 
 /** True while this assistant message is still producing output. */
 export const isMessageStreaming = (message: StoredMessage): boolean =>
@@ -114,17 +119,73 @@ const toConversationItem = (
   return undefined;
 };
 
-interface CachedMessage {
+interface ImageState {
+  readonly cursor: number;
+  readonly revision: number;
+}
+
+const readImageState = (): ImageState => ({
+  cursor: getToolImagesCursor(),
+  revision: getToolImagesRevision(),
+});
+
+interface ImageValidatedEntry {
+  imageCursor: number;
+  imageDeps: ReadonlySet<string>;
+  imageRevision: number;
+}
+
+type ImageInvalidation =
+  | { readonly kind: 'none' }
+  | { readonly changedPartIds: ReadonlySet<string> | undefined; readonly kind: 'affected' };
+
+const NONE_INVALIDATION: ImageInvalidation = { kind: 'none' };
+
+const intersectsChangedPartIds = (
+  dependencies: ReadonlySet<string>,
+  changedPartIds: ReadonlySet<string>
+): boolean => {
+  if (dependencies.size === 0 || changedPartIds.size === 0) {
+    return false;
+  }
+  for (const partId of changedPartIds) {
+    if (dependencies.has(partId)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const getImageInvalidation = (entry: ImageValidatedEntry, state: ImageState): ImageInvalidation => {
+  if (entry.imageRevision === state.revision || entry.imageDeps.size === 0) {
+    return NONE_INVALIDATION;
+  }
+  const changes = getToolImageChangesSince(entry.imageCursor);
+  if (changes.stale) {
+    return { changedPartIds: undefined, kind: 'affected' };
+  }
+  if (!intersectsChangedPartIds(entry.imageDeps, changes.changedPartIds)) {
+    return NONE_INVALIDATION;
+  }
+  return { changedPartIds: changes.changedPartIds, kind: 'affected' };
+};
+
+const markImageEntryValidated = (entry: ImageValidatedEntry, state: ImageState): void => {
+  entry.imageCursor = state.cursor;
+  entry.imageRevision = state.revision;
+};
+
+interface CachedMessage extends ImageValidatedEntry {
   info: StoredMessage['info'];
   items: GroupedConversationItem[];
   parts: StoredMessage['parts'];
-  toolImagesRevision: number | undefined;
 }
 
 interface CachedPart {
+  imageCursor: number | undefined;
+  imageRevision: number | undefined;
   item: GroupedConversationItem | undefined;
   role: StoredMessage['info']['role'] | undefined;
-  toolImagesRevision: number | undefined;
 }
 
 let messageCache = new WeakMap<StoredMessage, CachedMessage>();
@@ -201,31 +262,57 @@ const isCompletedToolPart = (part: Part): boolean =>
 
 interface MappedPart {
   readonly completedTool: boolean;
+  readonly imagePartId: string | undefined;
   readonly item: GroupedConversationItem | undefined;
 }
 
-const mapPart = (message: StoredMessage, part: Part, toolImagesRevision: number): MappedPart => {
-  const cachedPart = partCache.get(part);
-  if (
-    cachedPart !== undefined &&
-    (part.type !== 'text' || cachedPart.role === message.info.role) &&
-    (cachedPart.toolImagesRevision === undefined ||
-      cachedPart.toolImagesRevision === toolImagesRevision)
-  ) {
-    return {
-      completedTool: cachedPart.toolImagesRevision !== undefined,
-      item: cachedPart.item,
-    };
-  }
+type PartImageContext =
+  | { readonly changedPartIds: ReadonlySet<string> | undefined; readonly kind: 'changed' }
+  | { readonly kind: 'validate' };
 
+const VALIDATE_PART_IMAGE_CONTEXT: PartImageContext = { kind: 'validate' };
+
+const cachePart = (message: StoredMessage, part: Part, state: ImageState): MappedPart => {
   const item = toConversationItem(message, part);
   const completedTool = isCompletedToolPart(part);
+  const imagePartId = completedTool ? part.id : undefined;
   partCache.set(part, {
+    imageCursor: completedTool ? state.cursor : undefined,
+    imageRevision: completedTool ? state.revision : undefined,
     item,
     role: part.type === 'text' ? message.info.role : undefined,
-    toolImagesRevision: completedTool ? toolImagesRevision : undefined,
   });
-  return { completedTool, item };
+  return { completedTool, imagePartId, item };
+};
+
+const mapPart = (
+  message: StoredMessage,
+  part: Part,
+  state: ImageState,
+  context: PartImageContext
+): MappedPart => {
+  const cachedPart = partCache.get(part);
+  if (cachedPart !== undefined && (part.type !== 'text' || cachedPart.role === message.info.role)) {
+    if (cachedPart.imageRevision === undefined) {
+      return { completedTool: false, imagePartId: undefined, item: cachedPart.item };
+    }
+    let affected: boolean;
+    if (context.kind === 'changed') {
+      affected = context.changedPartIds === undefined || context.changedPartIds.has(part.id);
+    } else if (cachedPart.imageRevision === state.revision) {
+      affected = false;
+    } else {
+      const changes = getToolImageChangesSince(cachedPart.imageCursor ?? 0);
+      affected = changes.stale || changes.changedPartIds.has(part.id);
+    }
+    if (!affected) {
+      cachedPart.imageCursor = state.cursor;
+      cachedPart.imageRevision = state.revision;
+      return { completedTool: true, imagePartId: part.id, item: cachedPart.item };
+    }
+  }
+
+  return cachePart(message, part, state);
 };
 
 const toItemSegment = (item: GroupedConversationItem | undefined): ItemSegment =>
@@ -233,48 +320,56 @@ const toItemSegment = (item: GroupedConversationItem | undefined): ItemSegment =
 
 const mapMessageItems = (
   message: StoredMessage,
-  toolImagesRevision: number
+  state: ImageState,
+  context: PartImageContext
 ): GroupedConversationItem[] => {
   const messageItems: GroupedConversationItem[] = [];
-  let hasCompletedTool = false;
+  const imageDeps = new Set<string>();
 
   for (const part of message.parts) {
-    const mapped = mapPart(message, part, toolImagesRevision);
+    const mapped = mapPart(message, part, state, context);
     if (mapped.item !== undefined) {
       messageItems.push(mapped.item);
     }
-    if (mapped.completedTool) {
-      hasCompletedTool = true;
+    if (mapped.imagePartId !== undefined) {
+      imageDeps.add(mapped.imagePartId);
     }
   }
 
   messageCache.set(message, {
+    imageCursor: state.cursor,
+    imageDeps,
+    imageRevision: state.revision,
     info: message.info,
     items: messageItems,
     parts: message.parts,
-    toolImagesRevision: hasCompletedTool ? toolImagesRevision : undefined,
   });
   return messageItems;
 };
 
-const getMessageItems = (
-  message: StoredMessage,
-  toolImagesRevision: number
-): GroupedConversationItem[] => {
+const getMessageItems = (message: StoredMessage, state: ImageState): GroupedConversationItem[] => {
   const cachedMessage = messageCache.get(message);
-  return cachedMessage !== undefined &&
+  if (
+    cachedMessage !== undefined &&
     cachedMessage.info === message.info &&
-    cachedMessage.parts === message.parts &&
-    (cachedMessage.toolImagesRevision === undefined ||
-      cachedMessage.toolImagesRevision === toolImagesRevision)
-    ? cachedMessage.items
-    : mapMessageItems(message, toolImagesRevision);
+    cachedMessage.parts === message.parts
+  ) {
+    const invalidation = getImageInvalidation(cachedMessage, state);
+    if (invalidation.kind === 'none') {
+      markImageEntryValidated(cachedMessage, state);
+      return cachedMessage.items;
+    }
+    return mapMessageItems(message, state, {
+      changedPartIds: invalidation.changedPartIds,
+      kind: 'changed',
+    });
+  }
+  return mapMessageItems(message, state, VALIDATE_PART_IMAGE_CONTEXT);
 };
 
-interface CachedStaticPrefix {
+interface CachedStaticPrefix extends ImageValidatedEntry {
   expiresAt: number;
   items: readonly GroupedConversationItem[];
-  toolImagesRevision: number | undefined;
 }
 
 const staticPrefixCache = new Map<readonly StoredMessage[], CachedStaticPrefix>();
@@ -313,26 +408,28 @@ const setBoundedCacheEntry = <Key, Value>(cache: Map<Key, Value>, key: Key, valu
 
 const getStaticPrefix = (
   messages: readonly StoredMessage[],
-  toolImagesRevision: number,
+  state: ImageState,
   now: number
 ): CachedStaticPrefix => {
   const cached = getBoundedCacheEntry(staticPrefixCache, messages, now);
-  if (
-    cached !== undefined &&
-    (cached.toolImagesRevision === undefined || cached.toolImagesRevision === toolImagesRevision)
-  ) {
-    return cached;
-  }
   if (cached !== undefined) {
+    const invalidation = getImageInvalidation(cached, state);
+    if (invalidation.kind === 'none') {
+      markImageEntryValidated(cached, state);
+      return cached;
+    }
     staticPrefixCache.delete(messages);
   }
 
   const items: GroupedConversationItem[] = [];
-  let hasCompletedTool = false;
+  const imageDeps = new Set<string>();
   for (const message of messages) {
-    const messageItems = getMessageItems(message, toolImagesRevision);
-    if (messageCache.get(message)?.toolImagesRevision !== undefined) {
-      hasCompletedTool = true;
+    const messageItems = getMessageItems(message, state);
+    const cachedMessage = messageCache.get(message);
+    if (cachedMessage !== undefined) {
+      for (const partId of cachedMessage.imageDeps) {
+        imageDeps.add(partId);
+      }
     }
     for (const item of messageItems) {
       items.push(item);
@@ -341,24 +438,28 @@ const getStaticPrefix = (
 
   const entry: CachedStaticPrefix = {
     expiresAt: now + AGENT_CONVERSATION_CACHE_TTL_MS,
+    imageCursor: state.cursor,
+    imageDeps,
+    imageRevision: state.revision,
     items,
-    toolImagesRevision: hasCompletedTool ? toolImagesRevision : undefined,
   };
   setBoundedCacheEntry(staticPrefixCache, messages, entry);
   return entry;
 };
 
-interface CachedIncrementalMessage {
+interface CachedIncrementalMessage extends ImageValidatedEntry {
+  committedDeps: Map<string, number[]>;
   committedHasCompletedTool: boolean;
-  committedSegments: ItemSegments;
+  committedPartIndices: number[];
+  committedSegments: ItemSegment[];
   expiresAt: number;
   id: string;
   parts: readonly Part[];
   role: StoredMessage['info']['role'];
   tailHasCompletedTool: boolean;
   tailPart: Part | undefined;
+  tailPartId: string | undefined;
   tailSegment: ItemSegment;
-  toolImagesRevision: number | undefined;
 }
 
 interface MessageSegmentSpan {
@@ -376,22 +477,42 @@ const incrementalMessageCache = new Map<string, CachedIncrementalMessage>();
 const getIncrementalMessageKey = (message: StoredMessage): string =>
   `${message.info.sessionID}:${message.info.id}`;
 
+const addCommittedDependency = (
+  dependencies: Map<string, number[]>,
+  partId: string,
+  segmentIndex: number
+): void => {
+  const existing = dependencies.get(partId);
+  if (existing === undefined) {
+    dependencies.set(partId, [segmentIndex]);
+  } else {
+    existing.push(segmentIndex);
+  }
+};
+
 const buildIncrementalMessage = (
   message: StoredMessage,
-  toolImagesRevision: number,
+  state: ImageState,
   now: number
 ): IncrementalMessageResult => {
   const { info, parts } = message;
   const tailIndex = parts.length - 1;
   const committedSegments: ItemSegment[] = [];
+  const committedPartIndices: number[] = [];
+  const committedDeps = new Map<string, number[]>();
   let committedHasCompletedTool = false;
 
   for (let index = 0; index < tailIndex; index += 1) {
     const part = parts[index];
     if (part !== undefined) {
-      const mapped = mapPart(message, part, toolImagesRevision);
+      const mapped = mapPart(message, part, state, VALIDATE_PART_IMAGE_CONTEXT);
       if (mapped.item !== undefined) {
+        const segmentIndex = committedSegments.length;
         committedSegments.push([mapped.item]);
+        committedPartIndices.push(index);
+        if (mapped.imagePartId !== undefined) {
+          addCommittedDependency(committedDeps, mapped.imagePartId, segmentIndex);
+        }
       }
       if (mapped.completedTool) {
         committedHasCompletedTool = true;
@@ -402,33 +523,43 @@ const buildIncrementalMessage = (
   const tailPart = parts[tailIndex];
   let tailSegment: ItemSegment = EMPTY_ITEM_SEGMENT;
   let tailHasCompletedTool = false;
+  let tailPartId: string | undefined;
   if (tailPart !== undefined) {
-    const mapped = mapPart(message, tailPart, toolImagesRevision);
+    const mapped = mapPart(message, tailPart, state, VALIDATE_PART_IMAGE_CONTEXT);
     tailSegment = toItemSegment(mapped.item);
     tailHasCompletedTool = mapped.completedTool;
+    tailPartId = mapped.imagePartId;
   }
 
-  const hasCompletedTool = committedHasCompletedTool || tailHasCompletedTool;
+  const imageDeps = new Set<string>(committedDeps.keys());
+  if (tailPartId !== undefined) {
+    imageDeps.add(tailPartId);
+  }
   const entry: CachedIncrementalMessage = {
+    committedDeps,
     committedHasCompletedTool,
+    committedPartIndices,
     committedSegments,
     expiresAt: now + AGENT_CONVERSATION_CACHE_TTL_MS,
     id: info.id,
+    imageCursor: state.cursor,
+    imageDeps,
+    imageRevision: state.revision,
     parts,
     role: info.role,
     tailHasCompletedTool,
     tailPart,
+    tailPartId,
     tailSegment,
-    toolImagesRevision: hasCompletedTool ? toolImagesRevision : undefined,
   };
   return { entry, span: { committed: committedSegments, tail: tailSegment } };
 };
 
-// eslint-disable-next-line max-params -- message, cached entry, image revision and clock stay positional on the streaming hot path.
+// eslint-disable-next-line max-params -- message, cached entry, image state and clock stay positional on the streaming hot path.
 const reuseIncrementalMessage = (
   message: StoredMessage,
   cached: CachedIncrementalMessage,
-  toolImagesRevision: number,
+  state: ImageState,
   now: number
 ): IncrementalMessageResult | undefined => {
   const { info, parts } = message;
@@ -451,93 +582,169 @@ const reuseIncrementalMessage = (
     }
   }
 
-  let { committedSegments, committedHasCompletedTool } = cached;
-  let nextPartIndex = verifiedPrefixLength;
-  let appendedSegments: ItemSegment[] | null = null;
-  const appendCommitted = (segment: ItemSegment): void => {
-    if (segment.length === 0) {
-      return;
+  let committedSegments = cached.committedSegments;
+  let committedPartIndices = cached.committedPartIndices;
+  let committedDeps = cached.committedDeps;
+  let committedHasCompletedTool = cached.committedHasCompletedTool;
+  let tailSegment = cached.tailSegment;
+  let tailHasCompletedTool = cached.tailHasCompletedTool;
+  let tailPartId = cached.tailPartId;
+
+  const hasReusableTail = previousLength > 0 && parts[previousLength - 1] === cached.tailPart;
+
+  const ensureCommittedArrays = (): void => {
+    if (committedSegments === cached.committedSegments) {
+      committedSegments = [...committedSegments];
+      committedPartIndices = [...committedPartIndices];
     }
-    if (appendedSegments === null) {
-      appendedSegments = [...committedSegments, segment];
-    } else {
-      appendedSegments.push(segment);
+  };
+  const ensureCommittedDeps = (): void => {
+    if (committedDeps === cached.committedDeps) {
+      const copied = new Map<string, number[]>();
+      for (const [partId, indices] of cached.committedDeps) {
+        copied.set(partId, [...indices]);
+      }
+      committedDeps = copied;
     }
   };
 
-  const previousTailIndex = previousLength - 1;
-  const hasReusableTail = previousLength > 0 && parts[previousTailIndex] === cached.tailPart;
+  const invalidation = getImageInvalidation(cached, state);
+  if (invalidation.kind === 'affected') {
+    const affectedIds =
+      invalidation.changedPartIds === undefined
+        ? [...cached.imageDeps]
+        : [...invalidation.changedPartIds];
+    for (const partId of affectedIds) {
+      if (!cached.imageDeps.has(partId)) {
+        continue;
+      }
+      const committedIndices = cached.committedDeps.get(partId);
+      if (committedIndices !== undefined) {
+        ensureCommittedArrays();
+        for (const segmentIndex of committedIndices) {
+          const partIndex = cached.committedPartIndices[segmentIndex];
+          const part = partIndex === undefined ? undefined : parts[partIndex];
+          if (part === undefined) {
+            continue;
+          }
+          const mapped = cachePart(message, part, state);
+          committedSegments[segmentIndex] = toItemSegment(mapped.item);
+          if (mapped.completedTool) {
+            committedHasCompletedTool = true;
+          }
+        }
+      }
+      if (hasReusableTail && tailPartId === partId && cached.tailPart !== undefined) {
+        const mapped = cachePart(message, cached.tailPart, state);
+        tailSegment = toItemSegment(mapped.item);
+        tailHasCompletedTool = mapped.completedTool;
+        tailPartId = mapped.imagePartId;
+      }
+    }
+  }
 
   if (nextLength > previousLength && hasReusableTail) {
-    appendCommitted(cached.tailSegment);
-    committedHasCompletedTool ||= cached.tailHasCompletedTool;
-    nextPartIndex = previousLength;
+    if (tailSegment.length > 0) {
+      ensureCommittedArrays();
+      const segmentIndex = committedSegments.length;
+      committedSegments.push(tailSegment);
+      committedPartIndices.push(previousLength - 1);
+      if (tailPartId !== undefined) {
+        ensureCommittedDeps();
+        addCommittedDependency(committedDeps, tailPartId, segmentIndex);
+        committedHasCompletedTool = true;
+      } else if (tailHasCompletedTool) {
+        committedHasCompletedTool = true;
+      }
+    } else if (tailHasCompletedTool) {
+      committedHasCompletedTool = true;
+    }
   }
 
   const nextTailIndex = nextLength - 1;
+  const nextPartIndex =
+    nextLength > previousLength && hasReusableTail ? previousLength : verifiedPrefixLength;
   for (let index = nextPartIndex; index < nextTailIndex; index += 1) {
     const part = parts[index];
     if (part !== undefined) {
-      const mapped = mapPart(message, part, toolImagesRevision);
-      appendCommitted(toItemSegment(mapped.item));
+      const mapped = mapPart(message, part, state, VALIDATE_PART_IMAGE_CONTEXT);
+      if (mapped.item !== undefined) {
+        ensureCommittedArrays();
+        const segmentIndex = committedSegments.length;
+        committedSegments.push([mapped.item]);
+        committedPartIndices.push(index);
+        if (mapped.imagePartId !== undefined) {
+          ensureCommittedDeps();
+          addCommittedDependency(committedDeps, mapped.imagePartId, segmentIndex);
+        }
+      }
       if (mapped.completedTool) {
         committedHasCompletedTool = true;
       }
     }
   }
-  if (appendedSegments !== null) {
-    committedSegments = appendedSegments;
-  }
 
   const reusesTail = nextLength === previousLength && hasReusableTail;
   const nextTailPart = parts[nextTailIndex];
-  const tailPart = reusesTail ? cached.tailPart : nextTailPart;
-  let tailSegment = reusesTail ? cached.tailSegment : EMPTY_ITEM_SEGMENT;
-  let tailHasCompletedTool = reusesTail ? cached.tailHasCompletedTool : false;
-  if (!reusesTail && nextTailPart !== undefined) {
-    const mapped = mapPart(message, nextTailPart, toolImagesRevision);
-    tailSegment = toItemSegment(mapped.item);
-    tailHasCompletedTool = mapped.completedTool;
+  let tailPart: Part | undefined;
+  if (reusesTail) {
+    tailPart = cached.tailPart;
+  } else {
+    tailPart = nextTailPart;
+    if (nextTailPart !== undefined) {
+      const mapped = mapPart(message, nextTailPart, state, VALIDATE_PART_IMAGE_CONTEXT);
+      tailSegment = toItemSegment(mapped.item);
+      tailHasCompletedTool = mapped.completedTool;
+      tailPartId = mapped.imagePartId;
+    } else {
+      tailSegment = EMPTY_ITEM_SEGMENT;
+      tailHasCompletedTool = false;
+      tailPartId = undefined;
+    }
   }
 
-  const hasCompletedTool = committedHasCompletedTool || tailHasCompletedTool;
+  const dependenciesChanged =
+    committedDeps !== cached.committedDeps || tailPartId !== cached.tailPartId;
+  const imageDeps = dependenciesChanged
+    ? new Set<string>([...committedDeps.keys(), ...(tailPartId === undefined ? [] : [tailPartId])])
+    : cached.imageDeps;
   const entry: CachedIncrementalMessage = {
+    committedDeps,
     committedHasCompletedTool,
+    committedPartIndices,
     committedSegments,
     expiresAt: now + AGENT_CONVERSATION_CACHE_TTL_MS,
     id: info.id,
+    imageCursor: state.cursor,
+    imageDeps,
+    imageRevision: state.revision,
     parts,
     role,
     tailHasCompletedTool,
     tailPart,
+    tailPartId,
     tailSegment,
-    toolImagesRevision: hasCompletedTool ? toolImagesRevision : undefined,
   };
   return { entry, span: { committed: committedSegments, tail: tailSegment } };
 };
 
 const mapTailMessage = (
   message: StoredMessage,
-  toolImagesRevision: number,
+  state: ImageState,
   now: number
 ): MessageSegmentSpan => {
   const key = getIncrementalMessageKey(message);
   const cached = getBoundedCacheEntry(incrementalMessageCache, key, now);
   if (cached !== undefined) {
-    if (
-      cached.toolImagesRevision === undefined ||
-      cached.toolImagesRevision === toolImagesRevision
-    ) {
-      const reused = reuseIncrementalMessage(message, cached, toolImagesRevision, now);
-      if (reused !== undefined) {
-        setBoundedCacheEntry(incrementalMessageCache, key, reused.entry);
-        return reused.span;
-      }
+    const reused = reuseIncrementalMessage(message, cached, state, now);
+    if (reused !== undefined) {
+      setBoundedCacheEntry(incrementalMessageCache, key, reused.entry);
+      return reused.span;
     }
     incrementalMessageCache.delete(key);
   }
 
-  const built = buildIncrementalMessage(message, toolImagesRevision, now);
+  const built = buildIncrementalMessage(message, state, now);
   setBoundedCacheEntry(incrementalMessageCache, key, built.entry);
   return built.span;
 };
@@ -552,23 +759,23 @@ export const toAgentConversationItemList = (
   tailMessages: readonly StoredMessage[] = EMPTY_MESSAGES
 ): ConversationItemList => {
   const now = Date.now();
-  const toolImagesRevision = getToolImagesRevision();
+  const state = readImageState();
 
   if (tailMessages.length === 0) {
     if (messages.length === 0) {
       return EMPTY_CONVERSATION_ITEM_LIST;
     }
-    const prefix = getStaticPrefix(messages, toolImagesRevision, now);
+    const prefix = getStaticPrefix(messages, state, now);
     return createConversationItemList([prefix.items]);
   }
 
   const segments: ItemSegment[] = [];
-  const prefix = getStaticPrefix(messages, toolImagesRevision, now);
+  const prefix = getStaticPrefix(messages, state, now);
   if (prefix.items.length > 0) {
     segments.push(prefix.items);
   }
   for (const message of tailMessages) {
-    const span = mapTailMessage(message, toolImagesRevision, now);
+    const span = mapTailMessage(message, state, now);
     for (const segment of span.committed) {
       if (segment.length > 0) {
         segments.push(segment);
@@ -596,10 +803,10 @@ export const clearAgentConversationCache = (): void => {
  */
 export const toAgentConversationItems = (messages: StoredMessage[]): GroupedConversationItem[] => {
   const items: GroupedConversationItem[] = [];
-  const toolImagesRevision = getToolImagesRevision();
+  const state = readImageState();
 
   for (const message of messages) {
-    const messageItems = getMessageItems(message, toolImagesRevision);
+    const messageItems = getMessageItems(message, state);
     for (const item of messageItems) {
       items.push(item);
     }

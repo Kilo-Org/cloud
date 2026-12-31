@@ -15,6 +15,8 @@ jest.mock('@kilocode/worker-utils/scheduled-job-observability', () => ({
 }));
 
 import {
+  impact_advocate_participants,
+  impact_advocate_registration_attempts,
   impact_attribution_touch_markers,
   impact_attribution_touches,
   impact_referral_conversions,
@@ -232,6 +234,116 @@ describe('GET /api/cron/cleanup-impact-attribution-touches', () => {
     const remaining = await db.select().from(impact_attribution_touches);
     expect(remaining).toHaveLength(1);
     expect(remaining[0].opaque_tracking_value).toBe('recently-expired-within-grace');
+  });
+
+  it('deletes expired completed registration attempts while preserving active attempts', async () => {
+    const owner = await insertTestUser({
+      google_user_email: 'canary-route-owner@example.test',
+      normalized_email: 'canary-route-owner@example.test',
+    });
+    const failedOwner = await insertTestUser({
+      google_user_email: 'canary-route-failed@example.test',
+      normalized_email: 'canary-route-failed@example.test',
+    });
+    const retryingOwner = await insertTestUser({
+      google_user_email: 'canary-route-retrying@example.test',
+      normalized_email: 'canary-route-retrying@example.test',
+    });
+    const [registeredParticipant, failedParticipant, retryingParticipant] = await db
+      .insert(impact_advocate_participants)
+      .values([
+        {
+          program_key: 'kilo_pass',
+          user_id: owner.id,
+          advocate_id: owner.google_user_email,
+          advocate_account_id: owner.google_user_email,
+          registration_state: 'registered',
+        },
+        {
+          program_key: 'kiloclaw',
+          user_id: failedOwner.id,
+          advocate_id: failedOwner.google_user_email,
+          advocate_account_id: failedOwner.google_user_email,
+          registration_state: 'failed',
+        },
+        {
+          program_key: 'kilo_pass',
+          user_id: retryingOwner.id,
+          advocate_id: retryingOwner.google_user_email,
+          advocate_account_id: retryingOwner.google_user_email,
+          registration_state: 'retrying',
+        },
+      ])
+      .returning({ id: impact_advocate_participants.id });
+
+    const old = isoFromNow(-91 * DAY_MS);
+    const recent = isoFromNow(-10 * DAY_MS);
+    const canaryEmail = 'canary-attempt-route@example.test';
+    const canaryCookie = 'canary-route-cookie-value';
+    const buildAttempt = (
+      overrides: Partial<typeof impact_advocate_registration_attempts.$inferInsert>
+    ): typeof impact_advocate_registration_attempts.$inferInsert => ({
+      program_key: 'kilo_pass',
+      participant_id: registeredParticipant.id,
+      dedupe_key: crypto.randomUUID(),
+      opaque_cookie_value: canaryCookie,
+      cookie_value_length: canaryCookie.length,
+      delivery_state: 'succeeded',
+      request_payload: { email: canaryEmail, cookies: canaryCookie },
+      updated_at: old,
+      ...overrides,
+    });
+    await db.insert(impact_advocate_registration_attempts).values([
+      buildAttempt({}),
+      buildAttempt({
+        program_key: 'kiloclaw',
+        participant_id: failedParticipant.id,
+        delivery_state: 'failed',
+      }),
+      buildAttempt({ updated_at: recent, opaque_cookie_value: 'recent-cookie' }),
+      buildAttempt({ delivery_state: 'queued', opaque_cookie_value: 'queued-cookie' }),
+      buildAttempt({ delivery_state: 'sending', opaque_cookie_value: 'sending-cookie' }),
+      buildAttempt({
+        program_key: 'kilo_pass',
+        participant_id: retryingParticipant.id,
+        delivery_state: 'failed',
+        opaque_cookie_value: 'retrying-cookie',
+      }),
+    ]);
+
+    const response = await GET(makeRequest());
+    const body = await response.json();
+    const serializedResponse = JSON.stringify(body);
+    const emittedEvents = JSON.stringify(mockEmitScheduledJobEvent.mock.calls);
+
+    expect(response.status).toBe(200);
+    expect(body.deletedRegistrationAttemptsCount).toBe(2);
+    expect(body.deletedCount).toBe(0);
+    expect(body.hasMore).toBe(false);
+    expect(body.timedOut).toBe(false);
+    expect(serializedResponse).not.toContain(canaryEmail);
+    expect(serializedResponse).not.toContain(canaryCookie);
+    expect(emittedEvents).not.toContain(canaryEmail);
+    expect(emittedEvents).not.toContain(canaryCookie);
+    expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deleted_impact_attribution_touches_count: 0,
+        deleted_impact_advocate_registration_attempts_count: 2,
+        deleted_count: 2,
+        has_more: false,
+        timed_out: false,
+      })
+    );
+
+    const remaining = await db
+      .select({ opaqueCookieValue: impact_advocate_registration_attempts.opaque_cookie_value })
+      .from(impact_advocate_registration_attempts);
+    expect(remaining.map(row => row.opaqueCookieValue).sort()).toEqual([
+      'queued-cookie',
+      'recent-cookie',
+      'retrying-cookie',
+      'sending-cookie',
+    ]);
   });
 
   it('keeps referral and conversion history when deleting a linked expired touch', async () => {

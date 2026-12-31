@@ -3,7 +3,6 @@ import { createElement } from 'react';
 import { toast } from 'sonner-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { act, TestRenderer } from '@/test/renderer';
 import { waitFor } from '@/test/render-with-providers';
@@ -38,6 +37,7 @@ const paid = vi.hoisted(() => ({
   refetch: vi.fn(),
   fetchQuery: vi.fn(),
   alert: vi.fn(),
+  announceForAccessibility: vi.fn(),
   estimate: { value: undefined as unknown },
   estimateCalls: [] as { key: string; enabled: boolean; staleTime: number | undefined }[],
   read: { offline: false, isError: false, isFetching: false },
@@ -83,6 +83,7 @@ beforeEach(() => {
 
 vi.mock('react-native', () => ({
   Alert: { alert: paid.alert },
+  AccessibilityInfo: { announceForAccessibility: paid.announceForAccessibility },
   AppState: {
     get currentState() {
       return paid.appState.currentState;
@@ -103,9 +104,6 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
-vi.mock('@/lib/a11y/announcing-toast', () => ({
-  announcingToast: { success: vi.fn(), error: vi.fn() },
-}));
 vi.mock('@tanstack/react-query', () => ({
   // The component only hands this to the real hook, which the mock replaces. The
   // mock marks a placeholder as present so the query stub below can tell a call
@@ -603,8 +601,8 @@ it('announces a failed save to screen readers while keeping the error toast', ()
   act(() => {
     onError(new Error('save failed'), {}, undefined);
   });
-  expect(announcingToast.error).toHaveBeenCalledWith('Could not save setting.');
-  expect(toast.error).not.toHaveBeenCalled();
+  expect(toast.error).toHaveBeenCalledWith('Could not save setting.', undefined);
+  expect(paid.announceForAccessibility).toHaveBeenCalledWith('Could not save setting.');
   act(() => {
     mounted.unmount();
   });

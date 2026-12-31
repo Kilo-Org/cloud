@@ -41,14 +41,9 @@ import * as Sentry from '@sentry/react-native';
 
 import { isDeviceLocked } from '@/glanceable-android/live-update';
 import { getLanguageSnapshot, i18n } from '@/i18n';
-import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { isSignOutActive } from '@/lib/auth/sign-out-state';
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { hasVisibleComposerText } from '@/lib/composer-text';
-import {
-  type AuthenticatedOwner,
-  getAuthenticatedOwner,
-  isCurrentOwner,
-} from '@/lib/context-scope';
+import { getAuthenticatedOwner, isAuthFenceCurrent } from '@/lib/context-scope';
 import { rememberNeedsInputReplyDraft } from '@/lib/needs-input-reply-draft';
 
 import { type PendingDeepLinkOptions, setPendingDeepLink } from './deep-link-launch';
@@ -610,10 +605,6 @@ function resumeAnswerDraft(
   return { ...data, answerDraft: carried };
 }
 
-function isAnswerFenceCurrent(authEpoch: number, owner: AuthenticatedOwner): boolean {
-  return !isSignOutActive() && isCurrentAuthEpoch(authEpoch) && isCurrentOwner(owner);
-}
-
 async function runAnswerAction(args: {
   response: Notifications.NotificationResponse;
   data: NeedsInputRaiseData;
@@ -622,7 +613,7 @@ async function runAnswerAction(args: {
   const { response, data, deps } = args;
   const authEpoch = currentAuthEpoch();
   const capturedOwner = getAuthenticatedOwner();
-  const isCurrent = () => isAnswerFenceCurrent(authEpoch, capturedOwner);
+  const isCurrent = () => isAuthFenceCurrent(authEpoch, capturedOwner);
   if (!isCurrent()) {
     return;
   }

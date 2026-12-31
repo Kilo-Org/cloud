@@ -1,4 +1,3 @@
-import { type ForwardConfig } from './forward';
 import { SSH_ERROR_CODES } from './ssh-error-codes';
 
 /**
@@ -77,6 +76,16 @@ export type ShellOptions = {
   cols?: number;
   /** Defaults to 24. */
   rows?: number;
+};
+
+/** Where a forward listens and where it delivers connections. */
+export type ForwardConfig = {
+  /** Interface the forward listens on: the device locally, the server remotely. */
+  bindHost?: string;
+  /** `0` asks the operating system or the server for a free port. */
+  bindPort?: number;
+  destHost: string;
+  destPort: number;
 };
 
 /** The server's host key, awaiting a decision from `answerHostKey`. */

@@ -13,7 +13,17 @@ import {
 } from './pr-diff-hunk-rows';
 import { TabStateMessage } from './pr-diff-tab-state-message';
 
+const platformMock = vi.hoisted(() => ({ os: 'ios' as 'ios' | 'android' }));
+const accessibilityMock = vi.hoisted(() => ({
+  announceForAccessibility: vi.fn(),
+}));
 vi.mock('react-native', () => ({
+  AccessibilityInfo: accessibilityMock,
+  Platform: {
+    get OS() {
+      return platformMock.os;
+    },
+  },
   View: 'View',
   Pressable: 'Pressable',
   RefreshControl: 'RefreshControl',
@@ -146,6 +156,8 @@ describe('PaginationRow', () => {
   });
 
   it('announces the failure as an alert while keeping the retry action', () => {
+    platformMock.os = 'ios';
+    accessibilityMock.announceForAccessibility.mockClear();
     const onRetry = vi.fn<() => void>();
     const renderer = mountNode(
       createElement(PaginationRow, {
@@ -166,6 +178,9 @@ describe('PaginationRow', () => {
     expect(retryOnPress).toBe(onRetry);
     expect(message.props.accessibilityRole).toBe('alert');
     expect(message.props.accessibilityLiveRegion).toBe('polite');
+    expect(accessibilityMock.announceForAccessibility).toHaveBeenCalledExactlyOnceWith(
+      'Failed to load more files — tap to retry'
+    );
     retryOnPress();
     expect(onRetry).toHaveBeenCalledTimes(1);
   });

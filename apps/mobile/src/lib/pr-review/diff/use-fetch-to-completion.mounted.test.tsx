@@ -1,6 +1,6 @@
 import { createElement, useState } from 'react';
 import { act } from '@/test/renderer';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   type FetchToCompletionResult,
@@ -40,6 +40,14 @@ function stubQuery(overrides: Record<string, unknown>): QueryStub {
 
 const DEFAULT_FILES = [{ path: 'a.ts' }];
 let nextKey = 0;
+const mounted = new Set<{ unmount: () => void }>();
+
+afterEach(() => {
+  for (const probe of mounted) {
+    probe.unmount();
+  }
+  mounted.clear();
+});
 
 function uniqueKey(): string {
   nextKey += 1;
@@ -79,9 +87,16 @@ async function mountProbe(
   const rendered = await renderWithProviders(
     createElement(Probe, { queryRef, queryKey, files, holder, rerender })
   );
+  const probe = {
+    unmount: (): void => {
+      mounted.delete(probe);
+      rendered.unmount();
+    },
+  };
+  mounted.add(probe);
   return {
     holder,
-    unmount: rendered.unmount,
+    unmount: probe.unmount,
     update: (parts: Record<string, unknown>): void => {
       queryRef.current = stubQuery({ ...overrides, ...parts });
       act(() => {

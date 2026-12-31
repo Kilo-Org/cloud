@@ -109,8 +109,15 @@ export function useFetchToCompletion(
   }
 ): FetchToCompletionResult {
   const { files, totalFiles } = list;
-  const queryRef = useRef(query);
-  queryRef.current = query;
+  // Keep one source per query key: when the key changes mid-render, the
+  // previous key must keep resolving to its own query until its cleanup runs.
+  const sourceRef = useRef<{ queryKey: string; source: QuerySource } | null>(null);
+  if (sourceRef.current === null || sourceRef.current.queryKey !== queryKey) {
+    sourceRef.current = { queryKey, source: { current: query } };
+  } else {
+    sourceRef.current.source.current = query;
+  }
+  const source = sourceRef.current.source;
 
   const subscribe = useMemo(
     () => (listener: () => void) => subscribeKey(queryKey, listener),
@@ -120,7 +127,7 @@ export function useFetchToCompletion(
   const feedback = snapshot.states.get(queryKey) ?? IDLE_DEFAULT;
   const failure = feedback.status === 'failed' ? feedback.failure : null;
 
-  useEffect(() => registerQuerySource(queryKey, queryRef), [queryKey]);
+  useEffect(() => registerQuerySource(queryKey, source), [queryKey, source]);
 
   const run = useCallback(
     async (signal?: AbortSignal) => {

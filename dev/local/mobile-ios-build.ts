@@ -672,7 +672,20 @@ function defaultProcessIdentity(pid: number): string | undefined {
       encoding: 'utf8',
     });
     const identity = result.replace(/\s+/g, ' ').trim();
-    return identity || undefined;
+    if (identity) return identity;
+  } catch {
+    // Minimal containers can lack procps while still exposing /proc.
+  }
+  if (process.platform !== 'linux') return undefined;
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const fields = stat
+      .slice(stat.lastIndexOf(')') + 2)
+      .trim()
+      .split(/\s+/);
+    // Field 22 after the command name is the process start time.
+    const startTime = fields[19];
+    return startTime ? `proc:${startTime}` : undefined;
   } catch {
     return undefined;
   }

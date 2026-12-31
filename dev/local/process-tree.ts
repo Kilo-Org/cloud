@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
 import * as path from 'node:path';
 
 /**
@@ -58,6 +59,37 @@ function parseProcessTable(output: string): ProcessRow[] {
   return rows;
 }
 
+/** Linux fallback for minimal containers that lack procps. */
+function snapshotProcFileSystem(): ProcessRow[] {
+  let entries: string[];
+  try {
+    entries = readdirSync('/proc');
+  } catch {
+    return [];
+  }
+  const rows: ProcessRow[] = [];
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    try {
+      const stat = readFileSync(`/proc/${entry}/stat`, 'utf8');
+      const commandStart = stat.indexOf('(');
+      const commandEnd = stat.lastIndexOf(')');
+      if (commandStart === -1 || commandEnd <= commandStart) continue;
+      // Fields after the command: state, ppid, ...
+      const ppid = Number(stat.slice(commandEnd + 2).split(' ')[1]);
+      if (!Number.isInteger(ppid)) continue;
+      rows.push({
+        pid: Number(entry),
+        ppid,
+        command: stat.slice(commandStart + 1, commandEnd),
+      });
+    } catch {
+      // The process may exit between readdir and stat; skip it.
+    }
+  }
+  return rows;
+}
+
 /**
  * One snapshot of the whole table, not one `ps` per pid: restart polls this
  * every 500ms against a tree that is actively dying, and per-pid calls would
@@ -65,16 +97,19 @@ function parseProcessTable(output: string): ProcessRow[] {
  */
 function snapshotProcessTable(): ProcessRow[] {
   try {
-    return parseProcessTable(
+    const rows = parseProcessTable(
       execFileSync('ps', ['-Ao', 'pid=,ppid=,comm='], {
         encoding: 'utf-8',
         maxBuffer: 8 * 1024 * 1024,
         timeout: 2000, // restart polls this every 500ms; never let it wedge
       })
     );
+    if (rows.length > 0) return rows;
   } catch {
-    return [];
+    // Minimal containers can lack procps while still exposing /proc.
   }
+  if (process.platform !== 'linux') return [];
+  return snapshotProcFileSystem();
 }
 
 function childrenByParent(rows: ProcessRow[]): Map<number, ProcessRow[]> {

@@ -218,7 +218,21 @@ function defaultPidAlive(pid: number): boolean {
 function defaultProcessIdentity(pid: number): string | undefined {
   try {
     const value = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' });
-    return value.replace(/\s+/g, ' ').trim() || undefined;
+    const identity = value.replace(/\s+/g, ' ').trim();
+    if (identity) return identity;
+  } catch {
+    // Minimal containers can lack procps while still exposing /proc.
+  }
+  if (process.platform !== 'linux') return undefined;
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const fields = stat
+      .slice(stat.lastIndexOf(')') + 2)
+      .trim()
+      .split(/\s+/);
+    // Field 22 after the command name is the process start time.
+    const startTime = fields[19];
+    return startTime ? `proc:${startTime}` : undefined;
   } catch {
     return undefined;
   }

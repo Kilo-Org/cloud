@@ -1,8 +1,16 @@
 #!/usr/bin/env node
-import { spawn } from 'node:child_process';
-import { readdirSync, realpathSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   RECORD_FLUSH_MAX_MS,
@@ -14,6 +22,65 @@ import {
   executionRecordsEnabled,
   flushOutput,
 } from './execution-record.mjs';
+function canExecute(directory) {
+  if (process.platform === 'win32') return true;
+  const probe = join(directory, '.exec-probe');
+  try {
+    writeFileSync(probe, '#!/bin/sh\nexit 0\n');
+    chmodSync(probe, 0o755);
+    return spawnSync(probe, { stdio: 'ignore', timeout: 2_000 }).status === 0;
+  } catch {
+    return false;
+  } finally {
+    rmSync(probe, { force: true });
+  }
+}
+
+function createUnder(parent, prefix) {
+  try {
+    mkdirSync(parent, { recursive: true });
+    return mkdtempSync(join(parent, prefix));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Some CI sandboxes mount the default temp directory noexec, while tests under
+ * `scripts/`, `dev/`, and `apps/mobile/modules/` create small executable stubs
+ * (fake `gh`, `cargo`, hooks, and runner binaries) in `os.tmpdir()`. Keep temp
+ * files somewhere executable, preferring a sibling of the checkout so repo
+ * scanners and nested-worktree commands are unaffected.
+ */
+export function createExecutableTempDir({ env = process.env, cwd = process.cwd() } = {}) {
+  const workspace = resolve(env.GITHUB_WORKSPACE || cwd);
+  const candidates = [dirname(workspace), workspace, join(workspace, 'node_modules', '.cache')];
+  let dir;
+  for (const parent of candidates) {
+    const candidate = createUnder(parent, '.ci-test-tmp-');
+    if (candidate === undefined) continue;
+    if (canExecute(candidate)) {
+      dir = candidate;
+      break;
+    }
+    rmSync(candidate, { recursive: true, force: true });
+  }
+  if (dir === undefined) {
+    throw new Error('no executable temp directory is available');
+  }
+  const ceiling = env.GIT_CEILING_DIRECTORIES;
+  return {
+    dir,
+    env: {
+      ...env,
+      TMPDIR: dir,
+      TMP: dir,
+      TEMP: dir,
+      GIT_CEILING_DIRECTORIES: ceiling ? `${dir}:${ceiling}` : dir,
+    },
+    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
 
 const ignoreStdioError = () => {
   // A closed drain drops output silently; it must never crash the runner.
@@ -132,6 +199,8 @@ export async function runTestScripts({
     return 1;
   }
 
+  const executableTemp = createExecutableTempDir({ env });
+  const childEnv = executableTemp.env;
   const concurrency = scriptConcurrency(selected.length);
   let nextIndex = 0;
   const failures = [];
@@ -183,7 +252,7 @@ export async function runTestScripts({
   function runOne([name, [cmd, ...args]]) {
     return new Promise(resolve => {
       const started = Date.now();
-      const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn(cmd, args, { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
       const chunks = [];
       child.stdout.on('data', chunk => chunks.push(chunk));
       child.stderr.on('data', chunk => chunks.push(chunk));
@@ -203,14 +272,18 @@ export async function runTestScripts({
     });
   }
 
-  await Promise.all(
-    Array.from({ length: concurrency }, async () => {
-      while (nextIndex < selected.length) {
-        const idx = nextIndex++;
-        await runOne(selected[idx]);
-      }
-    })
-  );
+  try {
+    await Promise.all(
+      Array.from({ length: concurrency }, async () => {
+        while (nextIndex < selected.length) {
+          const idx = nextIndex++;
+          await runOne(selected[idx]);
+        }
+      })
+    );
+  } finally {
+    executableTemp.cleanup();
+  }
 
   if (failures.length > 0) {
     for (const failure of failures) {

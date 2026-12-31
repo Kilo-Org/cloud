@@ -25,6 +25,7 @@ import {
   normalizeExecutionReport,
   redactSensitiveText,
 } from './execution-record.mjs';
+import { createExecutableTempDir } from './run-test-scripts.mjs';
 
 const ignoreStdioError = () => {
   // A closed drain drops output silently; it must never crash the wrapper.
@@ -459,6 +460,8 @@ export async function runWithFlakeTelemetry({
   const reportDir = mkdtempSync(join(tmpdir(), 'ci-flake-telemetry-'));
   const reportPath = join(reportDir, 'report.json');
   const rerunReportPath = join(reportDir, 'rerun-report.json');
+  const executableTemp = createExecutableTempDir({ env, cwd });
+  const childEnv = executableTemp.env;
   let recordsEnabled = false;
   try {
     recordsEnabled = executionRecordsEnabled(env);
@@ -507,7 +510,7 @@ export async function runWithFlakeTelemetry({
     const startedAt1 = Date.now();
     const result1 = spawn(attempt1.command, attempt1.args, {
       cwd: resolve(cwd),
-      env,
+      env: childEnv,
       stdio: 'inherit',
     });
     restoreStdioBlocking();
@@ -589,7 +592,7 @@ export async function runWithFlakeTelemetry({
     }
     // The web package's test script sets NODE_ENV=test; the direct/pnpm-exec
     // rerun must keep that environment or Jest runs under the wrong config.
-    const rerunEnv = runner === 'jest' ? { ...env, NODE_ENV: 'test' } : env;
+    const rerunEnv = runner === 'jest' ? { ...childEnv, NODE_ENV: 'test' } : childEnv;
     const startedAt = Date.now();
     const result2 = spawn(rerun.command, rerun.args, {
       cwd: rerun.cwd,
@@ -739,6 +742,7 @@ export async function runWithFlakeTelemetry({
     log(`recovered ${failedFiles.length} flaky test file(s) on rerun`);
     return { kind: 'flaked_and_recovered', exitCode: 0, events };
   } finally {
+    executableTemp.cleanup();
     rmSync(reportDir, { recursive: true, force: true });
   }
 }

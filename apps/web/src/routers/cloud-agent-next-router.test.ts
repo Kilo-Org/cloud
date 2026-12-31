@@ -2606,6 +2606,25 @@ describe('cloudAgentNextRouter.cancelQueuedMessage', () => {
   });
 });
 
+describe('cloudAgentNextRouter session id validation', () => {
+  const user = { id: 'oauth/session-id-validation', is_admin: false } as User;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it.each(['getAgentBoard', 'getBackgroundActivity'] as const)(
+    'rejects malformed cloud agent session ids on %s before ownership or Worker lookup',
+    async procedure => {
+      await expect(
+        createCaller({ user })[procedure]({ cloudAgentSessionId: 'workspace_pending' })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(mockVerifyUserOwnsSessionV2ByCloudAgentId).not.toHaveBeenCalled();
+      expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
+    }
+  );
+});
+
 describe('cloudAgentNextRouter.getSandboxStatus', () => {
   const cloudAgentSessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
   const user = { id: 'oauth/provider:status-owner', is_admin: false } as User;

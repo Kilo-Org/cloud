@@ -7,6 +7,7 @@ import { TRPCError } from '@trpc/server';
 import { isValidGitUrl, sanitizeGitUrl } from '@kilocode/worker-utils/git-url';
 import {
   DEFAULT_SESSION_SORT,
+  storedCloudAgentSessionIdSchema,
   timestampSessionSortBySchema,
 } from '@kilocode/session-ingest-contracts';
 import {
@@ -117,7 +118,7 @@ const organizationIdField = z.uuid().nullable().optional();
 
 const sessionIdField = z.uuid();
 
-const cloudAgentSessionIdField = z.string().min(1).max(255);
+const cloudAgentSessionIdField = storedCloudAgentSessionIdSchema;
 
 type ParsedListCursor =
   | { kind: 'timestamp'; timestamp: string }

@@ -251,6 +251,18 @@ describe('ImageViewer mounted', () => {
     renderer.unmount();
   });
 
+  it('owns the Android top inset so the sheet and header pad it once', async () => {
+    safeArea.top = 24;
+    const renderer = await mountViewer({});
+
+    const bottomSheet = findByType(renderer.root, 'BottomSheet')[0];
+    expect(bottomSheet?.props.contentOwnsTopInset).toBe(true);
+    const header = findHeaderContainer(renderer.root);
+    expect(header.props.style).toEqual({ paddingTop: 24, height: 80 });
+
+    renderer.unmount();
+  });
+
   it('dismisses on a vertical swipe and ignores a horizontal one', async () => {
     const onClose = vi.fn<() => void>();
     const renderer = await mountViewer({ onClose });

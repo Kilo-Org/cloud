@@ -1,10 +1,9 @@
 import { type ReactNode } from 'react';
-import { Platform } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { StateSurface } from '@/components/centered-state-surface';
 import { Sheet } from '@/components/ui/sheet';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import { usePageSheetTopInset } from '@/lib/screen-insets';
 
 import { SheetFocusSink } from './sheet-focus-sink';
 
@@ -64,10 +63,8 @@ export function SessionPageSheet({
   dismissible = false,
   children,
 }: Readonly<SessionPageSheetProps>) {
-  const insets = useSafeAreaInsets();
   const colors = useThemeColors();
-  // Android expands the sheet over the status bar; iOS presents it below.
-  const sheetTopInset = Platform.OS === 'ios' ? 0 : insets.top;
+  const sheetTopInset = usePageSheetTopInset();
   // The guard answers after the native sheet was asked, and a drag has already
   // taken it off the screen by then, so a draggable sheet that asks can only
   // answer Keep editing into an empty window. The question outranks the drag.

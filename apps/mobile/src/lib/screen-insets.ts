@@ -1,6 +1,14 @@
 import { createContext, use } from 'react';
-import { I18nManager } from 'react-native';
+import { I18nManager, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+// A full-window page sheet's own content clears the status bar. iOS presents
+// the sheet below the status bar; Android expands it over the status bar, so
+// only Android pads the top inset. Pair with Sheet's `contentOwnsTopInset`.
+export function usePageSheetTopInset() {
+  const { top } = useSafeAreaInsets();
+  return Platform.OS === 'ios' ? 0 : top;
+}
 
 // Non-tab detail screens (no tab bar clearance needed) — floors bottom inset
 // at 16 so devices without a home indicator still get breathing room.

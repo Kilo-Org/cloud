@@ -1,10 +1,10 @@
 import { AlertCircle, Share, X } from '@/components/ui/icons';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { type LayoutChangeEvent, Platform, Pressable, View } from 'react-native';
+import { type LayoutChangeEvent, Pressable, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useSideInsetStyle } from '@/lib/screen-insets';
+import { usePageSheetTopInset, useSideInsetStyle } from '@/lib/screen-insets';
 import { ResumableZoom } from 'react-native-zoom-toolkit';
 import { scheduleOnRN } from 'react-native-worklets';
 
@@ -59,9 +59,7 @@ export function ImageViewer({
   const colors = useThemeColors();
   const insets = useSafeAreaInsets();
   const { t } = useTranslation();
-  // iOS presents the sheet below the status bar; Android expands it over the
-  // status bar, so only Android pads the header by the top inset.
-  const headerTopInset = Platform.OS === 'ios' ? 0 : insets.top;
+  const headerTopInset = usePageSheetTopInset();
 
   // Landscape side safe areas (notch/Dynamic Island, Android cutouts) shift the
   // header row off the sensor on this full-screen modal. They go on an inner
@@ -112,6 +110,7 @@ export function ImageViewer({
     <Sheet
       visible={visible}
       onClose={onClose}
+      contentOwnsTopInset
       snapPoints={VIEWER_SNAP_POINTS}
       showHandle={false}
       background={colors.background}

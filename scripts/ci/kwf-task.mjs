@@ -50,6 +50,58 @@ const FORCE_SETTLE_MS = 250;
 const EXIT_CLOSE_GRACE_MS = 250;
 const SIGNAL_GRACE_MS = 250;
 let externalTerminationSignal = null;
+
+// The spawned task runs as its own session leader (detached on POSIX). Tools
+// such as pnpm run lifecycle scripts in a nested process group, so signalling
+// only the leader's process group leaves those descendants alive. Signal every
+// process that still belongs to the task session as well.
+function killProcessSession(sessionId, signal) {
+  if (process.platform === 'win32') return;
+  try {
+    for (const entry of readdirSync('/proc')) {
+      if (!/^\d+$/.test(entry)) continue;
+      const pid = Number(entry);
+      if (pid === process.pid) continue;
+      try {
+        const stat = readFileSync(`/proc/${entry}/stat`, 'utf8');
+        const end = stat.lastIndexOf(')');
+        if (end === -1) continue;
+        const fields = stat.slice(end + 2).split(' ');
+        if (Number(fields[3]) === sessionId) {
+          try {
+            process.kill(pid, signal);
+          } catch {
+            // The process may already be gone.
+          }
+        }
+      } catch {
+        // The process exited or is unreadable.
+      }
+    }
+    return;
+  } catch {
+    // /proc is unavailable (for example on macOS); fall back to ps.
+  }
+  try {
+    const output = execFileSync('ps', ['-axo', 'pid=,sess='], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    for (const line of output.split('\n')) {
+      const [pidText, sessionText] = line.trim().split(/\s+/);
+      if (!pidText || !sessionText) continue;
+      const pid = Number(pidText);
+      if (pid === process.pid || Number(sessionText) !== sessionId) continue;
+      try {
+        process.kill(pid, signal);
+      } catch {
+        // The process may already be gone.
+      }
+    }
+  } catch {
+    // ps is unavailable too; the process-group signal above still applies.
+  }
+}
 const AFFECTED_STRING_FIELDS = [
   'reasons',
   'full_checks',
@@ -1718,12 +1770,15 @@ function runStep(command, args, { cwd, env, streamOut, streamErr, timeoutMs, tim
     const killTree = signal => {
       if (!child?.pid) return;
       if (process.platform !== 'win32') {
+        let groupSignaled = false;
         try {
           process.kill(-child.pid, signal);
-          return;
+          groupSignaled = true;
         } catch {
           // Fall back to the direct child below.
         }
+        killProcessSession(child.pid, signal);
+        if (groupSignaled) return;
       }
       try {
         child.kill(signal);

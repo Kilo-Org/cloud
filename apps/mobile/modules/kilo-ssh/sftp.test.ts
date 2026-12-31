@@ -11,6 +11,12 @@ const native = vi.hoisted(() => ({
   addListener: vi.fn(),
 }));
 
+let nextUuid = 0;
+
+vi.mock('expo-crypto', () => ({
+  randomUUID: () => `00000000-0000-4000-8000-${String((nextUuid += 1)).padStart(12, '0')}`,
+}));
+
 vi.mock('expo', () => ({
   // oxlint-disable-next-line typescript/no-extraneous-class -- the expo mock needs a base class for the module's declared native class
   NativeModule: class {},
@@ -86,7 +92,9 @@ describe('sftp transfers', () => {
     await expect(
       download('sftp-1', '/remote/a.txt', 'file:///a.txt', { signal: controller.signal })
     ).resolves.toBe(42);
-    expect(startedId(native.downloadIds)).toMatch(/^transfer-\d+$/);
+    expect(startedId(native.downloadIds)).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+    );
 
     controller.abort();
     expect(native.cancelTransfer).not.toHaveBeenCalled();
@@ -139,5 +147,29 @@ describe('sftp transfers', () => {
     expect(onProgress).toHaveBeenCalledTimes(1);
     expect(onProgress).toHaveBeenCalledWith({ transferred: 3, total: 4 });
     expect(remove).toHaveBeenCalledTimes(1);
+  });
+
+  it('issues a distinct transfer id after a JS reload while a transfer is pending', async () => {
+    const first = Promise.withResolvers<number>();
+    native.sftpDownload.mockImplementation((...args: [string, string, string, string]) => {
+      native.downloadIds.push(args[3]);
+      return native.downloadIds.length === 1 ? first.promise : Promise.resolve(9);
+    });
+
+    const firstTransfer = download('sftp-1', '/remote/a.txt', 'file:///a.txt');
+    const firstId = startedId(native.downloadIds);
+
+    vi.resetModules();
+    const reloaded = await import('./src/sftp');
+    const onProgress = vi.fn<(progress: { transferred: number; total: number | null }) => void>();
+    await reloaded.download('sftp-2', '/remote/b.txt', 'file:///b.txt', { onProgress });
+    const secondId = native.downloadIds[1];
+
+    expect(secondId).toBeDefined();
+    expect(secondId).not.toBe(firstId);
+
+    first.resolve(0);
+    await expect(firstTransfer).resolves.toBe(0);
+    expect(onProgress).not.toHaveBeenCalled();
   });
 });

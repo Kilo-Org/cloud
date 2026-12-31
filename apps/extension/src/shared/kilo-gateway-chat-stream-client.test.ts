@@ -11,6 +11,13 @@ import type { KiloGatewayToolDefinition, KiloGatewayToolName } from './kilo-api-
 import type { FetchLike } from './kilo-api-url';
 import { buildWebMcpToolDefinitions } from './web-mcp-tools';
 
+import type * as UtsContracts from '@kilocode/uts-contracts';
+
+vi.mock('@kilocode/uts-contracts', async importOriginal => ({
+  ...(await importOriginal<typeof UtsContracts>()),
+  ORGANIZATION_ID_HEADER: 'x-test-organization-header',
+}));
+
 const jsonRequestBodySchema = z.record(z.string(), z.unknown());
 
 const gatewayTool = (name: KiloGatewayToolName): KiloGatewayToolDefinition => ({
@@ -118,7 +125,7 @@ describe('kilo gateway chat stream client', () => {
     });
     expect(contentDeltas).toStrictEqual(['I will ', 'inspect.']);
     expect(seen[0]?.headers.get('accept')).toBe('text/event-stream');
-    expect(seen[0]?.headers.get('x-kilocode-organizationid')).toBe('org-1');
+    expect(seen[0]?.headers.get('x-test-organization-header')).toBe('org-1');
     expect(seen[0]?.body).toMatchObject({ stream: true });
   });
 

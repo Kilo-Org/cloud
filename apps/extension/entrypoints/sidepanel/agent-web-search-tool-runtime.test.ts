@@ -7,6 +7,13 @@ import {
   MAX_SEARCHES_PER_TURN,
 } from './agent-web-search-tool-runtime';
 
+import type * as UtsContracts from '@kilocode/uts-contracts';
+
+vi.mock('@kilocode/uts-contracts', async importOriginal => ({
+  ...(await importOriginal<typeof UtsContracts>()),
+  ORGANIZATION_ID_HEADER: 'x-test-organization-header',
+}));
+
 const webSearchCall = (query?: string) => (query === undefined ? {} : { query });
 
 const jsonResponse = (status: number, body: unknown): Response => Response.json(body, { status });
@@ -60,7 +67,7 @@ describe('web search tool runtime', () => {
       headers: {
         Authorization: 'Bearer token-1',
         'Content-Type': 'application/json',
-        'x-kilocode-organizationid': 'org-1',
+        'x-test-organization-header': 'org-1',
       },
       method: 'POST',
     });

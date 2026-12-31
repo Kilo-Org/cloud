@@ -7,6 +7,7 @@ import {
   webSearchProxyErrorSchema,
   webSearchProxyResponseSchema,
 } from '@kilocode/app-shared/tool-detail';
+import { ORGANIZATION_ID_HEADER } from '@kilocode/uts-contracts';
 import type { FetchLike } from '@/src/shared/kilo-api-url';
 import type { EvalTabResult } from '@/src/shared/tab-debugger';
 
@@ -43,7 +44,7 @@ const postSearch = async (query: string, context: WebSearchContext): Promise<Fet
         'Content-Type': 'application/json',
         ...(context.organizationId === undefined || context.organizationId === ''
           ? {}
-          : { 'x-kilocode-organizationid': context.organizationId }),
+          : { [ORGANIZATION_ID_HEADER]: context.organizationId }),
       },
       method: 'POST',
       ...(context.signal === undefined ? {} : { signal: context.signal }),

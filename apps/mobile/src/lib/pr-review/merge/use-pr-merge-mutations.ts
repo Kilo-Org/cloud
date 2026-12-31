@@ -72,6 +72,7 @@ import {
 import {
   isPrMutationRetryable,
   mapPrOperationError,
+  prMutationRetryableMessage,
   prOperationNotAdmittedError,
   prOperationToastMessage,
 } from '@/lib/pr-review/merge/pr-operation-ledger';
@@ -318,7 +319,7 @@ export function useMergePullRequestMutation(ref: ReviewWriteRef) {
         // give the write no ledger identity to dedupe a retry against, and a
         // retry cannot succeed while every slot holds an unresolved write, so
         // the refusal is not presented as one.
-        throw prOperationNotAdmittedError(i18n.t('prReview.merge.couldNotMerge'));
+        throw prOperationNotAdmittedError(prMutationRetryableMessage('merge'));
       }
       try {
         const result =

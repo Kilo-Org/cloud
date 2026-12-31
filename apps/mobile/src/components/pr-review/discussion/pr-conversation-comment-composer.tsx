@@ -45,6 +45,7 @@ import { clearDraft, prConversationCommentDraftKey, saveDraft } from '@/lib/pers
 import { useDraftFlushOnBackground } from '@/lib/persist/use-draft-flush';
 import { useFencedDraftLoad } from '@/lib/persist/use-draft-load';
 import { classifyPrInlineFailure, type PrInlineFailure } from '@/lib/pr-review/inline-failure';
+import { prMutationRetryableCopyKey } from '@/lib/pr-review/merge/pr-operation-ledger';
 import { type ProviderPrRef, providerPrRefLabel } from '@/lib/pr-review/provider-pr-ref';
 import { useAddPrCommentMutation } from '@/lib/pr-review/discussion/use-review-discussion-mutations';
 
@@ -174,7 +175,7 @@ export function PrConversationCommentComposer({
     if (connectionRefusesWrites()) {
       attempt.fail({
         kind: 'retryable',
-        message: t('prReview.mutationError.couldNotPostComment'),
+        message: t(prMutationRetryableCopyKey('pr-comment')),
         announce: 'here',
       });
       return;

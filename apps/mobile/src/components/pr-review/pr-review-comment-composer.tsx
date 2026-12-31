@@ -39,6 +39,7 @@ import { useFencedDraftLoad } from '@/lib/persist/use-draft-load';
 import { buildSuggestionFence } from '@/lib/pr-review/build-suggestion-fence';
 import { getDiffSelection } from '@/lib/pr-review/diff-selection-bridge';
 import { classifyPrInlineFailure, type PrInlineFailure } from '@/lib/pr-review/inline-failure';
+import { prMutationRetryableCopyKey } from '@/lib/pr-review/merge/pr-operation-ledger';
 import { usePendingReview } from '@/lib/pr-review/pending-review-provider';
 import { type ReviewSide } from '@kilocode/app-shared/pr-review';
 import { providerPrScopedKey } from '@kilocode/app-shared/provider-review';
@@ -241,7 +242,7 @@ export function PrReviewCommentComposer(props: PrReviewCommentComposerProps) {
     if (connectionRefusesWrites()) {
       attempt.fail({
         kind: 'retryable',
-        message: t('prReview.mutationError.couldNotPostComment'),
+        message: t(prMutationRetryableCopyKey('create-comment')),
         announce: 'here',
       });
       return;

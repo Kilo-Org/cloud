@@ -15,7 +15,8 @@ import { applyMergeSuccessEffects } from '@/lib/pr-review/merge/merge-success-ef
 import {
   isPrOperationNotAdmitted,
   isPrOperationPersistenceFailed,
-  PR_OPERATION_PERSISTENCE_FAILED_MESSAGE,
+  PR_OPERATION_NOT_RECORDED_COPY_KEY,
+  prMutationRetryableCopyKey,
   staleHeadRejectionMessage,
 } from '@/lib/pr-review/merge/pr-operation-ledger';
 import {
@@ -89,7 +90,7 @@ export function usePrMergeSubmit({
     if (lastError) {
       // Persistence failure and a moved head cannot safely retry the same intent.
       if (isPrOperationPersistenceFailed(lastError)) {
-        setInlineError(PR_OPERATION_PERSISTENCE_FAILED_MESSAGE);
+        setInlineError(t(PR_OPERATION_NOT_RECORDED_COPY_KEY));
         setInlineErrorKind('non-retryable');
         return;
       }
@@ -119,7 +120,7 @@ export function usePrMergeSubmit({
         setInlineErrorKind('reconnect');
       } else {
         setInlineError(
-          lastError instanceof Error ? lastError.message : t('prReview.merge.couldNotMerge')
+          lastError instanceof Error ? lastError.message : t(prMutationRetryableCopyKey('merge'))
         );
         setInlineErrorKind('retryable');
       }

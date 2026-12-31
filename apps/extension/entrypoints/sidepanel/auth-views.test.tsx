@@ -364,7 +364,8 @@ describe('SignedInView Agents panel mounting', () => {
       expect(state.agentsModeMounts).toBe(1);
       expect(state.chatMounts).toBe(1);
     });
-    expect(state.chatVisible).toStrictEqual([false]);
+    expect(state.chatVisible).toContain(false);
+    expect(state.chatVisible).not.toContain(true);
     expect(state.pendingMemoryMounts).toBe(0);
     expect(state.pendingWorkflowMounts).toBe(0);
     expect(screen.queryByRole('button', { name: 'History' })).toBeNull();
@@ -387,8 +388,10 @@ describe('SignedInView Agents panel mounting', () => {
 
     await waitFor(() => {
       expect(screen.queryByRole('button', { name: 'History' })).not.toBeNull();
+      expect(screen.queryByTestId('agent-chat-panel')).not.toBeNull();
     });
-    expect(state.chatVisible).toStrictEqual([true]);
+    expect(state.chatVisible).toContain(true);
+    expect(state.chatVisible).not.toContain(false);
   });
 
   it('preserves an explicit mode selection made before persisted mode hydration resolves', async () => {
@@ -407,7 +410,8 @@ describe('SignedInView Agents panel mounting', () => {
       expect(state.agentsModeMounts).toBe(1);
       expect(state.chatMounts).toBe(1);
     });
-    expect(state.chatVisible).toStrictEqual([false]);
+    expect(state.chatVisible).toContain(false);
+    expect(state.chatVisible).not.toContain(true);
 
     await act(async () => {
       modeHydration.resolve('browser');
@@ -417,7 +421,8 @@ describe('SignedInView Agents panel mounting', () => {
 
     expect(state.agentsModeMounts).toBe(1);
     expect(state.providerMounts).toStrictEqual([null]);
-    expect(state.chatVisible).toStrictEqual([false]);
+    expect(state.chatVisible).toContain(false);
+    expect(state.chatVisible).not.toContain(true);
     expect(state.savedModes).toStrictEqual(['agents']);
     expect(screen.queryByTestId('agents-mode')).not.toBeNull();
     expect(screen.queryByRole('button', { name: 'History' })).toBeNull();

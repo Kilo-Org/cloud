@@ -139,6 +139,7 @@ export { createCliLiveTransport } from './cli-live-transport';
 export type { CliLiveTransportConfig } from './cli-live-transport';
 
 export {
+  COMMAND_TIMEOUT_MS,
   createUserWebConnection,
   CommandDeliveredError,
   UserWebCommandError,

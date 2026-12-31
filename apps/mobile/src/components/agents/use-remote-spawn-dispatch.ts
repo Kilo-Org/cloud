@@ -1,5 +1,7 @@
+/* eslint-disable max-lines -- the dispatch hook keeps its admission, watchdog, and retryable-settlement glue together in one place. */
 import { useCallback, useRef, useState } from 'react';
 import { type Href } from 'expo-router';
+import { COMMAND_TIMEOUT_MS } from '@kilocode/cloud-agent-sdk';
 
 import {
   type RemoteSpawnController,
@@ -41,7 +43,7 @@ export type { RemoteSpawnFailure, UseRemoteSpawnDispatchArgs, UseRemoteSpawnDisp
  * timeout (`COMMAND_TIMEOUT_MS` in `@kilocode/cloud-agent-sdk`), so the
  * watchdog fires only once the transport timeout has also run out.
  */
-export const REMOTE_SPAWN_START_DEADLINE_MS = 30_000;
+export const REMOTE_SPAWN_START_DEADLINE_MS = COMMAND_TIMEOUT_MS;
 
 /**
  * Wires `useRemoteInstanceSpawn` into the route's existing state and

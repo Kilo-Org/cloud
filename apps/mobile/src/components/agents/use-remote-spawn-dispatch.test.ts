@@ -1,7 +1,10 @@
 /* eslint-disable max-lines -- spawn-input, navigation, and admission suites share the hook harness. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type KiloSessionId, type ModelSelection } from '@kilocode/cloud-agent-sdk';
-import { CommandDeliveredError } from '@kilocode/cloud-agent-sdk/user-web-connection';
+import {
+  COMMAND_TIMEOUT_MS,
+  CommandDeliveredError,
+} from '@kilocode/cloud-agent-sdk/user-web-connection';
 
 import type * as ReactI18next from 'react-i18next';
 
@@ -1392,6 +1395,9 @@ describe('useRemoteSpawnDispatch cached-list freshness', () => {
 });
 
 describe('useRemoteSpawnDispatch stall watchdog', () => {
+  it('aligns the start deadline with the SDK command timeout', () => {
+    expect(REMOTE_SPAWN_START_DEADLINE_MS).toBe(COMMAND_TIMEOUT_MS);
+  });
   beforeEach(() => {
     vi.useFakeTimers();
     spawnMock.mockClear();

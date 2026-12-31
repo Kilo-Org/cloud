@@ -223,7 +223,7 @@ export function deriveAppPolicyGrants(policyDocuments) {
       ...new Set(
         bouncerScopes(stringList(production.scopes, `${file}: environmentGrants.production.scopes`))
       ),
-    ].sort();
+    ];
     if (scopes.length === 0) {
       throw new Error(`${file}: production grants no Bouncer scopes for ${caller}`);
     }

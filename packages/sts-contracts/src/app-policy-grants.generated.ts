@@ -106,6 +106,6 @@ export const WEB_POLICY_PRODUCTION_SECRETS = [
 ] as const;
 
 export const BOUNCER_APP_SCOPES = {
-  'kilocode-app': ['bouncer:decide', 'bouncer:signup.decide', 'bouncer:usage.write'],
+  'kilocode-app': ['bouncer:decide', 'bouncer:usage.write', 'bouncer:signup.decide'],
   'kilocode-ai-gateway': ['bouncer:decide', 'bouncer:usage.write'],
 } as const;

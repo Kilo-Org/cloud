@@ -47,9 +47,9 @@ describe('BOUNCER_APP_SCOPES', () => {
     'gives $caller exactly the production Bouncer grant of the $workload policy, which no other place widens',
     ({ caller, workload }) => {
       const policy = policyOf(workload);
-      const production = bouncerScopes(policy.environmentGrants?.production?.scopes).sort();
+      const production = bouncerScopes(policy.environmentGrants?.production?.scopes);
       expect(production.length).toBeGreaterThan(0);
-      expect([...BOUNCER_APP_SCOPES[caller]].sort()).toEqual(production);
+      expect([...BOUNCER_APP_SCOPES[caller]]).toEqual([...new Set(production)]);
       expect(bouncerScopes(policy.scopes)).toEqual([]);
       for (const [environment, grant] of Object.entries(policy.environmentGrants ?? {})) {
         if (environment !== 'production') expect(bouncerScopes(grant?.scopes)).toEqual([]);

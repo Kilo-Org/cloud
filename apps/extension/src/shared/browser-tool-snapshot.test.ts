@@ -242,7 +242,7 @@ describe('buildBrowserAriaSnapshot', () => {
   });
 
   it('normalizes snapshot names with long leading whitespace and trims trailing runs', () => {
-    const name = `${' '.repeat(400)}Alpha\t\n\u00a0 Beta${' '.repeat(1000)}`;
+    const name = `${' '.repeat(400)}Alpha\t\n\u00A0 Beta${' '.repeat(1000)}`;
     const snapshot = buildBrowserAriaSnapshot([axNode({ name, nodeId: '1', role: 'heading' })]);
 
     expect(renderBrowserAriaSnapshot(snapshot)).toBe('- heading "Alpha Beta"');
@@ -262,7 +262,7 @@ describe('buildBrowserAriaSnapshot', () => {
   });
 
   it('stops scanning a long name once the bounded output is full', () => {
-    const charCodeAt = vi.spyOn(String.prototype, 'charCodeAt');
+    const charAt = vi.spyOn(String.prototype, 'charAt');
 
     try {
       const snapshot = buildBrowserAriaSnapshot([
@@ -274,10 +274,55 @@ describe('buildBrowserAriaSnapshot', () => {
       ]);
 
       expect(renderBrowserAriaSnapshot(snapshot)).toBe(`- heading "${'a'.repeat(300)}"`);
-      expect(charCodeAt).toHaveBeenCalled();
-      expect(charCodeAt.mock.calls.length).toBeLessThanOrEqual(512);
+      expect(charAt.mock.calls.length).toBeGreaterThan(0);
+      expect(charAt.mock.calls.length).toBeLessThanOrEqual(512);
     } finally {
-      charCodeAt.mockRestore();
+      charAt.mockRestore();
+    }
+  });
+
+  it('collapses every ECMAScript whitespace code unit and trims both ends', () => {
+    const whitespace = [
+      9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201,
+      8202, 8232, 8233, 8239, 8287, 12_288, 65_279,
+    ]
+      .map(code => String.fromCodePoint(code))
+      .join('');
+    const snapshot = buildBrowserAriaSnapshot([
+      axNode({
+        name: `${whitespace}Alpha${whitespace}Beta${whitespace}`,
+        nodeId: '1',
+        role: 'heading',
+      }),
+    ]);
+
+    expect(renderBrowserAriaSnapshot(snapshot)).toBe('- heading "Alpha Beta"');
+  });
+
+  it('stops scanning at the length boundary without reading a long trailing run', () => {
+    const charAt = vi.spyOn(String.prototype, 'charAt');
+
+    try {
+      const snapshot = buildBrowserAriaSnapshot([
+        axNode({
+          name: `${'a'.repeat(300)}${' '.repeat(50_000)}b`,
+          nodeId: '1',
+          role: 'heading',
+        }),
+        axNode({
+          name: `${'a'.repeat(299)} ${'b'.repeat(50_000)}`,
+          nodeId: '2',
+          role: 'heading',
+        }),
+      ]);
+
+      expect(renderBrowserAriaSnapshot(snapshot)).toBe(
+        [`- heading "${'a'.repeat(300)}"`, `- heading "${'a'.repeat(299)} "`].join('\n')
+      );
+      expect(charAt.mock.calls.length).toBeGreaterThan(0);
+      expect(charAt.mock.calls.length).toBeLessThanOrEqual(700);
+    } finally {
+      charAt.mockRestore();
     }
   });
 

@@ -302,19 +302,8 @@ const TEXT_ROLES: ReadonlySet<string> = new Set([
 
 const collapseWhitespace = (value: string): string => value.replaceAll(/\s+/gu, ' ').trim();
 
-// ECMAScript `\s` code units; checked inline so normalization stops at the output bound.
-const isWhitespaceCode = (code: number): boolean =>
-  (code >= 0x09 && code <= 0x0d) ||
-  code === 0x20 ||
-  code === 0xa0 ||
-  code === 0x1680 ||
-  (code >= 0x2000 && code <= 0x200a) ||
-  code === 0x2028 ||
-  code === 0x2029 ||
-  code === 0x202f ||
-  code === 0x205f ||
-  code === 0x3000 ||
-  code === 0xfeff;
+// Single-character ECMAScript `\s` matcher; normalization stops at the output bound.
+const ARIA_WHITESPACE = /\s/u;
 
 /**
  * Collapses whitespace and trims like
@@ -325,28 +314,26 @@ const normalizeAriaName = (value: string): string => {
   let pendingSpace = false;
 
   for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
+    const char = value.charAt(index);
 
-    if (isWhitespaceCode(code)) {
+    if (ARIA_WHITESPACE.test(char)) {
       pendingSpace = output.length > 0;
+    } else {
+      if (pendingSpace && output.length < MAX_BROWSER_TOOL_NAME_LENGTH) {
+        output += ' ';
+      }
 
-      continue;
-    }
+      pendingSpace = false;
 
-    if (pendingSpace && output.length < MAX_BROWSER_TOOL_NAME_LENGTH) {
-      output += ' ';
-    }
+      if (output.length === MAX_BROWSER_TOOL_NAME_LENGTH) {
+        break;
+      }
 
-    pendingSpace = false;
+      output += char;
 
-    if (output.length === MAX_BROWSER_TOOL_NAME_LENGTH) {
-      break;
-    }
-
-    output += value[index];
-
-    if (output.length === MAX_BROWSER_TOOL_NAME_LENGTH) {
-      break;
+      if (output.length === MAX_BROWSER_TOOL_NAME_LENGTH) {
+        break;
+      }
     }
   }
 

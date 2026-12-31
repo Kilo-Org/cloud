@@ -4,6 +4,7 @@ import type { BrowserContext, Page } from '@playwright/test';
 import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { storedMemoryIndexSchema } from '../../src/shared/agent-memories';
 import { dangerousToolNames, mockKiloApi, safeToolNames } from './kilo-api-fixture';
 import {
   openSettings,
@@ -247,6 +248,33 @@ const lastUserMessageContent = (body: unknown): string => {
   return '';
 };
 
+const readStoredMemories = async (sidePanel: Page): Promise<unknown[]> => {
+  const subject = await readAccountSubject(sidePanel);
+  const indexKey = `${AGENT_MEMORIES_KEY}Index:${subject}`;
+  const revisionKey = `${AGENT_MEMORIES_KEY}IndexRevision:${subject}`;
+  const stored = await readExtensionStorage(sidePanel, [indexKey, revisionKey]);
+  const index = storedMemoryIndexSchema.safeParse(stored[indexKey]);
+  if (index.success && stored[revisionKey] === index.data.revision) {
+    const itemPrefix = `kiloAgentMemoryItem:${encodeURIComponent(subject)}::`;
+    const itemKeys = index.data.ids.map(id => `${itemPrefix}${encodeURIComponent(id)}`);
+    const items: Record<string, unknown> =
+      itemKeys.length === 0 ? {} : await readExtensionStorage(sidePanel, itemKeys);
+    const records: unknown[] = [];
+    for (const id of index.data.ids) {
+      const raw = items[`${itemPrefix}${encodeURIComponent(id)}`];
+      if (raw !== undefined && raw !== null) {
+        records.push(raw);
+      }
+    }
+    if (records.length > 0 || index.data.ids.length === 0) {
+      return records;
+    }
+  }
+  const legacyKey = `${AGENT_MEMORIES_KEY}:${subject}`;
+  const legacy = (await readExtensionStorage(sidePanel, [legacyKey]))[legacyKey];
+  return Array.isArray(legacy) ? legacy : [];
+};
+
 const findStoredMemoryByText = (
   value: unknown,
   text: string
@@ -326,7 +354,6 @@ test('memories can be saved from a pending draft and listed in settings', async 
     });
 
     const draftKey = await readScopedStorageKey(sidePanel, PENDING_DRAFT_KEY);
-    const memoriesKey = await readScopedStorageKey(sidePanel, AGENT_MEMORIES_KEY);
     await setExtensionStorage(sidePanel, { [draftKey]: draft });
 
     const card = sidePanel.getByRole('dialog', { name: 'Add to memory' });
@@ -343,10 +370,10 @@ test('memories can be saved from a pending draft and listed in settings', async 
     await card.getByRole('button', { name: 'Save memory' }).click();
     await expect(card).toBeHidden();
 
-    const stored = await readExtensionStorage(sidePanel, [memoriesKey, draftKey]);
+    const stored = await readExtensionStorage(sidePanel, [draftKey]);
     expect(stored[draftKey]).toBeUndefined();
 
-    const saved = findStoredMemoryByText(stored[memoriesKey], draft.text);
+    const saved = findStoredMemoryByText(await readStoredMemories(sidePanel), draft.text);
     expect(saved).toMatchObject({
       note: 'Ops note',
       pageTitle: draft.pageTitle,

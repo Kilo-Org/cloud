@@ -10,6 +10,7 @@ import {
   agentWorkflowSettingsSchema,
   storedWorkflowMetadataIndexSchema,
 } from '../../src/shared/agent-workflows';
+import { storedMemoryIndexSchema } from '../../src/shared/agent-memories';
 import { normalizeAgentMemories } from '../../src/shared/agent-memories-storage';
 import { normalizeAgentWorkflows } from '../../src/shared/agent-workflows-storage';
 import {
@@ -159,6 +160,40 @@ const readScopedStorageKey = async (sidePanel: Page, baseKey: string): Promise<s
     throw new Error('Signed-in account subject is unavailable.');
   }
   return `${baseKey}:${subject}`;
+};
+
+const readStoredMemories = async (sidePanel: Page) => {
+  const subject = await readAccountSubject(sidePanel);
+  if (subject === undefined) {
+    return [];
+  }
+  const indexKey = `kiloAgentMemoriesIndex:${subject}`;
+  const revisionKey = `kiloAgentMemoriesIndexRevision:${subject}`;
+  const indexRaw = await readExtensionLocalStorage(sidePanel, indexKey);
+  const revisionRaw = await readExtensionLocalStorage(sidePanel, revisionKey);
+  const index = storedMemoryIndexSchema.safeParse(indexRaw);
+  if (index.success && revisionRaw === index.data.revision) {
+    const itemPrefix = `kiloAgentMemoryItem:${encodeURIComponent(subject)}::`;
+    const records: unknown[] = [];
+    let sawRecord = false;
+    for (const id of index.data.ids) {
+      // eslint-disable-next-line no-await-in-loop -- storage reads run against one page in index order.
+      const raw = await readExtensionLocalStorage(
+        sidePanel,
+        `${itemPrefix}${encodeURIComponent(id)}`
+      );
+      if (raw !== undefined && raw !== null) {
+        sawRecord = true;
+        records.push(raw);
+      }
+    }
+    if (records.length > 0 || index.data.ids.length === 0 || sawRecord) {
+      return normalizeAgentMemories(records);
+    }
+  }
+  return normalizeAgentMemories(
+    await readExtensionLocalStorage(sidePanel, `${AGENT_MEMORIES_KEY}:${subject}`)
+  );
 };
 
 const readStoredWorkflows = async (sidePanel: Page) => {
@@ -897,9 +932,7 @@ test('memory and workflow can be used together', async () => {
       await expect(memoriesRegion).toBeVisible();
 
       // Verify the new memory in storage has the $42 price.
-      const memories = normalizeAgentMemories(
-        await readExtensionLocalStorage(sidePanel, memoriesKey)
-      );
+      const memories = await readStoredMemories(sidePanel);
       const newMemory = memories.find(m => m.text === '$42');
       expect(newMemory).toBeDefined();
     } finally {

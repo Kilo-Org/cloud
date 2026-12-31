@@ -94,6 +94,13 @@ export const agentMemoryInputSchema = z
 
 export const storedAgentMemoriesSchema = z.array(z.unknown());
 
+export const storedMemoryIndexSchema = z
+  .object({
+    ids: z.array(z.string().min(1)),
+    revision: z.string().min(1),
+  })
+  .strip();
+
 export const pendingAgentMemoryDraftSchema = z
   .object({
     createdAt: z.number(),

@@ -226,10 +226,14 @@ describe('the iOS result contract', () => {
   it('reads exactly the JS result fields and cancellation code', () => {
     const fieldsMatch = /static let resultFields = \[([^\]]*)\]/.exec(contractBlock);
     expect(fieldsMatch, 'the Contract table lists the result fields').not.toBeNull();
-    const swiftFields = [...(fieldsMatch?.[1] ?? '').matchAll(/"([^"]+)"/g)].map(
-      match => match[1] ?? ''
-    );
-    expect(sorted(swiftFields)).toEqual(sorted(APP_ACTION_RESULT_FIELDS));
+    const fieldNames = (fieldsMatch?.[1] ?? '').split(',').map(name => name.trim());
+    expect(fieldNames).toEqual([...APP_ACTION_RESULT_FIELDS]);
+    const swiftFields = APP_ACTION_RESULT_FIELDS.map(field => {
+      const match = new RegExp(`static let ${field} = "([^"]+)"`).exec(contractBlock);
+      expect(match, `the Contract table defines ${field}`).not.toBeNull();
+      return match?.[1] ?? '';
+    });
+    expect(swiftFields).toEqual(APP_ACTION_RESULT_FIELDS);
     expect(contractBlock).toContain(`static let cancelledCode = "${APP_ACTION_CANCELLED_CODE}"`);
   });
 

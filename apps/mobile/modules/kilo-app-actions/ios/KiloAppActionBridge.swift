@@ -202,12 +202,12 @@ public final class KiloAppActionBridge: @unchecked Sendable {
   /// code a declined confirmation reports. `app-action-contract.ts` is the
   /// single source of truth; the parity suite verifies this table against it.
   enum Contract {
-    static let resultFields = ["ok", "sessionId", "message", "retryable", "code"]
-    static let ok = resultFields[0]
-    static let sessionId = resultFields[1]
-    static let message = resultFields[2]
-    static let retryable = resultFields[3]
-    static let code = resultFields[4]
+    static let ok = "ok"
+    static let sessionId = "sessionId"
+    static let message = "message"
+    static let retryable = "retryable"
+    static let code = "code"
+    static let resultFields = [ok, sessionId, message, retryable, code]
     static let cancelledCode = "start-cancelled"
   }
 

@@ -1046,19 +1046,18 @@ describe('captureBrowserAriaSnapshot', () => {
   it('reads each sibling tagName at most a constant number of times per snapshot', async () => {
     const siblingCount = 100;
     const button = '<button aria-label="Go">Go</button>';
-    document.body.innerHTML = `<main>${button.repeat(siblingCount)}</main>`;
-    const main = document.querySelector('main');
-    if (main === null) {
-      throw new Error('Expected main element.');
-    }
+    const main = document.createElement('main');
+    main.innerHTML = button.repeat(siblingCount);
+    document.body.replaceChildren(main);
     let tagNameReads = 0;
-    for (const child of Array.from(main.children)) {
+    const readTagName = () => {
+      tagNameReads += 1;
+      return 'BUTTON';
+    };
+    for (const child of main.children) {
       Object.defineProperty(child, 'tagName', {
         configurable: true,
-        get: () => {
-          tagNameReads += 1;
-          return 'BUTTON';
-        },
+        get: readTagName,
       });
     }
     const { session } = createFakeSession({ axUnsupported: true });

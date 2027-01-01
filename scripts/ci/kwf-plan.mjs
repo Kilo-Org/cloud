@@ -36,7 +36,7 @@ const DISPOSITIONS = new Set(['execute', 'not_applicable', 'unsupported']);
 const EVENTS = new Set(['pull_request', 'merge_group', 'push']);
 const SUPPORTED_REPO = 'Kilo-Org/cloud';
 const POLICY_FILE_RE =
-  /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/;
+  /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|harness-sdk-build-key|trpc-declaration-key|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/;
 const TASK_KEY_RE = /^[a-zA-Z0-9._:/-]{1,256}$/;
 
 const INPUT_KEYS = new Set([

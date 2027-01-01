@@ -15355,6 +15355,7 @@ export type WebhookTriggerErasureOutboxPayload = {
 
 export type KFactoryOrganizationErasureOutboxPayload = {
   organizationId: string;
+  cursor?: string;
 };
 
 export type ExternalSideEffectOutboxPayload =

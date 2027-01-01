@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import {
   GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS,
+  GITHUB_EGRESS_TIMEOUT_MARGIN_MS,
   GITHUB_EGRESS_TIMEOUT_MS,
 } from '@kilocode/github-egress-client/contract';
 import { describe, expect, it } from 'vitest';
@@ -43,6 +44,9 @@ describe('readConfig', () => {
     expect(DEFAULT_CALLER_REQUESTS_PER_MINUTE).toBeGreaterThan(DEFAULT_ORG_REQUESTS_PER_MINUTE);
     expect(DEFAULT_UPSTREAM_TIMEOUT_MS).toBeLessThanOrEqual(GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS);
     expect(GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS).toBeLessThan(GITHUB_EGRESS_TIMEOUT_MS);
+    expect(
+      DEFAULT_CONNECT_TIMEOUT_MS + DEFAULT_UPSTREAM_TIMEOUT_MS + GITHUB_EGRESS_TIMEOUT_MARGIN_MS
+    ).toBeLessThanOrEqual(GITHUB_EGRESS_TIMEOUT_MS);
   });
 
   it('accepts the maximum upstream timeout below the client timeout', () => {
@@ -62,6 +66,28 @@ describe('readConfig', () => {
       );
     }
   );
+
+  it('accepts a connect timeout and upstream timeout that leave the response margin', () => {
+    const config = readConfig({
+      ...BASE,
+      GITHUB_EGRESS_CONNECT_TIMEOUT_MS: '20000',
+      GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS: String(
+        GITHUB_EGRESS_TIMEOUT_MS - GITHUB_EGRESS_TIMEOUT_MARGIN_MS - 20_000
+      ),
+    });
+    expect(config.connectTimeoutMs).toBe(20_000);
+    expect(config.upstreamTimeoutMs).toBe(19_000);
+  });
+
+  it('refuses connect and upstream timeouts that do not leave room for the client timeout', () => {
+    expect(() =>
+      readConfig({
+        ...BASE,
+        GITHUB_EGRESS_CONNECT_TIMEOUT_MS: '20000',
+        GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS: '20000',
+      })
+    ).toThrow(ConfigurationError);
+  });
 
   it('reads every override', () => {
     const config = readConfig({
@@ -117,6 +143,7 @@ describe('readConfig', () => {
     ['GITHUB_EGRESS_PORT', '70000'],
     ['GITHUB_EGRESS_ORG_REQUESTS_PER_MINUTE', '0'],
     ['GITHUB_EGRESS_MAX_IN_FLIGHT_PER_CALLER', '-1'],
+    ['GITHUB_EGRESS_CONNECT_TIMEOUT_MS', '120000'],
     ['GITHUB_EGRESS_MAX_REQUEST_BYTES', '1'],
     ['GITHUB_EGRESS_MAX_RESPONSE_BYTES', '1'],
   ])('refuses the invalid %s=%s', (name, value) => {

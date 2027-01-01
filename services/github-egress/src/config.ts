@@ -1,4 +1,8 @@
-import { GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS } from '@kilocode/github-egress-client/contract';
+import {
+  GITHUB_EGRESS_TIMEOUT_MARGIN_MS,
+  GITHUB_EGRESS_TIMEOUT_MS,
+  githubEgressMaxUpstreamTimeoutMs,
+} from '@kilocode/github-egress-client/contract';
 import type { StsEnvironment } from '@kilocode/sts-contracts';
 import { DEFAULT_MAX_REQUEST_BYTES } from './egress';
 import type { LimitConfig } from './limits';
@@ -115,25 +119,35 @@ export function readConfig(env: NodeJS.ProcessEnv): EgressConfig {
       'must be greater than GITHUB_EGRESS_ORG_REQUESTS_PER_MINUTE'
     );
   }
+  const maxSetupTimeoutMs = GITHUB_EGRESS_TIMEOUT_MS - GITHUB_EGRESS_TIMEOUT_MARGIN_MS - 1_000;
+  const connectTimeoutMs = integer(
+    env,
+    'GITHUB_EGRESS_CONNECT_TIMEOUT_MS',
+    DEFAULT_CONNECT_TIMEOUT_MS,
+    1_000,
+    maxSetupTimeoutMs
+  );
+  const upstreamTimeoutMs = integer(
+    env,
+    'GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS',
+    DEFAULT_UPSTREAM_TIMEOUT_MS,
+    1_000,
+    maxSetupTimeoutMs
+  );
+  const maxUpstreamTimeoutMs = githubEgressMaxUpstreamTimeoutMs(connectTimeoutMs);
+  if (upstreamTimeoutMs > maxUpstreamTimeoutMs) {
+    throw new ConfigurationError(
+      'GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS',
+      `plus GITHUB_EGRESS_CONNECT_TIMEOUT_MS must leave ${GITHUB_EGRESS_TIMEOUT_MARGIN_MS} ms before GITHUB_EGRESS_TIMEOUT_MS (at most ${maxUpstreamTimeoutMs} ms with this connect timeout)`
+    );
+  }
   return {
     port: integer(env, 'GITHUB_EGRESS_PORT', DEFAULT_PORT, 1, 65_535),
     publicUrl: publicUrl(env),
     environments: ['production'],
     limits,
-    connectTimeoutMs: integer(
-      env,
-      'GITHUB_EGRESS_CONNECT_TIMEOUT_MS',
-      DEFAULT_CONNECT_TIMEOUT_MS,
-      1_000,
-      120_000
-    ),
-    upstreamTimeoutMs: integer(
-      env,
-      'GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS',
-      DEFAULT_UPSTREAM_TIMEOUT_MS,
-      1_000,
-      GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS
-    ),
+    connectTimeoutMs,
+    upstreamTimeoutMs,
     maxRequestBytes: integer(
       env,
       'GITHUB_EGRESS_MAX_REQUEST_BYTES',

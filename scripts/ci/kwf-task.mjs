@@ -20,7 +20,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { isAbsolute, join, posix, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 
 import { LINT_GROUPS, PACKAGE_TYPECHECK_GROUPS } from '../affected-workspaces.mjs';
@@ -728,19 +728,23 @@ function buildCommands(kind, input, options = {}) {
           fail(`full web-test-shard must use 1..${FULL_WEB_SHARDS.length} shards`);
         return {
           steps: [
-            step('node', [
-              'scripts/ci/run-with-flake-telemetry.mjs',
-              '--runner',
-              'jest',
-              '--root',
-              'apps/web',
-              '--',
-              'pnpm',
-              '--filter',
-              'web',
-              'test',
-              `--shard=${shard}/${FULL_WEB_SHARDS.length}`,
-            ]),
+            step(
+              'node',
+              [
+                'scripts/ci/run-with-flake-telemetry.mjs',
+                '--runner',
+                'jest',
+                '--root',
+                'apps/web',
+                '--',
+                'pnpm',
+                '--filter',
+                'web',
+                'test',
+                `--shard=${shard}/${FULL_WEB_SHARDS.length}`,
+              ],
+              { annotationCwd: 'apps/web' }
+            ),
           ],
         };
       }
@@ -755,22 +759,26 @@ function buildCommands(kind, input, options = {}) {
         const shardArgs = total > 1 ? [`--shard=${shard}/${total}`] : [];
         return {
           steps: [
-            step('node', [
-              'scripts/ci/run-with-flake-telemetry.mjs',
-              '--runner',
-              'jest',
-              '--root',
-              'apps/web',
-              '--',
-              'pnpm',
-              '--filter',
-              'web',
-              'test',
-              ...shardArgs,
-              '--findRelatedTests',
-              ...files.map(file => resolve(options.cwd ?? process.cwd(), file)),
-              '--passWithNoTests',
-            ]),
+            step(
+              'node',
+              [
+                'scripts/ci/run-with-flake-telemetry.mjs',
+                '--runner',
+                'jest',
+                '--root',
+                'apps/web',
+                '--',
+                'pnpm',
+                '--filter',
+                'web',
+                'test',
+                ...shardArgs,
+                '--findRelatedTests',
+                ...files.map(file => resolve(options.cwd ?? process.cwd(), file)),
+                '--passWithNoTests',
+              ],
+              { annotationCwd: 'apps/web' }
+            ),
           ],
         };
       }
@@ -911,6 +919,7 @@ function buildCommands(kind, input, options = {}) {
       const repoCwd = options.cwd ?? process.cwd();
       const stepsForMember = member => {
         const steps = [];
+        const workerEnv = { VITEST_MAX_WORKERS: String(packedWorkerCap(member)) };
         if (member.name === 'auto-routing-benchmark' && member.suite === 'python') {
           const venvDir = join(runnerTemp, 'auto-routing-python-venv');
           steps.push(
@@ -933,14 +942,11 @@ function buildCommands(kind, input, options = {}) {
             fail(`workspace ${member.name} has invalid suite ${member.suite}`);
           }
           steps.push(
-            step('pnpm', [
-              '--filter',
-              'kilo-extension',
-              'exec',
-              'vitest',
-              'run',
-              `--shard=${shard}/2`,
-            ])
+            step(
+              'pnpm',
+              ['--filter', 'kilo-extension', 'exec', 'vitest', 'run', `--shard=${shard}/2`],
+              { env: workerEnv }
+            )
           );
           return steps;
         }
@@ -957,22 +963,30 @@ function buildCommands(kind, input, options = {}) {
           const cap = Math.min(2, packedWorkerCap(member));
           argv = [...argv, `--maxWorkers=${cap}`];
         }
-        steps.push(step(argv[0], argv.slice(1)));
+        steps.push(step(argv[0], argv.slice(1), { env: workerEnv }));
         if (member.name === '@kilocode/github-egress') {
-          steps.push(step('pnpm', ['--filter', '@kilocode/github-egress', 'test:aws-templates']));
+          steps.push(
+            step('pnpm', ['--filter', '@kilocode/github-egress', 'test:aws-templates'], {
+              env: workerEnv,
+            })
+          );
         }
         if (member.name === 'kilo-mcp') {
-          steps.push(step('pnpm', ['--filter', 'kilo-mcp', 'conformance']));
+          steps.push(step('pnpm', ['--filter', 'kilo-mcp', 'conformance'], { env: workerEnv }));
         }
         if (member.name === 'cloudflare-session-ingest' && member.heartbeatResponsible === true) {
           steps.push(
-            step('pnpm', [
-              '--filter',
-              'cloudflare-session-ingest',
-              'run',
-              'test:integration',
-              'test/integration/user-connection-attachment.test.ts',
-            ])
+            step(
+              'pnpm',
+              [
+                '--filter',
+                'cloudflare-session-ingest',
+                'run',
+                'test:integration',
+                'test/integration/user-connection-attachment.test.ts',
+              ],
+              { env: workerEnv }
+            )
           );
         }
         return steps;
@@ -1070,7 +1084,7 @@ function buildCommands(kind, input, options = {}) {
             'test:vitest',
             `--shard=${shard.shard}/24`,
           ],
-          { env: vitestEnv }
+          { env: vitestEnv, annotationCwd: 'apps/mobile' }
         )
       );
       return { steps };
@@ -1445,12 +1459,18 @@ function stripAnsi(text) {
 }
 
 function normalizeAnnotationPath(path, stepCwd, repoRoot) {
-  const candidate = path.trim().replace(/^file:\/\//, '');
+  const candidate = path
+    .trim()
+    .replace(/^file:\/\//, '')
+    .replace(/\\/g, '/');
   if (!candidate || candidate.includes('\0')) return null;
-  const root = resolve(repoRoot);
-  const absolutePath = candidate.startsWith('/') ? resolve(candidate) : resolve(stepCwd, candidate);
+  const root = posix.resolve(repoRoot.replace(/\\/g, '/'));
+  const cwd = posix.resolve(stepCwd.replace(/\\/g, '/'));
+  const absolutePath = posix.isAbsolute(candidate)
+    ? posix.resolve(candidate)
+    : posix.resolve(cwd, candidate);
   if (absolutePath !== root && !absolutePath.startsWith(`${root}/`)) return null;
-  const relativePath = relative(root, absolutePath);
+  const relativePath = posix.relative(root, absolutePath);
   if (!relativePath || relativePath.startsWith('..') || relativePath.startsWith('/')) return null;
   if (!/^[A-Za-z0-9._@()[\] /-]+$/.test(relativePath)) return null;
   return relativePath;
@@ -2131,21 +2151,22 @@ export async function executeTask(
         return { parts, failure: { kind: 'terminated' } };
       }
       const stepCwd = current.cwd ? resolve(cwd, current.cwd) : cwd;
+      const annotationCwd = current.annotationCwd ? resolve(cwd, current.annotationCwd) : stepCwd;
       const remaining = deadline === null ? undefined : deadline - Date.now();
       if (remaining !== undefined && remaining <= 0) {
-        return { parts, failure: { kind: 'remaining', stepCwd } };
+        return { parts, failure: { kind: 'remaining', stepCwd: annotationCwd } };
       }
       const run = await runStepWithFallback(current, stepCwd, remaining, sharedSignals);
       parts.push(run.output);
       if (run.timedOutBeforeRun) {
-        return { parts, failure: { kind: 'remaining', stepCwd } };
+        return { parts, failure: { kind: 'remaining', stepCwd: annotationCwd } };
       }
       const { outcome } = run;
       if (externalTerminationSignal !== null) {
-        return { parts, failure: { kind: 'terminated', outcome, stepCwd } };
+        return { parts, failure: { kind: 'terminated', outcome, stepCwd: annotationCwd } };
       }
       if (outcome.timedOut || outcome.error || outcome.code !== 0) {
-        return { parts, failure: { kind: 'step', outcome, stepCwd } };
+        return { parts, failure: { kind: 'step', outcome, stepCwd: annotationCwd } };
       }
     }
     return { parts, failure: null };
@@ -2199,11 +2220,12 @@ export async function executeTask(
       break;
     }
     const stepCwd = current.cwd ? resolve(cwd, current.cwd) : cwd;
+    const annotationCwd = current.annotationCwd ? resolve(cwd, current.annotationCwd) : stepCwd;
     const remaining = deadline === null ? undefined : deadline - Date.now();
     if (remaining !== undefined && remaining <= 0) {
       status = 'timed_out';
       exitCode = 124;
-      failureCwd = stepCwd;
+      failureCwd = annotationCwd;
       failureOutput = '';
       break;
     }
@@ -2213,7 +2235,7 @@ export async function executeTask(
     if (run.timedOutBeforeRun) {
       status = 'timed_out';
       exitCode = 124;
-      failureCwd = stepCwd;
+      failureCwd = annotationCwd;
       failureOutput = '';
       break;
     }
@@ -2223,11 +2245,11 @@ export async function executeTask(
       exitCode = 1;
       errorMessage = `terminated by ${externalTerminationSignal}`;
       failureOutput = outcome.output;
-      failureCwd = stepCwd;
+      failureCwd = annotationCwd;
       break;
     }
     if (outcome.timedOut || outcome.error || outcome.code !== 0) {
-      applyFailure({ kind: 'step', outcome, stepCwd });
+      applyFailure({ kind: 'step', outcome, stepCwd: annotationCwd });
       break;
     }
     if (

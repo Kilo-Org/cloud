@@ -470,6 +470,7 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
   assert.deepEqual(extensionShard.steps[1], {
     command: 'pnpm',
     args: ['--filter', 'kilo-extension', 'exec', 'vitest', 'run', '--shard=1/2'],
+    env: { VITEST_MAX_WORKERS: '4' },
   });
 });
 
@@ -483,11 +484,12 @@ test('workspace-packed-bin preserves the extra workflow steps for standalone wor
       input: { kind: 'workspace-packed-bin', bin: null, members },
     });
   const stepsAfterInstall = command => command.steps.slice(1);
+  const workerEnv = { VITEST_MAX_WORKERS: '4' };
   assert.deepEqual(
     stepsAfterInstall(resolveMembers([{ name: 'kilo-mcp', dir: 'services/kilo-mcp' }])),
     [
-      { command: 'pnpm', args: ['--filter', 'kilo-mcp', 'test'] },
-      { command: 'pnpm', args: ['--filter', 'kilo-mcp', 'conformance'] },
+      { command: 'pnpm', args: ['--filter', 'kilo-mcp', 'test'], env: workerEnv },
+      { command: 'pnpm', args: ['--filter', 'kilo-mcp', 'conformance'], env: workerEnv },
     ]
   );
   assert.deepEqual(
@@ -495,10 +497,11 @@ test('workspace-packed-bin preserves the extra workflow steps for standalone wor
       resolveMembers([{ name: '@kilocode/github-egress', dir: 'services/github-egress' }])
     ),
     [
-      { command: 'pnpm', args: ['--filter', '@kilocode/github-egress', 'test'] },
+      { command: 'pnpm', args: ['--filter', '@kilocode/github-egress', 'test'], env: workerEnv },
       {
         command: 'pnpm',
         args: ['--filter', '@kilocode/github-egress', 'test:aws-templates'],
+        env: workerEnv,
       },
     ]
   );
@@ -513,7 +516,11 @@ test('workspace-packed-bin preserves the extra workflow steps for standalone wor
       ])
     ),
     [
-      { command: 'pnpm', args: ['--filter', 'cloudflare-session-ingest', 'test'] },
+      {
+        command: 'pnpm',
+        args: ['--filter', 'cloudflare-session-ingest', 'test'],
+        env: workerEnv,
+      },
       {
         command: 'pnpm',
         args: [
@@ -523,6 +530,7 @@ test('workspace-packed-bin preserves the extra workflow steps for standalone wor
           'test:integration',
           'test/integration/user-connection-attachment.test.ts',
         ],
+        env: workerEnv,
       },
     ]
   );
@@ -535,7 +543,11 @@ test('workspace-packed-bin preserves the extra workflow steps for standalone wor
     { name: 'cloudflare-session-ingest', dir: 'services/session-ingest' },
   ]) {
     assert.deepEqual(stepsAfterInstall(resolveMembers([member])), [
-      { command: 'pnpm', args: ['--filter', 'cloudflare-session-ingest', 'test'] },
+      {
+        command: 'pnpm',
+        args: ['--filter', 'cloudflare-session-ingest', 'test'],
+        env: workerEnv,
+      },
     ]);
   }
   assert.throws(
@@ -1163,6 +1175,76 @@ test('parseFailureAnnotations resolves frame paths against repoRoot', () => {
       'packages/db/src/schema.test.ts',
       'services/webhook-agent-ingest/src/relative.ts',
     ]
+  );
+});
+
+test('parseFailureAnnotations normalizes parent-relative Jest paths against the workspace root', () => {
+  const annotations = parseFailureAnnotations(
+    [
+      'FAIL ../../packages/web-shared/src/foo.test.ts',
+      '../../packages/web-shared/src/foo.test.ts:12:4: error: exploded',
+      'FAIL ..\\\\..\\\\packages\\\\web-shared\\\\src\\\\bar.test.ts',
+    ].join('\n'),
+    '/workspace/repo/apps/web',
+    '/workspace/repo'
+  );
+  assert.ok(
+    annotations.some(annotation => annotation.path === 'packages/web-shared/src/foo.test.ts'),
+    'Jest path from apps/web resolves to repo-relative path'
+  );
+  assert.ok(
+    annotations.some(annotation => annotation.path === 'packages/web-shared/src/bar.test.ts'),
+    'backslash paths normalize to posix separators'
+  );
+  assert.ok(
+    annotations.every(annotation => !annotation.path.includes('..')),
+    'no annotation path contains parent segments'
+  );
+});
+
+test('executeTask emits repo-relative annotations for web-test-shard failures from apps/web', async () => {
+  const workDir = join(rootDir, 'web-annotation-root');
+  mkdirSync(join(workDir, 'scripts/ci'), { recursive: true });
+  writeFileSync(
+    join(workDir, 'package.json'),
+    `${JSON.stringify({ name: 'web-annotation-fixture', private: true, scripts: {} }, null, 2)}\n`
+  );
+  writeFileSync(
+    join(workDir, 'scripts/ci/run-with-flake-telemetry.mjs'),
+    [
+      "console.log('FAIL ../../packages/web-shared/src/foo.test.ts');",
+      "console.warn('../../packages/web-shared/src/foo.test.ts:8:3: error: exploded');",
+      'process.exit(1);',
+      '',
+    ].join('\n')
+  );
+  writeExecutable(
+    join(workDir, 'node_modules/.bin/pnpm'),
+    `#!${process.execPath}
+if (process.argv[2] === 'install') process.exit(0);
+process.exit(0);
+`
+  );
+  const result = await executeTask(
+    {
+      version: 1,
+      taskKey: 'ci/web-test-shard',
+      suite: 'ci',
+      profile: 'postgres',
+      input: { kind: 'web-test-shard', mode: 'full', shard: 1, shardTotal: 72 },
+    },
+    { cwd: workDir, stream: false }
+  );
+  assert.equal(result.status, 'failure');
+  assert.ok(
+    result.annotations.some(
+      annotation => annotation.path === 'packages/web-shared/src/foo.test.ts'
+    ),
+    'annotation path is repo-relative'
+  );
+  assert.ok(
+    result.annotations.every(annotation => !annotation.path.includes('..')),
+    'no annotation contains parent segments'
   );
 });
 
@@ -2965,6 +3047,44 @@ test('workspace-packed-bin caps packed Jest members with --maxWorkers=2', () => 
   );
 });
 
+test('workspace-packed-bin caps packed Vitest members with per-member VITEST_MAX_WORKERS', () => {
+  const resolved = resolveTaskCommand(
+    {
+      version: 1,
+      taskKey: 'ci/workspace-tests/packed-vitest',
+      suite: 'ci',
+      profile: 'normal',
+      input: {
+        kind: 'workspace-packed-bin',
+        bin: 1,
+        members: [
+          { name: 'cloudflare-uts', dir: 'services/uts', suite: 'shard-1', lane: 0 },
+          { name: 'event-service', dir: 'services/event-service', lane: 1 },
+          { name: 'kilo-chat', dir: 'services/kilo-chat', lane: 0 },
+        ],
+      },
+    },
+    { cwd: '/workspace/repo', runnerTemp: '/tmp' }
+  );
+  const steps = resolved.steps.slice(1);
+  const stepFor = name => steps.find(entry => entry.args.includes(name));
+  assert.equal(
+    stepFor('cloudflare-uts').env.VITEST_MAX_WORKERS,
+    '2',
+    'cloudflare-uts keeps its config cap of 2'
+  );
+  assert.equal(
+    stepFor('event-service').env.VITEST_MAX_WORKERS,
+    '1',
+    'event-service keeps its serial cap of 1'
+  );
+  assert.equal(
+    stepFor('kilo-chat').env.VITEST_MAX_WORKERS,
+    '4',
+    'normal parallel member uses packedWorkerCap'
+  );
+});
+
 test('packed-bin lanes share one signal handler and kill every lane group', async () => {
   const workDir = join(rootDir, 'packed-lanes-signal');
   mkdirSync(workDir, { recursive: true });
@@ -2980,11 +3100,11 @@ const args = process.argv.slice(2);
 if (args[0] === 'install') process.exit(0);
 const filterIndex = args.indexOf('--filter');
 const member = filterIndex === -1 ? 'unknown' : args[filterIndex + 1];
-writeFileSync('lane-' + member + '.ready', '');
 writeFileSync('lane-' + member + '.pid', String(process.pid));
 process.on('SIGTERM', () => {
   appendFileSync('signal.log', member + '\\n');
 });
+writeFileSync('lane-' + member + '.ready', '');
 setInterval(() => {}, 1000);
 `
   );

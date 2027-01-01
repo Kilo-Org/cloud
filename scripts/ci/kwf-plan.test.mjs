@@ -1166,6 +1166,7 @@ test('standalone workspaces stay native and never poison suite ci', () => {
     assert.deepEqual(mcpCommand.steps.at(-1), {
       command: 'pnpm',
       args: ['--filter', 'kilo-mcp', 'conformance'],
+      env: { VITEST_MAX_WORKERS: '4' },
     });
     assert.equal(
       normalizeSuites(mcpPlan).ci.disposition,
@@ -1185,6 +1186,7 @@ test('standalone workspaces stay native and never poison suite ci', () => {
     assert.deepEqual(egressCommand.steps.at(-1), {
       command: 'pnpm',
       args: ['--filter', '@kilocode/github-egress', 'test:aws-templates'],
+      env: { VITEST_MAX_WORKERS: '4' },
     });
 
     const heartbeatPlan = planFor('root tsconfig change', {
@@ -1210,6 +1212,7 @@ test('standalone workspaces stay native and never poison suite ci', () => {
         'test:integration',
         'test/integration/user-connection-attachment.test.ts',
       ],
+      env: { VITEST_MAX_WORKERS: '4' },
     });
 
     const noHeartbeatPlan = planFor('session-ingest change', {

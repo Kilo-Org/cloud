@@ -1157,6 +1157,48 @@ test('ttsc prepare rejects symlinks, special files, unsafe modes, and empty tree
   }
 });
 
+function paxRecord(key, value) {
+  const suffix = ` ${key}=${value}\n`;
+  let length = Buffer.byteLength(suffix) + 1;
+  for (;;) {
+    const candidate = `${length}${suffix}`;
+    if (Buffer.byteLength(candidate) === length) return candidate;
+    length = Buffer.byteLength(candidate);
+  }
+}
+
+test('ttsc archive inspection rejects malformed pax size records', () => {
+  for (const value of ['', ' 5', '+5', '-1', '5.5', '01', '99999999999999999999992']) {
+    const archive = zstdCompress(
+      tarBytes([
+        {
+          path: `${T.PLUGINS_RELATIVE_PATH}/PaxHeaders/x`,
+          type: 'x',
+          data: Buffer.from(paxRecord('size', value)),
+        },
+        {
+          path: `${T.PLUGINS_RELATIVE_PATH}/plugin`,
+          mode: 0o755,
+          data: Buffer.from('plugin\n'),
+        },
+      ])
+    );
+    assert.throws(
+      () => T.inspectTtscArchive(archive),
+      error => error.code === 'invalid_archive' && /invalid pax size/.test(error.message),
+      JSON.stringify(value)
+    );
+  }
+});
+
+test('ttsc archive inspection bounds decompressed output', () => {
+  const { archive } = ttscArchiveFor('bounded-output');
+  assert.throws(
+    () => T.inspectTtscArchive(archive, { maxOutputLength: 512 }),
+    error => error.code === 'archive_too_large'
+  );
+});
+
 test('ttsc archive validation rejects symlinks, traversal, outside paths, and unsafe modes', () => {
   const pnpm = validSeed('ttsc-malicious', '50').manifest;
   const validEntry = {
@@ -1621,6 +1663,8 @@ test('seed publish push paths cover the fixed key inputs plus publisher scripts'
     ...SEED_KEY_PATTERNS,
     'scripts/affected-workspaces.mjs',
     'scripts/build-key-inputs.mjs',
+    'scripts/changed-dependencies.mjs',
+    'scripts/ci/kwf-task.mjs',
     'scripts/ci/pnpm-seed-key.mjs',
     'scripts/ci/publish-pnpm-seed.mjs',
     'scripts/ci/ttsc-seed.mjs',

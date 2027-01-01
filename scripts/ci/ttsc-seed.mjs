@@ -21,6 +21,7 @@ export const GO_VERSION = 'go1.27.4';
 export const MAX_COMPRESSED_BYTES = 1024 * 1024 * 1024;
 export const MAX_UNPACKED_BYTES = 8 * 1024 * 1024 * 1024;
 export const MAX_FILE_COUNT = 200_000;
+export const MAX_TAR_BYTES = MAX_UNPACKED_BYTES + (MAX_FILE_COUNT + 4) * 4096;
 export const PLUGINS_RELATIVE_PATH = 'node_modules/.cache/ttsc/plugins';
 const MANIFEST_FIELDS = (
   'version repository sourceSha generation pnpmKey closureKey fallbackKey platform arch libc ' +
@@ -236,7 +237,20 @@ function parsePaxRecords(data) {
     if (key !== 'path' && key !== 'size') {
       throw ttscError('invalid_archive', 'unsupported pax record');
     }
-    records[key] = record.slice(equals + 1);
+    const value = record.slice(equals + 1);
+    if (key === 'size') {
+      if (!/^(?:0|[1-9]\d*)$/.test(value)) {
+        throw ttscError('invalid_archive', 'invalid pax size');
+      }
+      const size = Number(value);
+      if (!Number.isSafeInteger(size) || size < 0) {
+        throw ttscError('invalid_archive', 'invalid pax size');
+      }
+      records.size = size;
+      offset = end;
+      continue;
+    }
+    records.path = value;
     offset = end;
   }
   return records;
@@ -265,11 +279,15 @@ function validateArchivePath(rawPath, isDirectory) {
   return path;
 }
 
-export function inspectTtscArchive(archiveBytes) {
+export function inspectTtscArchive(archiveBytes, options = {}) {
+  const maxOutputLength = options.maxOutputLength ?? MAX_TAR_BYTES;
   let tar;
   try {
-    tar = zstdDecompressSync(archiveBytes);
-  } catch {
+    tar = zstdDecompressSync(archiveBytes, { maxOutputLength });
+  } catch (error) {
+    if (error?.code === 'ERR_BUFFER_TOO_LARGE' || error instanceof RangeError) {
+      throw ttscError('archive_too_large', 'decompressed archive exceeds bounds');
+    }
     throw ttscError('invalid_archive', 'cannot decompress archive');
   }
   let offset = 0;
@@ -288,7 +306,7 @@ export function inspectTtscArchive(archiveBytes) {
     offset += 512;
     const type = String.fromCharCode(header[156] || 0x30);
     const headerSize = parseOctal(header.subarray(124, 136));
-    const paxSize = pending.size === undefined ? headerSize : Number(pending.size);
+    const paxSize = pending.size === undefined ? headerSize : pending.size;
     if (!Number.isSafeInteger(paxSize) || paxSize < 0) {
       throw ttscError('invalid_archive', 'invalid tar size');
     }

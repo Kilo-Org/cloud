@@ -41,6 +41,8 @@ on:
       - patches/**
       - scripts/affected-workspaces.mjs
       - scripts/build-key-inputs.mjs
+      - scripts/changed-dependencies.mjs
+      - scripts/ci/kwf-task.mjs
       - scripts/ci/pnpm-seed-key.mjs
       - scripts/ci/publish-pnpm-seed.mjs
       - scripts/ci/ttsc-seed.mjs

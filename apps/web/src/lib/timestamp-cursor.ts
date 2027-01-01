@@ -54,6 +54,51 @@ export function isValidTimestamptz(value: string): boolean {
   return day >= 1 && day <= daysInMonth;
 }
 
+const FULL_TIMESTAMPTZ_PATTERN =
+  /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}(?::?\d{2})?)$/;
+const TIMESTAMP_ID_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+export interface TimestampIdCursor {
+  createdAt: string;
+  id: string;
+}
+
+export function encodeTimestampIdCursor(cursor: TimestampIdCursor): string {
+  return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url');
+}
+
+export function decodeTimestampIdCursor(
+  raw: string,
+  options: { maxLength: number }
+): TimestampIdCursor | null {
+  if (raw.length === 0 || raw.length > options.maxLength || !BASE64URL_PATTERN.test(raw)) {
+    return null;
+  }
+  const decoded = Buffer.from(raw, 'base64url');
+  if (decoded.toString('base64url') !== raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(decoded.toString('utf8'));
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+    const entries = Object.entries(parsed);
+    if (entries.length !== 2) return null;
+    const record = parsed as Record<string, unknown>;
+    if (
+      !Object.prototype.hasOwnProperty.call(record, 'createdAt') ||
+      !Object.prototype.hasOwnProperty.call(record, 'id')
+    ) {
+      return null;
+    }
+    const { createdAt, id } = record;
+    if (typeof createdAt !== 'string' || typeof id !== 'string') return null;
+    if (!FULL_TIMESTAMPTZ_PATTERN.test(createdAt) || !isValidTimestamptz(createdAt)) return null;
+    if (!TIMESTAMP_ID_UUID_PATTERN.test(id)) return null;
+    return { createdAt, id };
+  } catch {
+    return null;
+  }
+}
+
 export interface FormatPgTimestampOptions {
   minFractionDigits?: number;
 }

@@ -714,6 +714,129 @@ describe('body redaction', () => {
       arrayMap.mockRestore();
     }
   });
+
+  it('replaces structured credentials inside JSON string leaves', () => {
+    const fieldName = ['pass', 'word'].join('');
+    const markerPrefix = 'VRM';
+    const marker = (suffix: string): string => `${markerPrefix}_${suffix}`;
+    const jsonField = (suffix: string): string => JSON.stringify({ [fieldName]: marker(suffix) });
+    const nestedJson = jsonField('NESTED_JSON');
+    const nestedForm = `user=ada&${fieldName}=${marker('NESTED_FORM')}`;
+    const nestedUrl = `https://a.test/cb?${['tok', 'en'].join('')}=${marker('NESTED_URL')}`;
+    const body = JSON.stringify({
+      items: [nestedJson, encodeURIComponent(nestedJson), nestedForm, nestedUrl],
+      detail: nestedJson,
+    });
+
+    const result = redactSensitiveBody(body);
+
+    expect(result).not.toContain(markerPrefix);
+    expect(result).toContain('[REDACTED]');
+  });
+
+  it('replaces encoded structured credentials inside form field values', () => {
+    const fieldName = ['pass', 'word'].join('');
+    const markerPrefix = 'VRM';
+    const marker = (suffix: string): string => `${markerPrefix}_${suffix}`;
+    const encodedJson = encodeURIComponent(JSON.stringify({ [fieldName]: marker('FORM_JSON') }));
+    const encodedQuery = encodeURIComponent(`user=ada&${fieldName}=${marker('FORM_QUERY')}`);
+    const encodedUrl = encodeURIComponent(
+      `https://a.test/cb?${['tok', 'en'].join('')}=${marker('FORM_URL')}`
+    );
+    const encodedName = encodeURIComponent(['api', '_key'].join(''));
+
+    expect(redactSensitiveBody(`body=${encodedJson}&flag=true`)).toBe('body=[REDACTED]&flag=true');
+    expect(redactSensitiveBody(`body=${encodedQuery}&flag=true`)).toBe('body=[REDACTED]&flag=true');
+    expect(redactSensitiveBody(`body=${encodedUrl}&flag=true`)).toBe('body=[REDACTED]&flag=true');
+    expect(redactSensitiveBody(`${encodedName}=${marker('FORM_NAME')}&flag=true`)).toBe(
+      `${encodedName}=[REDACTED]&flag=true`
+    );
+  });
+
+  it('replaces structured credentials inside multipart part bodies', () => {
+    const fieldName = ['pass', 'word'].join('');
+    const markerPrefix = 'VRM';
+    const marker = (suffix: string): string => `${markerPrefix}_${suffix}`;
+    const jsonField = (suffix: string): string => JSON.stringify({ [fieldName]: marker(suffix) });
+    const body = [
+      '--BOUNDARY',
+      'Content-Disposition: form-data; name="body"',
+      'Content-Type: application/json',
+      '',
+      jsonField('MULTIPART_JSON'),
+      '--BOUNDARY',
+      'Content-Disposition: form-data; name="note"',
+      '',
+      `user=ada&${fieldName}=${marker('MULTIPART_FORM')}`,
+      '--BOUNDARY',
+      'Content-Disposition: form-data; name="next"',
+      '',
+      `https://a.test/cb?${['tok', 'en'].join('')}=${marker('MULTIPART_URL')}`,
+      '--BOUNDARY--',
+      '',
+    ].join('\r\n');
+
+    const expected = [
+      '--BOUNDARY',
+      'Content-Disposition: form-data; name="body"',
+      'Content-Type: application/json',
+      '',
+      '[REDACTED]',
+      '--BOUNDARY',
+      'Content-Disposition: form-data; name="note"',
+      '',
+      '[REDACTED]',
+      '--BOUNDARY',
+      'Content-Disposition: form-data; name="next"',
+      '',
+      '[REDACTED]',
+      '--BOUNDARY--',
+      '',
+    ].join('\r\n');
+
+    expect(redactSensitiveBody(body)).toBe(expected);
+
+    const lfBody = [
+      '--BOUNDARY',
+      `Content-Disposition: form-data; name="${fieldName}"`,
+      '',
+      marker('MULTIPART_LF'),
+      '--BOUNDARY--',
+      '',
+    ].join('\n');
+    const lfExpected = [
+      '--BOUNDARY',
+      `Content-Disposition: form-data; name="${fieldName}"`,
+      '',
+      '[REDACTED]',
+      '--BOUNDARY--',
+      '',
+    ].join('\n');
+
+    expect(redactSensitiveBody(lfBody)).toBe(lfExpected);
+  });
+
+  it('replaces credentials in prefixed, event-stream, callback, and assigned JSON bodies', () => {
+    const fieldName = ['pass', 'word'].join('');
+    const markerPrefix = 'VRM';
+    const marker = (suffix: string): string => `${markerPrefix}_${suffix}`;
+    const jsonField = (suffix: string): string => JSON.stringify({ [fieldName]: marker(suffix) });
+    const tokenField = ['tok', 'en'].join('');
+
+    for (const body of [
+      `)]}',\n${jsonField('XSSI')}`,
+      `for(;;);${jsonField('XSSI_FOR')}`,
+      `while(1);${jsonField('XSSI_WHILE')}`,
+      `cb(${jsonField('JSONP')});`,
+      `window.__STATE__ = ${jsonField('ASSIGNED')};\nvar next = ${JSON.stringify({ [tokenField]: marker('ASSIGNED_2') })};`,
+      `event: message\ndata: ${jsonField('SSE')}\n\ndata: ${JSON.stringify({ [tokenField]: marker('SSE_2') })}`,
+    ]) {
+      const result = redactSensitiveBody(body);
+
+      expect(result).not.toContain(markerPrefix);
+      expect(result).toContain('[REDACTED]');
+    }
+  });
 });
 
 describe('base64 body redaction', () => {

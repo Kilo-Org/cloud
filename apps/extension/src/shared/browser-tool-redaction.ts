@@ -218,7 +218,7 @@ const setJsonProperty = (target: Record<string, unknown>, key: string, value: un
   });
 };
 
-const redactJsonArray = (container: unknown[], stack: JsonContainer[]): boolean => {
+const redactJsonArray = (container: unknown[], stack: JsonContainer[], depth: number): boolean => {
   let changed = false;
 
   for (let index = 0; index < container.length; index += 1) {
@@ -226,16 +226,24 @@ const redactJsonArray = (container: unknown[], stack: JsonContainer[]): boolean 
 
     if (isJsonContainer(entry)) {
       stack.push(entry);
-    } else if (isJsonString(entry) && containsPrivateKeyMaterial(entry)) {
-      container[index] = BODY_MASK;
-      changed = true;
+    } else if (isJsonString(entry)) {
+      const redacted = redactEmbeddedStringValue(entry, depth);
+
+      if (redacted !== undefined) {
+        container[index] = redacted;
+        changed = true;
+      }
     }
   }
 
   return changed;
 };
 
-const redactJsonObject = (container: Record<string, unknown>, stack: JsonContainer[]): boolean => {
+const redactJsonObject = (
+  container: Record<string, unknown>,
+  stack: JsonContainer[],
+  depth: number
+): boolean => {
   let changed = false;
 
   for (const key of Object.keys(container)) {
@@ -246,9 +254,13 @@ const redactJsonObject = (container: Record<string, unknown>, stack: JsonContain
       changed = true;
     } else if (isJsonContainer(entry)) {
       stack.push(entry);
-    } else if (isJsonString(entry) && containsPrivateKeyMaterial(entry)) {
-      setJsonProperty(container, key, BODY_MASK);
-      changed = true;
+    } else if (isJsonString(entry)) {
+      const redacted = redactEmbeddedStringValue(entry, depth);
+
+      if (redacted !== undefined) {
+        setJsonProperty(container, key, redacted);
+        changed = true;
+      }
     }
   }
 
@@ -260,7 +272,7 @@ const redactJsonObject = (container: Record<string, unknown>, stack: JsonContain
  * each visited container is enumerated once and nested payloads cannot exhaust
  * the call stack. Subtrees under sensitive keys are replaced without descent.
  */
-const redactJsonContainer = (root: JsonContainer): boolean => {
+const redactJsonContainer = (root: JsonContainer, depth: number): boolean => {
   let changed = false;
   const stack: JsonContainer[] = [root];
 
@@ -270,15 +282,15 @@ const redactJsonContainer = (root: JsonContainer): boolean => {
     if (container !== undefined) {
       changed =
         (Array.isArray(container)
-          ? redactJsonArray(container, stack)
-          : redactJsonObject(container, stack)) || changed;
+          ? redactJsonArray(container, stack, depth)
+          : redactJsonObject(container, stack, depth)) || changed;
     }
   }
 
   return changed;
 };
 
-const redactJsonBody = (text: string): RedactedBody | undefined => {
+const redactJsonBody = (text: string, depth: number): RedactedBody | undefined => {
   try {
     // JSON.parse only yields JSON primitives, arrays, and plain objects, so no
     // Schema pass is needed. A stack overflow during stringify falls back to
@@ -289,7 +301,7 @@ const redactJsonBody = (text: string): RedactedBody | undefined => {
       return undefined;
     }
 
-    const changed = redactJsonContainer(raw);
+    const changed = redactJsonContainer(raw, depth);
 
     return { changed, text: JSON.stringify(raw, null, 2) };
   } catch {
@@ -467,11 +479,367 @@ const redactJsonText = (text: string): RedactedBody | undefined => {
     : { changed: true, text: `${parts.join('')}${text.slice(copied)}` };
 };
 
-const redactBodyText = (text: string): RedactedBody | undefined => {
+/** Nested structured content is followed this deep before a suspect value is masked whole. */
+const MAX_EMBEDDED_BODY_DEPTH = 4;
+
+/** Characters and prefixes that can carry nested structured content. */
+const EMBEDDED_STRUCTURE_PATTERN = /[{}[\]?&=%]|content-disposition:/iu;
+
+const decodeFormComponent = (text: string): string => {
+  if (!text.includes('%') && !text.includes('+')) {
+    return text;
+  }
+
+  try {
+    return decodeURIComponent(text.replaceAll('+', ' '));
+  } catch {
+    return text;
+  }
+};
+
+const decodeEmbeddedText = (text: string): string | undefined => {
+  if (!text.includes('%')) {
+    return undefined;
+  }
+
+  try {
+    return decodeURIComponent(text.replaceAll('+', ' '));
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Redacts a string value that may itself carry a structured body or URL. Plain
+ * strings exit through cheap character checks so JSON leaves do not pay for a
+ * parse or allocation unless they can actually contain another structured value.
+ */
+const redactStructuredStringCandidate = (candidate: string, depth: number): string | undefined => {
+  let current = candidate;
+
+  if (current.includes('?') || current.includes('#') || current.includes('://')) {
+    const url = redactSensitiveUrl(current);
+
+    if (url !== current) {
+      if (url === BODY_MASK) {
+        return BODY_MASK;
+      }
+
+      current = url;
+    }
+  }
+
+  const body = redactBodyTextAt(current, depth + 1);
+
+  if (body?.changed === true) {
+    return body.text;
+  }
+
+  return current !== candidate ? current : undefined;
+};
+
+const redactEmbeddedStringValue = (value: string, depth: number): string | undefined => {
+  if (containsPrivateKeyMaterial(value)) {
+    return BODY_MASK;
+  }
+
+  if (depth >= MAX_EMBEDDED_BODY_DEPTH) {
+    return EMBEDDED_STRUCTURE_PATTERN.test(value) ? BODY_MASK : undefined;
+  }
+
+  if (
+    value.includes('{') ||
+    value.includes('[') ||
+    value.includes('=') ||
+    value.includes('?') ||
+    value.includes('#') ||
+    value.includes('%') ||
+    value.includes('content-disposition:')
+  ) {
+    const raw = redactStructuredStringCandidate(value, depth);
+
+    if (raw !== undefined) {
+      return raw;
+    }
+  }
+
+  let decoded = value;
+
+  for (let pass = 0; pass < MAX_EMBEDDED_BODY_DEPTH; pass += 1) {
+    const next = decodeEmbeddedText(decoded);
+
+    if (next === undefined || next === decoded) {
+      break;
+    }
+
+    decoded = next;
+
+    if (decoded.includes('{') || decoded.includes('[') || decoded.includes('=')) {
+      if (redactStructuredStringCandidate(decoded, depth) !== undefined) {
+        return BODY_MASK;
+      }
+    }
+
+    if (
+      containsPrivateKeyMaterial(decoded) ||
+      ((decoded.includes('?') || decoded.includes('#') || decoded.includes('://')) &&
+        redactSensitiveUrl(decoded) !== decoded)
+    ) {
+      return BODY_MASK;
+    }
+  }
+
+  return undefined;
+};
+
+const redactJsonContainerEnd = (text: string, start: number): number => {
+  const stack: string[] = [];
+  let inString = false;
+  let escaped = false;
+
+  for (let index = start; index < text.length; index += 1) {
+    const character = text[index];
+
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (character === '\\') {
+        escaped = true;
+      } else if (character === '"') {
+        inString = false;
+      }
+
+      continue;
+    }
+
+    if (character === '"') {
+      inString = true;
+    } else if (character === '{') {
+      stack.push('}');
+    } else if (character === '[') {
+      stack.push(']');
+    } else if (character === '}' || character === ']') {
+      if (stack.pop() !== character) {
+        return -1;
+      }
+
+      if (stack.length === 0) {
+        return index + 1;
+      }
+    }
+  }
+
+  return -1;
+};
+
+const redactWrappedJson = (jsonText: string, depth: number): string | undefined => {
+  const trimmed = jsonText.trimStart();
+
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+    return undefined;
+  }
+
+  const json = redactJsonBody(jsonText, depth);
+
+  if (json?.changed === true) {
+    return json.text;
+  }
+
+  return undefined;
+};
+
+const XSSI_PREFIX_PATTERN =
+  /^(?:\)\]\}',?\s*|for\s*\(\s*;\s*;\s*\)\s*;\s*|while\s*\(\s*1\s*\)\s*;\s*)/u;
+
+const JSONP_PREFIX_PATTERN = /^([\w$.]+\s*\(\s*)(?=[{[])/u;
+const JSONP_SUFFIX_PATTERN = /\)\s*;?\s*$/u;
+const SSE_DATA_LINE_PATTERN = /^data:(.*)$/u;
+
+const redactEventStream = (text: string, depth: number): string | undefined => {
+  const separator = text.includes('\r\n') ? '\r\n' : '\n';
+  const lines = text.split(separator);
+  const output: string[] = [];
+  let changed = false;
+  let index = 0;
+
+  while (index < lines.length) {
+    const line = lines[index] ?? '';
+    const first = SSE_DATA_LINE_PATTERN.exec(line);
+
+    if (first === null) {
+      output.push(line);
+      index += 1;
+      continue;
+    }
+
+    const dataLines: string[] = [];
+    let end = index;
+
+    while (end < lines.length) {
+      const dataMatch = SSE_DATA_LINE_PATTERN.exec(lines[end] ?? '');
+
+      if (dataMatch === null) {
+        break;
+      }
+
+      const dataLine = dataMatch[1] ?? '';
+
+      dataLines.push(dataLine.startsWith(' ') ? dataLine.slice(1) : dataLine);
+      end += 1;
+    }
+
+    const joined = dataLines.join('\n');
+    const redacted = redactWrappedJson(joined, depth);
+
+    if (redacted === undefined) {
+      output.push(...lines.slice(index, end));
+    } else {
+      changed = true;
+
+      for (const redactedLine of redacted.split(/\r?\n/u)) {
+        output.push(`data: ${redactedLine}`);
+      }
+    }
+
+    index = end;
+  }
+
+  return changed ? output.join(separator) : undefined;
+};
+
+const redactJavaScriptAssignments = (text: string, depth: number): string | undefined => {
+  const parts: string[] = [];
+  let copied = 0;
+  let changed = false;
+  const pattern = /(?:^|[;\n])\s*(?:(?:var|let|const)\s+)?(?:[\w$]+\.)*[\w$]+\s*=\s*(?=[{[])/gmu;
+
+  for (let match = pattern.exec(text); match !== null; match = pattern.exec(text)) {
+    const start = match.index + match[0].length;
+    const end = redactJsonContainerEnd(text, start);
+
+    if (end === -1) {
+      continue;
+    }
+
+    const redacted = redactWrappedJson(text.slice(start, end), depth);
+
+    if (redacted !== undefined) {
+      parts.push(text.slice(copied, start), redacted);
+      copied = end;
+      changed = true;
+    }
+
+    pattern.lastIndex = end;
+  }
+
+  return changed ? `${parts.join('')}${text.slice(copied)}` : undefined;
+};
+
+const redactWrappedBody = (text: string, depth: number): RedactedBody | undefined => {
+  const trimmed = text.trimStart();
+  const leading = text.slice(0, text.length - trimmed.length);
+  const xssi = XSSI_PREFIX_PATTERN.exec(trimmed);
+
+  if (xssi !== null) {
+    const rest = trimmed.slice(xssi[0].length);
+    const redacted = redactWrappedJson(rest, depth);
+
+    if (redacted !== undefined) {
+      return { changed: true, text: `${leading}${xssi[0]}${redacted}` };
+    }
+
+    const masked = redactJsonText(text);
+    const textWithUnstructured = masked === undefined ? text : masked.text;
+
+    if (masked !== undefined) {
+      return {
+        changed: true,
+        text: redactUnstructuredBody(textWithUnstructured)?.text ?? textWithUnstructured,
+      };
+    }
+  }
+
+  if (/^data:/mu.test(text)) {
+    const redacted = redactEventStream(text, depth);
+
+    if (redacted !== undefined) {
+      return returnWrappedRedaction(redacted);
+    }
+  }
+
+  const jsonp = JSONP_PREFIX_PATTERN.exec(trimmed);
+
+  if (jsonp !== null) {
+    const suffix = JSONP_SUFFIX_PATTERN.exec(trimmed);
+
+    if (suffix !== null) {
+      const jsonSegment = trimmed.slice(jsonp[0].length, suffix.index);
+      const redacted = redactWrappedJson(jsonSegment, depth);
+
+      if (redacted !== undefined) {
+        return {
+          changed: true,
+          text: `${leading}${jsonp[0]}${redacted}${trimmed.slice(suffix.index)}`,
+        };
+      }
+    }
+  }
+
+  if (text.includes('=') && (text.includes('{') || text.includes('['))) {
+    const redacted = redactJavaScriptAssignments(text, depth);
+
+    if (redacted !== undefined) {
+      return returnWrappedRedaction(redacted);
+    }
+
+    for (const pattern of [/"[^"\r\n]*"\s*:/u, /"[^"\r\n]*"\s*=/u]) {
+      if (pattern.test(text)) {
+        const masked = redactJsonText(text);
+
+        if (masked !== undefined) {
+          return returnWrappedRedaction(masked.text);
+        }
+      }
+    }
+  }
+
+  if (
+    trimmed.includes('"') &&
+    trimmed.includes(':') &&
+    (SSE_DATA_LINE_PATTERN.test(trimmed) ||
+      JSONP_PREFIX_PATTERN.test(trimmed) ||
+      XSSI_PREFIX_PATTERN.test(trimmed))
+  ) {
+    const masked = redactJsonText(text);
+
+    if (masked !== undefined) {
+      return returnWrappedRedaction(masked.text);
+    }
+  }
+
+  return undefined;
+};
+
+const returnWrappedRedaction = (redacted: string): RedactedBody => ({
+  changed: true,
+  text: redactUnstructuredBody(redacted)?.text ?? redacted,
+});
+
+const redactBodyTextAt = (text: string, depth: number): RedactedBody | undefined => {
   const trimmed = text.trimStart();
 
+  if (/^--[^\r\n]+\r?$/mu.test(text) && /^content-disposition:/imu.test(text)) {
+    const multipart = redactMultipartBody(text, depth);
+
+    if (multipart !== undefined) {
+      return { changed: true, text: redactUnstructuredBody(multipart)?.text ?? multipart };
+    }
+
+    return redactUnstructuredBody(text);
+  }
+
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-    const json = redactJsonBody(text);
+    const json = redactJsonBody(text, depth);
 
     if (json !== undefined) {
       return json;
@@ -482,13 +850,21 @@ const redactBodyText = (text: string): RedactedBody | undefined => {
     if (masked !== undefined) {
       return { changed: true, text: redactUnstructuredBody(masked.text)?.text ?? masked.text };
     }
-  } else if (trimmed.includes('=')) {
-    const form = redactFormBody(text);
+  } else {
+    const wrapped = redactWrappedBody(text, depth);
 
-    if (form !== undefined) {
-      // The pair pass leaves a segment without a separator alone, so the block
-      // Pass still runs over its output.
-      return { changed: true, text: redactUnstructuredBody(form)?.text ?? form };
+    if (wrapped !== undefined) {
+      return wrapped;
+    }
+
+    if (trimmed.includes('=')) {
+      const form = redactFormBody(text, depth);
+
+      if (form !== undefined) {
+        // The pair pass leaves a segment without a separator alone, so the block
+        // Pass still runs over its output.
+        return { changed: true, text: redactUnstructuredBody(form)?.text ?? form };
+      }
     }
   }
 
@@ -496,6 +872,8 @@ const redactBodyText = (text: string): RedactedBody | undefined => {
   // Still gets the block replacement.
   return redactUnstructuredBody(text);
 };
+
+const redactBodyText = (text: string): RedactedBody | undefined => redactBodyTextAt(text, 0);
 
 /**
  * Returns the body text with the value of every field whose key matches a
@@ -563,37 +941,49 @@ export const renderResponseBody = (body: string, base64Encoded: boolean | undefi
  * anything else is treated as urlencoded and redacted pair by pair, so a
  * stray non-pair segment never disables the pass.
  */
-const redactFormBody = (text: string): string | undefined => {
+const redactFormBody = (text: string, depth: number): string | undefined => {
   // A line of `--<boundary>` delimiters plus a part header marks a multipart
   // Body; text whose lines merely start with `--` stays urlencoded and still
   // Gets the pair pass.
   if (/^--[^\r\n]+\r?$/m.test(text) && /^content-disposition:/im.test(text)) {
-    return redactMultipartBody(text);
+    return redactMultipartBody(text, depth);
   }
 
   const pairs = text.split('&');
   let changed = false;
+  const masked: string[] = [];
 
-  const masked = pairs.map(pair => {
+  for (const pair of pairs) {
     const separator = pair.indexOf('=');
 
     if (separator <= 0) {
-      return pair;
+      masked.push(pair);
+      continue;
     }
 
     const name = pair.slice(0, separator);
+    const value = pair.slice(separator + 1);
+    const decodedName = decodeFormComponent(name);
+    const nameSensitive =
+      matchesAnyFragment(name, REPLACED_BODY_KEY_FRAGMENTS) ||
+      matchesAnyFragment(decodedName, REPLACED_BODY_KEY_FRAGMENTS);
 
-    if (
-      !matchesAnyFragment(name, REPLACED_BODY_KEY_FRAGMENTS) &&
-      !containsPrivateKeyMaterial(pair.slice(separator + 1))
-    ) {
-      return pair;
+    if (nameSensitive) {
+      changed = true;
+      masked.push(`${name}=${BODY_MASK}`);
+      continue;
+    }
+
+    const redactedValue = redactEmbeddedStringValue(value, depth);
+
+    if (redactedValue === undefined) {
+      masked.push(pair);
+      continue;
     }
 
     changed = true;
-
-    return `${name}=${BODY_MASK}`;
-  });
+    masked.push(`${name}=${redactedValue}`);
+  }
 
   return changed ? masked.join('&') : undefined;
 };
@@ -604,8 +994,9 @@ const MULTIPART_PART_PATTERN = /^content-disposition:.*\bform-data\b/iu;
 /** The `name` parameter, quoted or as a bare token, so a file part without one is still a part. */
 const MULTIPART_FIELD_NAME_PATTERN = /;\s*name="?([^";\r\n]*)"?/iu;
 
-const redactMultipartBody = (text: string): string | undefined => {
-  const lines = text.split('\r\n');
+const redactMultipartBody = (text: string, depth: number): string | undefined => {
+  const separator = text.includes('\r\n') ? '\r\n' : '\n';
+  const lines = text.split(separator);
 
   // The first `--<token>` line defines the boundary; later lines match it,
   // Optionally followed by the closing `--`, so values that merely begin with
@@ -624,7 +1015,8 @@ const redactMultipartBody = (text: string): string | undefined => {
     let nextIndex = index + 1;
 
     if (isPart) {
-      const name = MULTIPART_FIELD_NAME_PATTERN.exec(line)?.[1] ?? '';
+      const rawName = MULTIPART_FIELD_NAME_PATTERN.exec(line)?.[1] ?? '';
+      const name = decodeFormComponent(rawName);
 
       // Skip the part's header lines to the blank separator, then the value
       // Region up to the next delimiter line, keeping the delimiter. The header
@@ -653,21 +1045,23 @@ const redactMultipartBody = (text: string): string | undefined => {
       }
 
       const hasValue = hasSeparator && endIndex > valueIndex;
+      const valueText = lines.slice(valueIndex, endIndex).join(separator);
 
       if (
         hasValue &&
         (matchesAnyFragment(name, REPLACED_BODY_KEY_FRAGMENTS) ||
-          containsPrivateKeyMaterial(lines.slice(valueIndex, endIndex).join('\r\n')))
+          redactEmbeddedStringValue(valueText, depth) !== undefined)
       ) {
         lines.splice(valueIndex, endIndex - valueIndex, BODY_MASK);
         changed = true;
+        nextIndex = valueIndex + 1;
+      } else {
+        nextIndex = valueIndex;
       }
-
-      nextIndex = valueIndex;
     }
 
     index = nextIndex;
   }
 
-  return changed ? lines.join('\r\n') : undefined;
+  return changed ? lines.join(separator) : undefined;
 };

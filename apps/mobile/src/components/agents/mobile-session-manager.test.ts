@@ -436,23 +436,28 @@ describe('fetchSessionWithNotFoundRetry', () => {
   });
 
   it('retries NOT_FOUND up to the spawned budget then succeeds', async () => {
-    const queryMock = vi
-      .fn()
-      .mockRejectedValueOnce(notFoundError())
-      .mockRejectedValueOnce(notFoundError())
-      .mockResolvedValueOnce(ok);
-    const sleep = vi.fn(async () => undefined);
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      const queryMock = vi
+        .fn()
+        .mockRejectedValueOnce(notFoundError())
+        .mockRejectedValueOnce(notFoundError())
+        .mockResolvedValueOnce(ok);
+      const sleep = vi.fn(async (_ms: number) => undefined);
 
-    await expect(
-      fetchSessionWithNotFoundRetry(SESSION_ID, {
-        query: queryMock as unknown as QueryFn,
-        sleep,
-      })
-    ).resolves.toBe(ok);
+      await expect(
+        fetchSessionWithNotFoundRetry(SESSION_ID, {
+          query: queryMock as unknown as QueryFn,
+          sleep,
+        })
+      ).resolves.toBe(ok);
 
-    expect(queryMock).toHaveBeenCalledTimes(3);
-    expect(sleep).toHaveBeenCalledTimes(2);
-    expect(sleep).toHaveBeenCalledWith(1000);
+      expect(queryMock).toHaveBeenCalledTimes(3);
+      expect(sleep).toHaveBeenCalledTimes(2);
+      expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([125, 250]);
+    } finally {
+      randomSpy.mockRestore();
+    }
   });
 
   it('exhausts SPAWNED_NOT_FOUND_MAX_ATTEMPTS retries then throws', async () => {

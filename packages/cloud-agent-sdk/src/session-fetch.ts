@@ -2,6 +2,8 @@ import type { KiloSessionId } from './types';
 
 export const SPAWNED_NOT_FOUND_MAX_ATTEMPTS = 8;
 export const FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS = 1000;
+export const FETCH_SESSION_NOT_FOUND_RETRY_INITIAL_DELAY_MS = 250;
+export const FETCH_SESSION_NOT_FOUND_RETRY_MAX_DELAY_MS = 1250;
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -43,7 +45,12 @@ async function defaultFetchSessionSleep(ms: number): Promise<void> {
   });
 }
 
-/** Retry NOT_FOUND at a flat 1s cadence so a just-created session can open. */
+/**
+ * Retry NOT_FOUND with bounded exponential backoff and jitter so a just-created
+ * session can open as soon as its ingest row lands. The uncapped delays are
+ * 250, 500, 1000, then 1250 per retry for the default budget, so the sum of
+ * the 8 retry ceilings stays at 8000ms.
+ */
 export async function fetchSessionWithNotFoundRetry<Session>(
   kiloSessionId: KiloSessionId,
   options: {
@@ -55,7 +62,7 @@ export async function fetchSessionWithNotFoundRetry<Session>(
 ): Promise<Session> {
   const sleep = options.sleep ?? defaultFetchSessionSleep;
   const maxAttempts = options.maxAttempts ?? SPAWNED_NOT_FOUND_MAX_ATTEMPTS;
-  const delayMs = options.delayMs ?? FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS;
+  const initialDelayMs = options.delayMs ?? FETCH_SESSION_NOT_FOUND_RETRY_INITIAL_DELAY_MS;
 
   let attempt = 0;
   for (;;) {
@@ -66,6 +73,11 @@ export async function fetchSessionWithNotFoundRetry<Session>(
       if (readFetchSessionErrorCode(error) !== 'NOT_FOUND' || attempt >= maxAttempts) {
         throw error;
       }
+      const baseDelayMs = Math.min(
+        initialDelayMs * 2 ** attempt,
+        FETCH_SESSION_NOT_FOUND_RETRY_MAX_DELAY_MS
+      );
+      const delayMs = Math.floor(baseDelayMs * (0.5 + 0.5 * Math.random()));
       attempt += 1;
       // eslint-disable-next-line no-await-in-loop -- intentional sequential retry delay
       await sleep(delayMs);

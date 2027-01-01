@@ -60,6 +60,8 @@ export type { SnapshotHistoryFailure } from './session-manager';
 export { sessionConfigFromFetchedSession } from './session-config';
 export {
   FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS,
+  FETCH_SESSION_NOT_FOUND_RETRY_INITIAL_DELAY_MS,
+  FETCH_SESSION_NOT_FOUND_RETRY_MAX_DELAY_MS,
   SPAWNED_NOT_FOUND_MAX_ATTEMPTS,
   fetchSessionWithNotFoundRetry,
   readFetchSessionErrorCode,

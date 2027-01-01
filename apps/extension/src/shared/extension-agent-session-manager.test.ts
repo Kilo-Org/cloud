@@ -274,30 +274,35 @@ describe('fetchSessionWithNotFoundRetry', () => {
   });
 
   it('retries NOT_FOUND up to 8 times then succeeds on the 9th', async () => {
-    const queryMock = vi
-      .fn()
-      .mockRejectedValueOnce(notFoundError())
-      .mockRejectedValueOnce(notFoundError())
-      .mockRejectedValueOnce(notFoundError())
-      .mockRejectedValueOnce(notFoundError())
-      .mockRejectedValueOnce(notFoundError())
-      .mockRejectedValueOnce(notFoundError())
-      .mockRejectedValueOnce(notFoundError())
-      .mockRejectedValueOnce(notFoundError())
-      .mockResolvedValueOnce(ok);
-    const sleep = vi.fn(async () => {});
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      const queryMock = vi
+        .fn()
+        .mockRejectedValueOnce(notFoundError())
+        .mockRejectedValueOnce(notFoundError())
+        .mockRejectedValueOnce(notFoundError())
+        .mockRejectedValueOnce(notFoundError())
+        .mockRejectedValueOnce(notFoundError())
+        .mockRejectedValueOnce(notFoundError())
+        .mockRejectedValueOnce(notFoundError())
+        .mockRejectedValueOnce(notFoundError())
+        .mockResolvedValueOnce(ok);
+      const sleep = vi.fn(async (_ms: number) => {});
 
-    await expect(
-      fetchSessionWithNotFoundRetry(SESSION_ID, {
-        query: queryMock as unknown as QueryFn,
-        sleep,
-      })
-    ).resolves.toBe(ok);
+      await expect(
+        fetchSessionWithNotFoundRetry(SESSION_ID, {
+          query: queryMock as unknown as QueryFn,
+          sleep,
+        })
+      ).resolves.toBe(ok);
 
-    // 1 initial + 8 retries
-    expect(queryMock).toHaveBeenCalledTimes(9);
-    expect(sleep).toHaveBeenCalledTimes(8);
-    expect(sleep).toHaveBeenCalledWith(1000);
+      // 1 initial + 8 retries
+      expect(queryMock).toHaveBeenCalledTimes(9);
+      expect(sleep).toHaveBeenCalledTimes(8);
+      expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([125, 250, 500, 625, 625, 625, 625, 625]);
+    } finally {
+      randomSpy.mockRestore();
+    }
   });
 
   it('exhausts 8 retries then throws on the 9th attempt', async () => {

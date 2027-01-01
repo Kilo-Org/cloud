@@ -347,11 +347,11 @@ test('memories save card cancel discards the draft', async () => {
 
     await expect
       .poll(async () => {
-        const [memories, draft] = await Promise.all([
+        const [memories, storedDraft] = await Promise.all([
           readExtensionLocalStorage(sidePanel, memoriesKey),
           readExtensionLocalStorage(sidePanel, draftKey),
         ]);
-        return { draft: draft ?? null, memories: memories ?? null };
+        return { draft: storedDraft ?? null, memories: memories ?? null };
       })
       .toStrictEqual({ draft: null, memories: null });
   } finally {

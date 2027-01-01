@@ -1101,6 +1101,7 @@ describe('directory listing snapshots', () => {
     await fs.symlink(path.join(outside, 'secret.txt'), path.join(workspace, 'link'));
     const files = service();
     const readdir = spyOn(fsSync, 'readdirSync');
+    const now = spyOn(Date, 'now').mockReturnValue(1_000_000);
     try {
       const first = await listPage(files, '', { limit: 2 });
       expect(first.entries.map(entry => entry.name)).toEqual(['f-0.txt', 'f-1.txt']);
@@ -1115,8 +1116,9 @@ describe('directory listing snapshots', () => {
       expect(refreshed.entries.find(entry => entry.name === 'f-0.txt')?.size).toBe(16);
       expect(readdir).toHaveBeenCalledTimes(1);
 
-      await new Promise(resolve => setTimeout(resolve, 25));
       await fs.writeFile(path.join(workspace, 'external.txt'), 'external');
+      const future = new Date(Date.UTC(2030, 0, 1));
+      await fs.utimes(workspace, future, future);
       const external = await listPage(files, '', { limit: 20 });
       expect(external.entries.some(entry => entry.name === 'external.txt')).toBe(true);
       expect(readdir).toHaveBeenCalledTimes(2);
@@ -1151,6 +1153,58 @@ describe('directory listing snapshots', () => {
       expect(readdir).toHaveBeenCalledTimes(7);
     } finally {
       readdir.mockRestore();
+      now.mockRestore();
+    }
+  });
+
+  it('invalidates a parent snapshot taken while a yielding removal is in progress', async () => {
+    const big = path.join(workspace, 'big');
+    await fs.mkdir(big);
+    for (let index = 0; index < 40; index += 1) {
+      await fs.writeFile(path.join(big, `f-${index}.txt`), 'x');
+    }
+    const files = service();
+    const realFstat = fsSync.fstatSync.bind(fsSync);
+    const fstat = spyOn(fsSync, 'fstatSync').mockImplementation(((
+      fd: number,
+      options?: { bigint?: boolean }
+    ) => {
+      const stats = realFstat(fd, options as never);
+      if (options?.bigint === true) {
+        return {
+          ...(stats as object),
+          size: 0n,
+          nlink: 1n,
+          mtimeNs: 0n,
+          ctimeNs: 0n,
+        };
+      }
+      return stats;
+    }) as unknown as typeof fsSync.fstatSync);
+    const realSetImmediate = globalThis.setImmediate;
+    let releaseYield: (() => void) | null = null;
+    const immediate = spyOn(globalThis, 'setImmediate').mockImplementation(((
+      callback: (...args: unknown[]) => void,
+      ...args: unknown[]
+    ) => {
+      if (releaseYield === null) {
+        releaseYield = () => callback(...args);
+        return 0 as unknown as ReturnType<typeof setImmediate>;
+      }
+      return realSetImmediate(callback, ...args);
+    }) as unknown as typeof setImmediate);
+    try {
+      const removal = files.operate(op({ op: 'remove', path: 'big' }));
+      while (releaseYield === null) await new Promise(resolve => realSetImmediate(resolve));
+      const mid = await listPage(files, '');
+      expect(mid.entries.some(entry => entry.name === 'big')).toBe(true);
+      (releaseYield as () => void)();
+      expect(plain(await removal).ok).toBe(true);
+      const after = await listPage(files, '');
+      expect(after.entries.some(entry => entry.name === 'big')).toBe(false);
+    } finally {
+      immediate.mockRestore();
+      fstat.mockRestore();
     }
   });
 

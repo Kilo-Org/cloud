@@ -2502,9 +2502,15 @@ export class SandboxFiles {
       await this.waitHook(resolved);
       const leaf = resolved.segments.at(-1) as string;
       this.invalidateDirectoryAt(pin.parentFd);
-      const removed = await this.removeEntryAt(pin.parentFd, leaf, 0, {
-        remaining: this.maxTreeEntries,
-      });
+      let removed: 'removed' | 'missing';
+      try {
+        removed = await this.removeEntryAt(pin.parentFd, leaf, 0, {
+          remaining: this.maxTreeEntries,
+        });
+      } finally {
+        // A yield can let a concurrent list snapshot the parent mid-removal; drop it.
+        this.invalidateDirectoryAt(pin.parentFd);
+      }
       if (removed === 'missing') throw new SandboxFileError('ENOENT', 'The path does not exist');
       return ok(requestId, null);
     } catch (error) {

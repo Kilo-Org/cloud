@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
+import { captureException } from '@sentry/nextjs';
 import {
   EMAIL_VERIFICATION_CODE_PATTERN,
   PENDING_LINK_ERROR_CODES,
@@ -37,11 +38,39 @@ import {
   authAuditRequestFromHeaders,
   type AuthAuditAttempt,
 } from '@/lib/auth/auth-audit';
+import { safeDbErrorLog } from '@/lib/auth/safe-db-error-log';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 
+const VERIFY_PATH = '/api/auth/pending-link/verify';
 const bodySchema = z.object({
   code: z.string().regex(EMAIL_VERIFICATION_CODE_PATTERN),
 });
 const MAX_VERIFY_BODY_BYTES = 16 * 1024;
+
+/**
+ * Best-effort reservation release failures must stay observable without
+ * leaking the email, sign-in code, or challenge id that triggered them.
+ */
+function reportReleaseError(error: unknown, secrets: readonly string[]) {
+  const { errorName, code } = safeDbErrorLog(error);
+  console.error(
+    JSON.stringify({
+      event: 'pending_link_verify.cleanup_failed',
+      route: VERIFY_PATH,
+      operation: 'release_sign_in_code',
+      reason: 'email_settlement_error',
+      errorName,
+      ...(code ? { code } : {}),
+    })
+  );
+  captureException(sanitizeErrorForTelemetry(error, secrets), {
+    tags: {
+      route: VERIFY_PATH,
+      operation: 'release_sign_in_code',
+      reason: 'email_settlement_error',
+    },
+  });
+}
 
 async function attemptsLeft(challengeId: string): Promise<number | undefined> {
   const [row] = await db
@@ -53,14 +82,12 @@ async function attemptsLeft(challengeId: string): Promise<number | undefined> {
   return Math.max(0, SIGN_IN_CODE_MAX_ATTEMPTS - row.attempts);
 }
 
-export const POST = withRestTiming('/api/auth/pending-link/verify', async (request: Request) => {
+export const POST = withRestTiming(VERIFY_PATH, async (request: Request) => {
   // A refusal is recorded here; the link itself is recorded by
   // recordSignInMethodChange when completePendingLink attaches it.
   const attempt: AuthAuditAttempt = { action: 'auth.sign_in_method.link', skipSuccessRow: true };
-  return auditAuthRoute(
-    authAuditRequestFromHeaders(request.headers, '/api/auth/pending-link/verify'),
-    attempt,
-    () => verifyPendingLinkCode(request, attempt)
+  return auditAuthRoute(authAuditRequestFromHeaders(request.headers, VERIFY_PATH), attempt, () =>
+    verifyPendingLinkCode(request, attempt)
   );
 });
 
@@ -219,7 +246,9 @@ async function verifyPendingLinkCode(
       parsed.data.code,
       challengeId,
       linkCodePurpose
-    ).catch(() => {});
+    ).catch(releaseError =>
+      reportReleaseError(releaseError, [user.google_user_email, parsed.data.code, challengeId])
+    );
     throw error;
   }
   if (!settled) {

@@ -110,39 +110,41 @@ export async function consumeCloudAgentReportBatch(
     while (nextGroup < sessionGroups.length) {
       const group = sessionGroups[nextGroup++];
       if (!group) continue;
-      for (const { message, report } of group) {
-        try {
-          const result = await reportStore.saveReport(report);
-          if (result.outcome === 'missing_parent') {
-            console.warn('Retrying Cloud Agent run report without a session anchor', {
-              cloudAgentSessionId: report.session.cloudAgentSessionId,
-              messageId: report.run.messageId,
-              status: report.run.status,
-              attempt: message.attempts,
-            });
-            message.retry();
-            continue;
-          }
-          if (result.outcome === 'conflict') {
-            console.error(
-              'Dropping Cloud Agent run report with conflicting session parent identity',
-              {
-                cloudAgentSessionId: report.session.cloudAgentSessionId,
-                messageId: report.run.messageId,
-              }
-            );
-            message.ack();
-            continue;
-          }
-          if (result.outcome === 'applied' && result.kiloSessionId) {
-            applied.push({
-              cloudAgentSessionId: report.session.cloudAgentSessionId,
-              kiloSessionId: result.kiloSessionId,
-            });
-          }
-          message.ack();
-        } catch (error) {
-          const details = errorDetails(error);
+      let results: Awaited<ReturnType<typeof reportStore.saveReports>>;
+      try {
+        results = await reportStore.saveReports(group.map(entry => entry.report));
+      } catch (error) {
+        // The outer transaction or its commit failed: every write in the group
+        // rolled back, so retry all messages without acknowledging any of them.
+        for (const { message, report } of group) {
+          console.error('Saving Cloud Agent report failed; message will retry', {
+            reportType: report.type,
+            cloudAgentSessionId: report.session.cloudAgentSessionId,
+            messageId: report.run.messageId,
+            attempt: message.attempts,
+            ...errorDetails(error),
+          });
+          message.retry();
+        }
+        continue;
+      }
+      for (let index = 0; index < group.length; index += 1) {
+        const entry = group[index];
+        const result = results[index];
+        if (!entry) continue;
+        const { message, report } = entry;
+        if (!result) {
+          console.error('Saving Cloud Agent report failed; message will retry', {
+            reportType: report.type,
+            cloudAgentSessionId: report.session.cloudAgentSessionId,
+            messageId: report.run.messageId,
+            attempt: message.attempts,
+          });
+          message.retry();
+          continue;
+        }
+        if (result.outcome === 'error') {
+          const details = errorDetails(result.error);
           if (isDeterministicPersistenceError(details.sqlState)) {
             console.error('Dropping Cloud Agent report after non-retryable save failure', {
               reportType: report.type,
@@ -162,7 +164,36 @@ export async function consumeCloudAgentReportBatch(
             ...details,
           });
           message.retry();
+          continue;
         }
+        if (result.outcome === 'missing_parent') {
+          console.warn('Retrying Cloud Agent run report without a session anchor', {
+            cloudAgentSessionId: report.session.cloudAgentSessionId,
+            messageId: report.run.messageId,
+            status: report.run.status,
+            attempt: message.attempts,
+          });
+          message.retry();
+          continue;
+        }
+        if (result.outcome === 'conflict') {
+          console.error(
+            'Dropping Cloud Agent run report with conflicting session parent identity',
+            {
+              cloudAgentSessionId: report.session.cloudAgentSessionId,
+              messageId: report.run.messageId,
+            }
+          );
+          message.ack();
+          continue;
+        }
+        if (result.outcome === 'applied' && result.changed && result.kiloSessionId) {
+          applied.push({
+            cloudAgentSessionId: report.session.cloudAgentSessionId,
+            kiloSessionId: result.kiloSessionId,
+          });
+        }
+        message.ack();
       }
     }
   }

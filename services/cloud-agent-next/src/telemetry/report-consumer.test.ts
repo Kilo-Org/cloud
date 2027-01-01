@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { getWorkerDb } from '@kilocode/db/client';
+import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 
 vi.mock('../db/pg.js', () => ({
   getPgDb: vi.fn(() => ({})),
@@ -42,6 +43,25 @@ function makeMessage(body: unknown, attempts = 1) {
   return { body, attempts, ack: vi.fn(), retry: vi.fn() };
 }
 
+function mockSingleReportStore(
+  saveReport: (report: CloudAgentQueueReport) => Promise<Record<string, unknown> | undefined>
+) {
+  vi.mocked(createCloudAgentReportStore).mockReturnValue({
+    saveReports: async (reports: CloudAgentQueueReport[]) => {
+      const results: unknown[] = [];
+      for (const report of reports) {
+        const result = await saveReport(report);
+        results.push(
+          result?.outcome === 'applied' && result.changed === undefined
+            ? { ...result, changed: true }
+            : result
+        );
+      }
+      return results;
+    },
+  } as never);
+}
+
 const env = {
   HYPERDRIVE: { connectionString: 'postgres://test' },
 } as never;
@@ -74,7 +94,7 @@ describe('Cloud Agent report consumer', () => {
 
   it('acks a valid saved report after its essential write completes', async () => {
     const saveReport = vi.fn(async () => ({ outcome: 'applied' as const }));
-    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    mockSingleReportStore(saveReport);
     const message = makeMessage(report);
 
     await consumeCloudAgentReportBatch(
@@ -89,7 +109,7 @@ describe('Cloud Agent report consumer', () => {
 
   it('accepts a report carrying the provider responsibility', async () => {
     const saveReport = vi.fn(async () => ({ outcome: 'applied' as const }));
-    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    mockSingleReportStore(saveReport);
     const providerReport = {
       ...report,
       run: {
@@ -112,7 +132,7 @@ describe('Cloud Agent report consumer', () => {
 
   it('accepts and saves a report carrying the dedicated compute account limit code', async () => {
     const saveReport = vi.fn(async () => ({ outcome: 'applied' as const }));
-    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    mockSingleReportStore(saveReport);
     const quotaReport = {
       ...report,
       run: {
@@ -138,7 +158,7 @@ describe('Cloud Agent report consumer', () => {
   it('acks and drops a report with an unsupported responsibility value', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const saveReport = vi.fn();
-    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    mockSingleReportStore(saveReport);
     const message = makeMessage({
       ...report,
       run: {
@@ -163,7 +183,7 @@ describe('Cloud Agent report consumer', () => {
 
   it('acks an expired saved report after discarding retired diagnostic data', async () => {
     const saveReport = vi.fn().mockResolvedValueOnce({ outcome: 'expired' });
-    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    mockSingleReportStore(saveReport);
     const expired = makeMessage({
       ...report,
       run: { ...report.run, diagnostic: { ...diagnostic, facts: retiredFacts } },
@@ -187,7 +207,7 @@ describe('Cloud Agent report consumer', () => {
     async attempt => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       const saveReport = vi.fn().mockResolvedValueOnce({ outcome: 'missing_parent' });
-      vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+      mockSingleReportStore(saveReport);
       const message = makeMessage({ ...report, run: { ...report.run, diagnostic } }, attempt);
 
       await consumeCloudAgentReportBatch(
@@ -212,7 +232,7 @@ describe('Cloud Agent report consumer', () => {
   it('acks a report whose parent identity conflicts without retrying', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const saveReport = vi.fn().mockResolvedValueOnce({ outcome: 'conflict' });
-    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    mockSingleReportStore(saveReport);
     const message = makeMessage(report);
 
     await consumeCloudAgentReportBatch(
@@ -239,7 +259,7 @@ describe('Cloud Agent report consumer', () => {
       .mockResolvedValueOnce({ outcome: 'applied' })
       .mockResolvedValueOnce({ outcome: 'expired' })
       .mockResolvedValueOnce({ outcome: 'applied' });
-    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    mockSingleReportStore(saveReport);
     const missing = makeMessage(report);
     const applied = makeMessage(report);
     const expired = makeMessage(report);
@@ -269,7 +289,7 @@ describe('Cloud Agent report consumer', () => {
   it('drops malformed messages without logging their body', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const saveReport = vi.fn();
-    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    mockSingleReportStore(saveReport);
     const message = makeMessage({ diagnostic: 'secret payload' });
 
     await consumeCloudAgentReportBatch(
@@ -298,7 +318,7 @@ describe('Cloud Agent report consumer', () => {
     async ({ diagnostic: incomingDiagnostic }) => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       const saveReport = vi.fn(async () => ({ outcome: 'applied' as const }));
-      vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+      mockSingleReportStore(saveReport);
       const message = makeMessage({
         ...report,
         run: { ...report.run, diagnostic: incomingDiagnostic },
@@ -331,7 +351,7 @@ describe('Cloud Agent report consumer', () => {
     async invalidDiagnostic => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       const saveReport = vi.fn(async () => ({ outcome: 'applied' as const }));
-      vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+      mockSingleReportStore(saveReport);
       const message = makeMessage({
         ...report,
         run: {
@@ -367,7 +387,7 @@ describe('Cloud Agent report consumer', () => {
   it('logs bounded diagnostic validation attribution without payload fields or values', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const saveReport = vi.fn(async () => ({ outcome: 'applied' as const }));
-    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    mockSingleReportStore(saveReport);
     const message = makeMessage({
       ...report,
       run: {
@@ -435,7 +455,7 @@ describe('Cloud Agent report consumer', () => {
   ])('rejects $name even with retired diagnostic data', async ({ body }) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const saveReport = vi.fn();
-    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    mockSingleReportStore(saveReport);
     const message = makeMessage({
       ...body,
       run: { ...body.run, diagnostic: { ...diagnostic, facts: retiredFacts } },
@@ -464,9 +484,7 @@ describe('Cloud Agent report consumer', () => {
       code,
     });
     vi.mocked(createCloudAgentReportStore).mockReturnValue({
-      saveReport: vi.fn(async () => {
-        throw failure;
-      }),
+      saveReports: vi.fn(async () => [{ outcome: 'error', error: failure }]),
     } as never);
     const message = makeMessage(report, 2);
 
@@ -495,9 +513,7 @@ describe('Cloud Agent report consumer', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const failure = new DrizzleQueryError(new DatabaseError('23505'));
     vi.mocked(createCloudAgentReportStore).mockReturnValue({
-      saveReport: vi.fn(async () => {
-        throw failure;
-      }),
+      saveReports: vi.fn(async () => [{ outcome: 'error', error: failure }]),
     } as never);
     const message = makeMessage(report);
 
@@ -526,9 +542,7 @@ describe('Cloud Agent report consumer', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const failure = new DatabaseError('22P02');
     vi.mocked(createCloudAgentReportStore).mockReturnValue({
-      saveReport: vi.fn(async () => {
-        throw failure;
-      }),
+      saveReports: vi.fn(async () => [{ outcome: 'error', error: failure }]),
     } as never);
     const message = makeMessage(report);
 
@@ -558,9 +572,7 @@ describe('Cloud Agent report consumer', () => {
     const cause = Object.assign(new Error('socket secret'), { code: 'EPIPE' });
     const failure = new DrizzleQueryError(cause);
     vi.mocked(createCloudAgentReportStore).mockReturnValue({
-      saveReport: vi.fn(async () => {
-        throw failure;
-      }),
+      saveReports: vi.fn(async () => [{ outcome: 'error', error: failure }]),
     } as never);
     const message = makeMessage(report);
 
@@ -590,9 +602,7 @@ describe('Cloud Agent report consumer', () => {
       const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
       const failure = Object.assign(new Error('transient detail'), { name: 'DatabaseError', code });
       vi.mocked(createCloudAgentReportStore).mockReturnValue({
-        saveReport: vi.fn(async () => {
-          throw failure;
-        }),
+        saveReports: vi.fn(async () => [{ outcome: 'error', error: failure }]),
       } as never);
       const message = makeMessage(report, 3);
 
@@ -620,9 +630,9 @@ describe('Cloud Agent report consumer', () => {
   it('logs sanitized diagnostics for generic save failures and retries', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     vi.mocked(createCloudAgentReportStore).mockReturnValue({
-      saveReport: vi.fn(async () => {
-        throw new Error('private connection secret');
-      }),
+      saveReports: vi.fn(async () => [
+        { outcome: 'error', error: new Error('private connection detail') },
+      ]),
     } as never);
     const message = makeMessage(report, 4);
 
@@ -643,15 +653,15 @@ describe('Cloud Agent report consumer', () => {
         errorName: 'Error',
       }
     );
-    expect(JSON.stringify(error.mock.calls)).not.toContain('private connection secret');
+    expect(JSON.stringify(error.mock.calls)).not.toContain('private connection detail');
   });
 
   it('retries transient report save failures', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     vi.mocked(createCloudAgentReportStore).mockReturnValue({
-      saveReport: vi.fn(async () => {
-        throw new Error('database unavailable');
-      }),
+      saveReports: vi.fn(async () => [
+        { outcome: 'error', error: new Error('database unavailable') },
+      ]),
     } as never);
     const message = makeMessage(report);
 
@@ -681,7 +691,7 @@ describe('Cloud Agent report consumer', () => {
       outcome: 'applied' as const,
       kiloSessionId: kiloIdBySession.get(incoming.session.cloudAgentSessionId) ?? null,
     }));
-    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    mockSingleReportStore(saveReport);
 
     const messages = [
       makeMessage({
@@ -800,7 +810,7 @@ describe('Cloud Agent report consumer', () => {
         return { outcome: 'applied' as const };
       }
     );
-    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    mockSingleReportStore(saveReport);
     const firstA = makeMessage({
       ...report,
       session: { cloudAgentSessionId: firstSessionId },
@@ -857,7 +867,7 @@ describe('Cloud Agent report consumer', () => {
     const cloudAgentSessionId = report.session.cloudAgentSessionId;
     const kiloSessionId = 'ses_11111111111111111111111111';
     const saveReport = vi.fn(async () => ({ outcome: 'applied' as const, kiloSessionId }));
-    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    mockSingleReportStore(saveReport);
     stubSessionLookup(async () => [{ userId: 'user-a', cliSessionId: kiloSessionId }]);
     const stalled = Promise.withResolvers<void>();
     const refresh = vi.fn(() => stalled.promise);
@@ -914,7 +924,7 @@ describe('Cloud Agent report consumer', () => {
       outcome: 'applied' as const,
       kiloSessionId: kiloIdBySession.get(incoming.session.cloudAgentSessionId) ?? null,
     }));
-    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    mockSingleReportStore(saveReport);
     stubSessionLookup(async () => [
       { userId: 'user-a', cliSessionId: firstKiloId },
       { userId: 'user-b', cliSessionId: secondKiloId },
@@ -1004,7 +1014,7 @@ describe('Cloud Agent report consumer', () => {
     const cloudAgentSessionId = report.session.cloudAgentSessionId;
     const kiloSessionId = 'ses_11111111111111111111111111';
     const saveReport = vi.fn(async () => ({ outcome: 'applied' as const, kiloSessionId }));
-    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    mockSingleReportStore(saveReport);
     stubSessionLookup(
       () =>
         new Promise(resolve => {
@@ -1049,7 +1059,7 @@ describe('Cloud Agent report consumer', () => {
     const cloudAgentSessionId = report.session.cloudAgentSessionId;
     const kiloSessionId = 'ses_11111111111111111111111111';
     const saveReport = vi.fn(async () => ({ outcome: 'applied' as const, kiloSessionId }));
-    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    mockSingleReportStore(saveReport);
     stubSessionLookup(() => new Promise(() => undefined));
     const refresh = vi.fn(async () => undefined);
     const message = makeMessage(report);
@@ -1084,7 +1094,7 @@ describe('Cloud Agent report consumer', () => {
     const cloudAgentSessionId = report.session.cloudAgentSessionId;
     const kiloSessionId = 'ses_11111111111111111111111111';
     const saveReport = vi.fn(async () => ({ outcome: 'applied' as const, kiloSessionId }));
-    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    mockSingleReportStore(saveReport);
     stubSessionLookup(async () => [{ userId: 'user-a', cliSessionId: kiloSessionId }]);
     const refresh = vi.fn(() => Promise.reject(new DrizzleQueryError(new DatabaseError('23505'))));
     const message = makeMessage(report);
@@ -1113,7 +1123,7 @@ describe('Cloud Agent report consumer', () => {
     const cloudAgentSessionId = report.session.cloudAgentSessionId;
     const kiloSessionId = 'ses_11111111111111111111111111';
     const saveReport = vi.fn(async () => ({ outcome: 'applied' as const, kiloSessionId }));
-    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    mockSingleReportStore(saveReport);
     stubSessionLookup(() => Promise.reject(new DrizzleQueryError(new DatabaseError('42P01'))));
     const refresh = vi.fn(async () => undefined);
     const message = makeMessage(report);
@@ -1138,11 +1148,115 @@ describe('Cloud Agent report consumer', () => {
     expect(message.retry).not.toHaveBeenCalled();
   });
 
+  it('skips the post-commit lookup and refresh for unchanged applied reports', async () => {
+    const kiloSessionId = 'synthetic-kilo-session';
+    const saveReports = vi.fn(async (reports: CloudAgentQueueReport[]) =>
+      reports.map(() => ({
+        outcome: 'applied' as const,
+        kiloSessionId,
+        changed: false,
+      }))
+    );
+    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReports } as never);
+    const select = vi.fn();
+    vi.mocked(getPgDb).mockReturnValue({ select } as never);
+    const refresh = vi.fn(async () => undefined);
+    const message = makeMessage(report);
+    const envWithNotifications = {
+      NOTIFICATIONS: { refreshGlanceableSessions: refresh },
+    } as never;
+
+    await consumeCloudAgentReportBatch(
+      { messages: [message] } as unknown as MessageBatch<unknown>,
+      envWithNotifications
+    );
+
+    expect(saveReports).toHaveBeenCalledExactlyOnceWith([report]);
+    expect(message.ack).toHaveBeenCalledOnce();
+    expect(message.retry).not.toHaveBeenCalled();
+    expect(select).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('retries every message in a group when the outer transaction or commit fails', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const saveReports = vi.fn(async (_reports: CloudAgentQueueReport[]) => {
+      throw new Error('commit failed');
+    });
+    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReports } as never);
+    const select = vi.fn();
+    vi.mocked(getPgDb).mockReturnValue({ select } as never);
+    const refresh = vi.fn(async () => undefined);
+    const first = makeMessage(report);
+    const second = makeMessage({
+      ...report,
+      run: { ...report.run, messageId: 'msg_2' },
+    });
+    const envWithNotifications = {
+      NOTIFICATIONS: { refreshGlanceableSessions: refresh },
+    } as never;
+
+    await consumeCloudAgentReportBatch(
+      { messages: [first, second] } as unknown as MessageBatch<unknown>,
+      envWithNotifications
+    );
+
+    expect(saveReports).toHaveBeenCalledOnce();
+    expect(saveReports.mock.calls[0]?.[0]).toHaveLength(2);
+    for (const message of [first, second]) {
+      expect(message.retry).toHaveBeenCalledOnce();
+      expect(message.ack).not.toHaveBeenCalled();
+    }
+    expect(select).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledTimes(2);
+  });
+
+  it('isolates per-report failures while committing and refreshing successful group writes', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const cloudAgentSessionId = report.session.cloudAgentSessionId;
+    const kiloSessionId = 'synthetic-kilo-session';
+    const saveReports = vi.fn(async () => [
+      { outcome: 'applied' as const, kiloSessionId, changed: true },
+      { outcome: 'error' as const, error: new Error('transient database failure') },
+      { outcome: 'missing_parent' as const },
+    ]);
+    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReports } as never);
+    stubSessionLookup(async () => [{ userId: 'user-a', cliSessionId: kiloSessionId }]);
+    const refresh = vi.fn(async () => undefined);
+    const applied = makeMessage(report);
+    const failed = makeMessage({ ...report, run: { ...report.run, messageId: 'msg_2' } });
+    const missing = makeMessage({ ...report, run: { ...report.run, messageId: 'msg_3' } });
+    const envWithNotifications = {
+      NOTIFICATIONS: { refreshGlanceableSessions: refresh },
+    } as never;
+
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await consumeCloudAgentReportBatch(
+      { messages: [applied, failed, missing] } as unknown as MessageBatch<unknown>,
+      envWithNotifications
+    );
+
+    expect(applied.ack).toHaveBeenCalledOnce();
+    expect(failed.retry).toHaveBeenCalledOnce();
+    expect(failed.ack).not.toHaveBeenCalled();
+    expect(missing.retry).toHaveBeenCalledOnce();
+    expect(missing.ack).not.toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalledExactlyOnceWith({
+      userId: 'user-a',
+      cliSessionIds: [kiloSessionId],
+    });
+    expect(error).toHaveBeenCalledExactlyOnceWith(
+      'Saving Cloud Agent report failed; message will retry',
+      expect.objectContaining({ cloudAgentSessionId, messageId: 'msg_2' })
+    );
+  });
+
   it('clears refresh timers immediately after fast completions', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const kiloSessionId = 'ses_11111111111111111111111111';
     const saveReport = vi.fn(async () => ({ outcome: 'applied' as const, kiloSessionId }));
-    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    mockSingleReportStore(saveReport);
     stubSessionLookup(async () => [{ userId: 'user-a', cliSessionId: kiloSessionId }]);
     const refresh = vi.fn(async () => undefined);
     const message = makeMessage(report);

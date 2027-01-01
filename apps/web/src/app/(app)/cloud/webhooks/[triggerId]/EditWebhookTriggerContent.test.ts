@@ -418,11 +418,12 @@ describe('EditWebhookTriggerContent save and invoke', () => {
     const conflict = Object.assign(new Error('Trigger changed since it was loaded.'), {
       data: { code: 'CONFLICT' },
     });
+    refetchTrigger.mockClear();
     updateMutation.mockRejectedValueOnce(conflict);
     await act(async () => {
       await expect(onSubmit(data)).rejects.toBe(conflict);
     });
-    expect(refetchTrigger).toHaveBeenCalled();
+    expect(refetchTrigger).toHaveBeenCalledTimes(1);
   });
 });
 

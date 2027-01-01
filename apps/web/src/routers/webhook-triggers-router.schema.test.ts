@@ -428,6 +428,7 @@ describe('webhook trigger variant inputs', () => {
         id: '00000000-0000-4000-8000-000000000002',
         activation_mode: 'webhook',
         target_type: 'cloud_agent',
+        updated_at: '2026-01-01 00:00:00.123456+00',
       },
     ]);
     mockCreateWorkerTrigger.mockResolvedValue({
@@ -1518,19 +1519,33 @@ describe('webhook trigger variant inputs', () => {
     );
   });
 
-  it('returns the registry updatedAt timestamp from get', async () => {
-    const updatedAt = '2026-01-01T00:00:00.123456Z';
+  it('returns the registry updatedAt timestamp from get as UTC ISO', async () => {
     mockSelectWhere.mockResolvedValue([
       {
         id: '00000000-0000-4000-8000-000000000002',
         activation_mode: 'webhook',
         target_type: 'cloud_agent',
-        updated_at: updatedAt,
+        updated_at: '2026-01-01 00:00:00.123456+00',
       },
     ]);
 
     await expect(createCaller({ user }).get({ triggerId: 'trigger-id' })).resolves.toMatchObject({
-      updatedAt,
+      updatedAt: '2026-01-01T00:00:00.123456Z',
+    });
+  });
+
+  it('returns get updatedAt in UTC when the session timezone is not UTC', async () => {
+    mockSelectWhere.mockResolvedValue([
+      {
+        id: '00000000-0000-4000-8000-000000000002',
+        activation_mode: 'webhook',
+        target_type: 'cloud_agent',
+        updated_at: '2026-01-01 00:00:00.123456-05',
+      },
+    ]);
+
+    await expect(createCaller({ user }).get({ triggerId: 'trigger-id' })).resolves.toMatchObject({
+      updatedAt: '2026-01-01T05:00:00.123456Z',
     });
   });
 
@@ -1577,21 +1592,41 @@ describe('webhook trigger variant inputs', () => {
     expect(mockDbUpdate).not.toHaveBeenCalled();
   });
 
-  it('accepts matching preconditions and omits them from the worker update', async () => {
-    const updatedAt = '2026-01-01T00:00:00.123456Z';
+  it('rejects a sub-millisecond updatedAt mismatch before updating', async () => {
     mockSelectWhere.mockResolvedValue([
       {
         id: '00000000-0000-4000-8000-000000000002',
         activation_mode: 'webhook',
         target_type: 'cloud_agent',
-        updated_at: updatedAt,
+        updated_at: '2026-01-01 00:00:00.123456+00',
+      },
+    ]);
+
+    await expect(
+      createCaller({ user }).update({
+        triggerId: 'trigger-id',
+        promptTemplate: 'Updated prompt',
+        expectedUpdatedAt: '2026-01-01T00:00:00.123789Z',
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
+    expect(mockDbUpdate).not.toHaveBeenCalled();
+  });
+
+  it('accepts matching preconditions and omits them from the worker update', async () => {
+    mockSelectWhere.mockResolvedValue([
+      {
+        id: '00000000-0000-4000-8000-000000000002',
+        activation_mode: 'webhook',
+        target_type: 'cloud_agent',
+        updated_at: '2026-01-01 00:00:00.123456+00',
       },
     ]);
 
     await createCaller({ user }).update({
       triggerId: 'trigger-id',
       promptTemplate: 'Updated prompt',
-      expectedUpdatedAt: updatedAt,
+      expectedUpdatedAt: '2026-01-01T00:00:00.123456Z',
       expectedIsActive: true,
     });
 
@@ -1600,6 +1635,25 @@ describe('webhook trigger variant inputs', () => {
     expect(workerUpdate).toEqual(expect.objectContaining({ promptTemplate: 'Updated prompt' }));
     expect(workerUpdate).not.toHaveProperty('expectedUpdatedAt');
     expect(workerUpdate).not.toHaveProperty('expectedIsActive');
+  });
+
+  it('accepts a matching precondition from a non-UTC session timezone', async () => {
+    mockSelectWhere.mockResolvedValue([
+      {
+        id: '00000000-0000-4000-8000-000000000002',
+        activation_mode: 'webhook',
+        target_type: 'cloud_agent',
+        updated_at: '2026-01-01 00:00:00.123456-05',
+      },
+    ]);
+
+    await createCaller({ user }).update({
+      triggerId: 'trigger-id',
+      promptTemplate: 'Updated prompt',
+      expectedUpdatedAt: '2026-01-01T05:00:00.123456Z',
+    });
+
+    expect(mockUpdateWorkerTrigger).toHaveBeenCalledTimes(1);
   });
 
   it('keeps a preconditioned deactivation eligible as a deactivation-only update', async () => {
@@ -2901,6 +2955,7 @@ describe('webhook trigger request listing', () => {
         id: '00000000-0000-4000-8000-000000000002',
         activation_mode: 'webhook',
         target_type: 'cloud_agent',
+        updated_at: '2026-01-01 00:00:00.123456+00',
       },
     ]);
     mockEnsureOrganizationAccess.mockResolvedValue('owner');
@@ -3879,6 +3934,7 @@ describe('webhook trigger combined capabilities read', () => {
     activation_mode: 'webhook',
     target_type: 'cloud_agent',
     github_repo: 'owner/repo',
+    updated_at: '2026-01-01 00:00:00.123456+00',
   };
 
   beforeEach(() => {

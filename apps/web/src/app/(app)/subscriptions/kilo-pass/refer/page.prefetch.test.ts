@@ -1,6 +1,10 @@
 import React from 'react';
-import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import {
+  collectElements,
+  hydratedQueryData,
+  type TestElement,
+} from '@/tests/helpers/react-tree.helper';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -70,24 +74,6 @@ jest.mock('./KiloPassReferralPageClient', () => ({
   KiloPassReferralPageClient: mockKiloPassReferralPageClient,
 }));
 
-type PageElementProps = { children?: React.ReactNode; state?: unknown } & Record<string, unknown>;
-type PageElement = React.ReactElement<PageElementProps>;
-
-function collectElements(node: React.ReactNode): PageElement[] {
-  if (!React.isValidElement<PageElementProps>(node)) return [];
-  return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
-}
-
-function hydratedQueryData(node: React.ReactNode, key: readonly unknown[]): unknown {
-  const boundary = collectElements(node).find(element => element.type === HydrationBoundary);
-  if (!boundary) throw new Error('missing HydrationBoundary');
-  const client = new QueryClient();
-  hydrate(client, boundary.props.state as Parameters<typeof hydrate>[1]);
-  const data = client.getQueryData(key);
-  client.clear();
-  return data;
-}
-
 async function loadPage() {
   return (await import('./page')).default;
 }
@@ -106,7 +92,7 @@ describe('KiloPassReferralPage prefetch', () => {
 
   it('seeds the reward summary into HydrationBoundary around the client page', async () => {
     const KiloPassReferralPage = await loadPage();
-    const content = (await KiloPassReferralPage()) as PageElement;
+    const content = (await KiloPassReferralPage()) as TestElement;
 
     expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledWith();
     expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledTimes(1);
@@ -151,7 +137,7 @@ describe('KiloPassReferralPage prefetch', () => {
       expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
 
       await jest.advanceTimersByTimeAsync(1500);
-      const content = (await contentPromise) as PageElement;
+      const content = (await contentPromise) as TestElement;
       resolveContext({ user: { id: 'user-1' } });
       await jest.advanceTimersByTimeAsync(0);
 

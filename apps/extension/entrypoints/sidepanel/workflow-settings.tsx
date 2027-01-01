@@ -1,6 +1,6 @@
 import { useAtomValue, useSetAtom } from 'jotai';
 import type { JSX } from 'react';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { runningConversationIdsAtom } from './agent-chat-atoms';
 import { DEFAULT_WORKFLOW_SETTINGS } from '@/src/shared/agent-workflows';
 import type { AgentWorkflowSettings } from '@/src/shared/agent-workflows';
@@ -13,6 +13,7 @@ import {
   saveWorkflowSettingsToStorage,
 } from './workflow-settings-storage';
 import { deriveWorkflowSettingsView, workflowRunRequestAtom } from './workflow-settings-state';
+import type { WorkflowSettingsView } from './workflow-settings-state';
 import {
   activeConversationIdAtom,
   conversationModeAtom,
@@ -100,7 +101,20 @@ export const SettingsToggle = ({
 
 export const WorkflowSettings = (): JSX.Element => {
   const { isLoaded, loadError, reload, workflows } = useAgentWorkflows();
-  const view = deriveWorkflowSettingsView({ isLoaded, loadError, workflows });
+  const [view, setView] = useState<WorkflowSettingsView>({ kind: 'loading' });
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const nextView = await deriveWorkflowSettingsView({ isLoaded, loadError, workflows });
+      if (!cancelled) {
+        setView(nextView);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isLoaded, loadError, workflows]);
   const runningConversationIds = useAtomValue(runningConversationIdsAtom);
   const mode = useAtomValue(conversationModeAtom);
   const activeConversationId = useAtomValue(activeConversationIdAtom);

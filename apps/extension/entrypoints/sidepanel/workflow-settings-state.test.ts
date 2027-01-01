@@ -1,6 +1,7 @@
 /* eslint-disable sort-keys */
 import { describe, expect, it } from 'vitest';
 import type { AgentWorkflow } from '@/src/shared/agent-workflows';
+import { hashWorkflowScript } from '@/src/shared/agent-workflows';
 import {
   deriveWorkflowRunDisabledReason,
   deriveWorkflowSettingsView,
@@ -20,8 +21,8 @@ const workflow = (overrides: Partial<AgentWorkflow> = {}): AgentWorkflow => ({
 });
 
 describe('workflow settings list item mapping', () => {
-  it('builds scope and delete label from workflow fields', () => {
-    const item = toWorkflowSettingsListItem(
+  it('builds scope and delete label from workflow fields', async () => {
+    const item = await toWorkflowSettingsListItem(
       workflow({
         name: 'My Script',
         scopeOrigin: 'https://shop.example.com',
@@ -34,21 +35,29 @@ describe('workflow settings list item mapping', () => {
     expect(item.isApproved).toBe(false);
   });
 
-  it('marks as approved when approvedScriptHash is set', () => {
-    const item = toWorkflowSettingsListItem(workflow({ approvedScriptHash: 'abc123' }));
+  it('marks as approved when approvedScriptHash matches the script hash', async () => {
+    const script = 'return 1;';
+    const item = await toWorkflowSettingsListItem(
+      workflow({ approvedScriptHash: await hashWorkflowScript(script), script })
+    );
     expect(item.isApproved).toBe(true);
   });
 
-  it('omits prefix when pathPrefix is absent', () => {
-    const item = toWorkflowSettingsListItem(workflow({ scopeOrigin: 'https://example.com' }));
+  it('marks as not approved when approvedScriptHash is stale', async () => {
+    const item = await toWorkflowSettingsListItem(workflow({ approvedScriptHash: 'abc123' }));
+    expect(item.isApproved).toBe(false);
+  });
+
+  it('omits prefix when pathPrefix is absent', async () => {
+    const item = await toWorkflowSettingsListItem(workflow({ scopeOrigin: 'https://example.com' }));
     expect(item.scope).toBe('https://example.com');
   });
 });
 
 describe('workflow settings view selection', () => {
-  it('shows loading while not loaded', () => {
+  it('shows loading while not loaded', async () => {
     expect(
-      deriveWorkflowSettingsView({
+      await deriveWorkflowSettingsView({
         isLoaded: false,
         loadError: false,
         workflows: [workflow()],
@@ -56,9 +65,9 @@ describe('workflow settings view selection', () => {
     ).toStrictEqual({ kind: 'loading' });
   });
 
-  it('shows load error after load fails', () => {
+  it('shows load error after load fails', async () => {
     expect(
-      deriveWorkflowSettingsView({
+      await deriveWorkflowSettingsView({
         isLoaded: true,
         loadError: true,
         workflows: [],
@@ -66,9 +75,9 @@ describe('workflow settings view selection', () => {
     ).toStrictEqual({ kind: 'loadError' });
   });
 
-  it('shows empty when loaded with zero workflows', () => {
+  it('shows empty when loaded with zero workflows', async () => {
     expect(
-      deriveWorkflowSettingsView({
+      await deriveWorkflowSettingsView({
         isLoaded: true,
         loadError: false,
         workflows: [],
@@ -76,9 +85,9 @@ describe('workflow settings view selection', () => {
     ).toStrictEqual({ kind: 'empty' });
   });
 
-  it('does not flash empty during loadError when prior workflows exist', () => {
+  it('does not flash empty during loadError when prior workflows exist', async () => {
     expect(
-      deriveWorkflowSettingsView({
+      await deriveWorkflowSettingsView({
         isLoaded: true,
         loadError: true,
         workflows: [workflow()],
@@ -86,10 +95,10 @@ describe('workflow settings view selection', () => {
     ).toStrictEqual({ kind: 'loadError' });
   });
 
-  it('lists workflows newest-first', () => {
+  it('lists workflows newest-first', async () => {
     const older = workflow({ id: 'older', name: 'Older', updatedAt: 100 });
     const newer = workflow({ id: 'newer', name: 'Newer', updatedAt: 200 });
-    const view = deriveWorkflowSettingsView({
+    const view = await deriveWorkflowSettingsView({
       isLoaded: true,
       loadError: false,
       workflows: [older, newer],

@@ -56,7 +56,7 @@ const approvedWorkflow = {
   script: 'return 1;',
   createdAt: 1_700_000_000_000,
   updatedAt: 1_700_000_000_000,
-  approvedScriptHash: 'abc123',
+  approvedScriptHash: 'f58b7c3af621b52a2bb7dc67d4491f9ab6c6d16e3cfa1e46e670ff4f9a301fdc',
 };
 
 const createWrapper = (store: ReturnType<typeof createStore>) =>
@@ -145,7 +145,7 @@ describe('workflow settings', () => {
     });
   });
 
-  it('shows loading message when not loaded', () => {
+  it('shows loading message when not loaded', async () => {
     mockUseAgentWorkflows.mockReturnValue({
       ...emptyResult,
       isLoaded: false,
@@ -155,14 +155,14 @@ describe('workflow settings', () => {
       allowWorkflowsInSafeMode: false,
     });
 
-    const { getByText } = render(createElement(WorkflowSettings), {
+    const { findByText } = render(createElement(WorkflowSettings), {
       wrapper: createWrapper(store),
     });
 
-    expect(getByText('Loading…')).toBeDefined();
+    expect(await findByText('Loading…')).toBeDefined();
   });
 
-  it('shows load error with retry button', () => {
+  it('shows load error with retry button', async () => {
     mockUseAgentWorkflows.mockReturnValue({
       ...emptyResult,
       loadError: true,
@@ -172,15 +172,15 @@ describe('workflow settings', () => {
       allowWorkflowsInSafeMode: false,
     });
 
-    const { getByText } = render(createElement(WorkflowSettings), {
+    const { findByText } = render(createElement(WorkflowSettings), {
       wrapper: createWrapper(store),
     });
 
-    expect(getByText("Couldn't load workflows. Try again.")).toBeDefined();
-    expect(getByText('Retry')).toBeDefined();
+    expect(await findByText("Couldn't load workflows. Try again.")).toBeDefined();
+    expect(await findByText('Retry')).toBeDefined();
   });
 
-  it('calls reload when retry button is clicked', () => {
+  it('calls reload when retry button is clicked', async () => {
     const reload = vi.fn();
     mockUseAgentWorkflows.mockReturnValue({
       ...emptyResult,
@@ -192,11 +192,11 @@ describe('workflow settings', () => {
       allowWorkflowsInSafeMode: false,
     });
 
-    const { getByText } = render(createElement(WorkflowSettings), {
+    const { findByText } = render(createElement(WorkflowSettings), {
       wrapper: createWrapper(store),
     });
 
-    const retryButton = getByText('Retry');
+    const retryButton = await findByText('Retry');
     if (retryButton instanceof HTMLButtonElement) {
       retryButton.click();
     }
@@ -719,6 +719,37 @@ describe('workflow settings', () => {
         expect(button.disabled).toBe(true);
       }
     });
+  });
+
+  it('shows needs approval and disables Run for a stale approvedScriptHash', async () => {
+    mockUseAgentWorkflows.mockReturnValue({
+      ...emptyResult,
+      workflows: [
+        {
+          ...approvedWorkflow,
+          approvedScriptHash: 'stale-hash',
+        },
+      ],
+    });
+    mockLoadWorkflowSettings.mockResolvedValue({
+      ...DEFAULT_WORKFLOW_SETTINGS,
+      allowWorkflowsInSafeMode: true,
+    });
+    setActiveConversation(store, 'dangerous');
+    store.set(settingsDialogOpenAtom, true);
+
+    const { findByText, getByLabelText } = render(createElement(WorkflowSettings), {
+      wrapper: createWrapper(store),
+    });
+
+    await findByText('needs approval');
+    const button = getByLabelText('Run workflow "Order pizza"');
+    if (button instanceof HTMLButtonElement) {
+      expect(button.disabled).toBe(true);
+      expect(button.title).toBe('Needs approval');
+      button.click();
+    }
+    expect(store.get(workflowRunRequestAtom)).toBeUndefined();
   });
 
   it('disables Run button when safe toggle is off in safe mode', async () => {

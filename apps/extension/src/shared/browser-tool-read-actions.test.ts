@@ -2838,11 +2838,16 @@ describe('browser_wait_for', () => {
     const fallbackEvaluations = commands.filter(
       command =>
         command.method === 'Runtime.evaluate' &&
-        String(command.params?.['expression']).includes('document.body')
+        String(command.params?.['expression']).includes('document.body && document.body')
     );
 
     expect(fallbackEvaluations.length).toBeGreaterThan(0);
-    expect(fallbackEvaluations[0]?.params?.['timeout']).toBeTypeOf('number');
+    for (const command of fallbackEvaluations) {
+      const timeout = command.params?.['timeout'];
+      expect(timeout).toBeTypeOf('number');
+      expect(Number(timeout)).toBeGreaterThan(0);
+      expect(Number(timeout)).toBeLessThanOrEqual(1550);
+    }
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -2878,11 +2883,16 @@ describe('browser_wait_for', () => {
     const fallbackEvaluations = commands.filter(
       command =>
         command.method === 'Runtime.evaluate' &&
-        String(command.params?.['expression']).includes('document.body')
+        String(command.params?.['expression']).includes('document.body && document.body')
     );
 
     expect(fallbackEvaluations.length).toBeGreaterThan(0);
-    expect(fallbackEvaluations[0]?.params?.['timeout']).toBeTypeOf('number');
+    for (const command of fallbackEvaluations) {
+      const timeout = command.params?.['timeout'];
+      expect(timeout).toBeTypeOf('number');
+      expect(Number(timeout)).toBeGreaterThan(0);
+      expect(Number(timeout)).toBeLessThanOrEqual(1550);
+    }
     expect(vi.getTimerCount()).toBe(0);
   });
 

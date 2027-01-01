@@ -363,20 +363,30 @@ test('require-check-name ignores a green ci.yml run when kwf/ci failed or is pen
       workflowRuns: [legacyRun(target), legacyRun(legacy)],
       checkRunsBySha: { [target]: [run] },
     });
+    const commits = [];
     assert.equal(
       findLatestGreenMainSha(
         {
           repo: REPO,
           workflow: 'ci.yml',
-          ancestor: 'HEAD',
+          ancestor: 'origin/main',
+          maxCommits: 7,
           checkName: 'kwf/ci',
           requireCheckName: true,
         },
-        { ghApi, isAncestor: () => true, listCommits: () => [target, legacy] }
+        {
+          ghApi,
+          isAncestor: () => true,
+          listCommits: (ref, maxCommits) => {
+            commits.push([ref, maxCommits]);
+            return [target, legacy];
+          },
+        }
       ),
       '',
       `kwf/ci ${run.status}/${run.conclusion}: a green ci.yml run must not be admitted`
     );
+    assert.deepEqual(commits, [['origin/main', 7]]);
     assert.equal(
       ghApi.calls.some(path => path.includes('/actions/workflows/')),
       false,
@@ -401,17 +411,25 @@ test('require-check-name walks main commits for the newest commit with both kwf/
       [older]: [checkRun()],
     },
   });
+  const commits = [];
   const result = findLatestGreenMainSha(
     {
       repo: REPO,
       workflow: 'ci.yml',
-      ancestor: 'HEAD',
       checkName: 'kwf/ci',
       requireCheckName: true,
     },
-    { ghApi, isAncestor: () => true, listCommits: () => [newer, middle, older] }
+    {
+      ghApi,
+      isAncestor: () => true,
+      listCommits: (ref, maxCommits) => {
+        commits.push([ref, maxCommits]);
+        return [newer, middle, older];
+      },
+    }
   );
   assert.equal(result, older, 'only the commit green in both systems is admitted');
+  assert.deepEqual(commits, [['HEAD', 40]]);
   for (const commit of [newer, middle, older]) {
     assert.ok(
       ghApi.calls.includes(

@@ -71,11 +71,31 @@ export function filterRepositoryOptions(
   repositories: readonly RepoOption[],
   query: string
 ): RepoOption[] {
-  return filterRepoPickerOptions({ repositories: [...repositories], search: query });
+  return filterRepoPickerOptions({ repositories, search: query });
 }
 
 /** The number of pinned repository rows the Overview mounts per page. */
 export const PROFILE_REPO_PINS_PAGE_SIZE = 20;
+
+/** The number of repository rows each server page request asks for. */
+export const REPO_PICKER_PAGE_SIZE = 20;
+
+/**
+ * The next server page offset for an infinite repository query. Takes the
+ * TanStack Query v5 `getNextPageParam(lastPage, allPages, lastPageParam)`
+ * callback shape so the previous offset arrives as the third argument rather
+ * than the array of already-loaded pages.
+ */
+export function nextRepositoryPageOffset(
+  lastPage: Readonly<{ hasMore?: boolean; repositories: readonly unknown[] }>,
+  _allPages: readonly unknown[],
+  lastPageParam?: number
+): number | undefined {
+  if (lastPage.hasMore !== true || lastPage.repositories.length === 0) {
+    return undefined;
+  }
+  return (lastPageParam ?? 0) + REPO_PICKER_PAGE_SIZE;
+}
 
 /** The visible subset of pinned rows and whether further rows remain. */
 export type VisibleRepoBindings<T> = Readonly<{ visible: readonly T[]; hasMore: boolean }>;

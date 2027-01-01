@@ -20,6 +20,7 @@ import { logger } from '../logger.js';
 import {
   admitWorkspaceCompute,
   assertWorkspaceEntitled,
+  clearBillingPolicyCache,
   entitledProviders,
   resolvePlacement,
 } from './admission.js';
@@ -57,6 +58,7 @@ function workspace(providerBinding: unknown): WorkspaceSpecRecord {
 }
 
 beforeEach(() => {
+  clearBillingPolicyCache();
   vi.mocked(findKiloUserPepper).mockReset().mockResolvedValue({ pepper: null, blocked: false });
   vi.mocked(fetchAwsByocConnection).mockReset();
   vi.mocked(hasEffectiveOrganizationAccess).mockReset().mockResolvedValue(true);

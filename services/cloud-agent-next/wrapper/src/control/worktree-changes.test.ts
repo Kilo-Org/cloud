@@ -378,6 +378,41 @@ describe('scoped worktree capture', () => {
     }
   });
 
+  it('verifies nested untracked snapshot files without redundant root walks or realpath calls', async () => {
+    const relative = 'nested/one/two/deep.txt';
+    await mkdir(join(directory, 'nested/one/two'), { recursive: true });
+    await writeFile(join(directory, relative), 'deep\n');
+    let rootWalks = 0;
+    const originalOpenSync = fs.openSync;
+    const openSpy = spyOn(fs, 'openSync').mockImplementation(((
+      path: fs.PathLike,
+      ...args: unknown[]
+    ) => {
+      if (path === '/') rootWalks += 1;
+      return (originalOpenSync as (...values: unknown[]) => number)(path, ...args);
+    }) as typeof fs.openSync);
+    let realpathCalls = 0;
+    afterRealpath = () => {
+      realpathCalls += 1;
+    };
+    try {
+      const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+      expect(snapshot.files).toEqual([
+        expect.objectContaining({
+          path: relative,
+          scope: 'uncommitted',
+          diff: { status: 'available', patch: expect.stringContaining('+deep\n') },
+          content: { status: 'available', source: 'current', text: 'deep\n' },
+        }),
+      ]);
+      expect(rootWalks).toBe(5);
+      expect(realpathCalls).toBe(6);
+    } finally {
+      afterRealpath = undefined;
+      openSpy.mockRestore();
+    }
+  });
+
   it('captures an untracked file beneath more than 64 directories', async () => {
     const parts = Array.from({ length: 70 }, (_, index) => `d${index % 10}`);
     const relative = [...parts, 'deep.txt'].join('/');

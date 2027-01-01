@@ -14,6 +14,9 @@ const noticeSchema = z.object({
   ]),
 });
 
+// Cloud-originated prompt classifications that must remain user turns even when
+// their metadata matches notice/instruction schemas or their text is a
+// reminder-only system block, so they bypass both notice and reminder projection.
 const preservedPromptSources = ['callback', 'review', 'wakeup', 'queued', 'optimistic'];
 
 function hasPreservedPromptSource(metadata: unknown): boolean {

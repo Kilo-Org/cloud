@@ -194,7 +194,7 @@ describe('updateContiguousPrefixSplit', () => {
       [a, b, s2, s1],
       row => row.complete,
       previous,
-      3
+      2
     );
     expect(reorderedTail.staticItems).toBe(previous.staticItems);
     expect(reorderedTail.dynamicItems).toEqual([s2, s1]);

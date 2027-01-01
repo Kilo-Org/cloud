@@ -230,6 +230,8 @@ export function createKilo2EventFeed(
         sessionCache.delete(id);
         emittedSources.delete(id);
       }
+    } else {
+      sessionCache.delete(id);
     }
     const info = await session(id, requestSignal);
     if (!signal.aborted) {
@@ -432,11 +434,60 @@ export function createKilo2EventFeed(
     ticket.resolveReady();
     ticket.resolveDone();
   }
+  function discardHistoryTicket(ticket: HistoryTicket) {
+    if (!ticket.cancelled) {
+      ticket.cancelled = true;
+      ticket.resolveReady();
+    }
+    ticket.resolveDone();
+  }
+  function compactQueuedHistory(state: HistoryState) {
+    let write = 0;
+    for (const ticket of state.queued) {
+      if (!ticket.cancelled) state.queued[write++] = ticket;
+    }
+    state.queued.length = write;
+  }
+  function trimQueuedHistory(state: HistoryState, maxLength: number) {
+    compactQueuedHistory(state);
+    while (state.queued.length > maxLength) {
+      let index = state.queued.findIndex(item => item.kind === 'deferred' && item.committed);
+      if (index === -1) index = state.queued.findIndex(item => item.kind === 'deferred');
+      if (index === -1) index = 0;
+      const [removed] = state.queued.splice(index, 1);
+      if (removed) discardHistoryTicket(removed);
+    }
+  }
+  function requeueHistoryTickets(state: HistoryState, tickets: HistoryTicket[]) {
+    const requeued: HistoryTicket[] = [];
+    let pendingDeferred: HistoryTicket | undefined;
+    const flushDeferred = () => {
+      if (pendingDeferred) {
+        requeued.push(pendingDeferred);
+        pendingDeferred = undefined;
+      }
+    };
+    for (const ticket of tickets) {
+      if (ticket.cancelled) continue;
+      if (ticket.kind === 'deferred') {
+        if (pendingDeferred) discardHistoryTicket(pendingDeferred);
+        pendingDeferred = ticket;
+      } else {
+        flushDeferred();
+        requeued.push(ticket);
+      }
+    }
+    flushDeferred();
+    if (requeued.length > 0) state.queued = [...requeued, ...state.queued];
+    trimQueuedHistory(state, MAX_PENDING_HISTORY_REQUESTS);
+  }
   function cancelHistoryTicket(state: HistoryState, ticket: HistoryTicket) {
     if (ticket.cancelled) return;
     ticket.cancelled = true;
     ticket.resolveReady();
-    if (ticket.kind === 'immediate') ticket.resolveDone();
+    ticket.resolveDone();
+    const queuedIndex = state.queued.indexOf(ticket);
+    if (queuedIndex !== -1) state.queued.splice(queuedIndex, 1);
     const inFlight = state.inFlight;
     if (inFlight?.tickets.includes(ticket)) {
       if (inFlight.tickets.every(item => item.cancelled)) {
@@ -459,22 +510,30 @@ export function createKilo2EventFeed(
     const ticket = createHistoryTicket(kind);
     state.generation += 1;
     ticket.generation = state.generation;
+    compactQueuedHistory(state);
     while (state.queued.length >= MAX_PENDING_HISTORY_REQUESTS) {
       const index = state.queued.findIndex(
         item => item.kind === 'deferred' && !item.cancelled && item.committed
       );
       if (index !== -1) {
         const [removed] = state.queued.splice(index, 1);
-        removed.cancelled = true;
-        removed.resolveReady();
-        removed.resolveDone();
+        if (removed) discardHistoryTicket(removed);
       } else if (!state.inFlight) {
         if (state.timer) {
           clearTimeout(state.timer);
           state.timer = undefined;
         }
         startHistoryRead(state);
-      } else break;
+        compactQueuedHistory(state);
+      } else {
+        const fallback = state.queued.findIndex(item => !item.cancelled);
+        if (fallback === -1) {
+          compactQueuedHistory(state);
+          break;
+        }
+        const [removed] = state.queued.splice(fallback, 1);
+        if (removed) discardHistoryTicket(removed);
+      }
     }
     state.queued.push(ticket);
     touchHistoryState(state);
@@ -607,13 +666,14 @@ export function createKilo2EventFeed(
         );
         const hasNewer = state.stale || state.queued.some(ticket => !ticket.cancelled);
         if (hasNewer && !hasImmediate) {
-          const carried = tickets.filter(ticket => !ticket.cancelled);
-          state.queued = [...carried, ...state.queued];
+          requeueHistoryTickets(state, tickets);
           state.cache = undefined;
           return;
         }
         await renderHistoryBatch(state, tickets, page);
-        if (!state.disposed && !signal.aborted && !hasNewer) {
+        if (state.stale) requeueHistoryTickets(state, tickets);
+        const newerAfterRender = state.stale || state.queued.some(ticket => !ticket.cancelled);
+        if (!state.disposed && !signal.aborted && !newerAfterRender) {
           state.cache = {
             page,
             expiresAt: now() + messageCacheTtlMs,
@@ -642,9 +702,15 @@ export function createKilo2EventFeed(
         clearTimeout(timer);
         if (state.inFlight === inFlight) state.inFlight = undefined;
         if (!state.disposed) {
-          if (state.queued.some(ticket => !ticket.cancelled)) startHistoryRead(state);
-          else {
-            state.trailing = false;
+          state.trailing = false;
+          if (state.queued.some(ticket => !ticket.cancelled)) {
+            if (!state.timer) {
+              state.timer = setTimeout(() => {
+                state.timer = undefined;
+                if (!state.disposed) startHistoryRead(state);
+              }, messageCoalesceMs);
+            }
+          } else {
             state.stale = false;
             if (state.timer) {
               clearTimeout(state.timer);

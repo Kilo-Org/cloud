@@ -2302,6 +2302,130 @@ it('does not retain a failed deferred history read and recovers on the next even
   }
 });
 
+it('runs a trailing history read when deltas mark the session stale during rendering', async () => {
+  const directory = '/workspace';
+  const sessionID = 'ses_stale_render';
+  const events: KiloFeedEvent[] = [];
+  const activities: HarnessActivityEvent[] = [];
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const lookupStarted = Promise.withResolvers<void>();
+  const releaseLookup = Promise.withResolvers<void>();
+  let messageReads = 0;
+  const frame = (type: string, id: string, data: Record<string, unknown>) =>
+    new TextEncoder().encode(
+      `data: ${JSON.stringify({ id, type, data, created: 10, location: { directory } })}\n\n`
+    );
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              controller = stream;
+              stream.enqueue(
+                new TextEncoder().encode(
+                  `data: ${JSON.stringify({ id: 'evt_connected', type: 'server.connected', data: {}, created: 1 })}\n\n`
+                )
+              );
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      if (url.pathname.endsWith('/message')) {
+        if (url.searchParams.get('cursor')) {
+          lookupStarted.resolve();
+          await releaseLookup.promise;
+          return Response.json({
+            data: [{ id: 'msg_prompt', type: 'user', text: 'Run', time: { created: 1 } }],
+            cursor: { next: null },
+          });
+        }
+        messageReads += 1;
+        if (messageReads === 1)
+          return Response.json({
+            data: [
+              {
+                id: 'msg_answer',
+                type: 'assistant',
+                time: { created: 2 },
+                content: [{ type: 'text', text: 'old' }],
+              },
+            ],
+            cursor: { next: 'cursor_old' },
+          });
+        return Response.json({
+          data: [
+            {
+              id: 'msg_answer',
+              type: 'assistant',
+              time: { created: 2, completed: 3 },
+              content: [{ type: 'text', text: 'new' }],
+            },
+            { id: 'msg_prompt', type: 'user', text: 'Run', time: { created: 1 } },
+          ],
+          cursor: { next: null },
+        });
+      }
+      return Response.json({
+        data: { id: sessionID, location: { directory }, time: { created: 0, updated: 10 } },
+      });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    messageCoalesceMs: 1,
+    readTimeoutMs: 1000,
+    onEvent: event => events.push(event),
+    onHarnessActivity: event => activities.push(event),
+    onFailure() {},
+  });
+  const updateTexts = () =>
+    events
+      .filter(event => event.type === 'conversation.message.updated')
+      .map(
+        event => (event.properties.message as { content?: { text?: string }[] }).content?.[0]?.text
+      );
+  async function waitForTest(predicate: () => boolean, message: string) {
+    for (let attempt = 0; attempt < 400; attempt++) {
+      if (predicate()) return;
+      await Bun.sleep(5);
+    }
+    throw new Error(message);
+  }
+  try {
+    await feed.open();
+    controller?.enqueue(frame('session.tool.started', 'evt_tool', { sessionID }));
+    await lookupStarted.promise;
+    controller?.enqueue(
+      frame('session.text.delta', 'evt_delta', {
+        sessionID,
+        assistantMessageID: 'msg_answer',
+        ordinal: 0,
+        delta: 'new',
+      })
+    );
+    await waitForTest(
+      () => activities.some(event => event.activity.type === 'delta'),
+      'Delta was not translated while rendering'
+    );
+    releaseLookup.resolve();
+    await waitForTest(
+      () => updateTexts().includes('new'),
+      'Stale render did not trigger a trailing fresh projection'
+    );
+    expect(updateTexts()).toEqual(['old', 'new']);
+    expect(messageReads).toBe(2);
+  } finally {
+    releaseLookup.resolve();
+    feed.close();
+    await native.stop(true);
+  }
+});
+
 it('bounds cached history state by session count and TTL while refreshing metadata', async () => {
   const directory = '/workspace';
   const events: KiloFeedEvent[] = [];
@@ -2616,7 +2740,7 @@ it('re-emits source metadata after session cache eviction and TTL expiry', async
     expect(sessionReads).toBe(4);
 
     epoch += 30_001;
-    controller?.enqueue(frame('ses_a'));
+    controller?.enqueue(frame('ses_c'));
     await waitForTest(() => retries() === 6, 'Expired session did not retry');
     expect(sources()).toBe(5);
     expect(sessionReads).toBe(5);

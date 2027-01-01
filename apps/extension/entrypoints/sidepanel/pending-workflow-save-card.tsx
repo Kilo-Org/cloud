@@ -5,7 +5,10 @@ import { useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { formatWorkflowScope } from '@/src/shared/agent-workflows';
 import type { AgentWorkflow, PendingAgentWorkflowDraft } from '@/src/shared/agent-workflows';
-import { loadAgentWorkflows, loadPendingWorkflowDraft } from '@/src/shared/agent-workflows-storage';
+import {
+  loadAgentWorkflowById,
+  loadPendingWorkflowDraft,
+} from '@/src/shared/agent-workflows-storage';
 import { decidePendingApproval, pendingApprovalAtom } from './pending-approval';
 import { deriveWorkflowSaveCardState } from './pending-workflow-save-card-state';
 import { WorkflowScriptDiff } from './workflow-script-diff.tsx';
@@ -36,11 +39,10 @@ export const PendingWorkflowSaveCard = (): JSX.Element | null => {
     let cancelled = false;
 
     const loadStoredWorkflow = async (workflowId: string): Promise<void> => {
-      const workflows = await loadAgentWorkflows(storage);
+      const existing = await loadAgentWorkflowById(storage, workflowId);
       if (cancelled) {
         return;
       }
-      const existing = workflows.find(wf => wf.id === workflowId);
       if (existing === undefined) {
         setLoadError('The original workflow was deleted. This update cannot be saved.');
       } else {

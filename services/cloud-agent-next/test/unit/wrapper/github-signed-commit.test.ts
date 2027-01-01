@@ -44,10 +44,18 @@ function logicalGitArgs(args: string[]): string[] {
 function setupGit(input: { remoteHead?: string | null; remoteTree?: string } = {}): {
   calls: string[][];
   setRemoteHead: (head: string | null, tree?: string) => void;
+  setProbeFailure: (failLsRemote: boolean, failFetch?: boolean) => void;
+  setLocalUpdateFailure: (fail: boolean) => void;
+  setCommitText: (text: string) => void;
 } {
   const calls: string[][] = [];
   let remoteHead = input.remoteHead === undefined ? parent : input.remoteHead;
   let remoteTree = input.remoteTree;
+  let failProbeLsRemote = false;
+  let failProbeFetch = false;
+  let failLocalUpdate = false;
+  let commitText = `tree ${localTree}\nparent ${parent}\nauthor Test <test@example.com> 0 +0000\ncommitter Test <test@example.com> 0 +0000\ngpgsig synthetic-test-signature\n\n${commitMessage}`;
+  let lsRemoteCalls = 0;
 
   const treeFor = (commit: string): string | undefined => {
     if (commit === localHead) return localTree;
@@ -61,9 +69,17 @@ function setupGit(input: { remoteHead?: string | null; remoteTree?: string } = {
     calls.push(command);
     if (command.includes('remote') && command.includes('get-url'))
       return ok('https://github.com/kilo-org/repo.git\n');
-    if (command.includes('ls-remote'))
+    if (command.includes('ls-remote')) {
+      lsRemoteCalls += 1;
+      if (lsRemoteCalls > 1 && failProbeLsRemote) return { ...ok(), exitCode: 1 };
       return ok(remoteHead === null ? '' : `${remoteHead}\trefs/heads/${branch}\n`);
-    if (command[0] === 'fetch') return ok();
+    }
+    if (command[0] === 'fetch') return failProbeFetch ? { ...ok(), exitCode: 1 } : ok();
+    if (command[0] === 'update-ref') {
+      if (failLocalUpdate && command.includes(`refs/heads/${branch}`))
+        return { ...ok(), exitCode: 1 };
+      return ok();
+    }
     if (command.includes('rev-list')) return ok(`${localHead}\n`);
     if (command.includes('rev-parse')) {
       const ref = command.at(-1) ?? '';
@@ -80,8 +96,12 @@ function setupGit(input: { remoteHead?: string | null; remoteTree?: string } = {
     if (command.includes('merge-base')) return ok();
     if (command.includes('diff-tree'))
       return raw(`:100644 100644 ${'2'.repeat(40)} ${blobSha} M\0file.ts\0`);
-    if (command.includes('cat-file') && command.includes('commit'))
-      return raw(`tree ${localTree}\n\n${commitMessage}`);
+    if (command.includes('cat-file') && command.includes('commit')) {
+      const target = command.at(-1);
+      return raw(
+        target === remoteSignedCommit ? commitText : `tree ${localTree}\n\n${commitMessage}`
+      );
+    }
     if (command.includes('cat-file') && command.some(arg => arg.startsWith('--batch-check'))) {
       const shas = String(options?.stdin ?? '')
         .trim()
@@ -114,6 +134,16 @@ function setupGit(input: { remoteHead?: string | null; remoteTree?: string } = {
       remoteHead = head;
       remoteTree = tree;
     },
+    setProbeFailure: (failLsRemote, failFetch = false) => {
+      failProbeLsRemote = failLsRemote;
+      failProbeFetch = failFetch;
+    },
+    setLocalUpdateFailure: fail => {
+      failLocalUpdate = fail;
+    },
+    setCommitText: text => {
+      commitText = text;
+    },
   };
 }
 
@@ -132,6 +162,10 @@ function publish(fetchImpl: typeof fetch, signal?: AbortSignal) {
 function fixedResponse(response: Response): typeof fetch {
   return vi.fn(async () => response) as unknown as typeof fetch;
 }
+
+const verificationUrl = `https://api.github.com/repos/kilo-org/repo/commits/${remoteSignedCommit}`;
+const verifiedCommitResponse = (verified: boolean) =>
+  Response.json({ commit: { verification: { verified } } });
 
 const encoder = new TextEncoder();
 
@@ -481,6 +515,7 @@ describe('publishSignedCommit response handling', () => {
         url: urlString,
         body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
       });
+      if (urlString === verificationUrl) return verifiedCommitResponse(true);
       if (!urlString.endsWith('/graphql')) throw new Error(`unexpected request ${urlString}`);
       return graphqlResponse();
     }) as unknown as typeof fetch;
@@ -517,5 +552,253 @@ describe('publishSignedCommit response handling', () => {
       `refs/remotes/origin/${branch}`,
       remoteSignedCommit,
     ]);
+  });
+
+  it('reconciles a commit applied before a truncated 200 OK response without retrying the mutation', async () => {
+    const fixture = setupGit();
+    let mutations = 0;
+    const fetchImpl = (async (url: string | URL | Request) => {
+      if (requestUrl(url) === verificationUrl) return verifiedCommitResponse(true);
+      if (!requestUrl(url).endsWith('/graphql')) throw new Error('unexpected request');
+      mutations += 1;
+      fixture.setRemoteHead(remoteSignedCommit, localTree);
+      return truncatedJsonResponse();
+    }) as unknown as typeof fetch;
+
+    const outcome = await publish(fetchImpl);
+
+    expect(outcome).toEqual({
+      kind: 'committed',
+      commitOid: remoteSignedCommit,
+      commitMessage: 'test commit\n\nbody line',
+      localSync: 'synced',
+    });
+    expect(mutations).toBe(1);
+    expect(fixture.calls).toContainEqual([
+      'update-ref',
+      '-m',
+      'kilo-autocommit: published signed commit',
+      `refs/heads/${branch}`,
+      remoteSignedCommit,
+      localHead,
+    ]);
+  });
+
+  it('reconciles a commit applied before a 502 GraphQL response in the same invocation', async () => {
+    const fixture = setupGit();
+    let mutations = 0;
+    const fetchImpl = (async (url: string | URL | Request) => {
+      if (requestUrl(url) === verificationUrl) return verifiedCommitResponse(true);
+      if (!requestUrl(url).endsWith('/graphql')) throw new Error('unexpected request');
+      mutations += 1;
+      fixture.setRemoteHead(remoteSignedCommit, localTree);
+      return Response.json({ message: 'Bad Gateway' }, { status: 502 });
+    }) as unknown as typeof fetch;
+
+    const outcome = await publish(fetchImpl);
+
+    expect(outcome).toEqual({
+      kind: 'committed',
+      commitOid: remoteSignedCommit,
+      commitMessage: 'test commit\n\nbody line',
+      localSync: 'synced',
+    });
+    expect(mutations).toBe(1);
+  });
+
+  it('reconciles a commit applied before the mutation times out', async () => {
+    vi.useFakeTimers();
+    const fixture = setupGit();
+    let mutations = 0;
+    const requested = Promise.withResolvers<void>();
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      if (requestUrl(url) === verificationUrl) return verifiedCommitResponse(true);
+      if (!requestUrl(url).endsWith('/graphql')) throw new Error('unexpected request');
+      mutations += 1;
+      fixture.setRemoteHead(remoteSignedCommit, localTree);
+      requested.resolve();
+      return await new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('request aborted')), {
+          once: true,
+        });
+      });
+    }) as unknown as typeof fetch;
+
+    const pending = publish(fetchImpl);
+    await requested.promise;
+    await vi.advanceTimersByTimeAsync(20_000);
+    const outcome = await pending;
+
+    expect(outcome).toEqual({
+      kind: 'committed',
+      commitOid: remoteSignedCommit,
+      commitMessage: 'test commit\n\nbody line',
+      localSync: 'synced',
+    });
+    expect(mutations).toBe(1);
+  });
+
+  it('preserves the unknown outcome when the mutation did not apply', async () => {
+    const fixture = setupGit();
+    const fetchImpl = (async () =>
+      Response.json({ message: 'Bad Gateway' }, { status: 502 })) as unknown as typeof fetch;
+
+    const outcome = await publish(fetchImpl);
+
+    expect(outcome).toEqual({
+      kind: 'failed',
+      reason: 'GitHub API returned an unexpected response (HTTP 502)',
+      unknown: true,
+    });
+    expect(fixture.calls.some(args => args[0] === 'update-ref')).toBe(false);
+  });
+
+  it('does not recover from a tree-only match without a trusted signature', async () => {
+    const fixture = setupGit();
+    fixture.setCommitText(
+      `tree ${localTree}\nauthor Test <test@example.com> 0 +0000\ncommitter Test <test@example.com> 0 +0000\nparent ${parent}\n\n${commitMessage}`
+    );
+    const fetchImpl = (async (url: string | URL | Request) => {
+      if (!requestUrl(url).endsWith('/graphql')) throw new Error('unexpected request');
+      fixture.setRemoteHead(remoteSignedCommit, localTree);
+      return Response.json({ message: 'Bad Gateway' }, { status: 502 });
+    }) as unknown as typeof fetch;
+
+    const outcome = await publish(fetchImpl);
+
+    expect(outcome).toEqual({
+      kind: 'failed',
+      reason: 'GitHub API returned an unexpected response (HTTP 502)',
+      unknown: true,
+    });
+    expect(fixture.calls.some(args => args[0] === 'update-ref')).toBe(false);
+  });
+
+  it('rejects a matching tree with a different parent or message', async () => {
+    for (const commitText of [
+      `tree ${localTree}\nparent ${'9'.repeat(40)}\nauthor Test <test@example.com> 0 +0000\ncommitter Test <test@example.com> 0 +0000\ngpgsig synthetic-test-signature\n\n${commitMessage}`,
+      `tree ${localTree}\nparent ${parent}\nauthor Test <test@example.com> 0 +0000\ncommitter Test <test@example.com> 0 +0000\ngpgsig synthetic-test-signature\n\ndifferent message\n`,
+    ]) {
+      vi.resetAllMocks();
+      const fixture = setupGit();
+      fixture.setCommitText(commitText);
+      const fetchImpl = (async (url: string | URL | Request) => {
+        if (!requestUrl(url).endsWith('/graphql')) throw new Error('unexpected request');
+        fixture.setRemoteHead(remoteSignedCommit, localTree);
+        return Response.json({ message: 'Bad Gateway' }, { status: 502 });
+      }) as unknown as typeof fetch;
+
+      const outcome = await publish(fetchImpl);
+      expect(outcome).toMatchObject({ kind: 'failed', unknown: true });
+      expect(fixture.calls.some(args => args[0] === 'update-ref')).toBe(false);
+    }
+  });
+
+  it('preserves the unknown outcome when probing the remote fails', async () => {
+    for (const failure of [
+      { lsRemote: true, fetch: false },
+      { lsRemote: false, fetch: true },
+    ]) {
+      vi.resetAllMocks();
+      const fixture = setupGit();
+      const fetchImpl = (async (url: string | URL | Request) => {
+        if (!requestUrl(url).endsWith('/graphql')) throw new Error('unexpected request');
+        fixture.setRemoteHead(remoteSignedCommit, localTree);
+        fixture.setProbeFailure(failure.lsRemote, failure.fetch);
+        return Response.json({ message: 'Bad Gateway' }, { status: 502 });
+      }) as unknown as typeof fetch;
+
+      const outcome = await publish(fetchImpl);
+
+      expect(outcome).toEqual({
+        kind: 'failed',
+        reason: 'GitHub API returned an unexpected response (HTTP 502)',
+        unknown: true,
+      });
+      expect(fixture.calls.some(args => args[0] === 'update-ref')).toBe(false);
+    }
+  });
+
+  it('reports deferred synchronization when the local branch changed concurrently', async () => {
+    const fixture = setupGit();
+    const fetchImpl = (async (url: string | URL | Request) => {
+      if (requestUrl(url) === verificationUrl) return verifiedCommitResponse(true);
+      if (!requestUrl(url).endsWith('/graphql')) throw new Error('unexpected request');
+      fixture.setRemoteHead(remoteSignedCommit, localTree);
+      fixture.setLocalUpdateFailure(true);
+      return Response.json({ message: 'Bad Gateway' }, { status: 502 });
+    }) as unknown as typeof fetch;
+
+    const outcome = await publish(fetchImpl);
+
+    expect(outcome).toEqual({
+      kind: 'committed',
+      commitOid: remoteSignedCommit,
+      commitMessage: 'test commit\n\nbody line',
+      localSync: 'deferred',
+    });
+    expect(
+      fixture.calls.some(
+        args => args[0] === 'update-ref' && args.includes(`refs/remotes/origin/${branch}`)
+      )
+    ).toBe(false);
+  });
+
+  it('reconciles when GitHub verifies the published commit and never runs local verify-commit', async () => {
+    const fixture = setupGit();
+    const requested: string[] = [];
+    const fetchImpl = (async (url: string | URL | Request) => {
+      const urlString = requestUrl(url);
+      requested.push(urlString);
+      if (urlString === verificationUrl) return verifiedCommitResponse(true);
+      if (!urlString.endsWith('/graphql')) throw new Error('unexpected request');
+      fixture.setRemoteHead(remoteSignedCommit, localTree);
+      return Response.json({ message: 'Bad Gateway' }, { status: 502 });
+    }) as unknown as typeof fetch;
+
+    const outcome = await publish(fetchImpl);
+
+    expect(outcome).toEqual({
+      kind: 'committed',
+      commitOid: remoteSignedCommit,
+      commitMessage: 'test commit\n\nbody line',
+      localSync: 'synced',
+    });
+    expect(requested).toEqual(['https://api.github.com/graphql', verificationUrl]);
+    expect(fixture.calls.some(args => args[0] === 'verify-commit')).toBe(false);
+  });
+
+  it.each([
+    {
+      label: 'GitHub reports the commit as unverified',
+      response: () => verifiedCommitResponse(false),
+    },
+    {
+      label: 'GitHub verification returns a non-2xx response',
+      response: () => Response.json({ message: 'Not Found' }, { status: 404 }),
+    },
+    {
+      label: 'GitHub verification fails with a network error',
+      response: () => {
+        throw new Error('socket hang up');
+      },
+    },
+  ])('preserves the unknown outcome when $label', async ({ response }) => {
+    const fixture = setupGit();
+    const fetchImpl = (async (url: string | URL | Request) => {
+      if (requestUrl(url) === verificationUrl) return response();
+      if (!requestUrl(url).endsWith('/graphql')) throw new Error('unexpected request');
+      fixture.setRemoteHead(remoteSignedCommit, localTree);
+      return Response.json({ message: 'Bad Gateway' }, { status: 502 });
+    }) as unknown as typeof fetch;
+
+    const outcome = await publish(fetchImpl);
+
+    expect(outcome).toEqual({
+      kind: 'failed',
+      reason: 'GitHub API returned an unexpected response (HTTP 502)',
+      unknown: true,
+    });
+    expect(fixture.calls.some(args => args[0] === 'update-ref')).toBe(false);
   });
 });

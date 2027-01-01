@@ -1,4 +1,5 @@
 import {
+  AutoDismissConfidenceThresholdSchema,
   SECURITY_SEVERITIES,
   SecurityAuditLogAction,
   type SecuritySeverity,
@@ -76,11 +77,12 @@ function labelKey(
 }
 
 function confidenceLine(confidence: string | undefined, t: TFunction): string | null {
-  if (confidence !== 'high' && confidence !== 'medium' && confidence !== 'low') {
+  const parsed = AutoDismissConfidenceThresholdSchema.safeParse(confidence);
+  if (!parsed.success) {
     return null;
   }
   return t('securityAgent.auditReport.eventConfidence', {
-    confidence: t(SECURITY_CONFIDENCE_LABEL_KEYS[confidence]),
+    confidence: t(SECURITY_CONFIDENCE_LABEL_KEYS[parsed.data]),
   });
 }
 

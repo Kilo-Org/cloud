@@ -12,6 +12,7 @@ import {
   getSettingsDirtyState,
   isSecurityConfigPatchDirty,
   isValidDayCount,
+  meetsAutoDismissConfidenceThreshold,
   parseDayCount,
   SlaDayCountSchema,
 } from './settings';
@@ -197,6 +198,15 @@ describe('canonical security agent enums', () => {
       expect(AutoDismissConfidenceThresholdSchema.parse(threshold)).toBe(threshold);
     }
     expect(AutoDismissConfidenceThresholdSchema.safeParse('other').success).toBe(false);
+  });
+
+  it('applies the shared auto-dismiss confidence threshold policy', () => {
+    expect(meetsAutoDismissConfidenceThreshold('high', 'high')).toBe(true);
+    expect(meetsAutoDismissConfidenceThreshold('high', 'medium')).toBe(false);
+    expect(meetsAutoDismissConfidenceThreshold('medium', 'medium')).toBe(true);
+    expect(meetsAutoDismissConfidenceThreshold('medium', 'low')).toBe(false);
+    expect(meetsAutoDismissConfidenceThreshold('low', 'low')).toBe(true);
+    expect(meetsAutoDismissConfidenceThreshold('unknown' as never, 'high')).toBe(false);
   });
 });
 

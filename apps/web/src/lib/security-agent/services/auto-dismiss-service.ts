@@ -23,12 +23,9 @@ import {
   dismissDependabotAlertByRepositoryId,
 } from '../github/dependabot-api';
 import type { Owner } from '@/lib/code-reviews/core';
-import type {
-  SecurityAgentConfig,
-  SecurityFindingAnalysis,
-  SecurityReviewOwner,
-} from '../core/types';
+import type { SecurityFindingAnalysis, SecurityReviewOwner } from '../core/types';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import { meetsAutoDismissConfidenceThreshold } from '@kilocode/app-shared/security-agent';
 import {
   SecurityAuditLogAction,
   SecurityFindingAuditSourceContext,
@@ -61,27 +58,6 @@ const AUTO_DISMISS_BATCH_SIZE = 100;
 
 function isTriageConfidence(value: unknown): value is TriageConfidence {
   return TRIAGE_CONFIDENCE_LEVELS.includes(value as TriageConfidence);
-}
-
-/**
- * Whether a triage confidence level meets the configured auto-dismiss threshold.
- * 'low' accepts every confidence, 'medium' rejects 'low', 'high' accepts only 'high'.
- * An unknown threshold never meets the threshold.
- */
-function meetsAutoDismissConfidenceThreshold(
-  threshold: SecurityAgentConfig['auto_dismiss_confidence_threshold'],
-  confidence: TriageConfidence
-): boolean {
-  switch (threshold) {
-    case 'low':
-      return true;
-    case 'medium':
-      return confidence !== 'low';
-    case 'high':
-      return confidence === 'high';
-    default:
-      return false;
-  }
 }
 
 /**

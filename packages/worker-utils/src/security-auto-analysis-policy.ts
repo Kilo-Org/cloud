@@ -23,6 +23,7 @@ export {
   SECURITY_ANALYSIS_OWNER_CAP,
   SecurityAgentConfigSchema,
   getSlaForSeverity,
+  meetsAutoDismissConfidenceThreshold,
   mergeSecurityAgentConfigPatch,
   parseSecurityAgentConfig,
   resolveSecurityAgentModels,

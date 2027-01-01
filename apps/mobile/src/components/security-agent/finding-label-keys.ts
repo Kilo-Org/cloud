@@ -3,6 +3,7 @@
 // so the catalog scanner detects every key. A reader decides what an unknown
 // code shows.
 import {
+  type AutoDismissConfidenceThreshold,
   type SecurityFindingStatus,
   type SecuritySeverity,
 } from '@kilocode/app-shared/security-agent';
@@ -24,4 +25,4 @@ export const SECURITY_CONFIDENCE_LABEL_KEYS = {
   high: 'securityAgent.sla.high',
   medium: 'securityAgent.sla.medium',
   low: 'securityAgent.sla.low',
-} as const satisfies Record<'high' | 'medium' | 'low', string>;
+} as const satisfies Record<AutoDismissConfidenceThreshold, string>;

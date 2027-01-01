@@ -10,7 +10,11 @@ import {
   SecurityFindingAuditSourceContext,
 } from '@kilocode/db/schema-types';
 import { parseDependabotDismissalTarget } from '@kilocode/worker-utils/dependabot-dismissal-target';
-import { canAutoDismissExtraction } from '@kilocode/worker-utils/security-auto-analysis-policy';
+import {
+  canAutoDismissExtraction,
+  meetsAutoDismissConfidenceThreshold,
+  type AutoDismissConfidenceThreshold,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
 import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
   deriveSecurityFindingAuditEventKey,
@@ -46,17 +50,6 @@ function ownerFindingCondition(owner: QueueOwner) {
   return owner.type === 'org'
     ? eq(security_findings.owned_by_organization_id, owner.id)
     : eq(security_findings.owned_by_user_id, owner.id);
-}
-
-function meetsAutoDismissConfidenceThreshold(
-  threshold: 'high' | 'medium' | 'low',
-  confidence: 'high' | 'medium' | 'low'
-): boolean {
-  return (
-    threshold === 'low' ||
-    (threshold === 'medium' && confidence !== 'low') ||
-    (threshold === 'high' && confidence === 'high')
-  );
 }
 
 async function writeBackDependabotDismissal(params: {
@@ -193,7 +186,7 @@ async function dismissFindingWithAuditEvent(params: {
   owner: QueueOwner;
   analysis: SecurityFindingAnalysis;
   dismissSource: 'sandbox' | 'triage';
-  confidence?: 'high' | 'medium' | 'low';
+  confidence?: AutoDismissConfidenceThreshold;
 }): Promise<SecurityFinding | null> {
   const occurredAt = new Date().toISOString();
   const analysisIdentity =

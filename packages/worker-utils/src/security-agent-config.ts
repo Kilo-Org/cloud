@@ -8,6 +8,7 @@ import {
   DEFAULT_SECURITY_AUTOMATION_MIN_SEVERITY,
   SecurityAutomationMinSeveritySchema,
   SlaDayCountSchema,
+  meetsAutoDismissConfidenceThreshold,
 } from '@kilocode/app-shared/security-agent';
 import {
   DEFAULT_SECURITY_NOTIFICATION_POLICY,
@@ -36,6 +37,7 @@ export {
   AnalysisModeSchema,
   AUTO_DISMISS_CONFIDENCE_THRESHOLDS,
   AutoDismissConfidenceThresholdSchema,
+  meetsAutoDismissConfidenceThreshold,
 };
 export type {
   AnalysisMode,

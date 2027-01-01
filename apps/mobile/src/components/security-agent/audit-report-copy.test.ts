@@ -1,4 +1,7 @@
-import { SECURITY_SEVERITIES } from '@kilocode/app-shared/security-agent';
+import {
+  AUTO_DISMISS_CONFIDENCE_THRESHOLDS,
+  SECURITY_SEVERITIES,
+} from '@kilocode/app-shared/security-agent';
 import { type TFunction } from 'i18next';
 import { describe, expect, it } from 'vitest';
 
@@ -9,6 +12,7 @@ import {
   SEVERITY_ORDER,
   summaryCountLabel,
 } from './audit-report-copy';
+import { SECURITY_CONFIDENCE_LABEL_KEYS } from './finding-label-keys';
 
 const t = i18n.t as TFunction;
 
@@ -28,6 +32,12 @@ describe('severity contract', () => {
 
   it('keeps a label key for every shared severity and the unknown fallback', () => {
     expect(Object.keys(SEVERITY_LABEL_KEYS)).toEqual([...SECURITY_SEVERITIES, 'unknown']);
+  });
+
+  it('keeps a label key for every shared confidence threshold', () => {
+    expect(Object.keys(SECURITY_CONFIDENCE_LABEL_KEYS)).toEqual([
+      ...AUTO_DISMISS_CONFIDENCE_THRESHOLDS,
+    ]);
   });
 });
 

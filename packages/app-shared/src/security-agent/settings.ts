@@ -87,6 +87,27 @@ export const AutoDismissConfidenceThresholdSchema = z.enum(AUTO_DISMISS_CONFIDEN
 export type AutoDismissConfidenceThreshold = z.infer<typeof AutoDismissConfidenceThresholdSchema>;
 
 /**
+ * Whether a triage confidence level meets the configured auto-dismiss threshold.
+ * 'low' accepts every confidence, 'medium' rejects 'low', 'high' accepts only 'high'.
+ * A threshold outside the canonical vocabulary never meets the threshold.
+ */
+export function meetsAutoDismissConfidenceThreshold(
+  threshold: AutoDismissConfidenceThreshold,
+  confidence: AutoDismissConfidenceThreshold
+): boolean {
+  switch (threshold) {
+    case 'low':
+      return true;
+    case 'medium':
+      return confidence !== 'low';
+    case 'high':
+      return confidence === 'high';
+    default:
+      return false;
+  }
+}
+
+/**
  * Parses a raw numeric input string into a whole-day count, or `NaN` if it
  * isn't one — any day count validated as 1-365 whole days goes through here.
  *

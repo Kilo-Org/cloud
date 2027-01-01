@@ -39,6 +39,10 @@ const allowedOf = (result: AgentPreflight): Extract<AgentPreflight, { readonly o
 const frameIdForTestNode = (backendNodeId: number): string =>
   backendNodeId === 12 ? 'f1' : 'main';
 
+/** Node 12 is the iframe hosted by f0; every other node lives in the main frame. */
+const frameIdForIframeOwnerNode = (backendNodeId: number): string =>
+  backendNodeId === 12 ? 'f0' : 'main';
+
 const MAIN_URL = 'https://app.example.com/dashboard';
 const FRAME_URL = 'https://pay.example.com/widget';
 
@@ -1708,6 +1712,107 @@ describe('sensitive steps', () => {
     expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.frameUnverified);
   });
 
+  it('checks an iframe owner frame page when it shares the main origin', async () => {
+    const consentUrl = 'https://github.com/login/oauth/authorize';
+    const frames = [
+      { id: 'main', origin: 'https://github.com', url: 'https://github.com/dashboard' },
+      { id: 'f0', origin: 'https://github.com', parentId: 'main', url: consentUrl },
+      { id: 'f1', origin: 'https://pay.example.com', parentId: 'f0', url: FRAME_URL },
+    ];
+    const result = await run({
+      args: { target: 'e12' },
+      authorized: [
+        { class: 'act', origin: 'https://github.com' },
+        { class: 'act', origin: 'https://pay.example.com' },
+      ],
+      readActionFrames: async () => ({ childSessions: new Map(), complete: true, frames }),
+      readFrames: async () => ({ childSessions: new Map(), complete: true, frames }),
+      session: createSession({
+        frameIdForBackendNode: frameIdForIframeOwnerNode,
+        nestedFrames: [
+          {
+            frameId: 'f0',
+            ownerBackendNodeId: 40,
+            securityOrigin: 'https://github.com',
+            url: consentUrl,
+          },
+          {
+            frameId: 'f1',
+            ownerBackendNodeId: 12,
+            parentId: 'f0',
+            securityOrigin: 'https://pay.example.com',
+            url: FRAME_URL,
+          },
+        ],
+        targetNodeName: 'IFRAME',
+      }),
+      toolName: 'browser_click',
+    });
+
+    expect(failureOf(result)).toStrictEqual({
+      items: [
+        {
+          class: 'sensitive',
+          origin: 'https://github.com',
+          reason: SENSITIVE_REASON.oauthConsent,
+        },
+      ],
+      kind: 'needs_permission',
+    });
+  });
+
+  it('fails closed for an iframe owner frame the action-time read cannot place', async () => {
+    const frames = [
+      { id: 'main', origin: 'https://app.example.com', url: MAIN_URL },
+      { id: 'f0', origin: 'https://app.example.com', parentId: 'main', url: MAIN_URL },
+      { id: 'f1', origin: 'https://pay.example.com', parentId: 'f0', url: FRAME_URL },
+    ];
+    const result = await run({
+      args: { target: 'e12' },
+      authorized: [
+        { class: 'act', origin: 'https://app.example.com' },
+        { class: 'act', origin: 'https://pay.example.com' },
+      ],
+      readActionFrames: async () => ({
+        childSessions: new Map(),
+        complete: true,
+        frames: frames.filter(frame => frame.id !== 'f0'),
+      }),
+      readFrames: async () => ({ childSessions: new Map(), complete: true, frames }),
+      session: createSession({
+        frameIdForBackendNode: frameIdForIframeOwnerNode,
+        nestedFrames: [
+          {
+            frameId: 'f0',
+            ownerBackendNodeId: 40,
+            securityOrigin: 'https://app.example.com',
+            url: MAIN_URL,
+          },
+          {
+            frameId: 'f1',
+            ownerBackendNodeId: 12,
+            parentId: 'f0',
+            securityOrigin: 'https://pay.example.com',
+            url: FRAME_URL,
+          },
+        ],
+        targetNodeName: 'IFRAME',
+      }),
+      toolName: 'browser_click',
+    });
+
+    expect(failureOf(result)).toStrictEqual({
+      items: [
+        {
+          class: 'sensitive',
+          origin: 'https://app.example.com',
+          reason: SENSITIVE_REASON.frameUnverified,
+        },
+      ],
+      kind: 'needs_permission',
+    });
+  });
+
   it('refuses a later fill_form target on an OAuth consent page', async () => {
     const consentUrl = 'https://github.com/login/oauth/authorize';
     const frames = [
@@ -2036,7 +2141,7 @@ describe('script calls', () => {
         { class: 'act', origin: 'https://pay.example.com' },
       ],
       session: createSession({
-        frameIdForBackendNode: backendNodeId => (backendNodeId === 12 ? 'f0' : 'main'),
+        frameIdForBackendNode: frameIdForIframeOwnerNode,
         nestedFrames: [
           {
             frameId: 'f0',

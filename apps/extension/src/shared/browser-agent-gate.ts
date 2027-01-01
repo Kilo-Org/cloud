@@ -190,7 +190,7 @@ interface TargetFrame {
    * runs in, reads or captures its owner's document, so the call needs that
    * document's grant as well as the hosted frame's.
    */
-  readonly owner?: { readonly frame: boolean; readonly origin: string };
+  readonly owner?: { readonly frame: boolean; readonly frameId?: string; readonly origin: string };
 }
 
 /**
@@ -502,7 +502,11 @@ const resolveTargetFrameOf = async (
       owner:
         owning === undefined
           ? { frame: true, origin: OPAQUE_ORIGIN }
-          : { frame: owning.parentId !== undefined, origin: owning.origin },
+          : {
+              frame: owning.parentId !== undefined,
+              frameId: owning.id,
+              origin: owning.origin,
+            },
     };
   }
 

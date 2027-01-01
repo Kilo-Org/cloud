@@ -1236,7 +1236,11 @@ test('related web single non-heavy test file shards across two web-test tasks', 
     const relatedTasks = plan.tasks
       .filter(task => task.key.startsWith('ci/web-test/related-shard-'))
       .sort((a, b) => a.input.shard - b.input.shard);
-    assert.equal(relatedTasks.length, 2, 'single non-heavy test file splits 21 guards across 2 tasks');
+    assert.equal(
+      relatedTasks.length,
+      2,
+      'single non-heavy test file splits 21 guards across 2 tasks'
+    );
     const ciSuite = plan.suites.find(suite => suite.name === 'ci');
     for (const [index, task] of relatedTasks.entries()) {
       const shard = index + 1;

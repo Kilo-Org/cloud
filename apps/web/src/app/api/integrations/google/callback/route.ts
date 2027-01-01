@@ -3,13 +3,6 @@ import { NextResponse } from 'next/server';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
-import {
-  assertOAuthOrganizationSso,
-  buildInteractiveOrganizationSsoContext,
-  OrganizationSsoRequiredError,
-  signedOrganizationScopeMismatchResponse,
-} from '@/lib/integrations/oauth/common';
 import { requireKiloClawAccess } from '@/lib/kiloclaw/access-gate';
 import { requireOrganizationKiloClawComputeEntitlement } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { getInstanceById } from '@/lib/kiloclaw/instance-registry';
@@ -27,6 +20,7 @@ import {
   GOOGLE_OAUTH_ERROR_CODE,
   GOOGLE_OAUTH_SUCCESS_CODE,
 } from '@/lib/integrations/google/oauth-outcomes';
+import { enforceGoogleOAuthOrganizationAccess } from '@/lib/integrations/google/oauth-auth';
 import {
   buildSanitizedReportedError,
   sanitizedErrorName,
@@ -152,35 +146,20 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const scopeMismatch = signedOrganizationScopeMismatchResponse(
+    const accessResponse = await enforceGoogleOAuthOrganizationAccess(
       auth,
-      verifiedState.owner.type === 'org' ? verifiedState.owner.id : undefined
-    );
-    if (scopeMismatch) return scopeMismatch;
-
-    if (verifiedState.owner.type === 'org') {
-      await ensureMemberOrganizationAccess(user, verifiedState.owner.id);
-      try {
-        await assertOAuthOrganizationSso(
-          buildInteractiveOrganizationSsoContext(auth),
-          verifiedState.owner.id
-        );
-      } catch (error) {
-        if (error instanceof OrganizationSsoRequiredError) {
-          return NextResponse.redirect(
-            new URL(
-              buildGoogleOAuthRedirectPath(
-                verifiedState,
-                'error',
-                GOOGLE_OAUTH_ERROR_CODE.UNAUTHORIZED
-              ),
-              APP_URL
-            )
-          );
-        }
-        throw error;
+      verifiedState.owner.type === 'org' ? verifiedState.owner.id : undefined,
+      {
+        unauthorizedPath: buildGoogleOAuthRedirectPath(
+          verifiedState,
+          'error',
+          GOOGLE_OAUTH_ERROR_CODE.UNAUTHORIZED
+        ),
       }
-    } else if (verifiedState.owner.id !== user.id) {
+    );
+    if (accessResponse) return accessResponse;
+
+    if (verifiedState.owner.type !== 'org' && verifiedState.owner.id !== user.id) {
       return NextResponse.redirect(
         new URL(
           buildGoogleOAuthSettingsPath(undefined, 'error', GOOGLE_OAUTH_ERROR_CODE.UNAUTHORIZED),

@@ -105,8 +105,15 @@ test('the CLI rejects unknown arguments, non-allowlisted families, and relative 
 test('publishWarmedCache publishes only jest transform cache entries including maps', t => {
   const root = makeTempDir(t);
   const cacheRoot = join(root, 'cache');
-  writeFile(join(cacheRoot, 'jest', 'jest-transform-cache-abc'), 'transform');
-  writeFile(join(cacheRoot, 'jest', 'jest-transform-cache-abc.map'), 'map');
+  writeFile(
+    join(cacheRoot, 'jest', 'jest-transform-cache-abc', 'ab', 'transformed.js'),
+    'transform'
+  );
+  writeFile(
+    join(cacheRoot, 'jest', 'jest-transform-cache-abc', 'ab', 'transformed.js.map'),
+    'map'
+  );
+  writeFile(join(cacheRoot, 'jest', 'jest-transform-cache-extra'), 'single');
   writeFile(join(cacheRoot, 'jest', 'haste-map-abc'), 'haste');
   writeFile(join(cacheRoot, 'jest', 'perf-cache-abc'), 'perf');
   const out = join(root, 'transforms');
@@ -114,11 +121,27 @@ test('publishWarmedCache publishes only jest transform cache entries including m
   assert.deepEqual(readdirSync(out), ['jest']);
   assert.deepEqual(readdirSync(join(out, 'jest')).sort(), [
     'jest-transform-cache-abc',
-    'jest-transform-cache-abc.map',
+    'jest-transform-cache-extra',
   ]);
-  assert.equal(counts.files, 2);
-  assert.equal(counts.bytes, Buffer.byteLength('transform') + Buffer.byteLength('map'));
-  assert.equal(readFileSync(join(out, 'jest', 'jest-transform-cache-abc'), 'utf8'), 'transform');
+  assert.equal(counts.files, 3);
+  assert.equal(
+    counts.bytes,
+    Buffer.byteLength('transform') + Buffer.byteLength('map') + Buffer.byteLength('single')
+  );
+  assert.equal(
+    readFileSync(
+      join(out, 'jest', 'jest-transform-cache-abc', 'ab', 'transformed.js'),
+      'utf8'
+    ),
+    'transform'
+  );
+  assert.equal(
+    readFileSync(
+      join(out, 'jest', 'jest-transform-cache-abc', 'ab', 'transformed.js.map'),
+      'utf8'
+    ),
+    'map'
+  );
   assert.throws(() => publishWarmedCache('web', cacheRoot, out), /output path already exists/);
 });
 
@@ -243,7 +266,8 @@ const write = (rel, body) => {
   fs.writeFileSync(target, body);
 };
 if (filter === 'web') {
-  write('jest/jest-transform-cache-one', 'transform');
+  write('jest/jest-transform-cache-one/ab/entry.js', 'transform');
+  write('jest/jest-transform-cache-one/ab/entry.js.map', 'map');
   write('jest/haste-map-one', 'haste');
 } else if (filter === 'cloud-agent-next') {
   write('vite-cloud-agent-next/vitest/deadbeef/deps_ssr/_metadata.json', '{}');
@@ -259,7 +283,7 @@ process.exit(0);
   const families = ['workers', 'web', 'mobile'];
   const expectedOutputs = {
     workers: { dir: 'vite-cloud-agent-next', files: 2 },
-    web: { dir: 'jest', files: 1 },
+    web: { dir: 'jest', files: 2 },
     mobile: { dir: 'mobile', files: 2 },
   };
   for (const family of families) {
@@ -284,7 +308,7 @@ process.exit(0);
     assert.ok(Number.isInteger(summary.durationMs) && summary.durationMs >= 0);
     assert.deepEqual(readdirSync(out), [expectedOutputs[family].dir]);
     if (family === 'web') {
-      assert.ok(!readdirSync(join(out, 'jest')).includes('haste-map-one'));
+      assert.deepEqual(readdirSync(join(out, 'jest')), ['jest-transform-cache-one']);
     }
   }
 

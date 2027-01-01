@@ -181,13 +181,19 @@ function publishWebTransforms(cacheRoot, destRoot) {
   for (const entry of readdirSync(sourceDir)) {
     if (!entry.startsWith('jest-transform-cache-')) continue;
     const sourcePath = join(sourceDir, entry);
+    const destPath = join(destRoot, entry);
     const stats = lstatSync(sourcePath);
     if (stats.isSymbolicLink()) fail(`symlink in warmed web transform cache: ${entry}`);
+    if (stats.isDirectory()) {
+      copyTree(sourcePath, destPath);
+      copied += 1;
+      continue;
+    }
     if (!stats.isFile()) fail(`unsupported warmed web transform cache entry: ${entry}`);
-    copyFileSync(sourcePath, join(destRoot, entry));
+    copyFileSync(sourcePath, destPath);
     copied += 1;
   }
-  if (copied === 0) fail('web warm produced no jest-transform-cache-* files');
+  if (copied === 0) fail('web warm produced no jest-transform-cache-* entries');
 }
 
 function directoryHasFiles(dir) {

@@ -47,6 +47,10 @@ import {
   refreshHostedWorkspaceChangesOutput as baseRefreshHostedWorkspaceChangesNextOutputSchema,
 } from '@cloud-agent-shared/hosted-workspace-changes';
 import { canonicalOrganizationUuidSchema } from '@cloud-agent-shared/organization-id';
+import {
+  listHostedWorkspaceRepositoriesInput as baseListHostedWorkspaceRepositoriesNextSchema,
+  listHostedWorkspaceRepositoriesOutput as baseListHostedWorkspaceRepositoriesNextOutputSchema,
+} from '@cloud-agent-shared/hosted-workspace-repositories';
 import { SESSION_ID_RE } from '@cloud-agent-shared/protocol';
 import {
   terminalPtyIdSchema,
@@ -929,8 +933,6 @@ const hostedWorkspaceOrganizationField = {
   organizationId: canonicalOrganizationUuidSchema,
 };
 
-const hostedWorkspaceGitHubRepositorySchema = githubRepoPathSchema;
-
 const hostedWorkspacePullRequestCountSchema = z.number().int().nonnegative();
 
 export const hostedSessionSummarySchema = z
@@ -1242,32 +1244,10 @@ export const baseGetHostedTurnResultNextOutputSchema = z
   })
   .strict();
 
-export const baseListHostedWorkspaceRepositoriesNextSchema = z
-  .object({
-    organizationId: canonicalOrganizationUuidSchema,
-    integrationId: z.uuid(),
-    primaryRepo: hostedWorkspaceGitHubRepositorySchema,
-    page: z.int().min(1).max(100).optional(),
-  })
-  .strict();
-
-export const baseListHostedWorkspaceRepositoriesNextOutputSchema = z
-  .object({
-    hostedAdditionalRepositoriesVersion: z.literal(1),
-    repositories: z
-      .array(
-        z
-          .object({
-            id: z.int().positive(),
-            fullName: hostedWorkspaceGitHubRepositorySchema,
-            private: z.boolean(),
-          })
-          .strict()
-      )
-      .max(100),
-    nextPage: z.int().min(1).max(100).optional(),
-  })
-  .strict();
+export {
+  baseListHostedWorkspaceRepositoriesNextSchema,
+  baseListHostedWorkspaceRepositoriesNextOutputSchema,
+};
 
 export type ListHostedWorkspacesInput = z.input<typeof baseListHostedWorkspacesNextSchema>;
 export type ListHostedWorkspacesOutput = z.infer<typeof baseListHostedWorkspacesNextOutputSchema>;

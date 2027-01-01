@@ -5,7 +5,11 @@ import {
   detectGitPlatform,
   extractRepoFromGitUrl,
   formatGitUrlProject,
+  normalizeBitbucketUuid,
+  normalizeGitlabCloneUrl,
+  normalizeRepoFullName,
   parseGitRemoteUrl,
+  repositoryIdentityKey,
   repositoryNameFromGitUrl,
 } from './git-url-project';
 
@@ -312,5 +316,29 @@ describe('repositoryNameFromGitUrl (dangling suffix)', () => {
     const url = 'https://github.com/org/a%2Fb.git';
     expect(repositoryNameFromGitUrl(url)).toBe('a/b');
     expect(parseGitRemoteUrl(url)).toBeNull();
+  });
+});
+
+describe('repository identity normalization', () => {
+  it('trims and lowercases repository paths, trims clone URLs, and lowercases UUIDs', () => {
+    expect(normalizeRepoFullName('  Acme/Web  ')).toBe('acme/web');
+    expect(normalizeGitlabCloneUrl(' https://gitlab.com/Group/Tool.git ')).toBe(
+      'https://gitlab.com/Group/Tool.git'
+    );
+    expect(normalizeBitbucketUuid('AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA')).toBe(
+      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    );
+  });
+
+  it('builds one platform-qualified key for paths and Bitbucket UUID pairs', () => {
+    expect(repositoryIdentityKey('github', ' Acme/Web ')).toBe(
+      repositoryIdentityKey('github', 'acme/web')
+    );
+    expect(repositoryIdentityKey('github', 'acme/web')).not.toBe(
+      repositoryIdentityKey('gitlab', 'acme/web')
+    );
+    expect(repositoryIdentityKey('bitbucket', 'team/old', 'WS-1', 'REPO-1')).toBe(
+      repositoryIdentityKey('bitbucket', 'team/renamed', 'ws-1', 'repo-1')
+    );
   });
 });

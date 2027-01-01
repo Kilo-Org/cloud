@@ -16,7 +16,10 @@
  * applying the same profile twice.
  */
 
+import { normalizeRepoFullName as canonicalRepoFullName } from '@kilocode/app-shared/git-url-project';
 import type { RepositoryPlatform } from './types';
+
+export { canonicalRepoFullName };
 
 export {
   resolveProfileLayers,
@@ -37,11 +40,6 @@ export function appliesRepoBindings(
   environment: { repositories?: unknown } | null | undefined
 ): boolean {
   return environment?.repositories === undefined;
-}
-
-/** Canonical form used to compare repository full names across stored and live values. */
-export function canonicalRepoFullName(repoFullName: string): string {
-  return repoFullName.trim().toLowerCase();
 }
 
 /** Only GitHub and GitLab repositories can have profile bindings. */

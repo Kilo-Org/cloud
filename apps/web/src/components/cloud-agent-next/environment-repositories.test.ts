@@ -75,8 +75,18 @@ describe('environment repository list', () => {
     expect(repositoryKey(web)).not.toBe(
       repositoryKey({ platform: 'gitlab', projectPath: 'acme/web' })
     );
+    expect(repositoryKey({ platform: 'gitlab', projectPath: 'Group/Tool' })).toBe(
+      repositoryKey({ platform: 'gitlab', projectPath: '  group/tool  ' })
+    );
     expect(repositoryKey(bitbucket)).toBe(
       repositoryKey({ ...bitbucket, fullName: 'team/new-name' })
+    );
+    expect(repositoryKey(bitbucket)).toBe(
+      repositoryKey({
+        ...bitbucket,
+        workspaceUuid: bitbucket.workspaceUuid.toLowerCase(),
+        repositoryUuid: bitbucket.repositoryUuid.toLowerCase(),
+      })
     );
   });
 

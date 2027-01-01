@@ -7,6 +7,7 @@ import {
   isBitbucketRepositoryFailureStatus,
   isBitbucketRepositoryUnlistedStatus,
 } from '@kilocode/app-shared/integrations-errors';
+import { repositoryIdentityKey as canonicalRepositoryIdentityKey } from '@kilocode/app-shared/git-url-project';
 import { type RepoOption, type RepoPlatform } from '@/lib/picker-bridge';
 import { dedupeBy } from '@/lib/query/dedupe-by-id';
 import { parseRepositorySelectionKey, toRepositoryLookupKey } from '@/lib/repo-key';
@@ -310,12 +311,12 @@ export function detectRepositoryPlatform(
  * so a branch chosen for one can never be read back for the other.
  */
 export function repositoryIdentityKey(repository: NewSessionRepository): string {
-  return [
+  return canonicalRepositoryIdentityKey(
     repository.platform,
     repository.fullName,
-    repository.workspaceUuid ?? '',
-    repository.repositoryUuid ?? '',
-  ].join('\n');
+    repository.workspaceUuid,
+    repository.repositoryUuid
+  );
 }
 
 /**

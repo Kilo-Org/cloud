@@ -281,3 +281,25 @@ export function repositoryNameFromGitUrl(gitUrl: string): string {
   const name = stripGitSuffix(lastSegment);
   return name === '' ? gitUrl : name;
 }
+
+/** GitHub/GitLab paths compare trimmed and case-insensitively. */
+export const normalizeRepoFullName = (repoFullName: string): string =>
+  repoFullName.trim().toLowerCase();
+
+/** GitLab clone URLs compare trimmed only. */
+export const normalizeGitlabCloneUrl = (cloneUrl: string): string => cloneUrl.trim();
+
+/** Bitbucket UUIDs compare case-insensitively. */
+export const normalizeBitbucketUuid = (uuid: string): string => uuid.toLowerCase();
+
+/** Canonical platform-qualified identity key for a repository row. */
+export function repositoryIdentityKey(
+  platform: GitUrlPlatform,
+  repoFullName: string,
+  workspaceUuid?: string | null,
+  repositoryUuid?: string | null
+): string {
+  return platform === 'bitbucket'
+    ? `bitbucket:${normalizeBitbucketUuid(workspaceUuid ?? '')}:${normalizeBitbucketUuid(repositoryUuid ?? '')}`
+    : `${platform}:${normalizeRepoFullName(repoFullName)}`;
+}

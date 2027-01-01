@@ -299,6 +299,24 @@ describe('repositoryIdentityKey', () => {
       repositoryIdentityKey(bitbucket('team/repo', 'ws-2', 'id-2'))
     );
   });
+
+  it('uses the canonical case- and whitespace-insensitive key for GitHub/GitLab paths', () => {
+    expect(repositoryIdentityKey(github('Owner/Repo'))).toBe(
+      repositoryIdentityKey(github('  owner/repo  '))
+    );
+    expect(repositoryIdentityKey(gitlab('Group/Tool'))).toBe(
+      repositoryIdentityKey(gitlab('group/tool'))
+    );
+    expect(repositoryIdentityKey(github('Owner/Repo'))).not.toBe(
+      repositoryIdentityKey(gitlab('Owner/Repo'))
+    );
+  });
+
+  it('keys Bitbucket rows by lowercase UUID pair regardless of display name', () => {
+    expect(repositoryIdentityKey(bitbucket('team/old-name', 'WS-1', 'ID-1'))).toBe(
+      repositoryIdentityKey(bitbucket('team/new-name', 'ws-1', 'id-1'))
+    );
+  });
 });
 
 describe('new-session branch state', () => {

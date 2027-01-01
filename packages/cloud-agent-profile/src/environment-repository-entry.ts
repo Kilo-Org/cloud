@@ -1,27 +1,19 @@
 import * as z from 'zod';
 import {
+  normalizeGitlabCloneUrl,
+  repositoryIdentityKey,
+} from '@kilocode/app-shared/git-url-project';
+import {
   ENVIRONMENT_LIMITS,
   isSafeRepositoryLeaf,
   repositoryLeaf,
   environmentRepositoryEntrySchema,
-  type EnvironmentRepositoryEntry,
 } from './environment-contracts';
 
 export {
   environmentRepositoryEntrySchema,
   type EnvironmentRepositoryEntry,
 } from './environment-contracts';
-
-function identityKey(entry: EnvironmentRepositoryEntry): string {
-  switch (entry.platform) {
-    case 'github':
-      return `github:${entry.repoFullName}`;
-    case 'gitlab':
-      return `gitlab:${entry.gitlabCloneUrl}`;
-    case 'bitbucket':
-      return `bitbucket:${entry.bitbucketWorkspaceUuid}:${entry.bitbucketRepositoryUuid}`;
-  }
-}
 
 /**
  * The ordered members of a V2 environment. Rejects an empty list, a repository
@@ -46,7 +38,17 @@ export const environmentRepositoriesSchema = z
         return;
       }
 
-      const identity = identityKey(entry);
+      const identity =
+        entry.platform === 'gitlab'
+          ? `gitlab:${normalizeGitlabCloneUrl(entry.gitlabCloneUrl)}`
+          : entry.platform === 'bitbucket'
+            ? repositoryIdentityKey(
+                entry.platform,
+                entry.repoFullName,
+                entry.bitbucketWorkspaceUuid,
+                entry.bitbucketRepositoryUuid
+              )
+            : repositoryIdentityKey(entry.platform, entry.repoFullName);
       if (seenIdentities.has(identity)) {
         reject(`Repository ${name} is listed more than once`);
         return;

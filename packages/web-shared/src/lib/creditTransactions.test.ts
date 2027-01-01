@@ -5,6 +5,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 
 import {
+  getAdminCreditTransactionsForOrganization,
   getCreditTransactionsSummaryByUserId,
   summarizeUserPayments,
 } from '@kilocode/web-shared/lib/creditTransactions';
@@ -203,6 +204,81 @@ describe('Credit Transactions', () => {
       expect(user2Summary.total_promotional_musd).toBe(0);
       expect(user2Summary.total_purchased_musd).toBe(20000000);
       expect(user2Summary.credit_transaction_count).toBe(1);
+    });
+  });
+
+  describe('getAdminCreditTransactionsForOrganization', () => {
+    test('allows expiry editing only while a promotional grant has remaining balance', async () => {
+      const user = await insertTestUser();
+      const organization = await createTestOrganization(
+        `Credit expiry boundary ${crypto.randomUUID()}`,
+        user.id,
+        0
+      );
+
+      const grants = [
+        {
+          description: 'Fully consumed grant',
+          amount_microdollars: 1_000_000,
+          consumed_microdollars: 1_000_000,
+          retired_microdollars: 0,
+          expectedCanEditExpiry: false,
+        },
+        {
+          description: 'Fully retired grant',
+          amount_microdollars: 1_000_000,
+          consumed_microdollars: 0,
+          retired_microdollars: 1_000_000,
+          expectedCanEditExpiry: false,
+        },
+        {
+          description: 'Consumed and retired grant',
+          amount_microdollars: 1_000_000,
+          consumed_microdollars: 600_000,
+          retired_microdollars: 400_000,
+          expectedCanEditExpiry: false,
+        },
+        {
+          description: 'Grant with one microdollar remaining',
+          amount_microdollars: 1_000_000,
+          consumed_microdollars: 600_000,
+          retired_microdollars: 399_999,
+          expectedCanEditExpiry: true,
+        },
+      ];
+
+      const inserted = await db
+        .insert(credit_transactions)
+        .values(
+          grants.map(grant => ({
+            kilo_user_id: user.id,
+            organization_id: organization.id,
+            amount_microdollars: grant.amount_microdollars,
+            consumed_microdollars: grant.consumed_microdollars,
+            retired_microdollars: grant.retired_microdollars,
+            is_free: true,
+            paid_credit_policy: null,
+            credit_source: 'promotion',
+            credit_category: 'organization_custom',
+            stripe_payment_id: null,
+            coinbase_credit_block_id: null,
+            expiry_date: null,
+            original_baseline_microdollars_used: 0,
+            expiration_baseline_microdollars_used: 0,
+            description: grant.description,
+          }))
+        )
+        .returning({ id: credit_transactions.id, description: credit_transactions.description });
+
+      const result = await getAdminCreditTransactionsForOrganization(organization.id);
+
+      for (const grant of grants) {
+        const row = inserted.find(item => item.description === grant.description);
+        if (!row) throw new Error(`Missing inserted grant: ${grant.description}`);
+        const listed = result.transactions.find(transaction => transaction.id === row.id);
+        if (!listed) throw new Error(`Missing listed grant: ${grant.description}`);
+        expect(listed.can_edit_expiry).toBe(grant.expectedCanEditExpiry);
+      }
     });
   });
 

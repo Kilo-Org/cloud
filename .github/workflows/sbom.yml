@@ -31,7 +31,7 @@ jobs:
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
     # The SBOM is a background artifact and never gates a PR or deploy, so it
     # runs on the free GitHub-hosted runner for this public repository.
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RUNNER_X64_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     name: Source dependency SBOM
     permissions:

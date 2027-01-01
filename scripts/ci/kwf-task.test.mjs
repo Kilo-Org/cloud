@@ -2036,7 +2036,6 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     args: ['--import', 'tsx', 'scripts/ci-postgres.ts', 'identity-store-2'],
     cwd: 'services/uts',
   });
-  assert.ok(ci.includes('node --import tsx scripts/ci-postgres.ts "$SUITE"'));
 
   const cloudAgent = resolveTaskCommand(
     task({

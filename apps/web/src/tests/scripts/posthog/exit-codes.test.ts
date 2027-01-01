@@ -51,7 +51,7 @@ jest.mock('posthog-node', () => ({
 const originalArgv = process.argv;
 const originalExitCode = process.exitCode;
 const originalFetch = global.fetch;
-const webRoot = resolve(__dirname, '../../..');
+const webRoot = resolve(__dirname, '../../../..');
 const tsxBin = join(webRoot, 'node_modules/.bin/tsx');
 
 function runScript(script: string, envOverrides: Record<string, string>) {

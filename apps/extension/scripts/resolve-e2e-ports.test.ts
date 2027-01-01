@@ -94,11 +94,12 @@ describe('e2e port resolution', () => {
     ]);
 
     vi.resetModules();
-    // eslint-disable-next-line vitest/prefer-import-in-mock -- the module resets between tests, so the sentinel factory must register dynamically.
+    // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory -- the module resets between tests, so the sentinel factory must register dynamically.
     vi.doMock('node:fs', () => ({
       existsSync: () => true,
       readFileSync: (path: string) => configs.get(path),
     }));
+    // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory -- the module resets between tests, so the sentinel factory must register dynamically.
     vi.doMock(fileURLToPath(new URL('../../web/ai-gateway-rewrites.mjs', import.meta.url)), () => ({
       LOCAL_AI_GATEWAY_BASE_PORT: 13_010,
       LOCAL_WEB_BASE_PORT: 13_000,

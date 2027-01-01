@@ -285,12 +285,13 @@ function transcriptRequest(
     }
     const body: unknown = text === '' ? null : JSON.parse(text);
     if (!response.ok) {
-      const rawCode =
+      const rawError =
         typeof body === 'object' && body !== null && 'error' in body
-          ? (body as { error?: { code?: unknown } }).error?.code
+          ? (body as { error?: { code?: unknown; message?: unknown } | null }).error
           : undefined;
       throw Object.assign(new Error('The Session Sync transcript request failed'), {
-        code: typeof rawCode === 'string' ? rawCode : 'http_error',
+        code: typeof rawError?.code === 'string' ? rawError.code : 'http_error',
+        ...(typeof rawError?.message === 'string' ? { serverMessage: rawError.message } : {}),
       });
     }
     return body as T;

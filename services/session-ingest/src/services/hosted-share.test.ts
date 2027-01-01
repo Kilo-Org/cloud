@@ -128,6 +128,7 @@ function sessionSyncBinding(options: {
   session?: unknown;
   extraEntities?: unknown[];
   blobs?: Record<string, Uint8Array>;
+  rejectMaxRevision?: boolean;
 }): {
   binding: Fetcher;
   paths: string[];
@@ -153,6 +154,12 @@ function sessionSyncBinding(options: {
         return Response.json(state(6, 2));
       }
       if (url.pathname === `/v1/sessions/${SESSION_ID}/entities`) {
+        if (options.rejectMaxRevision && url.searchParams.has('maxRevision')) {
+          return Response.json(
+            { error: { code: 'invalid_request', message: '✖ Unrecognized key: "maxRevision"' } },
+            { status: 400 }
+          );
+        }
         const entities: unknown[] = options.withLateBatch
           ? [
               options.session ?? sessionEntity,
@@ -211,6 +218,22 @@ describe('hosted share transcript', () => {
     // The revision-6 assistant message is excluded even though its producer time is earlier.
     expect(body.messages.map(message => message.info.id)).toEqual(['msg_published']);
     expect(body.sessionDiff).toEqual([]);
+  });
+
+  it('serves a frozen share when an older Session Sync rejects maxRevision', async () => {
+    const { binding } = sessionSyncBinding({ withLateBatch: true, rejectMaxRevision: true });
+
+    const read = await readHostedShareTranscript(envWith(binding), {
+      ...identity,
+      ...publication,
+      includeNewMessages: false,
+      syncRevision: 4,
+    });
+
+    expect(read.kind).toBe('snapshot');
+    if (read.kind !== 'snapshot') throw new Error('expected a snapshot');
+    const body = JSON.parse(read.body) as { messages: { info: { id: string } }[] };
+    expect(body.messages.map(message => message.info.id)).toEqual(['msg_published']);
   });
 
   it('synthesizes a publication header when a post-publish rename advanced the session entity', async () => {

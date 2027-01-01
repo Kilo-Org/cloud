@@ -255,6 +255,7 @@ export const sessionSyncRouter = createTRPCRouter({
           ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
           ...(input.limit === undefined ? {} : { limit: input.limit }),
           ...(input.revision === undefined ? {} : { revision: input.revision }),
+          ...(input.maxRevision === undefined ? {} : { maxRevision: input.maxRevision }),
         },
         { signal }
       );

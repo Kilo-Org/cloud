@@ -320,6 +320,70 @@ describe('fetchNativeSnapshot', () => {
     expect(snapshot.entities.every(item => item.revision <= 4)).toBe(true);
   });
 
+  it('falls back to local maxRevision filtering when Session Sync rejects the query parameter', async () => {
+    const publishedMessage = entity(
+      'message',
+      'msg_published',
+      { seq: 0, message: native('msg_published', 'user', { text: 'published' }) },
+      4
+    );
+    const lateMessage = entity(
+      'message',
+      'msg_late',
+      { seq: 1, message: native('msg_late', 'user', { text: 'late' }) },
+      6
+    );
+    const { request, fetch } = fakeFetch([
+      { path: sessionPath, body: state(6, 2) },
+      {
+        path: pagePath(6, undefined, 4),
+        status: 400,
+        body: {
+          error: { code: 'invalid_request', message: '✖ Unrecognized key: "maxRevision"' },
+        },
+      },
+      { path: pagePath(6), body: page([publishedMessage, lateMessage], null, 6, 2) },
+    ]);
+
+    const snapshot = await fetchNativeSnapshot(
+      request,
+      sessionID,
+      undefined,
+      undefined,
+      undefined,
+      { maxRevision: 4 }
+    );
+
+    expect(snapshot.messages.map(item => item.message.id)).toEqual(['msg_published']);
+    expect(snapshot.entities.every(item => item.revision <= 4)).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    [400, 'invalid_request', '✖ Too small: expected number to be >=0'],
+    [400, 'invalid_request', 'Invalid page cursor'],
+    [403, 'forbidden', 'Forbidden'],
+    [404, 'not_found', 'Not found'],
+    [500, 'internal_error', 'Internal error'],
+  ])(
+    'does not retry without maxRevision for unrelated %i %s errors',
+    async (status, code, message) => {
+      const { request, fetch } = fakeFetch([
+        { path: sessionPath, body: state(6, 2) },
+        {
+          path: pagePath(6, undefined, 4),
+          status,
+          body: { error: { code, message } },
+        },
+      ]);
+
+      await expect(
+        fetchNativeSnapshot(request, sessionID, undefined, undefined, undefined, { maxRevision: 4 })
+      ).rejects.toMatchObject({ code, message });
+      expect(fetch).toHaveBeenCalledTimes(2);
+    }
+  );
+
   it('retains non-chat native messages and empty user text', async () => {
     const shell = native('msg_shell', 'shell', { command: 'pwd', status: 'completed' });
     const { request } = snapshotFetch([

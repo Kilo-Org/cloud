@@ -554,6 +554,7 @@ describe('sessionSync router', () => {
       cursor,
       limit: 10,
       revision: 3,
+      maxRevision: 2,
     });
 
     expect(result).toEqual(page);
@@ -565,6 +566,7 @@ describe('sessionSync router', () => {
     expect(parsedUrl.searchParams.get('cursor')).toBe(cursor);
     expect(parsedUrl.searchParams.get('limit')).toBe('10');
     expect(parsedUrl.searchParams.get('revision')).toBe('3');
+    expect(parsedUrl.searchParams.get('maxRevision')).toBe('2');
     expect(authorizationOf(init)).toMatch(/^SessionTranscript /);
   });
 

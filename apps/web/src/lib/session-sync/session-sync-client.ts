@@ -294,6 +294,7 @@ export const pageQueryShape = {
   cursor: z.string().min(1).max(LIMITS.cursorChars).optional(),
   limit: z.number().int().min(1).max(LIMITS.pageItems).optional(),
   revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+  maxRevision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
 } as const;
 
 export function pageCursorIssue(cursor: string | undefined): string | undefined {
@@ -974,6 +975,7 @@ export function getSessionEntities(
   if (query.cursor !== undefined) params.set('cursor', query.cursor);
   if (query.limit !== undefined) params.set('limit', String(query.limit));
   if (query.revision !== undefined) params.set('revision', String(query.revision));
+  if (query.maxRevision !== undefined) params.set('maxRevision', String(query.maxRevision));
   const search = params.toString();
   return requestSessionSync(
     caller,

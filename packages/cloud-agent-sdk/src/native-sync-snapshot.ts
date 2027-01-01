@@ -218,6 +218,15 @@ function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+/** Whether an error is the validation rejection of an older worker's strict query schema. */
+function rejectsUnknownMaxRevision(error: unknown): boolean {
+  if (!record(error) || error['code'] !== 'invalid_request') return false;
+  const message = [error['message'], error['serverMessage']]
+    .filter((part): part is string => typeof part === 'string')
+    .join('\n');
+  return /\bUnrecognized key[^\n]*\bmaxRevision\b/.test(message);
+}
+
 /** Maximum simultaneous snapshot JSON blob reads. */
 const SNAPSHOT_READ_CONCURRENCY = 4;
 // Binary attachment reads pin up to the per-blob byte cap each, on top of the
@@ -522,11 +531,28 @@ async function readSnapshot(
   const identities = new Set<string>();
   const cursors = new Set<string>();
   let cursor: string | null = null;
+  // Older Session Sync workers reject the strict query with an unknown maxRevision
+  // parameter. Fall back to the unfiltered query once, then apply maxRevision locally.
+  let sendMaxRevision = options.maxRevision !== undefined;
   do {
-    const maxRevision =
-      options.maxRevision === undefined ? '' : `&maxRevision=${options.maxRevision}`;
-    const query = `revision=${state.revision}&limit=100${cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`}${maxRevision}`;
-    const page = pageSchema.parse(await request<unknown>(`${path}/entities?${query}`));
+    const pageQuery = (includeMaxRevision: boolean) => {
+      const maxRevision =
+        includeMaxRevision && options.maxRevision !== undefined
+          ? `&maxRevision=${options.maxRevision}`
+          : '';
+      return `revision=${state.revision}&limit=100${cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`}${maxRevision}`;
+    };
+    let rawPage: unknown;
+    try {
+      rawPage = await request<unknown>(`${path}/entities?${pageQuery(sendMaxRevision)}`);
+    } catch (error) {
+      if (!sendMaxRevision || !rejectsUnknownMaxRevision(error)) {
+        throw error;
+      }
+      sendMaxRevision = false;
+      rawPage = await request<unknown>(`${path}/entities?${pageQuery(false)}`);
+    }
+    const page = pageSchema.parse(rawPage);
     if (page.sessionID !== sessionID)
       throw new Error('Native entity page session identity mismatch');
     if (page.revision !== state.revision) throw snapshotChanged();

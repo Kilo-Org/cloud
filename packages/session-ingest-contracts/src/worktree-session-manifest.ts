@@ -35,7 +35,10 @@ function entryFromRoot(root: WorktreeSessionManifestRoot, coerceEpoch: boolean):
 export function validatedRootManifestEntries(roots: Roots): Entry[] {
   return roots.flatMap(root => entryFromRoot(root, false) ?? []);
 }
-/** Returns `null` if any member cannot be parsed, so partial pages are not written. */
+/**
+ * Returns `null` if any member fails schema validation, so partial pages are not written.
+ * An invalid `createdAt` timestamp is not a parse failure: it is coerced to the Unix epoch.
+ */
 export function worktreeSessionManifestEntriesFromRoots(roots: Roots): Entry[] | null {
   const entries: Entry[] = [];
   for (const root of roots) {

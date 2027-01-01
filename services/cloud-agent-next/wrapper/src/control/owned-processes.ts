@@ -812,6 +812,7 @@ export async function migrateWorkloadProcesses(input: {
     entry: WorkloadProcessEntry
   ): Promise<WorkloadProcessEntry | undefined> => {
     if (entry.statOnly !== true) return entry;
+    if (!isValidProcessStartTime(entry.startTime)) return undefined;
     if (!input.loadEntry) return undefined;
     let loaded: WorkloadProcessEntry | undefined;
     try {
@@ -820,9 +821,26 @@ export async function migrateWorkloadProcesses(input: {
       input.check?.();
       return undefined;
     }
-    if (!loaded || loaded.pid !== entry.pid || loaded.statOnly === true) return undefined;
-    if (entry.startTime !== undefined && loaded.startTime !== entry.startTime) return undefined;
+    if (
+      !loaded ||
+      loaded.pid !== entry.pid ||
+      loaded.statOnly === true ||
+      loaded.startTime !== entry.startTime ||
+      loaded.ppid !== entry.ppid
+    ) {
+      return undefined;
+    }
     return loaded;
+  };
+  const readOomScore = async (pid: number): Promise<string | undefined> => {
+    try {
+      return (
+        await readFile(path.join(input.procRoot, String(pid), 'oom_score_adj'), 'utf8')
+      ).trim();
+    } catch {
+      input.check?.();
+      return undefined;
+    }
   };
   const cacheable = (
     entry: WorkloadProcessEntry
@@ -845,7 +863,10 @@ export async function migrateWorkloadProcesses(input: {
       if (!cacheable(entry)) {
         cache.invalidate(entry.pid);
       } else if (cache.get(entry.pid, entry.startTime, score)) {
-        return true;
+        const current = await readOomScore(entry.pid);
+        input.check?.();
+        if (current === score) return true;
+        cache.invalidate(entry.pid);
       }
     }
     input.check?.();
@@ -858,15 +879,19 @@ export async function migrateWorkloadProcesses(input: {
         input.check?.();
         protectedOkay = false;
       }
-      input.check?.();
       if (!protectedOkay) {
         cache?.invalidate(entry.pid);
+        input.onProtectionFailure?.(entry.pid);
+        input.check?.();
         return false;
       }
+      input.check?.();
       if (cacheable(entry)) {
         const full = await loadFullEntry(entry);
-        if (!full) cache?.invalidate(entry.pid);
-        else await rememberConfirmed(entry, full, score);
+        const current = full ? await readOomScore(entry.pid) : undefined;
+        input.check?.();
+        if (full && current === score) await rememberConfirmed(entry, full, score);
+        else cache?.invalidate(entry.pid);
       }
       return true;
     }
@@ -886,24 +911,29 @@ export async function migrateWorkloadProcesses(input: {
       input.check?.();
       protectedOkay = false;
     }
-    input.check?.();
     if (!protectedOkay) {
       cache?.invalidate(entry.pid);
+      input.onProtectionFailure?.(entry.pid);
+      input.check?.();
       return false;
     }
-    if (cacheable(entry)) await rememberConfirmed(entry, full, score);
+    input.check?.();
+    if (cacheable(entry)) {
+      const current = await readOomScore(entry.pid);
+      input.check?.();
+      if (current === score) await rememberConfirmed(entry, full, score);
+      else cache?.invalidate(entry.pid);
+    }
     return true;
   };
 
   if (input.oomScoreAdj !== undefined) {
     const score = input.oomScoreAdj;
-    const protectionResults: (boolean | undefined)[] = Array.from(
-      { length: pids.length },
-      () => undefined
-    );
     const requested = input.oomConcurrency ?? PROC_READ_CONCURRENCY;
-    const concurrency =
-      Number.isFinite(requested) && requested >= 1 ? Math.floor(requested) : PROC_READ_CONCURRENCY;
+    const concurrency = Math.min(
+      PROC_READ_CONCURRENCY,
+      Number.isFinite(requested) && requested >= 1 ? Math.floor(requested) : PROC_READ_CONCURRENCY
+    );
     let next = 0;
     let failure: { error: unknown } | undefined;
     const worker = async (): Promise<void> => {
@@ -919,7 +949,7 @@ export async function migrateWorkloadProcesses(input: {
         try {
           const entry = table.get(pids[index]);
           if (!entry) continue;
-          protectionResults[index] = await protect(entry, score);
+          await protect(entry, score);
         } catch (error) {
           failure ??= { error };
         }
@@ -929,9 +959,6 @@ export async function migrateWorkloadProcesses(input: {
     await Promise.all(Array.from({ length: workers }, () => worker()));
     if (failure !== undefined) throw failure.error;
     input.check?.();
-    for (let index = 0; index < pids.length; index += 1) {
-      if (protectionResults[index] === false) input.onProtectionFailure?.(pids[index]);
-    }
   }
 
   const written: number[] = [];
@@ -1552,7 +1579,6 @@ export function createOwnedProcessScope(
         reportListenerUnrecorded();
       }
     } catch {
-      oomProtectionCache.clear();
       signal?.throwIfAborted();
       if (!identitiesRecorded) reportListenerUnrecorded();
     } finally {

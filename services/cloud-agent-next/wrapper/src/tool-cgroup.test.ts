@@ -237,6 +237,7 @@ describe('readProcessEntries', () => {
       },
     ]);
     let cmdlineReads = 0;
+    let exeReads = 0;
     const table = await readProcessEntries(procRoot, [42], {
       statOnly: true,
       readFile: async path => {
@@ -244,6 +245,7 @@ describe('readProcessEntries', () => {
         return readFile(path, 'utf8');
       },
       readLink: async () => {
+        exeReads += 1;
         throw new Error('stat-only read accessed exe');
       },
     });
@@ -256,6 +258,7 @@ describe('readProcessEntries', () => {
       statOnly: true,
     });
     expect(cmdlineReads).toBe(0);
+    expect(exeReads).toBe(0);
     expect(await pidStillMatches(procRoot, entry!)).toBe(false);
   });
 

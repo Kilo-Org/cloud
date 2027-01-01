@@ -47,8 +47,9 @@ export interface BrowserInteractToolOptions {
  * registry, the CDP command channel, and the optional `isolatedProbe` and
  * `probeWorlds` fields used for isolated-world sensitivity and focus probes. A
  * full `BrowserToolSession` satisfies it structurally; omitting the optional
- * probe fields keeps test fakes minimal, with probes falling back to main-world
- * checks.
+ * probe fields keeps test fakes minimal, with probes falling back to the
+ * main-frame isolated-world CDP path (`Page.createIsolatedWorld`), never a
+ * main-world check.
  */
 export interface BrowserToolInteractSession {
   readonly isolatedProbe?: BrowserToolPageSession['isolatedProbe'];

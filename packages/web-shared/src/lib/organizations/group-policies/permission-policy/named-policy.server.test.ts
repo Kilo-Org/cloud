@@ -1715,6 +1715,45 @@ describe('named policy v2 member snapshot', () => {
     });
   });
 
+  it.each(['default', 'group'] as const)(
+    'fails closed instead of resolving a mismatched %s attachment kind',
+    async scopeType => {
+      const { organizationId } = await createOrganization();
+      await enableFor(organizationId);
+      const [policy] = await seedPolicies(organizationId, {
+        ...agentPermissions,
+        name: 'Mismatched attachment',
+      });
+      const group =
+        scopeType === 'group'
+          ? (await addMemberGroups(organizationId, 'Mismatched kind group'))[0]
+          : null;
+      await db.transaction(async tx => {
+        await tx.execute(sql`SET LOCAL session_replication_role = replica`);
+        if (group) {
+          await tx.insert(organization_group_policy_links).values({
+            organization_id: organizationId,
+            group_id: group.group_id,
+            kind: 'client_configuration',
+            policy_id: policy.id,
+          });
+        } else {
+          await tx.insert(organization_default_policy_links).values({
+            organization_id: organizationId,
+            kind: 'client_configuration',
+            policy_id: policy.id,
+          });
+        }
+      });
+      const rejected = getNamedPolicyV2MemberSnapshot({ organizationId, kiloUserId: member });
+      await expect(rejected).rejects.toBeInstanceOf(TRPCError);
+      await expect(rejected).rejects.toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'An attached named policy is missing.',
+      });
+    }
+  );
+
   it('returns neutral for inherited members without applicable child assignments', async () => {
     const { organizationId: childId } = await createOrganization();
     const [parent] = await db

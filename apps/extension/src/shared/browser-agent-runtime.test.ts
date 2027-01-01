@@ -10291,11 +10291,12 @@ describe('agent browser calls on a page with a JavaScript dialog', () => {
     const { cdp, runtime } = await createHarness();
     const payOrigin = 'https://pay.example.com';
 
-    pageDialog(
-      cdp,
-      { frameId: 'blank', message: 'Pay now?', type: 'confirm', url: 'about:blank' },
-      'Runtime.evaluate'
-    );
+    pageDialog(cdp, {
+      frameId: 'blank',
+      message: 'Pay now?',
+      type: 'confirm',
+      url: 'about:blank',
+    });
     // The browser reports the blank frame's origin as the pay frame's, which is what decides both the reading and the answer.
     cdp.setHandlers({
       'Page.getFrameTree': () => ({

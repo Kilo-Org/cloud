@@ -62,7 +62,6 @@ const createDebuggerApi = ({
   responseBodies,
   screencast,
   selectorMatches = [42],
-  visibilityState = 'visible',
 }: {
   documentNodeId?: number;
   /** When set, `sendCommand` waits on `gate.wait` before resolving the gated method. */
@@ -77,7 +76,6 @@ const createDebuggerApi = ({
     readonly deviceWidth: number;
   };
   selectorMatches?: readonly number[];
-  visibilityState?: string;
 } = {}): {
   api: ChromeDebuggerApi;
   attachCalls: number[];
@@ -96,7 +94,6 @@ const createDebuggerApi = ({
   ) => void;
   setDocumentNodeId: (nextDocumentNodeId: number) => void;
   setFrameTree: (payload: Record<string, unknown>) => void;
-  setVisibilityState: (nextVisibilityState: string) => void;
 } => {
   const attachCalls: number[] = [];
   const detachCalls: number[] = [];
@@ -109,7 +106,6 @@ const createDebuggerApi = ({
   const eventListeners: ChromeDebuggerEventListener[] = [];
   let currentDocumentNodeId = documentNodeId;
   let frameTree: Record<string, unknown> | undefined = undefined;
-  let currentVisibilityState = visibilityState;
 
   const api: ChromeDebuggerApi = {
     attach: (target: ChromeDebuggerTarget) => {
@@ -194,10 +190,6 @@ const createDebuggerApi = ({
         return (typeof requestId === 'string' ? responseBodies?.[requestId] : undefined) ?? {};
       }
 
-      if (method === 'Runtime.evaluate' && params?.['expression'] === 'document.visibilityState') {
-        return { result: { value: currentVisibilityState } };
-      }
-
       return {};
     },
   };
@@ -222,9 +214,6 @@ const createDebuggerApi = ({
     },
     setFrameTree: payload => {
       frameTree = payload;
-    },
-    setVisibilityState: nextVisibilityState => {
-      currentVisibilityState = nextVisibilityState;
     },
   };
 };
@@ -821,6 +810,60 @@ describe('browser tool session', () => {
       { method: 'Runtime.evaluate', params: { expression: '1 + 1' } },
       { method: 'Runtime.evaluate', params: { expression: '2 + 2' } },
     ]);
+  });
+
+  it('dispatches each input command as a single CDP command with no visibility probe', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    const commandsBeforeInput = debuggerApi.commands.length;
+
+    await session.send('Input.dispatchKeyEvent', { key: 'a', type: 'keyDown' });
+    await session.send('Input.dispatchMouseEvent', { type: 'mousePressed' });
+
+    expect(debuggerApi.commands.slice(commandsBeforeInput)).toStrictEqual([
+      { method: 'Input.dispatchKeyEvent', params: { key: 'a', type: 'keyDown' } },
+      { method: 'Input.dispatchMouseEvent', params: { type: 'mousePressed' } },
+    ]);
+    expect(
+      debuggerApi.commands.filter(command => command.method === 'Runtime.evaluate')
+    ).toHaveLength(0);
+    expect(
+      debuggerApi.commands.filter(
+        command => command.method === 'Emulation.setFocusEmulationEnabled'
+      )
+    ).toHaveLength(1);
+  });
+
+  it('rejects an input command at the timeout bound with background-tab guidance', async () => {
+    vi.useFakeTimers();
+
+    try {
+      const gate = createGate();
+      const { session } = createSession({
+        gate: { command: 'Input.dispatchKeyEvent', wait: gate.wait },
+      });
+
+      await session.attach();
+      const failures: unknown[] = [];
+      const pending = session.send('Input.dispatchKeyEvent', { key: 'a', type: 'keyDown' });
+      const settled = (async (): Promise<void> => {
+        try {
+          await pending;
+        } catch (error) {
+          failures.push(error);
+        }
+      })();
+
+      await vi.advanceTimersByTimeAsync(5000);
+      await settled;
+
+      expect(failures[0]).toBeInstanceOf(Error);
+      expect(String(failures[0])).toContain('timed out after 5000 ms');
+      expect(String(failures[0])).toContain('may be in the background');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('forwards top-level Page load events to watchers, caller views, and detached on detach', () => {

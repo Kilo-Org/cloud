@@ -731,7 +731,7 @@ describe('validateKiloToken', () => {
     }
   });
 
-  it('caches negative organization membership lookups', async () => {
+  it('does not cache negative organization membership lookups', async () => {
     const organizationId = '11111111-1111-4111-8111-111111111111';
     userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
     organizationMembership.accessible = false;
@@ -741,10 +741,27 @@ describe('validateKiloToken', () => {
       success: false,
       error: 'Invalid or expired token',
     });
-    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toEqual({
-      success: false,
-      error: 'Invalid or expired token',
+    organizationMembership.accessible = true;
+    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+      success: true,
+      organizationId,
     });
+    expect(membershipLookups.count).toBe(2);
+  });
+
+  it('coalesces concurrent organization membership lookups for the same key', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+    organizationMembership.accessible = true;
+    const token = signResourceToken({ apiTokenPepper: 'pepper-current', organizationId });
+
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () => validateKiloToken(`Bearer ${token}`, validParams))
+    );
+    expect(results).toHaveLength(5);
+    for (const result of results) {
+      expect(result).toMatchObject({ success: true, organizationId });
+    }
     expect(membershipLookups.count).toBe(1);
   });
 

@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'bun:test';
 import { KILO_ACTIVITY_MESSAGE_LIMIT } from '../kilo-api.js';
 import { Kilo2HttpError, type Kilo2Api } from './kilo2-api.js';
-import { ACTIVE_LIST_CACHE_MAX_IDS, createKilo2Reads } from './kilo2-reads.js';
+import {
+  ACTIVE_LIST_CACHE_MAX_IDS,
+  ACTIVE_SESSION_CACHE_MAX_ENTRIES,
+  createKilo2Reads,
+} from './kilo2-reads.js';
 
 type RecordedRequest = { path: string; signal?: AbortSignal };
 
@@ -396,6 +400,38 @@ describe('createKilo2Reads', () => {
       17
     );
     expect(requests.some(request => request.path.startsWith('/api/session?'))).toBe(false);
+  });
+
+  it('caches details for active lists larger than the previous cache cap across directory reads', async () => {
+    const requests: RecordedRequest[] = [];
+    const activeCount = 65;
+    expect(ACTIVE_SESSION_CACHE_MAX_ENTRIES).toBeGreaterThanOrEqual(activeCount);
+    const active = Object.fromEntries(
+      Array.from({ length: activeCount }, (_, index) => [`ses_${index}`, { type: 'running' }])
+    );
+    const api = {
+      async request(path: string, options?: { signal?: AbortSignal }) {
+        requests.push({ path, signal: options?.signal });
+        return { data: [], cursor: {} };
+      },
+      async data(path: string, options?: { signal?: AbortSignal }) {
+        requests.push({ path, signal: options?.signal });
+        if (path === '/api/session/active') return active;
+        const id = path.slice('/api/session/'.length);
+        return {
+          id,
+          location: { directory: '/workspace' },
+          time: { created: 1, updated: 2 },
+        };
+      },
+    } as unknown as Kilo2Api;
+    const { reads } = createKilo2Reads(api, '/workspace');
+
+    expect(Object.keys(await reads.getSessionStatuses('/workspace'))).toHaveLength(activeCount);
+    expect(await reads.getSessionStatuses('/other')).toEqual({});
+    expect(requests.filter(request => request.path.startsWith('/api/session/ses_'))).toHaveLength(
+      activeCount
+    );
   });
 
   it('bounds direct active session lookup concurrency', async () => {

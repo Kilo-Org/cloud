@@ -26,9 +26,9 @@ const messagePageSchema = z.object({
 });
 const MAX_PARENT_LOOKBACK_PAGES = 8;
 const ACTIVE_SESSION_LOOKUP_CONCURRENCY = 8;
-export const ACTIVE_SESSION_CACHE_MAX_ENTRIES = 64;
 export const ACTIVE_SESSION_CACHE_TTL_MS = 5_000;
 export const ACTIVE_LIST_CACHE_MAX_IDS = 1_000;
+export const ACTIVE_SESSION_CACHE_MAX_ENTRIES = ACTIVE_LIST_CACHE_MAX_IDS;
 const activeSessionsSchema = z.record(z.string(), z.object({ type: z.literal('running') }));
 
 type ActiveSessionInfo = { id: string; directory: string };

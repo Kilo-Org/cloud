@@ -141,8 +141,8 @@ freshly read feed. `checkUtsPatRecord` takes `ctx = { waitUntil, feed?: 'refresh
 
 | Method | Record | Refusals |
 |---|---|---|
-| `checkBrowserSession(record, ctx)` | `{ sub, sid, issuedAt }` from the UTS `kilo-web` reply (`read` or the code exchange): `sid` = `session_id`, `issuedAt` = `issued_at`. No `kid`, so `revoked_kids` does not apply | 401 `invalid_session_record`, `revoked_session`, `account_blocked` |
-| `checkUtsTokenRecord(record, ctx)` | `{ sub, sid, issuedAt, kid }` of a UTS access token the caller verified and kept in a capability it authenticates itself: `issuedAt` = the token's `iat`, `kid` = its header `kid`. Never a value read from a URL | 401 `invalid_record`, `revoked_key`, `revoked_session`, `account_blocked` |
+| `checkBrowserSession(record, ctx)` | `{ sub, sid, issuedAt, org? }` from the UTS `kilo-web` reply (`read` or the code exchange): `sid` = `session_id`, `issuedAt` = `issued_at`; `org` is the reply's organization id (`string \| null`, optional). No `kid`, so `revoked_kids` does not apply | 401 `invalid_session_record`, `revoked_session`, `account_blocked` |
+| `checkUtsTokenRecord(record, ctx)` | `{ sub, sid, issuedAt, kid, org? }` of a UTS access token the caller verified and kept in a capability it authenticates itself: `issuedAt` = the token's `iat`, `kid` = its header `kid`; `org` (`string \| null`, optional) is the token's organization id. Never a value read from a URL | 401 `invalid_record`, `revoked_key`, `revoked_session`, `account_blocked` |
 | `checkUtsPatRecord(record, ctx)` | `{ sub, patId }` of a PAT the caller authenticated earlier; never the bearer secret | 401 `invalid_record`, `revoked_pat`, `account_blocked` |
 
 All answer `RecordCheckResult`: `{ ok: true, feedHeadAt? }`, `{ ok: false, status: 401, reason }`,
@@ -154,15 +154,17 @@ or `{ ok: false, status: 503, reason: 'revocation_unavailable', retryAfterSecond
 order:
 
 1. Validation, before any fetch: `sub` 1 to 255 characters; `sid` a lowercase UUID; `issuedAt`
-   integer Unix seconds, positive and at most `RECORD_FUTURE_SKEW_SECONDS` (60) in the future; for
-   a token record, `kid` under `uts-token-` and at most 255 characters; for a PAT record, `patId`
-   1 to 255 characters. Anything else is 401 `invalid_session_record` (session) or `invalid_record`
-   (token or PAT).
+   integer Unix seconds, positive and at most `RECORD_FUTURE_SKEW_SECONDS` (60) in the future;
+   `org`, when present and not `null`, 1 to 255 characters; for a token record, `kid` under
+   `uts-token-` and at most 255 characters; for a PAT record, `patId` 1 to 255 characters. Anything
+   else is 401 `invalid_session_record` (session) or `invalid_record` (token or PAT).
 2. The feed: unavailable (cold and unreachable, or the held head past its 55 s ceiling) is 503
    `revocation_unavailable`.
 3. Token record only: `kid` in `revoked_kids` is 401 `revoked_key`.
 4. `sid` in `revoked_sids`, or `revoked_before[sub] >= issuedAt`, is 401 `revoked_session`, even
-   for a blocked account.
+   for a blocked account. For a browser session or token record carrying a non-null `org`,
+   `revoked_before[orgMembershipRevocationKey(sub, org)] >= issuedAt` is also 401
+   `revoked_session` (`orgMembershipRevocationKey` is exported by `@kilocode/sts-contracts`).
 5. PAT record only: `patId` in `revoked_pat_ids` is 401 `revoked_pat`.
 6. `sub` in `blocked_accounts` is 401 `account_blocked`.
 
@@ -173,17 +175,17 @@ They reject only when the config has no `uts` (a programming error). Step-up str
 
 | Port | Who implements it | Contract |
 |---|---|---|
-| `JwksSource` `(signal) => Promise<{ body, age, oldestAge }>` | `httpJwksSource(issuer, fetcher?)` here; a service binding on Workers | `body` is the key-set JSON; the cache validates it (`keys[]`, EdDSA Ed25519 OKP entries and ML-DSA-87 AKP entries with `use: 'sig'` and a `kid`; other entries are skipped; a duplicate `kid` refuses the set; each key's algorithm must match the token or feed-head header `alg`). An AKP key this runtime cannot import is skipped, so a token naming its `kid` gets 503 `temporarily_unavailable`, not 401. `age` and `oldestAge` are the response's `Age` and `Kilo-Key-Set-Oldest-Age` (`KEY_SET_OLDEST_AGE_HEADER`) in whole seconds, `null` when absent; `httpJwksSource` fails the fetch on a header that is not digits. A UTS set needs both, `age <= oldestAge`, or the refresh fails. An STS set counts a missing `age` as 0 and ignores `oldestAge`. Do not put a generic HTTP cache in front of the UTS key set. `httpJwksSource` never follows a redirect: it asks with `redirect: 'manual'` (a custom `fetcher` must honour it), and a 3xx, an opaque redirect or a response that followed one anyway is a failed fetch whose error names only the status, so the key set comes only from the issuer's origin and the held set keeps serving within its limits. It is the package's only built-in HTTP fetch; a source you write must also refuse redirects |
+| `JwksSource` `(signal) => Promise<{ body, age, oldestAge, oldestReadAtSeconds?, incompleteSigners? }>` | `httpJwksSource(issuer, fetcher?)` here; a service binding on Workers | `body` is the key-set JSON; the cache validates it (`keys[]`, EdDSA Ed25519 OKP entries and ML-DSA-87 AKP entries with `use: 'sig'` and a `kid`; other entries are skipped; a duplicate `kid` refuses the set; each key's algorithm must match the token or feed-head header `alg`). An AKP key this runtime cannot import is skipped, so a token naming its `kid` gets 503 `temporarily_unavailable`, not 401. `age` and `oldestAge` are the response's `Age` and `Kilo-Key-Set-Oldest-Age` (`KEY_SET_OLDEST_AGE_HEADER`) in whole seconds, `null` when absent. `oldestReadAtSeconds` (optional, `number \| null` when the source cannot name it) is the absolute epoch-second read time of the set's oldest keys (`Kilo-Key-Set-Oldest-Read-At`, `KEY_SET_OLDEST_READ_AT_HEADER`); it bounds the UTS 24-hour last-good limit by the true read time, so HTTP cache residence or a slow call cannot make the oldest keys look younger, while a value ahead of the clock is capped by the age-derived read time. `incompleteSigners` (optional, `readonly number[] \| null` when the source cannot name them) lists the signer indices whose keys this answer carries no fresh keys for (`Kilo-Key-Set-Incomplete-Signers`, `KEY_SET_INCOMPLETE_SIGNERS_HEADER`, comma-separated indices); a token naming a `kid` of one is 503 `temporarily_unavailable` until the next fresh set, never 401. A UTS set needs both `age` and `oldestAge`, `age <= oldestAge`, or the refresh fails. An STS set counts a missing `age` as 0 and ignores `oldestAge`. Do not put a generic HTTP cache in front of the UTS key set. `httpJwksSource` reads `Age`, `Kilo-Key-Set-Oldest-Age`, `Kilo-Key-Set-Oldest-Read-At` and `Kilo-Key-Set-Incomplete-Signers`; a fetch fails on an age or read-at header that is not whole non-negative seconds or an incomplete-signers header that is not comma-separated valid signer indices. `httpJwksSource` never follows a redirect: it asks with `redirect: 'manual'` (a custom `fetcher` must honour it), and a 3xx, an opaque redirect or a response that followed one anyway is a failed fetch whose error names only the status, so the key set comes only from the issuer's origin and the held set keeps serving within its limits. It is the package's only built-in HTTP fetch; a source you write must also refuse redirects |
 | UTS key classes | Phase 3 (UTS publishes) | Token keys under `UTS_TOKEN_KID_PREFIX` (`uts-token-`), revocation-feed keys under `UTS_FEED_KID_PREFIX` (`uts-feed-`), both exported from this package. A feed-prefixed key never verifies a token from any issuer; a UTS token under any other `kid` is refused before any fetch; the feed accepts only feed-prefixed keys of the UTS set |
 | `UtsScopeRegistry` `(audience, scope) => { requiresSession, patEligible } \| null` | Phase 3 | `null` for an unregistered scope |
-| `RevocationFeedSource` `{ head(signal), list(listHash, signal), lists(listHashes, signal) }` | Phase 3 (service binding on Workers, HTTPS on Vercel and Fly) | `head` returns the signed head as a compact JWS string; `list` returns the list bytes for that hash; `lists` returns the list bytes for every hash in `listHashes`, in the same order, from one batched read (a sharded refresh fetches all changed shard lists in one call). The transport verifies nothing: the library verifies the head under a feed key and every list against its hash (format below). Any rejection is a failed fetch |
+| `RevocationFeedSource` `{ head(signal, heldListHash?), list(listHash, signal), lists(listHashes, signal) }` | Phase 3 (service binding on Workers, HTTPS on Vercel and Fly) | `head` returns the signed head as a compact JWS string, or `{ head, list? }` with the head and optionally its list bytes inline. The optional `heldListHash` argument is the whole-list hash the caller already holds, a hint the source may use to avoid re-sending an unchanged list. An inline `list` is a bounded fallback: the library accepts it only up to `FEED_INLINE_LIST_MAX_BYTES` (512 KiB) and only when its SHA-256 matches the head's `list_hash`; absent, oversized or mismatched inline bytes fall through to the `list` fetch. `list` returns the list bytes for that hash; `lists` returns the list bytes for every hash in `listHashes`, in the same order, from one batched read (a sharded refresh fetches all changed shard lists in one call). The transport verifies nothing: the library verifies the head under a feed key and every list against its hash (format below). Any rejection is a failed fetch |
 | `UtsBootstrapSource` `(signal) => Promise<{ jwks, keyAges, head, list }>` | Phase 3 (the bootstrap endpoint) | One call: the UTS key-set body, its ages `keyAges: KeySetAges` = `{ newest, oldest }` (whole seconds at the feed Worker, `0 <= newest <= oldest`; the HTTPS JSON `key_ages`), a head and its list bytes, in the same formats. Used only while neither the UTS key set nor the feed holds data; it applies whole or not at all, and an answer without valid `keyAges` is a failed call. The keys count their age from `keyAges` and the start of the call, and never replace a held set that has newer keys |
 | `PatLookup` `(hash, signal)` | Phase 3 | `hash` is the lowercase-hex SHA-256 of the PAT. Answers `found` (a `PatRecordSchema` record), `not_found` (unknown, revoked or expired), `rate_limited` or `unavailable` with `retryAfterSeconds` |
 | `BotKeyLookup` `(hash, signal)` | Phase 3 | `hash` is the lowercase-hex SHA-256 of the org bot key. Answers `found` (a `BotKeyRecord`), `not_found` (unknown), `rate_limited` or `unavailable` with `retryAfterSeconds`. `config.uts.botKeys` is `{ lookup: BotKeyLookup }`; without it an org bot key is refused with 401 and uses the same bounds as a PAT (below) |
 | `SharedPatCache` `{ get, put }` | The service: Workers Cache API or Vercel Runtime Cache | Opaque strings; errors count as a miss, and so does a read (with its key provider) that has not answered within `PAT_SHARED_CACHE_TIMEOUT_MS` (1 s) |
 | `PatConfig.cacheKeys` `(ctx) => Promise<{ current, previous? }>` | The service that has a shared cache: two `Secrets.get` calls on its own bundle | Required with `sharedCache` and read on each shared-cache read and write, so a rotation reaches a running instance; `current` signs, `current` and `previous` verify; a rejection is a miss or a skipped write. A workload with no shared cache and no cache key keeps only its per-instance entry |
-| `BrowserSessionRecord` `{ sub, sid, issuedAt }` | The web app (BFF), from the UTS `kilo-web` reply that phase 3 authenticates (slice 3.12) | Passed to `checkBrowserSession` only after the `kilo-web` transport authenticated the reply; `issued_at` moves only at sign-in, a legacy-bridge exchange or a step-up rotation |
-| `UtsTokenRecord` `{ sub, sid, issuedAt, kid }` | The Pages capability verifier, from the UTS token it verified at issue time | Passed to `checkUtsTokenRecord` only from a capability the caller authenticated; the raw token is never kept |
+| `BrowserSessionRecord` `{ sub, sid, issuedAt, org? }` | The web app (BFF), from the UTS `kilo-web` reply that phase 3 authenticates (slice 3.12) | Passed to `checkBrowserSession` only after the `kilo-web` transport authenticated the reply; `org?: string \| null` is validated (1 to 255 characters when present and non-null) and checked against `revoked_before[orgMembershipRevocationKey(sub, org)]`; `issued_at` moves only at sign-in, a legacy-bridge exchange or a step-up rotation |
+| `UtsTokenRecord` `{ sub, sid, issuedAt, kid, org? }` | The Pages capability verifier, from the UTS token it verified at issue time | Passed to `checkUtsTokenRecord` only from a capability the caller authenticated; `org?: string \| null` is validated (1 to 255 characters when present and non-null) and checked against `revoked_before[orgMembershipRevocationKey(sub, org)]`; the raw token is never kept |
 | `BotKeyRecord` `{ botKeyId, org, botUserId?, audience, scope, validUntil }` | Phase 3 (UTS supplies it through `BotKeyLookup`) | `validUntil` is Unix seconds: the earlier of the key's expiry and a flagged key's cutoff. A bot key carries no subject; the verifier applies the same audience, scope and organization rules as a PAT |
 
 ### Revocation feed format
@@ -191,20 +193,26 @@ They reject only when the config has no `uts` (a programming error). Step-up str
 - **Head:** a compact JWS with protected header
   `{ alg: 'EdDSA' | 'ML-DSA-87', typ: 'kilo-feed-head+jwt', kid }` (`FEED_HEAD_TYPE`; `kid` under
   `uts-feed-`; no `crit` or `b64`; the feed key's algorithm must match `alg`) and payload
-  `{ iat, list_hash }` (`FeedHeadPayloadSchema`): `iat` is when the feed object signed it, a JWT
-  NumericDate in seconds; `list_hash` is the base64url SHA-256 of the list bytes. A sharded head
-  also names `shards`, `FEED_SHARD_COUNT` shard list hashes in shard order; the feed fetches only
-  the changed shards in one batched read and unions them, falling back to the whole list on any
-  failure.
+  `{ iat, list_hash, rev?, shards? }` (`FeedHeadPayloadSchema`): `iat` is when the feed object
+  signed it, a JWT NumericDate in seconds; `list_hash` is the base64url SHA-256 of the list bytes;
+  `rev` is an optional signed non-negative integer monotonic feed revision (at most
+  `Number.MAX_SAFE_INTEGER`). A sharded head also names `shards`, `FEED_SHARD_COUNT` shard list
+  hashes in shard order; the feed fetches only the changed shards in one batched read and unions
+  them, falling back to the whole list on any failure.
 - **List:** UTF-8 JSON (`RevocationListWireSchema`): `{ revoked_before: { <sub>: <seconds> },
   revoked_sids: [], revoked_kids: [], revoked_pat_ids: [], blocked_accounts: [] }`. Unknown fields
   are ignored.
-- The library rejects a head older than the one it holds, a head signed in the same second as the
-  held one over another list (two feed objects sign heads, and `iat` has one-second resolution),
-  a head over 30 s old, and a head more than 5 s in the future (the design 5.6 clock skew); a head
-  up to 5 s ahead ages from its fetch time. It fetches the list only when `list_hash` changes.
-  An update signed in the held head's second therefore waits for the next head: a revocation in
-  it can arrive up to one re-sign later, still within the 30 s wait and 55 s head-age limits.
+- Head ordering uses `rev` ahead of `iat` when the held head carries a `rev`: a candidate with a
+  lower `rev`, or a rev-less candidate while the held head has a `rev`, is rejected. At an equal
+  `rev` over the same `list_hash`, a head with an older `iat` is rejected (and a divergent `shards`
+  array is not the same head when both carry `shards`); at an equal `rev` over another list, the
+  candidate needs a strictly later `iat`. When the held head has no `rev`, a candidate older by
+  `iat` is rejected, and so is one signed in the same second over another list (`iat` has
+  one-second resolution and two feed objects sign heads). In all cases the library rejects a head
+  over 30 s old and a head more than 5 s in the future (the design 5.6 clock skew); a head up to
+  5 s ahead ages from its fetch time. It fetches the list only when `list_hash` changes. A rev-less
+  update signed in the held head's second therefore waits for the next head: a revocation in it
+  can arrive up to one re-sign later, still within the 30 s wait and 55 s head-age limits.
 
 ## PAT format
 
@@ -262,9 +270,9 @@ Fail-closed and caching rules:
 | JWKS: retry wait 5 s, doubling per failure up to 60 s while the held set still serves, and for UTS also once a held set passed its 24-hour limit (the count restarts only after a success), so after an outage longer than 24 h the first fetch comes at most about 60 s (72 s with jitter) after UTS recovers; 5 s on a cold cache and once an STS set expired; ±20 % jitter on each. The 24-hour refresh itself is not jittered: every warm isolate fetches within about 1 s of it, and the feed Worker answers that burst from its per-data-centre cache (`COST.md` section 3) | `jwks.ts` `fail` | the last good set while the issuer is unreachable; missing key set; `key-ages.test.ts` jitter, the 24-hour limit is a refresh point |
 | JWKS: missing set is 503 with `Retry-After` | `jwks.ts` | missing key set |
 | JWKS: unknown `kid` refreshes at most once per 5 min per set, also when the requests are cancelled | `jwks.ts` | unknown kid |
-| Feed: background refresh 10 s after the last fetch, wait once the head is at least 30 s old; 1 s fetch timeout | `revocation.ts` | `revocation.test.ts` request-driven revalidation |
+| Feed: background refresh 10 s after the last fetch, wait once the head is at least 30 s old; 2.5 s per-stage fetch timeout (`FEED_FETCH_TIMEOUT_MS`) | `revocation.ts` | `revocation.test.ts` request-driven revalidation |
 | Feed: the library verifies each head under a feed key and each new list against its hash | `revocation.ts` `verifyFeedHead`, `parseRevocationList` | heads and lists that do not count |
-| Feed: a head over 30 s old, more than 5 s in the future, older than the held one, or of the held head's second over another list counts as failed | `revocation.ts` | heads and lists that do not count; heads from the future |
+| Feed: a head over 30 s old, more than 5 s in the future, lower `rev` than the held head, rev-less while the held head has a `rev`, older by `iat` at equal `rev` over the same list (or a divergent shard array), not strictly later by `iat` at equal `rev` over another list, or (when the held head is rev-less) older by `iat` or of the held head's second over another list counts as failed | `revocation.ts` | heads and lists that do not count; heads from the future |
 | Feed: retry wait 5 s, doubling per failure up to 30 s while the copy still serves short tokens | `revocation.ts` | head-age limits while the feed is down |
 | Feed: every credential refuses a head older than 55 s, even cached (I1: revocation within 60 s wall clock, less the 5 s head skew) | `FEED_MAX_HEAD_AGE_MS` | head-age limits while the feed is down |
 | Cold start: one bootstrap call fills the UTS key set and the feed; `warm` starts it beside the STS key set | `bootstrap.ts`, `warm` | `bootstrap.test.ts` |
@@ -278,7 +286,7 @@ Fail-closed and caching rules:
 | PAT: one lookup per hash; 429 above 20 uncached lookups/s per address (an IPv6 address by its /64), before the lookup; 503 above 1,000 pending lookups per instance, before the lookup; a 429 or 503 never evicts | `pat.ts` | merging and the per-address limit; fail-closed lookups; bounded bookkeeping |
 | PAT: bounded bookkeeping (10,000 found and 10,000 "no such PAT" instance entries held apart, so misses never evict a found entry, and 10,000 failure records, oldest first; 1,000 pending lookups; 10,000 tracked addresses, oldest first) | `pat.ts` | bounded bookkeeping |
 | Bot key: the PAT resolver's bounds (one lookup per hash, the per-address limit, 1,000 pending lookups, the retry wait, a 60 s per-instance positive cache overridden and evicted by the revocation feed, a 30 s "no such bot key" entry) | `verifyBotKey`, `createCredentialResolver` | `bot-key.test.ts` |
-| Record checks: validation before any fetch; the held feed with its refresh and the 55 s head-age limit (503 when unavailable); token record `kid` first, then `revoked_sids`, `revoked_before >= issuedAt`, PAT `patId`, then `blocked_accounts`; no grant | `checkBrowserSession`, `checkUtsTokenRecord`, `checkUtsPatRecord`, `checkRecord` | `records.test.ts` |
+| Record checks: validation before any fetch; the held feed with its refresh and the 55 s head-age limit (503 when unavailable); token record `kid` first, then `revoked_sids`, `revoked_before >= issuedAt`, the org-membership entry `revoked_before[orgMembershipRevocationKey(sub, org)] >= issuedAt` when `org` is present and non-null, PAT `patId`, then `blocked_accounts`; no grant | `checkBrowserSession`, `checkUtsTokenRecord`, `checkUtsPatRecord`, `checkRecord` | `records.test.ts` |
 | No promise shared across requests: owner + pollers, `waitUntil` hand-off | `flight.ts` | `runtime.test.ts` (real workerd: concurrent cold requests, one call each; `warm`) |
 | A request cancelled mid-call does not stall others: after 1 s without its heartbeat, a key-set, feed or bootstrap call counts as failed (with its retry wait); a PAT lookup lets the next request make its own | `flight.ts` `abandoned` | `runtime.test.ts` races; the cancellation tests in each test file |
 

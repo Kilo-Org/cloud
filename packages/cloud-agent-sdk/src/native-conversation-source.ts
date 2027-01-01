@@ -244,9 +244,10 @@ export function reduceNativePendingRequests(
 
 /**
  * Parts the recovery snapshot can still fill, deduplicated by identity. A
- * projection failure changes nothing here: those parts leave the transcript
- * through `error`, and counting them as gaps would promise a Retry the
- * recovery loop cannot deliver.
+ * projection failure excludes unresolved message identities while incomplete
+ * messages and pending identities continue to count: those parts leave the
+ * transcript through `error`, and counting them as gaps would promise a Retry
+ * the recovery loop cannot deliver.
  */
 export function retryableGapCount(
   messages: NativeSnapshotMessage[],

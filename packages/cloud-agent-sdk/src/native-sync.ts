@@ -496,13 +496,16 @@ type NativeTranscriptFacts = {
 };
 
 /**
- * Whether the transcript still has unrecovered content. Every recovery decision uses this one
- * rule: recovery starts, recovery completes, pending identities are pruned, and the integrity
- * notice clears only while it reports no gap.
+ * Whether the transcript still has unrecovered content at this instant. Unforced recovery
+ * start, recovery-completion checks, and clearing the integrity notice on subscription use
+ * this rule. Forced recovery, `requestRecovery`, the standalone snapshot read, and
+ * `owedPendingSnapshotIDs` pending pruning decide independently; the subscribed notice clear
+ * also requires `integrityGap` to be false.
  *
  * A gap is any of: no session yet, a frame the client could not project, a listed pending
- * identity, an incomplete message, or a private asset with no authorized bytes. An unresolved
- * asset is a gap because the transcript cannot render that reference until its bytes arrive.
+ * identity, an incomplete message, or an unresolved asset with no authorized bytes. An
+ * unresolved asset is a gap because the transcript cannot render that reference until its
+ * bytes arrive.
  *
  * `integrityGap` is deliberately not an input: it means live replay was lost, which only a
  * canonical snapshot read can repair, so it never blocks a recovery. Callers apply it where it
@@ -1890,8 +1893,9 @@ export class NativeSyncClient {
       },
       refresh: () => {
         if (closed) return;
-        // Retire any in-flight recovery first: its cancel path publishes the replay-loss notice,
-        // which this reset then supersedes instead of leaving it set behind the retry.
+        // Retire any in-flight recovery first. Its cancel path may set the replay-loss
+        // integrityError notice; this reset clears integrityGap but leaves integrityError
+        // set until an authoritative snapshot or subscription clears it.
         recovery?.cancel();
         snapshotFailures = 0;
         snapshotFailure = undefined;

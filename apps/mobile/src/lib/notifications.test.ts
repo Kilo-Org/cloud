@@ -2246,6 +2246,36 @@ describe('setupNotificationBackgroundHandler', () => {
     _setGlanceableSinksLoaderForTests(null);
   });
 
+  it('runs the warm registered executor through the headless preflight', async () => {
+    mocks.platform.OS = 'ios';
+    const platformLoader = vi.fn<() => void>();
+    _setGlanceableSinksLoaderForTests(platformLoader);
+
+    setupNotificationBackgroundHandler();
+    expect(mocks.defineTask).toHaveBeenCalledTimes(1);
+    expect(platformLoader).not.toHaveBeenCalled();
+
+    const executor = executorFor(mocks.defineTask);
+    await executor({
+      data: {
+        notification: null,
+        data: {
+          dataString: JSON.stringify(
+            activeGlanceablePush({ scopeKey: SCOPE_KEY, updatedAt: '2026-01-02T00:00:00.000Z' })
+          ),
+        },
+      },
+      error: null,
+      executionInfo: {
+        eventId: 'e-warm-preflight',
+        taskName: 'active-agents-glanceable-background-task',
+      },
+    });
+
+    expect(platformLoader).toHaveBeenCalledTimes(1);
+    _setGlanceableSinksLoaderForTests(null);
+  });
+
   it('restores the persisted fence then applies a glanceable push via applyGlanceablePushData', async () => {
     // Leave in-memory state empty and persist the fence in SecureStore instead,
     // exactly as a killed process finds it. The executor must call
@@ -3917,11 +3947,11 @@ describe('cold iOS background delivery', () => {
     for (const listener of mocks.startTokenListeners) {
       listener({ activityPushToStartToken: 'scope-token' });
     }
-    // The headless executor alone does not load platform sinks; this cold
-    // process registers the persist and iOS sinks directly, as a fresh
-    // headless start discovers them through the background runner.
+    // This cold process registers the persist and iOS sinks directly instead
+    // of loading the platform register module.
     registry.registerGlanceableSink(persist.persistGlanceableSink);
     registry.registerGlanceableSink(sink.iosSink);
+    notifications._setGlanceableSinksLoaderForTests(() => undefined);
     notifications.setupNotificationBackgroundHandler();
     const executor = mocks.defineTask.mock.calls[0]?.[1] as (body: {
       data: { notification: null; data: { dataString: string } };

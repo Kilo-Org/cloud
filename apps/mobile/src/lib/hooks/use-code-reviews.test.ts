@@ -14,6 +14,7 @@ import {
   createManualReviewMutationFn,
   mergeReviewFirstPage,
   nextReviewPollFailureStreak,
+  reconcileReviewListForMutation,
   retriggerReviewMutationFn,
   REVIEW_LIST_MAX_PAGES,
   REVIEW_PAGE_SIZE,
@@ -731,7 +732,10 @@ describe('buildReviewListQueryOptions (keyset cursor pagination)', () => {
 type ReviewListCacheParam = Parameters<typeof mergeReviewFirstPage>[0];
 type ReviewListPageParam = Parameters<typeof mergeReviewFirstPage>[1];
 
-function asListCache(pages: ReviewPage[], pageParams: number[]): NonNullable<ReviewListCacheParam> {
+function asListCache(
+  pages: ReviewPage[],
+  pageParams: unknown[]
+): NonNullable<ReviewListCacheParam> {
   return { pages, pageParams } as unknown as NonNullable<ReviewListCacheParam>;
 }
 
@@ -1034,6 +1038,63 @@ describe('reconcileReviewListFirstPage', () => {
     expect(captured.updated?.pages[0]).toBe(fresh);
     expect(captured.updated?.pages).toEqual([fresh, second]);
     expect(captured.updated?.pageParams).toEqual([0, 2]);
+  });
+
+  it('merges page one when the mutated review is on page one', async () => {
+    const existing = asListCache(
+      [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
+      [null, { createdAt: '2026-01-01T00:00:00.123456Z', id: 'b' }]
+    );
+    const fresh = asReviewPage(makePageWithIds(['a', 'b'], true));
+    getQueryDataMock.mockReturnValue(existing);
+    listForUserQueryMock.mockResolvedValueOnce(fresh);
+
+    await reconcileReviewListForMutation(queryClientStub(), LIST_KEY, {
+      scope: 'personal',
+      reviewId: 'a',
+    });
+
+    expect(refetchQueriesMock).not.toHaveBeenCalled();
+    expect(setQueryDataMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('refetches retained pages when the mutated review lives beyond page one', async () => {
+    // A mutation initiated from the detail screen changes a row on page two
+    // without changing page one's boundary; a page-one-only merge would leave
+    // that cached row stale indefinitely.
+    const existing = asListCache(
+      [makePageWithIds(['a', 'b'], true), makePageWithIds(['c', 'd'])],
+      [null, { createdAt: '2026-01-01T00:00:00.123456Z', id: 'b' }]
+    );
+    const fresh = asReviewPage(makePageWithIds(['a', 'b'], true));
+    getQueryDataMock.mockReturnValue(existing);
+    listForUserQueryMock.mockResolvedValueOnce(fresh);
+
+    await reconcileReviewListForMutation(queryClientStub(), LIST_KEY, {
+      scope: 'personal',
+      reviewId: 'c',
+    });
+
+    expect(refetchQueriesMock).toHaveBeenCalledWith({ queryKey: LIST_KEY, exact: true });
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps the page-one merge when the mutation target is not in the retained cache', async () => {
+    const existing = asListCache(
+      [makePageWithIds(['a', 'b'], true), makePageWithIds(['c'])],
+      [null, { createdAt: '2026-01-01T00:00:00.123456Z', id: 'b' }]
+    );
+    const fresh = asReviewPage(makePageWithIds(['a', 'b'], true));
+    getQueryDataMock.mockReturnValue(existing);
+    listForUserQueryMock.mockResolvedValueOnce(fresh);
+
+    await reconcileReviewListForMutation(queryClientStub(), LIST_KEY, {
+      scope: 'personal',
+      reviewId: 'unlisted',
+    });
+
+    expect(refetchQueriesMock).not.toHaveBeenCalled();
+    expect(setQueryDataMock).toHaveBeenCalledTimes(1);
   });
 
   it('refetches the exact active list query when the page-one boundary shifted', async () => {

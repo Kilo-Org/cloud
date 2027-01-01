@@ -796,6 +796,24 @@ describe('codeReviewRouter list cursor pagination and total skipping', () => {
     }
   });
 
+  it('rejects a malformed cursor timestamp before querying Postgres', async () => {
+    const caller = await createCallerForUser(user.id);
+    const querySpy = jest.spyOn(Client.prototype, 'query');
+    try {
+      querySpy.mockClear();
+      await expect(
+        caller.codeReviews.listForUser({
+          limit: 2,
+          includeTotal: false,
+          cursor: { createdAt: 'not-a-timestamp', id: personalIds[0] },
+        })
+      ).rejects.toThrow();
+      expect(codeReviewQueries(querySpy)).toHaveLength(0);
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
+
   it('keeps the default total and offset pagination for existing callers', async () => {
     const caller = await createCallerForUser(user.id);
     const querySpy = jest.spyOn(Client.prototype, 'query');

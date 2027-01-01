@@ -11,6 +11,7 @@ import { CODE_REVIEW_STATUSES } from '@kilocode/app-shared/code-review';
 import { CodeReviewAgentConfigSchema } from '@/lib/agent-config/core/types';
 import { OwnerSchema, type Owner } from '@/lib/agent-config/core/owner';
 import { toSafeHttpUrl } from '@/lib/safe-http-url';
+import { isValidTimestamptz } from '@/lib/timestamp-cursor';
 import { DEFAULT_LIST_LIMIT, DEFAULT_LIST_OFFSET, MAX_LIST_LIMIT } from './constants';
 
 export const HttpUrlSchema = z
@@ -79,7 +80,7 @@ export const UpdateReviewStatusParamsSchema = z.object({
 
 export const ListCodeReviewsCursorSchema = z.object({
   /** Raw Postgres timestamp string from the previous page's last row. */
-  createdAt: z.string().min(1),
+  createdAt: z.string().refine(isValidTimestamptz, { message: 'Invalid timestamp' }),
   id: z.string().uuid(),
 });
 

@@ -93,7 +93,7 @@ export type ReviewListCursor = { createdAt: string; id: string };
 export type ReviewListData = InfiniteData<ReviewListPage, ReviewListCursor | null>;
 
 /** Fetch one page of the recent-reviews list after `cursor` (null for page one). */
-export async function fetchReviewListPage(
+async function fetchReviewListPage(
   scope: string,
   cursor: ReviewListCursor | null = null
 ): Promise<ReviewListPage> {
@@ -533,6 +533,14 @@ function isFirstReviewPageParam(param: unknown): boolean {
   return param === null || param === 0;
 }
 
+function reviewListHasLaterPageReview(data: ReviewListData | undefined, reviewId: string): boolean {
+  return (
+    data?.pages
+      .slice(1)
+      .some(page => page.success && page.reviews.some(review => review.id === reviewId)) ?? false
+  );
+}
+
 /**
  * Reconcile the cached review list with a fresh page one when the app returns
  * to the foreground, the route regains focus, or a review mutation settles.
@@ -548,11 +556,22 @@ function isFirstReviewPageParam(param: unknown): boolean {
  * so the newer rows stay while the refusal still reaches the cache handlers. A
  * superseded attempt, or a successful refresh racing a newer cache write,
  * leaves the newer data untouched.
+ *
+ * When `reviewId` is given for a mutation on a review cached on a later page,
+ * a fresh page one cannot carry that row's new status. If the row still lives
+ * on a retained later page and the boundary is unchanged, the retained pages
+ * are refetched so the mutation is not hidden behind a stale page two or
+ * beyond.
  */
-export async function reconcileReviewListFirstPage(
+type ReconcileReviewListOptions = {
+  scope: string;
+  reviewId?: string;
+};
+
+async function reconcileReviewList(
   queryClient: QueryClient,
   listQueryKey: readonly unknown[],
-  scope: string
+  { scope, reviewId }: ReconcileReviewListOptions
 ): Promise<void> {
   const attempt = beginReconcileAttempt(queryClient, listQueryKey);
   try {
@@ -598,7 +617,11 @@ export async function reconcileReviewListFirstPage(
       // this request was in flight; do not overwrite it with this response.
       return;
     }
-    if (selectReviewFirstPageAction(current, page) === 'refetch') {
+    const mutatedReviewOnLaterPage =
+      reviewId !== undefined &&
+      !page.reviews.some(review => review.id === reviewId) &&
+      reviewListHasLaterPageReview(current, reviewId);
+    if (selectReviewFirstPageAction(current, page) === 'refetch' || mutatedReviewOnLaterPage) {
       await queryClient.refetchQueries({ queryKey: listQueryKey, exact: true });
       return;
     }
@@ -613,14 +636,34 @@ export async function reconcileReviewListFirstPage(
   }
 }
 
+export function reconcileReviewListFirstPage(
+  queryClient: QueryClient,
+  listQueryKey: readonly unknown[],
+  scope: string
+): Promise<void> {
+  return reconcileReviewList(queryClient, listQueryKey, { scope });
+}
+
+export function reconcileReviewListForMutation(
+  queryClient: QueryClient,
+  listQueryKey: readonly unknown[],
+  options: Required<ReconcileReviewListOptions>
+): Promise<void> {
+  return reconcileReviewList(queryClient, listQueryKey, options);
+}
+
 function useInvalidateReviews(scope: string) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const listQueryKey = buildReviewListQueryKey(trpc, scope);
   return async (reviewId?: string) => {
     // Reconcile only page one instead of invalidating the whole list prefix:
-    // prefix invalidation would refetch every retained page and the probe.
-    await reconcileReviewListFirstPage(queryClient, listQueryKey, scope);
+    // prefix invalidation would refetch every retained page and the probe. A
+    // mutation's review id lets a row cached beyond page one force a retained
+    // page refetch instead of staying stale.
+    await (reviewId === undefined
+      ? reconcileReviewListFirstPage(queryClient, listQueryKey, scope)
+      : reconcileReviewListForMutation(queryClient, listQueryKey, { scope, reviewId }));
     if (reviewId) {
       await queryClient.invalidateQueries({
         queryKey: trpc.codeReviews.get.queryKey({ reviewId }),

@@ -33,7 +33,8 @@ export interface AccountCredential {
  * Personal-router procedures the server binds to the requested organization: called with an
  * `organizationId`, they accept only that organization's grant. Every other personal-router
  * procedure (`activeSessions.createWebTicket`, `activeSessions.listInstances`,
- * `cliSessionsV2.delete`, `cloudAgentNext.*`, `modelPreferences.*`) takes the personal grant.
+ * `cliSessionsV2.delete`, `cliSessionsV2.getSharedSession`, `cloudAgentNext.*`,
+ * `modelPreferences.*`) takes the personal grant.
  */
 const ORGANIZATION_BOUND_PROCEDURES = {
   'activeSessions.list': true,

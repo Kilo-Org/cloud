@@ -423,6 +423,20 @@ function patchCachedQueryData<T>(
   if (next !== data) queryClient.setQueryData(queryKey, next);
 }
 
+function patchSkillEnabled<T extends { id: string; enabled: boolean }>(
+  skills: T[],
+  skillId: string,
+  enabled: boolean
+): T[] {
+  let changed = false;
+  const patched = skills.map(skill => {
+    if (skill.id !== skillId || skill.enabled === enabled) return skill;
+    changed = true;
+    return { ...skill, enabled };
+  });
+  return changed ? patched : skills;
+}
+
 function patchCachedCombinedProfileQueries<T extends CombinedProfileMetadataCache>(
   queryClient: QueryClient,
   queryKey: readonly unknown[],
@@ -842,13 +856,30 @@ function createProfileMutationBuilders(getOptions: () => ProfileMutationCoreOpti
       });
     },
     setSkillEnabled: () => {
-      const { trpc, invalidateProfileCollection } = getOptions();
+      const { queryClient, trpc } = getOptions();
       return trpc.agentProfiles.setSkillEnabled.mutationOptions({
-        onSuccess: async (_data, variables) => {
-          await invalidateProfileCollection(
-            variables.profileId,
-            variables.organizationId,
-            'skills'
+        onSuccess: (_data, variables) => {
+          const skillsKey = trpc.agentProfiles.skills.queryKey({
+            profileId: variables.profileId,
+            organizationId: variables.organizationId,
+          });
+          patchCachedQueryData<ProfileSkill[]>(queryClient, skillsKey, skills =>
+            patchSkillEnabled(skills, variables.skillId, variables.enabled)
+          );
+          patchCachedQueryData<ProfileDetails>(
+            queryClient,
+            trpc.agentProfiles.get.queryKey({
+              profileId: variables.profileId,
+              organizationId: variables.organizationId,
+            }),
+            profile => {
+              const skills = patchSkillEnabled(
+                profile.skills,
+                variables.skillId,
+                variables.enabled
+              );
+              return skills === profile.skills ? profile : { ...profile, skills };
+            }
           );
         },
       });

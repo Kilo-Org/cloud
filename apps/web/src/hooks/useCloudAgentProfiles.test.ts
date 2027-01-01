@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createTRPCClient, type TRPCClient } from '@trpc/client';
+import { createTRPCClient, TRPCClientError, type TRPCClient } from '@trpc/client';
 import { observable } from '@trpc/server/observable';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import type { RootRouter } from '@/routers/root-router';
@@ -114,16 +114,6 @@ const toggleCases: ToggleCase[] = [
       }),
   },
   {
-    name: 'setSkillEnabled',
-    collection: 'skills',
-    run: (mutations, base) =>
-      mutations.setSkillEnabled.mutateAsync({
-        ...base,
-        skillId: 'skill-1',
-        enabled: false,
-      }),
-  },
-  {
     name: 'setKiloCommandEnabled',
     collection: 'kiloCommands',
     run: (mutations, base) =>
@@ -143,6 +133,42 @@ const toggleCases: ToggleCase[] = [
       }),
   },
 ];
+
+const timestamp = '2026-01-01T00:00:00.000Z';
+
+function makeSkill(id: string, name: string, enabled: boolean) {
+  return {
+    id,
+    name,
+    description: `${name} description`,
+    sourceType: 'custom' as const,
+    sourceUrl: null,
+    rawMarkdown: `# ${name}`,
+    files: { 'notes.md': `notes for ${name}` },
+    enabled,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
+}
+
+function makeProfile(skills: ReturnType<typeof makeSkill>[]) {
+  return {
+    id: profileId,
+    name: 'Default',
+    description: 'description',
+    isDefault: true,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    lastUsedAt: null,
+    vars: [],
+    commands: [],
+    mcpServers: [],
+    skills,
+    agents: [],
+    kiloCommands: [],
+    instructions: [],
+  };
+}
 
 describe.each(contexts)('$name', context => {
   it.each(toggleCases)(
@@ -189,6 +215,92 @@ describe.each(contexts)('$name', context => {
       }
     }
   );
+
+  it('patches the toggled skill in cached skills and profile data without invalidating', async () => {
+    const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+    const keys = captureInvalidations();
+    const mutations = renderMutations(context.useHook);
+    const { organizationId: profileOrgId } = context;
+    const firstSkill = makeSkill('skill-1', 'first', true);
+    const secondSkill = makeSkill('skill-2', 'second', true);
+    const profile = makeProfile([firstSkill, secondSkill]);
+    const skillsKey = trpc.agentProfiles.skills.queryKey({
+      profileId,
+      organizationId: profileOrgId,
+    });
+    const profileKey = trpc.agentProfiles.get.queryKey({
+      profileId,
+      organizationId: profileOrgId,
+    });
+    queryClient.setQueryData(skillsKey, [firstSkill, secondSkill]);
+    queryClient.setQueryData(profileKey, profile);
+
+    await mutations.setSkillEnabled.mutateAsync({
+      profileId,
+      ...(context.includeOrganizationIdInInput ? { organizationId } : {}),
+      skillId: 'skill-1',
+      enabled: false,
+    });
+
+    expect(keys).toEqual([]);
+    const cachedSkills = queryClient.getQueryData<ReturnType<typeof makeSkill>[]>(skillsKey);
+    expect(cachedSkills).toEqual([{ ...firstSkill, enabled: false }, secondSkill]);
+    expect(cachedSkills?.[0]).toMatchObject({
+      rawMarkdown: firstSkill.rawMarkdown,
+      files: firstSkill.files,
+      name: firstSkill.name,
+      description: firstSkill.description,
+      updatedAt: firstSkill.updatedAt,
+    });
+    expect(cachedSkills?.[1]).toBe(secondSkill);
+
+    const cachedProfile = queryClient.getQueryData<ReturnType<typeof makeProfile>>(profileKey);
+    expect(cachedProfile).toEqual({
+      ...profile,
+      skills: [{ ...firstSkill, enabled: false }, secondSkill],
+    });
+    expect(cachedProfile?.skills[1]).toBe(secondSkill);
+  });
+
+  it('leaves cached skills and profile data unchanged when toggling fails', async () => {
+    trpcClient = createTRPCClient<RootRouter>({
+      links: [
+        () => () =>
+          observable(observer => {
+            observer.error(new TRPCClientError<RootRouter>('toggle failed'));
+          }),
+      ],
+    });
+    const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+    captureInvalidations();
+    const mutations = renderMutations(context.useHook);
+    const { organizationId: profileOrgId } = context;
+    const firstSkill = makeSkill('skill-1', 'first', true);
+    const secondSkill = makeSkill('skill-2', 'second', false);
+    const profile = makeProfile([firstSkill, secondSkill]);
+    const skillsKey = trpc.agentProfiles.skills.queryKey({
+      profileId,
+      organizationId: profileOrgId,
+    });
+    const profileKey = trpc.agentProfiles.get.queryKey({
+      profileId,
+      organizationId: profileOrgId,
+    });
+    queryClient.setQueryData(skillsKey, [firstSkill, secondSkill]);
+    queryClient.setQueryData(profileKey, profile);
+
+    await expect(
+      mutations.setSkillEnabled.mutateAsync({
+        profileId,
+        ...(context.includeOrganizationIdInInput ? { organizationId } : {}),
+        skillId: 'skill-1',
+        enabled: false,
+      })
+    ).rejects.toThrow('toggle failed');
+
+    expect(queryClient.getQueryData(skillsKey)).toEqual([firstSkill, secondSkill]);
+    expect(queryClient.getQueryData(profileKey)).toEqual(profile);
+  });
 
   it('keeps overview and list invalidation for collection count changes', async () => {
     const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });

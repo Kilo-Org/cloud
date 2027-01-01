@@ -106,15 +106,15 @@ export const REFRESHER_CHECK_INTERVAL_MS = REFRESH_INTERVAL_MS + 60 * 1000;
 
 /**
  * An audit row is relayed this long after the append, and an object with unsent rows relays
- * again this often; every audit-writing object (bundle, token signer, denial, refresher, lease,
- * deploy token) uses it. 30 s, not 5 s: each object sends fewer, larger queue messages, so the
- * audit relay's main consumer, one active delivery at a time, keeps up. Each message still holds
- * at most 500 events and 60 KB: `relayAudit` reads at most 20 batches of 500 rows per alarm
+ * again this often; every audit-writing Durable Object (`BundleDO`, `TokenSignerDO`, `DenialDO`,
+ * `RefresherDO`, `DbMigrationLeaseDO`, `DeployTokenDO`, `GithubAppTokenDO`, `SecretCrudDO`) uses
+ * it. 30 s, not 5 s: each object sends fewer, larger queue messages. Each message still holds
+ * at most 500 events and 60 KB: `AuditLog.relay` reads at most 20 batches of 500 rows per alarm
  * (10,000 rows, about 330 rows a second per object) and splits a batch over 60 KB into more
- * sends. A row reaches the queue within about 30 s of its append (about 90 s when that relay
- * fails), then the archive and Axiom once the consumer takes it. Must not return to 5 s while the
- * relay's `max_concurrency` is 1: roll back the relay's concurrency first
- * (services/audit-relay/README.md, "Rollback").
+ * sends. The `kilo-audit` consumer scales independently of producer objects (`max_batch_size: 10`
+ * in `services/audit-relay/wrangler.jsonc`). A row reaches the queue within about 30 s of its
+ * append (about 90 s when that relay fails), then the archive and Axiom once the consumer takes
+ * it.
  */
 export const RELAY_DELAY_MS = 30_000;
 
@@ -422,7 +422,11 @@ export const GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS = 30_000;
 /** A failed mint: the caller retries after this many seconds. */
 export const GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS = 30;
 
-/** A mint row stays this long: the hourly limit is the only reader. */
+/**
+ * Unsealed mint rows stay this long; the hourly limit is their only reader. Rows with a non-null
+ * `sealedToken` are retained past the hourly window until expiry or revocation clears it, because
+ * `#revokeWithdrawnTokens` and `#scheduleAlarm` read them.
+ */
 export const GITHUB_APP_TOKEN_ROW_RETENTION_MS = 60 * 60 * 1000;
 
 /** A Cloudflare permission group a deploy grant may list, its canonical name, and the resource it applies to. */
@@ -614,8 +618,11 @@ export const DEPLOY_TOKEN_SWEEP_PAGE_SIZE = 50;
  * The window check runs once a handed-over token's live window closed (its deletion or expiry,
  * plus Cloudflare's clock tolerance). It lists the account's Worker scripts (one call: Cloudflare's
  * list has no pages) and writes `deploy_token.unexpected_script` for each script changed in the
- * window that none of the live tokens' `intendedScripts` names, at most this many rows per check
- * (each row carries the total).
+ * window that none of the live tokens' `intendedScripts` names. When the list is complete
+ * (`dropped === 0`), a script from the previous baseline list that is now gone is also reported
+ * unless a token live since that baseline intended it. This constant is the per-check page size
+ * for `#pageEvidence`: excess evidence stays in a durable cursor and is emitted across retries
+ * rather than dropped at a hard cap (each row carries the total).
  */
 export const DEPLOY_TOKEN_UNEXPECTED_SCRIPT_EVENTS_PER_CHECK = 20;
 
@@ -625,8 +632,14 @@ export const DEPLOY_TOKEN_UNEXPECTED_SCRIPT_EVENTS_PER_CHECK = 20;
  * zones per check; windows with further zones wait for the next alarm. A zone that lists more than
  * `DEPLOY_TOKEN_ROUTES_PER_ZONE_MAX` routes fails the check. It writes
  * `deploy_token.unexpected_route` for each route added or changed since the previous list of its
- * zone that points at a script no checked token intended, at most
- * `DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK` rows per check (each row carries the total).
+ * zone that no checked token intended: a route with a script is expected only when one live
+ * token intends its `(script, pattern)` pair, and a changed route only when the same live token
+ * also intended its previous pair. A removed route, a scriptless route, or one changed to run no
+ * Worker at its previous pattern is expected only when one live token intended its previous
+ * `(script, pattern)` pair. The `DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK` constant is the
+ * per-check page size for durable cursor paging across retries, not a hard cap, and it is also
+ * the page size for Custom Domain (`deploy_token.unexpected_domain`) evidence paging in
+ * `#auditUnexpectedDomains` (each row carries the total).
  */
 export const DEPLOY_TOKEN_ROUTE_ZONES_PER_CHECK = 8;
 export const DEPLOY_TOKEN_ROUTES_PER_ZONE_MAX = 1000;

@@ -1478,6 +1478,38 @@ describe('AccountCredentialsCard revoke focus return', () => {
     }
   });
 
+  it('falls back to the header control when a revoke fails and the opener was detached', async () => {
+    mockQueryResult.data = { status: 'ready', keys: [ROW] };
+    const pendingFetch = Promise.withResolvers<unknown>();
+    mockFetch.mockImplementationOnce(() => pendingFetch.promise);
+    const mounted = mountCard();
+    const focus = trackFocus(mounted.container);
+    try {
+      const revoke = mounted.container.querySelector(
+        'button[aria-label="Revoke MacBook CLI"]'
+      ) as HTMLButtonElement;
+      act(() => revoke.click());
+      revoke.remove();
+
+      act(() => button(mounted.container, 'Revoke token').click());
+      expect(mockAlertDialogClosePrevented).toBe(true);
+      expect(focus.focused).not.toContain(button(mounted.container, 'New token'));
+      const focusCount = focus.focused.length;
+
+      pendingFetch.resolve({ ok: false, status: 500, json: async () => ({}) });
+      await flush();
+
+      const header = button(mounted.container, 'New token');
+      expect(header.disabled).toBe(false);
+      expect(focus.focused).toHaveLength(focusCount + 1);
+      expect(focus.focused.at(-1)).toBe(header);
+      expect(focus.getActive()).toBe(header);
+    } finally {
+      focus.restore();
+      mounted.cleanup();
+    }
+  });
+
   it('does not steal focus after the user moves to another control while a revoke is pending', async () => {
     mockQueryResult.data = { status: 'ready', keys: [ROW] };
     const pendingRevoke = Promise.withResolvers<unknown>();

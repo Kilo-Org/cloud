@@ -11,6 +11,7 @@ import {
   frameExecutionContext,
   invalidateIsolatedWorldCache,
   readFrameAgentProbes,
+  readFrameSensitiveFields,
   sensitiveTargetsOf,
   targetArgumentsOf,
 } from './browser-agent-probes';
@@ -315,6 +316,21 @@ describe('sensitive classification', () => {
     ['an unknown field kind', JSON.stringify({ fields: [{ kind: 'bogus' }] })],
   ])('treats %s as sensitive, never plain', (_label, value) => {
     expect(classifyProbeValue(value).kind).not.toBe('plain');
+  });
+
+  it.each([
+    [{ closed: true, present: false }, 'unknown'],
+    [{ closed: false, present: true }, 'present'],
+    [{ closed: false, present: false }, 'absent'],
+    [{ present: false }, 'unknown'],
+    [{ closed: false }, 'unknown'],
+  ])('classifies presence payload %j as %s', async (payload, expected) => {
+    const { session } = createSession({
+      ...targetHandlers(),
+      'Runtime.evaluate': () => ({ result: { value: JSON.stringify(payload) } }),
+    });
+
+    await expect(readFrameSensitiveFields(session, 'main')).resolves.toBe(expected);
   });
 
   it('treats every target-probe failure as sensitive', async () => {

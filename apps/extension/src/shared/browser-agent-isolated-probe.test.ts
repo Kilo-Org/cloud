@@ -6,9 +6,14 @@ import {
   readIsolatedFrames,
   readIsolatedScreenshotMask,
   readIsolatedSnapshotProbes,
+  readIsolatedTargetProbe,
 } from './browser-agent-isolated-probe';
 import type { IsolatedAgentProbe, IsolatedProbeResult } from './browser-agent-isolated-probe';
-import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
+import {
+  ISOLATED_AGENT_PROBE_LIMITS,
+  runIsolatedAgentProbe,
+} from './browser-agent-isolated-probe-script';
+import type { IsolatedAgentProbeLimits } from './browser-agent-isolated-probe-script';
 import { classifyFocusedElement, classifyTargetElement } from './browser-agent-probes';
 import { readAgentFrames } from './browser-agent-frames';
 import { preflightAgentCall } from './browser-agent-gate';
@@ -41,6 +46,8 @@ const runInPage = (
           };
         }
       | undefined;
+    /** Page-side limits; `null` omits them to exercise the fail-closed default. */
+    readonly limits?: IsolatedAgentProbeLimits | null | undefined;
   } = {}
 ): unknown => {
   const dom = new JSDOM(html, {
@@ -48,6 +55,7 @@ const runInPage = (
     url: 'https://shop.example.com/cart',
   });
   page.setup?.(dom.window);
+  const limits = page.limits === undefined ? ISOLATED_AGENT_PROBE_LIMITS : page.limits;
   const run = new Function(
     'document',
     'location',
@@ -56,7 +64,8 @@ const runInPage = (
     'globalThis',
     'kind',
     'selector',
-    `return (${runIsolatedAgentProbe.toString()})(kind, selector);`
+    'limits',
+    `return (${runIsolatedAgentProbe.toString()})(kind, selector, undefined, limits);`
   );
 
   return JSON.parse(
@@ -71,7 +80,8 @@ const runInPage = (
           chrome: page.chrome,
         },
         kind,
-        page.selector ?? ''
+        page.selector ?? '',
+        limits
       )
     )
   );
@@ -434,6 +444,53 @@ describe('isolated agent probe in the page', () => {
         },
       })
     ).toStrictEqual({ closed: false, present: true });
+  });
+
+  it('fails closed when the hidden-text node budget is exhausted', () => {
+    const page = '<p>Visible</p><p style="opacity: 0">Hidden</p>';
+
+    expect(
+      runInPage(page, 'hidden-text', {
+        limits: { maxHiddenTextNodes: 0 },
+        selector: JSON.stringify(['Visible', 'Hidden']),
+        setup: window => {
+          window.Element.prototype.getClientRects = function getClientRects() {
+            return [
+              { height: 20, left: 0, top: 0, width: 100 } as DOMRect,
+            ] as unknown as DOMRectList;
+          };
+        },
+      })
+    ).toMatchObject({ hidden: ['Visible', 'Hidden'] });
+  });
+
+  it('fails closed when the probe limits are absent', () => {
+    expect(
+      runInPage('<button id="go">Go</button>', 'focused', {
+        limits: null,
+        setup: window => {
+          Object.defineProperty(window.document, 'activeElement', {
+            configurable: true,
+            value: window.document.querySelector('#go'),
+          });
+        },
+      })
+    ).toStrictEqual({});
+  });
+
+  it('rejects a target payload whose field kind is not one of the sensitive kinds', async () => {
+    await expect(
+      readIsolatedTargetProbe(
+        fakeProbe({
+          0: {
+            target: {
+              probe: { fields: [{ kind: 'bogus' }], paymentFormSubmit: false },
+            },
+          },
+        }),
+        '#field'
+      )
+    ).resolves.toBeUndefined();
   });
 
   it('reports hidden text with the debugger probe rules', () => {

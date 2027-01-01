@@ -67,26 +67,54 @@ export interface IsolatedTargetProbeAnswer {
 export const MAIN_FRAME_ID = 0;
 
 const probeTextSchema = z.string();
+const SENSITIVE_FIELD_KIND_VALUES = ['one-time-code', 'password', 'payment'] as const;
+
+export type SensitiveFieldKind = (typeof SENSITIVE_FIELD_KIND_VALUES)[number];
+
+export const sensitiveProbePayloadSchema = z.object({
+  fields: z.array(z.object({ kind: z.enum(SENSITIVE_FIELD_KIND_VALUES) })),
+  inPaymentForm: z.boolean().optional(),
+  paymentFormSubmit: z.boolean(),
+});
+
+export type SensitiveProbePayload = z.infer<typeof sensitiveProbePayloadSchema>;
+
+export const parseSensitiveProbePayload = (value: unknown): SensitiveProbePayload | undefined => {
+  const parsed = sensitiveProbePayloadSchema.safeParse(value);
+
+  return parsed.success ? parsed.data : undefined;
+};
+
+export const sensitiveFieldPresenceSchema = z.object({
+  closed: z.boolean(),
+  present: z.boolean(),
+});
+
+export type SensitiveFieldPresence = z.infer<typeof sensitiveFieldPresenceSchema>;
+
+export const parseSensitiveFieldPresencePayload = (
+  value: unknown
+): SensitiveFieldPresence | undefined => {
+  const parsed = sensitiveFieldPresenceSchema.safeParse(value);
+
+  return parsed.success ? parsed.data : undefined;
+};
+
 const framePayloadSchema = z.object({
   origin: z.string(),
   owners: z.array(z.number().nullable()).optional(),
   parentFrameId: z.number().nullable(),
   url: z.string(),
 });
-const targetProbeSchema = z.object({
-  fields: z.array(z.object({ kind: z.string() })),
-  inPaymentForm: z.boolean().optional(),
-  paymentFormSubmit: z.boolean(),
-});
 const targetPayloadSchema = z.object({
   frameId: z.number().nullable().optional(),
-  probe: targetProbeSchema.optional(),
+  probe: sensitiveProbePayloadSchema.optional(),
 });
 const focusedPayloadSchema = z.object({
   frameId: z.number().nullable().optional(),
-  probe: targetProbeSchema.optional(),
+  probe: sensitiveProbePayloadSchema.optional(),
 });
-const presencePayloadSchema = z.object({ closed: z.boolean(), present: z.boolean() });
+const presencePayloadSchema = sensitiveFieldPresenceSchema;
 const boxSchema = z.object({
   height: z.number(),
   left: z.number(),

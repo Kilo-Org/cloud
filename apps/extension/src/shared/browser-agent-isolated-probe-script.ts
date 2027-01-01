@@ -22,11 +22,51 @@ interface ProbeBox {
   readonly width: number;
 }
 
+export const MAX_HIDDEN_TEXT_NODES = 5000;
+
+export const SHADOW_HOSTABLE_HTML_ELEMENT_NAMES = [
+  'article',
+  'aside',
+  'blockquote',
+  'body',
+  'div',
+  'footer',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'header',
+  'main',
+  'nav',
+  'p',
+  'section',
+  'span',
+] as const;
+
+export interface IsolatedAgentProbeLimits {
+  readonly maxHiddenTextNodes?: number | undefined;
+  readonly shadowHostableHtmlElementNames?: readonly string[] | undefined;
+}
+
+export const ISOLATED_AGENT_PROBE_LIMITS: IsolatedAgentProbeLimits = {
+  maxHiddenTextNodes: MAX_HIDDEN_TEXT_NODES,
+  shadowHostableHtmlElementNames: SHADOW_HOSTABLE_HTML_ELEMENT_NAMES,
+};
+
 export const runIsolatedAgentProbe = (
   kind: string,
   selector: string,
-  target?: unknown
+  target?: unknown,
+  limits?: IsolatedAgentProbeLimits | string
 ): string | Element | null => {
+  const probeLimits: IsolatedAgentProbeLimits | undefined =
+    // eslint-disable-next-line anti-slop/no-runtime-typeof -- scripting.executeScript arguments are strings
+    typeof limits === 'string'
+      ? // eslint-disable-next-line typescript/no-unsafe-type-assertion -- JSON carries the extension's page-side limits
+        (JSON.parse(limits) as IsolatedAgentProbeLimits)
+      : limits;
   const frameIdOf = (frameNode: unknown): number | null => {
     try {
       const runtime = (
@@ -487,26 +527,16 @@ export const runIsolatedAgentProbe = (
   }
 
   if (kind === 'focused') {
-    const shadowHostableNames = new Set([
-      'article',
-      'aside',
-      'blockquote',
-      'body',
-      'div',
-      'footer',
-      'h1',
-      'h2',
-      'h3',
-      'h4',
-      'h5',
-      'h6',
-      'header',
-      'main',
-      'nav',
-      'p',
-      'section',
-      'span',
-    ]);
+    const shadowHostableList =
+      probeLimits && Array.isArray(probeLimits.shadowHostableHtmlElementNames)
+        ? probeLimits.shadowHostableHtmlElementNames
+        : null;
+
+    if (shadowHostableList === null) {
+      return JSON.stringify({});
+    }
+
+    const shadowHostableNames = new Set(shadowHostableList);
     let current: Document = document;
     let element: Element | null = current.activeElement;
 
@@ -581,7 +611,12 @@ export const runIsolatedAgentProbe = (
     }
 
     const candidateSet = new Set(candidates);
-    const MAX_TEXT_NODES = 5000;
+    const MAX_TEXT_NODES =
+      probeLimits &&
+      probeLimits.maxHiddenTextNodes !== undefined &&
+      Number.isFinite(probeLimits.maxHiddenTextNodes)
+        ? probeLimits.maxHiddenTextNodes
+        : 0;
     const HIDDEN: string[] = [];
     const seen = new Set<string>();
     const WHITESPACE = /\s/u;

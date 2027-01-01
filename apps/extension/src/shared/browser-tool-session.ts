@@ -19,7 +19,10 @@ import {
   webMcpCallArgumentError,
   webMcpCallArgumentsSchema,
 } from './browser-agent-checks';
-import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
+import {
+  ISOLATED_AGENT_PROBE_LIMITS,
+  runIsolatedAgentProbe,
+} from './browser-agent-isolated-probe-script';
 import { createIsolatedWorldCache } from './browser-agent-probes';
 import type { IsolatedWorldCache } from './browser-agent-probes';
 import {
@@ -967,7 +970,10 @@ const SCRIPTING_SENSITIVE_FOCUSED_BLOCKED_ERROR =
   'The focused element changed into a sensitive field before the key press ran, so it was blocked. Take a new page snapshot and retry.';
 
 const SCRIPTING_SENSITIVE_GUARD_HELPER = `
-const __probeSensitive = ${runIsolatedAgentProbe.toString()};
+const __probeSensitiveScript = ${runIsolatedAgentProbe.toString()};
+const __probeLimits = ${scriptJson(ISOLATED_AGENT_PROBE_LIMITS)};
+const __probeSensitive = (kind, selector, target) =>
+  __probeSensitiveScript(kind, selector, target, __probeLimits);
 const __assertUniqueSelector = (selector) => {
   if (typeof document.querySelectorAll === 'function') {
     const matches = document.querySelectorAll(selector);
@@ -5165,7 +5171,12 @@ export const createBrowserToolSession = ({
     backend === 'scripting' && scriptingApi !== undefined
       ? async (request, frameIds) => {
           const results = await scriptingApi.executeScript({
-            args: [request.kind, request.selector ?? ''],
+            args: [
+              request.kind,
+              request.selector ?? '',
+              '',
+              scriptJson(ISOLATED_AGENT_PROBE_LIMITS),
+            ],
             func: runIsolatedAgentProbe,
             target:
               frameIds === undefined

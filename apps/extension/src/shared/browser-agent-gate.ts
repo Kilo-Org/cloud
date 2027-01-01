@@ -35,6 +35,8 @@ import type { AgentFrameInventory, BrowserAgentFrame } from './browser-agent-fra
 import { readIsolatedTargetProbe } from './browser-agent-isolated-probe';
 import type { IsolatedTargetProbeAnswer } from './browser-agent-isolated-probe';
 import {
+  TARGET_ARGUMENT_KEYS,
+  TARGET_REFERENCE_ARGUMENT_KEYS,
   argumentStringOf as argumentString,
   classifyFocusedElement,
   classifyTargetElement,
@@ -198,7 +200,7 @@ interface TargetFrame {
  * a description may coincide with several elements and must not be resolved.
  */
 const targetReferencesOf = (args: Record<string, unknown>): readonly string[] =>
-  targetArgumentsOf(args, ['target', 'startTarget', 'endTarget']);
+  targetArgumentsOf(args, TARGET_REFERENCE_ARGUMENT_KEYS);
 
 /**
  * Every reference a call could target, including the legacy `ref`/`selector`
@@ -206,7 +208,7 @@ const targetReferencesOf = (args: Record<string, unknown>): readonly string[] =>
  * a reference and is never resolved.
  */
 const targetTextsOf = (args: Record<string, unknown>): readonly string[] =>
-  targetArgumentsOf(args, ['target', 'ref', 'selector', 'startTarget', 'endTarget']);
+  targetArgumentsOf(args, TARGET_ARGUMENT_KEYS);
 
 /**
  * Runs in the candidate frame's isolated world, where `document` is that

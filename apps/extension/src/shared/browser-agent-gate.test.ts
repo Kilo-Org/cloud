@@ -277,6 +277,7 @@ const createSession = (
       return {
         result: {
           value: JSON.stringify({
+            closed: false,
             present: options.presentFieldFrames?.includes(frameId) === true,
           }),
         },

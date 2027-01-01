@@ -39,7 +39,7 @@ function delta(messageId: string, partId: string, text: string): HarnessActivity
 function measureNoticeRegexCharacters(action: () => void): number {
   const originalTest = RegExp.prototype.test;
   let characters = 0;
-  RegExp.prototype.test = function (value: string) {
+  RegExp.prototype.test = function (this: RegExp, value: string) {
     if (typeof value === 'string' && NOTICE_SOURCES.has(this.source)) {
       characters += value.length;
     }

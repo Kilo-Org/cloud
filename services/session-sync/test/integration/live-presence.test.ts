@@ -210,8 +210,8 @@ async function waitForFrame(
   predicate: (frame: LiveEnvelope) => boolean,
   timeoutMs = 1_000
 ): Promise<LiveEnvelope | undefined> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() < deadline) {
     const frame = connection.received.find(predicate);
     if (frame) return frame;
     await new Promise(resolve => setTimeout(resolve, 5));
@@ -1450,7 +1450,7 @@ describe('live instance commands', () => {
     expect((await controller.closed).code).toBe(1008);
   });
 
-  it('creates no reply route or unknown status when the runner handoff fails', async () => {
+  it('reports an unknown command status when the runner handoff transport throws', async () => {
     const { stub, runner, controller, instanceID } = await headlessHost();
     await reconstruct(stub, async (restored, state) => {
       let runnerSocket: WebSocket | undefined;
@@ -1474,8 +1474,10 @@ describe('live instance commands', () => {
       }
       expect(drizzle(state.storage).select().from(presenceCommandRoutes).all()).toEqual([]);
     });
-    expect((await controller.next('error')).body).toMatchObject({ code: 'instance_offline' });
-    expect(controller.received.filter(frame => frame.type === 'command_status')).toEqual([]);
+    expect((await controller.next('command_status')).body).toMatchObject({
+      status: 'unknown',
+    });
+    expect(controller.received.filter(frame => frame.type === 'error')).toEqual([]);
     expect((await runner.closed).code).toBe(1011);
   });
 
@@ -1911,8 +1913,12 @@ describe('live instance commands', () => {
         expect.objectContaining({ command_id: command.commandID, status: 'unknown' }),
       ]);
     });
-    expect((await controller.next('error')).body).toMatchObject({ code: 'instance_offline' });
-    expect(controller.received.filter(frame => frame.type === 'command_status')).toEqual([]);
+    expect((await controller.next('command_status')).body).toEqual({
+      commandID: command.commandID,
+      instanceID,
+      status: 'unknown',
+    });
+    expect(controller.received.filter(frame => frame.type === 'error')).toEqual([]);
     expect((await runner.closed).code).toBe(1011);
 
     const replacement = await connect(principal, 'runner');
@@ -1925,6 +1931,40 @@ describe('live instance commands', () => {
     );
     expect(conflict).toBeDefined();
     expect(replacement.received.filter(frame => frame.channel === 'commands')).toEqual([]);
+  });
+
+  it('returns HTTP 202 unknown when the runner transport throws', async () => {
+    const { principal, stub, runner, instanceID } = await headlessHost();
+    const token = await ticket(principal, 'controller');
+    const command = instanceCommand(instanceID, 'list_models');
+    await runInDurableObject(stub, async (instance, state) => {
+      let runnerSocket: WebSocket | undefined;
+      for (const socket of state.getWebSockets()) {
+        const saved = socket.deserializeAttachment() as { ticket: { role: string } };
+        if (saved.ticket.role === 'runner') runnerSocket = socket;
+      }
+      if (!runnerSocket) throw new Error('Missing runner socket');
+      const transport = vi.spyOn(runnerSocket, 'send').mockImplementation(() => {
+        throw new Error('Injected unavailable runner transport');
+      });
+      try {
+        const response = await instance.command({ ticket: token, command });
+        expect(response.status).toBe(202);
+        await expect(response.json()).resolves.toEqual({
+          commandID: command.commandID,
+          instanceID,
+          status: 'unknown',
+        });
+      } finally {
+        transport.mockRestore();
+      }
+      const db = drizzle(state.storage);
+      expect(db.select().from(presenceCommandRoutes).all()).toEqual([]);
+      expect(db.select().from(presenceCommandReceipts).all()).toEqual([
+        expect.objectContaining({ command_id: command.commandID, status: 'unknown' }),
+      ]);
+    });
+    expect((await runner.closed).code).toBe(1011);
   });
 
   it('replaces a stale expired receipt when a command ID is reused before the alarm runs', async () => {
@@ -2175,6 +2215,33 @@ describe('live instance commands', () => {
     });
   });
 
+  it('coalesces receipt cleanup alarms instead of waking per receipt expiry', async () => {
+    await withFrozenNow(async now => {
+      const principal = personal(`usr-receipt-alarm-${crypto.randomUUID()}`);
+      const stub = getPresenceStub(testEnv, principal.userID);
+      const firstExpiry = now + 10_000;
+      const secondExpiry = firstExpiry + 1;
+      const alarm = await runInDurableObject(stub, async (instance, state) => {
+        const db = drizzle(state.storage);
+        const row = {
+          tenant_type: principal.tenant.type,
+          tenant_id: principal.tenant.id,
+          instance_id: 'receipt-alarm-host',
+          status: 'unknown' as const,
+        };
+        db.insert(presenceCommandReceipts)
+          .values([
+            { ...row, command_id: 'receipt-alarm-first', expires_at: firstExpiry },
+            { ...row, command_id: 'receipt-alarm-second', expires_at: secondExpiry },
+          ])
+          .run();
+        await (instance as unknown as { schedule(): Promise<void> }).schedule();
+        return state.storage.getAlarm();
+      });
+      expect(alarm).toBeGreaterThan(secondExpiry);
+    });
+  });
+
   it('prunes expired receipts through the Durable Object alarm', async () => {
     const { stub, runner, controller, instanceID } = await headlessHost();
     const command = instanceCommand(instanceID, 'list_models');
@@ -2200,6 +2267,40 @@ describe('live instance commands', () => {
     controller.ws.send(JSON.stringify(command));
     await runner.next('list_models');
     await controller.next('command_status');
+  });
+
+  it('prunes expired receipts during disconnect cleanup before recording unknown receipts', async () => {
+    const { principal, stub, runner, controller, instanceID } = await headlessHost();
+    const command = instanceCommand(instanceID, 'list_models');
+    controller.ws.send(JSON.stringify(command));
+    await runner.next('list_models');
+    await controller.next('command_status');
+    await runInDurableObject(stub, (_instance, state) => {
+      drizzle(state.storage)
+        .insert(presenceCommandReceipts)
+        .values({
+          command_id: 'expired-before-disconnect',
+          tenant_type: principal.tenant.type,
+          tenant_id: principal.tenant.id,
+          instance_id: instanceID,
+          status: 'unknown',
+          expires_at: Date.now() - 1,
+        })
+        .run();
+    });
+    runner.ws.close(1000, 'Runner offline');
+    await runner.closed;
+    expect((await controller.next('command_status')).body).toEqual({
+      commandID: command.commandID,
+      instanceID,
+      status: 'unknown',
+    });
+    await runInDurableObject(stub, (_instance, state) => {
+      const receipts = drizzle(state.storage).select().from(presenceCommandReceipts).all();
+      expect(receipts).toEqual([
+        expect.objectContaining({ command_id: command.commandID, status: 'unknown' }),
+      ]);
+    });
   });
 
   it('returns command_conflict instead of instance_offline for completed commands retried offline', async () => {

@@ -56,6 +56,7 @@ const ADVERTISEMENT_BYTES = 8_192;
 const COMMAND_TIMEOUT_MS = 10_000;
 const COMMAND_ROUTE_LIMIT = 1_000;
 const COMMAND_RECEIPT_MS = LIVE_LIMITS.mailboxMaxMs;
+const COMMAND_RECEIPT_SWEEP_MS = 60_000;
 const COMMAND_RECEIPT_LIMIT = COMMAND_ROUTE_LIMIT;
 const COMMAND_RECEIPT_INSERT_CHUNK = 10;
 const ORPHAN_QUERY_CHUNK = 32;
@@ -129,6 +130,13 @@ type CommandResult =
       commandID: string;
       instanceID: string;
       expiresAt: number;
+      status: 'pending';
+    }
+  | {
+      ok: true;
+      commandID: string;
+      instanceID: string;
+      status: 'unknown';
     };
 type CommandRoute = typeof presenceCommandRoutes.$inferSelect;
 type CommandReceipt = typeof presenceCommandReceipts.$inferInsert;
@@ -485,7 +493,7 @@ export class SessionPresenceDO extends DurableObject<Env> {
         this.emit(ws, state, 'command_status', {
           commandID: result.commandID,
           instanceID: result.instanceID,
-          status: 'delivered',
+          status: result.status === 'pending' ? 'delivered' : 'unknown',
         });
       } else {
         this.emit(ws, state, 'error', {
@@ -785,6 +793,17 @@ export class SessionPresenceDO extends DurableObject<Env> {
         }
       );
     }
+    if (result.status === 'unknown') {
+      await this.schedule();
+      return Response.json(
+        {
+          commandID: result.commandID,
+          instanceID: result.instanceID,
+          status: 'unknown',
+        },
+        { status: 202 }
+      );
+    }
     const pending = Promise.withResolvers<Response>();
     const timer = setTimeout(
       () => {
@@ -987,6 +1006,13 @@ export class SessionPresenceDO extends DurableObject<Env> {
         });
       }
       this.closeAndBroadcast(runner[0], runner[1], 1011, 'Transport unavailable', 'socket_error');
+      if (emitted === 'ambiguous')
+        return {
+          ok: true,
+          commandID: command.commandID,
+          instanceID: command.instanceID,
+          status: 'unknown',
+        };
       return {
         ok: false,
         status: 409,
@@ -1000,7 +1026,13 @@ export class SessionPresenceDO extends DurableObject<Env> {
       bytes: byteLength(command),
       fanout: 1,
     });
-    return { ok: true, commandID: command.commandID, instanceID: command.instanceID, expiresAt };
+    return {
+      ok: true,
+      commandID: command.commandID,
+      instanceID: command.instanceID,
+      expiresAt,
+      status: 'pending',
+    };
   }
 
   private acceptReply(ws: WebSocket, state: Attachment, commandID: string, payload: unknown): void {
@@ -1535,7 +1567,7 @@ export class SessionPresenceDO extends DurableObject<Env> {
       .orderBy(asc(presenceCommandReceipts.expires_at))
       .limit(1)
       .get();
-    if (receipt) due = Math.min(due, receipt.expires_at);
+    if (receipt) due = Math.min(due, receipt.expires_at + COMMAND_RECEIPT_SWEEP_MS);
     const rate = this.db
       .select()
       .from(presenceCommandRates)

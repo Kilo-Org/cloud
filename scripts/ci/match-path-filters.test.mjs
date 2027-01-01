@@ -244,14 +244,22 @@ test('related web-test shard count uses the six-worker estimate with narrow fast
   assert.equal(singleHeavyTest.web_test_mode, 'related-sharded');
   assert.equal(singleHeavyTest.web_test_shard_count, '6');
 
-  // A single low-risk component leaf also runs across two shards.
+  // A single `.tsx` component leaf runs across two shards, while `.ts`
+  // helpers/hooks under `components/` use the full estimator.
   const singleLeaf = select(['apps/web/src/components/C0.tsx']);
   assert.equal(singleLeaf.web_test_mode, 'related-sharded');
   assert.equal(singleLeaf.web_test_shards, '[1,2]');
   assert.equal(singleLeaf.web_test_shard_count, '2');
 
+  // `.test.js` files share the same extension set as heavy test classification.
+  const singleJsTest = select(['apps/web/src/components/C0.test.js']);
+  assert.equal(singleJsTest.web_test_mode, 'related-sharded');
+  assert.equal(singleJsTest.web_test_shards, '[1,2]');
+  assert.equal(singleJsTest.web_test_shard_count, '2');
+
   // Every other source change, 2-3 sources, and mixed batches use the estimate.
   for (const changedFiles of [
+    ['apps/web/src/components/helper.ts'],
     ['apps/web/src/hooks/use-a.ts'],
     components(2),
     components(3),

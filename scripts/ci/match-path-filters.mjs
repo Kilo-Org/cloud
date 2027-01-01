@@ -83,9 +83,10 @@ const RELATED_WEB_HIGH_FANOUT_SECONDS = 1300;
 const RELATED_WEB_EXTRA_HIGH_FANOUT_SECONDS = 150;
 const RELATED_WEB_PER_SOURCE_SECONDS = 25;
 const RELATED_WEB_IMBALANCE = 1.5;
-// A single component leaf is a proven low-risk selection: it runs the 21
+// A single `.tsx` component leaf is a proven low-risk selection (excluding
+// `.ts` hooks, helpers, and shared state under `components/`): it runs the 21
 // guards across two shards instead of collapsing them onto one runner.
-const RELATED_WEB_LOW_RISK_LEAF_RE = /^apps\/web\/src\/components\//;
+const RELATED_WEB_LOW_RISK_LEAF_RE = /^apps\/web\/src\/components\/.*\.tsx$/;
 const RELATED_WEB_SMALL_TEST_BATCH_MAX = 3;
 // Test-only batches fan out once they are large or span heavy DB or
 // integration suites. Path categories mirror web-test-timing-shards.cjs, except
@@ -95,9 +96,10 @@ const RELATED_WEB_HEAVY_TEST_RE =
   /(?:\.integration(?:\.test)?\.[cm]?[jt]sx?$|(?:^|\/)(?:app\/api|routers)\/|(?:^|\/)lib\/(?:deletion-queue|integrations|kilo-pass|stripe|auto-routing-analytics|kfactory)\/)/;
 
 // Test files have no importers, so --findRelatedTests returns the file itself
-// and they never saturate a high-fanout root. Suffixes mirror testMatch in
-// apps/web/jest.config.ts (`**/src/**/*.test.ts(x)` plus its `.test.mts` files).
-const RELATED_WEB_TEST_FILE_RE = /\.test\.(?:ts|tsx|mts)$/;
+// and they never saturate a high-fanout root. Extension set matches
+// `RELATED_WEB_HEAVY_TEST_RE` so `.test.{ts,tsx,mts,cts,js,jsx,mjs,cjs}` stay
+// classified consistently as test files.
+const RELATED_WEB_TEST_FILE_RE = /\.test\.[cm]?[jt]sx?$/;
 
 const relatedWebCalculatedShards = summedSeconds => {
   const singleJobSeconds = RELATED_WEB_FIXED_SECONDS + (1.06 * summedSeconds) / RELATED_WEB_WORKERS;

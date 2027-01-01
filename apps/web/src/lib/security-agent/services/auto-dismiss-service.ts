@@ -44,6 +44,7 @@ import {
   type SecurityFindingAuditHumanActor,
 } from '@kilocode/worker-utils/security-finding-audit';
 import { parseDependabotDismissalTarget } from '@kilocode/worker-utils/dependabot-dismissal-target';
+import { canAutoDismissExtraction } from '@kilocode/worker-utils/security-auto-analysis-policy';
 
 const log = sentryLogger('security-agent:auto-dismiss', 'info');
 const logError = sentryLogger('security-agent:auto-dismiss', 'error');
@@ -133,6 +134,12 @@ function autoDismissCandidateCondition(owner: Owner) {
   );
 }
 
+function autoDismissGuardrailCondition() {
+  const severity = sql`lower(btrim(coalesce(${security_findings.severity}, '')))`;
+  const dependencyScope = sql`lower(btrim(coalesce(${security_findings.dependency_scope}, '')))`;
+  return sql`(${severity} = 'low' OR (${severity} = 'medium' AND ${dependencyScope} = 'development'))`;
+}
+
 async function dismissFindingWithAuditEvent(
   findingId: string,
   params: {
@@ -160,6 +167,10 @@ async function dismissFindingWithAuditEvent(
     }
 
     if (finding.status !== 'open') {
+      return null;
+    }
+
+    if (!canAutoDismissExtraction(finding)) {
       return null;
     }
 
@@ -534,6 +545,8 @@ export async function autoDismissEligibleFindings(
       .select({
         id: security_findings.id,
         analysis: security_findings.analysis,
+        severity: security_findings.severity,
+        dependency_scope: security_findings.dependency_scope,
       })
       .from(security_findings)
       .where(pageCondition)
@@ -551,6 +564,7 @@ export async function autoDismissEligibleFindings(
       const triage = analysis?.triage;
 
       if (
+        !canAutoDismissExtraction(finding) ||
         !triage ||
         analysis?.sandboxAnalysis !== undefined ||
         triage.needsSandboxAnalysis !== false ||
@@ -589,7 +603,8 @@ export async function autoDismissEligibleFindings(
                   eligible.map(item => item.id)
                 ),
                 ownerFindingCondition(owner),
-                eq(security_findings.status, 'open')
+                eq(security_findings.status, 'open'),
+                autoDismissGuardrailCondition()
               )
             )
             .returning();
@@ -710,6 +725,7 @@ export async function countEligibleForAutoDismiss(
     .where(
       and(
         autoDismissCandidateCondition(ownerConverted),
+        autoDismissGuardrailCondition(),
         sql`jsonb_typeof(${security_findings.analysis}->'triage') = 'object'`,
         sql`jsonb_typeof(${security_findings.analysis}->'sandboxAnalysis') IS NULL`,
         sql`jsonb_typeof(${security_findings.analysis}->'triage'->'needsSandboxAnalysis') = 'boolean'`,

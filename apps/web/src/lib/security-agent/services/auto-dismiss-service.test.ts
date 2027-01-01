@@ -36,7 +36,13 @@ let mockTransactionFinding: SecurityFinding | null = null;
 const mockTransactionQueue: SecurityFinding[] = [];
 const mockAuditRows: unknown[] = [];
 const mockUpdatedRows: unknown[] = [];
-const mockBulkFindings: Array<{ id: string; analysis: SecurityFindingAnalysis | null }> = [];
+type MockBulkFinding = {
+  id: string;
+  analysis: SecurityFindingAnalysis | null;
+  severity: string | null;
+  dependency_scope: string | null;
+};
+const mockBulkFindings: MockBulkFinding[] = [];
 const mockTransactionCallCount = { value: 0 };
 const mockAuditInsertCallCount = { value: 0 };
 const mockAuditBatchSizes: number[] = [];
@@ -67,9 +73,7 @@ jest.mock('@/lib/security-agent/posthog-tracking', () => ({
 // test primes mockBulkFindingsPages, each where chain shifts one prebuilt page
 // from the queue, so the service walks the batches exactly as it would with a
 // real keyset cursor and stops on the short tail page.
-const mockBulkFindingsPages: Array<
-  Array<{ id: string; analysis: SecurityFindingAnalysis | null }>
-> = [];
+const mockBulkFindingsPages: Array<MockBulkFinding[]> = [];
 const mockWhereCallCount = { value: 0 };
 // Keyset bound of every bulk read, in read order: lets tests assert each read
 // advances past the previous page's last id.
@@ -288,7 +292,7 @@ function makeIntegration(installationId: string) {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockTransactionFinding = makeFinding();
+  mockTransactionFinding = makeFinding({ severity: 'low', dependency_scope: 'runtime' });
   mockTransactionQueue.length = 0;
   mockAuditRows.length = 0;
   mockUpdatedRows.length = 0;
@@ -500,6 +504,26 @@ describe('maybeAutoDismissAnalysis', () => {
     }
   );
 
+  it('keeps findings open when current severity and scope are ineligible for auto-dismiss', async () => {
+    mockGetSecurityAgentConfig.mockResolvedValue({
+      auto_dismiss_enabled: true,
+      auto_dismiss_confidence_threshold: 'high',
+    } as Awaited<ReturnType<typeof securityConfigModule.getSecurityAgentConfig>>);
+    mockTransactionFinding = makeFinding({ severity: 'high', dependency_scope: 'runtime' });
+
+    const result = await maybeAutoDismissAnalysis({
+      findingId: 'finding-1',
+      analysis: sandboxAnalysis,
+      owner: { userId: 'user-1' },
+      userId: 'user-1',
+    });
+
+    expect(result).toEqual({ dismissed: false });
+    expect(mockUpdatedRows).toEqual([]);
+    expect(mockAuditRows).toEqual([]);
+    expect(mockDismissDependabotAlert).not.toHaveBeenCalled();
+  });
+
   it('keeps triage findings open when triage says sandbox analysis is needed', async () => {
     mockGetSecurityAgentConfig.mockResolvedValue({
       auto_dismiss_enabled: true,
@@ -615,7 +639,12 @@ describe('maybeAutoDismissAnalysis', () => {
         },
         analyzedAt: '2026-06-16T10:00:00.000Z',
       };
-      mockBulkFindings.push({ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', analysis });
+      mockBulkFindings.push({
+        id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        analysis,
+        severity: 'low',
+        dependency_scope: 'runtime',
+      });
       mockGetSecurityAgentConfig.mockResolvedValue({
         auto_dismiss_enabled: true,
         auto_dismiss_confidence_threshold: 'high',
@@ -655,6 +684,8 @@ describe('maybeAutoDismissAnalysis', () => {
     it('does not bulk-dismiss from triage when a sandbox result exists', async () => {
       mockBulkFindings.push({
         id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        severity: 'low',
+        dependency_scope: 'runtime',
         analysis: {
           analyzedAt: '2026-06-16T10:00:00.000Z',
           triage: triageResult,
@@ -687,6 +718,94 @@ describe('maybeAutoDismissAnalysis', () => {
       expect(mockDismissDependabotAlert).not.toHaveBeenCalled();
     });
 
+    it('skips findings whose current severity and dependency scope fail the guardrail', async () => {
+      const dismissAnalysis: SecurityFindingAnalysis = {
+        triage: {
+          suggestedAction: 'dismiss',
+          confidence: 'high',
+          needsSandboxAnalysis: false,
+          needsSandboxReasoning: 'No runtime path',
+          triageAt: '2026-06-16T10:00:00.000Z',
+        },
+        analyzedAt: '2026-06-16T10:00:00.000Z',
+      };
+      mockBulkFindings.push(
+        {
+          id: '00000000-0000-4000-8000-000000000001',
+          analysis: dismissAnalysis,
+          severity: 'low',
+          dependency_scope: 'runtime',
+        },
+        {
+          id: '00000000-0000-4000-8000-000000000002',
+          analysis: dismissAnalysis,
+          severity: ' Medium ',
+          dependency_scope: ' Development ',
+        },
+        {
+          id: '00000000-0000-4000-8000-000000000003',
+          analysis: dismissAnalysis,
+          severity: 'high',
+          dependency_scope: 'runtime',
+        },
+        {
+          id: '00000000-0000-4000-8000-000000000004',
+          analysis: dismissAnalysis,
+          severity: 'high',
+          dependency_scope: 'development',
+        },
+        {
+          id: '00000000-0000-4000-8000-000000000005',
+          analysis: dismissAnalysis,
+          severity: 'critical',
+          dependency_scope: 'development',
+        },
+        {
+          id: '00000000-0000-4000-8000-000000000006',
+          analysis: dismissAnalysis,
+          severity: 'medium',
+          dependency_scope: 'runtime',
+        },
+        {
+          id: '00000000-0000-4000-8000-000000000007',
+          analysis: dismissAnalysis,
+          severity: 'medium',
+          dependency_scope: null,
+        },
+        {
+          id: '00000000-0000-4000-8000-000000000008',
+          analysis: dismissAnalysis,
+          severity: null,
+          dependency_scope: 'development',
+        }
+      );
+      mockGetSecurityAgentConfig.mockResolvedValue({
+        auto_dismiss_enabled: true,
+        auto_dismiss_confidence_threshold: 'high',
+      } as Awaited<ReturnType<typeof securityConfigModule.getSecurityAgentConfig>>);
+      mockGetIntegrationForOwner.mockResolvedValue(makeIntegration('inst-123'));
+      mockDismissDependabotAlert.mockResolvedValue(undefined);
+
+      await expect(
+        autoDismissEligibleFindings(
+          { userId: 'user-1' },
+          {
+            type: SecurityAuditLogActorType.CustomerUser,
+            id: 'user-1',
+            email: 'owner@example.com',
+            name: 'Owner Example',
+          }
+        )
+      ).resolves.toEqual({ dismissed: 2, skipped: 6, errors: 0 });
+
+      expect(mockUpdatedRows.map(row => (row as { id: string }).id)).toEqual([
+        '00000000-0000-4000-8000-000000000001',
+        '00000000-0000-4000-8000-000000000002',
+      ]);
+      expect(mockAuditRows).toHaveLength(2);
+      expect(mockDismissDependabotAlert).toHaveBeenCalledTimes(2);
+    });
+
     it('applies the configured confidence threshold', async () => {
       const triageCandidate = (
         confidence: NonNullable<SecurityFindingAnalysis['triage']>['confidence']
@@ -701,8 +820,18 @@ describe('maybeAutoDismissAnalysis', () => {
         analyzedAt: '2026-06-16T10:00:00.000Z',
       });
       mockBulkFindings.push(
-        { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', analysis: triageCandidate('high') },
-        { id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', analysis: triageCandidate('medium') }
+        {
+          id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          analysis: triageCandidate('high'),
+          severity: 'low',
+          dependency_scope: 'runtime',
+        },
+        {
+          id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+          analysis: triageCandidate('medium'),
+          severity: 'low',
+          dependency_scope: 'runtime',
+        }
       );
       mockGetSecurityAgentConfig.mockResolvedValue({
         auto_dismiss_enabled: true,
@@ -737,9 +866,24 @@ describe('maybeAutoDismissAnalysis', () => {
         analyzedAt: '2026-06-16T10:00:00.000Z',
       };
       mockBulkFindings.push(
-        { id: '11111111-1111-4111-8111-111111111111', analysis: eligibleAnalysis },
-        { id: '22222222-2222-4222-8222-222222222222', analysis: eligibleAnalysis },
-        { id: '33333333-3333-4333-8333-333333333333', analysis: eligibleAnalysis }
+        {
+          id: '11111111-1111-4111-8111-111111111111',
+          analysis: eligibleAnalysis,
+          severity: 'low',
+          dependency_scope: 'runtime',
+        },
+        {
+          id: '22222222-2222-4222-8222-222222222222',
+          analysis: eligibleAnalysis,
+          severity: 'low',
+          dependency_scope: 'runtime',
+        },
+        {
+          id: '33333333-3333-4333-8333-333333333333',
+          analysis: eligibleAnalysis,
+          severity: 'low',
+          dependency_scope: 'runtime',
+        }
       );
       mockTransactionQueue.push(
         makeFinding({ id: '11111111-1111-4111-8111-111111111111', source_id: '42' }),
@@ -796,6 +940,8 @@ describe('maybeAutoDismissAnalysis', () => {
         Array.from({ length: count }, (_, offset) => ({
           id: findingId(start + offset),
           analysis: eligibleAnalysis,
+          severity: 'low',
+          dependency_scope: 'runtime',
         }));
       const page1 = makeRows(0, batchSize);
       const page2 = makeRows(batchSize, batchSize);
@@ -858,6 +1004,8 @@ describe('maybeAutoDismissAnalysis', () => {
         Array.from({ length: count }, (_, offset) => ({
           id: findingId(start + offset),
           analysis: eligibleAnalysis,
+          severity: 'low',
+          dependency_scope: 'runtime',
         }));
       const page = makeRows(0, batchSize);
       const tailPage = makeRows(batchSize, 1);

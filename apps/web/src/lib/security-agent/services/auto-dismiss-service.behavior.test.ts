@@ -25,7 +25,8 @@ function finding(
     repo_full_name: 'acme/repo',
     source: 'dependabot',
     source_id: sourceId,
-    severity: 'high',
+    severity: 'low',
+    dependency_scope: 'runtime',
     package_name: `package-${sourceId}`,
     package_ecosystem: 'npm',
     title: `Security Finding ${sourceId}`,
@@ -159,6 +160,73 @@ describe('auto-dismiss eligibility', () => {
     await expect(countEligibleForAutoDismiss({ userId: user.id }, user.id)).resolves.toEqual({
       eligible: 0,
       byConfidence: { high: 0, medium: 0, low: 0 },
+    });
+    expect(mockDismissDependabotAlert).not.toHaveBeenCalled();
+  });
+
+  it('skips findings whose current metadata fails the auto-dismiss guardrail', async () => {
+    const user = await insertTestUser();
+    await enableAutoDismissFor(user.id);
+
+    await db.insert(security_findings).values(
+      [
+        finding(user.id, 'low-runtime', { severity: 'low', dependency_scope: 'runtime' }),
+        finding(user.id, 'medium-development', {
+          severity: 'medium',
+          dependency_scope: 'development',
+        }),
+        finding(user.id, 'high-runtime', { severity: 'high', dependency_scope: 'runtime' }),
+        finding(user.id, 'high-development', {
+          severity: 'high',
+          dependency_scope: 'development',
+        }),
+        finding(user.id, 'critical-development', {
+          severity: 'critical',
+          dependency_scope: 'development',
+        }),
+        finding(user.id, 'medium-runtime', { severity: 'medium', dependency_scope: 'runtime' }),
+        finding(user.id, 'medium-unknown-scope', {
+          severity: 'medium',
+          dependency_scope: null,
+        }),
+        finding(user.id, 'unknown-severity', {
+          severity: 'unknown',
+          dependency_scope: 'development',
+        }),
+        finding(user.id, 'missing-severity', {
+          severity: '',
+          dependency_scope: 'development',
+        }),
+      ].map(row => ({ ...row, analysis: triageAnalysis() }))
+    );
+
+    await expect(countEligibleForAutoDismiss({ userId: user.id }, user.id)).resolves.toEqual({
+      eligible: 2,
+      byConfidence: { high: 2, medium: 0, low: 0 },
+    });
+
+    await expect(
+      autoDismissEligibleFindings(
+        { userId: user.id },
+        {
+          type: SecurityAuditLogActorType.CustomerUser,
+          id: user.id,
+          email: 'owner@example.com',
+          name: 'Owner Example',
+        }
+      )
+    ).resolves.toEqual({ dismissed: 2, skipped: 7, errors: 0 });
+
+    await expect(statusesBySourceId(user.id)).resolves.toEqual({
+      'low-runtime': 'ignored',
+      'medium-development': 'ignored',
+      'high-runtime': 'open',
+      'high-development': 'open',
+      'critical-development': 'open',
+      'medium-runtime': 'open',
+      'medium-unknown-scope': 'open',
+      'unknown-severity': 'open',
+      'missing-severity': 'open',
     });
     expect(mockDismissDependabotAlert).not.toHaveBeenCalled();
   });

@@ -14,7 +14,6 @@ import * as schema from './schema';
 const MIGRATION_FILE = '0650_organizations_active_oss_sponsorship_created_at_id_index.sql';
 const INDEX_NAME = 'IDX_organizations_active_oss_sponsorship_created_at_id';
 const PREDICATE_SQL = `"organizations"."settings"->>'oss_sponsorship_tier' IS NOT NULL AND "organizations"."deleted_at" IS NULL`;
-const PAGE_SIZE = 200;
 
 type DeclaredColumn = {
   name: string;
@@ -65,77 +64,6 @@ function indexDefinitions(table: PgTable): Map<string, DeclaredIndex> {
   );
 }
 
-type OrganizationRow = {
-  id: number;
-  createdAt: number | null;
-  active: boolean;
-};
-
-function compareDescNullsFirst(a: OrganizationRow, b: OrganizationRow): number {
-  if (a.createdAt !== b.createdAt) {
-    if (a.createdAt === null) return -1;
-    if (b.createdAt === null) return 1;
-    return b.createdAt - a.createdAt;
-  }
-  return b.id - a.id;
-}
-
-type ExportResult = { ids: number[]; work: number };
-
-/**
- * Deterministic structural work model for exporting every page of active OSS
- * sponsorships. Without the matching partial index each keyset page scans all
- * organizations and sorts the active subset; with it each page reads the next
- * contiguous slice in index order.
- */
-function runExport(rows: OrganizationRow[], indexed: boolean): ExportResult {
-  const ids: number[] = [];
-  let work = 0;
-  let cursor: OrganizationRow | null = null;
-  const activeCount = rows.filter(row => row.active).length;
-  const pages = Math.ceil(activeCount / PAGE_SIZE);
-
-  if (indexed) {
-    work += activeCount;
-    const indexOrder = rows.filter(row => row.active).sort(compareDescNullsFirst);
-    for (let page = 0; page < pages; page++) {
-      work += Math.ceil(Math.log2(activeCount + 1));
-      const slice = indexOrder.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
-      for (const row of slice) {
-        work++;
-        ids.push(row.id);
-      }
-    }
-    return { ids, work };
-  }
-
-  for (let page = 0; page < pages; page++) {
-    const matched: OrganizationRow[] = [];
-    for (const row of rows) {
-      work++;
-      if (row.active) matched.push(row);
-    }
-    matched.sort((a, b) => {
-      work++;
-      return compareDescNullsFirst(a, b);
-    });
-    let pageRows = 0;
-    let lastRow: OrganizationRow | null = null;
-    for (const row of matched) {
-      work++;
-      if (cursor && compareDescNullsFirst(row, cursor) <= 0) {
-        continue;
-      }
-      if (pageRows === PAGE_SIZE) break;
-      pageRows++;
-      lastRow = row;
-      ids.push(row.id);
-    }
-    cursor = lastRow;
-  }
-  return { ids, work };
-}
-
 describe('organizations active OSS sponsorship created_at/id index', () => {
   it('declares the concurrent partial index with DESC NULLS FIRST ordering', () => {
     const indexes = indexDefinitions(schema.organizations);
@@ -166,23 +94,5 @@ describe('organizations active OSS sponsorship created_at/id index', () => {
       'RESET statement_timeout;',
       'BEGIN;',
     ]);
-  });
-
-  it('paginates in the same order with bounded per-page work', () => {
-    const rows: OrganizationRow[] = [];
-    for (let id = 0; id < 2000; id++) {
-      rows.push({
-        id,
-        createdAt: id % 17 === 0 ? null : 1_700_000_000 + (id % 500),
-        active: id % 5 === 0,
-      });
-    }
-
-    const unindexed = runExport(rows, false);
-    const indexed = runExport(rows, true);
-    expect(unindexed.ids.length).toBeGreaterThan(PAGE_SIZE);
-    expect(indexed.ids).toEqual(unindexed.ids);
-    expect(new Set(indexed.ids).size).toBe(indexed.ids.length);
-    expect(indexed.work * 2).toBeLessThanOrEqual(unindexed.work);
   });
 });

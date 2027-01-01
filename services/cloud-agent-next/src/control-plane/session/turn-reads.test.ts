@@ -1,11 +1,12 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import migrations from './drizzle/migrations.js';
 import { createSessionEventQueries } from './event-queries.js';
 import type { SessionMessage } from './messages.js';
 import { events } from './sqlite-schema.js';
+import { storedConversationMessagePayloadSchema } from './stored-event-payload.js';
 import { readTurnDigest } from './turn-reads.js';
 
 const sessionId = 'workspace_turn_reads';
@@ -156,6 +157,31 @@ const entityIdsIn = (query: RecordedQuery): string[] =>
   );
 
 describe('readTurnDigest', () => {
+  it('parses every stored conversation row once through the stored payload schema', async () => {
+    const { insertNativeMessage, read } = await fixture();
+    insertNativeMessage({ messageId: 'msg_parse_start', role: 'user', text: 'go', created: 10 });
+    insertNativeMessage({
+      messageId: 'msg_parse_a1',
+      role: 'assistant',
+      text: 'one',
+      created: 11,
+      parentID: 'msg_parse_start',
+    });
+    insertNativeMessage({
+      messageId: 'msg_parse_a2',
+      role: 'assistant',
+      text: 'two',
+      created: 12,
+      parentID: 'msg_parse_start',
+    });
+    const safeParse = vi.spyOn(storedConversationMessagePayloadSchema, 'safeParse');
+    onTestFinished(() => safeParse.mockRestore());
+
+    read({ messageId: 'msg_parse_start' });
+
+    expect(safeParse).toHaveBeenCalledTimes(3);
+  });
+
   it('reads the target message row once for the root message and turn start', async () => {
     const { insertNativeMessage, read } = await fixture();
     insertNativeMessage({

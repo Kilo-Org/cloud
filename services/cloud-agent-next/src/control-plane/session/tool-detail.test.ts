@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import {
   cloudToolPartDetailInputSchema as sdkToolPartDetailInputSchema,
   cloudToolPartDetailWireSchema as sdkToolPartDetailWireSchema,
@@ -8,6 +8,7 @@ import {
   toolPartDetailRequestSchema,
 } from '@kilocode/session-ingest-contracts';
 import type { SessionEventQueries } from './event-queries.js';
+import { storedConversationMessagePayloadSchema } from './stored-event-payload.js';
 import {
   MAX_TOOL_DETAIL_BYTES,
   readToolPartDetail,
@@ -88,6 +89,67 @@ it('shares the tool-part detail request and response contracts with clients', ()
   expect(cloudToolPartDetailWireSchema.safeParse({ kind: 'too_large', bytes: -1 }).success).toBe(
     false
   );
+});
+
+it('parses a stored native message row once through the stored payload schema', () => {
+  const sessionId = 'workspace_11111111-1111-4111-8111-111111111111';
+  const kiloSessionId = 'ses_12345678901234567890123456';
+  const source = {
+    version: 'v2',
+    session: {
+      id: kiloSessionId,
+      location: { directory: '/workspace/app' },
+      time: { created: 1, updated: 2 },
+    },
+  };
+  const payload = JSON.stringify({
+    type: 'conversation.message.updated',
+    event: 'conversation.message.updated',
+    properties: {
+      sessionID: kiloSessionId,
+      source,
+      message: {
+        id: 'msg_once',
+        type: 'assistant',
+        time: { created: 1 },
+        content: [
+          {
+            type: 'tool',
+            id: 'call_once',
+            name: 'shell',
+            state: {
+              status: 'completed',
+              input: { command: 'pwd' },
+              content: [{ type: 'text', text: '/workspace/app' }],
+            },
+          },
+        ],
+      },
+    },
+  });
+  const queries = {
+    findByEntityId: (entityId: string) => ({
+      session_id: sessionId,
+      mutation_cursor: 2,
+      payload: entityId.startsWith('conversation-source/')
+        ? JSON.stringify({ properties: { source } })
+        : payload,
+    }),
+  } as SessionEventQueries;
+  const safeParse = vi.spyOn(storedConversationMessagePayloadSchema, 'safeParse');
+  onTestFinished(() => safeParse.mockRestore());
+
+  const detail = readToolPartDetail({
+    queries,
+    sessionId,
+    kiloSessionId,
+    messageId: 'msg_once',
+    partId: 'unused',
+    callId: 'call_once',
+  });
+
+  expect(detail.kind).toBe('found');
+  expect(safeParse).toHaveBeenCalledTimes(1);
 });
 
 it('accepts native details that fit after projecting sibling tools in a larger stored message', () => {

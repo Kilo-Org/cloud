@@ -19,7 +19,9 @@ import {
   type NativeSnapshotSession,
 } from './native-sync-snapshot';
 
-const recordSchema = z.record(z.string(), z.unknown());
+const recordSchema = z.custom<Record<string, unknown>>(
+  value => typeof value === 'object' && value !== null && !Array.isArray(value)
+);
 const optionalRecordSchema = recordSchema.optional().default({});
 const modelSchema = kilo2MessageSchema.shape.model.unwrap().passthrough();
 const errorResponseSchema = z

@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { Kilo2Message } from '@kilocode/session-ingest-contracts';
+import {
+  kilo2ConversationMessageSchema,
+  type Kilo2Message,
+} from '@kilocode/session-ingest-contracts';
 import {
   createNativeLiveSummary,
   EMPTY_NATIVE_LIVE_SUMMARY_STATE,
@@ -29,6 +32,47 @@ const todos = {
 };
 
 describe('native live summary', () => {
+  it('folds a pre-parsed conversation message without validating it again', () => {
+    const values = new Map<string, unknown>();
+    const storage = {
+      kv: {
+        get: (key: string) => values.get(key),
+        put: (key: string, value: unknown) => {
+          values.set(key, structuredClone(value));
+        },
+        delete: (key: string) => values.delete(key),
+      },
+    } as Pick<DurableObjectStorage, 'kv'>;
+    const summary = createNativeLiveSummary(storage);
+    const root = 'ses_root';
+    const properties = {
+      sessionID: root,
+      source: {
+        version: 'v2',
+        session: {
+          id: root,
+          location: { directory: '/workspace' },
+          time: { created: 1, updated: 2 },
+        },
+      },
+      message: assistant([tool('edit', 'running', { filePath: 'a.ts' })]),
+    };
+    const parsed = kilo2ConversationMessageSchema.parse(properties);
+    const safeParse = vi.spyOn(kilo2ConversationMessageSchema, 'safeParse');
+    try {
+      summary.observe({ type: 'conversation.message.updated', properties }, root, parsed);
+      expect(safeParse).not.toHaveBeenCalled();
+    } finally {
+      safeParse.mockRestore();
+    }
+    expect(summary.settled('busy')).toEqual({
+      step: { verb: 'editing', target: 'a.ts' },
+      plan: null,
+      changes: null,
+      failure: null,
+    });
+  });
+
   it('names the last started tool as the step and the last todowrite as the plan', () => {
     const state = foldNativeLiveSummary(
       EMPTY_NATIVE_LIVE_SUMMARY_STATE,

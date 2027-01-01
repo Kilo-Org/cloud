@@ -1216,10 +1216,14 @@ export const controlPlaneRouteNotificationSchema = z.union([
   z.strictObject({ state: z.literal('workspace-preparation-settled') }),
 ]);
 
+const controlPlaneEventPropertiesSchema = z.custom<Record<string, unknown>>(
+  value => typeof value === 'object' && value !== null && !Array.isArray(value)
+);
+
 export const controlPlaneEventSchema = z
   .object({
     type: z.string().min(1).max(256),
-    properties: z.record(z.string(), z.unknown()),
+    properties: controlPlaneEventPropertiesSchema,
     timestamp: z.string().min(1).optional(),
   })
   .strict();

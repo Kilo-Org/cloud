@@ -3,15 +3,14 @@ import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import {
   MESSAGE_ITEM_ID_RANGE,
   getMessageItemIdentity,
-  kilo2ConversationMessageSchema,
   type Kilo2Message,
 } from '@kilocode/session-ingest-contracts';
 import { utf8Preview } from '../../shared/tool-display-projection.js';
 import type { StoredEvent } from '../../websocket/types.js';
 import type { SessionEventQueries } from './event-queries.js';
 import type { SessionMessage } from './messages.js';
-import { readNativeEventPayload } from './native-events.js';
 import { events } from './sqlite-schema.js';
+import { parseStoredConversationMessagePayload } from './stored-event-payload.js';
 import { buildTurnDigest, decodeToolRef, toolOutputText } from './turn-digest.js';
 
 /** The most bytes one tool-ref read returns. A longer output is cut and marked. */
@@ -26,11 +25,9 @@ type NativeMessage = { message: Kilo2Message; parentID: string | undefined };
 /** A stored native v2 message of this chat's root session, or null. */
 function parseRootMessage(row: StoredEvent | null, scope: Scope): NativeMessage | null {
   if (row === null || row.session_id !== scope.sessionId) return null;
-  const payload = readNativeEventPayload(row.payload);
-  if (payload?.type !== 'conversation.message.updated') return null;
-  const parsed = kilo2ConversationMessageSchema.safeParse(payload.properties);
-  if (!parsed.success || parsed.data.sessionID !== scope.kiloSessionId) return null;
-  return { message: parsed.data.message, parentID: parsed.data.parentID };
+  const properties = parseStoredConversationMessagePayload(row.payload);
+  if (properties === undefined || properties.sessionID !== scope.kiloSessionId) return null;
+  return { message: properties.message, parentID: properties.parentID };
 }
 
 function rootMessageFromRow(row: StoredEvent | null, scope: Scope, messageId: string) {
@@ -154,14 +151,11 @@ function* turnAnswersNewestFirst(
     .orderBy(desc(events.id))
     .toSQL();
   for (const row of storage.sql.exec<{ payload: string }>(query.sql, ...query.params)) {
-    const payload = readNativeEventPayload(row.payload);
-    if (payload?.type !== 'conversation.message.updated') continue;
-    const parsed = kilo2ConversationMessageSchema.safeParse(payload.properties);
-    if (!parsed.success) continue;
+    const properties = parseStoredConversationMessagePayload(row.payload);
+    if (properties === undefined) continue;
     // Imported history can land after the turn start with an older creation time.
-    if (scope.createdFrom !== null && parsed.data.message.time.created < scope.createdFrom)
-      continue;
-    yield parsed.data.message;
+    if (scope.createdFrom !== null && properties.message.time.created < scope.createdFrom) continue;
+    yield properties.message;
   }
 }
 

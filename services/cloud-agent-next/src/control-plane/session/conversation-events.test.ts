@@ -1,8 +1,12 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
-import { expect, it, onTestFinished } from 'vitest';
-import { KILO2_IDENTIFIER_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import {
+  KILO2_IDENTIFIER_MAX_LENGTH,
+  kilo2ConversationMessageSchema,
+  type Kilo2ConversationMessage,
+} from '@kilocode/session-ingest-contracts';
 import type { SandboxControlSessionEventInput } from '../../sandbox-session/sandbox-control-event.js';
 import { MAX_INGEST_EVENT_BYTES } from '../../shared/ingest-frame.js';
 import {
@@ -72,8 +76,21 @@ async function fixture() {
     sqlite,
     statements,
     partText,
-    publish: (event: SandboxControlSessionEventInput, seed = false, onBuffered?: () => void) =>
-      persistSessionEvent({ sessionId, queries, partText, event, seed, onBuffered }),
+    publish: (
+      event: SandboxControlSessionEventInput,
+      seed = false,
+      onBuffered?: () => void,
+      onConversationMessage?: (message: Kilo2ConversationMessage) => void
+    ) =>
+      persistSessionEvent({
+        sessionId,
+        queries,
+        partText,
+        event,
+        seed,
+        onBuffered,
+        onConversationMessage,
+      }),
   };
 }
 
@@ -103,6 +120,22 @@ function assistantUpdate(id: string, text: string, parentID?: string, sessionID 
     },
   };
 }
+
+it('validates a native conversation message once and hands the parsed result to callers', async () => {
+  const { publish } = await fixture();
+  const received: Kilo2ConversationMessage[] = [];
+  const safeParse = vi.spyOn(kilo2ConversationMessageSchema, 'safeParse');
+  onTestFinished(() => safeParse.mockRestore());
+
+  const stored = publish(assistantUpdate('msg_parse_once', 'hello'), false, undefined, message => {
+    received.push(message);
+  });
+
+  expect(stored?.id).toBeGreaterThan(0);
+  expect(received).toHaveLength(1);
+  expect(received[0]?.message.id).toBe('msg_parse_once');
+  expect(safeParse).toHaveBeenCalledTimes(1);
+});
 
 it('rejects a buffered text update whose row is missing and rolls back its batch', async () => {
   const { queries } = await fixture();

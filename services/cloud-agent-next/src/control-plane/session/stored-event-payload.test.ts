@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  kilo2ConversationMessageSchema,
+  kilo2EventSchema,
+  kilo2PermissionSchema,
+} from '@kilocode/session-ingest-contracts';
+import {
   storedConversationMessagePayloadSchema,
   storedConversationMessageSchema,
   storedEventEnvelopeSchema,
@@ -35,6 +40,103 @@ const messageProperties = {
 };
 
 describe('stored session event payload schemas', () => {
+  it('preserves opaque conversation object references instead of cloning them', () => {
+    const input = { command: 'pwd', nested: { flag: true } };
+    const metadata = { key: 'value' };
+    const parsedMessage = kilo2ConversationMessageSchema.parse({
+      ...messageProperties,
+      message: {
+        ...messageProperties.message,
+        content: [
+          {
+            type: 'tool',
+            id: 'call_1',
+            name: 'shell',
+            state: { status: 'completed', input, metadata },
+          },
+        ],
+      },
+    });
+    const state = parsedMessage.message.content?.[0]?.state;
+    expect(state?.input).toBe(input);
+    expect(state?.metadata).toBe(metadata);
+
+    const permissionMetadata = { scope: 'read' };
+    expect(
+      kilo2PermissionSchema.parse({
+        id: 'perm_1',
+        sessionID: kiloSessionId,
+        action: 'read',
+        resources: ['/workspace/app'],
+        metadata: permissionMetadata,
+      }).metadata
+    ).toBe(permissionMetadata);
+
+    const eventData = { sessionID: kiloSessionId, value: { nested: true } };
+    expect(
+      kilo2EventSchema.parse({ id: 'evt_1', type: 'session.tool.called', data: eventData }).data
+    ).toBe(eventData);
+
+    const properties = { sessionID: kiloSessionId, custom: { nested: true } };
+    const envelope = storedEventEnvelopeSchema.parse({
+      type: 'conversation.message.updated',
+      event: 'conversation.message.updated',
+      properties,
+    });
+    expect(envelope.properties).toBe(properties);
+  });
+
+  it('rejects non-object values in opaque conversation fields', () => {
+    const withState = (state: Record<string, unknown>) => ({
+      ...messageProperties,
+      message: {
+        ...messageProperties.message,
+        content: [
+          {
+            type: 'tool',
+            id: 'call_1',
+            name: 'shell',
+            state: { status: 'completed', ...state },
+          },
+        ],
+      },
+    });
+    expect(
+      kilo2ConversationMessageSchema.safeParse(withState({ input: 'plain text' })).success
+    ).toBe(true);
+    for (const value of [null, [], 42, true]) {
+      expect(
+        kilo2ConversationMessageSchema.safeParse(withState({ input: value })).success,
+        `input ${String(value)}`
+      ).toBe(false);
+    }
+    for (const value of [null, [], 'text', 42, true]) {
+      expect(
+        kilo2ConversationMessageSchema.safeParse(withState({ input: {}, metadata: value })).success,
+        `metadata ${String(value)}`
+      ).toBe(false);
+      expect(
+        kilo2PermissionSchema.safeParse({
+          id: 'perm_1',
+          sessionID: kiloSessionId,
+          action: 'read',
+          resources: [],
+          metadata: value,
+        }).success,
+        `permission metadata ${String(value)}`
+      ).toBe(false);
+      expect(
+        kilo2EventSchema.safeParse({ id: 'evt_1', type: 'test', data: value }).success,
+        `event data ${String(value)}`
+      ).toBe(false);
+      expect(
+        storedEventEnvelopeSchema.safeParse({ type: 'test', event: 'test', properties: value })
+          .success,
+        `envelope properties ${String(value)}`
+      ).toBe(false);
+    }
+  });
+
   it('accepts the conversation envelope written by the native event writer', () => {
     const payload = {
       type: 'conversation.message.updated',

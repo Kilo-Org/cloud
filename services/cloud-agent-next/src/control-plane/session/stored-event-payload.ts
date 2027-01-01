@@ -1,7 +1,12 @@
 import { z } from 'zod';
-import { kilo2ConversationMessageSchema } from '@kilocode/session-ingest-contracts';
+import {
+  kilo2ConversationMessageSchema,
+  type Kilo2ConversationMessage,
+} from '@kilocode/session-ingest-contracts';
 
-const record = z.record(z.string(), z.unknown());
+const record = z.custom<Record<string, unknown>>(
+  value => typeof value === 'object' && value !== null && !Array.isArray(value)
+);
 
 /**
  * Envelope written to every persisted `events.payload` row. Readers parse the
@@ -29,6 +34,21 @@ export const storedConversationMessagePayloadSchema = z.object({
   event: z.literal('conversation.message.updated'),
   ...conversationMessageFields,
 });
+
+/**
+ * Parse one stored `conversation.message.updated` row payload. Readers call this
+ * once per row: the envelope and the conversation message share one schema pass.
+ */
+export function parseStoredConversationMessagePayload(
+  payload: string
+): Kilo2ConversationMessage | undefined {
+  try {
+    const parsed = storedConversationMessagePayloadSchema.safeParse(JSON.parse(payload));
+    return parsed.success ? parsed.data.properties : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 // v1 `message.updated` info. Readers stay tolerant of partial legacy payloads;
 // writers apply the stricter id/session constraints through the write schema.

@@ -609,12 +609,39 @@ describe('isolated repository egress boundary', () => {
     }
   );
 
+  it.each(['in_memory', '24h'])(
+    'accepts the standard prompt_cache_retention value %s',
+    async promptCacheRetention => {
+      const forwardedRequests: Request[] = [];
+      const upstream = vi.fn(async (request: Request) => {
+        forwardedRequests.push(request);
+        return new Response('ok');
+      });
+      vi.stubGlobal('fetch', upstream);
+      const response = await outbound(props, { WORKER_URL: workerUrl }).fetch(
+        new Request(`${workerUrl}/api/openrouter/chat/completions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${runtimeHandle}` },
+          body: JSON.stringify({
+            model: 'anthropic/claude-sonnet-4.6',
+            messages: [{ role: 'user', content: 'hello' }],
+            prompt_cache_retention: promptCacheRetention,
+          }),
+        })
+      );
+      expect(response.status).toBe(200);
+      expect(upstream).toHaveBeenCalledTimes(1);
+      const parsed = JSON.parse(await forwardedRequests[0]!.text()) as Record<string, unknown>;
+      expect(parsed.prompt_cache_retention).toBe(promptCacheRetention);
+    }
+  );
   it.each([
     ['prompt_cache_key', ''],
     ['prompt_cache_key', 'k'.repeat(65)],
     ['prompt_cache_key', 123],
     ['prompt_cache_key', null],
     ['prompt_cache_key', ['key']],
+    ['prompt_cache_retention', 'in-memory'],
     ['prompt_cache_retention', 'persistent'],
     ['prompt_cache_retention', ''],
     ['prompt_cache_retention', 24],
@@ -649,7 +676,7 @@ describe('isolated repository egress boundary', () => {
           model: 'anthropic/claude-sonnet-4.6',
           messages: [{ role: 'user', content: 'hello' }],
           prompt_cache_key: 'session-derived-cache-key',
-          prompt_cache_retention: 'in-memory',
+          prompt_cache_retention: 'in_memory',
           unexpected_field: true,
         }),
       })

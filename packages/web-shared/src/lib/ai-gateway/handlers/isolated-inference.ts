@@ -215,6 +215,8 @@ const isolatedBody = z.strictObject({
   verbosity: z.enum(['low', 'medium', 'high']).optional(),
   user: z.string().optional(),
   cache_control: cacheControl.optional(),
+  prompt_cache_key: z.string().min(1).max(64).optional(),
+  prompt_cache_retention: z.enum(['in_memory', '24h']).optional(),
   // Keep the turn-varying conversation payload last so the serialized system/tool prefix
   // stays byte-identical across turns.
   input: z.union([z.string(), z.array(localInput)]).optional(),

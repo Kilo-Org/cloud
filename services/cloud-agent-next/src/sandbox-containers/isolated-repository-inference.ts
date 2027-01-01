@@ -95,7 +95,7 @@ const reasoningDetailTypes = new Set([
 ]);
 
 const cacheControlTtlValues = new Set(['5m', '1h']);
-const promptCacheRetentionValues = new Set(['in-memory', '24h']);
+const promptCacheRetentionValues = new Set(['in_memory', '24h']);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);

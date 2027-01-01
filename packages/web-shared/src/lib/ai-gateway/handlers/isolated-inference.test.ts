@@ -224,3 +224,73 @@ describe('readIsolatedInferenceBody top-level cache_control', () => {
     expect(request.body.messages).toEqual([{ role: 'user', content: 'hello' }]);
   });
 });
+
+describe('readIsolatedInferenceBody prompt cache fields', () => {
+  function promptCacheRequest(prompt: string, fields: Record<string, unknown>) {
+    return new Request('https://example.test/api/v1/isolated/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: ISOLATED_INFERENCE_MODEL,
+        system: [{ type: 'text', text: 'Stable system prefix' }],
+        messages: [{ role: 'user', content: prompt }],
+        ...fields,
+      }),
+    });
+  }
+
+  test.each([
+    { prompt_cache_key: 'session-derived-cache-key' },
+    { prompt_cache_key: 'k'.repeat(64) },
+    { prompt_cache_retention: 'in_memory' },
+    { prompt_cache_retention: '24h' },
+    {
+      prompt_cache_key: 'session-derived-cache-key',
+      prompt_cache_retention: 'in_memory',
+    },
+  ])('accepts standard prompt cache fields %j', async fields => {
+    const parsed = await readIsolatedInferenceBody(promptCacheRequest('hello', fields));
+
+    expect(parsed).not.toBeNull();
+    expect(parsed).toMatchObject(fields);
+  });
+
+  test.each([
+    { prompt_cache_key: '' },
+    { prompt_cache_key: 'k'.repeat(65) },
+    { prompt_cache_key: 123 },
+    { prompt_cache_key: null },
+    { prompt_cache_key: ['key'] },
+    { prompt_cache_retention: 'in-memory' },
+    { prompt_cache_retention: 'persistent' },
+    { prompt_cache_retention: '' },
+    { prompt_cache_retention: 24 },
+    { prompt_cache_retention: null },
+  ])('rejects malformed prompt cache fields %j', async fields => {
+    const parsed = await readIsolatedInferenceBody(promptCacheRequest('hello', fields));
+
+    expect(parsed).toBeNull();
+  });
+
+  test('keeps prompt cache fields in the stable prefix across turns', async () => {
+    const fields = {
+      prompt_cache_key: 'session-derived-cache-key',
+      prompt_cache_retention: '24h',
+    };
+    const first = await readIsolatedInferenceBody(promptCacheRequest('first turn', fields));
+    const second = await readIsolatedInferenceBody(promptCacheRequest('second turn', fields));
+
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+    const stablePrefix = (body: unknown) => {
+      const serialized = JSON.stringify(body);
+      const boundary = serialized.indexOf(',"messages":');
+      expect(boundary).toBeGreaterThan(0);
+      return serialized.slice(0, boundary);
+    };
+    expect(stablePrefix(first)).toBe(stablePrefix(second));
+    expect(stablePrefix(first)).toContain('"prompt_cache_key":"session-derived-cache-key"');
+    expect(stablePrefix(first)).toContain('"prompt_cache_retention":"24h"');
+    expect(first).not.toEqual(second);
+  });
+});

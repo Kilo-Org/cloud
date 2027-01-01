@@ -1,8 +1,8 @@
 import { overloaded } from './overload';
 import { fail, ok, type Result } from './protocol';
 import {
+  invokeRateLimiter,
   limiterFailure,
-  type LimiterFailureKind,
   RATE_LIMIT_BLOCK_REQUESTS,
   RATE_LIMIT_MESSAGE,
   RATE_LIMIT_PERIOD_MS,
@@ -65,65 +65,33 @@ export class DataRateLimit {
     const chargedWindowEnd = this.windowEnd;
     const { promise, resolve } = Promise.withResolvers<PurchaseOutcome>();
     this.inFlight.set(userID, promise);
-    let settled = false;
     const settle = (outcome: PurchaseOutcome) => {
       if (this.inFlight.get(userID) === promise) this.inFlight.delete(userID);
       resolve(outcome);
     };
-    const complete = (outcome: PurchaseOutcome) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      settle(outcome);
-    };
-    const rejectOutcome = (kind: LimiterFailureKind) => {
-      if (settled) return;
-      limiterFailure(kind);
-      complete('failed');
-    };
     const remaining = Math.max(0, Math.min(this.purchaseTimeoutMs, deadline - Date.now()));
-    const timer = setTimeout(() => rejectOutcome('timeout'), remaining);
-    try {
-      const call = limiter.limit({ key: userID });
-      Promise.resolve(call).then(
-        value => {
-          if (settled) return;
-          try {
-            if (value === null || typeof value !== 'object') {
-              rejectOutcome('malformed_outcome');
-              return;
-            }
-            let success: unknown;
-            try {
-              success = (value as { success?: unknown }).success;
-            } catch {
-              rejectOutcome('outcome_read_error');
-              return;
-            }
-            if (typeof success !== 'boolean') {
-              rejectOutcome('invalid_success');
-              return;
-            }
-            if (!success) {
-              complete('denied');
-              return;
-            }
-            // Never carry credits purchased in the preceding window across its boundary.
-            if (Date.now() >= chargedWindowEnd) {
-              complete('retry');
-              return;
-            }
-            this.credits.set(userID, RATE_LIMIT_BLOCK_REQUESTS);
-            complete('granted');
-          } catch {
-            rejectOutcome('error');
-          }
-        },
-        () => rejectOutcome('error')
-      );
-    } catch {
-      rejectOutcome('error');
-    }
+    void invokeRateLimiter(limiter, userID, remaining).then(decision => {
+      try {
+        if (decision === 'failed') {
+          settle('failed');
+          return;
+        }
+        if (decision === 'denied') {
+          settle('denied');
+          return;
+        }
+        // Never carry credits purchased in the preceding window across its boundary.
+        if (Date.now() >= chargedWindowEnd) {
+          settle('retry');
+          return;
+        }
+        this.credits.set(userID, RATE_LIMIT_BLOCK_REQUESTS);
+        settle('granted');
+      } catch {
+        limiterFailure('error');
+        settle('failed');
+      }
+    });
     return promise;
   }
 

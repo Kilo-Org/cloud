@@ -382,7 +382,7 @@ describe('Credit Transactions', () => {
   });
 
   describe('getAdminCreditTransactionsForOrganization', () => {
-    test('disallows editing expiry for open promotional grants with a past expiry date', async () => {
+    test('only allows editing expiry for open promotional grants without a past expiry date', async () => {
       const user = await insertTestUser();
       const organization = await createTestOrganization(
         `Admin credit transactions ${crypto.randomUUID()}`,
@@ -390,7 +390,7 @@ describe('Credit Transactions', () => {
         0
       );
       const nowMs = Date.now();
-      const [pastExpiryGrant, futureExpiryGrant] = await db
+      const [pastExpiryGrant, futureExpiryGrant, noExpiryGrant] = await db
         .insert(credit_transactions)
         .values([
           {
@@ -411,6 +411,15 @@ describe('Credit Transactions', () => {
             description: 'Open promotional grant with future expiry',
             expiry_date: new Date(nowMs + 60_000).toISOString(),
           },
+          {
+            kilo_user_id: user.id,
+            organization_id: organization.id,
+            is_free: true,
+            amount_microdollars: 10_000_000,
+            credit_source: 'promotion',
+            description: 'Open promotional grant without expiry',
+            expiry_date: null,
+          },
         ])
         .returning({ id: credit_transactions.id });
 
@@ -420,6 +429,7 @@ describe('Credit Transactions', () => {
 
       expect(transactions.find(tx => tx.id === pastExpiryGrant!.id)?.can_edit_expiry).toBe(false);
       expect(transactions.find(tx => tx.id === futureExpiryGrant!.id)?.can_edit_expiry).toBe(true);
+      expect(transactions.find(tx => tx.id === noExpiryGrant!.id)?.can_edit_expiry).toBe(true);
     });
   });
 });

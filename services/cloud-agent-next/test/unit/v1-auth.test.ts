@@ -955,6 +955,32 @@ it.each(['UTS', 'PAT'] as const)(
   }
 );
 
+it('canonicalizes uppercase token organization claims in preview revalidation cache keys', async () => {
+  const input = await interactive(ORG_ID.toUpperCase());
+  const auth = await admit(input, ORG_ID);
+  if (!auth) throw new Error('Missing authorization');
+  expect(auth.principal.orgId).toBe(ORG_ID);
+  expect(auth.previewCredential).toMatchObject({ org: ORG_ID.toUpperCase() });
+  const afterAdmit = mocks.access.mock.calls.length;
+  expect(
+    await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+      fresh: false,
+    })
+  ).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(afterAdmit);
+  mocks.access.mockResolvedValueOnce('not_member');
+  await expect(
+    revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx)
+  ).rejects.toMatchObject({ status: 403 });
+  mocks.access.mockResolvedValueOnce('admitted');
+  expect(
+    await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+      fresh: false,
+    })
+  ).toBe(true);
+  expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 2);
+});
+
 it.each(['UTS', 'PAT'] as const)(
   'bypasses cached %s organization SSO on fresh preview revalidation and evicts on denial',
   async kind => {

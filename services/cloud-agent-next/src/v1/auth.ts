@@ -1128,7 +1128,7 @@ export async function revalidatePreviewCredential(
         : {
             kind: 'interactive',
             amr: credential.amr,
-            tokenOrganizationId: credential.org ?? null,
+            tokenOrganizationId: credential.org?.toLowerCase() ?? null,
             ssoOrganizationId: credential.sso_org ?? null,
           };
     const orgDecision = await authorizeCachedOrganization(

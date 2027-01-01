@@ -88,6 +88,9 @@ const ERROR_CODE = /^[A-Za-z0-9_]{1,32}$/;
 const OWNERSHIP_SETTLE_MS = 1_000;
 const OWNERSHIP_SETTLE_RESERVE_MS = 1_500;
 
+/** How many candidate Session Durable Objects one upload probes at once. */
+const OWNERSHIP_PROBE_CONCURRENCY = 4;
+
 /** A driver code sits on the error or on the cause a query wrapper keeps. */
 function errorCode(error: unknown): string | undefined {
   const own = (error as { code?: unknown } | undefined)?.code;
@@ -396,44 +399,97 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
         const checkedRootStates = new Map<string, StoredHistoryLineageState['state']>();
         const rootKey = (root: { kiloSessionId: string; cloudAgentSessionId: string }) =>
           `${root.kiloSessionId}\u0000${root.cloudAgentSessionId}`;
-        const checkRoot = async (
-          root: { kiloSessionId: string; cloudAgentSessionId: string },
-          settleMs = 0
-        ) => {
-          const state = await trace.run('ownership_lineage', () =>
-            withCallScope({ deadlineAt }, () =>
-              getSandboxSessionStub(this.env, claims.userId, root.cloudAgentSessionId, {
-                retry: stubRetryForDeadline(deadlineAt),
-              }).getSessionSyncDescendantState(root.kiloSessionId, sessionID, settleMs)
-            )
-          );
-          checkedRootStates.set(rootKey(root), state);
-          return state;
+        type ProbeTarget = {
+          kiloSessionId: string;
+          cloudAgentSessionId: string;
+          settleMs?: number;
         };
-        let owned = false;
-        for (const root of rootPairs) {
+        const probeBatch = (targets: readonly ProbeTarget[]): Promise<boolean> => {
+          if (targets.length === 0) return Promise.resolve(false);
           if (Date.now() >= deadlineAt) trace.expire();
-          if ((await checkRoot(root)) === 'owned') {
-            owned = true;
-            break;
-          }
-        }
+          return trace.run('ownership_lineage', async () => {
+            const controller = new AbortController();
+            let owned = false;
+            let failure: { error: unknown } | undefined;
+            let next = 0;
+            // A sibling fault stops new probes but lets probes already in flight finish: one of
+            // them may still prove ownership, which wins over the fault. Only a spent deadline
+            // aborts them, since no candidate can produce a usable answer after it.
+            const recordFailure = (error: unknown, abortInFlight: boolean) => {
+              if (owned || failure !== undefined) return;
+              failure = { error };
+              if (abortInFlight) controller.abort(error);
+            };
+            const worker = async (): Promise<void> => {
+              for (;;) {
+                if (owned || failure !== undefined) return;
+                const target = targets[next];
+                next += 1;
+                if (target === undefined) return;
+                if (Date.now() >= deadlineAt) {
+                  try {
+                    trace.expire();
+                  } catch (error) {
+                    recordFailure(error, true);
+                    return;
+                  }
+                }
+                try {
+                  const state = await withCallScope({ deadlineAt, signal: controller.signal }, () =>
+                    getSandboxSessionStub(this.env, claims.userId, target.cloudAgentSessionId, {
+                      retry: stubRetryForDeadline(deadlineAt),
+                    }).getSessionSyncDescendantState(
+                      target.kiloSessionId,
+                      sessionID,
+                      target.settleMs ?? 0
+                    )
+                  );
+                  if (owned) return;
+                  if (state === 'owned') {
+                    owned = true;
+                    controller.abort();
+                    return;
+                  }
+                  if (failure === undefined) {
+                    checkedRootStates.set(rootKey(target), state);
+                  } else {
+                    return;
+                  }
+                } catch (error) {
+                  if (owned) return;
+                  recordFailure(error, Date.now() >= deadlineAt);
+                  return;
+                }
+              }
+            };
+            await Promise.all(
+              Array.from({ length: Math.min(OWNERSHIP_PROBE_CONCURRENCY, targets.length) }, () =>
+                worker()
+              )
+            );
+            if (failure !== undefined && !owned) throw failure.error;
+            return owned;
+          });
+        };
+
+        let owned = await probeBatch(rootPairs);
 
         // A child session is not a manifest member: its retired row is the only record of the
         // lineage, so it is the last source of ancestry for a scope member without a scope view.
         if (!owned) {
           const rows = await lookupOwnedRoots();
+          const seenRootKeys = new Set(checkedRootStates.keys());
+          const storedTargets: ProbeTarget[] = [];
           for (const row of rows) {
-            if (Date.now() >= deadlineAt) trace.expire();
             const cloudSessionId = row.sessionId;
             if (!cloudSessionId) continue;
             const root = { kiloSessionId: row.rootId, cloudAgentSessionId: cloudSessionId };
-            if (checkedRootStates.has(rootKey(root))) continue;
-            if ((await checkRoot(root)) === 'owned') {
-              owned = true;
-              break;
-            }
+            const key = rootKey(root);
+            if (seenRootKeys.has(key)) continue;
+            seenRootKeys.add(key);
+            storedTargets.push(root);
           }
+          owned = await probeBatch(storedTargets);
         }
         // Every root answered that the lineage is not stored, but the uploading runtime forwards a
         // session's creation to the handle's own root after the session exists locally, so a first
@@ -449,7 +505,7 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
               deadlineAt - Date.now() - OWNERSHIP_SETTLE_RESERVE_MS
             );
             if (settleMs > 0) {
-              owned = (await checkRoot(handleRoot, settleMs)) === 'owned';
+              owned = await probeBatch([{ ...handleRoot, settleMs }]);
             }
           }
         }

@@ -2,6 +2,7 @@ import type * as gatewayTranscriptionPreference from './gateway-transcription-pr
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const store = vi.hoisted(() => new Map<string, string>());
+const failingWrites = vi.hoisted(() => new Set<string>());
 const secureStoreMock = vi.hoisted(() => ({
   getItemAsync: vi.fn(async (key: string) => {
     await Promise.resolve();
@@ -9,6 +10,9 @@ const secureStoreMock = vi.hoisted(() => ({
   }),
   setItemAsync: vi.fn(async (key: string, value: string) => {
     await Promise.resolve();
+    if (failingWrites.has(key)) {
+      throw new Error('disk full');
+    }
     store.set(key, value);
   }),
   deleteItemAsync: vi.fn(async (key: string) => {
@@ -51,6 +55,7 @@ function importPreferenceModule(): Promise<typeof gatewayTranscriptionPreference
 
 beforeEach(() => {
   store.clear();
+  failingWrites.clear();
   vi.resetModules();
   captureException.mockReset();
   toastError.mockReset();
@@ -102,7 +107,7 @@ describe('gateway transcription enabled preference', () => {
     await flushPreferences();
     const listener = vi.fn<() => void>();
     const unsubscribe = mod.subscribeToGatewayTranscriptionEnabled(listener);
-    secureStoreMock.setItemAsync.mockRejectedValueOnce(new Error('disk full'));
+    failingWrites.add(ENABLED_KEY);
 
     mod.setGatewayTranscriptionEnabled(false);
 

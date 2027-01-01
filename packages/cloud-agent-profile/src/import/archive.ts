@@ -137,6 +137,14 @@ type CentralDirectory = {
 
 const nameDecoder = new TextDecoder('utf-8', { fatal: false, ignoreBOM: false });
 const INFLATE_INPUT_CHUNK_BYTES = 512;
+const MAX_INFLATE_INPUT_WITHOUT_OUTPUT_BYTES = 2048;
+const MAX_INFLATE_ENTRY_EXCESS_INPUT_BYTES = 2048;
+const MAX_INFLATE_ARCHIVE_EXCESS_INPUT_BYTES = 16384;
+
+type InflateBudget = {
+  zeroOutputInputBytes: number;
+  excessInputBytes: number;
+};
 
 function invalidArchive(message: string): ImportArchiveError {
   return new ImportArchiveError('invalid-archive', message);
@@ -277,8 +285,16 @@ function inflateEntry(
   zipBytes: Uint8Array,
   path: string,
   entry: CentralDirectoryEntry,
-  actualExpandedTotal: number
+  actualExpandedTotal: number,
+  budget: InflateBudget
 ): Uint8Array {
+  if (
+    entry.compressedSize >
+    MAX_INFLATE_ENTRY_EXCESS_INPUT_BYTES + Math.ceil((entry.originalSize * 5) / 4)
+  ) {
+    throw invalidArchive(`${path} has excessive compressed input`);
+  }
+
   const maxOutputBytes = Math.min(
     entry.originalSize,
     MAX_IMPORT_ENTRY_EXPANDED_BYTES,
@@ -286,6 +302,9 @@ function inflateEntry(
   );
   const output = new Uint8Array(entry.originalSize);
   let outputLength = 0;
+  let inputBytesWithoutOutput = 0;
+  let excessInputBytes = 0;
+  let peakExcessInputBytes = 0;
 
   const inflate = new Inflate({}, chunk => {
     if (chunk.length === 0) return;
@@ -301,12 +320,42 @@ function inflateEntry(
     let cursor = entry.dataStart;
     do {
       const end = Math.min(cursor + INFLATE_INPUT_CHUNK_BYTES, entry.dataEnd);
+      const inputBytes = end - cursor;
+      const outputBefore = outputLength;
       inflate.push(zipBytes.subarray(cursor, end), end === entry.dataEnd);
+      const producedBytes = outputLength - outputBefore;
+
+      if (producedBytes === 0) {
+        inputBytesWithoutOutput += inputBytes;
+        budget.zeroOutputInputBytes += inputBytes;
+        if (inputBytesWithoutOutput > MAX_INFLATE_INPUT_WITHOUT_OUTPUT_BYTES) {
+          throw invalidArchive(`${path} consumes excessive input without output`);
+        }
+        if (budget.zeroOutputInputBytes > MAX_INFLATE_ARCHIVE_EXCESS_INPUT_BYTES) {
+          throw invalidArchive('Archive consumes excessive input without output');
+        }
+      } else {
+        inputBytesWithoutOutput = 0;
+      }
+
+      excessInputBytes = Math.max(
+        0,
+        excessInputBytes + inputBytes - Math.ceil((producedBytes * 5) / 4)
+      );
+      if (excessInputBytes > MAX_INFLATE_ENTRY_EXCESS_INPUT_BYTES) {
+        throw invalidArchive(`${path} has excessive compressed input overhead`);
+      }
+      if (excessInputBytes > peakExcessInputBytes) peakExcessInputBytes = excessInputBytes;
       cursor = end;
     } while (cursor < entry.dataEnd);
   } catch (error) {
     if (error instanceof ImportArchiveError) throw error;
     throw invalidArchive('Failed to decompress a ZIP entry');
+  }
+
+  budget.excessInputBytes += peakExcessInputBytes;
+  if (budget.excessInputBytes > MAX_INFLATE_ARCHIVE_EXCESS_INPUT_BYTES) {
+    throw invalidArchive('Archive has excessive compressed input overhead');
   }
 
   if (outputLength !== entry.originalSize) {
@@ -393,11 +442,12 @@ function decodeArchive(
 
   const decoded: ArchiveEntry[] = [];
   let actualExpandedTotal = 0;
+  const inflateBudget: InflateBudget = { zeroOutputInputBytes: 0, excessInputBytes: 0 };
   for (const item of inventory) {
     const bytes =
       item.entry.compression === 0
         ? zipBytes.slice(item.entry.dataStart, item.entry.dataEnd)
-        : inflateEntry(zipBytes, item.path, item.entry, actualExpandedTotal);
+        : inflateEntry(zipBytes, item.path, item.entry, actualExpandedTotal, inflateBudget);
     actualExpandedTotal += bytes.byteLength;
     try {
       decoded.push({ path: item.path, content: textDecoder.decode(bytes) });

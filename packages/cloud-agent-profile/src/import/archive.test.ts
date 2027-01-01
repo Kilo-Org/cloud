@@ -34,6 +34,160 @@ function expectArchiveError(run: () => unknown, code: ImportArchiveErrorCode): v
   throw new Error(`Expected ImportArchiveError with code ${code}`);
 }
 
+class DeflateBitWriter {
+  private readonly bytes: number[] = [];
+  private buffer = 0;
+  private bitCount = 0;
+
+  writeBits(value: number, count: number): void {
+    for (let index = 0; index < count; index += 1) {
+      this.buffer |= ((value >>> index) & 1) << this.bitCount;
+      this.bitCount += 1;
+      if (this.bitCount === 8) {
+        this.bytes.push(this.buffer);
+        this.buffer = 0;
+        this.bitCount = 0;
+      }
+    }
+  }
+
+  writeHuffman(code: number, length: number): void {
+    for (let index = length - 1; index >= 0; index -= 1) {
+      this.writeBits((code >>> index) & 1, 1);
+    }
+  }
+
+  finish(): Uint8Array {
+    if (this.bitCount !== 0) {
+      this.bytes.push(this.buffer);
+      this.buffer = 0;
+      this.bitCount = 0;
+    }
+    return Uint8Array.from(this.bytes);
+  }
+
+  alignToByte(): void {
+    if (this.bitCount !== 0) {
+      this.bytes.push(this.buffer);
+      this.buffer = 0;
+      this.bitCount = 0;
+    }
+  }
+}
+
+function writeEmptyStoredBlock(writer: DeflateBitWriter, final: boolean): void {
+  writer.writeBits(final ? 1 : 0, 1);
+  writer.writeBits(0, 2);
+  writer.alignToByte();
+  writer.writeBits(0, 16);
+  writer.writeBits(0xffff, 16);
+}
+
+function writeEmptyStoredBlocks(writer: DeflateBitWriter, count: number): void {
+  for (let index = 0; index < count; index += 1) {
+    writeEmptyStoredBlock(writer, index === count - 1);
+  }
+}
+
+function writeFixedBlockHeader(writer: DeflateBitWriter, final: boolean): void {
+  writer.writeBits(final ? 1 : 0, 1);
+  writer.writeBits(1, 2);
+}
+
+function writeFixedLiteralA(writer: DeflateBitWriter): void {
+  // Fixed Huffman code for 0x61 ('a'): 48 + 0x61.
+  writer.writeHuffman(0x91, 8);
+}
+
+function writeFixedLength258(writer: DeflateBitWriter): void {
+  // Fixed Huffman code for length code 285 (258 bytes) with distance code 0 (1 byte).
+  writer.writeHuffman(197, 8);
+  writer.writeHuffman(0, 5);
+}
+
+function writeFixedEndOfBlock(writer: DeflateBitWriter): void {
+  writer.writeHuffman(0, 7);
+}
+
+function writeEmptyFixedBlocks(writer: DeflateBitWriter, count: number): void {
+  for (let index = 0; index < count; index += 1) {
+    writeFixedBlockHeader(writer, index === count - 1);
+    writeFixedEndOfBlock(writer);
+  }
+}
+
+const HIGH_RATIO_PREFIX_BYTES = 1 + 20 * 258;
+
+function writeHighRatioPrefix(writer: DeflateBitWriter): void {
+  writeFixedBlockHeader(writer, false);
+  writeFixedLiteralA(writer);
+  for (let index = 0; index < 20; index += 1) {
+    writeFixedLength258(writer);
+  }
+  writeFixedEndOfBlock(writer);
+}
+
+type DeflatedZipEntry = {
+  path: string;
+  compressed: Uint8Array;
+  originalSize: number;
+};
+
+function buildDeflatedZip(entries: DeflatedZipEntry[]): Uint8Array {
+  const encoder = new TextEncoder();
+  const localChunks: Uint8Array[] = [];
+  const centralChunks: Uint8Array[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBytes = encoder.encode(entry.path);
+    const local = new Uint8Array(30 + nameBytes.length + entry.compressed.length);
+    const localView = new DataView(local.buffer);
+    localView.setUint32(0, 0x04034b50, true);
+    localView.setUint16(4, 20, true);
+    localView.setUint16(6, 0, true);
+    localView.setUint16(8, 8, true);
+    localView.setUint32(18, entry.compressed.length, true);
+    localView.setUint32(22, entry.originalSize, true);
+    localView.setUint16(26, nameBytes.length, true);
+    local.set(nameBytes, 30);
+    local.set(entry.compressed, 30 + nameBytes.length);
+    localChunks.push(local);
+
+    const central = new Uint8Array(46 + nameBytes.length);
+    const centralView = new DataView(central.buffer);
+    centralView.setUint32(0, 0x02014b50, true);
+    centralView.setUint16(4, 20, true);
+    centralView.setUint16(6, 20, true);
+    centralView.setUint16(10, 8, true);
+    centralView.setUint32(20, entry.compressed.length, true);
+    centralView.setUint32(24, entry.originalSize, true);
+    centralView.setUint16(28, nameBytes.length, true);
+    centralView.setUint32(42, offset, true);
+    central.set(nameBytes, 46);
+    centralChunks.push(central);
+
+    offset += local.length;
+  }
+
+  const centralSize = centralChunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const eocd = new Uint8Array(22);
+  const eocdView = new DataView(eocd.buffer);
+  eocdView.setUint32(0, 0x06054b50, true);
+  eocdView.setUint16(8, entries.length, true);
+  eocdView.setUint16(10, entries.length, true);
+  eocdView.setUint32(12, centralSize, true);
+  eocdView.setUint32(16, offset, true);
+
+  const output = new Uint8Array(offset + centralSize + eocd.length);
+  let cursor = 0;
+  for (const chunk of [...localChunks, ...centralChunks, eocd]) {
+    output.set(chunk, cursor);
+    cursor += chunk.length;
+  }
+  return output;
+}
+
 describe('resolveConfigRoot', () => {
   test('strips an unrecognized outer wrapper directory', () => {
     expect(resolveConfigRoot(['my-config/agent/reviewer.md'])).toBe('my-config');
@@ -106,6 +260,123 @@ describe('decodeConfigArchive', () => {
     view.setUint32(centralOffset + 24, 1, true);
 
     expectArchiveError(() => decodeConfigArchive(zip), 'invalid-archive');
+  });
+
+  test('rejects a deflated member made of zero-output blocks', () => {
+    const storedWriter = new DeflateBitWriter();
+    writeEmptyStoredBlocks(storedWriter, 500);
+    const fixedWriter = new DeflateBitWriter();
+    writeEmptyFixedBlocks(fixedWriter, 2000);
+
+    for (const compressed of [storedWriter.finish(), fixedWriter.finish()]) {
+      const zip = buildDeflatedZip([{ path: 'agent/empty.md', compressed, originalSize: 0 }]);
+      expectArchiveError(() => decodeConfigArchive(zip), 'invalid-archive');
+    }
+  });
+
+  test('rejects trailing zero-output blocks after valid output', () => {
+    const writer = new DeflateBitWriter();
+    writeHighRatioPrefix(writer);
+    writeEmptyStoredBlocks(writer, 650);
+    const zip = buildDeflatedZip([
+      {
+        path: 'agent/trailing.md',
+        compressed: writer.finish(),
+        originalSize: HIGH_RATIO_PREFIX_BYTES,
+      },
+    ]);
+
+    expectArchiveError(() => decodeConfigArchive(zip), 'invalid-archive');
+  });
+
+  test('rejects excessive block overhead after compressible output', () => {
+    const writer = new DeflateBitWriter();
+    writeHighRatioPrefix(writer);
+    const literalBlocks = 3000;
+    for (let index = 0; index < literalBlocks; index += 1) {
+      writeFixedBlockHeader(writer, index === literalBlocks - 1);
+      writeFixedLiteralA(writer);
+      writeFixedEndOfBlock(writer);
+    }
+    const compressed = writer.finish();
+    const originalSize = HIGH_RATIO_PREFIX_BYTES + literalBlocks;
+    expect(compressed.byteLength).toBeLessThanOrEqual(2048 + Math.ceil((originalSize * 5) / 4));
+    const zip = buildDeflatedZip([{ path: 'agent/overhead.md', compressed, originalSize }]);
+
+    expectArchiveError(() => decodeConfigArchive(zip), 'invalid-archive');
+  });
+
+  test('rejects archive-wide zero-output block runs across entries', () => {
+    const entries = Array.from({ length: 9 }, (_, index) => {
+      const writer = new DeflateBitWriter();
+      writeEmptyStoredBlocks(writer, 400);
+      return {
+        path: `agent/empty-${index}.md`,
+        compressed: writer.finish(),
+        originalSize: 0,
+      };
+    });
+
+    expectArchiveError(() => decodeConfigArchive(buildDeflatedZip(entries)), 'invalid-archive');
+  });
+
+  test('rejects archive-wide excessive compressed input overhead across entries', () => {
+    const entries = Array.from({ length: 10 }, (_, index) => {
+      const writer = new DeflateBitWriter();
+      const literalBlocks = 1900;
+      for (let block = 0; block < literalBlocks; block += 1) {
+        writeFixedBlockHeader(writer, false);
+        writeFixedLiteralA(writer);
+        writeFixedEndOfBlock(writer);
+      }
+      writeFixedBlockHeader(writer, true);
+      writeFixedLiteralA(writer);
+      for (let repeat = 0; repeat < 20; repeat += 1) {
+        writeFixedLength258(writer);
+      }
+      writeFixedEndOfBlock(writer);
+      return {
+        path: `agent/overhead-${index}.md`,
+        compressed: writer.finish(),
+        originalSize: literalBlocks + 1 + 20 * 258,
+      };
+    });
+    const zip = buildDeflatedZip(entries);
+
+    try {
+      decodeConfigArchive(zip);
+    } catch (error) {
+      expect(error).toBeInstanceOf(ImportArchiveError);
+      expect((error as ImportArchiveError).code).toBe('invalid-archive');
+      expect((error as ImportArchiveError).message).toBe(
+        'Archive has excessive compressed input overhead'
+      );
+      return;
+    }
+    throw new Error('Expected archive-wide excessive compressed input overhead error');
+  });
+
+  test('decodes legitimate empty deflated members', () => {
+    const decoded = decodeConfigArchive(
+      buildDeflatedZip([
+        {
+          path: 'agent/empty-fixed.md',
+          compressed: new Uint8Array([0x03, 0x00]),
+          originalSize: 0,
+        },
+        {
+          path: 'agent/empty-stored.md',
+          compressed: new Uint8Array([0x01, 0x00, 0x00, 0xff, 0xff]),
+          originalSize: 0,
+        },
+      ])
+    );
+
+    expect(decoded.entries).toEqual([
+      { path: 'agent/empty-fixed.md', content: '' },
+      { path: 'agent/empty-stored.md', content: '' },
+    ]);
+    expect(decoded.issues).toEqual([]);
   });
 
   test('decodes an entry name with invalid UTF-8 bytes without aborting', () => {

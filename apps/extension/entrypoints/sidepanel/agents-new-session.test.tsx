@@ -19,13 +19,21 @@ interface Repository {
   readonly private: boolean;
 }
 
-const { scrollToIndexMock, useVirtualizerMock } = vi.hoisted(() => ({
+const { modelPickerRenderMock, scrollToIndexMock, useVirtualizerMock } = vi.hoisted(() => ({
+  modelPickerRenderMock: vi.fn(),
   scrollToIndexMock: vi.fn(),
   useVirtualizerMock: vi.fn(),
 }));
 
 vi.mock('@tanstack/react-virtual', () => ({
   useVirtualizer: useVirtualizerMock,
+}));
+
+vi.mock('./model-picker', () => ({
+  ModelPicker: () => {
+    modelPickerRenderMock();
+    return null;
+  },
 }));
 
 let repositories: Repository[] = [];
@@ -301,6 +309,167 @@ describe('new session form', () => {
     view.rerender(newSessionElement(queryClient));
     await waitFor(() => {
       expect(document.activeElement?.textContent).toBe('org/repo-199');
+    });
+  });
+
+  it('keeps sibling form controls from re-rendering while prompt keystrokes stay valid', async () => {
+    setupVirtualizerMock();
+    repositories = [{ fullName: 'org/repo', id: 1, name: 'repo', private: false }];
+    modelPickerRenderMock.mockClear();
+    const queryClient = makeQueryClient();
+    renderNewSession(queryClient);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Select repository' }).textContent).toContain(
+        'org/repo'
+      );
+    });
+    modelPickerRenderMock.mockClear();
+    const textarea = screen.getByLabelText('What would you like to do?');
+    fireEvent.change(textarea, { target: { value: 'Fix' } });
+    expect(
+      screen.getByRole('button', { name: 'Start session' }).getAttribute('disabled')
+    ).toBeNull();
+    const rendersOnceValid = modelPickerRenderMock.mock.calls.length;
+
+    fireEvent.change(textarea, { target: { value: 'Fix the' } });
+    fireEvent.change(textarea, { target: { value: 'Fix the build' } });
+    expect(modelPickerRenderMock).toHaveBeenCalledTimes(rendersOnceValid);
+
+    fireEvent.change(textarea, { target: { value: 'Do' } });
+    expect(screen.getByText('Enter at least 3 characters')).toBeTruthy();
+    expect(modelPickerRenderMock).toHaveBeenCalledTimes(rendersOnceValid + 1);
+  });
+
+  it('defers textarea measurement to one animation frame per burst and clamps to the viewport', () => {
+    setupVirtualizerMock();
+    repositories = [];
+    const expectedFrameCount = 1;
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextFrameId = 1;
+    const requestFrame = vi.fn((runFrame: FrameRequestCallback) => {
+      const id = nextFrameId;
+      nextFrameId += 1;
+      frames.set(id, runFrame);
+      return id;
+    });
+    const cancelFrame = vi.fn((id: number) => {
+      frames.delete(id);
+    });
+    vi.stubGlobal('requestAnimationFrame', requestFrame);
+    vi.stubGlobal('cancelAnimationFrame', cancelFrame);
+    let scrollHeightReads = 0;
+    const innerHeightSpy = vi.spyOn(globalThis.window, 'innerHeight', 'get').mockReturnValue(400);
+    Object.defineProperty(HTMLTextAreaElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get: () => {
+        scrollHeightReads += 1;
+        return 1000;
+      },
+    });
+
+    try {
+      renderNewSession(makeQueryClient());
+      const textarea = screen.getByLabelText('What would you like to do?');
+      requestFrame.mockClear();
+      frames.clear();
+
+      fireEvent.change(textarea, { target: { value: 'Fix' } });
+      fireEvent.change(textarea, { target: { value: 'Fix the' } });
+      fireEvent.change(textarea, { target: { value: 'Fix the build' } });
+
+      expect([scrollHeightReads, textarea.style.height]).toStrictEqual([0, '']);
+      expect(requestFrame).toHaveBeenCalledTimes(expectedFrameCount);
+      expect(frames.size).toBe(expectedFrameCount);
+
+      const [frameId, runFrame] = [...frames.entries()][0]!;
+      frames.delete(frameId);
+      runFrame(0);
+
+      expect([scrollHeightReads, textarea.style.height]).toStrictEqual([1, '140px']);
+    } finally {
+      Reflect.deleteProperty(HTMLTextAreaElement.prototype, 'scrollHeight');
+      innerHeightSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('cancels a pending textarea measurement frame on unmount', () => {
+    setupVirtualizerMock();
+    repositories = [];
+    const expectedFrameCount = 1;
+    let nextFrameId = 1;
+    const frames = new Map<number, FrameRequestCallback>();
+    const requestFrame = vi.fn((runFrame: FrameRequestCallback) => {
+      const id = nextFrameId;
+      nextFrameId += 1;
+      frames.set(id, runFrame);
+      return id;
+    });
+    const cancelFrame = vi.fn((id: number) => {
+      frames.delete(id);
+    });
+    vi.stubGlobal('requestAnimationFrame', requestFrame);
+    vi.stubGlobal('cancelAnimationFrame', cancelFrame);
+    let scrollHeightReads = 0;
+    Object.defineProperty(HTMLTextAreaElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get: () => {
+        scrollHeightReads += 1;
+        return 120;
+      },
+    });
+
+    try {
+      const view = renderNewSession(makeQueryClient());
+      const textarea = screen.getByLabelText('What would you like to do?');
+      requestFrame.mockClear();
+      frames.clear();
+
+      fireEvent.change(textarea, { target: { value: 'Fix' } });
+      expect(requestFrame).toHaveBeenCalledTimes(expectedFrameCount);
+      const [pendingId] = [...frames.keys()];
+      expect(pendingId).toBeDefined();
+
+      view.unmount();
+
+      expect(cancelFrame).toHaveBeenCalledWith(pendingId);
+      expect(frames.size).toBe(0);
+      expect(scrollHeightReads).toBe(0);
+    } finally {
+      Reflect.deleteProperty(HTMLTextAreaElement.prototype, 'scrollHeight');
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('submits the trimmed prompt on Ctrl+Enter and ignores IME composition', async () => {
+    setupVirtualizerMock();
+    const expectedSubmitCount = 1;
+    prepareSessionMutate.mockReset();
+    prepareSessionMutate.mockResolvedValue({ kiloSessionId: 'session-1' });
+    repositories = [{ fullName: 'org/repo', id: 1, name: 'repo', private: false }];
+    const queryClient = makeQueryClient();
+    const onCreated = vi.fn();
+    renderNewSession(queryClient, onCreated);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Select repository' }).textContent).toContain(
+        'org/repo'
+      );
+    });
+    const textarea = screen.getByLabelText('What would you like to do?');
+    fireEvent.change(textarea, { target: { value: '  Fix the build  ' } });
+
+    fireEvent.keyDown(textarea, { ctrlKey: true, isComposing: true, key: 'Enter' });
+    expect(prepareSessionMutate).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(textarea, { ctrlKey: true, key: 'Enter' });
+    await waitFor(() => {
+      expect(prepareSessionMutate).toHaveBeenCalledTimes(expectedSubmitCount);
+    });
+    expect(prepareSessionMutate.mock.calls[0]?.[0]).toMatchObject({ prompt: 'Fix the build' });
+    await waitFor(() => {
+      expect(onCreated).toHaveBeenCalledWith('session-1');
     });
   });
 

@@ -26,9 +26,9 @@ const INVALID_CREATE_SESSION_COMMAND = 'invalid create_session command';
 
 /**
  * True when `create_session` failed because an old CLI's strict parser rejected
- * the extended wire shape. Non-clone extended-field creates degrade with one
- * bare `{ protocolVersion: 1 }` retry on exactly this error; clone creates
- * never bare-retry on this error.
+ * the extended wire shape. This predicate only inspects the delivered error;
+ * callers that retry (`executeCreateSessionCommand`) also check that
+ * `cloneFromKiloSessionId` is absent so clone creates never bare-retry.
  */
 export function isInvalidCreateSessionCommand(error: unknown): boolean {
   return error instanceof CommandDeliveredError && error.message === INVALID_CREATE_SESSION_COMMAND;
@@ -166,7 +166,7 @@ export type CreateRemoteSessionRawResult = unknown;
  * Shared `create_session` command runner for both session-scoped and
  * connection-scoped creates: builds the wire data and durable mutation IDs,
  * sends the extended attempt, and bare-retries old CLIs exactly once when
- * both non-clone extended fields are present and `cloneFromKiloSessionId` is
+ * non-clone extended fields are present and `cloneFromKiloSessionId` is
  * absent. Clone creates never bare-retry and rethrow the delivered error.
  */
 export async function executeCreateSessionCommand(

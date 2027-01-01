@@ -29,7 +29,7 @@ import {
 
 interface FormState {
   allowInSafeMode: boolean;
-  authType: string;
+  authType: RemoteMcpAuthType;
   bearerToken: string;
   displayName: string;
   enabled: boolean;
@@ -39,12 +39,12 @@ interface FormState {
   url: string;
 }
 
-const authTypeLabels: Record<RemoteMcpAuthType, string> = {
-  none: 'None',
+const authTypeLabels = {
   bearer: 'Bearer token',
   header: 'Custom header',
+  none: 'None',
   oauth: 'OAuth',
-};
+} as const satisfies Record<RemoteMcpAuthType, string>;
 
 const isAuthType = (value: string): value is RemoteMcpAuthType =>
   (REMOTE_MCP_AUTH_TYPES as readonly string[]).includes(value);
@@ -71,10 +71,11 @@ const defaultForm = (): FormState => ({
 
 const formFromServer = (server: RemoteMcpServer): FormState => {
   const { auth } = server;
+  const authType: RemoteMcpAuthType = isAuthType(auth.type) ? auth.type : 'none';
   const headerName = auth.type === 'header' ? auth.headerName : '';
   return {
     allowInSafeMode: server.allowInSafeMode,
-    authType: auth.type,
+    authType,
     bearerToken: '',
     displayName: server.displayName,
     enabled: server.enabled,
@@ -237,9 +238,6 @@ const ServerForm = ({
           }}
           value={form.authType}
         >
-          {isAuthType(form.authType) ? null : (
-            <option value={form.authType}>{form.authType}</option>
-          )}
           {REMOTE_MCP_AUTH_TYPES.map(type => (
             <option key={type} value={type}>
               {authTypeLabels[type]}
@@ -516,18 +514,9 @@ export const RemoteMcpSettings = (): JSX.Element => {
     const existing = editingServer;
     const outcome = await updateRemoteMcpStore<SaveOutcome>(storage, freshStore => {
       const existingServer = freshStore.servers.find(server => server.id === form.id);
-      const knownAuthType = isAuthType(form.authType) ? form.authType : null;
-      const draft = buildDraftFromForm(
-        { ...form, authType: knownAuthType ?? 'none' },
-        existingServer?.auth,
-        existingServer?.url
-      );
-      const savedDraft =
-        knownAuthType === null && existingServer?.auth.type === form.authType
-          ? { ...draft, auth: existingServer.auth }
-          : draft;
+      const draft = buildDraftFromForm(form, existingServer?.auth, existingServer?.url);
       const previousIds = new Set(freshStore.servers.map(server => server.id));
-      const upserted = applyUpsert(freshStore, savedDraft);
+      const upserted = applyUpsert(freshStore, draft);
       if (upserted.error !== null) {
         return { result: { error: upserted.error }, store: freshStore };
       }

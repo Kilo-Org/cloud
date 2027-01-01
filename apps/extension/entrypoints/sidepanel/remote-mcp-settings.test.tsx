@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('#imports', () => ({ storage: {} }));
 
 vi.mock('../../src/shared/remote-mcp', async importOriginal => {
-  const actual = await importOriginal<typeof RemoteMcpShared>();
+  const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
     REMOTE_MCP_AUTH_TYPES: ['oauth', 'header', 'bearer', 'none'],
@@ -16,12 +16,11 @@ vi.mock('../../src/shared/remote-mcp', async importOriginal => {
 });
 
 vi.mock('../../src/shared/remote-mcp-storage', async importOriginal => {
-  const actual = await importOriginal<typeof RemoteMcpStorageShared>();
+  const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
     loadRemoteMcpStore: vi.fn(),
     updateRemoteMcpStore: vi.fn(),
-    upsertRemoteMcpServer: vi.fn(),
   };
 });
 
@@ -30,20 +29,13 @@ vi.mock('./remote-mcp-client', () => ({
   invalidateRemoteMcpSession: vi.fn(),
 }));
 
-import type * as RemoteMcpShared from '../../src/shared/remote-mcp';
 import type { RemoteMcpServer, RemoteMcpStore } from '../../src/shared/remote-mcp';
-import type * as RemoteMcpStorageShared from '../../src/shared/remote-mcp-storage';
-import {
-  loadRemoteMcpStore,
-  updateRemoteMcpStore,
-  upsertRemoteMcpServer,
-} from '../../src/shared/remote-mcp-storage';
+import { loadRemoteMcpStore, updateRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
 import { remoteMcpStoreAtom } from './agent-chat-atoms';
 import { RemoteMcpSettings } from './remote-mcp-settings';
 
 const mockLoad = vi.mocked(loadRemoteMcpStore);
 const mockUpdate = vi.mocked(updateRemoteMcpStore);
-const mockUpsert = vi.mocked(upsertRemoteMcpServer);
 
 const lateServer: RemoteMcpServer = {
   allowInSafeMode: true,
@@ -61,7 +53,6 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
   beforeEach(() => {
     mockLoad.mockReset();
     mockUpdate.mockReset();
-    mockUpsert.mockReset();
   });
 
   it('does not overwrite the shared store when hydration resolves after unmount', async () => {
@@ -127,12 +118,13 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
     );
 
     await waitFor(() => {
+      // eslint-disable-next-line vitest/prefer-called-times -- current linter requires CalledOnce; avoiding contradiction
       expect(mockLoad).toHaveBeenCalledOnce();
     });
     fireEvent.click(screen.getByRole('button', { name: /add server/i }));
 
     const options = screen.getAllByRole('option');
-    expect(options.map(option => (option as HTMLOptionElement).value)).toStrictEqual([
+    expect(options.map(option => option.getAttribute('value'))).toStrictEqual([
       'oauth',
       'header',
       'bearer',
@@ -146,24 +138,21 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
     ]);
   });
 
-  it('preserves an unrecognized persisted auth type when editing instead of selecting None', async () => {
+  it('normalizes an unrecognized auth type to none when saving', async () => {
     const serverWithUnknownAuth = {
       ...lateServer,
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- simulates persisted auth from a newer client
       auth: { type: 'future-variant' } as unknown as RemoteMcpServer['auth'],
       displayName: 'Unknown auth server',
     };
     let savedServer: RemoteMcpServer | undefined;
     mockLoad.mockResolvedValue({ servers: [serverWithUnknownAuth] });
-    mockUpsert.mockImplementation((store, draft) => ({
-      servers: store.servers.map(server =>
-        server.id === draft.id ? { ...server, ...draft } : server
-      ),
-    }));
-    mockUpdate.mockImplementation(async (_storageArea, update) => {
+    mockUpdate.mockImplementation((_storageArea, update) => {
       const nextStore: RemoteMcpStore = { servers: [serverWithUnknownAuth] };
       const { result, store } = update(nextStore);
-      savedServer = store.servers[0];
-      return { result, status: 'applied' };
+      const [firstServer] = store.servers;
+      savedServer = firstServer;
+      return Promise.resolve({ result, status: 'applied' as const });
     });
     render(
       <JotaiProvider store={createStore()}>
@@ -177,7 +166,7 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Edit Unknown auth server' }));
 
     const select = screen.getByRole('combobox', { name: 'Auth' }) as HTMLSelectElement;
-    expect(select.value).toBe('future-variant');
+    expect(select.value).toBe('none');
 
     fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), {
       target: { value: 'Renamed server' },
@@ -187,6 +176,6 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
     await waitFor(() => {
       expect(savedServer?.displayName).toBe('Renamed server');
     });
-    expect(savedServer?.auth).toStrictEqual({ type: 'future-variant' });
+    expect(savedServer?.auth).toStrictEqual({ type: 'none' });
   });
 });

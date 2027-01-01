@@ -14,12 +14,19 @@ export interface RemoteMcpOAuthState {
   readonly codeVerifier?: string | undefined;
 }
 
-export const REMOTE_MCP_AUTH_TYPES = [
+const defineRemoteMcpAuthTypes = <const Types extends readonly RemoteMcpAuth['type'][]>(
+  types: Types &
+    ([Exclude<RemoteMcpAuth['type'], Types[number]>] extends [never]
+      ? unknown
+      : { readonly missing: Exclude<RemoteMcpAuth['type'], Types[number]> })
+): Types => types;
+
+export const REMOTE_MCP_AUTH_TYPES = defineRemoteMcpAuthTypes([
   'none',
   'bearer',
   'header',
   'oauth',
-] as const satisfies readonly RemoteMcpAuth['type'][];
+]);
 
 export type RemoteMcpAuthType = (typeof REMOTE_MCP_AUTH_TYPES)[number];
 

@@ -23,9 +23,8 @@ import {
   type SystemSearchCollection,
 } from '@/lib/system-search-collect';
 import {
-  isClosedOrganizationScope,
+  planRemovesClosedOrganizationDocument,
   planSystemSearchUpdate,
-  sourceKeysOfIndexedDocument,
   type SystemSearchDocument,
 } from '@/lib/system-search-entries';
 
@@ -54,6 +53,14 @@ export type SystemSearchIndexUpdate = {
   remove: string[];
 };
 
+/**
+ * The result of handing the entity catalog to the device: whether it stored a
+ * different list, or `refused` when the caller's gate kept the write from
+ * reaching the device at all. A refusal is not an unchanged catalog, so the
+ * sync must keep any pending clear retryable until the device accepts it.
+ */
+export type SessionCatalogPublishResult = boolean | 'refused';
+
 export type SystemSearchSyncDeps = {
   queryClient: QueryClient;
   collect: () => Promise<SystemSearchCollection>;
@@ -66,7 +73,9 @@ export type SystemSearchSyncDeps = {
    * this one sync rather than a second subscription because it is the same
    * cache, the same collection and the same account fence.
    */
-  applySessions?: (sessions: readonly SessionCatalogEntry[]) => Promise<boolean>;
+  applySessions?: (
+    sessions: readonly SessionCatalogEntry[]
+  ) => Promise<SessionCatalogPublishResult>;
   report: (error: unknown) => void;
   isEnabled: () => boolean;
 };
@@ -165,12 +174,12 @@ export class SystemSearchIndexSync {
     entries: readonly SessionCatalogEntry[];
   } | null = null;
   /**
-   * The auth epoch for which a revoked organization forced the native catalog
-   * clear, when that clear has not succeeded yet. The index ledger advances in
-   * the same run, so later runs may no longer carry the removed entries; this
-   * keeps the clear retryable until it lands.
+   * The auth epoch for which a run decided the native catalog must be empty,
+   * when that clear has not been accepted yet. The index ledger advances in
+   * the same run, so later runs may no longer carry the removed entries or any
+   * settled sessions read; this keeps the clear retryable until it lands.
    */
-  private pendingRevokedCatalogClearEpoch: number | null = null;
+  private pendingEmptyCatalogClearEpoch: number | null = null;
 
   constructor(deps: SystemSearchSyncDeps) {
     // Copy the inputs so a caller cannot retarget this owner by changing them.
@@ -324,10 +333,10 @@ export class SystemSearchIndexSync {
         this.sessionCatalogCache = null;
       }
       if (
-        this.pendingRevokedCatalogClearEpoch !== null &&
-        this.pendingRevokedCatalogClearEpoch !== epoch
+        this.pendingEmptyCatalogClearEpoch !== null &&
+        this.pendingEmptyCatalogClearEpoch !== epoch
       ) {
-        this.pendingRevokedCatalogClearEpoch = null;
+        this.pendingEmptyCatalogClearEpoch = null;
       }
       if (!this.deps.isEnabled()) {
         return { result: 'skipped', synced: false };
@@ -379,27 +388,24 @@ export class SystemSearchIndexSync {
       // The one exception is when the plan removes an indexed entry from a
       // closed organization scope: that evidence is strong enough to clear the
       // catalog too, so revoked organization titles do not stay exposed.
-      const accessibleOrganizations = documents.accessibleOrganizations;
       const closedOrganizationRemoved =
         documents.sessions === null &&
-        accessibleOrganizations !== null &&
-        plan.remove.length > 0 &&
-        (() => {
-          const removed = new Set(plan.remove);
-          return indexed.some(
-            document =>
-              removed.has(document.id) &&
-              sourceKeysOfIndexedDocument(document).some(source =>
-                isClosedOrganizationScope(source, accessibleOrganizations)
-              )
-          );
-        })();
-      if (closedOrganizationRemoved) {
-        this.pendingRevokedCatalogClearEpoch = epoch;
-      }
+        planRemovesClosedOrganizationDocument({
+          indexed,
+          remove: plan.remove,
+          accessibleOrganizations: documents.accessibleOrganizations,
+        });
       const catalog =
         documents.sessions ??
-        (closedOrganizationRemoved || this.pendingRevokedCatalogClearEpoch === epoch ? [] : null);
+        (closedOrganizationRemoved || this.pendingEmptyCatalogClearEpoch === epoch ? [] : null);
+      // An empty catalog is an authoritative clear, whether it came from a
+      // settled empty read or from an organization the account can no longer
+      // open. Remember it until the device actually accepts the clear: the
+      // evidence can leave the cache before the next attempt, and a failed or
+      // refused write must still be retried.
+      if (catalog?.length === 0) {
+        this.pendingEmptyCatalogClearEpoch = epoch;
+      }
       if (applySessions !== undefined && catalog !== null) {
         // The index write awaited, so the fences are read once more for the
         // second write: the catalog is account-scoped for the same reason.
@@ -416,15 +422,24 @@ export class SystemSearchIndexSync {
           Date.now() < cached.expiresAt &&
           sameSessionCatalog(cached.entries, catalog);
         if (!canSkipCatalog) {
+          let published: SessionCatalogPublishResult = false;
           try {
-            changed = (await applySessions(catalog)) || changed;
+            published = await applySessions(catalog);
           } catch (error) {
             // A failed publish may have left the device with a partial or
             // unknown catalog, so the next scheduled run must try again.
             this.sessionCatalogCache = null;
             throw error;
           }
-          this.pendingRevokedCatalogClearEpoch = null;
+          if (published === 'refused') {
+            // The gate kept the write from reaching the device, so this is
+            // neither a failure nor an accepted catalog. Leave any pending
+            // clear in place and do not cache the list as published.
+            this.sessionCatalogCache = null;
+            return { result: changed ? 'applied' : 'skipped', synced: false };
+          }
+          changed = published || changed;
+          this.pendingEmptyCatalogClearEpoch = null;
           this.sessionCatalogCache = {
             epoch,
             expiresAt: Date.now() + SYSTEM_SEARCH_SESSION_CATALOG_TTL_MS,

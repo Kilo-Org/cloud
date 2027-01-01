@@ -583,6 +583,33 @@ export function planSystemSearchUpdate(input: {
 }
 
 /**
+ * Whether a removal plan removes an indexed document whose source belongs to
+ * an organization the account's settled membership read no longer names.
+ */
+export function planRemovesClosedOrganizationDocument(input: {
+  indexed: readonly SystemSearchDocument[];
+  remove: readonly string[];
+  accessibleOrganizations: ReadonlySet<string> | null | undefined;
+}): boolean {
+  const { accessibleOrganizations } = input;
+  if (
+    accessibleOrganizations === null ||
+    accessibleOrganizations === undefined ||
+    input.remove.length === 0
+  ) {
+    return false;
+  }
+  const removed = new Set(input.remove);
+  return input.indexed.some(
+    document =>
+      removed.has(document.id) &&
+      sourceKeysOfIndexedDocument(document).some(source =>
+        isClosedOrganizationScope(source, accessibleOrganizations)
+      )
+  );
+}
+
+/**
  * The source scopes that may remove one indexed document. A document whose
  * fingerprint names its own source (a provider pull request) is matched on
  * that source alone: the route cannot say which organization the inbox ran

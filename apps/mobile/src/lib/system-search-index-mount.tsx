@@ -20,6 +20,7 @@ import {
 } from '@/lib/system-search-collect';
 import {
   isSystemSearchSyncEnabled,
+  type SessionCatalogPublishResult,
   SystemSearchIndexSync,
   type SystemSearchIndexUpdate,
 } from '@/lib/system-search-sync';
@@ -56,9 +57,11 @@ async function applyIndexUpdate(update: SystemSearchIndexUpdate): Promise<void> 
  * rename leaves while its list entry is refetched, carries no catalog at all,
  * so the device keeps the titles a saved shortcut resolves against.
  */
-function applySessionCatalog(sessions: readonly SessionCatalogEntry[]): Promise<boolean> {
+function applySessionCatalog(
+  sessions: readonly SessionCatalogEntry[]
+): Promise<SessionCatalogPublishResult> {
   if (!isAppUnlocked()) {
-    return Promise.resolve(false);
+    return Promise.resolve('refused');
   }
   return replaceNativeSessionCatalog(sessions);
 }

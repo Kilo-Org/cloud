@@ -39,12 +39,7 @@ export function declarationListing(root = process.cwd()) {
 export function declarationWorkspaceDirectories(root, listing) {
   const read = path => readFileSync(resolve(root, path), 'utf8');
   const directories = new Set(['packages/trpc']);
-  let importers;
-  try {
-    importers = Object.keys(readDependencySnapshot(read).lockfile.importers ?? {});
-  } catch {
-    return [...directories];
-  }
+  const importers = Object.keys(readDependencySnapshot(read).lockfile.importers ?? {});
   for (const file of listing) {
     const matches = importers.filter(
       directory => directory !== '.' && (file === directory || file.startsWith(`${directory}/`))

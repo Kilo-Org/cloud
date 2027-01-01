@@ -365,3 +365,27 @@ test('the trpc declaration key covers every workspace represented in its listing
     'a workspace absent from the listing leaves the tRPC declaration key'
   );
 });
+
+test('an empty workspace list widens to the whole lockfile', () => {
+  const errors = [];
+  const original = console.error;
+  console.error = message => errors.push(message);
+  try {
+    const before = repository(lockfile());
+    const changed = lockfile();
+    changed.importers['apps/other'].dependencies.router = {
+      specifier: '2.0.0',
+      version: '2.0.0',
+    };
+    const after = repository(changed);
+    const beforeInput = lockfileInput(before, []);
+    assert.ok(beforeInput.startsWith('lockfile\0'), 'empty directory list widens to lockfile');
+    assert.notEqual(lockfileInput(after, []), beforeInput);
+  } finally {
+    console.error = original;
+  }
+  assert.match(
+    errors.at(-1),
+    /Cannot hash the \(none\) importer closure; using the whole lockfile: no workspace directories/
+  );
+});

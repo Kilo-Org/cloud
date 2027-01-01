@@ -419,6 +419,7 @@ function regularFileDigest(root, relativePath) {
   const filePath = resolve(current, parts.at(-1));
   const stats = safeLstat(filePath);
   if (stats === null || stats.isSymbolicLink() || !stats.isFile()) return null;
+  if (stats.size > 1024 * 1024) return null;
   const rel = relative(realpathSync(rootPath), realpathSync(filePath));
   if (rel === '' || rel === '..' || rel.startsWith('../') || isAbsolute(rel)) return null;
   return createHash('sha256').update(readFileSync(filePath)).digest('hex');

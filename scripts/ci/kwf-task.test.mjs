@@ -4308,6 +4308,27 @@ test('computeDistCacheKey runs the verified workDir script from a node_modules-l
   );
 });
 
+test('computeDistCacheKey rejects key-script closure files above 1 MiB', () => {
+  const workDir = makeDistCacheWorkDir('prewarmed-dist-oversized-work');
+  const policyRoot = join(rootDir, 'prewarmed-dist-oversized-policy');
+  mkdirSync(join(policyRoot, 'scripts'), { recursive: true });
+  const huge = `// ${'x'.repeat(1024 * 1024)}\n`;
+  for (const name of [
+    'harness-sdk-build-key.mjs',
+    'build-key-inputs.mjs',
+    'changed-dependencies.mjs',
+  ]) {
+    const body =
+      name === 'changed-dependencies.mjs' ? huge : readFileSync(join(workDir, 'scripts', name));
+    writeFileSync(join(policyRoot, 'scripts', name), body);
+    writeFileSync(join(workDir, 'scripts', name), body);
+  }
+  assert.equal(
+    computeDistCacheKey(workDir, 'scripts/harness-sdk-build-key.mjs', undefined, policyRoot),
+    null
+  );
+});
+
 test('tryRestorePrewarmedDist clamps the key script timeout to the remaining budget', () => {
   const workDir = makeDistCacheWorkDir('prewarmed-dist-timeout-work');
   const cacheDir = join(rootDir, 'prewarmed-dist-timeout-cache');

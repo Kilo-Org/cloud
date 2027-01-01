@@ -51,8 +51,9 @@ function widen(read, message, error) {
 export function lockfileInput(root, directory) {
   const read = path => readFileSync(resolve(root, path), 'utf8');
   const directories = Array.isArray(directory) ? [...new Set(directory)].sort() : [directory];
-  const label = directories.join(', ');
+  const label = directories.length === 0 ? '(none)' : directories.join(', ');
   try {
+    if (directories.length === 0) throw new Error('no workspace directories');
     const snapshot = readDependencySnapshot(read);
     if (directories.length === 1) {
       return `closure\0${digest(importerClosure(snapshot, directories[0]))}`;

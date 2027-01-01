@@ -552,7 +552,10 @@ const loadPartitionedConversationStore = async (
         loadedConversations.push(toUnhydratedConversation(metadata));
       } else {
         const events = parseStoredConversationEvents(items.get(itemKey));
-        if (events !== undefined) {
+        if (events === undefined) {
+          skippedConversations.push({ ...metadata, skipped: true });
+          indexDirty = true;
+        } else {
           loadedConversations.push({
             events,
             eventsLoaded: true,
@@ -568,9 +571,6 @@ const loadPartitionedConversationStore = async (
             title: metadata.title,
             updatedAt: metadata.updatedAt ?? new Date().toISOString(),
           });
-        } else {
-          skippedConversations.push({ ...metadata, skipped: true });
-          indexDirty = true;
         }
       }
     }

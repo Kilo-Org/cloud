@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- persisted conversation schemas, retired-tool migrations, and event normalization stay together so validation and migration cannot drift apart. */
 import { z } from 'zod';
 import {
   AGENT_MODES,

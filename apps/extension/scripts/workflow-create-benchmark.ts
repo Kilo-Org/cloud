@@ -702,12 +702,13 @@ const hydratePartitionedConversationStore = async (
   if (events === undefined) {
     return value;
   }
-  return {
-    ...index,
-    conversations: index.conversations.map(candidate =>
+  const conversations: unknown[] = [];
+  for (const candidate of index.conversations) {
+    conversations.push(
       candidate.id === index.activeConversationId ? { ...candidate, events } : candidate
-    ),
-  };
+    );
+  }
+  return { ...index, conversations };
 };
 
 type ConversationStoreReader = () => Promise<unknown>;

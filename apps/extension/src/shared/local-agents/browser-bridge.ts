@@ -21,7 +21,6 @@ import type { EvalTabResult } from '../tab-debugger';
 import { BROWSER_TOOL_CONTRACT_SHA } from './envelope';
 import { LocalAgentRpcError, LOCAL_AGENT_ERROR_CODES, SESSION_LOST_MESSAGE } from './jsonrpc';
 import type { JsonRpcParams, JsonRpcResult } from './jsonrpc';
-import { createBoundedTtlSet } from './pairing-consumption';
 
 /*
  * The bridge between the local-agents transport (`tools.*`, `session.*`) and
@@ -126,9 +125,6 @@ const argumentStringSchema = z.string().min(1);
 const NO_TAB_ERROR = 'This session has no tab yet. Navigate to a page first.';
 const NO_DESTINATION_ERROR =
   'A navigate needs an http(s) URL to open this session\u2019s first tab.';
-/** Enough recently stopped handles to answer a CLI that raced its own revoke, and nothing more. */
-const ENDED_SESSION_LIMIT = 256;
-const ENDED_SESSION_TTL_MS = 10 * 60_000;
 const NO_ACTIVE_TAB_ERROR = 'The browser has no active tab to share.';
 const SHARED_TAB_HELD_ERROR =
   'The active tab belongs to another agent session. Switch to another tab, then share again.';
@@ -209,7 +205,7 @@ const navigateOf = (
 
 export const createRuntimeBrowserBridge = ({
   activeTabId,
-  now,
+  isSessionStopped = () => Promise.resolve(false),
   runtime,
 }: {
   /**
@@ -217,25 +213,14 @@ export const createRuntimeBrowserBridge = ({
    * when it belongs to the group, so `browser_tabs select` reads back naturally.
    */
   readonly activeTabId?: (() => Promise<number | undefined>) | undefined;
-  /** The clock the stopped-handle memory expires against; defaults to `Date.now`. */
-  readonly now?: (() => number) | undefined;
+  /** The controller registry's canonical user-stopped classification; the bridge keeps no stopped state. */
+  readonly isSessionStopped?: ((sessionHandle: string) => Promise<boolean>) | undefined;
   /**
    * Resolved per call: the service worker builds the runtime on the first agent
    * request instead of on every boot.
    */
   readonly runtime: () => LocalAgentBrowserRuntime;
 }): LocalAgentBrowserBridge => {
-  const clock = now ?? (() => Date.now());
-  /**
-   * Sessions the user, a switch-off or a disconnect ended: a late call is
-   * `user_stopped`, not a page effect. Bounded by age and size — handles are
-   * never reused, so nothing else would ever reclaim them.
-   */
-  const ended = createBoundedTtlSet({
-    maxEntries: ENDED_SESSION_LIMIT,
-    now: clock,
-    ttlMs: ENDED_SESSION_TTL_MS,
-  });
   /**
    * Calls each session has running per tab. A model step may send several tool
    * calls at once; the lease is the session's until the last of them ends.
@@ -247,17 +232,25 @@ export const createRuntimeBrowserBridge = ({
       .listSessions()
       .find(session => session.sessionHandle === sessionHandle && !session.ended);
 
-  const assertLive = (sessionHandle: string) => {
+  const sessionError = (stopped: boolean): LocalAgentRpcError =>
+    stopped
+      ? new LocalAgentRpcError(LOCAL_AGENT_ERROR_CODES.userStopped, SESSION_STOPPED_ERROR)
+      : new LocalAgentRpcError(LOCAL_AGENT_ERROR_CODES.sessionLost, SESSION_LOST_MESSAGE);
+
+  const assertLive = async (sessionHandle: string) => {
+    // The registry owns stopped precedence: a handle the user stopped answers user_stopped even if a stale live row remains.
+    if (await isSessionStopped(sessionHandle)) {
+      throw sessionError(true);
+    }
+
     const session = liveSession(sessionHandle);
 
     if (session !== undefined) {
       return session;
     }
 
-    // A session the bridge never ended and the runtime does not hold was lost; the CLI may open a new one.
-    throw ended.has(sessionHandle)
-      ? new LocalAgentRpcError(LOCAL_AGENT_ERROR_CODES.userStopped, SESSION_STOPPED_ERROR)
-      : new LocalAgentRpcError(LOCAL_AGENT_ERROR_CODES.sessionLost, SESSION_LOST_MESSAGE);
+    // A missing handle the registry does not mark stopped was closed normally or dropped; the CLI may open a new one.
+    throw sessionError(false);
   };
 
   /** The tab one call runs on: the active tab when the session owns it, else the newest group tab. */
@@ -282,7 +275,6 @@ export const createRuntimeBrowserBridge = ({
   };
 
   const closeOne = async (input: LocalAgentBrowserSessionRef): Promise<void> => {
-    ended.add(input.sessionHandle);
     // A closed session owes no approval: the tab it opened is the next session's to adopt.
     await runtime().closeSession({ sessionHandle: input.sessionHandle });
     // The lease and the caller's refs go with the session; the ended group keeps its tabs.
@@ -339,9 +331,13 @@ export const createRuntimeBrowserBridge = ({
         runtime().releaseTab({ caller, tabId });
       });
 
-    // Stop all may have ended the session while the call ran: its page effects are not reported as a live result.
-    if (ended.has(input.sessionHandle)) {
-      throw new LocalAgentRpcError(LOCAL_AGENT_ERROR_CODES.userStopped, SESSION_STOPPED_ERROR);
+    // Stop all or a close may have ended the session while the call ran: its page effects are not reported as a live result.
+    if (await isSessionStopped(input.sessionHandle)) {
+      throw sessionError(true);
+    }
+
+    if (liveSession(input.sessionHandle) === undefined) {
+      throw sessionError(false);
     }
 
     if (outcome.kind === 'needs_permission') {
@@ -525,7 +521,6 @@ export const createRuntimeBrowserBridge = ({
   return {
     adopt: async input => {
       await runtime().restoreSessions();
-      ended.delete(input.sessionHandle);
 
       return runtime().adoptEnded({ sessionHandle: input.sessionHandle });
     },
@@ -543,7 +538,7 @@ export const createRuntimeBrowserBridge = ({
       const input = { controllerId, sessionHandle: parsed.data.sessionHandle };
 
       await runtime().restoreSessions();
-      const session = assertLive(input.sessionHandle);
+      const session = await assertLive(input.sessionHandle);
 
       if (!CONTRACT_TOOL_NAMES.has(parsed.data.name)) {
         return { ...textContent(`Unknown browser tool: ${parsed.data.name}.`), isError: true };
@@ -600,7 +595,6 @@ export const createRuntimeBrowserBridge = ({
 
     openSession: async input => {
       await runtime().restoreSessions();
-      ended.delete(input.sessionHandle);
       await runtime().openSession({
         controllerId: input.controllerId,
         sessionHandle: input.sessionHandle,
@@ -610,7 +604,7 @@ export const createRuntimeBrowserBridge = ({
 
     shareActiveTab: async input => {
       await runtime().restoreSessions();
-      assertLive(input.sessionHandle);
+      await assertLive(input.sessionHandle);
 
       const shared = await runtime().shareActiveTab({ sessionHandle: input.sessionHandle });
 

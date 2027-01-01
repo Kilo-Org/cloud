@@ -56,8 +56,7 @@ jobs:
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
     name: Deploy services/cloud-agent-next
     # prepare-runtime-deploy.ts calls verifyRuntimeBase (`docker run --platform linux/amd64`)
-    # without QEMU emulation, so trusted main deploys use the native x86_64 non-preemptible
-    # KWF runner and keep the Blacksmith x86_64 fallback.
+    # without QEMU emulation, so the deploy runs on the native x86_64 Blacksmith runner.
     runs-on: ${{ vars.RUNNER_X64_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ inputs.pinned_version_id != '' && 15 || 90 }}
     environment: ${{ inputs.target_environment }}

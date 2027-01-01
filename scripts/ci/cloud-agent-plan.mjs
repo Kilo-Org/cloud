@@ -122,8 +122,9 @@ export const CLOUD_AGENT_WRAPPER_PACK_TARGET_SECONDS = 35;
 // unit shards pair (the lightest sums exceed it), so each part runs in its
 // own parallel job bounded by its own seconds; a single part over the
 // target still runs alone, and wrapper-other uses its own higher target.
-// With CI_PACK_AGENT_LANES on, warm pull-request and merge-group rows give
-// worker shards two concurrent lanes instead.
+// Native planning can pass CLOUD_AGENT_LANES=true to pair worker shards into
+// two concurrent lanes; the GHA workflow leaves it unset, so its rows run
+// sequentially.
 export const CLOUD_AGENT_PACK_TARGET_SECONDS = 22;
 
 export function cloudAgentPartSeconds(part) {

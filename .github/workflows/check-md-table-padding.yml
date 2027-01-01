@@ -22,7 +22,7 @@ jobs:
     # already the base repo, so the guard is a no-op there and only blocks the
     # fork-triggerable path.
     if: github.repository == 'Kilo-Org/cloud'
-    # Route same-repo PRs to the dedicated KWF fast lane; fall back to default runner for forks/dispatch.
+    # Runs on the default Blacksmith runner for every repository.
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404-arm' }}
     timeout-minutes: 10
     permissions:

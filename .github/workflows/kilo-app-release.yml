@@ -445,7 +445,7 @@ jobs:
       actions: read
       contents: write
       id-token: write
-    # Non-preemptible KWF runner with git-lfs keeps App Store submission un-preempted; Blacksmith stays the fallback.
+    # Runs on the default Blacksmith runner with git-lfs for App Store submission.
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404-arm' }}
     timeout-minutes: 60
     outputs:

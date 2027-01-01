@@ -23,7 +23,7 @@ jobs:
   trufflehog:
     # Pull requests scan only the commit diff using the pinned native
     # TruffleHog binary (no Docker/dissociate overhead). The daily full-history
-    # scan is non-blocking and runs on GitHub-hosted Ubuntu x64.
+    # scan is non-blocking and runs on the default Blacksmith runner.
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404-arm' }}
     timeout-minutes: 30
     permissions:

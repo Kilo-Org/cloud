@@ -1054,8 +1054,9 @@ test('one job saves the compiler plugin cache and every reader restores it', () 
   }
   // Each Linux selection path has one saver: the dedicated harness-sdk job
   // when the packages/harness-sdk filter selected it, and the workspace-tests
-  // row otherwise (whose matrix then carries the harness-sdk work). macOS has
-  // no ci.yml reviewer, so the build action writes the macOS key itself.
+  // row otherwise (whose matrix then carries the harness-sdk work). The
+  // build action writes its own platform-scoped key for runners such as
+  // macOS and Linux ARM whose ci.yml rows do not write it.
   assert.deepEqual(savers, [
     'ci.yml:harness-sdk',
     'ci.yml:workspace-tests',
@@ -2125,17 +2126,17 @@ test('the harness SDK action shares one dist entry across runner operating syste
   assert.equal(plugins[0].with, undefined);
   assert.equal(plugins[0].if, rebuild);
   assert.equal(plugins[0].id, 'plugins');
-  // macOS has no ci.yml writer for its platform-scoped key, so this action
-  // writes the macOS key itself, after the build that compiled the plugins.
+  // Every platform whose ci.yml rows do not write its platform-scoped key
+  // saves it after the build that compiled the plugins.
   // The save requires the build path: a skipped restore leaves its outputs
   // empty, and a save keyed on them would write nothing.
-  const macSave = steps.find(step => step.name === 'Save compiler plugins');
-  assert.ok(macSave, 'the build action writes the macOS key');
+  const pluginSave = steps.find(step => step.name === 'Save compiler plugins');
+  assert.ok(pluginSave, 'the build action writes the platform-scoped key');
   assert.equal(
-    macSave.if,
-    "runner.os == 'macOS' && steps.restored.outputs.usable != 'true' && steps.plugins.outputs.cache-hit != 'true'"
+    pluginSave.if,
+    "steps.restored.outputs.usable != 'true' && steps.plugins.outputs.cache-hit != 'true'"
   );
-  assert.equal(steps.indexOf(macSave), steps.length - 1);
+  assert.equal(steps.indexOf(pluginSave), steps.length - 1);
 });
 
 // The plugin cache action owns the key material and the restore; it cannot

@@ -386,10 +386,10 @@ function profile(family, id, row = {}) {
     }
     if (family === 'dedicated' && /session-sync-postgres|sts-db-lease/.test(id)) return 'postgres';
     if (family === 'workspace-tests') {
-      // ci.yml marks the latency-ingest row fast; every row the packer
-      // cannot pack (fast rows, the python suite, the always-isolated
-      // workspaces) keeps its own legacy job. isPackable is the packer's
-      // own predicate, so the lane cannot drift from packing.
+      // The workspace expansion marks the latency-ingest row fast in code;
+      // every row the packer cannot pack (fast rows, the python suite, the
+      // always-isolated workspaces) keeps its own legacy job. isPackable is
+      // the packer's own predicate, so the lane cannot drift from packing.
       if (row.fast === true) return 'fast';
       if (
         !isPackable(
@@ -434,8 +434,9 @@ function expandWorkspaceRows(rows, affected, { full }) {
     testOnlyFiles.some(file => file.startsWith(prefix));
   const expanded = [];
   for (const row of rows) {
-    // ci.yml's workspace step jq adds fast:true to the latency-ingest row;
-    // scripts/changed-workspaces.sh prints no such field.
+    // The workspace step emits no fast metadata; scripts/changed-workspaces.sh
+    // prints no such field either, so the planner marks latency-ingest fast by
+    // name to keep Native lane packing unchanged.
     const fast = row.fast === true || row.name === 'cloudflare-latency-ingest';
     if (row.suite) {
       expanded.push({ name: row.name, suite: row.suite, dir: row.dir, fast });

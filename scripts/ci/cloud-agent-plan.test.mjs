@@ -14,7 +14,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { load } from 'js-yaml';
 
@@ -1672,11 +1672,46 @@ test('the workers vitest config honors the per-lane cache suffix', () => {
   assert.match(config, /cacheDir: lanedCacheDir/);
 });
 
-test('production duplication budget runs in the checkers suite, not the unit suite', () => {
+test('production duplication budget runs in the checkers suite, not the unit suite', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'cloud-agent-vitest-config-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const serviceDir = join(dir, 'services', 'cloud-agent-next');
+  mkdirSync(serviceDir, { recursive: true });
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ type: 'module' }));
+  for (const name of ['vitest.config.ts', 'vitest.checkers.config.ts']) {
+    writeFileSync(
+      join(serviceDir, name),
+      readFileSync(new URL(`../../services/cloud-agent-next/${name}`, import.meta.url))
+    );
+  }
+  // ci-wiring installs only the root project; stub the service's test-runner
+  // imports so the configs load without installing cloud-agent-next.
+  mkdirSync(join(dir, 'node_modules', 'vitest'), { recursive: true });
+  writeFileSync(
+    join(dir, 'node_modules', 'vitest', 'package.json'),
+    JSON.stringify({
+      name: 'vitest',
+      type: 'module',
+      exports: { './config': './config.js' },
+    })
+  );
+  writeFileSync(
+    join(dir, 'node_modules', 'vitest', 'config.js'),
+    'export const defineConfig = config => config;\n'
+  );
+  mkdirSync(join(dir, 'node_modules', '@useblacksmith', 'vitest'), { recursive: true });
+  writeFileSync(
+    join(dir, 'node_modules', '@useblacksmith', 'vitest', 'package.json'),
+    JSON.stringify({ name: '@useblacksmith/vitest', type: 'module', main: 'index.js' })
+  );
+  writeFileSync(
+    join(dir, 'node_modules', '@useblacksmith', 'vitest', 'index.js'),
+    'export default () => ({});\n'
+  );
   const probe = [
     `const [unit, checkers] = await Promise.all([`,
-    `  import(${JSON.stringify(new URL('../../services/cloud-agent-next/vitest.config.ts', import.meta.url).href)}),`,
-    `  import(${JSON.stringify(new URL('../../services/cloud-agent-next/vitest.checkers.config.ts', import.meta.url).href)}),`,
+    `  import(${JSON.stringify(pathToFileURL(join(serviceDir, 'vitest.config.ts')).href)}),`,
+    `  import(${JSON.stringify(pathToFileURL(join(serviceDir, 'vitest.checkers.config.ts')).href)}),`,
     `]);`,
     `console.log(JSON.stringify({`,
     `  unit: { include: unit.default.test.include, exclude: unit.default.test.exclude },`,

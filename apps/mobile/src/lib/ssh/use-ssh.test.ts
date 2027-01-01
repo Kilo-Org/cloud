@@ -28,6 +28,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock('react', () => ({
   useCallback: <T>(fn: T): T => fn,
+  useEffect: () => undefined,
   useRef: (value: unknown) => ({ current: value }),
   useState: (value: unknown) => [
     typeof value === 'function' ? (value as () => unknown)() : value,

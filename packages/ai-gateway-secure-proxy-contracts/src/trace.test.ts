@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  extractQueueTraceContext,
   parseQueueTraceContext,
   parseTraceContext,
   parseTraceparent,
@@ -195,5 +196,67 @@ describe('parseQueueTraceContext', () => {
         tracestate: 'evil=1\r\nX-Injected: yes',
       })
     ).toEqual({ traceparent: VALID_TRACEPARENT, traceId: TRACE_ID });
+  });
+});
+
+describe('extractQueueTraceContext', () => {
+  it('strips a valid carrier and preserves other message fields', () => {
+    const body = {
+      type: 'sync',
+      trace_context: { traceparent: VALID_TRACEPARENT, tracestate: 'congo=t61rcWkgMzE' },
+    };
+    expect(extractQueueTraceContext(body)).toEqual({
+      body: { type: 'sync' },
+      trace: {
+        traceparent: VALID_TRACEPARENT,
+        tracestate: 'congo=t61rcWkgMzE',
+        traceId: TRACE_ID,
+      },
+    });
+  });
+
+  it('strips a malformed carrier without throwing or dropping other fields', () => {
+    expect(extractQueueTraceContext({ type: 'sync', trace_context: 'bad' })).toEqual({
+      body: { type: 'sync' },
+      trace: undefined,
+    });
+  });
+
+  it.each([
+    ['undefined', undefined],
+    ['null', null],
+    ['string', 'x'],
+    ['array', []],
+    ['object without carrier', { type: 'sync' }],
+  ])('returns the original body reference for %s', (_description, body) => {
+    const result = extractQueueTraceContext(body);
+    expect(result.body).toBe(body);
+    expect(result.trace).toBeUndefined();
+  });
+
+  it('ignores an inherited trace_context property', () => {
+    const body = Object.create({ trace_context: { traceparent: VALID_TRACEPARENT } }) as object;
+    const result = extractQueueTraceContext(body);
+    expect(result.body).toBe(body);
+    expect(result.trace).toBeUndefined();
+  });
+
+  it('leaves tagged envelopes untouched when skipTagged is true', () => {
+    const body = {
+      kind: 'dismiss',
+      trace_context: { traceparent: VALID_TRACEPARENT },
+    };
+    const result = extractQueueTraceContext(body, { skipTagged: true });
+    expect(result.body).toBe(body);
+    expect(result.trace).toBeUndefined();
+  });
+
+  it('strips tagged envelopes when skipTagged is omitted or false', () => {
+    const carrier = { traceparent: VALID_TRACEPARENT };
+    for (const options of [undefined, { skipTagged: false }]) {
+      const result = extractQueueTraceContext({ kind: 'dismiss', trace_context: carrier }, options);
+      expect(result.body).toEqual({ kind: 'dismiss' });
+      expect(result.trace).toEqual({ traceparent: VALID_TRACEPARENT, traceId: TRACE_ID });
+    }
   });
 });

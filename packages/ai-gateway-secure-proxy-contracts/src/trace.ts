@@ -127,3 +127,24 @@ export function parseQueueTraceContext(raw: unknown): TraceContext | undefined {
     traceId: traceparent.traceId,
   };
 }
+
+/**
+ * Validate and strip an own top-level `trace_context` property from a queued message body.
+ * When `skipTagged` is true, objects with an own `kind` property are returned untouched.
+ */
+export function extractQueueTraceContext(
+  body: unknown,
+  options?: { skipTagged?: boolean }
+): { body: unknown; trace: TraceContext | undefined } {
+  if (
+    typeof body !== 'object' ||
+    body === null ||
+    Array.isArray(body) ||
+    (options?.skipTagged === true && Object.hasOwn(body, 'kind')) ||
+    !Object.hasOwn(body, 'trace_context')
+  ) {
+    return { body, trace: undefined };
+  }
+  const { trace_context: rawCarrier, ...rest } = body as Record<string, unknown>;
+  return { body: rest, trace: parseQueueTraceContext(rawCarrier) };
+}

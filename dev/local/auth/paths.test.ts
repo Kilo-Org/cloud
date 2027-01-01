@@ -59,11 +59,15 @@ void test('module-level authDir honors KILO_DEV_AUTH_DIR in a fresh process', ()
     `import { authDir } from ${JSON.stringify(moduleUrl)};`,
     'process.stdout.write(authDir);',
   ].join('\n');
-  const result = spawnSync('tsx', ['--eval', script], {
-    cwd: process.cwd(),
-    env: { ...process.env, KILO_DEV_AUTH_DIR: override },
-    encoding: 'utf8',
-  });
+  const result = spawnSync(
+    process.execPath,
+    ['--import', import.meta.resolve('tsx'), '--input-type=module', '--eval', script],
+    {
+      cwd: process.cwd(),
+      env: { ...process.env, KILO_DEV_AUTH_DIR: override },
+      encoding: 'utf8',
+    }
+  );
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, override);
 });

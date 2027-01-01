@@ -1789,22 +1789,37 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       return false;
     }
     await this.enqueue('persistAdoptedBase', async () => {
-      await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(validated.data));
-      this.metadata = validated.data;
+      const nextMetadata = validated.data;
+      const metadataChanged = next !== metadata;
+      let nextRegistration: ControlPlaneSessionRegistration | null = null;
       if (this.registration !== null) {
         const spec = {
           ...this.registration.spec,
-          ...(validated.data.repository?.baseBranch === undefined
+          ...(nextMetadata.repository?.baseBranch === undefined
             ? {}
-            : { baseBranch: validated.data.repository.baseBranch }),
-          ...(validated.data.repository?.baseSha === undefined
+            : { baseBranch: nextMetadata.repository.baseBranch }),
+          ...(nextMetadata.repository?.baseSha === undefined
             ? {}
-            : { baseSha: validated.data.repository.baseSha }),
+            : { baseSha: nextMetadata.repository.baseSha }),
         };
-        const registration = { ...this.registration, spec };
-        await this.ctx.storage.put(REGISTRATION_KEY, registration);
-        this.registration = registration;
+        if (
+          spec.baseBranch !== this.registration.spec.baseBranch ||
+          spec.baseSha !== this.registration.spec.baseSha
+        ) {
+          nextRegistration = { ...this.registration, spec };
+        }
       }
+      if (!metadataChanged && nextRegistration === null) return;
+      const writes: Record<string, unknown> = {};
+      if (metadataChanged) {
+        writes[SESSION_METADATA_KEY] = serializeSessionMetadata(nextMetadata);
+      }
+      if (nextRegistration !== null) {
+        writes[REGISTRATION_KEY] = nextRegistration;
+      }
+      await this.ctx.storage.put(writes);
+      if (metadataChanged) this.metadata = nextMetadata;
+      if (nextRegistration !== null) this.registration = nextRegistration;
     });
     return true;
   }

@@ -171,6 +171,7 @@ function harness(
         () => false
       ),
     log: () => undefined,
+    allowFileProtocolForTest: true,
   });
   const cloneRepository: typeof repository.cloneRepository = options.remotes
     ? cloneInput => {
@@ -908,6 +909,34 @@ describe('environment build run', () => {
       reason: 'setup_failed',
     });
     expect(h.lines.some(line => line.includes('Setup command 1 failed (exit 3)'))).toBe(true);
+  });
+
+  it('rejects an unsupported token-bearing URL before installing credentials', async () => {
+    const h = harness();
+    const result = await h.run(
+      v2Input('/workspace', [
+        {
+          url: 'ftp://example.test/acme/widgets.git',
+          directory: '/workspace/widgets',
+          repoFullName: 'acme/widgets',
+          token: 'build-token',
+        },
+      ])
+    );
+
+    expect(result).toEqual({
+      outcome: 'failed',
+      step: 'clone',
+      reason: 'clone_failed',
+      detail: 'acme/widgets: clone failed',
+    });
+    const home = directoryHome(path.join(root, 'workspace'), homeRoot);
+    expect(
+      await fs.access(gitCredentialRecordPath(home)).then(
+        () => true,
+        () => false
+      )
+    ).toBe(false);
   });
 
   it('reports a clone failure for an unreachable repository', async () => {

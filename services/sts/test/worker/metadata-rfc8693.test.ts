@@ -6,6 +6,10 @@ import {
   waitOnExecutionContext,
 } from 'cloudflare:test';
 import {
+  GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
+  O11Y_LOCAL_ORIGIN,
+  O11Y_PRODUCTION_ORIGIN,
+  SESSION_SYNC_PRODUCTION_ORIGIN,
   STS_AUTHORIZATION_SERVER_METADATA_PATH,
   STS_OAUTH_TOKEN_HTTP_PATH,
   STS_PROTECTED_RESOURCE_METADATA_PATH,
@@ -20,7 +24,7 @@ import { clearDenialBuffers } from '../../src/audit/denials';
 import { VERIFIER_RETRY_AFTER_SECONDS } from '../../src/constants';
 import { TokenSignerDO } from '../../src/dos/TokenSignerDO';
 import { getDenialStub } from '../../src/dos/stubs';
-import { readConfig } from '../../src/env';
+import { readConfig, type StsConfig } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import { IdentityVerifier } from '../../src/identity/verify';
 import {
@@ -48,6 +52,9 @@ const TEST_SCOPES = {
   gateway: { scopes: ['gateway:models.read', 'gateway:models.write'] },
   sts: { scopes: ['sts:secret-crud'] },
   other: { scopes: ['other:read'] },
+  'git-token-service': { scopes: ['git-token-service:rpc.tokens.read'] },
+  'session-sync': { scopes: ['session-sync:internal.call'] },
+  o11y: { scopes: ['o11y:api-metrics.write'] },
 } as const;
 
 const TEST_POLICIES = loadPolicies(
@@ -62,7 +69,24 @@ identity:
   app: fly-app
   appId: '2222'
 secrets: []
-scopes: ['gateway:models.read', 'sts:secret-crud']
+scopes: [
+  'gateway:models.read',
+  'sts:secret-crud',
+  'git-token-service:rpc.tokens.read',
+  'session-sync:internal.call',
+]
+`,
+    'web.yaml': `
+workload: web
+environments: [development]
+identity:
+  kind: fly-oidc
+  org: acme
+  orgId: '1111'
+  app: web
+  appId: '4444'
+secrets: []
+scopes: ['o11y:api-metrics.write']
 `,
     'fly-app-prod.yaml': `
 workload: fly-app-prod
@@ -207,8 +231,10 @@ describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () 
       verifier?: IdentityVerifier;
       expiresAt?: number;
       readBody?: (request: Request, limit: number) => Promise<BodyReadResult>;
+      config?: StsConfig;
     }
   ) {
+    const exchangeConfig = options?.config ?? config;
     let verifier = options?.verifier;
     if (verifier === undefined) {
       const provider = await createProvider(FLY_ISSUER, config.issuer);
@@ -238,7 +264,7 @@ describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () 
       options?.contentType === undefined
         ? 'application/x-www-form-urlencoded'
         : options.contentType;
-    const request = new Request(`${config.issuer}${STS_OAUTH_TOKEN_HTTP_PATH}`, {
+    const request = new Request(`${exchangeConfig.issuer}${STS_OAUTH_TOKEN_HTTP_PATH}`, {
       method: options?.method ?? 'POST',
       headers: contentType === null ? undefined : { 'content-type': contentType },
       body: options?.method === 'GET' ? undefined : body.toString(),
@@ -253,7 +279,7 @@ describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () 
       request,
       env,
       ctx,
-      config,
+      config: exchangeConfig,
       authority: AUTHORITY,
       verifier,
       readBody: options?.readBody ?? (async req => ({ status: 'ok', text: await req.text() })),
@@ -752,16 +778,18 @@ describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () 
       },
     } as unknown as IdentityVerifier;
 
-    const cases: Array<{ scope: string; resources: string[] }> = [
+    const mismatched: Array<{ scope: string; resources: string[] }> = [
       { scope: 'gateway:models.read', resources: ['urn:kilo:service:other'] },
       { scope: 'gateway:models.read', resources: ['other'] },
       { scope: 'gateway:models.read', resources: [config.issuer] },
-      { scope: 'gateway:models.read', resources: ['gateway', 'gateway'] },
-      { scope: 'gateway:models.read', resources: ['gateway', ''] },
-      { scope: 'gateway:models.read', resources: ['gateway', 'other'] },
+    ];
+    const repeated: string[][] = [
+      ['gateway', 'gateway'],
+      ['gateway', ''],
+      ['gateway', 'other'],
     ];
 
-    for (const testCase of cases) {
+    for (const testCase of mismatched) {
       const body = new URLSearchParams({
         grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
         subject_token: 'not-a-jwt',
@@ -777,6 +805,45 @@ describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () 
       expect(await response.json()).toEqual({
         error: 'invalid_target',
         error_description: 'resource must match the requested scope audience',
+      });
+    }
+
+    for (const resources of repeated) {
+      const body = new URLSearchParams({
+        grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+        subject_token: 'not-a-jwt',
+        subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
+        scope: 'gateway:models.read',
+      });
+      for (const resource of resources) body.append('resource', resource);
+
+      const response = await exchange(body, { verifier });
+      expect(response.status).toBe(400);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('pragma')).toBe('no-cache');
+      expect(await response.json()).toEqual({
+        error: 'invalid_request',
+        error_description: 'resource must not be repeated',
+      });
+    }
+
+    for (const audience of ['gateway', 'other']) {
+      const body = new URLSearchParams({
+        grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+        subject_token: 'not-a-jwt',
+        subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
+        scope: 'gateway:models.read',
+      });
+      body.append('audience', audience);
+      body.append('audience', audience);
+
+      const response = await exchange(body, { verifier });
+      expect(response.status).toBe(400);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('pragma')).toBe('no-cache');
+      expect(await response.json()).toEqual({
+        error: 'invalid_request',
+        error_description: 'audience must not be repeated',
       });
     }
 
@@ -811,7 +878,7 @@ describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () 
       expect(response.headers.get('cache-control')).toBe('no-store');
       expect(response.headers.get('pragma')).toBe('no-cache');
       expect(await response.json()).toEqual({
-        error: 'invalid_scope',
+        error: 'invalid_request',
         error_description: 'scope is required once',
       });
     }
@@ -842,6 +909,61 @@ describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () 
 
     expect(verifierCalls).toBe(0);
     expect(await denialRows()).toEqual([]);
+  });
+
+  it('accepts matching RFC 9728 resource origins for non-STS audiences and rejects other origins', async () => {
+    const webClaims: JWTPayload = {
+      org_id: '1111',
+      org_name: 'acme',
+      app_id: '4444',
+      app_name: 'web',
+    };
+    const cases = [
+      { scope: 'git-token-service:rpc.tokens.read', origin: GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN },
+      { scope: 'o11y:api-metrics.write', origin: O11Y_PRODUCTION_ORIGIN, claims: webClaims },
+      { scope: 'o11y:api-metrics.write', origin: O11Y_LOCAL_ORIGIN, claims: webClaims },
+    ];
+    for (const testCase of cases) {
+      for (const field of ['audience', 'resource'] as const) {
+        const body = new URLSearchParams({
+          grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+          subject_token: '__VALID__',
+          subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
+          scope: testCase.scope,
+        });
+        body.set(field, testCase.origin);
+
+        const response = await exchange(body, { claims: testCase.claims });
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ scope: testCase.scope });
+      }
+    }
+
+    const crossAudience = await exchange(
+      new URLSearchParams({
+        grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+        subject_token: '__VALID__',
+        subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
+        scope: 'git-token-service:rpc.tokens.read',
+        resource: SESSION_SYNC_PRODUCTION_ORIGIN,
+      })
+    );
+    expect(crossAudience.status).toBe(400);
+    expect(await crossAudience.json()).toMatchObject({ error: 'invalid_target' });
+
+    const productionConfig: StsConfig = { ...config, environment: 'production' };
+    const productionLocalOrigin = await exchange(
+      new URLSearchParams({
+        grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+        subject_token: '__VALID__',
+        subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
+        scope: 'o11y:api-metrics.write',
+        resource: O11Y_LOCAL_ORIGIN,
+      }),
+      { config: productionConfig, claims: webClaims }
+    );
+    expect(productionLocalOrigin.status).toBe(400);
+    expect(await productionLocalOrigin.json()).toMatchObject({ error: 'invalid_target' });
   });
 
   it('maps attestation_expiring and unknown_scope mint denials and records their denials', async () => {

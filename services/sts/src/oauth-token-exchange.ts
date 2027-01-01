@@ -1,4 +1,20 @@
-import { ScopeSchema, scopeAudience, type MintResult } from '@kilocode/sts-contracts';
+import {
+  CODE_REVIEW_PRODUCTION_ORIGIN,
+  CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN,
+  EVENT_SERVICE_PRODUCTION_ORIGIN,
+  GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
+  MODEL_EVAL_INGEST_PRODUCTION_ORIGIN,
+  O11Y_LOCAL_ORIGIN,
+  O11Y_PRODUCTION_ORIGIN,
+  PAGES_DEV_PRODUCTION_ORIGIN,
+  PAGES_PRODUCTION_ORIGIN,
+  SESSION_INGEST_PRODUCTION_ORIGIN,
+  SESSION_SYNC_PRODUCTION_ORIGIN,
+  USAGE_INGEST_PRODUCTION_ORIGIN,
+  ScopeSchema,
+  scopeAudience,
+  type MintResult,
+} from '@kilocode/sts-contracts';
 import { recordDenial } from './audit/denials';
 import { TOKEN_REQUEST_MAX_BODY_BYTES, VERIFIER_RETRY_AFTER_SECONDS } from './constants';
 import type { Env, StsConfig } from './env';
@@ -71,12 +87,35 @@ function isFormContentType(value: string | null): boolean {
   return value.split(';')[0].trim().toLowerCase() === 'application/x-www-form-urlencoded';
 }
 
-function matchesAudienceTarget(value: string, audience: string, stsIssuer: string): boolean {
-  return (
-    value === audience ||
-    value === `${RESOURCE_PREFIX}${audience}` ||
-    (audience === 'sts' && value === stsIssuer)
-  );
+const AUDIENCE_PRODUCTION_ORIGINS = {
+  'git-token-service': GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
+  'event-service': EVENT_SERVICE_PRODUCTION_ORIGIN,
+  'session-sync': SESSION_SYNC_PRODUCTION_ORIGIN,
+  'session-ingest': SESSION_INGEST_PRODUCTION_ORIGIN,
+  'usage-ingest': USAGE_INGEST_PRODUCTION_ORIGIN,
+  'model-eval-ingest': MODEL_EVAL_INGEST_PRODUCTION_ORIGIN,
+  'cloud-agent-next': CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN,
+  'code-review': CODE_REVIEW_PRODUCTION_ORIGIN,
+  pages: PAGES_PRODUCTION_ORIGIN,
+  'pages-dev': PAGES_DEV_PRODUCTION_ORIGIN,
+  o11y: O11Y_PRODUCTION_ORIGIN,
+} as const;
+
+function matchesAudienceTarget(
+  value: string,
+  audience: string,
+  stsIssuer: string,
+  environment: StsConfig['environment']
+): boolean {
+  if (value === audience || value === `${RESOURCE_PREFIX}${audience}`) return true;
+  if (audience === 'sts' && value === stsIssuer) return true;
+  if (
+    Object.hasOwn(AUDIENCE_PRODUCTION_ORIGINS, audience) &&
+    value === AUDIENCE_PRODUCTION_ORIGINS[audience as keyof typeof AUDIENCE_PRODUCTION_ORIGINS]
+  ) {
+    return true;
+  }
+  return audience === 'o11y' && environment === 'development' && value === O11Y_LOCAL_ORIGIN;
 }
 
 export async function handleOAuthTokenExchange(params: {
@@ -156,7 +195,7 @@ export async function handleOAuthTokenExchange(params: {
 
   const scopeParam = singleParam(form, 'scope');
   if (scopeParam.status !== 'present') {
-    return oauthError('invalid_scope', 400, 'scope is required once');
+    return oauthError('invalid_request', 400, 'scope is required once');
   }
   const parsedScope = ScopeSchema.safeParse(scopeParam.value);
   if (!parsedScope.success) {
@@ -166,18 +205,22 @@ export async function handleOAuthTokenExchange(params: {
   const audience = scopeAudience(scope);
 
   const audienceParam = singleParam(form, 'audience');
+  if (audienceParam.status === 'repeated') {
+    return oauthError('invalid_request', 400, 'audience must not be repeated');
+  }
   if (
-    audienceParam.status === 'repeated' ||
-    (audienceParam.status === 'present' &&
-      !matchesAudienceTarget(audienceParam.value, audience, config.issuer))
+    audienceParam.status === 'present' &&
+    !matchesAudienceTarget(audienceParam.value, audience, config.issuer, config.environment)
   ) {
     return oauthError('invalid_target', 400, 'audience must match the requested scope audience');
   }
-  const rawResources = form.getAll('resource');
-  const resources = rawResources.filter(value => value !== '');
+  const resourceParam = singleParam(form, 'resource');
+  if (resourceParam.status === 'repeated') {
+    return oauthError('invalid_request', 400, 'resource must not be repeated');
+  }
   if (
-    rawResources.length > 1 ||
-    (resources.length === 1 && !matchesAudienceTarget(resources[0], audience, config.issuer))
+    resourceParam.status === 'present' &&
+    !matchesAudienceTarget(resourceParam.value, audience, config.issuer, config.environment)
   ) {
     return oauthError('invalid_target', 400, 'resource must match the requested scope audience');
   }

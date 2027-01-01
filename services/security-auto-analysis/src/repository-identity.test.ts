@@ -1,3 +1,4 @@
+import { STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ, type MintRequest } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const egressForOrganizationMock = vi.hoisted(() => vi.fn());
@@ -188,6 +189,53 @@ describe('resolveFindingRepository token failures', () => {
       reason: INTERNAL_AUTH_UNAVAILABLE_REASON,
     });
     expect(isPermanentGitHubTokenFailure(INTERNAL_AUTH_UNAVAILABLE_REASON)).toBe(false);
+  });
+
+  it('preserves an authenticated no_installation_found failure when STS minting succeeds', async () => {
+    const mintedToken = 'minted-git-token-read';
+    const mintTokens = vi.fn(async (request: MintRequest) => ({
+      status: 'ok' as const,
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: mintedToken,
+        jti: 'jti-git-token-read',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    }));
+    const getTokenForRepositoryId = vi.fn(async () => ({
+      success: false,
+      reason: 'no_installation_found',
+    }));
+    const environment = {
+      STS: { mintTokens },
+      STS_BROKER_CALLER_HMAC_KEY: 'a'.repeat(64),
+      GIT_TOKEN_SERVICE: { getTokenForRepositoryId },
+    } as unknown as CloudflareEnv;
+    const request = {
+      repositoryId: Number(REPOSITORY_ID),
+      userId: 'user-1',
+      orgId: undefined,
+      expectedIntegrationId: 'integration-1',
+    };
+
+    await expect(
+      resolveFindingRepository({
+        env: environment,
+        db: DB,
+        providerRepositoryId: REPOSITORY_ID,
+        userId: 'user-1',
+        expectedIntegrationId: 'integration-1',
+      })
+    ).resolves.toEqual({ status: 'token_unavailable', reason: 'no_installation_found' });
+
+    expect(mintTokens).toHaveBeenCalledExactlyOnceWith(
+      { tokens: [STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ] },
+      expect.any(String)
+    );
+    expect(getTokenForRepositoryId).toHaveBeenCalledExactlyOnceWith(request, mintedToken);
+    expect(isPermanentGitHubTokenFailure('no_installation_found')).toBe(true);
   });
 
   it.each(['no_installation_found'])('classifies %s as owner-wide permanent', reason => {

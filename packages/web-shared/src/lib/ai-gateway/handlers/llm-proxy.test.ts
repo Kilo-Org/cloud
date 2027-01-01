@@ -1463,6 +1463,104 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
       }
     );
 
+    it.each([
+      ['/chat/completions', 'chat_completions', makeBody(ISOLATED_INFERENCE_MODEL), 'messages'],
+      [
+        '/messages',
+        'messages',
+        { ...makeBody(ISOLATED_INFERENCE_MODEL), max_tokens: 128 },
+        'messages',
+      ],
+      ['/responses', 'responses', { model: ISOLATED_INFERENCE_MODEL, input: 'hello' }, 'input'],
+    ])(
+      'forwards validated prompt cache fields on isolated %s with a stable prefix',
+      async (path, kind, body, turnField) => {
+        await runWithDualMode(async () => {
+          const token = await fixture.token({
+            ...target,
+            sub: user.id,
+            act: { sub: 'cloud-agent-next' },
+          });
+          const send = (prompt: string) =>
+            handleLlmProxyRequest(
+              makeRequest(
+                {
+                  ...body,
+                  [turnField]: [{ role: 'user', content: prompt }],
+                  prompt_cache_key: 'session-derived-cache-key',
+                  prompt_cache_retention: 'in_memory',
+                },
+                { authorization: `Bearer ${token}` },
+                path,
+                '/api/v1/isolated'
+              ),
+              { isolated: true }
+            );
+
+          expect((await send('first turn')).status).toBe(200);
+          expect((await send('second turn')).status).toBe(200);
+          expect(mockedUpstreamRequest).toHaveBeenCalledTimes(2);
+          expect(mockedUpstreamRequest.mock.calls.map(([input]) => input.request.kind)).toEqual([
+            kind,
+            kind,
+          ]);
+          const bodies = mockedUpstreamRequest.mock.calls.map(([input]) => input.request.body);
+          for (const forwarded of bodies) {
+            expect(forwarded).toMatchObject({
+              model: ISOLATED_INFERENCE_MODEL,
+              prompt_cache_key: 'session-derived-cache-key',
+              prompt_cache_retention: 'in_memory',
+              provider: {
+                only: ['amazon-bedrock'],
+                order: ['amazon-bedrock'],
+                allow_fallbacks: false,
+              },
+            });
+          }
+
+          const serialized = bodies.map(forwarded => JSON.stringify(forwarded));
+          const boundary = serialized[0]!.indexOf(`,"${turnField}":`);
+          expect(boundary).toBeGreaterThan(0);
+          const stablePrefix = (forwarded: string) => forwarded.slice(0, boundary);
+          expect(stablePrefix(serialized[0]!)).toBe(stablePrefix(serialized[1]!));
+          expect(stablePrefix(serialized[0]!)).toContain(
+            '"prompt_cache_key":"session-derived-cache-key"'
+          );
+          expect(stablePrefix(serialized[0]!)).toContain('"prompt_cache_retention":"in_memory"');
+          expect(serialized[0]).not.toBe(serialized[1]);
+        });
+      }
+    );
+
+    it('rejects malformed isolated prompt cache fields before any routing', async () => {
+      await runWithDualMode(async () => {
+        const token = await fixture.token({
+          ...target,
+          sub: user.id,
+          act: { sub: 'cloud-agent-next' },
+        });
+        for (const fields of [
+          { prompt_cache_key: '' },
+          { prompt_cache_key: 'k'.repeat(65) },
+          { prompt_cache_key: 123 },
+          { prompt_cache_retention: 'in-memory' },
+          { prompt_cache_retention: 'persistent' },
+        ]) {
+          const response = await handleLlmProxyRequest(
+            makeRequest(
+              { ...makeBody(ISOLATED_INFERENCE_MODEL), ...fields },
+              { authorization: `Bearer ${token}` },
+              '/chat/completions',
+              '/api/v1/isolated'
+            ),
+            { isolated: true }
+          );
+          expect(response.status).toBe(400);
+        }
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+      });
+    });
+
     it('refuses other models and disallowed request fields before any routing', async () => {
       await runWithDualMode(async () => {
         const token = await fixture.token({

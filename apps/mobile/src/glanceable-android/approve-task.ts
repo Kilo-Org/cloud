@@ -1,7 +1,6 @@
 import { AppRegistry } from 'react-native';
 import { z } from 'zod';
 
-import { i18n } from '@/i18n';
 import { readAppUnlockPreference } from '@/lib/auth/app-unlock-preference';
 import { applyStoredLanguage } from '@/lib/glanceable/apply-stored-language';
 import {
@@ -9,19 +8,12 @@ import {
   restoreFollowedSessionsFromStorage,
   unfollowDismissedSession,
 } from '@/lib/glanceable/session-follow';
-import { runGlanceableApprove } from '@/lib/glanceable/approve-ask';
 import { restorePersistedGlanceable } from '@/lib/glanceable/persist';
 import { republishAnsweredAsk } from '@/lib/glanceable/republish-ask';
 import { registerGlanceableSink } from '@/lib/glanceable/sink-registry';
-import { readWaitingAsk, recordWaitingAsk, type WaitingAsk } from '@/lib/glanceable/waiting-ask';
-import { dismissNeedsInputNotification } from '@/lib/needs-input-notification';
+import { readWaitingAsk } from '@/lib/glanceable/waiting-ask';
 
-import {
-  androidSink,
-  renderStoredSnapshotWithNotice,
-  setGlanceableActionApproving,
-  setGlanceableActionNotice,
-} from './android-sink';
+import { androidSink } from './android-sink';
 
 /**
  * The JS bodies the ongoing notification's Approve action runs headless.
@@ -103,42 +95,12 @@ function readAggregateApproveTarget(
   return { sessionId: parsed.data.session_id, permissionId: parsed.data.permission_id };
 }
 
-function askMatchesAggregateTarget(
-  ask: WaitingAsk,
-  target: { sessionId: string; permissionId: string }
-): boolean {
-  return ask.kiloSessionId === target.sessionId && ask.boundPermissionId === target.permissionId;
-}
-
-/**
- * Settle the record after a replaced request. A mismatch seen inside the
- * service, or a record that now names a different request, keeps the newer
- * ask; only a record still naming the tapped request is cleared.
- */
-async function settleReplacedAsk(
-  aggregateTarget: { sessionId: string; permissionId: string },
-  sawMismatch: () => boolean
-): Promise<WaitingAsk | null> {
-  if (sawMismatch()) {
-    return null;
-  }
-  const current = await readWaitingAsk();
-  if (current !== null && !askMatchesAggregateTarget(current, aggregateTarget)) {
-    return current;
-  }
-  recordWaitingAsk(null);
-  return null;
-}
-
-// A headless approve run has no Activity and no app root, so nothing else has
+// A headless redraw has no Activity and no app root, so nothing else has
 // loaded the Android sink by the time the republish below runs; without the
 // registration the new record would reach no surface and the notification would
 // keep asking. The registry is a Set, so the foreground path registering the
 // same sink again is a no-op.
 registerGlanceableSink(androidSink);
-
-/** The failure line the notification carries until the next tap or publish. */
-const APPROVE_FAILED_KEY = 'glanceable.approveFailed';
 
 /**
  * Biometric App Lock runs outside the mounted tree on Android's headless
@@ -150,59 +112,14 @@ async function isBiometricAppLockBlocking(): Promise<boolean> {
   return (await readAppUnlockPreference()) !== 'disabled';
 }
 
-function translate(key: string): string {
-  return i18n.t(key);
-}
-
 /**
- * Show the retryable failure line: prefix it to the stored snapshot the app last
- * published, so a headless tap that cannot reach the backend still reports the
- * failure the user's tap produced. Awaited, because the render is the only
- * thing that carries the line to the notification and the task may finish right
- * after it; a failed render is dropped — the republish below draws the line
- * again from the same stored counts.
- */
-async function showApproveFailed(ask: WaitingAsk): Promise<void> {
-  setGlanceableActionNotice(translate(APPROVE_FAILED_KEY));
-  try {
-    await renderStoredSnapshotWithNotice({
-      userId: ask.userId,
-      organizationId: ask.organizationId,
-    });
-  } catch {
-    // The republish corrects the surface; the notification keeps its action.
-  }
-}
-
-/**
- * Show the answer in flight: the card reads "Approving…" and drops Approve until
- * the answer settles. Best-effort: the republish after the answer redraws it.
- */
-async function showApproving(ask: WaitingAsk): Promise<void> {
-  setGlanceableActionApproving(true);
-  try {
-    await renderStoredSnapshotWithNotice({
-      userId: ask.userId,
-      organizationId: ask.organizationId,
-    });
-  } catch {
-    // The answer still runs; the republish below corrects the surface.
-  }
-}
-
-/**
- * Answer the recorded ask and update the notification in place. Never throws:
- * the worker completes from the headless task's finish, so a rejection would
- * only lose the failure state the user needs to see. A thrown error is a
- * retryable failure — keep the ask, show the line, leave Approve for another tap.
+ * Handle one headless task delivery and update the notification in place. Never
+ * throws: the worker completes from the headless task's finish, so a rejection
+ * would only lose the state the user needs to see.
  *
- * The failure line is drawn twice: before the republish, so the user does not
- * wait out the refresh's poll budget to learn the tap failed, and again after it,
- * because the republish writes the notification and re-selects the ask from the
- * tray — a line drawn only first can be pruned by the render that follows it,
- * and the user would then see the failure nowhere. Both draws are awaited: the
- * task resolves once the last render has reached the notification, so a headless
- * process cannot exit with the update still in flight.
+ * Aggregate Approve taps are legacy: the aggregate card shows counts only, so
+ * the task restores state and redraws the notification for in-app review without
+ * answering or clearing the ask. Session approvals and dismissals remain.
  */
 export async function handleApproveTask(input?: unknown): Promise<void> {
   // A swiped session notification is an Unfollow (spec "Android: actions" 4):
@@ -243,111 +160,24 @@ export async function handleApproveTask(input?: unknown): Promise<void> {
     }
     return;
   }
-  const aggregateTarget = readAggregateApproveTarget(input);
-  if (aggregateTarget === null) {
+  if (readAggregateApproveTarget(input) === null) {
     // An aggregate Approve must name the exact request it was displayed for.
-    // Fail closed on an unbound or malformed tap instead of acting on the
-    // recorded ask, which may already name a different request.
+    // Fail closed on an unbound or malformed tap instead of acting on it.
     return;
   }
-  let ask: WaitingAsk | null = null;
-  let failed = false;
-  let locked = false;
-  // Only an ask the answer ended leaves a stale tray row to skip. A retryable
-  // failure (and an unexpected throw) keeps the ask waiting, and the republish
-  // has to re-select it so the next tap answers the same session.
-  let askEnded = false;
   try {
-    // A headless run has no app root, so nothing else applies the stored
-    // language — and both the failure line below and the notification the
-    // republish renders must be in the user's language, not English.
     await applyStoredLanguage();
-    // The ask is fenced on the scope this process publishes, and that scope key
-    // is the persisted one on a cold headless process: restore it before the
-    // mirrored ask is read, or a record left by a signed-out account or another
-    // organization would be answered.
     await restorePersistedGlanceable();
-    ask = await readWaitingAsk();
+    const ask = await readWaitingAsk();
     if (ask === null) {
-      // Nothing is recorded, so there is no ask to answer and no action to drop.
+      // Nothing is recorded, so there is no card to redraw.
       return;
     }
-    if (!askMatchesAggregateTarget(ask, aggregateTarget)) {
-      // The recorded ask is no longer the request this tap was shown for.
-      // Redraw the current card without answering, clearing or acking it.
-      await republishAnsweredAsk(ask, false);
-      return;
-    }
-    await showApproving(ask);
-    const aggregateMismatch = { value: false };
-    const result = await runGlanceableApprove({
-      now: () => Date.now(),
-      aggregateTarget: {
-        kiloSessionId: aggregateTarget.sessionId,
-        permissionId: aggregateTarget.permissionId,
-      },
-      onAggregateMismatch: () => {
-        aggregateMismatch.value = true;
-      },
-    });
-    // A replaced request ends nothing: the session still waits on the live one,
-    // so the republish must keep its row instead of skipping it.
-    askEnded = result.kind === 'approved' || (result.kind === 'gone' && result.replaced !== true);
-    if (result.kind === 'gone') {
-      if (result.replaced === true) {
-        // A mid-flight replacement moves the recorded ask to a newer request;
-        // keep that newer record instead of wiping it, and redraw its card.
-        const newer = await settleReplacedAsk(aggregateTarget, () => aggregateMismatch.value);
-        if (newer !== null) {
-          ask = newer;
-        }
-      } else {
-        // Answered elsewhere or no longer pending: dropping the record drops Approve.
-        recordWaitingAsk(null);
-      }
-    } else if (result.kind === 'retryable') {
-      // Keep the record: the notification keeps Approve for another tap.
-      failed = true;
-    } else if (result.kind === 'locked') {
-      // Biometric App Lock is enabled: nothing was answered. The record keeps
-      // its Approve, and the draw below clears the in-flight pill without a
-      // failure line or a republish polled as answered.
-      locked = true;
-    }
+    // Redraw the current card without answering, clearing or acking the ask.
+    await republishAnsweredAsk(ask, false);
   } catch {
-    // Keep the recorded ask and its Approve; only the failure line is needed.
-    failed = ask !== null;
-  }
-  // Settled either way: the next draw shows the answer, the failure, or Approve again.
-  setGlanceableActionApproving(false);
-  if (ask === null) {
-    return;
-  }
-  if (locked) {
-    try {
-      await renderStoredSnapshotWithNotice({
-        userId: ask.userId,
-        organizationId: ask.organizationId,
-      });
-    } catch {
-      // The next publish corrects the surface; the ask keeps its Approve.
-    }
-    return;
-  }
-  if (askEnded) {
-    // The same raise is presented twice: on this card and on the app-owned
-    // needs-input notification, which is a separate carrier with its own
-    // Approve action. The mount that re-plans the posted set is not mounted on
-    // this headless path, so nothing else takes the answered raise off the
-    // shade; awaited, because the headless task ends with this promise.
-    await dismissNeedsInputNotification(ask.kiloSessionId);
-  }
-  if (failed) {
-    await showApproveFailed(ask);
-  }
-  await republishAnsweredAsk(ask, askEnded);
-  if (failed) {
-    await showApproveFailed(ask);
+    // The next publish corrects the surface; a headless rejection would only
+    // lose the redraw.
   }
 }
 

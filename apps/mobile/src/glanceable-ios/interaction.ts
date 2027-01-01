@@ -1,27 +1,27 @@
 // `expo-widgets` is iOS-only by capability (WidgetKit/ActivityKit); the type is
 // the press envelope the Live Activity's Approve arrives in.
 import { type UserInteractionEvent } from 'expo-widgets';
+import { Linking } from 'react-native';
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
 import { applyStoredLanguage } from '@/lib/glanceable/apply-stored-language';
 import { type GlanceableApproveResult, runGlanceableApprove } from '@/lib/glanceable/approve-ask';
 import { restorePersistedGlanceable } from '@/lib/glanceable/persist';
-import { republishAnsweredAsk } from '@/lib/glanceable/republish-ask';
 import { readSignedInScope } from '@/lib/glanceable/scope';
-import { readWaitingAsk, recordWaitingAsk } from '@/lib/glanceable/waiting-ask';
+import { readWaitingAsk } from '@/lib/glanceable/waiting-ask';
+import { launcherSessionUrl } from '@/lib/launcher-surfaces';
 import {
   getLiveActivityEnabled,
   whenLiveActivityPreferenceLoaded,
 } from '@/lib/hooks/use-live-activity-preference';
 
-import { getActiveAgentsLiveActivity, LIVE_ACTIVITY_NAME } from './active-agents-live-activity';
-import { GLANCEABLE_APPROVE_TARGET } from './approve-target';
 import {
-  renderStoredSnapshotWithNotice,
-  setGlanceableActionApproving,
-  setGlanceableActionNotice,
-} from './ios-sink';
+  getActiveAgentsLiveActivity,
+  LIVE_ACTIVITY_NAME,
+  OPEN_AGENTS_URL,
+} from './active-agents-live-activity';
+import { GLANCEABLE_APPROVE_TARGET } from './approve-target';
 import {
   beginSessionCardPress,
   findSessionCard,
@@ -105,130 +105,27 @@ async function liveActivityEnabled(): Promise<boolean | null> {
 }
 
 /**
- * Answer through the shared flow. `runGlanceableApprove` classifies its own
- * failures; anything that still escapes is a failure the user can retry, never
- * a missing answer.
- */
-async function approveResult(): Promise<GlanceableApproveResult> {
-  try {
-    return await runGlanceableApprove({ now: () => Date.now() });
-  } catch {
-    return { kind: 'retryable' };
-  }
-}
-
-/**
- * Put the retryable failure line on the card, the surface the press came from.
- * A background press has no app on screen, so the toast below cannot be the
- * only feedback: the notice rides the next Live Activity update, exactly as the
- * Android notification carries it. Best effort — the toast and the recorded ask
- * still stand when the card cannot be updated.
- */
-async function showApproveFailed(): Promise<void> {
-  setGlanceableActionNotice(i18n.t(APPROVE_FAILED_KEY));
-  try {
-    await renderStoredSnapshotWithNotice({ skipRestore: true });
-  } catch {
-    // The next publish corrects the surface; the card keeps its actions.
-  }
-}
-
-/**
- * Show the press on the card: Approve becomes a muted Approving… pill, and the
- * card hides an earlier failure line while the retry it asked for runs.
- * Best effort — the answer below still runs when the card cannot be updated.
- */
-async function showApproving(): Promise<void> {
-  setGlanceableActionApproving(true);
-  try {
-    await renderStoredSnapshotWithNotice({ skipRestore: true });
-  } catch {
-    // The answer still runs; the flag is cleared and re-rendered after it.
-  }
-}
-
-/**
- * Answer the recorded ask through the shared flow and drop the action once it
- * is answered. The record is captured before the flow runs, because a
- * successful answer clears it and its ids are what the republish below needs.
+ * The aggregate card shows only counts, so a press from an already-running or
+ * cached card opens the app to review the waiting session instead of approving
+ * it in place.
  */
 async function approveFromCard(): Promise<GlanceableInteractionOutcome> {
-  // A press can launch this process in the background with no mounted app root,
-  // so nothing else has applied the stored language yet — the same wait the
-  // Android headless task performs before it translates. Every line this press
-  // produces is translated below: the toast, the card's failure notice, and the
-  // widget props the republish renders. Switching i18n first is what keeps them
-  // in the user's language instead of English.
-  // The language and the persisted glanceable are independent background
-  // restores. The mirrored ask's cross-scope fence compares against the scope
-  // key that restore fills: reading the ask before both settle would accept a
-  // record left by a signed-out account or another organization and answer it.
-  await Promise.all([applyStoredLanguage(), restorePersistedGlanceable()]);
-  const ask = await readWaitingAsk();
-  // Set the flag synchronously, then let the optimistic render overlap the
-  // answer request; it is awaited before any post-answer write so ActivityKit
-  // updates stay ordered.
-  const approvingRender = showApproving();
-  let failureShown = false;
-  let clearedShown = false;
+  let url = OPEN_AGENTS_URL;
   try {
-    const result = await approveResult();
-    await approvingRender;
-    // The answer is in: the published states below no longer carry the pill.
-    setGlanceableActionApproving(false);
-    if (result.kind === 'retryable') {
-      // The record stays, so the card keeps Approve for another tap. The toast
-      // only reaches the user with the app up, so the card itself carries the
-      // failure line as well.
-      toast.error(i18n.t(APPROVE_FAILED_KEY));
-      failureShown = true;
-      await showApproveFailed();
-      return result;
-    }
-    if (result.kind === 'locked') {
-      // Biometric App Lock is enabled: nothing was answered. The finally block
-      // clears the in-flight pill and redraws the card with Approve still in
-      // place; there is no failure line and no republish to poll as answered.
-      return result;
-    }
-    if (result.kind === 'gone') {
-      // Answered elsewhere or no longer pending: dropping the record drops the
-      // tap, the same way the Android headless task drops it.
-      recordWaitingAsk(null);
-    }
-    // Clear the pill on the card now rather than after the tray-refresh poll
-    // loop, so the user sees the answered state immediately.
-    clearedShown = true;
-    try {
-      await renderStoredSnapshotWithNotice({ skipRestore: true });
-    } catch {
-      // The next publish corrects the surface.
-    }
+    await restorePersistedGlanceable();
+    const ask = await readWaitingAsk();
     if (ask !== null) {
-      // The republish skips that session's stale tray row only for an ended
-      // ask; a `none` outcome leaves the ask as it is, so re-selecting it
-      // keeps the session the card names, and a replaced request leaves the
-      // session waiting for the live one.
-      await republishAnsweredAsk(
-        ask,
-        result.kind === 'approved' || (result.kind === 'gone' && result.replaced !== true)
-      );
+      url = launcherSessionUrl(ask.kiloSessionId);
     }
-    return result;
-  } finally {
-    // Every outcome — answered, gone, nothing to answer, failed, or a throw —
-    // ends the in-flight pill. A failure already re-rendered with its line, and
-    // cleared outcomes rendered before the tray poll; only a path that never
-    // drew the cleared state (locked, or an escaping throw) redraws here.
-    setGlanceableActionApproving(false);
-    if (!failureShown && !clearedShown) {
-      try {
-        await renderStoredSnapshotWithNotice({ skipRestore: true });
-      } catch {
-        // The next publish corrects the surface.
-      }
-    }
+  } catch {
+    // Opening the agents list still safely routes the press to the app.
   }
+  try {
+    await Linking.openURL(url);
+  } catch {
+    // A host that cannot open the link leaves the card on screen.
+  }
+  return { kind: 'none' };
 }
 
 /**
@@ -323,6 +220,9 @@ export async function handleGlanceableInteraction(
     if (event.target !== GLANCEABLE_APPROVE_TARGET) {
       return { kind: 'unhandled' };
     }
+    if (sessionCard === null) {
+      return await approveFromCard();
+    }
     const enabled = await liveActivityEnabled();
     if (enabled === null) {
       return { kind: 'retryable' };
@@ -330,7 +230,7 @@ export async function handleGlanceableInteraction(
     if (!enabled) {
       return { kind: 'none' };
     }
-    return await (sessionCard === null ? approveFromCard() : approveFromSessionCard(sessionCard));
+    return await approveFromSessionCard(sessionCard);
   } catch {
     // An escaping throw is a failed press, not a crash: the card keeps its
     // Approve, and the tap that failed is the tap the user can repeat.

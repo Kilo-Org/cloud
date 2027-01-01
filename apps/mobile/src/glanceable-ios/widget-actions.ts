@@ -3,7 +3,6 @@ import { Linking } from 'react-native';
 
 import { getGlanceableSnapshotForSignedInScope } from '@/lib/glanceable/persist';
 import { getSurfaceExtras, setSurfaceExtras } from '@/lib/glanceable/surface-extras';
-import { runWidgetApprove } from '@/lib/glanceable/widget-actions';
 import { LAUNCHER_NEW_AGENT_URL, LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
 
 import HOME_WIDGET_CONTRACT from '../../plugins/home-widget-contract.json';
@@ -199,14 +198,9 @@ async function openFromPress(uri: string): Promise<void> {
  * Run one press. New agent opens the new-session screen: starting an agent
  * needs the composer, and the press already brought the app up.
  *
- * Approve runs in place. `runWidgetApprove` republishes the tray through every
- * sink on success, which writes fresh widget props and is the answer the widget
- * shows; a failed call pushes Approve's own couldn't-do-it feedback here,
- * because no republish happens. An approve that cannot complete in place
- * (`none`: nothing waiting; `no-permission`: the agent asked a free-form
- * question the widget must never invent an answer to; `locked`: Biometric App
- * Lock requires authenticating in the app) opens the agents list — the same
- * destination the Android twin opens (`glanceable-android/register.ts`).
+ * The Home widget never displays the session and command an approval would
+ * authorize, so a cached or legacy Approve press clears its stale feedback,
+ * redraws the widget, and opens the agents list for in-app review.
  */
 async function performWidgetAction(press: PressedEntry): Promise<void> {
   const { action } = press;
@@ -214,33 +208,9 @@ async function performWidgetAction(press: PressedEntry): Promise<void> {
     await openFromPress(LAUNCHER_NEW_AGENT_URL);
     return;
   }
-  // Retire the previous press's failure line before this one runs. A success
-  // republishes the tray from inside `runWidgetApprove`, and the builder reads
-  // this module's extras while it does: a leftover couldn't-approve line would
-  // ride out with the fresh counts and show an error for an approval that just
-  // worked. Clearing up front also makes every outcome below the only writer.
-  // The sweep runs its presses sequentially, so no sibling press can observe
-  // the gap.
   setSurfaceExtras({ ...getSurfaceExtras(), actionFeedback: null });
-  const result = await runWidgetApprove(press.approvalKey);
-  if (result.kind === 'approved') {
-    return;
-  }
-  setSurfaceExtras({
-    ...getSurfaceExtras(),
-    // The failure line is Approve's own retry copy, so Approve stays offered
-    // and the body tap still opens Kilo.
-    actionFeedback: result.kind === 'failed' ? 'couldNotApprove' : null,
-  });
   republishWidgetProps();
-  if (
-    result.kind === 'none' ||
-    result.kind === 'no-permission' ||
-    result.kind === 'stale' ||
-    result.kind === 'locked'
-  ) {
-    await openFromPress(OPEN_AGENTS_URI);
-  }
+  await openFromPress(OPEN_AGENTS_URI);
 }
 
 let sweeping = false;

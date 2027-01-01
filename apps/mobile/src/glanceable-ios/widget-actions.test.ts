@@ -8,16 +8,13 @@ import {
   GLANCEABLE_SNAPSHOT_EXPIRY_MS,
   type GlanceableAgentsSnapshot,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
-import { emptyHomeWidgetDetails, type HomeWidgetDetails } from '@kilocode/app-shared/home-widget';
-
-import { setHomeWidgetDetails } from '@/lib/glanceable/home-widget-data';
 import { _setLastGlanceableSnapshotForTests } from '@/lib/glanceable/persist';
 import { getSurfaceExtras, setSurfaceExtras } from '@/lib/glanceable/surface-extras';
 
 import { type UserInteractionEvent } from 'expo-widgets';
 
 import { WIDGET_NAME } from './active-agents-widget';
-import { _resetIosSinkForTests, publishWidgetSnapshot } from './ios-sink';
+import { _resetIosSinkForTests } from './ios-sink';
 import {
   PENDING_ACTION_TTL_MS,
   pendingActionForEvent,
@@ -25,7 +22,6 @@ import {
   registerWidgetActionHandling,
   runPendingWidgetActions,
 } from './widget-actions';
-import { buildGlanceableViewProps } from './view-props';
 
 // The widget surfaces are unreachable under vitest: the swift-ui primitives are
 // recording stubs, react-native is stubbed, and expo-widgets' factories are
@@ -193,7 +189,6 @@ function snapshotFor(sessions: { status: string }[], now = NOW): GlanceableAgent
 }
 
 const APPROVAL_KEY = 'a'.repeat(64);
-const APPROVABLE: HomeWidgetDetails = { ...emptyHomeWidgetDetails(), approvalKey: APPROVAL_KEY };
 
 // ── marker mapping ──────────────────────────────────────────────────────────
 
@@ -304,10 +299,9 @@ describe('runPendingWidgetActions', () => {
     ];
     // Hold the action in flight so the test can inspect the stored timeline
     // while the action is running.
-    const gate = Promise.withResolvers<{ kind: string }>();
-    mocks.runWidgetApprove.mockImplementation(async () => {
+    const gate = Promise.withResolvers<undefined>();
+    mocks.linkingOpenURL.mockImplementation(async () => {
       await gate.promise;
-      return { kind: 'approved' };
     });
     const sweep = runPendingWidgetActions();
 
@@ -317,10 +311,10 @@ describe('runPendingWidgetActions', () => {
     await vi.waitFor(() => {
       expect(widgetState.timeline[0]?.props).not.toHaveProperty('pendingAction');
     });
-    gate.resolve({ kind: 'approved' });
+    gate.resolve(undefined);
     await sweep;
 
-    expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
+    expect(mocks.linkingOpenURL).toHaveBeenCalledTimes(1);
     expect(widgetState.timeline[0]?.props).toMatchObject({ primaryCount: 1 });
   });
 
@@ -329,7 +323,6 @@ describe('runPendingWidgetActions', () => {
       { date: new Date(1), props: { pendingAction: 'approve' } },
       { date: new Date(2), props: { statusLine: 'Updates delayed' } },
     ];
-    mocks.runWidgetApprove.mockResolvedValue({ kind: 'approved' });
 
     await runPendingWidgetActions();
 
@@ -337,7 +330,7 @@ describe('runPendingWidgetActions', () => {
       { date: new Date(1), props: {} },
       { date: new Date(2), props: { statusLine: 'Updates delayed' } },
     ]);
-    expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
+    expect(mocks.linkingOpenURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions');
   });
 
   it('drops a carried press older than the TTL without running it', async () => {
@@ -377,58 +370,54 @@ describe('runPendingWidgetActions', () => {
 
   it('never runs the same press twice on a second sweep', async () => {
     widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
-    mocks.runWidgetApprove.mockResolvedValue({ kind: 'approved' });
 
     await runPendingWidgetActions();
     await runPendingWidgetActions();
 
-    expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
+    expect(mocks.linkingOpenURL).toHaveBeenCalledTimes(1);
   });
 
   it('answers Approve once when live delivery resolves after the foreground clear', async () => {
     widgetState.timeline = [
       { date: new Date(1), props: { pendingAction: 'approve', pendingActionAt: Date.now() } },
     ];
-    mocks.runWidgetApprove.mockResolvedValue({ kind: 'approved' });
 
     const foreground = runPendingWidgetActions();
     const heldRead = Promise.withResolvers<null>();
     widgetState.timelineReadGate = heldRead.promise;
     const live = runPendingWidgetActions({ source: WIDGET_NAME });
     await vi.waitFor(() => {
-      expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
+      expect(mocks.linkingOpenURL).toHaveBeenCalledTimes(1);
     });
     heldRead.resolve(null);
     await Promise.all([foreground, live]);
 
-    expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
+    expect(mocks.linkingOpenURL).toHaveBeenCalledTimes(1);
   });
 
   it('never runs the same press twice on overlapping sweeps', async () => {
     widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
-    const gate = Promise.withResolvers<{ kind: string }>();
-    mocks.runWidgetApprove.mockImplementation(async () => {
+    const gate = Promise.withResolvers<undefined>();
+    mocks.linkingOpenURL.mockImplementation(async () => {
       await gate.promise;
-      return { kind: 'approved' };
     });
     const first = runPendingWidgetActions();
     const second = runPendingWidgetActions();
-    gate.resolve({ kind: 'approved' });
+    gate.resolve(undefined);
     await Promise.all([first, second]);
 
-    expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
+    expect(mocks.linkingOpenURL).toHaveBeenCalledTimes(1);
   });
 
   it('answers a press that lands while a sweep is running instead of dropping it', async () => {
     widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
-    const gate = Promise.withResolvers<{ kind: string }>();
-    mocks.runWidgetApprove.mockImplementation(async () => {
+    const gate = Promise.withResolvers<undefined>();
+    mocks.linkingOpenURL.mockImplementation(async () => {
       await gate.promise;
-      return { kind: 'approved' };
     });
     const sweep = runPendingWidgetActions();
     await vi.waitFor(() => {
-      expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
+      expect(mocks.linkingOpenURL).toHaveBeenCalledTimes(1);
     });
 
     // The second press lands mid-sweep: the intent patched its marker into the
@@ -437,32 +426,30 @@ describe('runPendingWidgetActions', () => {
     // would only be answered at the next launch or foreground.
     widgetState.timeline = [{ date: new Date(2), props: { pendingAction: 'new-agent' } }];
     const live = runPendingWidgetActions({ source: WIDGET_NAME });
-    gate.resolve({ kind: 'approved' });
+    gate.resolve(undefined);
     await Promise.all([sweep, live]);
 
-    expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
     expect(mocks.linkingOpenURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions/new');
     // The follow-up pass cleared the marker it ran, so a later sweep cannot
     // repeat the press it already answered.
     expect(widgetState.timeline[0]?.props).not.toHaveProperty('pendingAction');
     await runPendingWidgetActions();
-    expect(mocks.linkingOpenURL).toHaveBeenCalledTimes(1);
+    expect(mocks.linkingOpenURL).toHaveBeenCalledTimes(2);
   });
 
   it("answers a press whose marker the running action's republish erased", async () => {
     widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
-    const gate = Promise.withResolvers<{ kind: string }>();
-    mocks.runWidgetApprove.mockImplementation(async () => {
+    const gate = Promise.withResolvers<undefined>();
+    mocks.linkingOpenURL.mockImplementation(async () => {
       await gate.promise;
-      // The answered approve republishes the tray: the sink builds fresh props
+      // The answered action republishes the tray: the sink builds fresh props
       // from the snapshot and writes the whole timeline, which is what takes
       // the mid-sweep press's marker with it.
       widgetState.timeline = [{ date: new Date(3), props: { primaryCount: 1 } }];
-      return { kind: 'approved' };
     });
     const sweep = runPendingWidgetActions();
     await vi.waitFor(() => {
-      expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
+      expect(mocks.linkingOpenURL).toHaveBeenCalledTimes(1);
     });
 
     // The press lands while the first action runs, so the live listener reads
@@ -473,28 +460,26 @@ describe('runPendingWidgetActions', () => {
     // Wait for the delivery read before the republish lands: the press is held
     // as an action, not as a marker a later pass could re-read.
     await live;
-    gate.resolve({ kind: 'approved' });
+    gate.resolve(undefined);
     await sweep;
 
     // The follow-up pass answers the held press. Re-reading the timeline after
     // the republish finds no marker, which is the drop this covers.
-    expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
     expect(mocks.linkingOpenURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions/new');
   });
 
   it('waits for the held press read before the sweep decides to stop', async () => {
     widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
-    const gate = Promise.withResolvers<{ kind: string }>();
-    mocks.runWidgetApprove.mockImplementation(async () => {
+    const gate = Promise.withResolvers<undefined>();
+    mocks.linkingOpenURL.mockImplementation(async () => {
       await gate.promise;
-      // The answered approve republishes the tray, which takes the mid-sweep
+      // The answered action republishes the tray, which takes the mid-sweep
       // press's marker with it.
       widgetState.timeline = [{ date: new Date(3), props: { primaryCount: 1 } }];
-      return { kind: 'approved' };
     });
     const sweep = runPendingWidgetActions();
     await vi.waitFor(() => {
-      expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
+      expect(mocks.linkingOpenURL).toHaveBeenCalledTimes(1);
     });
 
     // The second press lands mid-sweep and its delivery read is still in
@@ -506,7 +491,7 @@ describe('runPendingWidgetActions', () => {
     widgetState.timelineReadGate = heldRead.promise;
     const live = runPendingWidgetActions({ source: WIDGET_NAME });
 
-    gate.resolve({ kind: 'approved' });
+    gate.resolve(undefined);
     // Let the running sweep run out its queued pass before the read lands: the
     // drop this covers is that pass deciding to stop while the read is out.
     await new Promise<void>(resolve => {
@@ -515,13 +500,11 @@ describe('runPendingWidgetActions', () => {
     heldRead.resolve(null);
     await Promise.all([sweep, live]);
 
-    expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
     expect(mocks.linkingOpenURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions/new');
   });
 
   it('revalidates the timeline before clearing a live widget press', async () => {
     widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
-    mocks.runWidgetApprove.mockResolvedValue({ kind: 'approved' });
     widgetState.timelineReads = 0;
 
     await runPendingWidgetActions({ source: WIDGET_NAME });
@@ -530,20 +513,19 @@ describe('runPendingWidgetActions', () => {
     // clearing write can never be built from a snapshot a concurrent press
     // already outdated.
     expect(widgetState.timelineReads).toBe(2);
-    expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
+    expect(mocks.linkingOpenURL).toHaveBeenCalledTimes(1);
     expect(widgetState.timeline[0]?.props).not.toHaveProperty('pendingAction');
   });
 
   it('re-reads the timeline on a resweep pass triggered mid-press', async () => {
     widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
-    const gate = Promise.withResolvers<{ kind: string }>();
-    mocks.runWidgetApprove.mockImplementation(async () => {
+    const gate = Promise.withResolvers<undefined>();
+    mocks.linkingOpenURL.mockImplementation(async () => {
       await gate.promise;
-      return { kind: 'approved' };
     });
     const sweep = runPendingWidgetActions({ source: WIDGET_NAME });
     await vi.waitFor(() => {
-      expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
+      expect(mocks.linkingOpenURL).toHaveBeenCalledTimes(1);
     });
 
     // The racing press is read at delivery, then the follow-up pass reads the
@@ -551,7 +533,7 @@ describe('runPendingWidgetActions', () => {
     widgetState.timeline = [{ date: new Date(2), props: { pendingAction: 'new-agent' } }];
     const live = runPendingWidgetActions({ source: WIDGET_NAME });
     await live;
-    gate.resolve({ kind: 'approved' });
+    gate.resolve(undefined);
     await sweep;
 
     // Validation read, sweep read, racing press delivery read, follow-up pass.
@@ -569,7 +551,7 @@ describe('runPendingWidgetActions', () => {
     expect(widgetState.timeline).toEqual([
       { date: new Date(1), props: { pendingAction: 'approve' } },
     ]);
-    expect(mocks.runWidgetApprove).not.toHaveBeenCalled();
+    expect(mocks.linkingOpenURL).not.toHaveBeenCalled();
   });
 
   it('runs a racing press whose marker arrived during a live pre-read', async () => {
@@ -615,11 +597,10 @@ describe('runPendingWidgetActions', () => {
 
   it('maps a live interaction event through the marker and runs it once', async () => {
     widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
-    mocks.runWidgetApprove.mockResolvedValue({ kind: 'approved' });
     registerWidgetActionHandling();
     // The launch sweep already picked the cold-start press up.
     await vi.waitFor(() => {
-      expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(1);
+      expect(mocks.linkingOpenURL).toHaveBeenCalledTimes(1);
     });
 
     widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
@@ -629,7 +610,7 @@ describe('runPendingWidgetActions', () => {
       timestamp: NOW,
     });
     await vi.waitFor(() => {
-      expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(2);
+      expect(mocks.linkingOpenURL).toHaveBeenCalledTimes(2);
     });
 
     // Another widget kind's press owns no marker here, and this sweep must not
@@ -639,112 +620,47 @@ describe('runPendingWidgetActions', () => {
       target: '__expo_widgets_target_0',
       timestamp: NOW,
     });
-    expect(mocks.runWidgetApprove).toHaveBeenCalledTimes(2);
+    expect(mocks.linkingOpenURL).toHaveBeenCalledTimes(2);
   });
 
-  it("pushes the couldn't-approve feedback and fresh props when the approve fails", async () => {
+  it('clears stale feedback and republishes fresh props for a legacy Approve press', async () => {
     widgetState.timeline = [
       { date: new Date(1), props: { pendingAction: 'approve', pendingApprovalKey: APPROVAL_KEY } },
     ];
-    mocks.runWidgetApprove.mockResolvedValue({ kind: 'failed' });
-    _setLastGlanceableSnapshotForTests(snapshotFor([{ status: 'permission' }]));
-    setHomeWidgetDetails(APPROVABLE);
+    setSurfaceExtras({
+      newestSessionTitle: 'Fix the flaky test',
+      actionFeedback: 'couldNotApprove',
+    });
+    _setLastGlanceableSnapshotForTests(snapshotFor([{ status: 'permission' }], Date.now()));
 
     await runPendingWidgetActions();
-    setHomeWidgetDetails(emptyHomeWidgetDetails());
 
-    expect(mocks.runWidgetApprove).toHaveBeenCalledExactlyOnceWith(APPROVAL_KEY);
-
-    expect(getSurfaceExtras().actionFeedback).toBe('couldNotApprove');
+    expect(mocks.runWidgetApprove).not.toHaveBeenCalled();
+    expect(getSurfaceExtras().actionFeedback).toBeNull();
     expect(widgetState.snapshots).toHaveLength(1);
     expect(widgetState.snapshots[0]).toMatchObject({
-      newestTitle: 'glanceable.couldNotApprove',
-      // Approve is still available: the call failed, not the work.
-      actions: { approve: true, newAgent: true },
+      newestTitle: 'glanceable.newestSession',
     });
+    expect(mocks.linkingOpenURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions');
   });
 
-  it('keeps the delayed and expiry frames on the failure republish', async () => {
+  it('keeps the delayed and expiry frames on the legacy press republish', async () => {
     widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
-    mocks.runWidgetApprove.mockResolvedValue({ kind: 'failed' });
-    // Built against the wall clock, unlike this suite's fixed `NOW` snapshots:
-    // the two trailing frames have to still be ahead of `now` to be written.
     const snapshot = snapshotFor([{ status: 'permission' }], Date.now());
     _setLastGlanceableSnapshotForTests(snapshot);
 
     await runPendingWidgetActions();
 
-    // The failure republish replaces the timeline, so it owes WidgetKit the
-    // same three frames the sink writes: a single frame would leave a widget
-    // nothing refreshes claiming the failure line as current past `expiresAt`.
+    // The republish replaces the timeline, so it owes WidgetKit the same three
+    // frames the sink writes.
     expect(widgetState.timeline).toHaveLength(3);
-    expect(widgetState.timeline[0]?.props.newestTitle).toBe('glanceable.couldNotApprove');
     expect(widgetState.timeline[1]?.props.statusLine).toBe('glanceable.stale');
     expect(widgetState.timeline[2]?.date.getTime()).toBe(Date.parse(snapshot.expiresAt));
     expect(widgetState.timeline[2]?.props).toMatchObject({ statusLine: 'glanceable.expired' });
   });
 
-  it('schedules the terminal clear and restores the terminal frame on failure republish', async () => {
-    widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
-    mocks.runWidgetApprove.mockResolvedValue({ kind: 'failed' });
-    mocks.lastSnapshot = buildGlanceableSnapshot({
-      sessions: [],
-      userId: 'u1',
-      organizationId: null,
-      now: Date.now(),
-      status: 'signed_out',
-    });
-    clearRefresh.hold = true;
-
-    await runPendingWidgetActions();
-    expect(clearRefresh.calls).toBe(1);
-    expect(widgetState.snapshots).toHaveLength(1);
-    expect(widgetState.snapshots[0]).toMatchObject({ home: { status: 'signed_out' } });
-
-    clearRefresh.hold = false;
-    clearRefresh.release();
-    await Promise.resolve();
-    await Promise.resolve();
-
-    // The native clear removed the terminal frame, so the sink rewrites it.
-    expect(widgetState.snapshots).toHaveLength(2);
-    expect(widgetState.snapshots.at(-1)).toMatchObject({ home: { status: 'signed_out' } });
-  });
-
-  it('does not restore a terminal frame superseded while the failure clear is pending', async () => {
-    widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
-    mocks.runWidgetApprove.mockResolvedValue({ kind: 'failed' });
-    mocks.lastSnapshot = buildGlanceableSnapshot({
-      sessions: [],
-      userId: 'u1',
-      organizationId: null,
-      now: Date.now(),
-      status: 'signed_out',
-    });
-    clearRefresh.hold = true;
-
-    await runPendingWidgetActions();
-    expect(clearRefresh.calls).toBe(1);
-    publishWidgetSnapshot(snapshotFor([{ status: 'busy' }], Date.now()));
-    expect(widgetState.snapshots).toHaveLength(2);
-
-    clearRefresh.hold = false;
-    clearRefresh.release();
-    await Promise.resolve();
-    await Promise.resolve();
-
-    // A newer publish bumped the epoch, so the late clear cannot put the old
-    // terminal frame back over the content frame.
-    expect(widgetState.snapshots).toHaveLength(2);
-    expect(widgetState.snapshots.at(-1)).toMatchObject({ home: { status: 'content' } });
-  });
-
   it('writes one frame when the last snapshot already lapsed', async () => {
     widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
-    mocks.runWidgetApprove.mockResolvedValue({ kind: 'failed' });
-    // A snapshot that lapsed while the app was away: both trailing frames would
-    // land behind the current one, and WidgetKit never rewinds to an entry it
-    // has already passed, so the failure line keeps the timeline to itself.
     _setLastGlanceableSnapshotForTests(
       snapshotFor([{ status: 'permission' }], Date.now() - GLANCEABLE_SNAPSHOT_EXPIRY_MS - 60_000)
     );
@@ -752,42 +668,6 @@ describe('runPendingWidgetActions', () => {
     await runPendingWidgetActions();
 
     expect(widgetState.timeline).toHaveLength(1);
-    expect(widgetState.timeline[0]?.props.newestTitle).toBe('glanceable.couldNotApprove');
-  });
-
-  it('clears the previous failure line before a retried approve runs', async () => {
-    // The first press failed and left its line owning the reserved slot.
-    setSurfaceExtras({
-      newestSessionTitle: 'Fix the flaky test',
-      actionFeedback: 'couldNotApprove',
-    });
-    widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
-    let feedbackDuringRun: string | null = 'not captured';
-    let newestDuringRun: string | null = 'not captured';
-    const gate = Promise.withResolvers<{ kind: string }>();
-    mocks.runWidgetApprove.mockImplementation(async () => {
-      // A success republishes the tray from inside the action, so the props
-      // must already be free of the stale failure line at this moment.
-      feedbackDuringRun = getSurfaceExtras().actionFeedback;
-      newestDuringRun = buildGlanceableViewProps(
-        snapshotFor([{ status: 'busy' }]),
-        {},
-        key => key
-      ).newestTitle;
-      await gate.promise;
-      return { kind: 'approved' };
-    });
-
-    const sweep = runPendingWidgetActions();
-    gate.resolve({ kind: 'approved' });
-    await sweep;
-
-    // Without the up-front clear the widget would answer a successful
-    // approval with "Could not approve" and the newest-session line would
-    // never come back.
-    expect(feedbackDuringRun).toBeNull();
-    expect(newestDuringRun).toBe('glanceable.newestSession');
-    expect(getSurfaceExtras().actionFeedback).toBeNull();
   });
 
   it('opens the new-session screen for a New agent press without running Approve', async () => {
@@ -805,72 +685,25 @@ describe('runPendingWidgetActions', () => {
     expect(widgetState.timeline).toEqual([{ date: new Date(1), props: {} }]);
   });
 
-  it('hands an approve with nothing to act on to the agents list', async () => {
-    widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
-    mocks.runWidgetApprove.mockResolvedValue({ kind: 'none' });
-
-    await runPendingWidgetActions();
-
-    expect(mocks.linkingOpenURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions');
-  });
-
-  it('hands a question-waiting approve to the app instead of inventing an answer', async () => {
-    widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
-    mocks.runWidgetApprove.mockResolvedValue({ kind: 'no-permission' });
-
-    await runPendingWidgetActions();
-
-    expect(mocks.linkingOpenURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions');
-  });
-
-  it('hands a locked approve to the app without failure feedback', async () => {
-    widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
-    mocks.runWidgetApprove.mockResolvedValue({ kind: 'locked' });
-
-    await runPendingWidgetActions();
-
-    expect(getSurfaceExtras().actionFeedback).toBeNull();
-    expect(mocks.linkingOpenURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions');
-  });
-
-  it('keeps a failed press on the widget without opening the app', async () => {
-    widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
-    mocks.runWidgetApprove.mockResolvedValue({ kind: 'failed' });
-
-    await runPendingWidgetActions();
-
-    expect(mocks.linkingOpenURL).not.toHaveBeenCalled();
-  });
-
-  it('leaves the answering to the republishing sink on a successful action', async () => {
-    widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
-    mocks.runWidgetApprove.mockResolvedValue({ kind: 'approved' });
-    _setLastGlanceableSnapshotForTests(snapshotFor([{ status: 'busy' }]));
-
-    await runPendingWidgetActions();
-
-    expect(widgetState.snapshots).toEqual([]);
-    expect(getSurfaceExtras().actionFeedback).toBeNull();
-  });
-
   it('sweeps nothing when no entry carries a marker', async () => {
     widgetState.timeline = [{ date: new Date(1), props: { primaryCount: 1 } }];
 
     await runPendingWidgetActions();
 
-    expect(mocks.runWidgetApprove).not.toHaveBeenCalled();
+    expect(mocks.linkingOpenURL).not.toHaveBeenCalled();
     expect(widgetState.timeline).toEqual([{ date: new Date(1), props: { primaryCount: 1 } }]);
   });
 
   it('sweeps a cold-start press without a snapshot to rebuild from', async () => {
     widgetState.timeline = [{ date: new Date(1), props: { pendingAction: 'approve' } }];
-    mocks.runWidgetApprove.mockResolvedValue({ kind: 'none' });
 
     await runPendingWidgetActions();
 
     // The marker is still cleared in place, so the widget stops claiming the
     // press even though no snapshot exists to rebuild full props from.
     expect(widgetState.timeline[0]?.props).toEqual({});
+    expect(mocks.linkingOpenURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions');
+    expect(mocks.runWidgetApprove).not.toHaveBeenCalled();
   });
 });
 

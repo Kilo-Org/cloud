@@ -8,21 +8,20 @@ import { type GlanceableApproveResult } from '@/lib/glanceable/approve-ask';
 import { type WaitingAsk } from '@/lib/glanceable/waiting-ask';
 
 /**
- * Cross-platform parity for the activity Approve action.
+ * Cross-platform parity for aggregate activity presses.
  *
  * The two glanceable surfaces are different native transports — iOS renders an
  * ActivityKit Live Activity through `expo-widgets`, Android renders the Live
  * Update notification through its local Expo module and boots the answer as
- * headless JS — so the press arrives through two platform entry points:
+ * headless JS — so a legacy press arrives through two platform entry points:
  * `@/glanceable-ios/interaction` and `@/glanceable-android/approve-task`.
  *
- * This suite drives both entry points with the same recorded ask and the same
- * shared result, and pins that the user-visible outcome is the same on both:
- * one shared answer body (`runGlanceableApprove`), the same translated retry
- * line with the record kept for a second tap, the same silent drop once the
- * permission was answered elsewhere, and no failure line on a success or a
- * non-approvable ask. A change that forks the behavior per platform fails here
- * rather than only on one device.
+ * Both aggregate cards display counts only, never the session and command an
+ * approval would authorize. This suite drives both entry points with the same
+ * recorded ask and pins that neither answers the ask in place: no shared
+ * approval runs, no ask is cleared, no failure line appears, and both restore
+ * the persisted scope before reading the mirrored ask. iOS opens the waiting
+ * session for in-app review; Android redraws the card without ending the ask.
  */
 
 const ASK: WaitingAsk = {
@@ -46,6 +45,8 @@ const mocks = vi.hoisted(() => ({
   restorePersistedGlanceable: vi.fn<() => Promise<void>>(),
   runGlanceableApprove: vi.fn<() => Promise<GlanceableApproveResult>>(),
   refreshGlanceableSnapshot: vi.fn<() => Promise<void>>(),
+  linkingOpenURL: vi.fn<(url: string) => Promise<void>>(),
+  readAppUnlockPreference: vi.fn<() => Promise<string>>(),
   language: {
     whenLanguagePreferenceLoaded: vi.fn<() => Promise<void>>(),
     getResolvedLanguage: vi.fn<() => SupportedLanguage>(),
@@ -54,13 +55,8 @@ const mocks = vi.hoisted(() => ({
     whenLoaded: vi.fn<() => Promise<boolean>>(),
   },
   getInstances: vi.fn(),
-  toastError: vi.fn(),
-  setPendingDeepLink: vi.fn(),
   iosNotice: vi.fn<(notice: string | null) => void>(),
-  iosRender: vi.fn<() => void | Promise<void>>(),
   androidNotice: vi.fn<(notice: string | null) => void>(),
-  androidRender:
-    vi.fn<(ctx: { userId: string; organizationId: string | null }) => void | Promise<void>>(),
   registerHeadlessTask: vi.fn(),
 }));
 
@@ -94,7 +90,7 @@ vi.mock('@/lib/hooks/use-live-activity-preference', () => ({
 vi.mock('@/glanceable-ios/ios-sink', () => ({
   setGlanceableActionNotice: mocks.iosNotice,
   setGlanceableActionApproving: vi.fn(),
-  renderStoredSnapshotWithNotice: mocks.iosRender,
+  renderStoredSnapshotWithNotice: vi.fn(),
 }));
 vi.mock('@/glanceable-ios/active-agents-live-activity', () => ({
   LIVE_ACTIVITY_NAME: 'ActiveAgentsLiveActivity',
@@ -110,10 +106,8 @@ vi.mock('@/glanceable-ios/session-card-press', () => ({
 vi.mock('@/lib/auth/secure-store-value', () => ({
   readStoredValue: vi.fn().mockResolvedValue(null),
 }));
-// Both headless presses read App Lock through the shared gated reader; the
-// native widget store cannot load here, so the preference stays disabled.
 vi.mock('@/lib/auth/app-unlock-preference', () => ({
-  readAppUnlockPreference: vi.fn().mockResolvedValue('disabled'),
+  readAppUnlockPreference: mocks.readAppUnlockPreference,
 }));
 vi.mock('@/glanceable-ios/session-card-scope', async importOriginal => {
   const actual = await importOriginal<typeof SessionCardScope>();
@@ -124,7 +118,7 @@ vi.mock('@/glanceable-android/android-sink', () => ({
   androidSink: { publish: vi.fn(), endImmediate: vi.fn(), startOrUpdate: vi.fn() },
   setGlanceableActionNotice: mocks.androidNotice,
   setGlanceableActionApproving: vi.fn(),
-  renderStoredSnapshotWithNotice: mocks.androidRender,
+  renderStoredSnapshotWithNotice: vi.fn(),
 }));
 
 // The Android card's Approve retires the raise's app-owned needs-input
@@ -134,54 +128,50 @@ vi.mock('@/lib/needs-input-notification', () => ({
   dismissNeedsInputNotification: vi.fn(),
 }));
 
-vi.mock('sonner-native', () => ({ toast: { error: mocks.toastError } }));
-vi.mock('@/lib/deep-link-launch', () => ({ setPendingDeepLink: mocks.setPendingDeepLink }));
+vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
 
 // The Android task runs with no Activity and no rendered tree: AppRegistry is
 // the only React Native surface reachable from it.
 vi.mock('react-native', () => ({
   AppRegistry: { registerHeadlessTask: mocks.registerHeadlessTask },
+  Linking: { openURL: mocks.linkingOpenURL },
   Platform: { OS: 'ios', select: (options: Record<string, unknown>) => options.ios },
 }));
 
 const { handleGlanceableInteraction } = await import('@/glanceable-ios/interaction');
 const { handleApproveTask } = await import('@/glanceable-android/approve-task');
 
-/** One platform's press, and the surface that reports the failure line. */
+/** One platform's press, and the surface that reports a failure line. */
 type PlatformHarness = {
   readonly platform: 'ios' | 'android';
   press(): Promise<unknown>;
   readonly notice: typeof mocks.iosNotice | typeof mocks.androidNotice;
-  readonly render: typeof mocks.iosRender | typeof mocks.androidRender;
 };
 
-const PLATFORMS: readonly PlatformHarness[] = [
-  {
-    platform: 'ios',
-    press: async () => {
-      await handleGlanceableInteraction({
-        source: ACTIVITY_ID,
-        target: 'approve',
-        timestamp: 1_750_000_000_000,
-        type: 'ExpoWidgetsUserInteraction',
-      });
-    },
-    notice: mocks.iosNotice,
-    render: mocks.iosRender,
-  },
-  {
-    platform: 'android',
-    press: async () => {
-      await handleApproveTask({
-        action: 'com.kilocode.activeagentsliveupdate.action.APPROVE',
-        session_id: 'ses_1',
-        permission_id: 'perm_1',
-      });
-    },
-    notice: mocks.androidNotice,
-    render: mocks.androidRender,
-  },
-];
+const IOS_HARNESS: PlatformHarness = {
+  platform: 'ios',
+  press: () =>
+    handleGlanceableInteraction({
+      source: ACTIVITY_ID,
+      target: 'approve',
+      timestamp: 1_750_000_000_000,
+      type: 'ExpoWidgetsUserInteraction',
+    }),
+  notice: mocks.iosNotice,
+};
+
+const ANDROID_HARNESS: PlatformHarness = {
+  platform: 'android',
+  press: () =>
+    handleApproveTask({
+      action: 'com.kilocode.activeagentsliveupdate.action.APPROVE',
+      session_id: 'ses_1',
+      permission_id: 'perm_1',
+    }),
+  notice: mocks.androidNotice,
+};
+
+const PLATFORMS: readonly PlatformHarness[] = [IOS_HARNESS, ANDROID_HARNESS];
 
 beforeEach(async () => {
   vi.clearAllMocks();
@@ -193,123 +183,72 @@ beforeEach(async () => {
   mocks.runGlanceableApprove.mockResolvedValue({ kind: 'approved' });
   mocks.refreshGlanceableSnapshot.mockResolvedValue(undefined);
   mocks.restorePersistedGlanceable.mockResolvedValue(undefined);
-  mocks.iosRender.mockResolvedValue(undefined);
-  mocks.androidRender.mockResolvedValue(undefined);
-  // Each case starts from English so the German case below is a real switch.
+  mocks.linkingOpenURL.mockResolvedValue(undefined);
+  mocks.readAppUnlockPreference.mockResolvedValue('disabled');
   await i18n.changeLanguage('en');
 });
 
-describe('activity Approve parity across platforms', () => {
+describe('aggregate activity presses across platforms', () => {
   it.each(PLATFORMS)(
-    'answers one press through the one shared flow on $platform',
+    'keeps aggregate card presses out of the shared approval flow on $platform',
     async harness => {
       await harness.press();
 
-      expect(mocks.runGlanceableApprove).toHaveBeenCalledTimes(1);
-      expect(mocks.refreshGlanceableSnapshot).toHaveBeenCalledWith({
-        userId: 'u1',
-        organizationId: 'org_1',
-        answeredKiloSessionId: 'ses_1',
-        askEnded: true,
-      });
-      expect(harness.notice).not.toHaveBeenCalled();
-    }
-  );
-
-  it.each(PLATFORMS)(
-    'keeps the ask and shows the translated retry line on $platform',
-    async harness => {
-      mocks.runGlanceableApprove.mockResolvedValue({ kind: 'retryable' });
-
-      await harness.press();
-
-      // The retry line is catalog copy, never an English literal: the press
-      // applies the stored language before it translates, and the Android
-      // headless run and the iOS background run both have no mounted app root.
-      expect(harness.notice).toHaveBeenCalledWith(i18n.t('glanceable.approveFailed'));
-      expect(harness.render).toHaveBeenCalled();
-      // The record stays, so the surface keeps its Approve action for a second tap.
-      expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
-    }
-  );
-
-  it.each(PLATFORMS)(
-    'drops an answered-elsewhere ask with no error line on $platform',
-    async harness => {
-      mocks.runGlanceableApprove.mockResolvedValue({ kind: 'gone' });
-
-      await harness.press();
-
-      expect(mocks.recordWaitingAsk).toHaveBeenCalledWith(null);
-      expect(harness.notice).not.toHaveBeenCalled();
-    }
-  );
-
-  it.each(PLATFORMS)('reports no failure on a completed answer on $platform', async harness => {
-    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'approved' });
-
-    await harness.press();
-
-    expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
-    expect(harness.notice).not.toHaveBeenCalled();
-  });
-
-  it.each(PLATFORMS)(
-    'reports no failure when nothing is approvable on $platform',
-    async harness => {
-      mocks.runGlanceableApprove.mockResolvedValue({ kind: 'none' });
-
-      await harness.press();
-
+      expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
       expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
       expect(harness.notice).not.toHaveBeenCalled();
     }
   );
 
-  it.each(PLATFORMS)(
-    'clears the in-flight indicator silently when Biometric App Lock holds $platform',
-    async harness => {
-      mocks.runGlanceableApprove.mockResolvedValue({ kind: 'locked' });
+  it('opens the waiting session on iOS instead of approving in place', async () => {
+    await expect(IOS_HARNESS.press()).resolves.toEqual({ kind: 'none' });
 
-      await harness.press();
-
-      expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
-      expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
-      expect(harness.notice).not.toHaveBeenCalled();
-    }
-  );
-
-  it.each(PLATFORMS)('does nothing on a press with no recorded ask on $platform', async harness => {
-    mocks.readWaitingAsk.mockResolvedValue(null);
-    // `runGlanceableApprove` reads the record itself; with none recorded it
-    // answers `none`, which is what the mock returns here.
-    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'none' });
-
-    await harness.press();
-
-    // The Android task returns before the shared call for a null record while
-    // the iOS press still enters it; the outcome the user sees is the same
-    // either way: no line, no republish, and no action removed.
-    expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
+    expect(mocks.linkingOpenURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions/ses_1');
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
     expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
-    expect(harness.notice).not.toHaveBeenCalled();
   });
 
-  it.each(PLATFORMS)(
-    'settles the press when the republish itself fails on $platform',
-    async harness => {
-      mocks.runGlanceableApprove.mockResolvedValue({ kind: 'gone' });
-      mocks.refreshGlanceableSnapshot.mockRejectedValue(new Error('tray unavailable'));
+  it('opens the agents list on iOS when no ask is recorded', async () => {
+    mocks.readWaitingAsk.mockResolvedValue(null);
 
-      // Awaiting outside an assertion: a rejection here fails the case. The
-      // shared republish swallows the tray failure, so the press settles on
-      // both platforms instead of leaving the surface half-updated.
-      await harness.press();
+    await expect(IOS_HARNESS.press()).resolves.toEqual({ kind: 'none' });
 
-      expect(mocks.recordWaitingAsk).toHaveBeenCalledWith(null);
-      expect(harness.notice).not.toHaveBeenCalled();
-    }
-  );
+    expect(mocks.linkingOpenURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions');
+    expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('redraws the Android card without ending the recorded ask', async () => {
+    await ANDROID_HARNESS.press();
+
+    expect(mocks.refreshGlanceableSnapshot).toHaveBeenCalledWith({
+      userId: 'u1',
+      organizationId: 'org_1',
+      answeredKiloSessionId: 'ses_1',
+      askEnded: false,
+    });
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+    expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
+  });
+
+  it('does not redraw Android when no ask is recorded', async () => {
+    mocks.readWaitingAsk.mockResolvedValue(null);
+
+    await ANDROID_HARNESS.press();
+
+    expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+  });
+
+  it('skips the Android redraw while Biometric App Lock holds', async () => {
+    mocks.readAppUnlockPreference.mockResolvedValue('enabled');
+
+    await ANDROID_HARNESS.press();
+
+    expect(mocks.restorePersistedGlanceable).not.toHaveBeenCalled();
+    expect(mocks.readWaitingAsk).not.toHaveBeenCalled();
+    expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+  });
 
   it.each(PLATFORMS)(
     'fences the mirrored ask behind the restored scope on $platform',
@@ -327,17 +266,28 @@ describe('activity Approve parity across platforms', () => {
   );
 
   it.each(PLATFORMS)(
-    'answers a press in the language the user stored on $platform',
+    'settles the press when restoring the persisted scope fails on $platform',
     async harness => {
-      mocks.runGlanceableApprove.mockResolvedValue({ kind: 'retryable' });
-      const english = i18n.t('glanceable.approveFailed');
-      mocks.language.getResolvedLanguage.mockReturnValue('de');
+      mocks.restorePersistedGlanceable.mockRejectedValue(new Error('state unavailable'));
 
       await harness.press();
 
-      const german = i18n.t('glanceable.approveFailed');
-      expect(german).not.toBe(english);
-      expect(harness.notice).toHaveBeenCalledWith(german);
+      expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+      expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
+      expect(harness.notice).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(PLATFORMS)(
+    'settles the press when the tray refresh fails on $platform',
+    async harness => {
+      mocks.refreshGlanceableSnapshot.mockRejectedValue(new Error('tray unavailable'));
+
+      await harness.press();
+
+      expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+      expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
+      expect(harness.notice).not.toHaveBeenCalled();
     }
   );
 });

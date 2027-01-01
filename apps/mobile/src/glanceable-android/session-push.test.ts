@@ -115,9 +115,13 @@ describe('approveFollowedSession', () => {
       scheduledAt: null,
       awaitingPermission: true,
       approvalKey: 'c'.repeat(64),
+      permissionCommand: 'pnpm test auth',
       updatedAt: '2026-10-12T10:01:00.000Z',
     });
-    expect(lastCard()).toMatchObject({ approveLabel: 'Approve' });
+    expect(lastCard()).toMatchObject({
+      approveLabel: 'Approve',
+      approvalKey: 'c'.repeat(64),
+    });
     mocks.postSessionCard.mockClear();
 
     await expect(approveFollowedSession('session-1', 'c'.repeat(64))).resolves.toBe(true);

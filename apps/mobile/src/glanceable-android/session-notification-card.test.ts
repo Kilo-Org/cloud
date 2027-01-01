@@ -123,6 +123,30 @@ describe('buildSessionNotificationCard', () => {
     expect(card.text).not.toMatch(/\dm\b/u);
   });
 
+  it('offers Approve only when the full untruncated command is shown', () => {
+    const approval = {
+      statusKind: 'needsInput' as const,
+      statusSince: '2026-10-12T10:16:00.000Z',
+      awaitingPermission: true,
+      approvalKey: 'a'.repeat(64),
+    };
+    const command = (permissionCommand: string | null | undefined) =>
+      buildSessionNotificationCard(content({ ...approval, permissionCommand }), SCOPE);
+
+    expect(command('pnpm test')).toMatchObject({
+      approveLabel: i18n.t('common.approve'),
+      approvalKey: 'a'.repeat(64),
+      openUrl: 'kiloapp:///cloud/sessions/session-1',
+    });
+    for (const withheld of [undefined, null, '', '   ', `${'x'.repeat(59)}…`, 'x'.repeat(60)]) {
+      expect(command(withheld)).toMatchObject({
+        approveLabel: null,
+        approvalKey: 'a'.repeat(64),
+        openUrl: 'kiloapp:///cloud/sessions/session-1',
+      });
+    }
+  });
+
   it('draws the plan count and the cost in the app language digits', async () => {
     // Persian: the test runtime's ICU writes its own digits for it, as Hermes
     // does for Arabic on a device.

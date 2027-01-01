@@ -93,11 +93,6 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
     approve: COPY.widgetApproveAction ?? 'approve',
     newAgent: COPY.widgetNewAgentAction ?? 'new-agent',
   };
-  const approvePress = (approvalKey?: string | null) => ({
-    [pressMarker.actionKey]: pressMarker.approve,
-    [pressMarker.approvalKey]: approvalKey ?? undefined,
-    [pressMarker.actionAtKey]: Date.now(),
-  });
   const createPress = () => ({
     [pressMarker.actionKey]: pressMarker.newAgent,
     [pressMarker.actionAtKey]: Date.now(),
@@ -477,8 +472,6 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
       ? props.actions?.newAgent === true
       : // eslint-disable-next-line typescript-eslint/no-unnecessary-boolean-literal-compare -- the widget process reads raw app-group JSON, not the typed props vitest renders
         (status === 'content' || status === 'empty') && home.canCreate === true;
-  const approvalKey = home === undefined ? null : safeText(home.approvalKey);
-  const canApprove = content && home?.canApprove === true && approvalKey !== null;
   const large = family === 'systemLarge';
   const wide = family === 'systemMedium';
   const WidgetButton = Button as (props: WidgetButtonProps) => React.JSX.Element;
@@ -625,27 +618,12 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
       {label}
     </Text>
   );
-  const approveButton = (child: React.JSX.Element) => (
-    <WidgetButton
-      openAppWhenRun
-      modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
-      onPress={() => approvePress(approvalKey)}
-    >
-      {child}
-    </WidgetButton>
-  );
   let approveControl: React.JSX.Element | null = null;
   if (feedback === 'approving') {
     approveControl =
       wide || large
         ? pill(COPY.approving ?? 'Approving…', palette.secondary, palette.muted)
         : circleGlyph('ellipsis', 13, palette.secondary, palette.muted);
-  } else if (canApprove) {
-    approveControl = approveButton(
-      wide || large
-        ? pill(COPY.approve ?? 'Approve', palette.primary, palette.primaryFg)
-        : circleGlyph('checkmark', 12, palette.primary, palette.primaryFg)
-    );
   }
   const createButton = (child: React.JSX.Element) => (
     <WidgetButton

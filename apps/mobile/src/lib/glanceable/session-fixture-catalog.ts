@@ -72,7 +72,7 @@ export const SESSION_CARD_FIXTURES = {
     description:
       'Session card: Needs input on a permission, with Approve and Open (the key matches no live request).',
     rows: () => [{ status: 'permission', ago: 4, title: 'Bump the Expo SDK' }],
-    follow: { index: 0, approvalKey: true },
+    follow: { index: 0, approvalKey: true, card: { permissionCommand: 'pnpm test' } },
   },
   'session-card-scheduled': {
     description: 'Session card: Scheduled, with the wake time.',
@@ -111,7 +111,7 @@ export const SESSION_CARD_FIXTURES = {
     description:
       'Android session notification: Needs approval, with the command and Approve (the key matches no live request).',
     rows: () => [{ status: 'permission', ago: 4, title: 'Bump the Expo SDK' }],
-    follow: { index: 0, approvalKey: true },
+    follow: { index: 0, approvalKey: true, card: { permissionCommand: 'pnpm test' } },
   },
   'session-card-android-scheduled': {
     description: 'Android session notification: Scheduled, with the wake time.',

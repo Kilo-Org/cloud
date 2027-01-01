@@ -152,6 +152,7 @@ describe('followSession', () => {
       scheduledAt: null,
       awaitingPermission: true,
       approvalKey: 'b'.repeat(64),
+      permissionCommand: 'pnpm test auth',
       updatedAt: '2026-10-12T10:01:00.000Z',
     });
     expect(lastCard()).toMatchObject({ approveLabel: 'Approve', approvalKey: 'b'.repeat(64) });
@@ -355,7 +356,7 @@ describe('syncFollowedSessionCards', () => {
     );
 
     expect(lastCard()).toMatchObject({
-      approveLabel: 'Approve',
+      approveLabel: null,
       approvalKey: 'f'.repeat(64),
     });
   });
@@ -409,7 +410,7 @@ describe('syncFollowedSessionCards', () => {
       NOW + 60_000
     );
 
-    expect(lastCard()).toMatchObject({ approveLabel: 'Approve', approvalKey: nextKey });
+    expect(lastCard()).toMatchObject({ approveLabel: null, approvalKey: nextKey });
   });
 
   it('does not revive a cleared approval after a failed repost restores the old card', async () => {

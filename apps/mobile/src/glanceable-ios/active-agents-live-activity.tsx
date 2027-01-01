@@ -1,11 +1,10 @@
 /* eslint-disable max-lines -- the 'widget' layout function is stringified whole, so its helpers cannot be extracted to module scope; the surface stays in one function */
-import { Button, Circle, HStack, Image, Spacer, Text, VStack, ZStack } from '@expo/ui/swift-ui';
+import { Circle, HStack, Image, Spacer, Text, VStack, ZStack } from '@expo/ui/swift-ui';
 import {
   accessibilityElement,
   accessibilityLabel,
   activityBackgroundTint,
   background,
-  buttonStyle,
   cornerRadius,
   dynamicTypeSize,
   environment,
@@ -30,7 +29,6 @@ import { ACTIVE_AGENTS_LIVE_ACTIVITY_NAME } from '@kilocode/app-shared/glanceabl
 
 import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
 
-import { type WidgetButtonProps } from './active-agents-widget';
 import { withGlanceableCopy } from './layout-copy';
 import { type GlanceableLiveActivityProps } from './view-props';
 import { withWidgetLogo } from './widget-logo';
@@ -77,8 +75,6 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   const copySource: string = '__KILO_GLANCEABLE_COPY__';
   const COPY = JSON.parse(copySource.startsWith('{') ? copySource : '{}') as Record<string, string>;
   const locale = COPY.locale ?? 'en';
-  const approveTarget = COPY.approveTarget ?? 'approve';
-  const WidgetButton = Button as (props: WidgetButtonProps) => React.JSX.Element;
   // Mirrors @kilocode/app-shared parseTimestamp: the stringified 'widget'
   // layout cannot call imported helpers, so Hermes parsing semantics stay
   // local. Backend timestamps may be PostgreSQL or date-only values.
@@ -246,19 +242,8 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
     countSize: 32,
     labelSize: 15,
   };
-  // Approval is offered only while an ask actually waits and the app recorded
-  // one Approve can answer. `needsInput` counts questions and retried asks too,
-  // so the wait count alone must not offer a control that cannot act; the
-  // pushed `needsApproval` — the `permission` rows — narrows it. That narrower
-  // count is also what stands in when the app wrote no flag, which is every
-  // state that arrived over APNs: a question-only server state then offers no
-  // tap, while a `permission` server state still offers the tap the app-closed
-  // press answers. A lapsed frame blanks both counts in the same transition,
-  // so an expired card offers nothing either way.
-  const canApprove =
-    (props.needsInput ?? 0) > 0 && (props.needsApproval ?? 0) > 0 && props.canApprove !== false;
-  // The press in flight replaces Approve with a muted Approving… pill; a
-  // failure brings Approve back with its line under the counts.
+  // The aggregate card carries counts only, never the session and command an
+  // approval would authorize; tapping the card opens the app to review it.
   const approving = props.approving === true && (props.needsInput ?? 0) > 0;
   // A retry in flight hides the failure line it answers.
   const notice = approving ? null : (props.notice ?? null);
@@ -356,10 +341,8 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
     </HStack>
   );
 
-  // The Approve pill, or the muted Approving… pill while the press is in
-  // flight. The target comes from the baked `approveTarget` copy, which
-  // `layout-copy.ts` sources from `GLANCEABLE_APPROVE_TARGET` in
-  // `approve-target.ts`.
+  // A press already in flight still shows its muted progress pill. The
+  // aggregate card never offers an Approve control itself.
   const pill = (label: string, width: number, tone: { fill: string; color: string }) => (
     <Text
       modifiers={[
@@ -383,21 +366,7 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
         color: scheme.muted,
       });
     }
-    if (!canApprove) {
-      return null;
-    }
-    return (
-      <WidgetButton
-        openAppWhenRun
-        target={approveTarget}
-        modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
-      >
-        {pill(COPY.approve ?? 'Approve', 96, {
-          fill: scheme.primary,
-          color: scheme.primaryFg,
-        })}
-      </WidgetButton>
-    );
+    return null;
   };
 
   // The status row: count, dot, label; or the status line when nothing counts.
@@ -565,27 +534,6 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
               >
                 {COPY.approving ?? 'Approving…'}
               </Text>
-            ) : null}
-            {!approving && canApprove ? (
-              <WidgetButton
-                openAppWhenRun
-                target={approveTarget}
-                modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
-              >
-                <Text
-                  modifiers={[
-                    font({ size: 12, weight: 'semibold' }),
-                    lineLimit(1),
-                    fixedSize({ horizontal: true, vertical: false }),
-                    foregroundStyle(island.primaryFg),
-                    padding({ horizontal: 12 }),
-                    frame({ height: 26 }),
-                    background(island.primary, shapes.capsule()),
-                  ]}
-                >
-                  {COPY.approve ?? 'Approve'}
-                </Text>
-              </WidgetButton>
             ) : null}
           </HStack>
         )}

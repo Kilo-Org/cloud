@@ -12,8 +12,11 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { type LiveActivityEnvironment } from 'expo-widgets';
 
-import { activeAgentsLiveActivityLayout, LIVE_ACTIVITY_NAME } from './active-agents-live-activity';
-import { GLANCEABLE_APPROVE_TARGET } from './approve-target';
+import {
+  activeAgentsLiveActivityLayout,
+  LIVE_ACTIVITY_NAME,
+  OPEN_AGENTS_URL,
+} from './active-agents-live-activity';
 import { buildGlanceableLiveActivityContentState } from './view-props';
 
 describe('Live Activity registration', () => {
@@ -99,16 +102,12 @@ const PERMISSION: State = {
 };
 
 describe('Live Activity Lock Screen card (round 7)', () => {
-  it('draws the header, the status row, Approve, and the other counts', () => {
-    const { banner } = render(PERMISSION);
-    expect(texts(banner)).toEqual([
-      'Checked',
-      '2',
-      'Needs input',
-      'Approve',
-      '3 Working · 1 Scheduled',
-    ]);
-    expect(buttons(banner).map(button => button.props.target)).toEqual(['approve']);
+  it('draws the header, the status row, and the other counts without an Approve control', () => {
+    const { banner, bannerSmall, expandedBottom } = render(PERMISSION);
+    expect(texts(banner)).toEqual(['Checked', '2', 'Needs input', '3 Working · 1 Scheduled']);
+    for (const surface of [banner, bannerSmall, expandedBottom]) {
+      expect(buttons(surface)).toEqual([]);
+    }
     expect(collect(banner).some(item => item.props.dateStyle === 'time')).toBe(true);
   });
 
@@ -120,25 +119,24 @@ describe('Live Activity Lock Screen card (round 7)', () => {
     }
   });
 
-  it('keeps Approve and prints the failure line instead of the other counts', () => {
+  it('prints the failure line instead of the other counts without an Approve control', () => {
     const notice = "Couldn't approve. Tap Approve to try again.";
     const { banner } = render({ ...PERMISSION, notice });
     expect(texts(banner)).toContain(notice);
     expect(texts(banner)).not.toContain('3 Working · 1 Scheduled');
-    expect(buttons(banner)).toHaveLength(1);
+    expect(buttons(banner)).toEqual([]);
   });
 
-  it('offers Approve only while an approvable ask waits', () => {
-    const offered = (state: State) => buttons(render(state).banner).length > 0;
-    expect(offered(PERMISSION)).toBe(true);
+  it('never offers Approve on the aggregate card in any wait state', () => {
+    const offered = (state: State) =>
+      [render(state).banner, render(state).bannerSmall, render(state).expandedBottom].some(
+        surface => buttons(surface).length > 0
+      );
+    expect(offered(PERMISSION)).toBe(false);
     expect(offered({ ...PERMISSION, canApprove: false })).toBe(false);
-    // A server-written question-only state carries no flag and no approvable count.
     expect(offered({ ...PERMISSION, needsApproval: 0, canApprove: undefined })).toBe(false);
-    expect(offered({ ...PERMISSION, needsApproval: 1, canApprove: undefined })).toBe(true);
-    // A lapsed frame carries neither count, so it offers nothing.
+    expect(offered({ ...PERMISSION, needsApproval: 1, canApprove: undefined })).toBe(false);
     expect(offered({ ...PERMISSION, needsInput: 0, needsApproval: 0 })).toBe(false);
-    // Either count alone is not enough: a permission row with no wait behind it
-    // offers no control either.
     expect(offered({ ...PERMISSION, needsInput: 0 })).toBe(false);
   });
 
@@ -207,7 +205,6 @@ describe('Live Activity Lock Screen card (round 7)', () => {
       'Checked',
       '1',
       'Scheduled',
-      'Approve',
       '3 Working · 2 Needs input',
     ]);
     expect(texts(layout.expandedBottom)).toContain('3 Working · 2 Needs input');
@@ -289,10 +286,10 @@ describe('Live Activity Dynamic Island (round 7)', () => {
     }
   });
 
-  it('repeats the card with Approve in the expanded island', () => {
+  it('repeats the card without an Approve control in the expanded island', () => {
     const { expandedBottom } = render(PERMISSION);
     expect(texts(expandedBottom)).toContain('3 Working · 1 Scheduled');
-    expect(buttons(expandedBottom).map(button => button.props.target)).toEqual(['approve']);
+    expect(buttons(expandedBottom)).toEqual([]);
   });
 
   it('draws the real Kilo mark on the card, compact, and expanded presentations', () => {
@@ -304,24 +301,17 @@ describe('Live Activity Dynamic Island (round 7)', () => {
   });
 });
 
-describe('Live Activity press target', () => {
-  it('renders the baked approve target on every Approve button', () => {
+describe('Live Activity aggregate surface', () => {
+  it('never renders an approve-targeted button even with baked copy', () => {
     const approveTarget = 'approve-from-copy';
-    const layout = renderWithCopy({ approveTarget })(PERMISSION);
+    const layout = renderWithCopy({ approveTarget })({ ...PERMISSION, needsApproval: 1 });
     for (const surface of [layout.banner, layout.bannerSmall, layout.expandedBottom]) {
-      expect(buttons(surface).map(button => button.props)).toMatchObject([
-        { target: approveTarget, openAppWhenRun: true },
-      ]);
+      expect(buttons(surface)).toEqual([]);
     }
   });
 
-  it('falls back to the shared approve target when no copy is baked', () => {
-    const layout = render(PERMISSION);
-    for (const surface of [layout.banner, layout.bannerSmall, layout.expandedBottom]) {
-      expect(buttons(surface).map(button => button.props.target)).toEqual([
-        GLANCEABLE_APPROVE_TARGET,
-      ]);
-    }
+  it('keeps the agents deep link for tapping the card', () => {
+    expect(OPEN_AGENTS_URL).toBe('kiloapp:///cloud/sessions');
   });
 });
 

@@ -765,18 +765,18 @@ describe('androidSink approve action', () => {
     recordWaitingAsk(waitingAsk({ kiloSessionId: 'ses_approve' }));
     androidSink.startOrUpdate(PERMISSION, CTX);
     await flushAsync();
-    expect(mocks.getNotification()?.approveLabel).toBe(i18n.t('common.approve'));
-    expect(mocks.getNotification()?.approveSessionId).toBe('ses_approve');
-    expect(mocks.getNotification()?.approvePermissionId).toBe('perm_1');
+    expect(mocks.getNotification()?.approveLabel).toBeNull();
+    expect(mocks.getNotification()?.approveSessionId).toBeNull();
+    expect(mocks.getNotification()?.approvePermissionId).toBeNull();
     expect(mocks.native.start).toHaveBeenCalledWith(
       expect.objectContaining({
         title: '1 Needs input',
         text: '',
         openLabel: i18n.t('glanceable.openSession'),
         openUrl: 'kiloapp:///cloud/sessions/ses_approve',
-        approveLabel: i18n.t('common.approve'),
-        approveSessionId: 'ses_approve',
-        approvePermissionId: 'perm_1',
+        approveLabel: null,
+        approveSessionId: null,
+        approvePermissionId: null,
         compactText: '1',
       }),
       'needs-input',
@@ -822,7 +822,7 @@ describe('androidSink approve action', () => {
         text: '',
         openLabel: i18n.t('glanceable.openSession'),
         openUrl: 'kiloapp:///cloud/sessions/ses_retry',
-        approveLabel: i18n.t('common.approve'),
+        approveLabel: null,
         compactText: '1',
       }),
       'needs-input',
@@ -863,14 +863,14 @@ describe('androidSink approve action', () => {
 
     recordWaitingAsk(waitingAsk({ kiloSessionId: 'ses_late' }));
     androidSink.publish(snapshotFor([{ status: 'permission' }], 1));
-    expect(mocks.getNotification()?.approveLabel).toBe(i18n.t('common.approve'));
+    expect(mocks.getNotification()?.approveLabel).toBeNull();
     expect(mocks.native.update).toHaveBeenLastCalledWith(
       expect.objectContaining({
         title: '1 Needs input',
         text: '',
         openLabel: i18n.t('glanceable.openSession'),
         openUrl: 'kiloapp:///cloud/sessions/ses_late',
-        approveLabel: i18n.t('common.approve'),
+        approveLabel: null,
         compactText: '1',
       }),
       'needs-input',
@@ -883,7 +883,7 @@ describe('androidSink approve action', () => {
     recordWaitingAsk(waitingAsk({ kiloSessionId: 'ses_done' }));
     androidSink.startOrUpdate(PERMISSION, CTX);
     await flushAsync();
-    expect(mocks.getNotification()?.approveLabel).toBe(i18n.t('common.approve'));
+    expect(mocks.getNotification()?.approveLabel).toBeNull();
 
     // Work stopped being eligible while the ask record was still there (the
     // background delivery path publishes without reselecting the ask). The
@@ -1021,7 +1021,7 @@ describe('androidSink notification actions', () => {
     expect(mocks.getNotification()).toMatchObject({
       openLabel: i18n.t('glanceable.openSession'),
       openUrl: 'kiloapp:///cloud/sessions/ses_approve',
-      approveLabel: i18n.t('common.approve'),
+      approveLabel: null,
     });
   });
 
@@ -1154,7 +1154,7 @@ describe('renderStoredSnapshotWithNotice', () => {
         text: 'Approval failed',
         openLabel: i18n.t('glanceable.openSession'),
         openUrl: 'kiloapp:///cloud/sessions/ses_retry',
-        approveLabel: i18n.t('common.approve'),
+        approveLabel: null,
         compactText: '2',
       }),
       'needs-input',
@@ -1179,7 +1179,7 @@ describe('renderStoredSnapshotWithNotice', () => {
     expect(mocks.getNotification()).toMatchObject({
       title: '2 Needs input',
       text: 'Approval failed',
-      approveLabel: i18n.t('common.approve'),
+      approveLabel: null,
     });
   });
 
@@ -1199,7 +1199,7 @@ describe('renderStoredSnapshotWithNotice', () => {
     expect(mocks.getNotification()).toMatchObject({
       title: '2 Needs input',
       text: 'Approval failed',
-      approveLabel: i18n.t('common.approve'),
+      approveLabel: null,
     });
   });
 
@@ -1220,7 +1220,7 @@ describe('renderStoredSnapshotWithNotice', () => {
     expect(mocks.getNotification()).toMatchObject({
       title: '2 Needs input',
       text: 'Approval failed',
-      approveLabel: i18n.t('common.approve'),
+      approveLabel: null,
     });
   });
 
@@ -1273,7 +1273,7 @@ describe('the Home widget Approve on the ongoing card', () => {
     expect(mocks.getNotification()).toMatchObject({
       text: i18n.t('glanceable.approveFailed'),
       textIsError: true,
-      approveLabel: i18n.t('common.approve'),
+      approveLabel: null,
     });
   });
 
@@ -1291,7 +1291,7 @@ describe('the Home widget Approve on the ongoing card', () => {
     expect(mocks.getNotification()).toMatchObject({
       title: '2 Needs input',
       textIsError: false,
-      approveLabel: i18n.t('common.approve'),
+      approveLabel: null,
     });
     expect(mocks.getNotification()?.text).not.toBe(i18n.t('glanceable.approving'));
   });
@@ -1312,7 +1312,7 @@ describe('the Home widget Approve on the ongoing card', () => {
         title: '2 Needs input',
         text: '4 Working · 3 Idle',
         textIsError: false,
-        approveLabel: i18n.t('common.approve'),
+        approveLabel: null,
       });
     }
   );

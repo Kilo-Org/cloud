@@ -3,6 +3,7 @@ import {
   SESSION_CARD_QUIET_AFTER_MS,
   type SessionLiveActivityContentState,
 } from '@kilocode/notifications/schemas';
+import { SESSION_LIVE_COMMAND_LIMIT } from '@kilocode/session-ingest-contracts/session-live-summary';
 
 import { formatSessionTotalCost } from '@/components/agents/session-list-helpers';
 import { i18n } from '@/i18n';
@@ -152,6 +153,21 @@ function quietFields(content: SessionLiveActivityContentState): QuietFields {
   };
 }
 
+/**
+ * Whether the card displays the whole command an approval answers. Missing,
+ * blank, truncated, or limit-length command text withholds Approve so the user
+ * opens the session in-app to inspect the complete request.
+ */
+function hasFullPermissionCommand(command: string | null | undefined): boolean {
+  if (command === null || command === undefined) {
+    return false;
+  }
+  const trimmed = command.trim();
+  return (
+    trimmed.length > 0 && trimmed.length < SESSION_LIVE_COMMAND_LIMIT && !trimmed.endsWith('…')
+  );
+}
+
 /** The system-notification card for one content state. */
 export function buildSessionNotificationCard(
   content: SessionLiveActivityContentState,
@@ -164,7 +180,11 @@ export function buildSessionNotificationCard(
       ? parseTimestamp(content.scheduledAt).getTime()
       : statusSince;
   const waiting = content.statusKind === 'needsInput';
-  const canApprove = waiting && content.awaitingPermission && content.approvalKey !== null;
+  const canApprove =
+    waiting &&
+    content.awaitingPermission &&
+    content.approvalKey !== null &&
+    hasFullPermissionCommand(content.permissionCommand);
   const timed = content.statusKind === 'running' && Number.isFinite(statusSince);
   return {
     sessionId: content.sessionId,

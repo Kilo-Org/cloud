@@ -1163,7 +1163,7 @@ describe('providerReviewRouter inline anchors', () => {
         instanceHint: undefined,
         number: 7,
         event: 'approve',
-        expectedHeadSha,
+        commitSha: expectedHeadSha,
       }
     );
     expect(mockAdmitOperation).toHaveBeenCalledWith(

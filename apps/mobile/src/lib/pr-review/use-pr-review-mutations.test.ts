@@ -822,7 +822,7 @@ describe('useSubmitReviewMutation (s6 provider arms)', () => {
       operationKey: 'hoisted-op-key',
     });
     expect(hoistedKeys.getKey).toHaveBeenCalledWith(
-      '{"resource":["gitlab","https://gl.example.com","group/sub/app",12],"event":"approve","body":"LGTM","expectedHeadSha":"abcdef123456"}'
+      '{"resource":["gitlab","https://gl.example.com","group/sub/app",12],"event":"approve","body":"LGTM","commitSha":"abcdef123456"}'
     );
   });
 

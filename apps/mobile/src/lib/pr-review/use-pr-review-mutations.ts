@@ -238,7 +238,10 @@ export function useSubmitReviewMutation(ref: ReviewWriteRef) {
                 event: vars.event,
                 body: vars.body,
                 comments,
-                ...(expectedHeadSha ? { expectedHeadSha } : {}),
+                // The shared submit_review field list folds the reviewed head
+                // SHA under `commitSha`; keep the frozen list unchanged while
+                // both sides rotate their key when the head moves.
+                ...(expectedHeadSha ? { commitSha: expectedHeadSha } : {}),
               })
             )
           ),

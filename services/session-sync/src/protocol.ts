@@ -366,6 +366,7 @@ export const pageQuerySchema = z.strictObject({
   cursor: z.string().min(1).max(LIMITS.cursorChars).optional(),
   limit: z.coerce.number().int().min(1).max(LIMITS.pageItems).optional(),
   revision: z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+  maxRevision: z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
 });
 
 export const receiptSchema = z.strictObject({

@@ -45,8 +45,8 @@ function state(revision = 4, position = 20) {
   };
 }
 
-function pagePath(revision = 4, cursor?: string) {
-  return `${sessionPath}/entities?revision=${revision}&limit=100${cursor === undefined ? '' : `&cursor=${encodeURIComponent(cursor)}`}`;
+function pagePath(revision = 4, cursor?: string, maxRevision?: number) {
+  return `${sessionPath}/entities?revision=${revision}&limit=100${cursor === undefined ? '' : `&cursor=${encodeURIComponent(cursor)}`}${maxRevision === undefined ? '' : `&maxRevision=${maxRevision}`}`;
 }
 
 function page(entities: unknown[], next: string | null = null, revision = 4, position = 20) {
@@ -296,7 +296,7 @@ describe('fetchNativeSnapshot', () => {
     const { request } = fakeFetch([
       { path: sessionPath, body: state(6, 2) },
       {
-        path: pagePath(6),
+        path: pagePath(6, undefined, 4),
         body: page(
           [renamedSession, publishedMessage, publishedPart, lateMessage, latePart],
           null,

@@ -1,4 +1,4 @@
-import { and, asc, sql } from 'drizzle-orm';
+import { and, asc, lte, sql } from 'drizzle-orm';
 
 import { entities } from '../../db/sqlite-schema';
 import { LIMITS, encodeCursor, kindSchema, type Cursor, type Principal } from '../../protocol';
@@ -43,7 +43,7 @@ export function read(
   db: Db,
   principal: Principal,
   sessionID: string,
-  input: { cursor?: Cursor; limit: number; revision?: number }
+  input: { cursor?: Cursor; limit: number; revision?: number; maxRevision?: number }
 ): ReadableStream<Uint8Array> {
   const meta = live(db, principal, sessionID);
   if (input.revision !== undefined && input.revision !== meta.revision) {
@@ -53,11 +53,16 @@ export function read(
   }
 
   const after = input.cursor;
+  const revisionBound =
+    input.maxRevision === undefined ? undefined : lte(entities.revision, input.maxRevision);
   const rows = db
     .select({ kind: entities.kind, id: entities.id, inline_bytes: entities.inline_bytes })
     .from(entities)
     .where(
-      after ? sql`(${entities.kind}, ${entities.id}) > (${after.kind}, ${after.id})` : undefined
+      and(
+        after ? sql`(${entities.kind}, ${entities.id}) > (${after.kind}, ${after.id})` : undefined,
+        revisionBound
+      )
     )
     .orderBy(asc(entities.kind), asc(entities.id))
     .limit(input.limit + 1)
@@ -80,7 +85,8 @@ export function read(
             after
               ? sql`(${entities.kind}, ${entities.id}) > (${after.kind}, ${after.id})`
               : undefined,
-            sql`(${entities.kind}, ${entities.id}) <= (${end.kind}, ${end.id})`
+            sql`(${entities.kind}, ${entities.id}) <= (${end.kind}, ${end.id})`,
+            revisionBound
           )
         )
         .orderBy(asc(entities.kind), asc(entities.id))

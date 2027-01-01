@@ -1672,6 +1672,60 @@ test('the workers vitest config honors the per-lane cache suffix', () => {
   assert.match(config, /cacheDir: lanedCacheDir/);
 });
 
+test('the workers vitest config routes native KWF transforms to the mounted cache', () => {
+  const config = readFileSync(
+    new URL('../../services/cloud-agent-next/vitest.workers.config.ts', import.meta.url),
+    'utf8'
+  );
+  assert.match(
+    config,
+    /import \{ resolveNativeTransformCacheDir \} from '\.\.\/\.\.\/scripts\/ci\/native-transform-cache\.mjs';/
+  );
+  assert.match(config, /const nativeCacheDir = resolveNativeTransformCacheDir\(/);
+  assert.match(config, /'vite-cloud-agent-next'/);
+  assert.match(config, /suffix: process\.env\.CLOUD_AGENT_VITE_CACHE_SUFFIX \?\? ''/);
+  assert.match(config, /if \(nativeCacheDir\) return nativeCacheDir/);
+});
+
+test('the web jest config routes native KWF transforms to the mounted cache', () => {
+  const config = readFileSync(new URL('../../apps/web/jest.config.ts', import.meta.url), 'utf8');
+  assert.match(
+    config,
+    /import \{ resolveNativeTransformCacheDir \} from '\.\.\/\.\.\/scripts\/ci\/native-transform-cache\.mjs';/
+  );
+  assert.match(config, /const kwfTransformCacheDir = resolveNativeTransformCacheDir\('jest'\)/);
+  assert.match(config, /cacheDirectory: kwfTransformCacheDir/);
+});
+
+test('the mobile vitest config routes native KWF transforms to the mounted cache', () => {
+  const config = readFileSync(
+    new URL('../../apps/mobile/vitest.config.ts', import.meta.url),
+    'utf8'
+  );
+  assert.match(
+    config,
+    /import \{ resolveNativeTransformCacheDir \} from '\.\.\/\.\.\/scripts\/ci\/native-transform-cache\.mjs';/
+  );
+  assert.match(config, /const kwfTransformCacheDir = resolveNativeTransformCacheDir\('mobile'\)/);
+  assert.match(config, /fsModuleCachePath: kwfTransformCacheDir/);
+});
+
+test('the shared native transform cache resolver guards activation, symlinks, writability and free space', () => {
+  const resolver = readFileSync(
+    new URL('../../scripts/ci/native-transform-cache.mjs', import.meta.url),
+    'utf8'
+  );
+  assert.match(resolver, /process\.env\.KWF_NATIVE !== '1'/);
+  assert.match(resolver, /const KWF_TRANSFORM_CACHE_ROOT = '\/cache\/kwf-transforms'/);
+  assert.match(resolver, /process\.env\.KWF_TRANSFORM_CACHE_DIR \?\? KWF_TRANSFORM_CACHE_ROOT/);
+  assert.match(resolver, /const familyDir = join\(root, familyName\)/);
+  assert.match(resolver, /rootStats\.isSymbolicLink\(\)/);
+  assert.match(resolver, /accessSync\(root, constants\.W_OK \| constants\.X_OK\)/);
+  assert.match(resolver, /statfsSync\(root\)/);
+  assert.match(resolver, /fsStats\.bavail \/ fsStats\.blocks <= 0\.2/);
+  assert.match(resolver, /isWritableDirectoryIfPresent\(familyDir\)/);
+});
+
 test('laned runner runs both lanes at once with separate caches and scratch dirs', async t => {
   const f = lanedRunnerFixture(t);
   const result = spawnSync('bash', [f.script], {

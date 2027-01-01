@@ -3810,20 +3810,23 @@ test('packed cloud-agent-next rows keep wrapper files unique and singleton PG se
     });
     assert.equal(run.result.status, 0, run.result.stderr);
     assert.equal(run.calls.length, 7);
-    assert.deepEqual(run.calls.slice(0, 2), [
-      'other\tpnpm\t--filter cloud-agent-next typecheck:fake-llm',
-      'other\tbun\tinstall --production',
-    ]);
+    const buildCalls = run.calls.filter(call => call.startsWith('other\tbun\trun build.ts '));
+    assert.equal(buildCalls.length, 1);
     assert.match(
-      run.calls[2],
+      buildCalls[0],
       /^other\tbun\trun build\.ts --install-dir .+\/wrapper-build\.[^/]+\/bin$/
     );
-    assert.deepEqual(run.calls.slice(3), [
-      'other\tpnpm\t--filter cloud-agent-next test:aws-runtime-bundle',
-      'other\tpnpm\t--filter cloud-agent-next test:aws-templates',
-      'other\tpnpm\t--filter cloud-agent-next test:checkers',
-      'other\tpnpm\t--filter cloud-agent-next check:duplication',
-    ]);
+    assert.deepEqual(
+      run.calls.filter(call => !call.startsWith('other\tbun\trun build.ts ')).sort(),
+      [
+        'other\tbun\tinstall --production',
+        'other\tpnpm\t--filter cloud-agent-next check:duplication',
+        'other\tpnpm\t--filter cloud-agent-next test:aws-runtime-bundle',
+        'other\tpnpm\t--filter cloud-agent-next test:aws-templates',
+        'other\tpnpm\t--filter cloud-agent-next test:checkers',
+        'other\tpnpm\t--filter cloud-agent-next typecheck:fake-llm',
+      ]
+    );
     assert.match(run.summary, /\| cloud-agent-next \(other\) \| `other` \| passed \|/);
   } finally {
     rmSync(otherRoot, { recursive: true, force: true });

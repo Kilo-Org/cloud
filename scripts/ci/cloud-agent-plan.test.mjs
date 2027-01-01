@@ -1609,6 +1609,309 @@ async function waitForStubPid(dir, shard) {
     await new Promise(resolve => setTimeout(resolve, 50));
   }
 }
+function pidAlive(pid) {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const closeParen = stat.lastIndexOf(')');
+    if (closeParen !== -1 && stat[closeParen + 2] === 'Z') return false;
+  } catch {
+    /* /proc is unavailable or the process is gone */
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitForPidGone(pid, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  while (pidAlive(pid)) {
+    if (Date.now() >= deadline) return false;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  return true;
+}
+
+const OTHER_CHECK_KEYS = [
+  'typecheck:fake-llm',
+  'build-wrapper-bundles',
+  'test:aws-runtime-bundle',
+  'test:aws-templates',
+  'test:checkers',
+  'check:duplication',
+];
+
+function otherRunnerFixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'cloud-agent-other-checks-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, 'bin');
+  const runnerTemp = join(dir, 'runner-temp');
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(runnerTemp, { recursive: true });
+  const waitForPeers = [
+    'touch "$STUB_DIR/started-$key"',
+    'n=0',
+    'while [ "$n" -lt 100 ]; do',
+    '  count=0',
+    '  for marker in "$STUB_DIR"/started-*; do',
+    '    [ -e "$marker" ] && count=$((count + 1))',
+    '  done',
+    '  [ "$count" -ge 6 ] && break',
+    '  sleep 0.02',
+    '  n=$((n + 1))',
+    'done',
+  ];
+  const runCheck = [
+    'case "${STUB_SLEEP:-}" in',
+    '  "") ;;',
+    '  *)',
+    '    sleep 30 &',
+    '    child=$!',
+    '    echo "$child" > "$STUB_DIR/grandchild-$key"',
+    '    echo $$ > "$STUB_DIR/pid-$key"',
+    '    wait "$child"',
+    '    exit 0',
+    '    ;;',
+    'esac',
+    ...waitForPeers,
+  ];
+  writeFileSync(
+    join(bin, 'pnpm'),
+    [
+      '#!/usr/bin/env bash',
+      'set -u',
+      'key=""',
+      'case "$*" in',
+      '  *typecheck:fake-llm*) key="typecheck:fake-llm" ;;',
+      '  *test:aws-runtime-bundle*) key="test:aws-runtime-bundle" ;;',
+      '  *test:aws-templates*) key="test:aws-templates" ;;',
+      '  *test:checkers*) key="test:checkers" ;;',
+      '  *check:duplication*) key="check:duplication" ;;',
+      'esac',
+      'if [ -z "$key" ]; then echo "unexpected pnpm args: $*" >&2; exit 64; fi',
+      'echo "start $(date +%s%N)" >> "$STUB_DIR/log-$key"',
+      'echo "stdout-$key"',
+      'echo "stderr-$key" >&2',
+      ...runCheck,
+      'echo "end $(date +%s%N)" >> "$STUB_DIR/log-$key"',
+      'if [ "${STUB_FAIL_CHECK:-}" = "$key" ]; then exit "${STUB_FAIL_CODE:-7}"; fi',
+      'exit 0',
+      '',
+    ].join('\n')
+  );
+  chmodSync(join(bin, 'pnpm'), 0o755);
+  writeFileSync(
+    join(bin, 'bun'),
+    [
+      '#!/usr/bin/env bash',
+      'set -u',
+      'key="build-wrapper-bundles"',
+      'case "${1:-}:${2:-}" in',
+      '  install:--production)',
+      '    echo "start $(date +%s%N)" >> "$STUB_DIR/log-$key"',
+      '    echo "stdout-$key"',
+      '    echo "stderr-$key" >&2',
+      '    mkdir -p node_modules/@sentry',
+      ...runCheck,
+      '    ;;',
+      '  run:build.ts)',
+      '    case "$*" in *" --install-dir "*) ;; *) echo "missing install dir" >&2; exit 65 ;; esac',
+      '    echo "end $(date +%s%N)" >> "$STUB_DIR/log-$key"',
+      '    ;;',
+      '  *) echo "unexpected bun args: $*" >&2; exit 66 ;;',
+      'esac',
+      'exit 0',
+      '',
+    ].join('\n')
+  );
+  chmodSync(join(bin, 'bun'), 0o755);
+  const summary = join(dir, 'summary.md');
+  const script = fileURLToPath(new URL('./run-cloud-agent-parts.sh', import.meta.url));
+  const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+  const env = extra => {
+    const value = {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      TMPDIR: dir,
+      RUNNER_TEMP: runnerTemp,
+      GITHUB_WORKSPACE: repoRoot,
+      GITHUB_STEP_SUMMARY: summary,
+      STUB_DIR: dir,
+      ...extra,
+    };
+    delete value.CLOUD_AGENT_LANES_ACTIVE;
+    delete value.CLOUD_AGENT_VITE_CACHE_SUFFIX;
+    delete value.CLOUD_AGENT_ROW_DISPLAY;
+    return value;
+  };
+  const log = key => readFileSync(join(dir, `log-${key}`), 'utf8');
+  return { dir, summary, script, repoRoot, env, log };
+}
+
+test('other runner runs all six checks in parallel with deterministic attributed output', async t => {
+  const f = otherRunnerFixture(t);
+  const result = spawnSync('bash', [f.script], {
+    cwd: f.repoRoot,
+    encoding: 'utf8',
+    env: f.env({ ROW: 'other' }),
+    timeout: 20000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const intervals = OTHER_CHECK_KEYS.map(key => {
+    const log = f.log(key);
+    const start = BigInt(/^start (\d+)/m.exec(log)[1]);
+    const end = BigInt(/^end (\d+)/m.exec(log)[1]);
+    assert.ok(start < end, key);
+    return { start, end };
+  });
+  const latestStart = intervals.reduce(
+    (latest, { start }) => (start > latest ? start : latest),
+    intervals[0].start
+  );
+  const earliestEnd = intervals.reduce(
+    (earliest, { end }) => (end < earliest ? end : earliest),
+    intervals[0].end
+  );
+  assert.ok(latestStart < earliestEnd, 'all six checks overlapped in time');
+  let previous = -1;
+  for (const key of OTHER_CHECK_KEYS) {
+    const header = `Cloud Agent other check ${key}: passed in `;
+    const headerIndex = result.stdout.indexOf(header);
+    assert.ok(headerIndex > previous, `${key} header appears in declared order`);
+    previous = headerIndex;
+    const blockStart = result.stdout.indexOf(`----- begin ${key} output -----`);
+    const blockEnd = result.stdout.indexOf(`----- end ${key} output -----`);
+    assert.ok(blockStart > headerIndex && blockEnd > blockStart, `${key} output block present`);
+    const block = result.stdout.slice(blockStart, blockEnd);
+    assert.ok(block.includes(`stdout-${key}`), `${key} stdout attributed`);
+    assert.ok(block.includes(`stderr-${key}`), `${key} stderr attributed`);
+    for (const other of OTHER_CHECK_KEYS) {
+      if (other === key) continue;
+      assert.ok(!block.includes(`stdout-${other}`), `${other} output stays out of ${key}`);
+      assert.ok(!block.includes(`stderr-${other}`), `${other} error stays out of ${key}`);
+    }
+  }
+  assert.match(readFileSync(f.summary, 'utf8'), /\| cloud-agent-next \(other\) \| `other` \| passed \|/);
+  assert.deepEqual(
+    readdirSync(f.dir).filter(name => name.startsWith('cloud-agent-other-')),
+    [],
+    'scoped temp directory is removed'
+  );
+  assert.deepEqual(
+    readdirSync(join(f.dir, 'runner-temp')),
+    [],
+    'runner temp keeps no wrapper build directory'
+  );
+});
+
+test('other runner waits for every check and preserves the failing exit status', async t => {
+  const f = otherRunnerFixture(t);
+  const result = spawnSync('bash', [f.script], {
+    cwd: f.repoRoot,
+    encoding: 'utf8',
+    env: f.env({ ROW: 'other', STUB_FAIL_CHECK: 'test:checkers', STUB_FAIL_CODE: '7' }),
+    timeout: 20000,
+  });
+  assert.equal(result.status, 1, result.stderr);
+  for (const key of OTHER_CHECK_KEYS) {
+    assert.ok(result.stdout.includes(`----- begin ${key} output -----`), `${key} ran`);
+    assert.ok(result.stdout.includes(`stdout-${key}`), `${key} output printed`);
+    if (key === 'test:checkers') {
+      assert.ok(result.stdout.includes('Cloud Agent other check test:checkers: failed (exit 7) in '));
+    } else {
+      assert.ok(result.stdout.includes(`Cloud Agent other check ${key}: passed in `), key);
+    }
+  }
+  assert.match(result.stderr, /::error::Cloud Agent other check test:checkers failed \(exit 7\)/);
+  assert.match(
+    readFileSync(f.summary, 'utf8'),
+    /\| cloud-agent-next \(other\) \| `other` \| failed \(exit 7\) \|/
+  );
+});
+
+test('other runner terminates every parallel check and removes temp dirs on signals', async t => {
+  for (const [signal, expectedCode] of [
+    ['SIGTERM', 143],
+    ['SIGINT', 130],
+    ['SIGHUP', 129],
+  ]) {
+    const f = otherRunnerFixture(t);
+    const child = spawn('bash', [f.script], {
+      cwd: f.repoRoot,
+      env: f.env({ ROW: 'other', STUB_SLEEP: '1' }),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', chunk => {
+      stdout += chunk;
+    });
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', chunk => {
+      stderr += chunk;
+    });
+    const exited = new Promise(resolve => child.on('close', code => resolve(code)));
+    const pids = [];
+    try {
+      for (const key of OTHER_CHECK_KEYS) {
+        pids.push(await waitForStubPid(f.dir, key));
+        pids.push(Number(readFileSync(join(f.dir, `grandchild-${key}`), 'utf8').trim()));
+      }
+      child.kill(signal);
+      let timer;
+      const code = await Promise.race([
+        exited,
+        new Promise(resolve => {
+          timer = setTimeout(() => resolve('timeout'), 15000);
+        }),
+      ]);
+      clearTimeout(timer);
+      assert.equal(code, expectedCode, `${signal}: ${stderr}`);
+      for (const pid of pids) {
+        assert.equal(await waitForPidGone(pid), true, `${signal}: pid ${pid} is gone`);
+      }
+      assert.ok(
+        stdout.includes(`Cloud Agent logical part other: cancelled (${signal})`),
+        `${signal}: ${stdout}`
+      );
+      assert.match(
+        readFileSync(f.summary, 'utf8'),
+        new RegExp(`\\| cloud-agent-next \\(other\\) \\| \`other\` \\| cancelled \\(${signal}\\) \\|`)
+      );
+      assert.deepEqual(
+        readdirSync(f.dir).filter(name => name.startsWith('cloud-agent-other-')),
+        [],
+        `${signal}: scoped temp directory is removed`
+      );
+      assert.deepEqual(
+        readdirSync(join(f.dir, 'runner-temp')),
+        [],
+        `${signal}: runner temp keeps no wrapper build directory`
+      );
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          /* already gone */
+        }
+      }
+      for (const pid of pids) {
+        if (!Number.isInteger(pid) || pid <= 0) continue;
+        for (const target of [-pid, pid]) {
+          try {
+            process.kill(target, 'SIGKILL');
+          } catch {
+            /* already gone */
+          }
+        }
+      }
+    }
+  }
+});
 
 function lanedRunnerFixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'cloud-agent-laned-'));

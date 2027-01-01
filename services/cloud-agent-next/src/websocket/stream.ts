@@ -28,6 +28,7 @@ import type {
 import { logger } from '../logger.js';
 import { projectKilocodeEventForDisplay } from '../shared/tool-display-projection.js';
 import type { CloudMessageFailedPayload } from '@kilocode/cloud-agent-sdk/schemas';
+import type { SandboxStatusSnapshot } from '../shared/sandbox-status.js';
 import {
   revalidateUtsSocket,
   utsSocketAuthorizationExpired,
@@ -172,6 +173,7 @@ export type StreamHandlerOptions = {
    * settled still learns the reason.
    */
   deriveHostedStorageLimit?: () => boolean | Promise<boolean>;
+  getSandboxStatus?: () => Promise<SandboxStatusSnapshot>;
   checkUtsRevoked?: UtsSocketRevocationChecker;
   armUtsSocketAlarm?: () => Promise<void>;
 };
@@ -452,6 +454,32 @@ export function createStreamHandler(
           }
         }
         await sendPreparationSnapshots();
+
+        if (options?.getSandboxStatus) {
+          const eventTypes = filters.eventTypes;
+          const shouldSendSandboxStatus =
+            !eventTypes || eventTypes.length === 0 || eventTypes.includes('cloud.sandbox.status');
+          if (shouldSendSandboxStatus) {
+            try {
+              const sandbox = await options.getSandboxStatus();
+              if (!socketMaySend(server, attachment)) {
+                return new Response(null, { status: 101, webSocket: client });
+              }
+              sendIfAuthorized(
+                JSON.stringify({
+                  eventId: 0,
+                  sessionId,
+                  streamEventType: 'cloud.sandbox.status' as const,
+                  timestamp: new Date().toISOString(),
+                  data: sandbox,
+                })
+              );
+            } catch {
+              // Optional state must not fail the bootstrap: the next connect tries again.
+              logger.warn('Sandbox status unavailable');
+            }
+          }
+        }
 
         for (const msg of queued) {
           if (msg.terminalFailure || msg.completedAt !== undefined) continue;

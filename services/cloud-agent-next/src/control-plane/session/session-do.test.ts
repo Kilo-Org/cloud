@@ -769,6 +769,65 @@ it('rolls back the admission transaction when persisting the trace carrier fails
   expect(metadata.identity.sessionId).toBe(TRACE_SESSION_ID);
 });
 
+it('publishes a live sandbox status frame and broadcasts it as a non-persisted stream event', async () => {
+  const snapshot = {
+    status: 'active',
+    provider: 'Cloudflare',
+    observedAt: 1_700_000_000_000,
+    detailCode: 'sandbox_ready',
+    inactivityTimeoutMs: null,
+    estimatedSleepAt: null,
+  } as const;
+  const publishSandboxStatus = vi.fn();
+  const broadcastEvent = vi.fn(async () => {});
+  const waitUntil = vi.fn<(task: Promise<unknown>) => void>();
+  const sessionId = 'agent_sandbox_status';
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    sessionId,
+    registration: null,
+    liveState: { publishSandboxStatus },
+    ctx: { waitUntil },
+    streamHandler: () => ({ broadcastEvent }),
+  }) as unknown as { onSandboxStatusFrame(data: unknown): void };
+
+  instance.onSandboxStatusFrame(
+    JSON.stringify({ streamEventType: 'cloud.sandbox.status', data: snapshot })
+  );
+
+  expect(publishSandboxStatus).toHaveBeenCalledExactlyOnceWith(snapshot, null);
+  expect(waitUntil).toHaveBeenCalledOnce();
+  await waitUntil.mock.calls[0]?.[0];
+  expect(broadcastEvent).toHaveBeenCalledExactlyOnceWith({
+    id: 0,
+    execution_id: '',
+    session_id: sessionId,
+    stream_event_type: 'cloud.sandbox.status',
+    payload: JSON.stringify(snapshot),
+    timestamp: expect.any(Number),
+  });
+});
+
+it('ignores an invalid sandbox status frame without publishing or broadcasting', () => {
+  const publishSandboxStatus = vi.fn();
+  const broadcastEvent = vi.fn(async () => {});
+  const waitUntil = vi.fn();
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    sessionId: 'agent_sandbox_status',
+    registration: null,
+    liveState: { publishSandboxStatus },
+    ctx: { waitUntil },
+    streamHandler: () => ({ broadcastEvent }),
+  }) as unknown as { onSandboxStatusFrame(data: unknown): void };
+
+  instance.onSandboxStatusFrame(
+    JSON.stringify({ streamEventType: 'cloud.sandbox.status', data: { status: 'starting' } })
+  );
+
+  expect(publishSandboxStatus).not.toHaveBeenCalled();
+  expect(broadcastEvent).not.toHaveBeenCalled();
+  expect(waitUntil).not.toHaveBeenCalled();
+});
+
 it('persists the trace carrier through admitAnswerContinuation for the admitted continuation', async () => {
   const { instance, stored, priorMessage } = traceSession();
   const reply: ControlPlaneAnswerReply = {

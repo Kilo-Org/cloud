@@ -347,10 +347,13 @@ import {
 import type {
   GetWorktreeChangesOutput,
   GetWorktreeFileOutput,
-  RefreshWorktreeChangesOutput,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import type { WorktreeRecovery } from '../../shared/worktree-changes-wire.js';
-import type { WorktreeChangeStates } from '../session/worktree-changes.js';
+import type {
+  WorktreeChangeStates,
+  WorktreeChangesRefreshRequest,
+  WorktreeChangesRefreshResult,
+} from '../session/worktree-changes.js';
 import type { WorktreeChangesContext } from '../../sandbox-session/worktree-changes.js';
 
 import { createProviderAdapter, type StoredProviderPin } from './provider-adapters.js';
@@ -1580,11 +1583,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   async refreshWorktreeChanges(
-    input: SharedWorktreeChangesInput
-  ): Promise<RefreshWorktreeChangesOutput> {
+    input: SharedWorktreeChangesInput,
+    request?: WorktreeChangesRefreshRequest
+  ): Promise<WorktreeChangesRefreshResult> {
     await this.initialized;
     this.subscribeToWorktreeChanges(input.context);
-    return this.worktreeChanges.refresh(input);
+    return this.worktreeChanges.refresh(input, request);
   }
 
   async getWorktreeRecovery(

@@ -415,6 +415,71 @@ describe('control-plane worktree changes', () => {
     expect(getWorktreeChanges).toHaveBeenCalledTimes(1);
   });
 
+  it('forwards the bundled states request to the shared refresh peer', async () => {
+    const { changes, refresh } = fixture();
+    const states = [
+      {
+        path: 'src/example.ts',
+        revision: 3,
+        diff: { status: 'available' as const },
+        content: { status: 'available' as const, source: 'current' as const },
+      },
+    ];
+    refresh.mockResolvedValue({
+      status: 'offline',
+      snapshot: legacySnapshot,
+      states,
+    });
+
+    await expect(changes.refresh({ includeChangeStates: true })).resolves.toEqual({
+      status: 'offline',
+      snapshot: legacySnapshot,
+      states,
+    });
+    expect(refresh.mock.calls[0]?.[1]).toEqual({ includeChangeStates: true });
+  });
+
+  it('does not request bundled states for an ordinary refresh', async () => {
+    const { changes, refresh } = fixture();
+
+    await changes.refresh();
+
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(refresh.mock.calls[0]?.[1]).toBeUndefined();
+  });
+
+  it('reads bundled snapshot and states together when a requested refresh returns early', async () => {
+    const { changes, values, peer, getWorktreeChanges } = fixture();
+    seedLegacy(values);
+    await changes.get();
+    getWorktreeChanges.mockClear();
+    const sharedSnapshot: WorktreeChangesSnapshot = { ...legacySnapshot, revision: 5 };
+    const states = [
+      {
+        path: 'src/example.ts',
+        revision: 5,
+        diff: { status: 'available' as const },
+        content: { status: 'available' as const, source: 'current' as const },
+      },
+    ];
+    const getWorktreeChangeStates = vi.fn(async () => ({
+      snapshot: sharedSnapshot,
+      states,
+    }));
+    (
+      peer as unknown as { getWorktreeChangeStates: typeof getWorktreeChangeStates }
+    ).getWorktreeChangeStates = getWorktreeChangeStates;
+    changes.beginPreparation();
+
+    await expect(changes.refresh({ includeChangeStates: true })).resolves.toEqual({
+      status: 'offline',
+      snapshot: sharedSnapshot,
+      states,
+    });
+    expect(getWorktreeChangeStates).toHaveBeenCalledTimes(1);
+    expect(getWorktreeChanges).not.toHaveBeenCalled();
+  });
+
   it('leaves standalone sessions without a worktree on local storage', async () => {
     const { changes, values, getSharedPeer, savedPayloads } = fixture({
       metadata: {

@@ -8,7 +8,6 @@ import {
   type WorktreeChangesSnapshot,
   type WorktreeFileRecord,
   type WorktreeRecovery,
-  type RefreshWorktreeChangesOutput,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
   createWorktreeChanges,
@@ -16,6 +15,8 @@ import {
   WORKTREE_FILE_PREFIX,
   WORKTREE_RECOVERY_KEY,
   type WorktreeChangesContext,
+  type WorktreeChangesRefreshRequest,
+  type WorktreeChangesRefreshResult,
 } from '../../sandbox-session/worktree-changes.js';
 import type {
   ControlPlaneControlResult,
@@ -45,8 +46,8 @@ export function createSharedWorktreeChanges(deps: {
   const captures = new Map<
     string,
     {
-      promise: Promise<RefreshWorktreeChangesOutput>;
-      pending?: SharedWorktreeChangesInput;
+      promise: Promise<WorktreeChangesRefreshResult>;
+      pending?: { input: SharedWorktreeChangesInput; request?: WorktreeChangesRefreshRequest };
     }
   >();
 
@@ -218,26 +219,29 @@ export function createSharedWorktreeChanges(deps: {
         };
       });
     },
-    async refresh(input: SharedWorktreeChangesInput) {
+    async refresh(input: SharedWorktreeChangesInput, request?: WorktreeChangesRefreshRequest) {
       const key = input.context.worktreeId;
       if (!key) throw new Error('Shared worktree changes require a worktree');
       const existing = captures.get(key);
       if (existing) {
-        existing.pending = input;
+        existing.pending = { input, request };
         return existing.promise;
       }
       const initial = manager(input);
       const entry: {
-        promise: Promise<RefreshWorktreeChangesOutput>;
-        pending?: SharedWorktreeChangesInput;
+        promise: Promise<WorktreeChangesRefreshResult>;
+        pending?: { input: SharedWorktreeChangesInput; request?: WorktreeChangesRefreshRequest };
       } = {
         promise: Promise.resolve().then(async () => {
           try {
             let next = initial;
+            let nextRequest = request;
             while (true) {
-              const result = await next.refresh();
-              if (!entry.pending) return result;
-              next = manager(entry.pending);
+              const result = await next.refresh(nextRequest);
+              const pending = entry.pending;
+              if (!pending) return result;
+              next = manager(pending.input);
+              nextRequest = pending.request;
               entry.pending = undefined;
             }
           } finally {

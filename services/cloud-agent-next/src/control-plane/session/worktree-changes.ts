@@ -1,7 +1,6 @@
 import type {
   GetWorktreeChangesOutput,
   GetWorktreeFileOutput,
-  RefreshWorktreeChangesOutput,
   WorktreeChangesSnapshot,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import type { SessionEventQueries } from './event-queries.js';
@@ -11,6 +10,8 @@ import {
   classifyWorktreeChangesEvent,
   createWorktreeChanges,
   worktreeChangesContext,
+  type WorktreeChangesRefreshRequest,
+  type WorktreeChangesRefreshResult,
 } from '../../sandbox-session/worktree-changes.js';
 import type {
   ControlPlaneControlResult,
@@ -23,6 +24,8 @@ import type { SandboxControlV2 } from '../sandbox/sandbox-do.js';
 import type { SharedWorktreeChangesInput } from '../sandbox/worktree-changes.js';
 import type { WorktreeRecovery } from '../../shared/worktree-changes-wire.js';
 import type { HostedWorkspaceChangeState } from '../../shared/hosted-workspace-changes.js';
+
+export type { WorktreeChangesRefreshRequest, WorktreeChangesRefreshResult };
 
 export type WorktreeChangeStates = {
   snapshot: WorktreeChangesSnapshot | null;
@@ -103,9 +106,9 @@ export function createControlPlaneWorktreeChanges(deps: ControlPlaneWorktreeChan
     storage: deps.storage,
     readContext: async () => context(),
     saveSnapshotEvent: snapshot => saveReadyEvent(snapshot.revision),
-    refreshSnapshot: async current => {
+    refreshSnapshot: async (current, request) => {
       if (!current.worktreeId) return undefined;
-      return shared(current, (peer, input) => peer.refreshWorktreeChanges(input));
+      return shared(current, (peer, input) => peer.refreshWorktreeChanges(input, request));
     },
     requestCapture: async (worktreeContext, payload, operation) => {
       const sandboxId = worktreeContext.sandboxId;
@@ -201,10 +204,14 @@ export function createControlPlaneWorktreeChanges(deps: ControlPlaneWorktreeChan
         return shared(current, (peer, input) => peer.getWorktreeChangeStates(input));
       return Promise.resolve(manager.savedStates());
     },
-    async refresh(): Promise<RefreshWorktreeChangesOutput> {
-      const result = await manager.refresh();
+    async refresh(request?: WorktreeChangesRefreshRequest): Promise<WorktreeChangesRefreshResult> {
+      const result = await manager.refresh(request);
       const current = context();
       if (current?.worktreeId && result.status !== 'refreshed' && result.snapshot === null) {
+        if (request?.includeChangeStates) {
+          const saved = await shared(current, (peer, input) => peer.getWorktreeChangeStates(input));
+          return { ...result, snapshot: saved.snapshot, states: saved.states };
+        }
         const saved = await shared(current, (peer, input) => peer.getWorktreeChanges(input));
         return { ...result, snapshot: saved.snapshot };
       }

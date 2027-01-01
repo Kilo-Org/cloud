@@ -99,7 +99,6 @@ function personalCommandMetadataKeys(trpc: ReturnType<typeof useTRPC>): (readonl
     trpc.securityAgent.getCommandStatuses.queryKey(),
     trpc.securityAgent.getCommandStatus.queryKey(),
     trpc.securityAgent.listActiveCommands.queryKey(),
-    trpc.securityAgent.listAuditReportFindingEvents.pathKey(),
   ];
 }
 
@@ -121,7 +120,6 @@ function organizationRecoveryMetadataKeys(
     agent.getCommandStatuses.queryKey(ownerInput),
     agent.getCommandStatus.queryKey(ownerInput),
     agent.listActiveCommands.queryKey(ownerInput),
-    agent.listAuditReportFindingEvents.infiniteQueryKey(ownerInput),
     agent.getOrphanedRepositories.queryKey(ownerInput),
     agent.getAuditReport.queryKey(ownerInput),
     agent.getAuditReportSummary.queryKey(ownerInput),
@@ -137,7 +135,6 @@ function organizationVolatilePrefixKeys(trpc: ReturnType<typeof useTRPC>): (read
     agent.getCommandStatuses.queryKey(),
     agent.getCommandStatus.queryKey(),
     agent.listActiveCommands.queryKey(),
-    agent.listAuditReportFindingEvents.pathKey(),
   ];
 }
 
@@ -175,14 +172,29 @@ function invalidateKeys(
   }
 }
 
+function reconcileFirstPageScheduled(queryClient: QueryClient, queryKey: readonly unknown[]): void {
+  scheduleCacheMaintenance(() => {
+    void reconcileFirstPage(queryClient, queryKey);
+  });
+}
+
 function invalidateSecurityScope(deps: SecurityRefreshDeps, scope: string): void {
   const { trpc, queryClient } = deps;
   void invalidateSecurityQueryScopes(deps, scope, SECURITY_SCOPE_QUERY_SCOPES);
   if (isPersonalSecurityScope(scope)) {
     invalidateKeys(queryClient, personalRecoveryMetadataKeys(trpc));
+    reconcileFirstPageScheduled(
+      queryClient,
+      trpc.securityAgent.listAuditReportFindingEvents.pathKey()
+    );
     return;
   }
-  invalidateKeys(queryClient, organizationRecoveryMetadataKeys(trpc, { organizationId: scope }));
+  const ownerInput = { organizationId: scope };
+  invalidateKeys(queryClient, organizationRecoveryMetadataKeys(trpc, ownerInput));
+  reconcileFirstPageScheduled(
+    queryClient,
+    trpc.organizations.securityAgent.listAuditReportFindingEvents.infiniteQueryKey(ownerInput)
+  );
 }
 
 function keyTargetsExcludedOrganization(
@@ -242,14 +254,20 @@ function invalidateAllSecurityScopesInternal(
       ? personalCommandMetadataKeys(trpc)
       : personalRecoveryMetadataKeys(trpc);
     invalidateKeys(queryClient, keys);
+    reconcileFirstPageScheduled(
+      queryClient,
+      trpc.securityAgent.listAuditReportFindingEvents.pathKey()
+    );
   }
 
   const excludedOrganizations = exclusions?.organizations ?? new Set<string>();
   const orgKeys = organizationPrefixMetadataKeys(trpc, volatileOnly);
   const orgPrefix = trpc.organizations.securityAgent.listFindings.queryKey();
+  const orgEventPrefix = trpc.organizations.securityAgent.listAuditReportFindingEvents.pathKey();
   if (excludedOrganizations.size === 0) {
     scheduleCacheMaintenance(() => {
       void reconcileFirstPage(queryClient, orgPrefix);
+      void reconcileFirstPage(queryClient, orgEventPrefix);
     });
     invalidateKeys(queryClient, orgKeys);
     return;
@@ -258,6 +276,7 @@ function invalidateAllSecurityScopesInternal(
   const predicate = (query: { queryKey: readonly unknown[] }) =>
     !keyTargetsExcludedOrganization(query.queryKey, excludedOrganizations);
   reconcileOrganizationListExcluding(deps, orgPrefix, predicate);
+  reconcileOrganizationListExcluding(deps, orgEventPrefix, predicate);
   invalidateKeys(queryClient, orgKeys, predicate);
 }
 
@@ -273,7 +292,9 @@ export function invalidateAllSecurityScopes(deps: SecurityRefreshDeps): void {
 function keyTargetsListFindings(queryKey: readonly unknown[]): boolean {
   const first = queryKey[0];
   const path = Array.isArray(first) ? first : queryKey;
-  return path.some(segment => segment === 'listFindings');
+  return path.some(
+    segment => segment === 'listFindings' || segment === 'listAuditReportFindingEvents'
+  );
 }
 
 function isScopeRefreshBlocked(state: SecurityRefreshState, scope: string): boolean {

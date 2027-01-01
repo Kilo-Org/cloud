@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, describe, expect, it } from '@jest/globals';
 import { Client, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { kilocode_users, security_audit_log, security_findings } from '@kilocode/db/schema';
@@ -22,6 +22,17 @@ import {
   type SecurityAgentAuditReport,
   withSecurityAgentAuditReportTimeout,
 } from './security-audit-report';
+
+const mockCaptureException = jest.fn();
+const mockSpanSetAttribute = jest.fn();
+
+jest.mock('@sentry/nextjs', () => ({
+  captureException: (...args: unknown[]) => mockCaptureException(...args),
+  startSpan: (
+    _options: unknown,
+    callback: (span: { setAttribute: (...args: unknown[]) => void }) => unknown
+  ) => callback({ setAttribute: (...args: unknown[]) => mockSpanSetAttribute(...args) }),
+}));
 
 type AuditReportRow = Parameters<typeof buildSecurityAgentAuditReportFromRows>[0]['rows'][number];
 
@@ -2295,6 +2306,65 @@ describe('getSecurityAgentAuditReportSummary', () => {
       name: 'SecurityAgentAuditReportQueryError',
       stage: 'budget',
     });
+  }, 20_000);
+
+  it('attributes the aggregate event count when finding context assembly fails', async () => {
+    const owner = await createIntegrationOwner();
+    const findingId = randomUUID();
+    const occurredAt = new Date(Date.now() - 1_000).toISOString();
+    await db.insert(security_audit_log).values({
+      id: randomUUID(),
+      owned_by_user_id: owner.id,
+      actor_type: SecurityAuditLogActorType.System,
+      action: SecurityAuditLogAction.FindingCreated,
+      resource_type: 'security_finding',
+      resource_id: findingId,
+      finding_id: findingId,
+      occurred_at: occurredAt,
+      finding_snapshot: findingSnapshot(findingId),
+    });
+    mockCaptureException.mockClear();
+    const originalQuery = Client.prototype.query as unknown as (
+      this: InstanceType<typeof Client>,
+      ...args: unknown[]
+    ) => Promise<unknown>;
+    const querySpy = jest.spyOn(Client.prototype, 'query').mockImplementation(function (
+      this: InstanceType<typeof Client>,
+      ...args: unknown[]
+    ) {
+      const first = args[0];
+      const text =
+        typeof first === 'string'
+          ? first
+          : first && typeof first === 'object' && 'text' in first
+            ? String((first as { text?: unknown }).text ?? '')
+            : '';
+      if (text.includes('current_findings')) {
+        return Promise.reject(new Error('context query failed'));
+      }
+      return originalQuery.apply(this, args);
+    } as never);
+
+    try {
+      await expect(
+        getSecurityAgentAuditReportSummary({
+          owner,
+          input: { startDate: dateOnly(occurredAt), endDate: dateOnly(occurredAt) },
+        })
+      ).rejects.toMatchObject({
+        name: 'SecurityAgentAuditReportQueryError',
+        stage: 'scan',
+      });
+    } finally {
+      querySpy.mockRestore();
+    }
+
+    expect(mockCaptureException).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'SecurityAgentAuditReportQueryError' }),
+      expect.objectContaining({
+        tags: expect.objectContaining({ event_count_bucket: '1-99' }),
+      })
+    );
   }, 20_000);
 
   it('cancels a blocked summary statement at the query budget', async () => {

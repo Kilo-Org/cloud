@@ -1535,6 +1535,9 @@ async function assembleSecurityAgentAuditReportSummary(params: {
           LEFT JOIN sla_due_fallback sd ON sd.finding_id = pf.finding_id
         `)
       );
+      params.onEventCount(
+        aggregateRows.rows.reduce((count, row) => count + Number(row.event_count), 0)
+      );
       const findingIds = aggregateRows.rows.map(row => row.finding_id);
       const { cutoffStates, currentFindings } = await loadSummaryFindingContext(
         tx,
@@ -1550,7 +1553,6 @@ async function assembleSecurityAgentAuditReportSummary(params: {
   if (Date.now() >= budget.requestDeadlineAt) {
     throw new SecurityAgentAuditReportQueryError('Report query did not finish', 'request');
   }
-  params.onEventCount(rows.reduce((count, row) => count + Number(row.event_count), 0));
 
   const cutoffStateByFindingId = new Map(cutoffStates.map(state => [state.findingId, state]));
   const currentFindingByFindingId = new Map(

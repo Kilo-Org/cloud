@@ -82,12 +82,18 @@ vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     securityAgent: {
       getAuditReportSummary: { queryOptions: personalQueryOptions },
-      listAuditReportFindingEvents: { infiniteQueryOptions: personalEventsOptions },
+      listAuditReportFindingEvents: {
+        infiniteQueryOptions: personalEventsOptions,
+        infiniteQueryKey: (input: unknown) => ['events', input],
+      },
     },
     organizations: {
       securityAgent: {
         getAuditReportSummary: { queryOptions: orgQueryOptions },
-        listAuditReportFindingEvents: { infiniteQueryOptions: orgEventsOptions },
+        listAuditReportFindingEvents: {
+          infiniteQueryOptions: orgEventsOptions,
+          infiniteQueryKey: (input: unknown) => ['org-events', input],
+        },
       },
     },
   }),

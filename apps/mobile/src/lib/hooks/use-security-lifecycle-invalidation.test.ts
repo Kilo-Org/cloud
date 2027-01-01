@@ -203,6 +203,15 @@ describe('invalidateAllSecurityLifecycleScopes', () => {
       'securityAgent',
       'listFindings',
     ]);
+    expect(mocks.reconcileFirstPage).toHaveBeenCalledWith(queryClient, [
+      'securityAgent',
+      'listAuditReportFindingEvents',
+    ]);
+    expect(mocks.reconcileFirstPage).toHaveBeenCalledWith(queryClient, [
+      'organizations',
+      'securityAgent',
+      'listAuditReportFindingEvents',
+    ]);
 
     for (const queryKey of [
       ['securityAgent', 'getFinding'],
@@ -218,7 +227,6 @@ describe('invalidateAllSecurityLifecycleScopes', () => {
       ['securityAgent', 'getCommandStatuses'],
       ['securityAgent', 'getCommandStatus'],
       ['securityAgent', 'listActiveCommands'],
-      ['securityAgent', 'listAuditReportFindingEvents'],
       ['securityAgent', 'getOrphanedRepositories'],
       ['securityAgent', 'getAuditReport'],
       ['securityAgent', 'getAuditReportSummary'],
@@ -235,7 +243,6 @@ describe('invalidateAllSecurityLifecycleScopes', () => {
       ['organizations', 'securityAgent', 'getCommandStatuses'],
       ['organizations', 'securityAgent', 'getCommandStatus'],
       ['organizations', 'securityAgent', 'listActiveCommands'],
-      ['organizations', 'securityAgent', 'listAuditReportFindingEvents'],
       ['organizations', 'securityAgent', 'getOrphanedRepositories'],
       ['organizations', 'securityAgent', 'getAuditReport'],
       ['organizations', 'securityAgent', 'getAuditReportSummary'],
@@ -376,7 +383,16 @@ describe('subscribeToSecurityLifecycleInvalidation', () => {
       'securityAgent',
       'listFindings',
     ]);
-    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(14);
+    expect(mocks.reconcileFirstPage).toHaveBeenCalledWith(queryClient, [
+      'securityAgent',
+      'listAuditReportFindingEvents',
+    ]);
+    expect(mocks.reconcileFirstPage).toHaveBeenCalledWith(queryClient, [
+      'organizations',
+      'securityAgent',
+      'listAuditReportFindingEvents',
+    ]);
+    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(12);
     expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
       queryKey: ['securityAgent', 'getFinding'],
     });
@@ -395,7 +411,7 @@ describe('subscribeToSecurityLifecycleInvalidation', () => {
     expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
       queryKey: ['securityAgent', 'listActiveCommands'],
     });
-    expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
+    expect(queryClient.invalidateQueries).not.toHaveBeenCalledWith({
       queryKey: ['securityAgent', 'listAuditReportFindingEvents'],
     });
     expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
@@ -416,7 +432,7 @@ describe('subscribeToSecurityLifecycleInvalidation', () => {
     expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
       queryKey: ['organizations', 'securityAgent', 'listActiveCommands'],
     });
-    expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
+    expect(queryClient.invalidateQueries).not.toHaveBeenCalledWith({
       queryKey: ['organizations', 'securityAgent', 'listAuditReportFindingEvents'],
     });
     for (const queryKey of lowChurnKeys) {
@@ -432,7 +448,7 @@ describe('subscribeToSecurityLifecycleInvalidation', () => {
       'securityAgent',
       'listFindings',
     ]);
-    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(14);
+    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(12);
     expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
       queryKey: ['securityAgent', 'getCommandStatuses'],
     });
@@ -464,8 +480,8 @@ describe('subscribeToSecurityLifecycleInvalidation', () => {
       vi.advanceTimersByTime(Math.floor(FULL_INVALIDATION_COALESCE_MS / 2));
       triggers[first === 'active' ? 'online' : 'active']();
 
-      expect(mocks.reconcileFirstPage).toHaveBeenCalledTimes(2);
-      expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(14);
+      expect(mocks.reconcileFirstPage).toHaveBeenCalledTimes(4);
+      expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(12);
     }
   );
 
@@ -475,21 +491,21 @@ describe('subscribeToSecurityLifecycleInvalidation', () => {
     listeners.appState('active');
     vi.advanceTimersByTime(FULL_INVALIDATION_COALESCE_MS - 1);
     listeners.online(true);
-    expect(mocks.reconcileFirstPage).toHaveBeenCalledTimes(2);
-    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(14);
+    expect(mocks.reconcileFirstPage).toHaveBeenCalledTimes(4);
+    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(12);
 
     vi.advanceTimersByTime(1);
     listeners.appState('active');
-    expect(mocks.reconcileFirstPage).toHaveBeenCalledTimes(4);
-    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(28);
+    expect(mocks.reconcileFirstPage).toHaveBeenCalledTimes(8);
+    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(24);
 
     mocks.reconcileFirstPage.mockClear();
     queryClient.invalidateQueries.mockClear();
     listeners.online(false);
     expect(mocks.reconcileFirstPage).not.toHaveBeenCalled();
     listeners.online(true);
-    expect(mocks.reconcileFirstPage).toHaveBeenCalledTimes(2);
-    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(14);
+    expect(mocks.reconcileFirstPage).toHaveBeenCalledTimes(4);
+    expect(queryClient.invalidateQueries).toHaveBeenCalledTimes(12);
   });
 
   it('clears the registered deps and coalescing window on cleanup', () => {
@@ -575,7 +591,14 @@ describe('scope-aware refresh coalescing', () => {
         { organizationId: 'org_b' },
       ],
     });
-    expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
+    expect(mocks.reconcileFirstPage).toHaveBeenCalledWith(queryClient, [
+      'organizations',
+      'securityAgent',
+      'listAuditReportFindingEvents',
+      { organizationId: 'org_b' },
+      { type: 'infinite' },
+    ]);
+    expect(queryClient.invalidateQueries).not.toHaveBeenCalledWith({
       queryKey: [
         'organizations',
         'securityAgent',
@@ -602,7 +625,11 @@ describe('scope-aware refresh coalescing', () => {
       'securityAgent',
       'listFindings',
     ]);
-    expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
+    expect(mocks.reconcileFirstPage).toHaveBeenCalledWith(queryClient, [
+      'securityAgent',
+      'listAuditReportFindingEvents',
+    ]);
+    expect(queryClient.invalidateQueries).not.toHaveBeenCalledWith({
       queryKey: ['securityAgent', 'listAuditReportFindingEvents'],
     });
   });

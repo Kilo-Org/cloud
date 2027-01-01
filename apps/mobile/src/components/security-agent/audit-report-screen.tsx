@@ -212,10 +212,28 @@ function useFindingEvents(
     ),
     FINDING_EVENTS_MAX_PAGES
   );
-  const activeQueryKey = isPersonalSecurityScope(scope)
-    ? personalOptions.queryKey
-    : organizationOptions.queryKey;
+  const activeQueryKey = useMemo(
+    () =>
+      isPersonalSecurityScope(scope)
+        ? trpc.securityAgent.listAuditReportFindingEvents.infiniteQueryKey(input)
+        : trpc.organizations.securityAgent.listAuditReportFindingEvents.infiniteQueryKey({
+            organizationId: scope,
+            ...input,
+          }),
+    [input, scope, trpc]
+  );
 
+  const personal = useInfiniteQuery({
+    ...personalOptions,
+    enabled: isPersonalSecurityScope(scope),
+  });
+  const organization = useInfiniteQuery({
+    ...organizationOptions,
+    enabled: !isPersonalSecurityScope(scope),
+  });
+
+  // Declared after both observers so the mount reconcile runs once the active
+  // query has subscribed; an unobserved entry is dropped instead of refreshed.
   useEffect(() => {
     if (!queryClient) {
       return undefined;
@@ -239,14 +257,6 @@ function useFindingEvents(
     });
   }, [activeQueryKey, queryClient]);
 
-  const personal = useInfiniteQuery({
-    ...personalOptions,
-    enabled: isPersonalSecurityScope(scope),
-  });
-  const organization = useInfiniteQuery({
-    ...organizationOptions,
-    enabled: !isPersonalSecurityScope(scope),
-  });
   return isPersonalSecurityScope(scope) ? personal : organization;
 }
 

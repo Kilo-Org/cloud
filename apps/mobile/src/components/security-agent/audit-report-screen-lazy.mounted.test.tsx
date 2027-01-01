@@ -6,9 +6,11 @@ import { createElement, type ReactNode } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { QueryClientProvider } from '@tanstack/react-query';
 import type * as ReactQueryModule from '@tanstack/react-query';
 import type * as SecurityAgentModule from '@kilocode/app-shared/security-agent';
 import { i18n } from '@/i18n';
+import { createTestQueryClient } from '@/test/render-with-providers';
 import { AuditReportScreen } from './audit-report-screen';
 
 const personalQueryOptions = vi.hoisted(() => vi.fn(() => ({ queryKey: ['summary'] })));
@@ -29,6 +31,9 @@ const orgEventsOptions = vi.hoisted(() =>
 );
 const useQuery = vi.hoisted(() => vi.fn());
 const useInfiniteQuery = vi.hoisted(() => vi.fn());
+const realQueryHooks = vi.hoisted(() => ({
+  useInfiniteQuery: undefined as typeof ReactQueryModule.useInfiniteQuery | undefined,
+}));
 const formatDateOptions = vi.hoisted(() => vi.fn<(options?: Intl.DateTimeFormatOptions) => void>());
 
 const flashListMock = vi.hoisted(() => {
@@ -77,18 +82,25 @@ vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     securityAgent: {
       getAuditReportSummary: { queryOptions: personalQueryOptions },
-      listAuditReportFindingEvents: { infiniteQueryOptions: personalEventsOptions },
+      listAuditReportFindingEvents: {
+        infiniteQueryOptions: personalEventsOptions,
+        infiniteQueryKey: (input: unknown) => ['events', input],
+      },
     },
     organizations: {
       securityAgent: {
         getAuditReportSummary: { queryOptions: orgQueryOptions },
-        listAuditReportFindingEvents: { infiniteQueryOptions: orgEventsOptions },
+        listAuditReportFindingEvents: {
+          infiniteQueryOptions: orgEventsOptions,
+          infiniteQueryKey: (input: unknown) => ['org-events', input],
+        },
       },
     },
   }),
 }));
 vi.mock('@tanstack/react-query', async importOriginal => {
   const actual = await importOriginal<typeof ReactQueryModule>();
+  realQueryHooks.useInfiniteQuery = actual.useInfiniteQuery;
   return {
     ...actual,
     useQuery,
@@ -494,6 +506,81 @@ describe('AuditReportScreen lazy finding event loading', () => {
     press(root.root, i18n.t('common.loadMore'));
 
     expect(fetchNextPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('reconciles stale retained event pages on mount after the observer subscribes', async () => {
+    const queryClient = createTestQueryClient();
+    const input = {
+      startDate: '2026-01-01',
+      endDate: '2026-01-01',
+      findingId: FINDING.findingId,
+      limit: 20,
+      dataThroughCursor: '2026-01-02T00:00:00.000Z',
+    };
+    const key = ['events', input];
+    const cursor = { effectiveAt: '2026-01-01T00:00:00.000001Z', id: 'old19' };
+    queryClient.setQueryData(key, {
+      pages: Array.from({ length: 3 }, (_, page) => ({
+        status: 'ok',
+        events: paginatedEvents(`old${page}-`, 20),
+        nextCursor: cursor,
+      })),
+      pageParams: [0, 1, 2],
+    });
+    await queryClient.invalidateQueries({ queryKey: key, exact: true, refetchType: 'none' });
+
+    const requestedPageParams: unknown[] = [];
+    const originalEventsOptions = personalEventsOptions.getMockImplementation();
+    personalEventsOptions.mockImplementation((inputArg: unknown, options: unknown) => ({
+      queryKey: ['events', inputArg],
+      input: inputArg,
+      initialPageParam: 0,
+      queryFn: ({ pageParam }: { pageParam: unknown }) => {
+        requestedPageParams.push(pageParam);
+        return Promise.resolve({
+          status: 'ok',
+          events: paginatedEvents('fresh', 20),
+          nextCursor: null,
+        });
+      },
+      ...(options as object),
+    }));
+    useInfiniteQuery.mockImplementation(realQueryHooks.useInfiniteQuery as never);
+
+    try {
+      setReport(makeReport());
+      const created: { renderer?: R } = {};
+      await act(async () => {
+        created.renderer = TestRenderer.create(
+          createElement(
+            QueryClientProvider,
+            { client: queryClient },
+            createElement(AuditReportScreen, { scope: 'personal' })
+          )
+        );
+        await Promise.resolve();
+      });
+      const renderer = created.renderer;
+      mounted = renderer;
+      if (!renderer) {
+        throw new Error('renderer was not created');
+      }
+      press(renderer.root, FINDING.title);
+      await act(async () => {
+        await new Promise<void>(resolve => {
+          setTimeout(resolve, 0);
+        });
+      });
+
+      expect(requestedPageParams).toEqual([0]);
+      const entry = queryClient.getQueryCache().find({ queryKey: key, exact: true });
+      expect(entry).toBeDefined();
+      expect((entry?.state.data as { pages: unknown[] } | undefined)?.pages).toHaveLength(1);
+    } finally {
+      if (originalEventsOptions) {
+        personalEventsOptions.mockImplementation(originalEventsOptions);
+      }
+    }
   });
 
   it('stops offering pages at the bounded retention limit', () => {

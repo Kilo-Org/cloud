@@ -18,7 +18,12 @@ import path from 'node:path';
 import { Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import type * as BunFFI from 'bun:ffi';
-import { pidStillMatches, readListenerOwnership, readProcessEntries } from '../tool-cgroup.js';
+import {
+  PROC_READ_CONCURRENCY,
+  pidStillMatches,
+  readListenerOwnership,
+  readProcessEntries,
+} from '../tool-cgroup.js';
 import { nativeControlPlaneLogsEnabled } from '../../../src/shared/control-diagnostics.js';
 import { releaseGate, spawnGated, type GatedSpawnOptionsWithoutStdio } from './gated-spawn.js';
 
@@ -355,35 +360,151 @@ export type ProcessScan = {
   procRoot: string;
   readdir: (directory: string) => Promise<string[]>;
   readFile: (file: string) => Promise<string>;
+  check?: () => void;
 };
 
 /**
  * Read process identities from a proc root. Kernel threads are excluded because
  * a microVM can start workers after the builder's baseline. An unreadable or
  * malformed stat for a process that is not definitely gone is an error rather
- * than evidence that the process no longer exists.
+ * than evidence that the process no longer exists. Stat reads are bounded to
+ * PROC_READ_CONCURRENCY workers while results keep the directory order.
  */
 export async function scanProcessIdentities(input: ProcessScan): Promise<ProcessIdentity[]> {
   const names = await input.readdir(input.procRoot);
-  const entries = await Promise.all(
-    names
-      .filter(name => /^\d+$/.test(name))
-      .map(async name => {
-        const pid = Number(name);
-        try {
-          return processIdentity(
-            pid,
-            await input.readFile(path.join(input.procRoot, name, 'stat'))
-          );
-        } catch (error) {
-          if (isDefinitelyGone(error)) return undefined;
-          throw error;
-        }
-      })
+  const pids = names.filter(name => /^\d+$/.test(name)).map(name => Number(name));
+  const entries: (ProcessIdentity | undefined)[] = Array.from(
+    { length: pids.length },
+    () => undefined
   );
+  let next = 0;
+  let failure: { error: unknown } | undefined;
+  const worker = async (): Promise<void> => {
+    while (failure === undefined) {
+      try {
+        input.check?.();
+      } catch (error) {
+        failure ??= { error };
+        return;
+      }
+      const index = next++;
+      if (index >= pids.length) return;
+      const pid = pids[index];
+      try {
+        entries[index] = processIdentity(
+          pid,
+          await input.readFile(path.join(input.procRoot, String(pid), 'stat'))
+        );
+      } catch (error) {
+        if (isDefinitelyGone(error)) {
+          entries[index] = undefined;
+          continue;
+        }
+        failure ??= { error };
+      }
+    }
+  };
+  const workers = Math.min(PROC_READ_CONCURRENCY, pids.length);
+  await Promise.all(Array.from({ length: workers }, () => worker()));
+  if (failure !== undefined) throw failure.error;
   return entries.filter(
     (entry): entry is ProcessIdentity => entry !== undefined && !isKernelThread(entry)
   );
+}
+
+export const OOM_PROTECTION_CACHE_MAX_ENTRIES = 2048;
+export const OOM_PROTECTION_CACHE_TTL_MS = 5_000;
+
+type OomProtectionCacheEntry = {
+  startTime: string;
+  score: string;
+  expiresAt: number;
+};
+
+export type OomProtectionCache = {
+  readonly size: number;
+  get(pid: number, startTime: string, score: string): boolean;
+  remember(pid: number, startTime: string, score: string): void;
+  invalidate(pid: number): void;
+  reconcile(entries: Iterable<{ pid: number; startTime?: string }>): void;
+  clear(): void;
+};
+
+function isValidProcessStartTime(value: string | undefined): value is string {
+  return value !== undefined && /^\d+$/.test(value);
+}
+
+/**
+ * Scope-local bounded cache for confirmed OOM protection. Entries are keyed by
+ * PID plus start time and desired score; expiry always revalidates.
+ */
+export function createOomProtectionCache(
+  options: { maxEntries?: number; ttlMs?: number; now?: () => number } = {}
+): OomProtectionCache {
+  const requestedMax = options.maxEntries ?? OOM_PROTECTION_CACHE_MAX_ENTRIES;
+  const maxEntries =
+    Number.isFinite(requestedMax) && requestedMax >= 1
+      ? Math.floor(requestedMax)
+      : OOM_PROTECTION_CACHE_MAX_ENTRIES;
+  const requestedTtl = options.ttlMs ?? OOM_PROTECTION_CACHE_TTL_MS;
+  const ttlMs =
+    Number.isFinite(requestedTtl) && requestedTtl > 0 ? requestedTtl : OOM_PROTECTION_CACHE_TTL_MS;
+  const now = options.now ?? Date.now;
+  const entries = new Map<number, OomProtectionCacheEntry>();
+  return {
+    get size() {
+      return entries.size;
+    },
+    get(pid, startTime, score) {
+      if (!isValidProcessStartTime(startTime)) {
+        entries.delete(pid);
+        return false;
+      }
+      const entry = entries.get(pid);
+      if (!entry) return false;
+      if (now() >= entry.expiresAt) {
+        entries.delete(pid);
+        return false;
+      }
+      if (entry.startTime !== startTime || entry.score !== score) {
+        entries.delete(pid);
+        return false;
+      }
+      entries.delete(pid);
+      entries.set(pid, entry);
+      return true;
+    },
+    remember(pid, startTime, score) {
+      if (!isValidProcessStartTime(startTime)) return;
+      entries.delete(pid);
+      while (entries.size >= maxEntries) {
+        const oldest = entries.keys().next().value;
+        if (oldest === undefined) break;
+        entries.delete(oldest);
+      }
+      entries.set(pid, { startTime, score, expiresAt: now() + ttlMs });
+    },
+    invalidate(pid) {
+      entries.delete(pid);
+    },
+    reconcile(current) {
+      const currentStartTimes = new Map<number, string | undefined>();
+      for (const entry of current) currentStartTimes.set(entry.pid, entry.startTime);
+      for (const [pid, entry] of entries) {
+        const startTime = currentStartTimes.get(pid);
+        if (
+          startTime === undefined ||
+          !isValidProcessStartTime(startTime) ||
+          entry.startTime !== startTime
+        ) {
+          entries.delete(pid);
+        }
+      }
+    },
+    clear() {
+      entries.clear();
+    },
+  };
 }
 
 /**
@@ -665,22 +786,154 @@ export async function migrateWorkloadProcesses(input: {
   oomScoreAdj?: string;
   ensureOomScoreAdj?: (pid: number, value: string) => Promise<boolean>;
   ensureOom?: (pid: number, value: string) => Promise<boolean>;
+  oomCache?: OomProtectionCache;
+  /** Fetch full process details for a stat-only entry only when needed. */
+  loadEntry?: (pid: number) => Promise<WorkloadProcessEntry | undefined>;
+  oomConcurrency?: number;
   check?: () => void;
   onProtectionFailure?: (pid: number) => void;
   onMigrationFailure?: (pid: number, outcome: WorkloadMigrationFailure) => void;
   onOutcome?: (pid: number, outcome: WorkloadMigrationOutcome) => void;
 }): Promise<number> {
   const table = input.table ?? input.entries ?? new Map<number, WorkloadProcessEntry>();
+  const pids = [...input.pids];
   const memberSet = new Set(input.members);
   const matches = input.identityMatches ?? pidStillMatches;
+  const cache = input.oomCache;
   const identityMatches = async (entry: WorkloadProcessEntry): Promise<boolean> => {
     try {
       return await matches(input.procRoot, entry);
     } catch {
+      input.check?.();
       return false;
     }
   };
-  const ensure = input.ensureOomScoreAdj ?? input.ensureOom;
+  const loadFullEntry = async (
+    entry: WorkloadProcessEntry
+  ): Promise<WorkloadProcessEntry | undefined> => {
+    if (entry.statOnly !== true) return entry;
+    if (!input.loadEntry) return undefined;
+    let loaded: WorkloadProcessEntry | undefined;
+    try {
+      loaded = await input.loadEntry(entry.pid);
+    } catch {
+      input.check?.();
+      return undefined;
+    }
+    if (!loaded || loaded.pid !== entry.pid || loaded.statOnly === true) return undefined;
+    if (entry.startTime !== undefined && loaded.startTime !== entry.startTime) return undefined;
+    return loaded;
+  };
+  const cacheable = (
+    entry: WorkloadProcessEntry
+  ): entry is WorkloadProcessEntry & { startTime: string } =>
+    cache !== undefined && isValidProcessStartTime(entry.startTime);
+  const rememberConfirmed = async (
+    entry: WorkloadProcessEntry & { startTime: string },
+    full: WorkloadProcessEntry,
+    score: string
+  ): Promise<void> => {
+    if (!cache) return;
+    const confirmed = await identityMatches(full);
+    input.check?.();
+    if (confirmed) cache.remember(entry.pid, entry.startTime, score);
+    else cache.invalidate(entry.pid);
+  };
+  const protect = async (entry: WorkloadProcessEntry, score: string): Promise<boolean> => {
+    input.check?.();
+    if (cache) {
+      if (!cacheable(entry)) {
+        cache.invalidate(entry.pid);
+      } else if (cache.get(entry.pid, entry.startTime, score)) {
+        return true;
+      }
+    }
+    input.check?.();
+    const ensure = input.ensureOomScoreAdj ?? input.ensureOom;
+    if (ensure) {
+      let protectedOkay: boolean;
+      try {
+        protectedOkay = await ensure(entry.pid, score);
+      } catch {
+        input.check?.();
+        protectedOkay = false;
+      }
+      input.check?.();
+      if (!protectedOkay) {
+        cache?.invalidate(entry.pid);
+        return false;
+      }
+      if (cacheable(entry)) {
+        const full = await loadFullEntry(entry);
+        if (!full) cache?.invalidate(entry.pid);
+        else await rememberConfirmed(entry, full, score);
+      }
+      return true;
+    }
+    const full = await loadFullEntry(entry);
+    if (!full) {
+      cache?.invalidate(entry.pid);
+      return true;
+    }
+    input.check?.();
+    let protectedOkay: boolean;
+    try {
+      protectedOkay = await ensureOomScoreAdj(entry.pid, score, {
+        procRoot: input.procRoot,
+        verify: () => identityMatches(full),
+      });
+    } catch {
+      input.check?.();
+      protectedOkay = false;
+    }
+    input.check?.();
+    if (!protectedOkay) {
+      cache?.invalidate(entry.pid);
+      return false;
+    }
+    if (cacheable(entry)) await rememberConfirmed(entry, full, score);
+    return true;
+  };
+
+  if (input.oomScoreAdj !== undefined) {
+    const score = input.oomScoreAdj;
+    const protectionResults: (boolean | undefined)[] = Array.from(
+      { length: pids.length },
+      () => undefined
+    );
+    const requested = input.oomConcurrency ?? PROC_READ_CONCURRENCY;
+    const concurrency =
+      Number.isFinite(requested) && requested >= 1 ? Math.floor(requested) : PROC_READ_CONCURRENCY;
+    let next = 0;
+    let failure: { error: unknown } | undefined;
+    const worker = async (): Promise<void> => {
+      while (failure === undefined) {
+        try {
+          input.check?.();
+        } catch (error) {
+          failure ??= { error };
+          return;
+        }
+        const index = next++;
+        if (index >= pids.length) return;
+        try {
+          const entry = table.get(pids[index]);
+          if (!entry) continue;
+          protectionResults[index] = await protect(entry, score);
+        } catch (error) {
+          failure ??= { error };
+        }
+      }
+    };
+    const workers = Math.min(concurrency, pids.length);
+    await Promise.all(Array.from({ length: workers }, () => worker()));
+    if (failure !== undefined) throw failure.error;
+    input.check?.();
+    for (let index = 0; index < pids.length; index += 1) {
+      if (protectionResults[index] === false) input.onProtectionFailure?.(pids[index]);
+    }
+  }
+
   const written: number[] = [];
   const report = (pid: number, outcome: WorkloadMigrationOutcome): void => {
     input.onOutcome?.(pid, outcome);
@@ -689,35 +942,34 @@ export async function migrateWorkloadProcesses(input: {
     }
   };
 
-  for (const pid of input.pids) {
+  for (const pid of pids) {
     input.check?.();
     const entry = table.get(pid);
     if (!entry) continue;
-
-    if (input.oomScoreAdj !== undefined) {
-      let protectedOkay: boolean;
-      if (ensure) {
-        protectedOkay = await ensure(pid, input.oomScoreAdj).catch(() => false);
-      } else {
-        protectedOkay = await ensureOomScoreAdj(pid, input.oomScoreAdj, {
-          procRoot: input.procRoot,
-          verify: () => identityMatches(entry),
-        });
-      }
-      if (!protectedOkay) input.onProtectionFailure?.(pid);
-    }
-
     if (memberSet.has(pid)) continue;
     // Re-check freshly after the awaited OOM score read/write: the PID may have
     // exited and been reused while that turn yielded to the event loop.
-    if (!(await identityMatches(entry))) continue;
+    input.check?.();
+    const full = await loadFullEntry(entry);
+    if (!full) {
+      cache?.invalidate(pid);
+      continue;
+    }
+    input.check?.();
+    if (!(await identityMatches(full))) {
+      cache?.invalidate(pid);
+      continue;
+    }
+    input.check?.();
     try {
       input.write(pid);
     } catch {
+      cache?.invalidate(pid);
       report(pid, 'write_failed');
       continue;
     }
     written.push(pid);
+    cache?.invalidate(pid);
   }
 
   if (written.length === 0) return 0;
@@ -792,6 +1044,31 @@ async function assertDirectory(group: Cgroup, deadline: Deadline): Promise<void>
 
 function readText(file: string, deadline: Deadline): Promise<string> {
   return deadline.wait(signal => readFile(file, { encoding: 'utf8', signal }));
+}
+
+async function readProcessStatEntries(
+  procRoot: string,
+  pids: Iterable<number>,
+  deadline: Deadline
+): Promise<Map<number, WorkloadProcessEntry>> {
+  return readProcessEntries(procRoot, pids, {
+    statOnly: true,
+    check: () => deadline.check(),
+    readFile: file => readText(file, deadline),
+  });
+}
+
+async function readFullProcessEntry(
+  procRoot: string,
+  pid: number,
+  deadline: Deadline
+): Promise<WorkloadProcessEntry | undefined> {
+  const entries = await readProcessEntries(procRoot, [pid], {
+    check: () => deadline.check(),
+    readFile: file => readText(file, deadline),
+    readLink: file => deadline.wait(() => readlink(file)),
+  });
+  return entries.get(pid);
 }
 
 async function snapshotCgroup(group: Cgroup, deadline: Deadline) {
@@ -914,6 +1191,7 @@ export function createOwnedProcessScope(
     highPressure: false,
   };
   let workloadSnapshot: WorkloadSnapshot | undefined;
+  const oomProtectionCache = createOomProtectionCache();
   const children = new Set<OwnedChild>();
   const serverIdentities = new Set<string>();
   let pendingListenerPort: number | undefined;
@@ -999,7 +1277,7 @@ export function createOwnedProcessScope(
       const groupReference = group.reference;
       try {
         const snapshot = await snapshotCgroup(group, deadline);
-        const table = await readProcessEntries('/proc', [...snapshot.pids, root]);
+        const table = await readProcessStatEntries('/proc', [...snapshot.pids, root], deadline);
         const confirmed = await snapshotCgroup(group, deadline);
         const confirmedInPlace = new Set<number>();
         for (const [directory, pids] of snapshot.membership) {
@@ -1015,6 +1293,7 @@ export function createOwnedProcessScope(
           table,
           rootPid: root,
         });
+        oomProtectionCache.reconcile(reconciled.table.values());
         if (pendingListenerPort !== undefined) {
           try {
             const discovery = await discoverServerListener(
@@ -1061,6 +1340,8 @@ export function createOwnedProcessScope(
             readMembers: async () =>
               parsePids(await readText(path.join(reference, 'cgroup.procs'), deadline)),
             oomScoreAdj,
+            oomCache: oomProtectionCache,
+            loadEntry: pid => readFullProcessEntry('/proc', pid, deadline),
             check: () => deadline.check(),
             onProtectionFailure: () => {
               workloadReporter?.emit(scopeId, {
@@ -1102,6 +1383,7 @@ export function createOwnedProcessScope(
           });
         }
       } catch {
+        oomProtectionCache.clear();
         workloadReporter?.emit(scopeId, {
           phase: 'failed',
           workloadPhase: 'migration',
@@ -1250,7 +1532,7 @@ export function createOwnedProcessScope(
         return;
       }
       const snapshot = await snapshotCgroup(group, deadline);
-      const table = await readProcessEntries('/proc', [...snapshot.pids, rootPid]);
+      const table = await readProcessStatEntries('/proc', [...snapshot.pids, rootPid], deadline);
       if (!table.has(rootPid)) {
         reportListenerUnrecorded();
         return;
@@ -1270,6 +1552,7 @@ export function createOwnedProcessScope(
         reportListenerUnrecorded();
       }
     } catch {
+      oomProtectionCache.clear();
       signal?.throwIfAborted();
       if (!identitiesRecorded) reportListenerUnrecorded();
     } finally {
@@ -1362,11 +1645,12 @@ export function createOwnedProcessScope(
     return setupDescendants(entries, preSpawnIdentities, process.pid);
   };
 
-  const signalUnbaselinedProcesses = async (
+  const signalProcessEntries = async (
+    entries: readonly ProcessIdentity[],
     signal: NodeJS.Signals,
     deadline: Deadline
   ): Promise<void> => {
-    for (const entry of await unbaselinedProcesses(deadline)) {
+    for (const entry of entries) {
       deadline.check();
       let fresh: ProcessIdentity;
       try {
@@ -1385,6 +1669,13 @@ export function createOwnedProcessScope(
         }
       }
     }
+  };
+
+  const signalUnbaselinedProcesses = async (
+    signal: NodeJS.Signals,
+    deadline: Deadline
+  ): Promise<void> => {
+    await signalProcessEntries(await unbaselinedProcesses(deadline), signal, deadline);
   };
 
   const liveCgroupMembers = async (
@@ -1597,6 +1888,7 @@ export function createOwnedProcessScope(
       if (stopped || removed || abandoned) return;
       abandoned = true;
       stopSweep();
+      oomProtectionCache.clear();
       releaseSubreaper();
       for (const child of children) releaseChildStreams(child);
       if (group) closeDescriptors(group.descriptors);
@@ -1608,6 +1900,7 @@ export function createOwnedProcessScope(
     dispose() {
       sealed = true;
       stopSweep();
+      oomProtectionCache.clear();
       if (removed || stopped) {
         releaseSubreaper();
         return true;
@@ -1654,6 +1947,7 @@ export function createOwnedProcessScope(
     stop(deadlineAt) {
       sealed = true;
       stopSweep();
+      oomProtectionCache.clear();
       for (const observation of observations) observation.shorten(deadlineAt);
       if (stopping) {
         if (!stopped) stopDeadline?.shorten(deadlineAt);
@@ -1718,6 +2012,7 @@ export function createOwnedProcessScope(
     stopSpawned(deadlineAt) {
       sealed = true;
       stopSweep();
+      oomProtectionCache.clear();
       for (const observation of observations) observation.shorten(deadlineAt);
       if (stopping) {
         if (!stopped) stopDeadline?.shorten(deadlineAt);
@@ -1750,7 +2045,9 @@ export function createOwnedProcessScope(
             group !== undefined && (await liveCgroupMembers(group, deadline)).length > 0;
           const containedEmpty = observed === undefined || (await verify(deadline));
           if (descendants.length === 0 && !cgroupLive && containedEmpty) return !failClosed;
-          if (descendants.length > 0) await signalUnbaselinedProcesses('SIGKILL', deadline);
+          if (descendants.length > 0) {
+            await signalProcessEntries(descendants, 'SIGKILL', deadline);
+          }
           if (group) {
             await killCgroup(group, deadline);
             if (cgroupLive) await signalCgroupMembers(group, 'SIGKILL', deadline);

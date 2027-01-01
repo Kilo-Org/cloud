@@ -226,6 +226,39 @@ describe('readProcessEntries', () => {
     expect((await readProcessEntries(join(makeTempDir(), 'missing'), [])).size).toBe(0);
   });
 
+  it('reads only stat fields in stat-only mode and rejects partial entries for identity checks', async () => {
+    const procRoot = makeProcRoot([
+      {
+        pid: 42,
+        ppid: 7,
+        argv: ['git', 'status'],
+        exe: '/usr/bin/git',
+        startTime: '123',
+      },
+    ]);
+    let cmdlineReads = 0;
+    const table = await readProcessEntries(procRoot, [42], {
+      statOnly: true,
+      readFile: async path => {
+        if (path.endsWith('/cmdline')) cmdlineReads += 1;
+        return readFile(path, 'utf8');
+      },
+      readLink: async () => {
+        throw new Error('stat-only read accessed exe');
+      },
+    });
+    const entry = table.get(42);
+    expect(entry).toEqual({
+      pid: 42,
+      ppid: 7,
+      argv: [],
+      startTime: '123',
+      statOnly: true,
+    });
+    expect(cmdlineReads).toBe(0);
+    expect(await pidStillMatches(procRoot, entry!)).toBe(false);
+  });
+
   it('bounds peak in-flight readFile concurrency to PROC_READ_CONCURRENCY', async () => {
     const processes: FakeProcess[] = Array.from({ length: 48 }, (_, index) => ({
       pid: 1000 + index,

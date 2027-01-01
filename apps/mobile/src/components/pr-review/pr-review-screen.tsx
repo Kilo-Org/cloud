@@ -123,17 +123,25 @@ export function PrReviewScreen({ owner, repo, number }: PrReviewScreenProps) {
   // ref's own route (s6), which reads `getMergeState` for the restrictions.
   const openMerge = useCallback(() => {
     const data = pr.data;
-    if (!data) {
+    if (!data?.headSha) {
       return;
     }
     const method = defaultMergeMethodFor(data.repo);
+    const expectedHeadSha = data.headSha;
     const href: Href =
       queries.ref.platform === 'github'
         ? {
             pathname: MERGE_PATH,
-            params: { owner, repo, number: String(data.number), mode: 'merge', method },
+            params: {
+              owner,
+              repo,
+              number: String(data.number),
+              mode: 'merge',
+              method,
+              expectedHeadSha,
+            },
           }
-        : providerPrSheetHref(queries.ref, 'merge', { mode: 'merge', method });
+        : providerPrSheetHref(queries.ref, 'merge', { mode: 'merge', method, expectedHeadSha });
     router.push(href);
   }, [router, owner, repo, queries.ref, pr.data]);
 
@@ -268,6 +276,7 @@ export function PrReviewScreen({ owner, repo, number }: PrReviewScreenProps) {
     queries.isReady &&
     !loadFailed &&
     pr.data !== undefined &&
+    Boolean(pr.data.headSha) &&
     (queries.ref.platform === 'github'
       ? getMergeabilityStatus(pr.data) === 'mergeable'
       : pr.data.state === 'open');

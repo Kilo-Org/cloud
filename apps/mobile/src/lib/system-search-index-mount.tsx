@@ -1,7 +1,8 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { AppState } from 'react-native';
 import {
   applySystemSearchUpdate,
+  clearSystemSearchIndex,
   indexedSystemSearchFingerprints,
 } from '@/lib/native-system-search';
 import { replaceNativeSessionCatalog } from '@/lib/app-actions/native-bridge';
@@ -11,7 +12,7 @@ import {
 } from '@/lib/app-actions/session-catalog';
 import { isAppUnlocked } from '@/lib/app-lock-state';
 import { BACKGROUND_LOCK_MS, useAppUnlock } from '@/lib/app-unlock-context';
-import { whenDeviceClearsSettled } from '@/lib/auth/device-clear-gate';
+import { trackDeviceClear, whenDeviceClearsSettled } from '@/lib/auth/device-clear-gate';
 import { queryClient } from '@/lib/query-client';
 import {
   collectSystemSearchDocuments,
@@ -63,6 +64,11 @@ function applySessionCatalog(sessions: readonly SessionCatalogEntry[]): Promise<
   return replaceNativeSessionCatalog(sessions);
 }
 
+type SystemSearchClearState =
+  | { tag: 'idle' }
+  | { tag: 'clearing'; attempt: number }
+  | { tag: 'cleared' };
+
 /**
  * Keeps the phone's own search index in step with the data the app already
  * holds. It renders nothing and fetches nothing: the sync reads the query
@@ -82,6 +88,37 @@ function applySessionCatalog(sessions: readonly SessionCatalogEntry[]): Promise<
 export function SystemSearchIndexMount(): null {
   const { status, enabled } = useAppUnlock();
   const syncRef = useRef<SystemSearchIndexSync | null>(null);
+  const lockEnabledRef = useRef(enabled);
+  lockEnabledRef.current = enabled;
+  const shouldClearIndexRef = useRef(false);
+  const shouldClearIndex = status === 'locked' || enabled;
+  shouldClearIndexRef.current = shouldClearIndex;
+  const clearStateRef = useRef<SystemSearchClearState>({ tag: 'idle' });
+  const clearAttemptRef = useRef(0);
+  const prevSyncStateRef = useRef<{ status: typeof status; enabled: boolean } | null>(null);
+
+  const ensureSystemSearchCleared = useCallback((): void => {
+    if (!isSystemSearchSyncEnabled() || clearStateRef.current.tag !== 'idle') {
+      return;
+    }
+    const attempt = clearAttemptRef.current + 1;
+    clearAttemptRef.current = attempt;
+    clearStateRef.current = { tag: 'clearing', attempt };
+    const runClear = async (): Promise<void> => {
+      try {
+        await clearSystemSearchIndex();
+        if (clearAttemptRef.current === attempt) {
+          clearStateRef.current = { tag: 'cleared' };
+        }
+      } catch (error: unknown) {
+        reportSystemSearchFailure('clear', error);
+        if (clearAttemptRef.current === attempt) {
+          clearStateRef.current = { tag: 'idle' };
+        }
+      }
+    };
+    void trackDeviceClear(runClear());
+  }, []);
 
   useEffect(() => {
     const sync = new SystemSearchIndexSync({
@@ -93,21 +130,27 @@ export function SystemSearchIndexMount(): null {
       report: error => {
         reportSystemSearchFailure('sync', error);
       },
-      isEnabled: isSystemSearchSyncEnabled,
+      isEnabled: () => isSystemSearchSyncEnabled() && isAppUnlocked(),
+      isIndexEnabled: () => isAppUnlocked() && !lockEnabledRef.current,
     });
     syncRef.current = sync;
     const detach = sync.attach();
     const appStateSubscription = AppState.addEventListener('change', nextState => {
       if (nextState === 'active') {
+        if (shouldClearIndexRef.current) {
+          ensureSystemSearchCleared();
+        }
         void sync.syncOnResume();
       }
     });
     return () => {
+      clearAttemptRef.current += 1;
+      clearStateRef.current = { tag: 'idle' };
       appStateSubscription.remove();
       detach();
       syncRef.current = null;
     };
-  }, []);
+  }, [ensureSystemSearchCleared]);
 
   // The catalog follows the one gate that hides content. Every status other
   // than `unlocked` hides the titles — including a launch that is still reading
@@ -123,9 +166,6 @@ export function SystemSearchIndexMount(): null {
   // nothing else would re-publish them until an unrelated cache write.
   useEffect(() => {
     setSessionCatalogVisibleBestEffort(status === 'unlocked');
-    if (status === 'unlocked') {
-      void syncRef.current?.syncNow();
-    }
   }, [status]);
 
   // The lock's own switch, and the interval it allows in the background, reach
@@ -147,5 +187,22 @@ export function SystemSearchIndexMount(): null {
     }
     setSessionCatalogLockBestEffort(enabled, BACKGROUND_LOCK_MS);
   }, [enabled, status]);
+
+  useEffect(() => {
+    if (shouldClearIndex) {
+      ensureSystemSearchCleared();
+    } else if (clearStateRef.current.tag !== 'idle') {
+      clearAttemptRef.current += 1;
+      clearStateRef.current = { tag: 'idle' };
+    }
+    const previous = prevSyncStateRef.current;
+    prevSyncStateRef.current = { status, enabled };
+    if (
+      status === 'unlocked' &&
+      (previous?.status !== 'unlocked' || (previous.enabled && !enabled))
+    ) {
+      void syncRef.current?.syncNow();
+    }
+  }, [enabled, shouldClearIndex, status, ensureSystemSearchCleared]);
   return null;
 }

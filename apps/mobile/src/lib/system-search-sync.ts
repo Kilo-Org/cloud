@@ -64,6 +64,12 @@ export type SystemSearchSyncDeps = {
   applySessions?: (sessions: readonly SessionCatalogEntry[]) => Promise<boolean>;
   report: (error: unknown) => void;
   isEnabled: () => boolean;
+  /**
+   * Whether the OS index itself may be read or written on this run. Optional:
+   * defaults to enabled. The App Intents catalog is independent of it, because
+   * the native catalog store enforces the lock itself.
+   */
+  isIndexEnabled?: () => boolean;
 };
 
 export type SystemSearchSyncResult = 'applied' | 'skipped' | 'failed';
@@ -314,20 +320,36 @@ export class SystemSearchIndexSync {
       if (!this.deps.isEnabled()) {
         return { result: 'skipped', synced: false };
       }
-      // Document collection and the native ledger read are independent, so
-      // start both before awaiting either to avoid stacking their latencies.
-      const [documents, fingerprints] = await Promise.all([
-        this.deps.collect(),
-        this.deps.fingerprints(),
-      ]);
-      const plan = planSystemSearchUpdate({
-        indexed: indexedDocuments(fingerprints),
-        documents: documents.documents,
-        observedSources: documents.observedSources,
-        accessibleOrganizations: documents.accessibleOrganizations,
-      });
       const applySessions = this.deps.applySessions;
-      const planIsEmpty = plan.add.length === 0 && plan.remove.length === 0;
+      const isIndexEnabled = (): boolean => this.deps.isIndexEnabled?.() ?? true;
+      const indexEnabledAtStart = isIndexEnabled();
+      if (!indexEnabledAtStart && applySessions === undefined) {
+        return { result: 'skipped', synced: false };
+      }
+      const { documents, plan } = await (async (): Promise<{
+        documents: Awaited<ReturnType<SystemSearchSyncDeps['collect']>>;
+        plan: ReturnType<typeof planSystemSearchUpdate> | null;
+      }> => {
+        if (!indexEnabledAtStart) {
+          return { documents: await this.deps.collect(), plan: null };
+        }
+        // Document collection and the native ledger read are independent, so
+        // start both before awaiting either to avoid stacking their latencies.
+        const [collectedDocuments, fingerprints] = await Promise.all([
+          this.deps.collect(),
+          this.deps.fingerprints(),
+        ]);
+        return {
+          documents: collectedDocuments,
+          plan: planSystemSearchUpdate({
+            indexed: indexedDocuments(fingerprints),
+            documents: collectedDocuments.documents,
+            observedSources: collectedDocuments.observedSources,
+            accessibleOrganizations: collectedDocuments.accessibleOrganizations,
+          }),
+        };
+      })();
+      const planIsEmpty = plan === null || (plan.add.length === 0 && plan.remove.length === 0);
       // Both fences are read again after the awaits and immediately before the
       // write, with no await in between. The collects above can outlive a
       // sign-out, whose teardown fires the native clear: writing this run's
@@ -349,9 +371,17 @@ export class SystemSearchIndexSync {
         return { result: 'skipped', synced: true };
       }
       let changed = false;
-      if (!planIsEmpty) {
-        await this.deps.apply({ add: plan.add, remove: plan.remove });
-        changed = true;
+      let indexWithheld = false;
+      if (plan !== null && !planIsEmpty) {
+        // Read again synchronously, with no await in between, so a lock or an
+        // App Lock enable during the collect or ledger read cannot write the
+        // stale plan back after the index was cleared.
+        if (!isIndexEnabled()) {
+          indexWithheld = true;
+        } else {
+          await this.deps.apply({ add: plan.add, remove: plan.remove });
+          changed = true;
+        }
       }
       // A null catalog means no sessions read settled in this run's cache (a
       // cold launch, or the list entry a rename dropped while it refetches).
@@ -389,7 +419,7 @@ export class SystemSearchIndexSync {
           };
         }
       }
-      return { result: changed ? 'applied' : 'skipped', synced: true };
+      return { result: changed ? 'applied' : 'skipped', synced: !indexWithheld };
     } catch (error) {
       // The native ledger advances only on success, so the next trigger
       // re-plans the same delta. Never log a document id or a title.

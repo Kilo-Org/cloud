@@ -1095,3 +1095,88 @@ describe('the App Intents session catalog a run publishes', () => {
     expect(bridge.catalog).toEqual([]);
   });
 });
+
+describe('gating the OS index independently of the App Intents catalog', () => {
+  it('skips fingerprint reads and collection when the index is disabled without a catalog dep', async () => {
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
+    const collect = vi.fn(async () => harness.collectSystemSearchDocuments(queryClient));
+    const sync = new harness.SystemSearchIndexSync({
+      queryClient,
+      collect,
+      fingerprints: bridge.indexedFingerprints,
+      apply: async update => {
+        await bridge.applySystemSearchUpdate({ add: update.add, removeIds: update.remove });
+      },
+      report: vi.fn<(error: unknown) => void>(),
+      isEnabled: () => true,
+      isIndexEnabled: () => false,
+    });
+
+    await expect(sync.syncNow()).resolves.toBe('skipped');
+    expect(collect).not.toHaveBeenCalled();
+    expect(bridge.indexedFingerprints).not.toHaveBeenCalled();
+    expect(bridge.applyUpdate).not.toHaveBeenCalled();
+  });
+
+  it('publishes the session catalog while withholding the OS index', async () => {
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
+    const sync = new harness.SystemSearchIndexSync({
+      queryClient,
+      collect: async () => harness.collectSystemSearchDocuments(queryClient),
+      fingerprints: bridge.indexedFingerprints,
+      apply: async update => {
+        await bridge.applySystemSearchUpdate({ add: update.add, removeIds: update.remove });
+      },
+      applySessions: bridge.replaceSessions,
+      report: vi.fn<(error: unknown) => void>(),
+      isEnabled: () => true,
+      isIndexEnabled: () => false,
+    });
+
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.indexedFingerprints).not.toHaveBeenCalled();
+    expect(bridge.applyUpdate).not.toHaveBeenCalled();
+    expect(bridge.replaceSessions).toHaveBeenCalledExactlyOnceWith([
+      { id: 'sess-1', title: 'Fix login bug' },
+    ]);
+  });
+
+  it('withholds an index write whose collection spanned the index being disabled, and retries next run', async () => {
+    const bridge = createBridge();
+    const harness = await loadHarness(bridge);
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(SESSION_LIST_KEY, storedSessions('Fix login bug'));
+    let indexEnabled = true;
+    let disableDuringCollect = true;
+    const sync = new harness.SystemSearchIndexSync({
+      queryClient,
+      collect: async () => {
+        if (disableDuringCollect) {
+          indexEnabled = false;
+        }
+        return harness.collectSystemSearchDocuments(queryClient);
+      },
+      fingerprints: bridge.indexedFingerprints,
+      apply: async update => {
+        await bridge.applySystemSearchUpdate({ add: update.add, removeIds: update.remove });
+      },
+      report: vi.fn<(error: unknown) => void>(),
+      isEnabled: () => true,
+      isIndexEnabled: () => indexEnabled,
+    });
+
+    await expect(sync.syncNow()).resolves.toBe('skipped');
+    expect(bridge.applyUpdate).not.toHaveBeenCalled();
+
+    indexEnabled = true;
+    disableDuringCollect = false;
+    await expect(sync.syncNow()).resolves.toBe('applied');
+    expect(bridge.applyUpdate).toHaveBeenCalledOnce();
+  });
+});

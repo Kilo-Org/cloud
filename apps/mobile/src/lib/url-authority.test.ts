@@ -205,7 +205,8 @@ describe('resolveAllowedRedirectTarget', () => {
 });
 
 describe('isSameOriginPathUrl', () => {
-  const ORIGIN = 'https://app.kilo.ai';
+  const ORIGIN_HOST = 'app.kilo.ai';
+  const ORIGIN = `https://${ORIGIN_HOST}`;
   const PATH = '/passkey-approval';
 
   it('accepts the configured origin and exact path with query or fragment', () => {
@@ -214,6 +215,8 @@ describe('isSameOriginPathUrl', () => {
     expect(isSameOriginPathUrl('https://APP.KILO.AI:443/passkey-approval', ORIGIN, PATH)).toBe(
       true
     );
+    expect(isSameOriginPathUrl(`${ORIGIN}?x=1`, ORIGIN, '/')).toBe(true);
+    expect(isSameOriginPathUrl(`${ORIGIN}#done`, ORIGIN, '/')).toBe(true);
     expect(
       isSameOriginPathUrl(
         'http://app.example.test:3000/passkey-approval?request=1',
@@ -227,7 +230,6 @@ describe('isSameOriginPathUrl', () => {
     ['a different origin', 'https://evil.example/passkey-approval?request=1'],
     ['a downgraded scheme', 'http://app.kilo.ai/passkey-approval?request=1'],
     ['a different port', 'https://app.kilo.ai:8443/passkey-approval?request=1'],
-    ['userinfo', 'https://user@app.example.test/passkey-approval?request=1'],
     [
       'an authority backslash',
       `https://app.kilo.ai${String.fromCodePoint(92)}@evil.example/passkey-approval`,
@@ -241,14 +243,25 @@ describe('isSameOriginPathUrl', () => {
     expect(isSameOriginPathUrl(url, ORIGIN, PATH)).toBe(false);
   });
 
+  it('refuses userinfo on the request URL', () => {
+    expect(
+      isSameOriginPathUrl(`https://user@${ORIGIN_HOST}/passkey-approval?request=1`, ORIGIN, PATH)
+    ).toBe(false);
+  });
+
   it.each([
     ['missing', undefined],
     ['empty', ''],
     ['malformed', 'not-a-url'],
     ['unsupported scheme', 'ftp://app.kilo.ai'],
-    ['userinfo', 'https://user@app.example.test'],
   ])('fails closed for a %s expected origin', (_label, expectedOrigin) => {
     expect(isSameOriginPathUrl(`${ORIGIN}${PATH}`, expectedOrigin as unknown as string, PATH)).toBe(
+      false
+    );
+  });
+
+  it('fails closed for an expected origin carrying userinfo', () => {
+    expect(isSameOriginPathUrl(`${ORIGIN}${PATH}`, `https://user@${ORIGIN_HOST}`, PATH)).toBe(
       false
     );
   });

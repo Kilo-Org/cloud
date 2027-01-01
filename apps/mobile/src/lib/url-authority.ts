@@ -233,7 +233,11 @@ function urlPathOf(url: string): string {
   const schemeEnd = url.indexOf('://');
   const remainder = url.slice(schemeEnd + 3);
   const authorityEnd = remainder.search(/[/?#]/);
-  return authorityEnd === -1 ? '/' : remainder.slice(authorityEnd);
+  if (authorityEnd === -1) {
+    return '/';
+  }
+  const path = remainder.slice(authorityEnd);
+  return path.startsWith('/') ? path : `/${path}`;
 }
 
 /** The path of an `http(s)` URL with its query and fragment removed. */

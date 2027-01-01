@@ -860,6 +860,7 @@ describe('production session host composition', () => {
       await settle();
       f.event(feed, 'session.turn.open', { sessionID: 'ses_root' });
       await f.advance(CONTROL_PLANE_TIMERS.wrapper.turnHardCapMs);
+      await waitFor(() => !f.host.runtimes.needsCompute());
       expect(f.host.runtimes.needsCompute()).toBe(false);
       expect(f.host.getHeartbeat().active).toBe(true);
       submit('m2');

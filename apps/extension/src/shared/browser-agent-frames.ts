@@ -1095,19 +1095,20 @@ export const captureAgentAriaSnapshot = async (
       withheld: new Map(),
     });
 
+    const { lines: unframedLines, truncated: unframedTruncated } = unframed;
     let cachedUnframedText: string | undefined = undefined;
 
     return {
       childSessions: inventory.childSessions,
-      lines: unframed.lines,
+      lines: unframedLines,
       readableFrameIds: [],
       refs: unframed.refs,
       get text(): string {
-        cachedUnframedText ??= unframed.lines.map(renderLine).join('\n');
+        cachedUnframedText ??= unframedLines.map(line => renderLine(line)).join('\n');
 
         return cachedUnframedText;
       },
-      truncated: unframed.truncated,
+      truncated: unframedTruncated,
       withheldFrames: [],
     };
   }
@@ -1284,12 +1285,21 @@ export const captureAgentAriaSnapshot = async (
     topNodes,
     withheld: withheldByFrameId,
   });
-  const lines = [...snapshot.lines];
-  const refs = [...snapshot.refs];
+  const {
+    lines: snapshotLines,
+    refs: snapshotRefs,
+    renderedWithheldFrameIds,
+    truncated,
+  } = snapshot;
+  const lines = [...snapshotLines];
+  const refs = [...snapshotRefs];
   // An out-of-process iframe's owner node need not appear in the tab's own AX tree. Its line still has to name the origin, so the agent learns the frame exists and can target it for `read:<origin>`.
-  const unrendered = scopedWithheld.filter(
-    frame => !snapshot.renderedWithheldFrameIds.has(frame.frameId)
-  );
+  const unrendered: (typeof scopedWithheld)[number][] = [];
+  for (const frame of scopedWithheld) {
+    if (!renderedWithheldFrameIds.has(frame.frameId)) {
+      unrendered.push(frame);
+    }
+  }
 
   for (const frame of unrendered) {
     const anchor = ownerAnchors.get(frame.frameId);
@@ -1310,17 +1320,18 @@ export const captureAgentAriaSnapshot = async (
   }
 
   const maxLines = options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES;
+  const readableCaptureFrameIds = [root.id];
+  for (const frame of readableTreeFrames) {
+    if (!unreadableFrameIds.has(frame.id)) {
+      readableCaptureFrameIds.push(frame.id);
+    }
+  }
   let cachedText: string | undefined = undefined;
 
   return {
     childSessions: inventory.childSessions,
     lines,
-    readableFrameIds: [
-      root.id,
-      ...readableTreeFrames
-        .filter(frame => !unreadableFrameIds.has(frame.id))
-        .map(frame => frame.id),
-    ],
+    readableFrameIds: readableCaptureFrameIds,
     refs,
     get text(): string {
       if (cachedText === undefined) {
@@ -1328,7 +1339,7 @@ export const captureAgentAriaSnapshot = async (
           lines.length === 0
             ? '(no accessibility nodes)'
             : lines.map(line => renderLine(line)).join('\n');
-        const text = snapshot.truncated
+        const text = truncated
           ? `${body}\n... (snapshot truncated at ${String(maxLines)} lines)`
           : body;
 
@@ -1337,7 +1348,7 @@ export const captureAgentAriaSnapshot = async (
 
       return cachedText;
     },
-    truncated: snapshot.truncated,
+    truncated,
     withheldFrames: scopedWithheld.map(frame => frame.origin),
   };
 };
@@ -1971,6 +1982,7 @@ export const captureAgentSnapshotView = async (
   });
   const inventory = await readFrames();
   const parents = frameParentMap(inventory.frames);
+  const { childSessions, truncated } = capture;
   // The hidden-text filter only ever asks about the names these lines print, so the probe checks those and no other text.
   const candidates = [
     ...new Set(capture.lines.map(line => line.name.trim()).filter(name => name !== '')),
@@ -1979,7 +1991,7 @@ export const captureAgentSnapshotView = async (
   const sensitiveValues = new Set<string>();
   const frameProbes = await Promise.all(
     capture.readableFrameIds.map(frameId => {
-      const sessionId = frameSessionIdOf(parents, capture.childSessions, frameId);
+      const sessionId = frameSessionIdOf(parents, childSessions, frameId);
 
       return readFrameAgentProbes(session, frameId, candidates, sessionId);
     })
@@ -2013,7 +2025,7 @@ export const captureAgentSnapshotView = async (
   let cachedText: string | undefined = undefined;
 
   return {
-    ...(capture.childSessions === undefined ? {} : { childSessions: capture.childSessions }),
+    ...(childSessions === undefined ? {} : { childSessions }),
     hasWithheldFrames: capture.withheldFrames.length > 0,
     lines,
     readableFrameIds: capture.readableFrameIds,
@@ -2025,7 +2037,7 @@ export const captureAgentSnapshotView = async (
             ? '(no accessibility nodes)'
             : lines.map(line => renderLine(line)).join('\n');
         const checked = unchecked ? `${body}\n${UNCHECKED_TEXT_NOTE}` : body;
-        const text = capture.truncated
+        const text = truncated
           ? `${checked}\n... (snapshot truncated at ${String(maxLines)} lines)`
           : checked;
 
@@ -2034,7 +2046,7 @@ export const captureAgentSnapshotView = async (
 
       return cachedText;
     },
-    truncated: capture.truncated,
+    truncated,
     ...(unchecked ? { uncheckedTextNote: UNCHECKED_TEXT_NOTE } : {}),
     withheldFrames: capture.withheldFrames,
   };

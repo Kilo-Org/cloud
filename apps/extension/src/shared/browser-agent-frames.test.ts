@@ -1,4 +1,6 @@
-/* eslint-disable max-lines, require-await -- the suite covers frame tree reading, scoped snapshots, masking, and filtering against one fake CDP session whose channel is async by contract. */
+/* eslint-disable max-lines, require-await, import/no-nodejs-modules, no-extend-native -- The suite covers frame tree reading, scoped snapshots, masking, and filtering; retention tests instrument globals to observe what a lazy view keeps reachable. */
+import { runInNewContext } from 'node:vm';
+import { setFlagsFromString } from 'node:v8';
 import { describe, expect, it, vi } from 'vitest';
 import {
   UNCHECKED_TEXT_NOTE,
@@ -104,6 +106,114 @@ const flushEventLoop = async (): Promise<void> => {
 
   setTimeout(resolve, 0);
   await promise;
+};
+
+const runGarbageCollection = (): void => {
+  setFlagsFromString('--expose_gc');
+  runInNewContext('gc()');
+};
+
+const collectGarbage = async (): Promise<void> => {
+  runGarbageCollection();
+  await flushEventLoop();
+  runGarbageCollection();
+  await flushEventLoop();
+  runGarbageCollection();
+  await flushEventLoop();
+  runGarbageCollection();
+  await flushEventLoop();
+};
+
+const trackCreatedSets = (): { readonly live: () => object[]; readonly restore: () => void } => {
+  const OriginalSet = globalThis.Set;
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'Set');
+  const refs: WeakRef<object>[] = [];
+
+  function TrackedSet<TItem>(values?: Iterable<TItem> | null): Set<TItem> {
+    const created =
+      values === undefined || values === null
+        ? new OriginalSet<TItem>()
+        : new OriginalSet<TItem>(values);
+    refs.push(new WeakRef<object>(created));
+
+    return created;
+  }
+
+  Object.defineProperty(globalThis, 'Set', {
+    configurable: true,
+    value: TrackedSet,
+    writable: true,
+  });
+
+  return {
+    live: () =>
+      refs.flatMap(ref => {
+        const value = ref.deref();
+
+        return value === undefined ? [] : [value];
+      }),
+    restore: () => {
+      if (descriptor !== undefined) {
+        Object.defineProperty(globalThis, 'Set', descriptor);
+      }
+    },
+  };
+};
+
+const isSnapshotLine = (value: unknown): boolean =>
+  typeof value === 'object' &&
+  value !== null &&
+  'depth' in value &&
+  'name' in value &&
+  'role' in value;
+
+const trackPushedLineArrays = (): {
+  readonly liveLineArrays: () => unknown[][];
+  readonly restore: () => void;
+} => {
+  const originalPush = Array.prototype.push;
+  const descriptor = Object.getOwnPropertyDescriptor(Array.prototype, 'push');
+  const refs: WeakRef<unknown[]>[] = [];
+  const seen = new WeakSet<object>();
+
+  const trackedPush = function trackedPush(this: unknown[], ...items: unknown[]): number {
+    if (items.some(item => isSnapshotLine(item)) && !seen.has(this)) {
+      seen.add(this);
+      refs.push(new WeakRef<unknown[]>(this));
+    }
+
+    return originalPush.apply(this, items);
+  };
+
+  Object.defineProperty(Array.prototype, 'push', {
+    configurable: true,
+    value: trackedPush,
+    writable: true,
+  });
+
+  return {
+    liveLineArrays: () =>
+      refs.flatMap(ref => {
+        const value = ref.deref();
+
+        return value === undefined ? [] : [value];
+      }),
+    restore: () => {
+      if (descriptor !== undefined) {
+        Object.defineProperty(Array.prototype, 'push', descriptor);
+      }
+    },
+  };
+};
+
+const takeAgentTextGetter = async (
+  session: FakeSession,
+  readableOrigins: readonly string[]
+): Promise<(() => string) | undefined> => {
+  const capture = await captureAgentAriaSnapshot(session, { readableOrigins });
+
+  // oxlint-disable-next-line typescript/unbound-method -- Keeping only the getter lets the capture object be collected unless the getter closes over it.
+  return Object.getOwnPropertyDescriptor(capture, 'text')?.get;
 };
 
 /** Holds DOM.getBoxModel and Runtime.evaluate calls until released, recording when they start. */
@@ -497,13 +607,19 @@ describe('scoped snapshot', () => {
     const repeat = vi.spyOn(String.prototype, 'repeat');
 
     try {
-      const capture = await captureAgentAriaSnapshot(session, {
-        readableOrigins: ['https://app.example.com'],
-      });
+      const capture = await captureAgentAriaSnapshot(
+        session,
+        { readableOrigins: ['https://app.example.com'] },
+        { maxLines: 1 }
+      );
 
       expect(repeat).not.toHaveBeenCalled();
       const { lines, text } = capture;
 
+      expect([
+        capture.truncated,
+        text.endsWith('... (snapshot truncated at 1 lines)'),
+      ]).toStrictEqual([true, true]);
       expect(repeat).toHaveBeenCalledTimes(lines.length);
       repeat.mockClear();
       expect(capture.text).toBe(text);
@@ -540,6 +656,79 @@ describe('scoped snapshot', () => {
     } finally {
       repeat.mockRestore();
     }
+  });
+
+  it('does not retain the scoped snapshot in the agent text getter', async () => {
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+    });
+    const sets = trackCreatedSets();
+    const getText = await (async () => {
+      try {
+        return await takeAgentTextGetter(session, [
+          'https://app.example.com',
+          'https://pay.example.com',
+        ]);
+      } finally {
+        sets.restore();
+      }
+    })();
+
+    await collectGarbage();
+
+    expect(sets.live()).toHaveLength(0);
+    expect(getText).toBeTypeOf('function');
+  });
+
+  it('does not retain the unframed snapshot in the agent text getter', async () => {
+    const session = createFakeSession({
+      'Accessibility.getFullAXTree': () => ({
+        nodes: [
+          {
+            backendDOMNodeId: 1,
+            name: { value: 'Submit' },
+            nodeId: '1',
+            role: { value: 'button' },
+          },
+        ],
+      }),
+      'Page.getFrameTree': () => {
+        throw new Error('frame tree unavailable');
+      },
+    });
+    const sets = trackCreatedSets();
+    const getText = await (async () => {
+      try {
+        return await takeAgentTextGetter(session, ['https://app.example.com']);
+      } finally {
+        sets.restore();
+      }
+    })();
+
+    await collectGarbage();
+
+    expect(sets.live()).toHaveLength(0);
+    expect(getText).toBeTypeOf('function');
+  });
+
+  it('does not retain the capture in the agent snapshot view text getter', async () => {
+    const pushed = trackPushedLineArrays();
+    const view = await (async () => {
+      try {
+        return await captureAgentSnapshotView(withheldOopifSession(), {
+          readableOrigins: [MAIN_ORIGIN],
+        });
+      } finally {
+        pushed.restore();
+      }
+    })();
+
+    await collectGarbage();
+
+    const liveLineArrays = pushed.liveLineArrays();
+    expect(liveLineArrays).toHaveLength(1);
+    expect(liveLineArrays[0]).toBe(view.lines);
   });
 
   it('splices a readable frame’s tree in at the iframe node', async () => {
@@ -1974,6 +2163,19 @@ const oopifSession = (
   );
 
 const MAIN_ORIGIN = 'http://127.0.0.1:4444';
+
+const OOPIF_MAIN_WITHOUT_OWNER = {
+  nodes: [
+    { backendDOMNodeId: 1, childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+    { backendDOMNodeId: 2, name: { value: 'Submit' }, nodeId: '2', role: { value: 'button' } },
+  ],
+};
+
+const withheldOopifSession = (): FakeSession =>
+  oopifSession({
+    'Accessibility.getFullAXTree': (_params, sessionId) =>
+      sessionId === OOPIF_SESSION ? OOPIF_CHILD_TREE : OOPIF_MAIN_WITHOUT_OWNER,
+  });
 
 describe('out-of-process iframes', () => {
   it('keeps the main frame’s nodes and emits the withheld line for a frame the frame tree omits', async () => {

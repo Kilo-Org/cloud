@@ -1344,7 +1344,7 @@ export const captureBrowserAriaSnapshot = async (
     merge: targeted || registration.mergeRefs === true,
   });
 
-  const { lines } = resolvedSnapshot;
+  const { lines, truncated } = resolvedSnapshot;
   const maxLines = options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES;
   let cachedText: string | undefined = undefined;
 
@@ -1356,8 +1356,8 @@ export const captureBrowserAriaSnapshot = async (
         const body =
           lines.length === 0
             ? '(no accessibility nodes)'
-            : renderBrowserAriaSnapshot(resolvedSnapshot);
-        const text = resolvedSnapshot.truncated
+            : lines.map(line => renderSnapshotLine(line)).join('\n');
+        const text = truncated
           ? `${body}\n... (snapshot truncated at ${String(maxLines)} lines)`
           : body;
 
@@ -1366,7 +1366,7 @@ export const captureBrowserAriaSnapshot = async (
 
       return cachedText;
     },
-    truncated: resolvedSnapshot.truncated,
+    truncated,
   };
 };
 

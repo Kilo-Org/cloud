@@ -1,0 +1,528 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { availableParallelism } from 'node:os';
+import { PassThrough } from 'node:stream';
+import { test } from 'node:test';
+import {
+  PHASES,
+  createRunState,
+  defaultParallelism,
+  exitCodeForSignal,
+  runCheckCi,
+} from './check-ci.mjs';
+
+const fakeSpawn = behavior => {
+  const spawned = [];
+  const spawnProcess = (command, args, options) => {
+    const script = args[0];
+    const child = new EventEmitter();
+    child.pid = undefined;
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.killed = false;
+    child.kill = signal => {
+      child.killed = true;
+      setImmediate(() => child.emit('close', null, signal ?? 'SIGTERM'));
+      return true;
+    };
+    child.on('close', () => {
+      child.stdout.end();
+      child.stderr.end();
+    });
+    spawned.push({ script, command, options, child });
+    behavior(script, child);
+    return child;
+  };
+  return { spawnProcess, spawned };
+};
+
+const signalSourceWith = () => {
+  const source = new EventEmitter();
+  source.setMaxListeners(20);
+  return source;
+};
+
+const writeCapture = () => {
+  let text = '';
+  return { write: chunk => (text += chunk), read: () => text };
+};
+
+test('defaultParallelism is bounded to 2..4', () => {
+  assert.equal(defaultParallelism(), Math.min(4, Math.max(2, availableParallelism())));
+  assert.ok(defaultParallelism() >= 2 && defaultParallelism() <= 4);
+});
+
+test('phases keep migrations alone in the last phase', () => {
+  assert.ok(PHASES[0].includes('test:ci-runner'));
+  assert.deepEqual(PHASES[1], ['check:platform', 'check:package']);
+  assert.deepEqual(PHASES[2], ['check:migrations']);
+});
+
+test('phases run in order and concurrency is bounded per phase', async () => {
+  const events = [];
+  let active = 0;
+  let maxActive = 0;
+  const { spawnProcess } = fakeSpawn((script, child) => {
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    events.push(`start:${script}`);
+    const delay = script === 'build' ? 20 : 5;
+    setTimeout(() => {
+      active -= 1;
+      events.push(`end:${script}`);
+      child.emit('close', 0, null);
+    }, delay);
+  });
+  const out = writeCapture();
+  const result = await runCheckCi({
+    phases: PHASES,
+    parallelism: 2,
+    spawnProcess,
+    signalSource: signalSourceWith(),
+    write: out.write,
+  });
+  assert.equal(result.ok, true);
+  assert.ok(maxActive <= 2, `expected <= 2 concurrent, saw ${String(maxActive)}`);
+  assert.equal(maxActive, 2, 'expected the pool to reach its bound');
+  for (let index = 0; index < PHASES.length - 1; index += 1) {
+    const ends = events
+      .map((event, at) =>
+        event.startsWith('end:') && PHASES[index].includes(event.slice(4)) ? at : -1
+      )
+      .filter(at => at >= 0);
+    const starts = events
+      .map((event, at) =>
+        event.startsWith('start:') && PHASES[index + 1].includes(event.slice(6)) ? at : -1
+      )
+      .filter(at => at >= 0);
+    assert.ok(Math.max(...ends) < Math.min(...starts));
+  }
+  for (const script of PHASES.flat()) {
+    assert.equal(events.filter(event => event === `start:${script}`).length, 1);
+  }
+});
+
+test('buffered output prints each task contiguously under its label', async () => {
+  const { spawnProcess } = fakeSpawn((script, child) => {
+    if (script === 'typecheck') {
+      setTimeout(() => child.stdout.write('A1\n'), 1);
+      setTimeout(() => child.stdout.write('A2\n'), 15);
+      setTimeout(() => child.emit('close', 0, null), 20);
+    } else {
+      setTimeout(() => child.stderr.write('B1\n'), 2);
+      setTimeout(() => child.stdout.write('B2\n'), 5);
+      setTimeout(() => child.emit('close', 0, null), 10);
+    }
+  });
+  const out = writeCapture();
+  const result = await runCheckCi({
+    phases: [['typecheck', 'typecheck:e2e']],
+    parallelism: 2,
+    spawnProcess,
+    signalSource: signalSourceWith(),
+    write: out.write,
+  });
+  assert.equal(result.ok, true);
+  const text = out.read();
+  assert.match(text, /--- typecheck: passed ---\nA1\nA2\n/);
+  assert.match(text, /--- typecheck:e2e: passed ---\nB1\nB2\n/);
+  assert.ok(!/A1\n[^\n]*B1/.test(text));
+});
+
+test('multi-byte UTF-8 split across pipe reads is decoded intact', async () => {
+  const bytes = Buffer.from('café 🚀 日本語\n', 'utf8');
+  const { spawnProcess } = fakeSpawn((script, child) => {
+    setTimeout(() => child.stdout.write(bytes.subarray(0, 3)), 1);
+    setTimeout(() => child.stdout.write(bytes.subarray(3, 8)), 2);
+    setTimeout(() => child.stderr.write(bytes.subarray(8)), 3);
+    setTimeout(() => child.emit('close', 0, null), 10);
+  });
+  const out = writeCapture();
+  const result = await runCheckCi({
+    phases: [['utf8']],
+    parallelism: 1,
+    spawnProcess,
+    signalSource: signalSourceWith(),
+    write: out.write,
+  });
+  assert.equal(result.ok, true);
+  assert.match(out.read(), /--- utf8: passed ---\ncafé 🚀 日本語\n/);
+});
+
+test('spawn errors report the error message instead of a null signal', async () => {
+  const spawnProcess = () => {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.kill = () => true;
+    setImmediate(() => child.emit('error', new Error('spawn pnpm ENOENT')));
+    return child;
+  };
+  const out = writeCapture();
+  const result = await runCheckCi({
+    phases: [['broken']],
+    parallelism: 1,
+    spawnProcess,
+    signalSource: signalSourceWith(),
+    write: out.write,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.failed.script, 'broken');
+  assert.equal(result.failed.error, 'spawn pnpm ENOENT');
+  assert.match(out.read(), /--- broken: failed \(spawn pnpm ENOENT\) ---\nspawn pnpm ENOENT\n/);
+});
+
+test(
+  'real detached child process group is killed on POSIX',
+  { skip: process.platform === 'win32' },
+  async () => {
+    const parent = spawn(
+      process.execPath,
+      [
+        '-e',
+        `const { spawn } = require('node:child_process');
+const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+process.stdout.write(String(child.pid) + '\\n');
+setInterval(() => {}, 1000);`,
+      ],
+      { detached: true, stdio: ['ignore', 'pipe', 'ignore'] }
+    );
+    const closed = new Promise(resolve =>
+      parent.on('close', (code, signal) => resolve({ code, signal }))
+    );
+    const grandchild = await new Promise((resolve, reject) => {
+      let text = '';
+      parent.stdout.on('data', chunk => {
+        text += chunk.toString('utf8');
+        const newline = text.indexOf('\n');
+        if (newline !== -1) {
+          resolve(Number(text.slice(0, newline)));
+        }
+      });
+      parent.on('error', reject);
+    });
+    const state = createRunState();
+    try {
+      state.register(parent);
+      state.abort({ kind: 'signal', signal: 'SIGTERM' });
+      const exit = await closed;
+      assert.equal(exit.signal, 'SIGTERM');
+      let alive = true;
+      for (let attempt = 0; attempt < 100 && alive; attempt += 1) {
+        try {
+          process.kill(grandchild, 0);
+        } catch {
+          alive = false;
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.equal(alive, false, 'grandchild in the process group should be dead');
+    } finally {
+      state.unregister(parent);
+      try {
+        process.kill(grandchild, 'SIGKILL');
+      } catch {
+        /* already dead */
+      }
+      try {
+        process.kill(-parent.pid, 'SIGKILL');
+      } catch {
+        /* already dead */
+      }
+    }
+  }
+);
+
+test('win32 kills the full process tree with taskkill', () => {
+  const kills = [];
+  const groupKills = [];
+  const taskkillCalls = [];
+  let taskkill;
+  const state = createRunState({
+    platform: 'win32',
+    kill: (pid, signal) => groupKills.push([pid, signal]),
+    spawnTaskkill: (command, args, options) => {
+      taskkillCalls.push([command, args, options]);
+      taskkill = new EventEmitter();
+      return taskkill;
+    },
+  });
+  const child = {
+    pid: 6000,
+    kill: signal => {
+      kills.push(signal);
+      return true;
+    },
+  };
+  state.register(child);
+  state.abort({ kind: 'signal', signal: 'SIGTERM' });
+  assert.deepEqual(taskkillCalls, [
+    ['taskkill', ['/pid', '6000', '/T', '/F'], { stdio: 'ignore' }],
+  ]);
+  taskkill.emit('exit', 0, null);
+  taskkill.emit('close', 0, null);
+  assert.deepEqual(kills, []);
+  assert.deepEqual(groupKills, []);
+  state.unregister(child);
+});
+
+test('win32 falls back to child.kill when taskkill cannot spawn', () => {
+  const kills = [];
+  let taskkill;
+  const state = createRunState({
+    platform: 'win32',
+    spawnTaskkill: () => {
+      taskkill = new EventEmitter();
+      return taskkill;
+    },
+  });
+  const child = {
+    pid: 6001,
+    kill: signal => {
+      kills.push(signal);
+      return true;
+    },
+  };
+  state.register(child);
+  state.abort({ kind: 'signal', signal: 'SIGTERM' });
+  taskkill.emit('error', new Error('taskkill failed to spawn'));
+  assert.deepEqual(kills, ['SIGTERM']);
+  state.unregister(child);
+});
+
+test('win32 falls back to child.kill when taskkill throws synchronously', () => {
+  const kills = [];
+  const state = createRunState({
+    platform: 'win32',
+    spawnTaskkill: () => {
+      throw new Error('EINVAL');
+    },
+  });
+  const child = {
+    pid: 6003,
+    kill: signal => {
+      kills.push(signal);
+      return true;
+    },
+  };
+  state.register(child);
+  state.abort({ kind: 'signal', signal: 'SIGTERM' });
+  assert.deepEqual(kills, ['SIGTERM']);
+  state.unregister(child);
+});
+
+test('win32 falls back to child.kill when taskkill exits non-zero without double killing', () => {
+  for (const [event, code] of [
+    ['exit', 1],
+    ['close', 128],
+  ]) {
+    const kills = [];
+    let taskkill;
+    const state = createRunState({
+      platform: 'win32',
+      spawnTaskkill: () => {
+        taskkill = new EventEmitter();
+        return taskkill;
+      },
+    });
+    const child = {
+      pid: 6002,
+      kill: signal => {
+        kills.push(signal);
+        return true;
+      },
+    };
+    state.register(child);
+    state.abort({ kind: 'signal', signal: 'SIGTERM' });
+    taskkill.emit(event, code, null);
+    assert.deepEqual(kills, ['SIGTERM']);
+    taskkill.emit('error', new Error('late failure'));
+    taskkill.emit('exit', 3, null);
+    taskkill.emit('close', 3, null);
+    assert.deepEqual(kills, ['SIGTERM']);
+    state.unregister(child);
+  }
+});
+
+test('win32 runs pnpm through cmd.exe and linux spawns pnpm', async () => {
+  for (const [platform, expected] of [
+    ['linux', ['pnpm', ['typecheck']]],
+    ['win32', ['cmd.exe', ['/d', '/s', '/c', 'pnpm typecheck']]],
+  ]) {
+    const commands = [];
+    const spawnProcess = (command, args) => {
+      commands.push([command, args]);
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      setImmediate(() => child.emit('close', 0, null));
+      return child;
+    };
+    const result = await runCheckCi({
+      phases: [['typecheck']],
+      parallelism: 1,
+      spawnProcess,
+      platform,
+      signalSource: signalSourceWith(),
+      write: () => {},
+    });
+    assert.equal(result.ok, true);
+    assert.deepEqual(commands, [expected]);
+  }
+});
+
+test('fail-fast stops queued work and skips the next phase', async () => {
+  const spawned = [];
+  const { spawnProcess } = fakeSpawn((script, child) => {
+    spawned.push(script);
+    setTimeout(() => child.emit('close', 1, null), 5);
+  });
+  const out = writeCapture();
+  const result = await runCheckCi({
+    phases: [['first', 'second', 'third'], ['after']],
+    parallelism: 1,
+    spawnProcess,
+    signalSource: signalSourceWith(),
+    write: out.write,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.failed.script, 'first');
+  assert.deepEqual(spawned, ['first']);
+  assert.match(out.read(), /--- first: failed \(exit 1\) ---/);
+});
+
+test('fail-fast kills running siblings and never starts the next phase', async () => {
+  const spawned = [];
+  const killed = [];
+  const { spawnProcess } = fakeSpawn((script, child) => {
+    spawned.push(script);
+    if (script === 'bad') {
+      setTimeout(() => child.emit('close', 2, null), 5);
+    } else {
+      child.on('close', (code, signal) => {
+        if (signal !== null) {
+          killed.push(script);
+        }
+      });
+      /* Long-running siblings settle only when terminated. */
+    }
+  });
+  const out = writeCapture();
+  const result = await runCheckCi({
+    phases: [['good-1', 'bad', 'good-2'], ['after']],
+    parallelism: 3,
+    spawnProcess,
+    signalSource: signalSourceWith(),
+    write: out.write,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.failed.script, 'bad');
+  assert.deepEqual(spawned.sort(), ['bad', 'good-1', 'good-2']);
+  assert.deepEqual(killed.sort(), ['good-1', 'good-2']);
+  assert.match(out.read(), /--- bad: failed \(exit 2\) ---/);
+});
+
+test('SIGTERM terminates detached child groups, stops queued work, and removes listeners', async () => {
+  const spawned = [];
+  const children = [];
+  const killCalls = [];
+  let onFirstSpawn;
+  const firstSpawned = new Promise(resolve => {
+    onFirstSpawn = resolve;
+  });
+  const spawnProcess = (command, args) => {
+    const script = args[0];
+    const child = new EventEmitter();
+    child.pid = 4000 + spawned.length;
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.kill = () => {
+      throw new Error('the detached group should be signalled, not the child');
+    };
+    child.on('close', () => {
+      child.stdout.end();
+      child.stderr.end();
+    });
+    spawned.push(script);
+    children.push(child);
+    onFirstSpawn();
+    return child;
+  };
+  const source = signalSourceWith();
+  const running = runCheckCi({
+    phases: [['first', 'second'], ['after']],
+    parallelism: 1,
+    spawnProcess,
+    signalSource: source,
+    write: () => {},
+    platform: 'linux',
+    kill: (pid, signal) => {
+      killCalls.push([pid, signal]);
+      if (signal === 'SIGTERM') {
+        setImmediate(() => children[0].emit('close', null, 'SIGTERM'));
+      }
+    },
+  });
+  await firstSpawned;
+  assert.equal(source.listenerCount('SIGTERM'), 1);
+  source.emit('SIGTERM');
+  const result = await running;
+  assert.deepEqual(result, { ok: false, signal: 'SIGTERM' });
+  assert.deepEqual(spawned, ['first']);
+  assert.deepEqual(killCalls, [[-4000, 'SIGTERM']]);
+  assert.equal(exitCodeForSignal('SIGTERM'), 143);
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+    assert.equal(source.listenerCount(signal), 0);
+  }
+});
+
+test('signal escalation sends SIGKILL after the grace period and awaits exit', async () => {
+  const killCalls = [];
+  let active;
+  let onSpawn;
+  const spawned = new Promise(resolve => {
+    onSpawn = resolve;
+  });
+  const spawnProcess = () => {
+    const child = new EventEmitter();
+    child.pid = 5000;
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.kill = () => {
+      throw new Error('the detached group should be signalled, not the child');
+    };
+    child.on('close', () => {
+      child.stdout.end();
+      child.stderr.end();
+    });
+    active = child;
+    onSpawn();
+    return child;
+  };
+  const source = signalSourceWith();
+  const running = runCheckCi({
+    phases: [['slow']],
+    parallelism: 1,
+    spawnProcess,
+    signalSource: source,
+    write: () => {},
+    platform: 'linux',
+    graceMs: 20,
+    kill: (pid, signal) => {
+      killCalls.push([pid, signal]);
+      if (signal === 'SIGKILL') {
+        setImmediate(() => active.emit('close', null, 'SIGKILL'));
+      }
+    },
+  });
+  await spawned;
+  source.emit('SIGTERM');
+  const result = await running;
+  assert.deepEqual(result, { ok: false, signal: 'SIGTERM' });
+  assert.deepEqual(killCalls, [
+    [-5000, 'SIGTERM'],
+    [-5000, 'SIGKILL'],
+  ]);
+});

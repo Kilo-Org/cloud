@@ -143,8 +143,9 @@ export type DownloadTarget = Readonly<z.infer<typeof downloadTargetSchema>>;
 
 /**
  * A session's approval. `armed` while its token lives — a human may take a
- * minute to answer — and `spent` once the one file it bought has landed, which
- * is what refuses a second file from the same gesture.
+ * minute to answer — and `spent` once the approved download consumes the
+ * approval, before `suggest()` lets that one file land, which is what refuses a
+ * second file from the same gesture.
  */
 export const approvalNeedSchema = z.discriminatedUnion('kind', [
   z.object({

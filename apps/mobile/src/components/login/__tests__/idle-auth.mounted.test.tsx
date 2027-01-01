@@ -412,10 +412,9 @@ describe('IdleAuth provider chrome parity', () => {
     // Apple's HIG mark replaces the native chrome, drawn inside the button.
     expect(apple.findByType('AppleLogo')).toBeTruthy();
 
-    // Continue keeps the primary Button role even while empty; its
-    // disabled-primary fill keeps it quieter than the provider controls
-    // while staying legible against the background without changing the
-    // control's semantic variant.
+    // Continue keeps the primary Button role even while empty; its muted fill
+    // keeps it quieter than the provider controls while staying legible
+    // against the background without changing the control's semantic variant.
     expect(filledPrimaryLabels(renderer.root)).toEqual(['Continue with email']);
 
     act(() => {

@@ -257,6 +257,53 @@ describe('FolderPickerScreen hardware Back', () => {
     });
   });
 
+  it('pops each nested frame synchronously for rapid Back presses and restores the root listing', async () => {
+    listFn.mockResolvedValueOnce({
+      ok: true,
+      path: '',
+      directories: [{ name: 'src', path: 'src' }],
+    });
+    listFn.mockResolvedValueOnce({
+      ok: true,
+      path: 'src',
+      directories: [{ name: 'lib', path: 'src/lib' }],
+    });
+    listFn.mockResolvedValueOnce({ ok: true, path: 'src/lib', directories: [] });
+    const renderer = await mount();
+
+    const rootFolder = findByType(renderer.root, 'Pressable')[0];
+    if (!rootFolder) {
+      throw new Error('root folder row did not mount');
+    }
+    act(() => {
+      (rootFolder.props.onPress as () => void)();
+    });
+    await settle();
+    const childFolder = findByType(renderer.root, 'Pressable')[0];
+    if (!childFolder) {
+      throw new Error('child folder row did not mount');
+    }
+    act(() => {
+      (childFolder.props.onPress as () => void)();
+    });
+    await settle();
+
+    expect(backHandlers.press()).toEqual([true]);
+    expect(backHandlers.press()).toEqual([true]);
+    await settle();
+
+    // Both rapid presses popped a frame: the launch listing (served from
+    // cache) is on screen, not a skeleton.
+    expect(findByType(renderer.root, 'Skeleton')).toHaveLength(0);
+    const restored = findByType(renderer.root, 'Pressable');
+    expect(restored).toHaveLength(1);
+    expect(propOf(restored[0], 'accessibilityLabel')).toBe('src');
+    expect(listFn.mock.calls.map(call => call[2])).toEqual([undefined, 'src', 'src/lib']);
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
   it('ignores hardware Back while the route is not focused', async () => {
     listFn.mockResolvedValueOnce({ ok: true, path: '', directories: [] });
     const renderer = await mount();

@@ -285,6 +285,56 @@ export function createSessionEventQueries(
     return cursor;
   };
 
+  const writeRow = (
+    params: InsertEventParams & { entityId?: string },
+    cursor: number,
+    trackInsertion: boolean
+  ): { id: number; overflow: boolean } => {
+    const costEntityId =
+      params.entityId !== undefined && params.entityId.startsWith(MESSAGE_ITEM_ID_PREFIX)
+        ? params.entityId
+        : null;
+    const before = costEntityId === null ? null : costTotals.readRow(costEntityId);
+    const insertedId = db
+      .insert(events)
+      .values({
+        execution_id: params.executionId,
+        session_id: params.sessionId,
+        stream_event_type: params.streamEventType,
+        payload: params.payload,
+        timestamp: params.timestamp,
+        entity_id: params.entityId,
+        mutation_cursor: cursor,
+      })
+      .onConflictDoUpdate({
+        target: events.entity_id,
+        set: { payload: params.payload, timestamp: params.timestamp, mutation_cursor: cursor },
+      })
+      .returning({ id: events.id })
+      .get().id;
+    if (costEntityId !== null) {
+      const after =
+        before === null
+          ? {
+              session_id: params.sessionId,
+              stream_event_type: params.streamEventType,
+              entity_id: params.entityId ?? null,
+              payload: params.payload,
+            }
+          : {
+              session_id: before.session_id,
+              stream_event_type: before.stream_event_type,
+              entity_id: before.entity_id,
+              payload: params.payload,
+            };
+      costTotals.recordWrite(insertedId, before, after);
+    }
+    return {
+      id: insertedId,
+      overflow: trackInsertion ? noteInsertedRow(insertedId, params.entityId) : false,
+    };
+  };
+
   const write = (
     params: InsertEventParams & { entityId?: string },
     unique: boolean,
@@ -301,51 +351,29 @@ export function createSessionEventQueries(
         if (existing !== undefined) return null;
       }
       const cursor = advanceCursor();
-      const costEntityId =
-        params.entityId !== undefined && params.entityId.startsWith(MESSAGE_ITEM_ID_PREFIX)
-          ? params.entityId
-          : null;
-      const before = costEntityId === null ? null : costTotals.readRow(costEntityId);
-      const insertedId = db
-        .insert(events)
-        .values({
-          execution_id: params.executionId,
-          session_id: params.sessionId,
-          stream_event_type: params.streamEventType,
-          payload: params.payload,
-          timestamp: params.timestamp,
-          entity_id: params.entityId,
-          mutation_cursor: cursor,
-        })
-        .onConflictDoUpdate({
-          target: events.entity_id,
-          set: { payload: params.payload, timestamp: params.timestamp, mutation_cursor: cursor },
-        })
-        .returning({ id: events.id })
-        .get().id;
-      if (costEntityId !== null) {
-        const after =
-          before === null
-            ? {
-                session_id: params.sessionId,
-                stream_event_type: params.streamEventType,
-                entity_id: params.entityId ?? null,
-                payload: params.payload,
-              }
-            : {
-                session_id: before.session_id,
-                stream_event_type: before.stream_event_type,
-                entity_id: before.entity_id,
-                payload: params.payload,
-              };
-        costTotals.recordWrite(insertedId, before, after);
-      }
-      if (trackInsertion) overflow = noteInsertedRow(insertedId, params.entityId);
-      return { id: insertedId, cursor };
+      const row = writeRow(params, cursor, trackInsertion);
+      overflow = row.overflow;
+      return { id: row.id, cursor };
     });
     // Arm outside the transaction: the hook reads and writes alarm state.
     if (overflow) queueMicrotask(() => options?.onPrunableOverflow?.());
     return written;
+  };
+
+  const shouldTrackInsertion = (params: UpsertEventParams): boolean => {
+    // A re-upsert of an existing row adds no row, so it must not move the
+    // high-water mark or the count. Read existence once the cache exists (or
+    // for a prunable entity, whose rows are rare); a new prunable entity that
+    // lands while the cache is absent is counted by lazy initialization.
+    const tracked = readPrunableCountState() !== null;
+    if (!tracked && !isPrunableEntityId(params.entityId)) return true;
+    return (
+      db
+        .select({ id: events.id })
+        .from(events)
+        .where(eq(events.entity_id, params.entityId))
+        .get() === undefined
+    );
   };
 
   const requireWritten = (
@@ -361,19 +389,8 @@ export function createSessionEventQueries(
   };
 
   const upsertWithCursor = (params: UpsertEventParams): { id: number; cursor: number } => {
-    // A re-upsert of an existing row adds no row, so it must not move the
-    // high-water mark or the count. Read existence once the cache exists (or
-    // for a prunable entity, whose rows are rare); a new prunable entity that
-    // lands while the cache is absent is counted by lazy initialization.
-    const tracked = readPrunableCountState() !== null;
-    const existed =
-      (tracked || isPrunableEntityId(params.entityId)) &&
-      db
-        .select({ id: events.id })
-        .from(events)
-        .where(eq(events.entity_id, params.entityId))
-        .get() !== undefined;
-    return requireWritten(write(params, false, !existed), 'Event upsert failed');
+    const trackInsertion = shouldTrackInsertion(params);
+    return requireWritten(write(params, false, trackInsertion), 'Event upsert failed');
   };
 
   return {
@@ -387,6 +404,31 @@ export function createSessionEventQueries(
     upsertWithCursor,
     upsert(params: UpsertEventParams): number {
       return upsertWithCursor(params).id;
+    },
+    /**
+     * Upsert a batch of entity rows atomically in their given order, reserving
+     * one consecutive, distinct mutation cursor per row with a single cursor
+     * update. Used for snapshots that must commit together.
+     */
+    upsertMany(entries: readonly UpsertEventParams[]): number[] {
+      if (entries.length === 0) return [];
+      let overflow = false;
+      const ids = storage.transactionSync(() => {
+        const rows = entries.map(params => ({
+          params,
+          trackInsertion: shouldTrackInsertion(params),
+        }));
+        const lastCursor = advanceCursor(rows.length);
+        const firstCursor = lastCursor - rows.length + 1;
+        return rows.map((entry, index) => {
+          const row = writeRow(entry.params, firstCursor + index, entry.trackInsertion);
+          if (row.overflow) overflow = true;
+          return row.id;
+        });
+      });
+      // Arm outside the transaction: the hook reads and writes alarm state.
+      if (overflow) queueMicrotask(() => options?.onPrunableOverflow?.());
+      return ids;
     },
     insertUniqueWithCursor(params: UpsertEventParams): { id: number; cursor: number } | null {
       return write(params, true, true);

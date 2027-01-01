@@ -139,15 +139,14 @@ function stepEntityId(attemptId: string, stepId: string): string {
   return `${attemptEntityId(attemptId)}/step/${stepId}`;
 }
 
-function writeSnapshot(
-  eventQueries: SessionEventQueries,
+function snapshotWrite(
   event: Pick<StoredEvent, 'execution_id' | 'session_id' | 'timestamp'>,
   entityId: string,
   attempt: Omit<PreparationAttempt, 'steps'>,
   snapshot: PreparationSnapshot
-): void {
+) {
   const step = snapshot.action === 'step_snapshot' ? snapshot.stepSnapshot.key : 'workspace_setup';
-  eventQueries.upsert({
+  return {
     executionId: event.execution_id,
     sessionId: event.session_id,
     streamEventType: 'preparing',
@@ -167,7 +166,42 @@ function writeSnapshot(
     }),
     timestamp: event.timestamp,
     entityId,
-  });
+  };
+}
+
+function writeSnapshot(
+  eventQueries: SessionEventQueries,
+  event: Pick<StoredEvent, 'execution_id' | 'session_id' | 'timestamp'>,
+  entityId: string,
+  attempt: Omit<PreparationAttempt, 'steps'>,
+  snapshot: PreparationSnapshot
+): void {
+  eventQueries.upsert(snapshotWrite(event, entityId, attempt, snapshot));
+}
+
+function writeSnapshotPair(
+  eventQueries: SessionEventQueries,
+  event: Pick<StoredEvent, 'execution_id' | 'session_id' | 'timestamp'>,
+  step: {
+    entityId: string;
+    attempt: Omit<PreparationAttempt, 'steps'>;
+    snapshot: PreparationSnapshot;
+  },
+  attemptSnapshot: {
+    entityId: string;
+    attempt: Omit<PreparationAttempt, 'steps'>;
+    snapshot: PreparationSnapshot;
+  }
+): void {
+  eventQueries.upsertMany([
+    snapshotWrite(event, step.entityId, step.attempt, step.snapshot),
+    snapshotWrite(
+      event,
+      attemptSnapshot.entityId,
+      attemptSnapshot.attempt,
+      attemptSnapshot.snapshot
+    ),
+  ]);
 }
 
 type BufferedOutputEntry = {
@@ -311,17 +345,20 @@ export function createPreparationOutputBuffer(options: {
           session_id: attemptRow.session_id,
           timestamp: entry.timestamp,
         };
-        writeSnapshot(
+        writeSnapshotPair(
           eventQueries,
           event,
-          stepEntityId(entry.attemptId, entry.stepId),
-          updatedAttempt,
-          { action: 'step_snapshot', stepSnapshot: updatedStep }
+          {
+            entityId: stepEntityId(entry.attemptId, entry.stepId),
+            attempt: updatedAttempt,
+            snapshot: { action: 'step_snapshot', stepSnapshot: updatedStep },
+          },
+          {
+            entityId: attemptEntityId(entry.attemptId),
+            attempt: updatedAttempt,
+            snapshot: { action: 'attempt_snapshot', attempt: updatedAttempt },
+          }
         );
-        writeSnapshot(eventQueries, event, attemptEntityId(entry.attemptId), updatedAttempt, {
-          action: 'attempt_snapshot',
-          attempt: updatedAttempt,
-        });
       }
     } catch (error) {
       logger
@@ -669,14 +706,20 @@ export function materializePreparationEvent(
   }
 
   const updatedAttempt = { ...attempt, revision: data.revision };
-  writeSnapshot(eventQueries, event, entityId, updatedAttempt, {
-    action: 'step_snapshot',
-    stepSnapshot: step,
-  });
-  writeSnapshot(eventQueries, event, attemptIdKey, updatedAttempt, {
-    action: 'attempt_snapshot',
-    attempt: updatedAttempt,
-  });
+  writeSnapshotPair(
+    eventQueries,
+    event,
+    {
+      entityId,
+      attempt: updatedAttempt,
+      snapshot: { action: 'step_snapshot', stepSnapshot: step },
+    },
+    {
+      entityId: attemptIdKey,
+      attempt: updatedAttempt,
+      snapshot: { action: 'attempt_snapshot', attempt: updatedAttempt },
+    }
+  );
   return true;
 }
 

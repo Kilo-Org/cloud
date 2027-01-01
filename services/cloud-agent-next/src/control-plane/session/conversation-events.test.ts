@@ -7,6 +7,7 @@ import { KILO2_IDENTIFIER_MAX_LENGTH } from '@kilocode/session-ingest-contracts'
 import type { SandboxControlSessionEventInput } from '../../sandbox-session/sandbox-control-event.js';
 import { MAX_INGEST_EVENT_BYTES, slimPersistedKilocodeEvent } from '../../shared/ingest-frame.js';
 import {
+  createPreparationOutputBuffer,
   materializePreparationEvent,
   readLatestPreparationAttemptForMessage,
 } from '../../session/preparation-history.js';
@@ -32,6 +33,7 @@ async function fixture() {
   const sqlite = new DatabaseSync(':memory:');
   onTestFinished(() => sqlite.close());
   const statements: { sql: string; params: SQLInputValue[] }[] = [];
+  const transactionStats = { started: 0, committed: 0, rolledBack: 0 };
   const storage = {
     sql: {
       exec(query: string, ...params: SQLInputValue[]) {
@@ -47,13 +49,16 @@ async function fixture() {
       },
     },
     transactionSync<T>(action: () => T): T {
+      transactionStats.started++;
       sqlite.exec('BEGIN');
       try {
         const result = action();
         sqlite.exec('COMMIT');
+        transactionStats.committed++;
         return result;
       } catch (error) {
         sqlite.exec('ROLLBACK');
+        transactionStats.rolledBack++;
         throw error;
       }
     },
@@ -72,6 +77,7 @@ async function fixture() {
     queries,
     sqlite,
     statements,
+    transactionStats,
     partText,
     publish: (event: SandboxControlSessionEventInput, seed = false, onBuffered?: () => void) =>
       persistSessionEvent({ sessionId, queries, partText, event, seed, onBuffered }),
@@ -1484,6 +1490,226 @@ it.each([
     expect(readLatestPreparationAttemptForMessage(queries, 'msg_unknown')).toBeNull();
   }
 );
+
+function cursorWrites(statements: { sql: string; params: SQLInputValue[] }[]) {
+  return statements.filter(
+    statement =>
+      !selectFrom(statement.sql, 'event_mutation_cursor') &&
+      /\bevent_mutation_cursor\b/.test(statement.sql)
+  );
+}
+
+function preparationEvent(timestamp: number) {
+  return { session_id: sessionId, execution_id: '', timestamp };
+}
+
+function preparationCommon(attemptId: string) {
+  return {
+    version: 2 as const,
+    attemptId,
+    triggerMessageId: 'msg-1',
+    step: 'workspace_setup' as const,
+    message: 'Preparing environment',
+  };
+}
+
+async function seededPreparation() {
+  const context = await fixture();
+  const attemptId = 'attempt-batched';
+  expect(
+    materializePreparationEvent(context.queries, preparationEvent(1000), {
+      ...preparationCommon(attemptId),
+      action: 'attempt_started',
+      revision: 1,
+      timestamp: 1000,
+    })
+  ).toBe(true);
+  expect(
+    materializePreparationEvent(context.queries, preparationEvent(1100), {
+      ...preparationCommon(attemptId),
+      action: 'step_started',
+      revision: 2,
+      timestamp: 1100,
+      stepId: 'setup-1',
+      kind: 'phase',
+      label: 'setup',
+    })
+  ).toBe(true);
+  return { ...context, attemptId, stepEntityId: `preparation/attempt/${attemptId}/step/setup-1` };
+}
+
+it('writes step and attempt snapshots in one transaction with distinct ordered cursors', async () => {
+  const { queries, statements, transactionStats } = await fixture();
+  const attemptId = 'attempt-batched';
+  const attemptEntityId = `preparation/attempt/${attemptId}`;
+  const stepEntityId = `preparation/attempt/${attemptId}/step/setup-1`;
+  expect(
+    materializePreparationEvent(queries, preparationEvent(1000), {
+      ...preparationCommon(attemptId),
+      action: 'attempt_started',
+      revision: 1,
+      timestamp: 1000,
+    })
+  ).toBe(true);
+  const cursorBeforeNewStep = queries.getUpdateCursor();
+  const transactionsBeforeNewStep = transactionStats.started;
+  statements.length = 0;
+  expect(
+    materializePreparationEvent(queries, preparationEvent(1100), {
+      ...preparationCommon(attemptId),
+      action: 'step_started',
+      revision: 2,
+      timestamp: 1100,
+      stepId: 'setup-1',
+      kind: 'phase',
+      label: 'setup',
+    })
+  ).toBe(true);
+  expect(transactionStats.started - transactionsBeforeNewStep).toBe(1);
+  expect(cursorWrites(statements)).toHaveLength(1);
+  const attemptBefore = queries.findByEntityId(attemptEntityId)!;
+  const stepBefore = queries.findByEntityId(stepEntityId)!;
+  expect(stepBefore.mutation_cursor).toBe(cursorBeforeNewStep + 1);
+  expect(attemptBefore.mutation_cursor).toBe(cursorBeforeNewStep + 2);
+  const cursorBefore = queries.getUpdateCursor();
+  expect(cursorBefore).toBe(cursorBeforeNewStep + 2);
+
+  statements.length = 0;
+  const started = transactionStats.started;
+  expect(
+    materializePreparationEvent(queries, preparationEvent(1200), {
+      ...preparationCommon(attemptId),
+      action: 'step_progress',
+      revision: 3,
+      timestamp: 1200,
+      stepId: 'setup-1',
+      detail: 'installing',
+    })
+  ).toBe(true);
+  expect(transactionStats.started - started).toBe(1);
+  expect(cursorWrites(statements)).toHaveLength(1);
+
+  const stepAfter = queries.findByEntityId(stepEntityId)!;
+  const attemptAfter = queries.findByEntityId(attemptEntityId)!;
+  expect(stepAfter.id).toBe(stepBefore.id);
+  expect(attemptAfter.id).toBe(attemptBefore.id);
+  expect(stepAfter.mutation_cursor).toBe(cursorBefore + 1);
+  expect(attemptAfter.mutation_cursor).toBe(cursorBefore + 2);
+  expect(queries.getUpdateCursor()).toBe(cursorBefore + 2);
+  expect(JSON.parse(stepAfter.payload).stepSnapshot).toMatchObject({
+    latestDetail: 'installing',
+    revision: 3,
+  });
+  expect(JSON.parse(attemptAfter.payload).attempt.revision).toBe(3);
+
+  expect(
+    queries.findByFilters({ afterCursor: stepAfter.mutation_cursor, limit: 1 }).map(row => row.id)
+  ).toEqual([attemptAfter.id]);
+  expect(queries.findByFilters({ afterCursor: attemptAfter.mutation_cursor, limit: 1 })).toEqual(
+    []
+  );
+
+  const cursorBeforeRejects = queries.getUpdateCursor();
+  const transactionsBeforeRejects = transactionStats.started;
+  statements.length = 0;
+  expect(
+    materializePreparationEvent(queries, preparationEvent(1300), {
+      ...preparationCommon(attemptId),
+      action: 'step_progress',
+      revision: 3,
+      timestamp: 1300,
+      stepId: 'setup-1',
+      detail: 'stale',
+    })
+  ).toBe(false);
+  expect(
+    materializePreparationEvent(queries, preparationEvent(1300), {
+      ...preparationCommon('a'.repeat(1024)),
+      action: 'step_progress',
+      revision: 4,
+      timestamp: 1300,
+      stepId: 'setup-1',
+      detail: 'invalid',
+    })
+  ).toBe(false);
+  expect(transactionStats.started).toBe(transactionsBeforeRejects);
+  expect(cursorWrites(statements)).toHaveLength(0);
+  expect(queries.getUpdateCursor()).toBe(cursorBeforeRejects);
+});
+
+it('flushes buffered output snapshots as one paired transaction with distinct cursors', async () => {
+  const { queries, statements, transactionStats, attemptId, stepEntityId } =
+    await seededPreparation();
+  const attemptEntityId = `preparation/attempt/${attemptId}`;
+  const buffer = createPreparationOutputBuffer({
+    eventQueries: queries,
+    sessionId,
+    broadcast: () => {},
+    flushDelayMs: 0,
+  });
+  buffer.recordOutput({
+    attemptId,
+    triggerMessageId: 'msg-1',
+    step: 'workspace_setup',
+    message: 'Preparing environment',
+    stepId: 'setup-1',
+    output: 'buffered output',
+    timestamp: 1200,
+  });
+  const cursorBefore = queries.getUpdateCursor();
+  const started = transactionStats.started;
+  statements.length = 0;
+
+  buffer.flush();
+
+  expect(transactionStats.started - started).toBe(1);
+  expect(cursorWrites(statements)).toHaveLength(1);
+  const stepAfter = queries.findByEntityId(stepEntityId)!;
+  const attemptAfter = queries.findByEntityId(attemptEntityId)!;
+  expect(stepAfter.mutation_cursor).toBe(cursorBefore + 1);
+  expect(attemptAfter.mutation_cursor).toBe(cursorBefore + 2);
+  expect(queries.getUpdateCursor()).toBe(cursorBefore + 2);
+  expect(JSON.parse(stepAfter.payload).stepSnapshot).toMatchObject({
+    outputTail: 'buffered output',
+    revision: 3,
+  });
+  expect(JSON.parse(attemptAfter.payload).attempt.revision).toBe(3);
+});
+
+it('rolls back both snapshots, cursor allocation, and bookkeeping when the second paired write fails', async () => {
+  const { queries, sqlite, transactionStats, attemptId, stepEntityId } = await seededPreparation();
+  const attemptEntityId = `preparation/attempt/${attemptId}`;
+  const attemptBefore = queries.findByEntityId(attemptEntityId)!;
+  const stepBefore = queries.findByEntityId(stepEntityId)!;
+  const cursorBefore = queries.getUpdateCursor();
+  sqlite.exec(`
+    CREATE TRIGGER fail_attempt_snapshot
+    BEFORE UPDATE ON events
+    WHEN NEW.entity_id = '${attemptEntityId}'
+    BEGIN
+      SELECT RAISE(ABORT, 'injected attempt write failure');
+    END;
+  `);
+  const started = transactionStats.started;
+  const rolledBack = transactionStats.rolledBack;
+
+  expect(() =>
+    materializePreparationEvent(queries, preparationEvent(1200), {
+      ...preparationCommon(attemptId),
+      action: 'step_progress',
+      revision: 3,
+      timestamp: 1200,
+      stepId: 'setup-1',
+      detail: 'must roll back',
+    })
+  ).toThrow(/injected attempt write failure/);
+
+  expect(transactionStats.started - started).toBe(1);
+  expect(transactionStats.rolledBack - rolledBack).toBe(1);
+  expect(queries.getUpdateCursor()).toBe(cursorBefore);
+  expect(queries.findByEntityId(stepEntityId)).toEqual(stepBefore);
+  expect(queries.findByEntityId(attemptEntityId)).toEqual(attemptBefore);
+});
 
 it('rejects oversized Kilo v2 message updates by exact UTF-8 bytes without persisting', async () => {
   const { queries, statements, publish } = await fixture();

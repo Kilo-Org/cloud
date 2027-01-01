@@ -12,6 +12,7 @@ import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
 import { buildBitbucketOrganizationCredentialLockKey } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import {
   addUserToOrganization,
   createOrganization,
@@ -37,6 +38,7 @@ import {
 import {
   enrollUnenrolledGitForgeGrants,
   isGitForgeAutoEnrollCandidate,
+  isSameOriginGitForgeAutoEnrollRequest,
   scheduleGitForgeAutoEnroll,
   type GitForgeAutoEnrollCounts,
 } from './git-forge-auto-enroll';
@@ -142,7 +144,31 @@ const EMPTY: GitForgeAutoEnrollCounts = { enrolled: 0, skipped: 0, failed: 0, de
 const SESSION_A = `kilo-web-authority-${randomUUID()}=${'a'.repeat(43)}`;
 const SESSION_B = `kilo-web-authority-${randomUUID()}=${'b'.repeat(43)}`;
 const webSessionId = randomUUID();
-const headers = (cookie = SESSION_A) => new Headers({ cookie });
+const headers = (cookie = SESSION_A) => new Headers({ cookie, 'sec-fetch-site': 'same-origin' });
+
+describe('isSameOriginGitForgeAutoEnrollRequest', () => {
+  it.each([
+    ['cross-site', { 'sec-fetch-site': 'cross-site' }],
+    ['same-site', { 'sec-fetch-site': 'same-site' }],
+    ['none', { 'sec-fetch-site': 'none' }],
+    ['missing headers', {}],
+    ['mismatched origin', { origin: 'https://other.example' }],
+    ['bearer credential', { 'sec-fetch-site': 'same-origin', authorization: 'Bearer fixture' }],
+  ] as const)('refuses %s', (_label, extra) => {
+    expect(
+      isSameOriginGitForgeAutoEnrollRequest(new Headers({ cookie: SESSION_A, ...extra }))
+    ).toBe(false);
+  });
+
+  it('admits a same-origin browser request', () => {
+    expect(isSameOriginGitForgeAutoEnrollRequest(headers())).toBe(true);
+    expect(
+      isSameOriginGitForgeAutoEnrollRequest(
+        new Headers({ cookie: SESSION_A, origin: new URL(NEXTAUTH_URL).origin })
+      )
+    ).toBe(true);
+  });
+});
 
 beforeEach(() => {
   jest.resetAllMocks();
@@ -269,6 +295,51 @@ describe('isGitForgeAutoEnrollCandidate', () => {
 });
 
 describe('scheduleGitForgeAutoEnroll', () => {
+  it.each([
+    ['cross-site', { 'sec-fetch-site': 'cross-site' }],
+    ['same-site', { 'sec-fetch-site': 'same-site' }],
+    ['none', { 'sec-fetch-site': 'none' }],
+    ['missing headers', {}],
+    ['mismatched origin', { origin: 'https://other.example' }],
+  ] as const)('does not mint or consume the debounce window for %s', async (_label, extra) => {
+    const { manager, integrationId } = await workspaceFixture();
+
+    await scheduleGitForgeAutoEnroll({
+      user: manager,
+      headersList: new Headers({ cookie: SESSION_A, ...extra }),
+      webSessionId,
+    });
+
+    expect(mockRedisSet).not.toHaveBeenCalled();
+    expect(mockCreateGrant).not.toHaveBeenCalled();
+    await expect(storedMetadata(integrationId)).resolves.not.toHaveProperty(
+      BITBUCKET_WORKSPACE_GRANT_ID_KEY
+    );
+  });
+
+  it.each([
+    ['cross-site', { 'sec-fetch-site': 'cross-site' }],
+    ['same-site', { 'sec-fetch-site': 'same-site' }],
+    ['none', { 'sec-fetch-site': 'none' }],
+    ['missing headers', {}],
+    ['mismatched origin', { origin: 'https://other.example' }],
+  ] as const)(
+    'direct enrollment refuses %s before querying or resolving',
+    async (_label, extra) => {
+      const { manager } = await workspaceFixture();
+
+      await expect(
+        enrollUnenrolledGitForgeGrants({
+          userId: manager.id,
+          headers: new Headers({ cookie: SESSION_A, ...extra }),
+          webSessionId,
+        })
+      ).resolves.toEqual({ bitbucketWorkspace: EMPTY, bitbucketCodeReview: EMPTY });
+      expect(mockResolveGrantSession).not.toHaveBeenCalled();
+      expect(mockCreateGrant).not.toHaveBeenCalled();
+    }
+  );
+
   it('skips the pass while another request owns the window, leaving the connection unenrolled', async () => {
     const { manager, integrationId } = await workspaceFixture();
     mockRedisSet.mockResolvedValueOnce(null);

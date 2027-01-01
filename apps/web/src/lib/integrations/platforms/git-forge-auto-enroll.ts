@@ -17,6 +17,8 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getDeferredRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
+import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
 import { resolveGitForgeGrantSession, type GitForgeGrantSession } from './git-forge-grants';
 import {
@@ -113,6 +115,21 @@ function logItemError(platform: string, resourceId: string, error: unknown): voi
     resourceId,
     reason: error instanceof Error ? error.name : typeof error,
   });
+}
+
+/**
+ * Whether this request may schedule or run the silent enrollment: it must come from the app
+ * origin and carry no bearer credential. A cross-site GET with the browser session cookie must
+ * not mint durable forge grants or consume the per-user debounce window.
+ */
+export function isSameOriginGitForgeAutoEnrollRequest(headers: Headers): boolean {
+  if (headers.has('authorization')) return false;
+  const url = new URL(NEXTAUTH_URL);
+  const forwarded = new Headers(headers);
+  if (!forwarded.has('x-forwarded-host') && !forwarded.has('host')) {
+    forwarded.set('host', url.host);
+  }
+  return isSameOriginSubmission(new Request(url.origin, { headers: forwarded }));
 }
 
 /**
@@ -237,6 +254,7 @@ export async function scheduleGitForgeAutoEnroll(ctx: {
   webSessionId: string;
 }): Promise<void> {
   const userId = ctx.user.id;
+  if (!isSameOriginGitForgeAutoEnrollRequest(ctx.headersList)) return;
   const deadlineAt = Date.now() + AUTO_ENROLL_BUDGET_MS;
   if (inFlight.has(userId)) return;
   inFlight.add(userId);
@@ -273,8 +291,9 @@ export async function enrollUnenrolledGitForgeGrants(input: {
   redis?: RedisClient | null;
 }): Promise<GitForgeAutoEnrollSummary> {
   const summary = zeroSummary();
-  // A bearer request cannot give browser consent: `createGitForgeGrant` would deny every mint.
-  if (input.headers.has('authorization')) return summary;
+  // Only a same-origin browser request can give browser consent: `createGitForgeGrant` would
+  // deny every bearer request, and a cross-site request must not mint at all.
+  if (!isSameOriginGitForgeAutoEnrollRequest(input.headers)) return summary;
   const environment = utsBrowserSessionServingEnvironment();
   if (environment === null) return summary;
   const deadlineAt = input.deadlineAt ?? Date.now() + AUTO_ENROLL_BUDGET_MS;

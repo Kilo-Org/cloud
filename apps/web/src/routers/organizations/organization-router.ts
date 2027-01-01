@@ -127,6 +127,7 @@ import { buildOrganizationTrialStatus } from '@/lib/organizations/organization-t
 import { runAfterResponse } from '@/lib/after-response';
 import {
   isGitForgeAutoEnrollCandidate,
+  isSameOriginGitForgeAutoEnrollRequest,
   scheduleGitForgeAutoEnroll,
 } from '@/lib/integrations/platforms/git-forge-auto-enroll';
 import { renameAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api';
@@ -252,6 +253,7 @@ async function maybeScheduleGitForgeAutoEnroll(
   };
   if (!isGitForgeAutoEnrollCandidate(candidate)) return;
   const headersList = new Headers(ctx.headersList);
+  if (!isSameOriginGitForgeAutoEnrollRequest(headersList)) return;
   await runAfterResponse(() =>
     scheduleGitForgeAutoEnroll({ user, headersList, webSessionId: candidate.webSessionId })
   );

@@ -1023,7 +1023,7 @@ describe('organizations trpc router', () => {
     const sessionCaller = await createSessionCallerForUser(regularUser.id, {
       browserSessionFamily: 'uts',
       webSessionId,
-      headers: { cookie },
+      headers: { cookie, 'sec-fetch-site': 'same-origin' },
     });
     await sessionCaller.organizations.list();
     expect(mockScheduleGitForgeAutoEnroll).toHaveBeenCalledTimes(1);
@@ -1048,6 +1048,16 @@ describe('organizations trpc router', () => {
     await bearerCaller.organizations.list();
     expect(mockScheduleGitForgeAutoEnroll).not.toHaveBeenCalled();
     await bearerCaller.organizations.listSidebar();
+    expect(mockScheduleGitForgeAutoEnroll).not.toHaveBeenCalled();
+
+    mockScheduleGitForgeAutoEnroll.mockClear();
+    const crossSiteCaller = await createSessionCallerForUser(regularUser.id, {
+      browserSessionFamily: 'uts',
+      webSessionId,
+      headers: { cookie, 'sec-fetch-site': 'cross-site' },
+    });
+    await expect(crossSiteCaller.organizations.list()).resolves.toBeDefined();
+    await expect(crossSiteCaller.organizations.listSidebar()).resolves.toBeDefined();
     expect(mockScheduleGitForgeAutoEnroll).not.toHaveBeenCalled();
   });
 

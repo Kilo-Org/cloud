@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { access, open, readFile, rename, unlink } from 'node:fs/promises';
+import { closeSync, fstatSync, lstatSync, readSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type {
   WorktreeBranchOperation,
@@ -15,11 +15,21 @@ import {
 } from '../control-plane/workload-identity.js';
 import { isMissingRemoteRef } from '../git-errors.js';
 import { isStrippedRepositorySelectionGitEnvVar } from '../../../src/shared/runtime-environment.js';
+import {
+  closePinnedDescriptor,
+  createPinnedExclusiveFileAt,
+  lstatPinnedChildAt,
+  openPinnedDirectory,
+  openPinnedFileAtResult,
+  renameTrustedEntryAt,
+  unlinkPinnedEntryAt,
+} from '../control-plane/sandbox-files.js';
 
 const COMMIT_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const DURABLE_REF_PREFIX = 'refs/kilo/last-known-remote/';
 const PENDING_RESTACK_FILE = 'kilo-pending-restack.json';
 const PENDING_RESTACK_VERSION = 1;
+const MAX_PENDING_RESTACK_BYTES = 16 * 1024;
 const DEFAULT_GIT_TIMEOUT_MS = 60_000;
 const NETWORK_GIT_TIMEOUT_MS = 120_000;
 
@@ -71,6 +81,10 @@ function isStrictlyInsideDirectory(directory: string, candidate: string): boolea
     !relative.startsWith(`..${path.sep}`) &&
     !path.isAbsolute(relative)
   );
+}
+
+function hasUnsafePathValue(value: string): boolean {
+  return value.includes('\0') || value.split(/[\\/]/).includes('..');
 }
 
 function changesRemoteCacheKey(directory: string, branch: string): string {
@@ -282,47 +296,11 @@ function parsePendingRestack(value: unknown): PendingRestack | null {
 
 let pendingRestackWriteSequence = 0;
 
-async function writePendingRestackFile(filePath: string, pending: PendingRestack): Promise<void> {
-  const tempPath = `${filePath}.${process.pid}.${pendingRestackWriteSequence++}.${randomUUID()}.tmp`;
-  const handle = await open(tempPath, 'wx', 0o600);
-  try {
-    await handle.writeFile(`${JSON.stringify(pending)}\n`, 'utf8');
-    await handle.close();
-    await rename(tempPath, filePath);
-  } catch (error) {
-    await handle.close().catch(() => undefined);
-    await unlink(tempPath).catch(() => undefined);
-    throw error;
-  }
-}
-
-async function clearPendingRestackFile(filePath: string): Promise<void> {
-  try {
-    await unlink(filePath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  }
-}
-
 type WorktreeGitStatePaths = {
   rebaseMerge: string;
   rebaseApply: string;
   pendingRestack: string;
 };
-
-async function anyPathPresent(paths: readonly string[]): Promise<boolean> {
-  const present = await Promise.all(
-    paths.map(async gitPath => {
-      try {
-        await access(gitPath);
-        return true;
-      } catch {
-        return false;
-      }
-    })
-  );
-  return present.some(Boolean);
-}
 
 export function lastKnownRemoteRef(branch: string): string {
   assertBranch(branch);
@@ -374,6 +352,114 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
   const inheritEnv = baseEnv === undefined && workload === undefined;
   const directory = canonicalDirectory(options.directory);
   const now = options.now ?? (() => Date.now());
+  let cachedRealDirectory: string | null | undefined;
+
+  function allowedRealDirectory(): string | null {
+    if (cachedRealDirectory !== undefined) return cachedRealDirectory;
+    try {
+      const info = lstatSync(directory);
+      if (!info.isDirectory() || info.isSymbolicLink()) {
+        cachedRealDirectory = null;
+        return null;
+      }
+      const real = realpathSync(directory);
+      cachedRealDirectory = real === directory ? null : real;
+      return cachedRealDirectory;
+    } catch {
+      cachedRealDirectory = null;
+      return null;
+    }
+  }
+
+  function resolveContainedDirectory(
+    targetDirectory: string
+  ): { resolved: string; relative: string } | null {
+    if (targetDirectory.includes('\0')) return null;
+    const resolved = path.resolve(targetDirectory);
+    let base = directory;
+    if (!isStrictlyInsideDirectory(directory, resolved)) {
+      const real = allowedRealDirectory();
+      if (real === null || !isStrictlyInsideDirectory(real, resolved)) return null;
+      base = real;
+    }
+    const relative = path.relative(base, resolved);
+    if (
+      relative.length === 0 ||
+      relative === '..' ||
+      relative.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(relative)
+    ) {
+      return null;
+    }
+    return { resolved, relative };
+  }
+
+  function pinContainedGitDirectory(
+    gitDirectory: string
+  ): { dirFd: number; resolved: string } | null {
+    const contained = resolveContainedDirectory(gitDirectory);
+    if (contained === null) return null;
+    const dirFd = openPinnedDirectory(directory, contained.relative);
+    if (dirFd === null) return null;
+    return { dirFd, resolved: contained.resolved };
+  }
+
+  function pinContainedStateFile(filePath: string): { dirFd: number; fileName: string } | null {
+    const resolved = path.resolve(filePath);
+    if (
+      path.basename(filePath) !== PENDING_RESTACK_FILE ||
+      path.basename(resolved) !== PENDING_RESTACK_FILE
+    ) {
+      return null;
+    }
+    const pinned = pinContainedGitDirectory(path.dirname(resolved));
+    if (pinned === null) return null;
+    return { dirFd: pinned.dirFd, fileName: path.basename(resolved) };
+  }
+
+  function isStateDirectoryAt(dirFd: number, name: string): boolean {
+    const entry = lstatPinnedChildAt(dirFd, name);
+    return entry.ok && entry.stat.isDirectory() && !entry.stat.isSymbolicLink();
+  }
+
+  function readPendingRestackAt(dirFd: number): PendingRestack | null {
+    const opened = openPinnedFileAtResult(dirFd, PENDING_RESTACK_FILE);
+    if (!opened.ok) return null;
+    const fd = opened.fd;
+    try {
+      const stat = fstatSync(fd);
+      if (
+        !stat.isFile() ||
+        stat.isSymbolicLink() ||
+        stat.nlink !== 1 ||
+        stat.size > MAX_PENDING_RESTACK_BYTES
+      ) {
+        return null;
+      }
+      const buffer = Buffer.alloc(MAX_PENDING_RESTACK_BYTES + 1);
+      let offset = 0;
+      for (;;) {
+        const bytes = readSync(fd, buffer, offset, buffer.length - offset, null);
+        if (bytes === 0) break;
+        offset += bytes;
+        if (offset > MAX_PENDING_RESTACK_BYTES) return null;
+      }
+      const raw = buffer.toString('utf8', 0, offset);
+      try {
+        return parsePendingRestack(JSON.parse(raw));
+      } catch {
+        return null;
+      }
+    } catch {
+      return null;
+    } finally {
+      try {
+        closeSync(fd);
+      } catch {
+        // Already closed.
+      }
+    }
+  }
 
   async function exec(args: string[], limitMs = DEFAULT_GIT_TIMEOUT_MS): Promise<ExecResult> {
     return runGit([...prefix, ...args], {
@@ -443,7 +529,10 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
     return (await text(['status', '--porcelain'])).trim().length > 0;
   }
 
-  async function resolveStatePaths(): Promise<WorktreeGitStatePaths | null> {
+  async function resolveValidatedStatePaths(): Promise<{
+    paths: WorktreeGitStatePaths;
+    relativeGitDirectory: string;
+  } | null> {
     const result = await exec([
       'rev-parse',
       '--git-dir',
@@ -469,39 +558,94 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
     ) {
       return null;
     }
-    const gitDirectory = path.resolve(options.directory, gitDirectoryValue);
-    const rebaseMerge = path.resolve(options.directory, rebaseMergeValue);
-    const rebaseApply = path.resolve(options.directory, rebaseApplyValue);
-    const pendingRestack = path.resolve(options.directory, pendingRestackValue);
     if (
-      !isStrictlyInsideDirectory(gitDirectory, rebaseMerge) ||
-      !isStrictlyInsideDirectory(gitDirectory, rebaseApply) ||
-      !isStrictlyInsideDirectory(gitDirectory, pendingRestack)
+      hasUnsafePathValue(gitDirectoryValue) ||
+      hasUnsafePathValue(rebaseMergeValue) ||
+      hasUnsafePathValue(rebaseApplyValue) ||
+      hasUnsafePathValue(pendingRestackValue)
     ) {
       return null;
     }
-    return { rebaseMerge, rebaseApply, pendingRestack };
+    const gitDirectory = path.resolve(directory, gitDirectoryValue);
+    const contained = resolveContainedDirectory(gitDirectory);
+    if (contained === null) return null;
+    const expected = {
+      rebaseMerge: path.join(contained.resolved, 'rebase-merge'),
+      rebaseApply: path.join(contained.resolved, 'rebase-apply'),
+      pendingRestack: path.join(contained.resolved, PENDING_RESTACK_FILE),
+    };
+    const resolveStatePath = (value: string, expectedPath: string): string | null => {
+      const resolved = path.resolve(directory, value);
+      return resolved === expectedPath ? resolved : null;
+    };
+    const rebaseMerge = resolveStatePath(rebaseMergeValue, expected.rebaseMerge);
+    const rebaseApply = resolveStatePath(rebaseApplyValue, expected.rebaseApply);
+    const pendingRestack = resolveStatePath(pendingRestackValue, expected.pendingRestack);
+    if (rebaseMerge === null || rebaseApply === null || pendingRestack === null) return null;
+    return {
+      paths: { rebaseMerge, rebaseApply, pendingRestack },
+      relativeGitDirectory: contained.relative,
+    };
+  }
+
+  async function resolvePinnedStatePaths(): Promise<{
+    dirFd: number;
+    paths: WorktreeGitStatePaths;
+  } | null> {
+    const validated = await resolveValidatedStatePaths();
+    if (validated === null) return null;
+    const dirFd = openPinnedDirectory(directory, validated.relativeGitDirectory);
+    if (dirFd === null) return null;
+    return { dirFd, paths: validated.paths };
+  }
+
+  async function resolveStatePaths(): Promise<WorktreeGitStatePaths | null> {
+    const pinned = await resolvePinnedStatePaths();
+    if (pinned === null) return null;
+    closePinnedDescriptor(pinned.dirFd);
+    return pinned.paths;
+  }
+
+  async function readStateSnapshot(): Promise<{
+    statePaths: WorktreeGitStatePaths;
+    rebaseInProgress: boolean;
+    pendingRestack: PendingRestack | null;
+  } | null> {
+    const pinned = await resolvePinnedStatePaths();
+    if (pinned === null) return null;
+    try {
+      const rebase =
+        isStateDirectoryAt(pinned.dirFd, 'rebase-merge') ||
+        isStateDirectoryAt(pinned.dirFd, 'rebase-apply');
+      const pendingRestack = readPendingRestackAt(pinned.dirFd);
+      return { statePaths: pinned.paths, rebaseInProgress: rebase, pendingRestack };
+    } finally {
+      closePinnedDescriptor(pinned.dirFd);
+    }
   }
 
   async function rebaseInProgress(): Promise<boolean> {
-    const paths = await resolveStatePaths();
-    if (paths === null) return false;
-    return anyPathPresent([paths.rebaseMerge, paths.rebaseApply]);
+    const pinned = await resolvePinnedStatePaths();
+    if (pinned === null) return false;
+    try {
+      return (
+        isStateDirectoryAt(pinned.dirFd, 'rebase-merge') ||
+        isStateDirectoryAt(pinned.dirFd, 'rebase-apply')
+      );
+    } finally {
+      closePinnedDescriptor(pinned.dirFd);
+    }
   }
 
   async function readPendingRestack(filePath: string | null): Promise<PendingRestack | null> {
     if (filePath === null) return null;
-    let raw: string;
+    const pinned = pinContainedStateFile(filePath);
+    if (pinned === null) return null;
     try {
-      raw = await readFile(filePath, 'utf8');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      throw error;
-    }
-    try {
-      return parsePendingRestack(JSON.parse(raw));
-    } catch {
-      return null;
+      if (pinned.fileName !== PENDING_RESTACK_FILE) return null;
+      return readPendingRestackAt(pinned.dirFd);
+    } finally {
+      closePinnedDescriptor(pinned.dirFd);
     }
   }
 
@@ -513,11 +657,105 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
         false
       );
     }
-    await writePendingRestackFile(filePath, pending);
+    const pinned = pinContainedStateFile(filePath);
+    if (pinned === null) {
+      throw new WorktreeGitError(
+        'Refusing to persist pending restack state outside the worktree git directory',
+        'git_failed',
+        false
+      );
+    }
+    try {
+      const existing = lstatPinnedChildAt(pinned.dirFd, PENDING_RESTACK_FILE);
+      if (existing.ok) {
+        if (!existing.stat.isFile() || existing.stat.isSymbolicLink()) {
+          throw new WorktreeGitError(
+            'Refusing to replace a non-regular pending restack entry',
+            'git_failed',
+            false
+          );
+        }
+      } else if (existing.code !== 'ENOENT') {
+        throw new WorktreeGitError(
+          'Refusing to access the pending restack entry',
+          'git_failed',
+          false
+        );
+      }
+      const tempName = `${PENDING_RESTACK_FILE}.${process.pid}.${pendingRestackWriteSequence++}.${randomUUID()}.tmp`;
+      const created = createPinnedExclusiveFileAt(pinned.dirFd, tempName, 0o600);
+      if (!created.ok) {
+        throw new WorktreeGitError(
+          `Unable to create the pending restack temporary file (${created.code ?? 'unavailable'})`,
+          'git_failed',
+          false
+        );
+      }
+      let fd: number | null = created.fd;
+      try {
+        writeFileSync(fd, `${JSON.stringify(pending)}\n`, 'utf8');
+        closeSync(fd);
+        fd = null;
+        renameTrustedEntryAt(pinned.dirFd, tempName, pinned.dirFd, PENDING_RESTACK_FILE);
+      } catch (error) {
+        if (fd !== null) {
+          try {
+            closeSync(fd);
+          } catch {
+            // Already closed.
+          }
+        }
+        unlinkPinnedEntryAt(pinned.dirFd, tempName);
+        if (error instanceof WorktreeGitError) throw error;
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new WorktreeGitError(
+          `Unable to persist pending restack state: ${detail}`,
+          'git_failed',
+          false
+        );
+      }
+    } finally {
+      closePinnedDescriptor(pinned.dirFd);
+    }
   }
 
   async function clearPendingRestack(filePath: string): Promise<void> {
-    await clearPendingRestackFile(filePath);
+    const pinned = pinContainedStateFile(filePath);
+    if (pinned === null) {
+      throw new WorktreeGitError(
+        'Refusing to clear pending restack state outside the worktree git directory',
+        'git_failed',
+        false
+      );
+    }
+    try {
+      const entry = lstatPinnedChildAt(pinned.dirFd, PENDING_RESTACK_FILE);
+      if (!entry.ok) {
+        if (entry.code === 'ENOENT') return;
+        throw new WorktreeGitError(
+          'Refusing to access the pending restack entry',
+          'git_failed',
+          false
+        );
+      }
+      if (!entry.stat.isFile() || entry.stat.isSymbolicLink()) {
+        throw new WorktreeGitError(
+          'Refusing to remove a non-regular pending restack entry',
+          'git_failed',
+          false
+        );
+      }
+      const removed = unlinkPinnedEntryAt(pinned.dirFd, PENDING_RESTACK_FILE);
+      if (!removed.ok && removed.code !== 'ENOENT') {
+        throw new WorktreeGitError(
+          `Unable to clear pending restack state (${removed.code ?? 'unavailable'})`,
+          'git_failed',
+          false
+        );
+      }
+    } finally {
+      closePinnedDescriptor(pinned.dirFd);
+    }
   }
 
   async function conflictedFiles(): Promise<string[]> {
@@ -656,6 +894,7 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
     isDirty,
     rebaseInProgress,
     resolveStatePaths,
+    readStateSnapshot,
     readPendingRestack,
     writePendingRestack,
     clearPendingRestack,
@@ -687,20 +926,21 @@ type WorktreePreflight = {
 };
 
 async function readPreflight(executor: WorktreeGitExecutorInternal): Promise<WorktreePreflight> {
-  const [branch, headSha, dirty, statePaths] = await Promise.all([
+  const [branch, headSha, dirty, snapshot] = await Promise.all([
     executor.currentBranch(),
     executor.tryResolve('HEAD'),
     executor.isDirty(),
-    executor.resolveStatePaths(),
+    executor.readStateSnapshot(),
   ]);
-  const pendingRestackPath = statePaths?.pendingRestack ?? null;
-  const [rebaseInProgress, pendingRestack] = await Promise.all([
-    statePaths === null
-      ? Promise.resolve(false)
-      : anyPathPresent([statePaths.rebaseMerge, statePaths.rebaseApply]),
-    executor.readPendingRestack(pendingRestackPath),
-  ]);
-  return { branch, headSha, dirty, rebaseInProgress, pendingRestackPath, pendingRestack };
+  const pendingRestackPath = snapshot?.statePaths.pendingRestack ?? null;
+  return {
+    branch,
+    headSha,
+    dirty,
+    rebaseInProgress: snapshot?.rebaseInProgress ?? false,
+    pendingRestackPath,
+    pendingRestack: snapshot?.pendingRestack ?? null,
+  };
 }
 
 /** Quote a ref for a shell command that the agent may run. Branch names can contain `$(...)`. */

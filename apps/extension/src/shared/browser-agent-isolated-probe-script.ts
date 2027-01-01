@@ -22,10 +22,15 @@ interface ProbeBox {
   readonly width: number;
 }
 
+/** The most text nodes either hidden-text backend scans before failing closed. */
+export const MAX_HIDDEN_TEXT_NODES = 5000;
+
+// eslint-disable-next-line max-params -- kind, selector, target and the hidden-text node cap are separate boundary inputs
 export const runIsolatedAgentProbe = (
   kind: string,
   selector: string,
-  target?: unknown
+  target?: unknown,
+  maxHiddenTextNodes?: number | string
 ): string | Element | null => {
   const frameIdOf = (frameNode: unknown): number | null => {
     try {
@@ -563,7 +568,7 @@ export const runIsolatedAgentProbe = (
   }
 
   if (kind === 'hidden-text') {
-    // Mirrors `hiddenTextProbeExpression` in `browser-agent-probes.ts`: only the printed names the snapshot is about to show are checked, and a node walk past the cap fails closed by hiding every candidate neither seen visible nor hidden.
+    // The one hidden-text walk both the debugger expression and the scripting backend run: only the printed names the snapshot is about to show are checked, and a node walk past the cap fails closed by hiding every candidate neither seen visible nor hidden.
     let candidates: string[] = [];
 
     try {
@@ -581,7 +586,9 @@ export const runIsolatedAgentProbe = (
     }
 
     const candidateSet = new Set(candidates);
-    const MAX_TEXT_NODES = 5000;
+    // The cap is supplied by the caller so both backends share one bound; a missing cap fails closed.
+    const numericCap = Number(maxHiddenTextNodes);
+    const MAX_TEXT_NODES = Number.isInteger(numericCap) && numericCap >= 0 ? numericCap : 0;
     const HIDDEN: string[] = [];
     const seen = new Set<string>();
     const WHITESPACE = /\s/u;
@@ -616,11 +623,20 @@ export const runIsolatedAgentProbe = (
 
       return out;
     };
+    const closedRoots = (
+      globalThis as typeof globalThis & {
+        readonly __kiloClosedRoots?: WeakMap<Element, ShadowRoot>;
+      }
+    ).__kiloClosedRoots;
+    const closedRootOf = (element: Element | null): ShadowRoot | null =>
+      element === null ? null : (closedRoots?.get(element) ?? null);
+    const shadowOf = (element: Element): ShadowRoot | null =>
+      shadowRootOf(element) ?? closedRootOf(element);
     const closedSlots = new Map<ShadowRoot, Map<Node, Element>>();
     // `assignedSlot` names no slot inside a closed shadow root; the host's root still says which nodes each one shows.
     const closedSlotOf = (node: Node): Element | null => {
       const host = node.parentElement;
-      const shadow = host === null ? null : shadowRootOf(host);
+      const shadow = host === null ? null : shadowOf(host);
 
       if (shadow === null) {
         return null;
@@ -837,7 +853,7 @@ export const runIsolatedAgentProbe = (
     const root: Element | null = document.body ?? document.documentElement;
 
     if (root === null || candidateSet.size === 0) {
-      return JSON.stringify({ hidden: [] });
+      return JSON.stringify({ hidden: [], truncated: false, unproven: false });
     }
 
     let candidateCount = 0;
@@ -864,7 +880,7 @@ export const runIsolatedAgentProbe = (
     }
 
     if (candidateCount === 0) {
-      return JSON.stringify({ hidden: [] });
+      return JSON.stringify({ hidden: [], truncated: false, unproven: false });
     }
 
     const rootHidden = isHiddenRoot(root);
@@ -872,12 +888,16 @@ export const runIsolatedAgentProbe = (
     const visible = new Set<string>();
     const hiddenLabels = new Set<string>();
     const roots: Node[] = [root];
+    let closed = false;
     // An attribute names an element without painting text, so only the element's own visibility decides it, never its colour.
     const visitElement = (element: Element): void => {
-      const shadow = shadowRootOf(element);
+      const shadow = shadowOf(element);
 
       if (shadow !== null) {
         roots.push(shadow);
+      } else if (htmlNameOf(element).includes('-') && !closedRootsReadable()) {
+        // A custom element may host a closed root this world cannot read, so the snapshot treats its text as unchecked.
+        closed = true;
       }
 
       for (const attribute of ['aria-label', 'alt', 'title', 'placeholder']) {
@@ -973,6 +993,8 @@ export const runIsolatedAgentProbe = (
       }
     }
 
+    const found = HIDDEN.length;
+
     if (truncated) {
       for (const candidate of candidateSet) {
         if (candidate !== '' && !seen.has(candidate) && !visible.has(candidate)) {
@@ -982,7 +1004,12 @@ export const runIsolatedAgentProbe = (
       }
     }
 
-    return JSON.stringify({ hidden: HIDDEN });
+    return JSON.stringify({
+      ...(closed ? { closed: true } : {}),
+      hidden: HIDDEN,
+      truncated: HIDDEN.length > found,
+      unproven: seen.size < candidateCount,
+    });
   }
 
   if (kind === 'values') {

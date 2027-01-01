@@ -233,11 +233,15 @@ const probePage = (
     run: expression => {
       let getComputedStyleCalls = 0;
       let whitespaceReplacements = 0;
+      const originalGetComputedStyle = window.getComputedStyle.bind(window);
       const countingGetComputedStyle = (element: Element): CSSStyleDeclaration => {
         getComputedStyleCalls += 1;
 
-        return window.getComputedStyle(element);
+        return originalGetComputedStyle(element);
       };
+      const styleSpy = vi
+        .spyOn(window, 'getComputedStyle')
+        .mockImplementation(countingGetComputedStyle);
       const evaluate = new Function(
         'document',
         'window',
@@ -271,6 +275,7 @@ const probePage = (
         answer = String(evaluate(document, window, countingGetComputedStyle, window.NodeFilter));
       } finally {
         replaceSpy.mockRestore();
+        styleSpy.mockRestore();
       }
 
       const payload = JSON.parse(answer) as { hidden: string[] };

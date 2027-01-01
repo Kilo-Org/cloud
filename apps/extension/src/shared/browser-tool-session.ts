@@ -20,7 +20,7 @@ import {
   webMcpCallArgumentsSchema,
 } from './browser-agent-checks';
 import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
-import { createIsolatedWorldCache } from './browser-agent-probes';
+import { createIsolatedWorldCache, MAX_HIDDEN_TEXT_NODES } from './browser-agent-probes';
 import type { IsolatedWorldCache } from './browser-agent-probes';
 import {
   MAIN_FRAME_ID,
@@ -28,6 +28,7 @@ import {
   readIsolatedSnapshotProbes,
 } from './browser-agent-isolated-probe';
 import type { IsolatedAgentProbe, IsolatedFrameTree } from './browser-agent-isolated-probe';
+import { UNCHECKED_TEXT_NOTE } from './browser-agent-frames';
 import type { AgentFrameInventory } from './browser-agent-frames';
 import { spliceScriptingFrames } from './browser-tool-scripting-frames';
 import { KILO_BROWSER_TOOL_PREFIX, toKiloBrowserToolName } from './browser-tool-contract';
@@ -3867,10 +3868,13 @@ export const createBrowserToolSession = ({
     {
       mask,
       truncatedAt,
+      unchecked,
     }: {
       readonly mask?: ((text: string) => string) | undefined;
       /** The line cap the snapshot was cut at, when it was cut. */
       readonly truncatedAt: number | undefined;
+      /** True when the snapshot holds text the hidden-text probe could not check. */
+      readonly unchecked?: boolean | undefined;
     }
   ): readonly string[] => {
     const rendered = lines.map(line =>
@@ -3878,6 +3882,10 @@ export const createBrowserToolSession = ({
         mask === undefined ? line : maskRenderedScriptingLine(line, mask)
       )
     );
+
+    if (unchecked === true) {
+      rendered.push(UNCHECKED_TEXT_NOTE);
+    }
 
     if (truncatedAt !== undefined) {
       rendered.push(`... (snapshot truncated at ${String(truncatedAt)} lines)`);
@@ -4187,6 +4195,7 @@ export const createBrowserToolSession = ({
     const lines = renderScriptingLines(kept, {
       mask,
       truncatedAt: spliced.truncated ? MAX_BROWSER_TOOL_SNAPSHOT_LINES : undefined,
+      unchecked: probes.hiddenTextUnchecked === true,
     });
     const dropped = new Set(spliced.readableFrameRefs);
 
@@ -5165,7 +5174,7 @@ export const createBrowserToolSession = ({
     backend === 'scripting' && scriptingApi !== undefined
       ? async (request, frameIds) => {
           const results = await scriptingApi.executeScript({
-            args: [request.kind, request.selector ?? ''],
+            args: [request.kind, request.selector ?? '', '', String(MAX_HIDDEN_TEXT_NODES)],
             func: runIsolatedAgentProbe,
             target:
               frameIds === undefined

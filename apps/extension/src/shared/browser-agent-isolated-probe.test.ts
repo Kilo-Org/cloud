@@ -8,7 +8,10 @@ import {
   readIsolatedSnapshotProbes,
 } from './browser-agent-isolated-probe';
 import type { IsolatedAgentProbe, IsolatedProbeResult } from './browser-agent-isolated-probe';
-import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
+import {
+  MAX_HIDDEN_TEXT_NODES,
+  runIsolatedAgentProbe,
+} from './browser-agent-isolated-probe-script';
 import { classifyFocusedElement, classifyTargetElement } from './browser-agent-probes';
 import { readAgentFrames } from './browser-agent-frames';
 import { preflightAgentCall } from './browser-agent-gate';
@@ -30,6 +33,7 @@ const runInPage = (
     /** The document's MIME type; `application/xhtml+xml` makes element names case-sensitive. */
     readonly contentType?: string;
     readonly frameIdOf?: (target: unknown) => number;
+    readonly maxHiddenTextNodes?: number;
     readonly selector?: string;
     /** Builds what markup cannot: shadow roots, layout boxes, Firefox-only element members. */
     readonly setup?: (window: JSDOM['window']) => void;
@@ -56,7 +60,8 @@ const runInPage = (
     'globalThis',
     'kind',
     'selector',
-    `return (${runIsolatedAgentProbe.toString()})(kind, selector);`
+    'maxHiddenTextNodes',
+    `return (${runIsolatedAgentProbe.toString()})(kind, selector, undefined, maxHiddenTextNodes);`
   );
 
   return JSON.parse(
@@ -71,7 +76,8 @@ const runInPage = (
           chrome: page.chrome,
         },
         kind,
-        page.selector ?? ''
+        page.selector ?? '',
+        page.maxHiddenTextNodes ?? MAX_HIDDEN_TEXT_NODES
       )
     )
   );
@@ -207,7 +213,11 @@ describe('what a page can hide from the isolated probe', () => {
       selector: JSON.stringify(['Ghost label', 'Ghost text', 'Shown text']),
     });
 
-    expect(answer).toStrictEqual({ hidden: ['Ghost text', 'Ghost label'] });
+    expect(answer).toStrictEqual({
+      hidden: ['Ghost text', 'Ghost label'],
+      truncated: false,
+      unproven: true,
+    });
   });
 
   it('finds page text a closed shadow root shows only inside a hidden wrapper', () => {
@@ -217,7 +227,41 @@ describe('what a page can hide from the isolated probe', () => {
       selector: JSON.stringify(['Slotted text', 'Slotted child', 'Shown text']),
     });
 
-    expect(answer).toStrictEqual({ hidden: ['Slotted text', 'Slotted child'] });
+    expect(answer).toStrictEqual({
+      hidden: ['Slotted text', 'Slotted child'],
+      truncated: false,
+      unproven: true,
+    });
+  });
+
+  it('reports closed when a custom element may hide a closed root it cannot read', () => {
+    const answer = runInPage('<x-card></x-card>', 'hidden-text', {
+      selector: JSON.stringify(['Secret']),
+    });
+
+    expect(answer).toStrictEqual({
+      closed: true,
+      hidden: [],
+      truncated: false,
+      unproven: true,
+    });
+  });
+
+  it('fails closed and reports truncated when the hidden-text scan reaches the passed cap', () => {
+    const answer = runInPage(
+      '<p>filler one x</p><p>filler two x</p><p style="display: none">Late hidden</p>',
+      'hidden-text',
+      {
+        maxHiddenTextNodes: 2,
+        selector: JSON.stringify(['Late hidden', 'Absent name']),
+      }
+    );
+
+    expect(answer).toStrictEqual({
+      hidden: ['Late hidden', 'Absent name'],
+      truncated: true,
+      unproven: false,
+    });
   });
 });
 
@@ -452,7 +496,11 @@ describe('isolated agent probe in the page', () => {
           };
         },
       })
-    ).toStrictEqual({ hidden: ['Invisible', 'Gone', 'Aria hidden', 'Unseen'] });
+    ).toStrictEqual({
+      hidden: ['Invisible', 'Gone', 'Aria hidden', 'Unseen'],
+      truncated: false,
+      unproven: true,
+    });
   });
 
   it('reads sensitive values inside open and readable closed shadow roots', () => {
@@ -482,6 +530,22 @@ describe('isolated agent probe in the page', () => {
         },
       })
     ).toStrictEqual({ values: ['nested-secret', 'closed-secret'] });
+  });
+
+  it('hides every candidate and marks the snapshot unchecked when closed-root access is unavailable', async () => {
+    const probe = fakeProbe({
+      0: {
+        'hidden-text': { closed: true, hidden: [], truncated: false, unproven: true },
+      },
+    });
+
+    await expect(
+      readIsolatedSnapshotProbes(probe, [0], ['Secret', 'Other'])
+    ).resolves.toStrictEqual({
+      hiddenText: new Set(['Secret', 'Other']),
+      hiddenTextUnchecked: true,
+      sensitiveValues: [],
+    });
   });
 
   it('runs hidden-text and sensitive-value probes across readable frames', async () => {

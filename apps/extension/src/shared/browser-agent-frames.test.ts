@@ -586,12 +586,14 @@ describe('scoped snapshot', () => {
       readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
     });
 
-    const hiddenProbes = expressions.filter(expression => expression.includes('CANDIDATES'));
+    const hiddenProbes = expressions.filter(expression =>
+      expression.includes("return probe('hidden-text'")
+    );
 
     // One probe per readable frame, each carrying the printed names once, trimmed, in print order.
     expect(hiddenProbes).toHaveLength(2);
     for (const probe of hiddenProbes) {
-      expect(probe).toContain('new Set(["Submit","hidden banner"])');
+      expect(probe).toContain(JSON.stringify(JSON.stringify(['Submit', 'hidden banner'])));
     }
   });
 
@@ -630,7 +632,9 @@ describe('scoped snapshot', () => {
 
       expect(frameEvaluations).toHaveLength(2);
       expect(
-        frameEvaluations.some(evaluation => evaluation.expression.includes('CANDIDATES'))
+        frameEvaluations.some(evaluation =>
+          evaluation.expression.includes("return probe('hidden-text'")
+        )
       ).toBe(true);
     }
   });
@@ -678,7 +682,9 @@ describe('scoped snapshot', () => {
 
     await captureAgentSnapshotView(session, { readableOrigins: ['https://app.example.com'] });
 
-    expect(expressions.some(expression => expression.includes('CANDIDATES'))).toBe(false);
+    expect(expressions.some(expression => expression.includes("return probe('hidden-text'"))).toBe(
+      false
+    );
   });
 
   it('renders the withheld line at the iframe’s depth', () => {

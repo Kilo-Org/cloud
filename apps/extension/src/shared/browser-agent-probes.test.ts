@@ -1477,7 +1477,7 @@ describe('isolated-world caching', () => {
             return { result: { objectId: 'document-1' } };
           }
 
-          return String(params?.['expression']).includes('CANDIDATES')
+          return String(params?.['expression']).includes("return probe('hidden-text'")
             ? { result: { value: JSON.stringify(scans.shift()) } }
             : { result: { value: JSON.stringify({ values: [] }) } };
         },

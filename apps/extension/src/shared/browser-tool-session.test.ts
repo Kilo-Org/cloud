@@ -1,4 +1,4 @@
-/* eslint-disable max-lines, max-classes-per-file, max-params, vitest/max-expects -- the page-global fakes below need several instanceof-identity classes in this one test file, the debugger event fake carries an optional source session, and one contract is several assertions */
+/* eslint-disable max-lines, max-classes-per-file, max-params, import/max-dependencies, vitest/max-expects -- the page-global fakes below need several instanceof-identity classes in this one test file, the debugger event fake carries an optional source session, the snapshot note is an exported contract constant, and one contract is several assertions */
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 // eslint-disable-next-line import/no-nodejs-modules -- the snapshot walker runs against a real DOM
@@ -18,6 +18,7 @@ import type { BrowserToolPageLoadEvent } from './browser-tool-session';
 import { BROWSER_TOOL_DIALOG_OPEN_ERROR } from './browser-tool-dialog';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import { STALE_REF_ERROR } from './browser-agent-checks';
+import { UNCHECKED_TEXT_NOTE } from './browser-agent-frames';
 import { frameExecutionContext } from './browser-agent-probes';
 import { TAB_TAKEN_ERROR } from './browser-caller';
 import { MAX_BROWSER_TOOL_SNAPSHOT_LINES } from './browser-tool-snapshot';
@@ -662,6 +663,7 @@ const createFramedScriptingSession = (payUrl = `${PAY_ORIGIN}/`, shopUrl = `${SH
 const createRedactingScriptingSession = (
   options: {
     readonly hiddenText?: readonly string[];
+    readonly hiddenTextClosed?: boolean;
     readonly html?: string;
     readonly sensitiveValues?: readonly string[];
   } = {}
@@ -711,6 +713,7 @@ const createRedactingScriptingSession = (
               frameId: 0,
               result: JSON.stringify({
                 hidden: hiddenText.filter(text => candidates.includes(text)),
+                ...(options.hiddenTextClosed === true ? { closed: true } : {}),
               }),
             },
           ];
@@ -3849,6 +3852,17 @@ describe('browser tool session scripting backend', () => {
     await expect(session.resolveTarget('e2')).resolves.toBeUndefined();
     await expect(session.resolveTarget('e3')).resolves.toMatchObject({ kind: 'selector' });
     expect(isolatedRequests.map(request => request.kind)).toStrictEqual(['hidden-text', 'values']);
+  });
+
+  it('appends the unchecked text note and hides every candidate when closed-root access is unavailable', async () => {
+    const { session } = createRedactingScriptingSession({ hiddenTextClosed: true });
+
+    await expect(
+      session.callTool('browser_snapshot', {}, { readableOrigins: [SHOP_ORIGIN] })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: UNCHECKED_TEXT_NOTE,
+    });
   });
 
   it('keeps quoted hidden text out and preserves refs while masking quoted values', async () => {

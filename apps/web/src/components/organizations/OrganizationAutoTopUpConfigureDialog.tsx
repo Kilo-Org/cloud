@@ -18,7 +18,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -36,6 +35,7 @@ import {
   usePaidCreditPolicyReady,
 } from '@/components/payment/CreditExpiryNotice';
 import { useOrganizationAutoTopUpToggleMutation } from './useOrganizationAutoTopUpToggleMutation';
+import { createAutoTopUpInvalidationMutationCallbacks } from '@/components/payment/autoTopUpMutationHandlers';
 
 type Props = {
   organizationId: string;
@@ -77,17 +77,14 @@ export function OrganizationAutoTopUpConfigureDialog({
   const toggleMutation = useOrganizationAutoTopUpToggleMutation(organizationId);
 
   const removePaymentMethodMutation = useMutation(
-    trpc.organizations.autoTopUp.removePaymentMethod.mutationOptions({
-      onSuccess: () => {
-        toast.success('Payment method removed');
-        void queryClient.invalidateQueries({
-          queryKey: trpc.organizations.autoTopUp.getConfig.queryKey({ organizationId }),
-        });
-      },
-      onError: () => {
-        toast.error('Failed to remove payment method');
-      },
-    })
+    trpc.organizations.autoTopUp.removePaymentMethod.mutationOptions(
+      createAutoTopUpInvalidationMutationCallbacks({
+        queryClient,
+        getQueryKey: () => trpc.organizations.autoTopUp.getConfig.queryKey({ organizationId }),
+        successMessage: 'Payment method removed',
+        errorMessage: 'Failed to remove payment method',
+      })
+    )
   );
 
   const handleEnableAutoTopUp = () => {

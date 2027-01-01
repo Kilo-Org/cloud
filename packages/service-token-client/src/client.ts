@@ -438,7 +438,8 @@ export function createServiceTokens(
     entry.denied = null;
     const expiresAtMs = outcome.token.expiresAt * 1000;
     const usableUntil = expiresAtMs - HELD_TOKEN_MARGIN_SECONDS * 1000;
-    // Measured from receipt against `exp`, so it needs no `iat` and survives a skewed clock.
+    // Measured from local receipt time (`at`) against the server's `exp`, so it needs no `iat`;
+    // it mixes local and server clocks and remains sensitive to clock skew.
     const lead = Math.min(minRenewalLeadMs, Math.max(0, usableUntil - at) / 2);
     const renewAt = Math.min(
       at + (expiresAtMs - at) * SERVICE_TOKEN_RENEW_FRACTION,

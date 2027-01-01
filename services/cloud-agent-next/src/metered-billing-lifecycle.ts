@@ -314,6 +314,29 @@ export class MeteredBillingLifecycle {
   }
 
   /**
+   * Settle an admission whose container never started. Refuses when its generation was
+   * consumed (measurement started or the container is running) or superseded, so a
+   * discarded attempt cannot clear an interval another allocation is using.
+   */
+  async settleUnstartedAdmission(expectedGeneration?: string): Promise<void> {
+    return this.runBillingExclusive(async () => {
+      const active = await getBillingContext(this.host.storage);
+      if (!active) return;
+      if (expectedGeneration !== undefined && active.generation !== expectedGeneration) return;
+      if (active.measurementStarted || active.pendingStop || this.host.isContainerRunning()) return;
+      try {
+        await this.heartbeat.recordStop({ reason: 'runtime_signal' }, active.usageMeasuredAtMs);
+      } catch {
+        // Keep the generation so a later admission or recovery can settle it.
+        return;
+      }
+      await this.host.storage.delete(START_ACK_GENERATION_STORAGE_KEY);
+      await clearBillingContext(this.host.storage);
+      this.billingHeartbeat?.cancelHeartbeat();
+    });
+  }
+
+  /**
    * Pin the measurement cursor to an already-acknowledged start epoch without
    * taking the billing queue again. The caller must already hold
    * `runBillingExclusive`. Refuses (no write) unless the context matches the

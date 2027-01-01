@@ -223,6 +223,8 @@ export type ProviderAdapter = {
   validateWrapperAdmission?(ref: string): Promise<void>;
   describeRuntime?(ref: string): CloudAgentRunContainer | undefined;
   admitStart?(billing?: SandboxBillingInput): Promise<ProviderBillingAdmission | void>;
+  /** Settle an admitted start that will not be consumed by a create, when an exact generation is known. */
+  settleAdmission?(billingGeneration?: string): Promise<void>;
   ensureBillingAdmission(
     ref: string,
     billing?: SandboxBillingInput

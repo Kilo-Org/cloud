@@ -215,8 +215,14 @@ export function createCloudflareContainersProviderAdapter(deps: {
     return admitStart(billing);
   };
 
+  const settleAdmission: NonNullable<
+    ProviderAdapter['settleAdmission']
+  > = async billingGeneration =>
+    deps.getContainer(deps.logicalSandboxId).settleUnstartedAdmission(billingGeneration);
+
   return {
     admitStart,
+    settleAdmission,
     ...(isolatedReadOnlyRepository !== undefined
       ? {}
       : ({

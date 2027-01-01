@@ -14,6 +14,7 @@ import { initialAllocationState, type AllocationState } from './allocation.js';
 import migrations from './drizzle/migrations.js';
 import { createLaunchState, ensureCompute, runCreate } from './launch.js';
 import type { StoredProviderPin } from './provider-adapters.js';
+import { dispatchProviderPin } from './provider-pin.js';
 import { BILLING_PROJECTION_TIMEOUT_MS, createProviderRuntime } from './provider-runtime.js';
 import { runDeliver } from './route-prepare.js';
 import { createSessionPeers } from './session-peers.js';
@@ -1104,6 +1105,116 @@ describe('sandbox serial queue and launch window resilience', () => {
     }
   });
 
+  it('maps an account read outage during create admission to billing_unavailable', async () => {
+    const f = await sqliteFixture();
+    seedWorkspace(f.db);
+    const enqueue = serialQueue();
+    const create = vi.fn(async () => ({ providerRef: 'provider-ref-1' }));
+    const adapter = { create } as unknown as ProviderAdapter;
+    const pin: StoredProviderPin = {
+      provider: 'cloudflare-containers',
+      allocationName: SANDBOX_ID,
+      configuration: { provider: 'cloudflare-containers' },
+      billing: {
+        sandboxId: SANDBOX_ID,
+        subject: { type: 'user', id: 'user-1' },
+        actor: { type: 'user', id: 'user-1' },
+        workspaceId: WORKSPACE_ID,
+        metadata: { origin: 'sandbox-v1' },
+      },
+      containment: null,
+    };
+    const creating: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'creating',
+      allocationId: ALLOCATION_ID,
+      createDeadlineAt: Date.now() + 60_000,
+      createAttempt: 1,
+    };
+    const failCreation = vi.fn(async () => {});
+    const dispatch = vi.fn(async () => creating);
+    const owners = {
+      allocation: { read: vi.fn(async () => creating) },
+      launch: createLaunchState(),
+      lease: {
+        readBillingAdmission: vi.fn(() => undefined),
+        recordBillingAdmission: vi.fn(),
+        admit: vi.fn(
+          async (input: { accountAdmission?: { read(userId: string): Promise<unknown> } }) => {
+            try {
+              await input.accountAdmission?.read('user-1');
+            } catch {
+              // The shared account read records the failed user for refusal mapping.
+            }
+            return {
+              ok: false as const,
+              reason: 'account_check_unavailable',
+              retryable: true as const,
+            };
+          }
+        ),
+      },
+      provider: {
+        pin: () => pin,
+        adapter: () => adapter,
+        harness: async () => 'kilo2',
+        containment: () => ({}),
+        setHarness: (harness: string) => ({ runtime_harness: harness }),
+        allocationName: () => SANDBOX_ID,
+        stopRef: vi.fn(),
+        kind: () => 'cloudflare-containers',
+        leaseMs: () => 60_000,
+        durable: () => false,
+        build: vi.fn(),
+        bind: vi.fn(),
+      },
+      wrapper: {
+        expect: (hash: string) => ({ credential_hash: hash }),
+        expected: async () => undefined,
+      },
+      prepare: { authorizes: () => false, dispatching: () => false },
+      teardown: { retained: () => undefined, releaseStarted: () => false },
+      routes: {
+        context: () => ({}),
+        sendPrepare: vi.fn(),
+        failCreation,
+        failCreationNow: vi.fn(async () => {}),
+      },
+      stop: {
+        inFlight: () => false,
+        factoryGrantDenied: () => false,
+        read: async () => ({}),
+      },
+      workspace: { networkSecretGrants: () => [] },
+      pending: {},
+      snapshots: {},
+    } as never;
+    const platform = {
+      sandboxId: SANDBOX_ID,
+      env: () => ({
+        WORKER_URL: 'https://worker.example.test',
+        RUNTIME_RELEASE_DESCRIPTOR_KILO2: 'descriptor',
+        RUNTIME_STARTUP_MODE: 'downloaded',
+        NATIVE_RUNTIME_IMAGE: 'runtime-free',
+        NEXTAUTH_SECRET: 'fixture-value',
+      }),
+      timers: () => CONTROL_PLANE_TIMERS.sandbox,
+      waitUntil: vi.fn(),
+      enqueue,
+      dispatch,
+      reschedule: vi.fn(async () => {}),
+      armBy: vi.fn(async () => {}),
+    } as never;
+
+    await expect(
+      settleWithin(runCreate(platform, f.storage, f.db as never, owners, ALLOCATION_ID), 1_000)
+    ).resolves.toBeUndefined();
+    expect(create).not.toHaveBeenCalled();
+    expect(failCreation).toHaveBeenCalledWith(ALLOCATION_ID, false, 'billing_unavailable');
+    expect(dispatch).not.toHaveBeenCalled();
+    await new Promise(resolve => realSetTimeout(resolve, 300));
+  });
+
   it('releases the launch window after a stalled post-create billing projection', async () => {
     const f = await sqliteFixture();
     seedWorkspace(f.db);
@@ -1262,6 +1373,7 @@ describe('ensureCompute queue split and admission handoff', () => {
     read: () => Promise<AllocationState>;
     admit: ReturnType<typeof vi.fn>;
     admitStart?: () => Promise<{ billingGeneration?: string } | void>;
+    settleAdmission?: ReturnType<typeof vi.fn>;
     bind?: ReturnType<typeof vi.fn>;
     recordBillingAdmission?: ReturnType<typeof vi.fn>;
     factoryGrantDenied?: () => boolean;
@@ -1290,6 +1402,9 @@ describe('ensureCompute queue split and admission handoff', () => {
         adapter: () => ({}),
         build: vi.fn(() => ({
           admitStart: options.admitStart,
+          ...(options.settleAdmission === undefined
+            ? {}
+            : { settleAdmission: options.settleAdmission }),
           create: vi.fn(),
         })),
         bind,
@@ -1327,6 +1442,7 @@ describe('ensureCompute queue split and admission handoff', () => {
     }));
     const bind = vi.fn(async () => {});
     const recordBillingAdmission = vi.fn();
+    const settleAdmission = vi.fn(async () => {});
     const admit = vi.fn(async () => ({
       ok: true as const,
       freshAdmission: { policy: 'charged' as const, admitted: true as const },
@@ -1338,6 +1454,7 @@ describe('ensureCompute queue split and admission handoff', () => {
         meterStarted.resolve(undefined);
         return meter.promise;
       },
+      settleAdmission,
       bind,
       recordBillingAdmission,
     });
@@ -1361,6 +1478,43 @@ describe('ensureCompute queue split and admission handoff', () => {
       policy: 'charged',
       billingGeneration: 'gen-meter-1',
     });
+    expect(settleAdmission).not.toHaveBeenCalled();
+  });
+
+  it('settles an opened meter admission when the attempt is discarded after admitStart', async () => {
+    const f = await sqliteFixture();
+    prepareWorkspace(f);
+    const enqueue = serialQueue();
+    let current: AllocationState = initialAllocationState();
+    const dispatch = vi.fn();
+    const bind = vi.fn(async () => {});
+    const recordBillingAdmission = vi.fn();
+    const settleAdmission = vi.fn(async () => {});
+    const admit = vi.fn(async () => ({
+      ok: true as const,
+      freshAdmission: { policy: 'charged' as const, admitted: true as const },
+    }));
+    const owners = ensureOwners({
+      read: async () => current,
+      admit,
+      admitStart: async () => {
+        current = connectedState();
+        return { billingGeneration: 'gen-discarded' };
+      },
+      settleAdmission,
+      bind,
+      recordBillingAdmission,
+    });
+    const platform = ensurePlatform(enqueue, dispatch);
+
+    await expect(
+      settleWithin(ensureCompute(platform, f.db as never, owners, {} as never), 1_000)
+    ).resolves.toBeUndefined();
+    expect(settleAdmission).toHaveBeenCalledTimes(1);
+    expect(settleAdmission).toHaveBeenCalledWith('gen-discarded');
+    expect(bind).not.toHaveBeenCalled();
+    expect(recordBillingAdmission).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
   });
 
   it('discards a late admission when the allocation state changed before commit', async () => {
@@ -1415,6 +1569,7 @@ describe('ensureCompute queue split and admission handoff', () => {
       return admissionGate.promise;
     });
     const bind = vi.fn(async () => {});
+    const settleAdmission = vi.fn(async () => {});
     let current = initialAllocationState();
     const dispatch = vi.fn(async (event: { allocationId: string }) => {
       current = {
@@ -1428,14 +1583,15 @@ describe('ensureCompute queue split and admission handoff', () => {
     const owners = ensureOwners({
       read: async () => current,
       admit,
-      admitStart: async () => undefined,
+      admitStart: async () => ({ billingGeneration: 'gen-shared' }),
+      settleAdmission,
       bind,
     });
     const platform = ensurePlatform(enqueue, dispatch);
 
     const first = ensureCompute(platform, f.db as never, owners, {} as never);
-    const second = ensureCompute(platform, f.db as never, owners, {} as never);
     await settleWithin(admissionStarted.promise, 1_000);
+    const second = ensureCompute(platform, f.db as never, owners, {} as never);
     await flushMicrotasks();
     admissionGate.resolve({
       ok: true,
@@ -1449,11 +1605,34 @@ describe('ensureCompute queue split and admission handoff', () => {
     expect(admit).toHaveBeenCalledTimes(1);
     expect(bind).toHaveBeenCalledTimes(1);
     expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(settleAdmission).not.toHaveBeenCalled();
   });
 
-  it('reuses the fresh admission for the matching create and shares one secret read', async () => {
+  it('reuses the fresh admission for the matching create across the dispatched pin name', async () => {
     const f = await sqliteFixture();
-    prepareWorkspace(f);
+    adoptWorkspaceSpec(f.db, {
+      workspaceId: WORKSPACE_ID,
+      contract: 'sandbox_v1',
+      origin: null,
+      spec: {
+        ...workspaceSpec(),
+        provider: 'aws-ec2',
+        providerBinding: {
+          kind: 'aws-ec2',
+          source: {
+            kind: 'byoc',
+            userId: 'user-1',
+            credentialId: '00000000-0000-4000-8000-000000000123',
+          },
+        },
+        allocation: 'aws-ec2-4g',
+        placement: { sandboxKind: 'isolated' as const },
+      },
+    });
+    beginWorkspacePrepare(f.db, {
+      allocationGeneration: 'gen-1',
+      deadlineAt: Date.now() + 60_000,
+    });
     const enqueue = serialQueue();
     const secretGet = vi.fn(async () => 'test-signing-secret');
     let current: AllocationState = initialAllocationState();
@@ -1477,6 +1656,7 @@ describe('ensureCompute queue split and admission handoff', () => {
           allocationId: event.allocationId,
           createDeadlineAt: Date.now() + 60_000,
         };
+        if (boundPin !== null) boundPin = dispatchProviderPin(boundPin, event.allocationId);
         return current;
       }
       if (event.type === 'provider-ref') {
@@ -1501,10 +1681,10 @@ describe('ensureCompute queue split and admission handoff', () => {
         setHarness: (harness: string) => ({ runtime_harness: harness }),
         allocationName: () => SANDBOX_ID,
         stopRef,
-        kind: () => 'cloudflare-containers',
+        kind: () => 'aws-ec2',
         leaseMs: () => 60_000,
         durable: () => false,
-        build: vi.fn(() => ({ admitStart: async () => undefined, create })),
+        build: vi.fn(() => ({ create })),
         bind: vi.fn(async (next: StoredProviderPin) => {
           boundPin = next;
         }),

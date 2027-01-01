@@ -472,6 +472,30 @@ describe('ContainersBilling identity and admission', () => {
     expect(storage.map.get(START_ACK_KEY)).toBeUndefined();
   });
 
+  it('settles only an unstarted admission still on its expected generation', async () => {
+    const first = setup();
+    await admit(first.instance, 'standard-4');
+    const generation = readGeneration(first.storage);
+    expect(generation).toBeDefined();
+
+    await first.instance.settleUnstartedAdmission('00000000-0000-4000-8000-000000000000');
+    expect(readGeneration(first.storage)).toBe(generation);
+    expect(first.meter.recordStopInputs).toHaveLength(0);
+
+    await first.instance.settleUnstartedAdmission(generation);
+    expect(readGeneration(first.storage)).toBeUndefined();
+    expect(first.storage.map.get(START_ACK_KEY)).toBeUndefined();
+    expect(first.meter.recordStopInputs).toHaveLength(1);
+
+    const consumed = setup();
+    await admit(consumed.instance, 'standard-4');
+    const consumedGeneration = readGeneration(consumed.storage);
+    consumed.container.running = true;
+    await consumed.instance.settleUnstartedAdmission(consumedGeneration);
+    expect(readGeneration(consumed.storage)).toBe(consumedGeneration);
+    expect(consumed.meter.recordStopInputs).toHaveLength(0);
+  });
+
   it('returns a capacity rejection without retrying or leaving a generation', async () => {
     const admitted = setup();
     await expect(admit(admitted.instance, 'standard-4')).resolves.toMatchObject({ success: true });

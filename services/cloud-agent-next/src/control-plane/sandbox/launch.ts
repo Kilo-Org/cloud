@@ -74,7 +74,7 @@ import {
   nativeBillingAdmissionDeadlineAt,
 } from './native-billing-admission.js';
 import type { Platform } from './platform.js';
-import { pinFromInput, type EnsureAllocationInput } from './provider-pin.js';
+import { dispatchProviderPin, pinFromInput, type EnsureAllocationInput } from './provider-pin.js';
 import { reconcileProviderLaunch } from './provider-lifecycle.js';
 import type { ProviderRuntime } from './provider-runtime.js';
 import { safeGitRepositoryUrl } from './prepare-spec.js';
@@ -257,6 +257,7 @@ type AdmissionHandoff = {
   freshAdmission: FreshBillingAdmission | undefined;
   accountAdmission: AccountAdmissionContext;
   expiresAt: number;
+  timer?: ReturnType<typeof setTimeout>;
 };
 
 /**
@@ -272,11 +273,17 @@ function handoffKey(owners: LaunchOwners): object {
   return launch !== undefined && launch !== null ? launch : owners;
 }
 
+function removeAdmissionHandoff(key: object, entry: AdmissionHandoff): void {
+  if (admissionHandoffs.get(key) !== entry) return;
+  if (entry.timer !== undefined) clearTimeout(entry.timer);
+  admissionHandoffs.delete(key);
+}
+
 function clearAdmissionHandoff(owners: LaunchOwners, allocationId?: string): void {
   const key = handoffKey(owners);
   const entry = admissionHandoffs.get(key);
   if (entry !== undefined && (allocationId === undefined || entry.allocationId === allocationId))
-    admissionHandoffs.delete(key);
+    removeAdmissionHandoff(key, entry);
 }
 
 function consumeAdmissionHandoff(
@@ -292,7 +299,7 @@ function consumeAdmissionHandoff(
   const entry = admissionHandoffs.get(key);
   if (entry === undefined) return undefined;
   const remove = () => {
-    admissionHandoffs.delete(key);
+    removeAdmissionHandoff(key, entry);
     return undefined;
   };
   if (entry.allocationId !== input.allocationId) return remove();
@@ -308,7 +315,7 @@ function consumeAdmissionHandoff(
   if (!owners.prepare.authorizes(input.workspace.allocationGeneration)) return remove();
   const recorded = owners.lease.readBillingAdmission(input.allocationId)?.billingGeneration;
   if (recorded !== undefined && recorded !== entry.billingGeneration) return remove();
-  admissionHandoffs.delete(key);
+  removeAdmissionHandoff(key, entry);
   return entry;
 }
 
@@ -330,7 +337,43 @@ type EnsureAdmissionFlight = {
 type EnsureMeterFlight = {
   key: string;
   promise: Promise<ProviderBillingAdmission | void>;
+  release?: (billingGeneration?: string) => Promise<void>;
+  claims: number;
+  consumed: boolean;
+  generation?: string;
+  settlement?: Promise<void>;
 };
+
+function settleMeterFlight(flight: EnsureMeterFlight): Promise<void> {
+  if (flight.settlement !== undefined) return flight.settlement;
+  if (flight.generation === undefined || flight.release === undefined) return Promise.resolve();
+  const generation = flight.generation;
+  flight.settlement = Promise.resolve()
+    .then(() => flight.release?.(generation))
+    .then(() => undefined)
+    .catch(() => {});
+  return flight.settlement;
+}
+
+function clearMeterFlight(runtime: EnsureRuntime, flight: EnsureMeterFlight): void {
+  if (runtime.meterFlight === flight) runtime.meterFlight = undefined;
+}
+
+function releaseMeterClaim(
+  runtime: EnsureRuntime,
+  flight: EnsureMeterFlight,
+  consumed: boolean
+): Promise<void> {
+  if (consumed) flight.consumed = true;
+  flight.claims = Math.max(0, flight.claims - 1);
+  if (flight.claims > 0) return Promise.resolve();
+  // Keep the flight joinable until every attempt that joined it has released
+  // its claim, so a late attempt cannot open a second admission on the same
+  // generation while an earlier attempt has not committed yet.
+  clearMeterFlight(runtime, flight);
+  if (flight.consumed) return Promise.resolve();
+  return settleMeterFlight(flight);
+}
 
 type EnsureRuntime = {
   sequence: number;
@@ -583,145 +626,187 @@ export async function ensureCompute(
       return { kind: 'prepared', pin, workspace } as const;
     });
     if (prepared.kind === 'discard') return;
-
-    const provider = owners.provider.build(prepared.pin);
-    const workspaceOwned = isSandboxV1Workspace(prepared.workspace);
-    let billingAdmission: ProviderBillingAdmission | undefined;
-    // The native meter can reuse this admitted start when the provider creates the container.
-    if (workspaceOwned && provider.admitStart !== undefined) {
-      const meterKey = pinFingerprint(prepared.pin);
-      let meterFlight = runtime.meterFlight;
-      if (meterFlight?.key !== meterKey) {
-        const promise = withTimeout(
-          absorbLateRejection(provider.admitStart(prepared.pin.billing ?? undefined)),
-          5_000,
-          'Container billing admission timed out'
-        );
-        meterFlight = { key: meterKey, promise };
-        runtime.meterFlight = meterFlight;
-        const clear = () => {
-          if (runtime.meterFlight === meterFlight) runtime.meterFlight = undefined;
-        };
-        promise.then(clear, clear);
-      }
-      const sharedMeter = meterFlight;
-      if (sharedMeter === undefined) return;
-      try {
-        billingAdmission = (await sharedMeter.promise) ?? undefined;
-      } catch (error) {
-        if (runtime.sequence !== attempt) return;
-        if (getContainerCapacityFailureReason(error) === 'container_limit_reached') {
-          throw startRefusal(
-            'quota_exceeded',
-            'The account holds the maximum active containers',
-            false
-          );
-        }
-        if (
-          prepared.workspace?.spec.factoryGrantId !== undefined &&
-          error instanceof ProviderCreationError &&
-          error.code === 'insufficient_credits'
-        ) {
-          throw startRefusal(
-            'insufficient_credits',
-            'Insufficient credits for sandbox compute',
-            false
-          );
-        }
-        throw startRefusal(
-          'compute_admission_unavailable',
-          'Compute admission is unavailable',
-          true
-        );
-      }
-    }
     if (runtime.sequence !== attempt) return;
 
-    await platform.enqueue(async () => {
+    let meterClaim: EnsureMeterFlight | undefined;
+    let meterConsumed = false;
+    try {
+      const provider = owners.provider.build(prepared.pin);
+      const workspaceOwned = isSandboxV1Workspace(prepared.workspace);
+      let billingAdmission: ProviderBillingAdmission | undefined;
+      // The native meter can reuse this admitted start when the provider creates the container.
+      const admitStart = provider.admitStart?.bind(provider);
+      if (workspaceOwned && admitStart !== undefined) {
+        const meterKey = pinFingerprint(prepared.pin);
+        let meterFlight = runtime.meterFlight;
+        if (meterFlight?.key !== meterKey) {
+          const started = Promise.resolve().then(() =>
+            admitStart(prepared.pin.billing ?? undefined)
+          );
+          void started.catch(() => {});
+          const promise = withTimeout(started, 5_000, 'Container billing admission timed out');
+          const created: EnsureMeterFlight = {
+            key: meterKey,
+            promise,
+            claims: 0,
+            consumed: false,
+            ...(provider.settleAdmission === undefined
+              ? {}
+              : { release: provider.settleAdmission.bind(provider) }),
+          };
+          runtime.meterFlight = created;
+          started.then(
+            result => {
+              if (result?.billingGeneration !== undefined)
+                created.generation = result.billingGeneration;
+              if (created.claims === 0 && !created.consumed)
+                void settleMeterFlight(created).catch(() => {});
+            },
+            () => {}
+          );
+          meterFlight = created;
+        }
+        const sharedMeter = meterFlight;
+        if (sharedMeter === undefined) return;
+        sharedMeter.claims += 1;
+        meterClaim = sharedMeter;
+        try {
+          billingAdmission = (await sharedMeter.promise) ?? undefined;
+          if (billingAdmission?.billingGeneration !== undefined)
+            sharedMeter.generation = billingAdmission.billingGeneration;
+        } catch (error) {
+          if (runtime.sequence !== attempt) return;
+          if (getContainerCapacityFailureReason(error) === 'container_limit_reached') {
+            throw startRefusal(
+              'quota_exceeded',
+              'The account holds the maximum active containers',
+              false
+            );
+          }
+          if (
+            prepared.workspace?.spec.factoryGrantId !== undefined &&
+            error instanceof ProviderCreationError &&
+            error.code === 'insufficient_credits'
+          ) {
+            throw startRefusal(
+              'insufficient_credits',
+              'Insufficient credits for sandbox compute',
+              false
+            );
+          }
+          throw startRefusal(
+            'compute_admission_unavailable',
+            'Compute admission is unavailable',
+            true
+          );
+        }
+      }
       if (runtime.sequence !== attempt) return;
-      const state = await owners.allocation.read();
-      if (!sameEnsureState(snapshot.state, state)) return;
-      const workspace = readWorkspaceSpec(db);
-      if (owners.stop.inFlight()) {
-        clearAdmissionHandoff(owners);
-        throw new Error('The workspace is stopping');
-      }
-      if (owners.stop.factoryGrantDenied()) {
-        clearAdmissionHandoff(owners);
-        throw startRefusal('compute_not_entitled', 'Factory workflow authorization denied', false);
-      }
-      if (snapshot.requiresV1) {
-        const live = requireLiveWorkspace(workspace);
-        if (!sameAdmissionWorkspace(snapshot.workspaceIdentity, admissionWorkspaceIdentity(live)))
+
+      await platform.enqueue(async () => {
+        if (runtime.sequence !== attempt) return;
+        const state = await owners.allocation.read();
+        if (!sameEnsureState(snapshot.state, state)) return;
+        const workspace = readWorkspaceSpec(db);
+        if (owners.stop.inFlight()) {
+          clearAdmissionHandoff(owners);
+          throw new Error('The workspace is stopping');
+        }
+        if (owners.stop.factoryGrantDenied()) {
+          clearAdmissionHandoff(owners);
+          throw startRefusal(
+            'compute_not_entitled',
+            'Factory workflow authorization denied',
+            false
+          );
+        }
+        if (snapshot.requiresV1) {
+          const live = requireLiveWorkspace(workspace);
+          if (!sameAdmissionWorkspace(snapshot.workspaceIdentity, admissionWorkspaceIdentity(live)))
+            return;
+          if (
+            live.desiredState !== 'preparing' ||
+            !owners.prepare.authorizes(live.allocationGeneration)
+          )
+            throw new Error('The workspace has no active preparation');
+        } else if (
+          (snapshot.workspace === null) !== (workspace === null) ||
+          (snapshot.workspace !== null && workspace?.desiredState !== snapshot.desiredState)
+        ) {
           return;
-        if (
-          live.desiredState !== 'preparing' ||
-          !owners.prepare.authorizes(live.allocationGeneration)
-        )
-          throw new Error('The workspace has no active preparation');
-      } else if (
-        (snapshot.workspace === null) !== (workspace === null) ||
-        (snapshot.workspace !== null && workspace?.desiredState !== snapshot.desiredState)
-      ) {
-        return;
-      }
-      const currentWorkspaceOwned = isSandboxV1Workspace(workspace);
-      const currentFreshOnly = workspace?.spec.repositoryPolicy === 'isolated-read-only';
-      const currentPin = pinFromInput(
-        { sandboxId: platform.sandboxId, env: platform.env() },
-        currentWorkspaceOwned ? workspacePlacementInput(workspace, platform.sandboxId) : input,
-        currentWorkspaceOwned && !currentFreshOnly
-          ? safeGitRepositoryUrl(workspace?.prepareSpecJson)
-          : undefined,
-        currentWorkspaceOwned ? (owners.workspace.networkSecretGrants() ?? []) : []
-      );
-      if (pinFingerprint(currentPin) !== pinFingerprint(prepared.pin)) return;
-      await owners.provider.bind(currentPin, provider);
-      if (currentWorkspaceOwned && billingAdmission?.billingGeneration !== undefined) {
-        owners.lease.recordBillingAdmission({
-          allocationId,
-          admitted: true,
-          ...(freshAdmission === undefined ? {} : { policy: freshAdmission.policy }),
-          billingGeneration: billingAdmission.billingGeneration,
-        });
-      }
-      const handoffWorkspace = admissionWorkspaceIdentity(workspace);
-      if (
-        snapshot.requiresV1 &&
-        currentWorkspaceOwned &&
-        workspace !== null &&
-        handoffWorkspace !== null
-      ) {
-        const now = Date.now();
-        const providerCreateMs =
-          typeof platform.timers === 'function' ? platform.timers().providerCreateMs : 120_000;
-        const expiresAt = Math.min(
-          now + ADMISSION_HANDOFF_TTL_MS,
-          admissionDeadlineAt ?? Infinity,
-          now + providerCreateMs
+        }
+        const currentWorkspaceOwned = isSandboxV1Workspace(workspace);
+        const currentFreshOnly = workspace?.spec.repositoryPolicy === 'isolated-read-only';
+        const currentPin = pinFromInput(
+          { sandboxId: platform.sandboxId, env: platform.env() },
+          currentWorkspaceOwned ? workspacePlacementInput(workspace, platform.sandboxId) : input,
+          currentWorkspaceOwned && !currentFreshOnly
+            ? safeGitRepositoryUrl(workspace?.prepareSpecJson)
+            : undefined,
+          currentWorkspaceOwned ? (owners.workspace.networkSecretGrants() ?? []) : []
         );
-        admissionHandoffs.set(handoffKey(owners), {
-          allocationId,
-          workspace: handoffWorkspace,
-          desiredState: workspace.desiredState,
-          pin: pinFingerprint(currentPin),
-          billingGeneration: billingAdmission?.billingGeneration ?? null,
-          freshAdmission,
-          accountAdmission: accountAdmission ?? createAccountAdmissionContext(platform.env()),
-          expiresAt,
-        });
-      }
-      const at = Date.now();
-      let dispatched: AllocationState;
-      try {
-        dispatched = await platform.dispatch({ type: 'ensure', at, allocationId });
-      } catch (error) {
-        clearAdmissionHandoff(owners, allocationId);
-        throw error;
-      }
-      if (dispatched.kind !== 'creating' || dispatched.allocationId !== allocationId)
-        clearAdmissionHandoff(owners, allocationId);
-    });
+        if (pinFingerprint(currentPin) !== pinFingerprint(prepared.pin)) return;
+        await owners.provider.bind(currentPin, provider);
+        if (currentWorkspaceOwned && billingAdmission?.billingGeneration !== undefined) {
+          owners.lease.recordBillingAdmission({
+            allocationId,
+            admitted: true,
+            ...(freshAdmission === undefined ? {} : { policy: freshAdmission.policy }),
+            billingGeneration: billingAdmission.billingGeneration,
+          });
+        }
+        const handoffWorkspace = admissionWorkspaceIdentity(workspace);
+        if (
+          snapshot.requiresV1 &&
+          currentWorkspaceOwned &&
+          workspace !== null &&
+          handoffWorkspace !== null
+        ) {
+          const now = Date.now();
+          const providerCreateMs =
+            typeof platform.timers === 'function' ? platform.timers().providerCreateMs : 120_000;
+          const expiresAt = Math.min(
+            now + ADMISSION_HANDOFF_TTL_MS,
+            admissionDeadlineAt ?? Infinity,
+            now + providerCreateMs
+          );
+          if (expiresAt > now) {
+            const key = handoffKey(owners);
+            const existing = admissionHandoffs.get(key);
+            if (existing !== undefined) removeAdmissionHandoff(key, existing);
+            const entry: AdmissionHandoff = {
+              allocationId,
+              workspace: handoffWorkspace,
+              desiredState: workspace.desiredState,
+              pin: pinFingerprint(dispatchProviderPin(currentPin, allocationId)),
+              billingGeneration: billingAdmission?.billingGeneration ?? null,
+              freshAdmission,
+              accountAdmission: accountAdmission ?? createAccountAdmissionContext(platform.env()),
+              expiresAt,
+            };
+            admissionHandoffs.set(key, entry);
+            const timer = setTimeout(() => removeAdmissionHandoff(key, entry), expiresAt - now);
+            (timer as unknown as { unref?: () => void }).unref?.();
+            entry.timer = timer;
+          }
+        }
+        const at = Date.now();
+        let dispatched: AllocationState;
+        try {
+          dispatched = await platform.dispatch({ type: 'ensure', at, allocationId });
+        } catch (error) {
+          clearAdmissionHandoff(owners, allocationId);
+          throw error;
+        }
+        if (dispatched.kind === 'creating' && dispatched.allocationId === allocationId) {
+          meterConsumed = true;
+        } else {
+          clearAdmissionHandoff(owners, allocationId);
+        }
+      });
+    } finally {
+      if (meterClaim !== undefined) await releaseMeterClaim(runtime, meterClaim, meterConsumed);
+    }
     return;
   }
 
@@ -1400,9 +1485,12 @@ export async function runCreate(
         return;
       }
       const failureBilling = launchPin === null ? null : launchPin.billing;
+      const accountCheckUnavailable =
+        (error instanceof V1Failure && error.code === 'account_check_unavailable') ||
+        (error instanceof WorkspaceStartRefusal &&
+          error.refusal.code === 'compute_admission_unavailable');
       if (
-        error instanceof V1Failure &&
-        error.code === 'account_check_unavailable' &&
+        accountCheckUnavailable &&
         failureBilling !== null &&
         launchAccountAdmission !== undefined &&
         requiresContainerAccountAdmission(platform.env(), failureBilling) &&

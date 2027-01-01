@@ -105,7 +105,7 @@ export const builds = sqliteTable(
 
 /**
  * Receipts for admitted `sandbox_v1` build requests, including requests coalesced onto an
- * active build. Legacy and automatic requests do not get a receipt. Receipts expire after
+ * active build. Legacy requests (no `admission`) do not get a receipt. Receipts expire after
  * `BUILD_REQUEST_RECEIPT_TTL_MS` (24 hours): `acceptedBuild` enforces the TTL on lookup and
  * `requestBuild` prunes expired receipts. If history pruning has removed the referenced build,
  * the receipt still resolves as pruned (`acceptedBuild` returns `{ kind: 'pruned' }` and

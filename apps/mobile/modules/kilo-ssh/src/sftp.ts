@@ -3,6 +3,7 @@ import { randomUUID } from 'expo-crypto';
 import { type SftpEntry, type TransferOptions } from './ReactNativeSsh.types';
 import ReactNativeSsh from './ReactNativeSshModule';
 import { guard, SshError } from './errors';
+import { SSH_EVENTS } from './ssh-events';
 
 /** Opens the SFTP subsystem on a new channel of the session. */
 export function openSftp(sessionId: string): Promise<string> {
@@ -109,7 +110,7 @@ async function transfer(
 }
 
 function listen(transferId: string, onProgress: NonNullable<TransferOptions['onProgress']>) {
-  return ReactNativeSsh.addListener('onTransferProgress', event => {
+  return ReactNativeSsh.addListener(SSH_EVENTS.onTransferProgress, event => {
     if (event.transferId === transferId) {
       onProgress({ transferred: event.transferred, total: event.total });
     }

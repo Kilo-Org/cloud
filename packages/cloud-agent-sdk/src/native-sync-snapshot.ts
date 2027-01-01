@@ -286,6 +286,91 @@ function snapshotChanged(): Error & { code: string } {
 }
 
 /**
+ * Read distinct entity blobs as soon as their pages arrive, within the shared
+ * bounded window. A failure or abandonment stops scheduling queued bodies,
+ * discards late results, and waits for every started read to settle.
+ */
+function createSnapshotBlobReads(
+  path: string,
+  request: Request,
+  resolvedEntities: Map<string, unknown>
+): {
+  schedule(hash: string): void;
+  finish(): Promise<void>;
+  abandon(): Promise<void>;
+} {
+  const queued: { hash: string; order: number }[] = [];
+  const scheduled = new Set<string>();
+  const idleWaiters: (() => void)[] = [];
+  let nextOrder = 0;
+  let active = 0;
+  let closed = false;
+  let stopped = false;
+  let discard = false;
+  let failure: { order: number; error: unknown } | undefined;
+
+  const notifyIdle = (): void => {
+    if (queued.length > 0 || active > 0) return;
+    for (const resolve of idleWaiters.splice(0)) resolve();
+  };
+  const waitForIdle = (): Promise<void> =>
+    new Promise(resolve => {
+      if (queued.length === 0 && active === 0) resolve();
+      else idleWaiters.push(resolve);
+    });
+  const pump = (): void => {
+    if (stopped) queued.length = 0;
+    while (!stopped && active < SNAPSHOT_READ_CONCURRENCY && queued.length > 0) {
+      const task = queued.shift();
+      if (task === undefined) break;
+      active++;
+      void (async () => {
+        try {
+          // Non-asset entity bodies are canonical JSON, already decoded by the
+          // request contract; callers validate the applicable entity schema.
+          const value = await request<unknown>(`${path}/blobs/${task.hash}`);
+          if (!discard) resolvedEntities.set(task.hash, value);
+        } catch (error) {
+          if (failure === undefined || task.order < failure.order) {
+            failure = { order: task.order, error };
+          }
+          stopped = true;
+          discard = true;
+          queued.length = 0;
+        } finally {
+          active--;
+          pump();
+          notifyIdle();
+        }
+      })();
+    }
+    notifyIdle();
+  };
+
+  return {
+    schedule(hash) {
+      if (closed || stopped || scheduled.has(hash) || resolvedEntities.has(hash)) return;
+      scheduled.add(hash);
+      queued.push({ hash, order: nextOrder++ });
+      pump();
+    },
+    async finish() {
+      closed = true;
+      await waitForIdle();
+      if (failure !== undefined) throw failure.error;
+    },
+    async abandon() {
+      closed = true;
+      stopped = true;
+      discard = true;
+      queued.length = 0;
+      notifyIdle();
+      await waitForIdle();
+    },
+  };
+}
+
+/**
  * Where one snapshot read finds and retains settled attachment bodies. A read-level store
  * either wraps the client cache or keeps a per-call map when no cache is supplied.
  */
@@ -481,10 +566,14 @@ function reconstructMessages(
       }
       if (complete) {
         ordered.sort((a, b) => a.ordinal - b.ordinal);
-        const reconstructed = { ...message, content: ordered.map(part => part.part) };
-        const parsed = nativeMessageSchema.safeParse(reconstructed);
-        if (parsed.success) {
-          output.message = parsed.data;
+        const reconstructed: Kilo2Message = {
+          ...message,
+          content: ordered.map(part => part.part) as Kilo2Message['content'],
+        };
+        // The header and each part already passed the full JSON-tree contract.
+        // Revalidate only the chat contract instead of deep-cloning the assembled tree.
+        if (kilo2MessageSchema.safeParse(reconstructed).success) {
+          output.message = reconstructed;
           output.partOrdinals = ordered.map(part => part.ordinal);
         } else {
           output.incomplete = true;
@@ -518,76 +607,77 @@ async function readSnapshot(
     });
   }
 
+  const maxRevision = options.maxRevision;
   const entities: NativeEntity[] = [];
   const identities = new Set<string>();
   const cursors = new Set<string>();
+  const blobReads = createSnapshotBlobReads(path, request, resolvedEntities);
+  const scheduleBlobs = (pageEntities: NativeEntity[]): void => {
+    for (const entity of pageEntities) {
+      if ('value' in entity) continue;
+      // Bare asset blob references are raw bytes, not entity JSON. Resolve only
+      // explicit inline mappings bound to authoritative native attachment positions.
+      if (entity.kind === 'asset') continue;
+      // Exclude entities beyond a frozen publication revision before scheduling.
+      if (maxRevision !== undefined && entity.revision > maxRevision) continue;
+      blobReads.schedule(entity.blob.hash);
+    }
+  };
   let cursor: string | null = null;
-  do {
-    const query = `revision=${state.revision}&limit=100${cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`}`;
-    const page = pageSchema.parse(await request<unknown>(`${path}/entities?${query}`));
-    if (page.sessionID !== sessionID)
-      throw new Error('Native entity page session identity mismatch');
-    if (page.revision !== state.revision) throw snapshotChanged();
-    if (page.position !== state.position)
-      throw new Error('Native snapshot source position mismatch');
-    for (const entity of page.entities) {
-      const identity = `${entity.kind}/${entity.id}`;
-      if (identities.has(identity) || entity.revision > state.revision) {
-        throw new Error('Native snapshot contains inconsistent entities');
+  try {
+    do {
+      const query = `revision=${state.revision}&limit=100${cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`}`;
+      const page = pageSchema.parse(await request<unknown>(`${path}/entities?${query}`));
+      if (page.sessionID !== sessionID)
+        throw new Error('Native entity page session identity mismatch');
+      if (page.revision !== state.revision) throw snapshotChanged();
+      if (page.position !== state.position)
+        throw new Error('Native snapshot source position mismatch');
+      const pageStart = entities.length;
+      for (const entity of page.entities) {
+        const identity = `${entity.kind}/${entity.id}`;
+        if (identities.has(identity) || entity.revision > state.revision) {
+          throw new Error('Native snapshot contains inconsistent entities');
+        }
+        identities.add(identity);
+        entities.push(entity);
       }
-      identities.add(identity);
-      entities.push(entity);
-    }
-    if (entities.length > 100_000) throw new Error('Native snapshot exceeds the entity limit');
-    cursor = page.next;
-    if (cursor !== null) {
-      if (cursors.has(cursor) || page.entities.length === 0) {
-        throw new Error('Native snapshot entity cursor did not advance');
+      if (entities.length > 100_000) throw new Error('Native snapshot exceeds the entity limit');
+      // Begin eligible blob reads as soon as a page validates, overlapping
+      // them with later cursor pages instead of waiting for the final page.
+      scheduleBlobs(entities.slice(pageStart));
+      cursor = page.next;
+      if (cursor !== null) {
+        if (cursors.has(cursor) || page.entities.length === 0) {
+          throw new Error('Native snapshot entity cursor did not advance');
+        }
+        cursors.add(cursor);
       }
-      cursors.add(cursor);
-    }
-  } while (cursor !== null);
+    } while (cursor !== null);
+    await blobReads.finish();
+  } catch (error) {
+    await blobReads.abandon();
+    throw error;
+  }
 
   // A frozen publication reads the current snapshot and then drops everything committed after its
   // publication revision. Filtering here, before reconstruction, keeps every post-publication
   // message, part, attachment and metadata update out regardless of the producer's own timestamps.
-  const maxRevision = options.maxRevision;
   const included =
     maxRevision === undefined
       ? entities
       : entities.filter(entity => entity.revision <= maxRevision);
 
   const resolved: ResolvedEntity[] = [];
-  // Collect blob-backed entities in appearance order and read each distinct
-  // body once, concurrently within the bounded window. Content-addressed
-  // entries cached from a previous retry attempt are reused as-is.
-  const pending: { entity: NativeEntity; hash: string }[] = [];
-  const hashes = new Set<string>();
   for (const entity of included) {
     if ('value' in entity) {
       resolved.push({ entity, value: entity.value });
       continue;
     }
-    // Bare asset blob references are raw bytes, not entity JSON. Resolve only
-    // explicit inline mappings bound to authoritative native attachment positions.
     if (entity.kind === 'asset') continue;
-    pending.push({ entity, hash: entity.blob.hash });
-    hashes.add(entity.blob.hash);
-  }
-  await readWithBoundedConcurrency(
-    SNAPSHOT_READ_CONCURRENCY,
-    [...hashes]
-      .filter(hash => !resolvedEntities.has(hash))
-      .map(hash => async () => {
-        // Non-asset entity bodies are canonical JSON.
-        const value = z.json().parse(await request<unknown>(`${path}/blobs/${hash}`));
-        resolvedEntities.set(hash, value);
-      })
-  );
-  for (const item of pending) {
-    const value = resolvedEntities.get(item.hash);
+    const value = resolvedEntities.get(entity.blob.hash);
     if (value === undefined) throw new Error('Native snapshot blob read was skipped');
-    resolved.push({ entity: item.entity, value });
+    resolved.push({ entity, value });
   }
   let session: NativeSnapshotSession | undefined;
   for (const item of resolved) {

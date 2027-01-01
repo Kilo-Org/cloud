@@ -728,6 +728,211 @@ describe('fetchNativeSnapshot', () => {
     );
   });
 
+  it('overlaps entity blob reads with pending cursor pages and shares the four-read window', async () => {
+    const page1Entities = [0, 1, 2, 3, 4].map(index => ({
+      kind: 'instruction-blob',
+      id: `first-${index}`,
+      revision: 4,
+      blob: { hash: hashOf(index), bytes: 8 },
+    }));
+    const page2Entities = [
+      {
+        kind: 'instruction-blob',
+        id: 'repeat-4',
+        revision: 4,
+        blob: { hash: hashOf(4), bytes: 8 },
+      },
+      {
+        kind: 'instruction-blob',
+        id: 'second-5',
+        revision: 4,
+        blob: { hash: hashOf(5), bytes: 8 },
+      },
+      {
+        kind: 'instruction-blob',
+        id: 'second-6',
+        revision: 4,
+        blob: { hash: hashOf(6), bytes: 8 },
+      },
+      {
+        kind: 'instruction-blob',
+        id: 'repeat-1',
+        revision: 4,
+        blob: { hash: hashOf(1), bytes: 8 },
+      },
+    ];
+    let releasePage2: () => void = () => {};
+    const page2Gate = new Promise<void>(resolve => {
+      releasePage2 = resolve;
+    });
+    let page2Requested = false;
+    let page2Returned = false;
+    const blobCalls: string[] = [];
+    const waiting = new Map<string, (() => void)[]>();
+    const inFlight = new Set<string>();
+    let peak = 0;
+    const releaseBlob = (hash: string): void => {
+      const pending = waiting.get(hash);
+      if (!pending) return;
+      waiting.delete(hash);
+      for (const resolve of pending) resolve();
+    };
+    const request = async <T>(path: string): Promise<T> => {
+      if (path === sessionPath) return state() as T;
+      if (path === pagePath()) return page([...page1Entities], 'next') as T;
+      if (path === pagePath(4, 'next')) {
+        page2Requested = true;
+        await page2Gate;
+        page2Returned = true;
+        return page([...page2Entities], null) as T;
+      }
+      if (path.startsWith(`${sessionPath}/blobs/`)) {
+        const blobHash = path.slice(`${sessionPath}/blobs/`.length);
+        blobCalls.push(blobHash);
+        inFlight.add(blobHash);
+        peak = Math.max(peak, inFlight.size);
+        await new Promise<void>(resolve => {
+          const pending = waiting.get(blobHash);
+          if (pending) pending.push(resolve);
+          else waiting.set(blobHash, [resolve]);
+        });
+        inFlight.delete(blobHash);
+        return { text: blobHash } as T;
+      }
+      throw new Error(`Unexpected fetch ${path}`);
+    };
+
+    const pending = fetchNativeSnapshot(request, sessionID);
+    await until(() => page2Requested && blobCalls.length === 4);
+    // The first page's blobs start while the second page is still blocked.
+    expect(page2Requested).toBe(true);
+    expect(blobCalls).toHaveLength(4);
+    expect(inFlight.size).toBe(4);
+    expect(peak).toBe(4);
+    expect(blobCalls.map(hash => hash)).toEqual([0, 1, 2, 3].map(hashOf));
+    expect(blobCalls).not.toContain(hashOf(4));
+
+    releaseBlob(hashOf(0));
+    await until(() => blobCalls.length === 5 && inFlight.size === 4);
+    expect(blobCalls.at(-1)).toBe(hashOf(4));
+    expect(blobCalls).not.toContain(hashOf(5));
+
+    releasePage2();
+    await until(() => page2Returned);
+    // Let the second page validate and enqueue its new hashes before draining.
+    for (let tick = 0; tick < 20; tick++) await Promise.resolve();
+    for (let tick = 0; tick < 1000 && (blobCalls.length < 7 || inFlight.size > 0); tick++) {
+      for (const blobHash of [...waiting.keys()]) releaseBlob(blobHash);
+      await Promise.resolve();
+    }
+    const result = await pending;
+
+    expect(result.position).toBe(20);
+    expect(result.revision).toBe(4);
+    expect(result.entities).toEqual([...page1Entities, ...page2Entities]);
+    expect(peak).toBe(4);
+    // Seven distinct hashes across both pages; page-two repeats were not refetched.
+    expect(blobCalls).toHaveLength(7);
+    expect([...blobCalls].sort()).toEqual([0, 1, 2, 3, 4, 5, 6].map(hashOf).sort());
+  });
+
+  it('excludes blob entities beyond a frozen publication revision before reading them', async () => {
+    const keptHash = hashOf(0);
+    const lateHash = hashOf(1);
+    const kept = {
+      kind: 'instruction-blob',
+      id: 'kept',
+      revision: 4,
+      blob: { hash: keptHash, bytes: 8 },
+    };
+    const late = {
+      kind: 'instruction-blob',
+      id: 'late',
+      revision: 6,
+      blob: { hash: lateHash, bytes: 8 },
+    };
+    const { request, fetch } = fakeFetch([
+      { path: sessionPath, body: state(6, 2) },
+      { path: pagePath(6), body: page([kept, late], null, 6, 2) },
+      { path: `${sessionPath}/blobs/${keptHash}`, body: { text: 'kept' } },
+    ]);
+
+    const snapshot = await fetchNativeSnapshot(
+      request,
+      sessionID,
+      undefined,
+      undefined,
+      undefined,
+      { maxRevision: 4 }
+    );
+
+    expect(snapshot.entities).toEqual([kept]);
+    expect(fetch.mock.calls.map(([path]) => path)).not.toContain(
+      `${sessionPath}/blobs/${lateHash}`
+    );
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('waits for started blob reads and discards results from an abandoned attempt', async () => {
+    const blobHash = hashOf(0);
+    let releaseBlob: () => void = () => {};
+    const blobGate = new Promise<void>(resolve => {
+      releaseBlob = resolve;
+    });
+    let stateCalls = 0;
+    let pageCalls = 0;
+    let blobCalls = 0;
+    const request = async <T>(path: string): Promise<T> => {
+      if (path === sessionPath) {
+        stateCalls++;
+        return (stateCalls === 1 ? state() : state(5, 21)) as T;
+      }
+      if (path.startsWith(`${sessionPath}/entities?`)) {
+        pageCalls++;
+        if (pageCalls === 2) {
+          throw Object.assign(new Error('Restart the read'), { code: 'revision_changed' });
+        }
+        const revision = stateCalls === 1 ? 4 : 5;
+        const position = stateCalls === 1 ? 20 : 21;
+        return page(
+          [
+            {
+              kind: 'instruction-blob',
+              id: 'shared',
+              revision: 4,
+              blob: { hash: blobHash, bytes: 8 },
+            },
+          ],
+          stateCalls === 1 ? 'next' : null,
+          revision,
+          position
+        ) as T;
+      }
+      if (path === `${sessionPath}/blobs/${blobHash}`) {
+        blobCalls++;
+        if (blobCalls === 1) {
+          await blobGate;
+          return { text: 'late' } as T;
+        }
+        return { text: 'fresh' } as T;
+      }
+      throw new Error(`Unexpected fetch ${path}`);
+    };
+
+    const pending = fetchNativeSnapshot(request, sessionID);
+    await until(() => pageCalls === 2 && blobCalls === 1);
+    // The conflicting page abandons attempt one, which still waits for the
+    // started blob read and discards its late result before restarting.
+    for (let tick = 0; tick < 20; tick++) await Promise.resolve();
+    expect(stateCalls).toBe(1);
+    expect(blobCalls).toBe(1);
+    releaseBlob();
+    const snapshot = await pending;
+    expect(snapshot).toMatchObject({ revision: 5, position: 21 });
+    expect(stateCalls).toBe(2);
+    expect(blobCalls).toBe(2);
+  });
+
   it('reuses settled entity blob reads across a revision restart', async () => {
     const kept = { hash: hashOf(0), body: { text: 'kept' } };
     const reclaimed = {
@@ -905,6 +1110,47 @@ test('the snapshot deadline covers the entire paginated read', async () => {
   } finally {
     jest.useRealTimers();
   }
+});
+
+test('cancels a non-cooperative snapshot blob read', async () => {
+  const controller = new AbortController();
+  const blobHash = hashOf(0);
+  let release: (value: unknown) => void = () => {};
+  let blobRequested = false;
+  const request = jest.fn(<T>(path: string, _init?: RequestInit) => {
+    if (path === sessionPath) return Promise.resolve(state() as T);
+    if (path.startsWith(`${sessionPath}/entities?`)) {
+      return Promise.resolve(
+        page([
+          {
+            kind: 'instruction-blob',
+            id: 'pending',
+            revision: 4,
+            blob: { hash: blobHash, bytes: 8 },
+          },
+        ]) as T
+      );
+    }
+    if (path === `${sessionPath}/blobs/${blobHash}`) {
+      blobRequested = true;
+      return new Promise<T>(resolve => {
+        release = value => resolve(value as T);
+      });
+    }
+    return Promise.reject(new Error(`Unexpected fetch ${path}`));
+  });
+  const pending = fetchNativeSnapshot(
+    request as Parameters<typeof fetchNativeSnapshot>[0],
+    sessionID,
+    controller.signal
+  );
+  const rejected = expect(pending).rejects.toThrow('canceled');
+  await until(() => blobRequested);
+  controller.abort();
+  await rejected;
+  release({ text: 'late' });
+  await Promise.resolve();
+  expect(request).toHaveBeenCalledTimes(3);
 });
 
 test('an already canceled snapshot starts no request', async () => {

@@ -1,4 +1,5 @@
 import {
+  WEBHOOK_TRIGGER_ERASURE_MALFORMED_ERROR,
   claimDueWebhookTriggerErasures,
   deleteWebhookTriggerErasure,
   getWebhookTriggerErasure,
@@ -416,7 +417,7 @@ export async function dispatchQueuedWebhookTriggerErasures(
           const failed = await markInviteEmailFailed(db, {
             id: row.id,
             claimedAt,
-            error: 'webhook_trigger_erasure_malformed',
+            error: WEBHOOK_TRIGGER_ERASURE_MALFORMED_ERROR,
           });
           if (failed) summary.failed += 1;
         } else {

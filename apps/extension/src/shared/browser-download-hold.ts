@@ -130,10 +130,16 @@ export type DownloadHoldReport = Readonly<
  * An `http(s)` file is identified by its page — origin and pathname — because a
  * page that regenerates a signed link or a counter still downloads the file the
  * human approved. Every other scheme (`blob:`, `data:`) gets a fresh url per
- * click, so it is identified by its scheme and file name.
+ * click, so it is identified by its scheme and file name; a url whose name is
+ * unreadable keeps its own url so it still matches only itself.
  */
 export const downloadTargetSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('scheme'), name: z.string().optional(), scheme: z.string() }),
+  z.object({
+    kind: z.literal('scheme'),
+    name: z.string().optional(),
+    scheme: z.string(),
+    url: z.string().optional(),
+  }),
   z.object({ kind: z.literal('url'), page: z.string().optional(), url: z.string() }),
   /** One url alone, never its page: a refusal whose own file is unknown arms only the file the browser named. */
   z.object({ kind: z.literal('exact'), url: z.string() }),
@@ -407,9 +413,18 @@ const schemeOf = (url: string | undefined): string | undefined => {
 export const targetOf = (url: string): DownloadTarget => {
   const scheme = schemeOf(url);
 
-  return scheme === 'http' || scheme === 'https'
-    ? { kind: 'url', page: pageOf(url), url }
-    : { kind: 'scheme', name: requestedName(url), scheme: scheme ?? '' };
+  if (scheme === 'http' || scheme === 'https') {
+    return { kind: 'url', page: pageOf(url), url };
+  }
+
+  const name = requestedName(url);
+
+  return {
+    kind: 'scheme',
+    name,
+    scheme: scheme ?? '',
+    ...(name === undefined ? { url } : {}),
+  };
 };
 
 /** The name a download would have on disk, from the announcement or from the url it came from. */
@@ -453,7 +468,7 @@ export const spendApproval = (
 export const targetMatches = (
   target: DownloadTarget,
   item: DownloadHoldItem,
-  announcement: DownloadHoldAnnouncement | undefined
+  announcement?: DownloadHoldAnnouncement
 ): boolean => {
   if (target.kind === 'exact') {
     return item.url === target.url;
@@ -469,7 +484,17 @@ export const targetMatches = (
     return false;
   }
 
-  return target.name === undefined || nameOfItem(item, announcement) === target.name;
+  // Match the url's own basename alongside the item's local filename (a blob's last segment is a random id,
+  // not the name the browser saves); a target with no readable basename matches only its own url.
+  if (target.name === undefined) {
+    return target.url !== undefined && (item.url === target.url || item.finalUrl === target.url);
+  }
+
+  return (
+    nameOfItem(item, announcement) === target.name ||
+    requestedName(item.url) === target.name ||
+    requestedName(item.finalUrl) === target.name
+  );
 };
 
 /** What one read of an item's state said: `unknown` is a browser that could not answer, never "no file". */

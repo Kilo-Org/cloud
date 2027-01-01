@@ -928,20 +928,14 @@ export const createStepTokenStore = ({
   ): StoredStepToken | undefined => {
     prune();
 
-    let found: StoredStepToken | undefined;
-
-    for (const stored of tokens.values()) {
-      if (stored.reason === SENSITIVE_REASON.download && matches(stored)) {
-        found = stored;
-      }
-    }
-
-    return found;
+    return [...tokens.values()].findLast(
+      stored => stored.reason === SENSITIVE_REASON.download && matches(stored)
+    );
   };
 
   const peekStepTab: StepTokenStore['peekStepTab'] = step => {
     if (step.toolName !== 'browser_tabs') {
-      return undefined;
+      return;
     }
 
     return latestDownloadToken(
@@ -995,6 +989,7 @@ export const createStepTokenStore = ({
   };
 
   return {
+    approvedBinding: peekApprovedBinding,
     clearSession: session => {
       for (const [token, stored] of tokens) {
         if (stored.session === session) {
@@ -1002,7 +997,6 @@ export const createStepTokenStore = ({
         }
       }
     },
-    approvedBinding: peekApprovedBinding,
     forgetTab: (tabId, session) => {
       for (const [token, stored] of tokens) {
         if (

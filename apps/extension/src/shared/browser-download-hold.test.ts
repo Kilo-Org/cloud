@@ -8,6 +8,7 @@ import {
   ATTRIBUTION_WAIT_MS,
   createDownloadHold,
   SETTLE_QUIET_MS,
+  targetMatches,
   targetOf,
   TRIPWIRE_MS,
 } from './browser-download-hold';
@@ -688,6 +689,29 @@ describe('a refused download', () => {
 });
 
 describe('the approved repeat', () => {
+  it('matches a blob file by the url the approval named, not only its local filename', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+    const url = 'blob:https://app.example/6f1a';
+
+    hold.tab(agentTab());
+    hold.arm(armedNeed({ url }));
+
+    expect(
+      hold.handle({ filename: 'report.csv', id: 1, referrer: page, url }, () => {
+        downloads.order.push('suggest');
+      })
+    ).toBe(false);
+    expect(hold.tracked(1)?.kind).toBe('allowed');
+  });
+
+  it('does not match another file of a scheme when the approved url has no readable basename', () => {
+    const target = targetOf('data:text/plain,%ZZ');
+
+    expect(targetMatches(target, { id: 1, url: 'data:text/plain,%ZZ' })).toBe(true);
+    expect(targetMatches(target, { id: 2, url: 'data:text/plain,other' })).toBe(false);
+  });
+
   it('keeps exactly its file and refuses a second one from the same gesture', async () => {
     const downloads = makeDownloads();
     const { hold, reports } = makeHold(downloads);

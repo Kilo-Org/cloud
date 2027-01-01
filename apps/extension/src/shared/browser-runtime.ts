@@ -2741,7 +2741,7 @@ export const createBrowserRuntime = ({
 
     if (
       (item.tabId !== undefined && item.tabId !== need.tabId) ||
-      !targetMatches(need.target, item, undefined)
+      !targetMatches(need.target, item)
     ) {
       return false;
     }
@@ -2768,9 +2768,7 @@ export const createBrowserRuntime = ({
     const need = approvalOf(session);
 
     return (
-      need !== undefined &&
-      need.tabId === tabId &&
-      targetMatches(need.target, { id: -1, url }, undefined)
+      need !== undefined && need.tabId === tabId && targetMatches(need.target, { id: -1, url })
     );
   };
 
@@ -2974,7 +2972,7 @@ export const createBrowserRuntime = ({
     if (
       approvedNeed?.kind === 'armed' &&
       approvedNeed.tabId === input.tabId &&
-      targetMatches(approvedNeed.target, { id: -1, url: input.url }, undefined)
+      targetMatches(approvedNeed.target, { id: -1, url: input.url })
     ) {
       return undefined;
     }
@@ -5820,10 +5818,10 @@ export const createBrowserRuntime = ({
             target: targetOfNeed(approvedFile.need),
           };
 
-          if (downloadHold !== undefined) {
-            downloadHold.arm(armedNeed);
-          } else {
+          if (downloadHold === undefined) {
             legacyApprovals.set(approvedFile.session, armedNeed);
+          } else {
+            downloadHold.arm(armedNeed);
           }
         }
 

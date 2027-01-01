@@ -3,6 +3,7 @@ import type Stripe from 'stripe';
 
 import {
   ServiceFeeAssessmentConflictError,
+  observeServiceFeeAssessmentRefunds,
   prepareServiceFeeAssessmentDecision,
   upsertServiceFeeAssessment,
   type ServiceFeeAssessmentRecord,
@@ -69,7 +70,7 @@ function createMemoryAssessmentStore(): ServiceFeeAssessmentStore {
       const next = {
         ...existing,
         ...patch,
-        metadata: { ...existing.metadata, ...(patch.metadata ?? {}) },
+        metadata: patch.metadata !== undefined ? { ...patch.metadata } : { ...existing.metadata },
       };
       rows.set(assessmentKey, next);
       return { ...next };
@@ -1446,6 +1447,293 @@ describe('top-up settlement work boundaries', () => {
       grossPaidMinor: 5_250,
     });
     expect(observed.counts).toEqual({ transact: 1, find: 1, insert: 0, update: 1 });
+  });
+
+  test('full refund recorded before auto-top-up settlement reconciles and withholds credits', async () => {
+    const observed = createObservedAssessmentStore();
+    const prepared = await prepareAutoTopUpInvoiceFee({
+      flow: 'personal_auto_top_up',
+      invoiceId: 'in_refunded_before_settlement',
+      principalMinor: 5_000,
+      kiloUserId: 'user_1',
+      stripeCustomerId: 'cus_1',
+      deps: deps(observed.store, { resolveTaxInput: async () => approvedTax() }),
+    });
+    await attachPreparedAutoTopUpInvoiceFee({
+      prepared,
+      deps: deps(observed.store, { createInvoiceItem: async () => ({ id: 'ii_refunded' }) }),
+    });
+    await observeServiceFeeAssessmentRefunds({
+      store: observed.store,
+      assessmentKey: prepared.assessmentKey,
+      refundedProductMinor: 0,
+      refundedFeeMinor: 0,
+      refundedGrossMinor: 5_250,
+      unresolved: true,
+      now: ACTIVATION,
+    });
+    observed.resetCounts();
+    const invoice = {
+      id: 'in_refunded_before_settlement',
+      amount_paid: 5_250,
+      created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+      metadata: {
+        type: 'auto-topup',
+        serviceFeeAssessmentKey: prepared.assessmentKey,
+        serviceFeePrincipalMinor: '5000',
+      },
+      status_transitions: {
+        finalized_at: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+        marked_uncollectible_at: null,
+        paid_at: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+        voided_at: null,
+      },
+      customer: 'cus_1',
+    };
+
+    const first = await settleTrustedAutoTopUpInvoice({
+      invoice,
+      chargeId: 'ch_refunded_before_settlement',
+      kiloUserId: 'user_1',
+      flow: 'personal_auto_top_up',
+      deps: deps(observed.store),
+    });
+
+    expect(first).toMatchObject({
+      shouldCredit: false,
+      principalMinor: 0,
+      chargedFeeMinor: 250,
+      grossPaidMinor: 5_250,
+    });
+    expect(first.assessment).toMatchObject({
+      outcome: 'charged',
+      settledProductMinor: 5_000,
+      chargedFeeMinor: 250,
+      grossPaidMinor: 5_250,
+      refundedGrossMinor: 5_250,
+      refundedProductMinor: 5_000,
+      refundedFeeMinor: 250,
+      metadata: {},
+    });
+    expect(observed.counts.transact).toBe(1);
+    expect(observed.counts.update).toBe(2);
+
+    observed.resetCounts();
+    const replay = await settleTrustedAutoTopUpInvoice({
+      invoice,
+      chargeId: 'ch_refunded_before_settlement',
+      kiloUserId: 'user_1',
+      flow: 'personal_auto_top_up',
+      deps: deps(observed.store),
+    });
+
+    expect(replay).toMatchObject({
+      shouldCredit: false,
+      principalMinor: 0,
+    });
+    expect(replay.assessment).toMatchObject({
+      refundedProductMinor: 5_000,
+      refundedFeeMinor: 250,
+    });
+    expect(observed.counts).toEqual({ transact: 1, find: 1, insert: 0, update: 0 });
+  });
+
+  test('full refund on an exempt assessment reconciles product refund and withholds credits', async () => {
+    const store = createMemoryAssessmentStore();
+    const prepared = await prepareAutoTopUpInvoiceFee({
+      flow: 'organization_auto_top_up',
+      invoiceId: 'in_exempt_refunded',
+      principalMinor: 5_000,
+      kiloUserId: 'user_1',
+      organizationId: 'org_1',
+      stripeCustomerId: 'cus_1',
+      deps: deps(store, {
+        findEffectiveExemption: async () => ({ id: 'exempt_1', isExempt: true }),
+      }),
+    });
+    expect(prepared.outcome).toBe('exempt');
+    await observeServiceFeeAssessmentRefunds({
+      store,
+      assessmentKey: prepared.assessmentKey,
+      refundedProductMinor: 0,
+      refundedFeeMinor: 0,
+      refundedGrossMinor: 5_000,
+      unresolved: false,
+      now: ACTIVATION,
+    });
+
+    const result = await settleTrustedAutoTopUpInvoice({
+      invoice: {
+        id: 'in_exempt_refunded',
+        amount_paid: 5_000,
+        created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+        metadata: {
+          type: 'org-auto-topup',
+          serviceFeeAssessmentKey: prepared.assessmentKey,
+          serviceFeePrincipalMinor: '5000',
+        },
+        status_transitions: {
+          finalized_at: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+          marked_uncollectible_at: null,
+          paid_at: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+          voided_at: null,
+        },
+        customer: 'cus_1',
+      },
+      chargeId: 'ch_exempt_refunded',
+      kiloUserId: 'user_1',
+      organizationId: 'org_1',
+      flow: 'organization_auto_top_up',
+      deps: deps(store),
+    });
+
+    expect(result).toMatchObject({
+      shouldCredit: false,
+      principalMinor: 0,
+      chargedFeeMinor: 0,
+      grossPaidMinor: 5_000,
+    });
+    expect(result.assessment).toMatchObject({
+      outcome: 'exempt',
+      settledProductMinor: 5_000,
+      refundedProductMinor: 5_000,
+      refundedFeeMinor: 0,
+      refundedGrossMinor: 5_000,
+    });
+  });
+
+  test('partial refund recorded before auto-top-up settlement still credits principal', async () => {
+    const store = createMemoryAssessmentStore();
+    const prepared = await prepareAutoTopUpInvoiceFee({
+      flow: 'personal_auto_top_up',
+      invoiceId: 'in_partial_refunded',
+      principalMinor: 5_000,
+      kiloUserId: 'user_1',
+      stripeCustomerId: 'cus_1',
+      deps: deps(store, { resolveTaxInput: async () => approvedTax() }),
+    });
+    await attachPreparedAutoTopUpInvoiceFee({
+      prepared,
+      deps: deps(store, { createInvoiceItem: async () => ({ id: 'ii_partial' }) }),
+    });
+    await observeServiceFeeAssessmentRefunds({
+      store,
+      assessmentKey: prepared.assessmentKey,
+      refundedProductMinor: 0,
+      refundedFeeMinor: 0,
+      refundedGrossMinor: 2_000,
+      unresolved: true,
+      now: ACTIVATION,
+    });
+
+    const result = await settleTrustedAutoTopUpInvoice({
+      invoice: {
+        id: 'in_partial_refunded',
+        amount_paid: 5_250,
+        created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+        metadata: {
+          type: 'auto-topup',
+          serviceFeeAssessmentKey: prepared.assessmentKey,
+          serviceFeePrincipalMinor: '5000',
+        },
+        status_transitions: {
+          finalized_at: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+          marked_uncollectible_at: null,
+          paid_at: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+          voided_at: null,
+        },
+        customer: 'cus_1',
+      },
+      chargeId: 'ch_partial_refunded',
+      kiloUserId: 'user_1',
+      flow: 'personal_auto_top_up',
+      deps: deps(store),
+    });
+
+    expect(result).toMatchObject({
+      shouldCredit: true,
+      principalMinor: 5_000,
+      chargedFeeMinor: 250,
+      grossPaidMinor: 5_250,
+    });
+    expect(result.assessment).toMatchObject({
+      refundedGrossMinor: 2_000,
+      refundedProductMinor: 0,
+      refundedFeeMinor: 0,
+      metadata: { refund_allocation_unresolved: true },
+    });
+  });
+
+  test('full product credit note refund withholds credits without altering fee refunds', async () => {
+    const store = createMemoryAssessmentStore();
+    const prepared = await prepareAutoTopUpInvoiceFee({
+      flow: 'personal_auto_top_up',
+      invoiceId: 'in_credit_note_refunded',
+      principalMinor: 5_000,
+      kiloUserId: 'user_1',
+      stripeCustomerId: 'cus_1',
+      deps: deps(store, { resolveTaxInput: async () => approvedTax() }),
+    });
+    await attachPreparedAutoTopUpInvoiceFee({
+      prepared,
+      deps: deps(store, { createInvoiceItem: async () => ({ id: 'ii_credit_note' }) }),
+    });
+    const invoice = {
+      id: 'in_credit_note_refunded',
+      amount_paid: 5_250,
+      created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+      metadata: {
+        type: 'auto-topup',
+        serviceFeeAssessmentKey: prepared.assessmentKey,
+        serviceFeePrincipalMinor: '5000',
+      },
+      status_transitions: {
+        finalized_at: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+        marked_uncollectible_at: null,
+        paid_at: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+        voided_at: null,
+      },
+      customer: 'cus_1',
+    };
+
+    const first = await settleTrustedAutoTopUpInvoice({
+      invoice,
+      chargeId: 'ch_credit_note_refunded',
+      kiloUserId: 'user_1',
+      flow: 'personal_auto_top_up',
+      deps: deps(store),
+    });
+    expect(first.shouldCredit).toBe(true);
+
+    await observeServiceFeeAssessmentRefunds({
+      store,
+      assessmentKey: prepared.assessmentKey,
+      refundedProductMinor: 5_000,
+      refundedFeeMinor: 0,
+      refundedGrossMinor: 0,
+      unresolved: false,
+      now: ACTIVATION,
+    });
+
+    const replay = await settleTrustedAutoTopUpInvoice({
+      invoice,
+      chargeId: 'ch_credit_note_refunded',
+      kiloUserId: 'user_1',
+      flow: 'personal_auto_top_up',
+      deps: deps(store),
+    });
+
+    expect(replay).toMatchObject({
+      shouldCredit: false,
+      principalMinor: 0,
+      chargedFeeMinor: 250,
+      grossPaidMinor: 5_250,
+    });
+    expect(replay.assessment).toMatchObject({
+      refundedProductMinor: 5_000,
+      refundedFeeMinor: 0,
+      refundedGrossMinor: 0,
+    });
   });
 
   test('validation and update failures do not update or send missed alerts', async () => {

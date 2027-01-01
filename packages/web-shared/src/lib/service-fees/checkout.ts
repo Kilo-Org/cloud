@@ -13,6 +13,7 @@ import {
   markServiceFeeAssessmentCharged,
   markServiceFeeAssessmentMissed,
   prepareServiceFeeAssessmentDecision,
+  sanitizeServiceFeeAssessmentMetadata,
   settleLoadedServiceFeeAssessment,
   upsertServiceFeeAssessment,
   type EffectiveExemptionLookup,
@@ -25,6 +26,7 @@ import {
 import { calculateServiceFeeMinor } from '@kilocode/web-shared/lib/service-fees/calculation';
 import {
   SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+  SERVICE_FEE_ASSESSMENT_METADATA_KEYS,
   SERVICE_FEE_DESCRIPTION,
   SERVICE_FEE_FAILURE_ACTIVATION_BOUNDARY,
   SERVICE_FEE_FAILURE_APPLICATION,
@@ -780,7 +782,7 @@ export async function settleTrustedAutoTopUpInvoice(params: {
 
       const principalMinor = metadataPrincipal ?? assessment.eligibleSubtotalMinor;
       const plan = planPendingSettlement(assessment);
-      const settled = await settleLoadedServiceFeeAssessment({
+      let settled = await settleLoadedServiceFeeAssessment({
         store,
         assessment,
         settledAt: paidAt,
@@ -795,6 +797,27 @@ export async function settleTrustedAutoTopUpInvoice(params: {
         },
         now,
       });
+      if (
+        settled.settledAt &&
+        settled.grossPaidMinor > 0 &&
+        settled.refundedGrossMinor >= settled.grossPaidMinor
+      ) {
+        const unresolvedKey = SERVICE_FEE_ASSESSMENT_METADATA_KEYS.REFUND_ALLOCATION_UNRESOLVED;
+        const allocationChanged =
+          settled.refundedProductMinor !== settled.settledProductMinor ||
+          settled.refundedFeeMinor !== settled.chargedFeeMinor;
+        const unresolvedFlagPresent = settled.metadata[unresolvedKey] === true;
+        if (allocationChanged || unresolvedFlagPresent) {
+          const nextMetadata = sanitizeServiceFeeAssessmentMetadata(settled.metadata);
+          delete nextMetadata[unresolvedKey];
+          settled = await store.update(settled.assessmentKey, {
+            refundedProductMinor: settled.settledProductMinor,
+            refundedFeeMinor: settled.chargedFeeMinor,
+            ...(unresolvedFlagPresent ? { metadata: nextMetadata } : {}),
+            updatedAt: toIsoTimestamp(now),
+          });
+        }
+      }
       return { principalMinor, settled, alertOnCommit: plan.alertOnCommit };
     });
 
@@ -802,13 +825,18 @@ export async function settleTrustedAutoTopUpInvoice(params: {
       if (settledOutcome.alertOnCommit) {
         await alertForRecord(settledOutcome.settled, params.deps);
       }
+      const settled = settledOutcome.settled;
+      const fullyRefunded =
+        (settled.grossPaidMinor > 0 && settled.refundedGrossMinor >= settled.grossPaidMinor) ||
+        (settled.settledProductMinor > 0 &&
+          settled.refundedProductMinor >= settled.settledProductMinor);
       return {
-        principalMinor: settledOutcome.principalMinor,
+        principalMinor: fullyRefunded ? 0 : settledOutcome.principalMinor,
         paidCredit,
-        chargedFeeMinor: settledOutcome.settled.chargedFeeMinor,
-        grossPaidMinor: settledOutcome.settled.grossPaidMinor,
-        assessment: settledOutcome.settled,
-        shouldCredit: true,
+        chargedFeeMinor: settled.chargedFeeMinor,
+        grossPaidMinor: settled.grossPaidMinor,
+        assessment: settled,
+        shouldCredit: !fullyRefunded,
       };
     }
   }

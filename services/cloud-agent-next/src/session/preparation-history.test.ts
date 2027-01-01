@@ -513,6 +513,48 @@ describe('preparation output buffering', () => {
     expect(Buffer.byteLength(buffered.outputTail ?? '')).toBeLessThanOrEqual(65_536);
   });
 
+  it('performs encoding work proportional to streamed bytes for many small chunks', () => {
+    const eventQueries = createMemoryEventQueries();
+    const { attemptId } = seedRunningAttempt(eventQueries);
+    const buffer = createPreparationOutputBuffer({
+      eventQueries,
+      sessionId: 'sess-1',
+      broadcast: () => {},
+      flushDelayMs: 0,
+      maxBufferedBytes: 1024,
+    });
+    const chunk = 'a'.repeat(64);
+    const chunkCount = 200;
+    const originalEncode = TextEncoder.prototype.encode;
+    let encodedBytes = 0;
+    try {
+      TextEncoder.prototype.encode = function encode(this: TextEncoder, input?: string) {
+        const result = originalEncode.call(this, input);
+        if (typeof input === 'string') encodedBytes += result.byteLength;
+        return result;
+      };
+      for (let i = 0; i < chunkCount; i++) {
+        buffer.recordOutput({
+          attemptId,
+          triggerMessageId: 'msg-1',
+          step: 'kilo_server',
+          message: 'Starting Kilo output',
+          stepId: 'phase:kilo_server',
+          output: chunk,
+          timestamp: 6000 + i,
+        });
+      }
+    } finally {
+      TextEncoder.prototype.encode = originalEncode;
+    }
+
+    expect(encodedBytes).toBeLessThanOrEqual(chunkCount * chunk.length * 3);
+    buffer.flush();
+    const step = readStep(eventQueries, attemptId, 'phase:kilo_server');
+    expect(step.outputTail).toBe('a'.repeat(1024));
+    expect(step.outputTruncated).toBe(true);
+  });
+
   it('flushes pending output before snapshot reads and lifecycle transitions', () => {
     const eventQueries = createMemoryEventQueries();
     const { attemptId } = seedRunningAttempt(eventQueries);

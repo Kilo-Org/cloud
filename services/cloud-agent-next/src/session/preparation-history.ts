@@ -106,6 +106,32 @@ function parseSnapshot(payload: string): PreparationSnapshot | null {
   return parseSnapshotEntry(payload)?.snapshot ?? null;
 }
 
+/** UTF-8 byte length matching TextEncoder, without allocating an encoded buffer. */
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else {
+        // Lone high surrogate encodes as U+FFFD.
+        bytes += 3;
+      }
+    } else {
+      // Three-byte BMP character or lone low surrogate (U+FFFD).
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
 function utf8Tail(text: string, maxBytes: number): { text: string; truncated: boolean } {
   // A UTF-16 code unit encodes to at most 3 UTF-8 bytes, so this string is
   // guaranteed to fit without encoding it.
@@ -177,6 +203,7 @@ type BufferedOutputEntry = {
   lastRevision: number;
   lastUsedAt: number;
   pendingTail: string;
+  pendingBytes: number;
   pendingTruncated: boolean;
   dirty: boolean;
 };
@@ -291,15 +318,19 @@ export function createPreparationOutputBuffer(options: {
       const attempt = attemptSnapshot.attempt;
       const step = stepSnapshot.stepSnapshot;
       if (entry.lastRevision > step.revision) {
+        const pending = utf8Tail(entry.pendingTail, maxBufferedBytes);
         const tail = utf8Tail(
-          `${step.outputTail ?? ''}${entry.pendingTail}`,
+          `${step.outputTail ?? ''}${pending.text}`,
           PREPARATION_OUTPUT_TAIL_MAX_BYTES
         );
         const updatedStep: PreparationStepSnapshot = {
           ...step,
           outputTail: tail.text,
           outputTruncated:
-            step.outputTruncated === true || entry.pendingTruncated || tail.truncated,
+            step.outputTruncated === true ||
+            entry.pendingTruncated ||
+            pending.truncated ||
+            tail.truncated,
           revision: entry.lastRevision,
         };
         const updatedAttempt = {
@@ -329,6 +360,7 @@ export function createPreparationOutputBuffer(options: {
         .warn('Failed to persist coalesced preparation output');
     } finally {
       entry.pendingTail = '';
+      entry.pendingBytes = 0;
       entry.pendingTruncated = false;
       entry.dirty = false;
     }
@@ -392,6 +424,7 @@ export function createPreparationOutputBuffer(options: {
         lastRevision: baseRevision,
         lastUsedAt: nowMs,
         pendingTail: '',
+        pendingBytes: 0,
         pendingTruncated: false,
         dirty: false,
       };
@@ -410,9 +443,14 @@ export function createPreparationOutputBuffer(options: {
     entry.lastRevision = revision;
     entry.lastUsedAt = nowMs;
     entry.timestamp = timestamp;
-    const tail = utf8Tail(entry.pendingTail + input.output, maxBufferedBytes);
-    entry.pendingTail = tail.text;
-    entry.pendingTruncated = entry.pendingTruncated || tail.truncated;
+    entry.pendingTail += input.output;
+    entry.pendingBytes += utf8ByteLength(input.output);
+    if (entry.pendingBytes > maxBufferedBytes * 2) {
+      const compacted = utf8Tail(entry.pendingTail, maxBufferedBytes);
+      entry.pendingTail = compacted.text;
+      entry.pendingBytes = utf8ByteLength(entry.pendingTail);
+      entry.pendingTruncated = entry.pendingTruncated || compacted.truncated;
+    }
     entry.dirty = true;
     entries.set(key, entry);
     armTimer();

@@ -1,14 +1,61 @@
 import {
+  lifecycle,
   mount,
+  native,
   platform,
   resetUnlockMocks,
   unlockRoot,
   unmountUnlock,
 } from '@/components/app-unlock-screen.test-helpers';
-import { type ElementType } from 'react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { type ElementType, useLayoutEffect, useRef } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, type ReactTestInstance } from '@/test/renderer';
+import { isAppUnlocked, whenAppUnlocked } from '@/lib/app-lock-state';
+import { useAppUnlock } from '@/lib/app-unlock-context';
 import { holdModalSurface, isModalSurfacePresented } from '@/lib/modal-surface-veil';
+
+describe('app-root-providers.app-lock', () => {
+  beforeEach(resetUnlockMocks);
+  afterEach(unmountUnlock);
+
+  it('keeps a background lock published over an earlier unlocked render', async () => {
+    const unlockWaits: Promise<boolean>[] = [];
+
+    // Locks the app from the unlocked render's layout phase, before React
+    // flushes that commit's passive effects. A React effect that republished
+    // the commit's status would overwrite the newer synchronous lock and wake
+    // an unlock waiter for the locked app.
+    function LockDuringUnlockedCommit() {
+      const { status } = useAppUnlock();
+      const locked = useRef(false);
+      useLayoutEffect(() => {
+        if (status !== 'unlocked' || locked.current) {
+          return;
+        }
+        locked.current = true;
+        // Keep the background return locked: a background lock that immediately
+        // re-authenticates would unlock again whether or not the stale effect ran.
+        native.authenticateAsync.mockResolvedValue({ success: false, error: 'user_cancel' });
+        const startedAt = Date.now();
+        lifecycle.change('background');
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(startedAt + 300_000);
+        lifecycle.change('active');
+        clock.mockRestore();
+        unlockWaits.push(whenAppUnlocked(50));
+      }, [status]);
+      return null;
+    }
+
+    await mount(<LockDuringUnlockedCommit />);
+
+    const waiter = unlockWaits[0];
+    if (!waiter) {
+      throw new Error('the unlock transition did not run the background lock');
+    }
+    expect(await waiter).toBe(false);
+    expect(isAppUnlocked()).toBe(false);
+  });
+});
 
 describe('app-root-providers.action-sheet', () => {
   beforeEach(resetUnlockMocks);

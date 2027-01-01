@@ -61,7 +61,7 @@ const FLIGHTS_SCENARIO: BenchScenario = {
       re: /(?:airlines|airways|air serbia|air france|lufthansa|wizz|ryanair|easyjet|turkish|swiss|austrian|klm|tarom|pegasus|flydubai)\b|\b[a-z]{2}\d{3,4}\b/iu,
     },
   ],
-  resultMustContainValues: ['destination'],
+  resultMustContainValues: ['date', 'destination'],
   scopeOrigin: 'https://www.google.com',
   scriptMarkers: [{ key: 'business', re: /business/iu }],
   startUrl: 'https://www.google.com/travel/flights',

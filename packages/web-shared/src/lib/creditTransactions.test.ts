@@ -5,6 +5,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 
 import {
+  getAdminCreditTransactionsForOrganization,
   getCreditTransactionsSummaryByUserId,
   summarizeUserPayments,
 } from '@kilocode/web-shared/lib/creditTransactions';
@@ -315,6 +316,79 @@ describe('Credit Transactions', () => {
 
       expect(summary.payments_count).toBe(1);
       expect(summary.payments_total_microdollars).toBe(5000000);
+    });
+  });
+
+  describe('getAdminCreditTransactionsForOrganization', () => {
+    test('allows expiry edits only for open promotional grants without a past expiry', async () => {
+      const owner = await insertTestUser();
+      const organization = await createTestOrganization(
+        `Expiry eligibility ${crypto.randomUUID()}`,
+        owner.id,
+        0
+      );
+
+      const pastExpiry = '2020-01-01T00:00:00.000Z';
+      const futureExpiry = '2099-01-01T00:00:00.000Z';
+
+      const inserted = await db
+        .insert(credit_transactions)
+        .values([
+          {
+            organization_id: organization.id,
+            kilo_user_id: owner.id,
+            amount_microdollars: 1_000_000,
+            is_free: true,
+            credit_source: 'promotion',
+            credit_category: 'organization_custom',
+            description: 'Past-expiry promotional grant',
+            expiry_date: pastExpiry,
+            original_baseline_microdollars_used: 0,
+            expiration_baseline_microdollars_used: 0,
+          },
+          {
+            organization_id: organization.id,
+            kilo_user_id: owner.id,
+            amount_microdollars: 1_000_000,
+            is_free: true,
+            credit_source: 'promotion',
+            credit_category: 'organization_custom',
+            description: 'Future-expiry promotional grant',
+            expiry_date: futureExpiry,
+            original_baseline_microdollars_used: 0,
+            expiration_baseline_microdollars_used: 0,
+          },
+          {
+            organization_id: organization.id,
+            kilo_user_id: owner.id,
+            amount_microdollars: 1_000_000,
+            is_free: true,
+            credit_source: 'promotion',
+            credit_category: 'organization_custom',
+            description: 'No-expiry promotional grant',
+            expiry_date: null,
+            original_baseline_microdollars_used: 0,
+            expiration_baseline_microdollars_used: 0,
+          },
+        ])
+        .returning({ id: credit_transactions.id, description: credit_transactions.description });
+
+      const byDescription = new Map(inserted.map(row => [row.description, row.id]));
+
+      const result = await getAdminCreditTransactionsForOrganization(organization.id);
+      const byId = new Map(result.transactions.map(tx => [tx.id, tx]));
+
+      const pastTx = byId.get(byDescription.get('Past-expiry promotional grant')!);
+      expect(pastTx?.is_closed).toBe(false);
+      expect(pastTx?.can_edit_expiry).toBe(false);
+
+      const futureTx = byId.get(byDescription.get('Future-expiry promotional grant')!);
+      expect(futureTx?.is_closed).toBe(false);
+      expect(futureTx?.can_edit_expiry).toBe(true);
+
+      const noExpiryTx = byId.get(byDescription.get('No-expiry promotional grant')!);
+      expect(noExpiryTx?.is_closed).toBe(false);
+      expect(noExpiryTx?.can_edit_expiry).toBe(true);
     });
   });
 

@@ -15,7 +15,7 @@ import {
   PERSONAL_SECURITY_SCOPE,
   SECURITY_FINDING_QUERY_NARROWING_KEYS,
 } from '@kilocode/app-shared/security-agent';
-import { type Query, type QueryClient } from '@tanstack/react-query';
+import { type Query, type QueryCacheNotifyEvent, type QueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 
 import { AGENT_SESSION_LIST_NARROWING_KEYS } from '@/lib/agent-session-input';
@@ -35,7 +35,9 @@ import {
   storedSessionSearchDocument,
   type SystemSearchDocument,
   systemSearchSourceKey,
+  systemSearchSourceKeysOfId,
 } from '@/lib/system-search-entries';
+import { isPermissionDeniedError } from '@/lib/trpc-error';
 import { parseTimestamp } from '@/lib/utils';
 
 // ── cache decoding ─────────────────────────────────────────────────────────
@@ -299,6 +301,7 @@ export async function collectSystemSearchDocuments(
   const documents: SystemSearchDocument[] = [];
   const sessions: SessionCatalogCandidate[] = [];
   const observedSources = new Set<string>();
+  const deniedSources = new Set<string>();
   let accessibleOrganizations: Set<string> | null = null;
   const settledSessionScopes: (string | null)[] = [];
   const collections = collectionsFor(queryClient);
@@ -306,6 +309,17 @@ export async function collectSystemSearchDocuments(
   for (const query of queryClient.getQueryCache().getAll()) {
     if (!isSystemSearchQueryKey(query.queryKey)) {
       // eslint-disable-next-line no-continue -- unrelated cache entries must not reach the decoder or memo
+      continue;
+    }
+    if (query.state.status === 'error' && isPermissionDeniedError(query.state.error)) {
+      const deniedSource = deniedFindingsSource(query.queryKey);
+      if (deniedSource !== null) {
+        deniedSources.add(deniedSource);
+        observedSources.add(deniedSource);
+      }
+      // A denied query contributes no documents, sessions or memo; leaving its
+      // hash out of `seen` also evicts any memo retained from before the denial.
+      // eslint-disable-next-line no-continue -- permission-denied entries must not reach the decoder or memo
       continue;
     }
     const queryHash = query.queryHash;
@@ -352,8 +366,16 @@ export async function collectSystemSearchDocuments(
   for (const source of recents.observedSources) {
     observedSources.add(source);
   }
+  const dedupedDocuments = dedupeBy(documents, document => document.id);
+  const visibleDocuments =
+    deniedSources.size === 0
+      ? dedupedDocuments
+      : dedupedDocuments.filter(
+          document =>
+            !systemSearchSourceKeysOfId(document.id).some(source => deniedSources.has(source))
+        );
   return {
-    documents: dedupeBy(documents, document => document.id),
+    documents: visibleDocuments,
     observedSources,
     accessibleOrganizations,
     // A settled read is the only thing that may replace the device's catalog.
@@ -968,6 +990,94 @@ function organizationScope(queryKey: readonly unknown[]): string | null {
   }
   const input = organizationScopeInputSchema.safeParse(meta.data.input);
   return input.success ? input.data.organizationId : null;
+}
+
+/**
+ * The findings source scope a permission-denied query speaks for, or null when
+ * the key does not name an organization-scoped findings list it can read. A
+ * denial on either findings procedure denies the whole scope regardless of
+ * filters, limit or pagination state.
+ */
+export function deniedFindingsSource(queryKey: readonly unknown[]): string | null {
+  const path = queryKeyPath(queryKey);
+  if (path === 'securityAgent.listFindings') {
+    return systemSearchSourceKey('findings', PERSONAL_SECURITY_SCOPE);
+  }
+  if (path === 'organizations.securityAgent.listFindings') {
+    const organizationId = organizationScope(queryKey);
+    return organizationId === null ? null : systemSearchSourceKey('findings', organizationId);
+  }
+  return null;
+}
+
+/**
+ * Tracks findings scopes whose cached queries were denied by the server, so a
+ * sync that runs after React Query dropped an inactive denied entry still
+ * evicts that scope. Entries are fenced by auth epoch and numbered so a failed
+ * apply can retry a denial without losing a newer one that arrived meanwhile.
+ */
+export class DeniedFindingsSources {
+  private readonly entries = new Map<string, { epoch: number; sequence: number }>();
+  private sequence = 0;
+
+  record(event: QueryCacheNotifyEvent): void {
+    if (event.type !== 'updated') {
+      return;
+    }
+    const source = deniedFindingsSource(event.query.queryKey as readonly unknown[]);
+    if (source === null) {
+      return;
+    }
+    this.prune(currentAuthEpoch());
+    const { action } = event;
+    if (action.type === 'error') {
+      if (isPermissionDeniedError(action.error)) {
+        this.markDenied(source);
+      }
+      return;
+    }
+    if (action.type === 'success') {
+      this.entries.delete(source);
+      return;
+    }
+    if (action.type === 'setState') {
+      if (action.state.status === 'error' && isPermissionDeniedError(action.state.error)) {
+        this.markDenied(source);
+      } else if (action.state.status === 'success') {
+        this.entries.delete(source);
+      }
+    }
+  }
+
+  prune(epoch: number): void {
+    for (const [source, entry] of this.entries) {
+      if (entry.epoch !== epoch) {
+        this.entries.delete(source);
+      }
+    }
+  }
+
+  snapshot(epoch: number): Map<string, number> {
+    this.prune(epoch);
+    return new Map([...this.entries].map(([source, entry]) => [source, entry.sequence]));
+  }
+
+  acknowledge(snapshot: ReadonlyMap<string, number>): void {
+    for (const [source, sequence] of snapshot) {
+      if (this.entries.get(source)?.sequence === sequence) {
+        this.entries.delete(source);
+      }
+    }
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
+
+  private markDenied(source: string): void {
+    this.sequence += 1;
+    this.entries.set(source, { epoch: currentAuthEpoch(), sequence: this.sequence });
+  }
 }
 
 /**

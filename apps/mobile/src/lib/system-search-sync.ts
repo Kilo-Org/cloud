@@ -18,11 +18,16 @@ import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { isSystemSearchAvailable } from '@/lib/native-system-search';
 import { subscribeRecentPrsChanges } from '@/lib/pr-review/recent-prs';
 import {
+  DeniedFindingsSources,
   isSystemSearchQueryKey,
   type SessionCatalogEntry,
   type SystemSearchCollection,
 } from '@/lib/system-search-collect';
-import { planSystemSearchUpdate, type SystemSearchDocument } from '@/lib/system-search-entries';
+import {
+  planSystemSearchUpdate,
+  type SystemSearchDocument,
+  systemSearchSourceKeysOfId,
+} from '@/lib/system-search-entries';
 
 /** How long a burst of cache writes coalesces before one sync runs. */
 const SYSTEM_SEARCH_SYNC_COALESCE_MS = 750;
@@ -150,6 +155,7 @@ export class SystemSearchIndexSync {
   private runQueue: Promise<void> | null = null;
   private collectionVersion = 0;
   private lastSyncedVersion = -1;
+  private readonly deniedFindingsSources = new DeniedFindingsSources();
   /**
    * The last catalog published successfully, bounded to one snapshot for the
    * auth epoch in which it was published and expiring after a fixed TTL.
@@ -174,6 +180,7 @@ export class SystemSearchIndexSync {
     // relevant data change only marks the collection dirty and re-arms the
     // debounce, while unrelated cache traffic is ignored entirely.
     this.detachCacheSubscription = this.deps.queryClient.getQueryCache().subscribe(event => {
+      this.deniedFindingsSources.record(event);
       if (!isRelevantSystemSearchCacheEvent(event)) {
         return;
       }
@@ -195,6 +202,7 @@ export class SystemSearchIndexSync {
     this.debounceWindowStartedAt = null;
     this.lastSyncedVersion = -1;
     this.sessionCatalogCache = null;
+    this.deniedFindingsSources.clear();
     this.clearDebounce();
   }
 
@@ -311,19 +319,32 @@ export class SystemSearchIndexSync {
       if (this.sessionCatalogCache !== null && this.sessionCatalogCache.epoch !== epoch) {
         this.sessionCatalogCache = null;
       }
+      this.deniedFindingsSources.prune(epoch);
       if (!this.deps.isEnabled()) {
         return { result: 'skipped', synced: false };
       }
+      const deniedSnapshot = this.deniedFindingsSources.snapshot(epoch);
       // Document collection and the native ledger read are independent, so
       // start both before awaiting either to avoid stacking their latencies.
       const [documents, fingerprints] = await Promise.all([
         this.deps.collect(),
         this.deps.fingerprints(),
       ]);
+      const observedSources = new Set(documents.observedSources);
+      for (const source of deniedSnapshot.keys()) {
+        observedSources.add(source);
+      }
+      const visibleDocuments =
+        deniedSnapshot.size === 0
+          ? documents.documents
+          : documents.documents.filter(
+              document =>
+                !systemSearchSourceKeysOfId(document.id).some(source => deniedSnapshot.has(source))
+            );
       const plan = planSystemSearchUpdate({
         indexed: indexedDocuments(fingerprints),
-        documents: documents.documents,
-        observedSources: documents.observedSources,
+        documents: visibleDocuments,
+        observedSources,
         accessibleOrganizations: documents.accessibleOrganizations,
       });
       const applySessions = this.deps.applySessions;
@@ -339,6 +360,7 @@ export class SystemSearchIndexSync {
       if (!isCurrentAuthEpoch(epoch) || !this.deps.isEnabled()) {
         if (!isCurrentAuthEpoch(epoch)) {
           this.sessionCatalogCache = null;
+          this.deniedFindingsSources.clear();
         }
         return { result: 'skipped', synced: false };
       }
@@ -346,6 +368,7 @@ export class SystemSearchIndexSync {
       // drifted: the privacy lock clears it while it leaves the index and its
       // ledger alone, so the next run has to re-publish an unchanged plan.
       if (planIsEmpty && applySessions === undefined) {
+        this.deniedFindingsSources.acknowledge(deniedSnapshot);
         return { result: 'skipped', synced: true };
       }
       let changed = false;
@@ -364,6 +387,7 @@ export class SystemSearchIndexSync {
         if (!isCurrentAuthEpoch(epoch) || !this.deps.isEnabled()) {
           if (!isCurrentAuthEpoch(epoch)) {
             this.sessionCatalogCache = null;
+            this.deniedFindingsSources.clear();
           }
           return { result: changed ? 'applied' : 'skipped', synced: false };
         }
@@ -389,6 +413,7 @@ export class SystemSearchIndexSync {
           };
         }
       }
+      this.deniedFindingsSources.acknowledge(deniedSnapshot);
       return { result: changed ? 'applied' : 'skipped', synced: true };
     } catch (error) {
       // The native ledger advances only on success, so the next trigger

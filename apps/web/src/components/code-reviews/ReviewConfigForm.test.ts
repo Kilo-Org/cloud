@@ -26,7 +26,7 @@ type QueryState = {
 
 type MockMutationOptions = {
   mutationFn?: (variables: unknown) => Promise<unknown>;
-  onSuccess?: (data: unknown) => unknown;
+  onSuccess?: (data: unknown, variables?: unknown) => unknown;
   onError?: (error: Error) => unknown;
 };
 
@@ -144,32 +144,38 @@ jest.mock('@tanstack/react-query', () => ({
       refetch: mockRefetch,
     };
   },
-  useMutation: (options: MockMutationOptions | undefined) => ({
-    isPending: false,
-    error: null,
-    data: undefined,
-    mutate: (variables: unknown) => {
-      void Promise.resolve()
-        .then(() => options?.mutationFn?.(variables))
-        .then(
-          data => options?.onSuccess?.(data),
-          error => options?.onError?.(error as Error)
-        );
-    },
-    mutateAsync: (variables: unknown) =>
-      Promise.resolve()
-        .then(() => options?.mutationFn?.(variables))
-        .then(
-          async data => {
-            await options?.onSuccess?.(data);
-            return data;
-          },
-          error => {
-            options?.onError?.(error as Error);
-            throw error;
-          }
-        ),
-  }),
+  useMutation: (options: MockMutationOptions | undefined) => {
+    // Mirror TanStack Query, which updates an in-flight mutation's options when
+    // the observer re-renders, so success handlers observe the latest closure.
+    const optionsRef = React.useRef(options);
+    optionsRef.current = options;
+    return {
+      isPending: false,
+      error: null,
+      data: undefined,
+      mutate: (variables: unknown) => {
+        void Promise.resolve()
+          .then(() => optionsRef.current?.mutationFn?.(variables))
+          .then(
+            data => optionsRef.current?.onSuccess?.(data, variables),
+            error => optionsRef.current?.onError?.(error as Error)
+          );
+      },
+      mutateAsync: (variables: unknown) =>
+        Promise.resolve()
+          .then(() => optionsRef.current?.mutationFn?.(variables))
+          .then(
+            async data => {
+              await optionsRef.current?.onSuccess?.(data, variables);
+              return data;
+            },
+            error => {
+              optionsRef.current?.onError?.(error as Error);
+              throw error;
+            }
+          ),
+    };
+  },
   useQueryClient: () => ({
     invalidateQueries: () => Promise.resolve(),
     getQueryData: () => queryStates.config.data,
@@ -1830,10 +1836,6 @@ describe('ReviewConfigForm', () => {
       order.push('patch');
       return { webhookSync: null, isEnabled: true, skippedRepositories: [], config: enabledConfig };
     });
-    mockRefetch.mockImplementationOnce(async () => {
-      order.push('refetch');
-      return { data: undefined };
-    });
 
     await renderForm({ platform: 'github', integrationConnected: true });
     const guidelineSources = container.querySelector<HTMLTextAreaElement>(
@@ -1875,10 +1877,6 @@ describe('ReviewConfigForm', () => {
       order.push('patch');
       return { webhookSync: null, isEnabled: true, skippedRepositories: [], config: enabledConfig };
     });
-    mockRefetch.mockImplementationOnce(async () => {
-      order.push('refetch');
-      return { data: undefined };
-    });
 
     await renderForm({ organizationId: undefined, platform: 'github', integrationConnected: true });
     const guidelineSources = container.querySelector<HTMLTextAreaElement>(
@@ -1909,6 +1907,51 @@ describe('ReviewConfigForm', () => {
     expect(mockToggle).not.toHaveBeenCalled();
     expect(mockRefetch).not.toHaveBeenCalled();
     expect(mockSetQueryData).toHaveBeenCalledWith(['personal.config'], enabledConfig);
+  });
+
+  it('ignores an in-flight save response after the organization scope changes', async () => {
+    let resolvePatch: ((value: unknown) => void) | undefined;
+    const oldScopeConfig = { ...organizationConfig, reviewStyle: 'strict' };
+    mockPatch.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolvePatch = resolve;
+        })
+    );
+
+    await renderForm({ platform: 'github', integrationConnected: true });
+    const guidelineSources = container.querySelector<HTMLTextAreaElement>(
+      '#review-guideline-sources'
+    );
+    if (!guidelineSources) throw new Error('Guideline sources textarea missing');
+    setFieldValue(guidelineSources, 'acme/repo');
+    await flush();
+
+    await act(async () => {
+      buttonByText('Save Configuration').dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+
+    queryStates.config = { data: oldScopeConfig, isLoading: false, error: null };
+    await act(async () => {
+      root?.render(
+        createElement(ReviewConfigForm, {
+          organizationId: 'org-2',
+          platform: 'github',
+          integrationConnected: true,
+        })
+      );
+    });
+    await flush();
+
+    await act(async () => {
+      resolvePatch?.({ webhookSync: null, config: oldScopeConfig });
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(mockSetQueryData).not.toHaveBeenCalled();
+    expect(mockToast.success).not.toHaveBeenCalledWith('Review configuration saved');
   });
 
   it('passes allowPartialEnable when enabling with unsaved edits on GitLab', async () => {

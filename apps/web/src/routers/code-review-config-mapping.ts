@@ -216,6 +216,37 @@ export function buildStoredReviewConfigSnapshot(input: {
 }
 
 export type StoredReviewConfigSource = Partial<CodeReviewStoredConfig>;
+/**
+ * Mirrors `configForAtomicUpdate`'s repository-selection preservation so callers
+ * can validate the config an upsert will actually persist. When the upsert
+ * preserves selection, the stored row's selection keys win over the partial
+ * snapshot built from a filtered read (for example legacy GitLab string IDs).
+ */
+export function applyPreservedReviewSelection<TConfig extends object>(input: {
+  platform: CodeReviewPlatform;
+  config: TConfig;
+  previousConfig: unknown;
+}): TConfig {
+  const previous = input.previousConfig;
+  if (typeof previous !== 'object' || previous === null || Array.isArray(previous)) {
+    return input.config;
+  }
+  const previousRecord = previous as Record<string, unknown>;
+  const preservedKeys: readonly string[] =
+    input.platform === PLATFORM.GITLAB || input.platform === PLATFORM.BITBUCKET
+      ? ['selected_repository_ids', 'manually_added_repositories']
+      : ['repository_selection_mode', 'selected_repository_ids', 'manually_added_repositories'];
+  const next: Record<string, unknown> = { ...(input.config as Record<string, unknown>) };
+  for (const key of preservedKeys) {
+    if (Object.prototype.hasOwnProperty.call(previousRecord, key)) {
+      next[key] = previousRecord[key];
+    } else {
+      delete next[key];
+    }
+  }
+  return next as TConfig;
+}
+
 // Wire/merged-to-JSONB builder shared by all Code Reviewer save and patch mutations.
 export function buildStoredReviewConfig(
   input: StoredReviewConfigSource & {

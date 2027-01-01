@@ -177,6 +177,38 @@ function desiredReviewWorkGrants(params: {
   return desired;
 }
 
+/**
+ * Validates the non-enrolling enable preconditions that `setCodeReviewEnabled`
+ * enforces, so a combined save-and-enable can reject before persisting a config.
+ * Mirrors `reviewWorkGrantConsent(...).prepare` without pre-enrolling grants.
+ */
+export async function assertReviewWorkGrantEnablePreconditions(params: {
+  ctx: TRPCContext;
+  owner: Owner;
+  platform: string;
+  config: unknown;
+}): Promise<void> {
+  if (params.platform === 'github') {
+    await assertGitHubAutomationCanBeEnabled(params.owner, db, 'code_review');
+  }
+  const enroll = workGrantEnrollment(
+    params.ctx,
+    'code-review',
+    params.owner.type === 'org' ? params.owner.id : undefined
+  );
+  if (!enroll) return;
+  const next = selection(params.config, params.platform);
+  const installations = await reviewInstallations(db, params.owner, params.platform, false);
+  desiredReviewWorkGrants({
+    installations,
+    platform: params.platform,
+    intent: 'enable',
+    next,
+    before: undefined,
+  });
+  await previewWorkGrantAuthorizer(db, params.ctx.user.id);
+}
+
 export function reviewWorkGrantConsent(
   ctx: TRPCContext,
   owner: Owner,

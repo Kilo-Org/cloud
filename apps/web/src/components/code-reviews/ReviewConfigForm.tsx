@@ -604,6 +604,8 @@ export function ReviewConfigForm({
   const currentConfigSnapshotRef = useRef<string>('');
   const hasUnsavedChangesRef = useRef(false);
   const hydratedContextKeyRef = useRef<string | null>(null);
+  const hydrationContextKeyRef = useRef(hydrationContextKey);
+  hydrationContextKeyRef.current = hydrationContextKey;
   const [showManualWebhookSetup, setShowManualWebhookSetup] = useState(false);
   const [copiedWebhookUrl, setCopiedWebhookUrl] = useState(false);
   const [copiedWebhookSecret, setCopiedWebhookSecret] = useState(false);
@@ -1025,11 +1027,11 @@ export function ReviewConfigForm({
     toggleFlowRefetchPendingRef.current = false;
   };
 
-  const refreshConfigWithHydrationGuard = async () => {
+  const refreshConfigWithHydrationGuard = async (queryKey: readonly unknown[] = configQueryKey) => {
     // Compare the returned config against the cache reference captured before
     // refetch instead of a stale render-scope `configData`, so a genuinely new
     // object still hydrates while an unchanged reference disarms the guard.
-    const previousConfig = queryClient.getQueryData(configQueryKey);
+    const previousConfig = queryClient.getQueryData(queryKey);
     armToggleFlowRefetchHydration();
     const refreshed = await refetch();
     const nextConfig = refreshed?.data;
@@ -1039,14 +1041,35 @@ export function ReviewConfigForm({
     return refreshed;
   };
 
-  const updateConfigCacheWithHydrationGuard = (config: ReviewConfigData) => {
-    const previousConfig = queryClient.getQueryData(configQueryKey);
-    const updatedConfig = queryClient.setQueryData(configQueryKey, config);
+  const updateConfigCacheWithHydrationGuard = (
+    config: ReviewConfigData,
+    queryKey: readonly unknown[] = configQueryKey
+  ) => {
+    const previousConfig = queryClient.getQueryData(queryKey);
+    const updatedConfig = queryClient.setQueryData(queryKey, config);
     // TanStack Query structural sharing returns the previous cached reference
     // when the payload is deeply equal, so the hydration effect will not fire.
     if (updatedConfig !== undefined && updatedConfig === previousConfig) {
       clearToggleFlowRefetchHydration();
     }
+  };
+
+  type ReviewMutationVariables = { organizationId?: string; platform?: string };
+
+  const hydrationContextKeyForMutation = (variables?: ReviewMutationVariables) => {
+    if (!variables || typeof variables.platform !== 'string') return hydrationContextKey;
+    return `${variables.organizationId ?? 'personal'}:${variables.platform}`;
+  };
+
+  const configQueryKeyForMutation = (variables?: ReviewMutationVariables) => {
+    if (!variables || typeof variables.platform !== 'string') return configQueryKey;
+    const mutationPlatform = variables.platform as typeof platform;
+    return variables.organizationId
+      ? trpc.organizations.reviewAgent.getReviewConfig.queryKey({
+          organizationId: variables.organizationId,
+          platform: mutationPlatform,
+        })
+      : trpc.personalReviewAgent.getReviewConfig.queryKey({ platform: mutationPlatform });
   };
 
   const applyToggleSuccessState = (data: {
@@ -1068,20 +1091,26 @@ export function ReviewConfigForm({
     }
   };
 
-  const handleToggleSuccess = async (data: {
-    isEnabled: boolean;
-    skippedRepositories?: SkippedRepository[];
-    config?: ReviewConfigData;
-  }) => {
+  const handleToggleSuccess = async (
+    data: {
+      isEnabled: boolean;
+      skippedRepositories?: SkippedRepository[];
+      config?: ReviewConfigData;
+    },
+    variables?: ReviewMutationVariables
+  ) => {
+    if (hydrationContextKeyForMutation(variables) !== hydrationContextKeyRef.current) return;
+    const queryKey = configQueryKeyForMutation(variables);
     setMutationError(null);
     applyToggleSuccessState(data);
     if (data.config) {
       armToggleFlowRefetchHydration();
-      updateConfigCacheWithHydrationGuard(data.config);
+      updateConfigCacheWithHydrationGuard(data.config, queryKey);
       reconcileSkippedRepositoriesAfterSave(data.config);
       return;
     }
-    const refreshed = await refreshConfigWithHydrationGuard();
+    const refreshed = await refreshConfigWithHydrationGuard(queryKey);
+    if (hydrationContextKeyForMutation(variables) !== hydrationContextKeyRef.current) return;
     reconcileSkippedRepositoriesAfterSave(refreshed?.data);
   };
 
@@ -1092,13 +1121,18 @@ export function ReviewConfigForm({
     });
   };
 
-  const handleSaveSuccess = async (data: {
-    webhookSync?: WebhookSyncSummary | null;
-    isEnabled?: boolean;
-    skippedRepositories?: SkippedRepository[];
-    config?: ReviewConfigData;
-    enableError?: { code?: string; message: string };
-  }) => {
+  const handleSaveSuccess = async (
+    data: {
+      webhookSync?: WebhookSyncSummary | null;
+      isEnabled?: boolean;
+      skippedRepositories?: SkippedRepository[];
+      config?: ReviewConfigData;
+      enableError?: { code?: string; message: string };
+    },
+    variables?: ReviewMutationVariables
+  ) => {
+    if (hydrationContextKeyForMutation(variables) !== hydrationContextKeyRef.current) return;
+    const queryKey = configQueryKeyForMutation(variables);
     setMutationError(null);
     if (data.webhookSync) {
       setWebhookSyncResult(data.webhookSync);
@@ -1133,14 +1167,17 @@ export function ReviewConfigForm({
       if (isCombinedEnable) {
         armToggleFlowRefetchHydration();
       }
-      updateConfigCacheWithHydrationGuard(data.config);
+      updateConfigCacheWithHydrationGuard(data.config, queryKey);
       if (data.enableError) {
         setIsEnabled(data.config.isEnabled);
       }
       reconcileSkippedRepositoriesAfterSave(data.config);
       return;
     }
-    const refreshed = isCombinedEnable ? await refreshConfigWithHydrationGuard() : await refetch();
+    const refreshed = isCombinedEnable
+      ? await refreshConfigWithHydrationGuard(queryKey)
+      : await refetch();
+    if (hydrationContextKeyForMutation(variables) !== hydrationContextKeyRef.current) return;
     reconcileSkippedRepositoriesAfterSave(refreshed?.data);
   };
 

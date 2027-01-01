@@ -178,6 +178,7 @@ import {
   cloud_agent_code_reviews,
   cliSessions,
   cli_sessions_v2,
+  github_app_installations,
   kilocode_users,
   microdollar_usage,
   microdollar_usage_metadata,
@@ -4926,6 +4927,95 @@ describe('personalReviewAgent.patchReviewConfig', () => {
     });
     expect(stored?.is_enabled).toBe(false);
     expect(stored?.config).toEqual(expect.objectContaining({ custom_instructions: 'before' }));
+  });
+
+  it('rejects a combined GitLab enable with a preserved legacy string selection before writing', async () => {
+    await db.insert(platform_integrations).values({
+      owned_by_user_id: testUser.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      repositories: [{ id: 101, name: 'one', full_name: 'group/one', private: true }],
+      repositories_synced_at: new Date().toISOString(),
+      metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+    });
+    await db.insert(agent_configs).values({
+      owned_by_user_id: testUser.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        custom_instructions: 'before',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: ['999999'],
+      },
+      is_enabled: false,
+      created_by: testUser.id,
+    });
+    const caller = await createCallerForUser(testUser.id);
+
+    await expect(
+      caller.personalReviewAgent.patchReviewConfig({
+        platform: 'gitlab',
+        customInstructions: 'after',
+        isEnabled: true,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const stored = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+    expect(stored?.is_enabled).toBe(false);
+    expect(stored?.config).toEqual(expect.objectContaining({ custom_instructions: 'before' }));
+  });
+
+  it('rejects a combined GitHub enable with an agent_only connection before writing', async () => {
+    const installationId = crypto.randomUUID();
+    const installationNumber = String(
+      100_000_000_000 +
+        (parseInt(crypto.randomUUID().replace(/-/g, '').slice(0, 10), 16) % 900_000_000_000)
+    );
+    await db.insert(github_app_installations).values({
+      id: installationId,
+      github_app_type: 'standard',
+      installation_id: installationNumber,
+      lifecycle_state: 'active',
+    });
+    await db.insert(platform_integrations).values({
+      owned_by_user_id: testUser.id,
+      platform: 'github',
+      integration_type: 'app',
+      integration_status: 'active',
+      platform_installation_id: installationNumber,
+      github_installation_id: installationId,
+      github_app_type: 'standard',
+      github_connection_role: 'agent_only',
+    });
+    const caller = await createCallerForUser(testUser.id);
+
+    await expect(
+      caller.personalReviewAgent.patchReviewConfig({
+        platform: 'github',
+        reviewStyle: 'strict',
+        isEnabled: true,
+      })
+    ).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: 'Agent access connections support Slack and Cloud Agent only',
+    });
+
+    const stored = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+    expect(stored).toBeUndefined();
   });
 
   it('returns the saved config with enableError when enabling fails after the GitLab patch write', async () => {

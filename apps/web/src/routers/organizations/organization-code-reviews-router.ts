@@ -41,7 +41,10 @@ import {
   setCodeReviewEnabled,
   type SkippedGitLabRepository,
 } from '@/lib/code-reviews/enable-code-review';
-import { reviewWorkGrantConsent } from '@/lib/code-reviews/work-grant-consent';
+import {
+  assertReviewWorkGrantEnablePreconditions,
+  reviewWorkGrantConsent,
+} from '@/lib/code-reviews/work-grant-consent';
 import { repositoryModeForPlatform } from '@/lib/code-reviews/core/repository-mode';
 import {
   requireGitLabRepositorySelection,
@@ -108,6 +111,7 @@ import {
   organizationRepositoryIdsField,
 } from '@/routers/code-review-input-bounds';
 import {
+  applyPreservedReviewSelection,
   buildDefaultReviewConfig,
   buildStoredReviewConfig,
   buildStoredReviewConfigSnapshot,
@@ -1164,13 +1168,24 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           exclusionFields: storedExclusionFieldsForWrite(input),
         });
 
+        // The upsert preserves the stored selection verbatim when the patch does
+        // not authorize selection changes, so validate that effective config rather
+        // than the filtered snapshot we derived from the read.
+        const effectiveConfigForEnable = authorizesScope
+          ? storedConfigForWrite
+          : applyPreservedReviewSelection({
+              platform,
+              config: storedConfigForWrite,
+              previousConfig: previousConfig?.config,
+            });
+
         // Validate enable preconditions before committing the config write so a
         // rejected enable cannot leave a saved config behind with a failed response.
         if (input.isEnabled === true) {
           if (isGitLab) {
             await requireStoredGitLabReviewConfigScope(
               { type: 'org', id: input.organizationId },
-              storedConfigForWrite
+              effectiveConfigForEnable
             );
           }
           if (isBitbucket) {
@@ -1191,6 +1206,12 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             );
             requireBitbucketCodeReviewerScopes(readiness);
           }
+          await assertReviewWorkGrantEnablePreconditions({
+            ctx,
+            owner: { type: 'org', id: input.organizationId },
+            platform,
+            config: effectiveConfigForEnable,
+          });
         }
 
         const writtenConfigRow = await upsertAgentConfig({

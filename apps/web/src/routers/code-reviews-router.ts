@@ -24,7 +24,10 @@ import { reconcileStoredGitLabWebhooks } from '@/lib/integrations/platforms/gitl
 import { isGitLabCredentialConnected } from '@/lib/integrations/gitlab-service';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { setCodeReviewEnabled } from '@/lib/code-reviews/enable-code-review';
-import { reviewWorkGrantConsent } from '@/lib/code-reviews/work-grant-consent';
+import {
+  assertReviewWorkGrantEnablePreconditions,
+  reviewWorkGrantConsent,
+} from '@/lib/code-reviews/work-grant-consent';
 import {
   createManualCodeReviewJob,
   ManualCodeReviewJobInputSchema,
@@ -51,6 +54,7 @@ import {
   MAX_SELECTED_REPOSITORIES,
 } from '@/routers/code-review-input-bounds';
 import {
+  applyPreservedReviewSelection,
   buildDefaultReviewConfig,
   buildStoredReviewConfig,
   buildStoredReviewConfigSnapshot,
@@ -579,10 +583,29 @@ export const personalReviewAgentRouter = createTRPCRouter({
           exclusionFields: storedExclusionFieldsForWrite(input),
         });
 
+        // The upsert preserves the stored selection verbatim when the patch does
+        // not authorize selection changes, so validate that effective config rather
+        // than the filtered snapshot we derived from the read.
+        const effectiveConfigForEnable = authorizesScope
+          ? storedConfigForWrite
+          : applyPreservedReviewSelection({
+              platform,
+              config: storedConfigForWrite,
+              previousConfig: previousConfig?.config,
+            });
+
         // Validate enable preconditions before committing the config write so a
         // rejected enable cannot leave a saved config behind with a failed response.
-        if (input.isEnabled === true && isGitLab) {
-          await requireStoredGitLabReviewConfigScope(owner, storedConfigForWrite);
+        if (input.isEnabled === true) {
+          if (isGitLab) {
+            await requireStoredGitLabReviewConfigScope(owner, effectiveConfigForEnable);
+          }
+          await assertReviewWorkGrantEnablePreconditions({
+            ctx,
+            owner,
+            platform,
+            config: effectiveConfigForEnable,
+          });
         }
 
         // GitLab webhook sync runs ONLY when the patch actually carries

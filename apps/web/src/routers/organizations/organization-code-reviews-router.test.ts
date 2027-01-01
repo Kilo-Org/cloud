@@ -66,6 +66,7 @@ import { setCodeReviewEnabled } from '@/lib/code-reviews/enable-code-review';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   agent_configs,
+  github_app_installations,
   organization_audit_logs,
   organization_memberships,
   organizations,
@@ -749,6 +750,129 @@ describe('organization review agent router: patchReviewConfig', () => {
     const stored = await getAgentConfig(organization.id, 'code_review', 'gitlab');
     expect(stored?.is_enabled).toBe(false);
     expect(stored?.config).toEqual(expect.objectContaining({ custom_instructions: 'before' }));
+  });
+
+  it('rejects a combined GitLab enable with a preserved legacy string selection before writing', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      repositories: [{ id: 101, name: 'one', full_name: 'group/one', private: true }],
+      repositories_synced_at: new Date().toISOString(),
+      metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+    });
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        custom_instructions: 'before',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: ['999999'],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'gitlab',
+        customInstructions: 'after',
+        isEnabled: true,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'gitlab');
+    expect(stored?.is_enabled).toBe(false);
+    expect(stored?.config).toEqual(expect.objectContaining({ custom_instructions: 'before' }));
+  });
+
+  it('rejects a combined GitHub enable with an agent_only connection before writing', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const installationId = crypto.randomUUID();
+    const installationNumber = String(
+      100_000_000_000 +
+        (parseInt(crypto.randomUUID().replace(/-/g, '').slice(0, 10), 16) % 900_000_000_000)
+    );
+    await db.insert(github_app_installations).values({
+      id: installationId,
+      github_app_type: 'standard',
+      installation_id: installationNumber,
+      lifecycle_state: 'active',
+    });
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'github',
+      integration_type: 'app',
+      integration_status: 'active',
+      platform_installation_id: installationNumber,
+      github_installation_id: installationId,
+      github_app_type: 'standard',
+      github_connection_role: 'agent_only',
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'github',
+        reviewStyle: 'strict',
+        isEnabled: true,
+      })
+    ).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: 'Agent access connections support Slack and Cloud Agent only',
+    });
+
+    expect(await getAgentConfig(organization.id, 'code_review', 'github')).toBeNull();
+    expect(await settingsChangeAuditLogs(organization.id)).toHaveLength(0);
+  });
+
+  it('rejects a combined GitHub enable when work-grant selection is invalid before writing', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'github',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        custom_instructions: 'before',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [999999],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      CODE_REVIEW_WORK_GRANT_ISSUER: 'uts',
+    });
+    try {
+      const caller = await createCallerForUser(owner.id);
+      await expect(
+        caller.organizations.reviewAgent.patchReviewConfig({
+          organizationId: organization.id,
+          platform: 'github',
+          customInstructions: 'after',
+          isEnabled: true,
+        })
+      ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+      const stored = await getAgentConfig(organization.id, 'code_review', 'github');
+      expect(stored?.is_enabled).toBe(false);
+      expect(stored?.config).toEqual(expect.objectContaining({ custom_instructions: 'before' }));
+    } finally {
+      env.restore();
+    }
   });
 
   it('returns the saved config with enableError when enabling fails after the GitLab patch write', async () => {

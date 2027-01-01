@@ -1,6 +1,6 @@
 'use client';
 
-import { useSearchParams, useRouter, usePathname } from 'next/navigation';
+import { useSearchParams, usePathname } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import type { UserDetailProps } from '@/types/admin';
@@ -32,11 +32,23 @@ export function UserAdminTabbedSections(
   user: UserDetailProps & { promoCreditCategories: readonly GuiCreditCategory[] }
 ) {
   const searchParams = useSearchParams();
-  const router = useRouter();
   const pathname = usePathname();
+  const searchParamsString = searchParams.toString();
+
+  const [tabOverride, setTabOverride] = useState<{
+    searchParamsString: string;
+    tab: Tab;
+  } | null>(null);
+  let activeTabOverride = tabOverride;
+  if (tabOverride && tabOverride.searchParamsString !== searchParamsString) {
+    // URL-driven navigation (e.g. back/forward) supersedes local tab state.
+    activeTabOverride = null;
+    setTabOverride(null);
+  }
 
   const tabParam = searchParams.get('tab');
-  const activeTab: Tab = isValidTab(tabParam) ? tabParam : 'billing';
+  const urlTab: Tab = isValidTab(tabParam) ? tabParam : 'billing';
+  const activeTab: Tab = activeTabOverride?.tab ?? urlTab;
   const [visitedTabs, setVisitedTabs] = useState<ReadonlySet<Tab>>(() => new Set([activeTab]));
 
   useEffect(() => {
@@ -50,16 +62,28 @@ export function UserAdminTabbedSections(
 
   const onTabChange = useCallback(
     (value: string) => {
-      const params = new URLSearchParams(searchParams.toString());
+      if (!isValidTab(value)) return;
+
+      const params = new URLSearchParams(window.location.search);
       if (value === 'billing') {
         params.delete('tab');
       } else {
         params.set('tab', value);
       }
       const qs = params.toString();
-      router.replace(`${pathname}${qs ? `?${qs}` : ''}`, { scroll: false });
+      const nextUrl = `${pathname}${qs ? `?${qs}` : ''}${window.location.hash}`;
+      const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (nextUrl !== currentUrl) {
+        try {
+          window.history.replaceState(window.history.state, '', nextUrl);
+        } catch {
+          // Restricted environments can reject history updates; tab state still updates.
+        }
+      }
+
+      setTabOverride({ searchParamsString, tab: value });
     },
-    [searchParams, router, pathname]
+    [pathname, searchParamsString]
   );
 
   return (

@@ -1,6 +1,7 @@
 import type { Part } from './types';
 import { upsertPartDroppingStaleSyntheticParts } from './storage/helpers';
 import { cloudSessionMessagesPageSchema } from './cloud-conversation-schemas';
+import { parseKilo2FileReferences } from './kilo2-source-messages';
 import {
   isPreviewOfStoredTool,
   readToolDetailMarker,
@@ -516,6 +517,41 @@ describe('readToolPartDetail', () => {
       } as Part
     );
     expect(detail).toEqual({ kind: 'not_found' });
+  });
+});
+
+describe('native file references', () => {
+  test('collects more tool file references than the engine call-argument limit', () => {
+    const fileCount = 200_000;
+    const content = Array.from({ length: fileCount }, (_, index) => ({
+      type: 'file',
+      uri: `https://example.test/${index}.png`,
+      mime: 'image/png',
+    }));
+    const references = parseKilo2FileReferences({
+      id: 'msg_large_files',
+      type: 'assistant',
+      time: { created: 1 },
+      content: [
+        {
+          type: 'tool',
+          id: 'call_large_files',
+          name: 'browser',
+          state: { status: 'completed', input: {}, content },
+        },
+      ],
+    } as never);
+    expect(references).toHaveLength(fileCount);
+    expect(references[0]).toMatchObject({
+      uri: 'https://example.test/0.png',
+      fileIndex: 0,
+      contentIndex: 0,
+    });
+    expect(references[fileCount - 1]).toMatchObject({
+      uri: `https://example.test/${fileCount - 1}.png`,
+      fileIndex: fileCount - 1,
+      contentIndex: 0,
+    });
   });
 });
 

@@ -177,7 +177,9 @@ export function parseKilo2FileReferences(message: Kilo2Message): Kilo2FileRefere
   }
   const offset = nativeContentOffset(message);
   for (const [contentIndex, part] of (message.content ?? []).entries()) {
-    result.push(...kilo2ToolContentReferences(message, contentIndex, part, offset));
+    for (const reference of kilo2ToolContentReferences(message, contentIndex, part, offset)) {
+      result.push(reference);
+    }
   }
   return result;
 }

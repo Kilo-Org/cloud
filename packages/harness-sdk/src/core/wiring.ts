@@ -136,10 +136,16 @@ const wiringFor = (
    * has made none, and a resumed one takes what the store recorded: without it
    * a full conversation would go back out whole before anything compacts.
    */
-  prompted = 0
+  prompted = 0,
+  /**
+   * Tools the caller already resolved for these options, in the session's
+   * order. A caller that must validate them before loading history supplies
+   * them here so the registry is not read twice.
+   */
+  resolvedTools?: readonly Tool[]
 ): Effect.Effect<Wiring, ToolMissingError, SessionContext> =>
   Effect.gen(function* () {
-    const tools = yield* resolveTools(options.tools ?? []);
+    const tools = resolvedTools ?? (yield* resolveTools(options.tools ?? []));
     const wiring: Wiring = {
       ...options,
       id: session.id,

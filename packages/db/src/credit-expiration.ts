@@ -590,6 +590,63 @@ export function creditOwnerCondition(
     )
   );
 }
+
+type CreditLotQueryable = Pick<DrizzleTransaction, 'select'>;
+
+function openCreditLotClosures(owner: CreditOwner, fromDb: CreditLotQueryable) {
+  const closures = alias(creditTransactionsTable, 'closures');
+  const ownerColumn = owner.type === 'user' ? 'kilo_user_id' : 'organization_id';
+  return fromDb
+    .select({
+      original_transaction_id: closures.original_transaction_id,
+      owner: closures[ownerColumn],
+      credit_category: closures.credit_category,
+    })
+    .from(closures)
+    .where(eq(closures.original_transaction_id, creditTransactionsTable.id))
+    .limit(1)
+    .as('closed_credit_lots');
+}
+
+function openCreditLotsQuery(
+  owner: CreditOwner,
+  fromDb: CreditLotQueryable,
+  expiryCondition: SQL,
+  closed = openCreditLotClosures(owner, fromDb)
+) {
+  return fromDb
+    .select(expiringTransactionColumns)
+    .from(creditTransactionsTable)
+    .leftJoinLateral(
+      closed,
+      and(
+        eq(closed.owner, owner.id),
+        inArray(closed.credit_category, [...CREDIT_EXPIRATION_CLOSURE_CATEGORIES])
+      )
+    )
+    .where(
+      and(
+        creditOwnerCondition(owner),
+        sql`${creditTransactionsTable.amount_microdollars} > 0`,
+        expiryCondition,
+        isNull(closed.original_transaction_id)
+      )
+    );
+}
+
+/**
+ * Loads open positive credit grant rows for one owner. The owner column and
+ * expiry_date predicates match the partial positive-expiry indexes, and the
+ * lateral `LIMIT 1` closure lookup keeps the global unique-link lookup on
+ * `original_transaction_id` per outer row.
+ */
+export function loadOpenCreditTransactions(
+  owner: CreditOwner,
+  fromDb: CreditLotQueryable,
+  expiryCondition: SQL = isNotNull(creditTransactionsTable.expiry_date)
+): Promise<ExpiringTransaction[]> {
+  return openCreditLotsQuery(owner, fromDb, expiryCondition);
+}
 export type CreditExpirationOwnerState = OrganizationForExpiration;
 
 export async function reconcileCreditExpirationsInTransaction(
@@ -616,44 +673,30 @@ export async function reconcileCreditExpirationsInTransaction(
   ) {
     return entity;
   }
-  const closures = alias(creditTransactionsTable, 'processed_expiration');
-  // LIMIT preserves the global unique-link lookup before category matching.
-  const expiredCredits = tx
-    .select({
-      original_transaction_id: closures.original_transaction_id,
-      credit_category: closures.credit_category,
-    })
-    .from(closures)
-    .where(eq(closures.original_transaction_id, creditTransactionsTable.id))
-    .limit(1)
-    .as('expired_credits');
-  const ownerCondition = creditOwnerCondition(owner);
   // Load never-expiring lots only when a lot is due: they matter only for
   // baseline propagation from usage claimed by due lots, and loading them on
   // every not-due scan would pull each owner's full positive history. The
   // literal amount predicate matches the partial positive-expiry indexes.
-  const loadOpenLots = (expiryCondition: SQL) =>
-    tx
-      .select(expiringTransactionColumns)
-      .from(creditTransactionsTable)
-      .leftJoinLateral(
-        expiredCredits,
-        inArray(expiredCredits.credit_category, [...CREDIT_EXPIRATION_CLOSURE_CATEGORIES])
-      )
-      .where(
-        and(
-          ownerCondition,
-          sql`${creditTransactionsTable.amount_microdollars} > 0`,
-          expiryCondition,
-          isNull(expiredCredits.original_transaction_id)
-        )
-      );
-  const expiringLots = await loadOpenLots(isNotNull(creditTransactionsTable.expiry_date));
+  const closed = openCreditLotClosures(owner, tx);
+  const expiringLots = await openCreditLotsQuery(
+    owner,
+    tx,
+    isNotNull(creditTransactionsTable.expiry_date),
+    closed
+  );
   const somethingDue = expiringLots.some(
     lot => lot.expiry_date !== null && new Date(lot.expiry_date) <= now
   );
   const transactions = somethingDue
-    ? [...expiringLots, ...(await loadOpenLots(isNull(creditTransactionsTable.expiry_date)))]
+    ? [
+        ...expiringLots,
+        ...(await openCreditLotsQuery(
+          owner,
+          tx,
+          isNull(creditTransactionsTable.expiry_date),
+          closed
+        )),
+      ]
     : expiringLots;
   const result = computeExpiration(
     transactions,

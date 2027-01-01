@@ -320,8 +320,6 @@ it('keeps enrolled credentials behind a runtime reader outside explicitly approv
     'packages/web-shared/src/lib/r2/ai-provider-metadata-bucket.ts: R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID': true,
     // The database bootstrap parses the rollback URL only in env and local script modes.
     'apps/web/src/lib/data-export/db.ts: DATA_EXPORT_POSTGRES_URL': true,
-    // The rollback arm supports the existing alternate environment names.
-    'apps/web/src/middleware/withAuthenticatedAdminApiRoutes.ts: NEXTAUTH_SECRET': true,
     'packages/web-shared/src/lib/redis.ts: UPSTASH_REDIS_REST_TOKEN': true,
   };
   const unexpected: string[] = [];

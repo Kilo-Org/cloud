@@ -6,6 +6,7 @@ import {
   environmentBuildStatusSchema,
   environmentBuildSummarySchema,
 } from './environment-build-status.js';
+import { sandboxEgressModeSchema } from './sandbox-contracts.js';
 
 // Public configuration DTOs from /v1/openapi.json. The server validates repository
 // access, setup scripts and which destinations may receive network secrets.
@@ -34,7 +35,7 @@ const SELECTABLE_SANDBOX_ALLOCATIONS = [
   'aws-ec2-16g',
 ] as const;
 
-const egressModeSchema = z.enum(['unrestricted', 'allowlist']);
+const egressModeSchema = sandboxEgressModeSchema;
 const egressDomainSchema = z
   .string()
   .max(254)

@@ -4,6 +4,10 @@ import {
   SANDBOX_PROCESS_INVENTORY_MAX,
   type SandboxProcessInventoryEntry,
 } from '../../shared/control-plane-protocol.js';
+import {
+  SANDBOX_PROCESS_RECORD_STATES,
+  type SandboxProcessRecordState,
+} from '../../../../../packages/sandbox-sdk/src/sandbox-contracts';
 import { sandboxProcesses as sandboxProcessesTable } from './sqlite-schema.js';
 
 export type SandboxProcessDatabase = ReturnType<typeof drizzle>;
@@ -19,8 +23,8 @@ const SANDBOX_PROCESS_LIST_LIMIT = Math.max(200, SANDBOX_PROCESS_INVENTORY_MAX);
 /** Last time each database pruned terminal rows from the heartbeat path. */
 const lastTerminalPruneAt = new WeakMap<SandboxProcessDatabase, number>();
 
-export const SANDBOX_PROCESS_RECORD_STATES = ['starting', 'running', 'exited', 'lost'] as const;
-export type SandboxProcessRecordState = (typeof SANDBOX_PROCESS_RECORD_STATES)[number];
+export { SANDBOX_PROCESS_RECORD_STATES };
+export type { SandboxProcessRecordState };
 
 export type SandboxProcessRecord = {
   pid: string;

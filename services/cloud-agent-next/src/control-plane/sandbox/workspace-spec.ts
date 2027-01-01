@@ -1,6 +1,10 @@
 import { billingSubjectSchema } from '@kilocode/container-usage';
 import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
-import { egressModeSchema, MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
+import { MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
+import {
+  SANDBOX_WORKSPACE_MODES,
+  sandboxEgressModeSchema,
+} from '../../../../../packages/sandbox-sdk/src/sandbox-contracts';
 import { and, eq, ne, sql } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
@@ -30,8 +34,6 @@ export type WorkspaceContract = (typeof WORKSPACE_CONTRACTS)[number];
 
 export const WORKSPACE_DESIRED_STATES = ['stopped', 'preparing', 'ready', 'deleted'] as const;
 export type WorkspaceDesiredState = (typeof WORKSPACE_DESIRED_STATES)[number];
-
-export const WORKSPACE_MODES = ['blank', 'repository', 'environment'] as const;
 
 /** The runtime harness a workspace is pinned to. Kilo v2 is the only harness. */
 export const WORKSPACE_HARNESS_KILO2 = 'kilo2';
@@ -66,7 +68,7 @@ const workspacePlacementSchema = z
     byoc: z.unknown().optional(),
     configuration: z.unknown().optional(),
     locator: z.unknown().optional(),
-    egressMode: egressModeSchema.optional(),
+    egressMode: sandboxEgressModeSchema.optional(),
     egressAllowlist: z.array(z.string().min(1).max(512)).max(100).optional(),
     egressAudit: z.boolean().optional(),
   })
@@ -94,7 +96,7 @@ export type IsolatedRepositoryAuthority = z.infer<typeof repositoryAuthoritySche
  */
 export const workspaceSpecPayloadSchema = z
   .object({
-    mode: z.enum(WORKSPACE_MODES),
+    mode: z.enum(SANDBOX_WORKSPACE_MODES),
     directory: z.string().min(1).max(1024),
     owner: workspaceOwnerSchema,
     factoryGrantId: z.uuid().optional(),

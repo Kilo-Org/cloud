@@ -1,4 +1,5 @@
 import { routes } from './endpoints.js';
+import { SANDBOX_PROCESS_TERMINAL_STATES } from './sandbox-contracts.js';
 import {
   SandboxError,
   childOperation,
@@ -86,7 +87,7 @@ export function processCollection(
 export type ProcessCollection = ReturnType<typeof processCollection>;
 
 function isTerminal(info: ProcessInfo): boolean {
-  return info.status === 'exited' || info.status === 'lost';
+  return (SANDBOX_PROCESS_TERMINAL_STATES as readonly string[]).includes(info.status);
 }
 
 export function processHandle(

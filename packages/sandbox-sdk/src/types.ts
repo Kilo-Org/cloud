@@ -1,5 +1,12 @@
 import { z } from 'zod';
 import { configInput } from './config-types.js';
+import {
+  SANDBOX_PROCESS_RECORD_STATES,
+  SANDBOX_PROCESS_SIGNALS,
+  SANDBOX_WORKSPACE_MODES,
+  sandboxPatchSchema,
+  sandboxRepositorySchema,
+} from './sandbox-contracts.js';
 
 export const sandboxScopes = {
   read: 'cloud-agent-next:sandboxes.v1.read',
@@ -56,22 +63,7 @@ const provider = z.enum([...requestProvider.options, 'vercel']);
 const size = z.enum(['small', 'medium', 'large']);
 const persistence = z.enum(['durable', 'ephemeral']);
 const repositoryPolicy = z.literal('isolated-read-only');
-const repository = z.object({
-  platform: z.enum(['github', 'gitlab']),
-  fullName: z
-    .string()
-    .min(3)
-    .max(500)
-    .regex(
-      /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/,
-      'expected a repository path with at least owner/name'
-    )
-    .refine(
-      value => value.split('/').every(segment => segment !== '.' && segment !== '..'),
-      'repository path segments must not be . or ..'
-    ),
-  branch: z.string().min(1).max(256).optional(),
-});
+const repository = sandboxRepositorySchema;
 const sandboxInput = z
   .strictObject({
     provider: requestProvider.optional(),
@@ -99,7 +91,7 @@ const sandboxPreflight = z.object({
   repository: z.string(),
   model: z.string(),
 });
-const sandboxUpdate = z.strictObject({ label: z.string().min(1).max(200).nullable() });
+const sandboxUpdate = sandboxPatchSchema;
 const sandbox = z.object({
   id: z.string(),
   status: z.enum([
@@ -115,7 +107,7 @@ const sandbox = z.object({
   provider: provider.nullable(),
   size: size.nullable(),
   persistence: persistence.nullable(),
-  workspaceMode: z.enum(['blank', 'repository', 'environment']).nullable(),
+  workspaceMode: z.enum(SANDBOX_WORKSPACE_MODES).nullable(),
   repositoryPolicy: repositoryPolicy.optional(),
   repositories: z.array(
     z.object({ platform: z.string(), fullName: z.string(), branch: z.string().nullable() })
@@ -189,13 +181,13 @@ const processStart = z.object({
 });
 const process = z.object({
   pid: z.string().min(1),
-  status: z.enum(['starting', 'running', 'exited', 'lost']),
+  status: z.enum(SANDBOX_PROCESS_RECORD_STATES),
   exitCode: z.number().int().nullable(),
   signal: z.string().nullable(),
   startedAt: z.number().int().nullable(),
   endedAt: z.number().int().nullable(),
 });
-const processSignal = z.enum(['TERM', 'KILL', 'INT']);
+const processSignal = z.enum(SANDBOX_PROCESS_SIGNALS);
 const processChunk = z.object({
   seq: z.number().int().nonnegative(),
   stream: z.enum(['stdout', 'stderr']),

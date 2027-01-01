@@ -9,6 +9,7 @@ import {
   type ControlPlaneSandboxRequestFrame,
   type ControlPlaneWrapperFrame,
 } from '../../shared/control-plane-protocol.js';
+import type { SandboxProcessSignal } from '../../../../../packages/sandbox-sdk/src/sandbox-contracts';
 import type { AllocationState } from './allocation.js';
 import type { Platform } from './platform.js';
 import {
@@ -269,7 +270,7 @@ export class WorkspaceProcesses {
     return { ok: true, processId: input.processId, replayed: false };
   }
 
-  async signal(input: { processId: string; signal: 'TERM' | 'KILL' | 'INT' }): Promise<{
+  async signal(input: { processId: string; signal: SandboxProcessSignal }): Promise<{
     ok: boolean;
     error?: ControlPlaneRequestError;
     deferred?: { operationId: string; generation: string };
@@ -661,7 +662,7 @@ export class WorkspaceProcesses {
           type: 'sandbox.process.signal',
           requestId,
           processId: record.pid,
-          signal: record.pendingSignal as 'TERM' | 'KILL' | 'INT',
+          signal: record.pendingSignal as SandboxProcessSignal,
         });
         logControlDiagnostic('sandbox_v1_signal_redelivered', {
           sandboxId: this.platform.sandboxId,

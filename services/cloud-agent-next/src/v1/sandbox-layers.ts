@@ -18,8 +18,12 @@ import {
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import { egressDomainSchema } from '@kilocode/worker-utils/egress-allowlist';
-import type { EgressMode } from '@kilocode/session-ingest-contracts';
 import type { WorkerDb } from '@kilocode/db/client';
+import type {
+  SandboxEgressMode,
+  SandboxRepositoryPlatform,
+  SandboxWorkspaceMode,
+} from '../../../../packages/sandbox-sdk/src/sandbox-contracts';
 import type { SessionEnvironmentReference } from '../environment-build/reference.js';
 import { sessionReferenceOf } from '../environment-build/reference.js';
 import {
@@ -50,8 +54,10 @@ import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import { getWorktreeWorkspacePath } from '../workspace.js';
 
 /** One repository a caller names on a create, before it is resolved. */
+type SupportedRepositoryPlatform = Exclude<SandboxRepositoryPlatform, 'bitbucket'>;
+
 export type SandboxRepositoryInput = {
-  platform: 'github' | 'gitlab' | 'bitbucket';
+  platform: SandboxRepositoryPlatform;
   fullName: string;
   branch?: string;
 };
@@ -119,19 +125,19 @@ export type SandboxLayerInput = {
 export type SandboxLayerRepository = { fullName: string; branch: string };
 
 export type SandboxLayers = {
-  mode: 'blank' | 'repository' | 'environment';
+  mode: SandboxWorkspaceMode;
   directory: string;
   provider: V1Provider;
   allocation: SandboxAllocation;
   binding: V1ResolvedPlacement['binding'];
-  egressMode?: EgressMode;
+  egressMode?: SandboxEgressMode;
   egressAllowlist?: string[];
   environment: SessionEnvironmentReference | null;
   environmentSetupCommandCount: number;
   profileId: string | null;
   repositories: SandboxLayerRepository[];
   /** The launch repository: the environment's first member, or the one named repository. */
-  git: { url: string; platform: 'github' | 'gitlab' } | null;
+  git: { url: string; platform: SupportedRepositoryPlatform } | null;
   /** The repositories of a multi-repository environment. */
   roots: ControlPlaneWorkspaceRoot[] | null;
   /** The merged plaintext environment variables, secrets included. */
@@ -166,7 +172,7 @@ export function fullNameOfCloneUrl(url: string): string {
 
 /** The credential-free clone URL of one repository. */
 export function cloneUrlOf(repository: {
-  platform: 'github' | 'gitlab';
+  platform: SupportedRepositoryPlatform;
   fullName: string;
   cloneUrl?: string | null;
 }): string {
@@ -206,7 +212,7 @@ function environmentEgress(
   environment: EnvironmentForSession,
   repositories: readonly ResolvedRepository[]
 ): {
-  egressMode?: EgressMode;
+  egressMode?: SandboxEgressMode;
   egressAllowlist?: string[];
 } {
   if (environment.egressMode !== 'allowlist') return {};
@@ -288,7 +294,7 @@ function environmentRepositorySources(
 }
 
 type ResolvedRepository = {
-  platform: 'github' | 'gitlab';
+  platform: SupportedRepositoryPlatform;
   fullName: string;
   cloneUrl: string;
   branch: string;

@@ -13,9 +13,15 @@ import {
 import { SANDBOX_V1_SCOPE_VALUES } from '@kilocode/uts-contracts';
 import {
   CloudAgentMessageResultStatusSchema,
-  egressModeSchema,
   MAX_GIT_BRANCH_LENGTH,
 } from '@kilocode/session-ingest-contracts';
+import {
+  createSandboxRepositorySchema,
+  SANDBOX_PROCESS_RECORD_STATES,
+  SANDBOX_PROCESS_SIGNALS,
+  SANDBOX_WORKSPACE_MODES,
+  sandboxPatchSchema,
+} from '../../../../packages/sandbox-sdk/src/sandbox-contracts';
 import {
   controlPlaneAnswersSchema,
   SANDBOX_COMMAND_LIMITS,
@@ -47,24 +53,9 @@ export const sandboxStatusSchema = z.enum([
   'deleted',
 ]);
 
-export const repositorySchema = z
-  .strictObject({
-    platform: z.enum(['github', 'gitlab', 'bitbucket']),
-    fullName: z
-      .string()
-      .min(3)
-      .max(500)
-      .regex(
-        /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/,
-        'expected a repository path with at least owner/name'
-      )
-      .refine(
-        value => value.split('/').every(segment => segment !== '.' && segment !== '..'),
-        'repository path segments must not be . or ..'
-      ),
-    branch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
-  })
-  .describe('One repository to clone into the workspace');
+export const repositorySchema = createSandboxRepositorySchema(MAX_GIT_BRANCH_LENGTH).describe(
+  'One repository to clone into the workspace'
+);
 
 export const createSandboxSchema = z
   .strictObject({
@@ -96,13 +87,7 @@ export const sandboxPreflightSchema = z.strictObject({
   model: z.literal(ISOLATED_REPOSITORY_MODEL),
 });
 
-export const patchSandboxSchema = z
-  .strictObject({
-    label: z.string().min(1).max(200).nullable().optional(),
-    egressMode: egressModeSchema.optional(),
-    egressAllowlist: z.array(z.string().min(1).max(512)).max(100).optional(),
-  })
-  .describe('Update the sandbox label');
+export const patchSandboxSchema = sandboxPatchSchema.describe('Update the sandbox label');
 
 const commandSchema = z.strictObject({
   ...sandboxCommandFields,
@@ -122,7 +107,7 @@ export const execSchema = commandSchema.describe(
 );
 
 export const signalSchema = z
-  .strictObject({ signal: z.enum(['TERM', 'KILL', 'INT']) })
+  .strictObject({ signal: z.enum(SANDBOX_PROCESS_SIGNALS) })
   .describe('Deliver a signal to one process');
 
 export const fileQuerySchema = z
@@ -314,7 +299,7 @@ export const sandboxInfoSchema = z
     provider: storedSandboxProviderSchema.nullable(),
     size: sandboxSizeSchema.nullable(),
     persistence: z.enum(['durable', 'ephemeral']).nullable(),
-    workspaceMode: z.enum(['blank', 'repository', 'environment']).nullable(),
+    workspaceMode: z.enum(SANDBOX_WORKSPACE_MODES).nullable(),
     repositoryPolicy: isolatedRepositoryPolicy.optional(),
     repositories: z.array(
       z.strictObject({ platform: z.string(), fullName: z.string(), branch: z.string().nullable() })
@@ -338,7 +323,7 @@ export const sandboxListResponseSchema = z.strictObject({
 export const processInfoSchema = z
   .strictObject({
     pid: z.string().min(1),
-    status: z.enum(['starting', 'running', 'exited', 'lost']),
+    status: z.enum(SANDBOX_PROCESS_RECORD_STATES),
     exitCode: z.int().nullable(),
     signal: z.string().nullable(),
     startedAt: z.int().nullable(),

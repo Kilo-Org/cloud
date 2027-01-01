@@ -8,6 +8,24 @@ import {
   type V1RouteId,
 } from './scopes.js';
 import { v1OpenApiDocument } from './openapi.js';
+import { routes as sdkRoutes } from '../../../../packages/sandbox-sdk/src/endpoints';
+import {
+  SANDBOX_PROCESS_RECORD_STATES,
+  SANDBOX_PROCESS_SIGNALS,
+  SANDBOX_REPOSITORY_PLATFORMS,
+  SANDBOX_WORKSPACE_MODES,
+  sandboxEgressModeSchema,
+  sandboxPatchSchema,
+  sandboxRepositorySchema,
+} from '../../../../packages/sandbox-sdk/src/sandbox-contracts';
+import { input, wire } from '../../../../packages/sandbox-sdk/src/types';
+import {
+  patchSandboxSchema,
+  processInfoSchema,
+  repositorySchema,
+  sandboxInfoSchema,
+  signalSchema,
+} from './schemas.js';
 
 const ALL_SCOPES = new Set<string>(Object.values(SANDBOX_V1_SCOPES));
 
@@ -379,6 +397,56 @@ describe('the /v1 route-scope map', () => {
         ])
       );
       expect(create?.responses['201']?.headers).toHaveProperty('Location');
+    }
+  });
+
+  it('matches the SDK endpoint routes one-for-one in method, path and accepted scopes', () => {
+    const normalizePath = (path: string) => path.replace(/:[A-Za-z][A-Za-z0-9]*/g, ':param');
+    const keyOf = (method: string, path: string) => `${method} ${normalizePath(path)}`;
+    const sdkByKey = new Map(
+      Object.values(sdkRoutes).map(route => [
+        keyOf(route.method, route.path),
+        [...route.scopes].sort(),
+      ])
+    );
+    const serverRoutes = V1_ROUTES.filter(route => !V1_PUBLIC_ROUTE_IDS.has(route.id));
+    expect([...sdkByKey.keys()].sort()).toEqual(
+      serverRoutes.map(route => keyOf(route.method, route.path)).sort()
+    );
+    for (const route of serverRoutes) {
+      expect(sdkByKey.get(keyOf(route.method, route.path))).toEqual(
+        [...scopesForRoute(route.id)].sort()
+      );
+    }
+  });
+
+  it('shares canonical sandbox DTO contracts between the server and the SDK', () => {
+    for (const platform of SANDBOX_REPOSITORY_PLATFORMS) {
+      const repository = { platform, fullName: 'acme/widgets' };
+      expect(repositorySchema.safeParse(repository).success).toBe(true);
+      expect(sandboxRepositorySchema.safeParse(repository).success).toBe(true);
+      expect(input.sandbox.safeParse({ repositories: [repository] }).success).toBe(true);
+    }
+    const patch = {
+      label: null,
+      egressMode: sandboxEgressModeSchema.enum.allowlist,
+      egressAllowlist: ['registry.example.com'],
+    };
+    expect(patchSandboxSchema.safeParse(patch).success).toBe(true);
+    expect(sandboxPatchSchema.safeParse(patch).success).toBe(true);
+    expect(input.sandboxUpdate.safeParse({}).success).toBe(true);
+    expect(input.sandboxUpdate.safeParse(patch).success).toBe(true);
+    for (const mode of SANDBOX_WORKSPACE_MODES) {
+      expect(sandboxInfoSchema.shape.workspaceMode.safeParse(mode).success).toBe(true);
+      expect(wire.sandbox.shape.workspaceMode.safeParse(mode).success).toBe(true);
+    }
+    for (const status of SANDBOX_PROCESS_RECORD_STATES) {
+      expect(processInfoSchema.shape.status.safeParse(status).success).toBe(true);
+      expect(wire.process.shape.status.safeParse(status).success).toBe(true);
+    }
+    for (const signal of SANDBOX_PROCESS_SIGNALS) {
+      expect(signalSchema.safeParse({ signal }).success).toBe(true);
+      expect(input.processSignal.safeParse({ signal }).success).toBe(true);
     }
   });
 });

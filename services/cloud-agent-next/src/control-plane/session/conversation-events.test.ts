@@ -1,7 +1,7 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { KILO2_IDENTIFIER_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
 import type { SandboxControlSessionEventInput } from '../../sandbox-session/sandbox-control-event.js';
 import { MAX_INGEST_EVENT_BYTES } from '../../shared/ingest-frame.js';
@@ -85,6 +85,27 @@ function selectFrom(sql: string, table: string): boolean {
 
 function insertInto(sql: string, table: string): boolean {
   return new RegExp(`^\\s*insert\\s+into\\s+"?${table}"?\\b`, 'i').test(sql);
+}
+
+function countEnvelopeSerializations<T>(run: () => T): { result: T; count: number } {
+  const stringify = JSON.stringify;
+  let count = 0;
+  const spy = vi.spyOn(JSON, 'stringify').mockImplementation(value => {
+    if (
+      typeof value === 'object' &&
+      value !== null &&
+      'properties' in value &&
+      ('type' in value || 'event' in value)
+    ) {
+      count++;
+    }
+    return stringify(value);
+  });
+  try {
+    return { result: run(), count };
+  } finally {
+    spy.mockRestore();
+  }
 }
 
 function assistantUpdate(id: string, text: string, parentID?: string, sessionID = kiloSessionId) {
@@ -1517,6 +1538,76 @@ it('rejects oversized conversation source, live event, and identifiers but keeps
   expect(liveStored).not.toBeNull();
   expect(liveStored!.payload).not.toContain('"extra"');
   expect(liveStored!.payload).not.toContain('"extraEvent"');
+});
+
+it('serializes a live-only native event once without building a persisted payload', async () => {
+  const { statements, publish } = await fixture();
+  statements.length = 0;
+  const event = {
+    type: 'session.progress',
+    properties: { sessionID: kiloSessionId, value: 'live' },
+  };
+  const expected = JSON.stringify({
+    type: event.type,
+    event: event.type,
+    properties: event.properties,
+  });
+  const { result, count } = countEnvelopeSerializations(() => publish(event));
+  expect(result).not.toBeNull();
+  expect(result!.id).toBe(0);
+  expect(result!.payload).toBe(expected);
+  expect(count).toBe(1);
+  expect(statements).toEqual([]);
+});
+
+it('serializes native live and persisted payloads at most once each', async () => {
+  const { queries, statements, publish } = await fixture();
+  statements.length = 0;
+  const event = {
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: 'prt_work_count',
+        messageID: 'msg_work_count',
+        sessionID: kiloSessionId,
+        type: 'text',
+        text: 'hello',
+        snapshot: 'large snapshot',
+      },
+    },
+  };
+  const expectedLive = JSON.stringify({
+    type: event.type,
+    event: event.type,
+    properties: event.properties,
+  });
+  const { result, count } = countEnvelopeSerializations(() => publish(event));
+  expect(result).not.toBeNull();
+  expect(result!.payload).toBe(expectedLive);
+  expect(count).toBe(2);
+  const stored = JSON.parse(queries.findByEntityId('part/msg_work_count/prt_work_count')!.payload);
+  expect(stored.properties.part).toMatchObject({ id: 'prt_work_count', text: 'hello' });
+  expect(stored.properties.part.snapshot).toBeUndefined();
+});
+
+it('invalidates the cached live payload when session normalization rewrites properties', async () => {
+  const { publish } = await fixture();
+  const result = publish({
+    type: 'session.created',
+    properties: {
+      info: {
+        id: kiloSessionId,
+        parentID: kiloSessionId,
+        title: 'child',
+        time: { created: 1 },
+      },
+    },
+  });
+  expect(result).not.toBeNull();
+  const live = JSON.parse(result!.payload);
+  expect(live.type).toBe('session.created');
+  expect(live.properties.info.id).toBe(kiloSessionId);
+  expect(live.properties.info.parentID).toBeUndefined();
 });
 
 it('stops accumulated Kilo v2 deltas and .done updates at the byte limit without mutating state', async () => {

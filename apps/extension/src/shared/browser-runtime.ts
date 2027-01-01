@@ -5715,10 +5715,8 @@ export const createBrowserRuntime = ({
 
         // The caller's hook was for the caller's tab: a take-over of that tab must leave this call running. The
         // Driven tab's hook is installed only once this call really owns it (below).
-        if (runTabId !== tabId) {
-          if (activeCallSessions.get(tabId)?.hook === callerHook) {
-            activeCallSessions.delete(tabId);
-          }
+        if (runTabId !== tabId && activeCallSessions.get(tabId)?.hook === callerHook) {
+          activeCallSessions.delete(tabId);
         }
 
         // A reused step tab may be held by a panel: refuse rather than wait, so the call cannot park for half a

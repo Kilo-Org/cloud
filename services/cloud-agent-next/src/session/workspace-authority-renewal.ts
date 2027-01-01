@@ -38,31 +38,9 @@ const WORKSPACE_AUTHORITY_RENEWAL_TIMEOUT_MS = 5_000;
  */
 const workspaceStatusCache = new Map<string, WorkspaceStatusCacheEntry>();
 const inFlightWorkspaceRenewals = new Map<string, InFlightWorkspaceRenewal>();
-/**
- * Per-workspace generation token. A renewal writes cache state only while its
- * key still carries the token it captured, so invalidating one workspace never
- * cancels or de-coalesces an unrelated workspace's renewal.
- */
-const workspaceCacheGenerations = new Map<string, number>();
-let nextWorkspaceCacheGeneration = 0;
 
 function workspaceCacheKey(ownerId: string, workspaceSessionId: string): string {
   return `${ownerId}:${workspaceSessionId}`;
-}
-
-function allocateWorkspaceCacheGeneration(key: string): number {
-  const generation = ++nextWorkspaceCacheGeneration;
-  workspaceCacheGenerations.set(key, generation);
-  return generation;
-}
-
-function isCurrentWorkspaceRenewal(key: string, generation: number): boolean {
-  return workspaceCacheGenerations.get(key) === generation;
-}
-
-function forgetWorkspaceCacheGenerationIfUnused(key: string): void {
-  if (workspaceStatusCache.has(key) || inFlightWorkspaceRenewals.has(key)) return;
-  workspaceCacheGenerations.delete(key);
 }
 
 function workspaceStatusCacheTtlMs(env: Env): number {
@@ -104,7 +82,6 @@ function readFreshWorkspaceStatus(key: string): WorkspaceAuthorityDescription | 
   if (entry === undefined) return undefined;
   if (entry.expiresAt <= Date.now()) {
     workspaceStatusCache.delete(key);
-    forgetWorkspaceCacheGenerationIfUnused(key);
     return undefined;
   }
   // Refresh insertion order so eviction is least-recently-used.
@@ -116,10 +93,8 @@ function readFreshWorkspaceStatus(key: string): WorkspaceAuthorityDescription | 
 function writeWorkspaceStatusCache(
   key: string,
   status: WorkspaceAuthorityDescription,
-  env: Env,
-  generation: number
+  env: Env
 ): void {
-  if (workspaceCacheGenerations.get(key) !== generation) return;
   const now = Date.now();
   const expiresAt = workspaceStatusCacheExpiresAt(env, status, now);
   if (expiresAt <= now) {
@@ -132,13 +107,7 @@ function writeWorkspaceStatusCache(
     const oldest = workspaceStatusCache.keys().next().value;
     if (oldest === undefined) break;
     workspaceStatusCache.delete(oldest);
-    forgetWorkspaceCacheGenerationIfUnused(oldest);
   }
-}
-
-function deleteWorkspaceStatusCacheEntry(key: string, generation: number): void {
-  if (workspaceCacheGenerations.get(key) !== generation) return;
-  workspaceStatusCache.delete(key);
 }
 
 /** Invalidates the cached workspace status for one workspace. */
@@ -150,7 +119,6 @@ export function invalidateWorkspaceAuthorityStatus(
   const inFlight = inFlightWorkspaceRenewals.get(key);
   workspaceStatusCache.delete(key);
   inFlightWorkspaceRenewals.delete(key);
-  workspaceCacheGenerations.delete(key);
   inFlight?.cancel();
 }
 
@@ -159,7 +127,6 @@ export function invalidateAllWorkspaceAuthorityStatuses(): void {
   const inFlight = [...inFlightWorkspaceRenewals.values()];
   workspaceStatusCache.clear();
   inFlightWorkspaceRenewals.clear();
-  workspaceCacheGenerations.clear();
   for (const entry of inFlight) entry.cancel();
 }
 
@@ -249,23 +216,18 @@ function scheduleWorkspaceRenewal(
   }
   if (fresh !== undefined) {
     workspaceStatusCache.delete(input.key);
-    forgetWorkspaceCacheGenerationIfUnused(input.key);
   }
   const existing = inFlightWorkspaceRenewals.get(input.key);
   if (existing !== undefined) return existing.promise;
-  const generation = allocateWorkspaceCacheGeneration(input.key);
   const invalidationController = new AbortController();
   const cancel = () => invalidationController.abort();
-  const promise = performWorkspaceAuthorityRenewal(
-    input,
-    generation,
-    invalidationController.signal
-  ).finally(() => {
-    if (inFlightWorkspaceRenewals.get(input.key)?.cancel === cancel) {
-      inFlightWorkspaceRenewals.delete(input.key);
-      forgetWorkspaceCacheGenerationIfUnused(input.key);
+  const promise = performWorkspaceAuthorityRenewal(input, invalidationController.signal).finally(
+    () => {
+      if (inFlightWorkspaceRenewals.get(input.key)?.cancel === cancel) {
+        inFlightWorkspaceRenewals.delete(input.key);
+      }
     }
-  });
+  );
   inFlightWorkspaceRenewals.set(input.key, { promise, cancel });
   return promise;
 }
@@ -279,7 +241,6 @@ async function performWorkspaceAuthorityRenewal(
     workspaceSessionId: string | undefined;
     key: string;
   },
-  generation: number,
   invalidationSignal: AbortSignal
 ): Promise<void> {
   const { env, ctx, userId, authToken, workspaceSessionId, key } = input;
@@ -292,22 +253,21 @@ async function performWorkspaceAuthorityRenewal(
         signal: invalidationSignal,
       },
       async signal => {
-        const isCancelled = () => signal.aborted || !isCurrentWorkspaceRenewal(key, generation);
         const status = await stub().describe();
-        if (isCancelled()) return;
+        if (signal.aborted) return;
         if (status.state !== 'expired') {
-          writeWorkspaceStatusCache(key, status, env, generation);
+          writeWorkspaceStatusCache(key, status, env);
           return;
         }
         if (status.authorizationId === null) return;
-        deleteWorkspaceStatusCacheEntry(key, generation);
+        workspaceStatusCache.delete(key);
         const expectedAuthorizationId = status.authorizationId;
         let secret: string;
         try {
           secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx);
         } catch (error) {
-          if (isCancelled()) return;
-          deleteWorkspaceStatusCacheEntry(key, generation);
+          if (signal.aborted) return;
+          workspaceStatusCache.delete(key);
           const failure = secretReadFailure(error);
           logger
             .withFields({
@@ -319,9 +279,9 @@ async function performWorkspaceAuthorityRenewal(
             .warn('Workspace Cloud Agent authority renewal signing secret unavailable');
           return;
         }
-        if (isCancelled()) return;
+        if (signal.aborted) return;
         if (!secret) {
-          deleteWorkspaceStatusCacheEntry(key, generation);
+          workspaceStatusCache.delete(key);
           logger
             .withFields({
               workspaceSessionId,
@@ -347,17 +307,17 @@ async function performWorkspaceAuthorityRenewal(
           onBindingRejected: reason =>
             logRuntimeAuthorizationDiagnostic(workspaceSessionId, 'workspace_authority', reason),
         });
-        if (isCancelled()) return;
+        if (signal.aborted) return;
         const runtimeAuthorizationSeal = await sealRuntimeAuthorization(
           created.authorization,
           secret
         );
-        if (isCancelled()) return;
+        if (signal.aborted) return;
         const result = await stub().reauthorize({
           expectedAuthorizationId,
           runtimeAuthorizationSeal,
         });
-        if (isCancelled()) return;
+        if (signal.aborted) return;
         if (result.status === 'renewed') {
           writeWorkspaceStatusCache(
             key,
@@ -367,22 +327,21 @@ async function performWorkspaceAuthorityRenewal(
               authorizationId: created.authorization.id,
               delegationExpiresAt: created.authorization.delegationExpiresAt,
             },
-            env,
-            generation
+            env
           );
         } else if (result.status !== 'not-needed') {
-          deleteWorkspaceStatusCacheEntry(key, generation);
+          workspaceStatusCache.delete(key);
           logger
             .withFields({ workspaceSessionId, status: result.status })
             .warn('Workspace Cloud Agent authority renewal refused');
         } else {
-          deleteWorkspaceStatusCacheEntry(key, generation);
+          workspaceStatusCache.delete(key);
         }
       }
     );
   } catch (error) {
     if (invalidationSignal.aborted) return;
-    deleteWorkspaceStatusCacheEntry(key, generation);
+    workspaceStatusCache.delete(key);
     logger
       .withFields({
         workspaceSessionId,

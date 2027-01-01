@@ -642,6 +642,591 @@ function boundContentParts(content: StoredContentPart[]): StoredContentPart[] {
   return !changed && parts.length === content.length ? content : parts;
 }
 
+/**
+ * Bounded, expiring lookup caches for projected versions. Entries are keyed by the exposed
+ * immutable array (or an owned mutable array) and are invalidated when its structure changes
+ * or a caller mutates it. Evicted or expired entries only cost a rescan, never correctness.
+ */
+const VERSION_INDEX_CACHE_MAX = 128;
+const VERSION_INDEX_CACHE_TTL_MS = 30_000;
+
+type VersionIndexCacheEntry<T> = { value: T; expiresAt: number };
+
+type ContentPartIndex = {
+  length: number;
+  scannedThrough: number;
+  text: number[];
+  reasoning: number[];
+  tools: Map<string, number>;
+};
+
+type TranscriptIndex = {
+  length: number;
+  assistants: Map<string, number>;
+};
+
+const contentPartIndexes = new Map<object, VersionIndexCacheEntry<ContentPartIndex>>();
+const transcriptIndexes = new Map<object, VersionIndexCacheEntry<TranscriptIndex>>();
+
+function readVersionIndex<T>(
+  cache: Map<object, VersionIndexCacheEntry<T>>,
+  key: object
+): T | undefined {
+  const entry = cache.get(key);
+  if (!entry) return undefined;
+  if (Date.now() >= entry.expiresAt) {
+    cache.delete(key);
+    return undefined;
+  }
+  // Refresh the entry so hot versions stay near the fresh end of the bounded cache.
+  cache.delete(key);
+  cache.set(key, entry);
+  return entry.value;
+}
+
+function writeVersionIndex<T>(
+  cache: Map<object, VersionIndexCacheEntry<T>>,
+  key: object,
+  value: T
+): void {
+  if (cache.has(key)) cache.delete(key);
+  while (cache.size >= VERSION_INDEX_CACHE_MAX) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+  cache.set(key, { value, expiresAt: Date.now() + VERSION_INDEX_CACHE_TTL_MS });
+}
+
+function invalidateContentPartIndex(value: unknown): void {
+  if (typeof value !== 'object' || value === null) return;
+  contentPartIndexes.delete(value);
+}
+
+function invalidateTranscriptIndex(value: unknown): void {
+  if (typeof value !== 'object' || value === null) return;
+  transcriptIndexes.delete(value);
+}
+
+function invalidateVersionIndexes(value: unknown): void {
+  if (typeof value !== 'object' || value === null) return;
+  contentPartIndexes.delete(value);
+  transcriptIndexes.delete(value);
+  transcriptLengths.delete(value as readonly NativeSnapshotMessage[]);
+}
+
+function createContentPartIndex(length: number): ContentPartIndex {
+  return { length, scannedThrough: 0, text: [], reasoning: [], tools: new Map() };
+}
+
+function createTranscriptIndex(length: number): TranscriptIndex {
+  return { length, assistants: new Map() };
+}
+
+/**
+ * Immutable sequence tree exposed as an ordinary array through a Proxy. Updating one entry or
+ * appending copies only a bounded path of small nodes, so retained versions stay unchanged.
+ */
+const SEQ_BRANCH = 16;
+const SEQ_LEAF = 32;
+
+type SeqLeaf<T> = { leaf: true; items: T[]; size: number };
+type SeqBranch<T> = { leaf: false; children: SeqNode<T>[]; size: number };
+type SeqNode<T> = SeqLeaf<T> | SeqBranch<T>;
+
+function seqLeaf<T>(items: T[]): SeqLeaf<T> {
+  return { leaf: true, items, size: items.length };
+}
+
+function seqBranch<T>(children: SeqNode<T>[]): SeqBranch<T> {
+  let size = 0;
+  for (const child of children) size += child.size;
+  return { leaf: false, children, size };
+}
+
+function seqNodeFromArray<T>(items: readonly T[]): SeqNode<T> | undefined {
+  if (items.length === 0) return undefined;
+  let level: SeqNode<T>[] = [];
+  for (let start = 0; start < items.length; start += SEQ_LEAF)
+    level.push(seqLeaf(items.slice(start, Math.min(items.length, start + SEQ_LEAF))));
+  while (level.length > SEQ_BRANCH) {
+    const next: SeqNode<T>[] = [];
+    for (let start = 0; start < level.length; start += SEQ_BRANCH)
+      next.push(seqBranch(level.slice(start, Math.min(level.length, start + SEQ_BRANCH))));
+    level = next;
+  }
+  return level.length === 1 ? level[0] : seqBranch(level);
+}
+
+function seqGet<T>(node: SeqNode<T> | undefined, index: number): T | undefined {
+  let current = node;
+  let offset = index;
+  while (current && !current.leaf) {
+    let child: SeqNode<T> | undefined;
+    for (const candidate of current.children) {
+      if (offset < candidate.size) {
+        child = candidate;
+        break;
+      }
+      offset -= candidate.size;
+    }
+    if (!child) return undefined;
+    current = child;
+  }
+  return current?.leaf ? current.items[offset] : undefined;
+}
+
+function seqSetNode<T>(node: SeqNode<T>, index: number, value: T): SeqNode<T> {
+  if (node.leaf) {
+    if (index < 0 || index >= node.items.length) return node;
+    const items = node.items.slice();
+    items[index] = value;
+    return seqLeaf(items);
+  }
+  let offset = index;
+  for (let position = 0; position < node.children.length; position++) {
+    const child = node.children[position];
+    if (!child || offset >= child.size) {
+      offset -= child?.size ?? 0;
+      continue;
+    }
+    const children = node.children.slice();
+    children[position] = seqSetNode(child, offset, value);
+    return seqBranch(children);
+  }
+  return node;
+}
+
+function seqAppendNode<T>(node: SeqNode<T>, value: T): { first: SeqNode<T>; second?: SeqNode<T> } {
+  if (node.leaf) {
+    if (node.items.length < SEQ_LEAF) {
+      const items = node.items.slice();
+      items.push(value);
+      return { first: seqLeaf(items) };
+    }
+    return { first: node, second: seqLeaf([value]) };
+  }
+  const lastPosition = node.children.length - 1;
+  const last = node.children[lastPosition];
+  if (!last) return { first: node };
+  const appended = seqAppendNode(last, value);
+  const children = node.children.slice();
+  children[lastPosition] = appended.first;
+  if (!appended.second) return { first: seqBranch(children) };
+  children.push(appended.second);
+  if (children.length <= SEQ_BRANCH) return { first: seqBranch(children) };
+  const middle = Math.floor(children.length / 2);
+  return {
+    first: seqBranch(children.slice(0, middle)),
+    second: seqBranch(children.slice(middle)),
+  };
+}
+
+function seqAppend<T>(node: SeqNode<T> | undefined, value: T): SeqNode<T> {
+  if (!node) return seqLeaf([value]);
+  const appended = seqAppendNode(node, value);
+  return appended.second ? seqBranch([appended.first, appended.second]) : appended.first;
+}
+
+function seqToArray<T>(node: SeqNode<T> | undefined): T[] {
+  const items: T[] = [];
+  const visit = (current: SeqNode<T>) => {
+    if (current.leaf) {
+      for (const item of current.items) items.push(item);
+      return;
+    }
+    for (const child of current.children) visit(child);
+  };
+  if (node) visit(node);
+  return items;
+}
+
+type PersistentHandle<T> = {
+  node: SeqNode<T> | undefined;
+  size: number;
+  plain?: T[];
+};
+
+const persistentHandles = new WeakMap<object, PersistentHandle<unknown>>();
+
+let projectedArrayReads = 0;
+
+/** Resets the deterministic structural-work counter used by reducer projection tests. */
+export function resetNativeProjectionReads(): void {
+  projectedArrayReads = 0;
+}
+
+/** Element reads performed through projected persistent arrays since the last reset. */
+export function nativeProjectionReads(): number {
+  return projectedArrayReads;
+}
+
+function persistentHandle<T>(value: unknown): PersistentHandle<T> | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  return persistentHandles.get(value) as PersistentHandle<T> | undefined;
+}
+
+function arrayIndex(property: string): number | undefined {
+  if (property.length === 0) return undefined;
+  if (property.length > 1 && property.charCodeAt(0) === 48) return undefined;
+  const index = Number(property);
+  return Number.isInteger(index) && index >= 0 && index < 0xffffffff ? index : undefined;
+}
+
+function handleSize<T>(handle: PersistentHandle<T>): number {
+  return handle.plain ? handle.plain.length : handle.size;
+}
+
+function handleGet<T>(handle: PersistentHandle<T>, index: number): T | undefined {
+  return handle.plain ? handle.plain[index] : seqGet(handle.node, index);
+}
+
+function ensurePlain<T>(handle: PersistentHandle<T>): T[] {
+  if (handle.plain) return handle.plain;
+  const plain = seqToArray(handle.node);
+  handle.plain = plain;
+  handle.node = undefined;
+  handle.size = plain.length;
+  return plain;
+}
+
+function* iteratePersistentHandle<T>(handle: PersistentHandle<T>): Generator<T> {
+  if (handle.plain) {
+    for (const item of handle.plain) {
+      projectedArrayReads++;
+      yield item;
+    }
+    return;
+  }
+  const visit = function* (node: SeqNode<T>): Generator<T> {
+    if (node.leaf) {
+      for (const item of node.items) {
+        projectedArrayReads++;
+        yield item;
+      }
+      return;
+    }
+    for (const child of node.children) yield* visit(child);
+  };
+  if (handle.node) yield* visit(handle.node);
+}
+
+function persistentArray<T>(node: SeqNode<T> | undefined, size: number): T[] {
+  const target: T[] = [];
+  const handle: PersistentHandle<T> = { node, size };
+  const proxy = new Proxy(target, {
+    get(_target, property, receiver) {
+      if (property === 'length') return handleSize(handle);
+      if (typeof property === 'string') {
+        const index = arrayIndex(property);
+        if (index !== undefined) {
+          if (index >= handleSize(handle)) return undefined;
+          projectedArrayReads++;
+          return handleGet(handle, index);
+        }
+      }
+      if (property === Symbol.iterator) return () => iteratePersistentHandle(handle);
+      return handle.plain
+        ? Reflect.get(handle.plain, property, receiver)
+        : Reflect.get(target, property, receiver);
+    },
+    has(target, property) {
+      if (typeof property === 'string') {
+        const index = arrayIndex(property);
+        if (index !== undefined) {
+          if (handle.plain) return index < handle.plain.length && index in handle.plain;
+          return index < handle.size;
+        }
+        if (handle.plain && Object.hasOwn(handle.plain, property)) return true;
+      }
+      return property in target;
+    },
+    ownKeys() {
+      const size = handleSize(handle);
+      const keys: string[] = [];
+      for (let index = 0; index < size; index++) keys.push(String(index));
+      if (handle.plain) {
+        for (const key of Object.keys(handle.plain))
+          if (arrayIndex(key) === undefined) keys.push(key);
+      }
+      keys.push('length');
+      return keys;
+    },
+    getOwnPropertyDescriptor(target, property) {
+      if (property === 'length')
+        return {
+          value: handleSize(handle),
+          writable: true,
+          enumerable: false,
+          configurable: false,
+        };
+      if (typeof property === 'string') {
+        const index = arrayIndex(property);
+        if (index !== undefined) {
+          if (handle.plain) {
+            if (index >= handle.plain.length || !(index in handle.plain)) return undefined;
+            return {
+              value: handle.plain[index],
+              writable: true,
+              enumerable: true,
+              configurable: true,
+            };
+          }
+          if (index < handle.size)
+            return {
+              value: handleGet(handle, index),
+              writable: true,
+              enumerable: true,
+              configurable: true,
+            };
+          return undefined;
+        }
+        if (handle.plain && Object.hasOwn(handle.plain, property))
+          return {
+            value: (handle.plain as unknown as Record<string, unknown>)[property],
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          };
+      }
+      return Reflect.getOwnPropertyDescriptor(target, property);
+    },
+    set(_target, property, value) {
+      const plain = ensurePlain(handle);
+      invalidateVersionIndexes(proxy);
+      if (property === 'length') {
+        plain.length = typeof value === 'number' ? value : Number(value);
+        return true;
+      }
+      if (typeof property === 'string') {
+        const index = arrayIndex(property);
+        if (index !== undefined) {
+          plain[index] = value as T;
+          return true;
+        }
+      }
+      return Reflect.set(plain, property, value, plain);
+    },
+    deleteProperty(_target, property) {
+      const plain = ensurePlain(handle);
+      invalidateVersionIndexes(proxy);
+      if (typeof property === 'string') {
+        const index = arrayIndex(property);
+        if (index !== undefined) {
+          delete plain[index];
+          return true;
+        }
+      }
+      return Reflect.deleteProperty(plain, property);
+    },
+    defineProperty(_target, property, descriptor) {
+      const plain = ensurePlain(handle);
+      invalidateVersionIndexes(proxy);
+      return Reflect.defineProperty(plain, property, descriptor);
+    },
+  });
+  persistentHandles.set(proxy, handle);
+  return proxy;
+}
+
+function immutableReplace<T>(source: readonly T[], index: number, value: T): T[] {
+  const handle = persistentHandle<T>(source);
+  if (handle && !handle.plain && handle.node) {
+    return persistentArray(seqSetNode(handle.node, index, value), handle.size);
+  }
+  const items = handle?.plain ?? source;
+  const node = seqNodeFromArray(items);
+  return persistentArray(node ? seqSetNode(node, index, value) : undefined, items.length);
+}
+
+function immutableAppend<T>(source: readonly T[] | undefined, value: T): T[] {
+  const handle = source ? persistentHandle<T>(source) : undefined;
+  if (handle && !handle.plain) {
+    return persistentArray(seqAppend(handle.node, value), handle.size + 1);
+  }
+  const items = handle?.plain ?? source ?? [];
+  return persistentArray(seqAppend(seqNodeFromArray(items), value), items.length + 1);
+}
+
+function persistentFromParts(parts: readonly StoredContentPart[]): StoredContentPart[] {
+  return persistentArray(seqNodeFromArray(parts), parts.length);
+}
+
+function setOwnedElement<T>(array: T[], index: number, value: T): void {
+  const handle = persistentHandle<T>(array);
+  if (!handle) {
+    array[index] = value;
+    return;
+  }
+  if (handle.plain) {
+    handle.plain[index] = value;
+    invalidateVersionIndexes(array);
+    return;
+  }
+  if (handle.node) {
+    handle.node = seqSetNode(handle.node, index, value);
+    return;
+  }
+  const plain = ensurePlain(handle);
+  plain[index] = value;
+  invalidateVersionIndexes(array);
+}
+
+const EMPTY_CONTENT_PARTS: readonly StoredContentPart[] = [];
+
+function contentIndexFor(
+  content: readonly StoredContentPart[] | undefined
+): ContentPartIndex | undefined {
+  if (!content || !persistentHandle(content)) return undefined;
+  const cached = readVersionIndex(contentPartIndexes, content);
+  if (!cached) return undefined;
+  if (cached.length !== content.length) {
+    invalidateContentPartIndex(content);
+    return undefined;
+  }
+  return cached;
+}
+
+function contentIndexForUpdate(
+  content: readonly StoredContentPart[] | undefined
+): ContentPartIndex {
+  return contentIndexFor(content) ?? createContentPartIndex(content?.length ?? 0);
+}
+
+function rememberContentIndex(
+  content: readonly StoredContentPart[] | undefined,
+  index: ContentPartIndex
+): void {
+  const handle = persistentHandle(content);
+  if (!handle || handle.plain || index.length !== content?.length) return;
+  if (content) writeVersionIndex(contentPartIndexes, content, index);
+}
+
+function resetContentPartIndex(index: ContentPartIndex, length: number): void {
+  index.length = length;
+  index.scannedThrough = 0;
+  index.text.length = 0;
+  index.reasoning.length = 0;
+  index.tools.clear();
+}
+
+function findPartOrdinal(
+  content: readonly StoredContentPart[],
+  kind: 'text' | 'reasoning',
+  ordinal: number,
+  index: ContentPartIndex
+): { found?: number; seen: number } {
+  if (index.length !== content.length || index.scannedThrough > content.length)
+    resetContentPartIndex(index, content.length);
+  const list = kind === 'text' ? index.text : index.reasoning;
+  if (ordinal < list.length) {
+    const cached = list[ordinal];
+    if (cached !== undefined && cached < content.length && content[cached]?.type === kind)
+      return { found: cached, seen: list.length };
+    resetContentPartIndex(index, content.length);
+  }
+  let position = index.scannedThrough;
+  while (position < content.length && list.length <= ordinal) {
+    const part = content[position];
+    if (part?.type === 'text') index.text.push(position);
+    else if (part?.type === 'reasoning') index.reasoning.push(position);
+    position++;
+  }
+  index.scannedThrough = position;
+  if (ordinal < list.length) {
+    const found = list[ordinal];
+    if (found !== undefined) return { found, seen: list.length };
+  }
+  return { seen: list.length };
+}
+
+function findToolPart(
+  content: readonly StoredContentPart[],
+  id: string,
+  index: ContentPartIndex
+): number {
+  if (index.length !== content.length || index.scannedThrough > content.length)
+    resetContentPartIndex(index, content.length);
+  const cached = index.tools.get(id);
+  if (cached !== undefined) {
+    if (cached === -1) return -1;
+    if (cached < content.length) {
+      const part = content[cached];
+      if (part?.type === 'tool' && part.id === id) return cached;
+    }
+    index.tools.delete(id);
+  }
+  for (let position = content.length - 1; position >= 0; position--) {
+    const part = content[position];
+    if (part?.type === 'tool' && part.id === id) {
+      index.tools.set(id, position);
+      return position;
+    }
+  }
+  index.tools.set(id, -1);
+  return -1;
+}
+
+function contentIndexAfterAppend(
+  index: ContentPartIndex | undefined,
+  part: StoredContentPart,
+  oldLength: number
+): ContentPartIndex | undefined {
+  if (!index) return undefined;
+  const next: ContentPartIndex = {
+    length: oldLength + 1,
+    scannedThrough: index.scannedThrough,
+    text: index.text.slice(),
+    reasoning: index.reasoning.slice(),
+    tools: new Map(index.tools),
+  };
+  if (part.type === 'tool' && typeof part.id === 'string') next.tools.set(part.id, oldLength);
+  if (next.scannedThrough === oldLength) {
+    if (part.type === 'text') next.text.push(oldLength);
+    else if (part.type === 'reasoning') next.reasoning.push(oldLength);
+    next.scannedThrough = oldLength + 1;
+  }
+  return next;
+}
+
+function replaceContentPart(
+  source: readonly StoredContentPart[],
+  index: number,
+  part: StoredContentPart,
+  contentIndex: ContentPartIndex
+): StoredContentPart[] {
+  const next = immutableReplace(source, index, part);
+  contentIndex.length = next.length;
+  writeVersionIndex(contentPartIndexes, next, contentIndex);
+  return next;
+}
+
+function appendContentPart(
+  source: readonly StoredContentPart[] | undefined,
+  part: StoredContentPart,
+  contentIndex: ContentPartIndex
+): StoredContentPart[] {
+  const oldLength = source?.length ?? 0;
+  const next = immutableAppend(source, part);
+  const derived = contentIndexAfterAppend(contentIndex, part, oldLength);
+  if (derived) writeVersionIndex(contentPartIndexes, next, derived);
+  return next;
+}
+
+function transcriptIndexFor(
+  messages: readonly NativeSnapshotMessage[],
+  allowed: boolean
+): TranscriptIndex | undefined {
+  if (!allowed) return undefined;
+  const cached = readVersionIndex(transcriptIndexes, messages);
+  if (!cached) return undefined;
+  if (cached.length !== messages.length) {
+    invalidateTranscriptIndex(messages);
+    return undefined;
+  }
+  return cached;
+}
+
 /** The entries one frame replaced, or `undefined` when it may have touched untracked ones. */
 export type NativeEventProjection = {
   messages: NativeSnapshotMessage[];
@@ -1058,12 +1643,25 @@ export function projectNativeEvent(
     } else if (event.type === 'session.message.content.updated') {
       const { data } = event;
       if (data.content.length > NATIVE_MESSAGE_MAX_PARTS) return item;
-      const content = boundContentParts(data.content);
+      invalidateContentPartIndex(message.content);
+      const content = persistentFromParts(boundContentParts(data.content));
       next['content'] = content;
       contentToKeep = content;
     } else {
-      const content = [...(message.content ?? [])];
+      const sourceContent = message.content ?? EMPTY_CONTENT_PARTS;
+      const contentIndex = contentIndexForUpdate(sourceContent);
       const kind = event.type.startsWith('session.reasoning.') ? 'reasoning' : 'text';
+      let replacedIndex = -1;
+      let replacedPart: StoredContentPart | undefined;
+      let appendedPart: StoredContentPart | undefined;
+      const setContentPart = (index: number, part: StoredContentPart) => {
+        touched = index;
+        if (index >= sourceContent.length) appendedPart = part;
+        else {
+          replacedIndex = index;
+          replacedPart = part;
+        }
+      };
       if (
         event.type === 'session.text.started' ||
         event.type === 'session.text.delta' ||
@@ -1073,21 +1671,17 @@ export function projectNativeEvent(
         event.type === 'session.reasoning.ended'
       ) {
         const ordinal = event.data.ordinal;
-        let index: number | undefined;
-        let seen = 0;
-        for (let position = 0; position < content.length; position++) {
-          if (content[position]?.type === kind && seen++ === ordinal) {
-            index = position;
-            break;
-          }
-        }
-        if (index === undefined) {
-          if (content.length >= NATIVE_MESSAGE_MAX_PARTS) return item;
+        const located = findPartOrdinal(sourceContent, kind, ordinal, contentIndex);
+        rememberContentIndex(sourceContent, contentIndex);
+        let partIndex = located.found;
+        let previous: StoredContentPart;
+        if (partIndex === undefined) {
+          if (sourceContent.length >= NATIVE_MESSAGE_MAX_PARTS) return item;
           // A replay may start with an ephemeral delta at the durable snapshot frontier.
           // Missing preceding parts stay incomplete until native snapshot recovery succeeds.
-          if (ordinal !== seen) return withIncomplete(item);
-          index = content.length;
-          const basePart = {
+          if (ordinal !== located.seen) return withIncomplete(item);
+          partIndex = sourceContent.length;
+          const basePart: StoredContentPart = {
             type: kind,
             text: '',
             ...(kind === 'reasoning'
@@ -1101,7 +1695,7 @@ export function projectNativeEvent(
               ? undefined
               : readEventField(event.data, 'native');
           if (frontierNative === undefined) {
-            content.push(basePart);
+            previous = basePart;
           } else {
             const delta = readEventField(event.data, 'delta');
             const reserved =
@@ -1118,16 +1712,18 @@ export function projectNativeEvent(
               !Array.isArray(frontierNative)
                 ? boundRecord(frontierNative as Record<string, unknown>, budget)
                 : boundJson(frontierNative, budget);
-            content.push({ ...basePart, native: bounded.value });
+            previous = { ...basePart, native: bounded.value };
           }
+        } else {
+          const existing = sourceContent[partIndex];
+          if (!existing) return item;
+          previous = existing;
         }
-        touched = index;
-        const previous = content[index];
-        if (!previous) return item;
+        let updatedPart: StoredContentPart;
         if (event.type === 'session.text.delta' || event.type === 'session.reasoning.delta') {
           // The stored part was validated when it entered the projection; a delta only appends
           // to its text, so re-validating the accumulated part would cost what it grew to.
-          content[index] = {
+          updatedPart = {
             ...previous,
             text: appendPartText(message, previous.text ?? '', event.data.delta),
           };
@@ -1135,7 +1731,7 @@ export function projectNativeEvent(
           event.type === 'session.text.started' ||
           event.type === 'session.reasoning.started'
         ) {
-          content[index] = contentPartSchema.parse({
+          updatedPart = contentPartSchema.parse({
             ...previous,
             text: '',
           });
@@ -1165,13 +1761,14 @@ export function projectNativeEvent(
             );
             native = boundRecord(ended.native, budget).value;
           }
-          content[index] = contentPartSchema.parse({
+          updatedPart = contentPartSchema.parse({
             ...previous,
             text,
             ...(native === undefined ? {} : { native }),
             ...(reasoningTime === undefined ? {} : { time: reasoningTime }),
           });
         }
+        setContentPart(partIndex, updatedPart);
       } else if (
         event.type === 'session.tool.input.started' ||
         event.type === 'session.tool.input.delta' ||
@@ -1181,148 +1778,153 @@ export function projectNativeEvent(
         event.type === 'session.tool.success' ||
         event.type === 'session.tool.failed'
       ) {
-        let index = -1;
-        for (let position = content.length - 1; position >= 0; position--) {
-          if (content[position]?.type === 'tool' && content[position]?.id === event.data.id) {
-            index = position;
-            break;
-          }
-        }
-        // A tool whose start was dropped at the part limit has no part to update.
-        if (
-          content.length >= NATIVE_MESSAGE_MAX_PARTS &&
-          (index === -1 || event.type === 'session.tool.input.started')
-        )
-          return item;
         if (event.type === 'session.tool.input.started') {
+          if (sourceContent.length >= NATIVE_MESSAGE_MAX_PARTS) return item;
           const started = event.data;
-          index = content.length;
-          content.push({
+          setContentPart(sourceContent.length, {
             type: 'tool',
             id: started.id,
             name: started.name,
             time: { created: requireCreated(created) },
             state: { status: 'streaming', input: '' },
           });
-        }
-        touched = index;
-        const previous = content[index];
-        if (!previous?.state) return withIncomplete(item);
-        const part = { ...previous };
-        content[index] = part;
-        const state = previous.state;
-        if (event.type === 'session.tool.input.delta' && state.status === 'streaming')
-          part.state = {
-            ...state,
-            input: appendPartText(message, z.string().parse(state.input), event.data.delta),
-          };
-        else if (event.type === 'session.tool.input.ended' && state.status === 'streaming')
-          part.state = {
-            ...state,
-            input: replacePartText(message, z.string().parse(state.input), event.data.text),
-          };
-        else if (event.type === 'session.tool.called') {
-          const toolData = event.data;
-          const previousLength = valueLength(previous);
-          const allowed = allowedPartLength(message, previousLength);
-          const time = {
-            ...part.time,
-            created: part.time?.created ?? requireCreated(created),
-            ran: requireCreated(created),
-          };
-          const base = {
-            ...previous,
-            native: undefined,
-            executed: toolData.executed,
-            time,
-            state: { status: 'running', input: {}, metadata: {} },
-          };
-          let budget = Math.max(0, allowed - valueLength(base));
-          const input = boundRecord(toolData.input, budget);
-          budget -= input.length;
-          const native =
-            toolData.native === undefined
-              ? undefined
-              : boundRecord(toolData.native, Math.max(0, budget));
-          part['executed'] = toolData.executed;
-          part['native'] = native?.value;
-          part.time = time;
-          part.state = { status: 'running', input: input.value, metadata: {} };
-        } else if (event.type === 'session.tool.progress' && state.status === 'running') {
-          const allowed = allowedPartLength(message, valueLength(previous));
-          const base = { ...previous, state: { ...state, metadata: {} } };
-          const budget = Math.max(0, allowed - valueLength(base));
-          part.state = { ...state, metadata: boundRecord(event.data.metadata, budget).value };
-        } else if (
-          (event.type === 'session.tool.success' && state.status === 'running') ||
-          (event.type === 'session.tool.failed' &&
-            (state.status === 'streaming' || state.status === 'running'))
-        ) {
-          const allowed = allowedPartLength(message, valueLength(previous));
-          const status = event.type === 'session.tool.success' ? 'completed' : 'error';
-          const input = typeof state.input === 'string' ? {} : state.input;
-          const time = {
-            ...part.time,
-            created: part.time?.created ?? requireCreated(created),
-            completed: requireCreated(created),
-          };
-          const executed = event.data.executed === true || part['executed'] === true;
-          const base = {
-            ...previous,
-            executed,
-            native: undefined,
-            time,
-            state: { status, input, content: undefined, metadata: undefined, error: undefined },
-          };
-          let budget = Math.max(0, allowed - valueLength(base));
-          let error: unknown;
-          if (event.type === 'session.tool.failed') {
-            const bounded = boundRecord(event.data.error, budget);
-            const parsed = errorSchema.safeParse(bounded.value);
-            if (parsed.success) {
-              error = parsed.data;
+        } else {
+          const partIndex = findToolPart(sourceContent, event.data.id, contentIndex);
+          rememberContentIndex(sourceContent, contentIndex);
+          // A tool whose start was dropped at the part limit has no part to update.
+          if (sourceContent.length >= NATIVE_MESSAGE_MAX_PARTS && partIndex === -1) return item;
+          const previous = partIndex >= 0 ? sourceContent[partIndex] : undefined;
+          if (!previous?.state) return withIncomplete(item);
+          touched = partIndex;
+          const part = { ...previous };
+          const state = previous.state;
+          if (event.type === 'session.tool.input.delta' && state.status === 'streaming')
+            part.state = {
+              ...state,
+              input: appendPartText(message, z.string().parse(state.input), event.data.delta),
+            };
+          else if (event.type === 'session.tool.input.ended' && state.status === 'streaming')
+            part.state = {
+              ...state,
+              input: replacePartText(message, z.string().parse(state.input), event.data.text),
+            };
+          else if (event.type === 'session.tool.called') {
+            const toolData = event.data;
+            const previousLength = valueLength(previous);
+            const allowed = allowedPartLength(message, previousLength);
+            const time = {
+              ...part.time,
+              created: part.time?.created ?? requireCreated(created),
+              ran: requireCreated(created),
+            };
+            const base = {
+              ...previous,
+              native: undefined,
+              executed: toolData.executed,
+              time,
+              state: { status: 'running', input: {}, metadata: {} },
+            };
+            let budget = Math.max(0, allowed - valueLength(base));
+            const input = boundRecord(toolData.input, budget);
+            budget -= input.length;
+            const native =
+              toolData.native === undefined
+                ? undefined
+                : boundRecord(toolData.native, Math.max(0, budget));
+            part['executed'] = toolData.executed;
+            part['native'] = native?.value;
+            part.time = time;
+            part.state = { status: 'running', input: input.value, metadata: {} };
+          } else if (event.type === 'session.tool.progress' && state.status === 'running') {
+            const allowed = allowedPartLength(message, valueLength(previous));
+            const base = { ...previous, state: { ...state, metadata: {} } };
+            const budget = Math.max(0, allowed - valueLength(base));
+            part.state = { ...state, metadata: boundRecord(event.data.metadata, budget).value };
+          } else if (
+            (event.type === 'session.tool.success' && state.status === 'running') ||
+            (event.type === 'session.tool.failed' &&
+              (state.status === 'streaming' || state.status === 'running'))
+          ) {
+            const allowed = allowedPartLength(message, valueLength(previous));
+            const status = event.type === 'session.tool.success' ? 'completed' : 'error';
+            const input = typeof state.input === 'string' ? {} : state.input;
+            const time = {
+              ...part.time,
+              created: part.time?.created ?? requireCreated(created),
+              completed: requireCreated(created),
+            };
+            const executed = event.data.executed === true || part['executed'] === true;
+            const base = {
+              ...previous,
+              executed,
+              native: undefined,
+              time,
+              state: { status, input, content: undefined, metadata: undefined, error: undefined },
+            };
+            let budget = Math.max(0, allowed - valueLength(base));
+            let error: unknown;
+            if (event.type === 'session.tool.failed') {
+              const bounded = boundRecord(event.data.error, budget);
+              const parsed = errorSchema.safeParse(bounded.value);
+              if (parsed.success) {
+                error = parsed.data;
+                budget -= bounded.length;
+              }
+            }
+            let metadata: Record<string, unknown> | undefined;
+            if (event.data.metadata !== undefined) {
+              const bounded = boundRecord(event.data.metadata, budget);
+              metadata = bounded.value;
               budget -= bounded.length;
             }
+            let content: ToolContent[] | undefined;
+            if (event.data.content !== undefined) {
+              const bounded = boundToolContent(event.data.content, budget);
+              content = bounded.value;
+              budget -= bounded.length;
+            }
+            const rawNative =
+              event.data.native === undefined
+                ? previous['native']
+                : { ...optionalRecordSchema.parse(part['native']), ...event.data.native };
+            part['executed'] = executed;
+            part.time = time;
+            if (rawNative !== undefined) {
+              const bounded =
+                typeof rawNative === 'object' && rawNative !== null && !Array.isArray(rawNative)
+                  ? boundRecord(rawNative as Record<string, unknown>, budget)
+                  : boundJson(rawNative, budget);
+              part['native'] = bounded.value;
+              budget -= bounded.length;
+            }
+            // Terminal events are self-contained: do not retain ephemeral progress metadata.
+            part.state = toolStateSchema.parse({
+              status,
+              input,
+              ...(metadata === undefined ? {} : { metadata }),
+              ...(content === undefined ? {} : { content }),
+              ...(error === undefined ? {} : { error }),
+            });
           }
-          let metadata: Record<string, unknown> | undefined;
-          if (event.data.metadata !== undefined) {
-            const bounded = boundRecord(event.data.metadata, budget);
-            metadata = bounded.value;
-            budget -= bounded.length;
-          }
-          let content: ToolContent[] | undefined;
-          if (event.data.content !== undefined) {
-            const bounded = boundToolContent(event.data.content, budget);
-            content = bounded.value;
-            budget -= bounded.length;
-          }
-          const rawNative =
-            event.data.native === undefined
-              ? previous['native']
-              : { ...optionalRecordSchema.parse(part['native']), ...event.data.native };
-          part['executed'] = executed;
-          part.time = time;
-          if (rawNative !== undefined) {
-            const bounded =
-              typeof rawNative === 'object' && rawNative !== null && !Array.isArray(rawNative)
-                ? boundRecord(rawNative as Record<string, unknown>, budget)
-                : boundJson(rawNative, budget);
-            part['native'] = bounded.value;
-            budget -= bounded.length;
-          }
-          // Terminal events are self-contained: do not retain ephemeral progress metadata.
-          part.state = toolStateSchema.parse({
-            status,
-            input,
-            ...(metadata === undefined ? {} : { metadata }),
-            ...(content === undefined ? {} : { content }),
-            ...(error === undefined ? {} : { error }),
-          });
+          setContentPart(partIndex, part);
         }
       } else return item;
-      next['content'] = content;
-      contentToKeep = content;
-      contentReplacement = content;
+      if (appendedPart !== undefined) {
+        const content = appendContentPart(message.content, appendedPart, contentIndex);
+        next['content'] = content;
+        contentToKeep = content;
+        contentReplacement = content;
+      } else if (replacedPart !== undefined) {
+        const content = replaceContentPart(
+          sourceContent,
+          replacedIndex,
+          replacedPart,
+          contentIndex
+        );
+        next['content'] = content;
+        contentToKeep = content;
+        contentReplacement = content;
+      } else return item;
     }
     const validated =
       contentReplacement !== undefined
@@ -1345,28 +1947,68 @@ export function projectNativeEvent(
     entryLengths.set(updated, liveLengths.get(validated) ?? 0);
     return updated;
   };
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const item = messages[index];
-    if (!item || item.message.id !== messageID || item.message.type !== 'assistant') continue;
-    const updated = update(item);
-    if (updated === item) return { messages, changed: [] };
-    const oldLength = liveLengths.get(item.message) ?? 0;
-    const newLength = liveLengths.get(updated.message) ?? 0;
-    const baseTotal = transcriptLength(messages);
-    const replaced = mutable ? messages : messages.slice();
-    replaced[index] = updated;
-    const total = Math.max(0, baseTotal - (entryLengths.get(item) ?? oldLength) + newLength);
-    transcriptLengths.set(replaced, total);
-    if (newLength <= oldLength) return { messages: replaced, changed: [updated] };
-    const fitted = fitTranscript(replaced, total);
-    if (fitted.messages === replaced) return { messages: replaced, changed: [updated] };
-    if (mutable) {
-      replaced.splice(0, replaced.length - fitted.messages.length);
-      transcriptLengths.set(replaced, fitted.total);
+  const cacheableTranscript = mutable || persistentHandle(messages) !== undefined;
+  let transcriptIndex = transcriptIndexFor(messages, cacheableTranscript);
+  let targetIndex = -1;
+  if (transcriptIndex) {
+    const cached = transcriptIndex.assistants.get(messageID);
+    if (cached !== undefined && cached >= 0 && cached < messages.length) {
+      const item = messages[cached];
+      if (item && item.message.id === messageID && item.message.type === 'assistant')
+        targetIndex = cached;
+      else transcriptIndex.assistants.delete(messageID);
     }
-    return { messages: mutable ? replaced : fitted.messages, changed: undefined };
   }
-  return { messages, changed: [] };
+  if (targetIndex === -1) {
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const item = messages[index];
+      if (!item || item.message.id !== messageID || item.message.type !== 'assistant') continue;
+      targetIndex = index;
+      if (!transcriptIndex) transcriptIndex = createTranscriptIndex(messages.length);
+      transcriptIndex.assistants.set(messageID, targetIndex);
+      break;
+    }
+  }
+  if (targetIndex === -1) return { messages, changed: [] };
+  const item = messages[targetIndex];
+  if (!item) return { messages, changed: [] };
+  const updated = update(item);
+  if (updated === item) return { messages, changed: [] };
+  const oldLength = liveLengths.get(item.message) ?? 0;
+  const newLength = liveLengths.get(updated.message) ?? 0;
+  const baseTotal = transcriptLength(messages);
+  const total = Math.max(0, baseTotal - (entryLengths.get(item) ?? oldLength) + newLength);
+  const targetTranscriptIndex = transcriptIndex ?? createTranscriptIndex(messages.length);
+  if (mutable) {
+    setOwnedElement(messages, targetIndex, updated);
+    transcriptLengths.set(messages, total);
+    if (newLength <= oldLength) {
+      writeVersionIndex(transcriptIndexes, messages, targetTranscriptIndex);
+      return { messages, changed: [updated] };
+    }
+    const fitted = fitTranscript(messages, total);
+    if (fitted.messages === messages) {
+      writeVersionIndex(transcriptIndexes, messages, targetTranscriptIndex);
+      return { messages, changed: [updated] };
+    }
+    messages.splice(0, messages.length - fitted.messages.length);
+    transcriptLengths.set(messages, fitted.total);
+    invalidateTranscriptIndex(messages);
+    return { messages, changed: undefined };
+  }
+  const replaced = immutableReplace(messages, targetIndex, updated);
+  transcriptLengths.set(replaced, total);
+  if (newLength <= oldLength) {
+    writeVersionIndex(transcriptIndexes, replaced, targetTranscriptIndex);
+    return { messages: replaced, changed: [updated] };
+  }
+  const fitted = fitTranscript(replaced, total);
+  if (fitted.messages === replaced) {
+    writeVersionIndex(transcriptIndexes, replaced, targetTranscriptIndex);
+    return { messages: replaced, changed: [updated] };
+  }
+  invalidateTranscriptIndex(replaced);
+  return { messages: fitted.messages, changed: undefined };
 }
 
 /** Native public events use the runtime's message-updater semantics, not Cloud cursors. */

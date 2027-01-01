@@ -782,6 +782,93 @@ test('equal-position ephemeral deltas fill incomplete snapshots and terminal sta
   connection.close();
 });
 
+test('streamingProjection publishes immutable live-state history across repeated deltas', async () => {
+  const snapshotMessages: NativeSnapshot['messages'] = [
+    {
+      seq: 1,
+      message: {
+        id: 'msg_m',
+        type: 'assistant',
+        agent: 'build',
+        model: { id: 'model', providerID: 'kilo' },
+        time: { created: 1 },
+        content: [{ type: 'text', text: 'base ' }],
+      },
+    },
+    ...Array.from({ length: 20 }, (_, index) => ({
+      seq: index + 2,
+      message: {
+        id: `msg_u_${index}`,
+        type: 'user',
+        text: `later ${index}`,
+        time: { created: index + 2 },
+      },
+    })),
+  ];
+  snapshot.mockResolvedValue({
+    position: 0,
+    revision: 1,
+    session: sessionMetadata,
+    entities: [],
+    messages: snapshotMessages,
+  });
+  const { client } = fixture();
+  const published: NativeSessionState[] = [];
+  const connection = client.connectSession('ses_a', value => {
+    published.push(value);
+  });
+  await flush();
+  const socket = connectedSocket();
+  socket.frame('hello', hello());
+  await flush();
+  const initial = published.at(-1);
+  if (!initial) throw new Error('Missing initial state');
+  const initialMessages = initial.messages;
+  const initialEntry = initialMessages[0];
+  socket.frame(
+    'session.text.delta',
+    {
+      syncPosition: 1,
+      data: { data: { assistantMessageID: 'msg_m', ordinal: 0, delta: 'first' } },
+    },
+    1,
+    'events'
+  );
+  await flush();
+  const firstDelta = published.at(-1);
+  if (!firstDelta) throw new Error('Missing first delta state');
+  const firstDeltaEntry = firstDelta.messages[0];
+  expect(firstDeltaEntry?.message.content).toEqual([{ type: 'text', text: 'base first' }]);
+  for (let seq = 2; seq <= 12; seq++) {
+    socket.frame(
+      'session.text.delta',
+      {
+        syncPosition: seq,
+        data: { data: { assistantMessageID: 'msg_m', ordinal: 0, delta: ` d${seq}` } },
+      },
+      seq,
+      'events'
+    );
+    await flush();
+  }
+  const latest = published.at(-1);
+  if (!latest) throw new Error('Missing latest state');
+  expect(latest.messages[0]?.message.content).toEqual([
+    {
+      type: 'text',
+      text: `base first${Array.from({ length: 11 }, (_, index) => ` d${index + 2}`).join('')}`,
+    },
+  ]);
+  expect(latest.messages.slice(1).map(item => item.message.id)).toEqual(
+    initialMessages.slice(1).map(item => item.message.id)
+  );
+  expect(initialMessages[0]).toBe(initialEntry);
+  expect(initialEntry?.message.content).toEqual([{ type: 'text', text: 'base ' }]);
+  expect(firstDelta.messages[0]).toBe(firstDeltaEntry);
+  expect(firstDeltaEntry?.message.content).toEqual([{ type: 'text', text: 'base first' }]);
+  connection.close();
+});
+
 test('first-attachment state supplies identity and quiet reconnect retains it', async () => {
   const { client, calls } = fixture();
   const connection = client.connectSession('ses_a', () => {});

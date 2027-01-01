@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { kilo2MessageSchema } from '@kilocode/session-ingest-contracts';
-import { applyNativeEvent, projectNativeEvent } from './native-conversation-reducer';
+import {
+  applyNativeEvent,
+  nativeProjectionReads,
+  projectNativeEvent,
+  resetNativeProjectionReads,
+} from './native-conversation-reducer';
 import type { NativeEvent } from './native-sync';
 import type { NativeSnapshotMessage } from './native-sync-snapshot';
 
@@ -1471,6 +1476,407 @@ test('native event schemas reject invalid ordinals and retain unknown message fi
     )
   );
   expect(projected[1]?.message['tokens']).toEqual(extendedTokens);
+});
+
+function largeAnswerTranscript(trailingCount: number) {
+  const partReads = { count: 0 };
+  const tracked = (part: ContentPart): ContentPart =>
+    new Proxy(part, {
+      get(target, key, receiver) {
+        if (typeof key === 'string') partReads.count++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+  const content: ContentPart[] = [
+    {
+      type: 'tool',
+      id: 'call_target',
+      name: 'shell',
+      time: { created: 1 },
+      state: { status: 'streaming', input: '' },
+    },
+  ];
+  for (let index = 1; index <= 100; index++)
+    content.push(tracked({ type: index % 2 === 1 ? 'text' : 'reasoning', text: `part_${index}` }));
+  for (let index = 0; index < 60; index++)
+    content.push(
+      tracked({
+        type: 'tool',
+        id: `call_other_${index}`,
+        name: 'shell',
+        time: { created: 1 },
+        state: { status: 'streaming', input: '' },
+      })
+    );
+  const trailingReads = { count: 0 };
+  const trailing: NativeSnapshotMessage[] = Array.from({ length: trailingCount }, (_, index) => {
+    const message = {
+      id: `msg_trail_${index}`,
+      type: 'user' as const,
+      text: 'later',
+      time: { created: index + 2 },
+    };
+    return {
+      seq: index + 2,
+      get message() {
+        trailingReads.count++;
+        return message;
+      },
+    } as NativeSnapshotMessage;
+  });
+  const answer: NativeSnapshotMessage = {
+    seq: 1,
+    message: {
+      id: 'msg_answer',
+      type: 'assistant',
+      agent: 'plan',
+      model: { providerID: 'vendor', id: 'model' },
+      time: { created: 1 },
+      content,
+    },
+  };
+  return { messages: [answer, ...trailing], partReads, trailingReads };
+}
+
+test('repeated streamed deltas avoid transcript copies and part scans on warmed projections', () => {
+  const { messages: initial, partReads, trailingReads } = largeAnswerTranscript(80);
+  const originalContent = initial[0]?.message.content;
+  const originalFirstPart = originalContent?.[0];
+  let messages = initial;
+
+  // Warm every targeted lookup once, then measure only the steady-state deltas.
+  messages = applyNativeEvent(
+    messages,
+    frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 49, delta: 't' }, 2)
+  );
+  messages = applyNativeEvent(
+    messages,
+    frame(
+      'session.reasoning.delta',
+      { assistantMessageID: 'msg_answer', ordinal: 49, delta: 'r' },
+      3
+    )
+  );
+  messages = applyNativeEvent(
+    messages,
+    frame(
+      'session.tool.input.delta',
+      { assistantMessageID: 'msg_answer', id: 'call_target', delta: 'i' },
+      4
+    )
+  );
+  const retained = messages;
+  const retainedText = retained[0]?.message.content?.[99]?.text;
+  partReads.count = 0;
+  trailingReads.count = 0;
+  resetNativeProjectionReads();
+  for (let step = 0; step < 6; step++) {
+    messages = applyNativeEvent(
+      messages,
+      frame(
+        'session.text.delta',
+        { assistantMessageID: 'msg_answer', ordinal: 49, delta: 't' },
+        5 + step * 3
+      )
+    );
+    messages = applyNativeEvent(
+      messages,
+      frame(
+        'session.reasoning.delta',
+        { assistantMessageID: 'msg_answer', ordinal: 49, delta: 'r' },
+        6 + step * 3
+      )
+    );
+    messages = applyNativeEvent(
+      messages,
+      frame(
+        'session.tool.input.delta',
+        { assistantMessageID: 'msg_answer', id: 'call_target', delta: 'i' },
+        7 + step * 3
+      )
+    );
+  }
+  const reads = nativeProjectionReads();
+  expect(reads).toBeLessThan(240);
+  expect(partReads.count).toBe(0);
+  expect(trailingReads.count).toBe(0);
+  expect(messages[0]?.message.content?.[0]?.state?.input).toBe('iiiiiii');
+  expect(messages[0]?.message.content?.[99]?.text).toBe('part_99ttttttt');
+  expect(messages[0]?.message.content?.[100]?.text).toBe('part_100rrrrrrr');
+  expect(initial[0]?.message.content).toBe(originalContent);
+  expect(initial[0]?.message.content?.[0]).toBe(originalFirstPart);
+  expect(retained[0]?.message.content?.[99]?.text).toBe(retainedText);
+  expect(retained).toHaveLength(81);
+});
+
+test('mutable replay keeps transcript identity without scanning trailing entries or parts', () => {
+  const { messages, partReads, trailingReads } = largeAnswerTranscript(80);
+  const apply = (event: NativeEvent) => {
+    const projection = projectNativeEvent(messages, event, undefined, { mutable: true });
+    expect(projection.messages).toBe(messages);
+    return projection;
+  };
+  apply(
+    frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 49, delta: 't' }, 2)
+  );
+  apply(
+    frame(
+      'session.reasoning.delta',
+      { assistantMessageID: 'msg_answer', ordinal: 49, delta: 'r' },
+      3
+    )
+  );
+  apply(
+    frame(
+      'session.tool.input.delta',
+      { assistantMessageID: 'msg_answer', id: 'call_target', delta: 'i' },
+      4
+    )
+  );
+  const retainedEntry = messages[0];
+  const retainedContent = retainedEntry?.message.content;
+  partReads.count = 0;
+  trailingReads.count = 0;
+  resetNativeProjectionReads();
+  for (let step = 0; step < 5; step++) {
+    apply(
+      frame(
+        'session.text.delta',
+        { assistantMessageID: 'msg_answer', ordinal: 49, delta: 't' },
+        5 + step * 3
+      )
+    );
+    apply(
+      frame(
+        'session.reasoning.delta',
+        { assistantMessageID: 'msg_answer', ordinal: 49, delta: 'r' },
+        6 + step * 3
+      )
+    );
+    apply(
+      frame(
+        'session.tool.input.delta',
+        { assistantMessageID: 'msg_answer', id: 'call_target', delta: 'i' },
+        7 + step * 3
+      )
+    );
+  }
+  expect(nativeProjectionReads()).toBeLessThan(240);
+  expect(partReads.count).toBe(0);
+  expect(trailingReads.count).toBe(0);
+  expect(messages[0]).not.toBe(retainedEntry);
+  expect(retainedEntry?.message.content).toBe(retainedContent);
+  expect(retainedEntry?.message.content?.[99]?.text).toBe('part_99t');
+  expect(messages[0]?.message.content?.[99]?.text).toBe('part_99tttttt');
+  expect(messages[0]?.message.content?.[100]?.text).toBe('part_100rrrrrr');
+  expect(messages[0]?.message.content?.[0]?.state?.input).toBe('iiiiii');
+});
+
+test('content replacement invalidates cached part indexes and external mutation is handled', () => {
+  let messages = startAnswer([other], 1);
+  const initialContent = [
+    { type: 'reasoning' as const, text: 'thought' },
+    { type: 'text' as const, text: 'before' },
+  ];
+  messages = applyNativeEvent(
+    messages,
+    frame(
+      'session.message.content.updated',
+      { messageID: 'msg_answer', content: initialContent },
+      2
+    )
+  );
+  const answer = messages[1];
+  if (answer) messages[1] = { ...answer, partOrdinals: [0, 1] };
+  messages = applyNativeEvent(
+    messages,
+    frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 0, delta: '!' }, 3)
+  );
+  const retainedContent = messages[1]?.message.content;
+  const replacement = [
+    { type: 'text' as const, text: 'new' },
+    { type: 'reasoning' as const, text: 'why' },
+  ];
+  const replaced = projectNativeEvent(
+    messages,
+    frame('session.message.content.updated', { messageID: 'msg_answer', content: replacement }, 4)
+  );
+  expect(replaced.messages[1]?.message.content).toEqual(replacement);
+  expect(replaced.messages[1]?.partOrdinals).toBeUndefined();
+  expect(messages[1]?.message.content).toBe(retainedContent);
+  expect(messages[1]?.message.content?.[1]).toEqual({ type: 'text', text: 'before!' });
+  const afterReplacement = applyNativeEvent(
+    replaced.messages,
+    frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 0, delta: 'z' }, 5)
+  );
+  expect(afterReplacement[1]?.message.content).toEqual([
+    { type: 'text', text: 'newz' },
+    { type: 'reasoning', text: 'why' },
+  ]);
+
+  const content = afterReplacement[1]?.message.content as ContentPart[] | undefined;
+  if (!content) throw new Error('Missing projected content');
+  content[1] = { type: 'reasoning', text: 'mutated' };
+  const afterMutation = applyNativeEvent(
+    afterReplacement,
+    frame(
+      'session.reasoning.delta',
+      { assistantMessageID: 'msg_answer', ordinal: 0, delta: '?' },
+      6
+    )
+  );
+  expect(afterMutation[1]?.message.content).toEqual([
+    { type: 'text', text: 'newz' },
+    { type: 'reasoning', text: 'mutated?' },
+  ]);
+});
+
+test('missing ordinals reuse scanned indexes across repeated incomplete deltas', () => {
+  const content: ContentPart[] = [];
+  const reads = { count: 0 };
+  for (let index = 0; index < 120; index++)
+    content.push(
+      new Proxy(
+        { type: index % 2 === 0 ? ('text' as const) : ('reasoning' as const), text: `p${index}` },
+        {
+          get(target, key, receiver) {
+            if (typeof key === 'string') reads.count++;
+            return Reflect.get(target, key, receiver);
+          },
+        }
+      )
+    );
+  const messages: NativeSnapshotMessage[] = [
+    {
+      seq: 1,
+      message: {
+        id: 'msg_answer',
+        type: 'assistant',
+        time: { created: 1 },
+        content,
+      },
+    },
+  ];
+  let projected = applyNativeEvent(
+    messages,
+    frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 0, delta: 'warm' }, 2)
+  );
+  const missingFirst = projectNativeEvent(
+    projected,
+    frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 999, delta: 'gap' }, 3)
+  );
+  expect(missingFirst.changed?.[0]?.incomplete).toBe(true);
+  projected = missingFirst.messages;
+  reads.count = 0;
+  resetNativeProjectionReads();
+  for (let step = 0; step < 4; step++) {
+    const projection = projectNativeEvent(
+      projected,
+      frame(
+        'session.text.delta',
+        { assistantMessageID: 'msg_answer', ordinal: 999, delta: 'gap' },
+        4 + step
+      )
+    );
+    expect(projection.changed?.[0]?.incomplete).toBe(true);
+    projected = projection.messages;
+  }
+  expect(nativeProjectionReads()).toBeLessThan(100);
+  expect(reads.count).toBe(0);
+});
+
+test('duplicate tool ids target the last matching part through started and deltas', () => {
+  const toolPart = (id: string, name: string): ContentPart => ({
+    type: 'tool',
+    id,
+    name,
+    time: { created: 1 },
+    state: { status: 'streaming', input: '' },
+  });
+  const messages: NativeSnapshotMessage[] = [
+    {
+      seq: 1,
+      message: {
+        id: 'msg_answer',
+        type: 'assistant',
+        time: { created: 1 },
+        content: [
+          toolPart('dup', 'first'),
+          { type: 'text', text: 'between' },
+          toolPart('dup', 'last'),
+        ],
+      },
+    },
+  ];
+  let projected = applyNativeEvent(
+    messages,
+    frame(
+      'session.tool.input.delta',
+      { assistantMessageID: 'msg_answer', id: 'dup', delta: 'a' },
+      2
+    )
+  );
+  expect(projected[0]?.message.content?.[0]?.state?.input).toBe('');
+  expect(projected[0]?.message.content?.[2]?.state?.input).toBe('a');
+  projected = applyNativeEvent(
+    projected,
+    frame(
+      'session.tool.input.started',
+      { assistantMessageID: 'msg_answer', id: 'dup', name: 'third' },
+      3
+    )
+  );
+  expect(projected[0]?.message.content).toHaveLength(4);
+  expect(projected[0]?.message.content?.[2]?.state?.input).toBe('a');
+  expect(projected[0]?.message.content?.[3]?.state?.input).toBe('');
+  projected = applyNativeEvent(
+    projected,
+    frame(
+      'session.tool.input.delta',
+      { assistantMessageID: 'msg_answer', id: 'dup', delta: 'b' },
+      4
+    )
+  );
+  expect(projected[0]?.message.content?.[0]?.state?.input).toBe('');
+  expect(projected[0]?.message.content?.[2]?.state?.input).toBe('a');
+  expect(projected[0]?.message.content?.[3]?.state?.input).toBe('b');
+});
+
+test('budget trimming invalidates transcript indexes and preserves retained history', () => {
+  const large = 'x'.repeat(20 * 1024 * 1024);
+  let held: NativeSnapshotMessage[] = [];
+  for (let seq = 1; seq <= 3; seq++)
+    held = applyNativeEvent(held, frame('session.synthetic', { text: large }, seq));
+  const withAnswer = startAnswer(held, 4);
+  const warmed = projectNativeEvent(
+    withAnswer,
+    frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 0, delta: 'a' }, 5)
+  );
+  expect(warmed.messages).toHaveLength(4);
+  const beforeTrim = warmed.messages;
+  const replacedText = 'y'.repeat(2 * 1024 * 1024 - 64);
+  const replacedContent = Array.from({ length: 4 }, () => ({
+    type: 'text' as const,
+    text: replacedText,
+  }));
+  const trimmed = projectNativeEvent(
+    beforeTrim,
+    frame(
+      'session.message.content.updated',
+      { messageID: 'msg_answer', content: replacedContent },
+      6
+    )
+  );
+  expect(trimmed.changed).toBeUndefined();
+  expect(trimmed.messages.map(item => item.seq)).toEqual([2, 3, 4]);
+  expect(beforeTrim.map(item => item.seq)).toEqual([1, 2, 3, 4]);
+  expect(beforeTrim.at(-1)?.message.content?.[0]?.text).toBe('a');
+  const after = applyNativeEvent(
+    trimmed.messages,
+    frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 0, delta: 'b' }, 7)
+  );
+  expect(after.at(-1)?.message.content?.[0]?.text).toHaveLength(replacedText.length + 1);
+  expect(after.at(-1)?.message.content?.[0]?.text?.endsWith('yb')).toBe(true);
 });
 
 test('native event schemas retain nested unknown fields', () => {

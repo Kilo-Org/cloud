@@ -43,6 +43,7 @@ import {
 import {
   assertOrganizationSso,
   assertSignedOrganizationTarget,
+  signedOrganizationIdFromContext,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   filterOrganizationIdsBySso,
@@ -129,16 +130,7 @@ const EXPORT_COLUMNS = sql`exports.id, exports.subject_type, exports.organizatio
  * exports immediately, including ones they requested themselves while they still held it.
  */
 async function exportableOrganizations(
-  ctx: Pick<
-    TRPCContext,
-    | 'user'
-    | 'signedOrganizationId'
-    | 'utsSignedOrganizationId'
-    | 'utsPersonalScopeOnly'
-    | 'userBearerFamily'
-    | 'utsInteractiveSso'
-    | 'browserSso'
-  >
+  ctx: Pick<TRPCContext, 'user' | 'utsPersonalScopeOnly'> & OrganizationSsoProofContext
 ): Promise<{ id: string; name: string }[]> {
   // A personal MCP grant consented to no organization at all, so it has no exportable
   // organization even if membership rows exist.
@@ -176,7 +168,7 @@ async function exportableOrganizations(
   `);
 
   // A credential signed for one organization may only see that organization.
-  const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+  const signedOrganizationId = signedOrganizationIdFromContext(ctx);
   const scopedRows =
     signedOrganizationId === undefined
       ? rows
@@ -564,7 +556,7 @@ export const userExportsRouter = createTRPCRouter({
               sql`, `
             )}]`}))`
           : null;
-      const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+      const signedOrganizationId = signedOrganizationIdFromContext(ctx);
       const personalFilter =
         signedOrganizationId === undefined
           ? sql`(exports.subject_type = 'user' AND exports.kilo_user_id = ${ctx.user.id})`

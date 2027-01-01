@@ -216,6 +216,30 @@ describe('processDeadLetter — scheduler claims', () => {
   });
 });
 
+describe('processDeadLetter — run state lookups', () => {
+  it('propagates transient run-state read failures for a benchmark job', async () => {
+    vi.mocked(getRunWithModels).mockRejectedValueOnce(new Error('D1_ERROR: overloaded'));
+    await expect(
+      processDeadLetter(env, { runId, kind: 'classifier', model: 'b/dead' })
+    ).rejects.toThrow('D1_ERROR: overloaded');
+    expectNoDirectLaneDeath();
+  });
+
+  it('warns and settles when the run row is missing', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.mocked(getRunWithModels).mockResolvedValueOnce(null);
+    try {
+      await processDeadLetter(env, { runId, kind: 'classifier', model: 'b/dead' });
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'benchmark_deadletter_run_not_running', runId })
+      );
+      expectNoDirectLaneDeath();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
 describe('processDeadLetter — legacy migration', () => {
   function mockRun(
     status: 'running' | 'completed' | 'failed' = 'running',
@@ -333,6 +357,15 @@ describe('processDeadLetter — legacy migration', () => {
     } finally {
       fetcher.mockRestore();
     }
+  });
+
+  it('propagates transient run-state read failures in the legacy decider path', async () => {
+    vi.mocked(getRunWithModels).mockRejectedValueOnce(new Error('D1_ERROR: overloaded'));
+    await expect(
+      processDeadLetter(env, { runId, kind: 'decider', model: 'b/dead' })
+    ).rejects.toThrow('D1_ERROR: overloaded');
+    expect(scheduleRunChunks).not.toHaveBeenCalled();
+    expectNoDirectLaneDeath();
   });
 
   it.each(['completed', 'failed'] as const)('does not initialize a %s legacy run', async status => {

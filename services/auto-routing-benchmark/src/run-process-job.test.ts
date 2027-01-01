@@ -350,6 +350,10 @@ let fixtureGrant = true;
 let fixtureRetryRestart = true;
 /** Whether the next retry restart batch fails as a transient D1 error. */
 let fixtureRetryRestartError = false;
+/** The generation written on a claimed case run; undefined simulates a legacy claim. */
+let fixtureRunGeneration: number | undefined = 1;
+/** How many upcoming unfunded-pause batches should fail as a transient D1 error. */
+let fixturePauseBatchFailures = 0;
 const LEDGER_INSERT_SQL = 'INSERT INTO scheduler_executions';
 const LEDGER_RESTART_SQL = 'UPDATE scheduler_executions SET started_at';
 const CASE_RUN_RESTART_SQL = 'UPDATE benchmark_case_runs SET started_at';
@@ -415,7 +419,7 @@ function paidCaseRunRow() {
     rep: 0,
     case_id: benchCase.id,
     status: 'running' as const,
-    generation: 1,
+    generation: fixtureRunGeneration as number,
     executor_run_id: runId,
     executor_token: 'token-1',
     platform_covered: 1,
@@ -730,6 +734,8 @@ beforeEach(async () => {
   fixtureGrant = true;
   fixtureRetryRestart = true;
   fixtureRetryRestartError = false;
+  fixtureRunGeneration = 1;
+  fixturePauseBatchFailures = 0;
   vi.mocked(getPaidCaseStartedAt).mockImplementation(
     async (_db, key) => caseStartedAt.get(caseSlotKey(key)) ?? null
   );
@@ -749,6 +755,17 @@ beforeEach(async () => {
     })) as never
   );
   dbBatch.mockImplementation(async (statements: FakeStatement[]) => {
+    if (
+      fixturePauseBatchFailures > 0 &&
+      statements.some(
+        statement =>
+          statement.sql.includes('UPDATE benchmark_case_runs') &&
+          statement.sql.includes("SET status = 'paused'")
+      )
+    ) {
+      fixturePauseBatchFailures -= 1;
+      throw new Error('D1_ERROR: pause batch failed');
+    }
     if (
       fixtureRetryRestartError &&
       statements.some(statement => statement.sql.trim().startsWith(CASE_RUN_RESTART_SQL))
@@ -1474,6 +1491,40 @@ describe('processJob — scheduler-owned execution', () => {
       // The signal carries the exact refused slot the pause controller is given.
       expect(unfundedEvent(log, benchCase.id)).toMatchObject({ code: 'no_payer' });
       log.mockRestore();
+    });
+
+    it('logs a structured warning when the fallback unfunded pause fails', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      vi.mocked(runDeciderCaseViaCli).mockResolvedValueOnce(refusalResult('no_payer'));
+      schedulerAll.mockResolvedValue({
+        results: [{ request_id: 'request-detached', status: 'detached' }],
+      });
+      fixturePauseBatchFailures = 2;
+
+      try {
+        await processJob(env, deciderMessage());
+
+        expect(warn.mock.calls.map(([line]) => String(line))).toContain(
+          JSON.stringify({
+            event: 'benchmark_paid_unfunded_fallback_pause_failed',
+            runId,
+            caseId: benchCase.id,
+            errorCategory: 'd1_error',
+          })
+        );
+        expect(
+          log.mock.calls.some(([line]) => String(line).includes('"benchmark_paid_case_unfunded"'))
+        ).toBe(true);
+        expect(runDeciderCaseViaCli).toHaveBeenCalledTimes(1);
+        expect(upsertCaseResult).not.toHaveBeenCalled();
+        expect(recordLaneFailure).not.toHaveBeenCalled();
+        expect(deferChunk).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+        log.mockRestore();
+        schedulerAll.mockResolvedValue({ results: [] });
+      }
     });
 
     it('pauses exactly the exhausted plan from that refused slot and leaves a funded one running', async () => {
@@ -2681,6 +2732,46 @@ describe('processJob — scheduler waits and paid-call safety', () => {
       { runId, kind: 'decider', model, schedulerWake: true },
       { delaySeconds: 15 }
     );
+  });
+
+  it('quarantines and logs when clearing an unbilled attempt without a generation fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    fixtureRunGeneration = undefined;
+    vi.mocked(clearUnbilledCase).mockRejectedValueOnce(new Error('D1_ERROR: overloaded'));
+    vi.mocked(runDeciderCaseViaCli).mockResolvedValueOnce({
+      ...successfulCliResult,
+      text: '',
+      exitCode: 1,
+      costUsd: 0,
+      stderrTail: `Error: Unsupported model ${model}\n`,
+    });
+
+    try {
+      await processJob(env, deciderMessage());
+
+      expect(warn.mock.calls.map(([line]) => String(line))).toContain(
+        JSON.stringify({
+          event: 'benchmark_unbilled_clear_failed',
+          runId,
+          caseId: benchCase.id,
+          errorCategory: 'd1_error',
+        })
+      );
+      expect(clearUnbilledCase).toHaveBeenCalledWith(
+        env.BENCH_DB,
+        expect.objectContaining({
+          runId,
+          caseId: benchCase.id,
+          attemptStartedAt: expect.any(Number),
+        })
+      );
+      expect(finishChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1');
+      expect(deferChunk).not.toHaveBeenCalled();
+      expect(upsertCaseResult).not.toHaveBeenCalled();
+      expect(recordLaneFailure).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it.each([

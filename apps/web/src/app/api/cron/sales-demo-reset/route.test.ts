@@ -270,6 +270,14 @@ describe('GET /api/cron/sales-demo-reset', () => {
     try {
       await client.query('BEGIN');
       await client.query('SET LOCAL enable_seqscan = off');
+      // Give the planner live non-demo rows so the broader live index cannot win
+      // an empty-table cost tie against the sales-demo partial index.
+      await client.query(`
+        INSERT INTO organizations (id, name, created_by_kilo_user_id)
+        SELECT gen_random_uuid(), 'Index Probe ' || value, 'index-probe-' || value
+        FROM generate_series(1, 1000) AS value
+      `);
+      await client.query('ANALYZE organizations');
       const { rows } = await client.query<{ 'QUERY PLAN': unknown }>(
         `EXPLAIN (FORMAT JSON) ${query.text}`,
         query.params

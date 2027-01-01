@@ -39,6 +39,24 @@ const SUITE_BY_KIND = new Map([
   ['mobile-i18n-catalogs', 'kilo-app-ci'],
   ['mobile-test-shard', 'kilo-app-ci'],
 ]);
+// typecheck-all.sh branches its trpc extension leg on GITHUB_EVENT_NAME, so
+// merge_group and main push can differ for the same tree; that group stays out.
+const ALLOWED_TYPECHECK_GROUPS = new Set([
+  'web',
+  'storybook',
+  'packages-1',
+  'packages-2',
+  'packages-3',
+  'packages-4',
+]);
+const ALLOWED_LINT_GROUPS = new Set([
+  'trpc',
+  'web-1',
+  'web-2',
+  'packages',
+  'services-1',
+  'services-2',
+]);
 const MEMBER_KEYS = new Set(['name', 'dir', 'suite', 'heartbeatResponsible', 'lane']);
 const FORBIDDEN_WORKSPACE_PACKAGE_FRAGMENTS = Object.freeze([
   'kilo-extension',
@@ -122,7 +140,35 @@ const FORBIDDEN_SCOPE_TOKENS = new Set([
   'networking',
   'redis',
 ]);
-const FORBIDDEN_TREE_PREFIXES = Object.freeze(['.github', 'scripts/ci']);
+const FORBIDDEN_TREE_PREFIXES = Object.freeze([
+  '.github',
+  'scripts/ci',
+  'config/env',
+  'packages/db/src/migrations',
+  'packages/encryption',
+  'packages/scim-contracts',
+  'packages/secrets-client',
+  'packages/service-token-client',
+  'packages/uts-contracts',
+  'packages/worker-uts-auth',
+  'packages/ai-gateway-secure-proxy-contracts',
+  'packages/github-egress-client',
+  'packages/verify',
+  'apps/ai-gateway',
+  'apps/ai-gateway-secure-proxy',
+  'services/audit-relay',
+  'services/git-token-service',
+  'services/github-app-relay',
+  'services/github-egress',
+  'services/sandbox-egress',
+  'services/internal-read-proxy',
+  'services/scim-sync',
+  'services/security-auto-analysis',
+  'services/security-sync',
+  'services/sts',
+  'services/uts',
+  'services/uts-feed',
+]);
 
 function isRecord(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -245,11 +291,17 @@ function isAllowedKindInput(kind, input) {
         isOptionalProbeBase(input.probeBase)
       );
     case 'typecheck-group':
+      return (
+        onlyKeys(input, ['kind', 'group', 'affected']) &&
+        typeof input.group === 'string' &&
+        ALLOWED_TYPECHECK_GROUPS.has(input.group) &&
+        isRecord(input.affected)
+      );
     case 'lint-group':
       return (
         onlyKeys(input, ['kind', 'group', 'affected']) &&
         typeof input.group === 'string' &&
-        input.group !== '' &&
+        ALLOWED_LINT_GROUPS.has(input.group) &&
         isRecord(input.affected)
       );
     case 'mobile-test-shard':
@@ -370,7 +422,7 @@ export function attachTreeCacheHints(input = {}) {
   if (policyChanged !== undefined && policyChanged !== false) return tasks;
   if (!isSha(testedSha) || !isSha(policySha) || !isSha(baseSha)) return tasks;
   if (typeof repoDir !== 'string' || repoDir === '') return tasks;
-  if (!Array.isArray(changedFiles)) return tasks;
+  if (!Array.isArray(changedFiles) || changedFiles.length === 0) return tasks;
   for (const file of changedFiles) {
     if (!isWellFormedRelativePath(file) || isForbiddenChangePath(file)) return tasks;
   }

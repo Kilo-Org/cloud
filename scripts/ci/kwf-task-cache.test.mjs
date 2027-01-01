@@ -346,6 +346,7 @@ test('run-level gates fail closed without touching tasks', () => {
     ['repoDir empty', { repoDir: '' }],
     ['repoDir missing', { repoDir: join(repo.root, 'does-not-exist') }],
     ['changedFiles undefined', { changedFiles: undefined }],
+    ['changedFiles empty', { changedFiles: [] }],
     ['changedFiles not array', { changedFiles: 'packages/shared/src/index.ts' }],
     ['changedFiles absolute path', { changedFiles: ['/packages/shared/src/index.ts'] }],
     ['changedFiles parent path', { changedFiles: ['packages/../shared/index.ts'] }],
@@ -358,6 +359,70 @@ test('run-level gates fail closed without touching tasks', () => {
     const args = argsForTask(task, overrides);
     attachTreeCacheHints(args);
     assert.equal(Object.hasOwn(task, 'cacheKey'), false, `${label} emits no cacheKey`);
+  }
+});
+
+test('every forbidden security tree prefix fails closed', () => {
+  const prefixes = [
+    '.github',
+    'scripts/ci',
+    'config/env',
+    'packages/db/src/migrations',
+    'packages/encryption',
+    'packages/scim-contracts',
+    'packages/secrets-client',
+    'packages/service-token-client',
+    'packages/uts-contracts',
+    'packages/worker-uts-auth',
+    'packages/ai-gateway-secure-proxy-contracts',
+    'packages/github-egress-client',
+    'packages/verify',
+    'apps/ai-gateway',
+    'apps/ai-gateway-secure-proxy',
+    'services/audit-relay',
+    'services/git-token-service',
+    'services/github-app-relay',
+    'services/github-egress',
+    'services/sandbox-egress',
+    'services/internal-read-proxy',
+    'services/scim-sync',
+    'services/security-auto-analysis',
+    'services/security-sync',
+    'services/sts',
+    'services/uts',
+    'services/uts-feed',
+  ];
+  for (const prefix of prefixes) {
+    const file = prefix === '.github' ? '.github/workflows/ci.yml' : `${prefix}/src/index.ts`;
+    const task = makeTask();
+    attachTreeCacheHints(argsForTask(task, { changedFiles: [file] }));
+    assert.equal(Object.hasOwn(task, 'cacheKey'), false, `${prefix} change emits no cacheKey`);
+  }
+  const control = makeTask();
+  attachTreeCacheHints(argsForTask(control, { changedFiles: ['packages/shared/src/index.ts'] }));
+  assert.match(control.cacheKey, EXPECTED_KEY_RE, 'non-forbidden change still emits a hint');
+});
+
+test('event-dependent typecheck groups and unknown lint groups emit no hints', () => {
+  const trpcTask = makeTask({
+    input: { kind: 'typecheck-group', group: 'trpc', affected: { full: false, packages: [] } },
+  });
+  attachTreeCacheHints(argsForTask(trpcTask));
+  assert.equal(Object.hasOwn(trpcTask, 'cacheKey'), false, 'typecheck trpc emits no cacheKey');
+
+  for (const input of [
+    { kind: 'typecheck-group', group: 'unknown', affected: { full: false, packages: [] } },
+    { kind: 'typecheck-group', group: 'packages-5', affected: { full: false, packages: [] } },
+    { kind: 'lint-group', group: 'unknown', affected: { full: false, packages: [] } },
+    { kind: 'lint-group', group: 'web-3', affected: { full: false, packages: [] } },
+  ]) {
+    const task = makeTask({ input });
+    attachTreeCacheHints(argsForTask(task));
+    assert.equal(
+      Object.hasOwn(task, 'cacheKey'),
+      false,
+      `${input.kind} ${input.group} emits no cacheKey`
+    );
   }
 });
 
@@ -670,7 +735,7 @@ test('hints key off the tree and policy, not the commit sha or clean changed fil
       {
         input: {
           kind: 'typecheck-group',
-          group: 'web-2',
+          group: 'storybook',
           affected: { full: false, packages: [] },
         },
       },

@@ -2519,6 +2519,14 @@ test('pull_request plans omit cacheKey while merge_group and push emit t1 hints'
       assert.ok(typecheckTasks.length > 0, `${event} selects typecheck groups`);
       assert.ok(lintTasks.length > 0, `${event} selects lint groups`);
       for (const task of [...typecheckTasks, ...lintTasks]) {
+        if (task.input.kind === 'typecheck-group' && task.input.group === 'trpc') {
+          assert.equal(
+            Object.hasOwn(task, 'cacheKey'),
+            false,
+            `${event} ${task.key} is event-dependent and emits no cacheKey`
+          );
+          continue;
+        }
         assert.match(task.cacheKey, CACHE_KEY_RE, `${event} ${task.key} emits a t1 cacheKey`);
       }
       const again = buildNativePlan(planInput(shared.base, shared.headSha, { event }), {
@@ -2634,6 +2642,8 @@ test('plans fail closed for cache hints on unsafe merge_group runs', () => {
     ['forceFull', 'packages/shared/src/index.ts', { forceFull: true }],
     ['policy change', '.github/workflows/ci.yml', {}],
     ['scripts/ci change', 'scripts/ci/new-helper.mjs', {}],
+    ['security auto-analysis change', 'services/security-auto-analysis/src/index.ts', {}],
+    ['github egress client change', 'packages/github-egress-client/src/index.ts', {}],
     ['sts change', 'services/sts/src/index.ts', {}],
     ['auth path change', 'packages/shared/src/auth.ts', {}],
     ['null baseSha', 'packages/shared/src/index.ts', { baseSha: null }],

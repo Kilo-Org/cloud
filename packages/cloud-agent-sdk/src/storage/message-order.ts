@@ -5,6 +5,37 @@ function compareIds(left: string, right: string): number {
   return left > right ? 1 : 0;
 }
 
+type OrderingCacheEntry = {
+  revision: number;
+  ids: readonly string[];
+  result: readonly string[];
+};
+
+// Keyed by the messages map so a cache entry is collectable with the session
+// store that owns it. Each map holds at most the last ordered input pair.
+const orderingCache = new WeakMap<ReadonlyMap<string, MessageInfo>, OrderingCacheEntry>();
+
+/**
+ * Whether two versions of a row can affect transcript ordering. Mirrors every
+ * field `orderMessageIds` reads, so a change here must be reflected there and
+ * vice versa.
+ */
+function sameMessageOrdering(a: MessageInfo | undefined, b: MessageInfo | undefined): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  if (a.role !== b.role) return false;
+  if (a.sessionID !== b.sessionID) return false;
+  if (!Object.is(a.time?.created, b.time?.created)) return false;
+  if (a.role === 'assistant') {
+    return b.role === 'assistant' && a.parentID === b.parentID;
+  }
+  if (b.role !== 'user') return false;
+  const aSynthetic = a.synthetic === true;
+  const bSynthetic = b.synthetic === true;
+  if (aSynthetic !== bSynthetic) return false;
+  return !aSynthetic || Object.is(a.queuedAt, b.queuedAt);
+}
+
 /**
  * The transcript's row order, one turn after another.
  *
@@ -33,8 +64,30 @@ function compareIds(left: string, right: string): number {
  * unchanged transcript keeps its reference. While a placed row has no readable
  * time, turns keep the array's order: the wire boundary rejects such a row,
  * and a guess would reorder a transcript on data the store cannot place.
+ *
+ * With an `orderingRevision` token, the last result for this messages map,
+ * ids array and revision is reused without reading rows or sorting. Callers
+ * advance the token whenever an ordering-relevant field changes.
  */
 function orderMessageIds(
+  ids: readonly string[],
+  messages: ReadonlyMap<string, MessageInfo>,
+  orderingRevision?: number
+): readonly string[] {
+  if (orderingRevision !== undefined) {
+    const cached = orderingCache.get(messages);
+    if (cached !== undefined && cached.revision === orderingRevision && cached.ids === ids) {
+      return cached.result;
+    }
+  }
+  const result = computeOrderedMessageIds(ids, messages);
+  if (orderingRevision !== undefined) {
+    orderingCache.set(messages, { revision: orderingRevision, ids, result });
+  }
+  return result;
+}
+
+function computeOrderedMessageIds(
   ids: readonly string[],
   messages: ReadonlyMap<string, MessageInfo>
 ): readonly string[] {
@@ -180,4 +233,4 @@ function resolveTurns(
   return turns;
 }
 
-export { orderMessageIds };
+export { orderMessageIds, sameMessageOrdering };

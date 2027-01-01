@@ -15,6 +15,7 @@ type JotaiSessionStorage = SessionStorage & {
     messageIds: Atom<string[]>;
     messages: Atom<Map<string, MessageInfo>>;
     messagesRevision: Atom<number>;
+    orderingRevision: Atom<number>;
     parts: Atom<Map<string, Part[]>>;
     partsRevision: Atom<number>;
   };
@@ -23,6 +24,7 @@ type JotaiSessionStorage = SessionStorage & {
 type CommitPayload = {
   messageIds?: string[];
   messagesRevision?: boolean;
+  orderingRevision?: boolean;
   partsRevision?: boolean;
 };
 
@@ -46,6 +48,9 @@ function createJotaiStorage(
   const messagesMap = new Map<string, MessageInfo>();
   const messagesAtom = atom<Map<string, MessageInfo>>(messagesMap);
   const messagesRevisionAtom = atom(0);
+  // Advances only when the id list or an ordering-relevant message field
+  // changes, so non-ordering metadata updates keep the ordered transcript.
+  const orderingRevisionAtom = atom(0);
   // Stable parts map. The atom holds this one reference for its lifetime;
   // mutations write per-message arrays into it in place and publish via
   // `partsRevisionAtom` instead of replacing the map.
@@ -59,6 +64,7 @@ function createJotaiStorage(
   const commitAtom = atom(null, (_get, set, payload: CommitPayload) => {
     if (payload.messageIds !== undefined) set(messageIdsAtom, payload.messageIds);
     if (payload.messagesRevision) set(messagesRevisionAtom, r => r + 1);
+    if (payload.orderingRevision) set(orderingRevisionAtom, r => r + 1);
     if (payload.partsRevision) set(partsRevisionAtom, r => r + 1);
   });
 
@@ -70,6 +76,7 @@ function createJotaiStorage(
       store.set(commitAtom, {
         ...(commit.messageIdsChanged ? { messageIds: commit.messageIds } : {}),
         ...(commit.messagesRevision ? { messagesRevision: true } : {}),
+        ...(commit.orderingRevision ? { orderingRevision: true } : {}),
         ...(commit.partsRevision ? { partsRevision: true } : {}),
       });
     },
@@ -78,6 +85,7 @@ function createJotaiStorage(
     messageIds: messageIdsAtom,
     messages: messagesAtom,
     messagesRevision: messagesRevisionAtom,
+    orderingRevision: orderingRevisionAtom,
     parts: partsAtom,
     partsRevision: partsRevisionAtom,
   };

@@ -46,6 +46,7 @@ import type {
   CachedSessionSnapshotPage,
   KiloSessionId,
   MessageDeliveryState,
+  MessageInfo,
   PreparationAttempt,
   ResolvedSession,
   SessionActivity,
@@ -6518,6 +6519,54 @@ describe('createSessionManager', () => {
       expect(config.store.get(mgr.atoms.dynamicMessages).map(row => row.info.id)).toEqual([
         'a-reply',
       ]);
+      mgr.destroy();
+    });
+
+    it('reuses the ordered transcript on non-ordering metadata updates', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-root'));
+      if (!latestStorage) throw new Error('expected session storage');
+      const storage = latestStorage;
+      const count = 32;
+      const messages: MessageInfo[] = [];
+      for (let i = 0; i < count; i += 1) {
+        const info = createStoredAssistantMessage(`msg-${String(i).padStart(2, '0')}`, 'ses-root', {
+          time: { created: 100 + i },
+          parentID: 'missing-parent',
+        }).info;
+        messages.push(info);
+        storage.upsertMessage(info);
+      }
+      const initial = atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList);
+      expect(initial).toHaveLength(count);
+      const initialIds = initial.map(row => row.info.id);
+
+      const msgMap = config.store.get(storage.atoms.messages);
+      const originalGet = msgMap.get.bind(msgMap);
+      let reads = 0;
+      msgMap.get = id => {
+        reads += 1;
+        return originalGet(id);
+      };
+      try {
+        const latest = messages[0]!;
+        storage.upsertMessage(
+          createStoredAssistantMessage(latest.id, 'ses-root', {
+            time: { created: latest.time.created, completed: 500 },
+            parentID: 'missing-parent',
+            cost: 42,
+            tokens: { input: 99, output: 99, reasoning: 99, cache: { read: 1, write: 1 } },
+          }).info
+        );
+        const after = atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList);
+        expect(after.map(row => row.info.id)).toEqual(initialIds);
+        // One lookup for the upsert itself plus one scan of the transcript
+        // rows; re-running ordering would add another full scan.
+        expect(reads).toBeLessThan(2 * count);
+      } finally {
+        msgMap.get = originalGet;
+      }
       mgr.destroy();
     });
   });

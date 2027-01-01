@@ -226,6 +226,58 @@ describe('orderMessageIds', () => {
     expect(orderMessageIds(ids, messages)).toBe(ids);
   });
 
+  test('reuses the cached order for an unchanged revision without reading rows', () => {
+    const infos = [timed('b', 20), timed('a', 10)];
+    const ids = infos.map(info => info.id);
+    const backing = new Map(infos.map(info => [info.id, info]));
+    const read = backing.get.bind(backing);
+    let reads = 0;
+    backing.get = id => {
+      reads += 1;
+      return read(id);
+    };
+
+    const first = orderMessageIds(ids, backing, 1);
+    expect(first).toEqual(['a', 'b']);
+    expect(reads).toBe(ids.length);
+
+    reads = 0;
+    const second = orderMessageIds(ids, backing, 1);
+    expect(second).toBe(first);
+    expect(reads).toBe(0);
+  });
+
+  test('recomputes when the ordering revision or ids reference changes', () => {
+    const ids = ['b', 'a'];
+    const messages = new Map([
+      ['a', timed('a', 10)],
+      ['b', timed('b', 20)],
+    ]);
+    const initial = orderMessageIds(ids, messages, 1);
+    expect(initial).toEqual(['a', 'b']);
+
+    messages.set('a', timed('a', 30));
+    expect(orderMessageIds(ids, messages, 1)).toBe(initial);
+    expect(orderMessageIds(ids, messages, 2)).toEqual(['b', 'a']);
+
+    const reorderedIds = ['b', 'a'];
+    expect(orderMessageIds(reorderedIds, messages, 2)).toBe(reorderedIds);
+  });
+
+  test('keeps cache entries independent per messages map', () => {
+    const ids = ['b', 'a'];
+    const firstMap = new Map([
+      ['a', timed('a', 10)],
+      ['b', timed('b', 20)],
+    ]);
+    const secondMap = new Map([
+      ['a', timed('a', 30)],
+      ['b', timed('b', 20)],
+    ]);
+    expect(orderMessageIds(ids, firstMap, 1)).toEqual(['a', 'b']);
+    expect(orderMessageIds(ids, secondMap, 1)).toEqual(['b', 'a']);
+  });
+
   describe('turns', () => {
     function unconfirmed(id: string, created: number, queuedAt?: number): MessageInfo {
       return {

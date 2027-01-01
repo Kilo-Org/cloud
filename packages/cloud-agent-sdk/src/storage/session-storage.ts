@@ -23,6 +23,7 @@ import {
   messageIdsKey,
   publishPartsChanged,
   readPartsSnapshot,
+  sameMessageOrdering,
   structurallyEqual,
   upsertPartDroppingStaleSyntheticParts,
 } from './helpers';
@@ -31,6 +32,7 @@ type StorageCommit = {
   messageIds: string[];
   messageIdsChanged: boolean;
   messagesRevision: boolean;
+  orderingRevision: boolean;
   partsRevision: boolean;
 };
 
@@ -67,6 +69,7 @@ function createSessionStorage(options: SessionStorageOptions = {}): SessionStora
   let pendingMessageIdOps: Map<string, boolean> | null = null;
   let pendingMessageIdsChanged = false;
   let pendingMessagesRevision = false;
+  let pendingOrderingRevision = false;
   let pendingPartsRevision = false;
 
   let batchDepth = 0;
@@ -120,8 +123,13 @@ function createSessionStorage(options: SessionStorageOptions = {}): SessionStora
     pendingPartsRevision = true;
   }
 
+  function markOrderingRevision(): void {
+    pendingOrderingRevision = true;
+  }
+
   function recordMessageId(id: string, inserted: boolean): void {
     pendingMessageIdsChanged = true;
+    pendingOrderingRevision = true;
     if (batchDepth > 0) {
       if (!pendingMessageIdOps) pendingMessageIdOps = new Map();
       pendingMessageIdOps.set(id, inserted);
@@ -136,6 +144,7 @@ function createSessionStorage(options: SessionStorageOptions = {}): SessionStora
     messageIds = ids;
     pendingMessageIdOps = null;
     pendingMessageIdsChanged = true;
+    pendingOrderingRevision = true;
   }
 
   function flushPending(): void {
@@ -146,22 +155,30 @@ function createSessionStorage(options: SessionStorageOptions = {}): SessionStora
     }
     const commitMessageIds = pendingMessageIdsChanged;
     const commitMessagesRevision = pendingMessagesRevision;
+    const commitOrderingRevision = pendingOrderingRevision;
     const commitPartsRevision = pendingPartsRevision;
     const notifyIds = pendingMessageIdsNotification;
     const messageNotifications = [...pendingMessageNotifications];
     const partsNotifications = [...pendingPartsNotifications];
     pendingMessageIdsChanged = false;
     pendingMessagesRevision = false;
+    pendingOrderingRevision = false;
     pendingPartsRevision = false;
     pendingMessageIdsNotification = false;
     pendingMessageNotifications.clear();
     pendingPartsNotifications.clear();
 
-    if (commitMessageIds || commitMessagesRevision || commitPartsRevision) {
+    if (
+      commitMessageIds ||
+      commitMessagesRevision ||
+      commitOrderingRevision ||
+      commitPartsRevision
+    ) {
       options.commit?.({
         messageIds,
         messageIdsChanged: commitMessageIds,
         messagesRevision: commitMessagesRevision,
+        orderingRevision: commitOrderingRevision,
         partsRevision: commitPartsRevision,
       });
     }
@@ -267,6 +284,7 @@ function createSessionStorage(options: SessionStorageOptions = {}): SessionStora
       messages.set(info.id, info);
       markMessagesRevision();
       if (existing) {
+        if (!sameMessageOrdering(existing, info)) markOrderingRevision();
         notifyMessage(info.id);
       } else {
         recordMessageId(info.id, true);

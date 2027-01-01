@@ -1,6 +1,6 @@
 import { atom, createStore } from 'jotai';
 import { createJotaiStorage } from './jotai';
-import type { Part } from '@kilocode/app-shared/opencode';
+import type { Part, UserMessage } from '@kilocode/app-shared/opencode';
 import type { MessageInfo } from '../types';
 
 function makeMsg(id: string, role: 'user' | 'assistant' = 'user'): MessageInfo {
@@ -933,6 +933,74 @@ describe('createJotaiStorage', () => {
       expect(store.get(s.atoms.messageIds)).toEqual([]);
       expect(store.get(s.atoms.messages).size).toBe(0);
       expect(store.get(s.atoms.parts).size).toBe(0);
+    });
+
+    test('ordering revision tracks id and ordering-field changes only', () => {
+      const assistant = (overrides: Record<string, unknown> = {}): MessageInfo =>
+        ({
+          ...makeMsg('msg-1', 'assistant'),
+          parentID: 'parent-1',
+          cost: 1,
+          tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+          ...overrides,
+        }) as unknown as MessageInfo;
+
+      s.upsertMessage(assistant({ time: { created: 10 } }));
+      expect(store.get(s.atoms.orderingRevision)).toBe(1);
+      const initialRevision = store.get(s.atoms.orderingRevision);
+      const messagesRevision = store.get(s.atoms.messagesRevision);
+
+      s.upsertMessage(
+        assistant({
+          time: { created: 10, completed: 20 },
+          cost: 5,
+          error: { name: 'UnknownError', data: { message: 'failed' } },
+          tokens: { input: 9, output: 9, reasoning: 9, cache: { read: 9, write: 9 } },
+          agent: 'other-agent',
+          modelID: 'other-model',
+          providerID: 'other-provider',
+        })
+      );
+      expect(store.get(s.atoms.messagesRevision)).toBe(messagesRevision + 1);
+      expect(store.get(s.atoms.orderingRevision)).toBe(initialRevision);
+
+      s.upsertMessage(assistant({ parentID: 'parent-2' }));
+      expect(store.get(s.atoms.orderingRevision)).toBe(initialRevision + 1);
+
+      s.upsertMessage(assistant({ sessionID: 'ses-2' }));
+      expect(store.get(s.atoms.orderingRevision)).toBe(initialRevision + 2);
+
+      s.upsertMessage(assistant({ time: { created: 11 } }));
+      expect(store.get(s.atoms.orderingRevision)).toBe(initialRevision + 3);
+
+      s.upsertMessage(assistant({ role: 'user', parentID: undefined }));
+      expect(store.get(s.atoms.orderingRevision)).toBe(initialRevision + 4);
+
+      const queuedAtRevision = store.get(s.atoms.orderingRevision);
+      const userMessage = makeMsg('msg-2') as UserMessage;
+      s.upsertMessage(userMessage);
+      s.upsertMessage({ ...userMessage, synthetic: true, queuedAt: 1000 });
+      expect(store.get(s.atoms.orderingRevision)).toBe(queuedAtRevision + 2);
+      s.upsertMessage({ ...userMessage, synthetic: true, queuedAt: 2000 });
+      expect(store.get(s.atoms.orderingRevision)).toBe(queuedAtRevision + 3);
+      s.upsertMessage(makeMsg('msg-2'));
+      expect(store.get(s.atoms.orderingRevision)).toBe(queuedAtRevision + 4);
+
+      s.deleteMessage('msg-2');
+      expect(store.get(s.atoms.orderingRevision)).toBe(queuedAtRevision + 5);
+      s.clear();
+      expect(store.get(s.atoms.orderingRevision)).toBe(queuedAtRevision + 6);
+    });
+
+    test('a batch commits orderingRevision once', () => {
+      s.upsertMessage(makeMsg('msg-1'));
+      const before = store.get(s.atoms.orderingRevision);
+      s.batch(() => {
+        s.upsertMessage(makeMsg('msg-2'));
+        s.upsertMessage(makeMsg('msg-3'));
+        s.upsertMessage(makeMsg('msg-4'));
+      });
+      expect(store.get(s.atoms.orderingRevision)).toBe(before + 1);
     });
   });
 

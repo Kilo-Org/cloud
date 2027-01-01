@@ -1458,12 +1458,16 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
   let previousOrderedMessageIds: readonly string[] = [];
   // The messages map is a stable reference now: a row upsert rewrites it in
   // place and republishes through `messagesRevision`, so every derivation that
-  // reads a row must subscribe to the revision too.
+  // reads a row must subscribe to the revision too. Ordering subscribes to the
+  // narrower `orderingRevision` and passes it to `orderMessageIds`' cache.
   const orderedMessageIdsAtom = atom(get => {
     const storage = get(sessionStorageAtom);
-    if (storage) get(storage.atoms.messagesRevision);
     const next = storage
-      ? orderMessageIds(get(storage.atoms.messageIds), get(storage.atoms.messages))
+      ? orderMessageIds(
+          get(storage.atoms.messageIds),
+          get(storage.atoms.messages),
+          get(storage.atoms.orderingRevision)
+        )
       : [];
     if (
       next.length === previousOrderedMessageIds.length &&

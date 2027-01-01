@@ -302,14 +302,10 @@ describe('source resume keys', () => {
     readPage: async () => ({ records: [], nextCursor: null }),
   };
 
-  it('starts at the first enabled adapter only for a null source', () => {
-    expect(
-      resolveSourceAdapter([{ name: 'disabled', disabledReason: 'missing' }, enabled], null)
-    ).toBe(enabled);
-  });
-
-  it('does not fall back when a persisted source key is unknown', () => {
-    expect(resolveSourceAdapter([enabled], 'renamed-source')).toBeUndefined();
+  it('returns the first enabled adapter', () => {
+    expect(resolveSourceAdapter([{ name: 'disabled', disabledReason: 'missing' }, enabled])).toBe(
+      enabled
+    );
   });
 });
 
@@ -729,7 +725,7 @@ describe('scheduled export maintenance isolation', () => {
   it('continues to multipart cleanup and outbox dispatch after an expiry delete fails', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const abort = vi.fn();
-    const send = vi.fn();
+    const sendBatch = vi.fn();
     const state = {
       expiredObjects: vi
         .fn()
@@ -748,7 +744,7 @@ describe('scheduled export maintenance isolation', () => {
         delete: vi.fn().mockRejectedValue(new Error('R2 unavailable')),
         resumeMultipartUpload: vi.fn().mockReturnValue({ abort }),
       },
-      EXPORT_QUEUE: { send },
+      EXPORT_QUEUE: { sendBatch },
     };
 
     await processScheduledExportWork(env, state);
@@ -756,9 +752,9 @@ describe('scheduled export maintenance isolation', () => {
     expect(state.markExpired).not.toHaveBeenCalled();
     expect(abort).toHaveBeenCalledOnce();
     expect(state.clearMultipartUpload).toHaveBeenCalledWith('failed-id');
-    expect(send).toHaveBeenCalledWith(
-      expect.objectContaining({ exportId: 'export-id', generation: 2 })
-    );
+    expect(sendBatch).toHaveBeenCalledWith([
+      { body: expect.objectContaining({ exportId: 'export-id', generation: 2 }) },
+    ]);
     expect(state.completeOutboxClaims).toHaveBeenCalledWith([claim]);
     expect(state.releaseOutboxClaims).not.toHaveBeenCalled();
     warn.mockRestore();
@@ -783,7 +779,7 @@ describe('scheduled export maintenance isolation', () => {
           abort: vi.fn().mockRejectedValue({ name: 'NoSuchUpload' }),
         }),
       },
-      EXPORT_QUEUE: { send: vi.fn() },
+      EXPORT_QUEUE: { sendBatch: vi.fn() },
     };
 
     await processScheduledExportWork(env, state);
@@ -794,7 +790,7 @@ describe('scheduled export maintenance isolation', () => {
 
   it('continues to outbox dispatch after a failed multipart abort', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const send = vi.fn();
+    const sendBatch = vi.fn();
     const state = {
       expiredObjects: vi.fn().mockResolvedValue([]),
       markExpired: vi.fn(),
@@ -813,61 +809,20 @@ describe('scheduled export maintenance isolation', () => {
           abort: vi.fn().mockRejectedValue(new Error('R2 unavailable')),
         }),
       },
-      EXPORT_QUEUE: { send },
+      EXPORT_QUEUE: { sendBatch },
     };
 
     await processScheduledExportWork(env, state);
 
     expect(state.clearMultipartUpload).not.toHaveBeenCalled();
-    expect(send).toHaveBeenCalledWith(
-      expect.objectContaining({ exportId: 'export-id', generation: 2 })
-    );
+    expect(sendBatch).toHaveBeenCalledWith([
+      { body: expect.objectContaining({ exportId: 'export-id', generation: 2 }) },
+    ]);
     expect(state.releaseOutboxClaims).not.toHaveBeenCalled();
     warn.mockRestore();
   });
 
-  it('backs off a failed outbox send without blocking later rows', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const send = vi
-      .fn()
-      .mockRejectedValueOnce(new Error('Queue unavailable'))
-      .mockResolvedValueOnce(undefined);
-    const state = {
-      expiredObjects: vi.fn().mockResolvedValue([]),
-      markExpired: vi.fn(),
-      failedMultipartUploads: vi.fn().mockResolvedValue([]),
-      clearMultipartUpload: vi.fn(),
-      claimPendingOutbox: vi.fn().mockResolvedValue([
-        { id: 'outbox-1', export_id: 'export-1', generation: 1, version: 'v1' },
-        { id: 'outbox-2', export_id: 'export-2', generation: 2, version: 'v2' },
-      ]),
-      completeOutboxClaims: vi.fn(),
-      releaseOutboxClaims: vi.fn(),
-    };
-    const env = {
-      EXPORT_BUCKET: { delete: vi.fn(), resumeMultipartUpload: vi.fn() },
-      EXPORT_QUEUE: { send },
-    };
-
-    await processScheduledExportWork(env, state);
-
-    expect(state.releaseOutboxClaims).toHaveBeenCalledExactlyOnceWith([
-      { id: 'outbox-1', version: 'v1' },
-    ]);
-    expect(state.completeOutboxClaims).toHaveBeenCalledExactlyOnceWith([
-      { id: 'outbox-2', version: 'v2' },
-    ]);
-    expect(send).toHaveBeenLastCalledWith({
-      version: 1,
-      operation: 'generate',
-      exportId: 'export-2',
-      generation: 2,
-    });
-    warn.mockRestore();
-  });
-
   it('dispatches claimed rows with one batched queue call and completes the claims', async () => {
-    const send = vi.fn();
     const sendBatch = vi.fn();
     const state = {
       expiredObjects: vi.fn().mockResolvedValue([]),
@@ -883,7 +838,7 @@ describe('scheduled export maintenance isolation', () => {
     };
     const env = {
       EXPORT_BUCKET: { delete: vi.fn(), resumeMultipartUpload: vi.fn() },
-      EXPORT_QUEUE: { send, sendBatch },
+      EXPORT_QUEUE: { sendBatch },
     };
 
     await processScheduledExportWork(env, state);
@@ -892,7 +847,6 @@ describe('scheduled export maintenance isolation', () => {
       { body: { version: 1, operation: 'generate', exportId: 'export-1', generation: 1 } },
       { body: { version: 1, operation: 'generate', exportId: 'export-2', generation: 2 } },
     ]);
-    expect(send).not.toHaveBeenCalled();
     expect(state.completeOutboxClaims).toHaveBeenCalledExactlyOnceWith([
       { id: 'outbox-1', version: 'v1' },
       { id: 'outbox-2', version: 'v2' },
@@ -917,7 +871,6 @@ describe('scheduled export maintenance isolation', () => {
     const env = {
       EXPORT_BUCKET: { delete: vi.fn(), resumeMultipartUpload: vi.fn() },
       EXPORT_QUEUE: {
-        send: vi.fn(),
         sendBatch: vi.fn().mockRejectedValue(new Error('Queue unavailable')),
       },
     };
@@ -949,7 +902,6 @@ describe('scheduled export maintenance isolation', () => {
     const env = {
       EXPORT_BUCKET: { delete: vi.fn(), resumeMultipartUpload: vi.fn() },
       EXPORT_QUEUE: {
-        send: vi.fn(),
         sendBatch: vi.fn().mockRejectedValue(new Error('Queue unavailable')),
       },
     };
@@ -986,53 +938,6 @@ describe('scheduled export maintenance isolation', () => {
     expect(state.completeOutboxClaims).not.toHaveBeenCalled();
   });
 
-  it('continues dispatching later rows when a claim state update fails', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const send = vi
-      .fn()
-      .mockRejectedValueOnce(new Error('Queue unavailable'))
-      .mockResolvedValueOnce(undefined);
-    const state = {
-      expiredObjects: vi.fn().mockResolvedValue([]),
-      markExpired: vi.fn(),
-      failedMultipartUploads: vi.fn().mockResolvedValue([]),
-      clearMultipartUpload: vi.fn(),
-      claimPendingOutbox: vi.fn().mockResolvedValue([
-        { id: 'outbox-1', export_id: 'export-1', generation: 1, version: 'v1' },
-        { id: 'outbox-2', export_id: 'export-2', generation: 2, version: 'v2' },
-      ]),
-      completeOutboxClaims: vi.fn().mockRejectedValueOnce(new Error('State unavailable')),
-      releaseOutboxClaims: vi.fn().mockRejectedValueOnce(new Error('State unavailable')),
-    };
-    const env = {
-      EXPORT_BUCKET: { delete: vi.fn(), resumeMultipartUpload: vi.fn() },
-      EXPORT_QUEUE: { send },
-    };
-
-    await expect(processScheduledExportWork(env, state)).resolves.toBeUndefined();
-
-    expect(state.releaseOutboxClaims).toHaveBeenCalledExactlyOnceWith([
-      { id: 'outbox-1', version: 'v1' },
-    ]);
-    expect(state.completeOutboxClaims).toHaveBeenCalledExactlyOnceWith([
-      { id: 'outbox-2', version: 'v2' },
-    ]);
-    expect(send).toHaveBeenLastCalledWith({
-      version: 1,
-      operation: 'generate',
-      exportId: 'export-2',
-      generation: 2,
-    });
-    const events = warn.mock.calls.map(
-      call => JSON.parse(String(call[0])) as Record<string, unknown>
-    );
-    expect(events.map(event => [event.event, event.stage])).toEqual([
-      ['export_outbox_dispatch_failed', 'release'],
-      ['export_outbox_dispatch_failed', undefined],
-      ['export_outbox_dispatch_failed', 'complete'],
-    ]);
-  });
-
   it('does not log dispatched rows when the batch claim completion fails', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -1050,7 +955,7 @@ describe('scheduled export maintenance isolation', () => {
     };
     const env = {
       EXPORT_BUCKET: { delete: vi.fn(), resumeMultipartUpload: vi.fn() },
-      EXPORT_QUEUE: { send: vi.fn(), sendBatch: vi.fn() },
+      EXPORT_QUEUE: { sendBatch: vi.fn() },
     };
 
     await expect(processScheduledExportWork(env, state)).resolves.toBeUndefined();
@@ -1196,7 +1101,6 @@ describe('source advance', () => {
 
 describe('streamExportSources', () => {
   const subject = { type: 'user' as const, kiloUserId: 'user-1' };
-  const snapshotAt = '2026-01-01T00:00:00.000000Z';
 
   function streamingWriter(onWrite?: (call: number) => Promise<void> | void): {
     chunks: Uint8Array[];
@@ -1246,7 +1150,6 @@ describe('streamExportSources', () => {
       adapters: [adapter],
       initialAdapter: adapter,
       subject,
-      snapshotAt,
       writer,
       encoder: new TextEncoder(),
       processingStartedAt: Date.now(),
@@ -1304,7 +1207,6 @@ describe('streamExportSources', () => {
       adapters: [first, second],
       initialAdapter: first,
       subject,
-      snapshotAt,
       writer,
       encoder: new TextEncoder(),
       processingStartedAt: Date.now(),
@@ -1356,7 +1258,6 @@ describe('streamExportSources', () => {
       adapters: [a, b, c],
       initialAdapter: a,
       subject,
-      snapshotAt,
       writer,
       encoder: new TextEncoder(),
       processingStartedAt: Date.now(),
@@ -1399,7 +1300,6 @@ describe('streamExportSources', () => {
         adapters: [a, b],
         initialAdapter: a,
         subject,
-        snapshotAt,
         writer: streamingWriter(),
         encoder: new TextEncoder(),
         processingStartedAt: Date.now(),
@@ -1423,7 +1323,6 @@ describe('streamExportSources', () => {
         adapters: [adapter],
         initialAdapter: adapter,
         subject,
-        snapshotAt,
         writer: streamingWriter(),
         encoder: new TextEncoder(),
         processingStartedAt: 0,
@@ -1532,7 +1431,6 @@ describe('contributor champion export telemetry', () => {
       adapters,
       initialAdapter: adapters[0]!,
       subject: { type: 'user', kiloUserId: 'user-1' },
-      snapshotAt: '2026-01-01T00:00:00.000000Z',
       writer,
       encoder: new TextEncoder(),
       processingStartedAt: Date.now(),
@@ -1651,7 +1549,6 @@ describe('api request log export telemetry', () => {
       adapters: streamingAdapters,
       initialAdapter: streamingAdapters[0]!,
       subject: { type: 'user', kiloUserId: 'user-1' },
-      snapshotAt: '2026-01-01T00:00:00.000000Z',
       writer,
       encoder: new TextEncoder(),
       processingStartedAt: Date.now(),
@@ -2048,7 +1945,6 @@ describe('v2 session transcript export', () => {
       adapters: [adapter],
       initialAdapter: adapter,
       subject: { type: 'user', kiloUserId: 'user-1' },
-      snapshotAt: '2026-01-01T00:00:00.000000Z',
       writer: {
         write: vi.fn(async (chunk: Uint8Array) => {
           chunks.push(chunk);
@@ -2067,7 +1963,6 @@ describe('v2 session transcript export', () => {
   const warehouseQuery: ReplicaQuery = async () => [SESSION_ROW];
   const readInput = {
     subject: { type: 'user', kiloUserId: 'user-1' },
-    snapshotAt: '2026-01-01T00:00:00.000Z',
     cursor: null,
     limit: 10,
   } as const;
@@ -2427,7 +2322,6 @@ describe('v2 session transcript export', () => {
       adapters,
       initialAdapter: adapters[0]!,
       subject: { type: 'user', kiloUserId: 'user-1' },
-      snapshotAt: '2026-01-01T00:00:00.000000Z',
       writer,
       encoder: new TextEncoder(),
       processingStartedAt: Date.now(),
@@ -2474,7 +2368,6 @@ describe('v2 session transcript export', () => {
       adapters,
       initialAdapter: adapters[0]!,
       subject: { type: 'user', kiloUserId: 'user-1' },
-      snapshotAt: '2026-01-01T00:00:00.000000Z',
       writer,
       encoder: new TextEncoder(),
       processingStartedAt: Date.now(),
@@ -2661,7 +2554,6 @@ describe('cloud agent workspace metadata export telemetry', () => {
       adapters,
       initialAdapter: adapters[0]!,
       subject: { type: 'user', kiloUserId: 'user-1' },
-      snapshotAt: '2026-01-01T00:00:00.000000Z',
       writer,
       encoder: new TextEncoder(),
       processingStartedAt: Date.now(),

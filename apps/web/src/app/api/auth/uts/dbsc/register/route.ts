@@ -1,15 +1,8 @@
-import {
-  browserSessionResponse,
-  existingBrowserSessionSetup,
-  isAppOriginRequest,
-} from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { browserSessionResponse } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   DBSC_REGISTER_PATH,
   DBSC_RESPONSE_HEADER,
-  dbscCookie,
-  dbscOriginSupported,
   dbscRegistrationScope,
-  dbscSessionInstructions,
   mintDbscSessionIdentifier,
   readDbscHeaderString,
   verifyDbscChallenge,
@@ -17,8 +10,8 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/dbsc';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { checkScopedUtsBrowserSession } from '@kilocode/web-shared/lib/user/server';
-import { captureException } from '@sentry/nextjs';
-import { sanitizedErrorName } from '@/lib/sanitize-error-for-telemetry';
+import { reportAuthRouteError } from '@/lib/auth/report-auth-route-error';
+import { dbscSessionResponse, requireDbscRequestSetup } from '../route-helpers';
 
 const ROUTE = DBSC_REGISTER_PATH;
 
@@ -26,18 +19,14 @@ type RegisterOperation = 'check_session' | 'read_secret' | 'verify_challenge' | 
 
 /** One structured line per unexpected register exception: bounded operation and error name only. */
 function reportRegisterError(operation: RegisterOperation, error: unknown): void {
-  const errorName = sanitizedErrorName(error);
-  console.error(
-    JSON.stringify({
-      event: 'uts.dbsc.register.error',
-      route: ROUTE,
-      operation,
-      errorName,
-    })
-  );
-  const sanitizedError = new Error(`DBSC register failed during ${operation} (${errorName})`);
-  sanitizedError.name = errorName;
-  captureException(sanitizedError, { tags: { route: ROUTE, operation } });
+  reportAuthRouteError({
+    event: 'uts.dbsc.register.error',
+    route: ROUTE,
+    operation,
+    error,
+    message: ({ operation: failedOperation, errorName }) =>
+      `DBSC register failed during ${failedOperation} (${errorName})`,
+  });
 }
 
 /**
@@ -47,13 +36,9 @@ function reportRegisterError(operation: RegisterOperation, error: unknown): void
  * the browser without DBSC but never touches the session cookie.
  */
 export async function POST(request: Request): Promise<Response> {
-  const setup = existingBrowserSessionSetup();
-  if (setup === null || !dbscOriginSupported(setup.appOrigin)) {
-    return browserSessionResponse({ status: 404 });
-  }
-  if (!isAppOriginRequest(setup, request, new URL(request.url))) {
-    return browserSessionResponse({ status: 400, json: { error: 'invalid_request' } });
-  }
+  const requestSetup = requireDbscRequestSetup(request);
+  if (!requestSetup.ok) return requestSetup.response;
+  const { setup } = requestSetup;
   const cookieHeader = request.headers.get('cookie');
   if (cookieHeader === null) return browserSessionResponse({ status: 401 });
   const proof = readDbscHeaderString(request.headers.get(DBSC_RESPONSE_HEADER));
@@ -89,10 +74,11 @@ export async function POST(request: Request): Promise<Response> {
       verified.publicKey,
       session.generation
     );
-    return browserSessionResponse({
-      status: 200,
-      json: dbscSessionInstructions(setup.appOrigin, sessionIdentifier),
-      setCookies: [dbscCookie(secret, setup.appOrigin, session.generation)],
+    return dbscSessionResponse({
+      setup,
+      secret,
+      sessionIdentifier,
+      generation: session.generation,
     });
   } catch (error) {
     reportRegisterError(operation, error);

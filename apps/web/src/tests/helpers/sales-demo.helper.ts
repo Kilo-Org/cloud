@@ -1,5 +1,6 @@
 import { inArray, sql } from 'drizzle-orm';
-
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { isSalesDemoSettings } from '@kilocode/web-shared/lib/organizations/sales-demo-settings';
 import {
   compute_usage_charge,
   credit_transactions,
@@ -14,13 +15,12 @@ import {
   sales_demo_spend_ledger,
 } from '@kilocode/db/schema';
 import { deleteUsageRows } from '@kilocode/db/microdollar-usage-v2';
-import { db } from '@kilocode/web-shared/lib/drizzle';
 
 export async function deleteAllSalesDemoOrgs(): Promise<void> {
   const rows = await db
     .select({ id: organizations.id })
     .from(organizations)
-    .where(sql`${organizations.settings}->>'is_sales_demo' = 'true'`);
+    .where(isSalesDemoSettings(sql`${organizations.settings}`));
   const ids = rows.map(row => row.id);
   if (ids.length === 0) return;
   await db.delete(credit_transactions).where(inArray(credit_transactions.organization_id, ids));

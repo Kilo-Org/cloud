@@ -1,9 +1,6 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
-import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
+import type { DatabaseSync } from 'node:sqlite';
+import { describe, expect, it, vi } from 'vitest';
+import { sqliteD1 } from '../test/sqlite-d1';
 import { markStaleRunsFailed } from './db';
 import {
   beginPaidCase,
@@ -36,31 +33,16 @@ import {
   explainPlan,
   paidCase,
   independentEntries,
+  useSchedulerSqliteLifecycle,
 } from './scheduler.helpers';
 
 describe('scheduler (production migrations and real SQLite)', () => {
-  let directory: string;
-  let filename: string;
   let sqlite: DatabaseSync;
   let db: D1Database;
 
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.setSystemTime(NOW);
-    directory = mkdtempSync(join(tmpdir(), 'benchmark-scheduler-'));
-    filename = join(directory, 'scheduler.sqlite');
-    sqlite = new DatabaseSync(filename);
-    applyBenchmarkMigrations(sqlite);
-    sqlite
-      .prepare('INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, ?)')
-      .run('1970-01-01T00:00:00.000Z');
-    db = sqliteD1(sqlite);
-  });
-
-  afterEach(() => {
-    sqlite.close();
-    rmSync(directory, { recursive: true, force: true });
-    vi.useRealTimers();
+  useSchedulerSqliteLifecycle((nextSqlite, nextDb) => {
+    sqlite = nextSqlite;
+    db = nextDb;
   });
 
   it('prunes day-old terminal scheduler state without deleting reusable measurements or outputs', async () => {
@@ -463,27 +445,13 @@ describe('scheduler (production migrations and real SQLite)', () => {
  * re-created. These tests replay every path that could break that.
  */
 describe('platform attempt cap — a block can never be re-chunked with a fresh counter', () => {
-  let directory: string;
   let sqlite: DatabaseSync;
   let db: D1Database;
 
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.setSystemTime(NOW);
-    directory = mkdtempSync(join(tmpdir(), 'benchmark-retry-cap-'));
-    sqlite = new DatabaseSync(join(directory, 'scheduler.sqlite'));
-    applyBenchmarkMigrations(sqlite);
-    sqlite
-      .prepare('INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, ?)')
-      .run('1970-01-01T00:00:00.000Z');
-    db = sqliteD1(sqlite);
-  });
-
-  afterEach(() => {
-    sqlite.close();
-    rmSync(directory, { recursive: true, force: true });
-    vi.useRealTimers();
-  });
+  useSchedulerSqliteLifecycle((nextSqlite, nextDb) => {
+    sqlite = nextSqlite;
+    db = nextDb;
+  }, 'benchmark-retry-cap-');
 
   /** Drives one platform block to its failed terminal state and returns its chunk id. */
   async function exhaustOneBlock(runId: string, caseId: string): Promise<string> {

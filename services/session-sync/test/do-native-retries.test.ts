@@ -58,8 +58,12 @@ describe('native Durable Object retries', () => {
     };
     const first = await stub.register(input);
     const second = await stub.register(input);
-    expect(first.ok && first.value.created).toBe(true);
-    expect(second.ok && second.value.created).toBe(false);
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(first.value.created).toBe(true);
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    expect(second.value.created).toBe(false);
   });
 
   it('does not retry a retryable Durable Object failure at the application layer', async () => {

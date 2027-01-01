@@ -37,13 +37,13 @@ import {
   restoreSalesDemoOrganization,
   salesDemoMemberId,
 } from '@/lib/organizations/sales-demo';
+import type { User } from '@kilocode/db/schema';
 import {
   collectPlanNodes,
   readCapturedQuery,
   type CapturedQuery,
 } from '@/tests/helpers/pg-explain.helper';
 import { deleteAllSalesDemoOrgs } from '@/tests/helpers/sales-demo.helper';
-import type { User } from '@kilocode/db/schema';
 import { GET } from './route';
 
 const SALES_DEMO_INDEX = 'UQ_organizations_live_sales_demo_per_owner_v2';

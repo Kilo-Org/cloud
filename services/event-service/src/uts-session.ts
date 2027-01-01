@@ -16,31 +16,17 @@ import {
 
 export {
   UTS_SOCKET_AUTHORIZATION_DEADLINE_MS,
-  UTS_SOCKET_EXPIRES_AT_HEADER,
-  UTS_SOCKET_ISSUED_AT_HEADER,
-  UTS_SOCKET_KID_HEADER,
   UTS_SOCKET_MAX_UNCHECKED_MS,
   UTS_SOCKET_RECHECK_INTERVAL_MS,
-  UTS_SOCKET_RETRY_CLOSE_CODE,
-  UTS_SOCKET_SID_HEADER,
-  UTS_SOCKET_SUB_HEADER,
-  gateUtsSocketFrame,
-  nextUtsLivenessAlarm,
   setUtsSocketHeaders,
   utsSessionSchema,
   utsSocketAuthorizationExpired,
   utsSocketHeaderState,
   utsSocketLiveness,
   utsSocketLivenessSchema,
-  utsSocketRecordFromHeaders,
-  utsSocketRecordSchema,
-  utsSocketRecheckDue,
   utsSocketUncheckedGap,
   type UtsSession,
-  type UtsSocketGateResult,
-  type UtsSocketHeaderState,
   type UtsSocketLivenessState,
-  type UtsSocketRevocationChecker,
 } from '@kilocode/worker-uts-auth';
 
 /** Reads liveness straight from a persisted socket attachment, preserving unknown fields. */
@@ -53,7 +39,7 @@ export function nextUtsSocketAlarm(states: Iterable<UtsSocketLivenessState>): nu
   return nextUtsSocketLivenessAlarm(states);
 }
 export type { UtsSocketRecord, UtsSocketRevocationOutcome };
-export { revalidateUtsSocket, type RevalidateUtsSocketOptions } from '@kilocode/worker-uts-auth';
+export { revalidateUtsSocket } from '@kilocode/worker-uts-auth';
 
 /**
  * The UTS contract of `POST /connect-ticket` and the revocation rechecks of its sockets: the

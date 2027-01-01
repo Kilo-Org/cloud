@@ -14,7 +14,7 @@ import {
   TICKET_COOLDOWN_SECONDS,
   INFO_COOLDOWN_SECONDS,
 } from './slo-config';
-import { dimensionKeyVariants } from './alert-keys';
+import { dimensionKeyVariants, readDimensionKeysBulk } from './alert-keys';
 
 function alertMarkerKeyVariants(
   severity: AlertSeverity,
@@ -42,8 +42,6 @@ export type AlertMarkerDimension = {
   clientName: string;
 };
 
-const KV_BULK_GET_LIMIT = 100;
-
 /**
  * Check legacy cooldown markers for many dimensions in bounded KV multi-get
  * batches. Returns a map keyed by `alertMarkerKey`; a missing marker is false.
@@ -54,42 +52,19 @@ export async function readAlertMarkers(
   alertType: string,
   dimensions: Iterable<AlertMarkerDimension>
 ): Promise<Map<string, boolean>> {
-  const legacyByCanonical = new Map<string, string | null>();
-  for (const dimension of dimensions) {
-    const { canonical, legacy } = alertMarkerKeyVariants(
-      severity,
-      alertType,
-      dimension.provider,
-      dimension.model,
-      dimension.clientName
-    );
-    if (!legacyByCanonical.has(canonical)) legacyByCanonical.set(canonical, legacy);
-  }
-
-  const fetchKeys: string[] = [];
-  const seen = new Set<string>();
-  for (const [canonical, legacy] of legacyByCanonical) {
-    for (const key of legacy ? [canonical, legacy] : [canonical]) {
-      if (seen.has(key)) continue;
-      seen.add(key);
-      fetchKeys.push(key);
-    }
-  }
-
-  const rawValues = new Map<string, string | null>();
-  for (let offset = 0; offset < fetchKeys.length; offset += KV_BULK_GET_LIMIT) {
-    const chunk = fetchKeys.slice(offset, offset + KV_BULK_GET_LIMIT);
-    const values = await kv.get(chunk);
-    for (const key of chunk) rawValues.set(key, values.get(key) ?? null);
-  }
-
-  const markers = new Map<string, boolean>();
-  for (const [canonical, legacy] of legacyByCanonical) {
-    let raw = rawValues.get(canonical) ?? null;
-    if (raw === null && legacy) raw = rawValues.get(legacy) ?? null;
-    markers.set(canonical, Boolean(raw));
-  }
-  return markers;
+  return readDimensionKeysBulk(
+    kv,
+    Array.from(dimensions, dimension =>
+      alertMarkerKeyVariants(
+        severity,
+        alertType,
+        dimension.provider,
+        dimension.model,
+        dimension.clientName
+      )
+    ),
+    raw => Boolean(raw)
+  );
 }
 
 const COOLDOWN_SECONDS: Record<AlertSeverity, number> = {

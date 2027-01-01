@@ -53,6 +53,7 @@ import {
 import {
   createTerminalTicket,
   filterAndLoadOrganizationRepositoryUsage,
+  readPassiveSessionInventory,
   sortAndPaginateRepositoryListing,
   withHostedWorkspaceClient,
 } from '../cloud-agent-next-router-shared';
@@ -210,7 +211,6 @@ import {
 import { observeArtifactPathRefusal } from '@kilocode/web-shared/lib/trpc/artifact-path-refusal';
 import {
   CLOUD_AGENT_READ_ERRORS,
-  passiveSessionReadTrpcError,
   sessionItemNotFoundError,
   sessionReadNotRegisteredError,
   sessionReadPreconditionTrpcError,
@@ -2039,34 +2039,14 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         headersList: ctx.headersList,
       });
       const client = createCloudAgentNextClient(authToken);
-      const readBudgetMs = controlPlaneReadBudgetMs(ctx);
-      const readStartedAt = performance.now();
-      try {
-        return await withControlPlaneReadBudget({
-          clock: ctx,
-          message: CLOUD_AGENT_READ_ERRORS.sessionState,
-          read: () =>
-            client.getBackgroundActivity(input.cloudAgentSessionId, {
-              signal,
-              ...(readBudgetMs === null
-                ? { replayDeadlineAt: ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
-                : { deadlineAt: Date.now() + readBudgetMs }),
-            }),
-        });
-      } catch (error) {
-        const messages = {
-          notFound: SESSION_NOT_FOUND_MESSAGE,
-          unavailable: CLOUD_AGENT_READ_ERRORS.sessionState,
-        };
-        throw (
-          organizationWorkerForbiddenError(error, ctx.cloudAgentAuthority !== undefined) ??
-          passiveSessionReadTrpcError(error, messages, {
-            path: ctx.trpcPath,
-            startedAt: readStartedAt,
-          }) ??
-          error
-        );
-      }
+      return readPassiveSessionInventory({
+        ctx,
+        ingressAt,
+        signal,
+        read: options => client.getBackgroundActivity(input.cloudAgentSessionId, options),
+        mapError: error =>
+          organizationWorkerForbiddenError(error, ctx.cloudAgentAuthority !== undefined),
+      });
     }),
 
   getAgentBoard: organizationMemberProcedure
@@ -2089,34 +2069,14 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         headersList: ctx.headersList,
       });
       const client = createCloudAgentNextClient(authToken);
-      const readBudgetMs = controlPlaneReadBudgetMs(ctx);
-      const readStartedAt = performance.now();
-      try {
-        return await withControlPlaneReadBudget({
-          clock: ctx,
-          message: CLOUD_AGENT_READ_ERRORS.sessionState,
-          read: () =>
-            client.getAgentBoard(input.cloudAgentSessionId, {
-              signal,
-              ...(readBudgetMs === null
-                ? { replayDeadlineAt: ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
-                : { deadlineAt: Date.now() + readBudgetMs }),
-            }),
-        });
-      } catch (error) {
-        const messages = {
-          notFound: SESSION_NOT_FOUND_MESSAGE,
-          unavailable: CLOUD_AGENT_READ_ERRORS.sessionState,
-        };
-        throw (
-          organizationWorkerForbiddenError(error, ctx.cloudAgentAuthority !== undefined) ??
-          passiveSessionReadTrpcError(error, messages, {
-            path: ctx.trpcPath,
-            startedAt: readStartedAt,
-          }) ??
-          error
-        );
-      }
+      return readPassiveSessionInventory({
+        ctx,
+        ingressAt,
+        signal,
+        read: options => client.getAgentBoard(input.cloudAgentSessionId, options),
+        mapError: error =>
+          organizationWorkerForbiddenError(error, ctx.cloudAgentAuthority !== undefined),
+      });
     }),
 
   /** Complete stored details for an expanded tool preview; authorized on every read. */

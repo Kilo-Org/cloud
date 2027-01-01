@@ -197,6 +197,16 @@ function initialBaseline(nowMs: number): SignalBaselineRecord {
   return { ...initialRefusalBaseline(nowMs), lastInvariantCompletedHourMs: null };
 }
 
+function nextBackfillWindow(baseline: RefusalBaselineRecord): TelemetryWindow | null {
+  const historyTargetMs = baseline.startedAtMs - REFUSAL_KEY_RETENTION_MS;
+  return baseline.backfilledFromMs > historyTargetMs
+    ? {
+        startMs: Math.max(historyTargetMs, baseline.backfilledFromMs - BACKFILL_SLICE_MS),
+        endMs: baseline.backfilledFromMs,
+      }
+    : null;
+}
+
 function statusOf(result: AxiomQueryResult<unknown>): string {
   return result.status === 'ok' ? 'ok' : `unavailable:${result.reason}`;
 }
@@ -242,14 +252,7 @@ async function readExtraRefusalSource(args: {
     backfillWindow: null,
   };
   if (!args.enabled) return { ...empty, status: 'skipped' };
-  const historyTargetMs = args.baseline.startedAtMs - REFUSAL_KEY_RETENTION_MS;
-  const backfillWindow =
-    args.baseline.backfilledFromMs > historyTargetMs
-      ? {
-          startMs: Math.max(historyTargetMs, args.baseline.backfilledFromMs - BACKFILL_SLICE_MS),
-          endMs: args.baseline.backfilledFromMs,
-        }
-      : null;
+  const backfillWindow = nextBackfillWindow(args.baseline);
   const reader = EXTRA_REFUSAL_SOURCE_READERS[args.source];
   try {
     const live = await reader(args.client, args.window);
@@ -334,14 +337,7 @@ export async function evaluateSignals(
   const enabledSources = new Set<RefusalSourceId>(options.sources ?? REFUSAL_SOURCE_IDS);
   const invariantsEnabled = options.invariantsEnabled === true;
   const baseline = state.baseline ?? initialBaseline(nowMs);
-  const historyTargetMs = baseline.startedAtMs - REFUSAL_KEY_RETENTION_MS;
-  const backfillWindow =
-    baseline.backfilledFromMs > historyTargetMs
-      ? {
-          startMs: Math.max(historyTargetMs, baseline.backfilledFromMs - BACKFILL_SLICE_MS),
-          endMs: baseline.backfilledFromMs,
-        }
-      : null;
+  const backfillWindow = nextBackfillWindow(baseline);
   const refusalWindow = windowEndingAt(nowMs, NEW_REFUSAL_WINDOW_MINUTES);
 
   const [routeFailures, actorLoops, refusals, deploymentRows, backfill, ...extraResults] =

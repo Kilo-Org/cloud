@@ -1,5 +1,4 @@
 import type { NextRequest } from 'next/server';
-import { captureException } from '@sentry/nextjs';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 import { isLinkingWebSession, peekAccountLinkingSession } from '@/lib/account-linking-session';
 import { isSecureBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -21,7 +20,7 @@ import {
   type OpenAiConnectAuthorization,
   type StandaloneOpenAiConnectFacts,
 } from '@/lib/auth/openai/connect-oauth';
-import { sanitizedErrorName } from '@/lib/sanitize-error-for-telemetry';
+import { reportAuthRouteError } from '@/lib/auth/report-auth-route-error';
 
 const ROUTE = '/api/auth/openai/connect/start';
 
@@ -29,18 +28,14 @@ type StartOperation = 'build_authorization' | 'store_continuation';
 
 /** One structured line per unexpected start exception: bounded operation and error name only. */
 function reportStartError(operation: StartOperation, error: unknown): void {
-  const errorName = sanitizedErrorName(error);
-  console.error(
-    JSON.stringify({
-      event: 'openai.connect.start.error',
-      route: ROUTE,
-      operation,
-      errorName,
-    })
-  );
-  const reported = new Error(`OpenAI connect start failed during ${operation}`);
-  reported.name = errorName;
-  captureException(reported, { tags: { route: ROUTE, operation } });
+  reportAuthRouteError({
+    event: 'openai.connect.start.error',
+    route: ROUTE,
+    operation,
+    error,
+    message: ({ operation: failedOperation }) =>
+      `OpenAI connect start failed during ${failedOperation}`,
+  });
 }
 
 /**

@@ -132,17 +132,22 @@ describe('sessionIngestRuntimeToken', () => {
   });
 
   it('throws the terminal denial when UTS refuses the parent or the caller declines', async () => {
-    const { env } = mintEnv();
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(answer(400)));
+    const { env, sts } = mintEnv();
+    const fetch = vi.fn().mockResolvedValue(answer(400));
+    vi.stubGlobal('fetch', fetch);
     const storage = memoryStorage();
     await recordSessionIngestRuntimeParent(storage, PARENT);
     const held = { current: null as HeldRuntimeToken };
     await expect(sessionIngestRuntimeToken({ env, storage, held })).rejects.toBeInstanceOf(
       SessionIngestRuntimeDeniedError
     );
+    expect(sts.mints).toBe(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
     await expect(
       sessionIngestRuntimeToken({ env, storage, held, beforeMint: async () => false })
     ).rejects.toBeInstanceOf(SessionIngestRuntimeDeniedError);
+    expect(sts.mints).toBe(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it('rejects a non-byte UTS answer chunk', async () => {

@@ -58,9 +58,15 @@ class TestSocket {
   readonly frames: string[] = [];
 
   readonly url: string;
+  readonly protocols: string[];
 
-  constructor(url: string) {
+  constructor(url: string, protocols?: string | string[]) {
     this.url = url;
+    if (protocols === undefined) {
+      this.protocols = [];
+    } else {
+      this.protocols = Array.isArray(protocols) ? protocols : [protocols];
+    }
     sockets.push(this);
   }
 
@@ -205,7 +211,7 @@ describe('UserWebConnectionProvider ownership', () => {
     await mountConnection();
     currentSocket().open();
 
-    expect(new URL(currentSocket().url).searchParams.get('ticket')).toBe('ticket-a');
+    expect(currentSocket().protocols).toEqual(['kilo-session-ticket.ticket-a']);
     expect(identityCredentials).toEqual(['account-a-token']);
     expect(ticketCredentials).toEqual(['account-a-token']);
     expect(getAuthenticatedOwner().userId).toBe('user-a');
@@ -262,7 +268,7 @@ describe('UserWebConnectionProvider ownership', () => {
       currentSocket().open();
       expect(currentConnection()).not.toBe(previous);
       expect(currentConnection().isConnected()).toBe(true);
-      expect(new URL(currentSocket().url).searchParams.get('ticket')).toBe('ticket-b');
+      expect(currentSocket().protocols).toEqual(['kilo-session-ticket.ticket-b']);
     }
   );
 
@@ -284,7 +290,7 @@ describe('UserWebConnectionProvider ownership', () => {
     expect(getAuthenticatedOwner().userId).toBe('user-b');
     expect(ticketCredentials).toEqual(['account-b-token']);
     expect(sockets).toHaveLength(1);
-    expect(new URL(currentSocket().url).searchParams.get('ticket')).toBe('ticket-b');
+    expect(currentSocket().protocols).toEqual(['kilo-session-ticket.ticket-b']);
   });
 
   it('rejects a pending old ticket after replacement while the successor connects', async () => {
@@ -305,7 +311,7 @@ describe('UserWebConnectionProvider ownership', () => {
     });
 
     expect(sockets).toHaveLength(1);
-    expect(new URL(currentSocket().url).searchParams.get('ticket')).toBe('ticket-b');
+    expect(currentSocket().protocols).toEqual(['kilo-session-ticket.ticket-b']);
     expect(previous.isConnected()).toBe(false);
     releaseSession();
   });

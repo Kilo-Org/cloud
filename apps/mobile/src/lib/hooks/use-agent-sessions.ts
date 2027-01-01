@@ -5,7 +5,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 
 import { getLanguageSnapshot } from '@/i18n';
 import { useActiveSessions } from '@/lib/active-sessions-query';
-import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import {
+  currentAuthEpoch,
+  isCurrentAuthEpoch,
+  subscribeAuthEpochChange,
+} from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   getActiveSessionsQueryMetadata,
@@ -492,6 +496,7 @@ export function useAgentSessionsSelector(options?: UseAgentSessionsOptions) {
  */
 export function useLiveAgentSessions(options?: UseAgentSessionsOptions) {
   const active = useActiveSessions(options);
+  const liveAuthEpoch = useSyncExternalStore(subscribeAuthEpochChange, currentAuthEpoch);
   const queryClient = useQueryClient();
   const query = active.canRead
     ? queryClient.getQueryCache().find({ queryKey: active.queryKey, exact: true })
@@ -525,7 +530,7 @@ export function useLiveAgentSessions(options?: UseAgentSessionsOptions) {
     scopeKey: '',
     rows: NO_CONFIRMED_ROWS,
   });
-  const scopeKey = JSON.stringify(active.queryKey);
+  const scopeKey = `${active.authEpoch}:${liveAuthEpoch}:${JSON.stringify(active.queryKey)}`;
   useEffect(() => {
     if (cacheSessions.length > 0) {
       confirmedRowsRef.current = { scopeKey, rows: cacheSessions };

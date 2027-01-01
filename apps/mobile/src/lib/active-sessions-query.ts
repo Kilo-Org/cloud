@@ -109,5 +109,5 @@ export function useActiveSessions<T = CachedActiveSessionsData>(
     });
     return accepted && isCurrentScope() && refresh.hasAcceptedResult();
   };
-  return { ...active, queryKey, canRead, refetch };
+  return { ...active, queryKey, canRead, authEpoch, refetch };
 }

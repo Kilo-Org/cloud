@@ -225,6 +225,30 @@ describe('live query presentation and refresh contracts', () => {
     expect(live().activeSessions).toEqual([]);
   });
 
+  it.each(['live epoch', 'context epoch'] as const)(
+    'drops retained rows when the auth epoch changes for the same scope via the %s',
+    async transition => {
+      const row = makeCached({ id: 'a1', organizationId: null });
+      state.request.mockResolvedValueOnce({ sessions: [row] });
+      state.request.mockReturnValueOnce(deferred<CachedActiveSessionsData>().promise);
+      await render();
+      expect(live().activeSessions.map((session: { id: string }) => session.id)).toEqual(['a1']);
+
+      await act(async () => {
+        client.setQueryData(QUERY_KEY, { sessions: [] });
+        if (transition === 'live epoch') {
+          bumpAuthEpoch();
+        } else {
+          state.auth.authEpoch += 1;
+        }
+        await flush();
+      });
+      await render();
+      expect(client.getQueryData(QUERY_KEY)).toEqual({ sessions: [] });
+      expect(live().activeSessions).toEqual([]);
+    }
+  );
+
   it('exposes paused first load without treating isLoading false as empty success', async () => {
     onlineManager.setOnline(false);
     await render();

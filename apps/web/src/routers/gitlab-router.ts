@@ -179,10 +179,7 @@ export const gitlabRouter = createTRPCRouter({
       const result = await gitlabService.listGitLabRepositories(
         owner,
         input.integrationId,
-        {
-          userId: ctx.user.id,
-          ...(input.organizationId ? { organizationId: input.organizationId } : {}),
-        },
+        gitlabService.gitLabCredentialActor(owner, ctx.user.id),
         true
       );
 
@@ -209,10 +206,7 @@ export const gitlabRouter = createTRPCRouter({
       return gitlabService.listGitLabRepositories(
         owner,
         input.integrationId,
-        {
-          userId: ctx.user.id,
-          ...(input.organizationId ? { organizationId: input.organizationId } : {}),
-        },
+        gitlabService.gitLabCredentialActor(owner, ctx.user.id),
         input.forceRefresh
       );
     }),
@@ -240,10 +234,7 @@ export const gitlabRouter = createTRPCRouter({
       return gitlabService.listGitLabBranches(
         owner,
         input.integrationId,
-        {
-          userId: ctx.user.id,
-          ...(input.organizationId ? { organizationId: input.organizationId } : {}),
-        },
+        gitlabService.gitLabCredentialActor(owner, ctx.user.id),
         input.projectPath
       );
     }),

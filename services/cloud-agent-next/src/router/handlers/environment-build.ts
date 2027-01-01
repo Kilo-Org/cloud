@@ -3,12 +3,17 @@ import { z } from 'zod';
 import {
   loadEnvironmentBuildInput,
   readEnvironmentReference,
+  type EnvironmentBuildInput,
   type EnvironmentReference,
 } from '@kilocode/cloud-agent-profile';
+import type { WorkerDb } from '@kilocode/db/client';
 import { validateBalanceOnly } from '../../balance-validation.js';
 import { getPgDb } from '../../db/pg.js';
 import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
-import { environmentActorAccess } from '../../environment-build/access.js';
+import {
+  environmentActorAccess,
+  type EnvironmentActorAccess,
+} from '../../environment-build/access.js';
 import { resolveEnvironmentBuildTarget } from '../../environment-build/target.js';
 import { environmentBuildTargetPolicy, managedComputeSkipsBalance } from '../../v1/admission.js';
 import {
@@ -42,14 +47,44 @@ const environmentScopeSchema = z
 type Scope = z.infer<typeof environmentScopeSchema>;
 type Access = 'manage' | 'read';
 
-/** The actor a request acts for: a scoped personal read's identity, or the customer token's. */
-async function authorize(
+type EnvironmentRead<T> = {
+  reference: EnvironmentReference;
+  result: T;
+};
+
+function assertEnvironmentOwner(
+  reference: EnvironmentReference,
+  owner: EnvironmentReference['owner']
+) {
+  if (reference.owner.type !== owner.type || reference.owner.id !== owner.id) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
+  }
+}
+
+function assertEnvironmentAccess(access: EnvironmentActorAccess, required: Access) {
+  if (access === 'none') {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
+  }
+  if (required === 'manage' && access !== 'manage') {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Managing environment builds requires an organization owner or admin',
+    });
+  }
+}
+
+/**
+ * The actor a request acts for: a scoped personal read's identity, or the customer token's.
+ * A single environment read authorizes the request; organization scopes read the environment
+ * and the actor's membership concurrently, each on its own max-1 pool client.
+ */
+async function authorizeWith<T>(
   ctx: TRPCContext,
   scope: Scope,
-  required: Access
-): Promise<EnvironmentReference> {
+  required: Access,
+  read: (db: WorkerDb, environmentId: string) => Promise<EnvironmentRead<T> | null>
+): Promise<EnvironmentRead<T> & { db: WorkerDb }> {
   assertHostedTenant(effectiveHostedTenant(ctx), scope.kilocodeOrganizationId);
-  const db = getPgDb(ctx.env);
   const actor = ctx.utsEnvironmentBuildReadUserId ?? ctx.userId;
   // A scoped personal read names no tenant, and an organization scope is never its environment.
   if (
@@ -61,26 +96,58 @@ async function authorize(
   const owner: EnvironmentReference['owner'] = scope.kilocodeOrganizationId
     ? { type: 'organization', id: scope.kilocodeOrganizationId }
     : { type: 'user', id: actor };
-  const reference = await readEnvironmentReference(db, scope.environmentId);
-  if (
-    reference === null ||
-    reference.owner.type !== owner.type ||
-    reference.owner.id !== owner.id
-  ) {
+  if (scope.kilocodeOrganizationId !== undefined) {
+    // Each client owns a max-1 pool, so sharing one would serialize the independent reads.
+    const db = getPgDb(ctx.env);
+    const [environment, access] = await Promise.all([
+      read(db, scope.environmentId),
+      environmentActorAccess(getPgDb(ctx.env), owner, actor),
+    ]);
+    if (environment === null) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
+    }
+    assertEnvironmentOwner(environment.reference, owner);
+    assertEnvironmentAccess(access, required);
+    await requireInteractiveSessionSso(ctx.env, scope.kilocodeOrganizationId);
+    return { ...environment, db };
+  }
+  const db = getPgDb(ctx.env);
+  const environment = await read(db, scope.environmentId);
+  if (environment === null) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
   }
+  assertEnvironmentOwner(environment.reference, owner);
   const access = await environmentActorAccess(db, owner, actor);
-  if (access === 'none') {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
-  }
-  if (required === 'manage' && access !== 'manage') {
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'Managing environment builds requires an organization owner or admin',
-    });
-  }
+  assertEnvironmentAccess(access, required);
   await requireInteractiveSessionSso(ctx.env, scope.kilocodeOrganizationId);
-  return reference;
+  return { ...environment, db };
+}
+
+async function authorize(
+  ctx: TRPCContext,
+  scope: Scope,
+  required: Access
+): Promise<{ reference: EnvironmentReference; db: WorkerDb }> {
+  return await authorizeWith<void>(ctx, scope, required, async (db, environmentId) => {
+    const reference = await readEnvironmentReference(db, environmentId);
+    return reference === null ? null : { reference, result: undefined };
+  });
+}
+
+async function authorizeBuildEnvironment(
+  ctx: TRPCContext,
+  scope: Scope,
+  required: Access
+): Promise<EnvironmentBuildInput & { db: WorkerDb }> {
+  return await authorizeWith<EnvironmentBuildInput>(
+    ctx,
+    scope,
+    required,
+    async (db, environmentId) => {
+      const buildInput = await loadEnvironmentBuildInput(db, environmentId);
+      return buildInput === null ? null : { reference: buildInput.reference, result: buildInput };
+    }
+  ).then(({ result, db }) => ({ ...result, db }));
 }
 
 function coordinator(ctx: TRPCContext, environmentId: string) {
@@ -97,15 +164,16 @@ export const buildEnvironment = protectedProcedure
   )
   .output(environmentBuildRequestResultSchema)
   .mutation(async ({ input, ctx }) => {
-    const reference = await authorize(ctx, input, 'manage');
-    const database = getPgDb(ctx.env);
-    const buildInput = await loadEnvironmentBuildInput(database, input.environmentId);
-    if (buildInput === null) return { status: 'rejected' as const, reason: 'not_found' as const };
+    const {
+      db: database,
+      reference,
+      ...buildInput
+    } = await authorizeBuildEnvironment(ctx, input, 'manage');
     const target = await resolveEnvironmentBuildTarget({
       env: ctx.env,
       ctx: ctx.executionCtx,
       db: database,
-      reference: buildInput.reference,
+      reference,
       repoFullName: buildInput.repoFullName,
       commands: buildInput.commands,
       sandboxAllocation: buildInput.sandboxAllocation,
@@ -156,7 +224,7 @@ export const getEnvironmentBuildStatus = personalEnvironmentBuildReadProcedure
   .input(environmentScopeSchema)
   .output(environmentBuildStatusSchema)
   .query(async ({ input, ctx }) => {
-    const reference = await authorize(ctx, input, 'read');
+    const { reference } = await authorize(ctx, input, 'read');
     return coordinator(ctx, input.environmentId)().status({
       environmentId: input.environmentId,
       owner: reference.owner,

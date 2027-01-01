@@ -437,8 +437,18 @@ describe('organization-scoped handlers enforce live SSO', () => {
     }
   });
 
-  it('enforces SSO for an authorized environment build before loading build input', async () => {
+  it('enforces SSO for an authorized environment build before resolving the build target', async () => {
     handlerMocks.admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    handlerMocks.loadEnvironmentBuildInput.mockResolvedValue({
+      reference: {
+        owner: { type: 'organization', id: organizationId },
+        configurationRevision: 3,
+      },
+      repoFullName: 'acme/repo',
+      commands: [],
+      sandboxAllocation: null,
+      egressMode: null,
+    });
     const requestBuild = vi.fn();
     const getByName = vi.fn(() => ({ requestBuild }));
     const caller = router({ buildEnvironment }).createCaller(
@@ -458,13 +468,26 @@ describe('organization-scoped handlers enforce live SSO', () => {
       code: 'FORBIDDEN',
       message: 'This organization requires SSO sign-in',
     });
-    expect(handlerMocks.loadEnvironmentBuildInput).not.toHaveBeenCalled();
+    expect(handlerMocks.loadEnvironmentBuildInput).toHaveBeenCalledOnce();
+    expect(handlerMocks.readEnvironmentReference).not.toHaveBeenCalled();
+    expect(handlerMocks.resolveEnvironmentBuildTarget).not.toHaveBeenCalled();
+    expect(handlerMocks.validateBalanceOnly).not.toHaveBeenCalled();
     expect(getByName).not.toHaveBeenCalled();
     expect(requestBuild).not.toHaveBeenCalled();
   });
 
   it('does not probe SSO policy for an environment actor without access', async () => {
     handlerMocks.environmentActorAccess.mockResolvedValue('none');
+    handlerMocks.loadEnvironmentBuildInput.mockResolvedValue({
+      reference: {
+        owner: { type: 'organization', id: organizationId },
+        configurationRevision: 3,
+      },
+      repoFullName: 'acme/repo',
+      commands: [],
+      sandboxAllocation: null,
+      egressMode: null,
+    });
     const getByName = vi.fn();
     const caller = router({ buildEnvironment }).createCaller(
       trpcContext({ ENVIRONMENT_BUILD: { getByName } } as unknown as Env)
@@ -480,7 +503,10 @@ describe('organization-scoped handlers enforce live SSO', () => {
         })
       )
     ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Environment not found' });
+    expect(handlerMocks.loadEnvironmentBuildInput).toHaveBeenCalledOnce();
+    expect(handlerMocks.readEnvironmentReference).not.toHaveBeenCalled();
     expect(handlerMocks.admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+    expect(handlerMocks.resolveEnvironmentBuildTarget).not.toHaveBeenCalled();
     expect(getByName).not.toHaveBeenCalled();
   });
 

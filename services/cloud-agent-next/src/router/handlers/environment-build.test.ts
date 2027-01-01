@@ -110,6 +110,14 @@ const buildRouter = router({
   getEnvironmentNetworkSecretPins,
 });
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(res => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
 function setup(extra: Partial<TRPCContext> = {}) {
   const stub = {
     status: vi.fn().mockResolvedValue(status),
@@ -343,6 +351,13 @@ describe('existing customer environment build calls', () => {
 
   it('still builds and cancels with the customer token', async () => {
     readReference.mockResolvedValue(customerEnvironment);
+    loadInput.mockResolvedValue({
+      reference: customerEnvironment,
+      repoFullName: 'acme/repo',
+      commands: [],
+      sandboxAllocation: null,
+      egressMode: null,
+    });
     const harness = setup();
     await expect(
       harness.caller.buildEnvironment({ environmentId, expectedRevision: 3, requestId: buildId })
@@ -362,7 +377,13 @@ describe('existing customer environment build calls', () => {
     { policy: 'exempt', admitted: true },
     { policy: 'shadow', admitted: true },
   ])('skips the compute balance for a %j managed target', async ({ policy, admitted }) => {
-    readReference.mockResolvedValue(customerEnvironment);
+    loadInput.mockResolvedValue({
+      reference: customerEnvironment,
+      repoFullName: 'acme/repo',
+      commands: [],
+      sandboxAllocation: null,
+      egressMode: null,
+    });
     targetPolicy.mockResolvedValue({ policy, admitted });
     const harness = setup();
     await expect(
@@ -377,7 +398,13 @@ describe('existing customer environment build calls', () => {
   });
 
   it('keeps the compute balance for a denied shadow managed target', async () => {
-    readReference.mockResolvedValue(customerEnvironment);
+    loadInput.mockResolvedValue({
+      reference: customerEnvironment,
+      repoFullName: 'acme/repo',
+      commands: [],
+      sandboxAllocation: null,
+      egressMode: null,
+    });
     targetPolicy.mockResolvedValue({ policy: 'shadow', admitted: false });
     balance.mockResolvedValue({ success: false, status: 402, message: 'no' });
     const harness = setup();
@@ -389,7 +416,13 @@ describe('existing customer environment build calls', () => {
   });
 
   it.each([500, 503] as const)('starts no build while the balance answers %i', async status => {
-    readReference.mockResolvedValue(customerEnvironment);
+    loadInput.mockResolvedValue({
+      reference: customerEnvironment,
+      repoFullName: 'acme/repo',
+      commands: [],
+      sandboxAllocation: null,
+      egressMode: null,
+    });
     balance.mockResolvedValue({ success: false, status, message: 'Failed to verify balance' });
     const harness = setup();
     await expect(
@@ -399,7 +432,13 @@ describe('existing customer environment build calls', () => {
   });
 
   it('refuses a build when the coordinator resolves a different target than the waived one', async () => {
-    readReference.mockResolvedValue(customerEnvironment);
+    loadInput.mockResolvedValue({
+      reference: customerEnvironment,
+      repoFullName: 'acme/repo',
+      commands: [],
+      sandboxAllocation: null,
+      egressMode: null,
+    });
     targetPolicy.mockResolvedValue({ policy: 'exempt', admitted: true });
     resolveTarget.mockResolvedValue({
       ok: true,
@@ -422,7 +461,13 @@ describe('existing customer environment build calls', () => {
   });
 
   it('rejects an unsupported target before the compute balance', async () => {
-    readReference.mockResolvedValue(customerEnvironment);
+    loadInput.mockResolvedValue({
+      reference: customerEnvironment,
+      repoFullName: 'acme/repo',
+      commands: [],
+      sandboxAllocation: null,
+      egressMode: null,
+    });
     resolveTarget.mockResolvedValue({
       ok: false,
       provider: null,
@@ -434,6 +479,139 @@ describe('existing customer environment build calls', () => {
     ).resolves.toEqual({ status: 'rejected', reason: 'unsupported_provider' });
     expect(balance).not.toHaveBeenCalled();
     expect(harness.stub.requestBuild).not.toHaveBeenCalled();
+  });
+});
+
+describe('environment build authorization work', () => {
+  const customerEnvironment = {
+    owner: { type: 'user', id: 'customer-user' },
+    configurationRevision: 3,
+  };
+  const organizationEnvironment = {
+    owner: { type: 'organization', id: organizationId },
+    configurationRevision: 3,
+  };
+  const buildInput = (reference: object) => ({
+    reference,
+    repoFullName: 'acme/repo',
+    commands: [],
+    sandboxAllocation: null,
+    egressMode: null,
+  });
+
+  it('authorizes a personal build from one environment read and reuses its client', async () => {
+    loadInput.mockResolvedValue(buildInput(customerEnvironment));
+    const harness = setup();
+
+    await expect(
+      harness.caller.buildEnvironment({ environmentId, expectedRevision: 3, requestId: buildId })
+    ).resolves.toEqual({ status: 'accepted', buildId, created: true });
+
+    expect(readReference).not.toHaveBeenCalled();
+    expect(loadInput).toHaveBeenCalledTimes(1);
+    expect(getPgDb).toHaveBeenCalledTimes(1);
+    const database = getPgDb.mock.results[0]?.value;
+    expect(access).toHaveBeenCalledTimes(1);
+    expect(access).toHaveBeenCalledWith(
+      database,
+      { type: 'user', id: 'customer-user' },
+      'customer-user'
+    );
+    expect(resolveTarget).toHaveBeenCalledWith(expect.objectContaining({ db: database }));
+  });
+
+  it('keeps a foreign personal environment away from the access check', async () => {
+    loadInput.mockResolvedValue(
+      buildInput({ owner: { type: 'user', id: 'other-user' }, configurationRevision: 3 })
+    );
+    const harness = setup();
+
+    await expect(
+      harness.caller.buildEnvironment({ environmentId, expectedRevision: 3, requestId: buildId })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    expect(readReference).not.toHaveBeenCalled();
+    expect(loadInput).toHaveBeenCalledTimes(1);
+    expect(access).not.toHaveBeenCalled();
+    expect(resolveTarget).not.toHaveBeenCalled();
+    expect(balance).not.toHaveBeenCalled();
+    expect(harness.coordinator.getByName).not.toHaveBeenCalled();
+  });
+
+  it('finishes the personal read and owner check before the access check', async () => {
+    const read = deferred<ReturnType<typeof buildInput> | null>();
+    loadInput.mockReturnValue(read.promise);
+    const harness = setup();
+
+    const pending = harness.caller.buildEnvironment({
+      environmentId,
+      expectedRevision: 3,
+      requestId: buildId,
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(getPgDb).toHaveBeenCalledTimes(1);
+    expect(loadInput).toHaveBeenCalledTimes(1);
+    expect(access).not.toHaveBeenCalled();
+    expect(harness.coordinator.getByName).not.toHaveBeenCalled();
+
+    read.resolve(buildInput(customerEnvironment));
+    await expect(pending).resolves.toEqual({ status: 'accepted', buildId, created: true });
+    expect(access).toHaveBeenCalledTimes(1);
+    expect(access.mock.calls[0]?.[0]).toBe(getPgDb.mock.results[0]?.value);
+  });
+
+  it('overlaps the organization environment read and access check on separate clients', async () => {
+    const readClient = {};
+    const accessClient = {};
+    getPgDb.mockReturnValueOnce(readClient).mockReturnValueOnce(accessClient);
+    const read = deferred<ReturnType<typeof buildInput> | null>();
+    const resolvedAccess = deferred<'manage' | 'read' | 'none'>();
+    loadInput.mockReturnValue(read.promise);
+    access.mockReturnValue(resolvedAccess.promise);
+    const harness = setup();
+
+    const pending = harness.caller.buildEnvironment({
+      environmentId,
+      kilocodeOrganizationId: organizationId,
+      expectedRevision: 3,
+      requestId: buildId,
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(getPgDb).toHaveBeenCalledTimes(2);
+    expect(readClient).not.toBe(accessClient);
+    expect(loadInput).toHaveBeenCalledTimes(1);
+    expect(loadInput.mock.calls[0]?.[0]).toBe(readClient);
+    expect(access).toHaveBeenCalledTimes(1);
+    expect(access.mock.calls[0]?.[0]).toBe(accessClient);
+    expect(harness.coordinator.getByName).not.toHaveBeenCalled();
+
+    read.resolve(buildInput(organizationEnvironment));
+    resolvedAccess.resolve('manage');
+    await expect(pending).resolves.toEqual({ status: 'accepted', buildId, created: true });
+    expect(resolveTarget).toHaveBeenCalledWith(expect.objectContaining({ db: readClient }));
+  });
+
+  it('rejects a missing organization environment without probing SSO or the coordinator', async () => {
+    loadInput.mockResolvedValue(null);
+    const harness = setup();
+
+    await expect(
+      harness.caller.buildEnvironment({
+        environmentId,
+        kilocodeOrganizationId: organizationId,
+        expectedRevision: 3,
+        requestId: buildId,
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    expect(readReference).not.toHaveBeenCalled();
+    expect(loadInput).toHaveBeenCalledTimes(1);
+    expect(resolveTarget).not.toHaveBeenCalled();
+    expect(balance).not.toHaveBeenCalled();
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+    expect(harness.coordinator.getByName).not.toHaveBeenCalled();
   });
 });
 

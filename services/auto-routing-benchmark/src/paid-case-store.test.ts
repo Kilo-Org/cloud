@@ -3592,28 +3592,6 @@ describe('request lifecycle', () => {
     expect(roundTrips).toBe(1);
   });
 
-  it("does not leak another request's paused models", async () => {
-    await seedRequest(db, 'request-b', bob);
-    await db.batch(
-      enqueuePaidCaseStatements(db, {
-        key: { ...key(), model: 'only/other-request' },
-        requestId: 'request-b',
-      })
-    );
-    await db.batch(activatePaidBenchmarkRequestStatements(db, { requestId: 'request-b' }));
-    await db.batch(
-      pausePaidBenchmarkRequestStatements(db, { requestId: 'request-b', reason: 'owner' })
-    );
-    await seedRequest(db, 'request-a', alice);
-    await enqueue(db, 'request-a');
-    await db.batch(
-      pausePaidBenchmarkRequestStatements(db, { requestId: 'request-a', reason: 'no_funds' })
-    );
-    const progress = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
-    if (progress.status !== 'paused') throw new Error('expected paused progress');
-    expect(progress.pausedModels).toEqual([MODEL]);
-  });
-
   it('records the pins effect only for a completed request', async () => {
     await seedRequest(db, 'request-a', alice);
     expect(

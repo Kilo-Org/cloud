@@ -915,6 +915,31 @@ describe('PasskeysCard', () => {
     expect(focus).toHaveBeenCalledTimes(1);
   });
 
+  it('focuses the card when the Remove opener is detached while the dialog is open', () => {
+    mockQueryResult.data = { passkeys: [ROW] };
+    mounted = mountCard();
+    const opener = button(mounted.container, 'Remove');
+    const openerFocus = spyFocus(opener);
+    const card = mounted.container.firstElementChild as HTMLElement;
+
+    act(() => opener.click());
+    expect(dialog()).not.toBeNull();
+
+    mockQueryResult.data = { passkeys: [] };
+    act(() => {
+      mounted!.root.render(createElement(PasskeysCard, {}));
+    });
+    expect(opener.isConnected).toBe(false);
+    expect(dialog()).not.toBeNull();
+
+    const cardFocus = spyFocus(card);
+    act(() => button(dialog()!, 'Cancel').click());
+
+    expect(dialog()).toBeNull();
+    expect(openerFocus).not.toHaveBeenCalled();
+    expect(cardFocus).toHaveBeenCalledTimes(1);
+  });
+
   it('moves focus to Add a passkey after a successful removal', async () => {
     mockQueryResult.data = { passkeys: [ROW] };
     mounted = mountCard();

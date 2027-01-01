@@ -99,7 +99,12 @@ export async function readBoundedBytes(
   const readStream = async (
     activeReader: ReadableStreamDefaultReader<Uint8Array>
   ): Promise<Uint8Array | undefined> => {
-    let bytes = new Uint8Array(Math.min(INITIAL_BODY_BYTES, maxBytes));
+    const declared = declaredLength(request.headers?.get('Content-Length'));
+    const initialBytes =
+      typeof declared === 'number' && declared <= maxBytes
+        ? declared
+        : Math.min(INITIAL_BODY_BYTES, maxBytes);
+    let bytes = new Uint8Array(initialBytes);
     let length = 0;
     while (true) {
       if (interrupted !== null) throw new BoundedBodyReadError(interrupted);
@@ -117,7 +122,10 @@ export async function readBoundedBytes(
       const required = length + (value?.byteLength ?? 0);
       if (required > maxBytes) return undefined;
       if (required > bytes.byteLength) {
-        const grown = new Uint8Array(Math.min(maxBytes, Math.max(required, bytes.byteLength * 2)));
+        const growthFloor = Math.min(INITIAL_BODY_BYTES, maxBytes);
+        const grown = new Uint8Array(
+          Math.min(maxBytes, Math.max(required, bytes.byteLength * 2, growthFloor))
+        );
         grown.set(bytes.subarray(0, length));
         bytes = grown;
       }
@@ -126,7 +134,7 @@ export async function readBoundedBytes(
         length = required;
       }
     }
-    return length === bytes.byteLength ? bytes : bytes.slice(0, length);
+    return length === bytes.byteLength ? bytes : bytes.subarray(0, length);
   };
 
   try {

@@ -69,6 +69,79 @@ describe('sandbox transfer HTTP helpers', () => {
     expect(read).toEqual(Uint8Array.from({ length: total }, (_, index) => index % 251));
   });
 
+  it('pre-sizes the body buffer from a valid declared Content-Length', async () => {
+    const payload = Uint8Array.from({ length: 40_000 }, (_, index) => index % 251);
+    const request = {
+      headers: new Headers({ 'Content-Length': String(payload.byteLength) }),
+      body: new Response(payload).body,
+    } as unknown as Request;
+    const read = await readBoundedBytes(request, 64_000);
+    expect(read).toEqual(payload);
+    expect(read?.byteLength).toBe(payload.byteLength);
+    expect(read?.buffer.byteLength).toBe(payload.byteLength);
+    expect(read?.byteOffset).toBe(0);
+  });
+
+  it('returns a view of the pre-sized buffer for a shorter body without trailing bytes', async () => {
+    const declared = 20_000;
+    const payload = Uint8Array.from({ length: 512 }, (_, index) => index % 13);
+    const request = {
+      headers: new Headers({ 'Content-Length': String(declared) }),
+      body: new Response(payload).body,
+    } as unknown as Request;
+    const read = await readBoundedBytes(request, 32_000);
+    expect(read).toEqual(payload);
+    expect(read?.byteLength).toBe(payload.byteLength);
+    expect(read?.buffer.byteLength).toBe(declared);
+    expect(read?.byteOffset).toBe(0);
+  });
+
+  it('grows from a zero-length buffer when Content-Length is zero', async () => {
+    const empty = await readBoundedBytes(
+      {
+        headers: new Headers({ 'Content-Length': '0' }),
+        body: new Response(new Uint8Array()).body,
+      } as unknown as Request,
+      1024
+    );
+    expect(empty).toEqual(new Uint8Array());
+    expect(empty?.buffer.byteLength).toBe(0);
+
+    const payload = Uint8Array.from({ length: 512 }, (_, index) => index % 17);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const byte of payload) controller.enqueue(new Uint8Array([byte]));
+        controller.close();
+      },
+    });
+    const read = await readBoundedBytes(
+      {
+        headers: new Headers({ 'Content-Length': '0' }),
+        body,
+      } as unknown as Request,
+      1024
+    );
+    expect(read).toEqual(payload);
+    expect(read?.byteLength).toBe(payload.byteLength);
+    expect(read?.buffer.byteLength).toBe(1024);
+  });
+
+  it('falls back to the bounded initial capacity without a usable Content-Length', async () => {
+    const fallback = 16 * 1024;
+    const payload = new Uint8Array([1, 2, 3]);
+    const requests = [
+      { body: new Response(payload).body },
+      { headers: new Headers(), body: new Response(payload).body },
+      { headers: new Headers({ 'Content-Length': 'abc' }), body: new Response(payload).body },
+      { headers: new Headers({ 'Content-Length': '40000' }), body: new Response(payload).body },
+    ];
+    for (const request of requests) {
+      const read = await readBoundedBytes(request as unknown as Request, 32_768);
+      expect(read).toEqual(payload);
+      expect(read?.buffer.byteLength).toBe(fallback);
+    }
+  });
+
   it('requires a Content-Length before streaming to R2', async () => {
     const put = vi.fn();
     const bucket = { put } as unknown as R2Bucket;

@@ -223,21 +223,65 @@ test('scoped PR and merge_group web source changes select related web test mode 
   assert.equal(push.web_test_shard_count, '72');
 });
 
-test('related web-test shard count follows the predicted single-job test time', () => {
+test('related web-test shard count uses the six-worker estimate with narrow fast paths', () => {
   const components = count =>
     Array.from({ length: count }, (_, index) => `apps/web/src/components/C${index}.tsx`);
+  const componentTests = count =>
+    Array.from({ length: count }, (_, index) => `apps/web/src/components/C${index}.test.tsx`);
   const select = changedFiles =>
     evaluateFilters({ changedFiles, baseValid: true, eventName: 'merge_group' });
 
-  const three = select(components(3));
-  assert.equal(three.web_test_mode, 'related');
-  assert.equal(three.web_test_shards, '[1]');
-  assert.equal(three.web_test_shard_count, '1');
+  // 1-3 non-heavy test files split the 21 guards across two shards (no 1/1 bypass).
+  for (const count of [1, 2, 3]) {
+    const out = select(componentTests(count));
+    assert.equal(out.web_test_mode, 'related-sharded');
+    assert.equal(out.web_test_shards, '[1,2]');
+    assert.equal(out.web_test_shard_count, '2');
+  }
 
-  const testOnly = select(['apps/web/src/routers/user-router.test.ts']);
-  assert.equal(testOnly.web_test_mode, 'related');
-  assert.equal(testOnly.web_test_shards, '[1]');
-  assert.equal(testOnly.web_test_shard_count, '1');
+  // A single heavy test file misses the two-shard fast path and uses the estimate.
+  const singleHeavyTest = select(['apps/web/src/routers/user-router.test.ts']);
+  assert.equal(singleHeavyTest.web_test_mode, 'related-sharded');
+  assert.equal(singleHeavyTest.web_test_shard_count, '6');
+
+  // A single `.tsx` component leaf runs across two shards, while `.ts`
+  // helpers/hooks under `components/` use the full estimator.
+  const singleLeaf = select(['apps/web/src/components/C0.tsx']);
+  assert.equal(singleLeaf.web_test_mode, 'related-sharded');
+  assert.equal(singleLeaf.web_test_shards, '[1,2]');
+  assert.equal(singleLeaf.web_test_shard_count, '2');
+
+  // `.test.js` files share the same extension set as heavy test classification.
+  const singleJsTest = select(['apps/web/src/components/C0.test.js']);
+  assert.equal(singleJsTest.web_test_mode, 'related-sharded');
+  assert.equal(singleJsTest.web_test_shards, '[1,2]');
+  assert.equal(singleJsTest.web_test_shard_count, '2');
+
+  // Every other source change, 2-3 sources, and mixed batches use the estimate.
+  for (const changedFiles of [
+    ['apps/web/src/components/helper.ts'],
+    ['apps/web/src/hooks/use-a.ts'],
+    components(2),
+    components(3),
+    ['apps/web/src/hooks/use-a.ts', 'apps/web/src/hooks/use-b.ts'],
+    [...components(2), componentTests(1)[0]],
+  ]) {
+    const out = select(changedFiles);
+    assert.equal(out.web_test_mode, 'related-sharded', changedFiles.join(','));
+    assert.ok(Number(out.web_test_shard_count) >= 6, changedFiles.join(','));
+    assert.equal(out.web_test_shard_count, '6', changedFiles.join(','));
+  }
+
+  // API/middleware/gateway sources use the same calculated estimate.
+  for (const file of [
+    'apps/web/src/app/api/foo/route.ts',
+    'apps/web/src/middleware.ts',
+    'apps/ai-gateway/src/index.ts',
+  ]) {
+    const out = select([file]);
+    assert.equal(out.web_test_mode, 'related-sharded', file);
+    assert.equal(out.web_test_shard_count, '6', file);
+  }
 
   const testPlusSource = select([
     'apps/web/src/routers/user-router.test.ts',
@@ -250,10 +294,29 @@ test('related web-test shard count follows the predicted single-job test time', 
   );
   assert.equal(testPlusSource.web_test_shard_count, '20');
 
+  // Larger or heavy DB/integration test-only batches honor the calculated count.
+  const mixedHeavyTests = select([
+    componentTests(1)[0],
+    'apps/web/src/lib/one.integration.test.ts',
+  ]);
+  assert.equal(mixedHeavyTests.web_test_mode, 'related-sharded');
+  assert.equal(mixedHeavyTests.web_test_shard_count, '6');
+
+  const fourTests = select(componentTests(4));
+  assert.equal(fourTests.web_test_mode, 'related-sharded');
+  assert.equal(fourTests.web_test_shard_count, '8');
+
+  const twoIntegrationTests = select([
+    'apps/web/src/lib/one.integration.test.ts',
+    'apps/web/src/lib/two.integration.test.ts',
+  ]);
+  assert.equal(twoIntegrationTests.web_test_mode, 'related-sharded');
+  assert.equal(twoIntegrationTests.web_test_shard_count, '6');
+
   const four = select(components(4));
   assert.equal(four.web_test_mode, 'related-sharded');
-  assert.equal(four.web_test_shards, '[1,2,3,4,5,6]');
-  assert.equal(four.web_test_shard_count, '6');
+  assert.equal(four.web_test_shards, '[1,2,3,4,5,6,7,8]');
+  assert.equal(four.web_test_shard_count, '8');
 
   const capped = select(
     Array.from({ length: 20 }, (_, index) => `apps/web/src/lib/module-${index}.ts`)
@@ -411,7 +474,8 @@ test('a neutral file outside the web test filter keeps related web tests', () =>
       baseValid: true,
       eventName,
     });
-    assert.equal(out.web_test_mode, 'related', eventName);
+    assert.equal(out.web_test_mode, 'related-sharded', eventName);
+    assert.equal(out.web_test_shards, '[1,2]', eventName);
     assert.deepEqual(JSON.parse(out.web_test_files), [
       'apps/web/src/components/X.tsx',
       ...WEB_SOURCE_GUARD_TESTS,
@@ -498,7 +562,7 @@ test('a neutral file beside a web source is full whenever it alone starts web te
   ];
   for (const file of neutralPaths) {
     assert.equal(isNeutral(file), true, file);
-    const expected = startsWebTestsAlone(file) ? 'full' : 'related';
+    const expected = startsWebTestsAlone(file) ? 'full' : 'related-sharded';
     for (const eventName of ['pull_request', 'merge_group']) {
       const out = evaluateFilters({
         changedFiles: [file, 'apps/web/src/components/X.tsx'],

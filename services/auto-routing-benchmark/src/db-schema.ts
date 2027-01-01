@@ -363,9 +363,12 @@ export const schedulerChunks = sqliteTable(
     attempts: integer('attempts').notNull().default(0),
     throttle_deferrals: integer('throttle_deferrals').notNull().default(0),
     catalog_deferrals: integer('catalog_deferrals').notNull().default(0),
-    // Automatic re-attempts that made no billed call: a lease loss, a crash, or a wait on
-    // another executor's generation. Bounds those re-attempts for both purposes, so a block
-    // cannot re-queue forever; a block reaching the bound fails into the manual retry path.
+    // Automatic re-attempts that made no billed call: a lease loss, a crash, a wait on
+    // another executor's generation, or a launch-fence refusal. `deferNoModelCallChunk`
+    // refunds the spent attempt and increments this counter for no-model-call waits.
+    // `recoverChunks` increments it and refunds `attempts` only for user-pool chunks, so
+    // non-user/platform chunks remain bounded by `attempts`. A block reaching the bound
+    // fails into the manual retry path.
     lease_reclaims: integer('lease_reclaims').notNull().default(0),
   },
   table => [
@@ -903,10 +906,19 @@ export const clientCaseGradingClaims = sqliteTable(
 );
 
 /**
- * Lane-death ledger: one row per benchmark queue message that exhausted its
- * retries and dead-lettered. Written by the DLQ consumer; read by run
+ * Lane-death ledger: one row per failed benchmark lane chunk. Read by run
  * finalization so a dead lane no longer wedges its run — profile runs complete
  * per-entry, platform runs fail fast instead of waiting for the stale sweep.
+ *
+ * Writers:
+ * - The DLQ consumer, after a queue message exhausts its retries and dead-letters.
+ * - Timed-out decider salvage (`salvageTimedOutDeciderRun`), for every unfinished
+ *   lane not already recorded as dead, with `run_timed_out`.
+ * - Chunk recovery (`recoverChunks` reports unrecorded failed chunks, then the
+ *   scheduler loop records them as `unknown` and queues output recovery).
+ * - Scheduler failure paths that commit the row atomically with the terminal
+ *   transition: `deferChunkWithCap`, `failChunk`, and
+ *   `failScheduledEntryStatements`.
  */
 export const runLaneFailures = sqliteTable(
   'run_lane_failures',
@@ -1446,9 +1458,11 @@ export const paidCaseCancellations = sqliteTable(
 );
 
 /**
- * Durable billing intent outbox. `seq` is the delivery order (a pause release always
- * follows the charges it settles); `id` is a deterministic operation id, so a replayed
- * D1 batch cannot duplicate a hold, a charge or a release.
+ * Durable bookkeeping intent outbox for the only billing-adjacent effect D1 still writes:
+ * zero-amount post-completion `pins` bookkeeping. `seq` is the delivery order; `id` is a
+ * deterministic operation id, so a replayed D1 batch cannot duplicate a pins intent. The
+ * drain closes impossible or bounded-wait intents as `abandoned`; no monetary retry is
+ * implied.
  */
 export const paidBillingOutbox = sqliteTable(
   'paid_benchmark_billing_outbox',
@@ -1484,11 +1498,13 @@ export const paidBillingOutbox = sqliteTable(
 );
 
 /**
- * One row per measured attempt of a benchmark pair, from the run ledger. It records the
- * attempt outcome (completed / failed / unavailable) with the failure class and reason,
- * so a pair that fails with no progress across attempts can be classified permanently
- * unavailable from history. Create-table only: pre-ledger attempts stay unknown and no
- * existing profile status is rewritten.
+ * One row per measured attempt of a benchmark pair, from the run ledger. `outcome` is one
+ * of the `PROFILE_ATTEMPT_OUTCOMES` values: `progress` (produced at least one newly
+ * completed valid case for the pair), `failed` (an attempt failed and produced no newly
+ * completed valid case), or `reset` (explicit re-admission marker, not an attempt). It
+ * also records the failure class and reason, so a pair that fails with no progress across
+ * attempts can be classified permanently unavailable from history. Create-table only:
+ * pre-ledger attempts stay unknown and no existing profile status is rewritten.
  */
 export const profileAttemptHistory = sqliteTable(
   'profile_attempt_history',

@@ -4,8 +4,8 @@ import { useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 
 /**
- * Seeds the query cache with the user resolved during SSR, before the app shell
- * renders.
+ * Seeds the query cache with the user resolved during SSR when the streamed
+ * `PrefetchedOrganizations` boundary renders, after the app shell has streamed.
  *
  * The sidebar's `useUser()` footer renders a skeleton while `['user']` is
  * pending, then swaps to the real footer as soon as the client query resolves.

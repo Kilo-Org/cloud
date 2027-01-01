@@ -5081,6 +5081,115 @@ exec ${JSON.stringify(realGit ?? 'git')} "$@"
     expect(jqCalls).toHaveLength(1);
   });
 
+  it('validates downloaded metadata from the jq pass without a JS snapshot read', async () => {
+    const realJq = Bun.which('jq');
+    expect(realJq).toBeTruthy();
+    const jqLog = path.join(tmpDir, 'jq-calls.log');
+    writeLoggingWrapper(binDir, 'jq', realJq ?? 'jq', jqLog);
+    mockFetchOk(
+      JSON.stringify({
+        info: { id: SESSION_ID },
+        messages: [{ info: { id: 'msg_1' }, parts: [{ type: 'text', text: 'hello' }] }],
+        sessionDiff: [],
+      })
+    );
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const readSnapshotPaths: string[] = [];
+    const open = spyOn(fs.promises, 'open').mockImplementation(async (filePath, flags, mode) => {
+      const pathString = String(filePath);
+      if (
+        flags === 'r' &&
+        path.basename(path.dirname(pathString)).startsWith('kilo-session-export-')
+      ) {
+        readSnapshotPaths.push(pathString);
+      }
+      return realOpen(filePath, flags, mode);
+    });
+
+    try {
+      const result = await restoreSession(SESSION_ID, workspace);
+
+      expect(result.ok).toBe(true);
+      expect(readSnapshotPaths).toEqual([]);
+    } finally {
+      open.mockRestore();
+    }
+    const jqCalls = fs.readFileSync(jqLog, 'utf8').trim().split('\n').filter(Boolean);
+    expect(jqCalls).toHaveLength(1);
+  });
+
+  it('extracts metadata in the sanitize-only jq pass for restoreFiles=false', async () => {
+    const realJq = Bun.which('jq');
+    expect(realJq).toBeTruthy();
+    const jqLog = path.join(tmpDir, 'jq-calls.log');
+    writeLoggingWrapper(binDir, 'jq', realJq ?? 'jq', jqLog);
+    mockFetchOk(makeSnapshot([]));
+
+    const result = await restoreSession(SESSION_ID, workspace, undefined, {
+      restoreFiles: false,
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      downloaded: true,
+      imported: true,
+      diffs: { applied: 0, skipped: 0, total: 0 },
+    });
+    const jqCalls = fs.readFileSync(jqLog, 'utf8').trim().split('\n').filter(Boolean);
+    expect(jqCalls).toHaveLength(1);
+    expect(jqCalls[0]).toContain('sanitize_session');
+  });
+
+  it('rejects multiple top-level JSON documents downloaded through the jq path', async () => {
+    const document = JSON.stringify({ info: snapshotInfo(), messages: [] });
+    mockFetchOk(`${document}\n${document}`);
+    const capturePath = path.join(tmpDir, 'import-input.json');
+    writeCapturingMockKilo(binDir, capturePath);
+
+    const result = await restoreSession(SESSION_ID, workspace);
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('snapshot is not valid JSON');
+      expect(result.code).toBeNull();
+      expect(result.step).toBe('download');
+    }
+    expect(fs.existsSync(capturePath)).toBe(false);
+    expect(snapshotDirectories()).toEqual([]);
+  });
+
+  it('rejects valid non-object JSON downloaded through the jq path', async () => {
+    mockFetchOk('[1,2,3]');
+    const capturePath = path.join(tmpDir, 'import-input.json');
+    writeCapturingMockKilo(binDir, capturePath);
+
+    const result = await restoreSession(SESSION_ID, workspace);
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('snapshot is not valid JSON');
+      expect(result.code).toBeNull();
+      expect(result.step).toBe('download');
+    }
+    expect(fs.existsSync(capturePath)).toBe(false);
+    expect(snapshotDirectories()).toEqual([]);
+  });
+
+  it('falls back to the streaming validator and Bun diff extraction when jq is missing', async () => {
+    const snapshot = makeSnapshot([
+      { file: 'fallback-no-jq.txt', after: 'fallback content', status: 'modified' },
+    ]);
+    mockFetchOk(snapshot);
+    const env = { ...process.env, PATH: binDir };
+
+    const result = await restoreSession(SESSION_ID, workspace, undefined, { env });
+
+    expect(result.ok).toBe(true);
+    expect(fs.readFileSync(path.join(workspace, 'fallback-no-jq.txt'), 'utf8')).toBe(
+      'fallback content'
+    );
+  });
+
   it('does not spawn jq when combined sanitization temp files cannot be created', async () => {
     const realJq = Bun.which('jq');
     expect(realJq).toBeTruthy();

@@ -56,6 +56,24 @@ describe('localAdminUrl', () => {
     expect(localAdminUrl()).toBe('postgres://uts_admin:uts-local-admin@127.0.0.1:55432/uts');
   });
 
+  it('treats empty identity-store overrides as unset', () => {
+    process.env.UTS_PG_DATABASE = '';
+    process.env.UTS_ADMIN_USER = '';
+    process.env.UTS_ADMIN_PASSWORD = '';
+    const url = new URL(localAdminUrl());
+    expect(url.host).toBe(`${LOCAL_ADMIN_HOST}:${DEFAULT_UTS_PG_PORT}`);
+    expect(url.pathname).toBe(`/${LOCAL_ADMIN_DATABASE}`);
+    expect(decodeURIComponent(url.username)).toBe(LOCAL_ADMIN_USER);
+    expect(decodeURIComponent(url.password)).toBe(LOCAL_ADMIN_PASSWORD);
+    expect(localAdminConfig()).toEqual({
+      host: LOCAL_ADMIN_HOST,
+      port: DEFAULT_UTS_PG_PORT,
+      database: LOCAL_ADMIN_DATABASE,
+      user: LOCAL_ADMIN_USER,
+      password: LOCAL_ADMIN_PASSWORD,
+    });
+  });
+
   it('round-trips reserved password characters without changing the connection target', () => {
     const password = 'fixture@:/#?%2F &=';
     process.env.UTS_ADMIN_USER = 'isolated_admin';

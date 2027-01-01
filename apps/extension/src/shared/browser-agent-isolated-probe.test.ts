@@ -132,6 +132,16 @@ const fakeProbe =
     return Promise.resolve(results);
   };
 
+const requireGeometry = (
+  geometry: Awaited<ReturnType<typeof readIsolatedScreenshotGeometry>>
+): Exclude<typeof geometry, { readonly error: string }> => {
+  if ('error' in geometry) {
+    throw new Error(geometry.error);
+  }
+
+  return geometry;
+};
+
 const sessionWith = (probe: IsolatedAgentProbe) => ({
   isolatedProbe: probe,
   resolveTarget: (target: string) =>
@@ -1771,11 +1781,7 @@ describe('isolated screenshot mask', () => {
         },
       },
     });
-    const geometry = await readIsolatedScreenshotGeometry(probe, frames, [SHOP]);
-    expect('error' in geometry).toBe(false);
-    if ('error' in geometry) {
-      throw new Error(geometry.error);
-    }
+    const geometry = requireGeometry(await readIsolatedScreenshotGeometry(probe, frames, [SHOP]));
 
     await expect(
       maskIsolatedScreenshotData({

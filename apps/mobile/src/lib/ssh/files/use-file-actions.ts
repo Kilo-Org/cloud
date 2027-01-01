@@ -53,8 +53,10 @@ export function useFileActions({
 }: FileActionsInput) {
   const { t } = useTranslation();
   const previewRequest = useRef(0);
+  const previewEpoch = useRef(0);
   const previewCache = useRef<PreviewCacheFile | null>(null);
   const previewDownload = useRef<AbortController | null>(null);
+  const renderEpoch = previewEpoch.current;
 
   function dropPreviewCache() {
     previewCache.current?.release();
@@ -146,6 +148,7 @@ export function useFileActions({
 
   async function openPreview(entry: SftpEntry) {
     previewRequest.current += 1;
+    previewEpoch.current += 1;
     const request = previewRequest.current;
     abortPreviewDownload();
     const kind = previewKindOf(entry);
@@ -246,6 +249,7 @@ export function useFileActions({
     setPreview(null);
     if (entry === undefined) {
       previewRequest.current += 1;
+      previewEpoch.current += 1;
       abortPreviewDownload();
       dropPreviewCache();
       setPendingRetry(null);
@@ -255,6 +259,9 @@ export function useFileActions({
   }
 
   async function sharePreview() {
+    if (renderEpoch !== previewEpoch.current) {
+      return;
+    }
     if (preview === null || preview.loading) {
       return;
     }
@@ -380,6 +387,7 @@ export function useFileActions({
     busy,
     closePreview: () => {
       previewRequest.current += 1;
+      previewEpoch.current += 1;
       abortPreviewDownload();
       dropPreviewCache();
       setPendingRetry(null);
@@ -389,6 +397,7 @@ export function useFileActions({
     /** Dev fixtures only: a preview the gate photographs without a server. */
     showPreview: (next: FilePreview) => {
       previewRequest.current += 1;
+      previewEpoch.current += 1;
       abortPreviewDownload();
       dropPreviewCache();
       setPendingRetry(null);

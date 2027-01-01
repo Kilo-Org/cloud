@@ -706,3 +706,46 @@ it('shares nothing for a non-oversized preview error', async () => {
   expect(startDownload).not.toHaveBeenCalled();
   expect(shareLocalFile).not.toHaveBeenCalled();
 });
+
+async function openTooLargePreview(): Promise<void> {
+  native.download.mockImplementationOnce((...args) => {
+    const local = args[2];
+    const options = args[3];
+    fakeFs.files.set(local, 'partial');
+    options?.onProgress?.({ transferred: MAX_IMAGE_PREVIEW_BYTES + 1, total: 1 });
+    return Promise.reject(new Error('cancelled'));
+  });
+  await mountProbe();
+  await act(async () => {
+    await actions.openPreview(image);
+  });
+  expect(actions.preview?.code).toBe('TooLarge');
+}
+
+it('shares nothing for a stale too-large fallback tap after the preview closes', async () => {
+  await openTooLargePreview();
+  const staleShare = actions.sharePreview;
+
+  act(() => {
+    actions.closePreview();
+  });
+  await act(async () => {
+    await staleShare();
+  });
+
+  expect(startDownload).not.toHaveBeenCalled();
+});
+
+it('shares nothing for a stale too-large fallback tap after another preview opens', async () => {
+  await openTooLargePreview();
+  const staleShare = actions.sharePreview;
+
+  await act(async () => {
+    await actions.openPreview({ ...image, name: 'other.png' });
+  });
+  await act(async () => {
+    await staleShare();
+  });
+
+  expect(startDownload).not.toHaveBeenCalled();
+});

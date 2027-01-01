@@ -277,6 +277,65 @@ describe('KiloPassSubscriptionSettingsModal', () => {
     }
   });
 
+  it('restores focus to the opener after a scheduled change when the fallback is disconnected', async () => {
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const opener = dom.document.createElement('button');
+      opener.textContent = 'Change Plan';
+      dom.document.body.appendChild(opener);
+      const fallback = dom.document.createElement('div');
+      fallback.tabIndex = -1;
+      Object.defineProperty(dom.document, 'activeElement', {
+        configurable: true,
+        get: () => opener,
+      });
+      const onClose = jest.fn();
+
+      root = createRoot(dom.container);
+      act(() => {
+        root?.render(
+          createElement(KiloPassSubscriptionSettingsModal, {
+            isOpen: true,
+            onClose,
+            fallbackFocusRef: { current: fallback },
+          })
+        );
+      });
+
+      const selectButton = [...dom.container.querySelectorAll<HTMLButtonElement>('button')].find(
+        button => button.textContent === 'Select Tier 49'
+      );
+      expect(selectButton).toBeDefined();
+      await act(async () => {
+        selectButton?.click();
+      });
+      const scheduleButton = [...dom.container.querySelectorAll<HTMLButtonElement>('button')].find(
+        button => button.textContent === 'Schedule change'
+      );
+      expect(scheduleButton).toBeDefined();
+      await act(async () => {
+        scheduleButton?.click();
+        await Promise.resolve();
+      });
+      expect(onClose).toHaveBeenCalled();
+
+      const openerFocusSpy = jest.spyOn(opener, 'focus');
+      const fallbackFocusSpy = jest.spyOn(fallback, 'focus');
+      const preventDefault = jest.fn();
+      act(() => {
+        mockDialogCloseAutoFocus?.({ preventDefault });
+      });
+
+      expect(preventDefault).toHaveBeenCalled();
+      expect(fallbackFocusSpy).not.toHaveBeenCalled();
+      expect(openerFocusSpy).toHaveBeenCalled();
+    } finally {
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  });
+
   it('does not restore focus when handing off to the Churnkey cancel flow', () => {
     const dom = installDom();
     let root: Root | undefined;

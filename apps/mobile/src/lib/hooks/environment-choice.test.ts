@@ -901,6 +901,62 @@ describe('environment choices storage', () => {
     }
   });
 
+  it('keeps retrying initialization after a recovery releases the clear latch but fails to remove the fence', async () => {
+    const mod = await importFresh();
+    const { saveEnvironmentChoice } = mod.usePersistedEnvironmentChoice();
+    saveEnvironmentChoice('personal|github|old', 'env-old');
+    await mod.settle();
+    let allowClear = false;
+    const baseClearScope = kvMock.clearScope.getMockImplementation();
+    kvMock.clearScope.mockImplementation(async scope => {
+      if (!allowClear) {
+        throw new Error('kv clear failed');
+      }
+      await baseClearScope?.(scope);
+    });
+    const markerKey = `${SCOPE}-clear-pending`;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const clear = mod.clearEnvironmentChoices();
+      await vi.advanceTimersByTimeAsync(1_800);
+      await clear;
+      expect(store.has(markerKey)).toBe(true);
+      expect(mod.usePersistedEnvironmentChoice().stored).toEqual({});
+
+      // Recovery clears the data and releases the latch, but removing the
+      // fence marker fails, leaving loadFailed set while initialized is true.
+      allowClear = true;
+      vi.mocked(SecureStore.deleteItemAsync).mockImplementation(async key => {
+        if (key === markerKey) {
+          throw new Error('delete refused');
+        }
+        await Promise.resolve();
+        store.delete(key);
+      });
+      await vi.advanceTimersByTimeAsync(250);
+      await settleThroughRetries(mod);
+      expect(store.has(markerKey)).toBe(true);
+
+      // The next retry must still run initialization and finish recovery
+      // without waiting for a save or restart.
+      installStorage();
+      await vi.advanceTimersByTimeAsync(5_000);
+      await mod.settle();
+      expect(store.has(markerKey)).toBe(false);
+      expect(toastError).not.toHaveBeenCalled();
+
+      saveEnvironmentChoice('personal|github|new', 'env-new');
+      await mod.settle();
+      expect(mod.usePersistedEnvironmentChoice().stored).toEqual({
+        'personal|github|new': 'env-new',
+      });
+      expect(await readChoiceKeys()).toEqual(['personal|github|new']);
+    } finally {
+      vi.useRealTimers();
+      installStorage();
+    }
+  });
+
   it('retries a failed clear whose fence persisted while unlocked without another write', async () => {
     const mod = await importFresh();
     const { saveEnvironmentChoice } = mod.usePersistedEnvironmentChoice();

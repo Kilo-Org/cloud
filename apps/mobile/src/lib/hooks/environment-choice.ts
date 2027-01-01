@@ -518,7 +518,7 @@ function armInitializationRetry(): void {
 }
 
 function needsInitialization(): boolean {
-  return !initialized || fence.isClearLatched();
+  return !initialized || loadFailed || fence.isClearLatched();
 }
 
 function disarmDurableClearRetry(resetBackoff = true): void {
@@ -660,7 +660,7 @@ async function attemptInitialization(): Promise<boolean> {
 }
 
 async function initializeBody(): Promise<void> {
-  if (initialized && !fence.isClearLatched()) {
+  if (initialized && !loadFailed && !fence.isClearLatched()) {
     return;
   }
   let retryableFailure = false;
@@ -687,7 +687,7 @@ async function runInitialization(): Promise<void> {
 }
 
 function initialize(): Promise<void> {
-  if (initialized && !fence.isClearLatched()) {
+  if (initialized && !loadFailed && !fence.isClearLatched()) {
     return Promise.resolve();
   }
   if (initializationPromise !== null) {

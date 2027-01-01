@@ -53,7 +53,7 @@ export function importedKeyInput(input: {
   };
 }
 
-export type ImportMessageKey =
+type ImportMessageKey =
   | 'ssh.keys.unsupported'
   | 'ssh.keys.unreadable'
   | 'ssh.import.unreadableFile';
@@ -67,10 +67,3 @@ export type ReadyKey = {
   readonly publicKey: string;
   readonly fingerprint: string;
 };
-
-export function failureMessageKey(failure: ImportFailure | null): ImportMessageKey | null {
-  if (failure === null || failure.kind === 'wrongPassphrase') {
-    return null;
-  }
-  return failure.messageKey;
-}

@@ -19,12 +19,7 @@ import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { setCreatedKeyId } from '@/lib/ssh/created-key';
-import {
-  failureMessageKey,
-  type ImportFailure,
-  importedKeyInput,
-  type ReadyKey,
-} from '@/lib/ssh/key-input';
+import { type ImportFailure, importedKeyInput, type ReadyKey } from '@/lib/ssh/key-input';
 import { nativeErrorCode, sshPackage } from '@/lib/ssh/native';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
@@ -57,8 +52,8 @@ export function SshKeyImportScreen() {
   const [hasText, setHasText] = useState(false);
   const [ready, setReady] = useState<ReadyKey | null>(null);
   const failure = importAction.failure;
-  const failureMessage = failureMessageKey(failure);
-  const statusMessage = failureMessage === null ? null : t(failureMessage);
+  const statusMessage =
+    failure === null || failure.kind === 'wrongPassphrase' ? null : t(failure.messageKey);
   const importBusy = importAction.feedback.status === 'pending' || create.isPending;
   const busy = importBusy || picking;
   useEffect(() => {

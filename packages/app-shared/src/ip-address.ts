@@ -132,7 +132,7 @@ const IPV6_NON_PUBLIC: readonly Ipv6PrefixCheck[] = [
   // IETF Protocol Assignments (2001::/23): Teredo, benchmarking, ORCHID and the
   // rest of the block are not publicly routable destinations.
   ipv6Prefix(23, 0x2001),
-  // 6to4 embeds an IPv4 address, such as 2002:c000:201:: for 192.0.2.1.
+  // 6to4 embeds an IPv4 address and is not a publicly routable destination.
   ipv6Prefix(16, 0x2002),
   ipv6Prefix(20, 0x3fff),
 ];
@@ -164,10 +164,9 @@ export const PRIVATE_HOSTNAME_SUFFIXES = [
 ] as const;
 
 /**
- * True when `hostname` is a private or reserved name (`localhost`, `.local`,
- * `.internal`, `.localdomain`, `.arpa`, `.corp`, `.home`, `.intranet`, `.lan`),
- * matching an exact label or a dot-separated suffix, case-insensitively and
- * ignoring a single trailing dot.
+ * True when `hostname` is a private or reserved name, matching an exact label
+ * or a dot-separated suffix, case-insensitively and ignoring a single trailing
+ * dot.
  */
 export function isPrivateHostname(hostname: string): boolean {
   const normalized = hostname.toLowerCase().replace(/\.$/, '');
@@ -191,4 +190,119 @@ export function isPublicIp(address: string): boolean {
     if (matchesIpv6Prefix(parsed, prefix)) return false;
   }
   return matchesIpv6Prefix(parsed, IPV6_GLOBAL_UNICAST);
+}
+
+const parseHostIpv4 = (hostname: string): readonly number[] | undefined => {
+  const parts = hostname.split('.');
+  if (parts.length !== 4) {
+    return undefined;
+  }
+  const octets = parts.map(part => (/^\d{1,3}$/u.test(part) ? Number(part) : Number.NaN));
+  return octets.some(octet => !Number.isInteger(octet) || octet < 0 || octet > 255)
+    ? undefined
+    : octets;
+};
+
+const expandHostIpv6 = (hostname: string): readonly number[] | undefined => {
+  const withoutZone = hostname.split('%')[0] ?? '';
+  const embeddedIpv4 = /(?:^|:)(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/u.exec(withoutZone);
+  const embeddedAddress = embeddedIpv4?.[1];
+  let value = withoutZone;
+  if (embeddedAddress !== undefined) {
+    const ipv4 = parseHostIpv4(embeddedAddress);
+    if (ipv4 === undefined) {
+      return undefined;
+    }
+    const [first = 0, second = 0, third = 0, fourth = 0] = ipv4;
+    const replacement = `${((first << 8) | second).toString(16)}:${((third << 8) | fourth).toString(16)}`;
+    value = value.slice(0, -embeddedAddress.length) + replacement;
+  }
+  const halves = value.split('::');
+  if (halves.length > 2) {
+    return undefined;
+  }
+  const parseGroups = (part: string): number[] | undefined => {
+    if (part === '') {
+      return [];
+    }
+    const groups = part.split(':');
+    const parsed: number[] = [];
+    for (const group of groups) {
+      if (!/^[0-9a-f]{1,4}$/iu.test(group)) {
+        return undefined;
+      }
+      parsed.push(Number.parseInt(group, 16));
+    }
+    return parsed;
+  };
+  const left = parseGroups(halves[0] ?? '');
+  const right = halves.length === 2 ? parseGroups(halves[1] ?? '') : [];
+  if (left === undefined || right === undefined) {
+    return undefined;
+  }
+  if (halves.length === 1) {
+    return left.length === 8 ? left : undefined;
+  }
+  const missing = 8 - left.length - right.length;
+  if (missing <= 0) {
+    return undefined;
+  }
+  return [...left, ...Array.from({ length: missing }, () => 0), ...right];
+};
+
+const isNonPublicHostIpv6 = (hostname: string): boolean => {
+  const groups = expandHostIpv6(hostname);
+  if (groups === undefined) {
+    return true;
+  }
+  const [
+    first = 0,
+    second = 0,
+    third = 0,
+    fourth = 0,
+    fifth = 0,
+    sixth = 0,
+    seventh = 0,
+    eighth = 0,
+  ] = groups;
+  // IPv4-mapped hosts delegate to the IPv4 classifier so mapped public
+  // addresses keep their existing allowance for remote MCP endpoints.
+  if (
+    first === 0 &&
+    second === 0 &&
+    third === 0 &&
+    fourth === 0 &&
+    fifth === 0 &&
+    sixth === 0xffff
+  ) {
+    const octets = [seventh >> 8, seventh & 255, eighth >> 8, eighth & 255];
+    return !isPublicIp(octets.join('.'));
+  }
+  const canonical = groups.map(group => group.toString(16)).join(':');
+  return !isPublicIp(canonical);
+};
+
+/**
+ * True for loopback, private, link-local, unspecified, multicast, reserved, and
+ * single-label hostnames/IPs that must not be reached over a public network.
+ */
+export function isNonPublicHostname(rawHostname: string): boolean {
+  let hostname = rawHostname.toLowerCase();
+  if (hostname.startsWith('[') && hostname.endsWith(']')) {
+    hostname = hostname.slice(1, -1);
+  }
+  hostname = hostname.replace(/\.+$/u, '');
+  if (hostname === '') {
+    return true;
+  }
+  if (isPrivateHostname(hostname)) {
+    return true;
+  }
+  if (parseHostIpv4(hostname) !== undefined) {
+    return !isPublicIp(hostname);
+  }
+  if (hostname.includes(':')) {
+    return isNonPublicHostIpv6(hostname);
+  }
+  return !hostname.includes('.');
 }

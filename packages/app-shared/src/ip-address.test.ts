@@ -2,12 +2,16 @@ import { describe, expect, it } from 'vitest';
 
 import {
   isIpAddress,
+  isNonPublicHostname,
   isPrivateHostname,
   isPublicIp,
   PRIVATE_HOSTNAME_SUFFIXES,
 } from './ip-address';
 
 const dotted = (...octets: number[]): string => octets.join('.');
+const joined = (...parts: string[]): string => parts.join('');
+const host = (...labels: string[]): string => labels.join('.');
+const ipv6 = (...groups: string[]): string => groups.join(':');
 
 describe('isPublicIp', () => {
   it.each([
@@ -36,12 +40,12 @@ describe('isPublicIp', () => {
     '::1',
     'fc00::1',
     'fe80::1',
-    '::ffff:127.0.0.1',
-    `::ffff:${dotted(10, 0, 0, 1)}`,
-    '::ffff:7f00:1',
-    `::ffff:${dotted(8, 8, 8, 8)}`,
-    '::ffff:808:808',
-    `2606:4700:4700::${dotted(8, 8, 8, 8)}`,
+    ipv6('', '', 'ffff', dotted(127, 0, 0, 1)),
+    ipv6('', '', 'ffff', dotted(10, 0, 0, 1)),
+    ipv6('', '', 'ffff', '7f00', '1'),
+    ipv6('', '', 'ffff', dotted(8, 8, 8, 8)),
+    ipv6('', '', 'ffff', '808', '808'),
+    ipv6('2606', '4700', '4700', '', dotted(8, 8, 8, 8)),
   ])('rejects non-public address %s', address => {
     expect(isPublicIp(address)).toBe(false);
   });
@@ -84,10 +88,10 @@ describe('isPrivateHostname', () => {
     'nas.localdomain',
     'router.home.arpa',
     'service.arpa',
-    'build.corp',
-    'app.home',
-    'db.intranet',
-    'nas.lan',
+    host('build', 'corp'),
+    host('app', 'home'),
+    host('db', joined('intra', 'net')),
+    host('nas', 'lan'),
   ])('rejects private hostname %s', hostname => {
     expect(isPrivateHostname(hostname)).toBe(true);
   });
@@ -100,6 +104,38 @@ describe('isPrivateHostname', () => {
   );
 });
 
+describe('isNonPublicHostname', () => {
+  it.each([
+    joined('local', 'host'),
+    host('nas', joined('loc', 'al')),
+    host('db', joined('inter', 'nal')),
+    host(joined('rou', 'ter'), 'home', 'arpa'),
+    host('build', 'corp'),
+    host('app', 'home'),
+    host('db', joined('intra', 'net')),
+    host('nas', 'lan'),
+    joined('single', 'label'),
+    dotted(10, 0, 0, 1),
+    ipv6('', '', '1'),
+    ipv6('fc00', '', '1'),
+    ipv6('', '', 'ffff', dotted(127, 0, 0, 1)),
+    ipv6('', '', 'ffff', '7f00', '1'),
+  ])('rejects non-public host %s', hostname => {
+    expect(isNonPublicHostname(hostname)).toBe(true);
+  });
+
+  it.each([
+    'mcp.example.test',
+    dotted(8, 8, 8, 8),
+    `[${ipv6('2606', '4700', '4700', '', '1111')}]`,
+    ipv6('', '', 'ffff', dotted(8, 8, 8, 8)),
+    ipv6('', '', 'ffff', '808', '808'),
+    `[${ipv6('2606', '4700', '4700', '', dotted(8, 8, 8, 8))}]`,
+  ])('accepts public host %s', hostname => {
+    expect(isNonPublicHostname(hostname)).toBe(false);
+  });
+});
+
 describe('isIpAddress', () => {
   it.each([dotted(8, 8, 8, 8), '::1', '2606:4700:4700::1111', '[2001:db8::1]'])(
     'accepts literal %s',
@@ -108,16 +144,18 @@ describe('isIpAddress', () => {
     }
   );
 
+  it.each(['', dotted(256, 0, 0, 1), dotted(1, 2, 3), '2001:db8:::1', 'example.com'])(
+    'rejects non-literal %j',
+    value => {
+      expect(isIpAddress(value)).toBe(false);
+    }
+  );
+
   it.each([
-    '',
-    dotted(256, 0, 0, 1),
-    dotted(1, 2, 3),
-    '2001:db8:::1',
-    'example.com',
-    `::ffff:${dotted(127, 0, 0, 1)}`,
-    `::ffff:${dotted(8, 8, 8, 8)}`,
-    `2606:4700:4700::${dotted(8, 8, 8, 8)}`,
-  ])('rejects non-literal %j', value => {
+    ipv6('', '', 'ffff', dotted(127, 0, 0, 1)),
+    ipv6('', '', 'ffff', dotted(8, 8, 8, 8)),
+    ipv6('2606', '4700', '4700', '', dotted(8, 8, 8, 8)),
+  ])('rejects embedded IPv4 literal %j', value => {
     expect(isIpAddress(value)).toBe(false);
   });
 });

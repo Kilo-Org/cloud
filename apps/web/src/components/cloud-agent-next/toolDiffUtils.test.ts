@@ -1,3 +1,5 @@
+import { readToolDiagnostics } from '@kilocode/app-shared/tool-detail';
+
 import {
   clearFileToolMetadataCache,
   countLines,
@@ -7,7 +9,6 @@ import {
   readApplyPatchFiles,
   readApplyPatchInputPaths,
   readFileToolMetadata,
-  readToolDiagnostics,
   sumFileChanges,
 } from './toolDiffUtils';
 
@@ -191,7 +192,7 @@ describe('tool diagnostics', () => {
       message: 'first',
       range: { start: { line: 1, character: 2 } },
     });
-    expect(diagnostics[1]).toMatchObject({ message: 'second', range: undefined });
+    expect(diagnostics[1]).toEqual({ severity: 1, message: 'second' });
     expect(diagnostics[2].message).toBe(`${'x'.repeat(400)}…`);
   });
 

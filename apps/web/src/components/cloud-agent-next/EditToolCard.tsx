@@ -1,5 +1,6 @@
 import { Pencil } from 'lucide-react';
 import { cloudAgentFileLabel } from '@kilocode/app-shared/cloud-agent';
+import { readFileToolPartContext } from '@kilocode/app-shared/tool-detail';
 import type { ToolPart } from './types';
 import { ToolCardShell } from './ToolCardShell';
 import { ToolDiagnostics, ToolDiff, ToolDiffStats, ToolFilePath } from './ToolDiff';
@@ -13,12 +14,9 @@ type EditToolCardProps = {
 export function EditToolCard({ toolPart }: EditToolCardProps) {
   const state = toolPart.state;
   const input = state.input;
-  const metadata = readFileToolMetadata(state.status === 'pending' ? undefined : state.metadata);
-  const filePath =
-    [metadata.filediff?.file, input.filePath].find(
-      (path): path is string =>
-        typeof path === 'string' && path.trim().length > 0 && cloudAgentFileLabel(path) !== '.'
-    ) ?? metadata.filediff?.file;
+  const context = readFileToolPartContext(toolPart);
+  const metadata = readFileToolMetadata(context.metadata);
+  const filePath = context.filePath;
   const displayFilePath = filePath ? cloudAgentFileLabel(filePath) : undefined;
   const patch = getUnifiedPatch(metadata.filediff?.patch);
   const oldString = typeof input.oldString === 'string' ? input.oldString : undefined;

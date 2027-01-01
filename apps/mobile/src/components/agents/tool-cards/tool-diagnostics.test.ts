@@ -3,7 +3,9 @@ import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { readToolDiagnostics, readToolPartDiagnostics, ToolDiagnostics } from './tool-diagnostics';
+import { readToolDiagnostics, readToolPartDiagnostics } from '@kilocode/app-shared/tool-detail';
+
+import { ToolDiagnostics } from './tool-diagnostics';
 
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@/components/ui/text', async () => {

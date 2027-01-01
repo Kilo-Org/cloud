@@ -144,7 +144,15 @@ test('full inventory covers every family with the real base preserved', () => {
   assert.deepEqual(inventory.families.lint, groups.lint_groups);
   assert.equal(inventory.families.uts.length, 6);
   assert.ok(inventory.families.workspaces.includes('cloudflare-sts#mint'));
-  assert.ok(inventory.families.workspaces.includes('cloudflare-uts#repo-script'));
+  for (const suite of [
+    'repo-script-unit-1',
+    'repo-script-unit-2',
+    'repo-script-unit-3',
+    'repo-script-repo',
+    'repo-script-script',
+  ]) {
+    assert.ok(inventory.families.workspaces.includes(`cloudflare-uts#${suite}`), suite);
+  }
   assert.ok(inventory.families.dedicated.includes('webhook-execution-callbacks'));
   for (const leg of [
     'ci-wiring (1/12)',
@@ -163,6 +171,10 @@ test('full inventory covers every family with the real base preserved', () => {
     assert.ok(inventory.families.dedicated.includes(leg), leg);
   }
   assert.ok(!inventory.families.dedicated.includes('ci-wiring'));
+  for (const leg of ['harness-sdk-checks', 'harness-sdk-test', 'harness-sdk-build']) {
+    assert.ok(inventory.families.dedicated.includes(leg), leg);
+  }
+  assert.ok(!inventory.families.dedicated.includes('harness-sdk'));
   assert.deepEqual(inventory.families.mobile, MOBILE_IDENTITIES);
   assert.deepEqual(inventory.families.extension, EXTENSION_IDENTITIES);
   assert.deepEqual(duplicateOwnershipProblems(inventory), []);

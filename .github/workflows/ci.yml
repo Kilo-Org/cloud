@@ -540,7 +540,11 @@ jobs:
                 (. + {suite:"shard-10", runner:$med}),
                 (. + {suite:"shard-11", runner:$med}),
                 (. + {suite:"shard-12", runner:$med}),
-                (. + {suite:"repo-script", runner:$med})
+                (. + {suite:"repo-script-unit-1", runner:$med}),
+                (. + {suite:"repo-script-unit-2", runner:$med}),
+                (. + {suite:"repo-script-unit-3", runner:$med}),
+                (. + {suite:"repo-script-repo", runner:$med}),
+                (. + {suite:"repo-script-script", runner:$med})
               elif $n == "auto-routing-benchmark" then
                 (. + {suite:"vitest-1", runner:$med}),
                 (. + {suite:"vitest-2", runner:$med}),
@@ -576,7 +580,7 @@ jobs:
                 and ((($affected.dirs // []) | index("services/uts")) == null)
                 and ((($affected.test_only_dirs // []) | index("services/uts")) != null)
                 and ((($affected.test_only_files // []) | map(select(startswith("services/uts/test/repo/"))) | length) > 0)
-              then .suite == "repo-script"
+              then .suite == "repo-script-repo"
               else true
               end
             ))' <<< "$matrix")
@@ -4832,9 +4836,21 @@ jobs:
           SHARD="${SUITE#shard-}"
           pnpm --filter cloudflare-uts run test:workers --shard="$SHARD/12"
 
-      - name: Run UTS repo, script, and unit tests
-        if: matrix.workspace.name == 'cloudflare-uts' && matrix.workspace.suite == 'repo-script' && steps.check_cache.outputs.cache-hit != 'true'
-        run: pnpm --filter cloudflare-uts exec vitest run --config vitest.node.config.ts --project unit --project repo --project script
+      - name: Run UTS unit test shards
+        if: matrix.workspace.name == 'cloudflare-uts' && startsWith(matrix.workspace.suite, 'repo-script-unit-') && steps.check_cache.outputs.cache-hit != 'true'
+        env:
+          SUITE: ${{ matrix.workspace.suite }}
+        run: |
+          SHARD="${SUITE#repo-script-unit-}"
+          pnpm --filter cloudflare-uts exec vitest run --config vitest.node.config.ts --project unit --shard="$SHARD/3"
+
+      - name: Run UTS repo tests
+        if: matrix.workspace.name == 'cloudflare-uts' && matrix.workspace.suite == 'repo-script-repo' && steps.check_cache.outputs.cache-hit != 'true'
+        run: pnpm --filter cloudflare-uts exec vitest run --config vitest.node.config.ts --project repo
+
+      - name: Run UTS script tests
+        if: matrix.workspace.name == 'cloudflare-uts' && matrix.workspace.suite == 'repo-script-script' && steps.check_cache.outputs.cache-hit != 'true'
+        run: pnpm --filter cloudflare-uts exec vitest run --config vitest.node.config.ts --project script
 
       - name: Run auto-routing-benchmark vitest tests
         if: matrix.workspace.name == 'auto-routing-benchmark' && startsWith(matrix.workspace.suite, 'vitest-') && steps.check_cache.outputs.cache-hit != 'true'

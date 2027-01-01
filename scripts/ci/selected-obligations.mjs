@@ -35,6 +35,7 @@ import {
 import {
   DB_SUITES,
   EXTENSION_IDENTITIES,
+  HARNESS_SDK_LEGS,
   MOBILE_IDENTITIES,
   SCRIPT_SHARDS,
 } from './full-inventory.mjs';
@@ -459,7 +460,7 @@ function expandWorkspaceRows(rows, affected, { full }) {
       row.name === 'cloudflare-uts' &&
       narrowed(row.name, 'services/uts', 'services/uts/test/repo/')
     ) {
-      return row.suite === 'repo-script';
+      return row.suite === 'repo-script-repo';
     }
     return true;
   });
@@ -573,7 +574,9 @@ function dedicatedRows({
     (eventName === 'push' || on('vercel_firewall_rules'));
   if (firewallApplies) add('vercel-firewall-rules');
   if (on('wiring')) for (const leg of wiringLegNames()) add(`ci-wiring:${leg}`);
-  if (on('harness_sdk') || harnessSdk) add('harness-sdk');
+  if (on('harness_sdk') || harnessSdk) {
+    for (const leg of HARNESS_SDK_LEGS) add(leg);
+  }
   if (on('mobile_diagram_host')) add('mobile-diagram-host');
   if (on('session_sync') || on('auto_routing_postgres')) add('session-sync-postgres');
   if (on('mobile_ssh_rust')) {

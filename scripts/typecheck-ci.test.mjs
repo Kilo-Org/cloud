@@ -8362,7 +8362,11 @@ test('the UTS suite partitions are in the required test fan-in', () => {
     'shard-10',
     'shard-11',
     'shard-12',
-    'repo-script',
+    'repo-script-unit-1',
+    'repo-script-unit-2',
+    'repo-script-unit-3',
+    'repo-script-repo',
+    'repo-script-script',
   ];
   for (const suite of suites) {
     assert.match(matrix.run, new RegExp(`suite:"${suite}"`));
@@ -8391,7 +8395,7 @@ test('the workspace matrix narrows STS and UTS to the repository suites for Work
   );
   assert.match(
     matrix.run,
-    /test_only_files \/\/ \[\]\) \| map\(select\(startswith\("services\/uts\/test\/repo\/"\)\)\) \| length\) > 0\)\s+then \.suite == "repo-script"/
+    /test_only_files \/\/ \[\]\) \| map\(select\(startswith\("services\/uts\/test\/repo\/"\)\)\) \| length\) > 0\)\s+then \.suite == "repo-script-repo"/
   );
 });
 
@@ -10367,8 +10371,24 @@ test('packed commands and install filters match the legacy workflow steps', () =
       'Run UTS Worker test shards',
     ],
     [
-      { name: 'cloudflare-uts', dir: 'services/uts', suite: 'repo-script' },
-      'Run UTS repo, script, and unit tests',
+      { name: 'cloudflare-uts', dir: 'services/uts', suite: 'repo-script-unit-1' },
+      'Run UTS unit test shards',
+    ],
+    [
+      { name: 'cloudflare-uts', dir: 'services/uts', suite: 'repo-script-unit-2' },
+      'Run UTS unit test shards',
+    ],
+    [
+      { name: 'cloudflare-uts', dir: 'services/uts', suite: 'repo-script-unit-3' },
+      'Run UTS unit test shards',
+    ],
+    [
+      { name: 'cloudflare-uts', dir: 'services/uts', suite: 'repo-script-repo' },
+      'Run UTS repo tests',
+    ],
+    [
+      { name: 'cloudflare-uts', dir: 'services/uts', suite: 'repo-script-script' },
+      'Run UTS script tests',
     ],
     [
       { name: 'auto-routing-benchmark', dir: 'services/auto-routing-benchmark', suite: 'vitest-4' },

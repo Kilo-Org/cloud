@@ -381,14 +381,20 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
   assert.ok(mcpTask, 'full plan includes the kilo-mcp workspace');
   assert.equal(mcpTask.profile, 'normal');
   assert.equal(resolvedFull.get(mcpTask.key).supported, true);
-  const utsRepoTask = fullPlan.tasks.find(task =>
-    task.input.members?.some(
-      member => member.name === 'cloudflare-uts' && member.suite === 'repo-script'
-    )
-  );
-  assert.ok(utsRepoTask, 'full plan includes the cloudflare-uts repo-script suite');
-  assert.equal(utsRepoTask.profile, 'normal');
-  assert.equal(resolvedFull.get(utsRepoTask.key).supported, true);
+  for (const suite of [
+    'repo-script-unit-1',
+    'repo-script-unit-2',
+    'repo-script-unit-3',
+    'repo-script-repo',
+    'repo-script-script',
+  ]) {
+    const utsRepoTask = fullPlan.tasks.find(task =>
+      task.input.members?.some(member => member.name === 'cloudflare-uts' && member.suite === suite)
+    );
+    assert.ok(utsRepoTask, `full plan includes the cloudflare-uts ${suite} suite`);
+    assert.equal(utsRepoTask.profile, 'normal');
+    assert.equal(resolvedFull.get(utsRepoTask.key).supported, true);
+  }
 
   // Pull request catalog plan also emits catalog-pr and a related web shard.
   git(['reset', '--quiet', '--hard', base]);
@@ -3216,34 +3222,111 @@ test('workspace-packed-bin caps packed Vitest members with per-member VITEST_MAX
     '4',
     'normal parallel member uses packedWorkerCap'
   );
-  const repoScript = resolveTaskCommand(
-    {
-      version: 1,
-      taskKey: 'ci/workspace-tests/cloudflare-uts-repo-script',
-      suite: 'ci',
-      profile: 'normal',
-      input: {
-        kind: 'workspace-packed-bin',
-        bin: null,
-        members: [{ name: 'cloudflare-uts', dir: 'services/uts', suite: 'repo-script' }],
+  for (const [suite, expectedArgs] of [
+    [
+      'repo-script-unit-1',
+      [
+        '--filter',
+        'cloudflare-uts',
+        'exec',
+        'vitest',
+        'run',
+        '--config',
+        'vitest.node.config.ts',
+        '--project',
+        'unit',
+        '--shard=1/3',
+      ],
+    ],
+    [
+      'repo-script-unit-2',
+      [
+        '--filter',
+        'cloudflare-uts',
+        'exec',
+        'vitest',
+        'run',
+        '--config',
+        'vitest.node.config.ts',
+        '--project',
+        'unit',
+        '--shard=2/3',
+      ],
+    ],
+    [
+      'repo-script-unit-3',
+      [
+        '--filter',
+        'cloudflare-uts',
+        'exec',
+        'vitest',
+        'run',
+        '--config',
+        'vitest.node.config.ts',
+        '--project',
+        'unit',
+        '--shard=3/3',
+      ],
+    ],
+    [
+      'repo-script-repo',
+      [
+        '--filter',
+        'cloudflare-uts',
+        'exec',
+        'vitest',
+        'run',
+        '--config',
+        'vitest.node.config.ts',
+        '--project',
+        'repo',
+      ],
+    ],
+    [
+      'repo-script-script',
+      [
+        '--filter',
+        'cloudflare-uts',
+        'exec',
+        'vitest',
+        'run',
+        '--config',
+        'vitest.node.config.ts',
+        '--project',
+        'script',
+      ],
+    ],
+  ]) {
+    const repoScript = resolveTaskCommand(
+      {
+        version: 1,
+        taskKey: `ci/workspace-tests/cloudflare-uts-${suite}`,
+        suite: 'ci',
+        profile: 'normal',
+        input: {
+          kind: 'workspace-packed-bin',
+          bin: null,
+          members: [{ name: 'cloudflare-uts', dir: 'services/uts', suite }],
+        },
       },
-    },
-    { cwd: '/workspace/repo', runnerTemp: '/tmp' }
-  );
-  const repoScriptStep = repoScript.steps
-    .slice(1)
-    .find(entry => entry.args.includes('vitest.node.config.ts'));
-  assert.ok(repoScriptStep, 'cloudflare-uts repo-script step is emitted');
-  assert.equal(
-    repoScriptStep.env.VITEST_MAX_WORKERS,
-    '4',
-    'cloudflare-uts repo-script runs Node without the Workerd cap'
-  );
-  assert.notEqual(
-    repoScriptStep.env.VITEST_MAX_WORKERS,
-    '2',
-    'cloudflare-uts repo-script is not capped to 2'
-  );
+      { cwd: '/workspace/repo', runnerTemp: '/tmp' }
+    );
+    const repoScriptStep = repoScript.steps
+      .slice(1)
+      .find(entry => entry.args.includes('vitest.node.config.ts'));
+    assert.ok(repoScriptStep, `cloudflare-uts ${suite} step is emitted`);
+    assert.deepEqual(repoScriptStep.args, expectedArgs);
+    assert.equal(
+      repoScriptStep.env.VITEST_MAX_WORKERS,
+      '4',
+      `cloudflare-uts ${suite} runs Node without the Workerd cap`
+    );
+    assert.notEqual(
+      repoScriptStep.env.VITEST_MAX_WORKERS,
+      '2',
+      `cloudflare-uts ${suite} is not capped to 2`
+    );
+  }
 });
 
 test('workspace-packed-bin honors stricter caller worker overrides', () => {

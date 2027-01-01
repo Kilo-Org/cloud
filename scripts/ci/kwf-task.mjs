@@ -450,7 +450,9 @@ function installPlanFor(kind, input) {
         filters: ['web...', 'cloud-agent-next', ROOT_PROJECT],
         ignoreScripts: false,
       };
-    case 'harness-sdk':
+    case 'harness-sdk-checks':
+    case 'harness-sdk-test':
+    case 'harness-sdk-build':
       return { filters: ['@kilocode/harness-sdk...', ROOT_PROJECT], ignoreScripts: false };
     case 'mobile-diagram-host':
       return { filters: WEB_INSTALL_FILTERS, ignoreScripts: false };
@@ -1209,9 +1211,29 @@ function buildCommands(kind, input, options = {}) {
     case 'vercel-firewall-rules':
       validateInputFields(input, []);
       return { steps: [] };
-    case 'harness-sdk':
+    case 'harness-sdk-checks':
       validateInputFields(input, []);
-      return { steps: [step('pnpm', ['--filter', '@kilocode/harness-sdk', 'check:ci'])] };
+      return {
+        steps: [
+          step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'typecheck']),
+          step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'typecheck:e2e']),
+          step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'lint']),
+          step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'check:boundaries']),
+          step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'check:migrations']),
+        ],
+      };
+    case 'harness-sdk-test':
+      validateInputFields(input, []);
+      return { steps: [step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'test'])] };
+    case 'harness-sdk-build':
+      validateInputFields(input, []);
+      return {
+        steps: [
+          step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build']),
+          step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'check:platform']),
+          step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'check:package']),
+        ],
+      };
     case 'mobile-diagram-host':
       validateInputFields(input, []);
       return { steps: [] };
@@ -1418,7 +1440,9 @@ export const TASK_INPUT_KINDS = Object.freeze([
   'catalog-main',
   'browser-acl',
   'vercel-firewall-rules',
-  'harness-sdk',
+  'harness-sdk-checks',
+  'harness-sdk-test',
+  'harness-sdk-build',
   'mobile-diagram-host',
   'session-sync-postgres',
   'mobile-ssh-rust',

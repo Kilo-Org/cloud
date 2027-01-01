@@ -1992,7 +1992,7 @@ describe('TriggerForm webhook authentication', () => {
     expect(Object.hasOwn(submission as object, 'webhookAuth')).toBe(false);
   });
 
-  it('emits enable, header change, and secret rotation payloads', async () => {
+  it('emits enable, header change, and secret rotation updates', async () => {
     const unconfigured = render({
       initialData: { ...initialData('high', 'webhook'), webhookAuthConfigured: false },
     });
@@ -2093,7 +2093,69 @@ describe('TriggerForm webhook authentication', () => {
     expect(Object.hasOwn(resetSubmission as object, 'webhookAuth')).toBe(false);
   });
 
-  it('keeps create mode authentication payloads', async () => {
+  it('omits authentication when a refetch clears configured auth', async () => {
+    const form = render({
+      initialData: {
+        ...initialData('high', 'webhook'),
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'x-webhook-secret',
+      },
+    });
+    act(() =>
+      root?.render(
+        createElement(TriggerForm, {
+          ...form.allProps,
+          initialData: { ...initialData('high', 'webhook'), webhookAuthConfigured: false },
+        })
+      )
+    );
+    submit(form.container);
+    await act(async () => Promise.resolve());
+    const [submission] = form.onSubmit.mock.calls.at(-1) ?? [];
+    expect(Object.hasOwn(submission as object, 'webhookAuth')).toBe(false);
+  });
+
+  it('omits authentication when a refetch enables configured auth before the form state commits', async () => {
+    const dom = installDom();
+    cleanup = dom.cleanup;
+    root = createRoot(dom.container);
+    const onSubmit = jest.fn<TriggerFormProps['onSubmit']>();
+    onSubmit.mockResolvedValue(undefined);
+    const baseProps: TriggerFormProps = {
+      mode: 'edit',
+      initialData: { ...initialData('high', 'webhook'), webhookAuthConfigured: false },
+      repositories: [],
+      models,
+      onSubmit,
+    };
+    let currentInitialData = baseProps.initialData;
+    let submitOnNextCommit = false;
+    function Probe() {
+      React.useEffect(() => {
+        if (!submitOnNextCommit) return;
+        submitOnNextCommit = false;
+        const formElement = dom.container.querySelector('form');
+        if (!formElement) throw new Error('form not found');
+        formElement.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      }, [currentInitialData]);
+      return createElement(TriggerForm, { ...baseProps, initialData: currentInitialData });
+    }
+
+    act(() => root?.render(createElement(Probe)));
+    currentInitialData = {
+      ...initialData('high', 'webhook'),
+      webhookAuthConfigured: true,
+      webhookAuthHeader: 'x-webhook-secret',
+    };
+    submitOnNextCommit = true;
+    act(() => root?.render(createElement(Probe)));
+    await act(async () => Promise.resolve());
+
+    const [submission] = onSubmit.mock.calls.at(-1) ?? [];
+    expect(Object.hasOwn(submission as object, 'webhookAuth')).toBe(false);
+  });
+
+  it('keeps create mode authentication updates', async () => {
     const enabled = render({
       mode: 'create',
       initialData: { ...initialData('high', 'webhook'), webhookAuthConfigured: false },

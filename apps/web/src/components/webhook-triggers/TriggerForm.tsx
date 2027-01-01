@@ -390,7 +390,7 @@ export function TriggerForm({
   const [isSaveAndInvoking, setIsSaveAndInvoking] = useState(false);
   const initialDataKey = useMemo(() => getInitialDataKey(initialData), [initialData]);
   const previousInitialDataKeyRef = useRef<string | null | undefined>(undefined);
-  const webhookAuthBaselineRef = useRef({
+  const [webhookAuthBaseline, setWebhookAuthBaseline] = useState({
     configured: initialData?.webhookAuthConfigured ?? false,
     header: normalizeWebhookAuthHeader(initialData?.webhookAuthHeader),
   });
@@ -424,10 +424,10 @@ export function TriggerForm({
       setIsActive(initialData.isActive ?? true);
       setWebhookAuthEnabled(initialData.webhookAuthConfigured ?? false);
       setWebhookAuthHeader(initialData.webhookAuthHeader ?? '');
-      webhookAuthBaselineRef.current = {
+      setWebhookAuthBaseline({
         configured: initialData.webhookAuthConfigured ?? false,
         header: normalizeWebhookAuthHeader(initialData.webhookAuthHeader),
-      };
+      });
     }
     if (!initialData) {
       setRunAsCreator(false);
@@ -435,7 +435,7 @@ export function TriggerForm({
       setWebhookAuthEnabled(false);
       setWebhookAuthHeader('');
       setSandboxAllocation('automatic');
-      webhookAuthBaselineRef.current = { configured: false, header: '' };
+      setWebhookAuthBaseline({ configured: false, header: '' });
     }
     setWebhookAuthSecret('');
   }, [initialData, initialDataKey]);
@@ -622,7 +622,6 @@ export function TriggerForm({
         toast.error('Please fix form errors before submitting');
         return undefined;
       }
-      const webhookAuthBaseline = webhookAuthBaselineRef.current;
       const webhookAuthData: TriggerFormData['webhookAuth'] = (() => {
         if (isEditMode && isScheduled) return undefined;
         if (!isScheduled && webhookAuthEnabled) {
@@ -725,6 +724,7 @@ export function TriggerForm({
       webhookAuthEnabled,
       trimmedWebhookAuthHeader,
       trimmedWebhookAuthSecret,
+      webhookAuthBaseline,
     ]
   );
 

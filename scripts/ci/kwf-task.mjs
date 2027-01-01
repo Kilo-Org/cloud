@@ -264,11 +264,15 @@ function closureTtscPluginKey(workDir) {
   return null;
 }
 
-export function computeTtscPluginKeys(workDir) {
-  const keys = [];
+export function computeTtscPluginKeyDetails(workDir) {
   const closureKey = closureTtscPluginKey(workDir);
+  return { closureKey, fallbackKey: computeTtscPluginKey(workDir) };
+}
+
+export function computeTtscPluginKeys(workDir) {
+  const { closureKey, fallbackKey } = computeTtscPluginKeyDetails(workDir);
+  const keys = [];
   if (closureKey !== null) keys.push(closureKey);
-  const fallbackKey = computeTtscPluginKey(workDir);
   if (!keys.includes(fallbackKey)) keys.push(fallbackKey);
   return keys;
 }

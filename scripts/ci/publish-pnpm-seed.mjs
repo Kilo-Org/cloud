@@ -453,12 +453,9 @@ async function readExistingManifest(storage, key) {
   return parsed;
 }
 
-async function putBlobCreateOnly(storage, path, bytes) {
+async function putImmutableObject(storage, path, bytes, contentType) {
   try {
-    await storage.putObject(path, bytes, {
-      contentType: 'application/zstd',
-      ifGenerationMatch: '0',
-    });
+    await storage.putObject(path, bytes, { contentType, ifGenerationMatch: '0' });
   } catch (error) {
     if (!isConflict(error)) throw error;
     const existing = await storage.getObject(path);
@@ -466,6 +463,10 @@ async function putBlobCreateOnly(storage, path, bytes) {
       throw seedError('object_identity_mismatch', 'existing identity differs');
     }
   }
+}
+
+async function putBlobCreateOnly(storage, path, bytes) {
+  await putImmutableObject(storage, path, bytes, 'application/zstd');
 }
 
 async function putManifestCreateOnly(storage, manifest, manifestPath, manifestText) {
@@ -513,11 +514,46 @@ async function updateCurrent(storage, key, order) {
   throw seedError('pointer_update_conflict', 'pointer conflict');
 }
 
-/** Publication half: first seed for a key wins; pointer carries the run's order. */
-export async function publishPnpmSeed({ storage, manifest, archive, order }) {
+let ttscSeedModule = null;
+
+async function loadTtscSeed() {
+  if (!ttscSeedModule) ttscSeedModule = await import('./ttsc-seed.mjs');
+  return ttscSeedModule;
+}
+
+function assertStorage(storage) {
   if (typeof storage?.getObject !== 'function' || typeof storage?.putObject !== 'function') {
     throw seedError('invalid_storage', 'storage required');
   }
+}
+
+async function validateTtscSeedInput(ttsc, order, pnpmManifest) {
+  const T = await loadTtscSeed();
+  if (!ttsc || typeof ttsc !== 'object' || Array.isArray(ttsc)) {
+    throw seedError('invalid_ttsc_seed', 'ttsc seed required');
+  }
+  const manifest = T.validateTtscSeedManifest(ttsc.manifest);
+  if (manifest.generation !== order) {
+    throw seedError('ttsc_generation_mismatch', 'ttsc generation differs');
+  }
+  if (manifest.pnpmKey !== pnpmManifest.key) {
+    throw seedError('ttsc_pnpm_key_mismatch', 'ttsc pnpmKey differs');
+  }
+  if (manifest.sourceSha !== pnpmManifest.sourceSha) {
+    throw seedError('ttsc_source_sha_mismatch', 'ttsc sourceSha differs');
+  }
+  if (ttsc.archive === undefined || ttsc.archive === null) {
+    throw seedError('invalid_ttsc_archive', 'ttsc archive required');
+  }
+  const bytes = Buffer.isBuffer(ttsc.archive) ? ttsc.archive : Buffer.from(ttsc.archive);
+  if (bytes.length !== manifest.compressedBytes || sha256(bytes) !== manifest.archiveSha256) {
+    throw seedError('ttsc_archive_mismatch', 'ttsc archive mismatch');
+  }
+  T.validateTtscArchive(bytes, manifest);
+  return { T, manifest, bytes, text: T.serializeTtscSeedManifest(manifest) };
+}
+
+async function validatePublishInputs({ manifest, archive, order, ttsc }) {
   if (!isText(order, GENERATION)) throw seedError('invalid_order', 'invalid order');
   const validated = validatePnpmSeedManifest(manifest);
   if (archive === undefined || archive === null)
@@ -526,32 +562,89 @@ export async function publishPnpmSeed({ storage, manifest, archive, order }) {
   if (bytes.length !== validated.compressedBytes || sha256(bytes) !== validated.archiveSha256) {
     throw seedError('archive_mismatch', 'archive mismatch');
   }
+  const companion = await validateTtscSeedInput(ttsc, order, validated);
+  return {
+    order,
+    validated,
+    bytes,
+    manifestText: serializePnpmSeedManifest(validated),
+    companion,
+  };
+}
+
+async function putTtscSeedCreateOnly(storage, companion) {
+  const { T, manifest, bytes, text } = companion;
+  await putImmutableObject(
+    storage,
+    T.ttscBlobObjectPath(manifest.archiveSha256),
+    bytes,
+    'application/zstd'
+  );
+  await putImmutableObject(
+    storage,
+    T.ttscManifestObjectPath(manifest.generation),
+    Buffer.from(text),
+    'application/json'
+  );
+}
+
+async function stagePublication(storage, inputs) {
   const initial = await readCurrentPointer(storage);
-  if (initial.current && BigInt(order) <= BigInt(initial.current.generation)) {
-    return staleResult(initial.current);
+  if (initial.current && BigInt(inputs.order) <= BigInt(initial.current.generation)) {
+    return { stale: initial.current };
   }
-  const manifestText = serializePnpmSeedManifest(validated);
-  let activeManifest = await readExistingManifest(storage, validated.key);
+  let activeManifest = await readExistingManifest(storage, inputs.validated.key);
   if (!activeManifest) {
-    await putBlobCreateOnly(storage, blobObjectPath(validated.archiveSha256), bytes);
+    await putBlobCreateOnly(storage, blobObjectPath(inputs.validated.archiveSha256), inputs.bytes);
     activeManifest = await putManifestCreateOnly(
       storage,
-      validated,
-      manifestObjectPath(validated.key),
-      manifestText
+      inputs.validated,
+      manifestObjectPath(inputs.validated.key),
+      inputs.manifestText
     );
   }
-  const result = await updateCurrent(storage, activeManifest.key, order);
+  await putTtscSeedCreateOnly(storage, inputs.companion);
+  return { activeManifest };
+}
+
+async function finishPublication(entry, order) {
+  if (entry.stale) return staleResult(entry.stale);
+  const result = await updateCurrent(entry.storage, entry.activeManifest.key, order);
   if (!result.published) {
     return staleResult(result.pointer);
   }
   return {
     published: true,
     reason: result.reason,
-    key: activeManifest.key,
-    archiveSha256: activeManifest.archiveSha256,
+    key: entry.activeManifest.key,
+    archiveSha256: entry.activeManifest.archiveSha256,
     pointer: result.pointer,
   };
+}
+
+export async function publishPnpmSeed({ storage, manifest, archive, order, ttsc }) {
+  assertStorage(storage);
+  const inputs = await validatePublishInputs({ manifest, archive, order, ttsc });
+  const staged = await stagePublication(storage, inputs);
+  return finishPublication({ ...staged, storage }, order);
+}
+
+export async function publishPnpmSeedBuckets({ storages, manifest, archive, order, ttsc }) {
+  if (!Array.isArray(storages) || storages.length === 0) {
+    throw seedError('invalid_storage', 'storage required');
+  }
+  for (const storage of storages) assertStorage(storage);
+  const inputs = await validatePublishInputs({ manifest, archive, order, ttsc });
+  const staged = [];
+  for (const storage of storages) {
+    const entry = await stagePublication(storage, inputs);
+    staged.push({ ...entry, storage });
+  }
+  const results = [];
+  for (const entry of staged) {
+    results.push(await finishPublication(entry, order));
+  }
+  return results;
 }
 
 /** In-memory storage fake enforcing GCS ifGenerationMatch preconditions. */
@@ -735,25 +828,38 @@ async function runValidateCli(values) {
 async function runPublishCli(values) {
   requireFlags(
     values,
-    ['manifest', 'archive', 'order', 'bucket'],
-    ['manifest', 'archive', 'order', 'bucket', 'api-base']
+    ['manifest', 'archive', 'ttsc-manifest', 'ttsc-archive', 'order', 'bucket'],
+    ['manifest', 'archive', 'ttsc-manifest', 'ttsc-archive', 'order', 'bucket', 'api-base']
   );
   const manifest = validatePnpmSeedManifest(
     JSON.parse(readFileSync(resolve(values.manifest), 'utf8'))
   );
   const archive = readFileSync(resolve(values.archive));
+  if (archive.length !== manifest.compressedBytes || sha256(archive) !== manifest.archiveSha256) {
+    throw seedError('archive_mismatch', 'archive mismatch');
+  }
+  const ttscManifest = JSON.parse(readFileSync(resolve(values['ttsc-manifest']), 'utf8'));
+  const ttscArchive = readFileSync(resolve(values['ttsc-archive']));
   const accessToken = process.env.SEED_ACCESS_TOKEN;
   if (!accessToken) throw seedError('invalid_options', 'SEED_ACCESS_TOKEN required');
   const buckets = [...new Set(values.bucket ?? [])];
-  for (const bucket of buckets) {
-    const storage = createGcsSeedStorage({
+  const storages = buckets.map(bucket =>
+    createGcsSeedStorage({
       bucket,
       accessToken,
       apiBase: values['api-base'],
-    });
-    const result = await publishPnpmSeed({ storage, manifest, archive, order: values.order });
-    process.stdout.write(`${JSON.stringify({ bucket, ...result })}\n`);
-  }
+    })
+  );
+  const results = await publishPnpmSeedBuckets({
+    storages,
+    manifest,
+    archive,
+    order: values.order,
+    ttsc: { manifest: ttscManifest, archive: ttscArchive },
+  });
+  results.forEach((result, index) => {
+    process.stdout.write(`${JSON.stringify({ bucket: buckets[index], ...result })}\n`);
+  });
 }
 
 async function main(argv) {

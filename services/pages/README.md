@@ -7,22 +7,24 @@ their Kilo accounts.
 Pages source lives in `nteract/nteract`, directory `apps/pages`. nteract
 builds it and publishes each build as a release asset. This folder holds what
 this repository decides about a deployment: which release is deployed, and the
-Worker's Wrangler configuration. The same release carries the output shell, a
+Worker's Wrangler configuration. Each release also carries the output shell, a
 second Worker that serves the sandboxed frames a Page's interactive views run
-in. `services/pages-output` deploys it from the pin in this folder. The build runs no nteract code. One exception
-sits in Wrangler: when Cloudflare refuses an upload with a startup error,
-`wrangler deploy` loads the bundle in a local workerd to explain it. There it
-has network access but no environment, files or `nodejs_compat`.
+in. `services/pages-output` deploys it from the production pin in
+`services/pages-prod/source.json`, not from this folder's staging pin. The
+build runs no nteract code. One exception sits in Wrangler: when Cloudflare
+refuses an upload with a startup error, `wrangler deploy` loads the bundle in
+a local workerd to explain it. There it has network access but no environment,
+files or `nodejs_compat`.
 
 ## Architecture
 
 ```
-source.json → nteract release pages-<build_id> + sha256 of its archive
+source.json (this folder) → nteract release pages-<build_id> + sha256 of its archive
   → pnpm run build (download, check sha256, read archive, compare configurations)
   → dist/worker (Worker module + WASM), dist/public (browser assets)
 wrangler.jsonc → wrangler deploy
 
-source.json → the same archive, read by the same code
+../pages-prod/source.json (production) → its archive, read by the same code
   → ../pages-output: pnpm run build (compare output/wrangler.json, check output/worker.js)
   → ../pages-output/dist/worker.js
 ../pages-output/wrangler.jsonc → wrangler deploy (nteract-pages-outputs)
@@ -30,7 +32,7 @@ source.json → the same archive, read by the same code
 
 | File | Holds |
 |---|---|
-| `source.json` | The release tag and the sha256 of its archive, for this Worker and the output shell |
+| `source.json` | The release tag and the sha256 of its archive, for this Worker only. The output shell follows the production pin in `../pages-prod/source.json` |
 | `wrangler.jsonc` | What deploys: the Worker's name, route, bindings, migrations, cron triggers and variables |
 | `scripts/build.mjs` | Downloads the pinned archive, checks it, and fills `dist/` |
 | `scripts/pin.mjs` | Moves the pin to a release, after checking its attestation |
@@ -60,7 +62,7 @@ quoted when printed, so they cannot write workflow commands into the job log.
 
 ## Environments
 
-| | Production | Dev (staging) |
+|  | Production | Dev (staging) |
 |---|---|---|
 | Folder | `services/pages-prod` | `services/pages` |
 | Worker | `pages` | `pages-dev` |
@@ -154,8 +156,10 @@ by its `wrangler.jsonc`, runs `predeploy` (`pnpm run build`), then
 it depends on, deploys `pages-dev`. Nothing else deploys it: no Wrangler
 deploy from a laptop.
 
-A change to `source.json` also deploys `services/pages-output`, the output
-shell, in the same run. The two deploys run side by side, in no fixed order,
+The output shell follows the production pin: a change to
+`services/pages-prod/source.json` also deploys `services/pages-output` in the
+same run, while a change to this folder's `source.json` does not. The two
+deploys run side by side, in no fixed order,
 each with its own retry. The shell serves a fixed bootstrap document, and the
 viewer sends the frame runtime from its own build, so a runtime or port
 protocol change needs no shell change. A change to the bootstrap adds a new
@@ -179,9 +183,10 @@ file, and runs `gh attestation verify` against nteract's release workflow
 before it writes `source.json`. The deploy job checks only the sha256, so the
 pin is where the archive's origin is checked. Link the nteract compare range in
 the pull request. If the build reports that `wrangler.jsonc` differs, change it
-in the same pull request. `/health` reports the build id as `build`, and the
-shell's `https://pages.kilousercontent.com/health` answers
-`pages-output-v2 <build_id>` with the same id.
+in the same pull request. This Worker's `/health` reports its build id as
+`build`. The shell's `https://pages.kilousercontent.com/health` answers
+`pages-output-v2 <build_id>` with the build id from the production pin in
+`services/pages-prod/source.json`.
 
 ### Development
 

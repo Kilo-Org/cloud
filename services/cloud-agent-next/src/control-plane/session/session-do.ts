@@ -6781,11 +6781,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   async getSandboxStatus(): Promise<SandboxStatusSnapshot> {
     await this.initialized;
     const sandboxId = this.registration?.sandboxId;
-    const peer = sandboxId === undefined ? null : this.sandboxPeerFor(sandboxId);
+    if (sandboxId === undefined) return unavailableStatusSnapshot();
+    const deadlineAt = Date.now() + this.sessionTimers().sandboxRpcDeadlineMs;
+    const peer = this.sandboxPeer(deadlineAt);
     if (peer === null) return unavailableStatusSnapshot();
-    const snapshot = await peer
-      .getStatusSnapshot(statusWorkspaceIdentity(this.registration))
-      .catch(() => null);
+    const snapshot = await withCallScope({ deadlineAt }, () =>
+      peer.getStatusSnapshot(statusWorkspaceIdentity(this.registration))
+    ).catch(() => null);
     // A bootstrap read is also the self-healing point for the pushed snapshot:
     // if the object was evicted, the status proxy is gone and this restores it.
     // Only a read that proves there is no allocation skips that attempt: a sandbox
@@ -8012,6 +8014,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       parsed.data,
       statusWorkspaceIdentity(this.registration)?.workspaceId ?? null
     );
+    this.dispatchStreamEvent({
+      id: 0,
+      execution_id: '',
+      session_id: this.sessionId,
+      stream_event_type: 'cloud.sandbox.status',
+      payload: JSON.stringify(parsed.data),
+      timestamp: Date.now(),
+    });
   }
 
   private closeSandboxStatusSubscriptionIfIdle(): void {
@@ -8089,6 +8099,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       deriveSessionStatus: async () => this.deriveSessionStatus(),
       readPendingInteractions: () => this.readPendingInteractions(),
       getAvailableCommands: async () => this.availableCommands,
+      getSandboxStatus: () => this.getSandboxStatus(),
       getPreparationSnapshots: async () => getPreparationSnapshots(this.eventQueries),
       getUpdateCursor: () => this.eventQueries.getUpdateCursor(),
       getAncillaryBootstrap: async () => this.eventQueries.readAncillaryBootstrap(),
@@ -9470,6 +9481,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // A buffered text delta names the stored row but has not written it, so it is a live
     // update: the waiters coalesce it instead of flushing the buffer on every token.
     this.chatEventWaiters.wake(buffered ? 'delta' : event.id > 0 ? 'changed' : 'delta');
+    this.dispatchStreamEvent(event);
+  }
+
+  private dispatchStreamEvent(event: StoredEvent): void {
     const stored =
       event.id > 0 && event.mutation_cursor === undefined
         ? this.eventQueries.findById(event.id)

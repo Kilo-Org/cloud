@@ -20,18 +20,18 @@ import {
  * snapshot.
  *
  * The data is the session DO's authoritative `/stream` feed, bridged into a
- * bounded SSE response. The event channel replays the stored preparation and
- * cloud-status events with the materialized preparation snapshots, then tails
- * live pushes; a second upstream carries the sandbox status snapshot and its
- * live updates. The bridge only reads — it never prepares a route or wakes the
- * sandbox — and every payload passes an allowlist before it reaches a client.
+ * bounded SSE response. One upstream connection replays the stored preparation
+ * and cloud-status events with the materialized preparation and sandbox
+ * snapshots, then tails live pushes. The bridge only reads — it never prepares
+ * a route or wakes the sandbox — and every payload passes an allowlist before
+ * it reaches a client.
  */
 
 /** Public Kilo facade path for the system feed (the `/kilo` prefix is stripped). */
 export const SYSTEM_FEED_KILO_PATH = '/cloud-agent/event';
 
-/** The stored event types the event channel replays and tails. */
-const SYSTEM_FEED_EVENT_TYPES = 'preparing,cloud.status';
+/** The event types the single upstream stream replays and tails. */
+const SYSTEM_FEED_EVENT_TYPES = 'preparing,cloud.status,cloud.sandbox.status';
 
 const HEARTBEAT_INTERVAL_MS = 10_000;
 const MAX_SYSTEM_FEED_QUEUE_SIZE = 64;
@@ -43,10 +43,8 @@ const SLOW_SUBSCRIBER_ERROR = 'System event subscriber fell behind';
 const encoder = new TextEncoder();
 
 type JsonRecord = Record<string, unknown>;
-type FeedChannel = 'events' | 'sandbox';
 type FeedOpenResult = SessionStreamOpenResult | { kind: 'rejected' };
 type FeedStartupFailure = {
-  channel: FeedChannel;
   upstream: Exclude<FeedOpenResult['kind'], 'open'> | 'ended' | 'replay_buffer_full';
 };
 
@@ -127,7 +125,7 @@ export function projectSystemFeedEvent(
 }
 
 function systemFeedStartupFailure(failure: FeedStartupFailure): Response {
-  const liveRuntimeUnavailable = failure.channel === 'events' && failure.upstream === 'stopped';
+  const liveRuntimeUnavailable = failure.upstream === 'stopped';
   const outcome = liveRuntimeUnavailable
     ? 'KILO_LIVE_RUNTIME_UNAVAILABLE'
     : 'KILO_SESSION_READ_RETRYABLE';
@@ -145,14 +143,10 @@ function systemFeedStartupFailure(failure: FeedStartupFailure): Response {
   );
 }
 
-function closeOpenedSocket(result: FeedOpenResult): void {
-  if (result.kind === 'open') result.socket.close();
-}
-
 /**
  * Opens the bounded SSE system feed for one owned hosted session. Backpressure
- * ends the subscriber and closes both upstreams; cancel does the same. The
- * channel ending closes the stream so a client reconnects to fresh snapshots.
+ * ends the subscriber and closes the upstream; cancel does the same. The
+ * upstream ending closes the stream so a client reconnects to fresh snapshots.
  */
 export async function openSystemFeedStream(params: {
   env: Env;
@@ -164,116 +158,61 @@ export async function openSystemFeedStream(params: {
   onClose?: () => void;
 }): Promise<Response> {
   const pendingFrames: Uint8Array[] = [];
-  // The sandbox snapshot can arrive before the event channel's replay; hold it
-  // until the event bootstrap marker so preparation and cloud status lead.
-  const heldSandboxFrames: Uint8Array[] = [];
   let bufferedFrames = 0;
   let pendingBytes = 0;
-  let eventsReplayComplete = false;
   let closed = false;
-  let activeController: ReadableStreamDefaultController<Uint8Array> | null = null;
-  const bufferFrame = (frames: Uint8Array[], frame: Uint8Array): boolean => {
+  const bufferFrame = (frame: Uint8Array): boolean => {
     if (
       bufferedFrames === MAX_PENDING_REPLAY_FRAMES ||
       pendingBytes + frame.byteLength > MAX_PENDING_REPLAY_BYTES
     )
       return false;
-    frames.push(frame);
+    pendingFrames.push(frame);
     bufferedFrames += 1;
     pendingBytes += frame.byteLength;
     return true;
   };
   const startup: { failure?: FeedStartupFailure } = {};
-  let reportOverflow = (channel: FeedChannel): void => {
-    startup.failure ??= { channel, upstream: 'replay_buffer_full' };
+  let reportOverflow = (): void => {
+    startup.failure ??= { upstream: 'replay_buffer_full' };
   };
-  let onEnd = (channel: FeedChannel): void => {
-    startup.failure ??= { channel, upstream: 'ended' };
+  let onEnd = (): void => {
+    startup.failure ??= { upstream: 'ended' };
   };
-  let enqueue = (frame: Uint8Array, channel: FeedChannel): void => {
+  let enqueue = (frame: Uint8Array): void => {
     if (startup.failure !== undefined) return;
-    if (!bufferFrame(pendingFrames, frame)) reportOverflow(channel);
-  };
-  const releaseSandboxFrames = (): void => {
-    if (eventsReplayComplete) return;
-    eventsReplayComplete = true;
-    if (closed || startup.failure !== undefined) {
-      heldSandboxFrames.length = 0;
-      return;
-    }
-    // Held frames were already admitted and counted against the replay bounds,
-    // so queue them for the next pull instead of failing a full stream queue.
-    for (const frame of heldSandboxFrames.splice(0)) pendingFrames.push(frame);
-    if (activeController !== null) drainReplay(activeController);
+    if (!bufferFrame(frame)) reportOverflow();
   };
 
-  async function openChannel(
-    channel: FeedChannel,
-    search: string,
-    operationName: string
-  ): Promise<FeedOpenResult> {
-    try {
-      return await openSessionStreamSocket({
-        stub: getSandboxSessionStub(params.env, params.userId, params.cloudAgentSessionId),
-        search,
-        operationName,
-        onMessage(payload) {
-          if (closed || !isRecord(payload) || typeof payload.streamEventType !== 'string') return;
-          // The event stream requested `bootstrap=true`; this marker follows its
-          // replay and materialized preparation snapshots.
-          if (channel === 'events' && payload.streamEventType === 'bootstrap.complete') {
-            releaseSandboxFrames();
-            return;
-          }
-          const event = projectSystemFeedEvent(
-            payload.streamEventType,
-            payload.data,
-            params.kiloSessionId
-          );
-          if (event === null) return;
-          const encoded = encoder.encode(`data: ${JSON.stringify(event)}\n\n`);
-          if (encoded.byteLength > MAX_SYSTEM_FEED_EVENT_BYTES) return;
-          if (channel === 'sandbox' && !eventsReplayComplete) {
-            if (startup.failure !== undefined) return;
-            if (!bufferFrame(heldSandboxFrames, encoded)) reportOverflow(channel);
-            return;
-          }
-          enqueue(encoded, channel);
-        },
-        onEnd: () => onEnd(channel),
-      });
-    } catch {
-      return { kind: 'rejected' };
-    }
+  let result: FeedOpenResult;
+  try {
+    result = await openSessionStreamSocket({
+      stub: getSandboxSessionStub(params.env, params.userId, params.cloudAgentSessionId),
+      search: `?eventTypes=${SYSTEM_FEED_EVENT_TYPES}`,
+      operationName: 'systemFeedEvents',
+      onMessage(payload) {
+        if (closed || !isRecord(payload) || typeof payload.streamEventType !== 'string') return;
+        const event = projectSystemFeedEvent(
+          payload.streamEventType,
+          payload.data,
+          params.kiloSessionId
+        );
+        if (event === null) return;
+        const encoded = encoder.encode(`data: ${JSON.stringify(event)}\n\n`);
+        if (encoded.byteLength > MAX_SYSTEM_FEED_EVENT_BYTES) return;
+        enqueue(encoded);
+      },
+      onEnd: () => onEnd(),
+    });
+  } catch {
+    result = { kind: 'rejected' };
   }
-
-  const eventsOpening = openChannel(
-    'events',
-    `?eventTypes=${SYSTEM_FEED_EVENT_TYPES}&bootstrap=true`,
-    'systemFeedEvents'
-  );
-  const sandboxOpening = openChannel('sandbox', '?sandboxStatus=true', 'systemFeedSandboxStatus');
-  const events = await eventsOpening;
-  if (events.kind === 'stopped') {
-    const cleanup = sandboxOpening.then(closeOpenedSocket);
-    params.ctx?.waitUntil(cleanup);
-    return systemFeedStartupFailure({ channel: 'events', upstream: 'stopped' });
+  if (result.kind !== 'open') {
+    return systemFeedStartupFailure({ upstream: result.kind });
   }
-
-  const sandbox = await sandboxOpening;
-  const closeSockets = (): void => {
-    closeOpenedSocket(events);
-    closeOpenedSocket(sandbox);
-  };
-  const failedOpen: FeedStartupFailure | undefined =
-    events.kind !== 'open'
-      ? { channel: 'events', upstream: events.kind }
-      : sandbox.kind !== 'open'
-        ? { channel: 'sandbox', upstream: sandbox.kind }
-        : startup.failure;
-  if (failedOpen !== undefined) {
-    closeSockets();
-    return systemFeedStartupFailure(failedOpen);
+  if (startup.failure !== undefined) {
+    result.socket.close();
+    return systemFeedStartupFailure(startup.failure);
   }
 
   let heartbeat: ReturnType<typeof setInterval> | null = null;
@@ -281,9 +220,7 @@ export async function openSystemFeedStream(params: {
     if (closed) return;
     closed = true;
     if (heartbeat !== null) clearInterval(heartbeat);
-    // Held frames can no longer be released once the stream is closed.
-    heldSandboxFrames.length = 0;
-    closeSockets();
+    result.socket.close();
     params.onClose?.();
   };
   const drainReplay = (controller: ReadableStreamDefaultController<Uint8Array>): void => {
@@ -300,7 +237,6 @@ export async function openSystemFeedStream(params: {
   const stream = new ReadableStream<Uint8Array>(
     {
       start(controller) {
-        activeController = controller;
         onEnd = (): void => {
           if (closed) return;
           closeUpstream();
@@ -318,7 +254,7 @@ export async function openSystemFeedStream(params: {
         const send = (frame: Uint8Array): void => {
           if (closed) return;
           if (pendingFrames.length !== 0) {
-            if (bufferFrame(pendingFrames, frame)) return;
+            if (bufferFrame(frame)) return;
             failSlowSubscriber();
             return;
           }

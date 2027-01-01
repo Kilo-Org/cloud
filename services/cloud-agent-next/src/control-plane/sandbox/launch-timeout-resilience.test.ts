@@ -1381,6 +1381,7 @@ describe('ensureCompute queue split and admission handoff', () => {
     recordBillingAdmission?: ReturnType<typeof vi.fn>;
     factoryGrantDenied?: () => boolean;
     inFlight?: () => boolean;
+    stopRequestCount?: () => number;
   }) {
     const bind = options.bind ?? vi.fn(async () => {});
     const recordBillingAdmission = options.recordBillingAdmission ?? vi.fn();
@@ -1394,6 +1395,7 @@ describe('ensureCompute queue split and admission handoff', () => {
       stop: {
         factoryGrantDenied: options.factoryGrantDenied ?? (() => false),
         inFlight: options.inFlight ?? (() => false),
+        requestCount: options.stopRequestCount ?? (() => 0),
         read: async () => ({}),
       },
       prepare: {
@@ -1892,6 +1894,34 @@ describe('ensureCompute queue split and admission handoff', () => {
       settleWithin(ensureCompute(platform, f.db as never, owners, {} as never), 1_000)
     ).resolves.toBeUndefined();
     expect(enqueueCalls).toBe(2);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('refuses a stop requested during off-queue admission before meter admission', async () => {
+    const f = await sqliteFixture();
+    prepareWorkspace(f);
+    const enqueue = serialQueue();
+    let stopRequests = 0;
+    const admitStart = vi.fn(async () => ({ billingGeneration: 'gen-1' }));
+    const owners = ensureOwners({
+      read: async () => initialAllocationState(),
+      admit: vi.fn(async () => {
+        stopRequests += 1;
+        return {
+          ok: true as const,
+          freshAdmission: { policy: 'charged' as const, admitted: true as const },
+        };
+      }),
+      admitStart,
+      stopRequestCount: () => stopRequests,
+    });
+    const dispatch = vi.fn(async () => initialAllocationState());
+    const platform = ensurePlatform(enqueue, dispatch);
+
+    await expect(
+      settleWithin(ensureCompute(platform, f.db as never, owners, {} as never), 1_000)
+    ).rejects.toThrow('The workspace is stopping');
+    expect(admitStart).not.toHaveBeenCalled();
     expect(dispatch).not.toHaveBeenCalled();
   });
 });

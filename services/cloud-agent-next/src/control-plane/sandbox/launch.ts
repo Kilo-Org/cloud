@@ -412,7 +412,18 @@ type EnsureSnapshot = {
   workspace: WorkspaceSpecRecord | null;
   workspaceIdentity: AdmissionWorkspaceIdentity | null;
   desiredState: WorkspaceSpecRecord['desiredState'] | null;
+  stopRequestCount: number | undefined;
 };
+
+function stopRequestedSince(snapshot: EnsureSnapshot, owners: LaunchOwners): boolean {
+  if (owners.stop.inFlight()) return true;
+  const requestCount = (owners.stop as { requestCount?: () => number }).requestCount?.();
+  return (
+    requestCount !== undefined &&
+    snapshot.stopRequestCount !== undefined &&
+    requestCount !== snapshot.stopRequestCount
+  );
+}
 
 async function assertV1ComputeAdmission(
   platform: Platform,
@@ -517,7 +528,7 @@ async function validateCommitWorkspace(
   const state = await owners.allocation.read();
   if (!sameEnsureState(snapshot.state, state)) return { kind: 'discard' };
   const workspace = readWorkspaceSpec(db);
-  if (owners.stop.inFlight()) {
+  if (stopRequestedSince(snapshot, owners)) {
     clearAdmissionHandoff(owners);
     throw new Error('The workspace is stopping');
   }
@@ -572,6 +583,7 @@ export async function ensureCompute(
       workspace,
       workspaceIdentity: admissionWorkspaceIdentity(workspace),
       desiredState: workspace?.desiredState ?? null,
+      stopRequestCount: (owners.stop as { requestCount?: () => number }).requestCount?.(),
     };
   });
   if (runtime.sequence !== attempt) return;
@@ -655,10 +667,6 @@ export async function ensureCompute(
       if (runtime.sequence !== attempt) return { kind: 'discard' } as const;
       const state = await owners.allocation.read();
       if (!sameEnsureState(snapshot.state, state)) return { kind: 'discard' } as const;
-      if (owners.stop.inFlight()) {
-        clearAdmissionHandoff(owners);
-        throw new Error('The workspace is stopping');
-      }
       if (owners.stop.factoryGrantDenied()) {
         clearAdmissionHandoff(owners);
         throw startRefusal('compute_not_entitled', 'Factory workflow authorization denied', false);
@@ -674,6 +682,10 @@ export async function ensureCompute(
           !owners.prepare.authorizes(workspace.allocationGeneration)
         )
           throw new Error('The workspace has no active preparation');
+      }
+      if (stopRequestedSince(snapshot, owners)) {
+        clearAdmissionHandoff(owners);
+        throw new Error('The workspace is stopping');
       }
       const workspace = readWorkspaceSpec(db);
       if ((snapshot.workspace === null) !== (workspace === null))
@@ -803,6 +815,7 @@ export async function ensureCompute(
         const handoffWorkspace = admissionWorkspaceIdentity(workspace);
         if (
           snapshot.requiresV1 &&
+          freshAdmission !== undefined &&
           currentWorkspaceOwned &&
           workspace !== null &&
           handoffWorkspace !== null

@@ -40,6 +40,13 @@ function readRangeStart(value: unknown): { line: number; character: number } | u
   return { line, character };
 }
 
+function truncateDiagnosticMessage(message: string, maxLength: number): string {
+  const head = message.slice(0, maxLength);
+  const last = head.charCodeAt(head.length - 1);
+  // Step back when the cut lands between a high and low surrogate pair.
+  return last >= 0xd800 && last <= 0xdbff ? head.slice(0, -1) : head;
+}
+
 function readRange(value: unknown): ToolDiagnostic['range'] {
   if (!isPlainRecord(value)) {
     return undefined;
@@ -65,7 +72,7 @@ function readDiagnosticEntry(entry: unknown): ToolDiagnostic | undefined {
     severity: 1,
     message:
       message.length > MAX_TOOL_DIAGNOSTIC_MESSAGE_LENGTH
-        ? `${message.slice(0, MAX_TOOL_DIAGNOSTIC_MESSAGE_LENGTH)}…`
+        ? `${truncateDiagnosticMessage(message, MAX_TOOL_DIAGNOSTIC_MESSAGE_LENGTH)}…`
         : message,
   };
   const range = readRange(entry['range']);

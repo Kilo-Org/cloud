@@ -74,6 +74,12 @@ describe('readToolDiagnostics', () => {
       'src/a.ts'
     );
     expect(emoji).toEqual([{ severity: 1, message: `${'😀'.repeat(200)}…` }]);
+
+    const splitSurrogate = readToolDiagnostics(
+      { 'src/a.ts': [{ severity: 1, message: `a${'😀'.repeat(200)}` }] },
+      'src/a.ts'
+    );
+    expect(splitSurrogate).toEqual([{ severity: 1, message: `a${'😀'.repeat(199)}…` }]);
   });
 
   it('accepts only plain or null-prototype records, entries, and ranges', () => {

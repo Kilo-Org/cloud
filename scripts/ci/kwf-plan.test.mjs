@@ -1250,7 +1250,7 @@ test('related web single non-heavy test file shards across two web-test tasks', 
       assert.equal(task.suite, 'ci');
       assert.equal(task.profile, 'postgres');
       assert.equal(task.input.kind, 'web-test-shard');
-      assert.equal(task.input.mode, 'related-sharded');
+      assert.equal(task.input.mode, 'related');
       assert.ok(task.input.files.includes(rel));
       assert.equal(task.input.shard, shard);
       assert.equal(task.input.shardTotal, 2);

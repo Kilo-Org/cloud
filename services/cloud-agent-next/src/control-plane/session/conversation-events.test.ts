@@ -998,12 +998,12 @@ it('keeps removed final answers and reads recent activity in one indexed query',
   expect(answerSelect?.sql).toContain(
     `json_extract(e.payload, '$.event') = 'conversation.message.updated'`
   );
-  expect(answerSelect?.sql).not.toMatch(/\bentity_id\b\s+in\s*\(\s*select/i);
+  expect(answerSelect?.sql).not.toMatch(/\bentity_id"?\s+in\s*\(\s*select/i);
   let answerUsesV1Index = false;
   for (const statement of selects) {
     const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${statement.sql}`).all(...statement.params);
     const details = plan.map(row => String(row.detail));
-    expect(details.some(detail => detail.includes('SCAN events'))).toBe(false);
+    expect(details.some(detail => /SCAN\s+(?:events|e)\b/i.test(detail))).toBe(false);
     if (statement === answerSelect) {
       answerUsesV1Index = details.some(detail => detail.includes('idx_events_v1_messages'));
     }
@@ -1061,12 +1061,12 @@ it('reads mixed v1 and native turn answers through both partial message indexes'
       statement.sql.includes("'message.removed'") && statement.sql.includes("'message.updated'")
   );
   expect(answerSelect).toBeDefined();
-  expect(answerSelect?.sql).not.toMatch(/\bentity_id\b\s+in\s*\(\s*select/i);
+  expect(answerSelect?.sql).not.toMatch(/\bentity_id"?\s+in\s*\(\s*select/i);
   const plan = sqlite
     .prepare(`EXPLAIN QUERY PLAN ${answerSelect?.sql}`)
     .all(...(answerSelect?.params ?? []));
   const details = plan.map(row => String(row.detail));
-  expect(details.some(detail => detail.includes('SCAN events'))).toBe(false);
+  expect(details.some(detail => /SCAN\s+(?:events|e)\b/i.test(detail))).toBe(false);
   expect(details.some(detail => detail.includes('idx_events_v1_messages'))).toBe(true);
   expect(details.some(detail => detail.includes('idx_events_kilo2_messages'))).toBe(true);
 });
@@ -1174,7 +1174,7 @@ it('reconstructs v1 answers through indexed batched queries without N+1 part loo
   for (const statement of selects) {
     const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${statement.sql}`).all(...statement.params);
     const details = plan.map(row => String(row.detail));
-    expect(details.some(detail => detail.includes('SCAN events'))).toBe(false);
+    expect(details.some(detail => /SCAN\s+(?:events|e)\b/i.test(detail))).toBe(false);
     expect(details.some(detail => detail.includes('idx_events_type'))).toBe(false);
     if (statement.sql === partSelects[0]?.sql) {
       expect(details.some(detail => detail.includes('events_entity_id_unique'))).toBe(true);

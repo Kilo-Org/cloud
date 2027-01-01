@@ -74,6 +74,7 @@ import { readWorkspacePrepareGrant } from './workspace-grant.js';
 import {
   pruneDeletedWorkspaceStopRecords,
   resumeWorkspaceTeardown,
+  retainedWorkspaceLifecycleRetryAt,
   workspaceDeletionRetryAt,
   type TeardownOwners,
 } from './workspace-teardown.js';
@@ -812,10 +813,7 @@ async function alarmCandidates(
     {
       obligations: [SANDBOX_ALARM_OBLIGATIONS.retainedWorkspaceDeletion],
       at: firstAlarmAt(
-        firstAlarmAt(
-          owners.teardown.retained()?.retryAt ?? null,
-          owners.teardown.release()?.retryAt ?? null
-        ),
+        retainedWorkspaceLifecycleRetryAt(owners.teardown),
         firstAlarmAt(
           owners.teardown.deletionScheduleRetry?.()?.retryAt ?? null,
           owners.teardown.releaseScheduleRetry?.()?.retryAt ?? null

@@ -2,7 +2,6 @@ import { eq, inArray, sql } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import {
   persistedSessionCredentialGrantSchema,
-  removeSessionCredentialMembership,
   type SessionCredentialGrant,
 } from '../../sandbox-control/session-credentials.js';
 import { retireAcceptedHandlesSync, type SyncAcceptedHandleStorage } from './accepted-handles.js';
@@ -124,6 +123,49 @@ export function writeScopeGrant(db: GrantDatabase, grant: SessionCredentialGrant
 }
 
 /**
+ * Removes sessions from every scope grant and retires the accepted-handle set
+ * of any grant that lost its last member. The table is scanned once and each
+ * affected grant is filtered and written once. Both writes run in the caller's
+ * `transactionSync`, so the SQL delete and the KV retirement commit together.
+ */
+export function removeScopeMembers(
+  db: GrantDatabase,
+  store: SyncAcceptedHandleStorage,
+  sessionIds: readonly string[]
+): void {
+  const removed = new Set(sessionIds);
+  if (removed.size === 0) return;
+  for (const grant of listScopeGrants(db)) {
+    const members = grant.members.filter(member => !removed.has(member.sessionId));
+    if (members.length === grant.members.length) continue;
+    const id = scopeGrantId(grant);
+    if (members.length === 0) {
+      db.delete(scopeGrants).where(eq(scopeGrants.id, id)).run();
+      retireAcceptedHandlesSync(store, id);
+      continue;
+    }
+    const capabilities = Object.fromEntries(
+      Object.entries(grant.kilo.capabilities).filter(([id]) => !removed.has(id))
+    );
+    const runtimeProxy = grant.kilo.runtimeProxy
+      ? {
+          ...grant.kilo.runtimeProxy,
+          members: grant.kilo.runtimeProxy.members.filter(member => !removed.has(member.sessionId)),
+        }
+      : undefined;
+    writeScopeGrant(db, {
+      ...grant,
+      members,
+      kilo: {
+        ...grant.kilo,
+        capabilities,
+        ...(runtimeProxy ? { runtimeProxy } : {}),
+      },
+    });
+  }
+}
+
+/**
  * Removes a session from every scope grant and retires the accepted-handle set
  * of any grant that lost its last member. Both writes run in the caller's
  * `transactionSync`, so the SQL delete and the KV retirement commit together.
@@ -133,14 +175,7 @@ export function removeScopeMember(
   store: SyncAcceptedHandleStorage,
   sessionId: string
 ): void {
-  for (const grant of listScopeGrants(db)) {
-    const remaining = removeSessionCredentialMembership([grant], sessionId)[0];
-    if (remaining === undefined) {
-      const id = scopeGrantId(grant);
-      db.delete(scopeGrants).where(eq(scopeGrants.id, id)).run();
-      retireAcceptedHandlesSync(store, id);
-    } else if (remaining !== grant) writeScopeGrant(db, remaining);
-  }
+  removeScopeMembers(db, store, [sessionId]);
 }
 
 /** Deletes every scope grant and the whole accepted-handle side store together. */

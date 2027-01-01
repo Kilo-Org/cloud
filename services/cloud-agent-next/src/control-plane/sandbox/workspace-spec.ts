@@ -1,7 +1,7 @@
 import { billingSubjectSchema } from '@kilocode/container-usage';
 import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
 import { egressModeSchema, MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
-import { and, eq, ne } from 'drizzle-orm';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 import { environmentReferenceSchema } from '../../environment-build/reference.js';
@@ -254,6 +254,55 @@ export function readWorkspaceSpecState(db: WorkspaceSpecDatabase): WorkspaceSpec
   };
 }
 
+export type WorkspaceTeardownSpec = {
+  workspaceId: string;
+  contract: WorkspaceContract;
+  desiredState: WorkspaceDesiredState;
+  /** The canonical column, or the legacy `spec_json.idleTimeoutMs` fallback. */
+  idleTimeoutMs: number | null;
+  hasFactoryGrant: boolean;
+  requiresExactStop: boolean;
+};
+
+/**
+ * The narrow workspace fields teardown gates need. `spec_json` is projected with
+ * SQLite JSON functions rather than parsed or Zod-validated; an invalid JSON
+ * document still fails closed as unreadable.
+ */
+export function readWorkspaceTeardownSpec(db: WorkspaceSpecDatabase): WorkspaceTeardownSpec | null {
+  const spec = workspaceSpecTable.spec_json;
+  const row = db
+    .select({
+      workspaceId: workspaceSpecTable.workspace_id,
+      contract: workspaceSpecTable.contract,
+      desiredState: workspaceSpecTable.desired_state,
+      idleTimeoutMs: workspaceSpecTable.idle_timeout_ms,
+      valid: sql<number>`json_valid(${spec})`,
+      legacyIdleTimeoutMs: sql<
+        number | null
+      >`case when json_valid(${spec}) then json_extract(${spec}, '$.idleTimeoutMs') else null end`,
+      hasFactoryGrant: sql<number>`case when json_valid(${spec}) and json_type(${spec}, '$.factoryGrantId') = 'text' then 1 else 0 end`,
+      isolatedReadOnly: sql<number>`case when json_valid(${spec}) and json_extract(${spec}, '$.repositoryPolicy') = 'isolated-read-only' then 1 else 0 end`,
+    })
+    .from(workspaceSpecTable)
+    .where(eq(workspaceSpecTable.id, WORKSPACE_SPEC_ROW_ID))
+    .get();
+  if (row === undefined) return null;
+  if (!row.valid) throw new WorkspaceSpecUnreadableError();
+  const contract = row.contract as WorkspaceContract;
+  const hasFactoryGrant = row.hasFactoryGrant === 1;
+  return {
+    workspaceId: row.workspaceId,
+    contract,
+    desiredState: row.desiredState as WorkspaceDesiredState,
+    idleTimeoutMs:
+      row.idleTimeoutMs ??
+      (typeof row.legacyIdleTimeoutMs === 'number' ? row.legacyIdleTimeoutMs : null),
+    hasFactoryGrant,
+    requiresExactStop: contract === 'sandbox_v1' && (hasFactoryGrant || row.isolatedReadOnly === 1),
+  };
+}
+
 export type AdoptWorkspaceInput = {
   workspaceId: string;
   contract: WorkspaceContract;
@@ -449,7 +498,9 @@ export function workspaceIdleTimeoutMs(record: WorkspaceSpecRecord | null): numb
 }
 
 /** True when the workspace holds no chat route and must keep its own identity. */
-export function isSandboxV1Workspace(record: WorkspaceSpecRecord | null): boolean {
+export function isSandboxV1Workspace(
+  record: Pick<WorkspaceSpecRecord, 'contract'> | null
+): boolean {
   return record?.contract === 'sandbox_v1';
 }
 

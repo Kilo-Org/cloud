@@ -11,7 +11,20 @@ import {
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 import type { Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
-import { deleteRoute, listRoutes, listRouteSessionIds } from './routes.js';
+import {
+  deleteRoute,
+  deleteRoutes,
+  hasAnyRoute,
+  hasPreparingRoute,
+  listRoutes,
+  listRouteSessionIds,
+} from './routes.js';
+import {
+  WorkspaceSpecUnreadableError,
+  readWorkspaceTeardownSpec,
+  workspaceSpecPayloadSchema,
+} from './workspace-spec.js';
+import { scopeGrantId } from './scope-grants.js';
 import { initializeStorage, type StorageInitOwners } from './storage-init.js';
 import {
   CONTROL_PLANE_STORAGE_GENERATION,
@@ -537,5 +550,298 @@ describe('listRoutes batch grant loading', () => {
     expect(selects).toHaveLength(2);
     expect(selects.every(select => select.params.length <= 32)).toBe(true);
     expect(parseSpy).toHaveBeenCalledTimes(count);
+  });
+});
+
+describe('hasAnyRoute and hasPreparingRoute', () => {
+  it('checks existence with a limit 1 session_id projection and no parsing', async () => {
+    const f = await fixture({
+      grants: [{ id: 'scope-a', grant: JSON.stringify(grant(true)) }],
+      routes: [
+        { sessionId: 'workspace_11111111-1111-4111-8111-111111111111', state: 'ready' },
+        { sessionId: 'workspace_22222222-2222-4222-8222-222222222222', state: 'preparing' },
+      ],
+    });
+    const parseSpy = vi.spyOn(persistedSessionCredentialGrantSchema, 'safeParse');
+    onTestFinished(() => parseSpy.mockRestore());
+
+    expect(hasAnyRoute(f.db)).toBe(true);
+    expect(hasPreparingRoute(f.db)).toBe(true);
+
+    const routeSelects = f.statements.filter(
+      ({ sql }) => /^\s*select\b/i.test(sql.trim()) && /\bfrom\s+"?routes"?/i.test(sql)
+    );
+    expect(routeSelects).toHaveLength(2);
+    for (const select of routeSelects) {
+      expect(select.sql).toMatch(/\bsession_id\b/i);
+      expect(select.sql).toMatch(/\blimit\b/i);
+      expect(select.sql).not.toMatch(
+        /\b(?:spec|grant|credential_source|environment|attempt_id|attempt_deadline_at|reason|failure_subtype|billing_failure|updated_at)\b/i
+      );
+    }
+    expect(routeSelects.some(select => /\bwhere\b/i.test(select.sql))).toBe(true);
+    expect(f.scopeGrantSelects()).toHaveLength(0);
+    expect(parseSpy).toHaveBeenCalledTimes(0);
+  });
+
+  it('returns false for empty route tables', async () => {
+    const f = await fixture();
+
+    expect(hasAnyRoute(f.db)).toBe(false);
+    expect(hasPreparingRoute(f.db)).toBe(false);
+  });
+});
+
+describe('deleteRoutes', () => {
+  const memberA = {
+    sessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+    kiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
+  };
+  const memberB = {
+    sessionId: 'workspace_22222222-2222-4222-8222-222222222222',
+    kiloSessionId: 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb',
+  };
+  const memberC = {
+    sessionId: 'workspace_33333333-3333-4333-8333-333333333333',
+    kiloSessionId: 'ses_cccccccccccccccccccccccccc',
+  };
+
+  function grantValue(
+    scopeId: string,
+    members: { sessionId: string; kiloSessionId: string }[],
+    options: { capabilities?: boolean; runtimeProxy?: boolean } = {}
+  ) {
+    const capability = {
+      credential: 'kka1.token',
+      outboundContainerId: 'outbound-1',
+      issuedAt: 1_000,
+      expiresAt: 2_000,
+    };
+    const parsed = persistedSessionCredentialGrantSchema.safeParse({
+      version: 1,
+      containmentEnabled: true,
+      scopeId,
+      sandboxId: SANDBOX_ID,
+      directory: '/workspace/test',
+      userId: 'user-1',
+      provider: 'cloudflare-containers',
+      outboundContainerId: 'outbound-1',
+      members,
+      kilo: {
+        alias: createControlPlaneCredential(SANDBOX_ID, 'kilo'),
+        token: 'synthetic-token',
+        targets: targets(),
+        capabilities: options.capabilities
+          ? Object.fromEntries(members.map(member => [member.sessionId, capability]))
+          : {},
+        ...(options.runtimeProxy
+          ? {
+              runtimeProxy: {
+                targets: {
+                  backendBaseUrl: 'https://worker.example.test',
+                  providerBaseUrl: 'https://worker.example.test',
+                  sessionIngestBaseUrl: 'https://worker.example.test',
+                },
+                members: members.map(member => ({ ...member, handle: 'runtime-handle' })),
+              },
+            }
+          : {}),
+      },
+      preparedAt: 1_000,
+      expiresAt: 2_000,
+    });
+    if (!parsed.success) throw new Error(`test grant invalid: ${parsed.error.message}`);
+    return parsed.data;
+  }
+
+  it('scans grants once, filters shared memberships once, and removes emptied grants', async () => {
+    const sharedMap = grantValue('scope-map', [memberA, memberB], { capabilities: true });
+    const sharedProxy = grantValue('scope-proxy', [memberA, memberB], { runtimeProxy: true });
+    const emptied = grantValue('scope-emptied', [memberA]);
+    const untouched = grantValue('scope-untouched', [memberC]);
+    const mapId = scopeGrantId(sharedMap);
+    const proxyId = scopeGrantId(sharedProxy);
+    const emptiedId = scopeGrantId(emptied);
+    const untouchedId = scopeGrantId(untouched);
+    const f = await fixture({
+      grants: [
+        { id: mapId, grant: JSON.stringify(sharedMap) },
+        { id: proxyId, grant: JSON.stringify(sharedProxy) },
+        { id: emptiedId, grant: JSON.stringify(emptied) },
+        { id: untouchedId, grant: JSON.stringify(untouched) },
+      ],
+      routes: [
+        { sessionId: memberA.sessionId, state: 'preparing' },
+        { sessionId: memberB.sessionId, state: 'ready' },
+        { sessionId: memberC.sessionId, state: 'ready' },
+      ],
+      kv: {
+        runtime_proxy_accepted_handles: 'not-json',
+        [`runtime_proxy_last_sent_handle:${memberA.sessionId}`]: 'a'.repeat(64),
+        [`runtime_proxy_last_sent_handle:${memberB.sessionId}`]: 'b'.repeat(64),
+        [`command_failure_note:${memberA.sessionId}`]: 'remove',
+        [`command_failure_note:${memberB.sessionId}`]: 'keep',
+      },
+    });
+
+    await deleteRoutes(f.db, f.storage.kv, [memberA.sessionId, memberA.sessionId]);
+
+    expect(f.scopeGrantSelects()).toHaveLength(1);
+    expect(f.routes().map(route => route.session_id)).toEqual([
+      memberB.sessionId,
+      memberC.sessionId,
+    ]);
+    expect(f.kvStore.has('runtime_proxy_accepted_handles')).toBe(false);
+    expect(f.kvStore.has(`runtime_proxy_last_sent_handle:${memberA.sessionId}`)).toBe(false);
+    expect(f.kvStore.has(`command_failure_note:${memberA.sessionId}`)).toBe(false);
+    expect(f.kvStore.get(`runtime_proxy_last_sent_handle:${memberB.sessionId}`)).toBe(
+      'b'.repeat(64)
+    );
+    expect(f.kvStore.get(`command_failure_note:${memberB.sessionId}`)).toBe('keep');
+
+    const rows = f.sqlite.prepare('SELECT id, grant FROM scope_grants ORDER BY id').all() as {
+      id: string;
+      grant: string;
+    }[];
+    expect(rows.map(row => row.id)).toEqual([mapId, proxyId, untouchedId].sort());
+    type StoredGrant = {
+      members: { sessionId: string }[];
+      kilo: {
+        capabilities: Record<string, unknown>;
+        runtimeProxy?: { members: { sessionId: string }[] };
+      };
+    };
+    const byId = new Map(rows.map(row => [row.id, JSON.parse(row.grant) as StoredGrant]));
+    const mapGrant = byId.get(mapId)!;
+    expect(mapGrant.members.map(member => member.sessionId)).toEqual([memberB.sessionId]);
+    expect(Object.keys(mapGrant.kilo.capabilities)).toEqual([memberB.sessionId]);
+    const proxyGrant = byId.get(proxyId)!;
+    expect(proxyGrant.members.map(member => member.sessionId)).toEqual([memberB.sessionId]);
+    expect(proxyGrant.kilo.runtimeProxy?.members.map(member => member.sessionId)).toEqual([
+      memberB.sessionId,
+    ]);
+    expect(byId.get(untouchedId)).toEqual(JSON.parse(JSON.stringify(untouched)));
+    expect(byId.has(emptiedId)).toBe(false);
+  });
+
+  it('no-ops for empty input and chunks route deletes at 32 parameters', async () => {
+    const count = 40;
+    const f = await fixture({
+      routes: Array.from({ length: count }, (_, index) => ({
+        sessionId: `workspace_${String(index).padStart(8, '0')}`,
+        state: 'ready' as const,
+      })),
+    });
+
+    await deleteRoutes(f.db, f.storage.kv, []);
+    expect(f.statements).toHaveLength(0);
+
+    const sessionIds = Array.from(
+      { length: count },
+      (_, index) => `workspace_${String(index).padStart(8, '0')}`
+    );
+    await deleteRoutes(f.db, f.storage.kv, [...sessionIds, ...sessionIds]);
+
+    expect(f.routes()).toEqual([]);
+    const deletes = f.statements.filter(({ sql }) => /^\s*delete\b/i.test(sql.trim()));
+    expect(deletes.length).toBeGreaterThanOrEqual(2);
+    expect(deletes.every(({ params }) => params.length > 0 && params.length <= 32)).toBe(true);
+    expect(f.scopeGrantSelects()).toHaveLength(1);
+  });
+});
+
+describe('readWorkspaceTeardownSpec', () => {
+  function seedWorkspace(
+    f: Awaited<ReturnType<typeof fixture>>,
+    input: {
+      contract?: string;
+      desiredState?: string;
+      idleTimeoutMs?: number | null;
+      specJson: string;
+    }
+  ) {
+    f.sqlite
+      .prepare(
+        `INSERT INTO workspace_spec
+          (id, workspace_id, contract, harness, idle_timeout_ms, spec_json, desired_state, updated_at)
+         VALUES ('current', ?, ?, 'kilo2', ?, ?, ?, 1)`
+      )
+      .run(
+        SESSION_ID,
+        input.contract ?? 'sandbox_v1',
+        input.idleTimeoutMs ?? null,
+        input.specJson,
+        input.desiredState ?? 'ready'
+      );
+  }
+
+  it('projects scalar columns and legacy fallbacks without Zod validation', async () => {
+    const f = await fixture();
+    seedWorkspace(f, {
+      idleTimeoutMs: 60_000,
+      specJson: JSON.stringify({ idleTimeoutMs: 120_000 }),
+    });
+    const parseSpy = vi.spyOn(workspaceSpecPayloadSchema, 'safeParse');
+    onTestFinished(() => parseSpy.mockRestore());
+
+    expect(readWorkspaceTeardownSpec(f.db)).toEqual({
+      workspaceId: SESSION_ID,
+      contract: 'sandbox_v1',
+      desiredState: 'ready',
+      idleTimeoutMs: 60_000,
+      hasFactoryGrant: false,
+      requiresExactStop: false,
+    });
+    expect(parseSpy).toHaveBeenCalledTimes(0);
+  });
+
+  it('falls back to spec_json idleTimeoutMs when the scalar column is null', async () => {
+    const f = await fixture();
+    seedWorkspace(f, { specJson: JSON.stringify({ idleTimeoutMs: 180_000 }) });
+
+    expect(readWorkspaceTeardownSpec(f.db)?.idleTimeoutMs).toBe(180_000);
+  });
+
+  it.each([
+    {
+      name: 'factory grant',
+      spec: { factoryGrantId: '11111111-1111-4111-8111-111111111111' },
+      contract: 'sandbox_v1',
+      hasFactoryGrant: true,
+      requiresExactStop: true,
+    },
+    {
+      name: 'isolated repository policy',
+      spec: { repositoryPolicy: 'isolated-read-only' },
+      contract: 'sandbox_v1',
+      hasFactoryGrant: false,
+      requiresExactStop: true,
+    },
+    {
+      name: 'legacy contract with factory grant',
+      spec: { factoryGrantId: '11111111-1111-4111-8111-111111111111' },
+      contract: 'legacy_chat_workspace',
+      hasFactoryGrant: true,
+      requiresExactStop: false,
+    },
+  ])('detects $name from SQLite JSON projections', async testCase => {
+    const f = await fixture();
+    seedWorkspace(f, {
+      contract: testCase.contract,
+      specJson: JSON.stringify(testCase.spec),
+    });
+
+    expect(readWorkspaceTeardownSpec(f.db)).toMatchObject({
+      contract: testCase.contract,
+      hasFactoryGrant: testCase.hasFactoryGrant,
+      requiresExactStop: testCase.requiresExactStop,
+    });
+  });
+
+  it('fails closed for corrupt spec_json without JSON.parse errors', async () => {
+    const f = await fixture();
+    seedWorkspace(f, { specJson: '{not json' });
+
+    expect(() => readWorkspaceTeardownSpec(f.db)).toThrow(WorkspaceSpecUnreadableError);
   });
 });

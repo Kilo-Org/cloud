@@ -17,7 +17,10 @@ import {
   type KiloPassOrgTerms,
 } from '@kilocode/app-shared/commerce';
 import { organizationKiloPassService } from '@/lib/kilo-pass-org/service';
-import { getActiveKiloPassSeatSubscription } from '@/lib/kilo-pass-org/seat-subscription';
+import {
+  getActiveKiloPassSeatSubscription,
+  OrganizationKiloPassSeatSubscriptionRequiredError,
+} from '@/lib/kilo-pass-org/seat-subscription';
 import { listKiloPassOrganizationInvoices } from '@/lib/kilo-pass-org/billing-history';
 import {
   createOrganizationKiloPassCheckout,
@@ -286,6 +289,13 @@ export const organizationKiloPassRouter = createTRPCRouter({
             })
         );
       } catch (error) {
+        if (error instanceof OrganizationKiloPassSeatSubscriptionRequiredError) {
+          throw new TRPCError({
+            code: 'PRECONDITION_FAILED',
+            message:
+              'Kilo Pass for Organizations is added to a paid seat subscription. Subscribe to seats first, then add Kilo Pass.',
+          });
+        }
         if (error instanceof OrganizationKiloPassCheckoutScheduleError) {
           if (error.reason === 'schedule_conflict') {
             throw new TRPCError({

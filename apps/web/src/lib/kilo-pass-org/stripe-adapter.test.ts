@@ -648,6 +648,16 @@ describe('organization Kilo Pass Stripe adapter', () => {
     );
     const { createOrganizationKiloPassCheckout } = await import('./stripe-adapter');
 
+    const { OrganizationKiloPassSeatSubscriptionRequiredError } =
+      await import('./seat-subscription');
+    await expect(
+      createOrganizationKiloPassCheckout({
+        organizationId: 'org_1',
+        actorUserId: 'user_1',
+        tier: 'tier_19',
+        allocations: [],
+      })
+    ).rejects.toBeInstanceOf(OrganizationKiloPassSeatSubscriptionRequiredError);
     await expect(
       createOrganizationKiloPassCheckout({
         organizationId: 'org_1',

@@ -535,6 +535,90 @@ describe('AuditLogsPage', () => {
     expect(mockQueryClient.removeQueries).not.toHaveBeenCalled();
   });
 
+  it('retires when the session changes after resolving from a loading mount', async () => {
+    const { AuditLogsPage } = await loadComponents();
+    mockViewerStatus = 'loading';
+    mockViewerSession = null;
+    mockViewerUserId = undefined;
+    const mounted = await mountPage(AuditLogsPage);
+    expect(mounted.dom.container.textContent).not.toContain('Your session changed.');
+
+    mockViewerStatus = 'authenticated';
+    mockViewerSession = 'session-1';
+    mockViewerUserId = 'u1';
+    await mounted.rerender();
+    expect(mounted.dom.container.textContent).not.toContain('Your session changed.');
+    expect(mockQueryClient.cancelQueries).not.toHaveBeenCalled();
+
+    mockViewerSession = 'session-2';
+    await mounted.rerender();
+    expect(mounted.dom.container.textContent).toContain('Your session changed.');
+    expect(enabledByKey().get('auditLogs.list')).toBe(false);
+    expect(mockQueryClient.cancelQueries).toHaveBeenCalledWith({
+      queryKey: [['organizations', 'auditLogs']],
+    });
+    expect(mockQueryClient.removeQueries).toHaveBeenCalledWith({
+      queryKey: [['organizations', 'withMembers']],
+    });
+  });
+
+  it('preserves bound fields when another field resolves while one is transiently missing', async () => {
+    const { AuditLogsPage } = await loadComponents();
+    mockViewerStatus = 'loading';
+    mockViewerSession = null;
+    mockViewerUserId = undefined;
+    const mounted = await mountPage(AuditLogsPage);
+    expect(mounted.dom.container.textContent).not.toContain('Your session changed.');
+
+    mockViewerStatus = 'authenticated';
+    mockViewerSession = 'session-1';
+    await mounted.rerender();
+    expect(mounted.dom.container.textContent).not.toContain('Your session changed.');
+    expect(mockQueryClient.cancelQueries).not.toHaveBeenCalled();
+
+    mockViewerSession = null;
+    mockViewerUserId = 'u1';
+    await mounted.rerender();
+    expect(mounted.dom.container.textContent).not.toContain('Your session changed.');
+    expect(mockQueryClient.cancelQueries).not.toHaveBeenCalled();
+
+    mockViewerSession = 'session-2';
+    await mounted.rerender();
+    expect(mounted.dom.container.textContent).toContain('Your session changed.');
+    expect(enabledByKey().get('auditLogs.list')).toBe(false);
+    expect(mockQueryClient.cancelQueries).toHaveBeenCalledWith({
+      queryKey: [['organizations', 'auditLogs']],
+    });
+    expect(mockQueryClient.removeQueries).toHaveBeenCalledWith({
+      queryKey: [['organizations', 'withMembers']],
+    });
+  });
+
+  it('retires when a field resolves in the same render another field changes', async () => {
+    const { AuditLogsPage } = await loadComponents();
+    mockIdentityReset = 0;
+    mockViewerStatus = 'loading';
+    mockViewerSession = null;
+    mockViewerUserId = undefined;
+    const mounted = await mountPage(AuditLogsPage);
+    expect(mounted.dom.container.textContent).not.toContain('Your session changed.');
+
+    mockViewerStatus = 'authenticated';
+    mockIdentityReset = 1;
+    mockViewerSession = 'session-2';
+    mockViewerUserId = 'u2';
+    await mounted.rerender();
+
+    expect(mounted.dom.container.textContent).toContain('Your session changed.');
+    expect(enabledByKey().get('auditLogs.list')).toBe(false);
+    expect(mockQueryClient.cancelQueries).toHaveBeenCalledWith({
+      queryKey: [['organizations', 'auditLogs']],
+    });
+    expect(mockQueryClient.removeQueries).toHaveBeenCalledWith({
+      queryKey: [['organizations', 'withMembers']],
+    });
+  });
+
   it('keeps queries disabled for enterprise non-owners', async () => {
     const { AuditLogsPage } = await loadComponents();
 

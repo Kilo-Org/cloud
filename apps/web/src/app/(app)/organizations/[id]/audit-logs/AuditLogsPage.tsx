@@ -51,7 +51,9 @@ export function AuditLogsPage({ organizationId, role, organizationPlan }: Props)
   const viewerUserId = viewer.kiloUserId;
   const sessionChanged =
     boundSession !== null &&
-    (boundSession.identityReset !== identityReset ||
+    ((boundSession.identityReset !== undefined &&
+      identityReset !== undefined &&
+      boundSession.identityReset !== identityReset) ||
       (boundSession.viewerSession !== null &&
         viewerSession !== null &&
         boundSession.viewerSession !== viewerSession) ||
@@ -66,9 +68,21 @@ export function AuditLogsPage({ organizationId, role, organizationPlan }: Props)
   }, [queryClient]);
 
   useLayoutEffect(() => {
-    if (boundSession !== null) return;
-    setBoundSession({ identityReset, viewerSession, viewerUserId });
-  }, [boundSession, identityReset, viewerSession, viewerUserId]);
+    if (sessionChanged) return;
+    if (
+      boundSession !== null &&
+      !(boundSession.identityReset === undefined && identityReset !== undefined) &&
+      !(boundSession.viewerSession === null && viewerSession !== null) &&
+      !(boundSession.viewerUserId === undefined && viewerUserId !== undefined)
+    ) {
+      return;
+    }
+    setBoundSession({
+      identityReset: boundSession?.identityReset ?? identityReset,
+      viewerSession: boundSession?.viewerSession ?? viewerSession,
+      viewerUserId: boundSession?.viewerUserId ?? viewerUserId,
+    });
+  }, [boundSession, identityReset, sessionChanged, viewerSession, viewerUserId]);
 
   useLayoutEffect(() => {
     if (!isRetired) return;

@@ -11,14 +11,17 @@ import {
   conversationStoreAtom,
   draftAtomFamily,
   evictConversationAtoms,
+  hydrateRemoteMcpStoreAtom,
   queuedMessageAtomFamily,
   remoteMcpStoreAtom,
   runningConversationIdsAtom,
   sessionCostAtomFamily,
+  setRemoteMcpStore,
   streamingAssistantTextAtomFamily,
   streamingMessageIdAtomFamily,
   streamingThinkingMessageIdAtomFamily,
   streamingThinkingTextAtomFamily,
+  updateRemoteMcpStoreAtom,
 } from './agent-chat-atoms';
 import {
   appendQueuedMessage,
@@ -99,7 +102,6 @@ import { ConversationList } from './conversation-list';
 import { ConversationTabs } from './conversation-tabs';
 import { MessageComposer } from './message-composer';
 import { useGatewayModels } from './use-gateway-models';
-import { loadRemoteMcpStore } from '@/src/shared/remote-mcp-storage';
 import { buildRemoteMcpToolDefinitions } from '@/src/shared/remote-mcp-tools';
 import { refreshRemoteMcpServersOnMount } from './remote-mcp-client';
 import { executeRemoteMcpToolCall } from './agent-remote-mcp-tool-runtime';
@@ -755,12 +757,15 @@ export const AgentChatPanel = ({
     const abort = new AbortController();
 
     void (async (): Promise<void> => {
-      const loaded = await loadRemoteMcpStore(storage);
-      if (cancelled) {
+      // Cached connected tools stay usable while the background refresh runs.
+      const loaded = await hydrateRemoteMcpStoreAtom({
+        signal: abort.signal,
+        storageArea: storage,
+        store,
+      });
+      if (cancelled || loaded === undefined) {
         return;
       }
-      // Cached connected tools stay usable while the background refresh runs.
-      store.set(remoteMcpStoreAtom, loaded);
 
       // Refresh stale enabled servers with the PLAIN global fetch (never the gateway-authed fetch — that would leak the Kilo token to a third party).
       const nextServers = await refreshRemoteMcpServersOnMount({
@@ -769,7 +774,7 @@ export const AgentChatPanel = ({
           if (cancelled) {
             return;
           }
-          store.set(remoteMcpStoreAtom, update(store.get(remoteMcpStoreAtom)));
+          updateRemoteMcpStoreAtom(store, update);
         },
         servers: loaded.servers,
         signal: abort.signal,
@@ -782,7 +787,7 @@ export const AgentChatPanel = ({
       if (nextServers === undefined) {
         return;
       }
-      store.set(remoteMcpStoreAtom, { servers: nextServers });
+      setRemoteMcpStore(store, { servers: nextServers });
     })();
 
     return () => {

@@ -1,7 +1,9 @@
 import { atom, getDefaultStore } from 'jotai';
 import { atomFamily } from 'jotai-family';
+import { accountScopeGeneration } from '@/src/shared/account-scope';
 import type { ContextUsage } from '@/src/shared/context-usage';
 import type { RemoteMcpStore } from '@/src/shared/remote-mcp';
+import { loadRemoteMcpStore, type RemoteMcpStorageArea } from '@/src/shared/remote-mcp-storage';
 import { conversationStoreAtom } from '@/src/shared/agent-conversation-tabs';
 
 export { conversationStoreAtom };
@@ -12,6 +14,73 @@ export { conversationStoreAtom };
  * usable without a reload.
  */
 export const remoteMcpStoreAtom = atom<RemoteMcpStore>({ servers: [] });
+
+type AgentAtomStore = ReturnType<typeof getDefaultStore>;
+
+/*
+ * Every write to the canonical remote MCP atom advances the mutation version and marks the
+ * store authoritative. Hydration snapshots taken before a write are discarded instead of
+ * overwriting newer saves, connects, or live refresh progress.
+ */
+let remoteMcpStoreMutationVersion = 0;
+let remoteMcpHydratedVersion: number | undefined;
+let remoteMcpHydrationEpoch = 0;
+
+export const setRemoteMcpStore = (store: AgentAtomStore, next: RemoteMcpStore): void => {
+  store.set(remoteMcpStoreAtom, next);
+  remoteMcpStoreMutationVersion += 1;
+  remoteMcpHydratedVersion = remoteMcpStoreMutationVersion;
+};
+
+export const updateRemoteMcpStoreAtom = (
+  store: AgentAtomStore,
+  update: (current: RemoteMcpStore) => RemoteMcpStore
+): void => {
+  setRemoteMcpStore(store, update(store.get(remoteMcpStoreAtom)));
+};
+
+export const hydrateRemoteMcpStoreAtom = async ({
+  signal,
+  storageArea,
+  store,
+}: {
+  readonly signal?: AbortSignal;
+  readonly storageArea: RemoteMcpStorageArea;
+  readonly store: AgentAtomStore;
+}): Promise<RemoteMcpStore | undefined> => {
+  const isAborted = (): boolean => signal?.aborted === true;
+  if (isAborted()) {
+    return undefined;
+  }
+  if (remoteMcpHydratedVersion === remoteMcpStoreMutationVersion) {
+    return store.get(remoteMcpStoreAtom);
+  }
+
+  const accountGeneration = accountScopeGeneration();
+  const mutationVersion = remoteMcpStoreMutationVersion;
+  const hydrationEpoch = remoteMcpHydrationEpoch;
+
+  let loaded: RemoteMcpStore;
+  try {
+    loaded = await loadRemoteMcpStore(storageArea);
+  } catch {
+    // A failed hydration leaves the shared store untouched and must not reject.
+    return undefined;
+  }
+
+  if (
+    isAborted() ||
+    remoteMcpHydrationEpoch !== hydrationEpoch ||
+    accountScopeGeneration() !== accountGeneration
+  ) {
+    return undefined;
+  }
+  if (remoteMcpStoreMutationVersion !== mutationVersion) {
+    return store.get(remoteMcpStoreAtom);
+  }
+  setRemoteMcpStore(store, loaded);
+  return loaded;
+};
 
 /*
  * Per-conversation draft text, mirrored to storage (`local:kiloAgentDrafts`) on every edit so a
@@ -112,6 +181,9 @@ export const clearPerConversationAtoms = (): void => {
   // The shared remote MCP servers carry the previous account's credentials.
   // The next account must start from an empty store and hydrate its own.
   store.set(remoteMcpStoreAtom, { servers: [] });
+  remoteMcpStoreMutationVersion += 1;
+  remoteMcpHydratedVersion = undefined;
+  remoteMcpHydrationEpoch += 1;
   /*
    * Drop the active conversation store so a different account cannot read the
    * previous account's active conversation id or mode.

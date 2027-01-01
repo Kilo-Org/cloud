@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TARGET_TAB_UNAVAILABLE_ABORT_REASON } from '@/src/shared/agent-llm-turn-runner-core';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
 import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
+import type { RemoteMcpServer } from '@/src/shared/remote-mcp';
 import type { InspectableTab } from '@/src/shared/tab-debugger';
 
 const fixture = vi.hoisted(() => ({
@@ -43,7 +44,11 @@ const panelFixture = vi.hoisted(() => ({
   runAgentHandler: undefined as ((options: CapturedRunOptions) => Promise<void> | void) | undefined,
   runAgentOptions: undefined as CapturedRunOptions | undefined,
   hydrateStoredDrafts: vi.fn(async () => ({})),
-  loadRemoteMcpStore: vi.fn(async () => ({ servers: [] })),
+  loadRemoteMcpStore: vi.fn<() => Promise<{ readonly servers: readonly RemoteMcpServer[] }>>(
+    async () => ({
+      servers: [],
+    })
+  ),
   refreshRemoteMcpServersOnMount: vi.fn<
     (options: { readonly signal: AbortSignal }) => Promise<undefined>
   >(async () => undefined),
@@ -310,7 +315,9 @@ import {
   draftAtomFamily,
   evictConversationAtoms,
   queuedMessageAtomFamily,
+  remoteMcpStoreAtom,
   runningConversationIdsAtom,
+  setRemoteMcpStore,
   streamingAssistantTextAtomFamily,
   streamingMessageIdAtomFamily,
   streamingThinkingMessageIdAtomFamily,
@@ -1317,6 +1324,43 @@ describe('hidden panel idle work', () => {
     } finally {
       addEventListener.mockRestore();
     }
+  });
+
+  it('does not overwrite live remote MCP state with a late hydration snapshot', async () => {
+    const pendingLoad = Promise.withResolvers<{
+      readonly servers: readonly RemoteMcpServer[];
+    }>();
+    panelFixture.loadRemoteMcpStore.mockReturnValueOnce(pendingLoad.promise);
+    const staleServer: RemoteMcpServer = {
+      allowInSafeMode: true,
+      auth: { type: 'none' },
+      cachedTools: [],
+      displayName: 'Stale server',
+      enabled: true,
+      id: 'stale-server',
+      slug: 'stale-server',
+      status: 'untested',
+      url: 'https://mcp.example.com',
+    };
+
+    render(renderPanelWithVisibility(true));
+    await waitFor(() => {
+      expect(panelFixture.loadRemoteMcpStore).toHaveBeenCalledOnce();
+    });
+    const liveStore: { readonly servers: readonly RemoteMcpServer[] } = {
+      servers: [{ ...staleServer, displayName: 'Live server' }],
+    };
+    act(() => {
+      setRemoteMcpStore(store, liveStore);
+    });
+    await act(async () => {
+      pendingLoad.resolve({ servers: [staleServer] });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(panelFixture.refreshRemoteMcpServersOnMount).toHaveBeenCalledOnce();
+    });
+    expect(store.get(remoteMcpStoreAtom)).toStrictEqual(liveStore);
   });
 
   it('aborts an in-flight remote MCP refresh on hide and retries once when shown again', async () => {

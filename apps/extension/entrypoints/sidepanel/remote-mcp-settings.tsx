@@ -1,12 +1,16 @@
 /* eslint-disable max-lines */
 import { storage } from '#imports';
-import { useAtom } from 'jotai';
+import { useAtomValue, useStore } from 'jotai';
 import { ChevronDown, ChevronRight, KeyRound, Plus, RefreshCw, Server, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { JSX } from 'react';
 import type { RemoteMcpServer, RemoteMcpStore } from '../../src/shared/remote-mcp';
-import { loadRemoteMcpStore, updateRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
-import { remoteMcpStoreAtom } from './agent-chat-atoms';
+import { updateRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
+import {
+  hydrateRemoteMcpStoreAtom,
+  remoteMcpStoreAtom,
+  setRemoteMcpStore,
+} from './agent-chat-atoms';
 import { ErrorNotice } from './error-notice';
 import { connectAndPersistRemoteMcpServer, invalidateRemoteMcpSession } from './remote-mcp-client';
 import {
@@ -462,28 +466,24 @@ const ServerRow = ({
 };
 
 export const RemoteMcpSettings = (): JSX.Element => {
-  const [store, setStore] = useAtom(remoteMcpStoreAtom);
+  const store = useStore();
+  const remoteMcpStore = useAtomValue(remoteMcpStoreAtom);
   const [showAddForm, setShowAddForm] = useState(false);
   const [editingServer, setEditingServer] = useState<RemoteMcpServer | null>(null);
   /* A saved server connects immediately, so its row must show that attempt rather than read as idle. */
   const [connectingIds, setConnectingIds] = useState<readonly string[]>([]);
 
   useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const loaded = await loadRemoteMcpStore(storage);
-        if (!cancelled) {
-          setStore(loaded);
-        }
-      } catch {
-        // A failed hydration leaves the shared store untouched and must not reject.
-      }
-    })();
+    const abort = new AbortController();
+    void hydrateRemoteMcpStoreAtom({
+      signal: abort.signal,
+      storageArea: storage,
+      store,
+    });
     return () => {
-      cancelled = true;
+      abort.abort();
     };
-  }, [setStore]);
+  }, [store]);
 
   const connectServer = async (server: RemoteMcpServer): Promise<void> => {
     setConnectingIds(prev => (prev.includes(server.id) ? prev : [...prev, server.id]));
@@ -495,7 +495,7 @@ export const RemoteMcpSettings = (): JSX.Element => {
         storageArea: storage,
       });
       if (nextServers !== undefined) {
-        setStore({ servers: nextServers });
+        setRemoteMcpStore(store, { servers: nextServers });
       }
     } finally {
       setConnectingIds(prev => prev.filter(id => id !== server.id));
@@ -525,7 +525,7 @@ export const RemoteMcpSettings = (): JSX.Element => {
       return saved.error;
     }
     const { previousIds, store: nextStore } = saved;
-    setStore(nextStore);
+    setRemoteMcpStore(store, nextStore);
     setShowAddForm(false);
     setEditingServer(null);
     const savedServer =
@@ -547,7 +547,7 @@ export const RemoteMcpSettings = (): JSX.Element => {
       return;
     }
     invalidateRemoteMcpSession(serverId);
-    setStore(outcome.result);
+    setRemoteMcpStore(store, outcome.result);
   };
 
   const handleEdit = (server: RemoteMcpServer): void => {
@@ -563,7 +563,7 @@ export const RemoteMcpSettings = (): JSX.Element => {
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <h2 className="type-label text-foreground-muted">Remote MCP servers</h2>
-      {store.servers.map(server =>
+      {remoteMcpStore.servers.map(server =>
         editingServer?.id === server.id ? (
           <div className="rounded-xl border border-border bg-surface-raised p-3" key={server.id}>
             <ServerForm existingServer={server} onCancel={handleCancelForm} onSave={handleSave} />

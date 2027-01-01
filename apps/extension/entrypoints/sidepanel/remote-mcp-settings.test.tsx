@@ -19,7 +19,11 @@ vi.mock('./remote-mcp-client', () => ({
 
 import type { RemoteMcpServer, RemoteMcpStore } from '../../src/shared/remote-mcp';
 import { loadRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
-import { remoteMcpStoreAtom } from './agent-chat-atoms';
+import {
+  clearPerConversationAtoms,
+  remoteMcpStoreAtom,
+  setRemoteMcpStore,
+} from './agent-chat-atoms';
 import { RemoteMcpSettings } from './remote-mcp-settings';
 
 const mockLoad = vi.mocked(loadRemoteMcpStore);
@@ -38,6 +42,7 @@ const lateServer: RemoteMcpServer = {
 
 describe('RemoteMcpSettings hydration lifecycle', () => {
   beforeEach(() => {
+    clearPerConversationAtoms();
     mockLoad.mockReset();
   });
 
@@ -64,6 +69,90 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
     await waitFor(() => {
       // eslint-disable-next-line vitest/prefer-called-times -- current linter requires CalledOnce; avoiding contradiction
       expect(mockLoad).toHaveBeenCalledOnce();
+    });
+    expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [] });
+  });
+
+  it('does not overwrite newer shared state with a stale hydration snapshot', async () => {
+    let resolveLoad: ((store: RemoteMcpStore) => void) | undefined;
+    mockLoad.mockReturnValue(
+      new Promise<RemoteMcpStore>(resolve => {
+        resolveLoad = resolve;
+      })
+    );
+    const store = createStore();
+    render(
+      <JotaiProvider store={store}>
+        <RemoteMcpSettings />
+      </JotaiProvider>
+    );
+    await waitFor(() => {
+      // eslint-disable-next-line vitest/prefer-called-times -- current linter requires CalledOnce; avoiding contradiction
+      expect(mockLoad).toHaveBeenCalledOnce();
+    });
+    const liveStore: RemoteMcpStore = {
+      servers: [{ ...lateServer, displayName: 'Live server' }],
+    };
+    act(() => {
+      setRemoteMcpStore(store, liveStore);
+    });
+    await act(async () => {
+      resolveLoad?.({ servers: [lateServer] });
+      await Promise.resolve();
+    });
+    expect(store.get(remoteMcpStoreAtom)).toStrictEqual(liveStore);
+  });
+
+  it('does not rehydrate an already-hydrated store on remount', async () => {
+    const firstServer: RemoteMcpServer = { ...lateServer, displayName: 'First server' };
+    mockLoad.mockResolvedValueOnce({ servers: [firstServer] });
+    const store = createStore();
+    const first = render(
+      <JotaiProvider store={store}>
+        <RemoteMcpSettings />
+      </JotaiProvider>
+    );
+    await waitFor(() => {
+      expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [firstServer] });
+    });
+    first.unmount();
+    mockLoad.mockResolvedValue({ servers: [lateServer] });
+    render(
+      <JotaiProvider store={store}>
+        <RemoteMcpSettings />
+      </JotaiProvider>
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // eslint-disable-next-line vitest/prefer-called-times -- current linter requires CalledOnce; avoiding contradiction
+    expect(mockLoad).toHaveBeenCalledOnce();
+    expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [firstServer] });
+  });
+
+  it('does not publish a hydration snapshot after sign-out resets the store', async () => {
+    let resolveLoad: ((store: RemoteMcpStore) => void) | undefined;
+    mockLoad.mockReturnValue(
+      new Promise<RemoteMcpStore>(resolve => {
+        resolveLoad = resolve;
+      })
+    );
+    const store = createStore();
+    render(
+      <JotaiProvider store={store}>
+        <RemoteMcpSettings />
+      </JotaiProvider>
+    );
+    await waitFor(() => {
+      // eslint-disable-next-line vitest/prefer-called-times -- current linter requires CalledOnce; avoiding contradiction
+      expect(mockLoad).toHaveBeenCalledOnce();
+    });
+    act(() => {
+      clearPerConversationAtoms();
+    });
+    await act(async () => {
+      resolveLoad?.({ servers: [lateServer] });
+      await Promise.resolve();
     });
     expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [] });
   });

@@ -48,7 +48,7 @@ function workspace(overrides: Partial<AwsEc2Workspace> = {}): AwsEc2Workspace {
 
 type Storage = Parameters<typeof readAwsEc2EgressWorkspace>[0];
 
-function createStorage(initial?: unknown) {
+function createStorage(initial?: unknown, options: { kv?: boolean } = {}) {
   const kvStore = new Map<string, unknown>();
   if (initial !== undefined) kvStore.set(WORKSPACE_KEY, initial);
   const tx = {
@@ -71,7 +71,7 @@ function createStorage(initial?: unknown) {
   });
   const transaction = vi.fn(async (run: (target: typeof tx) => unknown) => run(tx));
   const storage = {
-    kv,
+    ...(options.kv === false ? {} : { kv }),
     get,
     transaction,
     delete: async (key: string) => kvStore.delete(key),
@@ -144,6 +144,7 @@ describe('AWS EC2 workspace egress reads', () => {
 
     expect(await readAwsEc2EgressWorkspace(f.storage, otherRef)).toBeNull();
     expect(await readAwsEc2EgressWorkspace(f.storage, REF)).toEqual(workspace());
+    expect(await readAwsEc2EgressWorkspace(f.storage, otherRef)).toBeNull();
     expect(f.workspaceGets()).toBe(1);
   });
 
@@ -157,6 +158,19 @@ describe('AWS EC2 workspace egress reads', () => {
     expect(await readAwsEc2EgressWorkspace(invalid.storage, REF)).toBeNull();
     expect(await readAwsEc2EgressWorkspace(invalid.storage, REF)).toBeNull();
     expect(invalid.workspaceGets()).toBe(1);
+
+    const invalidMatchingRef = createStorage({ ...workspace(), phase: 'not-a-phase' });
+    expect(await readAwsEc2EgressWorkspace(invalidMatchingRef.storage, REF)).toBeNull();
+    expect(await readAwsEc2EgressWorkspace(invalidMatchingRef.storage, REF)).toBeNull();
+    expect(invalidMatchingRef.workspaceGets()).toBe(1);
+  });
+
+  it('falls back to the storage object as the cache key without a kv view', async () => {
+    const f = createStorage(workspace(), { kv: false });
+
+    expect(await readAwsEc2EgressWorkspace(f.storage, REF)).toEqual(workspace());
+    expect(await readAwsEc2EgressWorkspace(f.storage, REF)).toEqual(workspace());
+    expect(f.workspaceGets()).toBe(1);
   });
 
   it('expires cached entries after the TTL', async () => {
@@ -183,6 +197,41 @@ describe('AWS EC2 workspace egress reads', () => {
 
     expect(await readAwsEc2EgressWorkspace(first.storage, REF)).toEqual(workspace());
     expect(first.workspaceGets()).toBe(2);
+  });
+
+  it('evicts the least recently used entry rather than the oldest inserted', async () => {
+    const storages = Array.from({ length: AWS_EC2_WORKSPACE_CACHE_MAX_ENTRIES }, () =>
+      createStorage(workspace())
+    );
+    for (const entry of storages) {
+      expect(await readAwsEc2EgressWorkspace(entry.storage, REF)).toEqual(workspace());
+    }
+    // Refresh the first entry so the second becomes the least recently used.
+    expect(await readAwsEc2EgressWorkspace(storages[0].storage, REF)).toEqual(workspace());
+    const added = createStorage(workspace());
+    expect(await readAwsEc2EgressWorkspace(added.storage, REF)).toEqual(workspace());
+
+    expect(await readAwsEc2EgressWorkspace(storages[0].storage, REF)).toEqual(workspace());
+    expect(storages[0].workspaceGets()).toBe(1);
+    expect(await readAwsEc2EgressWorkspace(storages[1].storage, REF)).toEqual(workspace());
+    expect(storages[1].workspaceGets()).toBe(2);
+  });
+
+  it('frees cache capacity on invalidation without evicting another entry', async () => {
+    const storages = Array.from({ length: AWS_EC2_WORKSPACE_CACHE_MAX_ENTRIES }, () =>
+      createStorage(workspace())
+    );
+    for (const entry of storages) {
+      expect(await readAwsEc2EgressWorkspace(entry.storage, REF)).toEqual(workspace());
+    }
+    // Invalidation removes the newest entry, leaving the cache one slot below capacity.
+    invalidateAwsEc2WorkspaceCache(storages[storages.length - 1].storage);
+    const added = createStorage(workspace());
+    expect(await readAwsEc2EgressWorkspace(added.storage, REF)).toEqual(workspace());
+
+    // The oldest active entry must stay cached because the invalidation freed a slot.
+    expect(await readAwsEc2EgressWorkspace(storages[0].storage, REF)).toEqual(workspace());
+    expect(storages[0].workspaceGets()).toBe(1);
   });
 
   it('keeps raw reads uncached for lifecycle storage callers', async () => {

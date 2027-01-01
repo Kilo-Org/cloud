@@ -7,27 +7,31 @@ import type { StoredEvent } from '../websocket/types.js';
 export function createMemoryEventQueries(): SessionEventQueries {
   const rows = new Map<string, StoredEvent>();
   let nextId = 1;
+  let cursor = 0;
+  const upsertRow = (params: {
+    executionId: string;
+    sessionId: string;
+    streamEventType: string;
+    payload: string;
+    timestamp: number;
+    entityId: string;
+  }): { id: number; cursor: number } => {
+    const existing = rows.get(params.entityId);
+    const id = existing?.id ?? nextId++;
+    rows.set(params.entityId, {
+      id,
+      execution_id: params.executionId,
+      session_id: params.sessionId,
+      stream_event_type: params.streamEventType,
+      payload: params.payload,
+      timestamp: params.timestamp,
+    });
+    return { id, cursor: ++cursor };
+  };
   return {
-    upsert: (params: {
-      executionId: string;
-      sessionId: string;
-      streamEventType: string;
-      payload: string;
-      timestamp: number;
-      entityId: string;
-    }) => {
-      const existing = rows.get(params.entityId);
-      const id = existing?.id ?? nextId++;
-      rows.set(params.entityId, {
-        id,
-        execution_id: params.executionId,
-        session_id: params.sessionId,
-        stream_event_type: params.streamEventType,
-        payload: params.payload,
-        timestamp: params.timestamp,
-      });
-      return id;
-    },
+    upsert: (params: Parameters<SessionEventQueries['upsert']>[0]) => upsertRow(params).id,
+    upsertManyWithCursor: (batch: Parameters<SessionEventQueries['upsertManyWithCursor']>[0]) =>
+      batch.map(params => upsertRow(params)),
     findByEntityId: (entityId: string) => rows.get(entityId) ?? null,
     findByEntityPrefix: (prefix: string) =>
       [...rows.entries()]

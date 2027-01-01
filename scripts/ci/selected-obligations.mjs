@@ -420,7 +420,7 @@ function makeRow(family, id, reason, row = {}, extra = {}) {
 // The workspace matrix rows `scripts/changed-workspaces.sh` prints name one
 // workspace; ci.yml expands the special suites named in SPECIAL_SUITES
 // (scripts/ci/pack-selected-tests.mjs) and then narrows the STS/UTS
-// repository-only selections to their node/repo-script suites. Mirror that
+// repository-only selections to their node/repo-script shards. Mirror that
 // expansion here, before packing, and keep this as the only copy of the
 // narrowing: pack-selected-tests.mjs still owns physical packing.
 function expandWorkspaceRows(rows, affected, { full }) {
@@ -459,7 +459,7 @@ function expandWorkspaceRows(rows, affected, { full }) {
       row.name === 'cloudflare-uts' &&
       narrowed(row.name, 'services/uts', 'services/uts/test/repo/')
     ) {
-      return row.suite === 'repo-script';
+      return row.suite?.startsWith('repo-script-');
     }
     return true;
   });

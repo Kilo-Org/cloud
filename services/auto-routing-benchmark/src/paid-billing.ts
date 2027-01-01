@@ -58,65 +58,77 @@ const DELIVERY_TIMEOUT_MS = 10_000;
  */
 const OUTBOX_DRAIN_CONCURRENCY = 5;
 
-export type PaidBillingEnv = Omit<WebInternalAuthEnv, 'STS'> &
+export type PaidBillingEnv = WebInternalPostEnv & { BENCH_DB: D1Database };
+
+export type WebInternalPostEnv = Omit<WebInternalAuthEnv, 'STS'> &
   StsBrokerEnv & {
     STS?: Parameters<typeof readAutoRoutingBenchmarkSecret>[0]['STS'];
-    BENCH_DB: D1Database;
     KILO_WEB_API_BASE_URL: string;
     STS_ENVIRONMENT?: string;
   };
 
-type PoolPinsDeliveryFailureReason =
-  | 'credential_unavailable'
-  | 'fetch_failed'
-  | 'http_error'
-  | 'invalid_json'
-  | 'invalid_response';
+export type WebInternalPostFailure =
+  | { ok: false; reason: 'credential_unavailable'; credentialReason: WebInternalCredentialFailure }
+  | { ok: false; reason: 'fetch_failed'; stage: 'fetch'; error: string; message?: string }
+  | { ok: false; reason: 'http_error'; status: number }
+  | { ok: false; reason: 'invalid_json' }
+  | { ok: false; reason: 'fetch_failed'; stage: 'json'; error: string }
+  | { ok: false; reason: 'invalid_response' };
 
-/** Bounded failure attribution for a pool-pin delivery; never includes ids or payloads. */
-function logPoolPinsDeliveryFailed(input: {
-  reason: PoolPinsDeliveryFailureReason;
-  aliasCount: number;
-  status?: number;
-  credentialReason?: WebInternalCredentialFailure;
-  error?: string;
-}): void {
-  console.warn(
-    JSON.stringify({
-      event: 'benchmark_paid_pool_pins_delivery_failed',
-      ...input,
-      ...traceLogFields(currentTraceContext()),
-    })
-  );
-}
-
-async function deliverPaidPoolPins(
-  env: PaidBillingEnv,
-  body: CustomRouterPoolPinsRequest,
-  fetchImpl: typeof fetch = fetch,
-  ctx?: SecretsExecutionContext
-): Promise<{ ok: true; response: CustomRouterPoolPinsResponse } | { ok: false; error: string }> {
-  const url = new URL(CUSTOM_ROUTER_POOL_PINS_PATH, env.KILO_WEB_API_BASE_URL).href;
-  const aliasCount = body.aliases.length;
-  // Production and the local stack send a `web:auto-routing.pool-pins.write` STS token; any other
-  // development deployment sends the internal secret. Without one the intent stays pending.
+export async function postWebInternalJson<T>(
+  env: WebInternalPostEnv,
+  options: {
+    path: string;
+    scope: Parameters<typeof webInternalCredential>[1];
+    body: unknown;
+    schema: { safeParse(input: unknown): { success: true; data: T } | { success: false } };
+    failureEvent: string;
+    failureContext: Record<string, unknown>;
+    logCredentialUnavailable?: boolean;
+    fetchImpl?: typeof fetch;
+    ctx?: SecretsExecutionContext;
+    signal?: AbortSignal;
+  }
+): Promise<{ ok: true; data: T } | WebInternalPostFailure> {
+  const {
+    path,
+    scope,
+    body,
+    schema,
+    failureEvent,
+    failureContext,
+    logCredentialUnavailable = true,
+    fetchImpl = fetch,
+    ctx,
+    signal,
+  } = options;
+  const url = new URL(path, env.KILO_WEB_API_BASE_URL).href;
+  const logFailure = (fields: Record<string, unknown>) => {
+    console.warn(
+      JSON.stringify({
+        event: failureEvent,
+        ...failureContext,
+        ...fields,
+        ...traceLogFields(currentTraceContext()),
+      })
+    );
+  };
+  // Production and the local stack send an STS token; any other development deployment sends
+  // the internal secret. Without one the request is unreachable.
   const credential = await webInternalCredential(
     webInternalSender(env, env.STS_ENVIRONMENT === 'production'),
-    STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
+    scope,
     {
       header: 'x-internal-api-key',
       secret: () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
     },
     url,
-    { brokerProof: () => stsBrokerProof(env) }
+    { ctx, ...(signal ? { signal } : {}), brokerProof: () => stsBrokerProof(env) }
   );
   if (credential.kind === 'unavailable') {
-    logPoolPinsDeliveryFailed({
-      reason: 'credential_unavailable',
-      aliasCount,
-      credentialReason: credential.reason,
-    });
-    return { ok: false, error: `pool pins credential ${credential.reason}` };
+    if (logCredentialUnavailable)
+      logFailure({ reason: 'credential_unavailable', credentialReason: credential.reason });
+    return { ok: false, reason: 'credential_unavailable', credentialReason: credential.reason };
   }
   let response: Response;
   try {
@@ -128,41 +140,79 @@ async function deliverPaidPoolPins(
         currentTraceContext()
       ),
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
+      signal: signal ?? AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
     });
   } catch (error) {
-    logPoolPinsDeliveryFailed({
+    const formatted = formatError(error).error;
+    logFailure({ reason: 'fetch_failed', error: formatted });
+    return {
+      ok: false,
       reason: 'fetch_failed',
-      aliasCount,
-      error: formatError(error).error,
-    });
-    return { ok: false, error: error instanceof Error ? error.message : 'pool pins fetch failed' };
+      stage: 'fetch',
+      error: formatted,
+      ...(error instanceof Error ? { message: error.message } : {}),
+    };
   }
   if (!response.ok) {
-    logPoolPinsDeliveryFailed({ reason: 'http_error', aliasCount, status: response.status });
-    return { ok: false, error: `pool pins HTTP ${response.status}` };
+    logFailure({ reason: 'http_error', status: response.status });
+    return { ok: false, reason: 'http_error', status: response.status };
   }
-  let payload: unknown = null;
+  let payload: unknown;
   try {
     payload = await response.json();
   } catch (error) {
+    // Only a syntax failure means the payload was present but malformed. An abort, timeout or
+    // interrupted body stream is a failed read, not invalid JSON.
     if (error instanceof SyntaxError) {
-      logPoolPinsDeliveryFailed({ reason: 'invalid_json', aliasCount });
-      return { ok: false, error: 'pool pins response shape is invalid' };
+      logFailure({ reason: 'invalid_json' });
+      return { ok: false, reason: 'invalid_json' };
     }
-    logPoolPinsDeliveryFailed({
-      reason: 'fetch_failed',
-      aliasCount,
-      error: formatError(error).error,
-    });
-    return { ok: false, error: 'pool pins response shape is invalid' };
+    const formatted = formatError(error).error;
+    logFailure({ reason: 'fetch_failed', error: formatted });
+    return { ok: false, reason: 'fetch_failed', stage: 'json', error: formatted };
   }
-  const parsed = CustomRouterPoolPinsResponseSchema.safeParse(payload);
+  const parsed = schema.safeParse(payload);
   if (!parsed.success) {
-    logPoolPinsDeliveryFailed({ reason: 'invalid_response', aliasCount });
-    return { ok: false, error: 'pool pins response shape is invalid' };
+    logFailure({ reason: 'invalid_response' });
+    return { ok: false, reason: 'invalid_response' };
   }
-  return { ok: true, response: parsed.data };
+  return { ok: true, data: parsed.data };
+}
+
+async function deliverPaidPoolPins(
+  env: PaidBillingEnv,
+  body: CustomRouterPoolPinsRequest,
+  fetchImpl: typeof fetch = fetch,
+  ctx?: SecretsExecutionContext
+): Promise<{ ok: true; response: CustomRouterPoolPinsResponse } | { ok: false; error: string }> {
+  const result = await postWebInternalJson(env, {
+    path: CUSTOM_ROUTER_POOL_PINS_PATH,
+    scope: STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
+    body,
+    schema: CustomRouterPoolPinsResponseSchema,
+    failureEvent: 'benchmark_paid_pool_pins_delivery_failed',
+    failureContext: { aliasCount: body.aliases.length },
+    fetchImpl,
+    ctx,
+  });
+  if (result.ok) return { ok: true, response: result.data };
+  switch (result.reason) {
+    case 'credential_unavailable':
+      return { ok: false, error: `pool pins credential ${result.credentialReason}` };
+    case 'fetch_failed':
+      return {
+        ok: false,
+        error:
+          result.stage === 'fetch'
+            ? (result.message ?? 'pool pins fetch failed')
+            : 'pool pins response shape is invalid',
+      };
+    case 'http_error':
+      return { ok: false, error: `pool pins HTTP ${result.status}` };
+    case 'invalid_json':
+    case 'invalid_response':
+      return { ok: false, error: 'pool pins response shape is invalid' };
+  }
 }
 
 /**

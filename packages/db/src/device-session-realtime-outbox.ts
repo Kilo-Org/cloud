@@ -27,6 +27,7 @@
 import { sql } from 'drizzle-orm';
 
 import type { LedgerDatabase } from './operation-ledger';
+import { isUniqueViolation } from './postgres-error';
 import {
   DEFAULT_OUTBOX_INITIAL_RETRY_BACKOFF_MS,
   DEFAULT_OUTBOX_MAX_ATTEMPTS,
@@ -61,20 +62,6 @@ export const DEVICE_SESSION_REALTIME_CLOSE_STALE_SENDING_WINDOW_MS =
   DEFAULT_OUTBOX_STALE_SENDING_WINDOW_MS;
 
 const DEVICE_SESSION_REALTIME_CLOSE_CONFLICT_RETRIES = 5;
-
-/** PostgreSQL SQLSTATE 23505, including the cause chain Drizzle wraps it in. */
-function isUniqueViolation(error: unknown): boolean {
-  let current: unknown = error;
-  for (let depth = 0; depth < 5; depth++) {
-    if (current === null || typeof current !== 'object') return false;
-    const candidate = current as { code?: unknown; cause?: unknown };
-    if (typeof candidate.code === 'string' && /^[0-9A-Z]{5}$/.test(candidate.code)) {
-      return candidate.code === '23505';
-    }
-    current = candidate.cause;
-  }
-  return false;
-}
 
 /** Retry backoff constants (same shape as the analytics outbox drainer). */
 export const DEVICE_SESSION_REALTIME_CLOSE_INITIAL_RETRY_BACKOFF_MS =

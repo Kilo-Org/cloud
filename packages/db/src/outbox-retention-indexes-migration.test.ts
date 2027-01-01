@@ -6,9 +6,7 @@
  */
 import { describe, expect, it } from '@jest/globals';
 import type { SQL } from 'drizzle-orm';
-import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
-import * as fs from 'fs';
-import * as path from 'path';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   OUTBOX_DELIVERED_RETENTION_DAYS,
   OUTBOX_FAILED_RETENTION_DAYS,
@@ -21,37 +19,15 @@ import {
 } from './bouncer-credit-event-outbox';
 import { OPERATION_TERMINAL_STATUSES, type LedgerDatabase } from './operation-ledger';
 import * as schema from './schema';
+import {
+  indexDefinitions,
+  readMigrationJournal,
+  readMigrationSql,
+  readSnapshot,
+  type WhereQuery,
+} from './__tests__/migration-test-helpers';
 
 const MIGRATION_TAG = '0505_outbox_retention_indexes';
-const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
-
-type WhereQuery = { sql: string; params: unknown[] };
-
-function indexDefinitions(table: PgTable) {
-  const config = getTableConfig(table);
-  const dialect = new PgDialect();
-  return new Map(
-    config.indexes.map(index => {
-      const where = index.config.where;
-      return [
-        index.config.name,
-        {
-          columns: index.config.columns.map(column => {
-            const name = (column as { name?: unknown }).name;
-            return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
-          }),
-          unique: index.config.unique,
-          concurrently: index.config.concurrently,
-          where: where ? (dialect.sqlToQuery(where) as WhereQuery) : null,
-        },
-      ];
-    })
-  );
-}
-
-function readMigrationSql(): string {
-  return fs.readFileSync(path.join(__dirname, 'migrations', MIGRATION_FILE), 'utf-8');
-}
 
 function recordingPurgeDb(rowCounts: (number | null)[]) {
   const dialect = new PgDialect();
@@ -197,10 +173,7 @@ describe('outbox retention indexes', () => {
   });
 
   it('links the generated snapshot to the previous migration and records the indexes', () => {
-    const migrationsDir = path.join(__dirname, 'migrations');
-    const journal = JSON.parse(
-      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
-    ) as { entries: { idx: number; when: number; tag: string }[] };
+    const journal = readMigrationJournal();
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
@@ -209,25 +182,11 @@ describe('outbox retention indexes', () => {
     expect(entry.idx).toBe(505);
     expect(entry.when).toBeGreaterThan(previous.when);
 
-    const previousSnapshot = JSON.parse(
-      fs.readFileSync(
-        path.join(
-          migrationsDir,
-          'meta',
-          `${previous.idx.toString().padStart(4, '0')}_snapshot.json`
-        ),
-        'utf-8'
-      )
-    ) as { id: string };
-    const currentSnapshot = JSON.parse(
-      fs.readFileSync(
-        path.join(migrationsDir, 'meta', `${entry.idx.toString().padStart(4, '0')}_snapshot.json`),
-        'utf-8'
-      )
-    ) as {
+    const previousSnapshot = readSnapshot<{ id: string }>(previous.idx);
+    const currentSnapshot = readSnapshot<{
       prevId: string;
       tables: Record<string, { indexes: Record<string, unknown> }>;
-    };
+    }>(entry.idx);
     expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
     const analyticsIndexes = Object.keys(
       currentSnapshot.tables['public.analytics_event_outbox']?.indexes ?? {}
@@ -255,15 +214,12 @@ describe('outbox retention indexes', () => {
   });
 
   it('records the migration in the migration journal', () => {
-    const migrationsDir = path.join(__dirname, 'migrations');
-    const journal = JSON.parse(
-      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
-    ) as { entries: { idx: number; tag: string }[] };
+    const journal = readMigrationJournal();
     expect(journal.entries.some(entry => entry.tag === MIGRATION_TAG)).toBe(true);
   });
 
   it('breaks out retry-safe concurrent index builds with no blocking DDL', () => {
-    const sql = readMigrationSql();
+    const sql = readMigrationSql(MIGRATION_TAG);
     const tokens = sql.split('--> statement-breakpoint').map(token => token.trim());
     expect(tokens).toEqual([
       'COMMIT;',

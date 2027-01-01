@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import blacksmith from '@useblacksmith/vitest';
 import { defineConfig } from 'vitest/config';
 
+import { resolveNativeTransformCacheDir } from '../../scripts/ci/native-transform-cache.mjs';
 import mountedConfig from './vitest.mounted.config';
 import pureConfig from './vitest.pure.config';
 import MobileTimingSequencer from './vitest-timing-sequencer';
@@ -53,6 +54,10 @@ function buildFsReadingDependencies(rootDir: string): Record<string, string[]> {
 }
 
 const configRootDir = fileURLToPath(new URL('.', import.meta.url));
+// The root fsModuleCachePath is inherited by both projects (Vitest falls back
+// to the root cache and keeps the workspace metadata file there) unless one
+// overrides it.
+const kwfTransformCacheDir = resolveNativeTransformCacheDir('mobile');
 
 export default defineConfig({
   plugins: useBlacksmithTestSelection
@@ -91,6 +96,7 @@ export default defineConfig({
       ]
     : [],
   test: {
+    ...(kwfTransformCacheDir ? { fsModuleCachePath: kwfTransformCacheDir } : {}),
     // Duration-weighted sharding over the checked-in timing manifest keeps
     // the 24 CI shards balanced instead of letting slow suites pile into the
     // tail shards. @useblacksmith/vitest wraps this root sequencer in its own

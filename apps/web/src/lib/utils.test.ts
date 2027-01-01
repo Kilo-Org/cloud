@@ -10,6 +10,7 @@ import {
   formatLargeNumber,
   isDateOnlyString,
   isValidUUID,
+  toURLSearchParams,
 } from './utils';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import * as z from 'zod';
@@ -376,5 +377,27 @@ describe('isValidUUID', () => {
     ['a name', 'Acme Corp'],
   ])('rejects %s', (_label, id) => {
     expect(isValidUUID(id)).toBe(false);
+  });
+});
+
+describe('toURLSearchParams', () => {
+  it('returns empty params for undefined input', () => {
+    expect(toURLSearchParams(undefined).toString()).toBe('');
+  });
+
+  it('skips undefined values while preserving empty strings', () => {
+    const params = toURLSearchParams({ empty: '', missing: undefined });
+    expect(params.toString()).toBe('empty=');
+  });
+
+  it('sets single string values', () => {
+    const params = toURLSearchParams({ view: 'all', q: 'acme corp' });
+    expect(params.get('view')).toBe('all');
+    expect(params.get('q')).toBe('acme corp');
+  });
+
+  it('appends repeated array values in order, including duplicates and empty strings', () => {
+    const params = toURLSearchParams({ tag: ['a', '', 'a', 'b'] });
+    expect(params.getAll('tag')).toEqual(['a', '', 'a', 'b']);
   });
 });

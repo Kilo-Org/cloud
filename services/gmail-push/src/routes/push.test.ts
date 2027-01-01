@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Hono } from 'hono';
 import type { AppEnv, HonoContext } from '../types';
+import { createMockStsBinding } from '../test-utils';
 import { pushRoute } from './push';
 
 vi.mock('../auth/oidc', () => ({
@@ -13,32 +14,6 @@ const mockValidateOidc = vi.mocked(verifyOidcToken);
 
 const TEST_USER = 'user123';
 const TEST_SA_EMAIL = 'gmail-push@my-project.iam.gserviceaccount.com';
-
-function createMockStsBinding() {
-  return {
-    getBundle: vi.fn(async () => ({
-      status: 'ok' as const,
-      workload: 'cloudflare-gmail-push',
-      environment: 'production' as const,
-      etag: '"0123456789abcdef"',
-      stale: false,
-      fetchedAt: '2026-11-28T00:00:00.000Z',
-      secrets: {},
-      missing: ['INTERNAL_API_SECRET'],
-    })),
-    mintTokens: vi.fn(async (request: { tokens: Array<{ audience: string; scope: string }> }) => ({
-      status: 'ok' as const,
-      tokens: request.tokens.map(({ audience, scope }) => ({
-        status: 'issued' as const,
-        audience,
-        scope,
-        token: `minted-${scope}`,
-        jti: 'jti-gmail-push',
-        expiresAt: Math.floor(Date.now() / 1000) + 300,
-      })),
-    })),
-  };
-}
 
 function createApp(
   kiloFetch?: (req: Request) => Promise<Response>,

@@ -354,21 +354,84 @@ export function createEventQueries(db: DrizzleSqliteDODatabase, rawSql: SqlStora
     promptMessageId: string
   ): { id: number; createdAt: number | null } | null {
     const payload = 'e.payload';
+    const columns = `e.id AS id, ${messageCreatedAtSql(payload)} AS created_at`;
+    // Each shape keeps its own indexed branch so SQLite can seek the prompt
+    // entity or a parentID directly instead of scanning every session message
+    // and parsing payloads through COALESCE. The legacy branch preserves v1
+    // rows whose info.sessionID is missing or non-text.
+    const branches = [
+      {
+        sql: `SELECT ${columns}
+          FROM events AS e
+          WHERE e.entity_id = ?
+            AND ${messageScopeSql('e')}
+            AND ${messageFieldSql('sessionID', 'sessionID', payload)} = ?
+          ORDER BY e.id ASC
+          LIMIT 1`,
+        params: [getMessageItemIdentity(promptMessageId), sessionId, kiloSessionId],
+      },
+      {
+        sql: `SELECT ${columns}
+          FROM events AS e INDEXED BY idx_events_v1_messages_parent_id
+          WHERE ${messageScopeSql('e')}
+            AND json_extract(${payload}, '$.event') = 'message.updated'
+            AND json_extract(${payload}, '$.properties.info.role') = 'assistant'
+            AND json_extract(${payload}, '$.properties.info.parentID') IS NOT NULL
+            AND json_type(${payload}, '$.properties.info.sessionID') = 'text'
+            AND json_extract(${payload}, '$.properties.info.sessionID') = ?
+            AND json_type(${payload}, '$.properties.info.parentID') = 'text'
+            AND json_extract(${payload}, '$.properties.info.parentID') = ?
+          ORDER BY e.id ASC
+          LIMIT 1`,
+        params: [sessionId, kiloSessionId, promptMessageId],
+      },
+      {
+        sql: `SELECT ${columns}
+          FROM events AS e INDEXED BY idx_events_v1_messages_legacy_parent_id
+          WHERE ${messageScopeSql('e')}
+            AND json_extract(${payload}, '$.event') = 'message.updated'
+            AND json_extract(${payload}, '$.properties.info.role') = 'assistant'
+            AND json_extract(${payload}, '$.properties.info.parentID') IS NOT NULL
+            AND json_type(${payload}, '$.properties.info.sessionID') IS NOT 'text'
+            AND json_extract(${payload}, '$.properties.sessionID') = ?
+            AND json_type(${payload}, '$.properties.info.parentID') = 'text'
+            AND json_extract(${payload}, '$.properties.info.parentID') = ?
+          ORDER BY e.id ASC
+          LIMIT 1`,
+        params: [sessionId, kiloSessionId, promptMessageId],
+      },
+      {
+        sql: `SELECT ${columns}
+          FROM events AS e INDEXED BY idx_events_messages_parent_id
+          WHERE ${messageScopeSql('e')}
+            AND json_extract(${payload}, '$.event') = 'conversation.message.updated'
+            AND json_extract(${payload}, '$.properties.parentID') IS NOT NULL
+            AND json_extract(${payload}, '$.properties.sessionID') = ?
+            AND json_extract(${payload}, '$.properties.parentID') = ?
+            AND (
+              json_type(${payload}, '$.properties.info.sessionID') IS NOT 'text'
+              OR json_extract(${payload}, '$.properties.info.sessionID') = ?
+            )
+            AND (
+              json_type(${payload}, '$.properties.info.parentID') IS NOT 'text'
+              OR json_extract(${payload}, '$.properties.info.parentID') = ?
+            )
+            AND COALESCE(
+              json_extract(${payload}, '$.properties.info.role'),
+              json_extract(${payload}, '$.properties.message.type')
+            ) = 'assistant'
+          ORDER BY e.id ASC
+          LIMIT 1`,
+        params: [sessionId, kiloSessionId, promptMessageId, kiloSessionId, promptMessageId],
+      },
+    ];
     const rows = execRows(
-      `SELECT e.id AS id, ${messageCreatedAtSql(payload)} AS created_at
-       FROM events AS e
-       WHERE ${messageScopeSql('e')}
-         AND ${messageFieldSql('sessionID', 'sessionID', payload)} = ?
-         AND (
-           e.entity_id = ?
-           OR (
-             ${assistantRowSql(payload)}
-             AND ${messageFieldSql('parentID', 'parentID', payload)} = ?
-           )
-         )
-       ORDER BY e.id ASC
+      `SELECT id, created_at FROM (
+         ${branches.map(branch => `SELECT * FROM (${branch.sql})`).join('\nUNION ALL\n')}
+       )
+       ORDER BY id ASC
        LIMIT 1`,
-      [sessionId, kiloSessionId, getMessageItemIdentity(promptMessageId), promptMessageId],
+      branches.flatMap(branch => branch.params),
       z.object({ id: z.number(), created_at: z.number().nullable() })
     );
     const row = rows[0];

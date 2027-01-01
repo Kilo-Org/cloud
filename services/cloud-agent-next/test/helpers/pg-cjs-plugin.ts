@@ -1,6 +1,5 @@
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import type { Plugin } from 'vitest/config';
 
 /**
  * Resolve PostgreSQL dependencies to their CommonJS builds for the Workers
@@ -22,10 +21,10 @@ export function resolvePgCjsDependency(source: string, importer?: string): strin
   return join(dirname(packageJson), 'dist/index.js');
 }
 
-export function pgCjsDependenciesPlugin(): Plugin {
+export function pgCjsDependenciesPlugin() {
   return {
     name: 'fix-pg-cjs-dependencies',
-    enforce: 'pre',
+    enforce: 'pre' as const,
     resolveId(source: string, importer?: string) {
       return resolvePgCjsDependency(source, importer);
     },

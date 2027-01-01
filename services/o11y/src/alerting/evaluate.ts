@@ -41,6 +41,7 @@ import { listTtfbAlertingConfigs, type TtfbAlertingConfig } from './ttfb-config-
 import { evaluateContainerAllocations, queryContainerAllocations } from './container-allocations';
 import { evaluateQueueBacklogAlert } from './queue-backlog-evaluate';
 import { queryQueueBacklog } from './queue-backlog-query';
+import { safeErrorClass } from '../error-class';
 import { MONITORED_QUEUE_NAME, MONITORED_QUEUE_RUNBOOK } from './queue-backlog';
 import { queryUsageQueueBacklog, USAGE_QUEUE_NAME } from './usage-queue-backlog-query';
 import { evaluateDeadLetterQueueAlert } from './dead-letter-queue-evaluate';
@@ -181,23 +182,6 @@ export function rowsToMap<T extends { provider: string; model: string; client_na
 type ConfigByModel = Map<string, AlertingConfig>;
 
 type TtfbConfigByModel = Map<string, TtfbAlertingConfig>;
-
-/**
- * Group TTFB configs by their threshold value so we can batch AE queries.
- * Returns a map of thresholdMs -> set of model IDs.
- */
-export function groupByThreshold(configs: TtfbConfigByModel): Map<number, Set<string>> {
-  const groups = new Map<number, Set<string>>();
-  for (const [model, config] of configs) {
-    const existing = groups.get(config.ttfbThresholdMs);
-    if (existing) {
-      existing.add(model);
-    } else {
-      groups.set(config.ttfbThresholdMs, new Set([model]));
-    }
-  }
-  return groups;
-}
 
 /**
  * One dimension observed in one burn-rate window. `alert` is null only for a
@@ -1148,24 +1132,4 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
       `Alert evaluation failed with ${errors.length} error(s):\n${details}`
     );
   }
-}
-
-/**
- * Error class names known to come from the runtime, the platform and this Worker's secret readers.
- * Any other name is replaced: a caught error can carry request data in an invented name.
- */
-const SAFE_ERROR_CLASSES = [
-  'Error',
-  'TypeError',
-  'RangeError',
-  'SyntaxError',
-  'AbortError',
-  'TimeoutError',
-  'SecretNotConfiguredError',
-  'SecretUnavailableError',
-] as const;
-
-function safeErrorClass(error: unknown): string {
-  if (!(error instanceof Error)) return 'Error';
-  return SAFE_ERROR_CLASSES.find(className => className === error.name) ?? 'Error';
 }

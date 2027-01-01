@@ -433,16 +433,25 @@ describe('legacy kgh2 repository-binding GraphQL filter', () => {
         variables: { input: { subjectId: 'PR_1', body: 'ok', extra: new Array(5000).fill(0) } },
       })
     ).toEqual({ allowed: false, reason: 'invalid_upstream_request' });
-    expect(graphql({ query: '{ viewer { login } }' }, repository, 'text/plain')).toEqual({
-      allowed: false,
-      reason: 'invalid_upstream_request',
-    });
-    expect(
-      authorizeLegacyGitHubGraphql(
-        { contentType: 'application/json', body: new TextEncoder().encode('{bad json') },
-        repository
-      )
-    ).toEqual({ allowed: false, reason: 'invalid_upstream_request' });
+    const invalidBodies: [string, Uint8Array][] = [
+      ['text/plain', encode({ query: '{ viewer { login } }' })],
+      ['application/json', new TextEncoder().encode('\uFEFF{"query":"{ viewer { login } }"}')],
+      [
+        'application/json',
+        new Uint8Array([
+          ...new TextEncoder().encode('{"query":"query { viewer { login } } # '),
+          0xff,
+          ...new TextEncoder().encode('\\n"}'),
+        ]),
+      ],
+      ['application/json', new TextEncoder().encode('{bad json')],
+    ];
+    for (const [contentType, body] of invalidBodies) {
+      expect(authorizeLegacyGitHubGraphql({ contentType, body }, repository)).toEqual({
+        allowed: false,
+        reason: 'invalid_upstream_request',
+      });
+    }
     expect(graphql({ query: 'subscription { viewer { login } }' })).toEqual({
       allowed: false,
       reason: 'operation_not_allowed',

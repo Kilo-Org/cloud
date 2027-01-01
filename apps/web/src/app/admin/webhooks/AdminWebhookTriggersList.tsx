@@ -1,9 +1,8 @@
 'use client';
 
-import { useMemo, useState, useCallback } from 'react';
+import { useMemo, useState } from 'react';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useQuery } from '@tanstack/react-query';
-import { toast } from 'sonner';
 import AdminPage from '@/app/admin/components/AdminPage';
 import {
   BreadcrumbItem,
@@ -50,7 +49,6 @@ export function AdminWebhookTriggersList(props: AdminWebhookTriggersListProps) {
   const { label, backHref, detailBasePath } = props;
   const trpc = useTRPC();
   const [statusFilter, setStatusFilter] = useState<StatusFilterValue>('all');
-  const [copiedTriggerId, setCopiedTriggerId] = useState<string | null>(null);
 
   const adminScope = resolveAdminScope(props);
 
@@ -70,26 +68,6 @@ export function AdminWebhookTriggersList(props: AdminWebhookTriggersListProps) {
         return triggers;
     }
   }, [triggers, statusFilter]);
-
-  const handleCopyUrl = useCallback(
-    async (triggerId: string) => {
-      const trigger = triggers.find(t => t.triggerId === triggerId);
-      if (!trigger) {
-        toast.error('Trigger not found');
-        return;
-      }
-
-      try {
-        await navigator.clipboard.writeText(trigger.inboundUrl);
-        setCopiedTriggerId(triggerId);
-        toast.success('Webhook URL copied to clipboard');
-        setTimeout(() => setCopiedTriggerId(null), 2000);
-      } catch {
-        toast.error('Failed to copy URL');
-      }
-    },
-    [triggers]
-  );
 
   const breadcrumbs = (
     <>
@@ -143,8 +121,7 @@ export function AdminWebhookTriggersList(props: AdminWebhookTriggersListProps) {
         {!isLoading && !isError && filteredTriggers.length > 0 && (
           <TriggersTable
             triggers={filteredTriggers}
-            onCopyUrl={handleCopyUrl}
-            copiedTriggerId={copiedTriggerId}
+            showCopy={false}
             getEditUrl={triggerId => `${detailBasePath}/${triggerId}`}
             showDelete={false}
             showEdit

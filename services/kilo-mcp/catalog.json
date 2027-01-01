@@ -10924,7 +10924,7 @@
         "cloud_agent_session_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 256
         }
       },
       "required": [
@@ -11022,7 +11022,7 @@
         "cloud_agent_session_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 256
         }
       },
       "required": [
@@ -11174,7 +11174,7 @@
         "cloud_agent_session_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 256
         }
       },
       "required": [
@@ -11279,7 +11279,7 @@
         "cloud_agent_session_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 256
         }
       },
       "required": [
@@ -11889,7 +11889,7 @@
         "cloud_agent_session_id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 255
+          "maxLength": 256
         }
       },
       "required": [
@@ -13652,7 +13652,8 @@
       "properties": {
         "cloudAgentSessionId": {
           "type": "string",
-          "pattern": "^workspace_[\\w-]+$"
+          "minLength": 1,
+          "maxLength": 256
         }
       },
       "required": [
@@ -13759,7 +13760,8 @@
       "properties": {
         "cloudAgentSessionId": {
           "type": "string",
-          "pattern": "^workspace_[\\w-]+$"
+          "minLength": 1,
+          "maxLength": 256
         }
       },
       "required": [
@@ -28124,7 +28126,8 @@
           "properties": {
             "cloudAgentSessionId": {
               "type": "string",
-              "pattern": "^workspace_[\\w-]+$"
+              "minLength": 1,
+              "maxLength": 256
             },
             "organizationId": {
               "type": "string",
@@ -28233,7 +28236,8 @@
           "properties": {
             "cloudAgentSessionId": {
               "type": "string",
-              "pattern": "^workspace_[\\w-]+$"
+              "minLength": 1,
+              "maxLength": 256
             },
             "organizationId": {
               "type": "string",
@@ -34071,6 +34075,11 @@
                       "type": {
                         "type": "string",
                         "const": "update"
+                      },
+                      "expectedPolicyRevision": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
                       }
                     },
                     "required": [
@@ -36580,6 +36589,11 @@
                       "type": {
                         "type": "string",
                         "const": "update"
+                      },
+                      "expectedPolicyRevision": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
                       }
                     },
                     "required": [
@@ -55478,6 +55492,14 @@
         "isActive": {
           "type": "boolean"
         },
+        "expectedUpdatedAt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "expectedIsActive": {
+          "type": "boolean"
+        },
         "webhookAuth": {
           "type": "object",
           "properties": {
@@ -55536,11 +55558,13 @@
       "condenseoncomplete",
       "skipifrunning",
       "isactive",
+      "expectedupdatedat",
+      "expectedisactive",
       "webhookauth",
       "cronexpression",
       "crontimezone"
     ],
-    "searchBlob": "webhookTriggers.update Update an existing trigger's settings, such as its model, prompt template, profile, active state, webhook authentication, or cron schedule. Use this to change or disable a trigger. webhooktriggers update triggerid organizationid cloudagentsessionid mode model variant sandboxallocation environmentid prompttemplate profileid bodyschema autocommit condenseoncomplete skipifrunning isactive webhookauth cronexpression crontimezone triggerId organizationId cloudAgentSessionId mode model variant sandboxAllocation environmentId promptTemplate profileId bodySchema autoCommit condenseOnComplete skipIfRunning isActive webhookAuth cronExpression cronTimezone"
+    "searchBlob": "webhookTriggers.update Update an existing trigger's settings, such as its model, prompt template, profile, active state, webhook authentication, or cron schedule. Use this to change or disable a trigger. webhooktriggers update triggerid organizationid cloudagentsessionid mode model variant sandboxallocation environmentid prompttemplate profileid bodyschema autocommit condenseoncomplete skipifrunning isactive expectedupdatedat expectedisactive webhookauth cronexpression crontimezone triggerId organizationId cloudAgentSessionId mode model variant sandboxAllocation environmentId promptTemplate profileId bodySchema autoCommit condenseOnComplete skipIfRunning isActive expectedUpdatedAt expectedIsActive webhookAuth cronExpression cronTimezone"
   },
   "workspaceFolders.create": {
     "path": "workspaceFolders.create",

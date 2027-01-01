@@ -1,19 +1,57 @@
 import { INTERNAL_READ_PROXY_PATHS as PATHS } from '@kilocode/sts-contracts';
 import { KWF_INTERNAL_BOT_SLUGS } from '@kilocode/uts-contracts';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  createFailingVerifier,
-  createStsVerifier,
-  createWorkloadProxy,
-  queryWorkloadAuditEvents,
-  queryWorkloadRateWindowRows,
-} from './workload-harness';
+  auditShardStub,
+  readConfig,
+  tokenLedgerStub,
+  type Env,
+  type ProxyConfig,
+} from '../../src/env';
+import { createFailingVerifier, createStsVerifier, createWorkloadProxy } from './workload-harness';
 
 const TOKEN_NAME = 'IRP_SENTRY_READ_TOKEN';
 const UPSTREAM_TOKEN = ['sntrys', 'synthetic-only'].join('_');
 const SECRETS = { [TOKEN_NAME]: UPSTREAM_TOKEN };
 const TEST_JTI = '00000000-0000-4000-8000-000000000002';
 const SCANNER_WORKLOAD = KWF_INTERNAL_BOT_SLUGS[0];
+const TARGET_SERVICES = ['db', 'r2', 'analytics-engine'] as const;
+const AUDIT_SHARDS = [0, 1, 2, 3] as const;
+
+async function snapshotProxyState(
+  targetEnv: Env = env,
+  config: ProxyConfig = readConfig(targetEnv)
+) {
+  const ledgers = await Promise.all(
+    TARGET_SERVICES.map(async service => {
+      const stub = tokenLedgerStub(targetEnv, config, service);
+      const snapshot = await runInDurableObject(stub, (_instance, state) => ({
+        rateWindow: state.storage.sql
+          .exec<{ token_id: string; count: number }>(
+            'SELECT token_id, count FROM token_rate_window ORDER BY token_id'
+          )
+          .toArray(),
+        auditCount: state.storage.sql
+          .exec<{ n: number }>('SELECT COUNT(*) AS n FROM audit_event')
+          .one().n,
+      }));
+      return [service, snapshot] as const;
+    })
+  );
+  const auditShards = await Promise.all(
+    AUDIT_SHARDS.map(async shard => {
+      const stub = auditShardStub(targetEnv, config, shard);
+      const count = await runInDurableObject(
+        stub,
+        (_instance, state) =>
+          state.storage.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM audit_event').one().n
+      );
+      return [shard, count] as const;
+    })
+  );
+  return { ledgers: Object.fromEntries(ledgers), auditShards: Object.fromEntries(auditShards) };
+}
 
 const ISSUES_UPSTREAM = [
   {
@@ -50,7 +88,7 @@ describe('Sentry STS workload authentication', () => {
       [PATHS.analyticsEngineSql, { sql: 'SELECT 1' }],
     ];
 
-    const rateRowsBefore = await queryWorkloadRateWindowRows('sentry', SCANNER_WORKLOAD);
+    const stateBefore = await snapshotProxyState();
     for (const [path, body] of cases) {
       const result = await proxy.post(path, body);
       expect(result.status, path).toBe(401);
@@ -60,10 +98,7 @@ describe('Sentry STS workload authentication', () => {
     expect(fetchUpstream).not.toHaveBeenCalled();
     expect(executeQuery).not.toHaveBeenCalled();
     expect(proxy.authDeps.checkWebEligibility).not.toHaveBeenCalled();
-    // No audit writes happened for this workload identity.
-    expect(await queryWorkloadAuditEvents('sentry', TEST_JTI)).toEqual([]);
-    const rateRowsAfter = await queryWorkloadRateWindowRows('sentry', SCANNER_WORKLOAD);
-    expect(rateRowsAfter).toEqual(rateRowsBefore);
+    expect(await snapshotProxyState()).toEqual(stateBefore);
   });
 
   it('(b2) refuses a missing bearer on a Sentry route before verification', async () => {

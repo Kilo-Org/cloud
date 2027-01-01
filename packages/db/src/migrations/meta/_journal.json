@@ -4684,6 +4684,13 @@
       "when": 1798747894752,
       "tag": "0668_revenue_kpi_partial_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 669,
+      "version": "7",
+      "when": 1798747894753,
+      "tag": "0669_security_finding_notifications_pending_created_at_index",
+      "breakpoints": true
     }
   ]
 }

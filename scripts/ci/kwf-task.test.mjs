@@ -30,12 +30,15 @@ import {
 import {
   MAX_ANNOTATIONS,
   MAX_RESULT_BYTES,
+  TRANSFORM_CACHE_FAMILIES,
   computeDistCacheKey,
   computeTtscPluginKey,
   computeTtscPluginKeys,
   executeTask,
   parseFailureAnnotations,
   resolveTaskCommand,
+  transformCacheInstallArgs,
+  transformCacheInstallPlan,
   tryRestorePrewarmedDist,
 } from './kwf-task.mjs';
 
@@ -389,14 +392,21 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
   assert.ok(mcpTask, 'full plan includes the kilo-mcp workspace');
   assert.equal(mcpTask.profile, 'normal');
   assert.equal(resolvedFull.get(mcpTask.key).supported, true);
-  const utsRepoTask = fullPlan.tasks.find(task =>
+  const utsRepoTasks = fullPlan.tasks.filter(task =>
     task.input.members?.some(
-      member => member.name === 'cloudflare-uts' && member.suite === 'repo-script'
+      member => member.name === 'cloudflare-uts' && member.suite?.startsWith('repo-script-')
     )
   );
-  assert.ok(utsRepoTask, 'full plan includes the cloudflare-uts repo-script suite');
-  assert.equal(utsRepoTask.profile, 'normal');
-  assert.equal(resolvedFull.get(utsRepoTask.key).supported, true);
+  assert.equal(utsRepoTasks.length, 4, 'full plan includes all cloudflare-uts repo-script shards');
+  for (let shard = 1; shard <= 4; shard++) {
+    const suite = `repo-script-${shard}`;
+    const task = utsRepoTasks.find(entry =>
+      entry.input.members.some(member => member.name === 'cloudflare-uts' && member.suite === suite)
+    );
+    assert.ok(task, `full plan includes the cloudflare-uts ${suite} shard`);
+    assert.equal(task.profile, 'normal');
+    assert.equal(resolvedFull.get(task.key).supported, true);
+  }
 
   // Pull request catalog plan also emits catalog-pr and a related web shard.
   git(['reset', '--quiet', '--hard', base]);
@@ -2695,6 +2705,57 @@ test('executeTask prepends workspace node_modules/.bin and sets CI env', async (
   assert.equal(observed.strict, '0');
 });
 
+test('transform cache install plans reuse task filters and require an offline install', () => {
+  assert.deepEqual(TRANSFORM_CACHE_FAMILIES, ['workers', 'web', 'mobile']);
+  assert.deepEqual(transformCacheInstallPlan('workers'), {
+    filters: [
+      'cloud-agent-next...',
+      '@kilocode/cloud-agent-wrapper...',
+      'notifications...',
+      'cloudflare-git-token-service...',
+      'web...',
+      'cloudflare-session-ingest...',
+      'cloudflare-uts-feed...',
+      'kilocode-monorepo',
+    ],
+    ignoreScripts: true,
+  });
+  assert.deepEqual(transformCacheInstallPlan('web'), {
+    filters: ['web...', 'ai-gateway...', 'kilocode-monorepo'],
+    ignoreScripts: true,
+  });
+  assert.deepEqual(transformCacheInstallPlan('mobile'), {
+    filters: ['kilo-app...', 'kilocode-monorepo'],
+    ignoreScripts: true,
+  });
+  assert.throws(
+    () => transformCacheInstallPlan('unknown'),
+    /unknown transform cache family unknown/
+  );
+
+  const seed = writeValidSeed(join(rootDir, 'transform-cache-seed'));
+  withSeedEnv(seed.manifestPath, seed.storeDir, () => {
+    const args = transformCacheInstallArgs('web');
+    assert.ok(args.includes('--offline'));
+    assert.ok(args.includes('--prefer-offline'));
+    assert.ok(args.includes('--frozen-lockfile'));
+    assert.ok(args.includes('--ignore-scripts'));
+    assert.ok(args.includes(`--config.store-dir=${seed.storeDir}`));
+    assert.deepEqual(
+      args.filter(arg => arg.startsWith('--filter')).length,
+      3,
+      'one filter flag per workspace filter'
+    );
+  });
+
+  const seedless = transformCacheInstallArgs('mobile', {
+    seedManifestPath: join(rootDir, 'absent-seed', 'manifest.json'),
+    seedStoreDir: join(rootDir, 'absent-seed', 'store'),
+  });
+  assert.ok(seedless.includes('--offline'), 'offline install is required without a seed');
+  assert.ok(!seedless.some(arg => arg.startsWith('--config.store-dir=')));
+});
+
 test('executeTask uses seed offline installs, retries online once, and works without a seed', async () => {
   const runInstallScenario = async ({
     name,
@@ -3294,34 +3355,38 @@ test('workspace-packed-bin caps packed Vitest members with per-member VITEST_MAX
     '4',
     'normal parallel member uses packedWorkerCap'
   );
-  const repoScript = resolveTaskCommand(
-    {
-      version: 1,
-      taskKey: 'ci/workspace-tests/cloudflare-uts-repo-script',
-      suite: 'ci',
-      profile: 'normal',
-      input: {
-        kind: 'workspace-packed-bin',
-        bin: null,
-        members: [{ name: 'cloudflare-uts', dir: 'services/uts', suite: 'repo-script' }],
+  for (let shard = 1; shard <= 4; shard++) {
+    const suite = `repo-script-${shard}`;
+    const repoScript = resolveTaskCommand(
+      {
+        version: 1,
+        taskKey: `ci/workspace-tests/cloudflare-uts-${suite}`,
+        suite: 'ci',
+        profile: 'normal',
+        input: {
+          kind: 'workspace-packed-bin',
+          bin: null,
+          members: [{ name: 'cloudflare-uts', dir: 'services/uts', suite }],
+        },
       },
-    },
-    { cwd: '/workspace/repo', runnerTemp: '/tmp' }
-  );
-  const repoScriptStep = repoScript.steps
-    .slice(1)
-    .find(entry => entry.args.includes('vitest.node.config.ts'));
-  assert.ok(repoScriptStep, 'cloudflare-uts repo-script step is emitted');
-  assert.equal(
-    repoScriptStep.env.VITEST_MAX_WORKERS,
-    '4',
-    'cloudflare-uts repo-script runs Node without the Workerd cap'
-  );
-  assert.notEqual(
-    repoScriptStep.env.VITEST_MAX_WORKERS,
-    '2',
-    'cloudflare-uts repo-script is not capped to 2'
-  );
+      { cwd: '/workspace/repo', runnerTemp: '/tmp' }
+    );
+    const repoScriptStep = repoScript.steps
+      .slice(1)
+      .find(entry => entry.args.includes(`--shard=${shard}/4`));
+    assert.ok(repoScriptStep, `cloudflare-uts ${suite} step is emitted`);
+    assert.ok(repoScriptStep.args.includes('vitest.node.config.ts'));
+    assert.equal(
+      repoScriptStep.env.VITEST_MAX_WORKERS,
+      '4',
+      `cloudflare-uts ${suite} runs Node without the Workerd cap`
+    );
+    assert.notEqual(
+      repoScriptStep.env.VITEST_MAX_WORKERS,
+      '2',
+      `cloudflare-uts ${suite} is not capped to 2`
+    );
+  }
 });
 
 test('workspace-packed-bin honors stricter caller worker overrides', () => {

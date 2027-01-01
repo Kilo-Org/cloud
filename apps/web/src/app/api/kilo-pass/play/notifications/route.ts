@@ -5,11 +5,13 @@ import { OAuth2Client } from 'google-auth-library';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { processGooglePlayKiloPassNotification } from '@/lib/kilo-pass/google-play-notifications';
-import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
+import {
+  sanitizeErrorForTelemetry,
+  sanitizedErrorCode,
+  sanitizedErrorName,
+} from '@/lib/sanitize-error-for-telemetry';
 
 const ROUTE = '/api/kilo-pass/play/notifications';
-const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
-const ERROR_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 
 type PlayRtdnAuthFailureReason =
   | 'config_missing_audience'
@@ -23,25 +25,6 @@ class PlayRtdnAuthError extends Error {
     super(reason);
     this.name = 'PlayRtdnAuthError';
   }
-}
-
-function sanitizedErrorName(error: unknown): string {
-  if (!(error instanceof Error)) return 'NonError';
-  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
-}
-
-function rawErrorCode(error: unknown): unknown {
-  if (typeof error !== 'object' || error === null) return undefined;
-  if ('code' in error && error.code !== undefined) return error.code;
-  const cause = 'cause' in error ? error.cause : undefined;
-  if (typeof cause === 'object' && cause !== null && 'code' in cause) return cause.code;
-  return undefined;
-}
-
-function sanitizedErrorCode(error: unknown): string | undefined {
-  const code = rawErrorCode(error);
-  if (code === undefined || code === null) return undefined;
-  return typeof code === 'string' && ERROR_CODE_PATTERN.test(code) ? code : 'Unknown';
 }
 
 function logAuthFailure(error: unknown): void {

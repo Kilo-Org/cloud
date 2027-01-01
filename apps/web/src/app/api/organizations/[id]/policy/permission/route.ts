@@ -13,18 +13,12 @@ import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token'
 import { and, eq, isNull } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import { getPostgresErrorCode } from '@/lib/db-errors';
-import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
+import { sanitizeErrorForTelemetry, sanitizedErrorName } from '@/lib/sanitize-error-for-telemetry';
 
 const cacheControl = 'private, no-store';
 const ROUTE = '/api/organizations/[id]/policy/permission';
-const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 
 type PermissionPolicyOperation = 'authenticate' | 'resolve_policy' | 'sign_etag';
-
-function sanitizedErrorName(error: unknown): string {
-  if (!(error instanceof Error)) return 'NonError';
-  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
-}
 
 function reportPermissionPolicyError(
   operation: PermissionPolicyOperation,

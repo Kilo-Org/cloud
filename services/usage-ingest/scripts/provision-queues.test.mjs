@@ -1007,7 +1007,12 @@ for (const environment of ['production'])
         selected.queues.producers.find(p => p.binding === 'USAGE_INGEST_HEDGE_QUEUE');
       const otherGlobal = 'usage-ingest-processing-other';
       for (const [name, mutate] of [
-        ['hedge producer without its consumer', s => s.queues.consumers.pop()],
+        [
+          'hedge producer without its consumer',
+          s => {
+            s.queues.consumers = s.queues.consumers.filter(c => c.queue !== globalSource);
+          },
+        ],
         [
           'hedge consumer without its producer',
           s => {

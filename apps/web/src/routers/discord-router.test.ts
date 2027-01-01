@@ -1,9 +1,7 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
-import type { PlatformIntegration } from '@kilocode/db/schema';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import type * as DiscordRouterModule from './discord-router';
 
-const mockGetInstallation = jest.fn<() => Promise<PlatformIntegration | null>>();
 const mockResolveAuthorizedOwner = jest.fn<
   (
     ctx: unknown,
@@ -16,10 +14,6 @@ const mockUpdateModel = jest.fn<(...args: unknown[]) => Promise<{ success: boole
 const mockRemoveDbRowOnly = jest.fn<(...args: unknown[]) => Promise<{ success: boolean }>>();
 
 jest.mock('@/lib/integrations/discord-service', () => ({
-  getInstallation: mockGetInstallation,
-  getDiscordGuildId: (
-    integration: Pick<PlatformIntegration, 'platform_installation_id' | 'platform_account_id'>
-  ) => integration.platform_installation_id ?? integration.platform_account_id ?? null,
   uninstallApp: (...args: unknown[]) => mockUninstallApp(...args),
   testConnection: jest.fn(),
   updateModel: (...args: unknown[]) => mockUpdateModel(...args),
@@ -69,88 +63,20 @@ jest.mock('@kilocode/uts-contracts', () => ({
 }));
 
 const { discordRouter } = jest.requireActual<typeof DiscordRouterModule>('./discord-router');
-const { getInstallation, uninstallApp, updateModel, devRemoveDbRowOnly } =
-  discordRouter as unknown as {
-    getInstallation: (input: Record<string, unknown>) => Promise<unknown>;
-    uninstallApp: (request: {
-      ctx: Record<string, unknown>;
-      input: { organizationId?: string };
-    }) => Promise<unknown>;
-    updateModel: (request: {
-      ctx: Record<string, unknown>;
-      input: { organizationId?: string; modelSlug: string };
-    }) => Promise<unknown>;
-    devRemoveDbRowOnly: (request: {
-      ctx: Record<string, unknown>;
-      input: { organizationId?: string };
-    }) => Promise<unknown>;
-  };
-
-function installation(overrides: Record<string, unknown>) {
-  return {
-    id: 'integration-1',
-    platform_installation_id: null,
-    platform_account_id: null,
-    platform_account_login: 'Test Server',
-    scopes: 'bot guilds',
-    installed_at: '2026-01-01T00:00:00.000Z',
-    metadata: { model_slug: 'test/model' },
-    integration_status: 'active',
-    ...overrides,
-  } as unknown as PlatformIntegration;
-}
-
-describe('discordRouter.getInstallation', () => {
-  beforeEach(() => {
-    mockGetInstallation.mockReset();
-  });
-
-  it('reports the canonical installation guild ID when the account column is null', async () => {
-    mockGetInstallation.mockResolvedValue(
-      installation({
-        platform_installation_id: '123456789012345678',
-        platform_account_id: null,
-      })
-    );
-
-    const result = (await getInstallation({})) as {
-      installed: boolean;
-      installation: { guildId: string | null };
-    };
-
-    expect(result.installation.guildId).toBe('123456789012345678');
-  });
-
-  it('prefers the canonical installation guild ID over a diverged account guild ID', async () => {
-    mockGetInstallation.mockResolvedValue(
-      installation({
-        platform_installation_id: '123456789012345678',
-        platform_account_id: '999999999999999999',
-      })
-    );
-
-    const result = (await getInstallation({})) as {
-      installation: { guildId: string | null };
-    };
-
-    expect(result.installation.guildId).toBe('123456789012345678');
-  });
-
-  it('falls back to the legacy account guild ID when installation ID is null', async () => {
-    mockGetInstallation.mockResolvedValue(
-      installation({
-        platform_installation_id: null,
-        platform_account_id: '123456789012345678',
-      })
-    );
-
-    const result = (await getInstallation({})) as {
-      installation: { guildId: string | null };
-    };
-
-    expect(result.installation.guildId).toBe('123456789012345678');
-  });
-});
+const { uninstallApp, updateModel, devRemoveDbRowOnly } = discordRouter as unknown as {
+  uninstallApp: (request: {
+    ctx: Record<string, unknown>;
+    input: { organizationId?: string };
+  }) => Promise<unknown>;
+  updateModel: (request: {
+    ctx: Record<string, unknown>;
+    input: { organizationId?: string; modelSlug: string };
+  }) => Promise<unknown>;
+  devRemoveDbRowOnly: (request: {
+    ctx: Record<string, unknown>;
+    input: { organizationId?: string };
+  }) => Promise<unknown>;
+};
 
 describe('discordRouter organization role handling', () => {
   const organizationId = '00000000-0000-4000-8000-000000000001';

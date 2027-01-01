@@ -1,4 +1,5 @@
 export * from './schema';
+export { getPostgresErrorCode, isUniqueViolation } from './postgres-error';
 export * from './schema-types';
 export * from './kiloclaw-pricing-catalog';
 export * from './kiloclaw-commit-retirement';

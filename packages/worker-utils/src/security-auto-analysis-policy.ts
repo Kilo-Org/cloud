@@ -126,6 +126,7 @@ export {
   TriagedResultSchema,
   buildTriagePrompt,
   createFallbackTriage,
+  escapeUntrustedJson,
   enforceTriageGuardrails,
   finalizeTriageResult,
   isFallbackTriage,

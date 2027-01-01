@@ -495,20 +495,6 @@ export function createStateDb(binding: HyperdriveBinding) {
       `);
       return rows.rows;
     },
-    async completeObjectDeletion(objectKey: string): Promise<void> {
-      await db.execute(sql`
-        DELETE FROM user_data_export_object_deletions WHERE object_key = ${objectKey}
-      `);
-    },
-    async recordObjectDeletionFailure(objectKey: string): Promise<void> {
-      await db.execute(sql`
-        UPDATE user_data_export_object_deletions
-        SET attempt_count = attempt_count + 1,
-          available_at = ${nextRetryAt},
-          updated_at = now()
-        WHERE object_key = ${objectKey}
-      `);
-    },
     async completeObjectDeletions(objectKeys: string[]): Promise<void> {
       if (objectKeys.length === 0) return;
       await db.execute(sql`

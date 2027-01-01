@@ -1163,7 +1163,7 @@ describe('providerReviewRouter inline anchors', () => {
         instanceHint: undefined,
         number: 7,
         event: 'approve',
-        expectedHeadSha,
+        commitSha: expectedHeadSha,
       }
     );
     expect(mockAdmitOperation).toHaveBeenCalledWith(
@@ -1188,6 +1188,41 @@ describe('providerReviewRouter inline anchors', () => {
 
     expect(bitbucketWrite.submitReview).toHaveBeenCalledWith(
       expect.objectContaining({ event: 'comment', comments })
+    );
+  });
+
+  it('Bitbucket submitReview forwards expectedHeadSha and folds it as commitSha into the fingerprint', async () => {
+    bitbucketWrite.submitReview.mockResolvedValueOnce({
+      done: true,
+      replayed: false,
+    });
+    const expectedHeadSha = 'a'.repeat(40);
+
+    await caller.submitReview({
+      ...bitbucketBase,
+      event: 'approve',
+      expectedHeadSha,
+      operationKey: 'key-1',
+    });
+
+    expect(bitbucketWrite.submitReview).toHaveBeenCalledWith(
+      expect.objectContaining({ event: 'approve', expectedHeadSha })
+    );
+    const expectedKey = providerLedgerResourceKey(
+      'submit_review',
+      { platform: 'bitbucket', workspace: 'acme', repoSlug: 'widgets', prId: 12 },
+      {
+        platform: 'bitbucket',
+        workspace: 'acme',
+        repoSlug: 'widgets',
+        number: 12,
+        event: 'approve',
+        commitSha: expectedHeadSha,
+      }
+    );
+    expect(mockAdmitOperation).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ resourceKey: expectedKey })
     );
   });
 
@@ -1297,6 +1332,10 @@ describe('providerReviewRouter merge head fence', () => {
     );
     expect(gitlabRead.getMergeRequest).not.toHaveBeenCalled();
     expect(gitlabWrite.mergePullRequest).not.toHaveBeenCalled();
+    expect(mockAdmitOperation).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ intent: 'merge' })
+    );
     expect(mockSettleOperation).toHaveBeenCalledWith(
       {},
       expect.objectContaining({

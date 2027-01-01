@@ -57,11 +57,11 @@ function AutoSaveField({
       setStatus('saved');
       if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
       savedTimerRef.current = setTimeout(() => setStatus('idle'), 1500);
-    } catch {
+    } catch (error) {
       // Revert on failure so the rendered value matches what's on the server.
-      // Error toast is surfaced by `onSave`.
       setValue(savedValue);
       setStatus('idle');
+      toast.error(error instanceof Error && error.message ? error.message : 'Failed to save');
     }
   };
 
@@ -164,7 +164,6 @@ export function OverviewTab({
         onSave={async value => {
           const trimmed = value.trim();
           if (!trimmed) {
-            toast.error('Name is required');
             throw new Error('Name is required');
           }
           // Only send the changed field — sending stale `description`

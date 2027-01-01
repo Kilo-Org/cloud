@@ -540,7 +540,10 @@ jobs:
                 (. + {suite:"shard-10", runner:$med}),
                 (. + {suite:"shard-11", runner:$med}),
                 (. + {suite:"shard-12", runner:$med}),
-                (. + {suite:"repo-script", runner:$med})
+                (. + {suite:"repo-script-1", runner:$med}),
+                (. + {suite:"repo-script-2", runner:$med}),
+                (. + {suite:"repo-script-3", runner:$med}),
+                (. + {suite:"repo-script-4", runner:$med})
               elif $n == "auto-routing-benchmark" then
                 (. + {suite:"vitest-1", runner:$med}),
                 (. + {suite:"vitest-2", runner:$med}),
@@ -576,7 +579,7 @@ jobs:
                 and ((($affected.dirs // []) | index("services/uts")) == null)
                 and ((($affected.test_only_dirs // []) | index("services/uts")) != null)
                 and ((($affected.test_only_files // []) | map(select(startswith("services/uts/test/repo/"))) | length) > 0)
-              then .suite == "repo-script"
+              then (.suite | startswith("repo-script-"))
               else true
               end
             ))' <<< "$matrix")
@@ -4833,8 +4836,12 @@ jobs:
           pnpm --filter cloudflare-uts run test:workers --shard="$SHARD/12"
 
       - name: Run UTS repo, script, and unit tests
-        if: matrix.workspace.name == 'cloudflare-uts' && matrix.workspace.suite == 'repo-script' && steps.check_cache.outputs.cache-hit != 'true'
-        run: pnpm --filter cloudflare-uts exec vitest run --config vitest.node.config.ts --project unit --project repo --project script
+        if: matrix.workspace.name == 'cloudflare-uts' && startsWith(matrix.workspace.suite, 'repo-script-') && steps.check_cache.outputs.cache-hit != 'true'
+        env:
+          SUITE: ${{ matrix.workspace.suite }}
+        run: |
+          SHARD="${SUITE#repo-script-}"
+          pnpm --filter cloudflare-uts exec vitest run --config vitest.node.config.ts --project unit --project repo --project script --shard="$SHARD/4"
 
       - name: Run auto-routing-benchmark vitest tests
         if: matrix.workspace.name == 'auto-routing-benchmark' && startsWith(matrix.workspace.suite, 'vitest-') && steps.check_cache.outputs.cache-hit != 'true'

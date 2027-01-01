@@ -16,7 +16,7 @@ import {
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { isForgeableCookieSubmission } from '@/lib/auth/same-origin';
-import { generateSignedUploadUrl, getBlobKey } from '@/lib/r2/cli-sessions';
+import { generateSignedUploadUrl } from '@/lib/r2/cli-sessions';
 import { BLOB_TYPES, CLI_SESSION_BLOB_MAX_BYTES } from '@/lib/cli-sessions/session-copies';
 import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
 import { trpcErrorResponse } from '@/lib/trpc/error-response';
@@ -130,9 +130,7 @@ export async function POST(request: NextRequest) {
     throw error;
   }
 
-  const blobKey = getBlobKey(session_id, 'sessions', blob_type);
-
-  const { signedUrl } = await generateSignedUploadUrl(
+  const { signedUrl, key: blobKey } = await generateSignedUploadUrl(
     session_id,
     user.id,
     'sessions',

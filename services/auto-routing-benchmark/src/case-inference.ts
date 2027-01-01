@@ -69,6 +69,7 @@ import {
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   admitPaidModelRequestStatements,
+  outstandingPermitPredicateSql,
   CASE_INFERENCE_MAX_REQUESTS,
   paidCaseBudgetExhausted,
   paidCaseBudgetFromRow,
@@ -1483,9 +1484,7 @@ async function poolPermitAndCaseBudget(
     db
       .prepare(
         `SELECT 1 AS blocked FROM paid_model_requests AS outstanding
-        WHERE outstanding.state = 'admitted' AND outstanding.platform_covered = 0
-          AND outstanding.owner_type = ? AND outstanding.owner_id = ?
-          AND outstanding.id <> ?
+        WHERE ${outstandingPermitPredicateSql('outstanding', '?', '?', '?')}
         LIMIT 1`
       )
       .bind(payer.ownerType, payer.ownerId, modelRequestId),
@@ -1779,9 +1778,7 @@ async function handleCaseAdmit(env: CaseInferenceBindings, body: unknown): Promi
     ),
     env.BENCH_DB.prepare(
       `SELECT 1 AS blocked FROM paid_model_requests AS outstanding
-       WHERE outstanding.state = 'admitted' AND outstanding.platform_covered = 0
-         AND outstanding.owner_type = ? AND outstanding.owner_id = ?
-         AND outstanding.id <> ?
+       WHERE ${outstandingPermitPredicateSql('outstanding', '?', '?', '?')}
        LIMIT 1`
     ).bind(stored.owner_type, stored.owner_id, assignment.modelRequestId),
     paidCaseBudgetStatement(env.BENCH_DB, {

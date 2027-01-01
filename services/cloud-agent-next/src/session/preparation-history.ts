@@ -9,6 +9,7 @@ import type {
   PreparingStep,
 } from '../shared/protocol.js';
 import type { SessionEventQueries } from '../control-plane/session/event-queries.js';
+import type { UpsertEventParams } from './queries/events.js';
 import type { StoredEvent } from '../websocket/types.js';
 import { logger } from '../logger.js';
 const UTF8_ENCODER = new TextEncoder();
@@ -139,15 +140,14 @@ function stepEntityId(attemptId: string, stepId: string): string {
   return `${attemptEntityId(attemptId)}/step/${stepId}`;
 }
 
-function writeSnapshot(
-  eventQueries: SessionEventQueries,
+function snapshotUpsertParams(
   event: Pick<StoredEvent, 'execution_id' | 'session_id' | 'timestamp'>,
   entityId: string,
   attempt: Omit<PreparationAttempt, 'steps'>,
   snapshot: PreparationSnapshot
-): void {
+): UpsertEventParams {
   const step = snapshot.action === 'step_snapshot' ? snapshot.stepSnapshot.key : 'workspace_setup';
-  eventQueries.upsert({
+  return {
     executionId: event.execution_id,
     sessionId: event.session_id,
     streamEventType: 'preparing',
@@ -167,7 +167,35 @@ function writeSnapshot(
     }),
     timestamp: event.timestamp,
     entityId,
-  });
+  };
+}
+
+function writeSnapshot(
+  eventQueries: SessionEventQueries,
+  event: Pick<StoredEvent, 'execution_id' | 'session_id' | 'timestamp'>,
+  entityId: string,
+  attempt: Omit<PreparationAttempt, 'steps'>,
+  snapshot: PreparationSnapshot
+): void {
+  eventQueries.upsert(snapshotUpsertParams(event, entityId, attempt, snapshot));
+}
+
+function writeStepAndAttemptSnapshots(
+  eventQueries: SessionEventQueries,
+  event: Pick<StoredEvent, 'execution_id' | 'session_id' | 'timestamp'>,
+  attempt: Omit<PreparationAttempt, 'steps'>,
+  stepSnapshot: PreparationStepSnapshot
+): void {
+  eventQueries.upsertManyWithCursor([
+    snapshotUpsertParams(event, stepEntityId(attempt.id, stepSnapshot.id), attempt, {
+      action: 'step_snapshot',
+      stepSnapshot,
+    }),
+    snapshotUpsertParams(event, attemptEntityId(attempt.id), attempt, {
+      action: 'attempt_snapshot',
+      attempt,
+    }),
+  ]);
 }
 
 type BufferedOutputEntry = {
@@ -311,17 +339,7 @@ export function createPreparationOutputBuffer(options: {
           session_id: attemptRow.session_id,
           timestamp: entry.timestamp,
         };
-        writeSnapshot(
-          eventQueries,
-          event,
-          stepEntityId(entry.attemptId, entry.stepId),
-          updatedAttempt,
-          { action: 'step_snapshot', stepSnapshot: updatedStep }
-        );
-        writeSnapshot(eventQueries, event, attemptEntityId(entry.attemptId), updatedAttempt, {
-          action: 'attempt_snapshot',
-          attempt: updatedAttempt,
-        });
+        writeStepAndAttemptSnapshots(eventQueries, event, updatedAttempt, updatedStep);
       }
     } catch (error) {
       logger
@@ -669,14 +687,7 @@ export function materializePreparationEvent(
   }
 
   const updatedAttempt = { ...attempt, revision: data.revision };
-  writeSnapshot(eventQueries, event, entityId, updatedAttempt, {
-    action: 'step_snapshot',
-    stepSnapshot: step,
-  });
-  writeSnapshot(eventQueries, event, attemptIdKey, updatedAttempt, {
-    action: 'attempt_snapshot',
-    attempt: updatedAttempt,
-  });
+  writeStepAndAttemptSnapshots(eventQueries, event, updatedAttempt, step);
   return true;
 }
 

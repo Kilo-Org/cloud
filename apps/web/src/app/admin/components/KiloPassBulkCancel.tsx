@@ -1,6 +1,7 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
 import { useMutation } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { Button } from '@/components/ui/button';
@@ -102,6 +103,8 @@ export function KiloPassBulkCancel() {
   const [reason, setReason] = useState('');
   const [refundLatestPayment, setRefundLatestPayment] = useState(true);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [signedOut, setSignedOut] = useState(false);
+  const signedOutRef = useRef(false);
 
   const { valid: emails, invalid: invalidEmails } = useMemo(
     () => parseEmails(rawEmails),
@@ -112,26 +115,46 @@ export function KiloPassBulkCancel() {
   const mutation = useMutation(
     trpc.admin.kiloPass.cancelAndRefundKiloPassBulk.mutationOptions({
       onSuccess: outcome => {
+        if (signedOutRef.current) return;
         toast.success(
           `Done. Cancelled ${outcome.summary.cancelled}, skipped ${outcome.summary.skipped}, errored ${outcome.summary.errored}.`
         );
       },
       onError: err => {
+        if (signedOutRef.current) return;
         toast.error(err.message || 'Bulk cancel failed');
       },
     })
   );
+  const resetMutation = mutation.reset;
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+      if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      signedOutRef.current = true;
+      setSignedOut(true);
+      setRawEmails('');
+      setReason('');
+      setRefundLatestPayment(true);
+      setConfirmOpen(false);
+      resetMutation();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [resetMutation]);
 
   const canAct = isPermissionResolved && isSuperadmin;
   const canSubmit =
     canAct && emails.length > 0 && !overLimit && reason.trim().length > 0 && !mutation.isPending;
 
   function handleSubmitClick() {
-    if (!canSubmit) return;
+    if (signedOutRef.current || !canSubmit) return;
     setConfirmOpen(true);
   }
 
   function handleConfirm() {
+    if (signedOutRef.current) return;
     setConfirmOpen(false);
     mutation.mutate({ emails, reason: reason.trim(), refundLatestPayment });
   }
@@ -153,6 +176,10 @@ export function KiloPassBulkCancel() {
     }
     return groups;
   }, [results]);
+
+  if (signedOut) {
+    return null;
+  }
 
   return (
     <div className="flex flex-col gap-y-6">

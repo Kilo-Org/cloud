@@ -1,5 +1,5 @@
 import { testSts } from './sts-test-fixture';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import type * as DbClientModule from '@kilocode/db/client';
 import { getWorkerDb } from '@kilocode/db/client';
 import {
@@ -299,6 +299,10 @@ type PrecheckBailoutCase = {
 describe('GitLabOAuthCredentialRefresher', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('classifies missing database configuration as temporary unavailability', async () => {
@@ -780,6 +784,91 @@ describe('GitLabOAuthCredentialRefresher', () => {
     ]);
   });
 
+  it.each([
+    ['non-numeric', 'not-a-length'],
+    ['oversized', String(64_001)],
+  ])('cancels the response body for %s Content-Length', async (_label, contentLength) => {
+    const input = refreshInput();
+    const state = installDatabase([loadedRow(input)]);
+    const crypto = new GitLabCredentialCrypto({});
+    stubSeals(crypto);
+    vi.spyOn(crypto, 'decrypt').mockResolvedValue({
+      status: 'available',
+      token: String(input.credential.refresh_token_encrypted),
+    });
+    const cancel = vi.fn(async () => {});
+    const response = {
+      headers: new Headers({ 'Content-Length': contentLength }),
+      body: { cancel },
+    } as unknown as Response;
+
+    await expect(
+      new GitLabOAuthCredentialRefresher(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-fixture-value-for-request-signing',
+          HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
+          GITLAB_CLIENT_ID: 'client-id',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'synthetic-value' }),
+        },
+        {
+          crypto,
+          now: () => new Date('2026-07-13T12:00:00.000Z'),
+          fetch: vi.fn(async () => response) as unknown as typeof fetch,
+        }
+      ).refresh(input)
+    ).resolves.toEqual({ status: 'temporarily_unavailable' });
+
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(state.credentialUpdates).toEqual([]);
+    expect(state.integrationUpdates).toEqual([]);
+    expect(state.leases.size).toBe(0);
+  });
+
+  it.each([
+    [
+      'throws synchronously',
+      () => {
+        throw new Error('cancel failed');
+      },
+    ],
+    ['rejects', () => Promise.reject(new Error('cancel failed'))],
+  ])('fails closed when body cancellation %s', async (_label, cancelImpl) => {
+    const input = refreshInput();
+    const state = installDatabase([loadedRow(input)]);
+    const crypto = new GitLabCredentialCrypto({});
+    stubSeals(crypto);
+    vi.spyOn(crypto, 'decrypt').mockResolvedValue({
+      status: 'available',
+      token: String(input.credential.refresh_token_encrypted),
+    });
+    const cancel = vi.fn(cancelImpl);
+    const response = {
+      headers: new Headers({ 'Content-Length': 'not-a-length' }),
+      body: { cancel },
+    } as unknown as Response;
+
+    await expect(
+      new GitLabOAuthCredentialRefresher(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-fixture-value-for-request-signing',
+          HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
+          GITLAB_CLIENT_ID: 'client-id',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'synthetic-value' }),
+        },
+        {
+          crypto,
+          now: () => new Date('2026-07-13T12:00:00.000Z'),
+          fetch: vi.fn(async () => response) as unknown as typeof fetch,
+        }
+      ).refresh(input)
+    ).resolves.toEqual({ status: 'temporarily_unavailable' });
+
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(state.credentialUpdates).toEqual([]);
+    expect(state.integrationUpdates).toEqual([]);
+    expect(state.leases.size).toBe(0);
+  });
+
   it('keeps the credential usable when a refresh arrives while another attempt holds the lease', async () => {
     const input = refreshInput();
     const row = loadedRow(input);
@@ -1250,7 +1339,10 @@ describe('GitLabOAuthCredentialRefresher', () => {
   it('selects the live-lease precheck in one query while transactional reloads stay lease-free', () => {
     const db = getWorkerDb('postgres://query-builder');
     const input = refreshInput();
-    const precheck = buildGitLabOAuthRefreshPrecheckQuery(db, input).toSQL();
+    const precheckQuery = buildGitLabOAuthRefreshPrecheckQuery(db, input);
+    type PrecheckRow = NonNullable<Awaited<typeof precheckQuery>[number]>;
+    expectTypeOf<PrecheckRow['hasLiveLease']>().toEqualTypeOf<boolean>();
+    const precheck = precheckQuery.toSQL();
     expect(precheck.sql).toContain('from "oauth_refresh_exchange_leases"');
     expect(precheck.sql).toContain(
       '"oauth_refresh_exchange_leases"."platform_oauth_credential_id"'
@@ -1260,6 +1352,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
     );
     expect(precheck.sql.match(/clock_timestamp\(\)/g)).toHaveLength(1);
     expect(precheck.sql).not.toContain('now()');
+    expect(precheck.sql.match(/select 1 from "oauth_refresh_exchange_leases"/g)).toHaveLength(1);
     expect(precheck.params).toContain(input.credential.id);
 
     const reload = buildGitLabOAuthRefreshRowQuery(db, input).toSQL();

@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, jest, test } from '@jest/globals';
+import { beforeAll, describe, expect, test } from '@jest/globals';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import {
   baseProcedure,
@@ -8,8 +8,6 @@ import {
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { User } from '@kilocode/db/schema';
-
-const mockGetServerSession = jest.fn<(options: unknown) => Promise<unknown>>();
 
 const provenanceRouter = createTRPCRouter({
   provenance: baseProcedure.query(({ ctx }) => ({
@@ -109,27 +107,5 @@ describe('tRPC credential provenance', () => {
         credential: 'human_bearer',
       });
     }
-  });
-
-  test('an empty Authorization header never falls back to a valid session', async () => {
-    const url = new URL('http://localhost/api/trpc/provenance');
-    url.searchParams.set('input', JSON.stringify({}));
-    mockGetServerSession.mockResolvedValue({
-      kiloUserId: user.id,
-      webSessionPepper: 'current-web-session-pepper',
-      isNewUser: false,
-    });
-
-    const response = await callProvenance(
-      new Request(url, {
-        method: 'GET',
-        headers: {
-          authorization: '',
-          cookie: 'next-auth.session-token=valid-session',
-        },
-      })
-    );
-
-    expect(response.status).toBe(401);
   });
 });

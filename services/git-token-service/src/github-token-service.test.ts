@@ -180,6 +180,7 @@ describe('GitHubTokenService', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   it('requests only selected-repository permissions and never reuses an unrestricted cache entry', async () => {
@@ -1076,7 +1077,7 @@ describe('GitHubTokenService', () => {
     expect(mint).toHaveBeenCalledTimes(2);
   });
 
-  it('caches narrowed installation permissions across isolates and invalidates them explicitly', async () => {
+  it('caches narrowed installation permissions across isolates', async () => {
     const backing = new Map<string, string>();
     const tokenCache = createJsonTokenCache(backing);
     const auth = vi.fn().mockImplementation(async (params: { type: string }) =>
@@ -1134,19 +1135,9 @@ describe('GitHubTokenService', () => {
     );
     expect(mockGetInstallation).toHaveBeenCalledTimes(1);
     expect(otherIsolateCache.get).toHaveBeenCalledWith('gh-permissions:v1:standard:904', 'json');
-
-    await otherIsolate.invalidateInstallationPermissionsCache('904');
-    const thirdIsolate = new GitHubTokenService({
-      ...baseEnv,
-      TOKEN_CACHE: createJsonTokenCache(backing),
-    } as unknown as CloudflareEnv);
-    expect(await thirdIsolate.getRepositoryOnlyToken('904', 'repo', 'standard', null)).toBe(
-      'permission-cached-token'
-    );
-    expect(mockGetInstallation).toHaveBeenCalledTimes(2);
   });
 
-  it('coalesces and reuses permission metadata per isolate and discards it on same-binding invalidation', async () => {
+  it('coalesces and reuses permission metadata per isolate', async () => {
     const backing = new Map<string, string>();
     const tokenCache = createJsonTokenCache(backing);
     let installationLookupStarted!: () => void;
@@ -1203,13 +1194,6 @@ describe('GitHubTokenService', () => {
     );
     expect(mockGetInstallation).toHaveBeenCalledTimes(1);
     expect(tokenCache.get.mock.calls.filter(([key]) => key === permissionKey)).toHaveLength(1);
-
-    await service.invalidateInstallationPermissionsCache('905');
-    expect(await service.getRepositoryOnlyToken('905', 'repo-3', 'standard', null)).toBe(
-      'same-binding-token'
-    );
-    expect(mockGetInstallation).toHaveBeenCalledTimes(2);
-    expect(tokenCache.get.mock.calls.filter(([key]) => key === permissionKey)).toHaveLength(2);
   });
 
   it('caps permission L1 lifetime at the original KV expiry across isolates', async () => {
@@ -1251,661 +1235,6 @@ describe('GitHubTokenService', () => {
 
     vi.setSystemTime(initialNow + 300_001);
     await second.getRepositoryOnlyToken('906', 'repo-3', 'standard', null);
-    expect(mockGetInstallation).toHaveBeenCalledTimes(2);
-  });
-
-  it('prevents an in-flight token KV lookup from repopulating caches after invalidation', async () => {
-    const backing = new Map<string, string>();
-    const expiresAt = Date.now() + 60 * 60 * 1000;
-    backing.set('gh-token:907:standard', JSON.stringify({ token: 'stale-token', expiresAt }));
-    const tokenCache = createJsonTokenCache(backing);
-    let releaseLookup!: () => void;
-    const lookupGate = new Promise<void>(resolve => {
-      releaseLookup = resolve;
-    });
-    tokenCache.get.mockImplementation(async (key: string, type?: string) => {
-      const value = backing.get(key);
-      if (key === 'gh-token:907:standard') await lookupGate;
-      if (value === undefined) return null;
-      return type === 'json' ? JSON.parse(value) : value;
-    });
-    const mint = vi.fn().mockResolvedValue({
-      token: 'fresh-token',
-      expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-    });
-    vi.mocked(createAppAuth).mockReturnValue(Object.assign(mint, { hook: vi.fn() }));
-    const service = new GitHubTokenService({
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-      GITHUB_APP_ID: 'app-id',
-      STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'synthetic-key' }),
-      TOKEN_CACHE: tokenCache,
-    } as unknown as CloudflareEnv);
-
-    const pending = service.getToken('907');
-    expect(tokenCache.get).toHaveBeenCalledWith('gh-token:907:standard', 'json');
-    await service.invalidateTokenCache('907:standard');
-    releaseLookup();
-    await expect(pending).resolves.toBe('stale-token');
-    expect(backing.has('gh-token:907:standard')).toBe(false);
-
-    await expect(service.getToken('907')).resolves.toBe('fresh-token');
-    expect(mint).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([false, true])(
-    'prevents an in-flight token mint from repopulating caches after invalidation (allowAuthRecovery=%s)',
-    async allowAuthenticationRecovery => {
-      const backing = new Map<string, string>();
-      const tokenCache = createJsonTokenCache(backing);
-      let mintStarted!: () => void;
-      const started = new Promise<void>(resolve => {
-        mintStarted = resolve;
-      });
-      let releaseMint!: () => void;
-      const mintGate = new Promise<void>(resolve => {
-        releaseMint = resolve;
-      });
-      const mint = vi.fn().mockImplementation(async () => {
-        mintStarted();
-        await mintGate;
-        return {
-          token: 'minted-token',
-          expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-        };
-      });
-      vi.mocked(createAppAuth).mockReturnValue(Object.assign(mint, { hook: vi.fn() }));
-      const service = new GitHubTokenService({
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        GITHUB_APP_ID: 'app-id',
-        STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'synthetic-key' }),
-        TOKEN_CACHE: tokenCache,
-      } as unknown as CloudflareEnv);
-
-      const pending = service.getToken('908', 'standard', undefined, allowAuthenticationRecovery);
-      await started;
-      await service.invalidateTokenCache('908:standard');
-      releaseMint();
-      await expect(pending).resolves.toBe('minted-token');
-      expect(backing.has('gh-token:908:standard')).toBe(false);
-
-      await expect(
-        service.getToken('908', 'standard', undefined, allowAuthenticationRecovery)
-      ).resolves.toBe('minted-token');
-      expect(mint).toHaveBeenCalledTimes(2);
-      expect(
-        tokenCache.get.mock.calls.filter(([key]) => key === 'gh-token:908:standard')
-      ).toHaveLength(2);
-    }
-  );
-
-  it('prevents an in-flight permission lookup from repopulating caches after invalidation', async () => {
-    const backing = new Map<string, string>();
-    const tokenCache = createJsonTokenCache(backing);
-    let installationLookupStarted!: () => void;
-    const installationStarted = new Promise<void>(resolve => {
-      installationLookupStarted = resolve;
-    });
-    let releaseInstallation!: () => void;
-    const installationGate = new Promise<void>(resolve => {
-      releaseInstallation = resolve;
-    });
-    mockGetInstallation
-      .mockImplementationOnce(async () => {
-        installationLookupStarted();
-        await installationGate;
-        return { data: { permissions: { contents: 'write' } } };
-      })
-      .mockResolvedValue({ data: { permissions: { contents: 'write' } } });
-    const auth = vi.fn().mockImplementation(async (params: { type: string }) =>
-      params.type === 'app'
-        ? { token: 'synthetic-app-jwt' }
-        : {
-            token: 'permission-token',
-            expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-          }
-    );
-    vi.mocked(createAppAuth).mockReturnValue(Object.assign(auth, { hook: vi.fn() }));
-    const service = new GitHubTokenService({
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-      GITHUB_APP_ID: 'app-id',
-      STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'synthetic-key' }),
-      TOKEN_CACHE: tokenCache,
-    } as unknown as CloudflareEnv);
-    const permissionKey = 'gh-permissions:v1:standard:909';
-
-    const pending = service.getRepositoryOnlyToken('909', 'repo', 'standard', null);
-    await installationStarted;
-    await service.invalidateInstallationPermissionsCache('909');
-    releaseInstallation();
-    await expect(pending).resolves.toBe('permission-token');
-    expect(backing.has(permissionKey)).toBe(false);
-
-    await expect(service.getRepositoryOnlyToken('909', 'repo-2', 'standard', null)).resolves.toBe(
-      'permission-token'
-    );
-    expect(mockGetInstallation).toHaveBeenCalledTimes(2);
-    expect(tokenCache.get.mock.calls.filter(([key]) => key === permissionKey)).toHaveLength(2);
-  });
-
-  it('does not publish a by-name read-only token invalidated while the ID is discovered', async () => {
-    const backing = new Map<string, string>();
-    const tokenCache = createJsonTokenCache(backing);
-    const cacheKey = 'gh-token:929:standard:repository-id:42:read-only:v1';
-    let mintStarted!: () => void;
-    const started = new Promise<void>(resolve => {
-      mintStarted = resolve;
-    });
-    let releaseMint!: () => void;
-    const mintGate = new Promise<void>(resolve => {
-      releaseMint = resolve;
-    });
-    const mint = vi
-      .fn()
-      .mockImplementationOnce(async () => {
-        mintStarted();
-        await mintGate;
-        return {
-          token: 'discovered-token',
-          expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-          permissions: { contents: 'read', metadata: 'read' },
-          repositorySelection: 'selected',
-          repositoryIds: [42],
-        };
-      })
-      .mockResolvedValue({
-        token: 'fresh-token',
-        expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-        permissions: { contents: 'read', metadata: 'read' },
-        repositorySelection: 'selected',
-        repositoryIds: [42],
-      });
-    vi.mocked(createAppAuth).mockReturnValue(Object.assign(mint, { hook: vi.fn() }));
-    const service = new GitHubTokenService({
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-      GITHUB_APP_ID: 'app-id',
-      STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'synthetic-key' }),
-      TOKEN_CACHE: tokenCache,
-    } as unknown as CloudflareEnv);
-
-    const pending = service.getReadOnlyRepositoryToken('929', 'standard', { name: 'repo' });
-    await started;
-    await service.invalidateTokenCache('929:standard:repository-id:42:read-only:v1');
-    releaseMint();
-    await expect(pending).resolves.toEqual({ token: 'discovered-token', repositoryId: 42 });
-    expect(backing.has(cacheKey)).toBe(false);
-
-    await expect(
-      service.getReadOnlyRepositoryToken('929', 'standard', { name: 'repo', id: 42 })
-    ).resolves.toEqual({ token: 'fresh-token', repositoryId: 42 });
-    expect(mint).toHaveBeenCalledTimes(2);
-  });
-
-  it('does not restore a by-name read-only token whose KV put acknowledged after invalidation', async () => {
-    const backing = new Map<string, string>();
-    const tokenCache = createJsonTokenCache(backing);
-    const cacheKey = 'gh-token:930:standard:repository-id:42:read-only:v1';
-    let putCommitted!: () => void;
-    const committed = new Promise<void>(resolve => {
-      putCommitted = resolve;
-    });
-    let releasePut!: () => void;
-    const putGate = new Promise<void>(resolve => {
-      releasePut = resolve;
-    });
-    let gated = false;
-    const storedPut = tokenCache.put.getMockImplementation()!;
-    tokenCache.put.mockImplementation(async (key: string, value: string) => {
-      await storedPut(key, value);
-      if (key === cacheKey && !gated) {
-        gated = true;
-        putCommitted();
-        await putGate;
-      }
-    });
-    const mint = vi
-      .fn()
-      .mockResolvedValueOnce({
-        token: 'invalidated-token',
-        expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-        permissions: { contents: 'read', metadata: 'read' },
-        repositorySelection: 'selected',
-        repositoryIds: [42],
-      })
-      .mockResolvedValueOnce({
-        token: 'fresh-token',
-        expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-        permissions: { contents: 'read', metadata: 'read' },
-        repositorySelection: 'selected',
-        repositoryIds: [42],
-      });
-    vi.mocked(createAppAuth).mockReturnValue(Object.assign(mint, { hook: vi.fn() }));
-    const service = new GitHubTokenService({
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-      GITHUB_APP_ID: 'app-id',
-      STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'synthetic-key' }),
-      TOKEN_CACHE: tokenCache,
-    } as unknown as CloudflareEnv);
-
-    const pending = service.getReadOnlyRepositoryToken('930', 'standard', { name: 'repo' });
-    await committed;
-    let invalidationDone = false;
-    const invalidation = service
-      .invalidateTokenCache('930:standard:repository-id:42:read-only:v1')
-      .then(() => {
-        invalidationDone = true;
-      });
-    await Promise.resolve();
-    expect(invalidationDone).toBe(false);
-    expect(tokenCache.delete).not.toHaveBeenCalled();
-    releasePut();
-    await invalidation;
-    expect(invalidationDone).toBe(true);
-    expect(tokenCache.delete).toHaveBeenCalledWith(cacheKey);
-    await expect(pending).resolves.toEqual({ token: 'invalidated-token', repositoryId: 42 });
-    expect(backing.has(cacheKey)).toBe(false);
-
-    await expect(
-      service.getReadOnlyRepositoryToken('930', 'standard', { name: 'repo', id: 42 })
-    ).resolves.toEqual({ token: 'fresh-token', repositoryId: 42 });
-    expect(mint).toHaveBeenCalledTimes(2);
-  });
-
-  it('does not publish a by-name read-only token when invalidation history is evicted during discovery', async () => {
-    const backing = new Map<string, string>();
-    const tokenCache = createJsonTokenCache(backing);
-    const cacheKey = 'gh-token:934:standard:repository-id:42:read-only:v1';
-    let mintStarted!: () => void;
-    const started = new Promise<void>(resolve => {
-      mintStarted = resolve;
-    });
-    let releaseMint!: () => void;
-    const mintGate = new Promise<void>(resolve => {
-      releaseMint = resolve;
-    });
-    const mint = vi
-      .fn()
-      .mockImplementationOnce(async () => {
-        mintStarted();
-        await mintGate;
-        return {
-          token: 'discovered-stale-token',
-          expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-          permissions: { contents: 'read', metadata: 'read' },
-          repositorySelection: 'selected',
-          repositoryIds: [42],
-        };
-      })
-      .mockResolvedValue({
-        token: 'fresh-token',
-        expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-        permissions: { contents: 'read', metadata: 'read' },
-        repositorySelection: 'selected',
-        repositoryIds: [42],
-      });
-    vi.mocked(createAppAuth).mockReturnValue(Object.assign(mint, { hook: vi.fn() }));
-    const service = new GitHubTokenService({
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-      GITHUB_APP_ID: 'app-id',
-      STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'synthetic-key' }),
-      TOKEN_CACHE: tokenCache,
-    } as unknown as CloudflareEnv);
-
-    const pending = service.getReadOnlyRepositoryToken('934', 'standard', { name: 'repo' });
-    await started;
-    await service.invalidateTokenCache('934:standard:repository-id:42:read-only:v1');
-    for (let index = 0; index < 1_000; index++) {
-      await service.invalidateTokenCache(`934-churn-${index}:standard`);
-    }
-    releaseMint();
-    await expect(pending).resolves.toEqual({ token: 'discovered-stale-token', repositoryId: 42 });
-    expect(backing.has(cacheKey)).toBe(false);
-    expect(tokenCache.put).not.toHaveBeenCalled();
-
-    await expect(
-      service.getReadOnlyRepositoryToken('934', 'standard', { name: 'repo', id: 42 })
-    ).resolves.toEqual({ token: 'fresh-token', repositoryId: 42 });
-    expect(mint).toHaveBeenCalledTimes(2);
-  });
-
-  it('orders an obsolete delayed token commit, invalidation delete, and concurrent newer fill', async () => {
-    const backing = new Map<string, string>();
-    const tokenCache = createJsonTokenCache(backing);
-    const cacheKey = 'gh-token:931:standard';
-    let oldPutStarted!: () => void;
-    const started = new Promise<void>(resolve => {
-      oldPutStarted = resolve;
-    });
-    let releaseOldCommit!: () => void;
-    const oldCommitGate = new Promise<void>(resolve => {
-      releaseOldCommit = resolve;
-    });
-    let releaseOldAck!: () => void;
-    const oldAckGate = new Promise<void>(resolve => {
-      releaseOldAck = resolve;
-    });
-    let deleteStarted!: () => void;
-    const deleteEntered = new Promise<void>(resolve => {
-      deleteStarted = resolve;
-    });
-    let releaseDelete!: () => void;
-    const deleteGate = new Promise<void>(resolve => {
-      releaseDelete = resolve;
-    });
-    let gatedPut = false;
-    const storedPut = tokenCache.put.getMockImplementation()!;
-    tokenCache.put.mockImplementation(async (key: string, value: string) => {
-      if (key === cacheKey && !gatedPut) {
-        gatedPut = true;
-        oldPutStarted();
-        await oldCommitGate;
-        await storedPut(key, value);
-        await oldAckGate;
-        return;
-      }
-      await storedPut(key, value);
-    });
-    const storedDelete = tokenCache.delete.getMockImplementation()!;
-    tokenCache.delete.mockImplementation(async (key: string) => {
-      if (key === cacheKey) {
-        deleteStarted();
-        await deleteGate;
-      }
-      await storedDelete(key);
-    });
-    const mint = vi
-      .fn()
-      .mockResolvedValueOnce({
-        token: 'old-token',
-        expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-      })
-      .mockResolvedValueOnce({
-        token: 'fresh-token',
-        expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-      });
-    vi.mocked(createAppAuth).mockReturnValue(Object.assign(mint, { hook: vi.fn() }));
-    const baseEnv = {
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-      GITHUB_APP_ID: 'app-id',
-      STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'synthetic-key' }),
-    };
-    const service = new GitHubTokenService({
-      ...baseEnv,
-      TOKEN_CACHE: tokenCache,
-    } as unknown as CloudflareEnv);
-
-    const pendingOld = service.getToken('931');
-    await started;
-    const invalidation = service.invalidateTokenCache('931:standard');
-    const pendingFresh = service.getToken('931');
-    await vi.waitFor(() => expect(mint).toHaveBeenCalledTimes(2));
-
-    // Delayed commit of the obsolete put occurs after the newer fill already minted.
-    releaseOldCommit();
-    releaseOldAck();
-    await deleteEntered;
-    // The newer fill's KV put must wait behind the invalidation delete, never racing before it.
-    expect(tokenCache.put).toHaveBeenCalledTimes(1);
-    releaseDelete();
-
-    await invalidation;
-    await expect(pendingOld).resolves.toBe('old-token');
-    await expect(pendingFresh).resolves.toBe('fresh-token');
-    expect(JSON.parse(backing.get(cacheKey)!)).toMatchObject({ token: 'fresh-token' });
-    expect(tokenCache.get).toHaveBeenCalledTimes(2);
-    await expect(service.getToken('931')).resolves.toBe('fresh-token');
-
-    const otherIsolate = new GitHubTokenService({
-      ...baseEnv,
-      TOKEN_CACHE: createJsonTokenCache(backing),
-    } as unknown as CloudflareEnv);
-    await expect(otherIsolate.getToken('931')).resolves.toBe('fresh-token');
-    expect(mint).toHaveBeenCalledTimes(2);
-  });
-
-  it('waits for an in-flight token put before invalidation resolves so a delayed commit is never visible', async () => {
-    const backing = new Map<string, string>();
-    const tokenCache = createJsonTokenCache(backing);
-    const cacheKey = 'gh-token:932:standard';
-    let putStarted!: () => void;
-    const started = new Promise<void>(resolve => {
-      putStarted = resolve;
-    });
-    let releaseCommit!: () => void;
-    const commitGate = new Promise<void>(resolve => {
-      releaseCommit = resolve;
-    });
-    let releaseAck!: () => void;
-    const ackGate = new Promise<void>(resolve => {
-      releaseAck = resolve;
-    });
-    let gated = false;
-    const storedPut = tokenCache.put.getMockImplementation()!;
-    tokenCache.put.mockImplementation(async (key: string, value: string) => {
-      if (key === cacheKey && !gated) {
-        gated = true;
-        putStarted();
-        await commitGate;
-        await storedPut(key, value);
-        await ackGate;
-        return;
-      }
-      await storedPut(key, value);
-    });
-    const mint = vi
-      .fn()
-      .mockResolvedValueOnce({
-        token: 'stale-token',
-        expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-      })
-      .mockResolvedValueOnce({
-        token: 'fresh-token',
-        expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-      });
-    vi.mocked(createAppAuth).mockReturnValue(Object.assign(mint, { hook: vi.fn() }));
-    const baseEnv = {
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-      GITHUB_APP_ID: 'app-id',
-      STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'synthetic-key' }),
-    };
-    const service = new GitHubTokenService({
-      ...baseEnv,
-      TOKEN_CACHE: tokenCache,
-    } as unknown as CloudflareEnv);
-
-    const pendingOld = service.getToken('932');
-    await started;
-    let invalidationDone = false;
-    const invalidation = service.invalidateTokenCache('932:standard').then(() => {
-      invalidationDone = true;
-    });
-    await Promise.resolve();
-    expect(invalidationDone).toBe(false);
-    expect(tokenCache.delete).not.toHaveBeenCalled();
-
-    releaseCommit();
-    releaseAck();
-    await invalidation;
-    expect(invalidationDone).toBe(true);
-    expect(tokenCache.delete).toHaveBeenCalledWith(cacheKey);
-    await expect(pendingOld).resolves.toBe('stale-token');
-    expect(backing.has(cacheKey)).toBe(false);
-
-    await expect(service.getToken('932')).resolves.toBe('fresh-token');
-    const otherIsolate = new GitHubTokenService({
-      ...baseEnv,
-      TOKEN_CACHE: createJsonTokenCache(backing),
-    } as unknown as CloudflareEnv);
-    await expect(otherIsolate.getToken('932')).resolves.toBe('fresh-token');
-    expect(mint).toHaveBeenCalledTimes(2);
-  });
-
-  it('orders an obsolete delayed permission commit, invalidation delete, and concurrent newer fill', async () => {
-    const backing = new Map<string, string>();
-    const tokenCache = createJsonTokenCache(backing);
-    const permissionKey = 'gh-permissions:v1:standard:941';
-    let oldPutStarted!: () => void;
-    const started = new Promise<void>(resolve => {
-      oldPutStarted = resolve;
-    });
-    let releaseOldCommit!: () => void;
-    const oldCommitGate = new Promise<void>(resolve => {
-      releaseOldCommit = resolve;
-    });
-    let releaseOldAck!: () => void;
-    const oldAckGate = new Promise<void>(resolve => {
-      releaseOldAck = resolve;
-    });
-    let deleteStarted!: () => void;
-    const deleteEntered = new Promise<void>(resolve => {
-      deleteStarted = resolve;
-    });
-    let releaseDelete!: () => void;
-    const deleteGate = new Promise<void>(resolve => {
-      releaseDelete = resolve;
-    });
-    let gatedPut = false;
-    const storedPut = tokenCache.put.getMockImplementation()!;
-    tokenCache.put.mockImplementation(async (key: string, value: string) => {
-      if (key === permissionKey && !gatedPut) {
-        gatedPut = true;
-        oldPutStarted();
-        await oldCommitGate;
-        await storedPut(key, value);
-        await oldAckGate;
-        return;
-      }
-      await storedPut(key, value);
-    });
-    const storedDelete = tokenCache.delete.getMockImplementation()!;
-    tokenCache.delete.mockImplementation(async (key: string) => {
-      if (key === permissionKey) {
-        deleteStarted();
-        await deleteGate;
-      }
-      await storedDelete(key);
-    });
-    let installationPermissions: Record<string, string> = { contents: 'write' };
-    mockGetInstallation.mockImplementation(async () => ({
-      data: { permissions: installationPermissions },
-    }));
-    vi.mocked(createAppAuth).mockReturnValue(
-      Object.assign(vi.fn().mockResolvedValue({ token: 'synthetic-app-jwt' }), { hook: vi.fn() })
-    );
-    const baseEnv = {
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-      GITHUB_APP_ID: 'app-id',
-      STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'synthetic-key' }),
-    };
-    const service = new GitHubTokenService({
-      ...baseEnv,
-      TOKEN_CACHE: tokenCache,
-    } as unknown as CloudflareEnv);
-
-    const pendingOld = service.resolveSessionRepositoryPermissions('941', 'standard', null);
-    await started;
-    const invalidation = service.invalidateInstallationPermissionsCache('941');
-    installationPermissions = { contents: 'read' };
-    const pendingFresh = service.resolveSessionRepositoryPermissions('941', 'standard', null);
-    await vi.waitFor(() => expect(mockGetInstallation).toHaveBeenCalledTimes(2));
-
-    releaseOldCommit();
-    releaseOldAck();
-    await deleteEntered;
-    expect(tokenCache.put).toHaveBeenCalledTimes(1);
-    releaseDelete();
-
-    await invalidation;
-    await expect(pendingOld).resolves.toEqual({ contents: 'write' });
-    await expect(pendingFresh).resolves.toEqual({ contents: 'read' });
-    expect(JSON.parse(backing.get(permissionKey)!).permissions).toEqual({ contents: 'read' });
-    expect(tokenCache.get).toHaveBeenCalledTimes(2);
-    expect(mockGetInstallation).toHaveBeenCalledTimes(2);
-
-    const otherIsolate = new GitHubTokenService({
-      ...baseEnv,
-      TOKEN_CACHE: createJsonTokenCache(backing),
-    } as unknown as CloudflareEnv);
-    await expect(
-      otherIsolate.resolveSessionRepositoryPermissions('941', 'standard', null)
-    ).resolves.toEqual({ contents: 'read' });
-    expect(mockGetInstallation).toHaveBeenCalledTimes(2);
-  });
-
-  it('waits for an in-flight permission put before invalidation resolves so stale permissions are never visible', async () => {
-    const backing = new Map<string, string>();
-    const tokenCache = createJsonTokenCache(backing);
-    const permissionKey = 'gh-permissions:v1:standard:942';
-    let putStarted!: () => void;
-    const started = new Promise<void>(resolve => {
-      putStarted = resolve;
-    });
-    let releaseCommit!: () => void;
-    const commitGate = new Promise<void>(resolve => {
-      releaseCommit = resolve;
-    });
-    let releaseAck!: () => void;
-    const ackGate = new Promise<void>(resolve => {
-      releaseAck = resolve;
-    });
-    let gated = false;
-    const storedPut = tokenCache.put.getMockImplementation()!;
-    tokenCache.put.mockImplementation(async (key: string, value: string) => {
-      if (key === permissionKey && !gated) {
-        gated = true;
-        putStarted();
-        await commitGate;
-        await storedPut(key, value);
-        await ackGate;
-        return;
-      }
-      await storedPut(key, value);
-    });
-    let installationPermissions: Record<string, string> = { contents: 'write' };
-    mockGetInstallation.mockImplementation(async () => ({
-      data: { permissions: installationPermissions },
-    }));
-    vi.mocked(createAppAuth).mockReturnValue(
-      Object.assign(vi.fn().mockResolvedValue({ token: 'synthetic-app-jwt' }), { hook: vi.fn() })
-    );
-    const baseEnv = {
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-      GITHUB_APP_ID: 'app-id',
-      STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'synthetic-key' }),
-    };
-    const service = new GitHubTokenService({
-      ...baseEnv,
-      TOKEN_CACHE: tokenCache,
-    } as unknown as CloudflareEnv);
-
-    const pendingOld = service.resolveSessionRepositoryPermissions('942', 'standard', null);
-    await started;
-    let invalidationDone = false;
-    const invalidation = service.invalidateInstallationPermissionsCache('942').then(() => {
-      invalidationDone = true;
-    });
-    await Promise.resolve();
-    expect(invalidationDone).toBe(false);
-    expect(tokenCache.delete).not.toHaveBeenCalled();
-
-    releaseCommit();
-    releaseAck();
-    await invalidation;
-    expect(invalidationDone).toBe(true);
-    expect(tokenCache.delete).toHaveBeenCalledWith(permissionKey);
-    await expect(pendingOld).resolves.toEqual({ contents: 'write' });
-    expect(backing.has(permissionKey)).toBe(false);
-
-    installationPermissions = { contents: 'read' };
-    await expect(
-      service.resolveSessionRepositoryPermissions('942', 'standard', null)
-    ).resolves.toEqual({ contents: 'read' });
-    const otherIsolate = new GitHubTokenService({
-      ...baseEnv,
-      TOKEN_CACHE: createJsonTokenCache(backing),
-    } as unknown as CloudflareEnv);
-    await expect(
-      otherIsolate.resolveSessionRepositoryPermissions('942', 'standard', null)
-    ).resolves.toEqual({ contents: 'read' });
     expect(mockGetInstallation).toHaveBeenCalledTimes(2);
   });
 
@@ -2048,7 +1377,7 @@ describe('GitHubTokenService', () => {
     await expect(Promise.all(fills)).resolves.toEqual(Array(1_000).fill({ contents: 'write' }));
   });
 
-  it('keeps in-flight token epochs across unrelated key capacity churn', async () => {
+  it('keeps in-flight token fills across unrelated key capacity churn', async () => {
     const backing = new Map<string, string>();
     const hotCacheKey = 'gh-token:915:standard';
     const expiresAt = Date.now() + 60 * 60 * 1000;
@@ -2088,90 +1417,6 @@ describe('GitHubTokenService', () => {
 
     await expect(service.getToken('915')).resolves.toBe('hot-token');
     expect(tokenCache.get.mock.calls.filter(([key]) => key === hotCacheKey)).toHaveLength(1);
-  });
-
-  it('clears L1 state populated while a token KV delete is still pending', async () => {
-    const backing = new Map<string, string>();
-    const cacheKey = 'gh-token:916:standard';
-    backing.set(
-      cacheKey,
-      JSON.stringify({ token: 'stale-token', expiresAt: Date.now() + 60 * 60 * 1000 })
-    );
-    const tokenCache = createJsonTokenCache(backing);
-    let releaseDelete!: () => void;
-    const deleteGate = new Promise<void>(resolve => {
-      releaseDelete = resolve;
-    });
-    const storedDelete = tokenCache.delete.getMockImplementation()!;
-    tokenCache.delete.mockImplementation(async (key: string) => {
-      if (key === cacheKey) await deleteGate;
-      await storedDelete(key);
-    });
-    const mint = vi.fn().mockResolvedValue({
-      token: 'fresh-token',
-      expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-    });
-    vi.mocked(createAppAuth).mockReturnValue(Object.assign(mint, { hook: vi.fn() }));
-    const service = new GitHubTokenService({
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-      GITHUB_APP_ID: 'app-id',
-      STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'synthetic-key' }),
-      TOKEN_CACHE: tokenCache,
-    } as unknown as CloudflareEnv);
-
-    const invalidation = service.invalidateTokenCache('916:standard');
-    await expect(service.getToken('916')).resolves.toBe('stale-token');
-    releaseDelete();
-    await invalidation;
-    expect(backing.has(cacheKey)).toBe(false);
-
-    await expect(service.getToken('916')).resolves.toBe('fresh-token');
-    expect(mint).toHaveBeenCalledTimes(1);
-  });
-
-  it('clears L1 permissions populated while a permission KV delete is still pending', async () => {
-    const backing = new Map<string, string>();
-    const permissionKey = 'gh-permissions:v1:standard:917';
-    backing.set(
-      permissionKey,
-      JSON.stringify({
-        permissions: { contents: 'write' },
-        expiresAt: Date.now() + 5 * 60 * 1000,
-      })
-    );
-    const tokenCache = createJsonTokenCache(backing);
-    let releaseDelete!: () => void;
-    const deleteGate = new Promise<void>(resolve => {
-      releaseDelete = resolve;
-    });
-    const storedDelete = tokenCache.delete.getMockImplementation()!;
-    tokenCache.delete.mockImplementation(async (key: string) => {
-      if (key === permissionKey) await deleteGate;
-      await storedDelete(key);
-    });
-    mockGetInstallation.mockResolvedValue({ data: { permissions: { contents: 'read' } } });
-    vi.mocked(createAppAuth).mockReturnValue(
-      Object.assign(vi.fn().mockResolvedValue({ token: 'synthetic-app-jwt' }), { hook: vi.fn() })
-    );
-    const service = new GitHubTokenService({
-      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-      GITHUB_APP_ID: 'app-id',
-      STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'synthetic-key' }),
-      TOKEN_CACHE: tokenCache,
-    } as unknown as CloudflareEnv);
-
-    const invalidation = service.invalidateInstallationPermissionsCache('917');
-    await expect(
-      service.resolveSessionRepositoryPermissions('917', 'standard', null)
-    ).resolves.toEqual({ contents: 'write' });
-    releaseDelete();
-    await invalidation;
-    expect(backing.has(permissionKey)).toBe(false);
-
-    await expect(
-      service.resolveSessionRepositoryPermissions('917', 'standard', null)
-    ).resolves.toEqual({ contents: 'read' });
-    expect(mockGetInstallation).toHaveBeenCalledTimes(1);
   });
 
   it.each([true, false])(
@@ -2539,7 +1784,6 @@ describe('GitHubTokenService', () => {
     expect(request.headers.get('X-Kilo-Org')).toBe(ORGANIZATION);
     expect(request.headers.get('Kilo-Egress-Authorization')).toBe('Bearer synthetic-sts-token');
     expect(globalFetch).not.toHaveBeenCalled();
-    vi.unstubAllGlobals();
   });
 
   it('sends the repository-permission lookup through the egress with its organization', async () => {
@@ -2577,7 +1821,6 @@ describe('GitHubTokenService', () => {
       requests.some(request => request.method === 'POST' && request.url.endsWith('/access_tokens'))
     ).toBe(true);
     expect(globalFetch).not.toHaveBeenCalled();
-    vi.unstubAllGlobals();
   });
 
   it('keeps the repository-permission lookup direct for an unenrolled organization', async () => {
@@ -2620,7 +1863,6 @@ describe('GitHubTokenService', () => {
     expect(globalFetch.mock.calls.map(([input]) => requestUrlOf(input))).toContain(
       'https://api.github.com/app/installations/4343'
     );
-    vi.unstubAllGlobals();
   });
 
   it('sends the installation login repair lookup through the egress with its organization', async () => {
@@ -2651,7 +1893,6 @@ describe('GitHubTokenService', () => {
     expect(request.url.endsWith('/app/installations/4444')).toBe(true);
     expect(request.headers.get('X-Kilo-Org')).toBe(ENROLLED_ORGANIZATION);
     expect(globalFetch).not.toHaveBeenCalled();
-    vi.unstubAllGlobals();
   });
 
   it('keeps the installation login repair lookup direct for an unenrolled organization', async () => {
@@ -2692,7 +1933,6 @@ describe('GitHubTokenService', () => {
     expect(globalFetch.mock.calls.map(([input]) => requestUrlOf(input))).toContain(
       'https://api.github.com/app/installations/4545'
     );
-    vi.unstubAllGlobals();
   });
 
   it('keeps the authorized recovery mint on the egress with an empty token cache', async () => {
@@ -2731,7 +1971,6 @@ describe('GitHubTokenService', () => {
     expect(request.url.endsWith('/app/installations/4646/access_tokens')).toBe(true);
     expect(request.headers.get('X-Kilo-Org')).toBe(ENROLLED_ORGANIZATION);
     expect(globalFetch).not.toHaveBeenCalled();
-    vi.unstubAllGlobals();
   });
 
   it('forwards the recovery option and keeps the default mint option off', async () => {

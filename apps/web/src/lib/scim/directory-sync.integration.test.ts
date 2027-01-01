@@ -4564,6 +4564,71 @@ describe('deleteDirectoryOrganization', () => {
     expect(groupRow.deletedAt).not.toBeNull();
   });
 
+  test('disconnects review links for stranded customer-created sub-organizations on root deletion', async () => {
+    const parentId = await seedOrganization();
+    const groupId = await seedSubOrganization();
+    const [firstStrandedId, secondStrandedId] = await seedManualChildren(parentId, 2, 'stranded');
+    jest
+      .mocked(disconnectLeavingFamilyReviewLinks)
+      .mockRejectedValueOnce(new Error('unlink failed'));
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(deleteDirectoryOrganization(directoryId)).resolves.toEqual({
+        id: parentId,
+        deleted: true,
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    const calls = jest.mocked(disconnectLeavingFamilyReviewLinks).mock.calls.map(([arg]) => arg);
+    expect(calls).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ organizationId: parentId, previousRootOrganizationId: parentId }),
+        expect.objectContaining({ organizationId: groupId, previousRootOrganizationId: parentId }),
+        expect.objectContaining({
+          organizationId: firstStrandedId,
+          previousRootOrganizationId: parentId,
+        }),
+        expect.objectContaining({
+          organizationId: secondStrandedId,
+          previousRootOrganizationId: parentId,
+        }),
+      ])
+    );
+  });
+
+  test('does not disconnect review links for unbound children when releasing an adopted root', async () => {
+    const adoptedDomain = `disconnect-adopted-stranded-${suffix}.test`;
+    const adoptedRoot = await createOrganization(`Adopted Root ${suffix}`, null);
+    trackOrganization(adoptedRoot.id);
+    await db
+      .insert(organization_sso_domains)
+      .values({ organization_id: adoptedRoot.id, domain: adoptedDomain });
+    getWorkOsOrganization.mockResolvedValue({
+      id: workOSOrganizationId,
+      externalId: null,
+      domains: [{ domain: adoptedDomain, state: 'verified', verificationStrategy: 'dns' }],
+    });
+    await expect(
+      upsertDirectoryOrganization(directoryId, {
+        workOSOrganizationId,
+        name: `Ignored ${suffix}`,
+      })
+    ).resolves.toEqual({ id: adoptedRoot.id, created: false });
+    const [unboundChildId] = await seedManualChildren(adoptedRoot.id, 1, 'adopted-stranded');
+
+    await expect(deleteDirectoryOrganization(directoryId)).resolves.toEqual({
+      id: adoptedRoot.id,
+      deleted: true,
+    });
+
+    const calls = jest.mocked(disconnectLeavingFamilyReviewLinks).mock.calls.map(([arg]) => arg);
+    expect(calls).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ organizationId: unboundChildId })])
+    );
+  });
+
   test('releases an adopted root and a manually bound child without deleting them', async () => {
     const adoptedDomain = `disconnect-adopted-${suffix}.test`;
     const adoptedRoot = await createOrganization(`Adopted Root ${suffix}`, null);

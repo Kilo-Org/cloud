@@ -520,6 +520,49 @@ describe('fetchNativeSnapshot', () => {
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 
+  it('reuses settled entity JSON blobs across snapshot reads when a cache is supplied', async () => {
+    const cache = new NativeSnapshotBlobCache(1024);
+    const entities = [
+      { kind: 'instruction-blob', id: 'one', revision: 4, blob: { hash, bytes: 100 } },
+    ];
+    const steps = (): Step[] => [
+      { path: sessionPath, body: state() },
+      { path: pagePath(), body: page(entities) },
+      { path: `${sessionPath}/blobs/${hash}`, body: { text: 'cached' } },
+    ];
+    const first = fakeFetch(steps());
+    await fetchNativeSnapshot(first.request, sessionID, undefined, undefined, cache);
+    const second = fakeFetch(steps());
+    await fetchNativeSnapshot(second.request, sessionID, undefined, undefined, cache);
+    const blobPath = `${sessionPath}/blobs/${hash}`;
+    expect(first.fetch.mock.calls.filter(([path]) => path === blobPath)).toHaveLength(1);
+    // The second read answers the entity blob from the cache without requesting it again.
+    expect(second.fetch.mock.calls.filter(([path]) => path === blobPath)).toHaveLength(0);
+  });
+
+  it('reuses cached JSON null entity blobs without treating them as misses', async () => {
+    const cache = new NativeSnapshotBlobCache(1024);
+    const entities = [
+      { kind: 'instruction-blob', id: 'one', revision: 4, blob: { hash, bytes: 4 } },
+    ];
+    const steps = (): Step[] => [
+      { path: sessionPath, body: state() },
+      { path: pagePath(), body: page(entities) },
+      { path: `${sessionPath}/blobs/${hash}`, body: null },
+    ];
+    const first = fakeFetch(steps());
+    expect(
+      await fetchNativeSnapshot(first.request, sessionID, undefined, undefined, cache)
+    ).toMatchObject({ messages: [] });
+    const second = fakeFetch(steps());
+    expect(
+      await fetchNativeSnapshot(second.request, sessionID, undefined, undefined, cache)
+    ).toMatchObject({ messages: [] });
+    expect(
+      second.fetch.mock.calls.filter(([path]) => path === `${sessionPath}/blobs/${hash}`)
+    ).toHaveLength(0);
+  });
+
   it('discards all earlier pages and restarts state on a revision conflict', async () => {
     const obsolete = entity('message', 'msg_old', {
       seq: 0,

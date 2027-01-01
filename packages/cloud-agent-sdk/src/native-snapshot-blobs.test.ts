@@ -72,3 +72,90 @@ it('drops a body whose advertised size disagrees with the settled one', () => {
   // The disagreement drops the entry instead of leaving a body the caller cannot use.
   expect(cache.read('ses_a', hash, 3)).toBeUndefined();
 });
+
+it('keeps entity JSON entries separate from attachment bodies for the same session and hash', () => {
+  const cache = new NativeSnapshotBlobCache(1024);
+  cache.write('ses_a', hash, body);
+  expect(cache.readEntity('ses_a', hash, 3)).toBeUndefined();
+  const value = { text: 'entity' };
+  cache.writeEntity('ses_a', hash, 3, value);
+  expect(cache.read('ses_a', hash, 3)).toEqual(body);
+  expect(cache.readEntity('ses_a', hash, 3)).toEqual({ value });
+});
+
+it('parses a fresh entity copy on every read and distinguishes JSON null from a miss', () => {
+  const cache = new NativeSnapshotBlobCache(1024);
+  const value = { nested: { count: 1 } };
+  cache.writeEntity('ses_a', hash, 20, value);
+  const first = cache.readEntity('ses_a', hash, 20);
+  expect(first).toEqual({ value });
+  if (!first) throw new Error('expected cached entity');
+  (first.value as { nested: { count: number } }).nested.count = 2;
+  expect(cache.readEntity('ses_a', hash, 20)).toEqual({ value });
+  cache.writeEntity('ses_a', other, 4, null);
+  expect(cache.readEntity('ses_a', other, 4)).toEqual({ value: null });
+  expect(cache.readEntity('ses_a', hash, 4)).toBeUndefined();
+});
+
+it('shares one budget between attachments and entity entries, evicting the least recently read', () => {
+  // Attachment costs 146 bytes; each `"x"` entity costs 3 * 2 + 138 = 144 bytes.
+  const cache = new NativeSnapshotBlobCache(300);
+  cache.write('ses_a', hash, body);
+  cache.writeEntity('ses_a', other, 3, 'x');
+  // Touch the attachment so the entity entry is the oldest.
+  expect(cache.read('ses_a', hash, 3)).toEqual(body);
+  cache.writeEntity('ses_a', third, 3, 'y');
+  expect(cache.readEntity('ses_a', other, 3)).toBeUndefined();
+  expect(cache.read('ses_a', hash, 3)).toEqual(body);
+  expect(cache.readEntity('ses_a', third, 3)).toEqual({ value: 'y' });
+});
+
+it('rejects an oversized entity entry without evicting fitting entries', () => {
+  const cache = new NativeSnapshotBlobCache(200);
+  cache.write('ses_a', hash, body);
+  cache.writeEntity('ses_a', other, 3, 'A'.repeat(80));
+  expect(cache.readEntity('ses_a', other, 3)).toBeUndefined();
+  expect(cache.read('ses_a', hash, 3)).toEqual(body);
+});
+
+it('drops an entity entry whose advertised size disagrees with the settled one', () => {
+  const cache = new NativeSnapshotBlobCache(1024);
+  cache.writeEntity('ses_a', hash, 10, { text: 'entity' });
+  expect(cache.readEntity('ses_a', hash, 11)).toBeUndefined();
+  expect(cache.readEntity('ses_a', hash, 10)).toBeUndefined();
+});
+
+it('expires entries after the default sliding TTL and sweeps expired entries on write', () => {
+  let now = 0;
+  const spy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    const cache = new NativeSnapshotBlobCache(4096);
+    cache.write('ses_a', hash, body);
+    cache.writeEntity('ses_a', other, 3, 'x');
+    // Halfway through the default ten-minute TTL, reading the attachment slides only its TTL.
+    now = 5 * 60 * 1000;
+    expect(cache.read('ses_a', hash, 3)).toEqual(body);
+    // At ten minutes the untouched entity entry is expired and the write sweeps it.
+    now = 10 * 60 * 1000;
+    cache.writeEntity('ses_a', third, 3, 'y');
+    expect(cache.readEntity('ses_a', other, 3)).toBeUndefined();
+    expect(cache.read('ses_a', hash, 3)).toEqual(body);
+    // The attachment was read at ten minutes, so its sliding TTL now ends twenty minutes in.
+    now = 20 * 60 * 1000;
+    expect(cache.read('ses_a', hash, 3)).toBeUndefined();
+    expect(cache.readEntity('ses_a', third, 3)).toBeUndefined();
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('clears every attachment and entity entry', () => {
+  const cache = new NativeSnapshotBlobCache(1024);
+  cache.write('ses_a', hash, body);
+  cache.writeEntity('ses_a', other, 3, 'x');
+  cache.clear();
+  expect(cache.read('ses_a', hash, 3)).toBeUndefined();
+  expect(cache.readEntity('ses_a', other, 3)).toBeUndefined();
+  cache.write('ses_a', hash, otherBody);
+  expect(cache.read('ses_a', hash, 3)).toEqual(otherBody);
+});

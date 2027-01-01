@@ -134,6 +134,14 @@ export type NativeAssetReader = (
 ) => Promise<ArrayBuffer>;
 type ResolvedEntity = { entity: NativeEntity; value: unknown };
 
+/** One settled entity JSON blob, wrapped so a JSON `null` stays distinct from a miss. */
+type ResolvedEntityValue = { value: unknown };
+
+type SnapshotEntityStore = {
+  read(hash: string, bytes: number): ResolvedEntityValue | undefined;
+  write(hash: string, bytes: number, value: unknown): void;
+};
+
 /** Portable wire entities; blob references remain available to callers. */
 export type NativeEntity = z.infer<typeof entitySchema>;
 
@@ -293,6 +301,20 @@ type SnapshotBlobStore = {
   read(hash: string, bytes: number): NativeSnapshotBlob | undefined;
   write(hash: string, blob: NativeSnapshotBlob): void;
 };
+
+/** Entity JSON bodies retained for one call only, reused across its retry attempts. */
+function localEntityStore(): SnapshotEntityStore {
+  const retained = new Map<string, { bytes: number; value: unknown }>();
+  return {
+    read: (hash, bytes) => {
+      const cached = retained.get(hash);
+      return cached?.bytes === bytes ? { value: cached.value } : undefined;
+    },
+    write: (hash, bytes, value) => {
+      retained.set(hash, { bytes, value });
+    },
+  };
+}
 
 /** Attachment bodies retained for one call only, reused across its retry attempts. */
 function localBlobStore(): SnapshotBlobStore {
@@ -505,7 +527,7 @@ async function readSnapshot(
   request: Request,
   sessionID: string,
   readAsset?: NativeAssetReader,
-  resolvedEntities: Map<string, unknown> = new Map(),
+  resolvedEntities: SnapshotEntityStore = localEntityStore(),
   blobs: SnapshotBlobStore = localBlobStore(),
   options: NativeSnapshotReadOptions = {}
 ): Promise<NativeSnapshot> {
@@ -560,9 +582,10 @@ async function readSnapshot(
   const resolved: ResolvedEntity[] = [];
   // Collect blob-backed entities in appearance order and read each distinct
   // body once, concurrently within the bounded window. Content-addressed
-  // entries cached from a previous retry attempt are reused as-is.
-  const pending: { entity: NativeEntity; hash: string }[] = [];
-  const hashes = new Set<string>();
+  // entries cached from a previous retry attempt or an earlier snapshot read
+  // are reused as-is.
+  const pending: { entity: NativeEntity; hash: string; bytes: number }[] = [];
+  const hashes = new Map<string, number>();
   for (const entity of included) {
     if ('value' in entity) {
       resolved.push({ entity, value: entity.value });
@@ -571,23 +594,27 @@ async function readSnapshot(
     // Bare asset blob references are raw bytes, not entity JSON. Resolve only
     // explicit inline mappings bound to authoritative native attachment positions.
     if (entity.kind === 'asset') continue;
-    pending.push({ entity, hash: entity.blob.hash });
-    hashes.add(entity.blob.hash);
+    pending.push({ entity, hash: entity.blob.hash, bytes: entity.blob.bytes });
+    if (!hashes.has(entity.blob.hash)) hashes.set(entity.blob.hash, entity.blob.bytes);
+  }
+  const missing: { hash: string; bytes: number }[] = [];
+  for (const [hash, bytes] of hashes) {
+    // Reading a shared-cache hit pins it in this call's store before other
+    // writes can evict it.
+    if (!resolvedEntities.read(hash, bytes)) missing.push({ hash, bytes });
   }
   await readWithBoundedConcurrency(
     SNAPSHOT_READ_CONCURRENCY,
-    [...hashes]
-      .filter(hash => !resolvedEntities.has(hash))
-      .map(hash => async () => {
-        // Non-asset entity bodies are canonical JSON.
-        const value = z.json().parse(await request<unknown>(`${path}/blobs/${hash}`));
-        resolvedEntities.set(hash, value);
-      })
+    missing.map(({ hash, bytes }) => async () => {
+      // Non-asset entity bodies are canonical JSON.
+      const value = z.json().parse(await request<unknown>(`${path}/blobs/${hash}`));
+      resolvedEntities.write(hash, bytes, value);
+    })
   );
   for (const item of pending) {
-    const value = resolvedEntities.get(item.hash);
-    if (value === undefined) throw new Error('Native snapshot blob read was skipped');
-    resolved.push({ entity: item.entity, value });
+    const result = resolvedEntities.read(item.hash, item.bytes);
+    if (!result) throw new Error('Native snapshot blob read was skipped');
+    resolved.push({ entity: item.entity, value: result.value });
   }
   let session: NativeSnapshotSession | undefined;
   for (const item of resolved) {
@@ -693,9 +720,26 @@ export async function fetchNativeSnapshot(
   // attempts; an unchanged body cannot return different bytes. A supplied
   // client cache extends that reuse to later reads of the same session, but
   // this call's own bodies stay in a call-local map: one snapshot can want
-  // more attachment bytes than the whole cache budget, and evicting a body
-  // this call just downloaded would fail the read it is assembling.
-  const resolvedEntities = new Map<string, unknown>();
+  // more attachment or entity bytes than the whole cache budget, and evicting
+  // a body this call just downloaded would fail the read it is assembling.
+  const settledEntities = localEntityStore();
+  const entityStore: SnapshotEntityStore = blobs
+    ? {
+        read: (hash, bytes) => {
+          const local = settledEntities.read(hash, bytes);
+          if (local) return local;
+          const shared = blobs.readEntity(sessionID, hash, bytes);
+          // Pin a shared-cache hit for the rest of this call, just as attachment hits are
+          // pinned, so later writes cannot evict an entity this call still has to publish.
+          if (shared) settledEntities.write(hash, bytes, shared.value);
+          return shared;
+        },
+        write: (hash, bytes, value) => {
+          settledEntities.write(hash, bytes, value);
+          blobs.writeEntity(sessionID, hash, bytes, value);
+        },
+      }
+    : settledEntities;
   const settled = localBlobStore();
   const blobStore: SnapshotBlobStore = blobs
     ? {
@@ -722,7 +766,7 @@ export async function fetchNativeSnapshot(
           cancellable,
           sessionID,
           cancellableAsset,
-          resolvedEntities,
+          entityStore,
           blobStore,
           options
         );

@@ -11,12 +11,14 @@ import { db, pool, type DrizzleTransaction } from '@kilocode/web-shared/lib/driz
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
+  isPromotionalGrantEligibleForExpiryEdit,
   lockCreditOwners,
   refundCreditTransaction,
   restoreCreditRefund,
   retireCreditBalance,
   transferCreditLots,
   transferCreditLotsBatch,
+  type PromotionalExpiryEligibilityRow,
 } from './creditAdjustments';
 
 const { credit_transactions, kilocode_users, organizations } = schema;
@@ -24,6 +26,35 @@ const { credit_transactions, kilocode_users, organizations } = schema;
 const beforeDeadline = new Date('2030-01-01T00:00:00.000Z');
 const deadline = '2030-06-01T00:00:00.000Z';
 const afterDeadline = new Date('2030-07-01T00:00:00.000Z');
+
+const promotionalTransferInLot: PromotionalExpiryEligibilityRow = {
+  amount_microdollars: 100,
+  is_free: true,
+  paid_credit_policy: null,
+  credit_source: 'promotion',
+  credit_category: 'parent_to_child_transfer_in',
+  stripe_payment_id: null,
+  coinbase_credit_block_id: null,
+  is_kilo_pass_base: false,
+};
+
+describe('isPromotionalGrantEligibleForExpiryEdit', () => {
+  it('allows promotion-sourced parent-to-child transfer-in lots', () => {
+    expect(isPromotionalGrantEligibleForExpiryEdit(promotionalTransferInLot)).toBe(true);
+  });
+
+  it.each([null, 'stripe', 'other'])(
+    'rejects parent-to-child transfer-in lots with credit_source %p',
+    creditSource => {
+      expect(
+        isPromotionalGrantEligibleForExpiryEdit({
+          ...promotionalTransferInLot,
+          credit_source: creditSource,
+        })
+      ).toBe(false);
+    }
+  );
+});
 
 function createQueryCountingDb() {
   const statements: string[] = [];

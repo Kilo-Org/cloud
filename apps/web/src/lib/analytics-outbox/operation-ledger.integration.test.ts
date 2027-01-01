@@ -1930,12 +1930,14 @@ describe('operation ledger (integration)', () => {
     ] as const) {
       const returned = settledById.get(rowId);
       expect(returned).toMatchObject(expected);
+      expect(returned?.canonical_result).toEqual(expected.canonical_result);
       const [persisted] = await db
         .select()
         .from(operation_ledgers)
         .where(eq(operation_ledgers.id, rowId));
       expect(persisted).toEqual(returned);
       expect(persisted).toMatchObject(expected);
+      expect(persisted?.canonical_result).toEqual(expected.canonical_result);
     }
   });
 

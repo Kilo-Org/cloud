@@ -60,6 +60,7 @@ describe('fetchCloudAgentStreamTicket', () => {
           Authorization: 'Bearer tok-1',
         },
         body: JSON.stringify({ cloudAgentSessionId: 'agent-1', organizationId: 'org-1' }),
+        signal: expect.any(AbortSignal),
       }
     );
   });
@@ -143,13 +144,40 @@ describe('fetchCloudAgentStreamTicket', () => {
   });
 
   it('forwards an AbortSignal so the caller can cancel the request', async () => {
-    fetchMock.mockResolvedValue(okResponse({ ticket: 't-1', expiresAt: 123 }));
+    fetchMock.mockImplementation(
+      (_input: string, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        })
+    );
     const controller = new AbortController();
 
-    await fetchCloudAgentStreamTicket('agent-1', undefined, { signal: controller.signal });
+    const rejection = (async () => {
+      try {
+        return await fetchCloudAgentStreamTicket('agent-1', undefined, {
+          signal: controller.signal,
+        });
+      } catch (error: unknown) {
+        return error;
+      }
+    })();
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalled();
+    });
 
     const init = fetchMock.mock.calls[0]?.[1] as { signal?: AbortSignal };
-    expect(init.signal).toBe(controller.signal);
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    expect(init.signal).not.toBe(controller.signal);
+    expect(init.signal?.aborted).toBe(false);
+
+    controller.abort();
+    expect(init.signal?.aborted).toBe(true);
+    await expect(rejection).resolves.toMatchObject({
+      name: 'StreamTicketFetchError',
+      retryable: false,
+    });
   });
 
   it('applies timeoutMs to the ticket request', async () => {

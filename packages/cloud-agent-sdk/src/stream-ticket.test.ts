@@ -1,9 +1,11 @@
 import {
   buildStreamTicketRequestBody,
   CLOUD_AGENT_STREAM_TICKET_PATH,
+  DEFAULT_STREAM_TICKET_TIMEOUT_MS,
   parseStreamTicketResponse,
   readStreamTicketRefusalMessage,
   requestCloudAgentStreamTicket,
+  StreamTicketFetchError,
   StreamTicketHttpError,
   streamTicketRequestSchema,
 } from './stream-ticket';
@@ -64,6 +66,7 @@ describe('stream-ticket contract', () => {
 
 describe('requestCloudAgentStreamTicket', () => {
   afterEach(() => {
+    jest.useRealTimers();
     jest.restoreAllMocks();
   });
 
@@ -89,8 +92,10 @@ describe('requestCloudAgentStreamTicket', () => {
         Authorization: 'Bearer token-1',
       },
       body: JSON.stringify({ cloudAgentSessionId: 'session-1', organizationId: 'org-1' }),
-      signal: controller.signal,
+      signal: expect.any(AbortSignal),
     });
+    const requestSignal = fetchMock.mock.calls[0]?.[1]?.signal;
+    expect(requestSignal).not.toBe(controller.signal);
   });
 
   it('omits absent or empty tokens and organizationId', async () => {
@@ -107,8 +112,83 @@ describe('requestCloudAgentStreamTicket', () => {
         redirect: 'manual',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ cloudAgentSessionId: 'session-1' }),
+        signal: expect.any(AbortSignal),
       }
     );
+  });
+
+  it('applies the default deadline when no timeoutMs is passed', async () => {
+    jest.useFakeTimers();
+    let fetchSignal: AbortSignal | undefined;
+    jest.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
+      fetchSignal = init?.signal ?? undefined;
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () =>
+          reject(new DOMException('Aborted', 'AbortError'))
+        );
+      });
+    });
+
+    const rejection = requestCloudAgentStreamTicket('session-1', {
+      baseUrl: 'https://api.test',
+    }).catch((error: unknown) => error);
+
+    expect(fetchSignal).toBeInstanceOf(AbortSignal);
+    expect(fetchSignal?.aborted).toBe(false);
+    await jest.advanceTimersByTimeAsync(DEFAULT_STREAM_TICKET_TIMEOUT_MS - 1);
+    expect(fetchSignal?.aborted).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(fetchSignal?.aborted).toBe(true);
+    await expect(rejection).resolves.toMatchObject({
+      name: 'StreamTicketFetchError',
+      message: 'Failed to get stream ticket',
+      retryable: true,
+    });
+    expect(await rejection).toBeInstanceOf(StreamTicketFetchError);
+  });
+
+  it('lets an explicit timeoutMs override the default deadline', async () => {
+    jest.useFakeTimers();
+    let fetchSignal: AbortSignal | undefined;
+    jest.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
+      fetchSignal = init?.signal ?? undefined;
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () =>
+          reject(new DOMException('Aborted', 'AbortError'))
+        );
+      });
+    });
+
+    const shorter = requestCloudAgentStreamTicket('session-1', {
+      baseUrl: 'https://api.test',
+      timeoutMs: 5,
+    }).catch((error: unknown) => error);
+    await jest.advanceTimersByTimeAsync(4);
+    expect(fetchSignal?.aborted).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(fetchSignal?.aborted).toBe(true);
+    await expect(shorter).resolves.toMatchObject({ retryable: true });
+
+    const longer = requestCloudAgentStreamTicket('session-2', {
+      baseUrl: 'https://api.test',
+      timeoutMs: DEFAULT_STREAM_TICKET_TIMEOUT_MS + 5_000,
+    }).catch((error: unknown) => error);
+    await jest.advanceTimersByTimeAsync(DEFAULT_STREAM_TICKET_TIMEOUT_MS);
+    expect(fetchSignal?.aborted).toBe(false);
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(fetchSignal?.aborted).toBe(true);
+    await expect(longer).resolves.toMatchObject({ retryable: true });
+  });
+
+  it('clears the default deadline timer after settling', async () => {
+    jest.useFakeTimers();
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(Response.json({ ticket: 'ticket-1', expiresAt: 123 }));
+
+    await requestCloudAgentStreamTicket('session-1', { baseUrl: 'https://api.test' });
+
+    expect(jest.getTimerCount()).toBe(0);
   });
 
   it('throws StreamTicketHttpError carrying status and refusal message', async () => {

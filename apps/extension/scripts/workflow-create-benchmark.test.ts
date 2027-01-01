@@ -6,6 +6,7 @@ import { access, chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { SUMMARY_PREFIX } from '../src/shared/agent-context-compaction';
 import { TASK_BENCH_SCENARIOS } from '../src/shared/agent-task-bench-scenarios';
 import { BENCH_SCENARIOS } from '../src/shared/agent-workflow-bench-scenarios';
 import type { BenchEvent } from '../src/shared/agent-workflow-bench-scoring';
@@ -16,12 +17,44 @@ import {
   CleanupBlockerError,
   createConversationStoreReader,
   launchContext,
+  readStoredBenchWorkflows,
   scenarioMode,
   snapshotTurn,
   StorageParseError,
 } from './workflow-create-benchmark.ts';
 
 const operatorAction = 'delete the throwaway profile and revoke the Kilo session this run used';
+
+const ownerMarker = (subject: string): string =>
+  JSON.stringify({
+    grantId: '00000000-0000-4000-8000-000000000001',
+    subject,
+  });
+
+const storedWorkflow = (
+  id: string,
+  overrides: Record<string, unknown> = {}
+): Record<string, unknown> => ({
+  approvedScriptHash: 'approved-hash',
+  createdAt: 1,
+  description: 'Stored workflow',
+  id,
+  name: 'Stored workflow',
+  scopeOrigin: 'https://example.com',
+  script: 'return { done: true }',
+  updatedAt: 2,
+  ...overrides,
+});
+
+const storedWorkflowMetadata = (workflow: Record<string, unknown>): Record<string, unknown> => ({
+  approvedScriptHash: workflow['approvedScriptHash'],
+  createdAt: workflow['createdAt'],
+  description: workflow['description'],
+  id: workflow['id'],
+  name: workflow['name'],
+  scopeOrigin: workflow['scopeOrigin'],
+  updatedAt: workflow['updatedAt'],
+});
 
 /** A throwaway profile with the extension storage the CLI token would sit in. */
 const makeProfileDir = async (): Promise<string> => {
@@ -134,7 +167,7 @@ describe('benchmark conversation storage', () => {
   it('resolves and caches the scoped conversation storage key per attempt', async () => {
     const scoped = { activeConversationId: 'conv-1', conversations: [] };
     const storage = {
-      kiloAccountOwner: JSON.stringify({ subject: 'user-1' }),
+      kiloAccountOwner: ownerMarker('user-1'),
       'kiloAgentConversations:user-1': scoped,
     };
     const calls: string[] = [];
@@ -152,7 +185,7 @@ describe('benchmark conversation storage', () => {
 
   it('falls back to the unscoped conversation store when no scoped store exists', async () => {
     const fallback = { activeConversationId: 'conv-2', conversations: [] };
-    const storage = { kiloAccountOwner: { subject: 'user-2' }, kiloAgentConversations: fallback };
+    const storage = { kiloAccountOwner: ownerMarker('user-2'), kiloAgentConversations: fallback };
     const calls: string[] = [];
     const reader = createConversationStoreReader(storagePage(storage, calls));
 
@@ -170,7 +203,13 @@ describe('benchmark conversation storage', () => {
   it('hydrates the active conversation events from its per-conversation item', async () => {
     const events = [
       { id: 'msg-1', type: 'message', role: 'assistant', text: 'hello' },
-      { id: 'call-1', type: 'tool-call', name: 'save_workflow', arguments: { name: 'Workflow' } },
+      {
+        id: 'call-1',
+        type: 'tool-call',
+        name: 'save_workflow',
+        arguments: { name: 'Workflow' },
+        tabId: 1,
+      },
     ];
     const metadata = {
       id: 'conv-1',
@@ -184,7 +223,7 @@ describe('benchmark conversation storage', () => {
       version: 2,
     };
     const storage = {
-      kiloAccountOwner: { subject: 'user-1' },
+      kiloAccountOwner: ownerMarker('user-1'),
       'kiloAgentConversationItem:user-1::conv-1': { events },
       'kiloAgentConversations:user-1': index,
     };
@@ -223,7 +262,7 @@ describe('benchmark conversation storage', () => {
     const first = createConversationStoreReader(
       storagePage(
         {
-          kiloAccountOwner: { subject: 'user-a' },
+          kiloAccountOwner: ownerMarker('user-a'),
           'kiloAgentConversations:user-a': { activeConversationId: 'a' },
         },
         firstCalls
@@ -232,7 +271,7 @@ describe('benchmark conversation storage', () => {
     const second = createConversationStoreReader(
       storagePage(
         {
-          kiloAccountOwner: { subject: 'user-b' },
+          kiloAccountOwner: ownerMarker('user-b'),
           'kiloAgentConversations:user-b': { activeConversationId: 'b' },
         },
         secondCalls
@@ -261,6 +300,7 @@ describe('benchmark conversation storage', () => {
               name: 'save_workflow',
               arguments: { name: 'Workflow' },
               extra: 'drop-me',
+              tabId: 1,
             },
           ],
         },
@@ -299,6 +339,200 @@ describe('benchmark conversation storage', () => {
     );
 
     expect(failure).toBeInstanceOf(StorageParseError);
+  });
+});
+
+describe('benchmark conversation contract regressions', () => {
+  it('accepts compaction-summary and error events and redacts their content', async () => {
+    const store = {
+      activeConversationId: 'conv-1',
+      conversations: [
+        {
+          id: 'conv-1',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+          events: [
+            { id: 'summary-1', type: 'compaction-summary', text: 'secret summary' },
+            { id: 'error-1', type: 'error', title: 'secret title', detail: 'secret detail' },
+          ],
+        },
+      ],
+    };
+    const snapshot = await snapshotTurn(snapshotPanel(), () => Promise.resolve(store));
+
+    expect(snapshot.events).toStrictEqual([
+      { id: 'summary-1', type: 'compaction-summary', text: 'secret summary' },
+      { id: 'error-1', type: 'error', title: 'secret title', detail: 'secret detail' },
+    ]);
+
+    const record = buildAttemptRecord({
+      attempt: 1,
+      scenarioId: 'scenario-x',
+      mode: 'safe',
+      headless: true,
+      startedAtIso: '2026-01-01T00:00:00.000Z',
+      gitHead: 'abc123',
+      followUpDate: '2026-02-15',
+      creditAccount: '',
+      requests: makeRequests(),
+      savedAtOffsetMs: null,
+      createSentOffsetMs: 0,
+      attemptStartMs: Date.now(),
+      followUpSent: false,
+      events: snapshot.events,
+      offsetByEventId: new Map([
+        ['summary-1', 1000],
+        ['error-1', 2000],
+      ]),
+      success: false,
+      failureReason: 'deadline',
+    });
+
+    expect(record.transcript).toStrictEqual([
+      { type: 'compaction-summary', offsetSeconds: 1, text: '<text: 14 chars>' },
+      { type: 'error', offsetSeconds: 2, title: '<title: 12 chars>' },
+    ]);
+    expect(JSON.stringify(record)).not.toContain('secret');
+  });
+
+  it('promotes a leading legacy summary message to compaction-summary', async () => {
+    const store = {
+      activeConversationId: 'conv-1',
+      conversations: [
+        {
+          id: 'conv-1',
+          events: [
+            {
+              id: 'summary-1',
+              type: 'message',
+              role: 'assistant',
+              text: `${SUMMARY_PREFIX}Earlier context`,
+            },
+            { id: 'user-1', type: 'message', role: 'user', text: 'next question' },
+          ],
+        },
+      ],
+    };
+
+    const snapshot = await snapshotTurn(snapshotPanel(), () => Promise.resolve(store));
+
+    expect(snapshot.events).toStrictEqual([
+      {
+        id: 'summary-1',
+        type: 'compaction-summary',
+        text: `${SUMMARY_PREFIX}Earlier context`,
+      },
+      { id: 'user-1', type: 'message', role: 'user', text: 'next question' },
+    ]);
+  });
+
+  it('normalizes eval and retired page tools during v2 partitioned hydration', async () => {
+    const index = {
+      activeConversationId: 'conv-1',
+      conversations: [
+        {
+          id: 'conv-1',
+          title: 'Legacy tools',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conv-1'],
+      version: 2,
+    };
+    const storage = {
+      kiloAccountOwner: ownerMarker('user-1'),
+      'kiloAgentConversationItem:user-1::conv-1': {
+        events: [
+          { id: 'call-eval', type: 'tool-call', name: 'eval', code: 'return 1', tabId: 1 },
+          { id: 'call-legacy', type: 'tool-call', name: 'get_page_snapshot', tabId: 1 },
+        ],
+      },
+      'kiloAgentConversations:user-1': index,
+    };
+    const reader = createConversationStoreReader(storagePage(storage, []));
+
+    const snapshot = await snapshotTurn(snapshotPanel(), reader);
+
+    expect(snapshot.events).toStrictEqual([
+      {
+        id: 'call-eval',
+        type: 'tool-call',
+        name: 'kilo_browser_evaluate',
+        arguments: { function: 'return 1' },
+      },
+      {
+        id: 'call-legacy',
+        type: 'tool-call',
+        name: 'kilo_browser_snapshot',
+        arguments: {},
+      },
+    ]);
+  });
+
+  it('rejects malformed account owner markers instead of treating them as signed out', async () => {
+    const invalidJsonReader = createConversationStoreReader(
+      storagePage({ kiloAccountOwner: 'not-json' }, [])
+    );
+    const invalidShapeReader = createConversationStoreReader(
+      storagePage({ kiloAccountOwner: { subject: 'user-1' } }, [])
+    );
+
+    await expect(invalidJsonReader()).rejects.toThrow('not a grant');
+    await expect(invalidShapeReader()).rejects.toThrow('cannot be read');
+  });
+});
+
+describe('benchmark stored workflow reads', () => {
+  it('reads an indexed workflow through the read-only workflow storage adapter', async () => {
+    const workflow = storedWorkflow('wf-1');
+    const storage = {
+      kiloAccountOwner: ownerMarker('user-1'),
+      'kiloAgentWorkflowsIndex:user-1': {
+        metadata: [storedWorkflowMetadata(workflow)],
+        revision: 'rev-1',
+      },
+      'kiloAgentWorkflowsIndexRevision:user-1': 'rev-1',
+      'kiloAgentWorkflowItem:user-1::wf-1': workflow,
+    };
+    const calls: string[] = [];
+
+    const workflows = await readStoredBenchWorkflows(storagePage(storage, calls));
+
+    expect(workflows).toStrictEqual([
+      {
+        approvedScriptHash: 'approved-hash',
+        description: 'Stored workflow',
+        id: 'wf-1',
+        name: 'Stored workflow',
+        scopeOrigin: 'https://example.com',
+        script: 'return { done: true }',
+      },
+    ]);
+    expect(calls).toContain('kiloAgentWorkflowsIndex:user-1');
+    expect(calls).toContain('kiloAgentWorkflowsIndexRevision:user-1');
+    expect(calls).toContain('kiloAgentWorkflowItem:user-1::wf-1');
+  });
+
+  it('falls back to the legacy collection when indexed records are absent', async () => {
+    const indexedWorkflow = storedWorkflow('wf-1');
+    const storage = {
+      kiloAccountOwner: ownerMarker('user-1'),
+      'kiloAgentWorkflows:user-1': [
+        indexedWorkflow,
+        storedWorkflow('wf-unindexed', { name: 'Unindexed workflow' }),
+      ],
+      'kiloAgentWorkflowsIndex:user-1': {
+        metadata: [storedWorkflowMetadata(indexedWorkflow)],
+        revision: 'rev-1',
+      },
+      'kiloAgentWorkflowsIndexRevision:user-1': 'rev-1',
+    };
+    const calls: string[] = [];
+
+    const workflows = await readStoredBenchWorkflows(storagePage(storage, calls));
+
+    expect(workflows.map(workflow => workflow.id)).toStrictEqual(['wf-1']);
+    expect(calls).toContain('kiloAgentWorkflows:user-1');
+    expect(calls).toContain('kiloAgentWorkflowItem:user-1::wf-1');
   });
 });
 

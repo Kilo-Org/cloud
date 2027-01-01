@@ -16,9 +16,11 @@ import {
   ACCOUNT_STORE_KEYS,
   accountScope,
   accountScopeGeneration,
+  accountStoreKey,
   scopedStoreKey,
   workflowItemStoreKey,
 } from './account-scope';
+import type { AccountScopedStoreKey } from './account-scope';
 import type {
   AgentWorkflow,
   AgentWorkflowInput,
@@ -245,6 +247,11 @@ const parseWorkflowRecord = (raw: unknown, id: string): AgentWorkflow | undefine
   return toAgentWorkflow(parsed.data);
 };
 
+const storeKeyForAccount = (
+  key: AccountScopedStoreKey,
+  account: string | null
+): AgentWorkflowsStorageKey => (account === null ? key : accountStoreKey(key, account));
+
 // eslint-disable-next-line max-params -- The storage area, account, indexed ids, and generation are separate inputs.
 const hasPerRecordWorkflowValues = async (
   storageArea: AgentWorkflowsStorageArea,
@@ -268,26 +275,28 @@ const hasPerRecordWorkflowValues = async (
 
 const loadWorkflowList = async (
   storageArea: AgentWorkflowsStorageArea,
-  accountGeneration: number
+  accountGeneration: number | null,
+  account: string | null = accountScope()
 ): Promise<AgentWorkflow[] | undefined> => {
-  const account = accountScope();
-  const indexKey = scopedStoreKey(AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
-  const revisionKey = scopedStoreKey(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY);
-  const legacyKey = scopedStoreKey(AGENT_WORKFLOWS_STORAGE_KEY);
+  const hasAccountChanged = (): boolean =>
+    accountGeneration !== null && accountScopeGeneration() !== accountGeneration;
+  const indexKey = storeKeyForAccount(AGENT_WORKFLOWS_INDEX_STORAGE_KEY, account);
+  const revisionKey = storeKeyForAccount(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY, account);
+  const legacyKey = storeKeyForAccount(AGENT_WORKFLOWS_STORAGE_KEY, account);
   const indexRaw = await storageArea.getItem(indexKey);
-  if (accountScopeGeneration() !== accountGeneration) {
+  if (hasAccountChanged()) {
     return undefined;
   }
   const indexed = parseMetadataIndex(indexRaw);
   if (indexed !== undefined) {
     const revisionRaw = await storageArea.getItem(revisionKey);
-    if (accountScopeGeneration() !== accountGeneration) {
+    if (hasAccountChanged()) {
       return undefined;
     }
     if (revisionRaw === indexed.revision) {
       const keys = indexed.metadata.map(metadata => workflowItemStoreKey(account, metadata.id));
       const items = await readWorkflowItems(storageArea, keys);
-      if (accountScopeGeneration() !== accountGeneration) {
+      if (hasAccountChanged()) {
         return undefined;
       }
       const workflows: AgentWorkflow[] = [];
@@ -309,7 +318,7 @@ const loadWorkflowList = async (
       // Fall back to the legacy collection, but only expose workflows the index lists.
       if (!hasPerRecordValue) {
         const legacyRaw = await storageArea.getItem(legacyKey);
-        if (accountScopeGeneration() !== accountGeneration) {
+        if (hasAccountChanged()) {
           return undefined;
         }
         const indexedIds = new Set(indexed.metadata.map(metadata => metadata.id));
@@ -319,7 +328,7 @@ const loadWorkflowList = async (
     }
   }
   const legacyRaw = await storageArea.getItem(legacyKey);
-  if (accountScopeGeneration() !== accountGeneration) {
+  if (hasAccountChanged()) {
     return undefined;
   }
   return normalizeAgentWorkflows(legacyRaw);
@@ -529,6 +538,15 @@ export const loadAgentWorkflows = (
 ): Promise<AgentWorkflow[]> => {
   const entry = getCacheEntry(storageArea);
   return loadWorkflowsWithEntry(storageArea, entry);
+};
+
+/** Read one account's workflows from storage without touching global scope or the cache. */
+export const readStoredAgentWorkflows = async (
+  storageArea: AgentWorkflowsStorageArea,
+  account: string | null
+): Promise<AgentWorkflow[]> => {
+  const loaded = await loadWorkflowList(storageArea, null, account);
+  return loaded ?? [];
 };
 
 export const loadAgentWorkflowMetadata = async (

@@ -63,11 +63,24 @@ export type BenchEvent =
     }
   | {
       readonly id: string;
+      readonly text: string;
+      readonly type: 'compaction-summary';
+    }
+  | {
+      readonly id: string;
       readonly text?: string;
       readonly type: 'thinking';
     }
   | BenchToolCallEvent
-  | BenchToolResultEvent;
+  | BenchToolResultEvent
+  | {
+      readonly action?: { readonly href: string; readonly label: string };
+      readonly detail?: string;
+      readonly id: string;
+      readonly retry?: 'compaction' | 'turn';
+      readonly title: string;
+      readonly type: 'error';
+    };
 
 export interface BenchPredicate {
   readonly detail: string;

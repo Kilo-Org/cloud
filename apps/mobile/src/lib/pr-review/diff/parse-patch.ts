@@ -96,8 +96,8 @@ export type ParsedPatch = {
   hunks: ParsedHunk[];
 };
 
-const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
-const NO_NEWLINE_MARKER = String.raw`\ No newline at end of file`;
+export const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
+export const NO_NEWLINE_MARKER = String.raw`\ No newline at end of file`;
 // `git apply` accepts " " / "+" / "-" / "\" as line-type markers.
 const LINE_MARKERS = new Set([' ', '+', '-', '\\']);
 
@@ -145,6 +145,18 @@ function processHunkHeader(state: ParseState, line: string): void {
   const oldLines = match[2] === undefined ? 1 : Number(match[2]);
   const newStart = Number(match[3]);
   const newLines = match[4] === undefined ? 1 : Number(match[4]);
+  if (
+    !Number.isSafeInteger(oldStart) ||
+    !Number.isSafeInteger(oldLines) ||
+    !Number.isSafeInteger(newStart) ||
+    !Number.isSafeInteger(newLines) ||
+    oldStart > Number.MAX_SAFE_INTEGER - oldLines ||
+    newStart > Number.MAX_SAFE_INTEGER - newLines
+  ) {
+    state.currentHunk = null;
+    state.abort = true;
+    return;
+  }
   state.currentHunk = {
     header: `@@ -${oldStart},${oldLines} +${newStart},${newLines} @@${match[5] ?? ''}`,
     oldStart,
@@ -175,10 +187,19 @@ function attachNoNewlineMarker(state: ParseState): void {
   };
 }
 
+function stopHunk(state: ParseState): void {
+  state.currentHunk = null;
+  state.abort = true;
+}
+
 function processBodyLine(state: ParseState, line: string): void {
   if (!state.currentHunk) {
     // Diff metadata lines (index, ---, +++, similarity, etc.) are
     // skipped — we only emit actual hunk bodies.
+    return;
+  }
+  if (!Number.isSafeInteger(state.oldLineNo) || !Number.isSafeInteger(state.newLineNo)) {
+    stopHunk(state);
     return;
   }
   if (line === NO_NEWLINE_MARKER) {
@@ -203,6 +224,10 @@ function processBodyLine(state: ParseState, line: string): void {
     });
     state.oldLineNo += 1;
     state.newLineNo += 1;
+    if (!Number.isSafeInteger(state.oldLineNo) || !Number.isSafeInteger(state.newLineNo)) {
+      stopHunk(state);
+      return;
+    }
     state.lastLineIndex = state.currentHunk.lines.length - 1;
     return;
   }
@@ -214,6 +239,10 @@ function processBodyLine(state: ParseState, line: string): void {
       noNewlineAtEndOfFile: false,
     });
     state.newLineNo += 1;
+    if (!Number.isSafeInteger(state.newLineNo)) {
+      stopHunk(state);
+      return;
+    }
     state.lastLineIndex = state.currentHunk.lines.length - 1;
     return;
   }
@@ -225,6 +254,10 @@ function processBodyLine(state: ParseState, line: string): void {
     noNewlineAtEndOfFile: false,
   });
   state.oldLineNo += 1;
+  if (!Number.isSafeInteger(state.oldLineNo)) {
+    stopHunk(state);
+    return;
+  }
   state.lastLineIndex = state.currentHunk.lines.length - 1;
 }
 

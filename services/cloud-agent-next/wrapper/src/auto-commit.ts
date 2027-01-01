@@ -126,20 +126,97 @@ function pinnedPushArgs(
 type PushDestination = { url: string } | { aborted: true } | { error: string };
 
 type ConfigEntry = { key: string; value: string };
+type ScopedConfigEntry = ConfigEntry & { scope: string };
 
-function parseNullConfigEntries(output: string): ConfigEntry[] | undefined {
-  const entries: ConfigEntry[] = [];
-  for (const raw of output.split('\0')) {
-    if (raw === '') continue;
+const PUSH_CONFIG_KEY_PATTERN =
+  '^(remote\\..*|credential\\..*|core\\.(gitproxy|askpass)|push\\..*|gpg\\..*|url\\..*\\.(push)?insteadof|http\\.(.+\\.)?(proxy.*|ssl.*|schannel.*|extraheader|cookiefile|savecookies|followredirects|proactiveauth|curloptresolve|pinnedpubkey|emptyauth|delegation))$';
+const PUSH_CONFIG_KEY_RE = new RegExp(PUSH_CONFIG_KEY_PATTERN, 'i');
+const SENSITIVE_PUSH_CONFIG_KEY_RE =
+  /^(?:http\.|credential\.(?:.+\.)?helper$|core\.|push\.(?:followtags|gpgsign|pushoption|recursesubmodules|useforceifincludes)$|gpg\.(?:program|ssh\.(?:defaultkeycommand|program))$)/i;
+
+function parseScopedNullConfigEntries(output: string): ScopedConfigEntry[] | undefined {
+  if (output === '') return [];
+  if (!output.endsWith('\0')) return undefined;
+  const tokens = output.slice(0, -1).split('\0');
+  if (tokens.length % 2 !== 0) return undefined;
+  const entries: ScopedConfigEntry[] = [];
+  for (let index = 0; index < tokens.length; index += 2) {
+    const scope = tokens[index];
+    const raw = tokens[index + 1];
+    if (scope === '' || raw === '') return undefined;
     const separator = raw.indexOf('\n');
-    if (separator === 0) return undefined;
-    entries.push(
-      separator < 0
-        ? { key: raw, value: '' }
-        : { key: raw.slice(0, separator), value: raw.slice(separator + 1) }
-    );
+    const key = separator < 0 ? raw : raw.slice(0, separator);
+    const value = separator < 0 ? '' : raw.slice(separator + 1);
+    if (key === '' || !PUSH_CONFIG_KEY_RE.test(key)) return undefined;
+    entries.push({ scope, key, value });
   }
   return entries;
+}
+
+function commandScopeGitConfigEntries(env: NodeJS.ProcessEnv): ConfigEntry[] {
+  const rawCount = env.GIT_CONFIG_COUNT;
+  const parsedCount = rawCount !== undefined && /^\d+$/.test(rawCount) ? Number(rawCount) : 0;
+  const count = Number.isSafeInteger(parsedCount) ? parsedCount : 0;
+  const entries: ConfigEntry[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const key = env[`GIT_CONFIG_KEY_${index}`];
+    if (key === undefined) continue;
+    entries.push({
+      key: key.toLowerCase(),
+      value: env[`GIT_CONFIG_VALUE_${index}`] ?? '',
+    });
+  }
+  return entries;
+}
+
+function pushHardeningConfigArgs(env: NodeJS.ProcessEnv): string[] {
+  const commandEntries = commandScopeGitConfigEntries(env);
+  const args = [
+    '-c',
+    'http.sslVerify=true',
+    '-c',
+    'http.extraHeader=',
+    '-c',
+    'http.cookieFile=',
+    '-c',
+    'http.saveCookies=false',
+    '-c',
+    'core.gitProxy=',
+    '-c',
+    'core.askPass=',
+    '-c',
+    'credential.helper=',
+    '-c',
+    'push.followTags=false',
+    '-c',
+    'push.gpgSign=false',
+    '-c',
+    'push.useForceIfIncludes=false',
+    '-c',
+    'push.pushOption=',
+    '-c',
+    'push.recurseSubmodules=no',
+    '-c',
+    'gpg.program=',
+    '-c',
+    'gpg.ssh.program=',
+    '-c',
+    'gpg.ssh.defaultKeyCommand=',
+  ];
+  for (const entry of commandEntries) {
+    if (entry.key === 'credential.helper') {
+      args.push('-c', `credential.helper=${entry.value}`);
+    }
+  }
+  const hasCommandProxy = commandEntries.some(entry => entry.key === 'http.proxy');
+  const hasProxyEnv = Object.entries(env).some(
+    ([key, value]) =>
+      ['http_proxy', 'https_proxy', 'all_proxy'].includes(key.toLowerCase()) &&
+      typeof value === 'string' &&
+      value !== ''
+  );
+  if (!hasCommandProxy && !hasProxyEnv) args.push('-c', 'http.proxy=');
+  return args;
 }
 
 /**
@@ -284,9 +361,18 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     workload,
     configArgs: gitConfigArgs,
     spawn: workloadSpawn,
-    env: hardenedBaseEnv,
+    env: baseHardenedEnv,
   } = hardenedWorkloadGitOptions(env, opts.workload);
-  const wrapperGitEnv = withWrapperNetwork(hardenedBaseEnv, opts.wrapperNetwork, workload);
+  const hardenedBaseEnv: NodeJS.ProcessEnv = {
+    ...baseHardenedEnv,
+    GIT_CONFIG: undefined,
+    GIT_CONFIG_PARAMETERS: undefined,
+  };
+  const wrapperGitEnv: NodeJS.ProcessEnv = {
+    ...withWrapperNetwork(hardenedBaseEnv, opts.wrapperNetwork, workload),
+    GIT_CONFIG: undefined,
+    GIT_CONFIG_PARAMETERS: undefined,
+  };
   const commitConfigArgs = gitConfigArgs.filter(
     (arg, index) =>
       arg !== 'core.hooksPath=/dev/null' &&
@@ -297,13 +383,15 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     args: string[],
     timeoutMs: number,
     extraEnv?: NodeJS.ProcessEnv,
-    allowRepoHooks = false
+    allowRepoHooks = false,
+    extraConfigArgs: readonly string[] = []
   ) => {
     // Repository commit hooks are agent code, so they never see the wrapper's proxy.
     const baseEnv = allowRepoHooks ? hardenedBaseEnv : wrapperGitEnv;
+    const configArgs = allowRepoHooks && canRunRepoCommitHooks ? commitConfigArgs : gitConfigArgs;
     return runGitImpl(args, {
       cwd: workspacePath,
-      configArgs: allowRepoHooks && canRunRepoCommitHooks ? commitConfigArgs : gitConfigArgs,
+      configArgs: extraConfigArgs.length === 0 ? configArgs : [...configArgs, ...extraConfigArgs],
       ...(workloadSpawn === undefined ? {} : { spawn: workloadSpawn }),
       env: extraEnv === undefined ? baseEnv : { ...baseEnv, ...extraEnv },
       inheritEnv: false,
@@ -487,7 +575,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       return { error: 'the origin remote URL is not valid' };
     }
     const rewrites = await runAutoGit(
-      ['config', '--null', '--get-regexp', '^(remote\\.|url\\..*\\.(push)?insteadof$)'],
+      ['config', '--show-scope', '--null', '--get-regexp', PUSH_CONFIG_KEY_PATTERN],
       GIT_LOCAL_TIMEOUT_MS
     );
     if (rewrites.terminationReason === 'abort' || signal?.aborted) return { aborted: true };
@@ -499,13 +587,19 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       return { error: 'could not check the origin push URL' };
     }
     if (rewrites.exitCode === 0) {
-      const entries = parseNullConfigEntries(rewrites.stdout);
-      if (
-        entries === undefined ||
-        configRemoteShadowsUrl(url, entries) ||
-        rewriteRedirectsUrl(url, entries)
-      ) {
+      const entries = parseScopedNullConfigEntries(rewrites.stdout);
+      if (entries === undefined) {
+        return { error: 'could not check the origin push URL' };
+      }
+      if (configRemoteShadowsUrl(url, entries) || rewriteRedirectsUrl(url, entries)) {
         return { error: 'the origin push URL is redirected by local configuration' };
+      }
+      if (
+        entries.some(
+          entry => entry.scope !== 'command' && SENSITIVE_PUSH_CONFIG_KEY_RE.test(entry.key)
+        )
+      ) {
+        return { error: 'the local repository configuration is not safe for pushing' };
       }
     }
     return { url };
@@ -870,7 +964,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
         remoteUrl: destination.url,
         branch,
         upstream: committedUpstreamName,
-        ...(env === undefined ? {} : { env }),
+        ...(env === undefined ? {} : { env: hardenedBaseEnv }),
         ...(workload === undefined ? {} : { workload }),
         ...(signal === undefined ? {} : { signal }),
         log: logToFile,
@@ -925,7 +1019,13 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     }
     const pushArgs = pinnedPushArgs(destination.url, sourceCommit, pushTarget, !trackingUpstream);
     logToFile(`auto-commit: pushing with args: git ${pushArgs.join(' ')}`);
-    const pushResult = await runAutoGit(pushArgs, GIT_PUSH_TIMEOUT_MS);
+    const pushResult = await runAutoGit(
+      pushArgs,
+      GIT_PUSH_TIMEOUT_MS,
+      undefined,
+      false,
+      pushHardeningConfigArgs(wrapperGitEnv)
+    );
     if (pushResult.exitCode !== 0) {
       // Push failure is non-fatal — changes are committed locally
       const sanitizedPushError = redact(pushResult.stderr.trim());

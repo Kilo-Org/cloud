@@ -515,4 +515,36 @@ describe('the system-search index under App Lock', () => {
     expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledTimes(2);
     mounted.unmount();
   });
+
+  it('re-indexes once an in-flight clear settles after App Lock is turned off', async () => {
+    seedSession('Protected title');
+    unlock.status = 'unlocked';
+    unlock.enabled = true;
+    const clear = Promise.withResolvers<undefined>();
+    nativeSearch.clearSystemSearchIndex.mockReturnValueOnce(clear.promise);
+
+    const mounted = await mountSync();
+    expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledOnce();
+    nativeSearch.applySystemSearchUpdate.mockClear();
+    nativeSearch.indexedSystemSearchFingerprints.mockClear();
+
+    await mounted.setLock(false);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(nativeSearch.indexedSystemSearchFingerprints).not.toHaveBeenCalled();
+    expect(nativeSearch.applySystemSearchUpdate).not.toHaveBeenCalled();
+
+    await act(async () => {
+      clear.resolve(undefined);
+      await vi.waitFor(() => {
+        expect(nativeSearch.applySystemSearchUpdate).toHaveBeenCalledWith(
+          expect.objectContaining({
+            add: expect.arrayContaining([expect.objectContaining({ title: 'Protected title' })]),
+          })
+        );
+      });
+    });
+    mounted.unmount();
+  });
 });

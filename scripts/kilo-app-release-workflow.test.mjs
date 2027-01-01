@@ -894,11 +894,17 @@ test('the changelog land step reports the verified head and refuses an unverifie
   const branch = 'kilo-app-version-bump-1.0.13';
   const land = step(readWorkflow(), 'changelog', 'land');
   // The step runs the script from the checkout root, so each fixture repo needs
-  // the real script and the area map it reads copied in at the same paths.
+  // the real script and the shared note classification inputs copied in at the
+  // same paths.
   const scriptSource = new URL('../scripts/kilo-app-release-notes.mjs', import.meta.url);
   const scriptPath = 'scripts/kilo-app-release-notes.mjs';
   const areaSource = new URL('../apps/mobile/src/components/changelog-areas.json', import.meta.url);
   const areaPath = 'apps/mobile/src/components/changelog-areas.json';
+  const classifierSource = new URL(
+    '../apps/mobile/src/components/changelog-note-classification.mjs',
+    import.meta.url
+  );
+  const classifierPath = 'apps/mobile/src/components/changelog-note-classification.mjs';
   const outputs = {
     'check-changes': { version: '1.0.13', notes: '- a shipped change (#91)' },
     'bump-version': { branch },
@@ -931,6 +937,7 @@ test('the changelog land step reports the verified head and refuses an unverifie
     mkdirSync(join(repo, 'scripts'), { recursive: true });
     copyFileSync(scriptSource, join(repo, scriptPath));
     copyFileSync(areaSource, join(repo, areaPath));
+    copyFileSync(classifierSource, join(repo, classifierPath));
     writeFileSync(join(repo, 'apps/mobile/CHANGELOG.md'), '# Kilo App Changelog\n\nprose\n');
     writeFileSync(join(repo, 'apps/mobile/app.config.ts'), "  version: '1.0.12',\n");
     git(repo, ['add', '-A']);

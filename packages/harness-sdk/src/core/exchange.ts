@@ -137,13 +137,20 @@ const endRound = (
  * never holds a question with no answer, and never a call with no result.
  */
 const commit = (wiring: Wiring, exchange: Exchange): Effect.Effect<void, StoreError> =>
-  Effect.flatMap(
-    Effect.all({ turns: Ref.get(exchange.written), prompted: Ref.get(wiring.prompted) }),
-    ({ turns, prompted }) =>
-      onStore(wiring.store, plugin =>
-        plugin.append({ sessionId: wiring.id, turns: [exchange.question, ...turns], prompted })
-      )
-  ).pipe(Effect.andThen(Ref.set(exchange.answered, true)));
+  /* The append and the answered flag share one uninterruptible region: store
+     writes are asynchronous and commit even after the fiber is interrupted,
+     so interruption must not land between the store committing the exchange
+     and memory acknowledging it. Interruption before this region still rolls
+     back cleanly. */
+  Effect.uninterruptible(
+    Effect.flatMap(
+      Effect.all({ turns: Ref.get(exchange.written), prompted: Ref.get(wiring.prompted) }),
+      ({ turns, prompted }) =>
+        onStore(wiring.store, plugin =>
+          plugin.append({ sessionId: wiring.id, turns: [exchange.question, ...turns], prompted })
+        )
+    ).pipe(Effect.andThen(Ref.set(exchange.answered, true)))
+  );
 
 /**
  * Collects one thinking event into the block it belongs to.

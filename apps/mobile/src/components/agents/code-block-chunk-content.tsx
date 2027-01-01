@@ -2,6 +2,7 @@ import { UITextView } from '@bsky.app/react-native-uitextview';
 import { Fragment, type ReactNode } from 'react';
 
 import { highlightRunChildren } from '@/components/pr-review/diff/highlight-runs';
+import { escapeBidiControls } from '@/lib/bidi';
 import { type HighlightToken } from '@/lib/pr-review/diff/highlight';
 import { tokenColorForScheme, type TokenScheme } from '@/lib/pr-review/diff/syntax-colors';
 
@@ -81,16 +82,17 @@ export function renderSelectableChunkChildren(
         children.push(prefix);
       }
       for (const [tokenIndex, token] of tokens.entries()) {
+        const text = escapeBidiControls(token.text);
         children.push(
           token.className === null ? (
-            token.text
+            text
           ) : (
             <UITextView
               key={`tok-${lineIndex}-${tokenIndex}`}
               // eslint-disable-next-line react-native/no-inline-styles -- per-token syntax color
               style={{ color: tokenColorForScheme(token.className, scheme) }}
             >
-              {token.text}
+              {text}
             </UITextView>
           )
         );

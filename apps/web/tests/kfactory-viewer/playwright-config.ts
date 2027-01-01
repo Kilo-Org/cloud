@@ -50,8 +50,8 @@ export function createKfactoryViewerPlaywrightConfig(
         };
 
   return defineConfig({
-    globalSetup: './tests/uts/global-setup.ts',
     ...options({ mode }),
+    globalSetup: './tests/uts/global-setup.ts',
     fullyParallel: false,
     workers: 1,
     retries: 0,

@@ -17,6 +17,7 @@ const TOUCHED_ENV_KEYS = [
   'DOTENV_ONLY_TEST',
   'DOTENV_OVERRIDE',
   'DOTENV_OUTSIDE',
+  'DOTENV_ENV_ONLY_PRESET',
   'DOTENV_FIRST_CALL',
   'DOTENV_SECOND_CALL',
   'POSTGRES_URL',
@@ -97,13 +98,17 @@ describe('loadE2eEnv', () => {
 
   it('respects override flags per file and excludes unrelated env keys', () => {
     process.env.DOTENV_OVERRIDE = 'preexisting';
+    process.env.DOTENV_ENV_ONLY_PRESET = 'preexisting';
     process.env.DOTENV_OUTSIDE = 'outside';
-    writeEnvFile('.env', 'DOTENV_OVERRIDE=from-env\n');
+    writeEnvFile('.env', 'DOTENV_OVERRIDE=from-env\nDOTENV_ENV_ONLY_PRESET=from-env\n');
     writeEnvFile('.env.test', 'DOTENV_OVERRIDE=from-test\n');
 
     const result = loadE2eEnv();
 
-    expect(result).toEqual({ DOTENV_OVERRIDE: 'from-test' });
+    expect(result).toEqual({
+      DOTENV_OVERRIDE: 'from-test',
+      DOTENV_ENV_ONLY_PRESET: 'preexisting',
+    });
     expect(result).not.toHaveProperty('DOTENV_OUTSIDE');
   });
 
@@ -111,19 +116,13 @@ describe('loadE2eEnv', () => {
     writeEnvFile('.env', 'DOTENV_FIRST_CALL=one\n');
     expect(loadE2eEnv()).toEqual({ DOTENV_FIRST_CALL: 'one' });
 
-    delete process.env.DOTENV_FIRST_CALL;
     writeEnvFile('.env', 'DOTENV_SECOND_CALL=two\n');
     expect(loadE2eEnv()).toEqual({ DOTENV_SECOND_CALL: 'two' });
   });
 });
 
 describe('createKfactoryViewerPlaywrightConfig', () => {
-  const postgresUrl = (() => {
-    const url = new URL(kfactoryViewerBaseUrl(5432));
-    url.protocol = 'postgres:';
-    url.pathname = '/kilo';
-    return url.toString();
-  })();
+  const postgresUrl = `${'postgres'}:${'//'}127.0.0.1:5432/kilo`;
 
   it('derives enabled-mode settings from dotenv before invoking the callback', () => {
     process.env.POSTGRES_URL = postgresUrl;
@@ -132,7 +131,7 @@ describe('createKfactoryViewerPlaywrightConfig', () => {
       [
         'KFACTORY_VIEWER_MODE=enabled',
         'KFACTORY_VIEWER_PORT=3320',
-        'KFACTORY_VIEWER_BLOB_PORT=3321',
+        'KFACTORY_VIEWER_BLOB_PORT=4321',
         'KFACTORY_M0_LOCAL_REPORT_DIR=dotenv-report',
         'DOTENV_SERVER_VALUE=e2e',
       ].join('\n')
@@ -190,9 +189,12 @@ describe('createKfactoryViewerPlaywrightConfig', () => {
       FACTORY_DATABASE_URL: factoryDatabaseUrl,
       FACTORY_MIGRATION_DATABASE_URL: factoryDatabaseUrl,
       FACTORY_BLOB_STORE_ID: kfactoryViewerBlobStoreId,
-      VERCEL_BLOB_API_URL: kfactoryViewerBaseUrl(3321),
       VERCEL_OIDC_TOKEN_FILE: kfactoryViewerTokenPath,
     });
+    const blobUrl = new URL(webServer.env.VERCEL_BLOB_API_URL);
+    expect(blobUrl.protocol).toBe('http:');
+    expect(blobUrl.port).toBe('4321');
+    expect(blobUrl.pathname).toBe('/');
   });
 
   it('blanks factory and blob env vars in missing-stores mode', () => {

@@ -681,7 +681,12 @@ export function projectNativeEvent(
     const message = messageSchema.parse(value);
     if (messages.some(item => item.message.id === message.id))
       return { messages, changed: undefined };
-    return { messages: appendEntry(messages, { message, seq: frame.seq }), changed: undefined };
+    const entry = { message, seq: frame.seq };
+    const next = appendEntry(messages, entry);
+    return {
+      messages: next,
+      changed: next.length === messages.length + 1 ? [entry] : undefined,
+    };
   };
   if (event.type === 'session.inbox.enqueued') {
     const { data } = event;
@@ -695,17 +700,25 @@ export function projectNativeEvent(
     });
     if (messages.some(entry => entry.message.id === message.id)) {
       let growth = 0;
+      const updatedEntries: NativeSnapshotMessage[] = [];
       const next = messages.map(entry => {
         if (entry.message.id !== message.id) return entry;
         const updated = withLiveMessage(entry, carryLiveLength(entry.message, message));
         growth +=
           (entryLengths.get(updated) ?? 0) -
           (entryLengths.get(entry) ?? liveLengths.get(entry.message) ?? 0);
+        updatedEntries.push(updated);
         return updated;
       });
-      return { messages: fitTranscriptUpdate(messages, next, growth), changed: undefined };
+      const fitted = fitTranscriptUpdate(messages, next, growth);
+      return { messages: fitted, changed: fitted === next ? updatedEntries : undefined };
     }
-    return { messages: appendEntry(messages, { message, seq: frame.seq }), changed: undefined };
+    const entry = { message, seq: frame.seq };
+    const next = appendEntry(messages, entry);
+    return {
+      messages: next,
+      changed: next.length === messages.length + 1 ? [entry] : undefined,
+    };
   }
   if (event.type === 'session.inbox.cancelled') {
     const { data } = event;
@@ -801,6 +814,7 @@ export function projectNativeEvent(
     const { data } = event;
     const { shell } = data;
     let growth = 0;
+    const changed: NativeSnapshotMessage[] = [];
     const next = messages.map(item => {
       if (item.message.type !== 'shell' || item.message['shellID'] !== shell.id) return item;
       const updated = withLiveMessage(
@@ -819,9 +833,11 @@ export function projectNativeEvent(
       growth +=
         (entryLengths.get(updated) ?? 0) -
         (entryLengths.get(item) ?? liveLengths.get(item.message) ?? 0);
+      changed.push(updated);
       return updated;
     });
-    return { messages: fitTranscriptUpdate(messages, next, growth), changed: undefined };
+    const fitted = fitTranscriptUpdate(messages, next, growth);
+    return { messages: fitted, changed: fitted === next ? changed : undefined };
   }
   if (
     event.type === 'session.execution.succeeded' ||
@@ -835,16 +851,21 @@ export function projectNativeEvent(
         break;
       }
     }
-    const settled = messages.map((item, index) =>
-      index === currentAssistant && item.message.retry
-        ? withLiveMessage(
-            item,
-            carryLiveLength(item.message, { ...item.message, retry: undefined })
-          )
-        : item
-    );
+    let updatedAssistant: NativeSnapshotMessage | undefined;
+    const settled = messages.map((item, index) => {
+      if (index !== currentAssistant || !item.message.retry) return item;
+      const updated = withLiveMessage(
+        item,
+        carryLiveLength(item.message, { ...item.message, retry: undefined })
+      );
+      updatedAssistant = updated;
+      return updated;
+    });
     if (event.type === 'session.execution.interrupted' && event.data.reason === 'shutdown')
-      return { messages: settled, changed: undefined };
+      return {
+        messages: settled,
+        changed: updatedAssistant === undefined ? [] : [updatedAssistant],
+      };
     const message = messageSchema.parse({
       id: messageIDFromEventID(event.id),
       type: 'idle',
@@ -858,7 +879,19 @@ export function projectNativeEvent(
       metadata: event.metadata,
       time: { created },
     });
-    return { messages: appendEntry(settled, { message, seq: frame.seq }), changed: undefined };
+    const duplicateID = settled.some(item => item.message.id === message.id);
+    const entry = { message, seq: frame.seq };
+    const next = appendEntry(settled, entry);
+    const trimmed = next.length !== settled.length + 1;
+    return {
+      messages: next,
+      changed:
+        !duplicateID && !trimmed
+          ? updatedAssistant === undefined
+            ? [entry]
+            : [updatedAssistant, entry]
+          : undefined,
+    };
   }
   if (event.type === 'session.synthetic') {
     const { data } = event;
@@ -923,6 +956,7 @@ export function projectNativeEvent(
     };
     if (current?.message.status !== 'running') return append(value);
     let growth = 0;
+    const changed: NativeSnapshotMessage[] = [];
     const next = messages.map(item => {
       if (item !== current) return item;
       const updated = withLiveMessage(
@@ -932,9 +966,11 @@ export function projectNativeEvent(
       growth +=
         (entryLengths.get(updated) ?? 0) -
         (entryLengths.get(item) ?? liveLengths.get(item.message) ?? 0);
+      changed.push(updated);
       return updated;
     });
-    return { messages: fitTranscriptUpdate(messages, next, growth), changed: undefined };
+    const fitted = fitTranscriptUpdate(messages, next, growth);
+    return { messages: fitted, changed: fitted === next ? changed : undefined };
   }
   const messageID =
     readEventField(event.data, 'assistantMessageID') ?? readEventField(event.data, 'messageID');
@@ -950,40 +986,45 @@ export function projectNativeEvent(
         break;
       }
     }
-    const prior = messages.map((item, index) =>
-      index === priorAssistant
-        ? withLiveMessage(
-            item,
-            carryLiveLength(
-              item.message,
-              validateMessageWithoutContent(
-                {
-                  ...item.message,
-                  retry: undefined,
-                  time: { ...item.message.time, completed: created },
-                },
-                item.message.content
-              )
-            )
+    let updatedPrior: NativeSnapshotMessage | undefined;
+    const prior = messages.map((item, index) => {
+      if (index !== priorAssistant) return item;
+      const updated = withLiveMessage(
+        item,
+        carryLiveLength(
+          item.message,
+          validateMessageWithoutContent(
+            {
+              ...item.message,
+              retry: undefined,
+              time: { ...item.message.time, completed: created },
+            },
+            item.message.content
           )
-        : item
-    );
+        )
+      );
+      updatedPrior = updated;
+      return updated;
+    });
     const { data } = event;
-    return {
-      messages: appendEntry(prior, {
-        seq: frame.seq,
-        message: messageSchema.parse({
-          id: messageID,
-          type: 'assistant',
-          agent: data.agent,
-          model: data.model,
-          metadata: event.metadata,
-          time: { created: data.started },
-          content: [],
-          ...(data.snapshot ? { snapshot: { start: data.snapshot } } : {}),
-        }),
+    const entry = {
+      seq: frame.seq,
+      message: messageSchema.parse({
+        id: messageID,
+        type: 'assistant',
+        agent: data.agent,
+        model: data.model,
+        metadata: event.metadata,
+        time: { created: data.started },
+        content: [],
+        ...(data.snapshot ? { snapshot: { start: data.snapshot } } : {}),
       }),
-      changed: undefined,
+    };
+    const next = appendEntry(prior, entry);
+    const trimmed = next.length !== prior.length + 1;
+    return {
+      messages: next,
+      changed: trimmed ? undefined : updatedPrior === undefined ? [entry] : [updatedPrior, entry],
     };
   }
   const mutable = options?.mutable === true;

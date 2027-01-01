@@ -1462,12 +1462,13 @@ export class NativeSyncClient {
             )
               continue;
             const previousMessages = messages;
+            const uniqueByID = messagesByID.size === previousMessages.length;
             const projection = ownedMessages
               ? projectNativeEvent(messages, item.frame, session, { mutable: true })
               : projectNativeEvent(messages, item.frame, session);
             messages = projection.messages;
             if (messages !== previousMessages) ownedMessages = true;
-            if (projection.changed !== undefined) {
+            if (projection.changed !== undefined && uniqueByID) {
               assetURLs = nativeAssetURLsAfterMessages(messagesByID, projection.changed, assetURLs);
               for (const entry of projection.changed) messagesByID.set(entry.message.id, entry);
             } else {

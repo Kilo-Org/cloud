@@ -7,7 +7,7 @@ import {
 } from './native-sync';
 import { fetchNativeSnapshot, type NativeSnapshot } from './native-sync-snapshot';
 import type * as NativeSnapshotModule from './native-sync-snapshot';
-import { kilo2AssetKey, kilo2MessageFileId } from './kilo2-source-messages';
+import { kilo2AssetKey, kilo2MessageFileId, kilo2ToolFileId } from './kilo2-source-messages';
 import { NATIVE_SYNC_REQUEST_DEADLINE_MS, NATIVE_SYNC_TICKET_MINT_DEADLINE_MS } from './limits';
 import {
   clearNativeConversationProjectionCache,
@@ -1105,6 +1105,180 @@ test('recovery replay copies snapshot messages once and preserves frozen snapsho
   expect(state?.messages.at(-1)?.message.content).toEqual([
     { type: 'text', text: 'done more 1 2 3 4' },
   ]);
+  connection.close();
+});
+
+test('append and lifecycle frames bound live bookkeeping to reported entries', async () => {
+  const guardCount = 40;
+  let messageReads = 0;
+  const guarded = Array.from({ length: guardCount }, (_, index) => {
+    const message = {
+      id: `msg_guard_${index}`,
+      type: 'user' as const,
+      text: 'unrelated',
+      time: { created: index },
+    };
+    return {
+      seq: index,
+      get message() {
+        messageReads++;
+        return message;
+      },
+    } as unknown as NativeSnapshot['messages'][number];
+  });
+  snapshot.mockResolvedValue({
+    position: 5,
+    revision: 2,
+    session: sessionMetadata,
+    entities: [],
+    messages: guarded,
+  });
+  const { client } = fixture();
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  await flush();
+  const socket = connectedSocket();
+  socket.frame('hello', hello(), 3);
+  await flush();
+  expect(state?.messages).toHaveLength(guardCount);
+  messageReads = 0;
+  socket.frame(
+    'session.synthetic',
+    { syncPosition: 6, data: { data: { text: 'appended' } } },
+    4,
+    'events'
+  );
+  await flush();
+  expect(messageReads).toBeLessThanOrEqual(guardCount + 2);
+  expect(state?.messages).toHaveLength(guardCount + 1);
+  expect(state?.messages.at(-1)?.message.text).toBe('appended');
+
+  messageReads = 0;
+  socket.frame(
+    'session.shell.started',
+    {
+      syncPosition: 7,
+      data: {
+        data: {
+          shell: { id: 'sh_1', command: 'cat', status: 'running', metadata: {} },
+        },
+      },
+    },
+    5,
+    'events'
+  );
+  await flush();
+  expect(messageReads).toBeLessThanOrEqual(guardCount + 2);
+  messageReads = 0;
+  socket.frame(
+    'session.shell.ended',
+    {
+      syncPosition: 8,
+      data: {
+        data: {
+          shell: { id: 'sh_1', command: 'cat', status: 'exited', exit: 0, metadata: {} },
+          output: { text: 'done' },
+        },
+      },
+    },
+    6,
+    'events'
+  );
+  await flush();
+  expect(messageReads).toBeLessThanOrEqual(guardCount + 2);
+  expect(state?.messages.at(-1)?.message.type).toBe('shell');
+  expect(state?.messages.at(-1)?.message['status']).toBe('exited');
+  connection.close();
+});
+
+test('recovery replay falls back to full indexing for duplicate message ids', async () => {
+  snapshot.mockResolvedValueOnce(incomplete(5));
+  let release: (value: NativeSnapshot) => void = () => {};
+  const { client } = fixture();
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  await flush();
+  const socket = connectedSocket();
+  socket.frame('hello', hello(true), 3);
+  await flush();
+  snapshot.mockReturnValueOnce(
+    new Promise<NativeSnapshot>(resolve => {
+      release = resolve;
+    })
+  );
+  await jest.advanceTimersByTimeAsync(250);
+  expect(snapshot).toHaveBeenCalledTimes(2);
+  socket.frame(
+    'session.message.content.updated',
+    {
+      syncPosition: 7,
+      data: {
+        data: {
+          sessionID: 'ses_a',
+          messageID: 'msg_dup',
+          content: [{ type: 'text', text: 'replayed' }],
+        },
+      },
+    },
+    4,
+    'events'
+  );
+  await flush();
+  let firstReads = 0;
+  const firstMessage = {
+    id: 'msg_dup',
+    type: 'assistant' as const,
+    time: { created: 1 },
+    content: [
+      {
+        type: 'tool' as const,
+        id: 'call',
+        name: 'read',
+        time: { created: 1, ran: 1, completed: 1 },
+        state: {
+          status: 'completed' as const,
+          input: { path: 'a.png' },
+          content: [{ type: 'file', uri: 'file:///owned/a.png', mime: 'image/png' }],
+        },
+      },
+    ],
+  };
+  const firstEntry = {
+    seq: 1,
+    get message() {
+      firstReads++;
+      return firstMessage;
+    },
+  } as unknown as NativeSnapshot['messages'][number];
+  const key = kilo2AssetKey(kilo2ToolFileId('msg_dup', 0, 0), 'file:///owned/a.png', 'image/png');
+  release({
+    position: 6,
+    revision: 2,
+    session: sessionMetadata,
+    entities: [],
+    assetURLs: { [key]: 'data:image/png;base64,YQ==' },
+    messages: [
+      firstEntry,
+      {
+        seq: 2,
+        message: {
+          id: 'msg_dup',
+          type: 'assistant',
+          time: { created: 2 },
+          content: [{ type: 'text', text: 'old' }],
+        },
+      },
+    ],
+  });
+  await flush();
+  expect(firstReads).toBeGreaterThan(0);
+  expect(state?.messages).toHaveLength(2);
+  expect(state?.messages[1]?.message.content).toEqual([{ type: 'text', text: 'replayed' }]);
+  expect(state?.assetURLs?.[key]).toBe('data:image/png;base64,YQ==');
   connection.close();
 });
 

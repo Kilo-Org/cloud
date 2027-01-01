@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { availableParallelism } from 'node:os';
+import { availableParallelism, constants as osConstants } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -8,28 +8,90 @@ import { pathToFileURL } from 'node:url';
  * Phase 1 tasks only read `src/`, `e2e/`, and write `dist/` (build). They run
  * concurrently, bounded so a 4-vCPU CI slot does not thrash.
  *
- * Phase 2 tasks read `dist/` (check:platform, check:package) or regenerate the
- * migrations in place (check:migrations), so they wait until phase 1 is done.
- * Neither of the two `dist/` readers touches the migration files, so all three
- * can run together.
+ * Phase 2 tasks read `dist/` (check:platform, check:package), so they wait
+ * until phase 1 is done.
+ *
+ * Phase 3 regenerates the migrations in place and asks git whether anything
+ * moved, so it runs alone after phase 2: a phase 1/2 failure must never kill
+ * it while it rewrites `src/plugins/store/migrations.ts`.
  */
 export const PHASES = [
-  ['typecheck', 'typecheck:e2e', 'lint', 'check:boundaries', 'test', 'build'],
-  ['check:platform', 'check:package', 'check:migrations'],
+  ['typecheck', 'typecheck:e2e', 'lint', 'check:boundaries', 'test', 'test:ci-runner', 'build'],
+  ['check:platform', 'check:package'],
+  ['check:migrations'],
 ];
+
+const HANDLED_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
 
 export const defaultParallelism = () => Math.min(4, Math.max(2, availableParallelism()));
 
-const terminate = child => {
-  try {
-    if (process.platform !== 'win32' && typeof child.pid === 'number') {
-      process.kill(-child.pid, 'SIGTERM');
+export const exitCodeForSignal = signal => 128 + (osConstants.signals[signal] ?? 0);
+
+export const createRunState = ({
+  graceMs = 2000,
+  kill = (pid, signal) => process.kill(pid, signal),
+} = {}) => {
+  const active = new Set();
+  const killTimers = new Map();
+  let reason = null;
+
+  const killChild = (child, signal) => {
+    try {
+      if (process.platform !== 'win32' && typeof child.pid === 'number') {
+        kill(-child.pid, signal);
+        return;
+      }
+    } catch {
+      /* fall back to the child itself */
+    }
+    child.kill?.(signal);
+  };
+
+  const terminateChild = (child, signal) => {
+    if (!active.has(child)) {
       return;
     }
-  } catch {
-    /* fall back to the child itself */
-  }
-  child.kill?.('SIGTERM');
+    killChild(child, signal);
+    if (signal === 'SIGKILL' || killTimers.has(child)) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      killTimers.delete(child);
+      if (active.has(child)) {
+        killChild(child, 'SIGKILL');
+      }
+    }, graceMs);
+    timer.unref?.();
+    killTimers.set(child, timer);
+  };
+
+  return {
+    register: child => {
+      active.add(child);
+    },
+    unregister: child => {
+      active.delete(child);
+      const timer = killTimers.get(child);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        killTimers.delete(child);
+      }
+    },
+    abort: why => {
+      if (reason === null) {
+        reason = why;
+      }
+      for (const child of active) {
+        terminateChild(child, 'SIGTERM');
+      }
+    },
+    get aborted() {
+      return reason !== null;
+    },
+    get reason() {
+      return reason;
+    },
+  };
 };
 
 export async function runPhase(scripts, options) {
@@ -38,10 +100,10 @@ export async function runPhase(scripts, options) {
     spawnProcess = spawn,
     concurrency = defaultParallelism(),
     onResult = () => {},
+    state = createRunState(),
   } = options;
   const running = new Map();
   let next = 0;
-  let stopped = false;
   let failed;
   const results = [];
 
@@ -53,6 +115,7 @@ export async function runPhase(scripts, options) {
         detached: process.platform !== 'win32',
       });
       running.set(script, child);
+      state.register(child);
       let output = '';
       let settled = false;
       const settle = result => {
@@ -61,6 +124,7 @@ export async function runPhase(scripts, options) {
         }
         settled = true;
         running.delete(script);
+        state.unregister(child);
         resolve(result);
       };
       child.stdout?.on('data', chunk => {
@@ -84,7 +148,7 @@ export async function runPhase(scripts, options) {
     });
 
   const worker = async () => {
-    while (!stopped && next < scripts.length) {
+    while (!state.aborted && next < scripts.length) {
       const script = scripts[next];
       next += 1;
       const result = await runOne(script);
@@ -92,10 +156,7 @@ export async function runPhase(scripts, options) {
       onResult(result);
       if (!result.ok && failed === undefined) {
         failed = result;
-        stopped = true;
-        for (const child of running.values()) {
-          terminate(child);
-        }
+        state.abort({ kind: 'failure', script: result.script });
       }
     }
   };
@@ -103,7 +164,7 @@ export async function runPhase(scripts, options) {
   const workers = Math.max(1, Math.min(concurrency, scripts.length));
   await Promise.all(Array.from({ length: workers }, () => worker()));
 
-  return { ok: failed === undefined, results, failed };
+  return { ok: failed === undefined && !state.aborted, results, failed };
 }
 
 export async function runCheckCi(options = {}) {
@@ -113,32 +174,64 @@ export async function runCheckCi(options = {}) {
     phases = PHASES,
     spawnProcess = spawn,
     write = text => process.stdout.write(text),
+    signalSource = process,
+    graceMs = 2000,
+    kill = (pid, signal) => process.kill(pid, signal),
   } = options;
-
-  for (const phase of phases) {
-    write(`\n${phase.join(', ')}\n`);
-    const result = await runPhase(phase, {
-      root,
-      spawnProcess,
-      concurrency: parallelism,
-      onResult: task => {
-        const status = task.ok
-          ? 'passed'
-          : `failed (${task.code !== null ? `exit ${String(task.code)}` : `signal ${String(task.signal)}`})`;
-        write(`\n--- ${task.script}: ${status} ---\n`);
-        if (task.output !== '') {
-          write(task.output.endsWith('\n') ? task.output : `${task.output}\n`);
-        }
-      },
-    });
-    if (!result.ok) {
-      return { ok: false, failed: result.failed };
+  const state = createRunState({ graceMs, kill });
+  const listeners = HANDLED_SIGNALS.map(signal => {
+    const listener = () => state.abort({ kind: 'signal', signal });
+    signalSource.on(signal, listener);
+    return [signal, listener];
+  });
+  const removeListeners = () => {
+    for (const [signal, listener] of listeners) {
+      signalSource.off(signal, listener);
     }
+  };
+
+  try {
+    for (const phase of phases) {
+      if (state.reason?.kind === 'signal') {
+        return { ok: false, signal: state.reason.signal };
+      }
+      if (state.aborted) {
+        return { ok: false, failed: state.reason };
+      }
+      write(`\n${phase.join(', ')}\n`);
+      const result = await runPhase(phase, {
+        root,
+        spawnProcess,
+        concurrency: parallelism,
+        state,
+        onResult: task => {
+          const status = task.ok
+            ? 'passed'
+            : `failed (${task.code !== null ? `exit ${String(task.code)}` : `signal ${String(task.signal)}`})`;
+          write(`\n--- ${task.script}: ${status} ---\n`);
+          if (task.output !== '') {
+            write(task.output.endsWith('\n') ? task.output : `${task.output}\n`);
+          }
+        },
+      });
+      if (state.reason?.kind === 'signal') {
+        return { ok: false, signal: state.reason.signal };
+      }
+      if (!result.ok) {
+        return { ok: false, failed: result.failed ?? state.reason };
+      }
+    }
+    return { ok: true };
+  } finally {
+    removeListeners();
   }
-  return { ok: true };
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const result = await runCheckCi();
-  process.exit(result.ok ? 0 : 1);
+  if (result.signal !== undefined) {
+    process.exitCode = exitCodeForSignal(result.signal);
+  } else if (!result.ok) {
+    process.exitCode = 1;
+  }
 }

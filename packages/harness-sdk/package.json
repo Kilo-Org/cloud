@@ -29,6 +29,7 @@
     "lint": "pnpm -w exec oxlint --config packages/harness-sdk/.oxlintrc.json packages/harness-sdk/src",
     "migrations": "drizzle-kit generate && ttsx --project scripts/tsconfig.json scripts/inline-migrations.ts && pnpm -w exec oxfmt packages/harness-sdk/src/plugins/store/migrations.ts",
     "test": "vitest run",
+    "test:ci-runner": "node --test scripts/check-ci.test.mjs",
     "test:e2e": "ttsx e2e/live.ts",
     "test:e2e:all": "ttsx e2e/all.ts",
     "test:e2e:cancel": "ttsx e2e/cancel.ts",

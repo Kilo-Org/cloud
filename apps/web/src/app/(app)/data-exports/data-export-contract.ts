@@ -163,32 +163,52 @@ function sameUserExport(left: UserExport, right: UserExport): boolean {
 }
 
 /**
- * Patch polled first-page records into the loaded infinite-query pages by id.
- * Pagination cursors and unchanged page/record references are preserved, and
- * the original pages array is returned when nothing changed.
+ * Reconcile the loaded infinite-query pages with a polled first page. The
+ * server response replaces the first page's records (adding newly created rows,
+ * dropping rows the server no longer returns, and updating changed statuses)
+ * while preserving pagination cursors and unchanged record references. Later
+ * pages drop any records now present on the first page and otherwise keep
+ * their records. The original pages array is returned when nothing changed.
  */
 export function mergePolledExports(
   pages: UserExportsList[],
   polledExports: readonly UserExport[]
 ): UserExportsList[] {
-  if (pages.length === 0 || polledExports.length === 0) return pages;
+  const firstPage = pages[0];
+  if (!firstPage) return pages;
 
-  const polledById = new Map(polledExports.map(record => [record.id, record]));
-  let pagesChanged = false;
-  const mergedPages = pages.map(page => {
-    let pageChanged = false;
-    const mergedExports = page.exports.map(record => {
-      const polled = polledById.get(record.id);
-      if (!polled || sameUserExport(record, polled)) return record;
-      pageChanged = true;
-      return polled;
-    });
-    if (!pageChanged) return page;
-    pagesChanged = true;
-    return { ...page, exports: mergedExports };
+  const previousById = new Map<string, UserExport>();
+  for (const page of pages) {
+    for (const record of page.exports) {
+      previousById.set(record.id, record);
+    }
+  }
+
+  const polledIds = new Set<string>();
+  const reconciledFirstExports = polledExports.map(polled => {
+    polledIds.add(polled.id);
+    const previous = previousById.get(polled.id);
+    return previous && sameUserExport(previous, polled) ? previous : polled;
   });
 
-  return pagesChanged ? mergedPages : pages;
+  const firstPageChanged =
+    firstPage.exports.length !== reconciledFirstExports.length ||
+    reconciledFirstExports.some((record, index) => record !== firstPage.exports[index]);
+
+  let laterPagesChanged = false;
+  const mergedLaterPages = pages.slice(1).map(page => {
+    const filteredExports = page.exports.filter(record => !polledIds.has(record.id));
+    if (filteredExports.length === page.exports.length) return page;
+    laterPagesChanged = true;
+    return { ...page, exports: filteredExports };
+  });
+
+  if (!firstPageChanged && !laterPagesChanged) return pages;
+
+  const mergedFirstPage = firstPageChanged
+    ? { ...firstPage, exports: reconciledFirstExports }
+    : firstPage;
+  return [mergedFirstPage, ...mergedLaterPages];
 }
 
 /**

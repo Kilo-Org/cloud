@@ -56,8 +56,9 @@ export async function resolveAuthPageSearchParams(
  *
  * An Enterprise SSO request that names a different address than the signed-in
  * session must not redirect: the page renders a mismatch notice so the visitor
- * can sign out and continue as the address the app asked for. A missing or
- * matching `email`, or a signed-out visitor, keeps the existing redirect.
+ * can sign out and continue as the address the app asked for. A signed-in
+ * visitor with a missing or matching `email` keeps the existing redirect,
+ * while a signed-out visitor returns `{ params, error }` without redirecting.
  */
 export async function getAuthPageProps(
   searchParams: NextAppSearchParamsPromise,

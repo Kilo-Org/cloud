@@ -27,6 +27,7 @@ import {
   recordSandboxProcessExit,
   recordSandboxProcessOutput,
   recordSandboxProcessStart,
+  waitForSandboxProcessOutputFlush,
   type SandboxProcessDatabase,
 } from './sandbox-processes.js';
 import { WorkspaceProcesses } from './workspace-processes.js';
@@ -1117,8 +1118,16 @@ describe('sandbox process output sequence coalescing', () => {
     try {
       vi.useFakeTimers();
       recordSandboxProcessOutput(db, { pid: 'p-interval', seq: 2 });
+      let flushed = false;
+      const pending = waitForSandboxProcessOutputFlush(db).then(() => {
+        flushed = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(flushed).toBe(false);
       expect(statements.filter(statement => /^\s*update\b/i.test(statement.sql))).toHaveLength(0);
       await vi.advanceTimersByTimeAsync(100);
+      await pending;
+      expect(flushed).toBe(true);
       const updates = statements.filter(statement => /^\s*update\b/i.test(statement.sql));
       expect(updates).toHaveLength(1);
       expect(readSandboxProcessStatus(db, 'p-interval')?.lastSeq).toBe(3);
@@ -1173,6 +1182,48 @@ describe('sandbox process output sequence coalescing', () => {
         }
       ).last_seq
     ).toBe(5);
+  });
+
+  it('bounds pending work and backs off retries when output flushes keep failing', async () => {
+    const { db, sqlite, statements, addProcess } = await sqliteFixture();
+    for (let index = 0; index < 70; index += 1) {
+      addProcess({ pid: `p-stuck-${index}`, status: 'running', startedAt: index + 1 });
+    }
+    sqlite.exec(
+      `CREATE TRIGGER fail_all_output_seq BEFORE UPDATE OF last_seq ON sandbox_processes WHEN NEW.last_seq > 0 BEGIN SELECT RAISE(ABORT, 'injected write failure'); END`
+    );
+    statements.length = 0;
+    try {
+      vi.useFakeTimers();
+      for (let index = 0; index < 70; index += 1) {
+        recordSandboxProcessOutput(db, { pid: `p-stuck-${index}`, seq: 7 });
+      }
+      statements.length = 0;
+      // The retry timer has not fired yet, so capacity overflow was dropped
+      // instead of repeating a full failing flush for every new pid.
+      expect(
+        statements.filter(statement => /^\s*update\b/i.test(statement.sql)).length
+      ).toBeLessThanOrEqual(64);
+      await vi.advanceTimersByTimeAsync(100);
+      const firstRetry = statements.filter(statement => /^\s*update\b/i.test(statement.sql));
+      expect(firstRetry.length).toBeGreaterThan(0);
+      statements.length = 0;
+      await vi.advanceTimersByTimeAsync(100);
+      // Failed flushes back off instead of retrying every interval.
+      expect(statements.filter(statement => /^\s*update\b/i.test(statement.sql))).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(
+        statements.filter(statement => /^\s*update\b/i.test(statement.sql)).length
+      ).toBeGreaterThan(0);
+    } finally {
+      sqlite.exec('DROP TRIGGER IF EXISTS fail_all_output_seq');
+      vi.useRealTimers();
+      flushSandboxProcessOutputs(db);
+    }
+    const persisted = sqlite
+      .prepare('SELECT COUNT(*) AS count FROM sandbox_processes WHERE last_seq > 0')
+      .get() as { count: number };
+    expect(persisted.count).toBe(64);
   });
 
   it('flushes before abandonment and reconciliation and invalidates deleted or reused processes', async () => {

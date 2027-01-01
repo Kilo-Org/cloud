@@ -326,6 +326,7 @@ import {
 import {
   flushSandboxProcessOutputs,
   listSandboxProcesses,
+  waitForSandboxProcessOutputFlush,
   type SandboxProcessListRecord,
   type SandboxProcessSummaryRecord,
   type SandboxProcessRecord,
@@ -3045,8 +3046,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
         isSandboxDataFrameMessage(decoded) &&
         this.owners.wrapper.bound(await this.owners.allocation.read()) === ws &&
         handleSandboxDataFrame(this.db, this.allOwners, decoded)
-      )
+      ) {
+        // Hold the pending coalesced output mark until it is flushed so
+        // eviction or hibernation cannot drop it inside the interval.
+        this.platform.waitUntil(waitForSandboxProcessOutputFlush(this.db));
         return;
+      }
       // Resolve an outstanding control request before the serial queue so the
       // queued request that awaits it cannot block its own reply.
       resolveControlReply(this.owners.pending, ws, decoded);

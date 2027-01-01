@@ -18,13 +18,23 @@ const LIVE_PROCESS_STATES = ['starting', 'running'];
 const SANDBOX_PROCESS_LIST_LIMIT = Math.max(200, SANDBOX_PROCESS_INVENTORY_MAX);
 /** Each terminal probe is bounded independently, then merged with every live row. */
 const SANDBOX_PROCESS_TERMINAL_LIST_LIMIT = SANDBOX_PROCESS_LIST_LIMIT;
-/** Output sequence coalescing interval and per-database pending process bound. */
+/** Output sequence coalescing interval, retry cap, and per-database pending bound. */
 const OUTPUT_SEQ_FLUSH_INTERVAL_MS = 50;
+const OUTPUT_SEQ_FLUSH_RETRY_MAX_MS = 1_000;
 const OUTPUT_SEQ_PENDING_MAX = SANDBOX_PROCESS_INVENTORY_MAX;
 
+/**
+ * Coalesced output sequence marks live in memory: every mark is written within
+ * OUTPUT_SEQ_FLUSH_INTERVAL_MS, before reads/lists/exits/reconciliation/deletion
+ * and on socket close. A caller that can be evicted inside the interval holds
+ * the pending flush with waitUntil so eviction or hibernation cannot drop it.
+ */
 type PendingOutputSequences = {
   maxSeqByPid: Map<string, number>;
   timer: ReturnType<typeof setTimeout> | null;
+  flushWaiter: { promise: Promise<void>; resolve: () => void } | null;
+  retryDelayMs: number;
+  nextRetryAt: number;
 };
 
 const pendingOutputSequences = new WeakMap<object, PendingOutputSequences>();
@@ -608,31 +618,74 @@ function pendingOutputState(db: SandboxProcessDatabase): PendingOutputSequences 
   const key = outputSequenceKey(db);
   let state = pendingOutputSequences.get(key);
   if (state === undefined) {
-    state = { maxSeqByPid: new Map(), timer: null };
+    state = {
+      maxSeqByPid: new Map(),
+      timer: null,
+      flushWaiter: null,
+      retryDelayMs: OUTPUT_SEQ_FLUSH_INTERVAL_MS,
+      nextRetryAt: 0,
+    };
     pendingOutputSequences.set(key, state);
   }
   return state;
 }
 
-function scheduleOutputFlush(db: SandboxProcessDatabase, state: PendingOutputSequences): void {
+function settleOutputFlushWaiters(state: PendingOutputSequences): void {
+  const waiter = state.flushWaiter;
+  state.flushWaiter = null;
+  waiter?.resolve();
+}
+
+function resetOutputRetry(state: PendingOutputSequences): void {
+  state.retryDelayMs = OUTPUT_SEQ_FLUSH_INTERVAL_MS;
+  state.nextRetryAt = 0;
+}
+
+function scheduleOutputFlush(
+  db: SandboxProcessDatabase,
+  state: PendingOutputSequences,
+  delayMs: number = OUTPUT_SEQ_FLUSH_INTERVAL_MS
+): void {
   if (state.timer !== null) return;
   const timer = setTimeout(() => {
     const active = pendingOutputSequences.get(outputSequenceKey(db));
     if (active === undefined || active.timer !== timer) return;
     active.timer = null;
     flushSandboxProcessOutputs(db);
-  }, OUTPUT_SEQ_FLUSH_INTERVAL_MS);
+  }, delayMs);
   (timer as unknown as { unref?: () => void }).unref?.();
   state.timer = timer;
+}
+
+/**
+ * Resolves after the next flush attempt covers every pending mark. The Sandbox
+ * DO holds this with waitUntil so hibernation cannot evict a pending mark
+ * before its bounded coalescing interval writes it.
+ */
+export function waitForSandboxProcessOutputFlush(db: SandboxProcessDatabase): Promise<void> {
+  const state = pendingOutputSequences.get(outputSequenceKey(db));
+  if (state === undefined || state.maxSeqByPid.size === 0) return Promise.resolve();
+  if (state.timer === null) scheduleOutputFlush(db, state, state.retryDelayMs);
+  if (state.flushWaiter !== null) return state.flushWaiter.promise;
+  let resolve!: () => void;
+  const promise = new Promise<void>(settle => {
+    resolve = settle;
+  });
+  state.flushWaiter = { promise, resolve };
+  return promise;
 }
 
 function invalidatePendingOutput(db: SandboxProcessDatabase, pid: string): void {
   const state = pendingOutputSequences.get(outputSequenceKey(db));
   if (state === undefined) return;
   state.maxSeqByPid.delete(pid);
-  if (state.maxSeqByPid.size === 0 && state.timer !== null) {
-    clearTimeout(state.timer);
-    state.timer = null;
+  if (state.maxSeqByPid.size === 0) {
+    if (state.timer !== null) {
+      clearTimeout(state.timer);
+      state.timer = null;
+    }
+    resetOutputRetry(state);
+    settleOutputFlushWaiters(state);
   }
 }
 
@@ -644,12 +697,15 @@ function invalidateAllPendingOutput(db: SandboxProcessDatabase): void {
     state.timer = null;
   }
   state.maxSeqByPid.clear();
+  resetOutputRetry(state);
+  settleOutputFlushWaiters(state);
 }
 
 /**
  * Writes every coalesced output sequence high-water mark for a database. Failed
  * rows stay pending for the next interval or barrier; a later lower sequence
- * can never lower an already recorded mark.
+ * can never lower an already recorded mark. Failed flushes back off up to
+ * OUTPUT_SEQ_FLUSH_RETRY_MAX_MS so a persistent write failure cannot spin.
  */
 export function flushSandboxProcessOutputs(db: SandboxProcessDatabase): boolean {
   const state = pendingOutputSequences.get(outputSequenceKey(db));
@@ -658,7 +714,11 @@ export function flushSandboxProcessOutputs(db: SandboxProcessDatabase): boolean 
     clearTimeout(state.timer);
     state.timer = null;
   }
-  if (state.maxSeqByPid.size === 0) return true;
+  if (state.maxSeqByPid.size === 0) {
+    resetOutputRetry(state);
+    settleOutputFlushWaiters(state);
+    return true;
+  }
   let failed = false;
   for (const [pid, maxSeq] of [...state.maxSeqByPid]) {
     try {
@@ -672,7 +732,16 @@ export function flushSandboxProcessOutputs(db: SandboxProcessDatabase): boolean 
       failed = true;
     }
   }
-  if (state.maxSeqByPid.size > 0) scheduleOutputFlush(db, state);
+  if (state.maxSeqByPid.size > 0) {
+    if (failed) {
+      state.retryDelayMs = Math.min(state.retryDelayMs * 2, OUTPUT_SEQ_FLUSH_RETRY_MAX_MS);
+      state.nextRetryAt = Date.now() + state.retryDelayMs;
+    }
+    scheduleOutputFlush(db, state, failed ? state.retryDelayMs : OUTPUT_SEQ_FLUSH_INTERVAL_MS);
+  } else {
+    resetOutputRetry(state);
+  }
+  settleOutputFlushWaiters(state);
   return !failed;
 }
 
@@ -682,13 +751,22 @@ export function recordSandboxProcessOutput(
 ): void {
   const state = pendingOutputState(db);
   if (!state.maxSeqByPid.has(input.pid) && state.maxSeqByPid.size >= OUTPUT_SEQ_PENDING_MAX) {
-    // Flush instead of dropping pending work when the bounded map is full.
-    flushSandboxProcessOutputs(db);
+    // Flush instead of dropping pending work when the bounded map is full. While
+    // a failed flush is backing off, keep the map at its cap and drop the new
+    // mark instead of growing state or retrying on every frame.
+    if (state.nextRetryAt <= Date.now()) flushSandboxProcessOutputs(db);
+  }
+  if (!state.maxSeqByPid.has(input.pid) && state.maxSeqByPid.size >= OUTPUT_SEQ_PENDING_MAX) {
+    return;
   }
   const pending = state.maxSeqByPid.get(input.pid);
   if (pending !== undefined && input.seq <= pending) return;
   state.maxSeqByPid.set(input.pid, input.seq);
-  scheduleOutputFlush(db, state);
+  scheduleOutputFlush(
+    db,
+    state,
+    state.nextRetryAt > Date.now() ? state.retryDelayMs : OUTPUT_SEQ_FLUSH_INTERVAL_MS
+  );
 }
 
 export function recordSandboxProcessExit(

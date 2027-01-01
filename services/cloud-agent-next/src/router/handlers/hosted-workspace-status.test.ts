@@ -431,6 +431,48 @@ describe('getHostedWorkspaceStatus', () => {
     expect(test.getWorkspaceRuntimeStatus).not.toHaveBeenCalled();
   });
 
+  it('falls back to the older sandbox status RPC when the receiver predates runtime status', async () => {
+    const test = fixture({
+      status: status({ sandboxId: 'sandbox-older-receiver' }),
+    });
+    const runtime = {
+      sandbox: sleepSnapshot,
+      billing: {
+        payer: { type: 'user', id: userId },
+        actor: { type: 'user', id: userId },
+        onBehalfOf: null,
+        sku: 'cloud-agent-standard',
+        blocked: false,
+        enforcementRequested: true,
+        intervalStartedAt: null,
+        meterInstanceId: 'sbx-meter',
+      },
+    };
+    const getWorkspaceSandboxRuntime = vi.fn(async () => {
+      throw new TypeError(
+        'The RPC receiver does not implement the method "getWorkspaceSandboxRuntime"'
+      );
+    });
+    const getWorkspaceSandboxStatus = vi.fn(async () => ({
+      runtime,
+      workspace: null,
+      persistence: 'ephemeral' as const,
+      processes: [],
+    }));
+    mocks.getControl.mockReturnValue({
+      getWorkspaceSandboxRuntime,
+      getWorkspaceSandboxStatus,
+    });
+
+    const result = await test.caller.getHostedWorkspaceStatus({ workspaceId });
+
+    expect(result.compute).toMatchObject({ status: 'sleeping', detailCode: 'sandbox_stopped' });
+    expect(result.billing).toMatchObject({ sku: 'cloud-agent-standard', blocked: false });
+    expect(getWorkspaceSandboxRuntime).toHaveBeenCalledTimes(1);
+    expect(getWorkspaceSandboxStatus).toHaveBeenCalledTimes(1);
+    expect(test.getWorkspaceRuntimeStatus).not.toHaveBeenCalled();
+  });
+
   it('falls back to the session projection when the sandbox runtime RPC fails', async () => {
     const test = fixture({
       status: status({ sandboxId: 'sandbox-unavailable' }),

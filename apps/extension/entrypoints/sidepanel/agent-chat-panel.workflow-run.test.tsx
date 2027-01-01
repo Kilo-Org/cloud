@@ -6,6 +6,7 @@ import { getDefaultStore } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render, waitFor } from '@testing-library/react';
 import type * as AgentConversationStorageModule from './agent-conversation-storage';
+import type { executeWorkflowToolCall as ExecuteWorkflowToolCall } from './agent-workflow-tool-runtime';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
 import { updateStoredConversationEvents } from '@/src/shared/agent-conversation-tabs';
 import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
@@ -47,8 +48,11 @@ const fixture = vi.hoisted(() => ({
   settingsGate: undefined as Promise<void> | undefined,
   executeError: undefined as Error | undefined,
   executeGate: undefined as Promise<void> | undefined,
+  executeGates: [] as Promise<void>[],
   storeWrites: 0,
   workflowToolCallArgs: undefined as readonly unknown[] | undefined,
+  workflowToolCallCount: 0,
+  workflowToolSignals: [] as (AbortSignal | undefined)[],
   workflowToolResult: { ok: true, value: { done: true } } as EvalTabResult,
   workflows: [] as AgentWorkflow[],
   workflowsLoadError: false,
@@ -132,10 +136,14 @@ vi.mock('./agent-workflow-runtime', () => ({
 }));
 
 vi.mock('./agent-workflow-tool-runtime', () => ({
-  executeWorkflowToolCall: async (...args: unknown[]) => {
+  executeWorkflowToolCall: async (...args: Parameters<typeof ExecuteWorkflowToolCall>) => {
     fixture.workflowToolCallArgs = args;
-    if (fixture.executeGate !== undefined) {
-      await fixture.executeGate;
+    fixture.workflowToolCallCount += 1;
+    const [, toolContext] = args;
+    fixture.workflowToolSignals.push(toolContext.signal);
+    const gate = fixture.executeGates.shift() ?? fixture.executeGate;
+    if (gate !== undefined) {
+      await gate;
     }
     if (fixture.executeError !== undefined) {
       throw fixture.executeError;
@@ -359,8 +367,11 @@ describe('panel workflow runs', () => {
     fixture.settingsGate = undefined;
     fixture.executeError = undefined;
     fixture.executeGate = undefined;
+    fixture.executeGates = [];
     fixture.storeWrites = 0;
     fixture.workflowToolCallArgs = undefined;
+    fixture.workflowToolCallCount = 0;
+    fixture.workflowToolSignals = [];
     fixture.workflowToolResult = { ok: true, value: { done: true } };
     fixture.workflows = [workflow];
     fixture.workflowsLoadError = false;
@@ -378,6 +389,7 @@ describe('panel workflow runs', () => {
     fixture.settingsGate = undefined;
     fixture.executeError = undefined;
     fixture.executeGate = undefined;
+    fixture.executeGates = [];
     setAccountScope(null);
     getDefaultStore().set(workflowRunRequestAtom, undefined);
   });
@@ -626,6 +638,70 @@ describe('panel workflow runs', () => {
       storeWrites: storeWritesBeforeSwitch,
       toolSignalAborted: true,
       workflowToolCallArgsDefined: true,
+    });
+    rendered.unmount();
+  });
+
+  it('keeps a newer workflow run active when an earlier run completes after an account switch', async () => {
+    const firstExecution = createDeferred();
+    const secondExecution = createDeferred();
+    fixture.executeGates = [firstExecution.promise, secondExecution.promise];
+    getDefaultStore().set(workflowRunRequestAtom, { workflowId: 'wf-1' });
+
+    const rendered = renderPanel();
+    await waitFor(() => {
+      expect(fixture.workflowToolCallCount).toBe(1);
+    });
+
+    act(() => {
+      setAccountScope('account-b');
+      getDefaultStore().set(runningConversationIdsAtom, []);
+    });
+    act(() => {
+      getDefaultStore().set(workflowRunRequestAtom, { workflowId: 'wf-1' });
+    });
+    await waitFor(() => {
+      expect(fixture.workflowToolCallCount).toBe(2);
+    });
+
+    firstExecution.resolve();
+    await waitFor(() => {
+      expect(fixture.workflowToolSignals[0]?.aborted).toBe(true);
+    });
+    await flushAsync();
+
+    expect({
+      eventTypes: getConversationEvents().map(event => event.type),
+      firstRunSignalAborted: fixture.workflowToolSignals[0]?.aborted,
+      secondRunSignalAborted: fixture.workflowToolSignals[1]?.aborted,
+      runAgentOptionsDefined: fixture.runAgentOptions !== undefined,
+      running: getDefaultStore().get(runningConversationIdsAtom),
+    }).toStrictEqual({
+      eventTypes: ['message', 'message'],
+      firstRunSignalAborted: true,
+      secondRunSignalAborted: false,
+      runAgentOptionsDefined: false,
+      running: ['conversation-1'],
+    });
+
+    secondExecution.resolve();
+    await waitFor(() => {
+      expect(fixture.runAgentOptions).toBeDefined();
+    });
+    await flushAsync();
+
+    expect({
+      eventTypes: getConversationEvents().map(event => event.type),
+      firstRunSignalAborted: fixture.workflowToolSignals[0]?.aborted,
+      secondRunSignalAborted: fixture.workflowToolSignals[1]?.aborted,
+      runAgentOptionsDefined: fixture.runAgentOptions !== undefined,
+      running: getDefaultStore().get(runningConversationIdsAtom),
+    }).toStrictEqual({
+      eventTypes: ['message', 'message', 'tool-call', 'tool-result'],
+      firstRunSignalAborted: true,
+      secondRunSignalAborted: false,
+      runAgentOptionsDefined: true,
+      running: [],
     });
     rendered.unmount();
   });

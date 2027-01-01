@@ -59,8 +59,8 @@ const layerKiloGateway = (
         retry: yield* RetryPolicy,
       };
       return {
-        stream: request =>
-          modelStream(wireFor(gateway.catalog, request.model), (wire, handle) =>
+        stream: (request, facts) =>
+          modelStream(wireFor(gateway.catalog, request.model, facts), (wire, handle) =>
             bodyFor(gateway, { wire, request, handle })
           ),
       };

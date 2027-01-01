@@ -1,5 +1,5 @@
 import { Clock, Data, Deferred, Duration, Effect, Fiber, Option, Ref, Stream } from 'effect';
-import { compactIfFull } from './compact.js';
+import { compactIfFull, resetFacts } from './compact.js';
 import { exchangeFor, remember, rollback } from './exchange.js';
 import { type Answer, defaultMaxRounds, roundsFrom } from './loop.js';
 import type { ModelError, ModelEvent } from './model.js';
@@ -49,7 +49,7 @@ const answerOf = (
     /* Before anything else. A session that has filled the window would be
        refused, and compacting after the question was added would summarise the
        question along with the answers it has not had yet. */
-    yield* compactIfFull(wiring);
+    yield* Effect.andThen(resetFacts(wiring), compactIfFull(wiring));
     const exchange = yield* exchangeFor(wiring, input);
     yield* remember(wiring, exchange.question);
     /* A background tool result continues the turn that started the call; any

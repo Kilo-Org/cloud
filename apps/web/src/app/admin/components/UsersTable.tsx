@@ -28,6 +28,7 @@ import {
   parseHasValidationFilter,
   parseOrgMembershipFilter,
   parsePaymentStatusFilter,
+  sortableFields,
 } from '@/types/admin';
 import {
   parsePageNumber,
@@ -75,12 +76,22 @@ const USER_TABLE_PARAM_KEYS = [
   'autoTopUp',
 ] as const;
 
+const sortOrders = ['asc', 'desc'] as const;
+
+function parseSortableField(value: string | null): SortableField {
+  return sortableFields.find(field => field === value) ?? 'created_at';
+}
+
+function parseSortOrder(value: string | null): 'asc' | 'desc' {
+  return sortOrders.find(order => order === value) ?? 'desc';
+}
+
 function parseTableState(searchParams: { get(name: string): string | null }): UsersTableState {
   return {
     page: parsePageNumber(searchParams.get('page')).toString(),
     limit: parsePageSize(searchParams.get('limit')),
-    sortBy: (searchParams.get('sortBy') || 'created_at') as SortableField,
-    sortOrder: (searchParams.get('sortOrder') || 'desc') as 'asc' | 'desc',
+    sortBy: parseSortableField(searchParams.get('sortBy')),
+    sortOrder: parseSortOrder(searchParams.get('sortOrder')),
     search: searchParams.get('search') || '',
     notesSearch: searchParams.get('notesSearch') || '',
     hasValidationStytch: parseHasValidationFilter(searchParams.get('hasValidationStytch')),

@@ -362,10 +362,11 @@ export function createRoutes(
       previous: AllocationState,
       next: AllocationState,
       event: AllocationEvent,
-      stopReason: ControlPlaneFailureReason | undefined
+      stopReason: ControlPlaneFailureReason | undefined,
+      platform?: Platform
     ) =>
       applyRouteEffects(
-        wire.platform(),
+        platform ?? wire.platform(),
         storage,
         db,
         wire.owners(),

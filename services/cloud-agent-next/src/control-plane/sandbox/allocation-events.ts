@@ -160,7 +160,8 @@ export type AllocationEventOwners = LaunchOwners &
         previous: AllocationState,
         next: AllocationState,
         event: AllocationEvent,
-        stopReason: ControlPlaneFailureReason | undefined
+        stopReason: ControlPlaneFailureReason | undefined,
+        platform?: Platform
       ): Promise<void>;
     };
   };
@@ -576,7 +577,28 @@ export async function applyAllocationEvent(
           : 'create_exhausted'
     );
   }
-  await owners.routes.applyEffects(previous, state, event, stopReason);
+  const deferredOnReschedule = options?.onDeferredReschedule;
+  const deferredWorkspaceSpec = options?.workspaceSpec;
+  const deferredPlatform: Platform | undefined =
+    options?.deferReschedule === true
+      ? {
+          ...platform,
+          reschedule: async (deferredState?: AllocationState) => {
+            deferredOnReschedule?.(deferredState ?? (await owners.allocation.read()));
+          },
+          dispatch: (nestedEvent, commit, nestedOptions) =>
+            platform.dispatch(nestedEvent, commit, {
+              ...nestedOptions,
+              deferReschedule: true,
+              workspaceSpec: nestedOptions?.workspaceSpec ?? deferredWorkspaceSpec,
+              onDeferredReschedule: nestedState => {
+                deferredOnReschedule?.(nestedState);
+                nestedOptions?.onDeferredReschedule?.(nestedState);
+              },
+            }),
+        }
+      : undefined;
+  await owners.routes.applyEffects(previous, state, event, stopReason, deferredPlatform);
   for (const effect of effects) {
     await runAllocationEffect(platform, storage, db, owners, effect, state);
   }

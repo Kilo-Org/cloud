@@ -377,23 +377,29 @@ export function createRouteSnapshotCache(db: RouteDatabase): RouteSnapshotCache 
   let loadedAt: number | undefined;
   let deadlineCurrent: Promise<RouteDeadlineCandidate[]> | undefined;
   let deadlineLoadedAt: number | undefined;
-  const invalidate = (): void => {
+  const resetList = (): void => {
     current = undefined;
     loadedAt = undefined;
+  };
+  const resetDeadlineCandidates = (): void => {
     deadlineCurrent = undefined;
     deadlineLoadedAt = undefined;
+  };
+  const invalidate = (): void => {
+    resetList();
+    resetDeadlineCandidates();
   };
   return {
     list(): Promise<RouteRecord[]> {
       const now = Date.now();
       if (current !== undefined && loadedAt !== undefined && now - loadedAt < ROUTE_SNAPSHOT_TTL_MS)
         return current;
-      invalidate();
+      resetList();
       loadedAt = now;
       const pending = listRoutes(db);
       current = pending;
       void pending.catch(() => {
-        if (current === pending) invalidate();
+        if (current === pending) resetList();
       });
       return pending;
     },
@@ -405,12 +411,12 @@ export function createRouteSnapshotCache(db: RouteDatabase): RouteSnapshotCache 
         now - deadlineLoadedAt < ROUTE_SNAPSHOT_TTL_MS
       )
         return deadlineCurrent;
-      invalidate();
+      resetDeadlineCandidates();
       deadlineLoadedAt = now;
       const pending = listRouteDeadlineCandidates(db);
       deadlineCurrent = pending;
       void pending.catch(() => {
-        if (deadlineCurrent === pending) invalidate();
+        if (deadlineCurrent === pending) resetDeadlineCandidates();
       });
       return pending;
     },

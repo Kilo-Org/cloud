@@ -524,9 +524,10 @@ export function pruneDeletedWorkspaceStopRecords(
 export async function workspaceDeletionRetryAt(
   storage: DurableObjectStorage,
   db: TeardownDatabase,
-  owners: TeardownOwners
+  owners: TeardownOwners,
+  loadedWorkspace?: WorkspaceSpecRecord | null
 ): Promise<number | null> {
-  const workspace = readWorkspaceSpec(db);
+  const workspace = loadedWorkspace === undefined ? readWorkspaceSpec(db) : loadedWorkspace;
   if (workspace?.desiredState !== 'deleted') return null;
   const hasStopRecords =
     requiresExactWorkspaceStop(workspace) &&

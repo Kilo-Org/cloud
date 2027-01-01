@@ -861,7 +861,7 @@ async function alarmCandidates(
     },
     {
       obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceDeletion],
-      at: await workspaceDeletionRetryAt(storage, db, owners),
+      at: await workspaceDeletionRetryAt(storage, db, owners, workspaceSpec),
     },
     {
       obligations: [SANDBOX_ALARM_OBLIGATIONS.retainedWorkspaceDeletion],

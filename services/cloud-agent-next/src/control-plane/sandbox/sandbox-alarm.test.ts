@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { initialAllocationState, type AllocationState } from './allocation.js';
 import {
+  createRouteSnapshotCache,
   failExpiredRoutes,
   notifyWorkspacePreparationSettled,
   type RouteContext,
@@ -1134,7 +1135,7 @@ describe('sandbox alarm work bounds', () => {
     );
 
     expect(h.routeFullSelects).toBe(1);
-    expect(h.workspaceSpecSelects).toBeLessThanOrEqual(2);
+    expect(h.workspaceSpecSelects).toBe(1);
   });
 
   it('defers candidate computation for alarm-originated dispatches on the real allocation-event path', async () => {
@@ -1387,5 +1388,83 @@ describe('sandbox alarm route snapshot', () => {
       expect.arrayContaining([expect.objectContaining({ sessionId: 'workspace_route' })])
     );
     expect(h.storage.setAlarm).toHaveBeenCalledWith(routeDeadline);
+  });
+
+  it('reloads one route snapshot view without discarding the other', async () => {
+    const start = Date.now();
+    let now = start;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const h = alarmHarness({}, [routeRow('workspace_a', start + 60_000)]);
+      const cache = createRouteSnapshotCache(h.db);
+      expect(await cache.list()).toHaveLength(1);
+      now = start + 40_000;
+      expect(await cache.deadlineCandidates()).toHaveLength(1);
+      expect(h.routeFullSelects).toBe(1);
+      expect(h.routeProjectedSelects).toBe(1);
+      now = start + 61_000;
+      expect(await cache.list()).toHaveLength(1);
+      expect(h.routeFullSelects).toBe(2);
+      expect(await cache.deadlineCandidates()).toHaveLength(1);
+      expect(h.routeProjectedSelects).toBe(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('defers reschedule and nested dispatch requests made by route effects', async () => {
+    const now = Date.now();
+    const h = alarmHarness({
+      kind: 'stopping',
+      allocationId: 'alloc-1',
+      providerRef: 'provider-ref-1',
+    });
+    let stored = { ...h.state };
+    h.owners.allocation.read.mockImplementation(async () => stored);
+    h.owners.allocation.commit = vi.fn(
+      async (next: AllocationState, _previous: AllocationState, commit?: () => void) => {
+        commit?.();
+        stored = next;
+      }
+    );
+    const rawReschedule = vi.fn(async () => {});
+    const rawDispatch = vi.fn(async (..._args: unknown[]) => stored);
+    const onDeferredReschedule = vi.fn();
+    let effectState: AllocationState | null = null;
+    h.owners.routes.applyEffects = vi.fn(async (...args: unknown[]) => {
+      const next = args[1] as AllocationState;
+      const platform = args[4] as {
+        reschedule(state?: AllocationState): Promise<void>;
+        dispatch(event: unknown): Promise<AllocationState>;
+      };
+      effectState = next;
+      await platform.reschedule(next);
+      await platform.dispatch({
+        type: 'stop-requested',
+        at: now,
+        reason: 'sandbox_stopped',
+      });
+    }) as never;
+    const platform = { ...h.platform, reschedule: rawReschedule, dispatch: rawDispatch };
+    const next = await applyAllocationEvent(
+      platform as never,
+      h.storage as never,
+      h.db,
+      h.owners as never,
+      { type: 'provider-failed', at: now, reason: 'sandbox_stopped' },
+      undefined,
+      { deferReschedule: true, onDeferredReschedule }
+    );
+
+    expect(rawReschedule).not.toHaveBeenCalled();
+    expect(rawDispatch).toHaveBeenCalledTimes(1);
+    const dispatchOptions = rawDispatch.mock.calls[0]?.[2] as {
+      deferReschedule?: boolean;
+      onDeferredReschedule?: (state: AllocationState) => void;
+    };
+    expect(dispatchOptions.deferReschedule).toBe(true);
+    dispatchOptions.onDeferredReschedule?.(next);
+    expect(onDeferredReschedule).toHaveBeenCalledWith(effectState);
+    expect(onDeferredReschedule).toHaveBeenCalledWith(next);
   });
 });

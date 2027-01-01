@@ -45,6 +45,18 @@ describe('account credential', () => {
     expect(trpcScopeFor('modelPreferences.addFavorite')).toBe('kilo-api:model-preferences.write');
   });
 
+  it('classifies refreshWorktreeChanges as a write in both variants', () => {
+    for (const path of [
+      'cloudAgentNext.refreshWorktreeChanges',
+      'organizations.cloudAgentNext.refreshWorktreeChanges',
+    ]) {
+      expect(trpcScopeFor(path)).toBe('kilo-api:cloud-agent.sessions.write');
+    }
+    expect(trpcScopeFor('cloudAgentNext.getSessionMessages')).toBe(
+      'kilo-api:cloud-agent.sessions.write'
+    );
+  });
+
   it('mints the organization grant only for an organization procedure', async () => {
     const credential = utsCredential(
       UTS_TARGETS.production,

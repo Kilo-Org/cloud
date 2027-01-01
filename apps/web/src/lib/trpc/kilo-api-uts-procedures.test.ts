@@ -1,6 +1,7 @@
 import { describe, expect, test } from '@jest/globals';
 import { z } from 'zod';
 import {
+  EXTENSION_TRPC_PROCEDURE_POLICIES,
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MCP_READ_SCOPE,
@@ -934,6 +935,21 @@ describe('policy table against the router', () => {
       thirdPartySafe: false,
     });
     expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBe(scope);
+  });
+
+  test('extension procedure policies match the router metadata', () => {
+    const procedures = rootRouter._def.procedures as unknown as Partial<
+      Record<
+        string,
+        { _def: { meta?: { uts?: string; utsAlternate?: string; utsOrganizationBound?: boolean } } }
+      >
+    >;
+    for (const [path, policy] of Object.entries(EXTENSION_TRPC_PROCEDURE_POLICIES)) {
+      const meta = procedures[path]?._def.meta;
+      expect(meta).toBeDefined();
+      expect([meta?.uts, meta?.utsAlternate]).toContain(policy.scope);
+      expect(policy.organizationBound).toBe(meta?.utsOrganizationBound === true);
+    }
   });
 
   test('agentBriefing.open is a write mutation withheld from the MCP catalog', () => {

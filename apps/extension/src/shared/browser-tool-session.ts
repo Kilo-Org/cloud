@@ -13,6 +13,7 @@ import {
   dropPathsSchema,
   dropTargetSchema,
   maskSnapshotLineName,
+  normalizeFrameOrigin,
   originPatternMatches,
   STALE_REF_ERROR,
   toBrowserOrigin,
@@ -4139,11 +4140,7 @@ export const createBrowserToolSession = ({
         }
 
         // Normalize the executed document's origin as readIsolatedFrames does, so a child frame that navigated after the frame tree was probed cannot advance refs for content the caller cannot read.
-        // A sandboxed document keeps its url but runs under an opaque origin, so the declared one decides first.
-        const executedOrigin =
-          part.origin === '' || part.origin === 'null'
-            ? 'opaque:null'
-            : (toBrowserOrigin(part.url) ?? part.origin);
+        const executedOrigin = normalizeFrameOrigin(part.origin, part.url, true);
 
         if (
           executedOrigin === undefined ||

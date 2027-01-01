@@ -320,6 +320,36 @@ export const toBrowserOrigin = (url: string | undefined): string | undefined => 
   return `${parsed.protocol}//${parsed.hostname}${port}`;
 };
 
+/** The origin of a frame that is sandboxed, `about:`, `data:`, or otherwise opaque. */
+export const OPAQUE_ORIGIN = 'opaque:null';
+
+export interface BrowserAgentFrame {
+  readonly id: string;
+  /** Absent on the tab's main frame. */
+  readonly parentId?: string;
+  /** `scheme://host[:port]`, `file://`, or the raw origin for a non-web frame. */
+  readonly origin: string;
+  readonly url: string;
+}
+
+/** How the protocol spells the origin of a sandboxed, `about:` or `data:` document. */
+const OPAQUE_DECLARED_ORIGINS: ReadonlySet<string> = new Set(['', '://', 'null']);
+
+/** Normalizes a frame origin; a child frame with an opaque declared origin stays opaque. */
+export const normalizeFrameOrigin = (
+  declaredOrigin: string | undefined,
+  url: string | undefined,
+  childFrame: boolean
+): string => {
+  if (childFrame && (declaredOrigin === undefined || OPAQUE_DECLARED_ORIGINS.has(declaredOrigin))) {
+    return OPAQUE_ORIGIN;
+  }
+
+  const declared = declaredOrigin ?? '';
+
+  return toBrowserOrigin(url) ?? (OPAQUE_DECLARED_ORIGINS.has(declared) ? OPAQUE_ORIGIN : declared);
+};
+
 /**
  * One glob segment (`*`) match, used for both origin wildcards and path
  * prefixes. The CLI writes concrete origins; wildcards exist for the

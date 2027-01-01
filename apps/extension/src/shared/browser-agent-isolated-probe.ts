@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- every probe answer the Firefox gate reads is parsed here against one payload set: frames, targets, focus, presence and mask boxes */
 import { z } from 'zod';
-import { originPatternMatches, toBrowserOrigin } from './browser-agent-checks';
+import { normalizeFrameOrigin, originPatternMatches } from './browser-agent-checks';
+import type { BrowserAgentFrame } from './browser-agent-checks';
 import {
   MASK_FAILED_ERROR,
   maskScreenshotDataUrl,
@@ -36,14 +37,6 @@ export type IsolatedAgentProbe = (
   request: IsolatedProbeRequest,
   frameIds?: readonly number[]
 ) => Promise<readonly IsolatedProbeResult[]>;
-
-/** The frame shape `browser-agent-frames.ts` keys every scoping decision on. */
-export interface IsolatedAgentFrame {
-  readonly id: string;
-  readonly origin: string;
-  readonly parentId?: string;
-  readonly url: string;
-}
 
 /** The sensitive-target classification the debugger probe answers too, read by `browser-agent-probes.ts`. */
 export interface IsolatedTargetProbe {
@@ -140,7 +133,7 @@ const runProbe = async (
 /** The tab's frames, and per frame the frame id each of its `<iframe>`/`<frame>` elements hosts, in document order. */
 export interface IsolatedFrameTree {
   readonly complete: boolean;
-  readonly frames: readonly IsolatedAgentFrame[];
+  readonly frames: readonly BrowserAgentFrame[];
   /** Frame id → the hosted frame id per owner element; `undefined` where the browser named none. */
   readonly owners: ReadonlyMap<string, readonly (string | undefined)[]>;
 }
@@ -151,23 +144,17 @@ export interface IsolatedFrameTree {
  * that needs it fails closed; without the main frame nothing is complete.
  */
 export const readIsolatedFrames = async (probe: IsolatedAgentProbe): Promise<IsolatedFrameTree> => {
-  const main: IsolatedAgentFrame[] = [];
-  const children: IsolatedAgentFrame[] = [];
+  const main: BrowserAgentFrame[] = [];
+  const children: BrowserAgentFrame[] = [];
   const owners = new Map<string, readonly (string | undefined)[]>();
 
   for (const { frameId, result } of await runProbe(probe, { kind: 'frame' })) {
     const payload = parsePayload(result, framePayloadSchema);
 
     if (payload !== undefined) {
-      const opaque = payload.origin === '' || payload.origin === 'null';
-      const fromUrl = toBrowserOrigin(payload.url);
-      const frame = {
+      const frame: BrowserAgentFrame = {
         id: String(frameId),
-        // A sandboxed child frame has an opaque origin whatever its url says; the tab's own document is granted by url.
-        origin:
-          opaque && (fromUrl === undefined || frameId !== MAIN_FRAME_ID)
-            ? 'opaque:null'
-            : (fromUrl ?? payload.origin),
+        origin: normalizeFrameOrigin(payload.origin, payload.url, frameId !== MAIN_FRAME_ID),
         url: payload.url,
       };
 
@@ -383,7 +370,7 @@ export interface IsolatedScreenshotGeometry {
  */
 export const readIsolatedScreenshotGeometry = async (
   probe: IsolatedAgentProbe,
-  frames: readonly IsolatedAgentFrame[],
+  frames: readonly BrowserAgentFrame[],
   readableOrigins: readonly string[]
 ): Promise<IsolatedScreenshotGeometry | { readonly error: string }> => {
   const mainFrame = frames.find(frame => frame.parentId === undefined);
@@ -495,7 +482,7 @@ export const readIsolatedScreenshotGeometry = async (
  */
 export const readIsolatedScreenshotMask = async (
   probe: IsolatedAgentProbe,
-  frames: readonly IsolatedAgentFrame[],
+  frames: readonly BrowserAgentFrame[],
   readableOrigins: readonly string[]
 ): Promise<{ readonly boxes: readonly ScreenshotBox[] } | { readonly error: string }> => {
   const geometry = await readIsolatedScreenshotGeometry(probe, frames, readableOrigins);
@@ -628,7 +615,7 @@ export const maskIsolatedScreenshotData = async (input: {
  */
 export const maskIsolatedAgentScreenshot = async (input: {
   readonly capture: EvalTabResult;
-  readonly frames: readonly IsolatedAgentFrame[];
+  readonly frames: readonly BrowserAgentFrame[];
   readonly probe: IsolatedAgentProbe | undefined;
   readonly readableOrigins: readonly string[];
 }): Promise<EvalTabResult> => {

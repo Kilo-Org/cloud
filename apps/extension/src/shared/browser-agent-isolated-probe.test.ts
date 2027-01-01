@@ -179,11 +179,12 @@ describe('what a page can hide from the isolated probe', () => {
       fakeProbe({
         0: { frame: { origin: shop, owners: [4], parentFrameId: null, url: `${shop}/` } },
         4: { frame: { origin: 'null', owners: [], parentFrameId: 0, url: `${shop}/ad` } },
+        8: { frame: { origin: '://', owners: [], parentFrameId: 0, url: `${shop}/embed` } },
       })
     );
 
     // A grant for the shop must not reach the sandboxed frame it hosts under its own url.
-    expect(frames.map(frame => frame.origin)).toStrictEqual([shop, 'opaque:null']);
+    expect(frames.map(frame => frame.origin)).toStrictEqual([shop, 'opaque:null', 'opaque:null']);
   });
 
   it.each([

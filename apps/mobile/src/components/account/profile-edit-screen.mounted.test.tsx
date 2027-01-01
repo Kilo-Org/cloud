@@ -28,9 +28,13 @@ type ScreenState = {
   displayNameError: boolean;
   displayNamePending: boolean;
   userId: string | undefined;
+  identityLoading: boolean;
+  identityError: boolean;
+  identityFetching: boolean;
   queries: QueryOptions[];
   refetchLinks: Mock;
   refetchDisplayName: Mock;
+  refetchIdentity: Mock;
   mutations: MutationOptions[];
   mutate: Mock;
   pending: boolean;
@@ -49,9 +53,13 @@ const state = vi.hoisted((): ScreenState => ({
   displayNameError: false,
   displayNamePending: false,
   userId: 'user-1',
+  identityLoading: false,
+  identityError: false,
+  identityFetching: false,
   queries: [],
   refetchLinks: vi.fn(),
   refetchDisplayName: vi.fn(),
+  refetchIdentity: vi.fn(),
   mutations: [] as MutationOptions[],
   mutate: vi.fn(),
   pending: false,
@@ -130,7 +138,13 @@ vi.mock('@/lib/a11y/announcing-toast', () => ({
 }));
 vi.mock('@/lib/auth/profile-read', () => ({ readProfileDisplayName: vi.fn() }));
 vi.mock('@/lib/hooks/use-current-user-id', () => ({
-  useCurrentUserId: () => ({ userId: state.userId }),
+  useCurrentUserId: () => ({
+    userId: state.userId,
+    isLoading: state.identityLoading,
+    isFetchError: state.identityError,
+    isFetching: state.identityFetching,
+    refetch: state.refetchIdentity,
+  }),
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
@@ -236,6 +250,9 @@ beforeEach(() => {
   state.displayNameError = false;
   state.displayNamePending = false;
   state.userId = 'user-1';
+  state.identityLoading = false;
+  state.identityError = false;
+  state.identityFetching = false;
   state.queries = [];
   state.mutations = [];
   state.pending = false;
@@ -246,6 +263,7 @@ beforeEach(() => {
   state.back.mockClear();
   state.refetchLinks.mockClear();
   state.refetchDisplayName.mockClear();
+  state.refetchIdentity.mockClear();
   state.toastError.mockClear();
   state.toastSuccess.mockClear();
 });
@@ -546,6 +564,23 @@ describe('ProfileEditScreen', () => {
     expect(root.findAll(node => Object.is(node.type, 'QueryError'))).toHaveLength(1);
   });
 
+  it('offers a retry when the identity cannot be read', async () => {
+    state.identityError = true;
+    const root = await mount();
+
+    expect(root.findAll(node => Object.is(node.type, 'QueryError'))).toHaveLength(1);
+    expect(root.findAll(node => Object.is(node.type, FIELD))).toHaveLength(0);
+  });
+
+  it('shows loading while the identity is loading', async () => {
+    state.userId = undefined;
+    state.identityLoading = true;
+    const root = await mount();
+
+    expect(root.findAll(node => Object.is(node.type, 'Skeleton')).length).toBeGreaterThan(0);
+    expect(root.findAll(node => Object.is(node.type, 'QueryError'))).toHaveLength(0);
+  });
+
   it('retries both profile reads from the error state', async () => {
     state.error = true;
     const root = await mount();
@@ -558,6 +593,7 @@ describe('ProfileEditScreen', () => {
       (errorView.props.onRetry as () => void)();
     });
 
+    expect(state.refetchIdentity).toHaveBeenCalledTimes(1);
     expect(state.refetchLinks).toHaveBeenCalledTimes(1);
     expect(state.refetchDisplayName).toHaveBeenCalledTimes(1);
   });

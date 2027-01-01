@@ -342,7 +342,13 @@ export function ProfileEditScreen() {
     router.dismissTo(PROFILE_TAB_HREF);
   }, [popOnce, router]);
   const trpc = useTRPC();
-  const { userId } = useCurrentUserId();
+  const {
+    userId,
+    isLoading: identityLoading,
+    isFetchError: identityError,
+    isFetching: identityFetching,
+    refetch: refetchIdentity,
+  } = useCurrentUserId();
   const links = useQuery(trpc.user.getProfileLinks.queryOptions());
   const displayName = useQuery({
     queryKey: ['user', 'profileDisplayName', userId],
@@ -351,16 +357,17 @@ export function ProfileEditScreen() {
   });
 
   let phase: ProfileEditPhase = { kind: 'loading' };
-  if (links.isError || displayName.isError) {
+  if (identityError || links.isError || displayName.isError) {
     phase = {
       kind: 'error',
-      isRetrying: links.isFetching || displayName.isFetching,
+      isRetrying: identityFetching || links.isFetching || displayName.isFetching,
       onRetry: () => {
+        refetchIdentity();
         void links.refetch();
         void displayName.refetch();
       },
     };
-  } else if (links.isPending || displayName.isPending) {
+  } else if (identityLoading || links.isPending || displayName.isPending) {
     phase = { kind: 'loading' };
   } else {
     phase = {

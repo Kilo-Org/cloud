@@ -1,3 +1,4 @@
+import { CONTROL_PLANE_DEADLINE_MS, RequestDeadlineError } from '@kilocode/event-service';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
@@ -6,12 +7,14 @@ import { setSignOutActive } from './sign-out-state';
 
 const mocks = vi.hoisted(() => ({
   kiloApiAccessToken: vi.fn<(scope: string, epoch?: number) => Promise<string>>(),
-  kiloApiOrigin: vi.fn(() => 'https://app.example.test'),
 }));
 
 vi.mock('@/lib/auth/uts-api', () => ({
   kiloApiAccessToken: mocks.kiloApiAccessToken,
-  kiloApiOrigin: mocks.kiloApiOrigin,
+}));
+
+vi.mock('@/lib/config', () => ({
+  WEB_BASE_URL: 'https://web.example.test',
 }));
 
 vi.mock('@/lib/client-metadata', () => ({
@@ -36,7 +39,6 @@ function profileResponse(name = 'Ada Lovelace'): Response {
 beforeEach(() => {
   setSignOutActive(false);
   mocks.kiloApiAccessToken.mockReset().mockResolvedValue('profile-token');
-  mocks.kiloApiOrigin.mockClear().mockReturnValue('https://app.example.test');
 });
 
 afterEach(() => {
@@ -54,14 +56,16 @@ describe('readProfileDisplayName', () => {
     await expect(readProfileDisplayName(controller.signal)).resolves.toBe('Ada Lovelace');
 
     expect(mocks.kiloApiAccessToken).toHaveBeenCalledWith(PROFILE_SCOPE, epoch);
-    expect(fetchMock).toHaveBeenCalledWith('https://app.example.test/api/profile', {
+    expect(fetchMock).toHaveBeenCalledWith('https://web.example.test/api/profile', {
       method: 'GET',
+      credentials: 'omit',
+      redirect: 'error',
       headers: {
         Accept: 'application/json',
         Authorization: 'Bearer profile-token',
         'User-Agent': 'Kilo-Code/test',
       },
-      signal: controller.signal,
+      signal: expect.any(AbortSignal),
     });
   });
 
@@ -73,10 +77,14 @@ describe('readProfileDisplayName', () => {
     );
   });
 
-  it('rejects an HTTP error response', async () => {
-    globalThis.fetch = vi.fn(() => Promise.resolve(new Response('nope', { status: 401 })));
+  it('rejects an HTTP error response with its status', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(Response.json({ error: 'unauthorized' }, { status: 401 }))
+    );
 
-    await expect(readProfileDisplayName(new AbortController().signal)).rejects.toThrow();
+    await expect(readProfileDisplayName(new AbortController().signal)).rejects.toThrow(
+      'Profile request failed with status 401'
+    );
   });
 
   it('rejects a malformed profile response', async () => {
@@ -107,6 +115,40 @@ describe('readProfileDisplayName', () => {
 
     await expect(readProfileDisplayName(new AbortController().signal)).rejects.toThrow();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('does not dispatch after the caller aborts while the token is minted', async () => {
+    const entered = Promise.withResolvers<undefined>();
+    const token = Promise.withResolvers<string>();
+    mocks.kiloApiAccessToken.mockImplementation(() => {
+      entered.resolve(undefined);
+      return token.promise;
+    });
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock;
+    const controller = new AbortController();
+    const aborted = new Error('caller cancelled');
+    const pending = readProfileDisplayName(controller.signal);
+    const outcome = expect(pending).rejects.toBe(aborted);
+    await entered.promise;
+    controller.abort(aborted);
+    token.resolve('profile-token');
+    await outcome;
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('bounds the read with the control-plane deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.kiloApiAccessToken.mockReturnValue(Promise.withResolvers<string>().promise);
+      const outcome = expect(
+        readProfileDisplayName(new AbortController().signal)
+      ).rejects.toBeInstanceOf(RequestDeadlineError);
+      await vi.advanceTimersByTimeAsync(CONTROL_PLANE_DEADLINE_MS);
+      await outcome;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each(['epoch', 'sign-out'])(

@@ -110,6 +110,14 @@ function rememberSandboxStatus(ws: WebSocket, status: SentSandboxStatus): void {
   sentSandboxStatuses.set(ws, status);
 }
 
+function isUnavailableSandboxStatus(snapshot: unknown): boolean {
+  return (
+    snapshot !== null &&
+    typeof snapshot === 'object' &&
+    (snapshot as { detailCode?: unknown }).detailCode === 'status_unavailable'
+  );
+}
+
 /** Keeps a live event for a replaying socket. Returns false when the socket is not replaying. */
 function holdForReplay(ws: WebSocket, event: StoredEvent): boolean {
   const held = replayingSockets.get(ws);
@@ -509,23 +517,26 @@ export function createStreamHandler(
               if (!socketMaySend(server, attachment)) {
                 return new Response(null, { status: 101, webSocket: client });
               }
-              // A live frame that arrived while this read was in flight already
-              // carries current status; a late (possibly unavailable) snapshot
-              // must not replace it.
-              if (!sentSandboxStatuses.has(server)) {
-                const status = sandboxStatusState(sandbox);
-                if (status === null || shouldSendSandboxStatus(server, status)) {
-                  sendIfAuthorized(
-                    JSON.stringify({
-                      eventId: 0,
-                      sessionId,
-                      streamEventType: 'cloud.sandbox.status' as const,
-                      timestamp: new Date().toISOString(),
-                      data: sandbox,
-                    })
-                  );
-                  if (status !== null) rememberSandboxStatus(server, status);
-                }
+              // A live frame that arrived while this read was in flight carries
+              // current status; a timed-out fallback snapshot must not replace it,
+              // but a newer valid snapshot still advances the client.
+              const status = sandboxStatusState(sandbox);
+              const skipUnavailable =
+                sentSandboxStatuses.has(server) && isUnavailableSandboxStatus(sandbox);
+              if (
+                !skipUnavailable &&
+                (status === null || shouldSendSandboxStatus(server, status))
+              ) {
+                sendIfAuthorized(
+                  JSON.stringify({
+                    eventId: 0,
+                    sessionId,
+                    streamEventType: 'cloud.sandbox.status' as const,
+                    timestamp: new Date().toISOString(),
+                    data: sandbox,
+                  })
+                );
+                if (status !== null) rememberSandboxStatus(server, status);
               }
             } catch {
               // Optional state must not fail the bootstrap: the next connect tries again.

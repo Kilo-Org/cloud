@@ -106,7 +106,10 @@ const stopFrom =
  * fragment as a whole answer.
  *
  * The responses shape is the exception: it carries the failure one level down,
- * as `response.error` on a `response.failed` frame, so both places are read.
+ * as `response.error` on a `response.failed` frame, or as a bare
+ * `{ type: 'response.failed', response: { status: 'failed' } }` frame, and some
+ * providers send a bare `{ type: 'error', message }` frame instead of an error
+ * object. All of these shapes are read here.
  *
  * Only an `error` object counts. That shape reports `error: null` inside
  * `response` on every call that worked, and null is not an object, so a reply
@@ -114,7 +117,9 @@ const stopFrom =
  */
 type FailureEvent =
   | { error: { message?: string; type?: string } }
-  | { response: { error: { message?: string; code?: string } } };
+  | { response: { error: { message?: string; code?: string } } }
+  | { type: 'error'; message: string }
+  | { type: 'response.failed'; response: { status: 'failed' } };
 
 const isFailure = createIs<FailureEvent>();
 

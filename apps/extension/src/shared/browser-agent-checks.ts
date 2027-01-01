@@ -322,14 +322,11 @@ export const toBrowserOrigin = (url: string | undefined): string | undefined => 
 
 /**
  * How the protocol spells the origin of a sandboxed, `about:` or `data:`
- * document: absent, empty, `'null'`, or Firefox's `'://'` form.
+ * document: empty, `'null'`, or Firefox's `'://'` form. An absent declared
+ * origin is not listed: a child frame without one still uses its URL when it
+ * has a web origin, and becomes opaque otherwise.
  */
-const OPAQUE_SECURITY_ORIGINS: ReadonlySet<string | undefined> = new Set([
-  '',
-  '://',
-  'null',
-  undefined,
-]);
+const OPAQUE_SECURITY_ORIGINS: ReadonlySet<string> = new Set(['', '://', 'null']);
 
 /** The sentinel for a document whose origin is opaque; no grant can match it. */
 export const OPAQUE_ORIGIN = 'opaque:null';
@@ -349,7 +346,7 @@ export const normalizeFrameOrigin = ({
   readonly securityOrigin?: string | undefined;
   readonly childFrame?: boolean;
 }): string => {
-  if (childFrame && OPAQUE_SECURITY_ORIGINS.has(securityOrigin)) {
+  if (childFrame && securityOrigin !== undefined && OPAQUE_SECURITY_ORIGINS.has(securityOrigin)) {
     return OPAQUE_ORIGIN;
   }
 

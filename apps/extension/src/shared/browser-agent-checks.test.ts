@@ -53,7 +53,7 @@ describe('origin normalisation', () => {
 });
 
 describe('frame origin normalization', () => {
-  it.each(['', '://', 'null', undefined])(
+  it.each(['', '://', 'null'])(
     'treats declared security origin %j in a child frame as opaque whatever its url',
     securityOrigin => {
       expect(
@@ -93,9 +93,9 @@ describe('frame origin normalization', () => {
       normalizeFrameOrigin({
         childFrame: true,
         securityOrigin: undefined,
-        url: 'file:///tmp/frame.html',
+        url: 'https://shop.example.com/cart',
       })
-    ).toBe(OPAQUE_ORIGIN);
+    ).toBe('https://shop.example.com');
     expect(
       normalizeFrameOrigin({
         securityOrigin: '://',
@@ -104,6 +104,7 @@ describe('frame origin normalization', () => {
     ).toBe(OPAQUE_ORIGIN);
     expect(
       normalizeFrameOrigin({
+        childFrame: true,
         securityOrigin: absentUrl,
         url: 'about:blank',
       })

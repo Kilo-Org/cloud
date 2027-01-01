@@ -1055,6 +1055,9 @@ const writeWorkflowStore = async (
   scope: WorkflowWriteScope = captureWorkflowWriteScope()
 ): Promise<void> => {
   await enqueueWrite(storageArea, async () => {
+    if (!isScopeCurrent(scope)) {
+      return;
+    }
     const plan = await prepare();
     if (plan === undefined || !isScopeCurrent(scope)) {
       return;
@@ -1343,7 +1346,13 @@ export const saveAgentWorkflows = async (
   await writeWorkflowStore(
     storageArea,
     async () => {
+      if (!isScopeCurrent(scope)) {
+        return;
+      }
       const previousWorkflows = await loadAgentWorkflows(storageArea);
+      if (!isScopeCurrent(scope)) {
+        return;
+      }
       const nextIds = new Set(nextWorkflows.map(workflow => workflow.id));
       return {
         change: {
@@ -1386,7 +1395,13 @@ export const addAgentWorkflow = async (
   await writeWorkflowStore(
     storageArea,
     async () => {
+      if (!isScopeCurrent(scope)) {
+        return;
+      }
       const metadata = await loadAgentWorkflowMetadata(storageArea);
+      if (!isScopeCurrent(scope)) {
+        return;
+      }
       if (metadata.length >= MAX_WORKFLOW_COUNT) {
         throw new AgentWorkflowStoreFullError();
       }
@@ -1400,19 +1415,43 @@ export const addAgentWorkflow = async (
   return workflow;
 };
 
+export function updateAgentWorkflow(
+  storageArea: AgentWorkflowsStorageArea,
+  id: string,
+  updates: Partial<AgentWorkflowInput>
+): Promise<AgentWorkflow>;
 // eslint-disable-next-line max-params -- The store, target id, updates, and captured write scope are separate inputs.
-export const updateAgentWorkflow = async (
+export function updateAgentWorkflow(
   storageArea: AgentWorkflowsStorageArea,
   id: string,
   updates: Partial<AgentWorkflowInput>,
-  scope: WorkflowWriteScope = captureWorkflowWriteScope()
-): Promise<AgentWorkflow> => {
+  scope: WorkflowWriteScope
+): Promise<AgentWorkflow | undefined>;
+// eslint-disable-next-line max-params -- The store, target id, updates, and captured write scope are separate inputs.
+export async function updateAgentWorkflow(
+  storageArea: AgentWorkflowsStorageArea,
+  id: string,
+  updates: Partial<AgentWorkflowInput>,
+  scope?: WorkflowWriteScope
+): Promise<AgentWorkflow | undefined> {
+  const explicitScope = scope !== undefined;
+  const writeScope = scope ?? captureWorkflowWriteScope();
+  // eslint-disable-next-line init-declarations -- assigned by the queued write planner when the scope is current.
   let validated: AgentWorkflow | undefined;
   await writeWorkflowStore(
     storageArea,
     async () => {
+      if (!isScopeCurrent(writeScope)) {
+        return;
+      }
       const metadata = await loadAgentWorkflowMetadata(storageArea);
+      if (!isScopeCurrent(writeScope)) {
+        return;
+      }
       const existing = await loadAgentWorkflowById(storageArea, id);
+      if (!isScopeCurrent(writeScope)) {
+        return;
+      }
       if (existing === undefined) {
         throw new Error('Workflow not found.');
       }
@@ -1446,7 +1485,11 @@ export const updateAgentWorkflow = async (
         ...(resolvedStartUrl === undefined ? {} : { startUrl: resolvedStartUrl }),
       };
 
-      validated = toAgentWorkflow(agentWorkflowSchema.parse(updated));
+      const validatedWorkflow = toAgentWorkflow(agentWorkflowSchema.parse(updated));
+      if (!isScopeCurrent(writeScope)) {
+        return;
+      }
+      validated = validatedWorkflow;
       const validatedMetadata = toAgentWorkflowMetadata(validated);
       const nextMetadata = metadata.some(item => item.id === id)
         ? metadata.map(item => (item.id === id ? validatedMetadata : item))
@@ -1456,28 +1499,43 @@ export const updateAgentWorkflow = async (
         metadata: nextMetadata,
       };
     },
-    scope
+    writeScope
   );
-  if (validated === undefined) {
-    throw new Error('Workflow not found.');
+  if (validated === undefined || !isScopeCurrent(writeScope)) {
+    // The queued write was skipped because the account scope changed first.
+    if (explicitScope) {
+      return;
+    }
+    throw new Error('Workflow update aborted because the account scope changed.');
   }
   return validated;
-};
+}
 
 export const deleteAgentWorkflow = async (
   storageArea: AgentWorkflowsStorageArea,
   id: string
 ): Promise<AgentWorkflow | undefined> => {
   const scope = captureWorkflowWriteScope();
+  // eslint-disable-next-line init-declarations -- assigned by the queued write planner when the scope is current.
   let deleted: AgentWorkflow | undefined;
   await writeWorkflowStore(
     storageArea,
     async () => {
-      const metadata = await loadAgentWorkflowMetadata(storageArea);
-      deleted = await loadAgentWorkflowById(storageArea, id);
-      if (deleted === undefined) {
-        return undefined;
+      if (!isScopeCurrent(scope)) {
+        return;
       }
+      const metadata = await loadAgentWorkflowMetadata(storageArea);
+      if (!isScopeCurrent(scope)) {
+        return;
+      }
+      const existing = await loadAgentWorkflowById(storageArea, id);
+      if (!isScopeCurrent(scope)) {
+        return;
+      }
+      if (existing === undefined) {
+        return;
+      }
+      deleted = existing;
       return {
         change: { changed: true, put: [], removeIds: [id] },
         metadata: metadata.filter(item => item.id !== id),
@@ -1485,7 +1543,7 @@ export const deleteAgentWorkflow = async (
     },
     scope
   );
-  return deleted;
+  return isScopeCurrent(scope) ? deleted : undefined;
 };
 
 export const savePendingWorkflowDraft = async (

@@ -330,9 +330,10 @@ export const applyApprovalDecision = async (
   approved: boolean,
   approvalScope?: ApprovalWriteScope
 ): Promise<ApprovalOutcome> => {
-  const workflowScope = kind === 'workflow' ? resolveWorkflowWriteScope(approvalScope) : undefined;
   const memoryScope = kind === 'memory' ? resolveMemoryWriteScope(approvalScope) : undefined;
   if (!approved) {
+    const workflowScope =
+      kind === 'workflow' ? resolveWorkflowWriteScope(approvalScope) : undefined;
     try {
       await clearDraft(storage, kind, workflowScope, memoryScope);
     } catch {
@@ -375,6 +376,7 @@ export const applyApprovalDecision = async (
     return { reason: 'Approval draft does not match its kind.', status: 'failed' };
   }
   const workflowDraft = draft;
+  const workflowScope = resolveWorkflowWriteScope(approvalScope);
   const approvedScriptHash = await hashWorkflowScript(workflowDraft.script);
   const input: AgentWorkflowInput = {
     approvedScriptHash,
@@ -404,6 +406,9 @@ export const applyApprovalDecision = async (
         input,
         workflowScope
       );
+      if (updated === undefined) {
+        return { status: 'aborted' };
+      }
       await clearPendingWorkflowDraft(storage, workflowScope);
       return { autoApproved: false, savedId: updated.id, status: 'approved' };
     }

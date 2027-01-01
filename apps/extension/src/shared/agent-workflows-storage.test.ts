@@ -5,6 +5,7 @@ import {
   DEFAULT_WORKFLOW_SETTINGS,
   MAX_WORKFLOW_COUNT,
   MAX_WORKFLOW_SCRIPT_LENGTH,
+  agentWorkflowMetadataSchema,
   agentWorkflowSchema,
   storedAgentWorkflowsSchema,
   storedWorkflowIdentitySchema,
@@ -13,7 +14,6 @@ import {
 import type {
   AgentWorkflow,
   AgentWorkflowInput,
-  AgentWorkflowMetadata,
   AgentWorkflowSettings,
   PendingAgentWorkflowDraft,
 } from './agent-workflows';
@@ -575,9 +575,9 @@ describe('workflow metadata index and cache', () => {
     const index = storedWorkflowMetadataIndexSchema.parse(
       storage.values.get(AGENT_WORKFLOWS_INDEX_STORAGE_KEY)
     );
-    expect(index.metadata.map(item => (item as AgentWorkflowMetadata).id).sort()).toStrictEqual(
-      [first.id, second.id].sort()
-    );
+    expect(
+      index.metadata.map(item => agentWorkflowMetadataSchema.parse(item).id).toSorted()
+    ).toStrictEqual([first.id, second.id].toSorted());
     await expect(loadAgentWorkflows(storage)).resolves.toHaveLength(2);
   });
 
@@ -594,10 +594,9 @@ describe('workflow metadata index and cache', () => {
     const index = storedWorkflowMetadataIndexSchema.parse(
       storage.values.get(AGENT_WORKFLOWS_INDEX_STORAGE_KEY)
     );
-    expect(index.metadata.map(item => (item as AgentWorkflowMetadata).name).sort()).toStrictEqual([
-      'First renamed',
-      'Second renamed',
-    ]);
+    expect(
+      index.metadata.map(item => agentWorkflowMetadataSchema.parse(item).name).toSorted()
+    ).toStrictEqual(['First renamed', 'Second renamed']);
   });
 
   it('does not resurrect a workflow when update is queued after delete', async () => {
@@ -605,12 +604,10 @@ describe('workflow metadata index and cache', () => {
     const saved = await baseCreate(storage);
 
     const pendingDelete = deleteAgentWorkflow(storage, saved.id);
-    const pendingUpdate = expect(
-      updateAgentWorkflow(storage, saved.id, { name: 'Renamed' })
-    ).rejects.toThrow('Workflow not found.');
+    const pendingUpdate = updateAgentWorkflow(storage, saved.id, { name: 'Renamed' });
 
     await expect(pendingDelete).resolves.toMatchObject({ id: saved.id });
-    await pendingUpdate;
+    await expect(pendingUpdate).rejects.toThrow('Workflow not found.');
 
     const index = storedWorkflowMetadataIndexSchema.parse(
       storage.values.get(AGENT_WORKFLOWS_INDEX_STORAGE_KEY)
@@ -1643,6 +1640,149 @@ describe('workflow metadata index and cache', () => {
     );
     expect(storage.values.has(`${AGENT_WORKFLOWS_STORAGE_KEY}:account-a`)).toBe(false);
     expect(storage.values.has(`${PENDING_WORKFLOW_SAVE_STORAGE_KEY}:account-a`)).toBe(false);
+  });
+
+  it('does not run stale-scope writes against the next account storage', async () => {
+    const storage = createStorage();
+    setAccountScope('account-a');
+    const scope = captureWorkflowWriteScope();
+    const workflowA = await baseCreate(storage, { name: 'Account A workflow' });
+    setAccountScope('account-b');
+    const fullB = Array.from({ length: MAX_WORKFLOW_COUNT }, (_unused, index) => ({
+      ...baseInput,
+      createdAt: index,
+      id: `b-${index}`,
+      name: `Account B ${index}`,
+      updatedAt: index,
+    }));
+    const persist = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const { setItem } = storage;
+    storage.setItem = async (key, value) => {
+      started.resolve();
+      await persist.promise;
+      await setItem(key, value);
+    };
+
+    const population = saveAgentWorkflows(storage, fullB);
+    await started.promise;
+    const staleAdd = addAgentWorkflow(storage, baseInput, scope);
+    const staleUpdate = updateAgentWorkflow(storage, workflowA.id, { name: 'Renamed' }, scope);
+    persist.resolve();
+    await population;
+
+    await expect(staleAdd).resolves.toMatchObject({ name: baseInput.name });
+    await expect(staleUpdate).resolves.toBeUndefined();
+
+    const storedB = await loadAgentWorkflows(storage);
+    expect(storedB).toHaveLength(MAX_WORKFLOW_COUNT);
+    expect(storedB.find(workflow => workflow.id === workflowA.id)).toBeUndefined();
+  });
+
+  it('rejects a non-explicit-scope update skipped for a stale account scope', async () => {
+    const storage = createStorage();
+    setAccountScope('account-a');
+    const workflowA = await baseCreate(storage, { name: 'Account A workflow' });
+    const persist = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const originalSetItem = storage.setItem;
+    let pauseNextSetItem = true;
+    storage.setItem = async (key, value) => {
+      if (pauseNextSetItem) {
+        pauseNextSetItem = false;
+        started.resolve();
+        await persist.promise;
+      }
+      await originalSetItem(key, value);
+    };
+
+    const blockingAdd = addAgentWorkflow(storage, baseInput);
+    await started.promise;
+    const staleUpdate = updateAgentWorkflow(storage, workflowA.id, { name: 'Renamed' });
+    setAccountScope('account-b');
+    persist.resolve();
+
+    await expect(blockingAdd).resolves.toMatchObject({ name: baseInput.name });
+    await expect(staleUpdate).rejects.toThrow(
+      'Workflow update aborted because the account scope changed.'
+    );
+  });
+
+  it('does not update or return the next account record when the scope switches during prepare', async () => {
+    const storage = createStorage();
+    setAccountScope('account-a');
+    const workflowA = await baseCreate(storage, { name: 'Account A workflow' });
+    setAccountScope('account-b');
+    await saveAgentWorkflows(storage, [{ ...workflowA, name: 'Account B workflow' }]);
+    setAccountScope('account-a');
+    const scope = captureWorkflowWriteScope();
+
+    const readStarted = Promise.withResolvers<void>();
+    const releaseRead = Promise.withResolvers<void>();
+    const originalGetItem = storage.getItem;
+    let pauseNextRead = true;
+    storage.getItem = async key => {
+      if (pauseNextRead && key === `${AGENT_WORKFLOWS_INDEX_STORAGE_KEY}:account-a`) {
+        pauseNextRead = false;
+        readStarted.resolve();
+        const value = originalGetItem(key);
+        await releaseRead.promise;
+        return value;
+      }
+      return originalGetItem(key);
+    };
+
+    const staleUpdate = updateAgentWorkflow(storage, workflowA.id, { name: 'Renamed' }, scope);
+    await readStarted.promise;
+    setAccountScope('account-b');
+    releaseRead.resolve();
+
+    await expect(staleUpdate).resolves.toBeUndefined();
+    await expect(loadAgentWorkflowById(storage, workflowA.id)).resolves.toMatchObject({
+      name: 'Account B workflow',
+    });
+    setAccountScope('account-a');
+    await expect(loadAgentWorkflowById(storage, workflowA.id)).resolves.toMatchObject({
+      name: 'Account A workflow',
+    });
+  });
+
+  it('does not delete or return the next account record when the scope switches during prepare', async () => {
+    const storage = createStorage();
+    setAccountScope('account-a');
+    const workflowA = await baseCreate(storage, { name: 'Account A workflow' });
+    setAccountScope('account-b');
+    await saveAgentWorkflows(storage, [{ ...workflowA, name: 'Account B workflow' }]);
+    setAccountScope('account-a');
+
+    const readStarted = Promise.withResolvers<void>();
+    const releaseRead = Promise.withResolvers<void>();
+    const originalGetItem = storage.getItem;
+    let pauseNextRead = true;
+    storage.getItem = async key => {
+      if (pauseNextRead && key === `${AGENT_WORKFLOWS_INDEX_STORAGE_KEY}:account-a`) {
+        pauseNextRead = false;
+        readStarted.resolve();
+        const value = originalGetItem(key);
+        await releaseRead.promise;
+        return value;
+      }
+      return originalGetItem(key);
+    };
+
+    const staleDelete = deleteAgentWorkflow(storage, workflowA.id);
+    await readStarted.promise;
+    setAccountScope('account-b');
+    releaseRead.resolve();
+
+    await expect(staleDelete).resolves.toBeUndefined();
+    await expect(loadAgentWorkflowById(storage, workflowA.id)).resolves.toMatchObject({
+      name: 'Account B workflow',
+    });
+    setAccountScope('account-a');
+    await expect(loadAgentWorkflowById(storage, workflowA.id)).resolves.toMatchObject({
+      name: 'Account A workflow',
+    });
   });
 
   it.each([

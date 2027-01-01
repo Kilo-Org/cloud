@@ -628,6 +628,37 @@ describe('forceWorkspaceLeaseStop', () => {
     expect(snapshot.routes).toBeUndefined();
   });
 
+  it('reads the allocation state when a forced lease stop dispatch returns no state', async () => {
+    const h = harness({ leaseStop: { allocationId: 'alloc-1', forceAt: Date.now() - 1 } });
+    const stopped: AllocationState = { ...disconnected, kind: 'stopped' };
+    h.dispatch.mockResolvedValueOnce(undefined as unknown as AllocationState);
+    h.owners.allocation.read.mockResolvedValue(stopped);
+
+    await expect(
+      forceWorkspaceLeaseStop(h.platform as never, {} as never, h.owners as never, disconnected)
+    ).resolves.toBe(stopped);
+    expect(h.owners.allocation.read).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the allocation state when a forced factory stop dispatch returns no state', async () => {
+    const h = harness({
+      workspace: {
+        contract: 'sandbox_v1',
+        desiredState: 'ready',
+        spec: { factoryGrantId: 'g-1' },
+      },
+      factoryStop: { grantId: 'g-1', allocationId: 'alloc-1', forceAt: Date.now() - 1 },
+    });
+    const stopped: AllocationState = { ...disconnected, kind: 'stopped' };
+    h.dispatch.mockResolvedValueOnce(undefined as unknown as AllocationState);
+    h.owners.allocation.read.mockResolvedValue(stopped);
+
+    await expect(
+      forceFactoryWorkspaceStop(h.platform as never, {} as never, h.owners as never, disconnected)
+    ).resolves.toBe(stopped);
+    expect(h.owners.allocation.read).toHaveBeenCalledTimes(1);
+  });
+
   it('waits until the forced-stop deadline passes', async () => {
     const h = harness({ leaseStop: { allocationId: 'alloc-1', forceAt: Date.now() + 10_000 } });
     await forceWorkspaceLeaseStop(

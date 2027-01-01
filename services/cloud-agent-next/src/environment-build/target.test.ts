@@ -292,6 +292,193 @@ describe('resolveEnvironmentBuildTarget', () => {
     expect(fetchAwsConnection).toHaveBeenCalledTimes(1);
   });
 
+  describe('concurrent preceding container admission', () => {
+    type Admission = { policy: 'shadow' | 'charged'; admitted: boolean };
+    type DeferredAdmission = {
+      promise: Promise<Admission>;
+      resolve: (value: Admission) => void;
+      reject: (error: unknown) => void;
+    };
+    const STANDARD3 = 'cloud-agent-next-sandbox-containers-standard3';
+    const STANDARD4 = 'cloud-agent-next-sandbox-containers-standard4';
+
+    function deferredAdmission(): DeferredAdmission {
+      let resolve!: (value: Admission) => void;
+      let reject!: (error: unknown) => void;
+      const promise = new Promise<Admission>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+
+    async function flush() {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    }
+
+    function deferredCandidates() {
+      getCandidates.mockResolvedValue({
+        repositoryAllocation: 'cloudflare-containers-standard-4',
+        contextAllocation: 'aws-ec2-8g',
+      });
+    }
+
+    function deferAdmissions() {
+      const pending = new Map<string, DeferredAdmission>();
+      getBillingPolicy.mockImplementation(({ service }: { service: string }) => {
+        const admission = deferredAdmission();
+        pending.set(service, admission);
+        return admission.promise;
+      });
+      return pending;
+    }
+
+    it('starts every distinct check before either settles and applies out-of-order results', async () => {
+      deferredCandidates();
+      const pending = deferAdmissions();
+      const resolution = target([], { sandboxAllocation: 'cloudflare-containers-standard-3' });
+      await flush();
+
+      expect([...pending.keys()].sort()).toEqual([STANDARD3, STANDARD4]);
+
+      let settled = false;
+      void resolution.then(() => {
+        settled = true;
+      });
+      pending.get(STANDARD4)?.resolve({ policy: 'shadow', admitted: false });
+      await flush();
+      expect(settled).toBe(false);
+
+      pending.get(STANDARD3)?.resolve({ policy: 'shadow', admitted: false });
+      await expect(resolution).resolves.toMatchObject({
+        ok: true,
+        target: { provider: 'aws-ec2' },
+      });
+      expect(fetchAwsConnection).toHaveBeenCalledTimes(1);
+    });
+
+    it('selects the native builder on earlier admission without waiting for later work', async () => {
+      deferredCandidates();
+      const pending = deferAdmissions();
+      const resolution = target([], { sandboxAllocation: 'cloudflare-containers-standard-3' });
+      await flush();
+      expect(pending.size).toBe(2);
+
+      pending.get(STANDARD3)?.resolve({ policy: 'charged', admitted: true });
+      await expect(resolution).resolves.toEqual({
+        ok: true,
+        target: { provider: 'cloudflare-containers', instance: 'standard-3' },
+      });
+      expect(fetchAwsConnection).not.toHaveBeenCalled();
+
+      pending.get(STANDARD4)?.reject(new Error('late admission failure'));
+      await flush();
+    });
+
+    it('ignores a speculative rejection after an earlier admission', async () => {
+      deferredCandidates();
+      const pending = deferAdmissions();
+      const resolution = target([], { sandboxAllocation: 'cloudflare-containers-standard-3' });
+      await flush();
+
+      pending.get(STANDARD4)?.reject(new Error('speculative failure'));
+      await flush();
+      pending.get(STANDARD3)?.resolve({ policy: 'charged', admitted: true });
+      await expect(resolution).resolves.toMatchObject({
+        ok: true,
+        target: { provider: 'cloudflare-containers' },
+      });
+    });
+
+    it('propagates an earlier failure even when a later check was admitted', async () => {
+      deferredCandidates();
+      const pending = deferAdmissions();
+      const resolution = target([], { sandboxAllocation: 'cloudflare-containers-standard-3' });
+      await flush();
+
+      pending.get(STANDARD4)?.resolve({ policy: 'charged', admitted: true });
+      await flush();
+      pending.get(STANDARD3)?.reject(new Error('earlier admission failure'));
+      await flush();
+      pending.get(STANDARD3)?.reject(new Error('earlier admission failure'));
+      await expect(resolution).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Could not check compute billing eligibility. Try again shortly.',
+        cause: { message: 'earlier admission failure' },
+      });
+      expect(fetchAwsConnection).not.toHaveBeenCalled();
+    });
+
+    it('does not wait for a pending later check after an earlier failure', async () => {
+      deferredCandidates();
+      const pending = deferAdmissions();
+      const resolution = target([], { sandboxAllocation: 'cloudflare-containers-standard-3' });
+      await flush();
+
+      pending.get(STANDARD3)?.reject(new Error('first check failed'));
+      await flush();
+      pending.get(STANDARD3)?.reject(new Error('first check failed'));
+      await expect(resolution).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Could not check compute billing eligibility. Try again shortly.',
+        cause: { message: 'first check failed' },
+      });
+
+      pending.get(STANDARD4)?.resolve({ policy: 'charged', admitted: true });
+      await flush();
+      expect(fetchAwsConnection).not.toHaveBeenCalled();
+    });
+
+    it('retries each distinct instance independently before AWS fallback', async () => {
+      deferredCandidates();
+      const attempts = new Map<string, number>();
+      getBillingPolicy.mockImplementation(async ({ service }: { service: string }) => {
+        const attempt = (attempts.get(service) ?? 0) + 1;
+        attempts.set(service, attempt);
+        if (attempt === 1) throw new Error('transient billing failure');
+        return { policy: 'shadow', admitted: false };
+      });
+
+      await expect(
+        target([], { sandboxAllocation: 'cloudflare-containers-standard-3' })
+      ).resolves.toMatchObject({
+        ok: true,
+        target: { provider: 'aws-ec2' },
+      });
+      expect(attempts.get(STANDARD3)).toBe(2);
+      expect(attempts.get(STANDARD4)).toBe(2);
+      expect(getBillingPolicy).toHaveBeenCalledTimes(4);
+      expect(getBillingPolicy).toHaveBeenCalledWith({
+        service: STANDARD3,
+        subject: { type: 'org', id: OWNER.id },
+      });
+      expect(getBillingPolicy).toHaveBeenCalledWith({
+        service: STANDARD4,
+        subject: { type: 'org', id: OWNER.id },
+      });
+      expect(fetchAwsConnection).toHaveBeenCalledTimes(1);
+    });
+
+    it('starts a single check for duplicate container instances before AWS fallback', async () => {
+      getCandidates.mockResolvedValue({
+        repositoryAllocation: 'cloudflare-containers-standard-3',
+        contextAllocation: 'aws-ec2-8g',
+      });
+      const pending = deferAdmissions();
+      const resolution = target([], { sandboxAllocation: 'cloudflare-containers-standard-3' });
+      await flush();
+
+      expect([...pending.keys()]).toEqual([STANDARD3]);
+      pending.get(STANDARD3)?.resolve({ policy: 'shadow', admitted: false });
+      await expect(resolution).resolves.toMatchObject({
+        ok: true,
+        target: { provider: 'aws-ec2' },
+      });
+      expect(getBillingPolicy).toHaveBeenCalledTimes(1);
+      expect(fetchAwsConnection).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('refuses the EC2 builder when the BYOC connection lookup fails', async () => {
     getCandidates.mockResolvedValue({ repositoryAllocation: 'aws-ec2-8g' });
     fetchAwsConnection.mockRejectedValue(new ByocAwsProviderError('byoc_aws_not_ready'));

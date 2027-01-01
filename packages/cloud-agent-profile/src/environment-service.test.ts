@@ -899,6 +899,16 @@ describe('environment service statement work', () => {
     });
 
     expect(result).toEqual({ configurationRevision: 2 });
+    expect(
+      fake.state.statements.filter(
+        statement =>
+          statement.kind === 'select' &&
+          statement.table === cloud_agent_environment_vars &&
+          typeof statement.selection === 'object' &&
+          statement.selection !== null &&
+          'count' in statement.selection
+      )
+    ).toEqual([]);
 
     const deletes = fake.state.statements.filter(
       statement => statement.kind === 'delete' && statement.table === cloud_agent_environment_vars
@@ -1117,6 +1127,32 @@ describe('environment service statement work', () => {
       egress_mode: 'unrestricted',
       egress_allowlist: null,
     });
+  });
+
+  test('updateEnvironment enforces the variable cap from the resulting set before writing', async () => {
+    const storedVars = Array.from({ length: 50 }, (_, index) => ({
+      key: `KEY_${index}`,
+      plainValue: 'value',
+      isSecret: false,
+      delivery: 'env',
+      networkValue: null,
+    }));
+    const fake = createFakeDatabase({
+      select: ({ table }) => {
+        if (table === cloud_agent_environments) return [environmentRow()];
+        if (table === cloud_agent_environment_vars) return storedVars;
+        return [];
+      },
+    });
+
+    await expect(
+      updateEnvironment(fake.db, publicKeyBase64, {
+        owner: USER_OWNER,
+        environmentId: ENV_ID,
+        secrets: [{ key: 'EXTRA', value: 'secret-value' }],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(fake.state.statements.filter(statement => statement.kind !== 'select')).toEqual([]);
   });
 
   test('updateEnvironment does no UPDATE or variable count scan for a no-op edit', async () => {

@@ -177,7 +177,7 @@ const booleanValueOf = (response: unknown): boolean | undefined => {
   return isRecord(result) && isBoolean(result['value']) ? result['value'] : undefined;
 };
 
-/** A resolved target whose frame cannot be established: no grant can cover it. */
+/** The frame a resolved target lives in, with the owner document of a targeted frame element. */
 interface TargetFrame {
   /** The target sits in a child frame, not the tab's top-level document. */
   readonly frame: boolean;

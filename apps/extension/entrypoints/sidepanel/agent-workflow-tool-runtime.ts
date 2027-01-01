@@ -21,7 +21,11 @@ import type {
   WaitForNavigationOptions,
   WorkflowRunResult,
 } from '@/src/shared/agent-workflow-runner';
-import { sanitizeMemoryPageTitle } from '@/src/shared/agent-memories';
+import {
+  MAX_MEMORY_NOTE_LENGTH,
+  MAX_MEMORY_TEXT_LENGTH,
+  sanitizeMemoryPageTitle,
+} from '@/src/shared/agent-memories';
 import { sanitizeTabContextUrl } from '@/src/shared/tab-context-sanitize';
 import type { ApprovalDraft, ApprovalKind, ApprovalOutcome } from './pending-approval';
 
@@ -90,8 +94,8 @@ const deleteWorkflowArgsSchema = z.object({
 });
 
 const saveMemoryArgsSchema = z.object({
-  note: z.string().max(200).optional(),
-  text: z.string().max(8000),
+  note: z.string().max(MAX_MEMORY_NOTE_LENGTH).optional(),
+  text: z.string().max(MAX_MEMORY_TEXT_LENGTH),
 });
 
 // The runs toggle is a permission the model reads through the save result's nextStep.

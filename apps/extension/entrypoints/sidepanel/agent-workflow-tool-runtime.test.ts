@@ -33,6 +33,15 @@ vi.mock('@/src/shared/agent-workflow-runner', () => ({
   runWorkflow: vi.fn().mockResolvedValue({ ok: true, pagesVisited: 1, result: 'success' }),
 }));
 
+vi.mock('@/src/shared/agent-memories', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/src/shared/agent-memories')>();
+  return {
+    ...actual,
+    MAX_MEMORY_NOTE_LENGTH: 10,
+    MAX_MEMORY_TEXT_LENGTH: 20,
+  };
+});
+
 import { runWorkflow } from '@/src/shared/agent-workflow-runner';
 
 const createBaseCtx = (overrides: Partial<WorkflowToolContext> = {}): WorkflowToolContext => ({
@@ -1526,6 +1535,24 @@ describe('save_memory', () => {
       'memory',
       expect.objectContaining({ note: 'my note' })
     );
+  });
+
+  it('rejects arguments above the shared memory limits', async () => {
+    const requestApproval = vi.fn();
+    const ctx = createBaseCtx({ requestApproval });
+
+    const longNote = await executeWorkflowToolCall(
+      createToolCall('save_memory', { note: 'x'.repeat(11), text: 'text' }),
+      ctx
+    );
+    const longText = await executeWorkflowToolCall(
+      createToolCall('save_memory', { text: 'x'.repeat(21) }),
+      ctx
+    );
+
+    expect(longNote.ok).toBe(false);
+    expect(longText.ok).toBe(false);
+    expect(requestApproval).not.toHaveBeenCalled();
   });
 });
 

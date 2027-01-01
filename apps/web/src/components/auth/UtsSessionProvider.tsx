@@ -10,7 +10,7 @@ import {
   useState,
   type PropsWithChildren,
 } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type Query } from '@tanstack/react-query';
 import { useUser } from '@/hooks/useUser';
 import type { ClientUser } from '@/lib/user/client-user';
 import {
@@ -41,6 +41,27 @@ const QUERY_KEY = ['browser-session'] as const;
 /** When the server names no `Retry-After`, and the most a named one may delay a check. */
 const DEFAULT_RETRY_SECONDS = 5;
 const MAX_RETRY_SECONDS = 60;
+
+function matchesQueryKey(queryKey: readonly unknown[], key: readonly unknown[]): boolean {
+  return queryKey.length === key.length && queryKey.every((part, index) => part === key[index]);
+}
+
+function isSidebarAccessQueryKey(queryKey: readonly unknown[]): boolean {
+  return (
+    (queryKey[0] === 'userExports' || queryKey[0] === 'kfactory') && queryKey[1] === 'uiAccess'
+  );
+}
+
+/**
+ * Cancel and remove every cached query except the session check itself and the sidebar access
+ * entries, which stay invalidated so the next signed-in mount reads fresh access.
+ */
+function clearNonSessionQueries(queryClient: ReturnType<typeof useQueryClient>): void {
+  const predicate = (query: Query) =>
+    !matchesQueryKey(query.queryKey, QUERY_KEY) && !isSidebarAccessQueryKey(query.queryKey);
+  void queryClient.cancelQueries({ predicate });
+  queryClient.removeQueries({ predicate });
+}
 
 type BrowserStatusAttempt = {
   check: BrowserSessionCheck;
@@ -214,13 +235,23 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     retry: false,
     refetchInterval: query => retryDelayMs(query.state.data?.check),
   });
+  const check = data?.check;
   const [seedRetired, setSeedRetired] = useState(false);
   const [identityReset, setIdentityReset] = useState(0);
+  const [sessionEnded, setSessionEnded] = useState(false);
+  const checkRef = useRef<BrowserSessionCheck | undefined>(undefined);
+  const wasSignedInRef = useRef(false);
+  const lastSignedInUserIdRef = useRef<string | null>(null);
   const lastViewerUserRef = useRef<{
     user: ClientUser;
     identityReset: number;
     viewerSession: string;
   } | null>(null);
+
+  useEffect(() => {
+    checkRef.current = check;
+    if (check?.kind === 'signed_in') wasSignedInRef.current = true;
+  }, [check]);
 
   const retireSeededUser = useCallback(() => {
     setSeedRetired(true);
@@ -238,6 +269,13 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     const onStorage = (event: StorageEvent) => {
       if (event.storageArea && event.storageArea !== window.localStorage) return;
       if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      // Fail closed before the refetch settles: a peer sign-out must drop cached page data and
+      // replace the mounted tree even if the session check later returns 503 or fails offline.
+      // A tab already settled as signed out (a public page or the sign-in page) stays as is.
+      if (checkRef.current?.kind !== 'signed_out') {
+        clearNonSessionQueries(queryClient);
+        setSessionEnded(true);
+      }
       clearSignedInDevices();
       if (!enabled) {
         // Legacy NextAuth mode owns a bare ['user'] query. Cancel any in-flight read, then
@@ -278,7 +316,6 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     };
   }, [enabled, queryClient, refetch, retireSeededUser, clearSignedInDevices]);
 
-  const check = data?.check;
   const signedIn = check?.kind === 'signed_out' ? null : (check?.signedIn ?? null);
   const bundledViewer = check?.kind === 'signed_in' ? check.user : undefined;
   const bundledViewerSettled =
@@ -327,11 +364,27 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     }
     const signedOut = check?.kind === 'signed_out';
     if (signedOut && !previouslySignedOutRef.current) {
+      if (wasSignedInRef.current) {
+        clearNonSessionQueries(queryClient);
+        setSessionEnded(true);
+      }
       invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
       clearSignedInDevices();
     }
     previouslySignedOutRef.current = signedOut;
   }, [enabled, check, queryClient, clearSignedInDevices]);
+
+  useEffect(() => {
+    const id = viewerUser?.id ?? null;
+    if (id === null) return;
+    const previousId = lastSignedInUserIdRef.current;
+    if (previousId !== null && previousId !== id) {
+      clearSignedInDevices();
+      clearNonSessionQueries(queryClient);
+      setSessionEnded(true);
+    }
+    lastSignedInUserIdRef.current = id;
+  }, [viewerUser?.id, queryClient, clearSignedInDevices]);
 
   const previousViewerSessionRef = useRef<string | null | undefined>(undefined);
   const lastSignedInViewerSessionRef = useRef<string | null>(null);
@@ -410,6 +463,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     identityReset,
     viewerSession,
     viewerUser,
+    sessionEnded,
   };
   // One stable value per outcome, so identity consumers re-render only when it changes.
   const viewerState = useMemo<BrowserViewerState>(

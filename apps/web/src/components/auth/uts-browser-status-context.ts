@@ -27,6 +27,8 @@ export type UtsBrowserStatus = {
   viewerSession?: string | null;
   /** The viewer identity the provider is currently showing, resolved or retained. */
   viewerUser?: ClientUser;
+  /** Whether this tab's session ended and the page tree must be replaced by a sign-in screen. */
+  sessionEnded?: boolean;
 };
 
 export const UtsBrowserStatusContext = createContext<UtsBrowserStatus | null>(null);

@@ -921,6 +921,7 @@ function mintRequestBodies() {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -1900,10 +1901,11 @@ describe('processJob — scheduler-owned execution', () => {
       await processJob(env, deciderMessage());
 
       expect(markRunFailed).not.toHaveBeenCalled();
-      expect(markRunFailed).not.toHaveBeenCalledWith(
+      // It is an ordinary measured failure for this slot, not a paused plan.
+      expect(upsertCaseResult).toHaveBeenCalledWith(
         env.BENCH_DB,
-        runId,
-        expect.stringContaining('no_funds')
+        expect.objectContaining({ case_id: benchCase.id, score: 0, cost_usd: 0 }),
+        expect.anything()
       );
     });
 

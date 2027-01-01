@@ -15,12 +15,14 @@ import {
   CloudAgentSessionFailureCodeSchema,
   CloudAgentSessionFailureStageSchema,
   classifyCloudAgentFailure,
-  coalesceNullDefaultSql,
-  normalizedFailureResponsibilitySql,
-  sqlStringList,
   type CloudAgentFailureReason,
   type CloudAgentFailureResponsibility,
 } from '@kilocode/worker-utils/cloud-agent-failure';
+import {
+  coalesceNullDefaultSql,
+  normalizedFailureResponsibilitySql,
+  sqlStringList,
+} from '@kilocode/worker-utils';
 import { getPgDb } from '../db/pg.js';
 import type { Env } from '../types.js';
 import { logger } from '../logger.js';

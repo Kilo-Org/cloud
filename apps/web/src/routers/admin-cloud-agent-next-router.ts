@@ -7,8 +7,10 @@ import {
   eqNormalizedFailureResponsibilitySql,
   eqOrNullDefaultSql,
   normalizedFailureResponsibilitySql,
-  type CloudAgentFailureReason,
-  type CloudAgentFailureResponsibility,
+} from '@kilocode/worker-utils';
+import type {
+  CloudAgentFailureReason,
+  CloudAgentFailureResponsibility,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import {
   HEALTH_ERROR_NULL_DEFAULTS,

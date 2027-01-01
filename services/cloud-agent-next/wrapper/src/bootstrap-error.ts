@@ -1,5 +1,5 @@
 import type { WorkspaceFailureSubtype } from '../../src/shared/wrapper-bootstrap.js';
-import type { WrapperBootstrapErrorCode } from '../../src/shared/retryable-result-codes.js';
+import type { WrapperBootstrapErrorCode } from '../../src/shared/wrapper-bootstrap-error-codes.js';
 import type { ControlPlaneGitFailure } from '../../src/shared/control-plane-protocol.js';
 
 export type { WrapperBootstrapErrorCode };

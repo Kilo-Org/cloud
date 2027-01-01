@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { WRAPPER_BOOTSTRAP_ERROR_CODES } from '../../src/shared/retryable-result-codes';
+import { WRAPPER_BOOTSTRAP_ERROR_CODES } from '../../src/shared/wrapper-bootstrap-error-codes';
 import { kiloServerStartupError, workspaceBootstrapError } from './bootstrap-error';
 
 describe('kiloServerStartupError', () => {

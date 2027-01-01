@@ -606,9 +606,9 @@ describe('breakdown limit', () => {
       metric: 'requests',
       limit: 2,
     });
-    expect(result.breakdown.map(item => [item.key, item.value])).toEqual([
-      ['implementation', 30],
-      ['debugging', 20],
+    expect(result.breakdown.map(item => [item.key, item.value, item.percentage])).toEqual([
+      ['implementation', 30, 60],
+      ['debugging', 20, 40],
     ]);
   });
 });

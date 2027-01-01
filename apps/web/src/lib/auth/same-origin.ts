@@ -1,4 +1,8 @@
 import { LANDING_URL } from '@kilocode/web-shared/lib/constants';
+import {
+  isBrowserSessionCredential,
+  type PrivilegedCredentialKind,
+} from '@kilocode/web-shared/lib/admin/privileged-access';
 
 /**
  * Origin checks for request admission.
@@ -80,6 +84,18 @@ export function isSameOriginSubmission(request: Request): boolean {
  */
 export function isForgeableCookieSubmission(request: Request): boolean {
   return !request.headers.has('authorization') && !isSameOriginSubmission(request);
+}
+
+/**
+ * Whether the request is authenticated by a browser session (or fails closed
+ * when the credential is absent and no `Authorization` header is present).
+ */
+export function isBrowserSessionAuth(
+  auth: { credential?: PrivilegedCredentialKind },
+  request: Request
+): boolean {
+  if (isBrowserSessionCredential(auth.credential)) return true;
+  return auth.credential === undefined && !request.headers.has('authorization');
 }
 
 /**

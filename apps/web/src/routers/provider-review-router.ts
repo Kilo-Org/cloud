@@ -518,6 +518,7 @@ async function runProviderMutation<T extends Record<string, unknown>>(args: {
   operationKey: string | undefined;
   write: () => Promise<T>;
   reconcileAmbiguous: boolean;
+  reconcile?: (base: ProviderLedgerBase, row: OperationLedgerRow) => Promise<T | ReplayedResult<T>>;
 }): Promise<T | ReplayedResult<T>> {
   const guarded = () => providerCall(args.write);
   if (args.operationKey === undefined) {
@@ -539,7 +540,9 @@ async function runProviderMutation<T extends Record<string, unknown>>(args: {
     operationKey: args.operationKey,
     resourceKey,
     execute,
-    reconcile: args.reconcileAmbiguous ? row => failProviderRowAmbiguous(base, row) : execute,
+    reconcile: row =>
+      args.reconcile?.(base, row) ??
+      (args.reconcileAmbiguous ? failProviderRowAmbiguous(base, row) : execute(row)),
   });
 }
 
@@ -1073,14 +1076,6 @@ export const providerReviewRouter = createTRPCRouter({
     .input(MergePullRequestInput)
     .mutation(async ({ ctx, input }) => {
       const ref = providerRef(input);
-      const base: ProviderLedgerBase = {
-        userId: ctx.user.id,
-        distinctId: ctx.user.id,
-        redactionSecrets: ctx.user.google_user_email ? [ctx.user.google_user_email] : [],
-        intent: 'merge',
-        startedAt: Date.now(),
-        platform: input.platform,
-      };
       const mergeFields = {
         expectedHeadSha: input.expectedHeadSha,
         deleteBranch: input.deleteBranch,
@@ -1157,17 +1152,15 @@ export const providerReviewRouter = createTRPCRouter({
               };
             })();
       const { write, readSummary } = mergeTarget;
-      if (input.operationKey === undefined) {
-        return providerCall(write);
-      }
-      const execute = (row: OperationLedgerRow) => executeProviderWrite(base, row, write);
-      return runPrLedgerMutation({
-        userId: base.userId,
-        intent: base.intent,
+      return runProviderMutation({
+        ctx,
+        ref,
+        intent: 'merge',
+        fingerprintInput,
         operationKey: input.operationKey,
-        resourceKey: providerLedgerResourceKey('merge', ref, fingerprintInput),
-        execute,
-        reconcile: row =>
+        write,
+        reconcileAmbiguous: false,
+        reconcile: (base, row) =>
           reconcileMergeProviderRow(base, row, {
             expectedHeadSha: input.expectedHeadSha,
             readSummary,

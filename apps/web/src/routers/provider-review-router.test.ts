@@ -1297,6 +1297,10 @@ describe('providerReviewRouter merge head fence', () => {
     );
     expect(gitlabRead.getMergeRequest).not.toHaveBeenCalled();
     expect(gitlabWrite.mergePullRequest).not.toHaveBeenCalled();
+    expect(mockAdmitOperation).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ intent: 'merge' })
+    );
     expect(mockSettleOperation).toHaveBeenCalledWith(
       {},
       expect.objectContaining({

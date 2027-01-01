@@ -21,8 +21,6 @@ jest.setTimeout(30_000);
 
 import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import {
-  compute_usage_charge,
-  credit_transactions,
   exa_monthly_usage,
   exa_usage_log,
   kilocode_users,
@@ -30,10 +28,7 @@ import {
   organization_groups,
   organization_group_memberships,
   organization_memberships,
-  organization_user_limits,
-  organization_user_usage,
   organizations,
-  sales_demo_spend_ledger,
 } from '@kilocode/db/schema';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -42,12 +37,12 @@ import {
   restoreSalesDemoOrganization,
   salesDemoMemberId,
 } from '@/lib/organizations/sales-demo';
-import { deleteUsageRows } from '@kilocode/db/microdollar-usage-v2';
 import {
   collectPlanNodes,
   readCapturedQuery,
   type CapturedQuery,
 } from '@/tests/helpers/pg-explain.helper';
+import { deleteAllSalesDemoOrgs } from '@/tests/helpers/sales-demo.helper';
 import type { User } from '@kilocode/db/schema';
 import { GET } from './route';
 
@@ -77,33 +72,6 @@ async function captureSalesDemoDiscoveryQuery(): Promise<CapturedQuery> {
   const captured = queries.find(query => query.text.includes("->'is_sales_demo'"));
   if (!captured) throw new Error('route did not issue the index-compatible discovery query');
   return captured;
-}
-
-async function deleteAllSalesDemoOrgs() {
-  const rows = await db
-    .select({ id: organizations.id })
-    .from(organizations)
-    .where(sql`${organizations.settings}->'is_sales_demo' = 'true'::jsonb`);
-  const ids = rows.map(row => row.id);
-  if (ids.length === 0) return;
-  await db.delete(credit_transactions).where(inArray(credit_transactions.organization_id, ids));
-  await deleteUsageRows(db, inArray(microdollar_usage.organization_id, ids));
-  await db
-    .delete(organization_user_usage)
-    .where(inArray(organization_user_usage.organization_id, ids));
-  await db
-    .delete(organization_user_limits)
-    .where(inArray(organization_user_limits.organization_id, ids));
-  await db.delete(exa_usage_log).where(inArray(exa_usage_log.organization_id, ids));
-  await db.delete(exa_monthly_usage).where(inArray(exa_monthly_usage.organization_id, ids));
-  await db.delete(compute_usage_charge).where(inArray(compute_usage_charge.organization_id, ids));
-  await db
-    .delete(organization_memberships)
-    .where(inArray(organization_memberships.organization_id, ids));
-  await db
-    .delete(sales_demo_spend_ledger)
-    .where(inArray(sales_demo_spend_ledger.organization_id, ids));
-  await db.delete(organizations).where(inArray(organizations.id, ids));
 }
 
 describe('GET /api/cron/sales-demo-reset', () => {

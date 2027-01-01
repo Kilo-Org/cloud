@@ -74,7 +74,7 @@ function delegatesToPolicyModules(repoDir) {
     /function\s+(?:classifyTestFile|isDbTestFile|usesOwnPostgres|partitionTests|shardTests|testWeight|packLpt|statSizeBytes|categoryWeight)\b|(?:const|let|var)\s+(?:partitionTests|shardTests|testWeight|packLpt|statSizeBytes|categoryWeight|DB_SHARD_COST_MULTIPLIER|classifyTestFile|isDbTestFile|usesOwnPostgres|DB_PATH_RE|EXPLICIT_DB_PRAGMA_RE|OWN_POSTGRES_PRAGMA_RE)\b/;
   if (forbiddenDefinitions.test(dbCleaned) || forbiddenDefinitions.test(timingCleaned)) return false;
   const expectedDbWrapper = new RegExp(
-    `^(?:'use strict';\\s*)?module\\.exports\\s*=\\s*require\\((['\"])${escapeRegExpLiteral(
+    `^(?:'use strict';\\s*)?module\\.exports\\s*=\\s*require\\((['"])${escapeRegExpLiteral(
       DELEGATING_DB_DETECTION
     )}\\1\\);?\\s*$`
   );

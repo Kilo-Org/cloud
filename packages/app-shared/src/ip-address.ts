@@ -76,24 +76,11 @@ function parseIpv6Parts(value: string): number[] | null {
   return values;
 }
 
-function expandEmbeddedIpv4(address: string): string | null {
-  if (!address.includes('.')) return address;
-  const match = /^(.*:)(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/u.exec(address);
-  if (!match) return null;
-  const [, prefix = '', embedded = ''] = match;
-  const value = ipv4ToNumber(embedded);
-  if (value === null) return null;
-  const high = (value >>> 16) & 0xffff;
-  const low = value & 0xffff;
-  return `${prefix}${high.toString(16)}:${low.toString(16)}`;
-}
-
 function parseIpv6(address: string): number[] | null {
   const normalized = normalizeIpLiteral(address).toLowerCase();
   if (!normalized.includes(':')) return null;
-  const expanded = expandEmbeddedIpv4(normalized);
-  if (expanded === null) return null;
-  const parts = expanded.split('::');
+  if (normalized.includes('.')) return null;
+  const parts = normalized.split('::');
   if (parts.length > 2) return null;
   const left = parseIpv6Parts(parts[0] ?? '');
   if (!left) return null;
@@ -137,6 +124,7 @@ function ipv6Prefix(prefixBits: number, ...words: number[]): Ipv6PrefixCheck {
 const IPV6_NON_PUBLIC: readonly Ipv6PrefixCheck[] = [
   ipv6Prefix(128, 0, 0, 0, 0, 0, 0, 0, 0),
   ipv6Prefix(128, 0, 0, 0, 0, 0, 0, 0, 1),
+  ipv6Prefix(96, 0, 0, 0, 0, 0, 0xffff, 0, 0),
   ipv6Prefix(7, 0xfc00),
   ipv6Prefix(10, 0xfe80),
   ipv6Prefix(8, 0xff00),
@@ -144,7 +132,7 @@ const IPV6_NON_PUBLIC: readonly Ipv6PrefixCheck[] = [
   // IETF Protocol Assignments (2001::/23): Teredo, benchmarking, ORCHID and the
   // rest of the block are not publicly routable destinations.
   ipv6Prefix(23, 0x2001),
-  // 6to4 embeds an IPv4 address, such as 2002:7f00:1:: for 127.0.0.1.
+  // 6to4 embeds an IPv4 address, such as 2002:c000:201:: for 192.0.2.1.
   ipv6Prefix(16, 0x2002),
   ipv6Prefix(20, 0x3fff),
 ];
@@ -199,10 +187,6 @@ export function isPublicIp(address: string): boolean {
 
   const parsed = parseIpv6(address);
   if (!parsed) return false;
-  if (parsed.slice(0, 5).every(word => word === 0) && parsed[5] === 0xffff) {
-    const [seventh = 0, eighth = 0] = parsed.slice(6);
-    return isPublicIp(`${seventh >> 8}.${seventh & 255}.${eighth >> 8}.${eighth & 255}`);
-  }
   for (const prefix of IPV6_NON_PUBLIC) {
     if (matchesIpv6Prefix(parsed, prefix)) return false;
   }

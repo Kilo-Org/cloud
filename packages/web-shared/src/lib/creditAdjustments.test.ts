@@ -11,12 +11,14 @@ import { db, pool, type DrizzleTransaction } from '@kilocode/web-shared/lib/driz
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
+  isPromotionalGrantEligibleForExpiryEdit,
   lockCreditOwners,
   refundCreditTransaction,
   restoreCreditRefund,
   retireCreditBalance,
   transferCreditLots,
   transferCreditLotsBatch,
+  updatePromotionalCreditExpiry,
 } from './creditAdjustments';
 
 const { credit_transactions, kilocode_users, organizations } = schema;
@@ -2122,5 +2124,120 @@ describe('batched owner-locked credit adjustments', () => {
     expect(await balance(sourceOwner.id)).toBe(60);
     expect(await balance(target.id)).toBe(40);
     expect(statements.filter(statement => /for no key update/i.test(statement))).toHaveLength(1);
+  });
+});
+
+describe('promotional expiry edit eligibility for transferred credit', () => {
+  const transferInRow = {
+    amount_microdollars: 100,
+    is_free: true,
+    paid_credit_policy: null,
+    stripe_payment_id: null,
+    coinbase_credit_block_id: null,
+    credit_category: 'parent_to_child_transfer_in',
+  };
+
+  it('allows promotion-sourced transfers and rejects null or non-promotional provenance', () => {
+    expect(
+      isPromotionalGrantEligibleForExpiryEdit({ ...transferInRow, credit_source: 'promotion' })
+    ).toBe(true);
+    expect(isPromotionalGrantEligibleForExpiryEdit({ ...transferInRow, credit_source: null })).toBe(
+      false
+    );
+    expect(
+      isPromotionalGrantEligibleForExpiryEdit({ ...transferInRow, credit_source: 'stripe' })
+    ).toBe(false);
+  });
+
+  it('updates expiry on a transferred promotional lot and leaves a null-provenance transfer unchanged', async () => {
+    const source = await insertTestUser({
+      total_microdollars_acquired: 100,
+      microdollars_used: 0,
+    });
+    const target = await insertTestUser();
+    await db.insert(credit_transactions).values({
+      kilo_user_id: source.id,
+      amount_microdollars: 100,
+      is_free: true,
+      paid_credit_policy: null,
+      credit_source: 'promotion',
+      credit_category: 'organization_custom',
+      expiry_date: deadline,
+      original_baseline_microdollars_used: 0,
+      expiration_baseline_microdollars_used: 0,
+    });
+    await transfer(source.id, target.id, 40, beforeDeadline);
+    const [promotionTransfer] = await db
+      .select()
+      .from(credit_transactions)
+      .where(
+        and(
+          eq(credit_transactions.kilo_user_id, target.id),
+          eq(credit_transactions.credit_category, 'parent_to_child_transfer_in')
+        )
+      );
+    expect(promotionTransfer).toMatchObject({
+      amount_microdollars: 40,
+      credit_source: 'promotion',
+      paid_credit_policy: null,
+    });
+
+    const result = await db.transaction(tx =>
+      updatePromotionalCreditExpiry(tx, {
+        owner: { type: 'user', id: target.id },
+        transactionId: promotionTransfer.id,
+        expiryDate: laterDeadline,
+        now: beforeDeadline,
+      })
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      previousExpiryDate: deadline,
+      expiryDate: laterDeadline,
+      amountMicrodollars: 40,
+      remainingMicrodollars: 40,
+    });
+    const [updatedTransfer] = await db
+      .select()
+      .from(credit_transactions)
+      .where(eq(credit_transactions.id, promotionTransfer.id));
+    expect(new Date(updatedTransfer.expiry_date ?? '').toISOString()).toBe(laterDeadline);
+    const [updatedTarget] = await db
+      .select()
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, target.id));
+    expect(new Date(updatedTarget.next_credit_expiration_at ?? '').toISOString()).toBe(
+      laterDeadline
+    );
+
+    const legacyTarget = await insertTestUser();
+    const [legacyTransfer] = await db
+      .insert(credit_transactions)
+      .values({
+        kilo_user_id: legacyTarget.id,
+        amount_microdollars: 50,
+        is_free: true,
+        paid_credit_policy: null,
+        credit_source: null,
+        credit_category: 'parent_to_child_transfer_in',
+        expiry_date: deadline,
+        original_baseline_microdollars_used: 0,
+        expiration_baseline_microdollars_used: 0,
+      })
+      .returning();
+    const rejected = await db.transaction(tx =>
+      updatePromotionalCreditExpiry(tx, {
+        owner: { type: 'user', id: legacyTarget.id },
+        transactionId: legacyTransfer.id,
+        expiryDate: laterDeadline,
+        now: beforeDeadline,
+      })
+    );
+    expect(rejected).toEqual({ ok: false, reason: 'not_promotional_grant' });
+    const [unchangedTransfer] = await db
+      .select()
+      .from(credit_transactions)
+      .where(eq(credit_transactions.id, legacyTransfer.id));
+    expect(new Date(unchangedTransfer.expiry_date ?? '').toISOString()).toBe(deadline);
   });
 });

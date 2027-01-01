@@ -51,6 +51,9 @@ const mocks = vi.hoisted(() => ({
   releaseAndroidSessionToken: vi.fn(async (_sessionId: string) => {
     await Promise.resolve();
   }),
+  releaseAndroidSessionTokens: vi.fn(async (_sessionIds: string[]) => {
+    await Promise.resolve();
+  }),
   retryAndroidSessionTokens: vi.fn(async () => {
     await Promise.resolve();
   }),
@@ -84,6 +87,7 @@ vi.mock('@/lib/glanceable/session-activity-tokens-android', () => ({
   registerAndroidSessionToken: mocks.registerAndroidSessionToken,
   registerAndroidSessionTokens: mocks.registerAndroidSessionTokens,
   releaseAndroidSessionToken: mocks.releaseAndroidSessionToken,
+  releaseAndroidSessionTokens: mocks.releaseAndroidSessionTokens,
   retryAndroidSessionTokens: mocks.retryAndroidSessionTokens,
   setAndroidSessionScope: mocks.setAndroidSessionScope,
 }));
@@ -549,11 +553,11 @@ describe('unfollowSession and endAllSessionCards', () => {
     // The native prune with an empty keep list cancels every stored card,
     // the finished ones in their window included.
     expect(mocks.pruneSessionCards).toHaveBeenCalledWith([]);
-    expect(
-      mocks.releaseAndroidSessionToken.mock.calls
-        .map(call => call[0])
-        .toSorted((a, b) => a.localeCompare(b))
-    ).toEqual(['session-1', 'session-2']);
+    expect(mocks.releaseAndroidSessionTokens).toHaveBeenCalledExactlyOnceWith([
+      'session-1',
+      'session-2',
+    ]);
+    expect(mocks.releaseAndroidSessionToken).not.toHaveBeenCalled();
     expect(followedSessionCounts().running).toBe(0);
   });
 });

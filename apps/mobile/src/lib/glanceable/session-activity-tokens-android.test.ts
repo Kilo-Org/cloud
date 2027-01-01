@@ -18,6 +18,7 @@ import {
   registerAndroidSessionToken,
   registerAndroidSessionTokens,
   releaseAndroidSessionToken,
+  releaseAndroidSessionTokens,
   retryAndroidSessionTokens,
   setAndroidSessionScope,
 } from './session-activity-tokens-android';
@@ -755,5 +756,151 @@ describe('releaseAndroidSessionToken', () => {
     expect(mocks.unregister).toHaveBeenCalledExactlyOnceWith({
       registrations: [{ id: 'reg:ExponentPushToken[device]:session-9', updatedAt: '1' }],
     });
+  });
+});
+
+describe('releaseAndroidSessionTokens batching', () => {
+  it('uses one lookup and one unregister mutation for several sessions, ignoring other rows', async () => {
+    await registerAndroidSessionToken({ ...FOLLOW, sessionId: 'session-1' });
+    await registerAndroidSessionToken({ ...FOLLOW, sessionId: 'session-2' });
+    vi.clearAllMocks();
+    mocks.unregister.mockResolvedValue({ success: true });
+    mocks.lookup.mockImplementation(async ({ activityTokens }: { activityTokens: string[] }) => {
+      await Promise.resolve();
+      return {
+        expo: null,
+        activity: activityTokens.flatMap(token => [
+          ...['session-1', 'session-2'].map(sessionId => ({
+            id: `reg:${token}:${sessionId}`,
+            updatedAt: '1',
+            token,
+            sessionId,
+          })),
+          { id: `reg:${token}:session-9`, updatedAt: '1', token, sessionId: 'session-9' },
+          { id: `reg:${token}:`, updatedAt: '1', token, sessionId: null },
+        ]),
+      };
+    });
+
+    await releaseAndroidSessionTokens(['session-1', 'session-2']);
+
+    expect(mocks.lookup).toHaveBeenCalledExactlyOnceWith({
+      activityTokens: ['ExponentPushToken[device]'],
+    });
+    expect(mocks.unregister).toHaveBeenCalledExactlyOnceWith({
+      registrations: [
+        { id: 'reg:ExponentPushToken[device]:session-1', updatedAt: '1' },
+        { id: 'reg:ExponentPushToken[device]:session-2', updatedAt: '1' },
+      ],
+    });
+    expect(androidSessionActivityTokens.has('ExponentPushToken[device]')).toBe(false);
+    expect(isAndroidSessionTokenPending('session-1')).toBe(false);
+    expect(isAndroidSessionTokenPending('session-2')).toBe(false);
+  });
+
+  it('skips a session re-followed before the queued barrier runs and keeps its token', async () => {
+    await registerAndroidSessionToken({ ...FOLLOW, sessionId: 'session-1' });
+    await registerAndroidSessionToken({ ...FOLLOW, sessionId: 'session-2' });
+    vi.clearAllMocks();
+    mocks.register.mockResolvedValue({ success: true });
+    mocks.unregister.mockResolvedValue({ success: true });
+    mocks.lookup.mockImplementation(async ({ activityTokens }: { activityTokens: string[] }) => {
+      await Promise.resolve();
+      return {
+        expo: null,
+        activity: activityTokens.flatMap(token =>
+          ['session-1', 'session-2'].map(sessionId => ({
+            id: `reg:${token}:${sessionId}`,
+            updatedAt: '1',
+            token,
+            sessionId,
+          }))
+        ),
+      };
+    });
+    const blocker = Promise.withResolvers<undefined>();
+    const blocked = enqueueTokenMutation(async () => {
+      await blocker.promise;
+    });
+
+    const release = releaseAndroidSessionTokens(['session-1', 'session-2']);
+    const refollow = registerAndroidSessionToken({ ...FOLLOW, sessionId: 'session-1' });
+    blocker.resolve(undefined);
+    await Promise.all([blocked, release, refollow]);
+
+    expect(mocks.unregister).toHaveBeenCalledExactlyOnceWith({
+      registrations: [{ id: 'reg:ExponentPushToken[device]:session-2', updatedAt: '1' }],
+    });
+    expect(mocks.register).toHaveBeenCalledWith({
+      token: 'ExponentPushToken[device]',
+      kind: 'android_session_ongoing',
+      platform: 'android',
+      organizationId: null,
+      sessionId: 'session-1',
+    });
+    expect(androidSessionActivityTokens.has('ExponentPushToken[device]')).toBe(true);
+  });
+});
+
+describe('registerAndroidSessionTokens cold-start deduplication', () => {
+  it('skips upserts for sessions whose token row already exists on the server', async () => {
+    vi.clearAllMocks();
+    mocks.register.mockResolvedValue({ success: true });
+    mocks.lookup.mockResolvedValueOnce({
+      expo: null,
+      activity: [
+        {
+          id: 'reg:existing:session-1',
+          updatedAt: '7',
+          token: 'ExponentPushToken[device]',
+          sessionId: 'session-1',
+        },
+      ],
+    });
+
+    await registerAndroidSessionTokens([
+      { ...FOLLOW, sessionId: 'session-1' },
+      { ...FOLLOW, sessionId: 'session-2' },
+    ]);
+
+    expect(mocks.lookup).toHaveBeenCalledExactlyOnceWith({
+      activityTokens: ['ExponentPushToken[device]'],
+    });
+    expect(mocks.register).toHaveBeenCalledExactlyOnceWith({
+      token: 'ExponentPushToken[device]',
+      kind: 'android_session_ongoing',
+      platform: 'android',
+      organizationId: null,
+      sessionId: 'session-2',
+    });
+    expect(androidSessionActivityTokens.has('ExponentPushToken[device]')).toBe(true);
+    expect(isAndroidSessionTokenPending('session-1')).toBe(false);
+    expect(isAndroidSessionTokenPending('session-2')).toBe(false);
+  });
+
+  it('falls through to upserts when the lookup fails', async () => {
+    vi.clearAllMocks();
+    mocks.register.mockResolvedValue({ success: true });
+    mocks.lookup.mockRejectedValueOnce(new Error('offline'));
+
+    await registerAndroidSessionTokens([
+      { ...FOLLOW, sessionId: 'session-1' },
+      { ...FOLLOW, sessionId: 'session-2' },
+    ]);
+
+    expect(mocks.lookup).toHaveBeenCalledTimes(1);
+    expect(mocks.register).toHaveBeenCalledTimes(2);
+    expect(isAndroidSessionTokenPending('session-1')).toBe(false);
+    expect(isAndroidSessionTokenPending('session-2')).toBe(false);
+  });
+
+  it('does not look up existing rows for a single-session follow', async () => {
+    vi.clearAllMocks();
+    mocks.register.mockResolvedValue({ success: true });
+
+    await registerAndroidSessionToken(FOLLOW);
+
+    expect(mocks.lookup).not.toHaveBeenCalled();
+    expect(mocks.register).toHaveBeenCalledTimes(1);
   });
 });

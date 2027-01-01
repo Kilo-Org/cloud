@@ -121,7 +121,7 @@ export async function readUnregisterAuthToken(): Promise<string | null> {
 }
 
 /** Blocks further deletes with `token` when the server refused its session. */
-function noteUnregisterFailure(token: string, error: unknown): void {
+export function noteUnregisterFailure(token: string, error: unknown): void {
   if (isUnauthorizedTrpcError(error)) {
     refusedToken = token;
   }

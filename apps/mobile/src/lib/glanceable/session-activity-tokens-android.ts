@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- batching and retry share the pending map and release protocol */
+import { canonicalizeApnsDeviceToken } from '@kilocode/notifications/schemas';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
@@ -15,9 +16,13 @@ import {
 } from './session-token-identity';
 import { enqueueTokenMutation } from './token-mutation-queue';
 import {
+  chunk,
   deleteActivityTokens,
+  LOOKUP_TOKENS_PER_REQUEST,
   noteObservedRegistration,
+  noteUnregisterFailure,
   readUnregisterAuthToken,
+  unregisterRegistrationChunks,
 } from './unregister-session';
 
 /**
@@ -69,6 +74,7 @@ type RetryBatch = {
   reconciledUserId: string | null;
   hasPendingUnregister: boolean;
   scopes: ReadonlySet<PendingRegistration>;
+  existingBySession?: ReadonlyMap<string, { id: string; updatedAt: string }>;
 };
 
 /** Every follow whose registration has not landed yet, by session id. */
@@ -248,6 +254,21 @@ async function attemptRegistration(
       return false;
     }
   }
+  const existing = batch?.existingBySession?.get(scope.sessionId);
+  if (existing !== undefined) {
+    if (!isCurrent(scope) || pending.get(scope.sessionId) !== scope) {
+      return false;
+    }
+    androidSessionActivityTokens.add(token);
+    rememberSessionTokenIdentity(
+      scope.sessionId,
+      { userId: scope.userId, organizationId: scope.organizationId },
+      token
+    );
+    noteObservedRegistration(token, scope.sessionId, existing);
+    tokensBySession.set(scope.sessionId, token);
+    return true;
+  }
   await enqueueTokenMutation(async () => {
     // An unfollow queued its delete after this attempt started: registering now
     // would bring the row back.
@@ -301,7 +322,11 @@ async function runRegistration(sessionId: string, batch?: RetryBatch): Promise<v
     // Only the registration this attempt ran for is settled: a newer follow of
     // the same session replaced the entry and stays pending.
     const context = batch?.scopes.has(scope) ? batch : undefined;
-    if ((await attemptRegistration(scope, context)) && pending.get(sessionId) === scope) {
+    if (
+      (await attemptRegistration(scope, context)) &&
+      isCurrent(scope) &&
+      pending.get(sessionId) === scope
+    ) {
       pending.delete(sessionId);
     }
   } catch {
@@ -348,7 +373,7 @@ export async function registerAndroidSessionTokens(
     nextGeneration(scope.sessionId);
     pending.set(scope.sessionId, { ...scope, authEpoch });
   }
-  await retryAndroidSessionTokens();
+  await runRetryBatch(true);
 }
 
 /**
@@ -356,6 +381,35 @@ export async function registerAndroidSessionTokens(
  * the next foreground and the next publish.
  */
 export async function retryAndroidSessionTokens(): Promise<void> {
+  await runRetryBatch(false);
+}
+
+function collectExistingSessions(
+  activity: readonly {
+    id: string;
+    updatedAt: string;
+    token: string;
+    sessionId: string | null;
+  }[],
+  canonicalToken: string,
+  eligible: readonly PendingRegistration[]
+): Map<string, { id: string; updatedAt: string }> {
+  const wanted = new Set(eligible.map(scope => scope.sessionId));
+  const existingBySession = new Map<string, { id: string; updatedAt: string }>();
+  for (const row of activity) {
+    if (
+      row.sessionId !== null &&
+      row.sessionId.length > 0 &&
+      wanted.has(row.sessionId) &&
+      canonicalizeApnsDeviceToken(row.token) === canonicalToken
+    ) {
+      existingBySession.set(row.sessionId, { id: row.id, updatedAt: row.updatedAt });
+    }
+  }
+  return existingBySession;
+}
+
+async function runRetryBatch(lookupExisting: boolean): Promise<void> {
   const eligible: PendingRegistration[] = [];
   // Drop stale follows first: when none remain, no native or reconciliation
   // lookup runs for the batch at all.
@@ -393,11 +447,36 @@ export async function retryAndroidSessionTokens(): Promise<void> {
     // The follows stay pending; the next foreground or publish retries them.
     return;
   }
+  let existingBySession: Map<string, { id: string; updatedAt: string }> | undefined = undefined;
+  if (lookupExisting && token !== null && token.length > 0) {
+    const needsUpsert = eligible.some(
+      scope =>
+        isCurrent(scope) &&
+        pending.get(scope.sessionId) === scope &&
+        tokensBySession.get(scope.sessionId) !== token
+    );
+    if (needsUpsert) {
+      try {
+        const { activity } = await trpcClient.user.lookupDeliveryRegistrations.query({
+          activityTokens: [token],
+        });
+        existingBySession = collectExistingSessions(
+          activity,
+          canonicalizeApnsDeviceToken(token),
+          eligible
+        );
+      } catch {
+        // A failed cold-start lookup falls through to the normal upserts.
+        existingBySession = undefined;
+      }
+    }
+  }
   const batch: RetryBatch = {
     token,
     reconciledUserId,
     hasPendingUnregister,
     scopes: new Set(eligible),
+    ...(existingBySession === undefined ? {} : { existingBySession }),
   };
   await Promise.all(
     eligible.map(async scope => {
@@ -497,6 +576,276 @@ export async function releaseAndroidSessionToken(sessionId: string): Promise<voi
       releasesInFlight.delete(sessionId);
     }
     pruneGeneration(sessionId);
+  }
+}
+
+type BatchReleaseSession = {
+  sessionId: string;
+  generation: number;
+  identity: { readonly version: number; readonly tokens: readonly string[] } | null;
+  candidates: string[];
+};
+
+function pairKey(sessionId: string, token: string): string {
+  return `${sessionId}\u0000${token}`;
+}
+
+type RegistrationRecord = {
+  id: string;
+  updatedAt: string;
+  owners: Map<string, Set<string>>;
+  conflict: boolean;
+};
+
+function markOwnersFailed(
+  ownersByToken: ReadonlyMap<string, ReadonlySet<string>>,
+  failedPairs: Set<string>
+): void {
+  for (const [token, owners] of ownersByToken) {
+    for (const sessionId of owners) {
+      failedPairs.add(pairKey(sessionId, token));
+    }
+  }
+}
+
+type RegistrationLookupContext = {
+  sessionById: ReadonlyMap<string, BatchReleaseSession>;
+  canonicalBySession: ReadonlyMap<string, ReadonlySet<string>>;
+  registrationsById: Map<string, RegistrationRecord>;
+};
+
+function recordRegistrationRow(
+  row: {
+    id: string;
+    updatedAt: string;
+    token: string;
+    sessionId: string | null;
+  },
+  context: RegistrationLookupContext
+): void {
+  if (row.sessionId === null) {
+    return;
+  }
+  const session = context.sessionById.get(row.sessionId);
+  if (session === undefined) {
+    return;
+  }
+  const rowCanonical = canonicalizeApnsDeviceToken(row.token);
+  if (!context.canonicalBySession.get(session.sessionId)?.has(rowCanonical)) {
+    return;
+  }
+  const matchingTokens = session.candidates.filter(
+    token => canonicalizeApnsDeviceToken(token) === rowCanonical
+  );
+  const { registrationsById } = context;
+  let registration = registrationsById.get(row.id);
+  if (registration === undefined) {
+    registration = {
+      id: row.id,
+      updatedAt: row.updatedAt,
+      owners: new Map(),
+      conflict: false,
+    };
+    registrationsById.set(row.id, registration);
+  } else if (registration.updatedAt !== row.updatedAt) {
+    registration.conflict = true;
+  }
+  for (const token of matchingTokens) {
+    let owners = registration.owners.get(token);
+    if (owners === undefined) {
+      owners = new Set();
+      registration.owners.set(token, owners);
+    }
+    owners.add(session.sessionId);
+  }
+}
+
+/**
+ * Release several followed sessions in one FIFO barrier: one auth-token read,
+ * batched delivery-registration lookups, and one versioned unregister call.
+ * Single-session releases keep the per-session keyed concurrency.
+ */
+export async function releaseAndroidSessionTokens(sessionIds: readonly string[]): Promise<void> {
+  const unique = [...new Set(sessionIds)];
+  const [first] = unique;
+  if (first === undefined) {
+    return;
+  }
+  if (unique.length === 1) {
+    await releaseAndroidSessionToken(first);
+    return;
+  }
+
+  const scope = registeredScope;
+  const started: { sessionId: string; generation: number; known: string | undefined }[] = [];
+  for (const sessionId of unique) {
+    const generation = nextGeneration(sessionId);
+    releasesInFlight.set(sessionId, (releasesInFlight.get(sessionId) ?? 0) + 1);
+    pending.delete(sessionId);
+    const known = tokensBySession.get(sessionId);
+    tokensBySession.delete(sessionId);
+    started.push({ sessionId, generation, known });
+  }
+
+  try {
+    const identities = await Promise.all(
+      started.map(entry => readSessionTokenIdentity(entry.sessionId, scope))
+    );
+    const sessions: BatchReleaseSession[] = started.map((entry, index) => {
+      const identity = identities[index] ?? null;
+      const tokens = [
+        ...new Set([entry.known, ...(identity?.tokens ?? [])].filter(token => isToken(token))),
+      ];
+      return {
+        sessionId: entry.sessionId,
+        generation: entry.generation,
+        identity,
+        candidates: tokens,
+      };
+    });
+    const needsFallbackToken = sessions.some(session => session.candidates.length === 0);
+    const fallbackToken = needsFallbackToken ? await getDevicePushTokenSingleFlight() : null;
+    if (isToken(fallbackToken)) {
+      for (const session of sessions) {
+        if (session.candidates.length === 0) {
+          session.candidates = [fallbackToken];
+        }
+      }
+    }
+
+    const associatedSessionsByToken = new Map<string, Set<string>>();
+    for (const session of sessions) {
+      for (const token of session.candidates) {
+        let sessionsForToken = associatedSessionsByToken.get(token);
+        if (sessionsForToken === undefined) {
+          sessionsForToken = new Set();
+          associatedSessionsByToken.set(token, sessionsForToken);
+        }
+        sessionsForToken.add(session.sessionId);
+      }
+    }
+
+    await enqueueTokenMutation(async () => {
+      const current = sessions.filter(
+        session => generations.get(session.sessionId) === session.generation
+      );
+      const active = current.filter(session => session.candidates.length > 0);
+      if (active.length === 0) {
+        return;
+      }
+      const authToken = await readUnregisterAuthToken();
+      if (authToken === null) {
+        return;
+      }
+      const sessionById = new Map(active.map(session => [session.sessionId, session]));
+      const canonicalBySession = new Map<string, Set<string>>();
+      const allTokens: string[] = [];
+      const seenTokens = new Set<string>();
+      for (const session of active) {
+        const canonical = new Set<string>();
+        for (const token of session.candidates) {
+          canonical.add(canonicalizeApnsDeviceToken(token));
+          if (!seenTokens.has(token)) {
+            seenTokens.add(token);
+            allTokens.push(token);
+          }
+        }
+        canonicalBySession.set(session.sessionId, canonical);
+      }
+
+      const lookupFailedTokens = new Set<string>();
+      const registrationsById = new Map<string, RegistrationRecord>();
+      for (const tokenChunk of chunk(allTokens, LOOKUP_TOKENS_PER_REQUEST)) {
+        try {
+          // eslint-disable-next-line no-await-in-loop -- bounded chunks keep request order deterministic
+          const { activity } = await trpcClient.user.lookupDeliveryRegistrations.query({
+            activityTokens: [...tokenChunk],
+          });
+          const lookupContext: RegistrationLookupContext = {
+            sessionById,
+            canonicalBySession,
+            registrationsById,
+          };
+          for (const row of activity) {
+            recordRegistrationRow(row, lookupContext);
+          }
+        } catch (error) {
+          noteUnregisterFailure(authToken, error);
+          for (const token of tokenChunk) {
+            lookupFailedTokens.add(token);
+          }
+        }
+      }
+
+      const failedPairs = new Set<string>();
+      for (const session of active) {
+        for (const token of session.candidates) {
+          if (lookupFailedTokens.has(token)) {
+            failedPairs.add(pairKey(session.sessionId, token));
+          }
+        }
+      }
+      const registrationsToRetire: { id: string; updatedAt: string }[] = [];
+      for (const registration of registrationsById.values()) {
+        if (registration.conflict) {
+          markOwnersFailed(registration.owners, failedPairs);
+        } else {
+          registrationsToRetire.push({ id: registration.id, updatedAt: registration.updatedAt });
+        }
+      }
+      const { unresolvedIds } = await unregisterRegistrationChunks(registrationsToRetire, {
+        onError: error => {
+          noteUnregisterFailure(authToken, error);
+        },
+      });
+      for (const registration of registrationsById.values()) {
+        if (!registration.conflict && unresolvedIds.has(registration.id)) {
+          markOwnersFailed(registration.owners, failedPairs);
+        }
+      }
+
+      const sessionFailed = (session: BatchReleaseSession): boolean =>
+        session.candidates.some(token => failedPairs.has(pairKey(session.sessionId, token)));
+      for (const session of active) {
+        if (
+          !sessionFailed(session) &&
+          session.identity !== null &&
+          generations.get(session.sessionId) === session.generation
+        ) {
+          forgetSessionTokenIdentity(session.sessionId, session.identity.version);
+        }
+      }
+
+      const referencedBySession = new Set(tokensBySession.values());
+      const hasPending = pending.size > 0;
+      for (const [token, associatedSessions] of associatedSessionsByToken) {
+        let removable = !hasPending;
+        for (const sessionId of associatedSessions) {
+          if (
+            !sessionById.has(sessionId) ||
+            failedPairs.has(pairKey(sessionId, token)) ||
+            pending.has(sessionId) ||
+            referencedBySession.has(token)
+          ) {
+            removable = false;
+            break;
+          }
+        }
+        if (removable) {
+          androidSessionActivityTokens.delete(token);
+        }
+      }
+    });
+  } finally {
+    for (const entry of started) {
+      const remaining = (releasesInFlight.get(entry.sessionId) ?? 1) - 1;
+      if (remaining > 0) {
+        releasesInFlight.set(entry.sessionId, remaining);
+      } else {
+        releasesInFlight.delete(entry.sessionId);
+      }
+      pruneGeneration(entry.sessionId);
+    }
   }
 }
 

@@ -22,6 +22,7 @@ import {
   registerAndroidSessionToken,
   registerAndroidSessionTokens,
   releaseAndroidSessionToken,
+  releaseAndroidSessionTokens,
   retryAndroidSessionTokens,
   setAndroidSessionScope,
 } from '@/lib/glanceable/session-activity-tokens-android';
@@ -209,12 +210,16 @@ export function restoreFollowedSessionCards(
   }
   pruneSessionCards([...kept, ...finished]);
   let changed = false;
+  const dropped: string[] = [];
   for (const sessionId of followed.keys()) {
     if (!kept.has(sessionId)) {
       followed.delete(sessionId);
-      void releaseAndroidSessionToken(sessionId);
+      dropped.push(sessionId);
       changed = true;
     }
+  }
+  if (dropped.length > 0) {
+    void releaseAndroidSessionTokens(dropped);
   }
   if (ctx !== null) {
     for (const sessionId of kept) {
@@ -321,11 +326,13 @@ export function dismissFinishedSessionCard(sessionId: string): void {
 export function endAllSessionCards(): void {
   // The native prune also cancels the finished cards still in their window.
   pruneSessionCards([]);
-  // `endFollow` deletes its entry before its first await, which a Map
-  // iteration allows.
-  for (const sessionId of followed.keys()) {
-    void endFollow(sessionId);
+  const sessionIds = [...followed.keys()];
+  if (sessionIds.length === 0) {
+    return;
   }
+  followed.clear();
+  emit();
+  void releaseAndroidSessionTokens(sessionIds);
 }
 
 /** Update the followed notifications from the foreground tray. */

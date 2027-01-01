@@ -45,6 +45,9 @@ const mocks = vi.hoisted(() => ({
   releaseAndroidSessionToken: vi.fn(async (_sessionId: string) => {
     await Promise.resolve();
   }),
+  releaseAndroidSessionTokens: vi.fn(async (_sessionIds: string[]) => {
+    await Promise.resolve();
+  }),
   retryAndroidSessionTokens: vi.fn(async () => {
     await Promise.resolve();
   }),
@@ -68,6 +71,7 @@ vi.mock('@/lib/glanceable/session-activity-tokens-android', () => ({
   registerAndroidSessionToken: mocks.registerAndroidSessionToken,
   registerAndroidSessionTokens: mocks.registerAndroidSessionTokens,
   releaseAndroidSessionToken: mocks.releaseAndroidSessionToken,
+  releaseAndroidSessionTokens: mocks.releaseAndroidSessionTokens,
   retryAndroidSessionTokens: mocks.retryAndroidSessionTokens,
   setAndroidSessionScope: mocks.setAndroidSessionScope,
 }));
@@ -176,7 +180,11 @@ describe('every end path releases the session row', () => {
     endAllSessionCards();
 
     expect(mocks.pruneSessionCards).toHaveBeenCalledWith([]);
-    expect(released().toSorted((a, b) => a.localeCompare(b))).toEqual(['session-1', 'session-2']);
+    expect(mocks.releaseAndroidSessionTokens).toHaveBeenCalledExactlyOnceWith([
+      'session-1',
+      'session-2',
+    ]);
+    expect(mocks.releaseAndroidSessionToken).not.toHaveBeenCalled();
   });
 
   it('a restore that finds the follow gone from native storage', () => {
@@ -185,7 +193,8 @@ describe('every end path releases the session row', () => {
     restoreFollowedSessionCards(CTX, NOW);
 
     expect(isSessionFollowed('session-1')).toBe(false);
-    expect(released()).toEqual(['session-1']);
+    expect(mocks.releaseAndroidSessionTokens).toHaveBeenCalledExactlyOnceWith(['session-1']);
+    expect(mocks.releaseAndroidSessionToken).not.toHaveBeenCalled();
   });
 });
 

@@ -1446,7 +1446,10 @@ describe('FilePartRenderer mounted', () => {
       undefined
     );
     expect(announceForA11y).toHaveBeenCalledWith('This file is no longer available to download');
-    expect(toastMock.error).not.toHaveBeenCalledWith('Could not load this file. Try again.');
+    expect(toastMock.error).not.toHaveBeenCalledWith(
+      'Could not load this file. Try again.',
+      undefined
+    );
     expect(findByType(root, 'ActivityIndicator')).toHaveLength(0);
 
     await unmount(renderer);
@@ -1965,7 +1968,7 @@ describe('FilePartRenderer mounted', () => {
     const markdown = findByType(root, 'ChatMarkdownText');
     expect(markdown).toHaveLength(1);
     expect(markdown[0]?.props.value).toBe('# Attachment');
-    expect(toastMock.error).not.toHaveBeenCalledWith('Preview unavailable');
+    expect(toastMock.error).not.toHaveBeenCalledWith('Preview unavailable', undefined);
 
     await unmount(renderer);
   });

@@ -284,6 +284,19 @@ describe('parseStoredEnvironmentChoice', () => {
   });
 });
 
+describe('module surface', () => {
+  it('exports the public choice helpers without a test-only reset hook', async () => {
+    const mod = await importFresh();
+    await mod.settle();
+
+    expect(mod.MAX_STORED_ENVIRONMENT_CHOICES).toBe(50);
+    expect(typeof mod.withEnvironmentChoice).toBe('function');
+    expect(typeof mod.withoutEnvironmentChoice).toBe('function');
+    expect(typeof mod.parseStoredEnvironmentChoice).toBe('function');
+    expect('resetEnvironmentChoicesForTests' in mod).toBe(false);
+  });
+});
+
 describe('environment choices storage', () => {
   it('writes one repository row per save without rewriting unrelated choices', async () => {
     const mod = await importFresh();

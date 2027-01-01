@@ -26,10 +26,16 @@ type StoredEnvironmentChoice = Record<string, string>;
  * One entry per repository a person has picked an environment in. The map is
  * otherwise never pruned by the person, so the oldest picks fall out instead of
  * growing the persisted record for every repository ever opened.
+ *
+ * @public
  */
 export const MAX_STORED_ENVIRONMENT_CHOICES = 50;
 
-/** The map with `key` holding `environmentId` as its most recent entry. */
+/**
+ * The map with `key` holding `environmentId` as its most recent entry.
+ *
+ * @public
+ */
 export function withEnvironmentChoice(
   stored: StoredEnvironmentChoice,
   key: string,
@@ -40,7 +46,11 @@ export function withEnvironmentChoice(
   return Object.fromEntries(entries.slice(-MAX_STORED_ENVIRONMENT_CHOICES));
 }
 
-/** The map without `key`: a choice whose environment is gone leaves nothing behind. */
+/**
+ * The map without `key`: a choice whose environment is gone leaves nothing behind.
+ *
+ * @public
+ */
 export function withoutEnvironmentChoice(
   stored: StoredEnvironmentChoice,
   key: string
@@ -55,6 +65,7 @@ const storedChoiceRowSchema = z.object({
   order: z.number(),
 });
 
+/** @public */
 export function parseStoredEnvironmentChoice(raw: string | null): StoredEnvironmentChoice {
   if (!raw) {
     return {};
@@ -958,22 +969,4 @@ export function clearEnvironmentChoices(): Promise<void> {
 export function usePersistedEnvironmentChoice() {
   const stored = useSyncExternalStore(subscribe, getSnapshot);
   return { stored, saveEnvironmentChoice };
-}
-
-/** Drops the module-level snapshot and pending load/write fences between tests. */
-export function resetEnvironmentChoicesForTests(): void {
-  fence.resetStateForTests();
-  disarmInitializationRetry();
-  disarmDurableClearRetry();
-  durableClearRetryAttempt = 0;
-  kvInstance = undefined;
-  kvModulePromise = null;
-  initializationPromise = null;
-  rows = new Map();
-  nextOrder = 1;
-  loadFailed = false;
-  initialized = false;
-  pendingDurableClear = false;
-  durableClearRetryInFlight = false;
-  publish();
 }

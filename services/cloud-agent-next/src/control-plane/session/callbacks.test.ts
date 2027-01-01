@@ -19,6 +19,7 @@ import {
   CALLBACK_ENQUEUE_MAX_ATTEMPTS,
   CALLBACK_ENQUEUE_RETRY_MS,
   CALLBACK_OUTBOX_CACHE_MAX_ENTRIES,
+  CALLBACK_QUEUE_SEND_TIMEOUT_MS,
   CALLBACK_OUTBOX_CACHE_TTL_MS,
   CALLBACK_OUTBOX_PREFIX,
   QUESTION_CALLBACK_MAX_ID_LENGTH,
@@ -969,6 +970,284 @@ describe('control-plane callback outbox batching', () => {
     }
     expect(stored.has(`${CALLBACK_OUTBOX_PREFIX}msg_100`)).toBe(false);
     expect(stored.size).toBe(99);
+  });
+});
+
+describe('control-plane callback outbox timeouts', () => {
+  afterEach(() => vi.useRealTimers());
+
+  function useFakeClock(start = 1_000_000) {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(start);
+    return start;
+  }
+
+  function pendingJob(
+    dueAt: number,
+    messageId: string,
+    options?: { attempts?: number; traceContext?: PendingCallbackJob['traceContext'] }
+  ): PendingCallbackJob {
+    return {
+      job: {
+        target: { url: 'https://example.com/callback' },
+        payload: {
+          sessionId: metadata.identity.sessionId,
+          cloudAgentSessionId: metadata.identity.sessionId,
+          messageId,
+          status: 'completed',
+          idempotencyKey: messageId,
+        },
+      },
+      attempts: options?.attempts ?? 0,
+      dueAt,
+      ...(options?.traceContext === undefined ? {} : { traceContext: options.traceContext }),
+    };
+  }
+
+  function createHarness(options?: {
+    send?: (message: CallbackQueueMessage) => Promise<unknown>;
+    sendBatch?: (messages: Array<{ body: CallbackQueueMessage }>) => Promise<unknown>;
+    signJob?: (job: CallbackQueueMessage) => string | undefined;
+  }) {
+    const start = Date.now();
+    const stored = new Map<string, unknown>();
+    const sent: CallbackQueueMessage[] = [];
+    const batches: CallbackQueueMessage[][] = [];
+    const send = vi.fn(async (message: CallbackQueueMessage) => {
+      sent.push(structuredClone(message));
+      if (options?.send) await options.send(message);
+      return { metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } } };
+    });
+    const sendBatch = vi.fn(async (messages: Array<{ body: CallbackQueueMessage }>) => {
+      batches.push(messages.map(message => structuredClone(message.body)));
+      if (options?.sendBatch) await options.sendBatch(messages);
+      return { metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } } };
+    });
+    const callbacks = createMessageCallbacks({
+      storage: {
+        kv: {
+          get: <T>(key: string) => stored.get(key) as T | undefined,
+          put: (key: string, value: unknown) => {
+            stored.set(key, value);
+          },
+          delete: (key: string) => stored.delete(key),
+          list: () => stored,
+        } as unknown as DurableObjectStorage['kv'],
+      },
+      getMetadata: () => metadata,
+      getCallbackQueue: () =>
+        options?.sendBatch === undefined && options?.send !== undefined
+          ? { send }
+          : { send, sendBatch },
+      ...(options?.signJob === undefined ? {} : { signJob: options.signJob }),
+      getTurnAssistantAnswersForUserMessage: () => ({ finalAnswer: null, recentAnswers: [] }),
+    });
+    return { callbacks, stored, sent, batches, send, sendBatch, start };
+  }
+
+  it('bounds a stalled single send and settles a coalesced repair at the deadline', async () => {
+    const start = useFakeClock();
+    const stalled = Promise.withResolvers<never>();
+    const { callbacks, stored, send } = createHarness({
+      send: async () => await stalled.promise,
+    });
+    const key = `${CALLBACK_OUTBOX_PREFIX}msg_stalled`;
+    stored.set(key, pendingJob(start, 'msg_stalled'));
+
+    const repair = callbacks.repair(start);
+    expect(callbacks.repair(start)).toBe(repair);
+    await vi.advanceTimersByTimeAsync(CALLBACK_QUEUE_SEND_TIMEOUT_MS - 1);
+    expect(send).toHaveBeenCalledTimes(1);
+    let settled = false;
+    void repair.then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await repair;
+    expect(settled).toBe(true);
+    expect(stored.get(key)).toMatchObject({
+      attempts: 1,
+      dueAt: start + CALLBACK_ENQUEUE_RETRY_MS,
+    });
+    expect(callbacks.nextCallbackDueAt()).toBe(start + CALLBACK_ENQUEUE_RETRY_MS);
+  });
+
+  it('ignores late success and rejection from timed-out sends without mutating newer state', async () => {
+    const start = useFakeClock();
+    const lateSuccess = Promise.withResolvers<unknown>();
+    const first = createHarness({ send: async () => await lateSuccess.promise });
+    const successKey = `${CALLBACK_OUTBOX_PREFIX}msg_late_success`;
+    first.stored.set(successKey, pendingJob(start, 'msg_late_success'));
+    const firstRepair = first.callbacks.repair(start);
+    await vi.advanceTimersByTimeAsync(CALLBACK_QUEUE_SEND_TIMEOUT_MS);
+    await firstRepair;
+
+    const newerSuccess = {
+      ...pendingJob(start + CALLBACK_ENQUEUE_RETRY_MS, 'msg_late_success', { attempts: 2 }),
+      dueAt: start + CALLBACK_ENQUEUE_RETRY_MS + 123,
+    };
+    first.stored.set(successKey, newerSuccess);
+    first.callbacks.invalidate();
+    lateSuccess.resolve({ metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } } });
+    await lateSuccess.promise;
+    await Promise.resolve();
+    expect(first.stored.get(successKey)).toEqual(newerSuccess);
+
+    const lateRejection = Promise.withResolvers<unknown>();
+    const second = createHarness({ send: async () => await lateRejection.promise });
+    const rejectionKey = `${CALLBACK_OUTBOX_PREFIX}msg_late_rejection`;
+    second.stored.set(rejectionKey, pendingJob(start, 'msg_late_rejection'));
+    const secondRepair = second.callbacks.repair(start);
+    await vi.advanceTimersByTimeAsync(CALLBACK_QUEUE_SEND_TIMEOUT_MS);
+    await secondRepair;
+
+    const newerRejection = {
+      ...pendingJob(start + CALLBACK_ENQUEUE_RETRY_MS, 'msg_late_rejection', { attempts: 2 }),
+      dueAt: start + CALLBACK_ENQUEUE_RETRY_MS + 456,
+    };
+    second.stored.set(rejectionKey, newerRejection);
+    second.callbacks.invalidate();
+    lateRejection.reject(new Error('late queue failure'));
+    await expect(lateRejection.promise).rejects.toThrow('late queue failure');
+    await Promise.resolve();
+    expect(second.stored.get(rejectionKey)).toEqual(newerRejection);
+  });
+
+  it('abandons a timed-out entry once the maximum attempt policy is exhausted', async () => {
+    const start = useFakeClock();
+    const stalled = Promise.withResolvers<never>();
+    const { callbacks, stored } = createHarness({ send: async () => await stalled.promise });
+    const key = `${CALLBACK_OUTBOX_PREFIX}msg_exhausted`;
+    stored.set(
+      key,
+      pendingJob(start, 'msg_exhausted', { attempts: CALLBACK_ENQUEUE_MAX_ATTEMPTS - 1 })
+    );
+
+    const repair = callbacks.repair(start);
+    await vi.advanceTimersByTimeAsync(CALLBACK_QUEUE_SEND_TIMEOUT_MS);
+    await repair;
+
+    expect(stored.has(key)).toBe(false);
+    expect(callbacks.pendingCallbackCount()).toBe(0);
+    expect(callbacks.nextCallbackDueAt()).toBeUndefined();
+  });
+
+  it('stops single sends after timeout and defers unsent entries without consuming attempts', async () => {
+    const start = useFakeClock();
+    const first = Promise.withResolvers<never>();
+    let calls = 0;
+    const { callbacks, stored, sent } = createHarness({
+      send: async () => {
+        calls += 1;
+        if (calls === 1) await first.promise;
+      },
+    });
+    for (const messageId of ['msg_0', 'msg_1', 'msg_2']) {
+      stored.set(`${CALLBACK_OUTBOX_PREFIX}${messageId}`, pendingJob(start, messageId));
+    }
+
+    const repair = callbacks.repair(start);
+    await vi.advanceTimersByTimeAsync(CALLBACK_QUEUE_SEND_TIMEOUT_MS);
+    await repair;
+
+    expect(calls).toBe(1);
+    expect(stored.get(`${CALLBACK_OUTBOX_PREFIX}msg_0`)).toMatchObject({
+      attempts: 1,
+      dueAt: start + CALLBACK_ENQUEUE_RETRY_MS,
+    });
+    for (const messageId of ['msg_1', 'msg_2']) {
+      expect(stored.get(`${CALLBACK_OUTBOX_PREFIX}${messageId}`)).toMatchObject({
+        attempts: 0,
+        dueAt: start + CALLBACK_ENQUEUE_RETRY_MS,
+      });
+    }
+    expect(callbacks.nextCallbackDueAt()).toBe(start + CALLBACK_ENQUEUE_RETRY_MS);
+
+    await callbacks.repair(start + CALLBACK_ENQUEUE_RETRY_MS);
+    expect(calls).toBe(4);
+    expect(
+      sent.map(message => ('messageId' in message.payload ? message.payload.messageId : undefined))
+    ).toEqual(['msg_0', 'msg_0', 'msg_1', 'msg_2']);
+    expect(stored.size).toBe(0);
+  });
+
+  it('stops batch dispatch after timeout and defers a backlog without consuming attempts', async () => {
+    const start = useFakeClock();
+    const first = Promise.withResolvers<never>();
+    let calls = 0;
+    const { callbacks, stored, batches } = createHarness({
+      sendBatch: async () => {
+        calls += 1;
+        if (calls === 1) await first.promise;
+      },
+    });
+    for (let index = 0; index < 250; index += 1) {
+      const messageId = `msg_${index}`;
+      stored.set(`${CALLBACK_OUTBOX_PREFIX}${messageId}`, pendingJob(start, messageId));
+    }
+
+    const repair = callbacks.repair(start);
+    await vi.advanceTimersByTimeAsync(CALLBACK_QUEUE_SEND_TIMEOUT_MS);
+    await repair;
+
+    expect(calls).toBe(1);
+    expect(batches.map(batch => batch.length)).toEqual([100]);
+    for (let index = 0; index < 100; index += 1) {
+      expect(stored.get(`${CALLBACK_OUTBOX_PREFIX}msg_${index}`)).toMatchObject({
+        attempts: 1,
+        dueAt: start + CALLBACK_ENQUEUE_RETRY_MS,
+      });
+    }
+    for (let index = 100; index < 250; index += 1) {
+      expect(stored.get(`${CALLBACK_OUTBOX_PREFIX}msg_${index}`)).toMatchObject({
+        attempts: 0,
+        dueAt: start + CALLBACK_ENQUEUE_RETRY_MS,
+      });
+    }
+    expect(callbacks.nextCallbackDueAt()).toBe(start + CALLBACK_ENQUEUE_RETRY_MS);
+
+    const retryAt = start + CALLBACK_ENQUEUE_RETRY_MS;
+    await callbacks.repair(retryAt);
+    expect(batches.map(batch => batch.length)).toEqual([100, 100, 100, 50]);
+    expect(stored.size).toBe(0);
+  });
+
+  it('preserves callback identity, trace and signing across a timed-out retry', async () => {
+    const start = useFakeClock();
+    const traceContext = {
+      traceparent: `00-${'4'.repeat(32)}-${'5'.repeat(16)}-01`,
+      tracestate: 'kilo=test',
+    };
+    const stalled = Promise.withResolvers<never>();
+    let calls = 0;
+    const { callbacks, stored, sent } = createHarness({
+      send: async () => {
+        calls += 1;
+        if (calls === 1) await stalled.promise;
+      },
+      signJob: () => 'provenance',
+    });
+    stored.set(
+      `${CALLBACK_OUTBOX_PREFIX}msg_retry`,
+      pendingJob(start, 'msg_retry', { traceContext })
+    );
+
+    const repair = callbacks.repair(start);
+    await vi.advanceTimersByTimeAsync(CALLBACK_QUEUE_SEND_TIMEOUT_MS);
+    await repair;
+    await callbacks.repair(start + CALLBACK_ENQUEUE_RETRY_MS);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual(sent[0]);
+    expect(sent[1]).toMatchObject({
+      payload: { messageId: 'msg_retry', idempotencyKey: 'msg_retry' },
+      trace_context: traceContext,
+      provenance: 'provenance',
+    });
+    expect(stored.size).toBe(0);
   });
 });
 

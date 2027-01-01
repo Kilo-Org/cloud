@@ -107,6 +107,11 @@ function forgetObservations(token: string, sessionId: string | undefined): void 
   }
 }
 
+/** Drops one session row's observed version after its chunk answered, retired or refused. */
+export function forgetObservedRegistration(token: string, sessionId: string | undefined): void {
+  forgetObservations(token, sessionId);
+}
+
 /** The token a delete would send now, or null when the delete cannot authorize. */
 export async function readUnregisterAuthToken(): Promise<string | null> {
   try {

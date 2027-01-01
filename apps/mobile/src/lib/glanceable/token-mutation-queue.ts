@@ -9,6 +9,7 @@
 
 let globalTail: Promise<void> | null = null;
 const keyTails = new Map<string, Promise<void>>();
+let settledMutations = 0;
 const NOOP = (): void => undefined;
 
 function createGate() {
@@ -39,6 +40,7 @@ export async function enqueueTokenMutation<T>(op: () => Promise<T>, key?: string
   try {
     return await op();
   } finally {
+    settledMutations += 1;
     release();
     if (key === undefined) {
       if (globalTail === gate) {
@@ -50,8 +52,14 @@ export async function enqueueTokenMutation<T>(op: () => Promise<T>, key?: string
   }
 }
 
+/** How many queued mutations have settled, so a lookup can tell whether any ran meanwhile. */
+export function tokenMutationSettledCount(): number {
+  return settledMutations;
+}
+
 /** Test-only: drop chains left behind by a previous case. */
 export function resetTokenMutationQueue(): void {
   globalTail = null;
   keyTails.clear();
+  settledMutations = 0;
 }

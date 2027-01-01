@@ -14,10 +14,11 @@ import {
   readSessionTokenIdentity,
   rememberSessionTokenIdentity,
 } from './session-token-identity';
-import { enqueueTokenMutation } from './token-mutation-queue';
+import { enqueueTokenMutation, tokenMutationSettledCount } from './token-mutation-queue';
 import {
   chunk,
   deleteActivityTokens,
+  forgetObservedRegistration,
   LOOKUP_TOKENS_PER_REQUEST,
   noteObservedRegistration,
   noteUnregisterFailure,
@@ -74,7 +75,6 @@ type RetryBatch = {
   reconciledUserId: string | null;
   hasPendingUnregister: boolean;
   scopes: ReadonlySet<PendingRegistration>;
-  existingBySession?: ReadonlyMap<string, { id: string; updatedAt: string }>;
 };
 
 /** Every follow whose registration has not landed yet, by session id. */
@@ -254,21 +254,6 @@ async function attemptRegistration(
       return false;
     }
   }
-  const existing = batch?.existingBySession?.get(scope.sessionId);
-  if (existing !== undefined) {
-    if (!isCurrent(scope) || pending.get(scope.sessionId) !== scope) {
-      return false;
-    }
-    androidSessionActivityTokens.add(token);
-    rememberSessionTokenIdentity(
-      scope.sessionId,
-      { userId: scope.userId, organizationId: scope.organizationId },
-      token
-    );
-    noteObservedRegistration(token, scope.sessionId, existing);
-    tokensBySession.set(scope.sessionId, token);
-    return true;
-  }
   await enqueueTokenMutation(async () => {
     // An unfollow queued its delete after this attempt started: registering now
     // would bring the row back.
@@ -447,27 +432,61 @@ async function runRetryBatch(lookupExisting: boolean): Promise<void> {
     // The follows stay pending; the next foreground or publish retries them.
     return;
   }
-  let existingBySession: Map<string, { id: string; updatedAt: string }> | undefined = undefined;
   if (lookupExisting && token !== null && token.length > 0) {
+    const upsertToken = token;
     const needsUpsert = eligible.some(
       scope =>
         isCurrent(scope) &&
         pending.get(scope.sessionId) === scope &&
-        tokensBySession.get(scope.sessionId) !== token
+        tokensBySession.get(scope.sessionId) !== upsertToken
     );
     if (needsUpsert) {
+      const settledBeforeLookup = tokenMutationSettledCount();
+      let existingBySession: Map<string, { id: string; updatedAt: string }> | undefined = undefined;
       try {
         const { activity } = await trpcClient.user.lookupDeliveryRegistrations.query({
-          activityTokens: [token],
+          activityTokens: [upsertToken],
         });
         existingBySession = collectExistingSessions(
           activity,
-          canonicalizeApnsDeviceToken(token),
+          canonicalizeApnsDeviceToken(upsertToken),
           eligible
         );
       } catch {
         // A failed cold-start lookup falls through to the normal upserts.
         existingBySession = undefined;
+      }
+      if (existingBySession !== undefined) {
+        const existing = existingBySession;
+        /* Claim the rows in the FIFO barrier: a release already queued before
+           the lookup settles first and makes the lookup stale, so the session
+           falls through to an upsert instead of claiming a row it deleted. */
+        await enqueueTokenMutation(() => {
+          if (tokenMutationSettledCount() !== settledBeforeLookup) {
+            return Promise.resolve();
+          }
+          for (const scope of eligible) {
+            const registration = existing.get(scope.sessionId);
+            if (
+              isCurrent(scope) &&
+              pending.get(scope.sessionId) === scope &&
+              tokensBySession.get(scope.sessionId) !== upsertToken &&
+              registration !== undefined
+            ) {
+              androidSessionActivityTokens.add(upsertToken);
+              rememberSessionTokenIdentity(
+                scope.sessionId,
+                { userId: scope.userId, organizationId: scope.organizationId },
+                upsertToken
+              );
+              noteObservedRegistration(upsertToken, scope.sessionId, registration);
+              tokensBySession.set(scope.sessionId, upsertToken);
+              pending.delete(scope.sessionId);
+              pruneGeneration(scope.sessionId);
+            }
+          }
+          return Promise.resolve();
+        });
       }
     }
   }
@@ -476,7 +495,6 @@ async function runRetryBatch(lookupExisting: boolean): Promise<void> {
     reconciledUserId,
     hasPendingUnregister,
     scopes: new Set(eligible),
-    ...(existingBySession === undefined ? {} : { existingBySession }),
   };
   await Promise.all(
     eligible.map(async scope => {
@@ -794,6 +812,18 @@ export async function releaseAndroidSessionTokens(sessionIds: readonly string[])
         }
       }
       const { unresolvedIds } = await unregisterRegistrationChunks(registrationsToRetire, {
+        onResponse: chunkRegistrations => {
+          for (const registration of chunkRegistrations) {
+            const record = registrationsById.get(registration.id);
+            if (record !== undefined) {
+              for (const [token, ownerSessions] of record.owners) {
+                for (const sessionId of ownerSessions) {
+                  forgetObservedRegistration(token, sessionId);
+                }
+              }
+            }
+          }
+        },
         onError: error => {
           noteUnregisterFailure(authToken, error);
         },

@@ -24,9 +24,18 @@ import {
 } from './session-activity-tokens-android';
 import { _resetSessionTokenIdentityForTests } from './session-token-identity';
 import { enqueueTokenMutation, resetTokenMutationQueue } from './token-mutation-queue';
+import {
+  _resetUnregisterSessionForTests,
+  observedRegistrationVersions,
+} from './unregister-session';
 
 const mocks = vi.hoisted(() => ({
-  register: vi.fn<(input: Record<string, unknown>) => Promise<{ success: boolean }>>(),
+  register:
+    vi.fn<
+      (
+        input: Record<string, unknown>
+      ) => Promise<{ success: boolean; registration?: { id: string; updatedAt: string } }>
+    >(),
   unregister: vi.fn<(input: Record<string, unknown>) => Promise<{ success: boolean }>>(),
   lookup: vi.fn(),
   deviceToken: 'ExponentPushToken[device]' as string | null,
@@ -82,6 +91,7 @@ beforeEach(() => {
   });
   _resetAndroidSessionTokensForTests();
   _resetSessionTokenIdentityForTests();
+  _resetUnregisterSessionForTests();
   resetTokenMutationQueue();
   setAndroidSessionScope(CTX);
   _setDevicePushTokenReaderForTests(async () => {
@@ -798,6 +808,40 @@ describe('releaseAndroidSessionTokens batching', () => {
     expect(isAndroidSessionTokenPending('session-2')).toBe(false);
   });
 
+  it('clears observed registration versions for rows retired by the batch delete', async () => {
+    mocks.register.mockImplementation(input =>
+      Promise.resolve({
+        success: true,
+        registration: {
+          id: `reg:${String(input.token)}:${String(input.sessionId)}`,
+          updatedAt: '7',
+        },
+      })
+    );
+    await registerAndroidSessionToken({ ...FOLLOW, sessionId: 'session-1' });
+    await registerAndroidSessionToken({ ...FOLLOW, sessionId: 'session-2' });
+    expect(observedRegistrationVersions(['ExponentPushToken[device]'])).toHaveLength(2);
+    mocks.unregister.mockResolvedValue({ success: true });
+    mocks.lookup.mockImplementation(async ({ activityTokens }: { activityTokens: string[] }) => {
+      await Promise.resolve();
+      return {
+        expo: null,
+        activity: activityTokens.flatMap(token =>
+          ['session-1', 'session-2'].map(sessionId => ({
+            id: `reg:${token}:${sessionId}`,
+            updatedAt: '7',
+            token,
+            sessionId,
+          }))
+        ),
+      };
+    });
+
+    await releaseAndroidSessionTokens(['session-1', 'session-2']);
+
+    expect(observedRegistrationVersions(['ExponentPushToken[device]'])).toEqual([]);
+  });
+
   it('skips a session re-followed before the queued barrier runs and keeps its token', async () => {
     await registerAndroidSessionToken({ ...FOLLOW, sessionId: 'session-1' });
     await registerAndroidSessionToken({ ...FOLLOW, sessionId: 'session-2' });
@@ -892,6 +936,51 @@ describe('registerAndroidSessionTokens cold-start deduplication', () => {
     expect(mocks.register).toHaveBeenCalledTimes(2);
     expect(isAndroidSessionTokenPending('session-1')).toBe(false);
     expect(isAndroidSessionTokenPending('session-2')).toBe(false);
+  });
+
+  it('does not claim an existing row while its release is still deleting it', async () => {
+    await registerAndroidSessionToken(FOLLOW);
+    vi.clearAllMocks();
+    mocks.register.mockResolvedValue({ success: true });
+    mocks.unregister.mockResolvedValue({ success: true });
+    const existingRow = {
+      id: 'reg:exponent-session-1',
+      updatedAt: '7',
+      token: 'ExponentPushToken[device]',
+      sessionId: 'session-1',
+    };
+    const releaseLookup = Promise.withResolvers<{ expo: null; activity: (typeof existingRow)[] }>();
+    const releaseLookupStarted = Promise.withResolvers<undefined>();
+    let lookupCalls = 0;
+    mocks.lookup.mockImplementation(({ activityTokens }: { activityTokens: string[] }) => {
+      lookupCalls += 1;
+      if (lookupCalls === 1) {
+        releaseLookupStarted.resolve(undefined);
+        return releaseLookup.promise;
+      }
+      expect(activityTokens).toEqual(['ExponentPushToken[device]']);
+      return Promise.resolve({ expo: null, activity: [existingRow] });
+    });
+
+    const release = releaseAndroidSessionToken('session-1');
+    await releaseLookupStarted.promise;
+    const register = registerAndroidSessionTokens([FOLLOW]);
+    await vi.waitFor(() => {
+      expect(lookupCalls).toBe(2);
+    });
+    releaseLookup.resolve({ expo: null, activity: [existingRow] });
+    await Promise.all([release, register]);
+
+    expect(mocks.register).toHaveBeenCalledExactlyOnceWith({
+      token: 'ExponentPushToken[device]',
+      kind: 'android_session_ongoing',
+      platform: 'android',
+      organizationId: null,
+      sessionId: 'session-1',
+    });
+    expect(isAndroidSessionTokenPending('session-1')).toBe(false);
+    await retryAndroidSessionTokens();
+    expect(mocks.register).toHaveBeenCalledTimes(1);
   });
 
   it('does not look up existing rows for a single-session follow', async () => {

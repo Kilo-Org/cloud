@@ -567,7 +567,7 @@ const chromeFrameTreeSchema = z.object({
 const chromeIsolatedWorldSchema = z.object({
   executionContextId: z.number().int().positive(),
 });
-const maxEvalStringLength = 8000;
+export const MAX_EVAL_STRING_LENGTH = 8000;
 
 /** The page URLs the debugger can attach to: ordinary http(s)/file documents, never browser-internal pages. */
 export const isInspectablePageUrl = (url: string | undefined): url is string =>
@@ -864,7 +864,7 @@ const extractInjectionErrorText = (error: unknown): string | undefined => {
   return undefined;
 };
 const evalStringValueSchema = z.string();
-const toSerializableEvalResult = (
+export const serializeEvalResult = (
   value: unknown,
   { skipSerializabilityCheck = false }: { readonly skipSerializabilityCheck?: boolean } = {}
 ): EvalTabResult => {
@@ -885,16 +885,20 @@ const toSerializableEvalResult = (
 
   const stringValue = evalStringValueSchema.safeParse(value);
 
-  if (stringValue.success && stringValue.data.length > maxEvalStringLength) {
+  if (stringValue.success && stringValue.data.length > MAX_EVAL_STRING_LENGTH) {
     return {
       ok: true,
       value: {
         originalLength: stringValue.data.length,
         truncated: true,
         type: 'string',
-        value: stringValue.data.slice(0, maxEvalStringLength),
+        value: stringValue.data.slice(0, MAX_EVAL_STRING_LENGTH),
       },
     };
+  }
+
+  if (value === undefined) {
+    return { ok: true };
   }
 
   return { ok: true, value };
@@ -1278,7 +1282,7 @@ export const evaluateTabCode = async ({
     }
 
     const normalizedResult = Object.hasOwn(result, 'value')
-      ? toSerializableEvalResult(result.value, { skipSerializabilityCheck: true })
+      ? serializeEvalResult(result.value, { skipSerializabilityCheck: true })
       : ({ ok: true } satisfies EvalTabResult);
 
     return normalizedResult.ok && result.description !== undefined
@@ -1413,10 +1417,10 @@ export const evalInTabWithScripting = async ({
         return { error: `Page evaluation failed: ${envelope.error}`, ok: false };
       }
 
-      return toSerializableEvalResult(envelope.value, { skipSerializabilityCheck });
+      return serializeEvalResult(envelope.value, { skipSerializabilityCheck });
     }
 
-    return toSerializableEvalResult(response?.result, { skipSerializabilityCheck });
+    return serializeEvalResult(response?.result, { skipSerializabilityCheck });
   } catch (error) {
     return {
       error: error instanceof Error ? error.message : 'Page evaluation failed.',

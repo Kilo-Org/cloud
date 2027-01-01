@@ -5,6 +5,7 @@ import ReactMarkdown from 'react-markdown';
 import type { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { CopyMessageButton } from '@/components/shared/CopyMessageButton';
+import { getMarkdownCodeBlockContent } from '@/components/shared/markdown-renderers';
 import { toSafeHttpUrl } from '@/lib/safe-http-url';
 import { cn } from '@/lib/utils';
 import { createMarkdownParseCachePlugin, useMarkdownParseCache } from './markdown-parse-cache';
@@ -125,10 +126,9 @@ const markdownComponents: Components = {
     <ToolLink href={typeof src === 'string' ? src : undefined}>{alt || 'Image'}</ToolLink>
   ),
   pre: ({ node, children }) => {
-    const code = node?.children[0];
-    if (code?.type !== 'element' || code.tagName !== 'code') return <pre>{children}</pre>;
-    const content = code.children.map(child => (child.type === 'text' ? child.value : '')).join('');
-    return <ToolCodeBlock content={content.replace(/\n$/, '')} label="Code" />;
+    const content = getMarkdownCodeBlockContent(node);
+    if (content === null) return <pre>{children}</pre>;
+    return <ToolCodeBlock content={content} label="Code" />;
   },
 };
 

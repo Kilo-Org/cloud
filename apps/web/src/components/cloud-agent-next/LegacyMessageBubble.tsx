@@ -3,10 +3,10 @@
 import ReactMarkdown from 'react-markdown';
 import type { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { createContext, memo, useContext } from 'react';
-import type { ComponentProps, ReactNode } from 'react';
+import { memo } from 'react';
 import { CheckCircle2, Wrench, XCircle } from 'lucide-react';
 import { TimeAgo } from '@/components/shared/TimeAgo';
+import { MarkdownImage, MarkdownLink } from '@/components/shared/markdown-renderers';
 import { toSafeHttpUrl } from '@/lib/safe-http-url';
 import { isToolAskSubtype } from '@/lib/cloud-agent/message-utils';
 import type { CloudMessage } from './legacy-session-types';
@@ -15,33 +15,6 @@ import { useHideSessionDollarValues } from './session-dollar-visibility';
 type LegacyMessageBubbleProps = {
   message: CloudMessage;
 };
-
-/** True inside a markdown link, so a nested image stays plain text. */
-const InsideLinkContext = createContext(false);
-
-function MarkdownLink({ href, children }: { href?: string; children?: ReactNode }) {
-  const safeHref = toSafeHttpUrl(href);
-  if (!safeHref) {
-    return <>{children}</>;
-  }
-  return (
-    <InsideLinkContext value={true}>
-      <a href={safeHref} target="_blank" rel="noopener noreferrer">
-        {children}
-      </a>
-    </InsideLinkContext>
-  );
-}
-
-/** An image source renders as a link, or as its label when a surrounding link already wraps it. */
-function MarkdownImage({ src, alt }: ComponentProps<'img'>) {
-  const insideLink = useContext(InsideLinkContext);
-  const label = alt || 'Image';
-  if (insideLink) {
-    return <>{label}</>;
-  }
-  return <MarkdownLink href={typeof src === 'string' ? src : undefined}>{label}</MarkdownLink>;
-}
 
 const markdownComponents: Components = {
   a: MarkdownLink,

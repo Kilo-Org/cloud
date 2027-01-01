@@ -3,24 +3,21 @@
 import ReactMarkdown from 'react-markdown';
 import type { Components, Options } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { createContext, memo, useContext, useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import { CopyMessageButton } from '@/components/shared/CopyMessageButton';
-import type { ComponentProps, ReactNode } from 'react';
+import type { ReactNode } from 'react';
+import {
+  getMarkdownCodeBlockContent,
+  InsideLinkContext,
+  isAddressText,
+  createMarkdownImageRenderer,
+} from '@/components/shared/markdown-renderers';
 import { createMarkdownParseCachePlugin, useMarkdownParseCache } from './markdown-parse-cache';
 import { toSafeHttpUrl, toSafeImageSrc } from '@/lib/safe-http-url';
 import { parsePreviewLinkTarget, previewLinkUrl } from '@/lib/cloud-agent/preview-link';
 import { usePreviewLinks } from './use-preview';
 import { useStreamingCoalescedText } from './use-streaming-coalesced-text';
 import type { Part } from './types';
-
-/** True when the link text is the address itself, as in a bare autolinked URL. */
-function isAddressText(children: ReactNode, href: string): boolean {
-  const text = Array.isArray(children) && children.length === 1 ? children[0] : children;
-  return text === href;
-}
-
-/** True inside a markdown link, so a nested image stays plain text. */
-const InsideLinkContext = createContext(false);
 
 function LinkRenderer({ href, children }: { href?: string; children?: ReactNode }) {
   const previewLinks = usePreviewLinks();
@@ -65,23 +62,14 @@ function LinkRenderer({ href, children }: { href?: string; children?: ReactNode 
   );
 }
 
-/** An image source renders as a link, or as its label when a surrounding link already wraps it. */
-function MarkdownImageRenderer({ src, alt }: ComponentProps<'img'>) {
-  const insideLink = useContext(InsideLinkContext);
-  const label = alt || 'Image';
-  if (insideLink) {
-    return <>{label}</>;
-  }
-  return <LinkRenderer href={typeof src === 'string' ? src : undefined}>{label}</LinkRenderer>;
-}
+const MarkdownImageRenderer = createMarkdownImageRenderer(LinkRenderer);
 
 const markdownComponents: Components = {
   a: LinkRenderer,
   img: MarkdownImageRenderer,
   pre: ({ node, children }) => {
-    const code = node?.children[0];
-    if (code?.type !== 'element' || code.tagName !== 'code') return <pre>{children}</pre>;
-    const content = code.children.map(child => (child.type === 'text' ? child.value : '')).join('');
+    const content = getMarkdownCodeBlockContent(node);
+    if (content === null) return <pre>{children}</pre>;
     return (
       <div className="group/code relative my-2 [&>pre]:my-0">
         <pre
@@ -93,7 +81,7 @@ const markdownComponents: Components = {
           {children}
         </pre>
         <CopyMessageButton
-          getText={() => content.replace(/\n$/, '')}
+          getText={() => content}
           label="Copy code"
           className="bg-background absolute top-2 right-2 opacity-0 transition-opacity group-focus-within/code:opacity-100 group-hover/code:opacity-100 pointer-coarse:opacity-100"
         />

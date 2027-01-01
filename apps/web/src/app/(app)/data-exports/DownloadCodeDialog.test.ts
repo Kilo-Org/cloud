@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
-import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
-import type { Root } from 'react-dom/client';
+import { createRoot, type Root } from 'react-dom/client';
+import { installLinkedom } from '@/tests/setup/installLinkedom';
 
 let mockDialogContentFocusProps:
   | {
@@ -95,88 +95,33 @@ afterEach(() => {
   mockReset.mockClear();
 });
 
-function installDom(): {
-  container: HTMLElement;
-  setActiveElement: (element: Element) => void;
-  cleanup: () => void;
-} {
-  const requireFromHere = createRequire(__filename);
-  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
-  const { parseHTML } = requireFromNext('linkedom') as {
-    parseHTML: (html: string) => { window: typeof globalThis; document: Document };
-  };
-  const { window, document } = parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>'
-  );
-  const previous = {
-    React: (globalThis as { React?: unknown }).React,
-    window: globalThis.window,
-    document: globalThis.document,
-    HTMLElement: globalThis.HTMLElement,
-    Element: globalThis.Element,
-    Node: globalThis.Node,
-    Text: globalThis.Text,
-    Comment: globalThis.Comment,
-    DocumentFragment: globalThis.DocumentFragment,
-    Document: globalThis.Document,
-    SVGElement: globalThis.SVGElement,
-    Event: globalThis.Event,
-    CustomEvent: globalThis.CustomEvent,
-    navigator: globalThis.navigator,
-    requestAnimationFrame: globalThis.requestAnimationFrame,
-    cancelAnimationFrame: globalThis.cancelAnimationFrame,
-    IS_REACT_ACT_ENVIRONMENT: (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
-      .IS_REACT_ACT_ENVIRONMENT,
-  };
-  Object.assign(globalThis, {
-    React,
-    window,
-    document,
-    HTMLElement: (window as typeof globalThis).HTMLElement,
-    Element: (window as typeof globalThis).Element,
-    Node: (window as typeof globalThis).Node,
-    Text: (window as typeof globalThis).Text,
-    Comment: (window as typeof globalThis).Comment,
-    DocumentFragment: (window as typeof globalThis).DocumentFragment,
-    Document: (window as typeof globalThis).Document,
-    SVGElement: (window as typeof globalThis).SVGElement,
-    Event: (window as typeof globalThis).Event,
-    CustomEvent: (window as typeof globalThis).CustomEvent,
-    requestAnimationFrame: (callback: FrameRequestCallback) =>
-      setTimeout(() => callback(Date.now()), 0),
-    cancelAnimationFrame: (id: number) => clearTimeout(id),
-    IS_REACT_ACT_ENVIRONMENT: true,
+function installDom() {
+  const { window, document, container, cleanup } = installLinkedom({
+    globals: {
+      React,
+      requestAnimationFrame: (callback: FrameRequestCallback) =>
+        setTimeout(() => callback(Date.now()), 0),
+      cancelAnimationFrame: (id: number) => clearTimeout(id),
+    },
   });
-  const container = document.getElementById('root');
-  if (!container) throw new Error('Missing root');
-  let activeElement: Element = document.body;
-  const setActive = (element: Element) => {
-    activeElement = element;
-  };
+  const focused: Element[] = [];
   Object.defineProperty(document, 'activeElement', {
     configurable: true,
-    get: () => activeElement,
+    get: () => focused.at(-1) ?? document.body,
   });
   Object.defineProperty(window.HTMLElement.prototype, 'focus', {
     configurable: true,
     value(this: Element) {
-      setActive(this);
+      focused.push(this);
     },
   });
-  return {
-    container: container as unknown as HTMLElement,
-    setActiveElement: (element: Element) => {
-      activeElement = element;
-    },
-    cleanup: () => Object.assign(globalThis, previous),
-  };
+  return { container, cleanup };
 }
 
 describe('DownloadCodeDialog focus return', () => {
   test('restores focus to the connected opener and skips stale, detached, or body openers', async () => {
     const dom = installDom();
     cleanup = dom.cleanup;
-    const { createRoot } = await import('react-dom/client');
     const { DownloadCodeDialog } = await import('./DownloadCodeDialog');
     const opener = document.createElement('button');
     const other = document.createElement('button');

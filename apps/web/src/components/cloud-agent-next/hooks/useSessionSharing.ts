@@ -40,23 +40,15 @@ export function useSessionSharing({
           limit: 1,
         }
       : undefined;
-  // The history procedure is only addressed when the persisted version is unknown. A skipped
-  // query still carries the same options type so `history.data` keeps its inferred page shape.
-  const activeHistoryQuery =
+  const historyQuery =
     historyInput === undefined
-      ? null
+      ? trpc.cloudAgentNext.getSessionMessagesPage.queryOptions(skipToken)
       : organizationId
         ? trpc.organizations.cloudAgentNext.getSessionMessagesPage.queryOptions({
             ...historyInput,
             organizationId,
           })
         : trpc.cloudAgentNext.getSessionMessagesPage.queryOptions(historyInput);
-  const historyQuery =
-    activeHistoryQuery ??
-    ({
-      queryKey: [['session-sharing-history-skip']],
-      queryFn: skipToken,
-    } as unknown as NonNullable<typeof activeHistoryQuery>);
   const history = useQuery({ ...historyQuery, retry: 1 });
 
   return getSessionSharingDisabledReason({

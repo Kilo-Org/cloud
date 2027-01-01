@@ -688,17 +688,7 @@ export function CodeReviewJobsCard({
           });
         }
         setActionInProgressId(null);
-        // Invalidate the query to refetch the list
-        await queryClient.invalidateQueries({
-          queryKey: organizationId
-            ? trpc.codeReviews.listForOrganization.queryKey({
-                organizationId,
-                limit: PAGE_SIZE,
-                offset,
-                platform,
-              })
-            : trpc.codeReviews.listForUser.queryKey({ limit: PAGE_SIZE, offset, platform }),
-        });
+        await invalidateJobsList();
       },
       onError: error => {
         toast.error('Failed to retrigger code review', {
@@ -717,17 +707,7 @@ export function CodeReviewJobsCard({
           description: 'The code review has been cancelled.',
         });
         setActionInProgressId(null);
-        // Invalidate the query to refetch the list
-        await queryClient.invalidateQueries({
-          queryKey: organizationId
-            ? trpc.codeReviews.listForOrganization.queryKey({
-                organizationId,
-                limit: PAGE_SIZE,
-                offset,
-                platform,
-              })
-            : trpc.codeReviews.listForUser.queryKey({ limit: PAGE_SIZE, offset, platform }),
-        });
+        await invalidateJobsList();
       },
       onError: error => {
         toast.error('Failed to cancel code review', {

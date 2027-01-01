@@ -54,8 +54,6 @@ export function useSessionEnvironment({
     /** The environment: null when there is none, undefined while unknown or not yet chosen. */
     environment: selectedEnvironment(selection),
     chooseEnvironment,
-    requestedEnvironment: repository
-      ? buildRequestedEnvironment(selection, repository, {})
-      : undefined,
+    requestedEnvironment: repository ? buildRequestedEnvironment(selection) : undefined,
   };
 }

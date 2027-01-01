@@ -4,8 +4,6 @@ import { createRoot, type Root } from 'react-dom/client';
 import { installLinkedom } from '@/tests/setup/installLinkedom';
 import type * as RadioGroupModule from './radio-group';
 
-(globalThis as typeof globalThis & { React: typeof React }).React = React;
-
 jest.mock('lucide-react', () => ({
   Circle: () => createElement('span', { 'data-radio-indicator': 'true' }),
 }));
@@ -14,7 +12,10 @@ let RadioGroup: typeof RadioGroupModule.RadioGroup;
 let RadioGroupItem: typeof RadioGroupModule.RadioGroupItem;
 
 beforeAll(async () => {
-  const dom = installLinkedom({ location: new URL('https://example.test/') });
+  const dom = installLinkedom({
+    globals: { React },
+    location: new URL('https://example.test/'),
+  });
   try {
     ({ RadioGroup, RadioGroupItem } = await import('./radio-group'));
   } finally {
@@ -47,7 +48,10 @@ describe('RadioGroup', () => {
     onValueChange?: (value: string) => void;
     disabled?: boolean;
   }) {
-    const dom = installLinkedom({ location: new URL('https://example.test/') });
+    const dom = installLinkedom({
+      globals: { React },
+      location: new URL('https://example.test/'),
+    });
     container = dom.container;
     cleanup = dom.cleanup;
     root = createRoot(container);

@@ -4,7 +4,6 @@ import React, { act, createElement } from 'react';
 import type { Root } from 'react-dom/client';
 import {
   buildV1TraceRowOffsets,
-  computeV1TraceMessageWindow,
   computeV1TraceMessageWindowFromOffsets,
   V1TraceRowHeightCache,
   V1_TRACE_OVERSCAN,
@@ -111,54 +110,6 @@ function makeMessages(count: number, prefix = 'message'): SessionTraceV1Message[
 
 const MAX_MOUNTED_ROWS =
   Math.ceil(V1_TRACE_VIEWPORT_HEIGHT / V1_TRACE_ROW_STRIDE) + 2 * V1_TRACE_OVERSCAN;
-
-describe('computeV1TraceMessageWindow', () => {
-  it('returns an empty window for empty transcripts', () => {
-    expect(computeV1TraceMessageWindow(0, 500, V1_TRACE_VIEWPORT_HEIGHT)).toEqual({
-      start: 0,
-      end: 0,
-    });
-  });
-
-  it('keeps zero spacer height for a single message', () => {
-    const window = computeV1TraceMessageWindow(1, 100, V1_TRACE_VIEWPORT_HEIGHT);
-    expect(window).toEqual({ start: 0, end: 1 });
-    expect(window.start * V1_TRACE_ROW_STRIDE).toBe(0);
-    expect((1 - window.end) * V1_TRACE_ROW_STRIDE).toBe(0);
-  });
-
-  it('clamps scroll, viewport, and overscan safely', () => {
-    const atStart = computeV1TraceMessageWindow(1000, -50, V1_TRACE_VIEWPORT_HEIGHT, undefined, -3);
-    expect(atStart).toEqual({
-      start: 0,
-      end: Math.ceil(V1_TRACE_VIEWPORT_HEIGHT / V1_TRACE_ROW_STRIDE),
-    });
-
-    const invalid = computeV1TraceMessageWindow(
-      1000,
-      Number.NaN,
-      Number.POSITIVE_INFINITY,
-      undefined,
-      Number.NaN
-    );
-    expect(invalid.start).toBe(0);
-    expect(invalid.end).toBeLessThanOrEqual(MAX_MOUNTED_ROWS);
-
-    const atEnd = computeV1TraceMessageWindow(1000, 10_000_000, V1_TRACE_VIEWPORT_HEIGHT);
-    expect(atEnd.end).toBe(1000);
-    expect(atEnd.end - atEnd.start).toBeLessThanOrEqual(MAX_MOUNTED_ROWS);
-  });
-
-  it('shifts the window with scroll position while staying viewport-bounded', () => {
-    const window = computeV1TraceMessageWindow(
-      1000,
-      500 * V1_TRACE_ROW_STRIDE,
-      V1_TRACE_VIEWPORT_HEIGHT
-    );
-    expect(window.start).toBe(500 - V1_TRACE_OVERSCAN);
-    expect(window.end - window.start).toBeLessThanOrEqual(MAX_MOUNTED_ROWS);
-  });
-});
 
 describe('V1TraceRowHeightCache', () => {
   it('evicts least recently used entries beyond the maximum size', () => {

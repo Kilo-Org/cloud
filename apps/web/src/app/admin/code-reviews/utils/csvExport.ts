@@ -10,20 +10,11 @@ import {
   CODE_REVIEW_EXPORT_BASE_COLUMNS,
   type CodeReviewExportRow,
 } from '@/app/admin/api/code-reviews/contracts';
-
-// Keep CSV field semantics local so chunked export keeps the same escaping and
-// formula-prefix rules as csvField without paying per-cell dynamic dispatch.
-const LITERAL_LEADING_CHARACTER = /^\s*[=+\-@\t\r]/;
-const NEEDS_QUOTING = /["\r\n,]/;
+import { csvField } from '@/lib/admin-csv';
 
 function formatCsvValue(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return '';
-  const text = typeof value === 'string' ? value : String(value);
-  const field = LITERAL_LEADING_CHARACTER.test(text) ? `'${text}` : text;
-  if (NEEDS_QUOTING.test(field)) {
-    return `"${field.replace(/"/g, '""')}"`;
-  }
-  return field;
+  return csvField(typeof value === 'string' ? value : String(value));
 }
 
 function formatCsvDate(value: Date | string | null): string {
@@ -104,22 +95,4 @@ export function downloadCodeReviewsCsv(
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
-}
-
-/**
- * Exports code review data to a CSV file and triggers download.
- *
- * @param data - Array of code review records
- * @param startDate - Start ISO datetime for filename
- * @param endDate - End ISO datetime for filename
- */
-export function exportCodeReviewsToCSV(
-  data: CodeReviewExportRow[],
-  startDate: string,
-  endDate: string
-): void {
-  if (!data || data.length === 0) return;
-
-  const csvContent = `${formatCodeReviewsCsvHeader(data)}\n${formatCodeReviewsCsvRows(data)}`;
-  downloadCodeReviewsCsv([csvContent], startDate, endDate);
 }

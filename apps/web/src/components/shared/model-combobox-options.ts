@@ -193,11 +193,11 @@ type SearchableModelEntry = {
   normalizedSearchText?: string;
 };
 
-function normalizeSearchText(value: string): string {
+export function normalizeSearchText(value: string): string {
   return value.replace(/[^\p{L}\p{N}]+/gu, '');
 }
 
-function isSubsequence(haystack: string, needle: string): boolean {
+export function isSubsequence(haystack: string, needle: string): boolean {
   let position = 0;
   for (const character of needle) {
     const match = haystack.indexOf(character, position);

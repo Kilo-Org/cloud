@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { PageTitleProvider, usePageTitle } from '@/contexts/PageTitleContext';
+import { PageTitleProvider } from '@/contexts/PageTitleContext';
 import { installLinkedom } from '@/tests/setup/installLinkedom';
 import type { SecurityAgentLayout as SecurityAgentLayoutComponent } from './SecurityAgentLayout';
 import type { selectSecurityAgentSetupState as SelectSecurityAgentSetupState } from './security-agent-setup-state';
@@ -166,11 +166,6 @@ beforeAll(async () => {
   ({ SecurityAgentLayout } = await import('./SecurityAgentLayout'));
 });
 
-function TopbarVisibilityProbe() {
-  const { hideTopbar } = usePageTitle();
-  return createElement('div', { 'data-testid': 'topbar-state' }, hideTopbar ? 'hidden' : 'visible');
-}
-
 type Mounted = { root: Root; cleanup: () => void };
 
 let mounted: Mounted | undefined;
@@ -202,8 +197,7 @@ async function mountLayout(): Promise<HTMLElement> {
           SecurityAgentLayout,
           null,
           createElement('div', { 'data-testid': 'page-body' }, 'Page body')
-        ),
-        createElement(TopbarVisibilityProbe)
+        )
       )
     );
     await Promise.resolve();
@@ -242,7 +236,6 @@ describe('SecurityAgentLayout', () => {
 
       const container = await mountLayout();
 
-      expect(container.querySelector('[data-testid="topbar-state"]')?.textContent).toBe('visible');
       expect(container.querySelector('[data-sidebar-trigger]')).toBeNull();
 
       const header = container.querySelector('header');

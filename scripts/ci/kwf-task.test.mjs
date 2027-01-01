@@ -3708,6 +3708,7 @@ test('tryRestorePrewarmedDist verifies and restores harness-sdk and trpc dist ca
     namespace: 'harness-sdk-dist',
     keyScript: 'scripts/harness-sdk-build-key.mjs',
     workDir,
+    policyRoot: workDir,
     targetRelDir: 'packages/harness-sdk/dist',
     requiredEntries: ['index.js', 'index.d.ts'],
   });
@@ -3736,6 +3737,7 @@ test('tryRestorePrewarmedDist verifies and restores harness-sdk and trpc dist ca
     namespace: 'trpc-dist',
     keyScript: 'scripts/trpc-declaration-key.mjs',
     workDir,
+    policyRoot: workDir,
     targetRelDir: 'packages/trpc/dist',
     requiredEntries: ['index.d.ts', 'mobile.d.ts'],
   });
@@ -3776,6 +3778,7 @@ test('tryRestorePrewarmedDist rejects corrupted or unsafe dist cache entries', (
       namespace: 'harness-sdk-dist',
       keyScript: 'scripts/harness-sdk-build-key.mjs',
       workDir,
+      policyRoot: workDir,
       targetRelDir: 'packages/harness-sdk/dist',
       requiredEntries: ['index.js', 'index.d.ts'],
     };
@@ -3886,6 +3889,7 @@ test('tryRestorePrewarmedDist rejects corrupted or unsafe dist cache entries', (
         namespace: 'harness-sdk-dist',
         keyScript: 'scripts/harness-sdk-build-key.mjs',
         workDir,
+        policyRoot: workDir,
         targetRelDir: 'packages/harness-sdk/dist',
         requiredEntries: ['index.js', 'index.d.ts'],
       }),
@@ -3908,6 +3912,7 @@ test('tryRestorePrewarmedDist rejects corrupted or unsafe dist cache entries', (
         namespace: 'harness-sdk-dist',
         keyScript: 'scripts/harness-sdk-build-key.mjs',
         workDir,
+        policyRoot: workDir,
         targetRelDir: 'packages/harness-sdk/dist',
         requiredEntries: ['index.js', 'index.d.ts'],
       }),
@@ -3928,7 +3933,11 @@ test('executeTask restores prewarmed harness-sdk dist and skips the build on a c
   const cacheBefore = readdirSync(join(cacheDir, 'harness-sdk-dist', key, 'dist')).sort();
   const { result, stderr } = await captureStderr(() =>
     withPluginCacheEnv(cacheDir, () =>
-      executeTask(installTask({ kind: 'mobile-check-unused' }), { cwd: workDir, stream: false })
+      executeTask(installTask({ kind: 'mobile-check-unused' }), {
+        cwd: workDir,
+        stream: false,
+        policyRoot: workDir,
+      })
     )
   );
   assert.equal(result.status, 'success');
@@ -3969,7 +3978,9 @@ test('executeTask restores trpc-dist independently from harness-sdk-dist', async
     affected: affectedFixture,
   });
   const hit = await captureStderr(() =>
-    withPluginCacheEnv(cacheDir, () => executeTask(trpcTask, { cwd: workDir, stream: false }))
+    withPluginCacheEnv(cacheDir, () =>
+      executeTask(trpcTask, { cwd: workDir, stream: false, policyRoot: workDir })
+    )
   );
   assert.equal(hit.result.status, 'success');
   assert.ok(hit.result.outputTail.includes('lint-all:--group trpc'));
@@ -4009,7 +4020,11 @@ test('executeTask restores trpc-dist independently from harness-sdk-dist', async
   });
   const both = await captureStderr(() =>
     withPluginCacheEnv(secondCacheDir, () =>
-      executeTask(trpcTask, { cwd: secondWorkDir, stream: false })
+      executeTask(trpcTask, {
+        cwd: secondWorkDir,
+        stream: false,
+        policyRoot: secondWorkDir,
+      })
     )
   );
   assert.equal(both.result.status, 'success');
@@ -4106,7 +4121,11 @@ test('executeTask falls back to normal builds on every invalid prewarmed dist ca
     prepare({ workDir, cacheDir, key, entryDir: entry.entryDir, distDir: entry.distDir });
     const { result, stderr } = await captureStderr(() =>
       withPluginCacheEnv(cacheDir, () =>
-        executeTask(installTask({ kind: 'mobile-check-unused' }), { cwd: workDir, stream: false })
+        executeTask(installTask({ kind: 'mobile-check-unused' }), {
+          cwd: workDir,
+          stream: false,
+          policyRoot: workDir,
+        })
       )
     );
     assert.equal(result.status, 'success', `${label}: task succeeds via fallback build`);
@@ -4125,6 +4144,58 @@ test('executeTask falls back to normal builds on every invalid prewarmed dist ca
     );
     assertNoDistStaging(workDir, 'packages/harness-sdk', label);
   }
+});
+
+test('tryRestorePrewarmedDist runs key scripts from policyRoot, not workDir', () => {
+  const cacheDir = join(rootDir, 'prewarmed-dist-policy-root-cache');
+  mkdirSync(cacheDir, { recursive: true });
+  const workDir = makeDistCacheWorkDir('prewarmed-dist-policy-root-work');
+  const policyRoot = join(rootDir, 'prewarmed-dist-policy-root');
+  mkdirSync(join(policyRoot, 'scripts'), { recursive: true });
+  const key = distCacheKeyFor(workDir, 'packages/harness-sdk/src/index.ts');
+  writeDistCacheEntry(cacheDir, 'harness-sdk-dist', key, {
+    'index.js': 'export const sdk = 1;\n',
+    'index.d.ts': 'export declare const sdk: number;\n',
+  });
+  const untrustedMarker = join(rootDir, 'untrusted-key-script-ran.marker');
+  writeFileSync(
+    join(workDir, 'scripts', 'harness-sdk-build-key.mjs'),
+    [
+      "import { writeFileSync } from 'node:fs';",
+      `writeFileSync(${JSON.stringify(untrustedMarker)}, 'ran');`,
+      `console.log('key=${'d'.repeat(64)}');`,
+      '',
+    ].join('\n')
+  );
+  const trustedMarker = join(rootDir, 'trusted-key-script-ran.marker');
+  writeFileSync(
+    join(policyRoot, 'scripts', 'harness-sdk-build-key.mjs'),
+    [
+      "import { createHash } from 'node:crypto';",
+      "import { readFileSync, writeFileSync } from 'node:fs';",
+      `writeFileSync(${JSON.stringify(trustedMarker)}, 'ran');`,
+      "const key = createHash('sha256').update(readFileSync('packages/harness-sdk/src/index.ts')).digest('hex');",
+      'console.log(`key=${key}`);',
+      '',
+    ].join('\n')
+  );
+  const result = tryRestorePrewarmedDist({
+    cacheDir,
+    namespace: 'harness-sdk-dist',
+    keyScript: 'scripts/harness-sdk-build-key.mjs',
+    workDir,
+    policyRoot,
+    targetRelDir: 'packages/harness-sdk/dist',
+    requiredEntries: ['index.js', 'index.d.ts'],
+  });
+  assert.equal(result.hit, true);
+  assert.equal(result.key, key);
+  assert.equal(existsSync(trustedMarker), true, 'the policy-root key script ran');
+  assert.equal(existsSync(untrustedMarker), false, 'the workDir key script never ran');
+  assert.equal(
+    readFileSync(join(workDir, 'packages/harness-sdk/dist/index.js'), 'utf8'),
+    'export const sdk = 1;\n'
+  );
 });
 
 test('tryRestorePrewarmedDist clamps the key script timeout to the remaining budget', () => {
@@ -4147,6 +4218,7 @@ test('tryRestorePrewarmedDist clamps the key script timeout to the remaining bud
     namespace: 'harness-sdk-dist',
     keyScript: 'scripts/harness-sdk-build-key.mjs',
     workDir,
+    policyRoot: workDir,
     targetRelDir: 'packages/harness-sdk/dist',
     requiredEntries: ['index.js', 'index.d.ts'],
   };
@@ -4193,7 +4265,7 @@ test('executeTask times out when the deadline expires during a cache hit', async
       withPluginCacheEnv(cacheDir, () =>
         executeTask(
           { ...installTask({ kind: 'mobile-check-unused' }), timeoutSeconds: 1 },
-          { cwd: workDir, stream: false }
+          { cwd: workDir, stream: false, policyRoot: workDir }
         )
       )
     );

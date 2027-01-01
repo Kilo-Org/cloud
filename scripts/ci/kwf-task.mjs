@@ -20,8 +20,9 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, posix, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { fileURLToPath } from 'node:url';
 
 import { LINT_GROUPS, PACKAGE_TYPECHECK_GROUPS } from '../affected-workspaces.mjs';
 import { isMainModule } from '../validate.mjs';
@@ -36,6 +37,8 @@ import {
   installFiltersFor,
 } from './pack-selected-tests.mjs';
 import { isJestWorkspace, packedWorkerCap } from './run-packed-tests.mjs';
+
+const POLICY_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
 export const MAX_RESULT_BYTES = 64 * 1024;
 export const MAX_ANNOTATIONS = 50;
@@ -388,9 +391,9 @@ function parseDistManifest(content) {
   return entries;
 }
 
-function computeDistCacheKey(workDir, keyScript, remainingMs) {
+function computeDistCacheKey(workDir, keyScript, remainingMs, policyRoot) {
   const normalizedScript = normalizeDistRelativePath(keyScript, 'key script');
-  const scriptPath = resolve(workDir, normalizedScript);
+  const scriptPath = resolve(policyRoot, normalizedScript);
   const stats = safeLstat(scriptPath);
   if (stats === null || stats.isSymbolicLink() || !stats.isFile()) {
     throw new Error('key script is not a real file');
@@ -481,6 +484,7 @@ export function tryRestorePrewarmedDist({
   targetRelDir,
   requiredEntries,
   remainingMs,
+  policyRoot = POLICY_ROOT,
 }) {
   if (remainingMs !== undefined && remainingMs <= 0) {
     return { hit: false, key: null, reason: 'deadline-exceeded' };
@@ -504,7 +508,7 @@ export function tryRestorePrewarmedDist({
   const workRoot = resolve(workDir);
   let key;
   try {
-    key = computeDistCacheKey(workRoot, keyScript, remainingMs);
+    key = computeDistCacheKey(workRoot, keyScript, remainingMs, policyRoot);
     const entryDir = realDirectoryInside(
       namespaceDir.real,
       resolve(namespaceDir.real, key),
@@ -582,8 +586,11 @@ export function tryRestorePrewarmedDist({
       if (backupMoved) {
         try {
           rmSync(backupDir, { recursive: true, force: true });
-        } catch {
-          // Best-effort cleanup of an abandoned previous dist backup.
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          process.stderr.write(
+            `[kwf-task] warning: failed to remove dist backup ${backupDir}: ${message}\n`
+          );
         }
       }
     }
@@ -2382,6 +2389,7 @@ export async function executeTask(
     timeoutGraceMs = TIMEOUT_GRACE_MS,
     streamOut = process.stdout,
     streamErr = process.stderr,
+    policyRoot = POLICY_ROOT,
   } = {}
 ) {
   const task = validateEnvelope(rawTask);
@@ -2632,6 +2640,7 @@ export async function executeTask(
             targetRelDir: descriptor.targetRelDir,
             requiredEntries: descriptor.requiredEntries,
             remainingMs: remaining,
+            policyRoot,
           });
           if (restored.hit) {
             prewarmedDistCacheWarning(

@@ -97,14 +97,12 @@ function warehouseUserRow(overrides: Record<string, unknown> = {}) {
 
 const READ_PAGE_INPUT = {
   subject: { type: 'user', kiloUserId: 'owner-user' },
-  snapshotAt: '2026-08-08T13:00:00.000Z',
   cursor: null,
   limit: 100,
 } as const satisfies Parameters<NonNullable<SourceAdapter['readPage']>>[0];
 
 const ORG_READ_PAGE_INPUT = {
   subject: { type: 'organization', organizationId: 'org-1' },
-  snapshotAt: '2026-08-08T13:00:00.000Z',
   cursor: null,
   limit: 100,
 } as const satisfies Parameters<NonNullable<SourceAdapter['readPage']>>[0];

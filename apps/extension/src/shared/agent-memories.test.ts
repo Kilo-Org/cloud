@@ -11,6 +11,8 @@ import {
   extractMemorySearchTokens,
   formatAgentMemoryIndex,
   invalidateMemorySearchTokenCache,
+  memoryTokensMatchSearchTokens,
+  parseMemorySearchTokens,
   sanitizeMemoryPageTitle,
   searchAgentMemories,
   toAgentMemorySnippet,
@@ -335,6 +337,73 @@ describe('agent memory search', () => {
     expect(searchAgentMemories([reply, unrelated], 'deploy').map(item => item.id)).toStrictEqual([
       'unrelated',
     ]);
+  });
+
+  it('matches 1, 3, 4, and 5+ character query prefixes with the same suffix semantics', () => {
+    invalidateMemorySearchTokenCache();
+    const entries = [
+      memory({ id: 'reply', pageUrl: '', text: 'reply' }),
+      memory({ id: 'replies', pageUrl: '', text: 'replies' }),
+      memory({ id: 'short', pageUrl: '', text: 'short' }),
+      memory({ id: 'four', pageUrl: '', text: 'four' }),
+    ];
+    const matchingIds = (query: string): string[] =>
+      searchAgentMemories(entries, query)
+        .map(entry => entry.id)
+        .toSorted();
+
+    expect(matchingIds('r')).toStrictEqual(['replies', 'reply']);
+    expect(matchingIds('z')).toStrictEqual([]);
+    expect(matchingIds('rep')).toStrictEqual(['replies', 'reply']);
+    expect(matchingIds('epl')).toStrictEqual([]);
+    expect(matchingIds('repl')).toStrictEqual(['replies', 'reply']);
+    expect(matchingIds('repx')).toStrictEqual([]);
+    expect(matchingIds('replzzz')).toStrictEqual(['replies', 'reply']);
+    expect(matchingIds('sho')).toStrictEqual(['short']);
+    expect(matchingIds('short')).toStrictEqual(['short']);
+    expect(matchingIds('shortened')).toStrictEqual(['short']);
+    expect(matchingIds('shox')).toStrictEqual([]);
+    expect(matchingIds('fourx')).toStrictEqual(['four']);
+    expect(matchingIds('fivx')).toStrictEqual([]);
+
+    expect(memoryTokensMatchSearchTokens(['repl'], ['replies'])).toBe(true);
+    expect(memoryTokensMatchSearchTokens(['repx'], ['replies'])).toBe(false);
+  });
+
+  it('resolves warm cached queries without stored-token scans or index rebuilds', () => {
+    invalidateMemorySearchTokenCache();
+    const entry = memory({
+      id: 'indexed',
+      note: undefined,
+      pageUrl: '',
+      text: 'alpha beta gamma delta',
+    });
+    const storedTokens = extractMemorySearchTokens(entry);
+    const queryTokens = parseMemorySearchTokens('alpha gamm');
+
+    const startsWith = vi.spyOn(String.prototype, 'startsWith');
+    const setAdd = vi.spyOn(Set.prototype, 'add');
+    let matched = false;
+    let unmatched = false;
+    let resultIds: string[] = [];
+    let startsWithCalls = 0;
+    let setAddCalls = 0;
+    try {
+      matched = memoryTokensMatchSearchTokens(queryTokens, storedTokens);
+      unmatched = memoryTokensMatchSearchTokens(parseMemorySearchTokens('zzzz'), storedTokens);
+      resultIds = searchAgentMemories([entry], 'gamm').map(item => item.id);
+    } finally {
+      startsWithCalls = startsWith.mock.calls.length;
+      setAddCalls = setAdd.mock.calls.length;
+      startsWith.mockRestore();
+      setAdd.mockRestore();
+    }
+
+    expect(matched).toBe(true);
+    expect(unmatched).toBe(false);
+    expect(resultIds).toStrictEqual(['indexed']);
+    expect(startsWithCalls).toBe(0);
+    expect(setAddCalls).toBe(0);
   });
 });
 

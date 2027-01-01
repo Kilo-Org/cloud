@@ -50,6 +50,10 @@ export function PrMergeSectionProvider({ prRef, headSha, state }: PrMergeSection
     return <ClosedChip nounKey={providerPrNounKey(prRef.platform)} />;
   }
 
+  if (!headSha) {
+    return null;
+  }
+
   const autoMerge = providerPrCapabilities(prRef.platform).autoMerge;
   const mergeLabel = providerPrMergeTitles(t, prRef.platform).action;
 

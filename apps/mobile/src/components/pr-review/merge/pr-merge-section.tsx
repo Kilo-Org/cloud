@@ -207,7 +207,7 @@ export function PrMergeSection({
           }}
           isDisabling={disableAutoMerge.isPending}
         />
-        {status === 'mergeable' ? (
+        {status === 'mergeable' && overview.headSha ? (
           <Button
             onPress={() => {
               router.push(
@@ -249,7 +249,7 @@ export function PrMergeSection({
             );
           }}
         />
-        {overview.repo.allowAutoMerge ? (
+        {overview.repo.allowAutoMerge && overview.headSha ? (
           <Button
             variant="outline"
             onPress={() => {
@@ -272,6 +272,10 @@ export function PrMergeSection({
         ) : null}
       </View>
     );
+  }
+
+  if (!overview.headSha) {
+    return null;
   }
 
   // Mergeable — single "Merge" CTA.

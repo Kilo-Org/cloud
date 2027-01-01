@@ -5591,6 +5591,19 @@
       "sandboxRetry": "Znovu načítať možnosti sandboxu",
       "sandboxDedicatedLegacy": "Vyhradený štandard (staršia verzia)",
       "sandboxUnavailableSuffix": "(nedostupný)"
+    },
+    "environments": {
+      "title": "Prostredia Cloud Agent",
+      "subtitle": "Spravujte prostredia úložiska pre relácie Cloud Agent.",
+      "new": "Nové prostredie",
+      "create": "Vytvorte prostredie",
+      "editA11y": "Upraviť {{name}}",
+      "deleteA11y": "Odstrániť {{name}}",
+      "emptyTitle": "Zatiaľ žiadne prostredia",
+      "emptyDescription": "Vytvorte prostredie, aby ste mohli znova používať nastavenie, premenné a tajné údaje naprieč reláciami Cloud Agent.",
+      "deleteMessage": "Relácie Cloud Agent už nebudú používať {{name}}. Toto sa nedá vrátiť späť.",
+      "webTitle": "Editor prostredia",
+      "webDescription": "Vytvárajte a upravujte prostredia v nastaveniach Cloud Agent na webe."
     }
   },
   "sessionShare": {

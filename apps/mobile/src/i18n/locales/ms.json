@@ -5302,6 +5302,19 @@
       "sandboxRetry": "Cuba lagi pilihan kotak pasir",
       "sandboxDedicatedLegacy": "Standard Berdedikasi (warisan)",
       "sandboxUnavailableSuffix": "(tidak tersedia)"
+    },
+    "environments": {
+      "title": "Persekitaran Cloud Agent",
+      "subtitle": "Urus persekitaran repositori untuk sesi Cloud Agent.",
+      "new": "Persekitaran baharu",
+      "create": "Cipta persekitaran",
+      "editA11y": "Sunting {{name}}",
+      "deleteA11y": "Padam {{name}}",
+      "emptyTitle": "Belum ada persekitaran",
+      "emptyDescription": "Cipta persekitaran untuk menggunakan semula persediaan, pemboleh ubah dan rahsia merentas sesi Cloud Agent.",
+      "deleteMessage": "Sesi Cloud Agent tidak lagi akan menggunakan {{name}}. Ini tidak boleh dibatalkan.",
+      "webTitle": "Editor persekitaran",
+      "webDescription": "Cipta dan sunting persekitaran dalam tetapan Cloud Agent di web."
     }
   },
   "sessionShare": {

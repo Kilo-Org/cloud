@@ -5393,6 +5393,19 @@
       "sandboxRetry": "சாண்ட்பாக்ஸ் விருப்பங்களை மீண்டும் முயலவும்",
       "sandboxDedicatedLegacy": "டெடிகேட்டட் ஸ்டாண்டர்ட் (பாரம்பரியம்)",
       "sandboxUnavailableSuffix": "(கிடைக்கவில்லை)"
+    },
+    "environments": {
+      "title": "Cloud Agent சூழல்கள்",
+      "subtitle": "Cloud Agent அமர்வுகளுக்கான களஞ்சிய சூழல்களை நிர்வகிக்கவும்.",
+      "new": "புதிய சூழல்",
+      "create": "சூழலை உருவாக்கு",
+      "editA11y": "{{name}}-ஐ திருத்து",
+      "deleteA11y": "{{name}}-ஐ நீக்கு",
+      "emptyTitle": "இன்னும் சூழல்கள் இல்லை",
+      "emptyDescription": "Cloud Agent அமர்வுகளில் அமைப்பு, மாறிகள் மற்றும் ரகசியங்களை மீண்டும் பயன்படுத்த ஒரு சூழலை உருவாக்கவும்.",
+      "deleteMessage": "Cloud Agent அமர்வுகள் இனி {{name}}-ஐ பயன்படுத்தாது. இதை மாற்ற முடியாது.",
+      "webTitle": "சூழல் திருத்தி",
+      "webDescription": "வலையில் உள்ள Cloud Agent அமைப்புகளில் சூழல்களை உருவாக்கி திருத்தவும்."
     }
   },
   "sessionShare": {

@@ -5492,6 +5492,19 @@
       "sandboxRetry": "Torna a provar les opcions de l'entorn aïllat",
       "sandboxDedicatedLegacy": "Estàndard dedicat (llegat)",
       "sandboxUnavailableSuffix": "(no disponible)"
+    },
+    "environments": {
+      "title": "Entorns del Cloud Agent",
+      "subtitle": "Gestiona els entorns de repositori per a les sessions del Cloud Agent.",
+      "new": "Entorn nou",
+      "create": "Crea un entorn",
+      "editA11y": "Edita {{name}}",
+      "deleteA11y": "Elimina {{name}}",
+      "emptyTitle": "Encara no hi ha entorns",
+      "emptyDescription": "Crea un entorn per reutilitzar la configuració, les variables i els secrets en les sessions del Cloud Agent.",
+      "deleteMessage": "Les sessions del Cloud Agent ja no utilitzaran {{name}}. Això no es pot desfer.",
+      "webTitle": "Editor d'entorns",
+      "webDescription": "Crea i edita entorns a la configuració del Cloud Agent al web."
     }
   },
   "sessionShare": {

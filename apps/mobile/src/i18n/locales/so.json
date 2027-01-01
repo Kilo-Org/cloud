@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Ku celi ikhtiyaarada Sandbox-ka",
       "sandboxDedicatedLegacy": "Standard gaar ah (dugsi hore)",
       "sandboxUnavailableSuffix": "(lama heli karo)"
+    },
+    "environments": {
+      "title": "Deegaannada Cloud Agent",
+      "subtitle": "Maamul deegaannada kaydka ee fadhiyada Cloud Agent.",
+      "new": "Deegaan cusub",
+      "create": "Samee deegaan",
+      "editA11y": "Beddeli {{name}}",
+      "deleteA11y": "Tirtir {{name}}",
+      "emptyTitle": "Weli deegaanno ma jiraan",
+      "emptyDescription": "Samee deegaan si aad ugu dib u isticmaasho habaynta, doorsoomayaasha iyo sirta fadhiyada Cloud Agent oo dhan.",
+      "deleteMessage": "Fadhiyada Cloud Agent ma isticmaali doonaan {{name}} mar dambe. Tan dib looma noqon karo.",
+      "webTitle": "Tifaftireha deegaanka",
+      "webDescription": "Samee oo beddel deegaannada dejinta Cloud Agent ee web-ka."
     }
   },
   "sessionShare": {

@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Обидете се повторно да ги вчитате опциите за sandbox",
       "sandboxDedicatedLegacy": "Посветен стандард (наследен)",
       "sandboxUnavailableSuffix": "(недостапен)"
+    },
+    "environments": {
+      "title": "Опкружувања на Cloud Agent",
+      "subtitle": "Управувајте со опкружувањата на репозиториумот за сесиите на Cloud Agent.",
+      "new": "Ново опкружување",
+      "create": "Создај опкружување",
+      "editA11y": "Уреди {{name}}",
+      "deleteA11y": "Избриши {{name}}",
+      "emptyTitle": "Сè уште нема опкружувања",
+      "emptyDescription": "Создадете опкружување за да го користите повторно поставувањето, променливите и тајните низ сесиите на Cloud Agent.",
+      "deleteMessage": "Сесиите на Cloud Agent повеќе нема да го користат {{name}}. Ова не може да се поништи.",
+      "webTitle": "Уредувач на опкружување",
+      "webDescription": "Создавајте и уредувајте опкружувања во поставките на Cloud Agent на веб."
     }
   },
   "sessionShare": {

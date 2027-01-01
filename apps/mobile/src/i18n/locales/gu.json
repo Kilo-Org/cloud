@@ -5393,6 +5393,19 @@
       "sandboxRetry": "સેન્ડબોક્સ વિકલ્પો માટે ફરી પ્રયાસ કરો",
       "sandboxDedicatedLegacy": "સમર્પિત સ્ટાન્ડર્ડ (લેગસી)",
       "sandboxUnavailableSuffix": "(ઉપલબ્ધ નથી)"
+    },
+    "environments": {
+      "title": "Cloud Agent એન્વાયર્નમેન્ટ્સ",
+      "subtitle": "Cloud Agent સેશન્સ માટે રિપોઝિટરી એન્વાયર્નમેન્ટ્સ મેનેજ કરો.",
+      "new": "નવું એન્વાયર્નમેન્ટ",
+      "create": "એન્વાયર્નમેન્ટ બનાવો",
+      "editA11y": "{{name}} એડિટ કરો",
+      "deleteA11y": "{{name}} ડિલીટ કરો",
+      "emptyTitle": "હજી કોઈ એન્વાયર્નમેન્ટ નથી",
+      "emptyDescription": "Cloud Agent સેશન્સમાં સેટઅપ, વેરિએબલ્સ અને સિક્રેટ્સનો ફરી ઉપયોગ કરવા એન્વાયર્નમેન્ટ બનાવો.",
+      "deleteMessage": "Cloud Agent સેશન્સ હવે {{name}} નો ઉપયોગ કરશે નહીં. આ પાછું ફેરવી શકાતું નથી.",
+      "webTitle": "એન્વાયર્નમેન્ટ એડિટર",
+      "webDescription": "વેબ પર Cloud Agent સેટિંગ્સમાં એન્વાયર્નમેન્ટ્સ બનાવો અને એડિટ કરો."
     }
   },
   "sessionShare": {

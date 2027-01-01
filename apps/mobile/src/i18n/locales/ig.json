@@ -5306,6 +5306,19 @@
       "sandboxRetry": "Nwaa nhọrọ Sandbox ọzọ",
       "sandboxDedicatedLegacy": "Standard raara nye (nke ochie)",
       "sandboxUnavailableSuffix": "(adịghị)"
+    },
+    "environments": {
+      "title": "Gburugburu ebe obibi Cloud Agent",
+      "subtitle": "Jikwaa gburugburu ebe obibi ndepụta maka nnọkọ Cloud Agent.",
+      "new": "Gburugburu ebe obibi ọhụrụ",
+      "create": "Mepụta gburugburu ebe obibi",
+      "editA11y": "Dezie {{name}}",
+      "deleteA11y": "Hichapụ {{name}}",
+      "emptyTitle": "Enwebeghị gburugburu ebe obibi",
+      "emptyDescription": "Mepụta gburugburu ebe obibi iji jiri nhazi, mgbanwe na ihe nzuzo ọzọ n'ofe nnọkọ Cloud Agent.",
+      "deleteMessage": "Nnọkọ Cloud Agent agaghị ejikwa {{name}} ọzọ. Enweghị ike iweghachite nke a.",
+      "webTitle": "Onye ndezi gburugburu ebe obibi",
+      "webDescription": "Mepụta ma dezie gburugburu ebe obibi na ntọala Cloud Agent na web."
     }
   },
   "sessionShare": {

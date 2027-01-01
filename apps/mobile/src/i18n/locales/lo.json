@@ -5305,6 +5305,19 @@
       "sandboxRetry": "ລອງໂຫຼດຕົວເລືອກ Sandbox ອີກຄັ້ງ",
       "sandboxDedicatedLegacy": "Dedicated Standard (ແບບເກົ່າ)",
       "sandboxUnavailableSuffix": "(ບໍ່ມີໃຫ້ໃຊ້)"
+    },
+    "environments": {
+      "title": "ສະພາບແວດລ້ອມ Cloud Agent",
+      "subtitle": "ຈັດການສະພາບແວດລ້ອມຂອງຣີໂພສິທໍຣີສຳລັບເຊສຊັນ Cloud Agent.",
+      "new": "ສະພາບແວດລ້ອມໃໝ່",
+      "create": "ສ້າງສະພາບແວດລ້ອມ",
+      "editA11y": "ແກ້ໄຂ {{name}}",
+      "deleteA11y": "ລຶບ {{name}}",
+      "emptyTitle": "ຍັງບໍ່ມີສະພາບແວດລ້ອມ",
+      "emptyDescription": "ສ້າງສະພາບແວດລ້ອມເພື່ອນຳໃຊ້ການຕັ້ງຄ່າ, ຕົວແປ ແລະ ຄວາມລັບຄືນໃໝ່ໃນທົ່ວເຊສຊັນ Cloud Agent.",
+      "deleteMessage": "ເຊສຊັນ Cloud Agent ຈະບໍ່ໃຊ້ {{name}} ອີກຕໍ່ໄປ. ບໍ່ສາມາດຍົກເລີກການນີ້ໄດ້.",
+      "webTitle": "ຕົວແກ້ໄຂສະພາບແວດລ້ອມ",
+      "webDescription": "ສ້າງ ແລະ ແກ້ໄຂສະພາບແວດລ້ອມໃນການຕັ້ງຄ່າ Cloud Agent ຢູ່ເວັບ."
     }
   },
   "sessionShare": {

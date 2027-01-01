@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Sake gwada zaɓuɓɓukan sandbox",
       "sandboxDedicatedLegacy": "Standard Na Musamman (na dā)",
       "sandboxUnavailableSuffix": "(ba ya samuwa)"
+    },
+    "environments": {
+      "title": "Yanayin Cloud Agent",
+      "subtitle": "Sarrafa yanayin ma'ajiya don hirarrakin Cloud Agent.",
+      "new": "Sabon yanayi",
+      "create": "Ƙirƙiri yanayi",
+      "editA11y": "Gyara {{name}}",
+      "deleteA11y": "Goge {{name}}",
+      "emptyTitle": "Babu yanayi tukuna",
+      "emptyDescription": "Ƙirƙiri yanayi don sake amfani da saituna, masu canji da asirai a cikin hirarrakin Cloud Agent.",
+      "deleteMessage": "Hirarrakin Cloud Agent ba za su ƙara amfani da {{name}} ba. Ba za a iya dawo da wannan ba.",
+      "webTitle": "Editan yanayi",
+      "webDescription": "Ƙirƙiri kuma gyara yanayi a cikin saitunan Cloud Agent a yanar gizo."
     }
   },
   "sessionShare": {

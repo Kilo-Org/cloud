@@ -5326,6 +5326,19 @@
       "openService": "Open {{name}} on port {{port}}",
       "portLabel": "localhost:{{port}}"
     },
+    "environments": {
+      "title": "Cloud Agent environments",
+      "subtitle": "Manage repository environments for Cloud Agent sessions.",
+      "new": "New environment",
+      "create": "Create environment",
+      "editA11y": "Edit {{name}}",
+      "deleteA11y": "Delete {{name}}",
+      "emptyTitle": "No environments yet",
+      "emptyDescription": "Create an environment to reuse setup, variables and secrets across Cloud Agent sessions.",
+      "deleteMessage": "Cloud Agent sessions will no longer use {{name}}. This cannot be undone.",
+      "webTitle": "Environment editor",
+      "webDescription": "Create and edit environments in Cloud Agent settings on the web."
+    },
     "triggers": {
       "title": "Triggers & webhooks",
       "subtitle": "Automate Cloud Agent runs from a webhook call or a schedule.",

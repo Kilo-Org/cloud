@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Sandbox-Optionen erneut laden",
       "sandboxDedicatedLegacy": "Dedizierter Standard (Legacy)",
       "sandboxUnavailableSuffix": "(nicht verfügbar)"
+    },
+    "environments": {
+      "title": "Cloud-Agent-Umgebungen",
+      "subtitle": "Verwalte Repository-Umgebungen für Cloud-Agent-Sitzungen.",
+      "new": "Neue Umgebung",
+      "create": "Umgebung erstellen",
+      "editA11y": "{{name}} bearbeiten",
+      "deleteA11y": "{{name}} löschen",
+      "emptyTitle": "Noch keine Umgebungen",
+      "emptyDescription": "Erstelle eine Umgebung, um Einrichtung, Variablen und Secrets über Cloud-Agent-Sitzungen hinweg wiederzuverwenden.",
+      "deleteMessage": "Cloud-Agent-Sitzungen verwenden {{name}} nicht mehr. Dies kann nicht rückgängig gemacht werden.",
+      "webTitle": "Umgebungseditor",
+      "webDescription": "Erstelle und bearbeite Umgebungen in den Cloud-Agent-Einstellungen im Web."
     }
   },
   "sessionShare": {

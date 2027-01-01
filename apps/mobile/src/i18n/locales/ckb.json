@@ -5393,6 +5393,19 @@
       "sandboxRetry": "دووبارە هەوڵدان بۆ هەڵبژاردەکانی سەندبۆکس",
       "sandboxDedicatedLegacy": "ستانداردی تایبەت (کۆن)",
       "sandboxUnavailableSuffix": "(بەردەست نییە)"
+    },
+    "environments": {
+      "title": "ژینگەکانی Cloud Agent",
+      "subtitle": "ژینگەکانی کۆگا بەڕێوە ببە بۆ دانیشتنەکانی Cloud Agent.",
+      "new": "ژینگەی نوێ",
+      "create": "ژینگە دروست بکە",
+      "editA11y": "دەستکاری {{name}} بکە",
+      "deleteA11y": "سڕینەوەی {{name}}",
+      "emptyTitle": "هێشتا هیچ ژینگەیەک نییە",
+      "emptyDescription": "ژینگەیەک دروست بکە بۆ دووبارە بەکارهێنانی ڕێکخستن، گۆڕاوەکان و نهێنییەکان لە نێوان دانیشتنەکانی Cloud Agent.",
+      "deleteMessage": "دانیشتنەکانی Cloud Agent دیگر {{name}} بەکارنەهێنن. ئەمە ناتوانرێت بگەڕێندرێتەوە.",
+      "webTitle": "دەستکاریکەری ژینگە",
+      "webDescription": "ژینگەکان دروست بکە و دەستکاری بکە لە ڕێکخستنەکانی Cloud Agent لەسەر وێب."
     }
   },
   "sessionShare": {

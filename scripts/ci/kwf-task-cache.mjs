@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { EXTRA_CLOSURES, MAX_MEMBERS_PER_BIN, SPECIAL_SUITES } from './pack-selected-tests.mjs';
 import { isSensitivePath } from './sensitive-paths.mjs';
 
-export const TASK_CACHE_KEY_RE = /^(?:t1|h1):[0-9a-f]{64}$/;
+export const TASK_CACHE_KEY_RE = /^t1:[0-9a-f]{64}$/;
 
 const TREE_SHA_RE = /^[0-9a-f]{40}$/;
 const TASK_KEY_RE = /^[a-zA-Z0-9._:/-]{1,256}$/;
@@ -34,11 +34,15 @@ const SUITE_BY_KIND = new Map([
 const FORBIDDEN_WORKSPACE_MEMBERS = new Set([
   'auto-routing-benchmark',
   '@kilocode/github-egress',
+  '@kilocode/github-egress-client',
   'kilo-mcp',
   'kilo-extension',
   'cloudflare-session-ingest',
   'ai-gateway-secure-proxy',
   '@kilocode/ai-gateway-secure-proxy-contracts',
+  '@kilocode/verify',
+  '@kilocode/sandbox-egress',
+  'cloudflare-audit-relay',
   '@kilocode/encryption',
   '@kilocode/scim-contracts',
   '@kilocode/secrets-client',
@@ -59,13 +63,18 @@ const FORBIDDEN_WORKSPACE_DIRS = new Set([
   'apps/ai-gateway-secure-proxy',
   'packages/ai-gateway-secure-proxy-contracts',
   'packages/encryption',
+  'packages/github-egress-client',
+  'packages/verify',
   'packages/scim-contracts',
   'packages/secrets-client',
   'packages/service-token-client',
   'packages/uts-contracts',
   'packages/worker-uts-auth',
+  'services/audit-relay',
   'services/git-token-service',
+  'services/github-egress',
   'services/internal-read-proxy',
+  'services/sandbox-egress',
   'services/scim-sync',
   'services/security-auto-analysis',
   'services/security-sync',
@@ -118,9 +127,14 @@ const FORBIDDEN_TREE_PREFIXES = Object.freeze([
   'packages/uts-contracts',
   'packages/worker-uts-auth',
   'packages/ai-gateway-secure-proxy-contracts',
+  'packages/github-egress-client',
+  'packages/verify',
   'apps/ai-gateway',
   'apps/ai-gateway-secure-proxy',
+  'services/audit-relay',
   'services/git-token-service',
+  'services/github-egress',
+  'services/sandbox-egress',
   'services/internal-read-proxy',
   'services/scim-sync',
   'services/security-auto-analysis',
@@ -130,6 +144,11 @@ const FORBIDDEN_TREE_PREFIXES = Object.freeze([
   'services/uts-feed',
 ]);
 const MEMBER_KEYS = new Set(['name', 'dir', 'suite', 'heartbeatResponsible', 'lane']);
+// Blacksmith selective execution changes which tests a shard runs based on
+// BLACKSMITH_TEST_SELECTION. kwf-task.mjs pins it to '0' for these kinds, so
+// the key binds that fixed disabled mode and fails closed for any other mode.
+const FIXED_TEST_SELECTION_KINDS = new Set(['web-test-shard', 'mobile-test-shard']);
+const FIXED_TEST_SELECTION_MODE = 'disabled';
 
 function isRecord(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -318,6 +337,7 @@ export function computeTaskCacheKey(args = {}) {
     hasDependents,
     platform = process.platform,
     arch = process.arch,
+    testSelection = FIXED_TEST_SELECTION_MODE,
   } = args;
   if (forceFull === true || policyChanged === true) return null;
   if (forceFull !== undefined && typeof forceFull !== 'boolean') return null;
@@ -352,6 +372,15 @@ export function computeTaskCacheKey(args = {}) {
   if (!ALLOWED_KINDS.has(kind)) return null;
   if (SUITE_BY_KIND.get(kind) !== task.suite) return null;
   if (!isAllowedKindInput(kind, task.input)) return null;
+  if (
+    FIXED_TEST_SELECTION_KINDS.has(kind) &&
+    testSelection !== FIXED_TEST_SELECTION_MODE
+  ) {
+    return null;
+  }
+  // changedFiles is validated above only to reject sensitive/forbidden paths;
+  // it is intentionally omitted from the payload because every item of work
+  // that can change a task's result is encoded in task.input.
   let payload;
   try {
     payload = canonicalJson([
@@ -366,6 +395,7 @@ export function computeTaskCacheKey(args = {}) {
       task.profile,
       task.obligations,
       task.input,
+      FIXED_TEST_SELECTION_KINDS.has(kind) ? FIXED_TEST_SELECTION_MODE : 'none',
     ]);
   } catch {
     return null;

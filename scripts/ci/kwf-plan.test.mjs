@@ -1989,6 +1989,8 @@ function cacheArgs(taskOverrides = {}, argsOverrides = {}) {
     testedTreeSha: TASK_CACHE_TREE_SHA,
     nodeVersion: 'v24.14.1',
     pnpmVersion: '11.1.2',
+    platform: 'linux',
+    arch: 'x64',
     ...argsOverrides,
   };
 }
@@ -2175,6 +2177,73 @@ test('task cache keys cover the audited deterministic task allowlist', () => {
     baseKey,
     'arch is part of the key'
   );
+  assert.equal(
+    computeTaskCacheKey(
+      cacheArgs({}, { changedFiles: ['apps/web/src/index.ts', 'docs/guide.md'] })
+    ),
+    baseKey,
+    'non-sensitive changedFiles are omitted from the key'
+  );
+  assert.notEqual(
+    computeTaskCacheKey(
+      cacheArgs({
+        input: {
+          affected: { packages: ['@kilocode/shared'], full: false },
+          group: 'web',
+          kind: 'typecheck-group',
+        },
+      })
+    ),
+    baseKey,
+    'task.input is part of the key'
+  );
+  for (const [label, taskOverrides] of [
+    [
+      'web-test-shard full',
+      {
+        key: 'ci/web-test/shard-1',
+        obligations: ['web-test/shard-1'],
+        input: { kind: 'web-test-shard', mode: 'full', shard: 1, shardTotal: 2 },
+      },
+    ],
+    [
+      'web-test-shard related',
+      {
+        key: 'ci/web-test/related-shard-1/2',
+        obligations: ['web-test/related-shard-1/2'],
+        input: {
+          kind: 'web-test-shard',
+          mode: 'related',
+          files: ['apps/web/src/foo.test.ts'],
+          shard: 1,
+          shardTotal: 2,
+        },
+      },
+    ],
+    [
+      'mobile-test-shard',
+      {
+        key: 'kilo-app-ci/mobile/mobile-test-1/24',
+        suite: 'kilo-app-ci',
+        obligations: ['mobile/mobile-test-1/24'],
+        input: { kind: 'mobile-test-shard', shard: 1, total: 24 },
+      },
+    ],
+  ]) {
+    const disabledKey = computeTaskCacheKey(
+      cacheArgs(taskOverrides, { testSelection: 'disabled' })
+    );
+    assert.equal(
+      disabledKey,
+      computeTaskCacheKey(cacheArgs(taskOverrides)),
+      `${label} defaults to the fixed disabled selection mode`
+    );
+    assert.equal(
+      computeTaskCacheKey(cacheArgs(taskOverrides, { testSelection: 'enabled' })),
+      null,
+      `${label} fails closed when selective test execution is enabled`
+    );
+  }
 });
 
 test('task cache eligibility fails closed for every unaudited input', () => {
@@ -2210,6 +2279,20 @@ test('task cache eligibility fails closed for every unaudited input', () => {
       cacheArgs({}, { changedFiles: ['packages/db/src/migrations/0001_drop.sql'] }),
     ],
     ['sts path', cacheArgs({}, { changedFiles: ['services/sts/src/index.ts'] })],
+    ['verify path', cacheArgs({}, { changedFiles: ['packages/verify/src/index.ts'] })],
+    [
+      'github-egress path',
+      cacheArgs({}, { changedFiles: ['services/github-egress/src/index.ts'] }),
+    ],
+    [
+      'github-egress-client path',
+      cacheArgs({}, { changedFiles: ['packages/github-egress-client/src/index.ts'] }),
+    ],
+    [
+      'sandbox-egress path',
+      cacheArgs({}, { changedFiles: ['services/sandbox-egress/src/index.ts'] }),
+    ],
+    ['audit-relay path', cacheArgs({}, { changedFiles: ['services/audit-relay/src/index.ts'] })],
     [
       'ai-gateway-secure-proxy path',
       cacheArgs({}, { changedFiles: ['apps/ai-gateway-secure-proxy/src/index.ts'] }),
@@ -2434,6 +2517,32 @@ test('task cache eligibility fails closed for every unaudited input', () => {
       'workspace github egress side-effect member',
       workspaceCacheArgs({
         members: [{ name: '@kilocode/github-egress', dir: 'services/github-egress' }],
+      }),
+    ],
+    [
+      'workspace verify member',
+      workspaceCacheArgs({
+        members: [{ name: '@kilocode/verify', dir: 'packages/verify' }],
+      }),
+    ],
+    [
+      'workspace github egress client member',
+      workspaceCacheArgs({
+        members: [
+          { name: '@kilocode/github-egress-client', dir: 'packages/github-egress-client' },
+        ],
+      }),
+    ],
+    [
+      'workspace sandbox egress member',
+      workspaceCacheArgs({
+        members: [{ name: '@kilocode/sandbox-egress', dir: 'services/sandbox-egress' }],
+      }),
+    ],
+    [
+      'workspace audit relay member',
+      workspaceCacheArgs({
+        members: [{ name: 'cloudflare-audit-relay', dir: 'services/audit-relay' }],
       }),
     ],
     [

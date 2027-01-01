@@ -1240,6 +1240,7 @@ export function buildNativePlan(rawInput, options = {}) {
         pnpmVersion,
         platform: process.platform,
         arch: process.arch,
+        testSelection: 'disabled',
         hasDependents: dependedOn.has(task.key),
       });
     }

@@ -2160,6 +2160,23 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
   const mobileTest = resolveTaskCommand(
     task({ input: { kind: 'mobile-test-shard', shard: 1, total: 24 } })
   );
+  assert.equal(
+    mobileTest.steps.at(-1).env.BLACKSMITH_TEST_SELECTION,
+    '0',
+    'mobile-test-shard pins selective test execution off'
+  );
+  assert.ok(
+    webRelated.steps.at(-1).env.BLACKSMITH_TEST_SELECTION === '0',
+    'related web-test-shard pins selective test execution off'
+  );
+  const webFull = resolveTaskCommand(
+    task({ input: { kind: 'web-test-shard', mode: 'full', shard: 1, shardTotal: 72 } })
+  );
+  assert.equal(
+    webFull.steps.at(-1).env.BLACKSMITH_TEST_SELECTION,
+    '0',
+    'full web-test-shard pins selective test execution off'
+  );
   assert.deepEqual(mobileTest.steps.find(entry => entry.args[1] === '@kilocode/harness-sdk').args, [
     '--filter',
     '@kilocode/harness-sdk',

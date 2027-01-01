@@ -703,6 +703,9 @@ export async function POST(
                   requestRow,
                   platformIntegration,
                   findUser: () => findUserById(requestRow.created_by),
+                  gitlabProjects: trackedCallbackSession?.gitlab_project
+                    ? [trackedCallbackSession.gitlab_project]
+                    : undefined,
                 }).catch(() => null);
                 if (!authorization) {
                   const updated = await failBotRequest({
@@ -839,6 +842,7 @@ export async function POST(
           requestRow,
           platformIntegration,
           findUser: () => findUserById(requestRow.created_by),
+          gitlabProjects: trackedGroupSessions.map(session => session.gitlab_project),
           startBackgroundLookup: shouldPrefetchOriginalMessage
             ? () =>
                 startOriginalPlatformMessageLookup({

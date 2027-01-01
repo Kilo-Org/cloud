@@ -1984,7 +1984,10 @@ const OrganizationSettingsSchema = z.object({
   suppress_trial_messaging: z.boolean().optional(),
   // OSS Sponsorship fields
   // null/undefined = not an OSS org, values: 1, 2, or 3
-  oss_sponsorship_tier: z.literal(OSS_TIERS).nullable().optional(),
+  oss_sponsorship_tier: z
+    .union([z.literal(OSS_TIERS[0]), z.literal(OSS_TIERS[1]), z.literal(OSS_TIERS[2])])
+    .nullable()
+    .optional(),
   github_app_type: z.enum(['lite', 'standard']).nullable().optional(),
   // Credits to reset to every 30 days (in microdollars)
   oss_monthly_credit_amount_microdollars: z.number().nullable().optional(),

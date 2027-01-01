@@ -1675,7 +1675,7 @@ describe('OrganizationSettingsSchema OSS sponsorship tier', () => {
         OrganizationSettingsSchema.parse({ oss_sponsorship_tier: tier }).oss_sponsorship_tier
       ).toBe(tier);
     }
-    for (const tier of [0, 4, '1', null]) {
+    for (const tier of [0, 4, '1', null, [1, 2, 3]]) {
       const result = OrganizationSettingsSchema.safeParse({ oss_sponsorship_tier: tier });
       expect(result.success).toBe(tier === null);
     }

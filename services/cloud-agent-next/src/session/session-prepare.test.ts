@@ -4937,7 +4937,9 @@ describe('createSessionWithLedger admission ladder', () => {
     expect(doStub.recordChild).toHaveBeenCalledWith(
       expect.objectContaining({
         cloudAgentSessionId: SANDBOX_SESSION_ID,
+        initialMessageId: INITIAL_MESSAGE_ID,
         worktreeId: expectedWorktreeId,
+        authority: ctx.cloudAgentAuthority,
       })
     );
   });
@@ -4979,6 +4981,7 @@ describe('createSessionWithLedger admission ladder', () => {
         worktreeId: expectedWorktreeId,
       })
     );
+    expect(doStub.recordChild.mock.calls.at(-1)?.[0]).not.toHaveProperty('authority');
   });
 
   it.each([

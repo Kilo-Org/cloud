@@ -1927,10 +1927,17 @@ const createWorktreeChatHandler = cloudAgentManagedProcedure
       })
     );
     if (authority) {
+      const verifiedAuthority =
+        result.replayed !== true &&
+        authority.ownerId === ctx.userId &&
+        sameOrganizationId(source.ownership.organizationId, authority.organizationId)
+          ? authority
+          : undefined;
       try {
         await getWorkspaceStub(ctx.env, ctx.userId, authority.parentSessionId).recordChild({
           cloudAgentSessionId: result.cloudAgentSessionId,
           worktreeId: result.worktreeId,
+          ...(verifiedAuthority === undefined ? {} : { authority: verifiedAuthority }),
         });
       } catch {
         logControlDiagnostic(

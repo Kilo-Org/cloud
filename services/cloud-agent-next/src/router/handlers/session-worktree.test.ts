@@ -40,6 +40,14 @@ describe('worktree chat refusal contract', () => {
   });
 });
 
+const assertCloudAgentManagementRequestMock = vi.hoisted(() =>
+  vi.fn().mockResolvedValue(undefined)
+);
+vi.mock('../../cloud-agent-child-management.js', () => ({
+  assertCloudAgentManagementRequest: assertCloudAgentManagementRequestMock,
+  listCloudAgentChildSessions: vi.fn(),
+}));
+
 const {
   admitOperationMock,
   markReconcilePendingMock,
@@ -303,6 +311,7 @@ function fixture(options?: {
   omitNextAuthSecret?: boolean;
   worktreeChatAdmission?: WorktreeChatAdmission;
   legacyTokenOrganizationId?: string;
+  cloudAgentAuthority?: TRPCContext['cloudAgentAuthority'];
 }) {
   const userId = options?.userId ?? USER_ID;
   const metadata =
@@ -328,6 +337,17 @@ function fixture(options?: {
     registerSessionFromMetadata: vi.fn().mockResolvedValue({ success: true }),
     createSessionWithInitialAdmission: vi.fn(),
   };
+  const workspaceStub = {
+    authorizeChildChat: vi.fn().mockResolvedValue({
+      tokens: {
+        'kilo-api': 'child-kilo-api-token',
+        'kilo-gateway': 'child-kilo-gateway-token',
+        'session-ingest': 'child-session-ingest-token',
+      },
+      seal: 'child-seal',
+    }),
+    recordChild: vi.fn().mockResolvedValue({ success: true }),
+  };
   const sandboxSessionNamespace = {
     idFromName: vi.fn((name: string) => name),
     get: vi.fn((name: string) =>
@@ -346,6 +366,7 @@ function fixture(options?: {
     ...(options?.worktreeChatAdmission
       ? { worktreeChatAdmission: options.worktreeChatAdmission }
       : {}),
+    ...(options?.cloudAgentAuthority ? { cloudAgentAuthority: options.cloudAgentAuthority } : {}),
     ...(options?.botId ? { botId: options.botId } : {}),
     ...(options?.legacyTokenOrganizationId
       ? { legacyTokenOrganizationId: options.legacyTokenOrganizationId }
@@ -362,6 +383,10 @@ function fixture(options?: {
         : { NEXTAUTH_SECRET: 'runtime-authorization-test-secret' }),
       HYPERDRIVE: { connectionString: 'postgres://worktree-handler-test' },
       SANDBOX_SESSION: sandboxSessionNamespace,
+      CLOUD_AGENT_WORKSPACE: {
+        idFromName: vi.fn((name: string) => name),
+        get: vi.fn(() => workspaceStub),
+      },
       CLOUD_AGENT_SESSION: legacySessionNamespace,
       SANDBOX_CONTROL: sandboxControlNamespace,
       SESSION_INGEST: {
@@ -387,6 +412,7 @@ function fixture(options?: {
     source,
     sourceStub,
     destinationStub,
+    workspaceStub,
     sandboxSessionNamespace,
     legacySessionNamespace,
     sandboxControlNamespace,
@@ -538,6 +564,58 @@ describe('createWorktreeChat request validation and authorization', () => {
     await expect(caller.createWorktreeChat(input)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     expect(getPgDbMock).not.toHaveBeenCalled();
     expect(admitOperationMock).not.toHaveBeenCalled();
+  });
+
+  it('records a freshly registered scoped worktree chat as verified and replays without verification', async () => {
+    const authority = {
+      version: 1 as const,
+      ownerId: USER_ID,
+      parentSessionId: SOURCE_WORKSPACE_ID,
+      organizationId: null,
+      authorizationId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    };
+    const chatHash = await sha256Hex(
+      `child-chat:${USER_ID}:${authority.parentSessionId}:${OPERATION_KEY}`
+    );
+    const chatSessionId =
+      `workspace_${chatHash.slice(0, 8)}-${chatHash.slice(8, 12)}-4${chatHash.slice(13, 16)}-` +
+      `8${chatHash.slice(17, 20)}-${chatHash.slice(20, 32)}`;
+    const fresh = fixture({ cloudAgentAuthority: authority });
+    await expect(fresh.caller.createWorktreeChat(fresh.input)).resolves.toMatchObject({
+      cloudAgentSessionId: chatSessionId,
+      worktreeId: WORKTREE_ID,
+    });
+    expect(fresh.workspaceStub.recordChild).toHaveBeenCalledWith({
+      cloudAgentSessionId: chatSessionId,
+      worktreeId: WORKTREE_ID,
+      authority,
+    });
+
+    const replay = fixture({ cloudAgentAuthority: authority });
+    const replayProgress = await progressFor(replay.input);
+    admitOperationMock.mockResolvedValueOnce({
+      admission: 'duplicate_settled',
+      row: ledgerRow({
+        status: 'completed',
+        canonical_result: {
+          ...replayProgress,
+          cloudAgentSessionId: chatSessionId,
+          createIntentFingerprint: await sha256Hex(
+            `${replayProgress.createIntentFingerprint}:${authority.parentSessionId}`
+          ),
+        },
+      }),
+    });
+    await expect(replay.caller.createWorktreeChat(replay.input)).resolves.toMatchObject({
+      cloudAgentSessionId: chatSessionId,
+      worktreeId: WORKTREE_ID,
+      replayed: true,
+    });
+    expect(replay.workspaceStub.recordChild).toHaveBeenCalledWith({
+      cloudAgentSessionId: chatSessionId,
+      worktreeId: WORKTREE_ID,
+    });
   });
 
   it('creates a worktree chat for an owned source without an internal API key', async () => {

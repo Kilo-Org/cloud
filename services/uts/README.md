@@ -1061,7 +1061,8 @@ mints one short-lived access token per destination scope from it (`src/sandbox/`
 ## Account API, PATs and org bot keys
 
 Every account route takes a UTS access token for the `uts` audience with the route's scope and a
-`sid` (`src/account/bearer.ts`): `EdDSA` under a `uts-token-` key that the isolate's key-set shard
+`sid` (`src/account/bearer.ts`): `ML-DSA-87` or `EdDSA` (matching the key's `alg`) under a
+`uts-token-` key that the isolate's key-set shard
 holds, read through an isolate copy of the key list (one Durable Object call per isolate per 10
 seconds, or per 5 seconds while tokens name a kid the copy lacks, so a flood of forged tokens costs
 no call each), `typ` `at+jwt`, the issuer, 60 seconds of skew and

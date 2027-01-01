@@ -2445,6 +2445,11 @@ it('requeues only deferred and unrendered tickets after a stale render', () => {
   ]);
 });
 
+// Immediate events drain queued and in-flight history before enqueueing their
+// own ticket, so through the feed a stale batch cannot mix an immediate ticket
+// with deferred ones. The selector test above covers the rendered-immediate
+// filter; this test covers the reachable stale-deferred trailing read leaving
+// the earlier completed immediate projection untouched.
 it('does not re-render a completed immediate projection when a later stale render requeues', async () => {
   const directory = '/workspace';
   const sessionID = 'ses_stale_mixed';
@@ -2581,8 +2586,7 @@ it('does not re-render a completed immediate projection when a later stale rende
       () => updateTexts().includes('new'),
       'Stale render did not trigger a trailing fresh projection'
     );
-    expect(updateTexts().filter(text => text === 'step')).toHaveLength(1);
-    expect(updateTexts().filter(text => text === 'old')).toHaveLength(1);
+    expect(updateTexts()).toEqual(['step', 'old', 'new']);
     expect(
       activities.filter(
         event => event.activity.type === 'message' && event.activity.message.id === 'msg_step'

@@ -75,9 +75,10 @@ runs:
         key: harness-sdk-build-${{ steps.key.outputs.key }}
 
     # The key embeds the runner platform, so this action saves the
-    # platform-scoped key after a build on every platform, covering runners
-    # such as macOS and Linux ARM whose ci.yml rows do not write it. The save
-    # follows the build, which is what may have compiled the plugins.
+    # platform-scoped key after a build on every platform, covering macOS,
+    # which has no ci.yml writer, and Linux runs where the conditional ci.yml
+    # savers do not run. The save follows the build, which is what may have
+    # compiled the plugins.
     - name: Save compiler plugins
       if: steps.restored.outputs.usable != 'true' && steps.plugins.outputs.cache-hit != 'true'
       uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4

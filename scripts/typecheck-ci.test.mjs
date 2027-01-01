@@ -1055,8 +1055,9 @@ test('one job saves the compiler plugin cache and every reader restores it', () 
   // Each Linux selection path has one saver: the dedicated harness-sdk job
   // when the packages/harness-sdk filter selected it, and the workspace-tests
   // row otherwise (whose matrix then carries the harness-sdk work). The
-  // build action writes its own platform-scoped key for runners such as
-  // macOS and Linux ARM whose ci.yml rows do not write it.
+  // build action writes its own platform-scoped key covering macOS, which has
+  // no ci.yml writer, and Linux runs where the conditional ci.yml savers do
+  // not run.
   assert.deepEqual(savers, [
     'ci.yml:harness-sdk',
     'ci.yml:workspace-tests',
@@ -2126,8 +2127,8 @@ test('the harness SDK action shares one dist entry across runner operating syste
   assert.equal(plugins[0].with, undefined);
   assert.equal(plugins[0].if, rebuild);
   assert.equal(plugins[0].id, 'plugins');
-  // Every platform whose ci.yml rows do not write its platform-scoped key
-  // saves it after the build that compiled the plugins.
+  // Every platform saves its platform-scoped key after the build that compiled
+  // the plugins when the conditional ci.yml savers do not run (macOS and Linux).
   // The save requires the build path: a skipped restore leaves its outputs
   // empty, and a save keyed on them would write nothing.
   const pluginSave = steps.find(step => step.name === 'Save compiler plugins');

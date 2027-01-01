@@ -512,13 +512,10 @@ const REVIEWED_RULES = [
   {
     rule: 'the workspace step jq assigns latency-ingest the default runner without fast metadata',
     check: () => {
-      assert.ok(
-        CI_TEXT.split('\n').some(
-          line => line.trim() === 'elif $n == "cloudflare-latency-ingest" then'
-        ),
-        'the latency-ingest elif line changed'
+      assert.match(
+        CI_TEXT,
+        /elif \$n == "cloudflare-latency-ingest" then\s+\(\. \+ \{runner:\$default\}\)/
       );
-      assert.ok(CI_TEXT.includes('(. + {runner:$default})'));
       assert.equal(
         CI_TEXT.match(/fast:true/g)?.length ?? 0,
         0,

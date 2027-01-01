@@ -49,6 +49,10 @@ import {
   renewWorkspaceAuthorityForUserSend,
 } from './workspace-authority-renewal.js';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { assertSandboxV1Enabled, assertWorkspaceEntitled } from '../v1/admission.js';
+import { V1Failure, invalid } from '../v1/errors.js';
+import { requireSandbox } from '../v1/workspaces.js';
+import { ISOLATED_REPOSITORY_MODEL } from '../kilo/isolated-repository-gateway.js';
 
 type AdmissionFailureCode = Extract<SessionMessageAdmissionResult, { success: false }>['code'];
 type NonTransientExecutionCode = Exclude<AdmissionFailureCode, RetryableResultCode>;
@@ -140,7 +144,74 @@ export type QueueMessageContext = {
   prefetchedMetadata?: SessionMetadata | null;
   /** The request's cancellation signal, when the caller has one. */
   signal?: AbortSignal;
+  /**
+   * Set only by `/v1` admission paths that already enforced sandbox-v1 rollout,
+   * workspace entitlement, and the isolated-repository model policy.
+   */
+  sandboxV1AdmissionVerified?: boolean;
 };
+
+const V1_FAILURE_STATUS_TO_TRPC: Record<number, TRPCCodeName> = {
+  400: 'BAD_REQUEST',
+  401: 'UNAUTHORIZED',
+  402: 'PAYMENT_REQUIRED',
+  403: 'FORBIDDEN',
+  404: 'NOT_FOUND',
+  409: 'CONFLICT',
+  413: 'PAYLOAD_TOO_LARGE',
+  429: 'TOO_MANY_REQUESTS',
+  503: 'SERVICE_UNAVAILABLE',
+};
+
+function isSandboxV1Session(metadata: SessionMetadata): boolean {
+  return (
+    metadata.identity.createdOnPlatform === 'sandbox-v1' ||
+    metadata.identity.billingOrigin === 'sandbox-v1'
+  );
+}
+
+async function assertSandboxV1MessageAdmission(input: {
+  env: Env;
+  metadata: SessionMetadata;
+  requestedModel: string | undefined;
+}): Promise<void> {
+  const principal = {
+    userId: input.metadata.identity.userId,
+    orgId: input.metadata.identity.orgId ?? null,
+  };
+  try {
+    assertSandboxV1Enabled(input.env, principal);
+    const worktreeId = input.metadata.workspace?.worktreeId;
+    if (worktreeId === undefined) {
+      throw new TRPCError({
+        code: 'CONFLICT',
+        message: 'The workspace has no adopted placement',
+      });
+    }
+    const handle = await requireSandbox(input.env, { principal }, worktreeId);
+    const effectiveModel = input.requestedModel ?? input.metadata.agent?.model;
+    if (
+      handle.runtime?.workspace?.spec.repositoryPolicy === 'isolated-read-only' &&
+      effectiveModel !== ISOLATED_REPOSITORY_MODEL
+    ) {
+      throw invalid(
+        'unsupported_model',
+        `Isolated repository sandboxes require ${ISOLATED_REPOSITORY_MODEL}`
+      );
+    }
+    await assertWorkspaceEntitled(input.env, principal, handle.runtime?.workspace ?? null);
+  } catch (error) {
+    if (error instanceof TRPCError) throw error;
+    if (error instanceof V1Failure) {
+      throw new TRPCError({
+        code: V1_FAILURE_STATUS_TO_TRPC[error.status] ?? 'INTERNAL_SERVER_ERROR',
+        message: error.message,
+        cause: error,
+      });
+    }
+    throw error;
+  }
+}
 
 export function assertPrefetchedMetadataIdentity(
   prefetched: SessionMetadata | null | undefined,
@@ -376,6 +447,13 @@ export async function preflightAndAdmitContinuation<T>(
   reads: ContinuationPreflightReads
 ): Promise<T> {
   const metadata = reads.metadata !== undefined ? reads.metadata : ctx.prefetchedMetadata;
+  if (!ctx.sandboxV1AdmissionVerified && metadata != null && isSandboxV1Session(metadata)) {
+    await assertSandboxV1MessageAdmission({
+      env: ctx.env,
+      metadata,
+      requestedModel: input.agent?.model,
+    });
+  }
   await completeRuntimeAuthorizationRecovery(
     input.cloudAgentSessionId,
     ctx,

@@ -3,6 +3,7 @@ import {
   ANONYMIZED_DELETED_USER_ID,
   DELETION_IN_PROGRESS_BLOCK_REASON_PREFIX,
   RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX,
+  SERVICE_ACCOUNT_DELETED_REASON,
   SOFT_DELETED_BLOCK_REASON_PREFIX,
   SOFT_DELETED_EMAIL_PREFIX,
   SOFT_DELETED_EMAIL_SUFFIX,
@@ -21,6 +22,10 @@ describe('user-soft-delete blocked-reason helpers', () => {
 
   it('pins the canonical anonymized deleted-user sentinel', () => {
     expect(ANONYMIZED_DELETED_USER_ID).toBe('deleted-user');
+  });
+
+  it('pins the canonical deleted service-account blocked reason', () => {
+    expect(SERVICE_ACCOUNT_DELETED_REASON).toBe('service-account-deleted');
   });
 
   it('pins the canonical soft-deleted tombstone email format', () => {

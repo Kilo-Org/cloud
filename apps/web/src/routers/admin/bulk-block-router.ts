@@ -10,6 +10,7 @@ import {
 import {
   isGoneOrDeletingBlockedReason,
   isRetiredInternalBotBlockedReason,
+  SERVICE_ACCOUNT_DELETED_REASON,
 } from '@kilocode/db/user-soft-delete';
 import { TRPCError } from '@trpc/server';
 import { sql, count, isNotNull, desc, eq } from 'drizzle-orm';
@@ -96,7 +97,7 @@ export const adminBulkBlockRouter = createTRPCRouter({
           message: 'Cannot unblock a retired internal bot user',
         });
       }
-      if (trimmedReason === 'service-account-deleted') {
+      if (trimmedReason === SERVICE_ACCOUNT_DELETED_REASON) {
         throw new TRPCError({
           code: 'FORBIDDEN',
           message: 'Cannot unblock a deleted service account',

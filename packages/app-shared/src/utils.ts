@@ -89,6 +89,15 @@ export function firstNonEmpty(...values: (string | null | undefined)[]): string 
   return '';
 }
 
+/**
+ * Kilo's Cloudflare R2 S3 API endpoint in front of its account buckets, shared
+ * by the mobile artifact allowlist and the web content security policy.
+ */
+export const ARTIFACT_STORAGE_HOSTNAME =
+  'e115e769bcdd4c3d66af59d3332cb394.r2.cloudflarestorage.com';
+
+export const ARTIFACT_STORAGE_ORIGIN = `https://${ARTIFACT_STORAGE_HOSTNAME}`;
+
 export const MICRODOLLARS_PER_DOLLAR = 1_000_000;
 
 export function toMicrodollars(amount: number): number {

@@ -119,20 +119,22 @@ export function readConfig(env: NodeJS.ProcessEnv): EgressConfig {
       'must be greater than GITHUB_EGRESS_ORG_REQUESTS_PER_MINUTE'
     );
   }
-  const maxSetupTimeoutMs = GITHUB_EGRESS_TIMEOUT_MS - GITHUB_EGRESS_TIMEOUT_MARGIN_MS - 1_000;
+  // DNS, setup and the upload share the connect budget, which plus the upstream deadline must leave
+  // the response margin inside the client timeout.
+  const maxConnectTimeoutMs = GITHUB_EGRESS_TIMEOUT_MS - GITHUB_EGRESS_TIMEOUT_MARGIN_MS - 1_000;
   const connectTimeoutMs = integer(
     env,
     'GITHUB_EGRESS_CONNECT_TIMEOUT_MS',
     DEFAULT_CONNECT_TIMEOUT_MS,
     1_000,
-    maxSetupTimeoutMs
+    maxConnectTimeoutMs
   );
   const upstreamTimeoutMs = integer(
     env,
     'GITHUB_EGRESS_UPSTREAM_TIMEOUT_MS',
     DEFAULT_UPSTREAM_TIMEOUT_MS,
     1_000,
-    maxSetupTimeoutMs
+    maxConnectTimeoutMs
   );
   const maxUpstreamTimeoutMs = githubEgressMaxUpstreamTimeoutMs(connectTimeoutMs);
   if (upstreamTimeoutMs > maxUpstreamTimeoutMs) {

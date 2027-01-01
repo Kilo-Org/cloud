@@ -66,19 +66,22 @@ export const GITHUB_EGRESS_TIMEOUT_MS = 40_000;
 /** Reserved for transport between the caller and the egress and writing the response headers. */
 export const GITHUB_EGRESS_TIMEOUT_MARGIN_MS = 1_000;
 
-/** The service's default setup (queueing, connect, TLS) and upload-idle bound. */
+/**
+ * The service's default connect budget: DNS, setup (queueing, connect, TLS) and the complete
+ * upload share it.
+ */
 export const GITHUB_EGRESS_DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
 
 /**
  * The largest upstream response deadline that still lets the egress answer before the client times
- * out, for a given setup/upload-idle bound. Setup or a stalled upload can consume the connect
- * timeout before the upstream deadline starts.
+ * out, for a given connect budget. DNS, setup and the upload can consume the connect timeout
+ * before the upstream deadline starts.
  */
 export function githubEgressMaxUpstreamTimeoutMs(connectTimeoutMs: number): number {
   return GITHUB_EGRESS_TIMEOUT_MS - GITHUB_EGRESS_TIMEOUT_MARGIN_MS - connectTimeoutMs;
 }
 
-/** The largest upstream deadline with the default setup/upload-idle bound. */
+/** The largest upstream deadline with the default connect budget. */
 export const GITHUB_EGRESS_MAX_UPSTREAM_TIMEOUT_MS = githubEgressMaxUpstreamTimeoutMs(
   GITHUB_EGRESS_DEFAULT_CONNECT_TIMEOUT_MS
 );

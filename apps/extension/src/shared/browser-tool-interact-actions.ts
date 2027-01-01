@@ -547,14 +547,14 @@ const SHADOW_PART_ERROR =
 
 const nodeObjectSchema = z.object({ object: z.object({ objectId: z.string().optional() }) });
 
-const releaseRemoteObject = async (
-  session: BrowserToolInteractSession,
-  objectId: string
-): Promise<void> => {
+const releaseRemoteObject = (session: BrowserToolInteractSession, objectId: string): void => {
   try {
-    await session.send('Runtime.releaseObject', { objectId });
+    // oxlint-disable-next-line promise/prefer-await-to-then -- Fire-and-forget cleanup must not add a CDP round trip to the action.
+    session.send('Runtime.releaseObject', { objectId }).catch(() => {
+      // A navigation may already have destroyed the object's context; the handle went with it.
+    });
   } catch {
-    // A navigation may already have destroyed the object's context; the handle went with it.
+    // A session can throw synchronously when the context is already gone; the handle went with it.
   }
 };
 
@@ -913,7 +913,7 @@ const callResolvedNodeFunction = async (
 
     return { ok: true, value: response.data.result?.value };
   } finally {
-    await releaseRemoteObject(session, objectId);
+    releaseRemoteObject(session, objectId);
   }
 };
 

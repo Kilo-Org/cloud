@@ -1468,6 +1468,128 @@ describe('browser_fill_form', () => {
     expect(release > read && click > release).toBe(true);
   });
 
+  it('does not wait for the Runtime.releaseObject acknowledgment before clicking a checkbox and completing', async () => {
+    const node = attachedField();
+
+    node.type = 'checkbox';
+    const { commands, session: baseSession } = createFakeSession({
+      node,
+      targets: { e1: ref(1) },
+    });
+    const releaseGate = Promise.withResolvers<void>();
+    let releaseIssued = false;
+    const session: BrowserToolInteractSession = {
+      ...baseSession,
+      send: (method, params) => {
+        if (method === 'Runtime.releaseObject') {
+          releaseIssued = true;
+          commands.push({ method, params });
+
+          return releaseGate.promise.then(() => ({}));
+        }
+
+        return baseSession.send(method, params);
+      },
+    };
+
+    const action = runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Agree', target: 'e1', type: 'checkbox', value: 'true' }] },
+      session
+    );
+
+    const tick = Promise.withResolvers<void>();
+    setTimeout(tick.resolve, 0);
+    await tick.promise;
+
+    expect(releaseIssued).toBe(true);
+    const releaseIndex = commands.findIndex(command => command.method === 'Runtime.releaseObject');
+    const clickIndex = commands.findIndex(command => command.method === 'Input.dispatchMouseEvent');
+    expect(releaseIndex !== -1 && clickIndex > releaseIndex).toBe(true);
+
+    releaseGate.resolve();
+    await expect(action).resolves.toEqual({
+      ok: true,
+      value: 'Filled 1 field(s).\nAgree: ok — set to true',
+    });
+  });
+
+  it('swallows a rejected Runtime.releaseObject acknowledgment without changing the result', async () => {
+    const node = attachedField();
+
+    node.type = 'checkbox';
+    node.checked = true;
+    const { commands, session: baseSession } = createFakeSession({
+      node,
+      targets: { e1: ref(1) },
+    });
+    let releaseIssued = false;
+    const session: BrowserToolInteractSession = {
+      ...baseSession,
+      send: (method, params) => {
+        if (method === 'Runtime.releaseObject') {
+          releaseIssued = true;
+          commands.push({ method, params });
+
+          return Promise.reject(new Error('Execution context was destroyed'));
+        }
+
+        return baseSession.send(method, params);
+      },
+    };
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Agree', target: 'e1', type: 'checkbox', value: 'true' }] },
+      session
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: 'Filled 1 field(s).\nAgree: ok — set to true',
+    });
+    expect(releaseIssued).toBe(true);
+    const tick = Promise.withResolvers<void>();
+    setTimeout(tick.resolve, 0);
+    await tick.promise;
+  });
+
+  it('swallows a synchronously thrown Runtime.releaseObject request without changing the result', async () => {
+    const node = attachedField();
+
+    node.type = 'checkbox';
+    node.checked = true;
+    const { commands, session: baseSession } = createFakeSession({
+      node,
+      targets: { e1: ref(1) },
+    });
+    let releaseIssued = false;
+    const session: BrowserToolInteractSession = {
+      ...baseSession,
+      send: (method, params) => {
+        if (method === 'Runtime.releaseObject') {
+          releaseIssued = true;
+          commands.push({ method, params });
+          throw new Error('Session closed');
+        }
+
+        return baseSession.send(method, params);
+      },
+    };
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Agree', target: 'e1', type: 'checkbox', value: 'true' }] },
+      session
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: 'Filled 1 field(s).\nAgree: ok — set to true',
+    });
+    expect(releaseIssued).toBe(true);
+  });
+
   it('does not click a checkbox that is already in the desired state but still releases its remote object', async () => {
     const node = attachedField();
 

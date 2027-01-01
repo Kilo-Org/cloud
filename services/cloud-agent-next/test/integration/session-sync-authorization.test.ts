@@ -639,7 +639,9 @@ describe('Session Sync descendant authorization', () => {
         manifest: [{ sessionId: childId, cloudAgentSessionId: memberCloudSessionId }],
       },
     });
-    const calls = await spyDescendant(f, true);
+    // Only the handle root owns the descendant, so the assertion cannot depend on
+    // which concurrent probe wins the race to abort its siblings.
+    const calls = await spyDescendantFor(f, root => root === f.kiloSessionId);
     expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
       userID: f.userId,
       expiresAt: expect.any(Number),

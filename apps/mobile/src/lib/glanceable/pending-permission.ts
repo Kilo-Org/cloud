@@ -224,24 +224,27 @@ async function matchesTarget(
 }
 
 /**
- * Match the request a surface drew against every entry of the projection, so an
- * approval answers exactly that request. Two entries naming one request are one
- * request; two different requests that both answer the drawn identity are
- * ambiguous, and an ambiguous read names no request at all.
+ * Match the request a surface drew against every unique entry of the
+ * projection, so an approval answers exactly that request. Two entries naming
+ * one request are one request; two different requests that both answer the
+ * drawn identity are ambiguous, and an ambiguous read names no request at all.
  */
-export async function resolvePendingPermissionId(
-  input: PendingPermissionReadInput & { target: PendingPermissionTarget },
-  deps?: PendingPermissionResolverDeps
+export async function matchPendingPermissionId(
+  permissionIds: readonly string[],
+  target: PendingPermissionTarget,
+  options?: {
+    approvalKey?: (kiloSessionId: string, permissionId: string) => Promise<string>;
+  }
 ): Promise<PendingPermissionMatch> {
-  const ids = [...new Set(await readPendingPermissionIds(input, deps))];
+  const ids = [...new Set(permissionIds)];
   if (ids.length === 0) {
     return { kind: 'none' };
   }
-  const keyOf = deps?.approvalKey ?? approvalKeyOf;
+  const keyOf = options?.approvalKey ?? approvalKeyOf;
   let matched: string | null = null;
   for (const permissionId of ids) {
     // eslint-disable-next-line no-await-in-loop -- one candidate at a time, and a second match ends the read
-    const answers = await matchesTarget(permissionId, input.target, keyOf);
+    const answers = await matchesTarget(permissionId, target, keyOf);
     if (answers && matched !== null) {
       return { kind: 'ambiguous' };
     }
@@ -250,6 +253,18 @@ export async function resolvePendingPermissionId(
     }
   }
   return matched === null ? { kind: 'stale' } : { kind: 'matched', permissionId: matched };
+}
+
+/**
+ * Match the request a surface drew against every entry of the projection, so an
+ * approval answers exactly that request.
+ */
+export async function resolvePendingPermissionId(
+  input: PendingPermissionReadInput & { target: PendingPermissionTarget },
+  deps?: PendingPermissionResolverDeps
+): Promise<PendingPermissionMatch> {
+  const ids = await readPendingPermissionIds(input, deps);
+  return matchPendingPermissionId(ids, input.target, { approvalKey: deps?.approvalKey });
 }
 
 /**

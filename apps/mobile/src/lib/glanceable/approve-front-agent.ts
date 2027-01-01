@@ -1,5 +1,4 @@
 /* eslint-disable max-lines -- the injected-deps contract, the bounded ask wait, and the wired defaults stay together. */
-import { buildGlanceableSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   type KiloSessionId,
   type SessionManager,
@@ -11,9 +10,10 @@ import { isTerminalTrpcCode, readTrpcErrorField } from '@/lib/trpc-error';
 import { type LiveSessionManagerHandle } from '@/components/agents/live-session-manager-registry';
 
 import { whenGlanceableAckHydrationSettled } from './ack-hydration';
-import { isPermissionNotPendingError } from './permission-not-pending';
 import { resolveAnsweredRaises } from './attention-rows';
+import { createGlanceablePublisher } from './create-publisher';
 import { type FrontApprovableRow, pickFrontApprovableSession } from './front-approval';
+import { isPermissionNotPendingError } from './permission-not-pending';
 
 /**
  * One waiting ask replayed by the wrapper. Only the id matters: the wrist
@@ -257,16 +257,12 @@ export async function refreshGlanceableSurfacesFromRows(input: {
   scope: FrontApprovalScope;
   now: number;
 }): Promise<void> {
-  const { rows, scope, now } = input;
+  const { rows, scope } = input;
   if (scope.userId === null) {
     // No confirmed account: the push fence would reject the snapshot, so
     // there is nothing honest to publish.
     return;
   }
-  // Loaded here, not imported statically: `notifications` pulls the expo
-  // notification runtime and `react-native` into its graph, and node-only
-  // suites and the headless approval graph import this module.
-  const { applyGlanceablePushData } = await import('@/lib/notifications');
   const { restorePersistedGlanceable } = await import('@/lib/glanceable/persist');
   await Promise.all([
     // A freshly launched (headless) process has no in-memory fence yet; the
@@ -274,16 +270,18 @@ export async function refreshGlanceableSurfacesFromRows(input: {
     restorePersistedGlanceable(),
     whenGlanceableAckHydrationSettled(),
   ]);
-  const snapshot = buildGlanceableSnapshot({
-    // A raise the user answered from the needs-input notification is no
-    // longer waiting: count it the way the in-app list does, or the
-    // republished surface contradicts the result notification.
-    sessions: resolveAnsweredRaises(rows),
-    userId: scope.userId,
-    organizationId: scope.organizationId,
-    now,
+  const context = { userId: scope.userId, organizationId: scope.organizationId };
+  const publisher = createGlanceablePublisher({
+    context,
+    now: () => input.now,
+    redrawOnAskBound: false,
+    replayOnSignOutCleared: false,
   });
-  await applyGlanceablePushData({ type: 'active_agents_glanceable', ...snapshot });
+  // A raise the user answered from the needs-input notification is no longer
+  // waiting: count it the way the in-app list does, or the republished surface
+  // contradicts the result notification. The publisher preserves held Home
+  // widget details instead of wiping saved titles and approval keys.
+  publisher.handleSessions(resolveAnsweredRaises(rows), context);
 }
 
 /**

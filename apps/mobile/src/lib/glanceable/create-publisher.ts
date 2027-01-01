@@ -13,6 +13,12 @@ export type CreateGlanceablePublisherOptions = {
    */
   context: GlanceablePublisherContext;
   /**
+   * Clock the publisher derives timestamps from. One-shot headless refreshes
+   * pass the caller's clock so their frame matches the timestamp that caller
+   * already reads; the app mount leaves it to the default wall clock.
+   */
+  now?: () => number;
+  /**
    * The session whose ask the post-answer refresh ended. Its tray row can still
    * read permission/question while the control plane's status sync lands, so
    * the ask selection skips it and the next waiting session is recorded in its
@@ -72,6 +78,7 @@ export function createGlanceablePublisher(
     sinks: getGlanceableSinks(),
     initial,
     initialRevision,
+    now: options.now,
     terminalBlankEpoch: getTerminalBlankEpoch,
     orgLost: isGlanceableOrgLost,
     onWaitingAskChange: recordSelectedAsk,

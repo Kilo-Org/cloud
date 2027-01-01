@@ -1,12 +1,5 @@
 /* eslint-disable max-lines -- the approval flow re-checks its auth/org fence at every await in one file */
-import {
-  buildGlanceableSnapshot,
-  type GlanceableAgentsSnapshot,
-  selectGlanceableWaitingSession,
-} from '@kilocode/app-shared/glanceable-agents-snapshot';
-import { deriveApprovalKey } from '@kilocode/app-shared/approval-key';
-import { buildHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
-import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
+import { selectGlanceableWaitingSession } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
 import { isDeviceLocked } from '@/glanceable-android/live-update';
 import { buildActiveSessionsTrayInput } from '@/lib/active-sessions-live';
@@ -19,16 +12,15 @@ import { dismissNeedsInputNotification } from '@/lib/needs-input-notification';
 import { ackSessionAttention } from '@/lib/session-attention';
 import { trpcClient } from '@/lib/trpc';
 
+import { answerSessionPermission } from './approve-ask';
 import { whenGlanceableAckHydrationSettled } from './ack-hydration';
-import { getTerminalBlankEpoch, isGlanceableOrgLost } from './cleanup';
-import { rankApprovableSessions } from './front-approval';
-import { setHomeWidgetDetails } from './home-widget-data';
 import { resolveAnsweredRaises } from './attention-rows';
-import { newestSessionTitle } from './newest-session';
-import { getLastGlanceableSnapshot } from './persist';
+import { NotApprovableError, resolveCloudAgentSessionId } from './cloud-agent-session';
+import { getTerminalBlankEpoch, isGlanceableOrgLost } from './cleanup';
+import { createGlanceablePublisher } from './create-publisher';
+import { rankApprovableSessions } from './front-approval';
+import { matchPendingPermissionId } from './pending-permission';
 import { readSignedInScope } from './scope';
-import { getGlanceableSinks, writeGlanceableFrame } from './sink-registry';
-import { getSurfaceExtras, setSurfaceExtras } from './surface-extras';
 
 /**
  * The widget's in-place Approve and the headless tRPC work behind it. The
@@ -162,30 +154,16 @@ function permissionIdOf(permission: unknown): string | null {
   return typeof id === 'string' && id.length > 0 ? id : null;
 }
 
-/**
- * The first pending permission on `sessionId` whose hashed id equals the key
- * the widget displayed, or null when none matches. Digests run one at a time
- * in the original permission order and the scan stops at the first match, so a
- * displayed request never pays for hashing later permissions.
- */
-async function findVisiblePermissionId(
-  sessionId: string,
-  permissions: readonly unknown[],
-  expectedApprovalKey: string
-): Promise<string | null> {
+/** The readable permission ids from the projection, in its order. */
+function pendingPermissionIds(permissions: readonly unknown[]): string[] {
+  const ids: string[] = [];
   for (const permission of permissions) {
     const permissionId = permissionIdOf(permission);
     if (permissionId !== null) {
-      // eslint-disable-next-line no-await-in-loop -- match in permission order and stop at the first match
-      const approvalKey = await deriveApprovalKey(sessionId, permissionId, payload =>
-        digestStringAsync(CryptoDigestAlgorithm.SHA256, payload)
-      );
-      if (approvalKey === expectedApprovalKey) {
-        return permissionId;
-      }
+      ids.push(permissionId);
     }
   }
-  return null;
+  return ids;
 }
 
 /** The pending read this action consumes: only its permissions are matched. */
@@ -276,9 +254,20 @@ async function approveVisiblePermission(
     return { outcome: { kind: 'stale', answeredSessionId: null }, sessions };
   }
   for (const row of candidates) {
-    const cloudAgentSessionId = row.cloudAgentSessionId ?? null;
+    let cloudAgentSessionId = row.cloudAgentSessionId ?? null;
     if (cloudAgentSessionId === null || cloudAgentSessionId.length === 0) {
-      return { outcome: STALE_APPROVAL, sessions };
+      try {
+        // eslint-disable-next-line no-await-in-loop -- candidates are inspected lazily in rank order
+        cloudAgentSessionId = await resolveCloudAgentSessionId(row.id);
+      } catch (error) {
+        if (error instanceof NotApprovableError) {
+          return { outcome: STALE_APPROVAL, sessions };
+        }
+        throw error;
+      }
+      if (isApproveFenceActive(fence)) {
+        return { outcome: STALE_APPROVAL, sessions };
+      }
     }
     // The personal read refuses an organization session, so an organization
     // scope uses its own twin for both the read and the answer.
@@ -300,27 +289,26 @@ async function approveVisiblePermission(
       };
     }
     // eslint-disable-next-line no-await-in-loop -- candidates are inspected lazily in rank order
-    const permissionId = await findVisiblePermissionId(
-      row.id,
-      read.pending.permissions,
-      expectedApprovalKey
-    );
+    const match = await matchPendingPermissionId(pendingPermissionIds(read.pending.permissions), {
+      kind: 'approvalKey',
+      kiloSessionId: row.id,
+      approvalKey: expectedApprovalKey,
+    });
     if (isApproveFenceActive(fence)) {
       return { outcome: STALE_APPROVAL, sessions };
     }
-    if (permissionId !== null) {
-      const answer = {
-        sessionId: cloudAgentSessionId,
-        permissionId,
-        response: 'once' as const,
-      };
+    if (match.kind === 'ambiguous') {
+      return { outcome: STALE_APPROVAL, sessions };
+    }
+    if (match.kind === 'matched') {
       // eslint-disable-next-line no-await-in-loop -- answer the first matching candidate
-      await (organizationId
-        ? trpcClient.organizations.cloudAgentNext.answerPermission.mutate({
-            ...answer,
-            organizationId,
-          })
-        : trpcClient.cloudAgentNext.answerPermission.mutate(answer));
+      await answerSessionPermission({
+        kiloSessionId: row.id,
+        cloudAgentSessionId,
+        organizationId,
+        requestId: match.permissionId,
+        response: 'once',
+      });
       if (isApproveFenceActive(fence)) {
         return {
           outcome: { kind: 'approved', answeredSessionId: null },
@@ -372,27 +360,17 @@ async function republishTray(
     return;
   }
   const resolvedSessions = resolveAnsweredRaises(sessions);
-  setHomeWidgetDetails(buildHomeWidgetDetails(resolvedSessions));
-  const snapshot: GlanceableAgentsSnapshot = buildGlanceableSnapshot({
-    // A raise the user answered from the needs-input notification is no longer
-    // waiting: count it the way the in-app list does.
-    sessions: resolvedSessions,
-    userId,
-    organizationId: scope.organizationId,
-    now: Date.now(),
-    previousRevision: getLastGlanceableSnapshot()?.revision ?? 0,
+  const context = { userId, organizationId: scope.organizationId };
+  const publisher = createGlanceablePublisher({
+    context,
+    redrawOnAskBound: false,
+    replayOnSignOutCleared: false,
   });
-  setSurfaceExtras({
-    ...getSurfaceExtras(),
-    newestSessionTitle: newestSessionTitle(sessions),
-  });
-  // `writeGlanceableFrame` with the action's scope, never a bare `publish`: the
-  // ongoing card outlives the JS process, and a widget press runs in a fresh
-  // headless one, where the sink has no card it started itself. Only
-  // `startOrUpdate` re-posts the fixed native id from the post-action counts —
-  // `publish` alone only updates a card this process already started, so the
-  // shade would keep the pre-action snapshot.
-  writeGlanceableFrame(getGlanceableSinks(), snapshot, scope);
+  // `handleSessions` republishes through the registered sinks with the scoped
+  // emit shape (`publish` plus `startOrUpdate`) for eligible work, so even a
+  // fresh headless process re-posts or updates the ongoing card instead of
+  // leaving the pre-action snapshot. It also preserves the held approval key.
+  publisher.handleSessions(resolvedSessions, context);
 }
 
 /**

@@ -2,10 +2,11 @@
 import { atom, createStore } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { type GlanceableAgentsSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { buildHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
 import { type SessionManager } from '@kilocode/cloud-agent-sdk';
 
 import { type LiveSessionManagerHandle } from '@/components/agents/live-session-manager-registry';
-import { applyGlanceablePushData } from '@/lib/notifications';
 import {
   __hydrateSessionAttentionForTests,
   __resetSessionAttentionForTests,
@@ -27,12 +28,33 @@ import {
   refreshGlanceableSurfacesFromRows,
 } from './approve-front-agent';
 import { type FrontApprovableRow } from './front-approval';
+import {
+  _resetHomeWidgetDataForTests,
+  getHomeWidgetDetails,
+  setHomeWidgetDetails,
+} from './home-widget-data';
+import type * as PersistModule from './persist';
+import {
+  type GlanceableSink,
+  registerGlanceableSink,
+  unregisterGlanceableSink,
+} from './sink-registry';
 
-// The default refresh dep publishes through the notification runtime and
-// restores the persisted snapshot: both are mocked so this pure suite can drive
-// the derive itself.
-vi.mock('@/lib/notifications', () => ({ applyGlanceablePushData: vi.fn(async () => true) }));
-vi.mock('./persist', () => ({ restorePersistedGlanceable: vi.fn(async () => undefined) }));
+// The refresh restores the persisted snapshot so the publisher fences against
+// it; the restore is mocked so this pure suite drives the derive itself.
+vi.mock('./persist', async importOriginal => {
+  const actual = await importOriginal<typeof PersistModule>();
+  return {
+    ...actual,
+    restorePersistedGlanceable: vi.fn(async () => undefined),
+    getLastGlanceableSnapshot: () => null,
+  };
+});
+vi.mock('./ask-binding', () => ({
+  recordSelectedAsk: vi.fn(),
+  subscribeAskBound: () => () => undefined,
+  whenAskBindingSettled: async () => undefined,
+}));
 // The ack store's hydration read, so a case can hold the store in `loading`.
 vi.mock('@/lib/persist/encrypted-kv', async () => {
   const { sessionAttentionKvFake } = await import('@/test/session-attention-fake');
@@ -511,8 +533,26 @@ describe('refreshGlanceableSurfacesFromRows', () => {
   const RAISE = '2026-01-01T00:00:00.000Z';
   const DAY_MS = 24 * 60 * 60 * 1000;
 
+  function collectSink() {
+    const snapshots: GlanceableAgentsSnapshot[] = [];
+    const sink: GlanceableSink = {
+      publish: snapshot => {
+        snapshots.push(snapshot);
+      },
+      startOrUpdate: () => undefined,
+      endImmediate: () => undefined,
+    };
+    registerGlanceableSink(sink);
+    return {
+      snapshots,
+      release: () => {
+        unregisterGlanceableSink(sink);
+      },
+    };
+  }
+
   beforeEach(async () => {
-    vi.mocked(applyGlanceablePushData).mockClear();
+    _resetHomeWidgetDataForTests();
     resetSessionAttentionKvFake();
     __resetSessionAttentionForTests();
     // Settle the store first, so the wait below resolves at once unless a case
@@ -521,6 +561,7 @@ describe('refreshGlanceableSurfacesFromRows', () => {
   });
 
   afterEach(() => {
+    _resetHomeWidgetDataForTests();
     // Open any read a case gated, so its hydration cannot resolve into a later
     // case.
     resetSessionAttentionKvFake();
@@ -544,6 +585,7 @@ describe('refreshGlanceableSurfacesFromRows', () => {
     expect(getHydrationSnapshot()).toBe('loading');
 
     let settled = false;
+    const { snapshots, release } = collectSink();
     const derive = (async () => {
       await refreshGlanceableSurfacesFromRows({ rows: [PERMISSION_ROW], scope, now: 1 });
       settled = true;
@@ -553,16 +595,15 @@ describe('refreshGlanceableSurfacesFromRows', () => {
     // only the held hydration read can keep the derive back.
     await nextEventLoopTurn();
     expect(settled).toBe(false);
-    expect(applyGlanceablePushData).not.toHaveBeenCalled();
+    expect(snapshots).toEqual([]);
 
     releaseRead();
     await derive;
-    expect(applyGlanceablePushData).toHaveBeenCalledTimes(1);
+    expect(snapshots).toHaveLength(1);
     // The restored ack made the raise idle, so the earlier answer was not
     // published as waiting.
-    expect(applyGlanceablePushData).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'active_agents_glanceable', needsInput: 0 })
-    );
+    expect(snapshots[0]).toMatchObject({ needsInput: 0 });
+    release();
   });
 
   it('still derives after the bounded deadline when the ack store never settles', async () => {
@@ -570,14 +611,36 @@ describe('refreshGlanceableSurfacesFromRows', () => {
     // the derive, and it must, instead of hanging the wrist control's refresh.
     __resetSessionAttentionForTests();
     expect(getHydrationSnapshot()).toBe('loading');
+    const { snapshots, release } = collectSink();
 
     // Real clock on purpose: this case pins the production deadline itself.
     await refreshGlanceableSurfacesFromRows({ rows: [PERMISSION_ROW], scope, now: 1 });
-    expect(applyGlanceablePushData).toHaveBeenCalledTimes(1);
+    expect(snapshots).toHaveLength(1);
     // The unhydrated store left the raise unanswered, so it still counts as
     // waiting — the derive ran regardless, which is the fail-open contract.
-    expect(applyGlanceablePushData).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'active_agents_glanceable', needsInput: 1 })
-    );
+    expect(snapshots[0]).toMatchObject({ needsInput: 1 });
+    release();
+  });
+
+  it('preserves the held Home widget approval key and titles instead of wiping widget details', async () => {
+    const heldKey = 'a'.repeat(64);
+    const titledRow = { ...PERMISSION_ROW, title: 'Fix flaky test' };
+    setHomeWidgetDetails({
+      ...buildHomeWidgetDetails([titledRow]),
+      approvalKey: heldKey,
+    });
+    const { snapshots, release } = collectSink();
+
+    await refreshGlanceableSurfacesFromRows({ rows: [titledRow], scope, now: 1 });
+
+    expect(snapshots).toHaveLength(1);
+    // The caller-supplied clock drives the frame timestamps.
+    expect(snapshots[0]?.updatedAt).toBe('1970-01-01T00:00:00.001Z');
+    expect(getHomeWidgetDetails()).toMatchObject({
+      approvalKey: heldKey,
+      primaryTitle: 'Fix flaky test',
+      waitingAgents: [{ title: 'Fix flaky test', kind: 'permission' }],
+    });
+    release();
   });
 });

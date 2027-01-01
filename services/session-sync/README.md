@@ -597,7 +597,7 @@ Wrangler rate-limit bindings are tunable per deployment and apply per Cloudflare
 |---|---|---|
 | `EXCHANGE_IP_LIMITER` | Client IP, before credential verification | 120 |
 | `EXCHANGE_ACCOUNT_LIMITER` | Verified account, before account SQL | 60 |
-| `USER_REQUEST_LIMITER` | Authenticated user, registration, deletion, and blob PUT | 1,200 |
+| `USER_REQUEST_LIMITER` | Authenticated user, session registration, status updates, deletion, blob PUT, session discovery, session/presence/notification ticket minting, session command submission and status reads, presence instance commands, and live/presence/notification WebSocket upgrades | 1,200 |
 | `USER_BLOB_LIMITER` | Authenticated user, blob PUT | 300 |
 | `USER_DATA_BLOCK_LIMITER` | Authenticated user, prepaid read/batch blocks | 120 blocks |
 
@@ -948,13 +948,18 @@ instances reject with `instance_offline` (HTTP 409). No mailbox or command paylo
 is stored. Runner-owned types include `create_session`, `list_directories`,
 `list_models`, and `list_agents`; session commands remain on SessionRelayDO.
 
-Native `list_models` accepts `{cursor?:number}` with a nonnegative integer offset.
-Its successful result is `{models:[{id,providerID,name,limit,variants}],nextCursor:number|null}`;
+Native `list_models` accepts `{cursor?:number,catalogRevision?:string}`: `cursor` is a
+nonnegative integer offset, and later pages echo the first page's `catalogRevision`.
+Its successful result is
+`{models:[{id,providerID,name,limit,variants}],nextCursor:number|null,catalogRevision:string}`;
+`catalogRevision` is required on every page and is a 64-character lowercase-hex string.
 `limit` retains context/input/output token limits and `variants` contains `{id}` entries.
 The runner pages encoded model entries within 48 KiB, leaving room for the command
 outcome and relay envelope. Consumers use `listNativeModels(connection, instanceID)`
-to validate and collect every page until `nextCursor:null`; missing/malformed pages,
-unknown outcomes and nonadvancing cursors are errors, never truncated catalogs.
+to validate and collect every page until `nextCursor:null`. Missing/malformed pages,
+unknown outcomes, a `catalog_changed` outcome, changed or mismatched `catalogRevision`
+values, and nonadvancing or skipped cursors are errors, never truncated or partial
+catalogs.
 
 The development web preview is available at `/native-remote` for personal presence
 and `/organizations/:id/native-remote` for organization presence. Both routes remain

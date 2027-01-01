@@ -8,6 +8,7 @@ import {
   getSecurityCommandInvalidationScopes,
   SECURITY_COMMAND_TYPES,
 } from '@kilocode/app-shared/security-agent';
+import type * as ReactQueryModule from '@tanstack/react-query';
 import { QueryClient } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -16,6 +17,7 @@ import {
   invalidateSecurityAgentCommandObserver,
   invalidateSecurityQueryScopes,
 } from './use-security-agent-commands';
+import { useDeleteFindingsByRepository } from './use-security-orphaned-findings';
 import {
   makeCommand,
   makeIds,
@@ -25,10 +27,46 @@ import {
 } from './use-security-agent-commands.test-helpers';
 import { BATCH_COMMAND_LIMIT, chunkCommandIds, splitTrackedCommandIds } from '@/lib/security-agent';
 import { type useTRPC } from '@/lib/trpc';
+import { scheduleCacheMaintenance } from '@/lib/query/schedule-cache-maintenance';
 import { isMissingQueryProcedureError } from '@/lib/trpc-error';
 
+const trpcMock = vi.hoisted(() => ({ current: {} as unknown }));
+const mutationCapture = vi.hoisted(() => ({
+  options: null as null | { onSettled?: () => Promise<void> },
+  queryClient: { invalidateQueries: vi.fn(() => Promise.resolve(undefined)) },
+  reset() {
+    this.options = null;
+  },
+}));
+
 vi.mock('@/lib/trpc', () => ({
-  useTRPC: () => ({}),
+  useTRPC: () => trpcMock.current,
+  trpcClient: {},
+}));
+
+vi.mock('@tanstack/react-query', async importOriginal => {
+  const actual = await importOriginal<typeof ReactQueryModule>();
+  return {
+    ...actual,
+    useMutation: (options: { onSettled?: () => Promise<void> }) => {
+      mutationCapture.options = options;
+      return {};
+    },
+    useQueryClient: () => mutationCapture.queryClient,
+  };
+});
+
+vi.mock('@/i18n', () => ({
+  i18n: { t: (key: string) => key },
+}));
+
+vi.mock('@/lib/refusal-toast', () => ({
+  announceTrialRefusal: vi.fn(),
+}));
+
+vi.mock('@/lib/trial-refusal', () => ({
+  useCanManageBilling: () => false,
+  useBillingAction: () => undefined,
 }));
 
 vi.mock('@/lib/a11y/announcing-toast', () => ({
@@ -60,6 +98,8 @@ describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
       getLastSyncTime: { queryKey: makeKeyer('personal:getLastSyncTime') },
       getRepositories: { queryKey: makeKeyer('personal:getRepositories') },
       getRepositoryCount: { queryKey: makeKeyer('personal:getRepositoryCount') },
+      getOrphanedRepositories: { queryKey: makeKeyer('personal:getOrphanedRepositories') },
+      getAutoDismissEligible: { queryKey: makeKeyer('personal:getAutoDismissEligible') },
       getPermissionStatus: { queryKey: makeKeyer('personal:getPermissionStatus') },
       getConfig: { queryKey: makeKeyer('personal:getConfig') },
     };
@@ -73,6 +113,8 @@ describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
       getLastSyncTime: { queryKey: makeKeyer('org:getLastSyncTime') },
       getRepositories: { queryKey: makeKeyer('org:getRepositories') },
       getRepositoryCount: { queryKey: makeKeyer('org:getRepositoryCount') },
+      getOrphanedRepositories: { queryKey: makeKeyer('org:getOrphanedRepositories') },
+      getAutoDismissEligible: { queryKey: makeKeyer('org:getAutoDismissEligible') },
       getPermissionStatus: { queryKey: makeKeyer('org:getPermissionStatus') },
       getConfig: { queryKey: makeKeyer('org:getConfig') },
     };
@@ -230,6 +272,78 @@ describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
     await observeSettlement;
     expect(settled).toBe(true);
   });
+
+  it.each([
+    {
+      scope: 'personal',
+      orphanedKey: ['personal:getOrphanedRepositories'],
+      autoDismissKey: ['personal:getAutoDismissEligible'],
+    },
+    {
+      scope: 'org_1',
+      orphanedKey: ['org:getOrphanedRepositories', { organizationId: 'org_1' }],
+      autoDismissKey: ['org:getAutoDismissEligible', { organizationId: 'org_1' }],
+    },
+  ])(
+    'invalidates orphanedRepositories and autoDismissEligible for $scope',
+    async ({ scope, orphanedKey, autoDismissKey }) => {
+      const invalidateQueries = vi.fn(() => Promise.resolve(undefined));
+      await invalidateSecurityQueryScopes(
+        {
+          trpc: asTrpcStub(makeScopeTrpcStub()),
+          queryClient: asQueryClient({ invalidateQueries }),
+        },
+        scope,
+        ['orphanedRepositories', 'autoDismissEligible']
+      );
+
+      expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: orphanedKey });
+      expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: autoDismissKey });
+    }
+  );
+
+  it.each([
+    {
+      scope: 'personal',
+      keys: [
+        ['personal:getFinding'],
+        ['personal:getStats'],
+        ['personal:getDashboardStats'],
+        ['personal:getOrphanedRepositories'],
+        ['personal:getAutoDismissEligible'],
+      ],
+    },
+    {
+      scope: 'org_1',
+      keys: [
+        ['org:getFinding', { organizationId: 'org_1' }],
+        ['org:getStats', { organizationId: 'org_1' }],
+        ['org:getDashboardStats', { organizationId: 'org_1' }],
+        ['org:getOrphanedRepositories', { organizationId: 'org_1' }],
+        ['org:getAutoDismissEligible', { organizationId: 'org_1' }],
+      ],
+    },
+  ])(
+    'deleting a repository findings invalidates every shared bulk-delete scope for $scope',
+    async ({ scope, keys }) => {
+      const invalidateQueries = mutationCapture.queryClient.invalidateQueries;
+      invalidateQueries.mockClear();
+      vi.mocked(scheduleCacheMaintenance).mockClear();
+      mutationCapture.reset();
+      trpcMock.current = makeScopeTrpcStub();
+
+      useDeleteFindingsByRepository(scope);
+      const options: { onSettled?: () => Promise<void> } | null = mutationCapture.options;
+      expect(options?.onSettled).toBeTypeOf('function');
+      await options?.onSettled?.();
+
+      expect(invalidateQueries).toHaveBeenCalledTimes(keys.length);
+      for (const key of keys) {
+        expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: key });
+      }
+      expect(scheduleCacheMaintenance).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it.each(SECURITY_COMMAND_TYPES)(
     'keeps %s command invalidation from widening to config',

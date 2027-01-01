@@ -125,7 +125,9 @@ export const securityAgentRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.securityAgentWrite })
     .input(handlers.deleteFindingsByRepository.inputSchema)
     .mutation(handlers.deleteFindingsByRepository.handler),
-  getAutoDismissEligible: personalSecurityAgentProcedure.query(handlers.getAutoDismissEligible),
+  getAutoDismissEligible: personalSecurityAgentProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentRead })
+    .query(handlers.getAutoDismissEligible),
   autoDismissEligible: personalSecurityAgentProcedure.mutation(handlers.autoDismissEligible),
   getAuditReport: personalSecurityAgentProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.securityAgentRead })

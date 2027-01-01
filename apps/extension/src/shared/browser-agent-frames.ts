@@ -44,6 +44,10 @@ export interface BrowserAgentFrame {
 
 const framePayloadSchema = z.object({
   id: z.string(),
+  loaderId: z
+    .string()
+    .optional()
+    .transform(value => (value === '' ? undefined : value)),
   parentId: z.string().optional(),
   securityOrigin: z.string().optional(),
   url: z.string(),
@@ -82,12 +86,18 @@ const frameOriginOf = (frame: z.infer<typeof framePayloadSchema>, childFrame: bo
   return OPAQUE_SECURITY_ORIGINS.has(declared) ? 'opaque:null' : declared;
 };
 
+interface FlattenedFrameTree {
+  readonly frames: readonly BrowserAgentFrame[];
+  readonly loaderIds: ReadonlyMap<string, string>;
+}
+
 /** `childTarget` marks an out-of-process iframe's own tree, whose root is a child frame of the tab. */
 const flattenFrameTree = (
   root: z.infer<typeof frameTreeChildSchema>,
   childTarget: boolean
-): readonly BrowserAgentFrame[] => {
+): FlattenedFrameTree => {
   const frames: BrowserAgentFrame[] = [];
+  const loaderIds = new Map<string, string>();
   const visit = (tree: z.infer<typeof frameTreeChildSchema>): void => {
     frames.push({
       id: tree.frame.id,
@@ -95,6 +105,12 @@ const flattenFrameTree = (
       ...(tree.frame.parentId === undefined ? {} : { parentId: tree.frame.parentId }),
       url: tree.frame.url,
     });
+
+    const loaderId = tree.frame.loaderId === '' ? undefined : tree.frame.loaderId;
+
+    if (loaderId !== undefined) {
+      loaderIds.set(tree.frame.id, loaderId);
+    }
 
     for (const child of tree.childFrames ?? []) {
       const nested = frameTreeChildSchema.safeParse(child);
@@ -107,7 +123,7 @@ const flattenFrameTree = (
 
   visit(root);
 
-  return frames;
+  return { frames, loaderIds };
 };
 
 /**
@@ -120,7 +136,7 @@ const flattenFrameTree = (
  */
 const readSameProcessFrames = async (
   session: Pick<BrowserToolPageSession, 'send'>
-): Promise<readonly BrowserAgentFrame[] | undefined> => {
+): Promise<FlattenedFrameTree | undefined> => {
   let payload: Record<string, unknown> | undefined = undefined;
 
   try {
@@ -161,6 +177,8 @@ export interface AgentFrameInventory {
   readonly complete: boolean;
   /** Without a debugger protocol: per frame id, the frame each of its `<iframe>`/`<frame>` elements hosts. */
   readonly owners?: ReadonlyMap<string, readonly (string | undefined)[]>;
+  /** Normalized `Page.Frame.loaderId` per frame id; omitted on the isolated-probe path. */
+  readonly loaderIds?: ReadonlyMap<string, string>;
 }
 
 export type AgentFrameSession = Pick<BrowserToolPageSession, 'isolatedProbe' | 'send'> & {
@@ -184,7 +202,7 @@ export type AgentFrameSession = Pick<BrowserToolPageSession, 'isolatedProbe' | '
 const readChildFrame = async (
   session: Pick<BrowserToolPageSession, 'send'>,
   sessionId: string
-): Promise<readonly BrowserAgentFrame[] | undefined> => {
+): Promise<FlattenedFrameTree | undefined> => {
   try {
     const parsed = frameTreePayloadSchema.safeParse(
       await session.send('Page.getFrameTree', undefined, sessionId)
@@ -213,13 +231,14 @@ export const readAgentFrames = async (session: AgentFrameSession): Promise<Agent
   }
 
   const sameProcess = await readSameProcessFrames(session);
-  const frames: BrowserAgentFrame[] = [...(sameProcess ?? [])];
+  const frames: BrowserAgentFrame[] = [...(sameProcess?.frames ?? [])];
+  const loaderIds = new Map<string, string>(sameProcess?.loaderIds ?? []);
   const main = mainFrameOf(frames);
   const childSessions = new Map<string, string>();
 
   if (main === undefined) {
     // Without a main frame there is no anchor for an OOPIF and no way to tell the tab's own origin: report no frames so every caller withholds.
-    return { childSessions, complete: false, frames };
+    return { childSessions, complete: false, frames, loaderIds };
   }
 
   const attached: ReadonlyMap<string, BrowserToolChildFrame> = session.childFrames?.() ?? new Map();
@@ -239,8 +258,10 @@ export const readAgentFrames = async (session: AgentFrameSession): Promise<Agent
     }))
   );
 
+  const childReadFailed = childFrames.some(({ tree }) => tree === undefined);
+
   for (const { child, frameId, tree } of childFrames) {
-    const root = tree?.[0];
+    const root = tree?.frames[0];
     const url = root?.url === undefined || root.url === '' ? child.url : root.url;
 
     frames.push({
@@ -251,7 +272,17 @@ export const readAgentFrames = async (session: AgentFrameSession): Promise<Agent
       url,
     });
 
-    for (const nested of tree?.slice(1) ?? []) {
+    for (const [id, loaderId] of tree?.loaderIds ?? []) {
+      loaderIds.set(id, loaderId);
+    }
+
+    const rootLoaderId = root === undefined ? undefined : tree?.loaderIds.get(root.id);
+
+    if (rootLoaderId !== undefined) {
+      loaderIds.set(frameId, rootLoaderId);
+    }
+
+    for (const nested of tree?.frames.slice(1) ?? []) {
       if (!seenFrameIds.has(nested.id)) {
         seenFrameIds.add(nested.id);
         frames.push({
@@ -264,7 +295,12 @@ export const readAgentFrames = async (session: AgentFrameSession): Promise<Agent
     }
   }
 
-  return { childSessions, complete: !sessionsWithoutChildTargets.has(session), frames };
+  return {
+    childSessions,
+    complete: !sessionsWithoutChildTargets.has(session) && !childReadFailed,
+    frames,
+    loaderIds,
+  };
 };
 
 /**
@@ -1154,7 +1190,7 @@ export const captureAgentAriaSnapshot = async (
   const readableTrees = new Map<string, readonly AxNode[]>();
   const unreadableFrameIds = new Set<string>();
   const descendantIds = new Set(descendants.map(frame => frame.id));
-  const [treeReads, ownerAnchors] = await Promise.all([
+  const [treeReads, initialOwnerAnchors] = await Promise.all([
     Promise.all(
       readableTreeFrames.map(async frame => ({
         frame,
@@ -1177,13 +1213,28 @@ export const captureAgentAriaSnapshot = async (
     }),
   ]);
 
-  // A frame can navigate between the inventory and its accessibility read: only a frame that still shows a readable document keeps its tree.
+  // A frame can navigate between the inventory and its accessibility read: only a frame that still shows the same readable document keeps its tree.
   const current = await readAgentFrames(session);
   const stillReadable = readableFrameIds(current.frames, scope.readableOrigins);
   // A withheld frame is named by the origin it shows now: that is the grant a caller would have to ask for.
   const currentOrigins = new Map(current.frames.map(frame => [frame.id, frame.origin]));
+  const currentById = new Map(current.frames.map(frame => [frame.id, frame]));
+  const documentMatches = (frameId: string, origin: string): boolean => {
+    const after = currentById.get(frameId);
 
-  if (!stillReadable.has(root.id) && root.parentId !== undefined) {
+    return (
+      after !== undefined &&
+      after.origin === origin &&
+      inventory.loaderIds?.get(frameId) === current.loaderIds?.get(frameId) &&
+      inventory.childSessions.get(frameId) === current.childSessions.get(frameId)
+    );
+  };
+  const ownerAnchors = new Map(initialOwnerAnchors);
+
+  if (
+    root.parentId !== undefined &&
+    (!stillReadable.has(root.id) || !documentMatches(root.id, root.origin))
+  ) {
     return {
       childSessions: inventory.childSessions,
       lines: [],
@@ -1195,14 +1246,64 @@ export const captureAgentAriaSnapshot = async (
     };
   }
 
-  if (root.parentId === undefined && mainFrameOf(current.frames)?.origin !== root.origin) {
-    throw new Error(
-      'The tab’s page changed while it was being read, so no snapshot was returned. Try again once the page has loaded.'
-    );
+  if (root.parentId === undefined) {
+    const currentMain = mainFrameOf(current.frames);
+
+    if (currentMain?.id !== root.id || !documentMatches(root.id, root.origin)) {
+      throw new Error(
+        'The tab’s page changed while it was being read, so no snapshot was returned. Try again once the page has loaded.'
+      );
+    }
+  }
+
+  const effectiveChildSessions = new Map(inventory.childSessions);
+  const effectiveDescendantIds = new Set(descendantIds);
+  const effectiveFrames = [...frames];
+  const newDescendants = descendantFramesOf(current.frames, root.id).filter(
+    frame => !descendantIds.has(frame.id)
+  );
+
+  for (const frame of newDescendants) {
+    effectiveDescendantIds.add(frame.id);
+
+    const childSessionId = current.childSessions.get(frame.id);
+
+    if (childSessionId !== undefined) {
+      effectiveChildSessions.set(frame.id, childSessionId);
+    }
+
+    withheldByFrameId.set(frame.id, frame.origin);
+
+    const existingIndex = effectiveFrames.findIndex(existing => existing.id === frame.id);
+
+    if (existingIndex === -1) {
+      effectiveFrames.push(frame);
+    } else {
+      effectiveFrames[existingIndex] = frame;
+    }
+  }
+
+  const effectiveParents = frameParentMap(effectiveFrames);
+
+  if (newDescendants.length > 0) {
+    const newAnchors = await readFrameOwnerAnchors({
+      childSessions: effectiveChildSessions,
+      frameIds: new Set(newDescendants.map(frame => frame.id)),
+      parents: frameParentMap(current.frames),
+      session,
+    });
+
+    for (const [frameId, anchor] of newAnchors) {
+      ownerAnchors.set(frameId, anchor);
+    }
   }
 
   for (const { frame, tree } of treeReads) {
-    if (tree === undefined || !stillReadable.has(frame.id)) {
+    if (
+      tree === undefined ||
+      !stillReadable.has(frame.id) ||
+      !documentMatches(frame.id, frame.origin)
+    ) {
       // A granted frame that cannot be read is withheld, exactly like an ungranted one: the agent must not infer content from its absence.
       unreadableFrameIds.add(frame.id);
       withheldByFrameId.set(frame.id, currentOrigins.get(frame.id) ?? frame.origin);
@@ -1212,11 +1313,11 @@ export const captureAgentAriaSnapshot = async (
   }
 
   const rootWithheld = withholdUnanchoredSubtrees({
-    childSessions: inventory.childSessions,
-    descendantIds,
-    frames,
+    childSessions: effectiveChildSessions,
+    descendantIds: effectiveDescendantIds,
+    frames: effectiveFrames,
     ownerAnchors,
-    parents,
+    parents: effectiveParents,
     readableTrees,
     rootId: root.id,
     unreadableFrameIds,
@@ -1225,19 +1326,19 @@ export const captureAgentAriaSnapshot = async (
 
   if (rootWithheld) {
     return {
-      childSessions: inventory.childSessions,
+      childSessions: effectiveChildSessions,
       lines: [],
       readableFrameIds: [],
       refs: [],
       text: '(no accessibility nodes)',
       truncated: false,
-      withheldFrames: frames
+      withheldFrames: effectiveFrames
         .filter(frame => withheldByFrameId.has(frame.id))
         .map(frame => withheldByFrameId.get(frame.id) ?? frame.origin),
     };
   }
 
-  const scopedWithheld = frames
+  const scopedWithheld = effectiveFrames
     .filter(frame => withheldByFrameId.has(frame.id))
     .map(frame => ({
       frameId: frame.id,
@@ -1253,19 +1354,24 @@ export const captureAgentAriaSnapshot = async (
     ownerFramesBySession.set(sessionKey, sessionOwners);
   }
 
-  const rootSessionKey = frameSessionIdOf(parents, inventory.childSessions, root.id) ?? '';
+  const rootSessionKey = frameSessionIdOf(effectiveParents, effectiveChildSessions, root.id) ?? '';
   const ownerFrameByBackendNodeId = ownerFramesBySession.get(rootSessionKey) ?? EMPTY_OWNERS;
   const ownerFramesByFrameId = new Map<string, ReadonlyMap<number, string>>();
+  const effectiveDescendants = effectiveFrames.filter(frame =>
+    effectiveDescendantIds.has(frame.id)
+  );
 
-  for (const frame of descendants) {
-    const sessionKey = frameSessionIdOf(parents, inventory.childSessions, frame.id) ?? '';
+  for (const frame of effectiveDescendants) {
+    const sessionKey = frameSessionIdOf(effectiveParents, effectiveChildSessions, frame.id) ?? '';
 
     ownerFramesByFrameId.set(frame.id, ownerFramesBySession.get(sessionKey) ?? EMPTY_OWNERS);
   }
 
   const childSessionFrameIds = new Set(
-    frames
-      .filter(frame => frameSessionIdOf(parents, inventory.childSessions, frame.id) !== undefined)
+    effectiveFrames
+      .filter(
+        frame => frameSessionIdOf(effectiveParents, effectiveChildSessions, frame.id) !== undefined
+      )
       .map(frame => frame.id)
   );
   const snapshot = buildScopedSnapshot({
@@ -1312,7 +1418,7 @@ export const captureAgentAriaSnapshot = async (
     : body;
 
   return {
-    childSessions: inventory.childSessions,
+    childSessions: effectiveChildSessions,
     lines,
     readableFrameIds: [
       root.id,

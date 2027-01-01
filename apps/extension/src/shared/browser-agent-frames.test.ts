@@ -347,6 +347,395 @@ describe('a page that changes while it is read', () => {
     // `browser_find` prints these lines itself, so they carry the mask too.
     expect(JSON.stringify(view.lines)).not.toMatch(/SYN.{0,2}VALUE/u);
   });
+
+  const frameWithLoader = (
+    id: string,
+    parentId: string | undefined,
+    origin: string,
+    url: string,
+    loaderId?: string
+  ): { frame: Record<string, unknown> } => ({
+    frame: {
+      ...(loaderId === undefined ? {} : { loaderId }),
+      id,
+      ...(parentId === undefined ? {} : { parentId }),
+      securityOrigin: origin,
+      url,
+    },
+  });
+
+  it('rejects a main frame whose document changed across an intervening same-origin navigation', async () => {
+    for (const afterLoader of ['loader-b', undefined]) {
+      let afterRead = false;
+      const session = createFakeSession({
+        'Accessibility.getFullAXTree': params => {
+          afterRead = true;
+
+          return params?.['frameId'] === 'main' ? MAIN_TREE : CHILD_TREE;
+        },
+        'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+        'Page.getFrameTree': () => ({
+          frameTree: {
+            childFrames: [
+              frameWithLoader(
+                'f1',
+                'main',
+                'https://pay.example.com',
+                'https://pay.example.com/widget',
+                'child-loader'
+              ),
+            ],
+            frame: frameWithLoader(
+              'main',
+              undefined,
+              'https://app.example.com',
+              'https://app.example.com/dashboard',
+              afterRead ? afterLoader : 'loader-a'
+            ).frame,
+          },
+        }),
+      });
+
+      await expect(captureAgentAriaSnapshot(session, grants)).rejects.toThrow(
+        'The tab’s page changed while it was being read'
+      );
+    }
+  });
+
+  it('rejects a targeted child root whose document changed across a same-origin navigation', async () => {
+    for (const afterLoader of ['child-b', undefined]) {
+      let afterRead = false;
+      const session = createFakeSession({
+        'Accessibility.getFullAXTree': params => {
+          afterRead = true;
+
+          return params?.['frameId'] === 'main' ? MAIN_TREE : CHILD_TREE;
+        },
+        'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+        'Page.getFrameTree': () => ({
+          frameTree: {
+            childFrames: [
+              frameWithLoader(
+                'f1',
+                'main',
+                'https://pay.example.com',
+                'https://pay.example.com/widget',
+                afterRead ? afterLoader : 'child-a'
+              ),
+            ],
+            frame: frameWithLoader(
+              'main',
+              undefined,
+              'https://app.example.com',
+              'https://app.example.com/dashboard',
+              'main-loader'
+            ).frame,
+          },
+        }),
+      });
+
+      const capture = await captureAgentAriaSnapshot(session, grants, { rootFrameId: 'f1' });
+
+      expect(capture.text).toBe('(no accessibility nodes)');
+      expect(capture.readableFrameIds).toStrictEqual([]);
+      expect(capture.withheldFrames).toStrictEqual(['https://pay.example.com']);
+    }
+  });
+
+  it('withholds a readable descendant whose document changed across a same-origin navigation', async () => {
+    for (const afterLoader of ['child-b', undefined]) {
+      let afterRead = false;
+      const session = createFakeSession({
+        'Accessibility.getFullAXTree': params => {
+          afterRead = true;
+
+          return params?.['frameId'] === 'main' ? MAIN_TREE : CHILD_TREE;
+        },
+        'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+        'Page.getFrameTree': () => ({
+          frameTree: {
+            childFrames: [
+              frameWithLoader(
+                'f1',
+                'main',
+                'https://pay.example.com',
+                'https://pay.example.com/widget',
+                afterRead ? afterLoader : 'child-a'
+              ),
+            ],
+            frame: frameWithLoader(
+              'main',
+              undefined,
+              'https://app.example.com',
+              'https://app.example.com/dashboard',
+              'main-loader'
+            ).frame,
+          },
+        }),
+      });
+
+      const capture = await captureAgentAriaSnapshot(session, grants);
+
+      expect(capture.text).toContain('- button "Submit" [ref=e2]');
+      expect(capture.text).toContain(
+        '- iframe [ref=e10] [origin withheld: https://pay.example.com]'
+      );
+      expect(capture.text).not.toContain('marker-42');
+      expect(capture.readableFrameIds).toStrictEqual(['main']);
+    }
+  });
+
+  it('withholds a newly attached ungranted same-process frame found on the post-read recheck', async () => {
+    const newOrigin = 'https://new.example.com';
+    const mainTreeWithAttachedFrame = {
+      nodes: [
+        { childIds: ['2', '4'], nodeId: '1', role: { value: 'RootWebArea' } },
+        { backendDOMNodeId: 2, name: { value: 'Submit' }, nodeId: '2', role: { value: 'button' } },
+        { backendDOMNodeId: 10, childIds: ['5'], nodeId: '4', role: { value: 'Iframe' } },
+        {
+          backendDOMNodeId: 11,
+          name: { value: 'new frame secret text' },
+          nodeId: '5',
+          role: { value: 'StaticText' },
+        },
+      ],
+    };
+    const captureWithOwner = async (owner: number | undefined) => {
+      let treeReads = 0;
+
+      return captureAgentAriaSnapshot(
+        createFakeSession({
+          'Accessibility.getFullAXTree': params =>
+            params?.['frameId'] === 'main' ? mainTreeWithAttachedFrame : CHILD_TREE,
+          'DOM.getFrameOwner': params =>
+            params?.['frameId'] === 'new-frame' && owner !== undefined
+              ? { backendNodeId: owner }
+              : {},
+          'Page.getFrameTree': () => {
+            treeReads += 1;
+
+            return treeReads === 1
+              ? {
+                  frameTree: {
+                    frame: frameWithLoader(
+                      'main',
+                      undefined,
+                      'https://app.example.com',
+                      'https://app.example.com/dashboard',
+                      'main-loader'
+                    ).frame,
+                  },
+                }
+              : {
+                  frameTree: {
+                    childFrames: [
+                      frameWithLoader(
+                        'new-frame',
+                        'main',
+                        newOrigin,
+                        `${newOrigin}/embed`,
+                        'new-loader'
+                      ),
+                    ],
+                    frame: frameWithLoader(
+                      'main',
+                      undefined,
+                      'https://app.example.com',
+                      'https://app.example.com/dashboard',
+                      'main-loader'
+                    ).frame,
+                  },
+                };
+          },
+        }),
+        { readableOrigins: ['https://app.example.com'] }
+      );
+    };
+
+    const anchored = await captureWithOwner(10);
+
+    expect(anchored.text).toContain('- button "Submit" [ref=e2]');
+    expect(anchored.text).toContain(`- iframe [ref=e10] [origin withheld: ${newOrigin}]`);
+    expect(anchored.text).not.toContain('new frame secret text');
+
+    const unanchored = await captureWithOwner(undefined);
+
+    expect(unanchored.text).toBe('(no accessibility nodes)');
+    expect(unanchored.text).not.toContain('new frame secret text');
+    expect(unanchored.readableFrameIds).toStrictEqual([]);
+  });
+
+  it('withholds a newly attached nested frame under a readable frame', async () => {
+    const secretOrigin = 'https://nested-secret.example.com';
+    const readableChildTree = {
+      nodes: [
+        { childIds: ['2', '3'], nodeId: '1', role: { value: 'RootWebArea' } },
+        {
+          backendDOMNodeId: 21,
+          name: { value: 'card marker-42' },
+          nodeId: '2',
+          role: { value: 'StaticText' },
+        },
+        { backendDOMNodeId: 60, childIds: ['4'], nodeId: '3', role: { value: 'Iframe' } },
+        {
+          backendDOMNodeId: 61,
+          name: { value: 'nested new secret' },
+          nodeId: '4',
+          role: { value: 'StaticText' },
+        },
+      ],
+    };
+    const captureWithNestedOwner = async (owner: number | undefined) => {
+      let treeReads = 0;
+
+      return captureAgentAriaSnapshot(
+        createFakeSession({
+          'Accessibility.getFullAXTree': params => {
+            if (params?.['frameId'] === 'main') {
+              return MAIN_TREE;
+            }
+
+            return params?.['frameId'] === 'f1' ? readableChildTree : CHILD_TREE;
+          },
+          'DOM.getFrameOwner': params => {
+            if (params?.['frameId'] === 'f1') {
+              return { backendNodeId: 10 };
+            }
+
+            return params?.['frameId'] === 'new-nested' && owner !== undefined
+              ? { backendNodeId: owner }
+              : {};
+          },
+          'Page.getFrameTree': () => {
+            treeReads += 1;
+
+            return treeReads === 1
+              ? {
+                  frameTree: {
+                    childFrames: [
+                      frameWithLoader(
+                        'f1',
+                        'main',
+                        'https://pay.example.com',
+                        'https://pay.example.com/widget',
+                        'child-loader'
+                      ),
+                    ],
+                    frame: frameWithLoader(
+                      'main',
+                      undefined,
+                      'https://app.example.com',
+                      'https://app.example.com/dashboard',
+                      'main-loader'
+                    ).frame,
+                  },
+                }
+              : {
+                  frameTree: {
+                    childFrames: [
+                      {
+                        childFrames: [
+                          frameWithLoader(
+                            'new-nested',
+                            'f1',
+                            secretOrigin,
+                            `${secretOrigin}/embed`,
+                            'nested-loader'
+                          ),
+                        ],
+                        frame: frameWithLoader(
+                          'f1',
+                          'main',
+                          'https://pay.example.com',
+                          'https://pay.example.com/widget',
+                          'child-loader'
+                        ).frame,
+                      },
+                    ],
+                    frame: frameWithLoader(
+                      'main',
+                      undefined,
+                      'https://app.example.com',
+                      'https://app.example.com/dashboard',
+                      'main-loader'
+                    ).frame,
+                  },
+                };
+          },
+        }),
+        grants
+      );
+    };
+
+    const anchored = await captureWithNestedOwner(60);
+
+    expect(anchored.text).toContain('- text: card marker-42');
+    expect(anchored.text).toContain(`[origin withheld: ${secretOrigin}]`);
+    expect(anchored.text).not.toContain('nested new secret');
+
+    const unanchored = await captureWithNestedOwner(undefined);
+
+    expect(unanchored.text).not.toContain('nested new secret');
+    expect(unanchored.text).toContain('[origin withheld: https://pay.example.com]');
+  });
+
+  it('withholds a frame whose child session changed on the post-read recheck', async () => {
+    const secondSession = 'child-session-2';
+    const attached = new Map([
+      [
+        OOPIF_ID,
+        {
+          sessionId: OOPIF_SESSION,
+          url: `${OOPIF_ORIGIN}/frame`,
+        },
+      ],
+    ]);
+    const session = createFakeSession(
+      {
+        'Accessibility.getFullAXTree': (_params, sessionId) => {
+          if (sessionId === undefined) {
+            attached.set(OOPIF_ID, {
+              sessionId: secondSession,
+              url: `${OOPIF_ORIGIN}/frame`,
+            });
+
+            return OOPIF_MAIN_TREE;
+          }
+
+          return sessionId === OOPIF_SESSION ? OOPIF_CHILD_TREE : { nodes: [] };
+        },
+        'DOM.getFrameOwner': params =>
+          params?.['frameId'] === OOPIF_ID ? { backendNodeId: 5 } : {},
+        'Page.getFrameTree': (_params, sessionId) =>
+          sessionId === undefined
+            ? {
+                frameTree: {
+                  frame: { id: 'main', securityOrigin: MAIN_ORIGIN, url: `${MAIN_ORIGIN}/` },
+                },
+              }
+            : {
+                frameTree: {
+                  frame: {
+                    id: OOPIF_ID,
+                    loaderId: 'oopif-loader',
+                    parentId: 'main',
+                    url: `${OOPIF_ORIGIN}/frame`,
+                  },
+                },
+              },
+      },
+      attached
+    );
+
+    const capture = await captureAgentAriaSnapshot(session, {
+      readableOrigins: [MAIN_ORIGIN, OOPIF_ORIGIN],
+    });
+
+    expect(capture.text).toContain('- button "Submit" [ref=e2]');
+    expect(capture.text).not.toContain('oopif marker-9');
+    expect(capture.text).toContain(`[origin withheld: ${OOPIF_ORIGIN}]`);
+    expect(capture.readableFrameIds).toStrictEqual(['main']);
+  });
 });
 
 describe('scoped snapshot', () => {
@@ -2005,6 +2394,66 @@ describe('out-of-process iframes', () => {
     const boxes = await readWithheldFrameBoxes(session, inventory.frames, withheld);
 
     expect(boxes).toStrictEqual({ boxes: [{ height: 200, left: 40, top: 120, width: 400 }] });
+  });
+
+  it('reports the inventory incomplete while an OOPIF frame tree is unreadable and recovers after', async () => {
+    let childTree: () => Record<string, unknown> = () => {
+      throw new Error('Target closed.');
+    };
+    const session = oopifSession({
+      'Page.getFrameTree': (_params, sessionId) => {
+        if (sessionId === OOPIF_SESSION) {
+          return childTree();
+        }
+
+        return {
+          frameTree: {
+            frame: { id: 'main', securityOrigin: MAIN_ORIGIN, url: `${MAIN_ORIGIN}/` },
+          },
+        };
+      },
+    });
+
+    const failed = await readAgentFrames(session);
+
+    expect(failed.complete).toBe(false);
+    expect(failed.frames).toContainEqual({
+      id: OOPIF_ID,
+      origin: OOPIF_ORIGIN,
+      parentId: 'main',
+      url: `${OOPIF_ORIGIN}/frame`,
+    });
+
+    const withheld = withheldFramesOf(failed.frames, [MAIN_ORIGIN]);
+
+    expect(withheld).toStrictEqual([{ frameId: OOPIF_ID, origin: OOPIF_ORIGIN }]);
+    await expect(readWithheldFrameBoxes(session, failed.frames, withheld)).resolves.toStrictEqual({
+      boxes: [{ height: 200, left: 40, top: 120, width: 400 }],
+    });
+
+    childTree = () => ({ frameTree: { frame: { id: OOPIF_ID } } });
+
+    const malformed = await readAgentFrames(session);
+
+    expect(malformed.complete).toBe(false);
+    expect(malformed.frames.some(frame => frame.id === OOPIF_ID)).toBe(true);
+
+    childTree = () => ({
+      frameTree: {
+        frame: {
+          id: OOPIF_ID,
+          loaderId: 'oopif-loader',
+          parentId: 'main',
+          securityOrigin: OOPIF_ORIGIN,
+          url: `${OOPIF_ORIGIN}/frame`,
+        },
+      },
+    });
+
+    const recovered = await readAgentFrames(session);
+
+    expect(recovered.complete).toBe(true);
+    expect(recovered.loaderIds?.get(OOPIF_ID)).toBe('oopif-loader');
   });
 
   it('renders the tab’s own tree when the frame tree call fails', async () => {

@@ -40,10 +40,12 @@ import {
 } from './browser-tool-redaction';
 import { compileSearchPattern, UNSAFE_PATTERN_PROBLEM } from './browser-tool-search-pattern';
 import {
+  ARIA_REF_PREFIX,
   buildDomAriaSnapshotFunction,
   MAX_BROWSER_TOOL_FIND_LINES,
   MAX_BROWSER_TOOL_SNAPSHOT_LINES,
   renderBrowserAriaSnapshotLine,
+  toAriaRef,
 } from './browser-tool-snapshot';
 import type { BrowserAriaSnapshotLine } from './browser-tool-snapshot';
 import {
@@ -904,7 +906,7 @@ const domGetDocumentResponseSchema = z.object({
 const domQuerySelectorAllResponseSchema = z.object({ nodeIds: z.array(z.number()) });
 const injectedNumberSchema = z.number();
 
-const refPattern = /^(?:ref=)?((?:f\d+)?e\d+)$/u;
+const refPattern = new RegExp(`^(?:ref=)?((?:f\\d+)?${ARIA_REF_PREFIX}\\d+)$`, 'u');
 const parseRef = (target: string): string | undefined => refPattern.exec(target.trim())?.[1];
 
 const truncateText = (text: string): string =>
@@ -4113,7 +4115,7 @@ export const createBrowserToolSession = ({
       allocateRef: () => {
         scriptingRefCount += 1;
 
-        return `e${String(scriptingRefCount)}`;
+        return toAriaRef(scriptingRefCount);
       },
       frameTree,
       readFrame: async (childFrameId, maxDepth, timeoutMs) => {

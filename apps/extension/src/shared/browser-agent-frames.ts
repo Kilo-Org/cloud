@@ -21,9 +21,15 @@ import type {
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
 import type { ScreenshotBox } from './browser-screenshot-masking';
 import {
+  backendNodeIdOfRef,
+  INTERACTIVE_ROLES,
   MAX_BROWSER_TOOL_NAME_LENGTH,
   MAX_BROWSER_TOOL_SNAPSHOT_LINES,
+  TEXT_ROLES,
+  toAriaRef,
 } from './browser-tool-snapshot';
+
+export { backendNodeIdOfRef };
 
 /**
  * Frame scoping for agent callers (SPEC "Frame scoping"): an agent reads the
@@ -402,44 +408,10 @@ const axNodeSchema = z.object({
 const axTreePayloadSchema = z.object({ nodes: z.array(axNodeSchema).optional() });
 type AxNode = z.infer<typeof axNodeSchema>;
 
-const INTERACTIVE_ROLES: ReadonlySet<string> = new Set([
-  'button',
-  'checkbox',
-  'combobox',
-  'link',
-  'listbox',
-  'menuitem',
-  'option',
-  'radio',
-  'searchbox',
-  'slider',
-  'spinbutton',
-  'switch',
-  'tab',
-  'textbox',
-  'treeitem',
-]);
-
-const TEXT_ROLES: ReadonlySet<string> = new Set([
-  'InlineTextBox',
-  'LineBreak',
-  'StaticText',
-  'text',
-]);
-
 const collapseWhitespace = (value: string): string => value.replaceAll(/\s+/gu, ' ').trim();
 
 const axText = (value: z.infer<typeof axValueSchema> | undefined): string =>
   value?.value === undefined ? '' : String(value.value);
-
-const REF_PATTERN = /^e(\d+)$/u;
-
-/** Ref → backend node id: refs encode the node id, so a withheld frame's refs can be recognised. */
-export const backendNodeIdOfRef = (ref: string): number | undefined => {
-  const match = REF_PATTERN.exec(ref);
-
-  return match === null ? undefined : Number(match[1]);
-};
 
 export interface ScopedSnapshotInput {
   /** The main frame's own accessibility tree. */
@@ -538,7 +510,7 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
           }
         } else if (role !== '' && (name !== '' || interactive)) {
           const emittedRef =
-            interactive && backendNodeId !== undefined ? `e${String(backendNodeId)}` : undefined;
+            interactive && backendNodeId !== undefined ? toAriaRef(backendNodeId) : undefined;
 
           if (emittedRef !== undefined && backendNodeId !== undefined) {
             refs.push({ backendNodeId, ref: emittedRef });

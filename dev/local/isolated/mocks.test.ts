@@ -1,4 +1,10 @@
 import assert from 'node:assert/strict';
+import {
+  createInitialMessageId,
+  getLatestAssistantMessage,
+  messageError,
+  messageText,
+} from './product-session';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -171,6 +177,8 @@ void test('stripe mock preserves nested payment data, line items and signed comp
   form.set('mode', 'payment');
   form.set('customer', 'cus_local_fixture');
   form.set('metadata[kiloUserId]', 'user_fixture');
+  form.set('metadata[sessionOnly]', 'not-on-payment-intent');
+  form.set('__proto__[polluted]', 'yes');
   form.set('payment_intent_data[metadata][serviceFeeAssessmentKey]', 'assessment_fixture');
   form.set('payment_intent_data[metadata][amountCents]', '2000');
   form.set('line_items[0][price_data][currency]', 'usd');
@@ -195,6 +203,7 @@ void test('stripe mock preserves nested payment data, line items and signed comp
   };
   assert.equal(session.amount_total, 2000);
   assert.equal(session.metadata.kiloUserId, 'user_fixture');
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
 
   const lineItems = (await (
     await fetch(`${origins.stripe}/v1/checkout/sessions/${session.id}/line_items`)
@@ -207,6 +216,20 @@ void test('stripe mock preserves nested payment data, line items and signed comp
   ).json()) as { metadata: Record<string, string> };
   assert.equal(paymentIntent.metadata.serviceFeeAssessmentKey, 'assessment_fixture');
   assert.equal(paymentIntent.metadata.amountCents, '2000');
+  assert.equal((paymentIntent.metadata as Record<string, unknown>).sessionOnly, undefined);
+  const openSessions = (await (
+    await fetch(
+      `${origins.stripe}/v1/checkout/sessions?customer=cus_local_fixture&status=open&limit=1`
+    )
+  ).json()) as { data: Array<{ id: string }> };
+  assert.deepEqual(
+    openSessions.data.map(entry => entry.id),
+    [session.id]
+  );
+  const otherCustomerSessions = (await (
+    await fetch(`${origins.stripe}/v1/checkout/sessions?customer=cus_other&status=open`)
+  ).json()) as { data: unknown[] };
+  assert.deepEqual(otherCustomerSessions.data, []);
 
   const invoicePayments = (await (
     await fetch(
@@ -224,6 +247,21 @@ void test('stripe mock preserves nested payment data, line items and signed comp
   assert.equal(event.data.object.customer, 'cus_local_fixture');
   assert.equal(event.data.object.payment_intent, session.payment_intent);
   assert.equal(event.data.object.amount, 2000);
+  const completedPaymentIntent = (await (
+    await fetch(`${origins.stripe}/v1/payment_intents/${session.payment_intent}`)
+  ).json()) as { payment_method: string | null };
+  assert.match(completedPaymentIntent.payment_method ?? '', /^pm_test_/);
+  const completedSessions = (await (
+    await fetch(`${origins.stripe}/v1/checkout/sessions?customer=cus_local_fixture&status=complete`)
+  ).json()) as { data: Array<{ id: string }> };
+  assert.deepEqual(
+    completedSessions.data.map(entry => entry.id),
+    [session.id]
+  );
+  const openAfterCompletion = (await (
+    await fetch(`${origins.stripe}/v1/checkout/sessions?customer=cus_local_fixture&status=open`)
+  ).json()) as { data: unknown[] };
+  assert.deepEqual(openAfterCompletion.data, []);
   const [timestampPart, signaturePart] = completed.signature.split(',');
   const timestamp = timestampPart?.replace('t=', '') ?? '';
   const expectedSignature = createHmac('sha256', mockInput.stripeWebhookSecret)
@@ -260,6 +298,29 @@ void test('acceptance teardown hooks run around the first teardown with the seco
   ]);
   assert.deepEqual(evidence.otherInstanceSignedInBeforeFirstTeardown, { signedIn: true });
   assert.deepEqual(evidence.otherInstanceAfterFirstStop, { signedInProfileStatus: 200 });
+});
+
+void test('session message helpers normalize v2 rows and canonical assistant errors', () => {
+  assert.match(createInitialMessageId(), /^msg_[0-9a-f]{12}[A-Za-z0-9]{14}$/);
+  const page = {
+    messages: [
+      {
+        parentID: null,
+        message: {
+          info: {
+            id: 'msg_fixture',
+            role: 'assistant',
+            time: { completed: 1 },
+            error: { name: 'ProviderError', data: { message: 'canonical error message' } },
+          },
+          parts: [{ type: 'text', text: 'normalized assistant text' }],
+        },
+      },
+    ],
+  };
+  const assistant = getLatestAssistantMessage(page);
+  assert.equal(messageText(assistant), 'normalized assistant text');
+  assert.equal(messageError(assistant), 'canonical error message');
 });
 
 async function acceptanceFixture(t: TestContext, afterStatus = 401) {

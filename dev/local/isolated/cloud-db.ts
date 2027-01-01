@@ -21,7 +21,12 @@ export function queryIsolatedCloudJson<T>(plan: IsolatedEnvironmentPlan, query: 
       '-c',
       wrapped,
     ],
-    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
+    {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 15_000,
+      maxBuffer: 4 * 1024 * 1024,
+    }
   );
   const text = output.trim();
   if (text === '') return [];

@@ -44,6 +44,10 @@ export async function verifyImportedRuntimeState(input: {
     stateRoot: input.plan.runtimeStateRoot,
   });
   assert.equal(metadata.manifest.sandboxRevision, input.expectedBundle.sandboxRevision);
+  assert.equal(
+    vars.RUNTIME_RELEASE_DESCRIPTOR,
+    metadata.manifest.releases.find(release => release.harness === 'kilo')?.descriptorSha256
+  );
   assert.equal(vars.RUNTIME_STARTUP_MODE, 'downloaded');
   assert.equal(vars.NATIVE_RUNTIME_IMAGE, 'runtime-free');
 
@@ -51,6 +55,7 @@ export async function verifyImportedRuntimeState(input: {
   const importedKilo = metadata.manifest.releases.find(release => release.harness === 'kilo');
   assert.ok(expectedKilo, 'verified bundle must include a kilo release');
   assert.ok(importedKilo, 'imported runtime state must include a kilo release');
+  assert.equal(vars.RUNTIME_RELEASE_DESCRIPTOR, importedKilo.descriptorSha256);
   assert.equal(importedKilo.descriptorSha256, expectedKilo.descriptorSha256);
   assert.equal(importedKilo.cliVersion, expectedKilo.cliVersion);
   assert.equal(importedKilo.observedCliVersion, expectedKilo.observedCliVersion);

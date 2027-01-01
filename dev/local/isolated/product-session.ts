@@ -72,6 +72,13 @@ export type WebProductClient = {
   getProfile(): Promise<{ user?: { id?: string; email?: string }; [key: string]: unknown }>;
   getBalance(): Promise<{ balance: number; isDepleted: boolean }>;
   getCatalogIds(): Promise<string[]>;
+  getCatalogModels(): Promise<CatalogModel[]>;
+};
+
+export type CatalogModel = {
+  id: string;
+  isFree?: boolean;
+  pricing?: { prompt?: unknown; completion?: unknown };
 };
 
 export function createWebProductClient(input: {
@@ -84,6 +91,7 @@ export function createWebProductClient(input: {
   const request: WebProductClient['request'] = (path, init) =>
     fetch(`${webOrigin}${path}`, {
       ...init,
+      signal: init?.signal ?? AbortSignal.timeout(30_000),
       headers: {
         cookie: cookieHeader,
         origin: webOrigin,
@@ -196,14 +204,32 @@ export function createWebProductClient(input: {
       };
     },
     async getCatalogIds() {
+      return (await this.getCatalogModels()).map(model => model.id);
+    },
+    async getCatalogModels() {
       const response = await request('/api/openrouter/models');
       const body = (await response.json().catch(() => ({}))) as {
-        data?: Array<{ id?: unknown }>;
+        data?: Array<{
+          id?: unknown;
+          isFree?: unknown;
+          pricing?: { prompt?: unknown; completion?: unknown };
+        }>;
       };
       if (!response.ok) throw new Error(`Catalog request failed with ${response.status}`);
-      return (body.data ?? [])
-        .map(model => model.id)
-        .filter((id): id is string => typeof id === 'string');
+      return (body.data ?? []).flatMap(model => {
+        if (typeof model.id !== 'string') return [];
+        return [
+          {
+            id: model.id,
+            ...(typeof model.isFree === 'boolean' ? { isFree: model.isFree } : {}),
+            ...(model.pricing !== undefined &&
+            typeof model.pricing === 'object' &&
+            model.pricing !== null
+              ? { pricing: model.pricing }
+              : {}),
+          },
+        ];
+      });
     },
   };
 }
@@ -270,6 +296,7 @@ export async function fundSyntheticAccountThroughStripe(input: {
   const event = JSON.parse(completed.payload) as { type?: string };
   const webhook = await fetch(`${input.webOrigin.replace(/\/$/, '')}/api/stripe/webhook`, {
     method: 'POST',
+    signal: AbortSignal.timeout(15_000),
     headers: { 'content-type': 'application/json', 'stripe-signature': completed.signature },
     body: completed.payload,
   });
@@ -347,13 +374,36 @@ export type SessionMessage = {
   parts: SessionMessagePart[];
 };
 
+export type SessionMessagePageRow =
+  | SessionMessage
+  | { message: SessionMessage; parentID?: string | null };
+
 export type SessionMessagesPage = {
   kind?: string;
   info?: { id?: string; [key: string]: unknown };
-  messages?: SessionMessage[];
+  messages?: SessionMessagePageRow[];
   totalCostMicrodollars?: number;
   [key: string]: unknown;
 };
+
+function normalizeSessionMessage(row: SessionMessagePageRow): SessionMessage | undefined {
+  if ('info' in row && row.info !== null && typeof row.info === 'object') {
+    return row as SessionMessage;
+  }
+  if ('message' in row && row.message !== null && typeof row.message === 'object') {
+    const nested = row.message as SessionMessage;
+    if (nested.info !== null && typeof nested.info === 'object') return nested;
+  }
+  return undefined;
+}
+
+export function normalizedSessionMessages(
+  page: SessionMessagesPage | null | undefined
+): SessionMessage[] {
+  return (page?.messages ?? [])
+    .map(normalizeSessionMessage)
+    .filter((message): message is SessionMessage => message !== undefined);
+}
 
 export function createInitialMessageId(): string {
   const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
@@ -423,7 +473,7 @@ export function interruptCloudAgentSession(
 export function getLatestAssistantMessage(
   page: SessionMessagesPage | null | undefined
 ): SessionMessage | undefined {
-  const messages = page?.messages ?? [];
+  const messages = normalizedSessionMessages(page);
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (message?.info.role === 'assistant') return message;
@@ -443,8 +493,13 @@ export function messageError(message: SessionMessage | undefined): string | null
   if (message === undefined) return null;
   const error = message.info.error;
   if (typeof error === 'string') return error;
-  if (error !== null && typeof error === 'object' && typeof error.message === 'string') {
-    return error.message;
+  if (error !== null && typeof error === 'object') {
+    if (typeof error.message === 'string') return error.message;
+    const data = (error as { data?: unknown }).data;
+    if (data !== null && typeof data === 'object') {
+      const nested = (data as { message?: unknown }).message;
+      if (typeof nested === 'string') return nested;
+    }
   }
   return null;
 }
@@ -455,20 +510,37 @@ export type OwnershipCheckEvidence = {
   worktreeDeleteCode: string;
 };
 
+const OWNERSHIP_REFUSAL_CODES = new Set(['FORBIDDEN', 'NOT_FOUND', 'UNAUTHORIZED']);
+
+function ownershipRefusalCode(label: string, code: string, status: number): string {
+  if (!OWNERSHIP_REFUSAL_CODES.has(code)) {
+    throw new Error(`${label} failed with unexpected code ${code} (HTTP ${status})`);
+  }
+  return code;
+}
+
 export async function verifyTeardownOwnership(
   otherClient: WebProductClient,
   target: { kiloSessionId: string; cloudAgentSessionId: string; worktreeId: string }
 ): Promise<OwnershipCheckEvidence> {
-  const read = await otherClient
-    .query('cloudAgentNext.getSessionMessagesPage', {
+  let readError: unknown = null;
+  try {
+    await otherClient.query('cloudAgentNext.getSessionMessagesPage', {
       sessionId: target.cloudAgentSessionId,
       limit: 10,
-    })
-    .then(() => null)
-    .catch((error: unknown) => (error instanceof WebTrpcError ? error : null));
-  if (read === null) {
+    });
+  } catch (error) {
+    readError = error;
+  }
+  if (readError === null) {
     throw new Error('Another synthetic user could read the session messages');
   }
+  if (!(readError instanceof WebTrpcError)) throw readError;
+  const sessionReadCode = ownershipRefusalCode(
+    'Session message read',
+    readError.code,
+    readError.status
+  );
   const sessionDelete = await otherClient.rawMutation('cliSessionsV2.delete', {
     session_id: target.kiloSessionId,
     operationKey: randomUUID(),
@@ -476,6 +548,11 @@ export async function verifyTeardownOwnership(
   if (sessionDelete.error === null) {
     throw new Error('Another synthetic user could delete the session');
   }
+  const sessionDeleteCode = ownershipRefusalCode(
+    'Session delete',
+    sessionDelete.error.code,
+    sessionDelete.error.status
+  );
   const worktreeDelete = await otherClient.rawMutation('cliSessionsV2.deleteWorktree', {
     worktreeId: target.worktreeId,
     organizationId: null,
@@ -484,11 +561,12 @@ export async function verifyTeardownOwnership(
   if (worktreeDelete.error === null) {
     throw new Error('Another synthetic user could delete the worktree');
   }
-  return {
-    sessionReadCode: read.code,
-    sessionDeleteCode: sessionDelete.error.code,
-    worktreeDeleteCode: worktreeDelete.error.code,
-  };
+  const worktreeDeleteCode = ownershipRefusalCode(
+    'Worktree delete',
+    worktreeDelete.error.code,
+    worktreeDelete.error.status
+  );
+  return { sessionReadCode, sessionDeleteCode, worktreeDeleteCode };
 }
 
 export type TeardownEvidence = {
@@ -503,11 +581,15 @@ export async function teardownCloudAgentSession(
   client: WebProductClient,
   target: { kiloSessionId: string; worktreeId: string }
 ): Promise<TeardownEvidence> {
+  const deleteOperationKey = randomUUID();
   const firstDelete = await client.rawMutation<{
     success: boolean;
     session_id: string;
     cleanup?: string;
-  }>('cliSessionsV2.delete', { session_id: target.kiloSessionId, operationKey: randomUUID() });
+  }>('cliSessionsV2.delete', {
+    session_id: target.kiloSessionId,
+    operationKey: deleteOperationKey,
+  });
   let outcome: TeardownEvidence['sessionDeleteOutcome'];
   if (firstDelete.error === null) {
     outcome = 'deleted';
@@ -523,7 +605,10 @@ export async function teardownCloudAgentSession(
       success: boolean;
       session_id: string;
       cleanup?: string;
-    }>('cliSessionsV2.delete', { session_id: target.kiloSessionId, operationKey: randomUUID() });
+    }>('cliSessionsV2.delete', {
+      session_id: target.kiloSessionId,
+      operationKey: deleteOperationKey,
+    });
     if (
       replayDelete.error !== null ||
       replayDelete.data?.success !== true ||
@@ -559,15 +644,19 @@ export async function teardownCloudAgentSession(
   }>('cliSessionsV2.deleteWorktree', deleteInput);
   if (
     worktreeDelete.success !== true ||
-    !worktreeDelete.deletedSessionIds.includes(target.kiloSessionId)
+    (outcome === 'workspace_requires_root_session' &&
+      !worktreeDelete.deletedSessionIds.includes(target.kiloSessionId))
   ) {
     throw new Error(
       `Worktree delete did not remove the session: ${JSON.stringify(worktreeDelete)}`
     );
   }
+  const firstDeletedIds = [...worktreeDelete.deletedSessionIds].sort();
+  const replayDeletedIds = [...worktreeDeleteReplay.deletedSessionIds].sort();
   if (
     worktreeDeleteReplay.success !== true ||
-    worktreeDeleteReplay.deletedSessionIds.length !== worktreeDelete.deletedSessionIds.length
+    firstDeletedIds.length !== replayDeletedIds.length ||
+    firstDeletedIds.some((id, index) => id !== replayDeletedIds[index])
   ) {
     throw new Error(
       `Worktree delete replay was not idempotent: ${JSON.stringify(worktreeDeleteReplay)}`
@@ -663,13 +752,16 @@ export async function signOutWebBrowser(
   try {
     await client.query('user.getMe');
   } catch (error) {
-    userMeAfterCode = error instanceof WebTrpcError ? error.code : 'NON_TRPC_ERROR';
+    if (!(error instanceof WebTrpcError)) throw error;
+    userMeAfterCode = error.code;
   }
   if (profileAfter.status !== 401) {
     throw new Error(`Signed-out browser could still fetch profile (${profileAfter.status})`);
   }
-  if (userMeAfterCode === 'NONE') {
-    throw new Error('Signed-out browser could still call user.getMe');
+  if (userMeAfterCode !== 'UNAUTHORIZED') {
+    throw new Error(
+      `Signed-out browser user.getMe returned ${userMeAfterCode}, expected UNAUTHORIZED`
+    );
   }
   return {
     revokeAllBrowsers: input.revokeAllBrowsers,

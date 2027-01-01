@@ -239,18 +239,23 @@ async function waitForActiveSandbox(
   client: WebProductClient,
   cloudAgentSessionId: string
 ): Promise<SandboxStatus> {
-  return waitFor(
+  const result = await waitFor(
     'sandbox active',
     180_000,
     async () => {
       const status = await getSandboxStatus(client, cloudAgentSessionId);
-      if (status.status === 'failed' || /fail/i.test(status.detailCode ?? '')) {
-        throw new Error(`Sandbox failed before becoming active: ${JSON.stringify(status)}`);
+      if (status.status === 'active') return { kind: 'active' as const, status };
+      if (status.status === 'error' || /fail/i.test(status.detailCode ?? '')) {
+        return { kind: 'error' as const, status };
       }
-      return status.status === 'active' ? status : null;
+      return null;
     },
     1_000
   );
+  if (result.kind === 'error') {
+    throw new Error(`Sandbox failed before becoming active: ${JSON.stringify(result.status)}`);
+  }
+  return result.status;
 }
 
 async function verifySessionCleanup(
@@ -306,6 +311,7 @@ async function verifySessionCleanup(
         !Array.isArray(worktree.session_manifest) ||
         worktree.session_manifest.length !== 0 ||
         openIntervals.length !== 0 ||
+        sessionIntervals.length === 0 ||
         !sessionIntervalsClosed ||
         !hasMeteredInterval
       ) {
@@ -394,18 +400,28 @@ async function runSuccessfulTurn(input: {
   assert.equal(assistant.info.finish, 'stop');
   assert.equal(assistant.info.modelID, input.model);
   const tokens = assistant.info.tokens as { input?: number; output?: number } | undefined;
-  const usageRows = queryUsageRows(input.plan, input.userId);
-  const usage = usageRows.find(
-    row =>
-      row.session_id === session.kiloSessionId &&
-      row.model === input.model &&
-      row.requested_model === input.model &&
-      row.status_code === 200 &&
-      row.has_error === false
+  assert.ok(tokens, 'Assistant turn did not report token usage');
+  const usage = await waitFor<UsageRow>(
+    'usage record',
+    30_000,
+    async () => {
+      const rows = queryUsageRows(input.plan, input.userId);
+      const row = rows.find(
+        candidate =>
+          candidate.session_id === session.kiloSessionId &&
+          candidate.model === input.model &&
+          candidate.requested_model === input.model &&
+          candidate.status_code === 200 &&
+          candidate.has_error === false &&
+          candidate.input_tokens === tokens.input &&
+          candidate.output_tokens === tokens.output
+      );
+      return row ?? null;
+    },
+    250
   );
-  assert.ok(usage, `Expected usage record missing; observed rows: ${JSON.stringify(usageRows)}`);
-  assert.equal(usage.input_tokens, tokens?.input ?? null);
-  assert.equal(usage.output_tokens, tokens?.output ?? null);
+  assert.equal(usage.input_tokens, tokens.input ?? null);
+  assert.equal(usage.output_tokens, tokens.output ?? null);
   assert.ok((usage.input_tokens ?? 0) > 0);
   assert.ok((usage.output_tokens ?? 0) > 0);
   assert.equal(usage.mode, 'code');
@@ -493,7 +509,8 @@ async function runCancelledTurn(input: {
       const page = await getSessionMessages(input.client, session.cloudAgentSessionId);
       const message = getLatestAssistantMessage(page);
       return message !== undefined &&
-        (message.info.time?.completed !== undefined || messageError(message) !== null)
+        message.info.time?.completed !== undefined &&
+        messageError(message) !== null
         ? message
         : null;
     },
@@ -564,10 +581,7 @@ async function runFailedTurn(input: {
     async () => {
       const page = await getSessionMessages(input.client, session.cloudAgentSessionId);
       const message = getLatestAssistantMessage(page);
-      return message !== undefined &&
-        (message.info.time?.completed !== undefined || messageError(message) !== null)
-        ? message
-        : null;
+      return message !== undefined && messageError(message) !== null ? message : null;
     },
     500
   );
@@ -731,23 +745,32 @@ async function main(): Promise<void> {
       webOrigin: a.origins.web,
       cookieHeader: web.cookieHeader,
     });
-    const catalogIds = await client.getCatalogIds();
+    const catalogModels = await client.getCatalogModels();
+    const catalogIds = catalogModels.map(model => model.id);
     const deterministicModel = web.deterministicModelIds.find(id => catalogIds.includes(id));
     assert.ok(deterministicModel, 'Normal gateway catalog did not expose a deterministic model');
-    const paidModel = catalogIds.find(id => !/fake|deterministic/i.test(id));
+    const paidModel = catalogModels.find(model => {
+      if (/fake|deterministic/i.test(model.id)) return false;
+      if (model.isFree === true) return false;
+      if (model.isFree === false) return true;
+      const prompt = Number(model.pricing?.prompt);
+      const completion = Number(model.pricing?.completion);
+      return Number.isFinite(prompt) && Number.isFinite(completion) && prompt > 0 && completion > 0;
+    });
     assert.ok(paidModel, 'Normal gateway catalog did not expose a paid model');
     evidence.catalog = {
       status: web.catalogStatus,
-      totalModels: catalogIds.length,
+      totalModels: catalogModels.length,
       deterministicModel,
       deterministicExposedThroughGatewayCatalog: catalogIds.includes(deterministicModel),
-      paidModel,
+      paidModel: paidModel.id,
+      paidModelReportedFree: paidModel.isFree ?? null,
     };
 
     const denial = await client.rawMutation('cloudAgentNext.prepareSession', {
       prompt: 'balance denial probe',
       mode: 'code',
-      model: paidModel,
+      model: paidModel.id,
       publicRepoUrl: PUBLIC_REPO_URL,
       autoInitiate: true,
       operationKey: randomUUID(),
@@ -761,7 +784,7 @@ async function main(): Promise<void> {
     );
     assert.equal(sessionsAfterDenial.length, 0);
     evidence.insufficientBalance = {
-      model: paidModel,
+      model: paidModel.id,
       balance: web.balance,
       status: denial.status,
       code: denial.error?.code ?? null,

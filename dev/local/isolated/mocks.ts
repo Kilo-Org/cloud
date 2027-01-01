@@ -115,6 +115,8 @@ function setFormPath(target: Record<string, unknown>, key: string, value: string
     segments.push(/^\d+$/.test(segment) ? Number(segment) : segment);
     cursor += match[0].length;
   }
+  const forbidden = new Set(['__proto__', 'prototype', 'constructor']);
+  if (segments.some(segment => forbidden.has(String(segment)))) return;
   let current: Record<string | number, unknown> = target;
   for (let index = 0; index < segments.length; index += 1) {
     const segment = segments[index];
@@ -125,7 +127,7 @@ function setFormPath(target: Record<string, unknown>, key: string, value: string
     }
     const next = segments[index + 1];
     if (next === undefined) return;
-    const existing = current[segment];
+    const existing = Object.hasOwn(current, segment) ? current[segment] : undefined;
     if (existing === undefined || typeof existing !== 'object' || existing === null) {
       current[segment] = typeof next === 'number' ? [] : {};
     }
@@ -430,7 +432,7 @@ export async function startBoundaryMocks(input: {
         currency: 'usd',
         status: 'requires_confirmation',
         customer,
-        metadata: { ...metadata, ...paymentIntentMetadata },
+        metadata: paymentIntentMetadata,
         latest_charge: null,
         payment_method: null,
       });
@@ -439,9 +441,18 @@ export async function startBoundaryMocks(input: {
     }
     if (req.method === 'GET' && url.pathname === '/v1/checkout/sessions') {
       const paymentIntent = url.searchParams.get('payment_intent');
-      const data = stripeSessions.filter(
-        session => paymentIntent === null || session.payment_intent === paymentIntent
-      );
+      const customer = url.searchParams.get('customer');
+      const status = url.searchParams.get('status');
+      const rawLimit = url.searchParams.get('limit');
+      const limit = rawLimit === null ? null : Number(rawLimit);
+      const filtered = stripeSessions.filter(session => {
+        if (paymentIntent !== null && session.payment_intent !== paymentIntent) return false;
+        if (customer !== null && session.customer !== customer) return false;
+        if (status !== null && session.status !== status) return false;
+        return true;
+      });
+      const data =
+        limit !== null && Number.isFinite(limit) && limit > 0 ? filtered.slice(0, limit) : filtered;
       sendJson(res, 200, { object: 'list', data, has_more: false, url: '/v1/checkout/sessions' });
       return;
     }
@@ -594,11 +605,13 @@ export async function startBoundaryMocks(input: {
           throw new Error(`Unknown local Stripe payment intent ${paymentIntentId}`);
         const created = Math.floor(Date.now() / 1000);
         const chargeId = `ch_test_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
+        const paymentMethodId = `pm_test_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
         session.status = 'complete';
         session.payment_status = 'paid';
         paymentIntent.status = 'succeeded';
         paymentIntent.amount_received = paymentIntent.amount;
         paymentIntent.latest_charge = chargeId;
+        paymentIntent.payment_method = paymentMethodId;
         const charge = {
           id: chargeId,
           object: 'charge',

@@ -232,10 +232,7 @@ describe('GitLabIntegrationDetails PAT validation', () => {
     expect(connectButton.disabled).toBe(true);
 
     advanceTimers(1000);
-    expect(validatePATMock()).not.toHaveBeenCalledWith({
-      token: PAT,
-      instanceUrl: SELF_HOSTED_URL,
-    });
+    expect(validatePATMock()).not.toHaveBeenCalled();
   });
 
   test('clears the PAT when the instance URL is edited after switching to the OAuth tab', () => {
@@ -251,10 +248,7 @@ describe('GitLabIntegrationDetails PAT validation', () => {
     expect(findButton(dom, 'Connect Self-Hosted GitLab with PAT').disabled).toBe(true);
 
     advanceTimers(1000);
-    expect(validatePATMock()).not.toHaveBeenCalledWith({
-      token: PAT,
-      instanceUrl: SELF_HOSTED_URL,
-    });
+    expect(validatePATMock()).not.toHaveBeenCalled();
   });
 
   test('clears the PAT and does not send it to the default host when hiding self-hosted mode', () => {
@@ -269,10 +263,7 @@ describe('GitLabIntegrationDetails PAT validation', () => {
     expect(findButton(dom, 'Connect GitLab with PAT').disabled).toBe(true);
 
     advanceTimers(1000);
-    expect(validatePATMock()).not.toHaveBeenCalledWith({
-      token: PAT,
-      instanceUrl: DEFAULT_URL,
-    });
+    expect(validatePATMock()).not.toHaveBeenCalled();
   });
 
   test('does not validate a PAT against an unvalidated or invalid self-hosted URL', () => {
@@ -341,6 +332,85 @@ describe('GitLabIntegrationDetails PAT validation', () => {
     advanceTimers(1);
     expect(validatePATMock()).toHaveBeenCalledTimes(1);
     expect(validatePATMock()).toHaveBeenCalledWith({ token: PAT, instanceUrl: DEFAULT_URL });
+  });
+
+  test('ignores a valid instance response for a previously entered URL', () => {
+    const dom = renderGitLab();
+    click(findButton(dom, 'Personal Access Token'));
+    openSelfHosted(dom);
+    setInputValue(dom, findInput(dom, 'instanceUrl'), SELF_HOSTED_URL);
+    advanceTimers(500);
+
+    const validateInstanceMock = mockMutations.get('validateInstance')?.mutate;
+    if (!validateInstanceMock) throw new Error('validateInstance mutation not registered');
+    expect(validateInstanceMock).toHaveBeenCalledWith({ instanceUrl: SELF_HOSTED_URL });
+
+    setInputValue(dom, findInput(dom, 'instanceUrl'), 'https://other.gitlab.example.com');
+    act(() => {
+      latestOptions.validateInstance?.onSuccess?.(
+        { valid: true, version: '17.0' },
+        { instanceUrl: SELF_HOSTED_URL }
+      );
+    });
+
+    expect(dom.container.textContent).not.toContain('GitLab 17.0 detected');
+
+    setInputValue(dom, findInput(dom, 'patToken'), PAT);
+    advanceTimers(1000);
+    expect(validatePATMock()).not.toHaveBeenCalled();
+  });
+
+  test('ignores stale invalid and error instance responses for a previously entered URL', () => {
+    const dom = renderGitLab();
+    click(findButton(dom, 'Personal Access Token'));
+    openSelfHosted(dom);
+    setInputValue(dom, findInput(dom, 'instanceUrl'), SELF_HOSTED_URL);
+    advanceTimers(500);
+
+    setInputValue(dom, findInput(dom, 'instanceUrl'), 'https://other.gitlab.example.com');
+
+    act(() => {
+      latestOptions.validateInstance?.onSuccess?.(
+        { valid: false, error: 'stale validation failure' },
+        { instanceUrl: SELF_HOSTED_URL }
+      );
+    });
+    expect(dom.container.textContent).not.toContain('stale validation failure');
+
+    act(() => {
+      latestOptions.validateInstance?.onError?.(new Error('stale network failure'), {
+        instanceUrl: SELF_HOSTED_URL,
+      });
+    });
+    expect(dom.container.textContent).not.toContain('stale network failure');
+  });
+
+  test('ignores in-flight instance responses after the URL becomes malformed', () => {
+    const dom = renderGitLab();
+    click(findButton(dom, 'Personal Access Token'));
+    openSelfHosted(dom);
+    setInputValue(dom, findInput(dom, 'instanceUrl'), SELF_HOSTED_URL);
+    advanceTimers(500);
+
+    setInputValue(dom, findInput(dom, 'instanceUrl'), 'not-a-url');
+    expect(dom.container.textContent).toContain('Invalid URL format');
+
+    act(() => {
+      latestOptions.validateInstance?.onSuccess?.(
+        { valid: true, version: '17.0' },
+        { instanceUrl: SELF_HOSTED_URL }
+      );
+    });
+    expect(dom.container.textContent).not.toContain('GitLab 17.0 detected');
+    expect(dom.container.textContent).toContain('Invalid URL format');
+
+    act(() => {
+      latestOptions.validateInstance?.onError?.(new Error('stale network failure'), {
+        instanceUrl: SELF_HOSTED_URL,
+      });
+    });
+    expect(dom.container.textContent).not.toContain('stale network failure');
+    expect(dom.container.textContent).toContain('Invalid URL format');
   });
 
   test('validates a PAT on a self-hosted host once the instance is valid', () => {

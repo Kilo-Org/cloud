@@ -59,6 +59,7 @@ type GitLabIntegrationDetailsProps = {
 
 type InstanceValidationState = {
   status: 'idle' | 'validating' | 'valid' | 'invalid';
+  instanceUrl?: string;
   version?: string;
   enterprise?: boolean;
   error?: string;
@@ -115,6 +116,7 @@ export function GitLabIntegrationDetails({
   const queryClient = useQueryClient();
   const confirm = useConfirm();
   const validationTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const instanceValidationUrlRef = useRef<string | null>(null);
   const patValidationTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const patValidationRequestIdRef = useRef(0);
   const inFlightPATValidationRef = useRef<{
@@ -135,6 +137,8 @@ export function GitLabIntegrationDetails({
     instanceUrl !== DEFAULT_GITLAB_INSTANCE_URL &&
     instanceUrl !== ''
   );
+  const isSelfHostedInstanceValid =
+    instanceValidation.status === 'valid' && instanceValidation.instanceUrl === instanceUrl;
 
   const input = organizationId ? { organizationId } : undefined;
 
@@ -162,10 +166,14 @@ export function GitLabIntegrationDetails({
   // Instance validation mutation (shared between OAuth and PAT)
   const { mutate: validateInstanceMutate } = useMutation(
     trpc.gitlab.validateInstance.mutationOptions({
-      onSuccess: result => {
+      onSuccess: (result, variables) => {
+        if (instanceValidationUrlRef.current !== variables.instanceUrl) {
+          return;
+        }
         if (result.valid) {
           setInstanceValidation({
             status: 'valid',
+            instanceUrl: variables.instanceUrl,
             version: result.version,
             enterprise: result.enterprise,
             error: result.error, // May have a warning even if valid
@@ -173,13 +181,18 @@ export function GitLabIntegrationDetails({
         } else {
           setInstanceValidation({
             status: 'invalid',
+            instanceUrl: variables.instanceUrl,
             error: result.error,
           });
         }
       },
-      onError: err => {
+      onError: (err, variables) => {
+        if (instanceValidationUrlRef.current !== variables.instanceUrl) {
+          return;
+        }
         setInstanceValidation({
           status: 'invalid',
+          instanceUrl: variables.instanceUrl,
           error: err.message || 'Failed to validate GitLab instance',
         });
       },
@@ -277,7 +290,7 @@ export function GitLabIntegrationDetails({
     }
 
     // Self-hosted URLs must be validated before sending a token to them
-    if (isSelfHostedInput && instanceValidation.status !== 'valid') {
+    if (isSelfHostedInput && !isSelfHostedInstanceValid) {
       setPATValidation({ status: 'idle' });
       return;
     }
@@ -305,15 +318,17 @@ export function GitLabIntegrationDetails({
     validatePATMutate,
     connectionMethod,
     isSelfHostedInput,
-    instanceValidation.status,
+    isSelfHostedInstanceValid,
   ]);
 
   // Validate instance URL when it changes (with debounce) - shared between OAuth and PAT
   useEffect(() => {
-    // Clear any pending validation
+    // Clear any pending validation and disown results for the previous URL
     if (validationTimeoutRef.current) {
       clearTimeout(validationTimeoutRef.current);
+      validationTimeoutRef.current = null;
     }
+    instanceValidationUrlRef.current = null;
 
     if (!isSelfHostedInput) {
       setInstanceValidation({ status: 'idle' });
@@ -326,11 +341,13 @@ export function GitLabIntegrationDetails({
     } catch {
       setInstanceValidation({
         status: 'invalid',
+        instanceUrl,
         error: 'Invalid URL format',
       });
       return;
     }
 
+    instanceValidationUrlRef.current = instanceUrl;
     setInstanceValidation({ status: 'validating' });
 
     validationTimeoutRef.current = setTimeout(() => {
@@ -701,6 +718,7 @@ export function GitLabIntegrationDetails({
                         setShowSelfHosted(!showSelfHosted);
                         if (showSelfHosted) {
                           handleInstanceUrlChange(DEFAULT_GITLAB_INSTANCE_URL);
+                          instanceValidationUrlRef.current = null;
                           setInstanceValidation({ status: 'idle' });
                         }
                       }}
@@ -745,7 +763,7 @@ export function GitLabIntegrationDetails({
                                 value={instanceUrl}
                                 onChange={e => handleInstanceUrlChange(e.target.value)}
                                 className={
-                                  instanceValidation.status === 'valid'
+                                  isSelfHostedInstanceValid
                                     ? 'border-green-500 pr-10'
                                     : instanceValidation.status === 'invalid'
                                       ? 'border-red-500 pr-10'
@@ -757,7 +775,7 @@ export function GitLabIntegrationDetails({
                               {instanceValidation.status === 'validating' && (
                                 <Loader2 className="text-muted-foreground absolute top-1/2 right-3 h-4 w-4 -translate-y-1/2 animate-spin" />
                               )}
-                              {instanceValidation.status === 'valid' && (
+                              {isSelfHostedInstanceValid && (
                                 <CheckCircle2 className="absolute top-1/2 right-3 h-4 w-4 -translate-y-1/2 text-green-500" />
                               )}
                               {instanceValidation.status === 'invalid' && (
@@ -767,14 +785,14 @@ export function GitLabIntegrationDetails({
                           </div>
 
                           {/* Validation status message */}
-                          {instanceValidation.status === 'valid' && instanceValidation.version && (
+                          {isSelfHostedInstanceValid && instanceValidation.version && (
                             <p className="flex items-center gap-1 text-xs text-green-600">
                               <CheckCircle2 className="h-3 w-3" />
                               GitLab {instanceValidation.version} detected
                               {instanceValidation.enterprise && ' (Enterprise Edition)'}
                             </p>
                           )}
-                          {instanceValidation.status === 'valid' && instanceValidation.error && (
+                          {isSelfHostedInstanceValid && instanceValidation.error && (
                             <p className="text-muted-foreground text-xs">
                               {instanceValidation.error}
                             </p>
@@ -803,7 +821,7 @@ export function GitLabIntegrationDetails({
                   {connectionMethod === 'oauth' ? (
                     <>
                       {/* OAuth Flow - Client ID/Secret only needed for self-hosted */}
-                      {isSelfHostedInput && instanceValidation.status === 'valid' && (
+                      {isSelfHostedInput && isSelfHostedInstanceValid && (
                         <>
                           <Alert>
                             <AlertDescription className="text-sm">
@@ -875,7 +893,7 @@ export function GitLabIntegrationDetails({
                         disabled={
                           isStartingOAuthConnection ||
                           (isSelfHostedInput &&
-                            (!clientId || !clientSecret || instanceValidation.status !== 'valid'))
+                            (!clientId || !clientSecret || !isSelfHostedInstanceValid))
                         }
                       >
                         {isStartingOAuthConnection ? (
@@ -981,7 +999,7 @@ export function GitLabIntegrationDetails({
                           disabled={
                             patValidation.status !== 'valid' ||
                             isConnectingWithPAT ||
-                            (isSelfHostedInput && instanceValidation.status !== 'valid')
+                            (isSelfHostedInput && !isSelfHostedInstanceValid)
                           }
                         >
                           {isConnectingWithPAT ? (

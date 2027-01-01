@@ -1475,13 +1475,15 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
     return next;
   });
   let previousMessagesList: StoredMessage[] | null = null;
-  // Each list array carries the leading unchanged-row count and the list it
-  // replaced. Keyed by the array itself so a stale hint can never be applied
-  // to a different list or a different previous split.
-  const messagesListChangeHints = new WeakMap<
-    StoredMessage[],
-    { previousList: StoredMessage[] | null; unchangedLeadingCount: number }
-  >();
+  // Only the latest list change is ever queried against the previous split, so
+  // one slot holds the leading unchanged-row count and the list it replaced.
+  // A WeakMap keyed by each new list would keep the previous list alive through
+  // its value, chaining every transcript list for the session's lifetime.
+  let messagesListChangeHint: {
+    list: StoredMessage[];
+    previousList: StoredMessage[];
+    unchangedLeadingCount: number;
+  } | null = null;
   const messagesListAtom = atom<StoredMessage[]>(get => {
     const storage = get(sessionStorageAtom);
     const out: StoredMessage[] = [];
@@ -1512,12 +1514,13 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
       if (previousMessagesList.length === out.length && unchangedLeadingCount === out.length) {
         return previousMessagesList;
       }
-      messagesListChangeHints.set(out, {
+      messagesListChangeHint = {
+        list: out,
         previousList: previousMessagesList,
         unchangedLeadingCount,
-      });
+      };
     } else {
-      messagesListChangeHints.set(out, { previousList: null, unchangedLeadingCount: 0 });
+      messagesListChangeHint = null;
     }
     previousMessagesList = out;
     return out;
@@ -1538,11 +1541,12 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
     if (previousTranscriptSplit !== null && previousTranscriptSplitSource === items) {
       return previousTranscriptSplit;
     }
-    const hint = messagesListChangeHints.get(items);
+    const hint = messagesListChangeHint;
     const unchangedLeadingCount =
       previousTranscriptSplit !== null &&
       previousTranscriptSplitSource !== null &&
-      hint !== undefined &&
+      hint !== null &&
+      hint.list === items &&
       hint.previousList === previousTranscriptSplitSource
         ? hint.unchangedLeadingCount
         : 0;

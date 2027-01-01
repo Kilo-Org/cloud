@@ -43,7 +43,7 @@ export function splitByContiguousPrefixIncremental<T>(
     return splitByContiguousPrefix(items, isComplete);
   }
   const previousStaticCount = previous.staticItems.length;
-  const trustedPrefix = Math.min(unchangedLeadingCount, previousStaticCount);
+  const trustedPrefix = Math.min(unchangedLeadingCount, previousStaticCount, items.length);
   let lastCompleteIndex = trustedPrefix - 1;
   for (let i = trustedPrefix; i < items.length; i++) {
     const item = items[i];

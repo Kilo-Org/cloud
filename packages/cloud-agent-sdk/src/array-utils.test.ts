@@ -165,6 +165,10 @@ describe('splitByContiguousPrefixIncremental', () => {
     const larger = [a, b, row('c', true)];
     const clamped = expectMatchesPure(larger, first, Number.MAX_SAFE_INTEGER);
     expect(ids(clamped.staticItems)).toEqual(['a', 'b', 'c']);
+
+    const shrunk = expectMatchesPure([a], first, Number.MAX_SAFE_INTEGER);
+    expect(ids(shrunk.staticItems)).toEqual(['a']);
+    expect(shrunk.dynamicItems).toEqual([]);
   });
 
   it('skips predicate calls and static-prefix allocation for an unchanged completed prefix', () => {

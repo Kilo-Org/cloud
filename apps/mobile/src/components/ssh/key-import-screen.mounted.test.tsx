@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
-import { SshKeyImportScreen } from './key-import-screen';
+import { failureMessageKey, SshKeyImportScreen } from './key-import-screen';
 
 const KEY_URI = 'file:///cache/imported-key.pem';
 
@@ -240,6 +240,14 @@ async function pickFile() {
   await pressButton(renderer, 0);
   return renderer;
 }
+
+it('maps only unreadable failures to a status message key', () => {
+  expect(failureMessageKey(null)).toBeNull();
+  expect(failureMessageKey({ kind: 'wrongPassphrase' })).toBeNull();
+  expect(failureMessageKey({ kind: 'unreadable', messageKey: 'ssh.keys.unsupported' })).toBe(
+    'ssh.keys.unsupported'
+  );
+});
 
 it('removes the cached key file after a successful read', async () => {
   const renderer = await pickFile();

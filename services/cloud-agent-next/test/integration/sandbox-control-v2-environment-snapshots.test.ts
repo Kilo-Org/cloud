@@ -464,11 +464,10 @@ describe('environment snapshot launch', () => {
       native.releaseDestroy();
       await expect(deletion).resolves.toMatchObject({ deleted: true });
       native.releaseProbe();
-      await new Promise(resolve => setTimeout(resolve, 25));
+      await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
+      await waitFor(() => expect(native.container.running).toBe(false));
 
-      expect((await stub.getAllocationState()).kind).toBe('stopped');
       expect(native.container.starts).toBe(1);
-      expect(native.container.running).toBe(false);
       expect(provider.launchEnvs).toHaveLength(1);
       expect(provider.stopRefs).toHaveLength(1);
       const diagnostics = fields.mock.calls.map(([record]) => record.diagnosticEvent);

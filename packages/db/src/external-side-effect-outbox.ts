@@ -120,10 +120,10 @@ export async function enqueueInviteEmail(
 
 /**
  * Claims due `pending` rows in a bounded batch: transitions them to `sending`
- * with `claimed_at`, ordered oldest-first, `FOR UPDATE SKIP LOCKED` so
- * concurrent drainers never double-claim. A row is due when
- * `next_attempt_at` is null or in the past. The claim is fenced on the linked
- * invitation still being valid (`accepted_at IS NULL AND expires_at > now()`),
+ * with `claimed_at`, ordered by coalesced due time then oldest-first,
+ * `FOR UPDATE SKIP LOCKED` so concurrent drainers never double-claim. A row is
+ * due when `next_attempt_at` is null or in the past. The claim is fenced on
+ * the linked invitation still being valid (`accepted_at IS NULL AND expires_at > now()`),
  * so an invitee who accepts before the next pass, or whose invite expires in
  * retry backoff, is never emailed.
  */
@@ -142,7 +142,7 @@ export async function claimDueInviteEmails(
       FROM ${external_side_effect_outbox}
       WHERE ${external_side_effect_outbox.status} = 'pending'
         AND ${external_side_effect_outbox.operation} = 'send_org_invite_email'
-        AND (${external_side_effect_outbox.next_attempt_at} IS NULL OR ${external_side_effect_outbox.next_attempt_at} <= now())
+        AND coalesce(${external_side_effect_outbox.next_attempt_at}, '-infinity'::timestamptz) <= now()
         AND ${exists(
           database
             .select({ one: sql`1` })
@@ -155,7 +155,7 @@ export async function claimDueInviteEmails(
               )
             )
         )}
-      ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
+      ORDER BY coalesce(${external_side_effect_outbox.next_attempt_at}, '-infinity'::timestamptz) ASC, ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
       LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
     )`)
@@ -628,7 +628,7 @@ async function claimDueErasureRows(
       WHERE ${external_side_effect_outbox.status} = 'pending'
         AND ${external_side_effect_outbox.operation} = ${operation}
         AND coalesce(${external_side_effect_outbox.next_attempt_at}, '-infinity'::timestamptz) <= now()
-      ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
+      ORDER BY coalesce(${external_side_effect_outbox.next_attempt_at}, '-infinity'::timestamptz) ASC, ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
       LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
     )`)

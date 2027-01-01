@@ -1,4 +1,3 @@
-import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { getWorkspaceStubMock, assertCloudAgentChildTargetMock, authorizeSidebarMock, statusMock } =
@@ -99,18 +98,6 @@ describe('authorizeWorkspaceSidebar', () => {
     });
   });
 
-  it('does not translate move child-target assertion errors', async () => {
-    assertCloudAgentChildTargetMock.mockRejectedValue(
-      new TRPCError({ code: 'FORBIDDEN', message: 'child target denied' })
-    );
-    const caller = router({ authorizeWorkspaceSidebar }).createCaller(context());
-    await expect(caller.authorizeWorkspaceSidebar(moveInput)).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      message: 'child target denied',
-    });
-    expect(getWorkspaceStubMock).not.toHaveBeenCalled();
-  });
-
   it('authorizes a sidebar operation through the workspace stub', async () => {
     authorizeSidebarMock.mockResolvedValue({ token: 'proof-token' });
     const caller = router({ authorizeWorkspaceSidebar }).createCaller(context());
@@ -121,16 +108,18 @@ describe('authorizeWorkspaceSidebar', () => {
     expect(authorizeSidebarMock).toHaveBeenCalledWith({ authority, ...listInput });
   });
 
-  it('asserts the child target before a move operation', async () => {
+  it('delegates a move operation directly to the workspace stub without a duplicate child-target assertion', async () => {
     authorizeSidebarMock.mockResolvedValue({ token: 'proof-token' });
     const caller = router({ authorizeWorkspaceSidebar }).createCaller(context());
-    await caller.authorizeWorkspaceSidebar(moveInput);
-    expect(assertCloudAgentChildTargetMock).toHaveBeenCalledWith({
-      env: expect.anything(),
-      authority,
-      childSessionId: moveInput.operation.childSessionId,
-      expectedWorktreeId: moveInput.operation.worktreeId,
+    await expect(caller.authorizeWorkspaceSidebar(moveInput)).resolves.toEqual({
+      token: 'proof-token',
     });
+    expect(assertCloudAgentChildTargetMock).not.toHaveBeenCalled();
+    expect(getWorkspaceStubMock).toHaveBeenCalledWith(
+      expect.anything(),
+      authority.ownerId,
+      authority.parentSessionId
+    );
     expect(authorizeSidebarMock).toHaveBeenCalledWith({ authority, ...moveInput });
   });
 });

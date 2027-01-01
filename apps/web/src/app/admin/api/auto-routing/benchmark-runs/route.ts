@@ -4,6 +4,7 @@ import {
   BenchmarkKindSchema,
   BenchmarkRunPurposeSchema,
   StartBenchmarkRunRequestSchema,
+  resolveBenchmarkRunRouter,
 } from '@kilocode/auto-routing-contracts';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
@@ -58,9 +59,10 @@ export const POST = auditedAdminRoute(
       return NextResponse.json({ error: 'Invalid start benchmark run request' }, { status: 400 });
     }
     const { kind, force, queue, router } = parsed.data;
-    addAdminAuditMetadata({ kind, force, queue, router });
+    const effectiveRouter = resolveBenchmarkRunRouter(kind, router);
+    addAdminAuditMetadata({ kind, force, queue, router: effectiveRouter });
 
-    const result = await startBenchmarkRun(kind, force, queue, router);
+    const result = await startBenchmarkRun(kind, force, queue, effectiveRouter);
     return NextResponse.json(result.body, workerAdminResponseInit(result));
   }
 );

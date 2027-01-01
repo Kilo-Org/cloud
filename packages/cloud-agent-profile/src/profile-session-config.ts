@@ -294,7 +294,9 @@ async function loadSessionProfileData(
   db: WorkerDb,
   profileIds: string[]
 ): Promise<ProfileLayerData[]> {
-  const result = await db.execute(sessionCollectionQuery(profileIds));
+  // Run inside a transaction so Worker DB clients apply the same lock bound
+  // (`SET LOCAL lock_timeout`) as the previous session-layer transaction.
+  const result = await db.transaction(tx => tx.execute(sessionCollectionQuery(profileIds)));
   const byProfile = new Map<string, ProfileLayerData>();
   const profileData: ProfileLayerData[] = [];
   for (const id of profileIds) {
@@ -308,12 +310,12 @@ async function loadSessionProfileData(
       kiloCommands: [],
       instructions: [],
     };
-    byProfile.set(id, data);
+    byProfile.set(id.toLowerCase(), data);
     profileData.push(data);
   }
 
   for (const row of result.rows as unknown as SessionCollectionRow[]) {
-    const entry = byProfile.get(row.profile_id);
+    const entry = byProfile.get(row.profile_id.toLowerCase());
     if (!entry) continue;
     const items = (row.items ?? []) as unknown[];
     switch (row.kind) {
@@ -607,13 +609,15 @@ async function mergeProfileLayers(
   const { base, top } = resolveProfileLayers({
     repoBindingProfileId: selection.repoBindingProfileId,
     effectiveDefaultProfileId: selection.defaultProfileId,
-    explicitOverrideProfileId: profileId ?? null,
+    explicitOverrideProfileId: selection.explicitProfileId,
   });
 
   const profilesToLoad: string[] = [];
   if (base) profilesToLoad.push(base.profileId);
   if (top) profilesToLoad.push(top.profileId);
-  const distinctProfileIds = [...new Set(profilesToLoad)];
+  const distinctProfileIds = [
+    ...new Map(profilesToLoad.map(id => [id.toLowerCase(), id])).values(),
+  ];
 
   // One statement reads every collection for every resolved profile, so a
   // session prepared during an import sees one shared statement snapshot and

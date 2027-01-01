@@ -73,6 +73,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { resolveCachedOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
+import { isExemptNonInteractiveCredential } from '@kilocode/web-shared/lib/organizations/organization-sso-context';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { autoRoutingCustomRouterBenchmarkLockRedisKey } from '@kilocode/web-shared/lib/redis-keys';
@@ -305,11 +306,7 @@ async function resolveRequestContext(
   const isLegacyHumanBearer =
     access.browserSso === undefined &&
     auth.userBearerFamily !== 'uts' &&
-    (auth.credential === undefined || auth.credential === 'human_bearer') &&
-    !auth.user.is_bot &&
-    auth.botId === undefined &&
-    auth.cloudAgentAuthority === undefined &&
-    !auth.internalApiUse;
+    !isExemptNonInteractiveCredential(auth);
   if (isLegacyHumanBearer) {
     let policy: Awaited<ReturnType<typeof resolveCachedOrganizationSsoPolicy>>;
     try {

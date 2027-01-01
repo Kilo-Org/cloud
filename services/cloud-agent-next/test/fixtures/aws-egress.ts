@@ -4,6 +4,7 @@ import type { Env } from '../../src/types.js';
 import { EC2_TEST_CONFIG } from './aws-ec2.js';
 import { awsEc2Ref, type AwsEc2Workspace } from '../../src/sandbox-control/aws-ec2-lifecycle.js';
 import { grant, logicalId } from '../../src/scm-broker/test-fixtures.js';
+import { invalidateAwsEc2WorkspaceCache } from '../../src/control-plane/sandbox/aws-ec2-storage.js';
 import { createAwsSandboxEgress } from '../../src/egress/aws-sandbox-context.js';
 
 type SandboxContext = Awaited<
@@ -71,6 +72,11 @@ export async function awsEgressFixture(options: { now?: () => number } = {}) {
   const unexpected = (operation: string) => async () => {
     throw new Error(`Unexpected egress operation ${operation}`);
   };
+  const operationStorage = {
+    get: async () => structuredClone(context.workspace),
+    delete: unexpected('deletion'),
+    transaction: unexpected('update'),
+  } as unknown as Parameters<typeof createAwsSandboxEgress>[0]['operationStorage'];
   const api = createAwsSandboxEgress({
     env,
     admission: { serial: async operation => operation(), resolve, persist },
@@ -81,11 +87,7 @@ export async function awsEgressFixture(options: { now?: () => number } = {}) {
       resolve: unexpected('workspace resolution'),
       persist: vi.fn(),
     },
-    operationStorage: {
-      get: async () => structuredClone(context.workspace),
-      delete: unexpected('deletion'),
-      transaction: unexpected('update'),
-    } as unknown as Parameters<typeof createAwsSandboxEgress>[0]['operationStorage'],
+    operationStorage,
     readPolicy: () => ({ allowlist: context.allowlist, audit: context.audit }),
     networkSecretExcludedUrls: () => (env.WORKER_URL ? [env.WORKER_URL] : []),
     resolveEc2Configuration,
@@ -106,6 +108,10 @@ export async function awsEgressFixture(options: { now?: () => number } = {}) {
     now,
     setNow: (value: number) => {
       now = value;
+    },
+    setWorkspace: (next: AwsEc2Workspace | null) => {
+      context.workspace = next;
+      invalidateAwsEc2WorkspaceCache(operationStorage);
     },
   };
 }

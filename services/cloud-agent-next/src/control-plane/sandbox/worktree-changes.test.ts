@@ -650,6 +650,35 @@ describe('shared worktree changes', () => {
       status: 'failed',
       snapshot: snapshot(3),
     });
+    expect(f.values.get(`${PREFIX}${WORKTREE_STATES_KEY}`)).toEqual({
+      revision: 3,
+      states: output.states,
+    });
+  });
+
+  it('serves failed refresh states without scanning file records', async () => {
+    const listed = listedFile('src/example.ts', 3);
+    const fileKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(listed)}`;
+    const states = [
+      {
+        path: 'src/example.ts',
+        revision: 3,
+        diff: { status: 'available' as const },
+        content: { status: 'available' as const, source: 'current' as const },
+      },
+    ];
+    const f = fixture({
+      seed: {
+        [CHANGES_KEY]: snapshot(3),
+        [fileKey]: record('src/example.ts', 3),
+        [`${PREFIX}${WORKTREE_STATES_KEY}`]: { revision: 3, states },
+      },
+    });
+
+    const output = await f.changes.refresh({ context }, { includeChangeStates: true });
+
+    expect(output).toEqual({ status: 'failed', snapshot: snapshot(3), states });
+    expect(f.lists.filter(prefix => prefix === `${PREFIX}${WORKTREE_FILE_PREFIX}`)).toEqual([]);
   });
 
   it('returns bundled inconsistent states when a saved file record is missing', async () => {

@@ -6,8 +6,9 @@ import { ingestItems } from '../db/sqlite-schema';
 /**
  * Fixed read budget for the close-path metrics scan: at most the newest stored rows that fit
  * within the row and byte ceilings, so one emission costs a bounded amount of Durable Object
- * time and memory while the running cost total keeps the cost figure exact for any session
- * length.
+ * time and memory while the stored running cost total keeps the cost figure exact for any
+ * session length once available. When no total is stored, the close path seeds it within this
+ * same budget and falls back to the bounded window total if that seed cannot finish.
  */
 export const SESSION_METRICS_WINDOW_MAX_ROWS = 2000;
 export const SESSION_METRICS_WINDOW_MAX_BYTES = 8 * 1024 * 1024;

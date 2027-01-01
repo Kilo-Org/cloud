@@ -115,9 +115,10 @@ const report: CloudAgentQueueReport = {
   run: { messageId: 'msg_1', status: 'accepted', dispatchAcceptedAt: occurredAt },
 };
 
-function messageFor(body: unknown) {
+function messageFor(body: unknown, attempts = 1) {
   return {
     body,
+    attempts,
     outcome: 'pending',
     ack() {
       this.outcome = 'ack';
@@ -173,9 +174,26 @@ function setup(options: { beforeCommit?: () => Promise<void>; refreshError?: Err
     const gate = Promise.withResolvers<void>();
     transactionTail = gate.promise;
     await previous;
+    const tx = Object.create(db) as typeof db;
+    let savepointDepth = 0;
+    tx.transaction = async savepointOperation => {
+      const savepoint = `kwf_sp_${++savepointDepth}`;
+      sqlite.exec(`SAVEPOINT ${savepoint}`);
+      try {
+        const result = await savepointOperation(tx as never);
+        sqlite.exec(`RELEASE SAVEPOINT ${savepoint}`);
+        return result;
+      } catch (error) {
+        sqlite.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+        sqlite.exec(`RELEASE SAVEPOINT ${savepoint}`);
+        throw error;
+      } finally {
+        savepointDepth -= 1;
+      }
+    };
     sqlite.exec('BEGIN');
     try {
-      const result = await operation(db as never);
+      const result = await operation(tx as never);
       await options.beforeCommit?.();
       sqlite.exec('COMMIT');
       return result;
@@ -261,8 +279,8 @@ function setup(options: { beforeCommit?: () => Promise<void>; refreshError?: Err
       status_updated_at: occurredAt,
     });
   }
-  async function consume(body: unknown = report) {
-    const message = messageFor(body);
+  async function consume(body: unknown = report, attempts = 1) {
+    const message = messageFor(body, attempts);
     await consumeCloudAgentReportBatch({ messages: [message] } as never, env as never);
     return message.outcome;
   }
@@ -358,7 +376,13 @@ describe('committed cloud eligibility refresh', () => {
       .update(cli_sessions_v2)
       .set({ status: 'retry', updated_at: new Date().toISOString() })
       .where(eq(cli_sessions_v2.session_id, cliSessionId));
-    await fixture.consume();
+    await fixture.consume({
+      ...report,
+      run: {
+        ...report.run,
+        agentActivityObservedAt: '2026-08-28T10:01:00.000Z',
+      },
+    });
     // The wait reaches the wire from the row's own `status_updated_at`, so
     // running work carries none and the retry carries the seeded timestamp.
     expect(fixture.messages.map(message => message.data)).toMatchObject([
@@ -421,6 +445,7 @@ describe('committed cloud eligibility refresh', () => {
       ...report,
       run: { messageId: report.run.messageId, status: 'completed', terminalAt: occurredAt },
     };
+    const refresh = vi.spyOn(fixture.env.NOTIFICATIONS, 'refreshGlanceableSessions');
     const outcomes = [];
     for (const body of [report, report, completed, completed, report]) {
       outcomes.push(await fixture.consume(body));
@@ -434,13 +459,23 @@ describe('committed cloud eligibility refresh', () => {
         })
         .from(cloud_agent_session_runs)
     ).toEqual([{ status: 'completed', terminalAt: occurredAt }]);
+    expect(refresh).toHaveBeenCalledTimes(2);
     expect(fixture.messages.map(message => message.data)).toMatchObject([
       { running: 1 },
-      { running: 1 },
-      { running: 0 },
-      { running: 0 },
       { running: 0 },
     ]);
+  });
+
+  it('refreshes the glanceable snapshot when an unchanged report is redelivered', async () => {
+    fixture = setup();
+    await fixture.seed();
+    const refresh = vi.spyOn(fixture.env.NOTIFICATIONS, 'refreshGlanceableSessions');
+
+    expect(await fixture.consume(report)).toBe('ack');
+    expect(refresh).toHaveBeenCalledTimes(1);
+
+    expect(await fixture.consume(report, 2)).toBe('ack');
+    expect(refresh).toHaveBeenCalledTimes(2);
   });
 
   it('keeps the session counted until its last nonterminal run ends', async () => {

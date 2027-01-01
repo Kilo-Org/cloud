@@ -1,7 +1,7 @@
 /**
  * Integration tests for config import preview and selective upsert apply against
  * the real web Postgres test harness: row-lock serialization and the
- * read-only repeatable-read resolution snapshot cannot be faked.
+ * single-statement resolution snapshot cannot be faked.
  */
 import { describe, test, expect, beforeAll, afterEach } from '@jest/globals';
 import { createCallerForUser } from '@/routers/test-utils';
@@ -817,6 +817,11 @@ describe('Profile config import', () => {
       const profileId = await createProfile(owner.id, 'Snapshot Resolution Profile');
       await seedAgent(profileId, 'agent-a-1', { prompt: 'a1' });
       await seedAgent(profileId, 'agent-a-2', { prompt: 'a2' });
+      await db.insert(agent_environment_profile_commands).values({
+        profile_id: profileId,
+        sequence: 0,
+        command: 'setup-a',
+      });
       await seedCommand(profileId, 'command-a', 'template-a');
       await seedSkill(profileId, 'skill-a', '---\nname: skill-a\n---\na');
       await seedInstruction(profileId, 'instruction-a', 'content-a');
@@ -825,46 +830,54 @@ describe('Profile config import', () => {
       const lockClient = await pool.connect();
       try {
         await lockClient.query('BEGIN');
-        // ACCESS EXCLUSIVE blocks the collection statement, which reads all
-        // collection tables (including MCP servers) in one snapshot.
+        // ACCESS EXCLUSIVE blocks plain SELECTs on this table. Resolution reads
+        // every child table in one statement, so it waits on this lock before
+        // the statement observes either side of the commit.
         await lockClient.query(
           'LOCK TABLE agent_environment_profile_mcp_servers IN ACCESS EXCLUSIVE MODE'
         );
 
         const resolution = mergeProfileConfiguration(db, { profileId, owner: ownerRef });
 
-        // Observing resolution blocked on the MCP table proves the import and
-        // the collection read overlap. Whether the statement takes its
-        // snapshot before or after the import commits depends on lock timing;
-        // either way it must observe one complete bundle.
+        // Observing resolution blocked on the MCP table proves the query
+        // overlaps the import.
         await waitForBlockedLockWaiters(lockClient, 1);
 
-        // Apply commits while resolution is blocked mid-read. It touches no
-        // MCP table, so it does not wait on the lock we hold.
+        // Commit changes on both sides of the blocked table's position in the
+        // previous sequential read order. Setup commands are read before MCP
+        // servers; the imported collections are read after it. A regression to
+        // sequential READ COMMITTED reads would keep the old setup commands and
+        // see the new imported collections, failing both complete-state checks.
         await applyImport(db, profileId, makeSnapshot('B'), ownerRef);
+        await db.insert(agent_environment_profile_commands).values({
+          profile_id: profileId,
+          sequence: 1,
+          command: 'setup-b',
+        });
 
         await lockClient.query('COMMIT');
 
         const result = await resolution;
-        expect([
-          {
-            agents: ['agent-a-1', 'agent-a-2'],
-            commands: ['command-a'],
-            skills: ['skill-a'],
-            instructions: ['instruction-a'],
-          },
-          {
-            agents: ['agent-a-1', 'agent-a-2', 'agent-b-1', 'agent-b-2'],
-            commands: ['command-a', 'command-b'],
-            skills: ['skill-a', 'skill-b'],
-            instructions: ['instruction-a', 'instruction-b'],
-          },
-        ]).toContainEqual({
-          agents: result.agents?.map(agent => agent.slug).sort(),
-          commands: result.kiloCommands?.map(command => command.name).sort(),
-          skills: result.skills?.map(skill => skill.name).sort(),
-          instructions: result.instructions?.map(instruction => instruction.name).sort(),
-        });
+        const setupCommands = result.setupCommands;
+        const agents = result.agents?.map(agent => agent.slug).sort();
+        const commands = result.kiloCommands?.map(command => command.name).sort();
+        const skills = result.skills?.map(skill => skill.name).sort();
+        const instructions = result.instructions?.map(instruction => instruction.name).sort();
+
+        const beforeCommit =
+          JSON.stringify(setupCommands) === JSON.stringify(['setup-a']) &&
+          JSON.stringify(agents) === JSON.stringify(['agent-a-1', 'agent-a-2']) &&
+          JSON.stringify(commands) === JSON.stringify(['command-a']) &&
+          JSON.stringify(skills) === JSON.stringify(['skill-a']) &&
+          JSON.stringify(instructions) === JSON.stringify(['instruction-a']);
+        const afterCommit =
+          JSON.stringify(setupCommands) === JSON.stringify(['setup-a', 'setup-b']) &&
+          JSON.stringify(agents) ===
+            JSON.stringify(['agent-a-1', 'agent-a-2', 'agent-b-1', 'agent-b-2']) &&
+          JSON.stringify(commands) === JSON.stringify(['command-a', 'command-b']) &&
+          JSON.stringify(skills) === JSON.stringify(['skill-a', 'skill-b']) &&
+          JSON.stringify(instructions) === JSON.stringify(['instruction-a', 'instruction-b']);
+        expect(beforeCommit || afterCommit).toBe(true);
       } finally {
         await rollbackQuietly(lockClient);
         lockClient.release();

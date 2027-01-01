@@ -515,9 +515,19 @@ export function textActionTargetClass(): string {
   return Platform.OS === 'android' ? 'min-h-[48px] min-w-[48px]' : 'min-h-[44px] min-w-[44px]';
 }
 
+/** The platform's minimum touch target, in dp, read at call time: 48dp on Android, 44pt on iOS. */
+export function platformTargetDp(): number {
+  return Platform.OS === 'android' ? ICON_TARGET_DP : TOUCH_TARGET_DP;
+}
+
+/** The compact platform target height class, read at call time: `min-h-12` on Android, `min-h-11` on iOS. */
+export function compactPlatformTargetClass(): string {
+  return Platform.OS === 'android' ? 'min-h-12' : 'min-h-11';
+}
+
 /** The target {@link textActionTargetClass} renders, in dp, on the live platform. */
 export function textActionTargetDp(): number {
-  return Platform.OS === 'android' ? ICON_TARGET_DP : TOUCH_TARGET_DP;
+  return platformTargetDp();
 }
 
 /**
@@ -935,6 +945,13 @@ export const COMPOSER_CONTROL_HIT_SLOP_DP = 6;
  * the send/stop circles merged into one shape).
  */
 export const COMPOSER_CONTROL_GAP_DP = 10.5;
+
+/**
+ * Leading gap between adjacent composer input-row controls, as a START-side
+ * class: `ms-3` is `COMPOSER_CONTROL_GAP_DP` at NativeWind's 14pt rem, so it
+ * stays on the facing side under RTL.
+ */
+export const COMPOSER_CONTROL_GAP_CLASS = 'ms-3';
 
 /**
  * Clearance between the tap areas of two adjacent composer input-row controls,

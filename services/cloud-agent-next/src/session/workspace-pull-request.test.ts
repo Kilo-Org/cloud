@@ -260,6 +260,22 @@ describe('summarizeWorkspacePullRequest', () => {
     expect(summarizeWorkspacePullRequest(row({ pr_number: null }))).toBeNull();
     expect(summarizeWorkspacePullRequest(row({ pr_head_sha: 'not-a-sha' }))?.headSha).toBeNull();
   });
+
+  it('produces the same summary for compact and legacy-wide observations', () => {
+    const full = observation();
+    const compact: Record<string, unknown> = { ...full };
+    delete compact.checks;
+    delete compact.threads;
+    compact.summary = {
+      checks: { total: 1, failed: 0, passed: 1, pending: 0, skipped: 0, unknown: 0 },
+      unresolvedThreads: 0,
+      hasUnknownThread: false,
+    };
+
+    expect(summarizeWorkspacePullRequest(row({ pr_observations: compact }))).toEqual(
+      summarizeWorkspacePullRequest(row({ pr_observations: full }))
+    );
+  });
 });
 
 describe('readWorkspacePullRequestSummaries', () => {
@@ -380,6 +396,27 @@ describe('readWorkspacePullRequestSummaries', () => {
     expect(rendered).toMatch(
       /WHERE\s+branch_pr\.pr_number IS NOT NULL\s+OR verified_pr\.pr_number IS NOT NULL/i
     );
+  });
+
+  it('compacts persisted observations in both the branch and verified lookups', async () => {
+    const { db, renderedQuery } = fakeDb([]);
+    mocks.getPgDb.mockReturnValue(db);
+
+    await readWorkspacePullRequestSummaries(env, {
+      userId: 'user-1',
+      workspaces: [{ workspaceId: 'worktree_a', organizationId: null }],
+    });
+
+    const { sql: rendered } = renderedQuery();
+    const compactProjection =
+      "CASE WHEN g.pr_observations ? 'summary' THEN g.pr_observations - ARRAY['checks', 'threads'] ELSE g.pr_observations END AS pr_observations";
+    expect(rendered.split(compactProjection)).toHaveLength(3);
+    const verifiedEnd = rendered.indexOf(') AS verified_pr ON true');
+    const verifiedLookup = rendered.slice(
+      rendered.lastIndexOf('LEFT JOIN LATERAL (', verifiedEnd),
+      verifiedEnd
+    );
+    expect(verifiedLookup).toContain(compactProjection);
   });
 });
 

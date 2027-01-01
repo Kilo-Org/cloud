@@ -54,9 +54,9 @@ const CreatedTokenSchema = z.object({
     value: z.string().min(1),
     expires_on: z.iso.datetime({ offset: true }),
     /**
-     * Null when STS cannot read them: a group without its name, a resource value that is not a
-     * string, or no policy at all. The token exists, so STS deletes it as a `grant_mismatch`
-     * instead of treating the answer as unknown.
+     * Null when STS cannot read them: a group without its name, a resource value that is neither
+     * a string nor a nested map of strings, or no policy at all. The token exists, so STS deletes
+     * it as a `grant_mismatch` instead of treating the answer as unknown.
      */
     policies: z.array(ReturnedPolicySchema).min(1).nullable().catch(null),
   }),

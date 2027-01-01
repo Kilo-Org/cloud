@@ -89,7 +89,10 @@ function fakeDb(profiles: Record<string, SeedProfile> = {}) {
     command: 'SELECT',
     oid: 0,
   }));
-  return { db: { execute } as unknown as WorkerDb, execute };
+  const transaction = vi.fn(async (callback: (tx: { execute: typeof execute }) => unknown) =>
+    callback({ execute })
+  );
+  return { db: { transaction } as unknown as WorkerDb, execute, transaction };
 }
 
 beforeEach(() => {
@@ -104,8 +107,31 @@ beforeEach(() => {
 });
 
 describe('explicit-profile-only resolution', () => {
+  it('loads collections for a non-canonical explicit UUID within the transaction bound', async () => {
+    const canonicalProfileId = PROFILE_ID.toLowerCase();
+    const uppercaseProfileId = PROFILE_ID.toUpperCase();
+    selection({ explicitProfileId: canonicalProfileId });
+    const { db, execute, transaction } = fakeDb({
+      [canonicalProfileId]: { vars: [environmentVar('CANONICAL_VAR', 'canonical')] },
+    });
+
+    const merged = await mergeExplicitProfileConfiguration(db, {
+      profileId: uppercaseProfileId,
+      owner: OWNER,
+    });
+
+    expect(merged.resolvedProfileId).toBe(canonicalProfileId);
+    expect(merged.envVars).toEqual({ CANONICAL_VAR: 'canonical' });
+    expect(resolveSessionProfileSelection).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ profileId: uppercaseProfileId })
+    );
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
   it('resolves no profile when the caller names none, even with a binding and a default', async () => {
-    const { db, execute } = fakeDb();
+    const { db, execute, transaction } = fakeDb();
 
     const merged = await mergeExplicitProfileConfiguration(db, {
       owner: OWNER,
@@ -130,10 +156,11 @@ describe('explicit-profile-only resolution', () => {
       })
     );
     expect(execute).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
   });
 
   it('uses only the named profile and still skips the binding and the default', async () => {
-    const { db, execute } = fakeDb({
+    const { db, execute, transaction } = fakeDb({
       [PROFILE_ID]: { vars: [environmentVar('EXPLICIT_VAR', 'explicit')] },
     });
 
@@ -156,6 +183,7 @@ describe('explicit-profile-only resolution', () => {
       })
     );
     expect(execute).toHaveBeenCalledTimes(1);
+    expect(transaction).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the environment layer under the explicit profile', async () => {
@@ -277,7 +305,7 @@ describe('profile access verification', () => {
     const personalProfileId = '44444444-4444-4444-8444-444444444444';
     const orgOwner: ProfileOwner = { type: 'organization', id: 'org-1' };
     selection({ explicitProfileId: personalProfileId });
-    const { db, execute } = fakeDb();
+    const { db, execute, transaction } = fakeDb();
 
     const merged = await mergeExplicitProfileConfiguration(db, {
       profileId: personalProfileId,
@@ -297,13 +325,14 @@ describe('profile access verification', () => {
       })
     );
     expect(execute).toHaveBeenCalledTimes(1);
+    expect(transaction).toHaveBeenCalledTimes(1);
   });
 
   it('rejects a profile owned by a different user in organization context', async () => {
     const otherProfileId = '55555555-5555-4555-8555-555555555555';
     const orgOwner: ProfileOwner = { type: 'organization', id: 'org-1' };
     selection({ explicitProfileId: null });
-    const { db, execute } = fakeDb();
+    const { db, execute, transaction } = fakeDb();
 
     await expect(
       mergeExplicitProfileConfiguration(db, {
@@ -313,6 +342,7 @@ describe('profile access verification', () => {
       })
     ).rejects.toBeInstanceOf(ProfileNotFoundError);
     expect(execute).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
   });
 });
 

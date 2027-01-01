@@ -919,6 +919,9 @@ export const clientCaseGradingClaims = sqliteTable(
  * - Scheduler failure paths that commit the row atomically with the terminal
  *   transition: `deferChunkWithCap`, `failChunk`, and
  *   `failScheduledEntryStatements`.
+ * - Settled-run finalization (`finalizeRunIfComplete`), via
+ *   `recordSettledIncompleteLanesStatement`, for every scheduled lane with no
+ *   result when a scheduler-initialized run settles, with `ambiguous_execution`.
  */
 export const runLaneFailures = sqliteTable(
   'run_lane_failures',

@@ -493,6 +493,34 @@ describe('mintSandboxGrantToken', () => {
     expect(request).toHaveBeenCalledTimes(callsAfterFill + 1);
   });
 
+  it('prunes expired cached tokens on insert instead of evicting live ones', async () => {
+    const storage = await admitted();
+    const base = (await storage.get<{ current: Record<string, unknown> }>(UTS_SANDBOX_GRANT_KEY))!;
+    const grantIdFor = (index: number) =>
+      `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+    const setGrant = (index: number, patch: Record<string, unknown> = {}) =>
+      storage.put(UTS_SANDBOX_GRANT_KEY, {
+        ...base,
+        current: { ...base.current, grantId: grantIdFor(index), ...patch },
+      });
+    request.mockResolvedValue({ status: 'ok', body: token });
+    for (let index = 0; index < SANDBOX_TOKEN_CACHE_LIMIT - 1; index++) {
+      await setGrant(index);
+      expect(await mint(storage)).toBe('minted');
+    }
+    await setGrant(SANDBOX_TOKEN_CACHE_LIMIT - 1, { expiresAt: NOW + 5_000 });
+    expect(await mint(storage)).toBe('minted');
+    const callsAfterFill = 1 + SANDBOX_TOKEN_CACHE_LIMIT;
+    expect(request).toHaveBeenCalledTimes(callsAfterFill);
+    const later = NOW + 10_000;
+    await setGrant(SANDBOX_TOKEN_CACHE_LIMIT);
+    expect(await mint(storage, { now: later })).toBe('minted');
+    expect(request).toHaveBeenCalledTimes(callsAfterFill + 1);
+    await setGrant(0);
+    expect(await mint(storage, { now: later })).toBe('minted');
+    expect(request).toHaveBeenCalledTimes(callsAfterFill + 1);
+  });
+
   it('refreshes after the token renewal buffer', async () => {
     const storage = await admitted();
     request.mockResolvedValueOnce({ status: 'ok', body: token });
@@ -763,7 +791,7 @@ describe('retireSandboxGrants', () => {
   it('bounds total retirement work and preserves unattempted and unconfirmed ends', async () => {
     vi.useFakeTimers();
     const storage = memory();
-    const bindings = [0, 1, 2].map(index => ({
+    const bindings = [0, 1, 2, 3, 4, 5].map(index => ({
       sessionKey: `session-1:${index}`,
       sub: 'user-1',
       org: null,
@@ -801,14 +829,14 @@ describe('retireSandboxGrants', () => {
     });
     const retiring = retireSandboxGrants({ env, storage, all: false, now: NOW });
     await vi.advanceTimersByTimeAsync(0);
-    expect(calls).toBe(3);
+    expect(calls).toBe(4);
     await vi.advanceTimersByTimeAsync(3_000);
-    expect(calls).toBe(3);
+    expect(calls).toBe(4);
     await vi.advanceTimersByTimeAsync(2_000);
     expect(await retiring).toBe(NOW + 60_000);
-    expect(request).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenCalledTimes(4);
     await expect(storage.get(UTS_SANDBOX_GRANT_KEY)).resolves.toMatchObject({
-      retiring: [bindings[1], bindings[2]],
+      retiring: bindings.slice(1),
       retryAt: NOW + 60_000,
     });
     expect(vi.getTimerCount()).toBe(0);

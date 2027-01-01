@@ -356,6 +356,9 @@ export async function mintSandboxGrantToken(input: {
     delegationExpiresAt
   );
   if (cache.epoch === epoch && expiresAt > now) {
+    for (const [key, entry] of cache.entries) {
+      if (entry.expiresAt <= now) cache.entries.delete(key);
+    }
     cache.entries.delete(cacheKey);
     cache.entries.set(cacheKey, {
       environment,

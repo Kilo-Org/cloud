@@ -49,52 +49,66 @@ describe('sandbox transfer HTTP helpers', () => {
     expect(await readBoundedBytes(tooLarge, 3)).toBeUndefined();
   });
 
+  const makeRequest = (bytes: Uint8Array, headers?: Headers) => ({
+    ...(headers === undefined ? {} : { headers }),
+    body: new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes);
+        controller.close();
+      },
+    }),
+  });
+
   it('pre-sizes the bounded buffer from Content-Length and returns a view', async () => {
-    const request = {
-      headers: new Headers({ 'Content-Length': '20000' }),
-      body: new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(new Uint8Array([1, 2, 3]));
-          controller.close();
-        },
-      }),
-    } as unknown as Request;
-    const read = await readBoundedBytes(request, 100_000);
-    expect(read).toEqual(new Uint8Array([1, 2, 3]));
+    const body = new Uint8Array(20_000).fill(7);
+    const request = makeRequest(body, new Headers({ 'Content-Length': '20000' }));
+    const read = await readBoundedBytes(request as unknown as Request, 100_000);
+    expect(read).toEqual(body);
     expect(read!.byteOffset).toBe(0);
     expect(read!.buffer.byteLength).toBe(20_000);
   });
 
-  it('falls back to the bounded initial size for unusable Content-Length headers', async () => {
-    const makeRequest = (headers?: Headers) => ({
-      ...(headers === undefined ? {} : { headers }),
-      body: new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(new Uint8Array([1, 2, 3]));
-          controller.close();
-        },
-      }),
-    });
+  it('copies instead of retaining an over-declared backing buffer', async () => {
+    const request = makeRequest(
+      new Uint8Array([1, 2, 3]),
+      new Headers({ 'Content-Length': '20000' })
+    );
+    const read = await readBoundedBytes(request as unknown as Request, 100_000);
+    expect(read).toEqual(new Uint8Array([1, 2, 3]));
+    expect(read!.buffer.byteLength).toBe(3);
+  });
 
-    const missingHeaders = await readBoundedBytes(makeRequest() as unknown as Request, 20_000);
-    expect(missingHeaders).toEqual(new Uint8Array([1, 2, 3]));
-    expect(missingHeaders!.buffer.byteLength).toBe(16 * 1024);
+  it('caps Content-Length pre-allocation at 16x the initial size', async () => {
+    const body = new Uint8Array(200_000).fill(9);
+    const request = makeRequest(body, new Headers({ 'Content-Length': '500000' }));
+    const read = await readBoundedBytes(request as unknown as Request, 500_000);
+    expect(read).toEqual(body);
+    expect(read!.byteOffset).toBe(0);
+    expect(read!.buffer.byteLength).toBe(16 * 1024 * 16);
+  });
+
+  it('falls back to the bounded initial size for unusable Content-Length headers', async () => {
+    const body = new Uint8Array([1, 2, 3]);
+
+    const missingHeaders = await readBoundedBytes(makeRequest(body) as unknown as Request, 20_000);
+    expect(missingHeaders).toEqual(body);
+    expect(missingHeaders!.buffer.byteLength).toBe(3);
 
     for (const value of ['abc', '-1', '1.5', '20001']) {
       const read = await readBoundedBytes(
-        makeRequest(new Headers({ 'Content-Length': value })) as unknown as Request,
+        makeRequest(body, new Headers({ 'Content-Length': value })) as unknown as Request,
         20_000
       );
-      expect(read).toEqual(new Uint8Array([1, 2, 3]));
-      expect(read!.buffer.byteLength).toBe(16 * 1024);
+      expect(read).toEqual(body);
+      expect(read!.buffer.byteLength).toBe(3);
     }
 
     const capped = await readBoundedBytes(
-      makeRequest(new Headers({ 'Content-Length': String(101) })) as unknown as Request,
+      makeRequest(body, new Headers({ 'Content-Length': String(101) })) as unknown as Request,
       100
     );
-    expect(capped).toEqual(new Uint8Array([1, 2, 3]));
-    expect(capped!.buffer.byteLength).toBe(100);
+    expect(capped).toEqual(body);
+    expect(capped!.buffer.byteLength).toBe(3);
   });
 
   it('copies one-byte chunks into the result without retaining them', async () => {

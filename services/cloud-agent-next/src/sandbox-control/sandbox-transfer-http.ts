@@ -23,6 +23,9 @@ export function mediaType(header: string | null | undefined): string | undefined
 }
 
 const INITIAL_BODY_BYTES = 16 * 1024;
+// Bound the allocation dictated by an unvalidated Content-Length header; larger bodies grow as
+// bytes actually arrive instead of reserving up to maxBytes for a stalled stream.
+const MAX_PREALLOC_BYTES = INITIAL_BODY_BYTES * 16;
 export const SANDBOX_TRANSFER_BODY_READ_DEADLINE_MS = 30_000;
 
 export type BoundedBodyReadFailureReason = 'timeout' | 'aborted' | 'read_failed';
@@ -105,7 +108,7 @@ export async function readBoundedBytes(
       Number.isSafeInteger(declared) &&
       declared >= 0 &&
       declared <= maxBytes
-        ? declared
+        ? Math.min(declared, MAX_PREALLOC_BYTES)
         : Math.min(INITIAL_BODY_BYTES, maxBytes);
     let bytes = new Uint8Array(initialBytes);
     let length = 0;
@@ -134,7 +137,9 @@ export async function readBoundedBytes(
         length = required;
       }
     }
-    return bytes.subarray(0, length);
+    if (length === bytes.byteLength) return bytes;
+    // Copy instead of retaining a much larger backing buffer when the body over-declared.
+    return length * 4 < bytes.byteLength ? bytes.slice(0, length) : bytes.subarray(0, length);
   };
 
   try {

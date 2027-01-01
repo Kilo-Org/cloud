@@ -13,8 +13,10 @@ export type TerminalTarget = {
 
 /** Creates a terminal (waking a stopped sandbox) or attaches to an existing one without waking it. */
 export async function openTerminal(client: Client, target: TerminalTarget): Promise<Terminal> {
+  if (target.terminalId !== undefined) {
+    return client.sandboxes.terminal(target.sandboxId, target.terminalId);
+  }
   const sandbox = await client.sandboxes.get(target.sandboxId);
-  if (target.terminalId !== undefined) return sandbox.terminals.get(target.terminalId);
   const ready = sandbox.info.status === 'running' && sandbox.info.deletionState === 'active';
   if (!ready) {
     if (sandbox.info.status !== 'running') target.onStarting();

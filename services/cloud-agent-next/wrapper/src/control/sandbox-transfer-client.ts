@@ -315,12 +315,16 @@ export function createSandboxTransferClient(
     return baseDelay + Math.floor(random() * SHORT_RENEWAL_BACKOFF_BASE_MS);
   }
 
-  function scheduleRenewalAfterDelay(delay: number): void {
+  function triggerRenewal(): void {
+    void renew().then(renewed => {
+      if (!renewed && connected) scheduleRenewalRetry();
+    });
+  }
+
+  function scheduleRenewalTimer(delay: number): void {
     renewalTimer = setTimer(() => {
       renewalTimer = undefined;
-      void renew().then(renewed => {
-        if (!renewed && connected) scheduleRenewalRetry();
-      });
+      triggerRenewal();
     }, delay);
     renewalTimer.unref?.();
   }
@@ -331,13 +335,11 @@ export function createSandboxTransferClient(
     const activeGrant = current;
     if (activeGrant === undefined) {
       if (source === 'connect') {
-        void renew().then(renewed => {
-          if (!renewed && connected) scheduleRenewalRetry();
-        });
+        triggerRenewal();
         return;
       }
       shortRenewalBackoff = Math.min(shortRenewalBackoff + 1, MAX_SHORT_RENEWAL_BACKOFF_EXPONENT);
-      scheduleRenewalAfterDelay(shortRenewalBackoffDelay());
+      scheduleRenewalTimer(shortRenewalBackoffDelay());
       return;
     }
     const remaining = activeGrant.expiresAt - now();
@@ -345,31 +347,23 @@ export function createSandboxTransferClient(
     const healthy = Number.isFinite(remaining) && remaining > 0 && halfLife >= MIN_RENEWAL_DELAY_MS;
     if (healthy) {
       shortRenewalBackoff = 0;
-      scheduleRenewalAfterDelay(halfLife);
+      scheduleRenewalTimer(halfLife);
       return;
     }
     if (source === 'connect' && shortRenewalBackoff === 0 && remaining <= 0) {
-      void renew().then(renewed => {
-        if (!renewed && connected) scheduleRenewalRetry();
-      });
+      triggerRenewal();
       return;
     }
     if (source === 'renew' || shortRenewalBackoff === 0) {
       shortRenewalBackoff = Math.min(shortRenewalBackoff + 1, MAX_SHORT_RENEWAL_BACKOFF_EXPONENT);
     }
-    scheduleRenewalAfterDelay(shortRenewalBackoffDelay());
+    scheduleRenewalTimer(shortRenewalBackoffDelay());
   }
 
   function scheduleRenewalRetry(): void {
     clearRenewalTimer();
     if (stopped || !connected || options.renewGrant === undefined) return;
-    renewalTimer = setTimer(() => {
-      renewalTimer = undefined;
-      void renew().then(renewed => {
-        if (!renewed && connected) scheduleRenewalRetry();
-      });
-    }, REQUEST_GRANT_RETRY_DELAY_MS);
-    renewalTimer.unref?.();
+    scheduleRenewalTimer(REQUEST_GRANT_RETRY_DELAY_MS);
   }
 
   function renew(): Promise<boolean> {

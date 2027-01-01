@@ -628,17 +628,25 @@ describe('UtsSessionProvider revalidation', () => {
     answerInOrder(signedInAnswer);
     await mount();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
+    const profileKey = [
+      ['agentProfiles', 'vars'],
+      { input: { profileId: 'profile-1' }, type: 'query' },
+      { viewer: 'u1', reset: 0 },
+    ] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    client?.setQueryData(profileKey, []);
 
     await act(async () => {
       dispatchPageShow(false);
     });
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expect(client?.getQueryData(profileKey)).toEqual([]);
 
     await act(async () => {
       dispatchPageShow(true);
     });
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expect(client?.getQueryData(profileKey)).toBeUndefined();
     expect(requested).toEqual([SESSION_PATH]);
   });
 
@@ -648,7 +656,13 @@ describe('UtsSessionProvider revalidation', () => {
     answerInOrder(signedInAnswer, endedAnswer);
     await mount();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
+    const profileKey = [
+      ['agentProfiles', 'list'],
+      { input: { organizationId: undefined }, type: 'query' },
+      { viewer: 'u1', reset: 0 },
+    ] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    client?.setQueryData(profileKey, []);
 
     await act(async () => {
       jest.advanceTimersByTime(61_000);
@@ -661,6 +675,7 @@ describe('UtsSessionProvider revalidation', () => {
     });
     await settle(() => probe().status === 'unauthenticated', 'the ended session answer');
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expect(client?.getQueryData(profileKey)).toBeUndefined();
   });
 
   test('initial session resolution preserves a hydrated device list', async () => {
@@ -728,7 +743,13 @@ describe('UtsSessionProvider revalidation', () => {
     );
     await mount();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
+    const profileKey = [
+      ['agentProfiles', 'vars'],
+      { input: { profileId: 'profile-1' }, type: 'query' },
+      { viewer: 'u1', reset: 0 },
+    ] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    client?.setQueryData(profileKey, []);
 
     await act(async () => {
       jest.advanceTimersByTime(61_000);
@@ -752,6 +773,42 @@ describe('UtsSessionProvider revalidation', () => {
     await flush();
 
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expect(client?.getQueryData(profileKey)).toBeUndefined();
+  });
+
+  test('a peer sign-out clears cached cloud agent profile queries', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const peerCheck = Promise.withResolvers<Response>();
+    answerInOrder(signedInAnswer, () => peerCheck.promise);
+    await mount();
+    const legacyKey = [
+      ['agentProfiles', 'list'],
+      { input: { organizationId: undefined }, type: 'query' },
+    ] as const;
+    const viewerKey = [
+      ['agentProfiles', 'vars'],
+      { input: { profileId: 'profile-1' }, type: 'query' },
+      { viewer: 'u1', reset: 0 },
+    ] as const;
+    const otherKey = [['cloudAgentSettings', 'get'], { input: {}, type: 'query' }] as const;
+    client?.setQueryData(legacyKey, { profiles: ['legacy'] });
+    client?.setQueryData(viewerKey, [{ key: 'TOKEN', value: 'non-secret', isSecret: false }]);
+    client?.setQueryData(otherKey, { organizationId: null });
+
+    await act(async () => {
+      dispatchStorage('nextauth.message', PEER_SIGN_OUT);
+    });
+
+    expect(client?.getQueryData(legacyKey)).toBeUndefined();
+    expect(client?.getQueryData(viewerKey)).toBeUndefined();
+    expect(client?.getQueryData(otherKey)).toEqual({ organizationId: null });
+
+    await act(async () => {
+      peerCheck.resolve(endedAnswer());
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    await settle(() => probe().status === 'unauthenticated', 'the peer sign-out answer');
   });
 
   test('a peer sign-out checks at once even before the first answer', async () => {

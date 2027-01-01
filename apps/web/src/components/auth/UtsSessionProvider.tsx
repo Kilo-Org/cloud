@@ -20,6 +20,7 @@ import {
 } from '@/lib/auth/browser-sign-out';
 import { invalidateSidebarAccessQueries } from '@/lib/sidebar-access-queries';
 import { signedInDevicesRootQueryKey } from '@/lib/auth/signed-in-devices-query';
+import { clearAgentProfileQueries } from '@/lib/cloud-agent/profile-query-cache';
 import {
   BROWSER_SESSION_CHECK_HEADER,
   browserSessionAnswerSchema,
@@ -239,6 +240,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       if (event.storageArea && event.storageArea !== window.localStorage) return;
       if (!isPeerSignOutNotice(event.key, event.newValue)) return;
       clearSignedInDevices();
+      clearAgentProfileQueries(queryClient);
       if (!enabled) {
         // Legacy NextAuth mode owns a bare ['user'] query. Cancel any in-flight read, then
         // publish null so mounted observers drop stale identity immediately. Meanwhile keep the
@@ -268,7 +270,10 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       void refetch();
     };
     const onPageShow = (event: PageTransitionEvent) => {
-      if (event.persisted) clearSignedInDevices();
+      if (event.persisted) {
+        clearSignedInDevices();
+        clearAgentProfileQueries(queryClient);
+      }
     };
     window.addEventListener('storage', onStorage);
     window.addEventListener('pageshow', onPageShow);
@@ -329,6 +334,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     if (signedOut && !previouslySignedOutRef.current) {
       invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
       clearSignedInDevices();
+      clearAgentProfileQueries(queryClient);
     }
     previouslySignedOutRef.current = signedOut;
   }, [enabled, check, queryClient, clearSignedInDevices]);
@@ -345,6 +351,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       lastSignedInViewerSessionRef.current = viewerSession;
       if (lastSignedIn !== null && lastSignedIn !== viewerSession) {
         clearSignedInDevices();
+        clearAgentProfileQueries(queryClient);
       }
     }
     if (previous !== undefined && previous !== viewerSession) {

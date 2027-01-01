@@ -1125,6 +1125,7 @@ export const captureAgentAriaSnapshot = async (
   const descendants = descendantFramesOf(frames, root.id);
   const readableTreeFrames = descendants.filter(frame => !withheldByFrameId.has(frame.id));
   const parents = frameParentMap(frames);
+  const descendantIds = new Set(descendants.map(frame => frame.id));
 
   const rootChannel = frameChannel({
     childSessions: inventory.childSessions,
@@ -1132,6 +1133,33 @@ export const captureAgentAriaSnapshot = async (
     parents,
     session,
   });
+  // Descendant reads are independent of the root read, so start them while the
+  // root read is in flight. Each read settles to a fallback value on failure so
+  // an early return on a failed root cannot leave an unhandled rejection.
+  const descendantTreeReads = Promise.all(
+    readableTreeFrames.map(async frame => ({
+      frame,
+      tree: await readFrameAxTree(
+        frameChannel({
+          childSessions: inventory.childSessions,
+          frameId: frame.id,
+          parents,
+          session,
+        }),
+        frame.id
+      ),
+    }))
+  );
+  const descendantOwnerAnchors = readFrameOwnerAnchors({
+    childSessions: inventory.childSessions,
+    frameIds: descendantIds,
+    parents,
+    session,
+  });
+
+  void descendantTreeReads.catch(() => undefined);
+  void descendantOwnerAnchors.catch(() => undefined);
+
   let topNodes = await readFrameAxTree(rootChannel, root.id);
 
   if (topNodes === undefined && !rootChannel.child) {
@@ -1153,28 +1181,9 @@ export const captureAgentAriaSnapshot = async (
 
   const readableTrees = new Map<string, readonly AxNode[]>();
   const unreadableFrameIds = new Set<string>();
-  const descendantIds = new Set(descendants.map(frame => frame.id));
   const [treeReads, ownerAnchors] = await Promise.all([
-    Promise.all(
-      readableTreeFrames.map(async frame => ({
-        frame,
-        tree: await readFrameAxTree(
-          frameChannel({
-            childSessions: inventory.childSessions,
-            frameId: frame.id,
-            parents,
-            session,
-          }),
-          frame.id
-        ),
-      }))
-    ),
-    readFrameOwnerAnchors({
-      childSessions: inventory.childSessions,
-      frameIds: descendantIds,
-      parents,
-      session,
-    }),
+    descendantTreeReads,
+    descendantOwnerAnchors,
   ]);
 
   // A frame can navigate between the inventory and its accessibility read: only a frame that still shows a readable document keeps its tree.

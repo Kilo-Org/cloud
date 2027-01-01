@@ -504,6 +504,154 @@ describe('scoped snapshot', () => {
     expect(capture.withheldFrames).toStrictEqual([]);
   });
 
+  it('starts child accessibility and owner reads before the root read resolves', async () => {
+    const base = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+    });
+    const rootGate = Promise.withResolvers<void>();
+    const started: string[] = [];
+    let rootPending = false;
+    const session: FakeSession = {
+      ...base,
+      send: async (method, params, sessionId) => {
+        if (method === 'Accessibility.getFullAXTree' && params?.['frameId'] === 'main') {
+          started.push('root-ax');
+          rootPending = true;
+          await rootGate.promise;
+        } else if (method === 'Accessibility.getFullAXTree' && params?.['frameId'] === 'f1') {
+          started.push('child-ax');
+        } else if (method === 'DOM.getFrameOwner') {
+          started.push('owner');
+        }
+
+        return base.send(method, params, sessionId);
+      },
+    };
+    const pending = captureAgentAriaSnapshot(session, {
+      readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
+    });
+
+    await flushEventLoop();
+    expect(rootPending).toBe(true);
+    expect(started).toContain('child-ax');
+    expect(started).toContain('owner');
+
+    rootGate.resolve();
+    const capture = await pending;
+
+    expect(capture.text).toContain('- button "Submit" [ref=e2]');
+    expect(capture.text).toContain('- text: card marker-42');
+  });
+
+  it('falls back to the tab accessibility tree only after the frame-addressed root read fails', async () => {
+    const base = createFakeSession({
+      'Accessibility.getFullAXTree': params =>
+        params?.['frameId'] === 'f1' ? CHILD_TREE : MAIN_TREE,
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Page.getFrameTree': () => frameTreePayload(FRAMES),
+    });
+    const rootGate = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const session: FakeSession = {
+      ...base,
+      send: async (method, params, sessionId) => {
+        if (method === 'Accessibility.getFullAXTree' && params?.['frameId'] === 'main') {
+          events.push('frame-root-start');
+          await rootGate.promise;
+          events.push('frame-root-fail');
+
+          throw new Error('frameId unsupported');
+        }
+
+        if (method === 'Accessibility.getFullAXTree' && params?.['frameId'] === undefined) {
+          events.push('fallback-root-start');
+        }
+
+        return base.send(method, params, sessionId);
+      },
+    };
+    const pending = captureAgentAriaSnapshot(session, {
+      readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
+    });
+
+    await flushEventLoop();
+    expect(events).toContain('frame-root-start');
+    expect(events).not.toContain('fallback-root-start');
+
+    rootGate.resolve();
+    const capture = await pending;
+
+    expect(events.indexOf('fallback-root-start')).toBeGreaterThan(
+      events.indexOf('frame-root-fail')
+    );
+    expect(capture.text).toContain('- button "Submit" [ref=e2]');
+    expect(capture.text).toContain('- text: card marker-42');
+  });
+
+  it('returns an empty snapshot without waiting for a slow descendant when both root reads fail', async () => {
+    const base = createFakeSession({
+      'Accessibility.getFullAXTree': params => {
+        if (params?.['frameId'] === 'f1') {
+          return CHILD_TREE;
+        }
+
+        throw new Error('root unavailable');
+      },
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Page.getFrameTree': () => frameTreePayload(FRAMES),
+    });
+    const childGate = Promise.withResolvers<void>();
+    let childStarted = false;
+    const session: FakeSession = {
+      ...base,
+      send: async (method, params, sessionId) => {
+        if (method === 'Accessibility.getFullAXTree' && params?.['frameId'] === 'f1') {
+          childStarted = true;
+          await childGate.promise;
+
+          throw new Error('detached child');
+        }
+
+        return base.send(method, params, sessionId);
+      },
+    };
+
+    const capture = await captureAgentAriaSnapshot(session, {
+      readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
+    });
+
+    expect(childStarted).toBe(true);
+    expect(capture.text).toBe('(no accessibility nodes)');
+    expect(capture.withheldFrames).toStrictEqual([]);
+
+    childGate.resolve();
+    await flushEventLoop();
+  });
+
+  it('does not read an ungranted child accessibility tree', async () => {
+    const requestedTreeFrames: string[] = [];
+    const session = createFakeSession({
+      'Accessibility.getFullAXTree': params => {
+        const frameId = String(params?.['frameId']);
+
+        requestedTreeFrames.push(frameId);
+
+        return frameId === 'main' ? MAIN_TREE : CHILD_TREE;
+      },
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Page.getFrameTree': () => frameTreePayload(FRAMES),
+    });
+
+    const capture = await captureAgentAriaSnapshot(session, {
+      readableOrigins: ['https://app.example.com'],
+    });
+
+    expect(requestedTreeFrames).not.toContain('f1');
+    expect(capture.text).toContain('- iframe [ref=e10] [origin withheld: https://pay.example.com]');
+    expect(capture.text).not.toContain('marker-42');
+  });
+
   it('drops hidden text and masks password values before the text leaves', async () => {
     const session = createFakeSession({
       ...snapshotHandlers({

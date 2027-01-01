@@ -16,6 +16,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import {
   MAX_PROFILE_MCP_SERVERS,
   createMcpServer,
+  getProfileMcpServers,
   getMcpServersForSession,
   updateMcpServer,
   mcpServerFullInputSchema,
@@ -55,10 +56,14 @@ function createMcpServiceDb(options: {
   url?: string;
   environment?: Record<string, StoredMcpSecretValue>;
   headers?: Record<string, StoredMcpSecretValue>;
+  profileExists?: boolean;
+  serverExists?: boolean;
+  serverProfileId?: string;
 }) {
   const state = {
     updateSets: [] as Array<Record<string, unknown>>,
     inserted: [] as Array<Record<string, unknown>>,
+    selectCalls: 0,
   };
 
   const mcpRow = {
@@ -77,33 +82,57 @@ function createMcpServiceDb(options: {
     },
   };
 
-  function selectChain(rows: unknown[]) {
-    const result = {
-      from: () => result,
-      where: () => result,
-      orderBy: () => result,
-      limit: () => result,
-      for: () => result,
-      then: (onFulfilled?: (value: unknown) => unknown, onRejected?: (error: unknown) => unknown) =>
-        Promise.resolve(rows).then(onFulfilled, onRejected),
-    };
-    return result;
-  }
+  const profileRow = { id: PROFILE_ID, owned_by_user_id: OWNER.id };
 
   const db = {
     select() {
-      return {
-        from(table: unknown) {
-          // Ownership check selects the profile table; return the profile row.
-          if (table === agent_environment_profiles) {
-            return selectChain([{ id: PROFILE_ID, owned_by_user_id: OWNER.id }]);
+      state.selectCalls += 1;
+      let baseTable: unknown;
+      let joinedTable: unknown;
+      const resolveRows = () => {
+        if (baseTable === agent_environment_profiles && joinedTable !== undefined) {
+          if (joinedTable !== agent_environment_profile_mcp_servers) {
+            throw new Error('MCP service test db: unexpected join');
           }
-          if (table === agent_environment_profile_mcp_servers) {
-            return selectChain([mcpRow]);
-          }
-          throw new Error('MCP service test db: unexpected table');
-        },
+          if (!(options.profileExists ?? true)) return [];
+          const profile = profileRow;
+          const serverMatches =
+            (options.serverExists ?? true) &&
+            (options.serverProfileId ?? PROFILE_ID) === PROFILE_ID;
+          return [
+            {
+              agent_environment_profiles: profile,
+              agent_environment_profile_mcp_servers: serverMatches ? mcpRow : null,
+            },
+          ];
+        }
+        if (baseTable === agent_environment_profiles) {
+          return options.profileExists === false ? [] : [profileRow];
+        }
+        if (baseTable === agent_environment_profile_mcp_servers) {
+          return [mcpRow];
+        }
+        throw new Error('MCP service test db: unexpected table');
       };
+      const result = {
+        from(table: unknown) {
+          baseTable = table;
+          return result;
+        },
+        leftJoin(table: unknown) {
+          joinedTable = table;
+          return result;
+        },
+        where: () => result,
+        orderBy: () => result,
+        limit: () => result,
+        for: () => result,
+        then: (
+          onFulfilled?: (value: unknown) => unknown,
+          onRejected?: (error: unknown) => unknown
+        ) => Promise.resolve(resolveRows()).then(onFulfilled, onRejected),
+      };
+      return result;
     },
     update(table: unknown) {
       if (table !== agent_environment_profile_mcp_servers) {
@@ -209,7 +238,106 @@ describe('getMcpServersForSession', () => {
   });
 });
 
+describe('getProfileMcpServers ownership', () => {
+  test('resolves ownership and servers in one LEFT JOIN query with masked secrets', async () => {
+    const { db, state } = createMcpServiceDb({
+      type: 'remote',
+      headers: { Authorization: storedEnvelope('token-1') },
+    });
+
+    await expect(getProfileMcpServers(db, PROFILE_ID, OWNER)).resolves.toEqual([
+      {
+        id: SERVER_ID,
+        name: 'test-server',
+        type: 'remote',
+        enabled: true,
+        timeout: null,
+        config: { url: 'https://mcp.example.com', headers: { Authorization: MASKED_SECRET_VALUE } },
+        createdAt: undefined,
+        updatedAt: undefined,
+      },
+    ]);
+    expect(state.selectCalls).toBe(1);
+  });
+
+  test('returns an empty list for an owned profile with no servers', async () => {
+    const { db } = createMcpServiceDb({ type: 'remote', serverExists: false });
+
+    await expect(getProfileMcpServers(db, PROFILE_ID, OWNER)).resolves.toEqual([]);
+  });
+
+  test('rejects a missing or unowned profile with NOT_FOUND', async () => {
+    const { db, state } = createMcpServiceDb({ type: 'remote', profileExists: false });
+
+    await expect(getProfileMcpServers(db, PROFILE_ID, OWNER)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Profile not found',
+    });
+    expect(state.selectCalls).toBe(1);
+  });
+});
+
 describe('updateMcpServer secret reuse', () => {
+  test('resolves ownership and the server in one LEFT JOIN query', async () => {
+    const { db, state } = createMcpServiceDb({ type: 'remote' });
+
+    await updateMcpServer(
+      db,
+      PUBLIC_KEY,
+      PROFILE_ID,
+      SERVER_ID,
+      parseInput({
+        name: 'test-server',
+        type: 'remote',
+        config: { url: 'https://mcp.example.com' },
+      }),
+      OWNER
+    );
+
+    expect(state.selectCalls).toBe(1);
+    expect(state.updateSets).toHaveLength(1);
+  });
+
+  test('rejects a missing or unowned profile with Profile not found', async () => {
+    const { db, state } = createMcpServiceDb({ type: 'remote', profileExists: false });
+
+    await expect(
+      updateMcpServer(
+        db,
+        PUBLIC_KEY,
+        PROFILE_ID,
+        SERVER_ID,
+        parseInput({
+          name: 'test-server',
+          type: 'remote',
+          config: { url: 'https://mcp.example.com' },
+        }),
+        OWNER
+      )
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Profile not found' });
+    expect(state.updateSets).toHaveLength(0);
+  });
+
+  test('rejects a missing or cross-profile server with MCP server not found', async () => {
+    const { db, state } = createMcpServiceDb({ type: 'remote', serverProfileId: 'other-profile' });
+
+    await expect(
+      updateMcpServer(
+        db,
+        PUBLIC_KEY,
+        PROFILE_ID,
+        SERVER_ID,
+        parseInput({
+          name: 'test-server',
+          type: 'remote',
+          config: { url: 'https://mcp.example.com' },
+        }),
+        OWNER
+      )
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'MCP server not found' });
+    expect(state.updateSets).toHaveLength(0);
+  });
+
   test('rejects masked header values when the remote url changes', async () => {
     const stored = storedEnvelope('token-1');
     const { db, state } = createMcpServiceDb({

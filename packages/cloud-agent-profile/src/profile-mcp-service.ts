@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto';
 import type { WorkerDb } from '@kilocode/db';
 import {
   agent_environment_profile_mcp_servers,
+  agent_environment_profiles,
   type AgentEnvironmentProfileMcpServer,
 } from '@kilocode/db/schema';
-import { and, eq, count } from 'drizzle-orm';
+import { and, asc, eq, count } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
   anyEncryptedEnvelopeSchema,
@@ -22,6 +23,7 @@ import {
   type ProfileOwner,
 } from './types';
 import {
+  buildOwnershipCondition,
   buildProfileCollectionCondition,
   lockProfileOwnership,
   verifyProfileOwnership,
@@ -259,27 +261,6 @@ async function assertMcpServerLimit(
   }
 }
 
-async function fetchMcpServer(
-  db: WorkerDb,
-  mcpServerId: string,
-  profileId: string
-): Promise<AgentEnvironmentProfileMcpServer> {
-  const [server] = await db
-    .select()
-    .from(agent_environment_profile_mcp_servers)
-    .where(
-      and(
-        eq(agent_environment_profile_mcp_servers.id, mcpServerId),
-        eq(agent_environment_profile_mcp_servers.profile_id, profileId)
-      )
-    )
-    .limit(1);
-  if (!server) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'MCP server not found' });
-  }
-  return server;
-}
-
 function toResponse(server: AgentEnvironmentProfileMcpServer): ProfileMcpServerResponse {
   return {
     id: server.id,
@@ -329,8 +310,28 @@ export async function getProfileMcpServers(
   profileId: string,
   owner: ProfileOwner
 ): Promise<ProfileMcpServerResponse[]> {
-  await verifyProfileOwnership(db, profileId, owner);
-  return listMcpServersForProfile(db, profileId);
+  const rows = await db
+    .select()
+    .from(agent_environment_profiles)
+    .leftJoin(
+      agent_environment_profile_mcp_servers,
+      eq(agent_environment_profile_mcp_servers.profile_id, agent_environment_profiles.id)
+    )
+    .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
+    .orderBy(asc(agent_environment_profile_mcp_servers.name));
+
+  if (rows.length === 0) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Profile not found' });
+  }
+
+  const servers: ProfileMcpServerResponse[] = [];
+  for (const row of rows) {
+    const server = row.agent_environment_profile_mcp_servers;
+    if (server) {
+      servers.push(toResponse(server));
+    }
+  }
+  return servers;
 }
 
 export async function createMcpServer(
@@ -380,8 +381,26 @@ export async function updateMcpServer(
   input: McpServerInput,
   owner: ProfileOwner
 ): Promise<void> {
-  await verifyProfileOwnership(db, profileId, owner);
-  const existing = await fetchMcpServer(db, mcpServerId, profileId);
+  const rows = await db
+    .select()
+    .from(agent_environment_profiles)
+    .leftJoin(
+      agent_environment_profile_mcp_servers,
+      and(
+        eq(agent_environment_profile_mcp_servers.profile_id, agent_environment_profiles.id),
+        eq(agent_environment_profile_mcp_servers.id, mcpServerId)
+      )
+    )
+    .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
+    .limit(1);
+
+  if (rows.length === 0) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Profile not found' });
+  }
+  const existing = rows[0].agent_environment_profile_mcp_servers;
+  if (!existing) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'MCP server not found' });
+  }
 
   const config = await buildStoredConfig(
     encryption,

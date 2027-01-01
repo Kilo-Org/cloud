@@ -1,15 +1,24 @@
 import { describe, expect, test } from 'vitest';
+import type { WorkerDb } from '@kilocode/db';
+import {
+  agent_environment_profile_kilo_commands,
+  agent_environment_profiles,
+} from '@kilocode/db/schema';
 import {
   MAX_IMPORT_DIFF_CHANGES,
   MAX_IMPORT_DIFF_DEPTH,
   MAX_IMPORT_DIFF_PATH_LENGTH,
 } from './import/limits';
+import { MAX_IMPORT_INSTRUCTIONS } from './import/instructions';
+import type { ParsedLocalConfig } from './import/types';
 import {
+  applyImport,
   collectFieldChanges,
   configImportPreviewSchema,
   type ConfigImportPreview,
   type ImportFieldChange,
 } from './profile-import-service';
+import type { ProfileOwner } from './types';
 
 function diff(before: unknown, after: unknown): ImportFieldChange[] {
   const changes: ImportFieldChange[] = [];
@@ -180,5 +189,161 @@ describe('configImportPreviewSchema', () => {
       'scripts/run.sh': '#!/bin/sh\necho deploy',
     });
     expect(parsed.skills.changed[0].before.sourceType).toBe('marketplace');
+  });
+});
+
+const IMPORT_OWNER: ProfileOwner = { type: 'user', id: 'user_test' };
+const IMPORT_PROFILE_ID = '11111111-1111-4111-8111-111111111111';
+
+function createImportDb(options: { profileExists?: boolean; maxSortOrder?: number | null } = {}) {
+  const state = {
+    transactionCalls: 0,
+    lockCalls: 0,
+    selectsInsideTransaction: 0,
+    selectsOutsideTransaction: 0,
+    inserts: [] as Array<{
+      table: unknown;
+      rows: Array<Record<string, unknown>>;
+      config: { set: Record<string, unknown> };
+    }>,
+  };
+  let inTransaction = false;
+
+  const tx = {
+    select(fields?: Record<string, unknown>) {
+      if (inTransaction) state.selectsInsideTransaction += 1;
+      else state.selectsOutsideTransaction += 1;
+      let table: unknown;
+      function resolveRows() {
+        if (table === agent_environment_profiles) {
+          return options.profileExists === false ? [] : [{ id: IMPORT_PROFILE_ID }];
+        }
+        if (fields && 'lastSortOrder' in fields) {
+          return [{ lastSortOrder: options.maxSortOrder ?? null }];
+        }
+        return [];
+      }
+      const result = {
+        from(nextTable: unknown) {
+          table = nextTable;
+          return result;
+        },
+        where: () => result,
+        limit: () => result,
+        for: () => {
+          state.lockCalls += 1;
+          return result;
+        },
+        then: (
+          onFulfilled?: (value: unknown) => unknown,
+          onRejected?: (error: unknown) => unknown
+        ) => Promise.resolve(resolveRows()).then(onFulfilled, onRejected),
+      };
+      return result;
+    },
+    insert(table: unknown) {
+      return {
+        values(rows: Array<Record<string, unknown>>) {
+          return {
+            onConflictDoUpdate(config: { set: Record<string, unknown> }) {
+              state.inserts.push({ table, rows, config });
+              return Promise.resolve();
+            },
+          };
+        },
+      };
+    },
+  };
+
+  const db = {
+    transaction: async <T>(work: (transaction: typeof tx) => Promise<T>): Promise<T> => {
+      state.transactionCalls += 1;
+      inTransaction = true;
+      try {
+        return await work(tx);
+      } finally {
+        inTransaction = false;
+      }
+    },
+  } as unknown as WorkerDb;
+
+  return { db, state };
+}
+
+function parsedImport(overrides: Partial<ParsedLocalConfig> = {}): ParsedLocalConfig {
+  return {
+    agents: [],
+    commands: [],
+    skills: [],
+    instructions: [],
+    ...overrides,
+  };
+}
+
+describe('applyImport transactional ownership', () => {
+  test('locks ownership inside the transaction and upserts commands in archive order', async () => {
+    const { db, state } = createImportDb({ maxSortOrder: 3 });
+
+    await applyImport(
+      db,
+      IMPORT_PROFILE_ID,
+      parsedImport({
+        commands: [
+          { name: 'second', template: 'Second' },
+          { name: 'first', template: 'First' },
+        ],
+      }),
+      IMPORT_OWNER
+    );
+
+    expect(state.transactionCalls).toBe(1);
+    expect(state.selectsOutsideTransaction).toBe(0);
+    expect(state.lockCalls).toBe(1);
+    const commandInsert = state.inserts.find(
+      insert => insert.table === agent_environment_profile_kilo_commands
+    );
+    expect(commandInsert?.rows.map(row => [row.name, row.sort_order])).toEqual([
+      ['second', 4],
+      ['first', 5],
+    ]);
+    expect(commandInsert?.config.set).not.toHaveProperty('sort_order');
+  });
+
+  test('rejects an unowned profile before cap checks or writes', async () => {
+    const { db, state } = createImportDb({ profileExists: false });
+
+    await expect(
+      applyImport(
+        db,
+        IMPORT_PROFILE_ID,
+        parsedImport({ commands: [{ name: 'deploy', template: 'Deploy' }] }),
+        IMPORT_OWNER
+      )
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Profile not found' });
+    expect(state.transactionCalls).toBe(1);
+    expect(state.selectsOutsideTransaction).toBe(0);
+    expect(state.selectsInsideTransaction).toBe(1);
+    expect(state.lockCalls).toBe(1);
+    expect(state.inserts).toHaveLength(0);
+  });
+
+  test('rejects an import over the cap without writing any category', async () => {
+    const { db, state } = createImportDb();
+
+    await expect(
+      applyImport(
+        db,
+        IMPORT_PROFILE_ID,
+        parsedImport({
+          instructions: Array.from({ length: MAX_IMPORT_INSTRUCTIONS + 1 }, (_, index) => ({
+            name: `rules-${index}`,
+            content: 'body',
+          })),
+        }),
+        IMPORT_OWNER
+      )
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(state.lockCalls).toBe(1);
+    expect(state.inserts).toHaveLength(0);
   });
 });

@@ -3525,13 +3525,13 @@ export async function processDeadLetter(
       );
     }
     if (!message.claimId && !message.schedulerWake) {
-      const state = await getRunState(env, message.runId).catch(() => null);
+      const state = await loadRunState(env, message.runId);
       if (state?.status === 'running') await initializeScheduledRun(env, message.runId);
     }
     await dispatchScheduler(env, ctx);
     return;
   }
-  const state = await getRunState(env, message.runId).catch(() => undefined);
+  const state = await loadRunState(env, message.runId);
   if (!state || state.status !== 'running') {
     // Run already completed/failed/swept — its lane accounting is settled.
     console.warn(
@@ -3591,10 +3591,10 @@ type RunState = {
   measurementRevision: number;
 };
 
-export async function getRunState(env: Env, runId: string): Promise<RunState> {
+async function loadRunState(env: Env, runId: string): Promise<RunState | null> {
   // Snapshots taken at startRun time so a mid-run admin edit can't skew them.
   const result = await getRunWithModels(env.BENCH_DB, runId);
-  if (!result) throw new Error(`unknown run ${runId}`);
+  if (!result) return null;
   const { run, models } = result;
   return {
     router: run.router ?? 'efficient',
@@ -3613,6 +3613,12 @@ export async function getRunState(env: Env, runId: string): Promise<RunState> {
     engineIdentity: run.engine_identity,
     measurementRevision: run.measurement_revision,
   };
+}
+
+export async function getRunState(env: Env, runId: string): Promise<RunState> {
+  const state = await loadRunState(env, runId);
+  if (!state) throw new Error(`unknown run ${runId}`);
+  return state;
 }
 
 type PaidCaseStart =
@@ -3779,15 +3785,27 @@ async function releaseUnbilledPaidGeneration(
   const { execution } = input;
   if (input.generation === undefined) {
     // No canonical generation was ever granted, so this attempt opened nothing upstream.
-    await clearUnbilledCase(env.BENCH_DB, {
-      runId: execution.runId,
-      model: execution.model,
-      variant: execution.variant,
-      rep: execution.rep,
-      caseId: execution.caseId,
-      attemptStartedAt: execution.attemptStartedAt,
-    }).catch(() => {});
-    return 'released';
+    try {
+      await clearUnbilledCase(env.BENCH_DB, {
+        runId: execution.runId,
+        model: execution.model,
+        variant: execution.variant,
+        rep: execution.rep,
+        caseId: execution.caseId,
+        attemptStartedAt: execution.attemptStartedAt,
+      });
+      return 'released';
+    } catch (error) {
+      console.warn(
+        JSON.stringify({
+          event: 'benchmark_unbilled_clear_failed',
+          runId: execution.runId,
+          caseId: execution.caseId,
+          errorCategory: benchmarkErrorCategory(error),
+        })
+      );
+      return 'quarantined';
+    }
   }
   const release = releasePaidCaseGenerationStatements(env.BENCH_DB, {
     key: input.key,
@@ -4952,7 +4970,16 @@ async function processDeciderJob(
                 },
               ],
               reason: error.code,
-            }).catch(() => {});
+            }).catch((pauseError: unknown) => {
+              console.warn(
+                JSON.stringify({
+                  event: 'benchmark_paid_unfunded_fallback_pause_failed',
+                  runId: message.runId,
+                  caseId: benchCase.id,
+                  errorCategory: benchmarkErrorCategory(pauseError),
+                })
+              );
+            });
           }
           console.log(
             JSON.stringify({

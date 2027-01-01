@@ -471,7 +471,7 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
   assert.deepEqual(extensionShard.steps[1], {
     command: 'pnpm',
     args: ['--filter', 'kilo-extension', 'exec', 'vitest', 'run', '--shard=1/2'],
-    env: { VITEST_MAX_WORKERS: '4' },
+    env: { VITEST_MAX_WORKERS: '4', BLACKSMITH_TEST_SELECTION: '0' },
   });
 });
 

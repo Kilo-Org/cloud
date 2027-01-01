@@ -7,6 +7,7 @@ import { createElement } from 'react';
 import { Provider, createStore } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, waitFor } from '@testing-library/react';
+import type { ConversationRunState } from './agent-chat-atoms';
 import { conversationStoreAtom, runStatesAtom } from './agent-chat-atoms';
 import { settingsDialogOpenAtom } from './settings-dialog-state';
 import { WorkflowSettings } from './workflow-settings';
@@ -71,7 +72,7 @@ const setRunningConversationIds = (
   store.set(
     runStatesAtom,
     new Map(
-      ids.map(id => [
+      ids.map((id): readonly [string, ConversationRunState] => [
         id,
         {
           abort: new AbortController(),

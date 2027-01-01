@@ -65,6 +65,8 @@ export async function downloadedStartup(input: {
   /** The sandbox's stored harness. A release for another harness is a configuration error. */
   harness?: RuntimeHarness;
   requireFreshAllocation?: true;
+  /** An attempt-scoped signing secret read shared with the wrapper launch environment. */
+  readSigningSecret?: () => Promise<string | null>;
 }): Promise<ProviderStartupCommand> {
   const faultUntil = storageFaultUntil(input.env);
   if (faultUntil !== null && Date.now() < faultUntil) {
@@ -79,9 +81,13 @@ export async function downloadedStartup(input: {
     : await loadRuntimeRelease(input.descriptor, input.env.RUNTIME_RELEASE_BUCKET);
   if (runtimeReleaseHarness(release) !== harness)
     throw new ProviderCreationError('invalid_configuration');
-  const secret = await readCloudAgentNextSecret(input.env, 'NEXTAUTH_SECRET', input.ctx).catch(
-    () => null
-  );
+  const secret = await Promise.resolve()
+    .then(() =>
+      input.readSigningSecret
+        ? input.readSigningSecret()
+        : readCloudAgentNextSecret(input.env, 'NEXTAUTH_SECRET', input.ctx)
+    )
+    .catch(() => null);
   if (!secret) throw new Error('Runtime signing unavailable');
   const hashes = runtimeArtifactHashes(release);
   const grant = mintRuntimeArtifactGrant(hashes, secret, input.deadlineAt);

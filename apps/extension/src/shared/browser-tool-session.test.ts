@@ -2390,6 +2390,26 @@ describe('browser tool session', () => {
     expect(debuggerApi.commands).toHaveLength(sentBefore);
   });
 
+  it('preserves the emitting frame hint when resolving a registered snapshot ref', async () => {
+    const { session } = createSession();
+
+    session.registerRefs([{ backendNodeId: 99, owningFrameId: 'frame-7', ref: 'e5' }]);
+    session.registerRefs(
+      [
+        { backendNodeId: 98, owningFrameId: 'frame-8', ref: 'e6' },
+        { backendNodeId: 99, owningFrameId: 'frame-7', ref: 'e5' },
+      ],
+      { merge: true }
+    );
+
+    await expect(session.resolveTarget('e6')).resolves.toStrictEqual({
+      backendNodeId: 98,
+      kind: 'ref',
+      owningFrameId: 'frame-8',
+      ref: 'e6',
+    });
+  });
+
   it('resolves a snapshot ref to its backend node id and a selector through the DOM domain', async () => {
     const { debuggerApi, session } = createSession();
 

@@ -740,6 +740,45 @@ describe('scoped snapshot', () => {
     ]);
   });
 
+  it('tags each ref with the document frame whose tree emitted it', () => {
+    const topNodes = [
+      { childIds: ['2', '3', '4'], nodeId: '1', role: { value: 'RootWebArea' } },
+      { backendDOMNodeId: 2, name: { value: 'Submit' }, nodeId: '2', role: { value: 'button' } },
+      {
+        backendDOMNodeId: 10,
+        name: { value: 'Pay widget' },
+        nodeId: '3',
+        role: { value: 'Iframe' },
+      },
+      {
+        backendDOMNodeId: 20,
+        name: { value: 'Ad' },
+        nodeId: '4',
+        role: { value: 'Iframe' },
+      },
+    ];
+    const widgetTree = [
+      { backendDOMNodeId: 31, name: { value: 'Pay' }, nodeId: '1', role: { value: 'button' } },
+    ];
+
+    const snapshot = buildScopedSnapshot({
+      ownerFrameByBackendNodeId: new Map([
+        [10, 'f1'],
+        [20, 'f2'],
+      ]),
+      readableTrees: new Map([['f1', widgetTree]]),
+      topFrameId: 'main',
+      topNodes,
+      withheld: new Map([['f2', 'https://ads.example.com']]),
+    });
+
+    expect(snapshot.refs).toStrictEqual([
+      { backendNodeId: 2, owningFrameId: 'main', ref: 'e2' },
+      { backendNodeId: 31, owningFrameId: 'f1', ref: 'e31' },
+      { backendNodeId: 20, owningFrameId: 'main', ref: 'e20' },
+    ]);
+  });
+
   it('counts only printed levels against depth', () => {
     const snapshot = buildScopedSnapshot({
       depth: 1,

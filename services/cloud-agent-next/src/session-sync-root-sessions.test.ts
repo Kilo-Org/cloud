@@ -1,5 +1,6 @@
 import { SQL } from 'drizzle-orm';
-import { PgDialect } from 'drizzle-orm/pg-core';
+import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
+import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { encodeCloudAgentRootSessionsCursor } from '@kilocode/session-ingest-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -378,7 +379,7 @@ describe('listHostedRootSessions discovery', () => {
     const legacyCondition = pgConditions.values.find(
       condition =>
         condition instanceof SQL &&
-        new PgDialect().sqlToQuery(condition).sql.includes(`date_trunc('milliseconds'`)
+        new PgDialect().sqlToQuery(condition).sql.includes(`date_bin('1 millisecond'`)
     );
     if (!(legacyCondition instanceof SQL)) throw new Error('Expected a legacy root predicate');
     const query = new PgDialect().sqlToQuery(legacyCondition);
@@ -386,8 +387,12 @@ describe('listHostedRootSessions discovery', () => {
     expect(query.sql).toContain('"parent_session_id" is null');
     expect(query.sql).toContain('"cloud_agent_worktree_id" =');
     expect(query.sql).toContain('"updated_at" >=');
-    expect(query.sql).toContain(`date_trunc('milliseconds', "cli_sessions_v2"."updated_at") <`);
-    expect(query.sql).toContain(`date_trunc('milliseconds', "cli_sessions_v2"."updated_at") =`);
+    expect(query.sql).toContain(
+      `date_bin('1 millisecond', "cli_sessions_v2"."updated_at", '1970-01-01 00:00:00+00'::timestamptz) <`
+    );
+    expect(query.sql).toContain(
+      `date_bin('1 millisecond', "cli_sessions_v2"."updated_at", '1970-01-01 00:00:00+00'::timestamptz) =`
+    );
     expect(query.sql).toContain('"session_id" <');
     expect(query.params).toContain(workspaceId);
     expect(query.params).toContain(SESSION_ID);
@@ -398,9 +403,25 @@ describe('listHostedRootSessions discovery', () => {
       field instanceof SQL ? new PgDialect().sqlToQuery(field).sql : String(field)
     );
     expect(orderBys?.[0]).toContain(
-      `date_trunc('milliseconds', "cli_sessions_v2"."updated_at") desc`
+      `date_bin('1 millisecond', "cli_sessions_v2"."updated_at", '1970-01-01 00:00:00+00'::timestamptz) desc`
     );
     expect(orderBys?.[1]).toContain('"session_id" desc');
+
+    const legacyIndex = getTableConfig(cli_sessions_v2).indexes.find(
+      index => index.config.name === 'IDX_cli_sessions_v2_user_updated_ms_session'
+    );
+    expect(legacyIndex?.config.concurrently).toBe(true);
+    const dialect = new PgDialect();
+    expect(
+      legacyIndex?.config.columns.map(column => {
+        const name = (column as { name?: unknown }).name;
+        return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
+      })
+    ).toEqual([
+      'kilo_user_id',
+      `date_bin('1 millisecond', "cli_sessions_v2"."updated_at", '1970-01-01 00:00:00+00'::timestamptz)`,
+      'session_id',
+    ]);
   });
 
   it('reads legacy enrichment for listed summaries separately from the legacy-only page', async () => {
@@ -454,14 +475,14 @@ describe('listHostedRootSessions discovery', () => {
       .filter((condition): condition is SQL => condition instanceof SQL)
       .map(condition => new PgDialect().sqlToQuery(condition));
     const enrichment = queries.find(
-      query => query.sql.includes('"session_id"') && !query.sql.includes('date_trunc')
+      query => query.sql.includes('"session_id"') && !query.sql.includes('date_bin')
     );
     if (enrichment === undefined) throw new Error('Expected an enrichment query');
     expect(enrichment.sql).not.toContain('"updated_at" >=');
     expect(enrichment.sql).not.toContain('"cloud_agent_worktree_id" =');
     expect(enrichment.params).toContain(SESSION_ID);
 
-    const legacyOnly = queries.find(query => query.sql.includes(`date_trunc('milliseconds'`));
+    const legacyOnly = queries.find(query => query.sql.includes(`date_bin('1 millisecond'`));
     if (legacyOnly === undefined) throw new Error('Expected a legacy-only page query');
     expect(legacyOnly.sql).toMatch(/not in|<>/);
     expect(legacyOnly.sql).toContain('"cloud_agent_worktree_id" =');

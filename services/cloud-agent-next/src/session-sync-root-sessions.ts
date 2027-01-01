@@ -406,8 +406,10 @@ async function readLegacyRootSessions(
   const listed = listedSessionIds.filter(id => id.length > 0 && !id.includes('\u0000'));
   // `cli_sessions_v2.updated_at` has microsecond precision while the root-session contract and
   // cursors use milliseconds. Compare and order on the same millisecond instant as the final sort
-  // so rows in the cursor's millisecond are neither skipped nor duplicated.
-  const updatedAtMs = sql`date_trunc('milliseconds', ${cli_sessions_v2.updated_at})`;
+  // so rows in the cursor's millisecond are neither skipped nor duplicated. `date_bin` is immutable
+  // on `timestamptz` (unlike `date_trunc`), so this expression matches the concurrent partial
+  // expression index `IDX_cli_sessions_v2_user_updated_ms_session`.
+  const updatedAtMs = sql`date_bin('1 millisecond', ${cli_sessions_v2.updated_at}, '1970-01-01 00:00:00+00'::timestamptz)`;
   const rows = await getPgDb(env)
     .select(legacyRootColumns)
     .from(cli_sessions_v2)

@@ -9129,6 +9129,22 @@ export const cli_sessions_v2 = pgTable(
       .where(sql`${table.cloud_agent_session_id} IS NOT NULL`)
       .concurrently(),
     index('IDX_cli_sessions_v2_user_updated').on(table.kilo_user_id, table.updated_at),
+    // Supports the Cloud Agent root-session list, which filters legacy root rows by
+    // owner, orders them by millisecond-truncated `updated_at` and `session_id` desc, and
+    // seeks through cursor pages on those same expressions. `date_bin` is immutable on
+    // `timestamptz`, unlike `date_trunc`, so it can back an expression index. The partial predicate keeps
+    // non-root and non-Cloud-Agent session history out of the B-tree. Built concurrently
+    // because `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_updated_ms_session')
+      .on(
+        table.kilo_user_id,
+        sql`date_bin('1 millisecond', ${table.updated_at}, '1970-01-01 00:00:00+00'::timestamptz)`,
+        table.session_id
+      )
+      .where(
+        sql`${table.cloud_agent_session_id} IS NOT NULL AND ${table.parent_session_id} IS NULL`
+      )
+      .concurrently(),
     // Supports organization session lists ordered by `updated_at DESC`
     // (`cliSessionsV2.list` with `organizationId` and `includeChildren: false`),
     // which filter by owner and tenant over top-level sessions. The partial

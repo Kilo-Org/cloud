@@ -4677,6 +4677,13 @@
       "when": 1798747894751,
       "tag": "0667_external_side_effect_outbox_pending_due_index",
       "breakpoints": true
+    },
+    {
+      "idx": 668,
+      "version": "7",
+      "when": 1798747894752,
+      "tag": "0668_cli_sessions_v2_user_updated_ms_session_index",
+      "breakpoints": true
     }
   ]
 }

@@ -674,8 +674,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       earlyCapture: () => this.wakeupPolicy().read(Date.now()).earlyCapture,
       snapshotIdleMs: () => this.snapshotIdleForWakeup(),
       eligibility: (route: RouteRecord, socket: WebSocket) => this.wakeupEligibility(route, socket),
-      add: (sessionId: string, orgId: string, wakeup: CloudWakeup) =>
-        this.wakeupPolicy().add(sessionId, orgId, wakeup),
+      apply: (sessionId: string, orgId: string | undefined, wakeup: CloudWakeup) =>
+        this.wakeupPolicy().apply(sessionId, orgId, wakeup),
     },
   };
 
@@ -736,9 +736,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
     this.allOwners = allOwners;
     this.initialized = ctx.blockConcurrencyWhile(() =>
-      this.inLogContext(() =>
-        initializeStorage(this.platform, this.ctx.storage, this.db, this.allOwners)
-      )
+      this.inLogContext(async () => {
+        await initializeStorage(this.platform, this.ctx.storage, this.db, this.allOwners);
+        await this.reconcileWakeups();
+      })
     );
     ctx.waitUntil(
       this.initialized.then(() =>
@@ -1030,9 +1031,50 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private wakeupPolicyInstance?: ReturnType<typeof createSandboxWakeupPolicy>;
 
   private wakeupPolicy() {
-    return (this.wakeupPolicyInstance ??= createSandboxWakeupPolicy(this.ctx.storage.kv, orgId =>
+    return (this.wakeupPolicyInstance ??= createSandboxWakeupPolicy(orgId =>
       isCloudWakeupEnabledForOrg(this.env, orgId)
     ));
+  }
+
+  /**
+   * Reconciles the in-memory wakeup projections with each chat's canonical Session DO wakeup.
+   * Failed or timed-out reads keep the last-known projection; only a successful canonical read
+   * confirms removal.
+   */
+  private async reconcileWakeups(): Promise<void> {
+    try {
+      const policy = this.wakeupPolicy();
+      const routes = await listRoutes(this.db);
+      const routeBySession = new Map(routes.map(route => [route.sessionId, route]));
+      const ownerId = await this.owners.sessions.owner().catch(() => null);
+      const timeoutMs = this.sandboxTimers().sessionNotifyDeadlineMs;
+      const sessionIds = new Set([...policy.sessionIds(), ...routeBySession.keys()]);
+      await Promise.all(
+        [...sessionIds].map(async sessionId => {
+          const route = routeBySession.get(sessionId);
+          const orgId = route?.credentialSource?.orgId;
+          if (!route || orgId === undefined) {
+            policy.apply(sessionId, null, null);
+            return;
+          }
+          if (ownerId === null) return;
+          const peer = this.owners.sessions.peer(ownerId, sessionId);
+          if (!peer?.getWakeup) return;
+          try {
+            const wakeup = await withTimeout(
+              peer.getWakeup(),
+              timeoutMs,
+              'Canonical wakeup refresh timed out'
+            );
+            policy.apply(sessionId, orgId, wakeup);
+          } catch {
+            // Retain the last-known projection and retry on a later refresh.
+          }
+        })
+      );
+    } catch {
+      // A refresh failure must never block the alarm or a caller's idle decision.
+    }
   }
 
   async endWakeup(sessionId: string, id: string): Promise<void> {
@@ -3110,6 +3152,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   async alarm(): Promise<void> {
     return this.inLogContext(async () => {
       await this.initialized;
+      await this.reconcileWakeups();
       await runSandboxAlarm(
         this.platform,
         this.ctx.storage,

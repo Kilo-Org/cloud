@@ -125,7 +125,7 @@ export type FrameOwners = StopOwners &
     };
     wakeup: {
       eligibility(route: RouteRecord, socket: WebSocket): ControlPlaneRouteSpec['cloudWakeup'];
-      add(sessionId: string, orgId: string, wakeup: CloudWakeup): void;
+      apply(sessionId: string, orgId: string, wakeup: CloudWakeup): void;
     };
     processes: Pick<
       WorkspaceProcesses,
@@ -731,9 +731,9 @@ async function requestWakeup(
           return;
         }
         const result = await sessionPeer.changeWakeup(frame.command, scope);
-        if (result.ok && result.wakeup.state === 'pending') {
+        if (result.ok) {
           await platform.enqueue(async () => {
-            owners.wakeup.add(frame.sessionId, orgId, result.wakeup);
+            owners.wakeup.apply(frame.sessionId, orgId, result.wakeup);
             await platform.reschedule();
           });
         }

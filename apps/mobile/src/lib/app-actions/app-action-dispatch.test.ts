@@ -4,6 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { setAppLockStatus } from '@/lib/app-lock-state';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { beginAuthenticatedOwner } from '@/lib/context-scope';
 import { REPO_PLATFORM_LABEL_KEYS } from '@/lib/picker-bridge';
 
 import {
@@ -18,6 +21,7 @@ import {
 } from './app-action-dispatch';
 import {
   getPendingAppAction,
+  setPendingAppAction,
   subscribePendingAppAction,
   takePendingAppAction,
 } from './pending-app-action';
@@ -131,6 +135,30 @@ describe('dispatchAppActionRequest', () => {
     );
     expect(result).toMatchObject({ ok: false, code: 'start-cancelled' });
     expect(startAgent).not.toHaveBeenCalled();
+  });
+
+  it('does not park an in-flight StartAgent session after an account switch', async () => {
+    const answer = Promise.withResolvers<boolean>();
+    const startAgent = vi.fn().mockResolvedValue({
+      ok: true,
+      action: 'StartAgent',
+      sessionId: 'ses_old_account',
+      message: '',
+    });
+    const pending = dispatchAppActionRequest(
+      { action: 'StartAgent', prompt: 'fix the build' },
+      { confirmStart: () => answer.promise, startAgent }
+    );
+    await Promise.resolve();
+
+    setSignOutActive(false);
+    bumpAuthEpoch();
+    beginAuthenticatedOwner();
+    setPendingAppAction({ action: 'OpenSession', sessionId: 'ses_new_account' });
+
+    answer.resolve(true);
+    await expect(pending).resolves.toMatchObject({ ok: true, sessionId: 'ses_old_account' });
+    expect(getPendingAppAction()).toEqual({ action: 'OpenSession', sessionId: 'ses_new_account' });
   });
 
   it('asks for confirmation of the StartAgent it is about to run', async () => {

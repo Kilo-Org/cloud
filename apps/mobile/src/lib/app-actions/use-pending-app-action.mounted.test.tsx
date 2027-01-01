@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { setAppLockStatus } from '@/lib/app-lock-state';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { beginAuthenticatedOwner } from '@/lib/context-scope';
 
 import type * as AppActionDispatchModule from '@/lib/app-actions/app-action-dispatch';
 import {
@@ -436,6 +439,30 @@ describe('usePendingAppAction', () => {
       i18n.t('prReview.linkPasteNotAPullRequest')
     );
     refusalRenderer.unmount();
+  });
+
+  it('does not announce a StartAgent failure that settles after an account switch', async () => {
+    const result = Promise.withResolvers<AppActionResult>();
+    mocks.dispatch.mockReturnValue(result.promise);
+    setPendingAppAction({ action: 'StartAgent', prompt: 'fix the build' });
+    const renderer = mountWithLock(SETTLED, 'unlocked');
+    expect(mocks.dispatch).toHaveBeenCalledOnce();
+
+    setSignOutActive(false);
+    bumpAuthEpoch();
+    beginAuthenticatedOwner();
+    await act(async () => {
+      result.resolve({
+        ok: false,
+        action: 'StartAgent',
+        retryable: true,
+        code: 'start-failed',
+        message: i18n.t('agentChat.session.serviceUnavailable'),
+      });
+      await Promise.resolve();
+    });
+    expect(mocks.announcingError).not.toHaveBeenCalled();
+    renderer.unmount();
   });
 
   it('does not announce a StartAgent failure that settles after the app re-locks', async () => {

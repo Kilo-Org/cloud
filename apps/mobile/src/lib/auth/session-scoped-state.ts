@@ -12,6 +12,7 @@ import { clearSessionPreviewStore } from '@/components/agents/session-preview-st
 import { clearCondenseTranscriptCache } from '@/components/agents/session-transcript';
 import { clearToolCardImageCache } from '@/components/agents/tool-card-image-cache';
 import { clearClipboardImages } from '@/lib/agent-attachments/clipboard-image';
+import { clearPendingAppAction } from '@/lib/app-actions/pending-app-action';
 import { clearSessionCatalogBestEffort } from '@/lib/app-actions/session-catalog';
 import { rotateKey as rotateStartAgentOperationKey } from '@/lib/app-actions/start-agent-operation-key';
 import { clearArtifactMirror } from '@/lib/artifacts/artifact-mirror';
@@ -284,6 +285,9 @@ const IN_MEMORY_SESSION_CLEARS: readonly ClearStep[] = [
   // that started it; rotating it here keeps the next account from reusing the
   // previous account's key for the same fingerprint.
   rotateStartAgentOperationKey,
+  // A parked action belongs to the account that requested it; the next account
+  // must never consume the previous account's action or its session id.
+  clearPendingAppAction,
   // The merge-result banners and the link field are keyed by pull request or
   // by nothing at all, so the next account would read the previous one's.
   clearAllMergePartialSuccess,

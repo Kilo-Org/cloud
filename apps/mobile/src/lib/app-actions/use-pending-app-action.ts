@@ -23,7 +23,9 @@ import {
 } from './app-action-contract';
 import { dispatchAppActionRequest, unresolvedOpenActionRefusal } from './app-action-dispatch';
 import {
+  capturePendingAppActionScope,
   getPendingAppAction,
+  isPendingAppActionScopeCurrent,
   subscribePendingAppAction,
   takePendingAppAction,
 } from './pending-app-action';
@@ -105,9 +107,10 @@ export function usePendingAppAction({
       return;
     }
     if (request.action === 'StartAgent') {
+      const scope = capturePendingAppActionScope();
       void (async () => {
         const result = await dispatchAppActionRequest(request);
-        if (!appUnlockedRef.current) {
+        if (!appUnlockedRef.current || !isPendingAppActionScopeCurrent(scope)) {
           return;
         }
         if (!result.ok && result.code !== 'start-cancelled') {

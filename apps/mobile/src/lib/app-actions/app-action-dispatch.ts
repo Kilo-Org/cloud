@@ -20,7 +20,7 @@ import {
   type NativeAppActionResult,
   parseAppActionPayload,
 } from './app-action-contract';
-import { setPendingAppAction } from './pending-app-action';
+import { capturePendingAppActionScope, setPendingAppAction } from './pending-app-action';
 import { preflightStartAgent } from './start-agent-preflight';
 
 /** The `StartAgent` request without its discriminant: what `start-agent.ts` takes. */
@@ -136,13 +136,16 @@ export async function dispatchAppActionRequest(
     if (!preflight.ok) {
       return preflight.result;
     }
+    // Capture the account before any await: a StartAgent that settles after
+    // sign-out or an account switch must not park into the next account's slot.
+    const scope = capturePendingAppActionScope();
     const result = await runStartAgent(request, deps);
     if (result.ok && result.sessionId !== undefined) {
       // The move the in-app create makes through `replaceWithAgentSession`
       // (`session-detail-routes.ts:45`): show the session the run created. The
       // app may have been closed when the action ran, so park instead of
       // navigating — the tabs consumer navigates once the shell is ready.
-      setPendingAppAction({ action: 'OpenSession', sessionId: result.sessionId });
+      setPendingAppAction({ action: 'OpenSession', sessionId: result.sessionId }, scope);
     }
     return result;
   }

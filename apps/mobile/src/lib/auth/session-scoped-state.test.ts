@@ -163,6 +163,7 @@ import {
 } from '@/lib/pr-review/discussion/conversation-retention';
 import { createLauncherSurfacesPublisher } from '@/lib/launcher-surfaces-publish';
 import { type ConversationComment } from '@/lib/pr-review/discussion/review-discussion-types';
+import { getPendingAppAction, setPendingAppAction } from '@/lib/app-actions/pending-app-action';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { beginTodoStart, getTodoStartsSnapshot } from '@/lib/todos/todo-start-store';
 import { setCreatedKeyId, takeCreatedKeyId } from '@/lib/ssh/created-key';
@@ -1100,6 +1101,15 @@ describe('clearSessionScopedState', () => {
 
     expect(mocks.notifyArtifactsChanged).toHaveBeenCalledTimes(1);
     expect(mirrorWasGone).toBe(true);
+  });
+
+  it('clears a parked app action at the account boundary', async () => {
+    setPendingAppAction({ action: 'OpenNeedsInput' });
+    expect(getPendingAppAction()).toEqual({ action: 'OpenNeedsInput' });
+
+    await clearSessionScopedState();
+
+    expect(getPendingAppAction()).toBeNull();
   });
 
   it('resets the sync engine, clears every member, and reaps all temp copies', () => {

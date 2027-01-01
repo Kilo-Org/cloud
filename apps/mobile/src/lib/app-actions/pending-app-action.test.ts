@@ -1,7 +1,18 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import {
+  beginAuthenticatedOwner,
+  confirmAuthenticatedOwner,
+  getAuthenticatedOwner,
+  markRestoredAuthenticatedOwner,
+} from '@/lib/context-scope';
 
 import { type AppActionRequest } from './app-action-contract';
 import {
+  capturePendingAppActionScope,
+  clearPendingAppAction,
   getPendingAppAction,
   setPendingAppAction,
   subscribePendingAppAction,
@@ -10,9 +21,22 @@ import {
 
 const OPEN_NEEDS_INPUT: AppActionRequest = { action: 'OpenNeedsInput' };
 const OPEN_SESSION: AppActionRequest = { action: 'OpenSession', sessionId: 'ses_1' };
+const START_AGENT: AppActionRequest = { action: 'StartAgent', prompt: 'fix the build' };
+
+function resetAuthScope(): void {
+  setSignOutActive(false);
+  bumpAuthEpoch();
+  beginAuthenticatedOwner();
+}
 
 beforeEach(() => {
-  takePendingAppAction();
+  resetAuthScope();
+  clearPendingAppAction();
+});
+
+afterEach(() => {
+  resetAuthScope();
+  clearPendingAppAction();
 });
 
 describe('pending app action store', () => {
@@ -55,5 +79,61 @@ describe('pending app action store', () => {
     expect(takePendingAppAction()).toBeNull();
     expect(listener).not.toHaveBeenCalled();
     unsubscribe();
+  });
+
+  it('refuses to park while sign-out is active', () => {
+    setSignOutActive(true);
+    setPendingAppAction(START_AGENT);
+    expect(getPendingAppAction()).toBeNull();
+  });
+
+  it('clears a parked action when sign-out begins', () => {
+    const listener = vi.fn<() => void>();
+    const unsubscribe = subscribePendingAppAction(listener);
+    setPendingAppAction(OPEN_SESSION);
+    listener.mockClear();
+
+    setSignOutActive(true);
+
+    expect(getPendingAppAction()).toBeNull();
+    expect(takePendingAppAction()).toBeNull();
+    expect(listener).toHaveBeenCalledTimes(1);
+    unsubscribe();
+  });
+
+  it('clears a parked action when the auth epoch moves or the owner changes', () => {
+    setPendingAppAction(OPEN_NEEDS_INPUT);
+    bumpAuthEpoch();
+    expect(getPendingAppAction()).toBeNull();
+
+    setPendingAppAction(OPEN_SESSION);
+    beginAuthenticatedOwner();
+    expect(getPendingAppAction()).toBeNull();
+  });
+
+  it('keeps a cold-start action across owner confirmation with a stable snapshot', () => {
+    setPendingAppAction(START_AGENT);
+    expect(getPendingAppAction()).toBe(START_AGENT);
+
+    markRestoredAuthenticatedOwner();
+    expect(getPendingAppAction()).toBe(START_AGENT);
+
+    const restored = getAuthenticatedOwner();
+    expect(confirmAuthenticatedOwner(restored, 'user-a')).toBe(true);
+    expect(getPendingAppAction()).toBe(START_AGENT);
+    expect(takePendingAppAction()).toBe(START_AGENT);
+  });
+
+  it('ignores a stale captured scope without touching a newer slot', () => {
+    const staleScope = capturePendingAppActionScope();
+    setPendingAppAction(OPEN_NEEDS_INPUT);
+
+    bumpAuthEpoch();
+    beginAuthenticatedOwner();
+    setPendingAppAction(OPEN_SESSION);
+
+    setPendingAppAction(START_AGENT, staleScope);
+
+    expect(getPendingAppAction()).toBe(OPEN_SESSION);
   });
 });

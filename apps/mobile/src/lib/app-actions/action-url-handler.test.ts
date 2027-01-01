@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   _resetDeepLinkLaunchForTests,
   _setGetLinkingURLForTests,
@@ -98,6 +99,21 @@ describe('handleAppActionPath', () => {
     expect(handleAppActionPath({ path: '/actions/open-session', initial: true })).toBe(false);
     expect(getPendingAppAction()).toBeNull();
     expect(getPendingDeepLink()).toBeNull();
+  });
+
+  it('drops a parked action when sign-out begins and refuses to park while signed out', () => {
+    handleAppActionPath({ path: 'kiloapp:///actions/open-needs-input', initial: true });
+    expect(getPendingAppAction()).not.toBeNull();
+
+    setSignOutActive(true);
+    expect(getPendingAppAction()).toBeNull();
+
+    handleAppActionPath({
+      path: 'kiloapp:///actions/start-agent?prompt=fix%20the%20build',
+      initial: false,
+    });
+    expect(getPendingAppAction()).toBeNull();
+    setSignOutActive(false);
   });
 
   it('parks OpenNeedsInput and opens nothing', () => {

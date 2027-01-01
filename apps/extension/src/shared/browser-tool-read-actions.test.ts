@@ -1,5 +1,5 @@
 /* eslint-disable id-length, jest/no-conditional-in-test, jest/max-expects, max-lines, require-await, sort-keys, typescript-eslint/no-base-to-string, typescript-eslint/no-unsafe-assignment, typescript-eslint/no-unsafe-type-assertion, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake CDP session returns verbatim responses for assertions; masked-output tests assert many unrelated fields at once. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import { pngScanlinesOf, writeRgbPng } from './browser-png-test-images';
@@ -892,6 +892,39 @@ describe('browser_find', () => {
 
     expect(String(result.ok ? result.value : '')).toContain('Found 1 match(es) for "Needle 777"');
     expect(String(result.ok ? result.value : '')).toContain('- button "Needle 777" [ref=e99999]');
+  });
+
+  it('does not format snapshot text while searching over either capture path', async () => {
+    const { session } = createSession({
+      axNodes: LONG_TREE,
+      frameTree: MAIN_ONLY_FRAME_TREE,
+      runtimeResult: () => ({
+        result: { value: JSON.stringify({ hidden: [], truncated: false, values: [] }) },
+      }),
+    });
+    const agentSession: BrowserToolPageSession = {
+      ...session,
+      send: (method, params) =>
+        method === 'Page.createIsolatedWorld'
+          ? Promise.resolve({ executionContextId: 5 })
+          : session.send(method, params),
+    };
+    const repeat = vi.spyOn(String.prototype, 'repeat');
+
+    try {
+      await expect(
+        runReadBrowserTool('browser_find', { text: 'nothing-in-this-tree' }, session)
+      ).resolves.toMatchObject({ ok: true });
+      await expect(
+        runReadBrowserTool('browser_find', { text: 'nothing-in-this-tree' }, agentSession, {
+          agentScope: { readableOrigins: ['https://app.example.com'] },
+        })
+      ).resolves.toMatchObject({ ok: true });
+
+      expect(repeat).not.toHaveBeenCalled();
+    } finally {
+      repeat.mockRestore();
+    }
   });
 
   it('finds a match past the printed lines for an agent caller and registers its ref', async () => {

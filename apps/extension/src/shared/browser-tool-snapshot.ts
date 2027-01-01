@@ -1344,18 +1344,28 @@ export const captureBrowserAriaSnapshot = async (
     merge: targeted || registration.mergeRefs === true,
   });
 
-  const body =
-    resolvedSnapshot.lines.length === 0
-      ? '(no accessibility nodes)'
-      : renderBrowserAriaSnapshot(resolvedSnapshot);
-  const text = resolvedSnapshot.truncated
-    ? `${body}\n... (snapshot truncated at ${String(options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
-    : body;
+  const { lines } = resolvedSnapshot;
+  const maxLines = options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES;
+  let cachedText: string | undefined = undefined;
 
   return {
-    lines: resolvedSnapshot.lines,
+    lines,
     refs: resolvedSnapshot.refs,
-    text: boundBrowserToolText(text),
+    get text(): string {
+      if (cachedText === undefined) {
+        const body =
+          lines.length === 0
+            ? '(no accessibility nodes)'
+            : renderBrowserAriaSnapshot(resolvedSnapshot);
+        const text = resolvedSnapshot.truncated
+          ? `${body}\n... (snapshot truncated at ${String(maxLines)} lines)`
+          : body;
+
+        cachedText = boundBrowserToolText(text);
+      }
+
+      return cachedText;
+    },
     truncated: resolvedSnapshot.truncated,
   };
 };

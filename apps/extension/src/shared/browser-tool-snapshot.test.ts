@@ -360,6 +360,26 @@ describe('captureBrowserAriaSnapshot', () => {
     ]);
   });
 
+  it('renders snapshot text only when read and caches the result', async () => {
+    const { session } = createFakeSession({ axNodes: SAMPLE_TREE });
+    const repeat = vi.spyOn(String.prototype, 'repeat');
+
+    try {
+      const capture = await captureBrowserAriaSnapshot(session, {});
+
+      expect(repeat).not.toHaveBeenCalled();
+      const expected = renderBrowserAriaSnapshot(capture);
+      repeat.mockClear();
+      expect(capture.text).toBe(expected);
+      expect(repeat).toHaveBeenCalledTimes(capture.lines.length);
+      repeat.mockClear();
+      expect(capture.text).toBe(expected);
+      expect(repeat).not.toHaveBeenCalled();
+    } finally {
+      repeat.mockRestore();
+    }
+  });
+
   it('adds viewport-relative boxes when boxes is true', async () => {
     const { session } = createFakeSession({
       axNodes: SAMPLE_TREE,

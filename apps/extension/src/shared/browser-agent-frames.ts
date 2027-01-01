@@ -1095,12 +1095,18 @@ export const captureAgentAriaSnapshot = async (
       withheld: new Map(),
     });
 
+    let cachedUnframedText: string | undefined = undefined;
+
     return {
       childSessions: inventory.childSessions,
       lines: unframed.lines,
       readableFrameIds: [],
       refs: unframed.refs,
-      text: unframed.lines.map(renderLine).join('\n'),
+      get text(): string {
+        cachedUnframedText ??= unframed.lines.map(renderLine).join('\n');
+
+        return cachedUnframedText;
+      },
       truncated: unframed.truncated,
       withheldFrames: [],
     };
@@ -1303,13 +1309,8 @@ export const captureAgentAriaSnapshot = async (
     );
   }
 
-  const body =
-    lines.length === 0
-      ? '(no accessibility nodes)'
-      : lines.map(line => renderLine(line)).join('\n');
-  const text = snapshot.truncated
-    ? `${body}\n... (snapshot truncated at ${String(options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
-    : body;
+  const maxLines = options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES;
+  let cachedText: string | undefined = undefined;
 
   return {
     childSessions: inventory.childSessions,
@@ -1321,7 +1322,21 @@ export const captureAgentAriaSnapshot = async (
         .map(frame => frame.id),
     ],
     refs,
-    text,
+    get text(): string {
+      if (cachedText === undefined) {
+        const body =
+          lines.length === 0
+            ? '(no accessibility nodes)'
+            : lines.map(line => renderLine(line)).join('\n');
+        const text = snapshot.truncated
+          ? `${body}\n... (snapshot truncated at ${String(maxLines)} lines)`
+          : body;
+
+        cachedText = text;
+      }
+
+      return cachedText;
+    },
     truncated: snapshot.truncated,
     withheldFrames: scopedWithheld.map(frame => frame.origin),
   };
@@ -1993,15 +2008,9 @@ export const captureAgentSnapshotView = async (
 
   session.registerRefs(capture.refs, { merge: options.mergeRefs === true });
 
-  const body =
-    lines.length === 0
-      ? '(no accessibility nodes)'
-      : lines.map(line => renderLine(line)).join('\n');
   const unchecked = frameProbes.some(probe => probe.hiddenTextUnchecked === true);
-  const checked = unchecked ? `${body}\n${UNCHECKED_TEXT_NOTE}` : body;
-  const text = capture.truncated
-    ? `${checked}\n... (snapshot truncated at ${String(options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
-    : checked;
+  const maxLines = options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES;
+  let cachedText: string | undefined = undefined;
 
   return {
     ...(capture.childSessions === undefined ? {} : { childSessions: capture.childSessions }),
@@ -2009,7 +2018,22 @@ export const captureAgentSnapshotView = async (
     lines,
     readableFrameIds: capture.readableFrameIds,
     refs: capture.refs,
-    text: mask(text),
+    get text(): string {
+      if (cachedText === undefined) {
+        const body =
+          lines.length === 0
+            ? '(no accessibility nodes)'
+            : lines.map(line => renderLine(line)).join('\n');
+        const checked = unchecked ? `${body}\n${UNCHECKED_TEXT_NOTE}` : body;
+        const text = capture.truncated
+          ? `${checked}\n... (snapshot truncated at ${String(maxLines)} lines)`
+          : checked;
+
+        cachedText = mask(text);
+      }
+
+      return cachedText;
+    },
     truncated: capture.truncated,
     ...(unchecked ? { uncheckedTextNote: UNCHECKED_TEXT_NOTE } : {}),
     withheldFrames: capture.withheldFrames,

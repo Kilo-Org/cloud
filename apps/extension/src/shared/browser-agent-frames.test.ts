@@ -1,5 +1,5 @@
 /* eslint-disable max-lines, require-await -- the suite covers frame tree reading, scoped snapshots, masking, and filtering against one fake CDP session whose channel is async by contract. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   UNCHECKED_TEXT_NOTE,
   buildScopedSnapshot,
@@ -487,6 +487,59 @@ describe('scoped snapshot', () => {
 
     expect(capture.text).toBe('(no accessibility nodes)');
     expect(capture.withheldFrames).toStrictEqual(['https://pay.example.com']);
+  });
+
+  it('renders agent snapshot text only when read and caches the result', async () => {
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+    });
+    const repeat = vi.spyOn(String.prototype, 'repeat');
+
+    try {
+      const capture = await captureAgentAriaSnapshot(session, {
+        readableOrigins: ['https://app.example.com'],
+      });
+
+      expect(repeat).not.toHaveBeenCalled();
+      const { lines, text } = capture;
+
+      expect(repeat).toHaveBeenCalledTimes(lines.length);
+      repeat.mockClear();
+      expect(capture.text).toBe(text);
+      expect(repeat).not.toHaveBeenCalled();
+    } finally {
+      repeat.mockRestore();
+    }
+  });
+
+  it('renders agent snapshot view text only when read and caches the masked result', async () => {
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Runtime.evaluate': () => ({
+        result: { value: JSON.stringify({ hidden: [], values: ['marker-42'] }) },
+      }),
+    });
+    const repeat = vi.spyOn(String.prototype, 'repeat');
+
+    try {
+      const view = await captureAgentSnapshotView(session, {
+        readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
+      });
+
+      expect(repeat).not.toHaveBeenCalled();
+      const { text } = view;
+
+      expect(text).toContain('[masked]');
+      const { lines } = view;
+      expect(repeat).toHaveBeenCalledTimes(lines.length);
+      repeat.mockClear();
+      expect(view.text).toBe(text);
+      expect(repeat).not.toHaveBeenCalled();
+    } finally {
+      repeat.mockRestore();
+    }
   });
 
   it('splices a readable frame’s tree in at the iframe node', async () => {

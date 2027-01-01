@@ -40,6 +40,110 @@ test('manifest-derived archive bound rejects an oversized compressed tar stream'
   );
 });
 
+test('producer bounds match the KWF ttsc GCS seed limits', () => {
+  assert.equal(T.MAX_COMPRESSED_BYTES, 512 * 1024 * 1024);
+  assert.equal(T.MAX_UNPACKED_BYTES, 2 * 1024 * 1024 * 1024);
+  assert.equal(T.MAX_FILE_COUNT, 10_000);
+  const archive = zstdCompressSync(Buffer.from('plugin\n'));
+  for (const [field, value] of [
+    ['compressedBytes', T.MAX_COMPRESSED_BYTES + 1],
+    ['unpackedBytes', T.MAX_UNPACKED_BYTES + 1],
+    ['fileCount', T.MAX_FILE_COUNT + 1],
+  ]) {
+    assert.throws(
+      () => T.validateTtscSeedManifest(manifestFor(archive, { [field]: value })),
+      new RegExp(field)
+    );
+  }
+});
+
+test('replay container pins the KWF toolchain image, offline network, UID 1001 and read-only cache', () => {
+  const closureKey = 'c'.repeat(64);
+  const fallbackKey = 'd'.repeat(64);
+  const directories = {
+    workDir: '/scratch/work',
+    storeDir: '/scratch/store',
+    cacheDir: '/scratch/cache',
+    corepackDir: '/scratch/corepack',
+  };
+  const args = T.buildReplayDockerArgs({
+    ...directories,
+    closureKey,
+    fallbackKey,
+  });
+  const pair = flag => {
+    const index = args.indexOf(flag);
+    assert.notEqual(index, -1, flag);
+    return args[index + 1];
+  };
+  assert.equal(args[0], 'run');
+  assert.equal(pair('--network'), 'none');
+  assert.equal(pair('--user'), '1001:1001');
+  assert.equal(pair('--workdir'), '/work');
+  assert.ok(args.includes('--pull=never'));
+  assert.ok(args.includes('--cap-drop=ALL'));
+  assert.ok(args.includes('--security-opt=no-new-privileges:true'));
+  assert.ok(args.includes('--tmpfs=/tmp:rw,exec,nosuid,nodev,mode=1777,size=6g'));
+  for (const mount of [
+    '/scratch/work:/work',
+    '/scratch/store:/run/kwf-seed/store',
+    '/scratch/cache:/run/kwf-ttsc-cache:ro',
+    '/scratch/corepack:/opt/corepack:ro',
+  ]) {
+    assert.ok(args.includes(mount), mount);
+  }
+  const envEntries = args.filter((arg, index) => index > 0 && args[index - 1] === '-e');
+  assert.deepEqual(envEntries, [
+    'CGO_ENABLED=0',
+    'CI=true',
+    'COREPACK_ENABLE_DOWNLOAD_PROMPT=0',
+    'COREPACK_ENABLE_STRICT=0',
+    'COREPACK_HOME=/opt/corepack',
+    'GOCACHE=/tmp/go-build',
+    'HOME=/tmp',
+    'TMPDIR=/tmp',
+    `KWF_TTSC_SEED_PLUGIN_KEYS=${closureKey} ${fallbackKey}`,
+  ]);
+  assert.equal(args[args.indexOf('--entrypoint') + 2], T.BUILD_IMAGE);
+  assert.match(T.BUILD_IMAGE, /^node:24\.24\.0-trixie-slim@sha256:[0-9a-f]{64}$/);
+  const script = args.at(-1);
+  assert.ok(script.includes('install --frozen-lockfile --ignore-scripts --offline'));
+  assert.ok(script.includes('corepack pnpm --filter @kilocode/harness-sdk run build'));
+  assert.ok(script.includes('test -s packages/harness-sdk/dist/index.js'));
+  assert.ok(script.includes('test -s packages/harness-sdk/dist/index.d.ts'));
+  assert.throws(
+    () =>
+      T.buildReplayDockerArgs({
+        ...directories,
+        closureKey,
+        fallbackKey,
+        image: 'node:24.24.0-trixie-slim',
+      }),
+    error => error.code === 'invalid_image'
+  );
+});
+
+test('replay verification rejects any ttsc plugin recompile attempt', () => {
+  for (const output of [
+    'ttsc: building source plugin "typia" from /work/typia\nkwf-ttsc-replay-ok\n',
+    'ttsc: building plugin "typia" via "go build" failed:\nkwf-ttsc-replay-ok\n',
+  ]) {
+    assert.throws(
+      () => T.verifyReplayResult({ status: 0, output }),
+      error => error.code === 'replay_recompiled'
+    );
+  }
+  assert.throws(
+    () => T.verifyReplayResult({ status: 2, output: 'boom\n' }),
+    error => error.code === 'replay_failed'
+  );
+  assert.throws(
+    () => T.verifyReplayResult({ status: 0, output: '$ rm -rf dist\n' }),
+    error => error.code === 'replay_incomplete'
+  );
+  assert.equal(T.verifyReplayResult({ status: 0, output: 'kwf-ttsc-replay-ok\n' }), undefined);
+});
+
 function writeExecutable(path, body) {
   writeFileSync(path, body);
   chmodSync(path, 0o755);

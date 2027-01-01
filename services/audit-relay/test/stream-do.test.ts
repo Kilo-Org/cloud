@@ -438,6 +438,14 @@ describe('StreamDO legacy drain', () => {
     await expect(stub.custodyCounts()).resolves.toEqual({ hotCopyParked: 1, axiomOwed: 0 });
     expect(logs.events()).toContain('audit_relay.legacy_pending_ack_conflict_parked');
     expect(logs.events()).not.toContain('audit_relay.legacy_pending_failed');
+    expect(logs.lines).toContain(
+      JSON.stringify({
+        event: 'audit_relay.legacy_pending_ack_conflict_parked',
+        stream,
+        fromSeq: 5,
+        toSeq: 6,
+      })
+    );
     // Axiom saw the conflicting delivery exactly once; a later alarm must not resend it.
     expect(axiomRequests(http.requests)).toHaveLength(1);
     await runInDurableObject(stub, async (_instance, state) => {

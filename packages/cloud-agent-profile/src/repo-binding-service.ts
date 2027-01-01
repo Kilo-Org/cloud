@@ -13,7 +13,7 @@ import {
   selectBindingsWithProfiles,
 } from './repo-binding-db';
 
-type RepoBinding = {
+export type RepoBinding = {
   repoFullName: string;
   platform: string;
   profileId: string;

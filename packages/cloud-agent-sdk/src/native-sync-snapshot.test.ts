@@ -367,6 +367,49 @@ describe('fetchNativeSnapshot', () => {
     expect(unchanged.fetch).toHaveBeenCalledTimes(2);
   });
 
+  it('falls back to client-side filtering when an older server rejects maxRevision', async () => {
+    const published = entity(
+      'message',
+      'msg_published',
+      {
+        seq: 0,
+        message: native('msg_published', 'user', { text: 'published' }),
+      },
+      2
+    );
+    const late = entity(
+      'message',
+      'msg_late',
+      {
+        seq: 1,
+        message: native('msg_late', 'assistant', { text: 'late', time: { created: 1 } }),
+      },
+      6
+    );
+    const fallback = fakeFetch([
+      { path: sessionPath, body: state(6, 2) },
+      {
+        path: pagePath(6, undefined, 4),
+        status: 400,
+        body: { error: { code: 'invalid_request', message: 'Unrecognized key: maxRevision' } },
+      },
+      { path: pagePath(6), body: page([published, late], null, 6, 2) },
+    ]);
+
+    const snapshot = await fetchNativeSnapshot(
+      fallback.request,
+      sessionID,
+      undefined,
+      undefined,
+      undefined,
+      { maxRevision: 4 }
+    );
+
+    expect(snapshot.entities).toEqual([published]);
+    expect(snapshot.messages.map(item => item.message.id)).toEqual(['msg_published']);
+    expect(fallback.fetch).toHaveBeenCalledTimes(3);
+  });
+
   it('retains non-chat native messages and empty user text', async () => {
     const shell = native('msg_shell', 'shell', { command: 'pwd', status: 'completed' });
     const { request } = snapshotFetch([

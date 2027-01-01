@@ -97,9 +97,35 @@ it('filters post-publication rows before limit slicing, byte accounting, and cur
     ).status
   ).toBe(200);
 
+  // Exceed the 2 MiB page budget with published rows, and put one large
+  // post-publication row between them. The late row must not consume page budget or shift cursors.
+  const large = 'x'.repeat(65_000);
+  const publishedIDs = ['a', 'b', 'c'];
+  let position = 2;
+  for (let offset = 0; offset < 35; offset += 7) {
+    const changes = Array.from({ length: 7 }, (_, index) => {
+      const key = `d${String(offset + index).padStart(2, '0')}`;
+      publishedIDs.push(key);
+      return { op: 'put' as const, kind: 'message' as const, id: key, value: large };
+    });
+    expect((await api.apply(id, batch(source, position, position + 1, changes))).status).toBe(200);
+    position++;
+  }
+  expect(
+    (
+      await api.apply(
+        id,
+        batch(source, position, position + 1, [
+          { op: 'put', kind: 'message', id: 'd16x', value: large },
+        ])
+      )
+    ).status
+  ).toBe(200);
+  const revision = String(position + 1);
+
   const firstResponse = await api.entities(id, {
     limit: '1',
-    revision: '2',
+    revision,
     maxRevision: '1',
   });
   expect(firstResponse.status).toBe(200);
@@ -111,7 +137,7 @@ it('filters post-publication rows before limit slicing, byte accounting, and cur
   const secondResponse = await api.entities(id, {
     limit: '1',
     cursor: first.next,
-    revision: '2',
+    revision,
     maxRevision: '1',
   });
   expect(secondResponse.status).toBe(200);
@@ -121,10 +147,34 @@ it('filters post-publication rows before limit slicing, byte accounting, and cur
   expect(second.next).toBeNull();
 
   const withoutFilter = pageSchema.parse(
-    await (await api.entities(id, { limit: '1', revision: '2' })).json()
+    await (await api.entities(id, { limit: '1', revision })).json()
   );
   expect(withoutFilter.entities.map(entity => entity.id)).toEqual(['a']);
   expect(withoutFilter.next).not.toBeNull();
+
+  const byteResponse = await api.entities(id, {
+    limit: '100',
+    revision,
+    maxRevision: '7',
+  });
+  expect(byteResponse.status).toBe(200);
+  const bytePage = pageSchema.parse(await byteResponse.json());
+  // a, b, c plus 32 large published rows fill the page; the 33rd large row overflows it.
+  expect(bytePage.entities.map(entity => entity.id)).toEqual(publishedIDs.slice(0, 35));
+  expect(bytePage.entities.every(entity => entity.revision <= 7)).toBe(true);
+  expect(bytePage.entities.some(entity => entity.id === 'd16x')).toBe(false);
+  if (bytePage.next === null) throw new Error('The remaining published entities need a cursor');
+
+  const byteNextResponse = await api.entities(id, {
+    limit: '100',
+    cursor: bytePage.next,
+    revision,
+    maxRevision: '7',
+  });
+  expect(byteNextResponse.status).toBe(200);
+  const byteNextPage = pageSchema.parse(await byteNextResponse.json());
+  expect(byteNextPage.entities.map(entity => entity.id)).toEqual(publishedIDs.slice(35));
+  expect(byteNextPage.next).toBeNull();
 });
 
 it('validates maxRevision and keeps snapshot revision checks unchanged', async () => {

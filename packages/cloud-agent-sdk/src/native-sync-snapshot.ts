@@ -524,10 +524,36 @@ async function readSnapshot(
   const maxRevision = options.maxRevision;
   const maxRevisionQuery =
     maxRevision !== undefined && maxRevision < state.revision ? `&maxRevision=${maxRevision}` : '';
+  const maxRevisionFallbackAllowed =
+    maxRevision !== undefined && Number.isSafeInteger(maxRevision) && maxRevision >= 0;
+  let sendMaxRevision = maxRevisionQuery !== '';
   let cursor: string | null = null;
   do {
-    const query = `revision=${state.revision}&limit=100${maxRevisionQuery}${cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`}`;
-    const page = pageSchema.parse(await request<unknown>(`${path}/entities?${query}`));
+    const readPage = async (includeMaxRevision: boolean) =>
+      pageSchema.parse(
+        await request<unknown>(
+          `${path}/entities?revision=${state.revision}&limit=100${includeMaxRevision ? maxRevisionQuery : ''}${cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`}`
+        )
+      );
+    const page = await (async () => {
+      try {
+        return await readPage(sendMaxRevision);
+      } catch (error) {
+        // Older Session Sync builds reject the unknown query key. Retry without the server-side
+        // filter and keep the client-side revision filter below, so frozen shares survive a
+        // rolling deploy.
+        if (
+          !sendMaxRevision ||
+          !maxRevisionFallbackAllowed ||
+          !record(error) ||
+          error['code'] !== 'invalid_request'
+        ) {
+          throw error;
+        }
+        sendMaxRevision = false;
+        return await readPage(false);
+      }
+    })();
     if (page.sessionID !== sessionID)
       throw new Error('Native entity page session identity mismatch');
     if (page.revision !== state.revision) throw snapshotChanged();

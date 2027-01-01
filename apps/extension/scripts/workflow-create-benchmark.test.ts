@@ -643,10 +643,10 @@ describe('benchmark output guards', () => {
   it('treats a missing output directory as empty but rethrows other readdir failures', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kilo-bench-list-'));
     try {
-      expect(await listAttemptFiles(join(dir, 'missing'))).toStrictEqual([]);
+      await expect(listAttemptFiles(join(dir, 'missing'))).resolves.toStrictEqual([]);
       const filePath = join(dir, 'not-a-directory');
       await writeFile(filePath, 'x');
-      await expect(listAttemptFiles(filePath)).rejects.toThrow();
+      await expect(listAttemptFiles(filePath)).rejects.toMatchObject({ code: 'ENOTDIR' });
     } finally {
       await rm(dir, { force: true, recursive: true });
     }
@@ -682,7 +682,7 @@ describe('benchmark output guards', () => {
         '2027-01-01',
       ];
 
-      expect(await main()).toBe(2);
+      await expect(main()).resolves.toBe(2);
       const blocker = JSON.parse(await readFile(join(dir, 'blocker.json'), 'utf8')) as {
         reason?: unknown;
       };

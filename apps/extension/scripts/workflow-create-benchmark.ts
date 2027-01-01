@@ -548,6 +548,23 @@ export const listAttemptFiles = async (outDir: string): Promise<number[]> => {
   return indexes;
 };
 
+const readExistingAttempt = async (outDir: string, index: number): Promise<RawRecord> => {
+  try {
+    const parsedAttempt = JSON.parse(
+      await readFile(join(outDir, `attempt-${index}.json`), 'utf8')
+    ) as unknown;
+    if (!isRecord(parsedAttempt)) {
+      throw new Error(`attempt-${index}.json is not an object`);
+    }
+    return parsedAttempt;
+  } catch {
+    throw new BatchBlockerError(
+      'build',
+      `--append refused: could not read attempt-${index}.json in ${outDir}`
+    );
+  }
+};
+
 // ── Build, token, blockers ──────────────────────────────────────────────────
 
 const runBuild = async (): Promise<void> => {
@@ -2720,21 +2737,7 @@ export const main = async (): Promise<number> => {
       firstAttempt = existingFiles.length === 0 ? 1 : Math.max(...existingFiles) + 1;
       const existingOrgIdHashes = new Set<string>();
       for (const index of existingFiles) {
-        let existing: RawRecord;
-        try {
-          const parsedAttempt = JSON.parse(
-            await readFile(join(outDir, `attempt-${index}.json`), 'utf8')
-          ) as unknown;
-          if (!isRecord(parsedAttempt)) {
-            throw new Error(`attempt-${index}.json is not an object`);
-          }
-          existing = parsedAttempt;
-        } catch {
-          throw new BatchBlockerError(
-            'build',
-            `--append refused: could not read attempt-${index}.json in ${outDir}`
-          );
-        }
+        const existing = await readExistingAttempt(outDir, index);
         if (typeof existing['orgIdHash'] === 'string') {
           existingOrgIdHashes.add(existing['orgIdHash']);
         }

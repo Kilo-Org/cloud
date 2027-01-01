@@ -312,6 +312,7 @@ export async function run(): Promise<void> {
       await writeFile(errorLogPath, JSON.stringify(errorLog, null, 2));
       console.log(`\n⚠️  ${errorLog.length} error(s) occurred during patching`);
       console.log(`📝 Error log saved to: ${errorLogPath}`);
+      process.exitCode = 1;
     } else {
       console.log('\n✅ All items patched successfully with no errors');
     }
@@ -322,5 +323,10 @@ export async function run(): Promise<void> {
 }
 
 if (require.main === module) {
-  run().then(() => console.log('Script finished.'), console.error);
+  run()
+    .then(() => console.log('Script finished.'))
+    .catch(error => {
+      console.error(error);
+      process.exitCode = 1;
+    });
 }

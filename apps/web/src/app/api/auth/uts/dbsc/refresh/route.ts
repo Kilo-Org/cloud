@@ -1,18 +1,11 @@
-import {
-  browserSessionResponse,
-  existingBrowserSessionSetup,
-  isAppOriginRequest,
-} from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { browserSessionResponse } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   DBSC_CHALLENGE_HEADER,
   DBSC_REFRESH_PATH,
   DBSC_RESPONSE_HEADER,
   DBSC_SESSION_ID_HEADER,
   dbscChallengeHeader,
-  dbscCookie,
-  dbscOriginSupported,
   dbscRefreshScope,
-  dbscSessionInstructions,
   dbscTermination,
   mintDbscChallenge,
   openDbscSessionIdentifier,
@@ -22,8 +15,8 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/dbsc';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { checkScopedUtsBrowserSession } from '@kilocode/web-shared/lib/user/server';
-import { captureException } from '@sentry/nextjs';
-import { sanitizedErrorName } from '@/lib/sanitize-error-for-telemetry';
+import { reportAuthRouteError } from '@/lib/auth/report-auth-route-error';
+import { dbscSessionResponse, requireDbscRequestSetup } from '../route-helpers';
 
 const ROUTE = DBSC_REFRESH_PATH;
 
@@ -36,56 +29,15 @@ type RefreshOperation =
   | 'check_session'
   | 'issue_cookie';
 
-function extractStackFrames(error: Error): string[] {
-  const originalStack = error.stack;
-  if (typeof originalStack !== 'string') return [];
-
-  // V8 stack strings start with `Name: message` (or just `Name` when the
-  // message is empty). The message may contain newlines and even lines shaped
-  // like stack frames, so strip the known header verbatim before parsing
-  // frames instead of matching frame-like lines anywhere in the stack.
-  const headers: string[] = [];
-  if (error.name) {
-    headers.push(error.message ? `${error.name}: ${error.message}` : error.name);
-    if (!error.message) headers.push(`${error.name}: `);
-  }
-  if (error.message) headers.push(error.message);
-
-  const header = headers.find(candidate => originalStack.startsWith(candidate));
-  if (!header) return [];
-
-  const remainder = originalStack.slice(header.length);
-  if (!remainder.startsWith('\n')) return [];
-
-  return remainder
-    .split('\n')
-    .slice(1)
-    .filter(line => /^\s+at\s/.test(line));
-}
-
-function buildSanitizedRefreshError(error: unknown, errorName: string): Error {
-  const sanitizedError = new Error('DBSC refresh failed');
-  sanitizedError.name = errorName;
-  const header = `${errorName}: ${sanitizedError.message}`;
-  const frameLines =
-    error instanceof Error && typeof error.stack === 'string' ? extractStackFrames(error) : [];
-  sanitizedError.stack = frameLines.length > 0 ? `${header}\n${frameLines.join('\n')}` : header;
-  return sanitizedError;
-}
-
 /** One structured line per unexpected refresh exception: bounded operation and error name only. */
 function reportRefreshError(operation: RefreshOperation, error: unknown): void {
-  const errorName = sanitizedErrorName(error);
-  console.error(
-    JSON.stringify({
-      event: 'uts.dbsc.refresh.error',
-      route: ROUTE,
-      operation,
-      errorName,
-    })
-  );
-  captureException(buildSanitizedRefreshError(error, errorName), {
-    tags: { route: ROUTE, operation },
+  reportAuthRouteError({
+    event: 'uts.dbsc.refresh.error',
+    route: ROUTE,
+    operation,
+    error,
+    message: 'DBSC refresh failed',
+    preserveStack: true,
   });
 }
 
@@ -98,13 +50,9 @@ function reportRefreshError(operation: RefreshOperation, error: unknown): void {
  * anything: the bound cookie never decides sign-in, so no outcome here signs anyone out.
  */
 export async function POST(request: Request): Promise<Response> {
-  const setup = existingBrowserSessionSetup();
-  if (setup === null || !dbscOriginSupported(setup.appOrigin)) {
-    return browserSessionResponse({ status: 404 });
-  }
-  if (!isAppOriginRequest(setup, request, new URL(request.url))) {
-    return browserSessionResponse({ status: 400, json: { error: 'invalid_request' } });
-  }
+  const requestSetup = requireDbscRequestSetup(request);
+  if (!requestSetup.ok) return requestSetup.response;
+  const { setup } = requestSetup;
   const sessionIdentifier = readDbscHeaderString(request.headers.get(DBSC_SESSION_ID_HEADER));
   if (sessionIdentifier === null) {
     return browserSessionResponse({ status: 400, json: { error: 'invalid_request' } });
@@ -150,10 +98,11 @@ export async function POST(request: Request): Promise<Response> {
     }
     if (session.status !== 'active' || session.generation !== bound.generation) return terminate();
     operation = 'issue_cookie';
-    return browserSessionResponse({
-      status: 200,
-      json: dbscSessionInstructions(setup.appOrigin, sessionIdentifier),
-      setCookies: [dbscCookie(secret, setup.appOrigin, session.generation)],
+    return dbscSessionResponse({
+      setup,
+      secret,
+      sessionIdentifier,
+      generation: session.generation,
     });
   } catch (error) {
     reportRefreshError(operation, error);

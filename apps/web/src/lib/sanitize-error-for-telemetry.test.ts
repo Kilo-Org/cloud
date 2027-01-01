@@ -2,6 +2,7 @@ import { describe, expect, it } from '@jest/globals';
 import { DrizzleQueryError } from 'drizzle-orm';
 
 import {
+  buildSanitizedReportedError,
   sanitizeErrorForTelemetry,
   sanitizedErrorCode,
   sanitizedErrorName,
@@ -150,6 +151,77 @@ describe('sanitizedErrorName', () => {
     expect(sanitizedErrorName(unsafe)).toBe('Error');
     expect(sanitizedErrorName(overlong)).toBe('Error');
     expect(sanitizedErrorName(nonString)).toBe('Error');
+  });
+
+  it('accepts cross-realm DOMException only when opted in', () => {
+    const crossRealmDomException = { [Symbol.toStringTag]: 'DOMException', name: 'TimeoutError' };
+    expect(sanitizedErrorName(crossRealmDomException)).toBe('NonError');
+    expect(sanitizedErrorName(crossRealmDomException, { allowDomException: true })).toBe(
+      'TimeoutError'
+    );
+  });
+
+  it('enforces route-specific allowlists and name predicates', () => {
+    const allowedNames = new Set(['TypeError']);
+    expect(sanitizedErrorName(new TypeError('boom'), { allowedNames })).toBe('TypeError');
+    expect(sanitizedErrorName(new RangeError('boom'), { allowedNames })).toBe('Error');
+    expect(
+      sanitizedErrorName(new TypeError('boom'), { isNameAllowed: name => name !== 'TypeError' })
+    ).toBe('Error');
+    expect(
+      sanitizedErrorName(new TypeError('boom'), { isNameAllowed: name => name === 'TypeError' })
+    ).toBe('TypeError');
+  });
+});
+
+describe('buildSanitizedReportedError', () => {
+  it('keeps genuine frames and strips multiline message headers verbatim', () => {
+    const error = new Error('raw\n    at spoofed (/app/spoofed.ts:1:1)');
+    error.stack = [`Error: ${error.message}`, '    at genuine (/app/genuine.ts:2:2)'].join('\n');
+
+    const reported = buildSanitizedReportedError(error, 'Error', 'reported failure');
+
+    expect(reported.name).toBe('Error');
+    expect(reported.message).toBe('reported failure');
+    expect(reported.stack).toBe('Error: reported failure\n    at genuine (/app/genuine.ts:2:2)');
+  });
+
+  it('checks the empty-message header with the colon before the bare name', () => {
+    const error = new Error('');
+    error.stack = ['Error: ', '    at genuine (/app/genuine.ts:2:2)'].join('\n');
+
+    const reported = buildSanitizedReportedError(error, 'Error', 'reported failure');
+
+    expect(reported.stack).toBe('Error: reported failure\n    at genuine (/app/genuine.ts:2:2)');
+  });
+
+  it('ignores stacks that depend on non-string name or message values', () => {
+    const badName = new Error('boom');
+    Object.defineProperty(badName, 'name', { value: 123, configurable: true });
+    badName.stack = ['123: boom', '    at genuine (/app/genuine.ts:2:2)'].join('\n');
+
+    const badMessage = new Error('boom');
+    Object.defineProperty(badMessage, 'message', { value: 123, configurable: true });
+    badMessage.stack = ['Error: 123', '    at genuine (/app/genuine.ts:2:2)'].join('\n');
+
+    expect(buildSanitizedReportedError(badName, 'Error', 'reported failure').stack).toBe(
+      'Error: reported failure'
+    );
+    expect(buildSanitizedReportedError(badMessage, 'Error', 'reported failure').stack).toBe(
+      'Error: reported failure'
+    );
+  });
+
+  it('fails closed to the sanitized header when no header matches', () => {
+    const error = new Error('state=canary');
+    error.stack = ['UnknownHeader state=canary', '    at spoofed (/app/spoofed.ts:1:1)'].join('\n');
+
+    expect(buildSanitizedReportedError(error, 'Error', 'reported failure').stack).toBe(
+      'Error: reported failure'
+    );
+    expect(buildSanitizedReportedError('raw', 'NonError', 'reported failure').stack).toBe(
+      'NonError: reported failure'
+    );
   });
 });
 

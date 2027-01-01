@@ -192,7 +192,8 @@ function matchesAnyHint(message: string | undefined, hints: readonly string[]): 
 
 export function classifyFetchAlertsError(
   httpStatus?: number,
-  message?: string
+  message?: string,
+  error?: unknown
 ): FetchAlertsSkipStatus | null {
   if (httpStatus === 401) {
     return 'auth_invalid';
@@ -209,7 +210,11 @@ export function classifyFetchAlertsError(
     return 'access_blocked';
   }
 
-  if (httpStatus === 403 && isGitHubRateLimitError({ status: httpStatus, message })) {
+  // A 403 can be either a permission denial or a rate limit. Pass the original error
+  // when available so header-only signals (`x-ratelimit-remaining: 0`, `retry-after`)
+  // are visible to the classifier. Other definite statuses keep their skip meaning even
+  // if that response happened to consume the last quota unit.
+  if (httpStatus === 403 && isGitHubRateLimitError(error ?? { status: httpStatus, message })) {
     return null;
   }
 
@@ -237,7 +242,9 @@ export function classifyFetchAlertsError(
  * in flight still populate the cache, so later calls cover more repositories. A
  * non-definitive outcome is cached briefly and retried after that short TTL, so a
  * transient provider condition does not pin the repository to an unknown answer for the
- * full cache window. A cached non-definitive outcome is never reported as disabled.
+ * full cache window, except for permission-denied responses (403/451) whose access_blocked
+ * outcome is treated as a stable unknown for the full cache window. A cached non-definitive
+ * outcome is never reported as disabled.
  */
 export async function checkDependabotAlertsAvailability(
   installationId: string,
@@ -367,12 +374,9 @@ async function fetchRepositoryDependabotAlertsAvailability(
     });
     return { status: 'enabled', ttlMs: DEPENDABOT_AVAILABILITY_CACHE_TTL_MS };
   } catch (error) {
-    if (isGitHubRateLimitError(error)) {
-      return { status: 'unknown', ttlMs: DEPENDABOT_AVAILABILITY_UNKNOWN_RETRY_TTL_MS };
-    }
     const httpStatus = (error as { status?: number }).status;
     const message = (error as { message?: string }).message;
-    const skipStatus = classifyFetchAlertsError(httpStatus, message);
+    const skipStatus = classifyFetchAlertsError(httpStatus, message, error);
     if (skipStatus === 'alerts_disabled') {
       return { status: 'disabled', ttlMs: DEPENDABOT_AVAILABILITY_CACHE_TTL_MS };
     }
@@ -660,9 +664,7 @@ export async function fetchAllDependabotAlerts(
     const apiDurationMs = Math.round(performance.now() - apiStartTime);
     const httpStatus = (error as { status?: number }).status;
     const message = (error as { message?: string }).message;
-    const skipStatus = isGitHubRateLimitError(error)
-      ? null
-      : classifyFetchAlertsError(httpStatus, message);
+    const skipStatus = classifyFetchAlertsError(httpStatus, message, error);
 
     if (skipStatus === 'auth_invalid') {
       warnExceptInTest(`GitHub App installation auth invalid for ${owner}/${repo}, skipping`, {
@@ -732,9 +734,7 @@ export async function fetchOpenDependabotAlerts(
   } catch (error) {
     const httpStatus = (error as { status?: number }).status;
     const message = (error as { message?: string }).message;
-    const skipStatus = isGitHubRateLimitError(error)
-      ? null
-      : classifyFetchAlertsError(httpStatus, message);
+    const skipStatus = classifyFetchAlertsError(httpStatus, message, error);
 
     if (skipStatus === 'auth_invalid') {
       warnExceptInTest(`GitHub App installation auth invalid for ${owner}/${repo}, skipping`, {

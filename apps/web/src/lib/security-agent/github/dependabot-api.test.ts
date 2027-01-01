@@ -81,6 +81,33 @@ describe('dependabot-api', () => {
     expect(classifyFetchAlertsError(403, 'Dependabot alerts are not available')).toBe(
       'alerts_disabled'
     );
+
+    const exhaustedQuota = (status: number, message: string) => ({
+      status,
+      message,
+      response: { headers: { 'x-ratelimit-remaining': '0' } },
+    });
+    expect(classifyFetchAlertsError(403, 'Forbidden', exhaustedQuota(403, 'Forbidden'))).toBeNull();
+    expect(
+      classifyFetchAlertsError(401, 'Bad credentials', exhaustedQuota(401, 'Bad credentials'))
+    ).toBe('auth_invalid');
+    expect(classifyFetchAlertsError(404, 'Not Found', exhaustedQuota(404, 'Not Found'))).toBe(
+      'repo_not_found'
+    );
+    expect(
+      classifyFetchAlertsError(
+        422,
+        'Dependabot alerts are disabled',
+        exhaustedQuota(422, 'Dependabot alerts are disabled')
+      )
+    ).toBe('alerts_disabled');
+    expect(
+      classifyFetchAlertsError(
+        451,
+        'Unavailable For Legal Reasons',
+        exhaustedQuota(451, 'Unavailable For Legal Reasons')
+      )
+    ).toBe('access_blocked');
   });
 
   it('constructs the availability probe client with silenced logging', async () => {
@@ -136,6 +163,32 @@ describe('dependabot-api', () => {
     await expect(fetchOpenDependabotAlerts('rate-limited', 'acme', 'widgets')).rejects.toBe(
       rateLimited
     );
+
+    const exhaustedDisabled = Object.assign(new Error('Dependabot alerts are disabled'), {
+      status: 422,
+      response: { headers: { 'x-ratelimit-remaining': '0' } },
+    });
+    mockPaginate.mockRejectedValueOnce(exhaustedDisabled);
+    await expect(fetchAllDependabotAlerts('disabled', 'acme', 'widgets')).resolves.toEqual({
+      status: 'alerts_disabled',
+    });
+    mockPaginate.mockRejectedValueOnce(exhaustedDisabled);
+    await expect(fetchOpenDependabotAlerts('disabled', 'acme', 'widgets')).resolves.toEqual({
+      status: 'alerts_disabled',
+    });
+
+    const exhaustedBlocked = Object.assign(new Error('Unavailable For Legal Reasons'), {
+      status: 451,
+      response: { headers: { 'x-ratelimit-remaining': '0' } },
+    });
+    mockPaginate.mockRejectedValueOnce(exhaustedBlocked);
+    await expect(fetchAllDependabotAlerts('blocked', 'acme', 'widgets')).resolves.toEqual({
+      status: 'access_blocked',
+    });
+    mockPaginate.mockRejectedValueOnce(exhaustedBlocked);
+    await expect(fetchOpenDependabotAlerts('blocked', 'acme', 'widgets')).resolves.toEqual({
+      status: 'access_blocked',
+    });
   });
 
   it('returns auth_invalid for 401 without throwing or Sentry logging', async () => {
@@ -471,6 +524,46 @@ describe('dependabot-api', () => {
       await expect(
         checkDependabotAlertsAvailability('rate-limit-cache-installation', 'standard', repositories)
       ).resolves.toEqual([{ id: 1, status: 'unknown' }]);
+      expect(mockListAlertsForRepo).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps definite skip statuses on the full TTL when quota is exhausted', async () => {
+      const { checkDependabotAlertsAvailability } = await import('./dependabot-api');
+      mockListAlertsForRepo.mockImplementation((...args: unknown[]) => {
+        const repo = probedRepositoryName(args);
+        if (repo === 'disabled') {
+          return Promise.reject({
+            status: 422,
+            message: 'Dependabot alerts are disabled',
+            response: { headers: { 'x-ratelimit-remaining': '0' } },
+          });
+        }
+        return Promise.reject({
+          status: 451,
+          message: 'Unavailable For Legal Reasons',
+          response: { headers: { 'x-ratelimit-remaining': '0' } },
+        });
+      });
+      const repositories = [
+        { id: 1, fullName: 'quota-skip/disabled' },
+        { id: 2, fullName: 'quota-skip/blocked' },
+      ];
+
+      await expect(
+        checkDependabotAlertsAvailability('quota-skip-installation', 'standard', repositories)
+      ).resolves.toEqual([
+        { id: 1, status: 'disabled' },
+        { id: 2, status: 'unknown' },
+      ]);
+      expect(mockListAlertsForRepo).toHaveBeenCalledTimes(2);
+
+      await jest.advanceTimersByTimeAsync(180_000);
+      await expect(
+        checkDependabotAlertsAvailability('quota-skip-installation', 'standard', repositories)
+      ).resolves.toEqual([
+        { id: 1, status: 'disabled' },
+        { id: 2, status: 'unknown' },
+      ]);
       expect(mockListAlertsForRepo).toHaveBeenCalledTimes(2);
     });
   });

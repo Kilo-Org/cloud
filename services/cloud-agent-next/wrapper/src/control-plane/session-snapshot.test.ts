@@ -307,4 +307,323 @@ describe('session activity snapshots', () => {
       snapshot.find(session => session.id === 'child')?.messages.map(message => message.id)
     ).toEqual(['recent-1', 'recent-2', ...knownMessageIds]);
   });
+
+  it('starts hydrating a ready session while another session is still reading recent activity', async () => {
+    let blockedStarted!: () => void;
+    const blockedReady = new Promise<void>(resolve => (blockedStarted = resolve));
+    let releaseBlocked!: () => void;
+    const blockedRelease = new Promise<void>(resolve => (releaseBlocked = resolve));
+    let readyRecent!: () => void;
+    const readyRecentDone = new Promise<void>(resolve => (readyRecent = resolve));
+    let hydrationStarted = false;
+
+    const client = {
+      listSessionMetadata: async () => [
+        { id: 'blocked', directory: '/work' },
+        { id: 'ready', directory: '/work' },
+      ],
+      getSessionStatuses: async () => ({
+        blocked: { type: 'busy' as const },
+        ready: { type: 'busy' as const },
+      }),
+      getQuestions: async () => [],
+      getPermissions: async () => [],
+      getSuggestions: async () => [],
+      getRecentActivity: async (id: string) => {
+        if (id === 'blocked') {
+          blockedStarted();
+          await blockedRelease;
+          return [];
+        }
+        readyRecent();
+        return [
+          {
+            sessionId: 'ready',
+            id: 'ready-msg',
+            role: 'assistant' as const,
+            time: { created: 1 },
+            parts: [],
+          },
+        ];
+      },
+      getMessageActivity: async (_id: string, _directory: string, messageId: string) => {
+        hydrationStarted = true;
+        return {
+          sessionId: 'ready',
+          id: messageId,
+          role: 'assistant' as const,
+          time: { created: 1, completed: 2 },
+          parts: [],
+        };
+      },
+    } as unknown as SnapshotClient;
+
+    const snapshotPromise = readSessionSnapshot({
+      client,
+      directory: '/work',
+      observedDirectories: [],
+      knownSessions: [],
+      signal: AbortSignal.timeout(1000),
+    });
+    await blockedReady;
+    await readyRecentDone;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const startedBeforeRelease = hydrationStarted;
+    releaseBlocked();
+    const snapshot = await snapshotPromise;
+    expect(startedBeforeRelease).toBe(true);
+    expect(snapshot.find(session => session.id === 'ready')?.messages).toMatchObject([
+      { id: 'ready-msg' },
+    ]);
+  });
+
+  it('bounds total request concurrency and reads each required message once', async () => {
+    const ids = Array.from({ length: 10 }, (_, index) => `s${index}`);
+    const messageReads: string[] = [];
+    let active = 0;
+    let maxActive = 0;
+    const track = async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      active -= 1;
+    };
+    const client = {
+      listSessionMetadata: async () => [],
+      getSessionStatuses: async () =>
+        Object.fromEntries(ids.map(id => [id, { type: 'busy' as const }])),
+      getQuestions: async () => [],
+      getPermissions: async () => [],
+      getSuggestions: async () => [],
+      getSessionDetails: async (id: string, directory: string) => {
+        await track();
+        return { id, directory };
+      },
+      getRecentActivity: async (id: string) => {
+        await track();
+        return [
+          {
+            sessionId: id,
+            id: `${id}-msg`,
+            role: 'assistant' as const,
+            time: { created: 1 },
+            parts: [],
+          },
+        ];
+      },
+      getMessageActivity: async (id: string, _directory: string, messageId: string) => {
+        messageReads.push(messageId);
+        await track();
+        return {
+          sessionId: id,
+          id: messageId,
+          role: 'assistant' as const,
+          time: { created: 1, completed: 2 },
+          parts: [],
+        };
+      },
+    } as unknown as SnapshotClient;
+
+    const snapshot = await readSessionSnapshot({
+      client,
+      directory: '/work',
+      observedDirectories: [],
+      knownSessions: [],
+      signal: AbortSignal.timeout(1000),
+    });
+    expect(maxActive).toBe(8);
+    expect(messageReads.sort()).toEqual(ids.map(id => `${id}-msg`).sort());
+    expect(snapshot.map(session => session.id)).toEqual(ids);
+  });
+
+  it('re-reads the deduplicated union of known, pending and incomplete recent messages', async () => {
+    const messageReads: string[] = [];
+    const recent: ActivitySnapshotMessage[] = [
+      { sessionId: 'child', id: 'known', role: 'assistant', time: { created: 1 }, parts: [] },
+      { sessionId: 'child', id: 'pending', role: 'assistant', time: { created: 2 }, parts: [] },
+      { sessionId: 'child', id: 'incomplete', role: 'assistant', time: { created: 3 }, parts: [] },
+      {
+        sessionId: 'child',
+        id: 'done',
+        role: 'assistant',
+        time: { created: 4, completed: 5 },
+        parts: [],
+      },
+    ];
+    const client = {
+      listSessionMetadata: async () => [{ id: 'child', directory: '/work' }],
+      getSessionStatuses: async () => ({ child: { type: 'busy' as const } }),
+      getQuestions: async () => [
+        {
+          id: 'q1',
+          sessionID: 'child',
+          questions: [],
+          tool: { messageID: 'pending', callID: 'call' },
+        },
+      ],
+      getPermissions: async () => [],
+      getSuggestions: async () => [],
+      getRecentActivity: async () => recent,
+      getMessageActivity: async (_id: string, _directory: string, messageId: string) => {
+        messageReads.push(messageId);
+        return {
+          sessionId: 'child',
+          id: messageId,
+          role: 'assistant' as const,
+          time: { created: 1, completed: 9 },
+          parts: [],
+        };
+      },
+    } as unknown as SnapshotClient;
+
+    const snapshot = await readSessionSnapshot({
+      client,
+      directory: '/work',
+      observedDirectories: [],
+      knownSessions: [{ id: 'child', directory: '/work', messageIds: ['known', 'known'] }],
+      signal: AbortSignal.timeout(1000),
+    });
+    expect(messageReads.sort()).toEqual(['incomplete', 'known', 'pending']);
+    const messages = snapshot.find(session => session.id === 'child')?.messages ?? [];
+    expect(messages.map(message => message.id)).toEqual(['known', 'pending', 'incomplete', 'done']);
+    expect(messages.slice(0, 3).every(message => message.time?.completed === 9)).toBe(true);
+  });
+
+  it('stops starting queued work and aborts in-flight requests after a failure', async () => {
+    const ids = Array.from({ length: 10 }, (_, index) => `s${index}`);
+    const started: string[] = [];
+    const signals = new Map<string, AbortSignal>();
+    const rejecters = new Map<string, (reason: unknown) => void>();
+    const client = {
+      listSessionMetadata: async () => [],
+      getSessionStatuses: async () =>
+        Object.fromEntries(ids.map(id => [id, { type: 'busy' as const }])),
+      getQuestions: async () => [],
+      getPermissions: async () => [],
+      getSuggestions: async () => [],
+      getSessionDetails: (id: string, _directory: string, signal: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+          started.push(id);
+          signals.set(id, signal);
+          rejecters.set(id, reject);
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        }),
+      getRecentActivity: async () => {
+        throw new Error('unexpected recent read');
+      },
+      getMessageActivity: async () => {
+        throw new Error('unexpected message read');
+      },
+    } as unknown as SnapshotClient;
+
+    const snapshotPromise = readSessionSnapshot({
+      client,
+      directory: '/work',
+      observedDirectories: [],
+      knownSessions: [],
+      signal: AbortSignal.timeout(1000),
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(started).toHaveLength(8);
+    rejecters.get('s0')?.(new Error('detail failed'));
+    const error = await snapshotPromise.catch((error: unknown) => error);
+    expect(error).toMatchObject({ message: 'detail failed' });
+    expect(started).toHaveLength(8);
+    for (const signal of signals.values()) expect(signal.aborted).toBe(true);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(started).toHaveLength(8);
+  });
+
+  it('aborts in-flight requests and stops starting queued work on caller cancellation', async () => {
+    const ids = Array.from({ length: 10 }, (_, index) => `s${index}`);
+    const started: string[] = [];
+    const signals = new Map<string, AbortSignal>();
+    const client = {
+      listSessionMetadata: async () => [],
+      getSessionStatuses: async () =>
+        Object.fromEntries(ids.map(id => [id, { type: 'busy' as const }])),
+      getQuestions: async () => [],
+      getPermissions: async () => [],
+      getSuggestions: async () => [],
+      getSessionDetails: (id: string, _directory: string, signal: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+          started.push(id);
+          signals.set(id, signal);
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        }),
+      getRecentActivity: async () => {
+        throw new Error('unexpected recent read');
+      },
+      getMessageActivity: async () => {
+        throw new Error('unexpected message read');
+      },
+    } as unknown as SnapshotClient;
+
+    const controller = new AbortController();
+    const snapshotPromise = readSessionSnapshot({
+      client,
+      directory: '/work',
+      observedDirectories: [],
+      knownSessions: [],
+      signal: controller.signal,
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(started).toHaveLength(8);
+    controller.abort(new Error('cancelled'));
+    const error = await snapshotPromise.catch((error: unknown) => error);
+    expect(error).toMatchObject({ message: 'cancelled' });
+    expect(started).toHaveLength(8);
+    for (const signal of signals.values()) expect(signal.aborted).toBe(true);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(started).toHaveLength(8);
+  });
+
+  it('detaches its abort listener once the snapshot settles', async () => {
+    const client = {
+      listSessionMetadata: async () => [{ id: 's', directory: '/work' }],
+      getSessionStatuses: async () => ({ s: { type: 'busy' as const } }),
+      getQuestions: async () => [],
+      getPermissions: async () => [],
+      getSuggestions: async () => [],
+      getSessionDetails: async () => ({ id: 's', directory: '/work' }),
+      getRecentActivity: async () => [],
+      getMessageActivity: async () => {
+        throw new Error('unexpected message read');
+      },
+    } as unknown as SnapshotClient;
+
+    const controller = new AbortController();
+    const listeners = new Set<unknown>();
+    const signal = {
+      get aborted() {
+        return controller.signal.aborted;
+      },
+      get reason() {
+        return controller.signal.reason;
+      },
+      throwIfAborted: () => controller.signal.throwIfAborted(),
+      addEventListener: (
+        type: string,
+        listener: EventListenerOrEventListenerObject,
+        options?: AddEventListenerOptions
+      ) => {
+        listeners.add(listener);
+        controller.signal.addEventListener(type, listener, options);
+      },
+      removeEventListener: (type: string, listener: EventListenerOrEventListenerObject) => {
+        listeners.delete(listener);
+        controller.signal.removeEventListener(type, listener);
+      },
+    } as unknown as AbortSignal;
+
+    const snapshot = await readSessionSnapshot({
+      client,
+      directory: '/work',
+      observedDirectories: [],
+      knownSessions: [],
+      signal,
+    });
+    expect(snapshot).toHaveLength(1);
+    expect(listeners.size).toBe(0);
+  });
 });

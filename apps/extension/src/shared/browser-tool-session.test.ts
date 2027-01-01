@@ -4171,6 +4171,25 @@ describe('browser tool session scripting backend', () => {
     );
   });
 
+  it('matches browser_find regex case-sensitively unless slash flags ask otherwise', async () => {
+    const dom = new JSDOM('<body><button id="go">Go</button></body>');
+    const { session } = createExecutingScriptingSession();
+
+    await withPageGlobals(
+      { document: dom.window.document, location: dom.window.location, window: dom.window },
+      async () => {
+        await expect(session.callTool('browser_find', { regex: 'go' })).resolves.toStrictEqual({
+          ok: true,
+          value: 'No matches for /go/.',
+        });
+        await expect(session.callTool('browser_find', { regex: '/go/i' })).resolves.toStrictEqual({
+          ok: true,
+          value: 'Found 1 matching line(s):\n\n- button "Go" [ref=e2]',
+        });
+      }
+    );
+  });
+
   it('splices a granted frame without a ref on its line, which would only reach the owner element', async () => {
     const { isolatedKinds, session } = createFramedScriptingSession();
 

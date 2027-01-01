@@ -207,3 +207,21 @@ export const compileSearchPattern = (source: string, flags: string): SearchPatte
     },
   };
 };
+
+/**
+ * Accepts a plain pattern or Playwright's `/pattern/flags` form. A plain text
+ * search is case-insensitive; a regex keeps its own flags (upstream semantics).
+ */
+export const compileFindPattern = (query: string): SearchPattern => {
+  const slashWrapped = /^\/(.*)\/([dgimsuvy]*)$/su.exec(query);
+
+  return slashWrapped === null
+    ? compileSearchPattern(query, 'u')
+    : compileSearchPattern(slashWrapped[1] ?? '', slashWrapped[2] ?? '');
+};
+
+export const literalPattern = (query: string): SearchPattern => {
+  const pattern = new RegExp(query.replaceAll(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`), 'iu');
+
+  return { ok: true, test: text => pattern.test(text) };
+};

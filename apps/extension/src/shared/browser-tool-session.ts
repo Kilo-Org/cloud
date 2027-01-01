@@ -38,7 +38,11 @@ import {
   redactSensitiveUrl,
   renderResponseBody,
 } from './browser-tool-redaction';
-import { compileSearchPattern, UNSAFE_PATTERN_PROBLEM } from './browser-tool-search-pattern';
+import {
+  compileFindPattern,
+  literalPattern,
+  UNSAFE_PATTERN_PROBLEM,
+} from './browser-tool-search-pattern';
 import {
   buildDomAriaSnapshotFunction,
   MAX_BROWSER_TOOL_FIND_LINES,
@@ -4698,13 +4702,12 @@ export const createBrowserToolSession = ({
           ({ frameId: targetFrameId, selector: targetSelector } = resolved);
         }
 
-        const needle = (parsed.data.text ?? '').toLowerCase();
         const pattern =
           parsed.data.regex === undefined
-            ? undefined
-            : compileSearchPattern(parsed.data.regex, 'iu');
+            ? literalPattern(parsed.data.text ?? '')
+            : compileFindPattern(parsed.data.regex);
 
-        if (pattern?.ok === false) {
+        if (!pattern.ok) {
           return {
             error: `browser_find: /${parsed.data.regex ?? ''}/ ${
               pattern.unsafe ? UNSAFE_PATTERN_PROBLEM : 'is not a valid regular expression.'
@@ -4713,8 +4716,7 @@ export const createBrowserToolSession = ({
           };
         }
 
-        const matches = (line: string): boolean =>
-          pattern === undefined ? line.toLowerCase().includes(needle) : pattern.test(line);
+        const matches = (line: string): boolean => pattern.test(line);
 
         // A find reads the same tree a snapshot does and only adds refs: the last snapshot's refs keep resolving.
         const captured = await captureScriptingSnapshot(

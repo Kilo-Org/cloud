@@ -57,8 +57,11 @@ import {
   redactSensitiveUrl,
   renderResponseBody,
 } from './browser-tool-redaction';
-import { compileSearchPattern, UNSAFE_PATTERN_PROBLEM } from './browser-tool-search-pattern';
-import type { SearchPattern } from './browser-tool-search-pattern';
+import {
+  compileFindPattern,
+  literalPattern,
+  UNSAFE_PATTERN_PROBLEM,
+} from './browser-tool-search-pattern';
 
 /**
  * The seven upstream Playwright MCP read-only tools (`readOnlyHint: true`)
@@ -481,24 +484,6 @@ const findableLineText = (line: BrowserAriaSnapshotLine): string => {
   }
 
   return line.name === '' ? line.role : `${line.role} ${line.name}`;
-};
-
-/**
- * Accepts a plain pattern or Playwright's `/pattern/flags` form. A plain text
- * search is case-insensitive; a regex keeps its own flags (upstream semantics).
- */
-const compileFindPattern = (query: string): SearchPattern => {
-  const slashWrapped = /^\/(.*)\/([dgimsuvy]*)$/su.exec(query);
-
-  return slashWrapped === null
-    ? compileSearchPattern(query, 'u')
-    : compileSearchPattern(slashWrapped[1] ?? '', slashWrapped[2] ?? '');
-};
-
-const literalPattern = (query: string): SearchPattern => {
-  const pattern = new RegExp(query.replaceAll(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`), 'iu');
-
-  return { ok: true, test: text => pattern.test(text) };
 };
 
 const collectAncestors = (

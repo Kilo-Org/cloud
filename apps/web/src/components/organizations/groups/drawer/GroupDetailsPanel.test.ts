@@ -1,5 +1,16 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import React, { createElement } from 'react';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+} from '@jest/globals';
+import { parseHTML } from 'linkedom';
+import React, { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { GroupDetailsPanel as GroupDetailsPanelComponent } from './GroupDetailsPanel';
 
@@ -26,6 +37,23 @@ let mockSearchMembersResult: {
   isPlaceholderData?: boolean;
   isFetching?: boolean;
 };
+let mockGroupGetResult: {
+  isLoading: boolean;
+  isError: boolean;
+  data: {
+    group: {
+      id: string;
+      name: string;
+      description: string | null;
+      memberIds: string[];
+      policies: [];
+    };
+    policyRevision?: number;
+  };
+};
+let mockUpdateDetailsMutateAsync: jest.Mock<(input: unknown) => Promise<void>>;
+let mockInvalidateQueries: jest.Mock<(input: unknown) => Promise<void>>;
+const mockToastError = jest.fn();
 let GroupDetailsPanel: typeof GroupDetailsPanelComponent;
 let toggleVisibleMemberSelection: (
   current: string[],
@@ -38,19 +66,7 @@ jest.mock('@tanstack/react-query', () => ({
     mockQueries.push(options);
     if (options.__name === 'groups.searchMembers') return mockSearchMembersResult;
     if (options.__name === 'groups.get') {
-      return {
-        isLoading: false,
-        isError: false,
-        data: {
-          group: {
-            id: 'group-1',
-            name: 'Engineering',
-            description: null,
-            memberIds: ['visible-1', 'outside-2'],
-            policies: [],
-          },
-        },
-      };
+      return mockGroupGetResult;
     }
     if (options.__name === 'groups.getPolicySettings') {
       return { isLoading: false, data: { defaultPolicies: [] } };
@@ -60,8 +76,13 @@ jest.mock('@tanstack/react-query', () => ({
     }
     return { data: undefined };
   },
-  useMutation: () => ({ mutateAsync: jest.fn(), isPending: false }),
-  useQueryClient: () => ({ invalidateQueries: jest.fn() }),
+  useMutation: (options?: { __name?: string }) => {
+    if (options?.__name === 'updateDetails') {
+      return { mutateAsync: mockUpdateDetailsMutateAsync, isPending: false };
+    }
+    return { mutateAsync: jest.fn(), isPending: false };
+  },
+  useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
   keepPreviousData: mockKeepPreviousData,
 }));
 
@@ -83,7 +104,12 @@ jest.mock('@/lib/trpc/utils', () => ({
           },
         },
         create: { mutationOptions: () => ({}) },
-        updateDetails: { mutationOptions: () => ({}) },
+        updateDetails: {
+          mutationOptions: (options: Record<string, unknown>) => ({
+            __name: 'updateDetails',
+            ...options,
+          }),
+        },
         adminUpdateDefaultPolicies: { mutationOptions: () => ({}) },
         pathKey: () => ['organizations', 'groups'],
       },
@@ -120,13 +146,13 @@ jest.mock(
 );
 
 jest.mock('sonner', () => ({
-  toast: { success: jest.fn(), error: jest.fn() },
+  toast: { success: jest.fn(), error: (...args: unknown[]) => mockToastError(...args) },
 }));
 
 jest.mock('@/components/ui/button', () => ({
-  Button: ({ children }: { children?: React.ReactNode }) => {
+  Button: ({ children, onClick }: { children?: React.ReactNode; onClick?: () => void }) => {
     const ReactActual = jest.requireActual<typeof React>('react');
-    return ReactActual.createElement('button', { type: 'button' }, children);
+    return ReactActual.createElement('button', { type: 'button', onClick }, children);
   },
 }));
 
@@ -197,6 +223,87 @@ jest.mock('@/components/ui/textarea', () => {
 
 const previousReact = Reflect.get(globalThis, 'React');
 
+let mounted: { root?: Root; cleanup: () => void } | undefined;
+
+function installDom() {
+  const { window, document } = parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>'
+  );
+  const installed = {
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    HTMLInputElement: window.HTMLInputElement,
+    HTMLTextAreaElement: window.HTMLTextAreaElement,
+    Element: window.Element,
+    Node: window.Node,
+    Text: window.Text,
+    Comment: window.Comment,
+    DocumentFragment: window.DocumentFragment,
+    Document: window.Document,
+    SVGElement: window.SVGElement,
+    Event: window.Event,
+    CustomEvent: window.CustomEvent,
+    navigator: window.navigator,
+    requestAnimationFrame: (callback: FrameRequestCallback) =>
+      setTimeout(() => callback(Date.now()), 0),
+    cancelAnimationFrame: (id: number) => clearTimeout(id),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const saved = Object.keys(installed).map(
+    name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
+  );
+  for (const [name, value] of Object.entries(installed)) {
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  }
+  const container = document.getElementById('root');
+  if (!container) throw new Error('linkedom root missing');
+  return {
+    container: container as HTMLElement,
+    cleanup: () => {
+      for (const [name, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    },
+  };
+}
+
+function mountPanel(entry: Entry) {
+  const dom = installDom();
+  const entryState = {
+    root: undefined as Root | undefined,
+    cleanup: () => {
+      if (entryState.root) act(() => entryState.root?.unmount());
+      dom.cleanup();
+    },
+  };
+  mounted = entryState;
+  act(() => {
+    entryState.root = createRoot(dom.container);
+    entryState.root.render(
+      createElement(GroupDetailsPanel, {
+        organizationId: 'org-123',
+        entry,
+        helpers,
+      })
+    );
+  });
+  return dom;
+}
+
+async function clickSave(container: HTMLElement) {
+  const button = Array.from(container.querySelectorAll('button')).find(
+    candidate => candidate.textContent?.trim() === 'Save changes'
+  );
+  if (!button) throw new Error('Save changes button missing');
+  await act(async () => {
+    button.dispatchEvent(new Event('click', { bubbles: true }));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
 beforeAll(async () => {
   Object.assign(globalThis, { React });
   const importedModule = await import('./GroupDetailsPanel');
@@ -209,6 +316,11 @@ afterAll(() => {
   else Reflect.set(globalThis, 'React', previousReact);
 });
 
+afterEach(() => {
+  mounted?.cleanup();
+  mounted = undefined;
+});
+
 beforeEach(() => {
   jest.clearAllMocks();
   mockQueries.length = 0;
@@ -219,6 +331,24 @@ beforeEach(() => {
     isError: false,
     data: { members: [], hasMore: false },
   };
+  mockGroupGetResult = {
+    isLoading: false,
+    isError: false,
+    data: {
+      group: {
+        id: 'group-1',
+        name: 'Engineering',
+        description: null,
+        memberIds: ['visible-1', 'outside-2'],
+        policies: [],
+      },
+      policyRevision: 0,
+    },
+  };
+  mockUpdateDetailsMutateAsync = jest
+    .fn<(input: unknown) => Promise<void>>()
+    .mockResolvedValue(undefined);
+  mockInvalidateQueries = jest.fn<(input: unknown) => Promise<void>>().mockResolvedValue(undefined);
   mockUseOrganizationWithMembers.mockReturnValue({ data: { members: [] } });
 });
 
@@ -388,5 +518,131 @@ describe('toggleVisibleMemberSelection', () => {
     expect(toggleVisibleMemberSelection(['outside-2', 'visible-1'], ['visible-1'], false)).toEqual([
       'outside-2',
     ]);
+  });
+});
+
+describe('GroupDetailsPanel edit saves', () => {
+  const editEntry: Entry = {
+    type: 'group-details',
+    mode: 'edit',
+    groupId: 'group-1',
+    showNamedPolicies: false,
+  };
+
+  function rerenderPanel(entry: Entry) {
+    act(() => {
+      mounted?.root?.render(
+        createElement(GroupDetailsPanel, {
+          organizationId: 'org-123',
+          entry,
+          helpers,
+        })
+      );
+    });
+  }
+
+  it('submits the captured revision and member snapshot even after a refetch', async () => {
+    mockGroupGetResult = {
+      isLoading: false,
+      isError: false,
+      data: {
+        group: {
+          id: 'group-1',
+          name: 'Engineering',
+          description: null,
+          memberIds: ['visible-1', 'outside-2'],
+          policies: [],
+        },
+        policyRevision: 0,
+      },
+    };
+    const dom = mountPanel(editEntry);
+
+    mockGroupGetResult = {
+      isLoading: false,
+      isError: false,
+      data: {
+        group: {
+          id: 'group-1',
+          name: 'Engineering Updated',
+          description: 'Changed elsewhere',
+          memberIds: ['visible-1'],
+          policies: [],
+        },
+        policyRevision: 9,
+      },
+    };
+    rerenderPanel({ ...editEntry });
+
+    await clickSave(dom.container);
+
+    expect(mockUpdateDetailsMutateAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-123',
+        groupId: 'group-1',
+        name: 'Engineering',
+        description: null,
+        userIds: ['visible-1', 'outside-2'],
+        expectedPolicyRevision: 0,
+      })
+    );
+  });
+
+  it('invalidates groups and keeps the drawer open with the same revision after CONFLICT', async () => {
+    mockGroupGetResult = {
+      isLoading: false,
+      isError: false,
+      data: {
+        group: {
+          id: 'group-1',
+          name: 'Engineering',
+          description: null,
+          memberIds: ['visible-1'],
+          policies: [],
+        },
+        policyRevision: 5,
+      },
+    };
+    mockUpdateDetailsMutateAsync.mockRejectedValueOnce(
+      Object.assign(new Error('This group changed since it was opened.'), {
+        data: { code: 'CONFLICT' },
+      })
+    );
+    const dom = mountPanel(editEntry);
+
+    await clickSave(dom.container);
+
+    expect(mockUpdateDetailsMutateAsync).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ expectedPolicyRevision: 5 })
+    );
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['organizations', 'groups'],
+    });
+    expect(helpers.pop).not.toHaveBeenCalled();
+    expect(mockToastError).toHaveBeenCalledWith('This group changed since it was opened.');
+
+    mockGroupGetResult = {
+      isLoading: false,
+      isError: false,
+      data: {
+        group: {
+          id: 'group-1',
+          name: 'Engineering Updated',
+          description: null,
+          memberIds: [],
+          policies: [],
+        },
+        policyRevision: 12,
+      },
+    };
+    rerenderPanel({ ...editEntry });
+
+    await clickSave(dom.container);
+
+    expect(mockUpdateDetailsMutateAsync).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ expectedPolicyRevision: 5 })
+    );
   });
 });

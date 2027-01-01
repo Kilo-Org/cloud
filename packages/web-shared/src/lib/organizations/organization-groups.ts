@@ -85,6 +85,10 @@ export type OrganizationGroupWithMembers = OrganizationGroup & {
   memberIds: string[];
 };
 
+export type OrganizationGroupWithRevision = OrganizationGroupWithMembers & {
+  policyRevision: number;
+};
+
 export function normalizeOrganizationGroupPolicy(
   policyInput: OrganizationGroupPolicy
 ): OrganizationGroupPolicy {
@@ -533,32 +537,46 @@ export async function listOrganizationGroupsForManager(
 export async function getOrganizationGroupForManager(
   organizationId: string,
   groupId: string
-): Promise<OrganizationGroupWithMembers | null> {
+): Promise<OrganizationGroupWithRevision | null> {
   await assertEnterpriseOrganization(organizationId);
-  const [group] = await db
-    .select()
+  // A single PostgreSQL SELECT reads one MVCC snapshot, so the membership
+  // snapshot and policy revision cannot disagree with each other.
+  const [row] = await db
+    .select({
+      group: organization_groups,
+      policyRevision: sql<number>`coalesce(${organization_group_policy_settings.policy_revision}, 0)`,
+      memberIds: sql<string[]>`coalesce(
+        array_agg(${organization_group_memberships.kilo_user_id})
+          filter (where ${organization_group_memberships.kilo_user_id} is not null),
+        array[]::text[]
+      )`,
+    })
     .from(organization_groups)
+    .leftJoin(
+      organization_group_policy_settings,
+      eq(organization_group_policy_settings.organization_id, organization_groups.organization_id)
+    )
+    .leftJoin(
+      organization_group_memberships,
+      and(
+        eq(organization_group_memberships.organization_id, organization_groups.organization_id),
+        eq(organization_group_memberships.group_id, organization_groups.id)
+      )
+    )
     .where(
       and(
         eq(organization_groups.organization_id, organizationId),
         eq(organization_groups.id, groupId)
       )
     )
+    .groupBy(organization_groups.id, organization_group_policy_settings.policy_revision)
     .limit(1);
-  if (!group) return null;
-  const memberships = await db
-    .select({ userId: organization_group_memberships.kilo_user_id })
-    .from(organization_group_memberships)
-    .where(
-      and(
-        eq(organization_group_memberships.organization_id, organizationId),
-        eq(organization_group_memberships.group_id, groupId)
-      )
-    );
+  if (!row) return null;
   return {
-    ...group,
-    policies: parseGroupPolicies(group, organizationId),
-    memberIds: memberships.map(membership => membership.userId),
+    ...row.group,
+    policies: parseGroupPolicies(row.group, organizationId),
+    memberIds: row.memberIds,
+    policyRevision: row.policyRevision,
   };
 }
 
@@ -732,12 +750,22 @@ export async function updateOrganizationGroupDetails(params: {
   namedPolicyAssignments?: NamedGroupPolicyAssignments;
   namedPolicyDrafts?: readonly NamedPolicyDraft[];
   permissionPolicyAdmin?: boolean;
+  expectedPolicyRevision?: number;
 }) {
   return await withOrganizationGroupPolicyMutation(
     params.organizationId,
     params.actor.id,
-    async ({ tx, pendingPolicyRevision }) => {
+    async ({ tx, currentSettings, pendingPolicyRevision }) => {
       const existing = await getGroupForUpdate(tx, params.organizationId, params.groupId);
+      if (
+        params.expectedPolicyRevision !== undefined &&
+        currentSettings.policyRevision !== params.expectedPolicyRevision
+      ) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'This group changed since it was opened. Reload and try again.',
+        });
+      }
       const canonicalName = parseGroupName(params.name);
       await assertGroupNameAvailable(tx, params.organizationId, canonicalName, params.groupId);
       const userIds = [...new Set(params.userIds)];

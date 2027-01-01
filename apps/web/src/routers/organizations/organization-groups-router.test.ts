@@ -3,7 +3,13 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { Client, db } from '@kilocode/web-shared/lib/drizzle';
-import { organization_groups, type Organization, type User } from '@kilocode/db/schema';
+import { eq } from 'drizzle-orm';
+import {
+  organization_group_policy_settings,
+  organization_groups,
+  type Organization,
+  type User,
+} from '@kilocode/db/schema';
 
 async function captureQueries<T>(run: () => Promise<T>): Promise<{ result: T; queries: string[] }> {
   const queries: string[] = [];
@@ -170,6 +176,29 @@ describe('organization groups tRPC router', () => {
         })
       ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     });
+
+    it('returns the policy revision and reads group, settings, and members in one statement', async () => {
+      const caller = await createCallerForUser(owner.id);
+      const [settings] = await db
+        .select({ policyRevision: organization_group_policy_settings.policy_revision })
+        .from(organization_group_policy_settings)
+        .where(eq(organization_group_policy_settings.organization_id, organization.id));
+      const expectedRevision = settings?.policyRevision ?? 0;
+
+      const { result, queries } = await captureQueries(() =>
+        caller.organizations.groups.get({ organizationId: organization.id, groupId })
+      );
+
+      expect(result.policyRevision).toBe(expectedRevision);
+      expect(result.group).not.toHaveProperty('policyRevision');
+      const groupQueries = queries.filter(query =>
+        /from\s+"?organization_groups"?(?:\s|$)/i.test(query)
+      );
+      expect(groupQueries).toHaveLength(1);
+      expect(groupQueries[0]).toMatch(/organization_group_policy_settings/i);
+      expect(groupQueries[0]).toMatch(/organization_group_memberships/i);
+      expect(groupQueries[0]).toMatch(/limit/i);
+    });
   });
 
   describe('admin group access', () => {
@@ -188,6 +217,56 @@ describe('organization groups tRPC router', () => {
         name: 'Design renamed',
       });
       expect(result.name).toBe('Design renamed');
+    });
+
+    it('accepts expectedPolicyRevision and refuses a stale details save with CONFLICT', async () => {
+      const caller = await createCallerForUser(admin.id);
+      const before = await caller.organizations.groups.get({
+        organizationId: organization.id,
+        groupId,
+      });
+      expect(before.policyRevision).toBeDefined();
+
+      const saved = await caller.organizations.groups.updateDetails({
+        organizationId: organization.id,
+        groupId,
+        name: 'Design details',
+        userIds: [admin.id],
+        expectedPolicyRevision: before.policyRevision,
+      });
+      expect(saved.result.name).toBe('Design details');
+      expect(saved.result.memberIds).toEqual([admin.id]);
+
+      await expect(
+        caller.organizations.groups.updateDetails({
+          organizationId: organization.id,
+          groupId,
+          name: 'Stale rename',
+          userIds: [],
+          expectedPolicyRevision: before.policyRevision,
+        })
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+      const after = await caller.organizations.groups.get({
+        organizationId: organization.id,
+        groupId,
+      });
+      expect(after.group.name).toBe('Design details');
+      expect(after.group.memberIds).toEqual([admin.id]);
+      expect(after.policyRevision).toBe((before.policyRevision ?? 0) + 1);
+    });
+
+    it('still accepts updateDetails without expectedPolicyRevision', async () => {
+      const caller = await createCallerForUser(admin.id);
+
+      const { result } = await caller.organizations.groups.updateDetails({
+        organizationId: organization.id,
+        groupId,
+        name: 'Design compatible',
+        userIds: [],
+      });
+
+      expect(result.name).toBe('Design compatible');
     });
 
     // A name of zero-width spaces draws nothing, so the procedure refuses it as

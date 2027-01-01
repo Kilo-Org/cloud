@@ -1005,6 +1005,113 @@ describe('organization group policy revision', () => {
     expect(await readGroupName(group.id)).toBe('India');
   });
 
+  it('reads the policy revision with the group snapshot and defaults to zero without a settings row', async () => {
+    const organization = await createOrganization();
+    const group = await createGroup(organization.id, 'Kilo');
+    const member = await createMember(organization.id);
+    await db.insert(organization_group_memberships).values({
+      organization_id: organization.id,
+      group_id: group.id,
+      kilo_user_id: member.id,
+    });
+
+    await expect(getOrganizationGroupForManager(organization.id, group.id)).resolves.toMatchObject({
+      id: group.id,
+      memberIds: [member.id],
+      policyRevision: 0,
+    });
+
+    await db
+      .insert(organization_group_policy_settings)
+      .values({ organization_id: organization.id, policy_revision: 12 });
+
+    await expect(getOrganizationGroupForManager(organization.id, group.id)).resolves.toMatchObject({
+      id: group.id,
+      memberIds: [member.id],
+      policyRevision: 12,
+    });
+  });
+
+  it('accepts expected revision 0 when no settings row exists yet', async () => {
+    const organization = await createOrganization();
+    const group = await createGroup(organization.id, 'Lima');
+
+    const { policyRevision } = await updateOrganizationGroupDetails({
+      organizationId: organization.id,
+      groupId: group.id,
+      actor,
+      name: 'Lima Renamed',
+      userIds: [],
+      expectedPolicyRevision: 0,
+    });
+
+    expect(policyRevision).toBe(1);
+    expect(await readGroupName(group.id)).toBe('Lima Renamed');
+  });
+
+  it('rejects a stale details save without re-adding removed members', async () => {
+    const organization = await createOrganization(3);
+    const group = await createGroup(organization.id, 'Mike');
+    const removedMember = await createMember(organization.id);
+    const keeper = await createMember(organization.id);
+    await db.insert(organization_group_memberships).values(
+      [removedMember.id, keeper.id].map(kiloUserId => ({
+        organization_id: organization.id,
+        group_id: group.id,
+        kilo_user_id: kiloUserId,
+      }))
+    );
+    const snapshot = await getOrganizationGroupForManager(organization.id, group.id);
+    if (!snapshot) throw new Error('Expected group snapshot');
+    expect(snapshot.policyRevision).toBe(3);
+
+    const { policyRevision } = await updateOrganizationGroupDetails({
+      organizationId: organization.id,
+      groupId: group.id,
+      actor,
+      name: 'Mike',
+      userIds: [keeper.id],
+      expectedPolicyRevision: snapshot.policyRevision,
+    });
+    expect(policyRevision).toBe(4);
+
+    await expect(
+      updateOrganizationGroupDetails({
+        organizationId: organization.id,
+        groupId: group.id,
+        actor,
+        name: 'Mike Renamed',
+        userIds: snapshot.memberIds,
+        expectedPolicyRevision: snapshot.policyRevision,
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+    expect(await readGroupName(group.id)).toBe('Mike');
+    expect(await readPolicyRevision(organization.id)).toBe(4);
+    expect((await readGroupMemberships(group.id)).map(row => row.kilo_user_id)).toEqual([
+      keeper.id,
+    ]);
+  });
+
+  it('rolls back the settings row it creates when expectedPolicyRevision does not match', async () => {
+    const organization = await createOrganization();
+    const group = await createGroup(organization.id, 'November');
+
+    await expect(
+      updateOrganizationGroupDetails({
+        organizationId: organization.id,
+        groupId: group.id,
+        actor,
+        name: 'November Renamed',
+        userIds: [],
+        expectedPolicyRevision: 1,
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+    expect(await readSettingsRow(organization.id)).toBeUndefined();
+    expect(await readGroupName(group.id)).toBe('November');
+  });
+
   it('refuses a details save with a name of zero-width spaces and changes neither name nor members', async () => {
     const organization = await createOrganization();
     const group = await createGroup(organization.id, 'Juliett');

@@ -51,6 +51,8 @@ import {
   updateDefaultOrganizationGroupPolicies,
   updateOrganizationGroupMetadata,
   updateOrganizationGroupDetails,
+  type OrganizationGroupWithMembers,
+  type OrganizationGroupWithRevision,
 } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { createTRPCRouter, type TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
@@ -110,6 +112,7 @@ const UpdateGroupDetailsInputSchema = GroupIdInputSchema.extend({
   ...OrganizationGroupMetadataSchema.shape,
   userIds: GroupMemberIdsSchema,
   modelPolicy: ModelPolicySchema.nullable().optional(),
+  expectedPolicyRevision: z.int().nonnegative().optional(),
   ...namedPolicyChangeFields,
 }).strict();
 
@@ -171,6 +174,16 @@ function modelOnlyGroup<Group extends { policies: OrganizationGroupPolicies }>({
   ...group
 }: Group) {
   return { ...group, policies: modelPolicies(policies) };
+}
+
+function groupGetResult(group: OrganizationGroupWithRevision): {
+  group: Omit<OrganizationGroupWithMembers, 'policies'> & {
+    policies: OrganizationGroupModelAccessPolicy[];
+  };
+  policyRevision?: number;
+} {
+  const { policyRevision, ...rest } = group;
+  return { group: modelOnlyGroup(rest), policyRevision };
 }
 
 // MCP can forward a personal bearer, so human_bearer is not a browser session.
@@ -335,7 +348,7 @@ export const organizationGroupsRouter = createTRPCRouter({
     .query(async ({ input }) => {
       const group = await getOrganizationGroupForManager(input.organizationId, input.groupId);
       if (!group) throw new TRPCError({ code: 'NOT_FOUND', message: 'Group not found' });
-      return { group: modelOnlyGroup(group) };
+      return groupGetResult(group);
     }),
 
   create: organizationAdminMutationProcedure
@@ -384,6 +397,7 @@ export const organizationGroupsRouter = createTRPCRouter({
         namedPolicyAssignments: input.namedPolicyAssignments,
         namedPolicyDrafts: input.namedPolicyDrafts,
         permissionPolicyAdmin: isPermissionPolicyAdminSession(ctx),
+        expectedPolicyRevision: input.expectedPolicyRevision,
       });
       return { result: modelOnlyGroup(result), policyRevision };
     }),

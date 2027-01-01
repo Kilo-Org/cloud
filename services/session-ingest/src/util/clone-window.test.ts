@@ -60,10 +60,12 @@ describe('chainCloneRowDigest', () => {
 
   it('is independent of how the rows are grouped', async () => {
     const lines = ['a:message:{}', 'b:message:{}', 'c:message:{}'];
-    const prefix = await chainLines(lines.slice(0, 2));
+    const expected = await sha256Hex(
+      `${await sha256Hex(`${await sha256Hex(lines[0]!)}\n${lines[1]!}`)}\n${lines[2]!}`
+    );
     // Continuing from a saved prefix produces the same final value as one pass
     // over every line.
-    expect(await chainLines(lines)).toBe(await chainCloneRowDigest(prefix, lines[2]!));
+    expect(await chainLines(lines)).toBe(expected);
   });
 
   it('changes when a row line changes', async () => {

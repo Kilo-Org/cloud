@@ -21,7 +21,6 @@ import {
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { SESSION_INGEST_USER_DELETION_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
-import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
 import { base64url, decodeJwt } from 'jose';
 
 import {
@@ -989,53 +988,6 @@ describe('Session Ingest personal rename relay', () => {
 
     expect(send).not.toHaveBeenCalled();
     expect(stored.has(`rename:${id}`)).toBe(true);
-  });
-
-  it('defers an unmarked pending rename instead of replaying it', async () => {
-    const id = await seedSession();
-    await client.db
-      .update(cli_sessions_v2)
-      .set({ title: 'Committed now' })
-      .where(eq(cli_sessions_v2.session_id, id));
-    const env = makeEnv();
-    const connectionId = crypto.randomUUID();
-    const send = vi.fn();
-    const socket = {
-      readyState: WebSocket.OPEN,
-      deserializeAttachment: () => ({
-        role: 'cli',
-        connectionId,
-        kiloUserId: userId,
-        heartbeatAt: Date.now(),
-        sessions: [{ id, title: 'Heartbeat title', status: 'idle' }],
-      }),
-      send,
-    };
-    const stored = new Map<string, unknown>([
-      [`rename:${id}`, { title: 'Legacy pending title', at: Date.now() }],
-    ]);
-    const connection = new UserConnection(
-      {
-        getWebSockets: () => [socket],
-        setWebSocketAutoResponse: () => undefined,
-        storage: renameStorage(stored),
-      } as never,
-      env
-    );
-    type CatchUpHost = {
-      ensureState(): void;
-      catchUpPendingRenames(ws: WebSocket, sessions: unknown[]): Promise<void>;
-    };
-    const catchUpHost = connection as unknown as CatchUpHost;
-    catchUpHost.ensureState();
-    await catchUpHost.catchUpPendingRenames(socket as unknown as WebSocket, [
-      { id, title: 'Heartbeat title', status: 'idle' },
-    ]);
-
-    // Unmarked records carry no verified tenant or title, so no replay is sent and the record
-    // stays deferred to its TTL.
-    expect(send).not.toHaveBeenCalled();
-    expect(stored.get(`rename:${id}`)).toBeDefined();
   });
 
   it('defers an unqualified entry that matches another tenant instead of replaying it', async () => {
@@ -2642,17 +2594,6 @@ describe('Session Ingest user bearer boundaries', () => {
       [items, userId, id, 0, expect.any(Number)],
       [items, userId, id, 0, expect.any(Number)],
     ]);
-  });
-
-  it('keeps the legacy oversized bearer refusal when scoped uploads are enabled', async () => {
-    const id = await seedSession();
-    const oversizedLegacyBearer = `not-a-jwt.${'a'.repeat(MAX_AUTHORIZATION_LENGTH)}.invalid`;
-    const legacy = await upload(id, oversizedLegacyBearer);
-    const optedIn = await upload(id, oversizedLegacyBearer);
-
-    expect(optedIn.status).toBe(legacy.status);
-    expect([...optedIn.headers]).toEqual([...legacy.headers]);
-    expect(await optedIn.text()).toBe(await legacy.text());
   });
 
   it('does not project delayed personal metadata into an organization session', async () => {

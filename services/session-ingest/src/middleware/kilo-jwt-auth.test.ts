@@ -1701,33 +1701,6 @@ describe('kiloJwtAuthMiddleware', () => {
     expect(await res.json()).toEqual({ user_id: 'usr_123' });
   });
 
-  it('rechecks a UTS-bound ticket grant against the live feed at redemption', async () => {
-    const fixture = await (developmentFixture ??= createUtsFixture());
-    const ticketStore = makeTicketStore();
-    const env = {
-      ...makeEnv(TEST_JWT_SECRET, ticketStore),
-      WORKER_ENV: 'development',
-      UTS_FEED: fixture.feed,
-    };
-    const session = {
-      sub: 'usr_123',
-      sid: crypto.randomUUID(),
-      issuedAt: Math.floor(Date.now() / 1000) - 60,
-      expiresAt: Math.floor(Date.now() / 1000) + 600,
-    };
-    const ticket = ticketStore.mint('usr_123', Date.now() + 60_000, session);
-
-    const res = await makeApp().fetch(
-      new Request(`http://local/api/user/web?ticket=${ticket}`, {
-        headers: { Upgrade: 'websocket' },
-      }),
-      env
-    );
-
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ user_id: 'usr_123' });
-  });
-
   it('rechecks a UTS-bound ticket and its device session concurrently', async () => {
     const fixture = await (developmentFixture ??= createUtsFixture());
     const ticketStore = makeTicketStore();

@@ -52,11 +52,21 @@ export type IdentityRolePasswords = {
 export function identityRolePasswords(
   env: Record<string, string | undefined> = process.env
 ): IdentityRolePasswords {
+  const configuredApp = env.UTS_PG_APP_A_PASSWORD;
+  const configuredPat = env.UTS_PG_PAT_A_PASSWORD;
+  const configuredReader = env.UTS_PG_READER_A_PASSWORD;
+  const configuredImport = env.UTS_PG_IMPORT_PASSWORD;
   return {
-    app: env.UTS_PG_APP_A_PASSWORD ?? 'uts-local-app',
-    pat: env.UTS_PG_PAT_A_PASSWORD ?? 'uts-local-pat',
-    reader: env.UTS_PG_READER_A_PASSWORD ?? 'uts-local-reader',
-    import: env.UTS_PG_IMPORT_PASSWORD ?? 'uts-local-import',
+    app: configuredApp !== undefined && configuredApp !== '' ? configuredApp : 'uts-local-app',
+    pat: configuredPat !== undefined && configuredPat !== '' ? configuredPat : 'uts-local-pat',
+    reader:
+      configuredReader !== undefined && configuredReader !== ''
+        ? configuredReader
+        : 'uts-local-reader',
+    import:
+      configuredImport !== undefined && configuredImport !== ''
+        ? configuredImport
+        : 'uts-local-import',
   };
 }
 

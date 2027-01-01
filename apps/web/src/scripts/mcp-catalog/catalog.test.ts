@@ -319,6 +319,17 @@ describe('mcp-catalog catalog', () => {
       expect([...rows, ...missing].some(row => row.path === path)).toBe(false);
     });
 
+    it('withholds the whole-catalog model stats payload from the MCP catalog', () => {
+      const leaves = collectCatalogLeaves(rootRouter);
+      expect(leaves).toContainEqual(
+        expect.objectContaining({ path: 'models.stats', mcpExcluded: true })
+      );
+      const { rows, missing } = buildCatalogRows(leaves, readCommittedSummaries());
+      const paths = [...rows, ...missing].map(row => row.path);
+      expect(paths).not.toContain('models.stats');
+      expect(paths).toContain('models.statsBySlug');
+    });
+
     it('withholds paid benchmark confirmation while keeping reads and pause', () => {
       const leaves = collectCatalogLeaves(rootRouter).filter(leaf =>
         leaf.path.startsWith('customRouterBenchmarks.')

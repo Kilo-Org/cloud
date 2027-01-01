@@ -156,6 +156,8 @@ describe('modelsRouter.stats', () => {
 
     expect(data.map(stat => stat.id)).toEqual(['active-first', 'active-second']);
     expect(data[0].benchmarks).toEqual({ ...siblings, enkrypt: published });
+    expect(data[0].openrouterData).toEqual({ name: 'Raw name' });
+    expect(data[0].openrouterData).not.toHaveProperty('enkrypt');
   });
 
   it.each([
@@ -185,6 +187,18 @@ describe('modelsRouter.stats', () => {
 });
 
 describe('modelsRouter.statsBySlug', () => {
+  it('returns published enkrypt benchmarks for an eligible active model', async () => {
+    entries = [entry({ id: 'active', slug: 'model' })];
+
+    const data = await caller().statsBySlug({ slug: 'model' });
+
+    expect(data.id).toBe('active');
+    expect(data.isActive).toBe(true);
+    expect(data.benchmarks).toEqual({ ...siblings, enkrypt: published });
+    expect(data.openrouterData).toEqual({ name: 'Raw name' });
+    expect(data.openrouterData).not.toHaveProperty('enkrypt');
+  });
+
   it('finds the exact slug without active filtering', async () => {
     entries = [
       entry({ id: 'prefix', slug: 'model-extra' }),
@@ -203,6 +217,13 @@ describe('modelsRouter.statsBySlug', () => {
       code: 'NOT_FOUND',
       message: 'Model with slug "absent" not found',
     });
+  });
+
+  it.each(['', '   ', 'a'.repeat(201)])('rejects an invalid slug %j before loading', async slug => {
+    await expect(caller().statsBySlug({ slug })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    expect(mockGetModelStatsSnapshot).not.toHaveBeenCalled();
   });
 
   it.each([

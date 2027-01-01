@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getPublicDefaultModels } from '@/lib/model-stats/public-model-stats';
+import { getPublicDefaultModels } from '@/lib/model-stats/public-default-models';
 
 export const dynamic = 'force-static';
 

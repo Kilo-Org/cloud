@@ -336,7 +336,7 @@ describe('UTS MCP route authority', () => {
     }
   );
 
-  it.each(['models.list', 'models.preferred', 'models.providerNames'])(
+  it.each(['models.defaults', 'models.list', 'models.preferred', 'models.providerNames'])(
     'binds an org invoke grant to the global model read %s',
     async path => {
       const exchange = vi.fn(async () => 'Bearer delegated');
@@ -350,6 +350,25 @@ describe('UTS MCP route authority', () => {
       expect(exchange).toHaveBeenCalledWith(path);
     }
   );
+
+  it('binds an org invoke grant to the global model read models.statsBySlug', async () => {
+    const exchange = vi.fn(async () => ['Bearer', 'delegated'].join(' '));
+    await fetchCatalogCall({
+      row: {
+        ...row('models.statsBySlug'),
+        inputSchema: {
+          type: 'object',
+          properties: { slug: { type: 'string' } },
+          required: ['slug'],
+        },
+      },
+      auth: { ...caller(exchange, true), organizationId },
+      input: { slug: 'model' },
+      webBaseUrl,
+      fetchImpl: async () => Response.json({ result: { data: {} } }),
+    });
+    expect(exchange).toHaveBeenCalledWith('models.statsBySlug');
+  });
 
   it.each([
     { path: 'publicReports.getLeaderboardModelProviderUsage', input: {} },

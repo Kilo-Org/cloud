@@ -24,8 +24,8 @@ import {
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { ModelProviderDetailsOutput, modelProviderDetails } from '@/routers/model-provider-details';
 import { getModelStatsSnapshot } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
+import { getPublicDefaultModels } from '@/lib/model-stats/public-default-models';
 import {
-  getPublicDefaultModels,
   publishedActiveModelStats,
   publishedModelStatsBySlug,
 } from '@/lib/model-stats/public-model-stats';
@@ -68,13 +68,18 @@ export const modelsRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.modelsRead })
     .query(() => getPublicDefaultModels()),
 
+  /**
+   * Withheld from the MCP catalog: the whole-catalog stats payload exceeds the
+   * worker's result and upstream response caps, so it cannot serve an agent
+   * tool call. Clients read single models through `statsBySlug`.
+   */
   stats: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.modelsRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.modelsRead, mcpExcluded: true })
     .query(async () => publishedActiveModelStats(await getModelStatsSnapshot())),
 
   statsBySlug: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.modelsRead })
-    .input(z.object({ slug: z.string() }))
+    .input(z.object({ slug: z.string().trim().min(1).max(200) }))
     .query(async ({ input }) => {
       const snapshot = await getModelStatsSnapshot();
       const stat = publishedModelStatsBySlug(snapshot, input.slug);

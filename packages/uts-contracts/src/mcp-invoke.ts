@@ -265,7 +265,10 @@ export const ORG_PENDING_INTERACTIONS_PROCEDURE = MCP_ORG_PENDING_INTERACTIONS_P
 
 // These targets are global or authorize access using the review's stored owner.
 const RESOURCE_TARGETS: Record<string, true> = {
+  'models.defaults': true,
   'models.list': true,
+  'models.stats': true,
+  'models.statsBySlug': true,
   ...MCP_DELEGATED_READ_PATHS,
   'publicReports.getLeaderboardModelProviderUsage': true,
   'publicReports.getLeaderboardModelUsage': true,
@@ -288,11 +291,18 @@ const RESOURCE_TARGETS: Record<string, true> = {
  * input schema. The inputless model reads are published with an empty schema object;
  * normalize that to no schemas so they classify as resource-scoped.
  */
+const INPUTLESS_MODEL_READ_PATHS = new Set([
+  'models.defaults',
+  'models.list',
+  'models.stats',
+  ...Object.keys(MCP_DELEGATED_READ_PATHS),
+]);
+
 export function mcpInvokeTenantForCatalogTarget(
   path: string,
   inputSchema: Record<string, unknown>
 ): McpInvokeTenant {
-  const inputlessModel = path === 'models.list' || isMcpDelegatedReadPath(path);
+  const inputlessModel = INPUTLESS_MODEL_READ_PATHS.has(path);
   const schemas = inputlessModel && Object.keys(inputSchema).length === 0 ? [] : [inputSchema];
   return mcpInvokeTenantForTarget(path, schemas);
 }

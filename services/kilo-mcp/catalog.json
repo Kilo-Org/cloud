@@ -25858,17 +25858,6 @@
     ],
     "searchBlob": "models.selectorList List the models available for a model selector: returns the personal model list for a user, or the models available to a specific organization filtered by audience (member or shared services). Use when an agent needs to populate a model picker or check which models a user or organization can access. models selectorlist organizationid audience cloudagentselectedmodel organizationId audience cloudAgentSelectedModel"
   },
-  "models.stats": {
-    "path": "models.stats",
-    "kind": "query",
-    "summary": "List all active models with their coding index, published benchmarks, and freshness details. Use to compare model performance across the catalog.",
-    "inputSchema": {},
-    "tags": [
-      "models",
-      "stats"
-    ],
-    "searchBlob": "models.stats List all active models with their coding index, published benchmarks, and freshness details. Use to compare model performance across the catalog. models stats"
-  },
   "models.statsBySlug": {
     "path": "models.statsBySlug",
     "kind": "query",
@@ -25878,7 +25867,9 @@
       "type": "object",
       "properties": {
         "slug": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
         }
       },
       "required": [

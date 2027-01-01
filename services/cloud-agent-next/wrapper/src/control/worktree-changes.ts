@@ -80,6 +80,7 @@ const PATCH_FIELD_PREFIX_BYTES = Buffer.byteLength(',"patch":');
 const MIN_RECOVERY_PATCH_BYTES = PATCH_FIELD_PREFIX_BYTES + 2;
 const MAX_BLOB_CACHE_BYTES = 8 * 1024 * 1024;
 const MAX_BLOB_PREFETCH_BYTES = 8 * 1024 * 1024;
+const MAX_RETAINED_CONTENT_BYTES = 8 * 1024 * 1024;
 const RAW_HEADER =
   /^:([0-7]{6}) ([0-7]{6}) (?:[0-9a-f]{40}|[0-9a-f]{64}) (?:[0-9a-f]{40}|[0-9a-f]{64}) ([AMDTU])$/;
 
@@ -104,6 +105,12 @@ function parseCount(value: string): number {
 
 type FileModes = { before: string; after: string };
 type CapturedUntrackedFile = { bytes: Buffer; state: WorktreeFileState };
+type ContentInput = {
+  state?: WorktreeFileState;
+  bytes?: Buffer;
+  verifiedBytes?: boolean;
+  retainedBytes?: boolean;
+};
 type SnapshotGit = (
   args: string[],
   options?: {
@@ -1124,7 +1131,8 @@ async function collectSnapshotFiles({
   );
   let totalBytes = encodedBytes({ summary, files: records }) + reservedBytes;
   const indices = new Map(records.map((record, index) => [worktreeFileIdentity(record), index]));
-  const contentInputs = new Map<string, { state?: WorktreeFileState; bytes?: Buffer }>();
+  const contentInputs = new Map<string, ContentInput>();
+  let retainedContentBytes = 0;
   const blobCache = new Map<string, CachedBlob>();
   let blobCacheBytes = 0;
   const trackedPatchEntries = new Map<string, TrackedPatchEntry>();
@@ -1133,6 +1141,13 @@ async function collectSnapshotFiles({
 
   function patchCost(patch: string): number {
     return PATCH_FIELD_PREFIX_BYTES + encodedBytes(patch);
+  }
+
+  function releaseContentBytes(input: ContentInput): void {
+    if (input.retainedBytes && input.bytes) retainedContentBytes -= input.bytes.length;
+    input.bytes = undefined;
+    input.verifiedBytes = false;
+    input.retainedBytes = false;
   }
 
   function deleteCachedBlob(key: string): void {
@@ -1544,7 +1559,7 @@ async function collectSnapshotFiles({
         ? undefined
         : (cached?.state ??
           (await inspectWorktreeFile(root, file.path, file.status === 'deleted')));
-      const input = { state, bytes: cached?.bytes };
+      const input: ContentInput = { state, bytes: cached?.bytes };
       contentInputs.set(identity, input);
       let patchBytes: Buffer;
       let stateVerified = false;
@@ -1668,35 +1683,55 @@ async function collectSnapshotFiles({
       if (file.tracked && file.status !== 'deleted' && state) {
         const afterHash = /^index [0-9a-f]+\.\.([0-9a-f]+)(?: [0-7]{6})?$/m.exec(patch)?.[1];
         if (afterHash) {
-          const verified = await withStableWorktreeFile(
+          const size = state.stat?.size;
+          const retain =
+            captureContent &&
+            !committed &&
+            size !== undefined &&
+            size < MAX_WORKTREE_CONTENT_BYTES &&
+            retainedContentBytes + size <= MAX_RETAINED_CONTENT_BYTES;
+          const verification = await withStableWorktreeFile(
             state,
             remainingTime,
             async handle => {
-              const size = state.stat?.size;
               if (size !== undefined && size <= MAX_WORKTREE_FILE_BYTES) {
                 const hash = createHash(objectFormat);
                 hash.update(`blob ${size}\0`);
-                const chunk = Buffer.alloc(Math.min(Math.max(size, 1), 64 * 1024));
+                const content = retain ? Buffer.alloc(size) : undefined;
+                const chunk = content ?? Buffer.alloc(Math.min(Math.max(size, 1), 64 * 1024));
                 let offset = 0;
                 while (offset < size) {
                   remainingTime();
                   const length = Math.min(chunk.length, size - offset);
-                  const { bytesRead } = await handle.read(chunk, 0, length, offset);
+                  const { bytesRead } = content
+                    ? await handle.read(content, offset, length, offset)
+                    : await handle.read(chunk, 0, length, offset);
                   if (bytesRead === 0) throw new WorktreeFileCaptureError('inconsistent');
-                  hash.update(chunk.subarray(0, bytesRead));
+                  const start = content ? offset : 0;
+                  hash.update(chunk.subarray(start, start + bytesRead));
                   offset += bytesRead;
                 }
-                if (hash.digest('hex') === afterHash) return true;
+                if (hash.digest('hex') === afterHash) {
+                  return { verified: true, content };
+                }
               }
               const actualHash = await runGit(['hash-object', `--path=${file.path}`, '--stdin'], {
                 stdinFd: handle.fd,
                 maxOutputBytes: 65,
               });
-              return decodeWorktreeUtf8(actualHash) === `${afterHash}\n`;
+              return {
+                verified: decodeWorktreeUtf8(actualHash) === `${afterHash}\n`,
+              };
             },
             { preVerified: true }
           );
-          if (!verified) throw new WorktreeFileCaptureError('inconsistent');
+          if (!verification.verified) throw new WorktreeFileCaptureError('inconsistent');
+          if (verification.content) {
+            input.bytes = verification.content;
+            input.verifiedBytes = true;
+            input.retainedBytes = true;
+            retainedContentBytes += verification.content.length;
+          }
         } else if (file.additions !== 0 || file.deletions !== 0) {
           throw new WorktreeFileCaptureError('inconsistent');
         }
@@ -1706,12 +1741,14 @@ async function collectSnapshotFiles({
         diff: { status: 'available', patch },
       });
       if (failure) throw new WorktreeFileCaptureError(failure);
-      if (input.bytes && input.bytes.length >= MAX_WORKTREE_CONTENT_BYTES) input.bytes = undefined;
+      if (input.bytes && input.bytes.length >= MAX_WORKTREE_CONTENT_BYTES) {
+        releaseContentBytes(input);
+      }
     } catch (error) {
       const reason = fileOmissionReason(error);
       replace(omittedRecord(summary.revision, file, reason));
       const input = contentInputs.get(identity);
-      if (input) input.bytes = undefined;
+      if (input) releaseContentBytes(input);
       if (!['too_large', 'line_limit', 'budget_exhausted'].includes(reason)) {
         contentInputs.delete(identity);
       }
@@ -1777,7 +1814,7 @@ async function collectSnapshotFiles({
           throw new WorktreeFileCaptureError('too_large');
         }
         if (input.bytes) {
-          await verifyWorktreeFile(input.state);
+          if (!input.verifiedBytes) await verifyWorktreeFile(input.state);
           bytes = input.bytes;
         } else {
           bytes = await readWorktreeFile(
@@ -1822,8 +1859,11 @@ async function collectSnapshotFiles({
         blobKey = `${summary.comparison.head}\0${file.path}`;
       }
       if (blobKey !== undefined) deleteCachedBlob(blobKey);
+      releaseContentBytes(input);
       contentInputs.delete(identity);
     }
   }
+  for (const input of contentInputs.values()) releaseContentBytes(input);
+  contentInputs.clear();
   return records;
 }

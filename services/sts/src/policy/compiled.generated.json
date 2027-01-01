@@ -4658,6 +4658,7 @@
           "uts:api-credentials.revoke",
           "uts:discord-stream.issue",
           "uts:signup-ja4.write",
+          "uts:pats.lookup",
           "ai-attribution:admin.read",
           "ai-attribution:admin.write",
           "uts-feed:revocation.read",

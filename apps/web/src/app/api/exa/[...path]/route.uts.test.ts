@@ -41,6 +41,8 @@ import {
   UTS_FIXTURE_RESOURCE,
   createUtsFixture,
   emptyRevocationList,
+  fixturePatLookup,
+  newFixturePat,
   type UtsFixture,
   type UtsFixtureFeed,
   type UtsFixtureScopePolicy,
@@ -152,6 +154,99 @@ describe('/api/exa/search with a UTS bearer under the registered scope policy', 
     expect(mockRecordExaUsage).not.toHaveBeenCalled();
   });
 
+  test('a PAT carrying kilo-api:exa.search succeeds without a session', async () => {
+    const user = await insertTestUser();
+    const { pat, hash } = await newFixturePat();
+    const pats = new Map([
+      [
+        hash,
+        {
+          patId: crypto.randomUUID(),
+          subject: user.id,
+          audience: 'kilo-api',
+          scope: KILO_API_UTS_SCOPES.exaSearch,
+          scopes: [KILO_API_UTS_SCOPES.exaSearch],
+          org: null,
+          ssoOrg: null,
+          expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        },
+      ],
+    ]);
+    mockVerifierState.mockReturnValue({
+      status: 'ready',
+      verifier: createKiloApiUserVerifier({
+        ...policyFixture.transport(feed),
+        patLookup: fixturePatLookup(pats),
+      }),
+      issuer: UTS_FIXTURE_ISSUER,
+      resource: UTS_FIXTURE_RESOURCE,
+      prewarmFeedToken: () => {},
+    });
+    fetchSpy.mockResolvedValue(upstreamOk());
+
+    const response = await POST(
+      new NextRequest('http://localhost:3000/api/exa/search', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${pat}`,
+          'x-forwarded-for': '203.0.113.7',
+        },
+        body: JSON.stringify({ query: 'test' }),
+      })
+    );
+    await flushAfterCallbacks();
+
+    expect(response.status).toBe(200);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(mockGetExaMonthlyUsage).toHaveBeenCalledWith(user.id, expect.anything());
+  });
+
+  test('a PAT without kilo-api:exa.search is refused before Exa', async () => {
+    const { pat, hash } = await newFixturePat();
+    const pats = new Map([
+      [
+        hash,
+        {
+          patId: crypto.randomUUID(),
+          subject: crypto.randomUUID(),
+          audience: 'kilo-api',
+          scope: KILO_API_UTS_SCOPES.profileRead,
+          scopes: [KILO_API_UTS_SCOPES.profileRead],
+          org: null,
+          ssoOrg: null,
+          expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        },
+      ],
+    ]);
+    mockVerifierState.mockReturnValue({
+      status: 'ready',
+      verifier: createKiloApiUserVerifier({
+        ...policyFixture.transport(feed),
+        patLookup: fixturePatLookup(pats),
+      }),
+      issuer: UTS_FIXTURE_ISSUER,
+      resource: UTS_FIXTURE_RESOURCE,
+      prewarmFeedToken: () => {},
+    });
+
+    const response = await POST(
+      new NextRequest('http://localhost:3000/api/exa/search', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${pat}`,
+          'x-forwarded-for': '203.0.113.7',
+        },
+        body: JSON.stringify({ query: 'test' }),
+      })
+    );
+
+    expect(response.status).toBe(403);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mockGetExaMonthlyUsage).not.toHaveBeenCalled();
+  });
+
   test('refuses a token for another scope', async () => {
     await expectRefusedBeforeExa(await exaToken({ scope: KILO_API_UTS_SCOPES.profileRead }), 403);
   });
@@ -164,10 +259,18 @@ describe('/api/exa/search with a UTS bearer under the registered scope policy', 
     await expectRefusedBeforeExa(await exaToken({ client_id: 'kilo-cli' }), 403);
   });
 
-  test('a missing session fails the seeded subject before Exa or metering', async () => {
+  // `kilo-api:exa.search` is no longer session-bound: a PAT carries no session, so the scope
+  // admits session-less credentials of both kinds (a revoked sid still fails below).
+  test('a missing session no longer refuses the seeded subject', async () => {
     const user = await insertTestUser();
+    fetchSpy.mockResolvedValue(upstreamOk());
 
-    await expectRefusedBeforeExa(await exaToken({ sub: user.id, sid: undefined }), 401);
+    const response = await POST(searchRequest(await exaToken({ sub: user.id, sid: undefined })));
+    await flushAfterCallbacks();
+
+    expect(response.status).toBe(200);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(mockGetExaMonthlyUsage).toHaveBeenCalledWith(user.id, expect.anything());
   });
 
   test('a revoked session fails the same signed credential before Exa or metering', async () => {

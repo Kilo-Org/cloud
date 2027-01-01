@@ -156,6 +156,9 @@ export async function POST(request: NextRequest) {
           adminOnly: false,
           uts: {
             scope: KILO_API_UTS_SCOPES.exaSearch,
+            // A PAT carrying kilo-api:exa.search may call the billed proxy from scripts; the
+            // verifier's registry check keeps that to PAT-eligible scopes only.
+            allowPat: true,
             ...(EXA_UTS_ALLOWED_CLIENTS !== undefined && {
               allowedClients: EXA_UTS_ALLOWED_CLIENTS,
             }),

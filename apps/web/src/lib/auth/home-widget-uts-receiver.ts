@@ -102,7 +102,8 @@ export async function authenticateUtsHomeWidget(
   const result = await state.verifier.verify(
     authorization,
     { issuer: 'uts', scope: KILO_API_HOME_WIDGET_SCOPE, requiresSession: true },
-    { waitUntil }
+    // Session-required receiver: it holds no request address, and a PAT is refused here anyway.
+    { waitUntil, clientAddress: null }
   );
   if (!result.ok) {
     throw new TRPCError({

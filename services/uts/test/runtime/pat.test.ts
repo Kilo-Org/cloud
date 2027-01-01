@@ -10,6 +10,7 @@ import { type Env, MAX_PAT_LOOKUPS_IN_FLIGHT, patLookupsInFlight, readConfig } f
 import { handleRequest } from '../../src/http';
 import { createSecret, secretHash } from '../../src/pat/format';
 import {
+  EXA_SEARCH_PAT_TARGET,
   INFERENCE_TARGET,
   SANDBOX_V1_PAT_TARGET,
   UNIFIED_PAT_LOOKUP_TARGETS,
@@ -300,7 +301,7 @@ describe('the account protected resource', () => {
 });
 
 describe('unified POST /internal/pats/lookup workload dispatch', () => {
-  it('routes ai-gateway and cloud-agent-next to their own scope targets and refuses unknown workloads', async () => {
+  it('routes ai-gateway, cloud-agent-next and web to their own scope targets and refuses unknown workloads', async () => {
     const hash = await hashOf(createSecret('pat'));
     const seenTargets: Array<{ audience: string; scope?: string; scopes?: readonly string[] }> = [];
     const callAs = async (workload: string) =>
@@ -339,16 +340,18 @@ describe('unified POST /internal/pats/lookup workload dispatch', () => {
 
     expect((await callAs('ai-gateway')).status).toBe(200);
     expect((await callAs('cloud-agent-next')).status).toBe(200);
+    expect((await callAs('web')).status).toBe(200);
     const refused = await callAs('other-worker');
     expect(refused.status).toBe(403);
     expect(refused.headers.get('WWW-Authenticate')).toBe(
       'Bearer realm="uts", error="insufficient_scope"'
     );
     await expect(refused.json()).resolves.toEqual({ error: 'insufficient_scope' });
-    expect(seenTargets).toEqual([INFERENCE_TARGET, SANDBOX_V1_PAT_TARGET]);
+    expect(seenTargets).toEqual([INFERENCE_TARGET, SANDBOX_V1_PAT_TARGET, EXA_SEARCH_PAT_TARGET]);
     // The sandbox target and its workload dispatch share the canonical workload contract.
     expect(SANDBOX_V1_PAT_TARGET.audience).toBe(UTS_SANDBOX_WORKLOAD);
     expect(UNIFIED_PAT_LOOKUP_TARGETS[UTS_SANDBOX_WORKLOAD]).toBe(SANDBOX_V1_PAT_TARGET);
+    expect(UNIFIED_PAT_LOOKUP_TARGETS['web']).toBe(EXA_SEARCH_PAT_TARGET);
   });
 });
 

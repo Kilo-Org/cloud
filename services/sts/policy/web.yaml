@@ -189,6 +189,9 @@ environmentGrants:
       - uts:api-credentials.revoke
       - uts:discord-stream.issue
       - uts:signup-ja4.write
+      # The Web kilo-api verifier's PAT lookup (`POST /internal/pats/lookup`): resolves only the
+      # `web` target (kilo-api:exa.search PATs) at UTS, for routes that opt in to PAT admission.
+      - uts:pats.lookup
       - ai-attribution:admin.read
       - ai-attribution:admin.write
       - uts-feed:revocation.read

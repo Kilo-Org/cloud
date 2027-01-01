@@ -2052,7 +2052,8 @@ async function resolveKiloApiBearer(
     verifierState.verifier,
     authorization,
     { ...uts, ...(routeOrganizationId !== null && { organizationId: routeOrganizationId }) },
-    waitUntil
+    waitUntil,
+    clientIpFromHeaders(headersList)
   );
   if (!verified.ok) {
     return bearerGateRefusal(
@@ -2062,7 +2063,15 @@ async function resolveKiloApiBearer(
       verified.headers
     );
   }
-  if (verified.credential !== 'access_token' || verified.caller.kind !== 'user') {
+  // A PAT names no OAuth client or session. Only a route that opts in (`allowPat`) admits one,
+  // and the verifier has already checked its scopes against this route's registry entry, so
+  // the client allow-list below does not apply to it.
+  const patAdmitted = uts.allowPat === true && verified.credential === 'pat';
+  if (
+    (verified.credential !== 'access_token' && !patAdmitted) ||
+    (verified.caller.kind !== 'user' && verified.caller.kind !== 'pat') ||
+    (verified.caller.kind === 'pat' && !patAdmitted)
+  ) {
     return bearerGateRefusal(
       401,
       'caller_kind',
@@ -2073,10 +2082,20 @@ async function resolveKiloApiBearer(
   if (uts.refuseVerified === true) {
     return utsInsufficientScope('procedure_not_allowed', verifierState.resource, null);
   }
-  const { subject, org, sessionId, clientId, actor } = verified.caller;
-  const { claims } = verified;
+  const caller = verified.caller;
+  const subject = caller.kind === 'user' || caller.kind === 'pat' ? caller.subject : '';
+  const org = caller.kind === 'user' || caller.kind === 'pat' ? caller.org : null;
+  const sessionId = caller.kind === 'user' ? caller.sessionId : null;
+  const clientId = caller.kind === 'user' ? caller.clientId : undefined;
+  const actor = caller.kind === 'user' ? caller.actor : null;
+  const claims = verified.credential === 'access_token' ? verified.claims : null;
+  const kid = verified.credential === 'access_token' ? verified.kid : undefined;
   // A runtime lease never outlives its expiry within verifier skew.
-  if (uts.runtimeActor !== undefined && claims.exp <= Math.floor(Date.now() / 1000)) {
+  if (
+    claims !== null &&
+    uts.runtimeActor !== undefined &&
+    claims.exp <= Math.floor(Date.now() / 1000)
+  ) {
     return bearerGateRefusal(
       401,
       'expired',
@@ -2092,28 +2111,27 @@ async function resolveKiloApiBearer(
       ? actor?.sub === uts.runtimeActor &&
         actor.act === undefined &&
         clientId === uts.runtimeActor &&
-        claims.req === uts.runtimeActor &&
-        claims.workflow_grant === true &&
-        claims.workflow_root !== undefined
+        claims?.req === uts.runtimeActor &&
+        claims?.workflow_grant === true &&
+        claims?.workflow_root !== undefined
       : mcpDelegation
         ? actor?.sub === UTS_TOKEN_EXCHANGE_ACTOR &&
           actor.client_id === undefined &&
           actor.act === undefined &&
-          claims.req === UTS_TOKEN_EXCHANGE_ACTOR
+          claims?.req === UTS_TOKEN_EXCHANGE_ACTOR
         : actor === null;
   let pendingGrant: (OrgPendingInteractionsGrant & { environment: UtsEnvironment }) | undefined;
   if (uts.orgPendingInteractions === true) {
-    const grant = orgPendingInteractionsGrant(verified.claims);
+    if (claims === null) {
+      return utsInsufficientScope('client_not_allowed', verifierState.resource, uts.scope);
+    }
+    const grant = orgPendingInteractionsGrant(claims);
     const scope = utsScopeEntry(uts.scope);
-    if (
-      grant === null ||
-      scope === null ||
-      verified.claims.exp - verified.claims.iat > scope.maxLifetimeSeconds
-    ) {
+    if (grant === null || scope === null || claims.exp - claims.iat > scope.maxLifetimeSeconds) {
       return utsInsufficientScope('client_not_allowed', verifierState.resource, uts.scope);
     }
     routeOrganizationId = grant.organizationId;
-    pendingGrant = { ...grant, environment: verified.claims.env };
+    pendingGrant = { ...grant, environment: claims.env };
   } else if (!actorAllowed) {
     return utsInsufficientScope('actor_not_allowed', verifierState.resource, uts.scope);
   }
@@ -2123,27 +2141,35 @@ async function resolveKiloApiBearer(
   // or a raw actor value can never substitute one.
   if (
     mcpCall
-      ? typeof claims.target !== 'string' ||
+      ? claims === null ||
+        typeof claims.target !== 'string' ||
         uts.target === undefined ||
         claims.target !== uts.target
-      : uts.runtimeActor === undefined && claims.target !== undefined
+      : claims !== null && uts.runtimeActor === undefined && claims.target !== undefined
   ) {
     return utsInsufficientScope('target_not_allowed', verifierState.resource, uts.scope);
   }
   const benchmarkGrant =
+    claims !== null &&
     uts.scope === KILO_API_AUTO_ROUTING_READ_SCOPE &&
     (claims.req !== undefined || claims.bot_user !== undefined);
   if (
-    uts.benchmarkBotOnly
-      ? !isBenchmarkBotGrant(claims)
-      : benchmarkGrant && (uts.allowBenchmarkGrant !== true || !isBenchmarkBotGrant(claims))
+    claims === null
+      ? uts.benchmarkBotOnly === true
+      : uts.benchmarkBotOnly
+        ? !isBenchmarkBotGrant(claims)
+        : benchmarkGrant && (uts.allowBenchmarkGrant !== true || !isBenchmarkBotGrant(claims))
   ) {
     return utsInsufficientScope('benchmark_grant_not_allowed', verifierState.resource, uts.scope);
   }
   // The receiver's own client allow-list, after verification and before any account read. Only
   // the receivers that name one enforce it; the shared verifier does not, because a scope's
   // registry clients do not bound every receiver (the Gateway applies its own CI policy).
-  if (uts.allowedClients !== undefined && !uts.allowedClients.includes(clientId)) {
+  if (
+    !patAdmitted &&
+    uts.allowedClients !== undefined &&
+    (clientId === undefined || !uts.allowedClients.includes(clientId))
+  ) {
     return utsInsufficientScope('client_not_allowed', verifierState.resource, uts.scope);
   }
   // MCP delegates from the signed tenant and checks membership below. For all other scopes the
@@ -2181,7 +2207,8 @@ async function resolveKiloApiBearer(
     // An interactive UTS bearer answers to the organization's live SSO policy right below, so
     // its membership must still be checked first: a non-member must be refused before any SSO
     // policy read can distinguish a required organization from an open one.
-    const interactiveUtsSso = actor === null && isInteractiveUserUtsGrant(claims);
+    const interactiveUtsSso =
+      actor === null && claims !== null && isInteractiveUserUtsGrant(claims);
     result = await validateUserAuthorization({
       kiloUserId: subject,
       user,
@@ -2207,6 +2234,7 @@ async function resolveKiloApiBearer(
       result.user &&
       organizationId !== null &&
       actor === null &&
+      claims !== null &&
       isInteractiveUserUtsGrant(claims) &&
       !(await admitsInteractiveOrganizationCredential(accountDb, {
         organizationId,
@@ -2260,6 +2288,7 @@ async function resolveKiloApiBearer(
     },
     userBearerFamily: 'uts',
     ...(actor === null &&
+      claims !== null &&
       isInteractiveUserUtsGrant(claims) && {
         utsInteractiveSso: {
           amr: claims.amr,
@@ -2270,16 +2299,18 @@ async function resolveKiloApiBearer(
     ...(mcpCall && organizationId === null && { utsPersonalScopeOnly: true as const }),
     ...(pendingGrant !== undefined && { orgPendingInteractionsGrant: pendingGrant }),
     ...(sessionId !== null && { userBearerSid: sessionId }),
-    ...(typeof claims.client_id === 'string' && { userBearerClientId: claims.client_id }),
-    ...(typeof claims.sid === 'string' && {
-      utsGrant: {
-        sid: claims.sid,
-        issuedAt: claims.iat,
-        expiresAt: claims.exp,
-        ...(claims.auth_time !== undefined && { authenticatedAt: claims.auth_time }),
-        ...(verified.kid !== undefined && { kid: verified.kid }),
-      },
-    }),
+    ...(claims !== null &&
+      typeof claims.client_id === 'string' && { userBearerClientId: claims.client_id }),
+    ...(claims !== null &&
+      typeof claims.sid === 'string' && {
+        utsGrant: {
+          sid: claims.sid,
+          issuedAt: claims.iat,
+          expiresAt: claims.exp,
+          ...(claims.auth_time !== undefined && { authenticatedAt: claims.auth_time }),
+          ...(kid !== undefined && { kid }),
+        },
+      }),
   };
 }
 

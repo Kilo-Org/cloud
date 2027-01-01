@@ -532,6 +532,8 @@ describe('warehouse availability probe', () => {
       'session_closed_turns',
       'cloud_agent_code_reviews',
       'cloud_agent_feedback',
+      'cloud_agent_workspace_folders',
+      'cloud_agent_worktrees',
       'user_feedback',
       'app_reported_messages',
       'system_prompt_prefix',
@@ -619,6 +621,8 @@ describe('source adapters', () => {
       'session_closed_turns',
       'cloud_agent_code_reviews',
       'cloud_agent_feedback',
+      'cloud_agent_workspace_folders',
+      'cloud_agent_worktrees',
       'user_feedback',
       'app_reported_messages',
       'system_prompt_prefix',
@@ -5036,4 +5040,375 @@ describe('bot request and briefing export sources', () => {
     expect(serialized).not.toContain(canary);
     expect(serialized).not.toContain('query');
   });
+});
+
+describe('cloud agent workspace metadata export sources', () => {
+  const FOLDER_ID = '00000000-0000-4000-8000-000000000001';
+  const FOLDER_ROW = {
+    id: FOLDER_ID,
+    kilo_user_id: 'owner-user',
+    organization_id: 'org-canary-1',
+    name: 'Canary folder',
+    color: 'default',
+    position: 2,
+    kind: 'manual',
+    smart_preset: null,
+    sort_mode: 'manual',
+    manual_worktree_order: ['wt-canary-1', 'wt-canary-2'],
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-02-01T00:00:00.000Z',
+  };
+  const WORKTREE_ROW = {
+    worktree_id: 'worktree-canary-1',
+    kilo_user_id: 'owner-user',
+    organization_id: 'org-canary-1',
+    version: 2,
+    folder_id: FOLDER_ID,
+    parent_worktree_id: null,
+    base_branch: 'main',
+    base_sha: 'abc123',
+    git_url: 'https://example.test/canary-repo',
+    git_branch: 'feature/canary',
+    sidebar_position: 'a0',
+    name: 'Canary worktree',
+    closed_session_ids: ['session-canary-1'],
+    tab_order: ['session-canary-1', 'session-canary-2'],
+    last_activity_at: '2026-08-01T00:00:00.000Z',
+    session_manifest: [{ session_id: 'session-canary-1', title: 'Synthetic manifest' }],
+    deletion_started_at: null,
+    deletion_completed_at: null,
+    runtime_locations: [],
+    deletion_manifest: null,
+    deletion_sole_root_session_id: null,
+    deleted_session_ids: [],
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-02-01T00:00:00.000Z',
+  };
+
+  it('registers both tables in the manifest with paired user and organization scopes', () => {
+    const { adapters } = harness();
+    for (const name of ['cloud_agent_workspace_folders', 'cloud_agent_worktrees']) {
+      expect(Object.keys(SOURCE_MANIFEST)).toContain(name);
+      expect(adapters.map(adapter => adapter.name)).toContain(name);
+      expect(USER_ONLY_SOURCES.has(name)).toBe(false);
+    }
+    for (const [table, userQuery, orgQuery] of [
+      [
+        'cloud_agent_workspace_folders',
+        'cloudAgentWorkspaceFolderUserQuery',
+        'cloudAgentWorkspaceFolderOrgQuery',
+      ],
+      ['cloud_agent_worktrees', 'cloudAgentWorktreeUserQuery', 'cloudAgentWorktreeOrgQuery'],
+    ] as const) {
+      expect(SOURCE_MANIFEST[table].warehouseTable).toBe(table);
+      expect(sourceQueryScopes[userQuery]).toBe('kilo_user_id = $1');
+      expect(sourceQueryScopes[orgQuery]).toBe('organization_id = $1');
+      expect(sourceQueries[userQuery]).toContain('WHERE kilo_user_id = $1');
+      expect(sourceQueries[orgQuery]).toContain('WHERE organization_id = $1');
+      expect(sourceQueries[orgQuery]).not.toContain('COALESCE(organization_id');
+      expect(sourceQueries[orgQuery]).not.toContain('organization_id IS NULL');
+    }
+  });
+
+  it('probes only the subject owner column and every selected column', () => {
+    const { adapters } = harness();
+    const requirements = (subject: 'user' | 'organization') =>
+      new Map(warehouseRequirements(adapters, subject).map(item => [item.table, item]));
+
+    const user = requirements('user');
+    const organization = requirements('organization');
+    expect(user.has('cloud_agent_workspace_folders')).toBe(true);
+    expect(user.has('cloud_agent_worktrees')).toBe(true);
+    expect(organization.has('cloud_agent_workspace_folders')).toBe(true);
+    expect(organization.has('cloud_agent_worktrees')).toBe(true);
+
+    for (const [table, fields] of [
+      [
+        'cloud_agent_workspace_folders',
+        [
+          'id',
+          'name',
+          'color',
+          'position',
+          'kind',
+          'smart_preset',
+          'sort_mode',
+          'manual_worktree_order',
+        ],
+      ],
+      [
+        'cloud_agent_worktrees',
+        [
+          'worktree_id',
+          'version',
+          'folder_id',
+          'parent_worktree_id',
+          'base_branch',
+          'base_sha',
+          'git_url',
+          'git_branch',
+          'sidebar_position',
+          'name',
+          'closed_session_ids',
+          'tab_order',
+          'last_activity_at',
+          'session_manifest',
+        ],
+      ],
+    ] as const) {
+      expect(user.get(table)?.requiredColumns).toEqual(
+        expect.arrayContaining(['kilo_user_id', ...fields])
+      );
+      expect(user.get(table)?.requiredColumns).not.toContain('organization_id');
+      expect(organization.get(table)?.requiredColumns).toEqual(
+        expect.arrayContaining(['organization_id', ...fields])
+      );
+      expect(organization.get(table)?.requiredColumns).not.toContain('kilo_user_id');
+      for (const omitted of [
+        'created_at',
+        'updated_at',
+        'deletion_started_at',
+        'deletion_completed_at',
+        'runtime_locations',
+        'deletion_manifest',
+        'deletion_sole_root_session_id',
+        'deleted_session_ids',
+      ]) {
+        expect(user.get(table)?.requiredColumns).not.toContain(omitted);
+        expect(organization.get(table)?.requiredColumns).not.toContain(omitted);
+      }
+    }
+  });
+
+  it('exports workspace folders for both subjects with keyset paging and no bookkeeping columns', async () => {
+    const { adapters, warehouseCalls } = harness([FOLDER_ROW]);
+    const adapter = requireAdapter(adapters, 'cloud_agent_workspace_folders');
+
+    const userPage = await adapter.readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['00000000-0000-4000-8000-000000000000'] },
+      limit: 7,
+    });
+    const orgPage = await adapter.readPage?.(ORG_READ_PAGE_INPUT);
+
+    expect(warehouseCalls[0]?.text).toContain('FROM cloud_agent_workspace_folders');
+    expect(warehouseCalls[0]?.text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0]?.text).toContain('id::text > $2::text');
+    expect(warehouseCalls[0]?.text).toContain('ORDER BY id::text');
+    expect(warehouseCalls[0]?.text).not.toContain('organization_id');
+    expect(warehouseCalls[0]?.text).not.toContain('created_at');
+    expect(warehouseCalls[0]?.text).not.toContain('updated_at');
+    expect(warehouseCalls[0]?.values).toEqual([
+      'owner-user',
+      '00000000-0000-4000-8000-000000000000',
+      7,
+    ]);
+    expect(warehouseCalls[1]?.text).toContain('WHERE organization_id = $1');
+    expect(warehouseCalls[1]?.text).not.toContain('WHERE kilo_user_id');
+    expect(warehouseCalls[1]?.values).toEqual(['org-1', null, 100]);
+
+    expect(userPage?.records).toEqual([
+      {
+        source: 'cloud_agent_workspace_folders',
+        id: FOLDER_ID,
+        field: 'name',
+        value: 'Canary folder',
+      },
+      {
+        source: 'cloud_agent_workspace_folders',
+        id: FOLDER_ID,
+        field: 'color',
+        value: 'default',
+      },
+      {
+        source: 'cloud_agent_workspace_folders',
+        id: FOLDER_ID,
+        field: 'position',
+        value: '2',
+      },
+      {
+        source: 'cloud_agent_workspace_folders',
+        id: FOLDER_ID,
+        field: 'kind',
+        value: 'manual',
+      },
+      {
+        source: 'cloud_agent_workspace_folders',
+        id: FOLDER_ID,
+        field: 'smart_preset',
+        value: null,
+      },
+      {
+        source: 'cloud_agent_workspace_folders',
+        id: FOLDER_ID,
+        field: 'sort_mode',
+        value: 'manual',
+      },
+      {
+        source: 'cloud_agent_workspace_folders',
+        id: FOLDER_ID,
+        field: 'manual_worktree_order',
+        value: '["wt-canary-1","wt-canary-2"]',
+      },
+    ]);
+    expect(userPage?.nextCursor).toBeNull();
+    expect(orgPage?.records).toHaveLength(7);
+    const fields = orgPage?.records.map(record => record.field) ?? [];
+    for (const omitted of ['kilo_user_id', 'organization_id', 'created_at', 'updated_at']) {
+      expect(fields).not.toContain(omitted);
+    }
+  });
+
+  it('exports worktrees for both subjects and omits owner and deletion/runtime bookkeeping', async () => {
+    const { adapters, warehouseCalls } = harness([WORKTREE_ROW]);
+    const adapter = requireAdapter(adapters, 'cloud_agent_worktrees');
+
+    const userPage = await adapter.readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['worktree-canary-0'] },
+      limit: 1,
+    });
+    const orgPage = await adapter.readPage?.(ORG_READ_PAGE_INPUT);
+
+    const userQuery = warehouseCalls[0]?.text ?? '';
+    expect(userQuery).toContain('FROM cloud_agent_worktrees');
+    expect(userQuery).toContain('WHERE kilo_user_id = $1');
+    expect(userQuery).toContain('worktree_id > $2::text');
+    expect(userQuery).toContain('ORDER BY worktree_id');
+    expect(userQuery).not.toContain('organization_id');
+    for (const omitted of [
+      'created_at',
+      'updated_at',
+      'deletion_started_at',
+      'deletion_completed_at',
+      'runtime_locations',
+      'deletion_manifest',
+      'deletion_sole_root_session_id',
+      'deleted_session_ids',
+    ]) {
+      expect(userQuery).not.toContain(omitted);
+    }
+    expect(warehouseCalls[0]?.values).toEqual(['owner-user', 'worktree-canary-0', 1]);
+    expect(warehouseCalls[1]?.text).toContain('WHERE organization_id = $1');
+    expect(warehouseCalls[1]?.text).not.toContain('WHERE kilo_user_id');
+    expect(warehouseCalls[1]?.values).toEqual(['org-1', null, 100]);
+
+    const fields = userPage?.records.map(record => record.field) ?? [];
+    expect(fields).toEqual([
+      'version',
+      'folder_id',
+      'parent_worktree_id',
+      'base_branch',
+      'base_sha',
+      'git_url',
+      'git_branch',
+      'sidebar_position',
+      'name',
+      'closed_session_ids',
+      'tab_order',
+      'last_activity_at',
+      'session_manifest',
+    ]);
+    expect(userPage?.records.every(record => record.id === 'worktree-canary-1')).toBe(true);
+    const byField = new Map(userPage?.records.map(record => [record.field, record.value]));
+    expect(byField.get('version')).toBe('2');
+    expect(byField.get('folder_id')).toBe(FOLDER_ID);
+    expect(byField.get('closed_session_ids')).toBe('["session-canary-1"]');
+    expect(byField.get('tab_order')).toBe('["session-canary-1","session-canary-2"]');
+    expect(byField.get('last_activity_at')).toBe('2026-08-01T00:00:00.000Z');
+    expect(JSON.parse(String(byField.get('session_manifest')))).toEqual([
+      { session_id: 'session-canary-1', title: 'Synthetic manifest' },
+    ]);
+    expect(userPage?.nextCursor).toEqual({ key: ['worktree-canary-1'] });
+    expect(orgPage?.records).toHaveLength(13);
+  });
+
+  it('caps unbounded workspace metadata and keeps serialized pages within the 2 MB budget', async () => {
+    const hugeNul = '\u0000'.repeat(500_000);
+    const folderRow = {
+      ...FOLDER_ROW,
+      name: hugeNul,
+      manual_worktree_order: [hugeNul],
+    };
+    const worktreeRow = {
+      ...WORKTREE_ROW,
+      worktree_id: '\u0000'.repeat(512),
+      name: hugeNul,
+      base_branch: hugeNul,
+      git_url: hugeNul,
+      closed_session_ids: [hugeNul],
+      tab_order: [hugeNul],
+      session_manifest: [{ title: hugeNul }],
+    };
+
+    const folderHarness = harness([folderRow]);
+    const folderAdapter = requireAdapter(folderHarness.adapters, 'cloud_agent_workspace_folders');
+    const folderPage = await folderAdapter.readPage?.({
+      ...READ_PAGE_INPUT,
+      limit: folderAdapter.pageSize ?? 100,
+    });
+    const folderRecords = folderPage?.records ?? [];
+    const folderSize = folderAdapter.pageSize ?? Infinity;
+    expect(folderSize).toBeGreaterThanOrEqual(1);
+    expect(folderSize * Buffer.byteLength(JSON.stringify(folderRecords))).toBeLessThanOrEqual(
+      2 * 1024 * 1024
+    );
+    const folderByField = new Map(folderRecords.map(record => [record.field, record.value]));
+    for (const field of ['name', 'manual_worktree_order']) {
+      expect(String(folderByField.get(field))).toContain('truncated');
+      expect(String(folderByField.get(field)).length).toBeLessThan(hugeNul.length);
+    }
+
+    const worktreeHarness = harness([worktreeRow]);
+    const worktreeAdapter = requireAdapter(worktreeHarness.adapters, 'cloud_agent_worktrees');
+    const worktreePage = await worktreeAdapter.readPage?.({
+      ...READ_PAGE_INPUT,
+      limit: worktreeAdapter.pageSize ?? 100,
+    });
+    const worktreeRecords = worktreePage?.records ?? [];
+    const worktreeSize = worktreeAdapter.pageSize ?? Infinity;
+    expect(worktreeSize).toBeGreaterThanOrEqual(1);
+    expect(worktreeSize * Buffer.byteLength(JSON.stringify(worktreeRecords))).toBeLessThanOrEqual(
+      2 * 1024 * 1024
+    );
+    const worktreeByField = new Map(worktreeRecords.map(record => [record.field, record.value]));
+    for (const field of [
+      'name',
+      'base_branch',
+      'git_url',
+      'closed_session_ids',
+      'tab_order',
+      'session_manifest',
+    ]) {
+      const value = String(worktreeByField.get(field));
+      expect(value).toContain('truncated');
+      expect(value.length).toBeLessThan(hugeNul.length);
+    }
+    expect(JSON.parse(String(worktreeByField.get('session_manifest')))).toMatchObject({
+      truncated: true,
+    });
+  });
+
+  it.each(['cloud_agent_workspace_folders', 'cloud_agent_worktrees'])(
+    'sanitizes %s read errors without leaking canary values',
+    async name => {
+      const canary = 'CANARY_WORKSPACE_METADATA_READ_ERROR_PII';
+      const warehouseQuery: ReplicaQuery = async () => {
+        throw new Error(`query failed: ${canary}`);
+      };
+      const adapters = createSourceAdapters({ warehouseQuery });
+      let caught: unknown;
+      try {
+        await requireAdapter(adapters, name).readPage?.(READ_PAGE_INPUT);
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught).toBeInstanceOf(Error);
+      expect(String((caught as Error).message)).toContain(canary);
+      const serialized = JSON.stringify(safeError(caught));
+      expect(serialized).not.toContain(canary);
+      expect(serialized).not.toContain('query');
+    }
+  );
 });

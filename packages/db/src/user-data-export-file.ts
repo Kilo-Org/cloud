@@ -237,7 +237,7 @@
  * explicitly, so bumping the format never needs a migration, and a row written without it
  * is visibly stale rather than quietly wrong.
  */
-export const EXPORT_FILE_SCHEMA_VERSION = 19;
+export const EXPORT_FILE_SCHEMA_VERSION = 20;
 
 /**
  * Canonical export queue/download message contract, re-exported through this existing

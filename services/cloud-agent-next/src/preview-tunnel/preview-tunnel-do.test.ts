@@ -1162,7 +1162,7 @@ describe('PreviewTunnel browser liveness alarms', () => {
     expect(ctx.setAlarmCalls).toBe(1);
   });
 
-  it('deduplicates in-flight revocation checks sharing one UTS session and clears it afterwards', async () => {
+  it('deduplicates in-flight revocation checks and reuses a confirmed live result briefly', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(ALARM_BASE);
     const shared = utsAttachment(UTS_SID_ONE, ALARM_BASE - UTS_SOCKET_RECHECK_INTERVAL_MS);
@@ -1181,12 +1181,17 @@ describe('PreviewTunnel browser liveness alarms', () => {
     expect(utsSpies.check).toHaveBeenCalledTimes(1);
 
     utsSpies.check.mockResolvedValue('live');
-    await instance['checkUtsRecord']({
+    const record = {
       sub: 'user_1',
       sid: UTS_SID_ONE,
       issuedAt: Math.floor(ALARM_BASE / 1000),
       kid: undefined,
-    });
+    };
+    await expect(instance['checkUtsRecord'](record)).resolves.toBe('live');
+    expect(utsSpies.check).toHaveBeenCalledTimes(1);
+
+    vi.setSystemTime(ALARM_BASE + 1_000);
+    await expect(instance['checkUtsRecord'](record)).resolves.toBe('live');
     expect(utsSpies.check).toHaveBeenCalledTimes(2);
   });
 
@@ -1284,5 +1289,289 @@ describe('PreviewTunnel browser liveness alarms', () => {
     expect(orgClose).toHaveBeenCalledWith(1008, 'Session revoked');
     expect(personalClose).not.toHaveBeenCalled();
     expect(personalBrowser.readyState).toBe(FakeSocket.OPEN);
+  });
+});
+
+describe('PreviewTunnel UTS check cache', () => {
+  it('reuses one live check across staggered WebSocket and HTTP rechecks', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(ALARM_BASE);
+    const interval = UTS_SOCKET_RECHECK_INTERVAL_MS;
+    const checkStart = ALARM_BASE + interval - 500;
+    const issuedAt = Math.floor(ALARM_BASE / 1000);
+    const browser = browserSocket(STREAM, {
+      expiresAtMs: ALARM_BASE + 10 * interval,
+      utsSid: UTS_SID_ONE,
+      utsSub: 'user_1',
+      utsIssuedAt: issuedAt,
+      utsAuthorizedAt: ALARM_BASE,
+      utsRevocationCheckedAt: checkStart - interval,
+    });
+    const { instance, tunnel } = setupWithBrowsers([browser]);
+    utsSpies.check.mockResolvedValue('live');
+    const headers = new Headers({
+      'x-kilo-preview-port': '3000',
+      'x-kilo-preview-allocation': 'alloc_test',
+      [PREVIEW_MARKER_EXPIRES_HEADER]: String(ALARM_BASE + 10 * interval),
+    });
+    setPreviewParentMarkers(headers, { sub: 'user_1', sid: UTS_SID_ONE, issuedAt });
+    const pending = instance.fetch(new Request('https://preview.test/api', { headers }));
+    await flushMicrotasks();
+    const stream = openStreamId(tunnel);
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({
+        type: 'head',
+        stream,
+        head: { status: 200, headers: [['content-type', 'text/event-stream']] },
+      }).buffer as ArrayBuffer
+    );
+    const response = await pending;
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({
+        type: 'data',
+        stream,
+        bytes: new TextEncoder().encode('a'),
+      }).buffer as ArrayBuffer
+    );
+
+    vi.setSystemTime(checkStart);
+    await instance.webSocketMessage(
+      browser as unknown as WebSocket,
+      new Uint8Array([9]).buffer as ArrayBuffer
+    );
+    expect(utsSpies.check).toHaveBeenCalledTimes(1);
+    expect(
+      tunnel.sent
+        .slice(1)
+        .map(frame => decodeWrapperTunnelFrame(frame as Uint8Array))
+        .some(decoded => decoded.ok && decoded.frame.type === 'ws_binary')
+    ).toBe(true);
+
+    vi.setSystemTime(ALARM_BASE + interval);
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('a');
+    expect(utsSpies.check).toHaveBeenCalledTimes(1);
+
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({ type: 'end', stream }).buffer as ArrayBuffer
+    );
+    expect((await reader.read()).done).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('isolates cached live checks by the full authorization identity', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(ALARM_BASE);
+    const { instance } = setupWithBrowsers([]);
+    utsSpies.check.mockResolvedValue('live');
+    const record = {
+      sub: 'user_1',
+      sid: UTS_SID_ONE,
+      issuedAt: Math.floor(ALARM_BASE / 1000),
+    };
+    const check = instance['checkUtsRecord'].bind(instance);
+    await expect(check(record)).resolves.toBe('live');
+    await expect(check({ ...record })).resolves.toBe('live');
+    expect(utsSpies.check).toHaveBeenCalledTimes(1);
+
+    const variants = [
+      { ...record, sub: 'user_2' },
+      { ...record, sid: UTS_SID_TWO },
+      { ...record, issuedAt: record.issuedAt + 1 },
+      { ...record, kid: 'kid_1' },
+      { ...record, kid: 'kid_2' },
+      { ...record, org: '11111111-1111-4111-8111-111111111111' },
+      { ...record, org: '22222222-2222-4222-8222-222222222222' },
+    ];
+    for (const variant of variants) {
+      await expect(check(variant)).resolves.toBe('live');
+    }
+    expect(utsSpies.check).toHaveBeenCalledTimes(1 + variants.length);
+  });
+
+  it('expires cached live checks after one second and on clock rollback', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(ALARM_BASE);
+    const { instance } = setupWithBrowsers([]);
+    utsSpies.check.mockResolvedValue('live');
+    const record = {
+      sub: 'user_1',
+      sid: UTS_SID_ONE,
+      issuedAt: Math.floor(ALARM_BASE / 1000),
+    };
+    await instance['checkUtsRecord'](record);
+    await instance['checkUtsRecord'](record);
+    expect(utsSpies.check).toHaveBeenCalledTimes(1);
+
+    vi.setSystemTime(ALARM_BASE + 999);
+    await instance['checkUtsRecord'](record);
+    expect(utsSpies.check).toHaveBeenCalledTimes(1);
+
+    vi.setSystemTime(ALARM_BASE + 1_000);
+    await instance['checkUtsRecord'](record);
+    expect(utsSpies.check).toHaveBeenCalledTimes(2);
+
+    vi.setSystemTime(ALARM_BASE + 500);
+    await instance['checkUtsRecord'](record);
+    expect(utsSpies.check).toHaveBeenCalledTimes(3);
+  });
+
+  it('caps the live check cache at 128 entries with deterministic oldest-entry eviction', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(ALARM_BASE);
+    const { instance } = setupWithBrowsers([]);
+    utsSpies.check.mockResolvedValue('live');
+    const base = {
+      sid: UTS_SID_ONE,
+      issuedAt: Math.floor(ALARM_BASE / 1000),
+    };
+    for (let index = 0; index < 128; index += 1) {
+      await instance['checkUtsRecord']({ ...base, sub: `user_${index}` });
+    }
+    expect(utsSpies.check).toHaveBeenCalledTimes(128);
+
+    await instance['checkUtsRecord']({ ...base, sub: 'user_0' });
+    expect(utsSpies.check).toHaveBeenCalledTimes(128);
+
+    await instance['checkUtsRecord']({ ...base, sub: 'user_128' });
+    expect(utsSpies.check).toHaveBeenCalledTimes(129);
+
+    await instance['checkUtsRecord']({ ...base, sub: 'user_1' });
+    expect(utsSpies.check).toHaveBeenCalledTimes(129);
+
+    await instance['checkUtsRecord']({ ...base, sub: 'user_0' });
+    expect(utsSpies.check).toHaveBeenCalledTimes(130);
+  });
+
+  it('does not cache non-live or failed checks and invalidates a matching cached result', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(ALARM_BASE);
+    const { instance } = setupWithBrowsers([]);
+    const record = {
+      sub: 'user_1',
+      sid: UTS_SID_ONE,
+      issuedAt: Math.floor(ALARM_BASE / 1000),
+    };
+    utsSpies.check.mockResolvedValueOnce('unavailable');
+    await expect(instance['checkUtsRecord'](record)).resolves.toBe('unavailable');
+    expect(utsSpies.check).toHaveBeenCalledTimes(1);
+
+    utsSpies.check.mockResolvedValueOnce('live');
+    await expect(instance['checkUtsRecord'](record)).resolves.toBe('live');
+    expect(utsSpies.check).toHaveBeenCalledTimes(2);
+
+    vi.setSystemTime(ALARM_BASE + 1_000);
+    utsSpies.check.mockRejectedValueOnce(new Error('feed error'));
+    await expect(instance['checkUtsRecord'](record)).rejects.toThrow('feed error');
+    expect(utsSpies.check).toHaveBeenCalledTimes(3);
+
+    utsSpies.check.mockResolvedValueOnce('live');
+    await expect(instance['checkUtsRecord'](record)).resolves.toBe('live');
+    expect(utsSpies.check).toHaveBeenCalledTimes(4);
+
+    vi.setSystemTime(ALARM_BASE + 2_000);
+    const deferred = Promise.withResolvers<'revoked'>();
+    utsSpies.check.mockReturnValueOnce(deferred.promise);
+    const pending = instance['checkUtsRecord'](record);
+    const cache = (instance as unknown as { utsLiveChecks: Map<string, number> }).utsLiveChecks;
+    const key = `user_1\0${UTS_SID_ONE}\0${record.issuedAt}\0\0`;
+    cache.set(key, Date.now());
+    deferred.resolve('revoked');
+    await expect(pending).resolves.toBe('revoked');
+    expect(cache.has(key)).toBe(false);
+  });
+
+  it('clears cached and in-flight checks on tunnel teardown so late completions do not repopulate', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(ALARM_BASE);
+    const { instance, tunnel } = setupWithBrowsers([]);
+    const record = {
+      sub: 'user_1',
+      sid: UTS_SID_ONE,
+      issuedAt: Math.floor(ALARM_BASE / 1000),
+    };
+    const deferred = Promise.withResolvers<'live'>();
+    utsSpies.check.mockReturnValueOnce(deferred.promise);
+    const pending = instance['checkUtsRecord'](record);
+    expect(utsSpies.check).toHaveBeenCalledTimes(1);
+
+    await instance.webSocketClose(tunnel as unknown as WebSocket, 1006, 'Tunnel closed');
+    deferred.resolve('live');
+    await expect(pending).resolves.toBe('live');
+
+    utsSpies.check.mockResolvedValue('live');
+    await expect(instance['checkUtsRecord'](record)).resolves.toBe('live');
+    expect(utsSpies.check).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns the tunnel response body verbatim without a per-chunk wrapper or duplicate timer', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(ALARM_BASE);
+    const { instance, tunnel } = setup();
+    utsSpies.check.mockResolvedValue('live');
+    const headers = new Headers({
+      'x-kilo-preview-port': '3000',
+      'x-kilo-preview-allocation': 'alloc_test',
+      'content-type': 'text/plain',
+      [PREVIEW_MARKER_EXPIRES_HEADER]: String(ALARM_BASE + 100_000),
+    });
+    setPreviewParentMarkers(headers, {
+      sub: 'user_1',
+      sid: UTS_SID_ONE,
+      issuedAt: Math.floor(ALARM_BASE / 1000),
+    });
+    const pending = instance.fetch(new Request('https://preview.test/api', { headers }));
+    await flushMicrotasks();
+    const stream = openStreamId(tunnel);
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({
+        type: 'head',
+        stream,
+        head: {
+          status: 201,
+          headers: [
+            ['content-type', 'text/event-stream'],
+            ['x-preview-check', 'kept'],
+          ],
+        },
+      }).buffer as ArrayBuffer
+    );
+    const response = await pending;
+    expect(response.status).toBe(201);
+    expect(response.headers.get('x-preview-check')).toBe('kept');
+    expect(response.headers.get('content-type')).toBe('text/event-stream');
+    const internal = instance as unknown as {
+      tunnel: { streams: Map<number, { body: { stream: ReadableStream } | null }> };
+    };
+    const body = internal.tunnel.streams.get(stream)?.body;
+    expect(response.body).toBe(body?.stream);
+    expect(vi.getTimerCount()).toBe(2);
+
+    const reader = response.body!.getReader();
+    for (const byte of [97, 98, 99]) {
+      await instance.webSocketMessage(
+        tunnel as unknown as WebSocket,
+        encodePreviewTunnelFrame({
+          type: 'data',
+          stream,
+          bytes: new Uint8Array([byte]),
+        }).buffer as ArrayBuffer
+      );
+      expect((await reader.read()).value).toEqual(new Uint8Array([byte]));
+    }
+    expect(utsSpies.check).not.toHaveBeenCalled();
+
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({ type: 'end', stream }).buffer as ArrayBuffer
+    );
+    expect((await reader.read()).done).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    expect((instance as unknown as { httpSlots: { inUse: number } }).httpSlots.inUse).toBe(0);
   });
 });

@@ -18,6 +18,7 @@ import { SUMMARY_PREFIX } from '@/src/shared/agent-context-compaction';
 import { getViewportScreenshotDataUrl } from '@/src/shared/agent-tool-output';
 import { CollapsibleCodeBlock } from './collapsible-code-block';
 import { ErrorNotice } from './error-notice';
+import { StreamingMarkdown } from './streaming-markdown';
 import type { StreamingTextState } from './agent-chat-atoms';
 import {
   streamingAssistantTextAtomFamily,
@@ -35,10 +36,14 @@ const useRenderedStreamingText = (
   eventId: string,
   fallbackText: string,
   streamingAtom: Atom<StreamingTextState | undefined> | undefined
-): string => {
+) => {
   const streaming = useAtomValue(streamingAtom ?? emptyStreamingTextAtom);
+  const matches = streaming !== undefined && streaming.eventId === eventId;
 
-  return streaming !== undefined && streaming.eventId === eventId ? streaming.text : fallbackText;
+  return {
+    isStreaming: matches,
+    text: matches ? streaming.text : fallbackText,
+  };
 };
 
 /*
@@ -201,21 +206,38 @@ const MessageFrame = ({
 const MessageMarkdown = ({
   components,
   eventId,
+  incremental,
+  rowKey,
   streamingAtom,
   text,
 }: {
   components: Components;
   eventId: string;
+  incremental: boolean;
+  rowKey: string;
   streamingAtom?: Atom<StreamingTextState | undefined> | undefined;
   text: string;
 }): JSX.Element => {
-  const renderedText = useRenderedStreamingText(eventId, text, streamingAtom);
+  const { isStreaming, text: renderedText } = useRenderedStreamingText(
+    eventId,
+    text,
+    streamingAtom
+  );
 
   return (
     <div className="agent-message-markdown">
-      <ReactMarkdown components={components} remarkPlugins={remarkPlugins}>
-        {renderedText}
-      </ReactMarkdown>
+      {incremental ? (
+        <StreamingMarkdown
+          components={components}
+          rowKey={rowKey}
+          streaming={isStreaming}
+          text={renderedText}
+        />
+      ) : (
+        <ReactMarkdown components={components} remarkPlugins={remarkPlugins}>
+          {renderedText}
+        </ReactMarkdown>
+      )}
     </div>
   );
 };
@@ -242,6 +264,8 @@ const MessageEvent = ({
       <MessageMarkdown
         components={components}
         eventId={event.id}
+        incremental={!isUser}
+        rowKey={`${conversationId ?? 'none'}:${event.id}`}
         streamingAtom={
           isStreamingAssistant ? streamingAssistantTextAtomFamily(conversationId) : undefined
         }
@@ -283,19 +307,28 @@ const ThinkingDetails = ({ children }: { children: ReactNode }): JSX.Element => 
 
 const ThinkingMarkdown = ({
   eventId,
+  rowKey,
   streamingAtom,
   text,
 }: {
   eventId: string;
+  rowKey: string;
   streamingAtom?: Atom<StreamingTextState | undefined> | undefined;
   text: string;
 }): JSX.Element => {
-  const renderedText = useRenderedStreamingText(eventId, text, streamingAtom);
+  const { isStreaming, text: renderedText } = useRenderedStreamingText(
+    eventId,
+    text,
+    streamingAtom
+  );
 
   return (
-    <ReactMarkdown components={linkMarkdownComponents} remarkPlugins={remarkPlugins}>
-      {renderedText}
-    </ReactMarkdown>
+    <StreamingMarkdown
+      components={linkMarkdownComponents}
+      rowKey={rowKey}
+      streaming={isStreaming}
+      text={renderedText}
+    />
   );
 };
 
@@ -315,6 +348,7 @@ const ThinkingEvent = ({
     <ThinkingDetails>
       <ThinkingMarkdown
         eventId={event.id}
+        rowKey={`${conversationId ?? 'none'}:${event.id}`}
         streamingAtom={
           isStreamingThinking ? streamingThinkingTextAtomFamily(conversationId) : undefined
         }

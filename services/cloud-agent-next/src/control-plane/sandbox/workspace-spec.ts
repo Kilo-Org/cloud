@@ -165,8 +165,6 @@ export type WorkspaceSpecRecord = {
   origin: string | null;
   idleTimeoutMs: number | null;
   spec: WorkspaceSpecPayload;
-  /** The stored `spec_json` text when the record was read from a row. */
-  specJson?: string;
   /** Serialized first preparation input, without env or credentials. */
   prepareSpecJson: string | null;
   specRevision: number;
@@ -189,6 +187,8 @@ export class WorkspaceSpecUnreadableError extends Error {
   }
 }
 
+const storedSpecJson = new WeakMap<WorkspaceSpecRecord, string>();
+
 export function workspaceSpecRecordFromRow(row: WorkspaceSpecRow): WorkspaceSpecRecord {
   let json: unknown;
   try {
@@ -198,14 +198,13 @@ export function workspaceSpecRecordFromRow(row: WorkspaceSpecRow): WorkspaceSpec
   }
   const parsed = workspaceSpecPayloadSchema.safeParse(json);
   if (!parsed.success) throw new WorkspaceSpecUnreadableError();
-  return {
+  const record: WorkspaceSpecRecord = {
     workspaceId: row.workspace_id,
     contract: row.contract as WorkspaceContract,
     harness: row.harness,
     origin: row.origin,
     idleTimeoutMs: row.idle_timeout_ms,
     spec: parsed.data,
-    specJson: row.spec_json,
     prepareSpecJson: row.prepare_spec_json,
     specRevision: row.spec_revision,
     desiredState: row.desired_state as WorkspaceDesiredState,
@@ -217,11 +216,13 @@ export function workspaceSpecRecordFromRow(row: WorkspaceSpecRow): WorkspaceSpec
     lastError: row.last_error,
     updatedAt: row.updated_at,
   };
+  storedSpecJson.set(record, row.spec_json);
+  return record;
 }
 
 /** The identity key of the stored specification without re-serializing a parsed record. */
 export function workspaceSpecIdentityKey(record: WorkspaceSpecRecord): string {
-  return record.specJson ?? JSON.stringify(record.spec);
+  return storedSpecJson.get(record) ?? JSON.stringify(record.spec);
 }
 
 /** The raw workspace row, for scalar gates that must not eagerly parse `spec_json`. */

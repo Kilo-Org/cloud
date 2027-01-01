@@ -297,18 +297,28 @@ async function readCurrentBillingGeneration(
   }
 }
 
+type WorkspaceAdmissionEvaluation =
+  | {
+      result: WorkspaceAdmissionResult;
+      deadlineAt: number;
+      currentBillingGeneration?: BillingGenerationRead;
+    }
+  | {
+      result: WorkspaceAdmissionResult;
+      deadlineAt?: undefined;
+      currentBillingGeneration?: BillingGenerationRead;
+    };
+
 async function evaluateWorkspaceComputeAdmission(
   platform: Platform,
   owners: WorkspaceAdmissionReadOwners,
   workspace: WorkspaceSpecRecord | null,
   allocationId: string | null | undefined,
-  deadlineAt: number,
+  callerDeadlineAt?: number,
   accountAdmission?: AccountAdmissionContext
-): Promise<{
-  result: WorkspaceAdmissionResult;
-  currentBillingGeneration?: BillingGenerationRead;
-}> {
+): Promise<WorkspaceAdmissionEvaluation> {
   if (workspace === null || !isSandboxV1Workspace(workspace)) return { result: { ok: true } };
+  const deadlineAt = admissionDeadlineAt(workspace, callerDeadlineAt);
   const recordedAdmission = owners.lease.readBillingAdmission(allocationId ?? null);
   const factoryWorkspace = workspace.spec.factoryGrantId === undefined ? undefined : workspace.spec;
   let currentBillingGeneration: BillingGenerationRead | undefined;
@@ -359,7 +369,10 @@ async function evaluateWorkspaceComputeAdmission(
   };
   const recorded = factoryWorkspace === undefined ? await loadRecordedAdmission() : undefined;
   if (recorded === 'unavailable') {
-    return { result: { ok: false, reason: 'billing_generation_unavailable', retryable: true } };
+    return {
+      result: { ok: false, reason: 'billing_generation_unavailable', retryable: true },
+      deadlineAt,
+    };
   }
   let result: WorkspaceAdmissionResult;
   try {
@@ -389,6 +402,7 @@ async function evaluateWorkspaceComputeAdmission(
       );
       return {
         result: { ok: false, reason: 'billing_generation_unavailable', retryable: true },
+        deadlineAt,
         ...(currentBillingGeneration === undefined ? {} : { currentBillingGeneration }),
       };
     }
@@ -399,6 +413,7 @@ async function evaluateWorkspaceComputeAdmission(
     );
     return {
       result: { ok: false, reason: 'entitlement_check_unavailable', retryable: true },
+      deadlineAt,
       ...(currentBillingGeneration === undefined ? {} : { currentBillingGeneration }),
     };
   }
@@ -419,6 +434,7 @@ async function evaluateWorkspaceComputeAdmission(
   }
   return {
     result,
+    deadlineAt,
     ...(currentBillingGeneration === undefined ? {} : { currentBillingGeneration }),
   };
 }
@@ -438,21 +454,21 @@ export async function workspaceComputeAdmission(
   accountAdmission?: AccountAdmissionContext
 ): Promise<WorkspaceAdmissionResult> {
   const workspace = readWorkspaceSpec(db);
-  const deadlineAt = admissionDeadlineAt(workspace, callerDeadlineAt);
   const evaluated = await evaluateWorkspaceComputeAdmission(
     platform,
     owners,
     workspace,
     allocationId,
-    deadlineAt,
+    callerDeadlineAt,
     accountAdmission
   );
-  const { result } = evaluated;
+  const { result, deadlineAt } = evaluated;
   if (
     !result.ok ||
     result.freshAdmission === undefined ||
     allocationId === null ||
-    allocationId === undefined
+    allocationId === undefined ||
+    deadlineAt === undefined
   ) {
     return result;
   }
@@ -529,14 +545,13 @@ export async function previewWorkspaceComputeAdmission(
   accountAdmission?: AccountAdmissionContext
 ): Promise<WorkspaceAdmissionResult> {
   const workspace = readWorkspaceSpec(db);
-  const deadlineAt = admissionDeadlineAt(workspace, callerDeadlineAt);
   return (
     await evaluateWorkspaceComputeAdmission(
       platform,
       owners,
       workspace,
       allocationId,
-      deadlineAt,
+      callerDeadlineAt,
       accountAdmission
     )
   ).result;

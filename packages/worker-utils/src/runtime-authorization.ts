@@ -415,42 +415,96 @@ export type VerifiedRuntimeAdmission = {
   createdOnPlatform?: string;
 };
 
-async function requireAdmittedPrincipal(
-  input: PrincipalLookup & { admission: VerifiedRuntimeAdmission }
-): Promise<RuntimeAuthorizationPrincipal> {
-  const user = await getPrincipal(input, input.admission.userId);
+function validateAdmittedPrincipal(
+  admission: VerifiedRuntimeAdmission,
+  user: RuntimeAuthorizationPrincipal | null
+): RuntimeAuthorizationPrincipal {
   if (
     user === null ||
+    user.id !== admission.userId ||
     isBlockedAccount(user) ||
-    input.admission.pepper === null ||
-    user.apiTokenPepper !== input.admission.pepper
+    admission.pepper === null ||
+    user.apiTokenPepper !== admission.pepper
   ) {
     throw new Error('Invalid runtime admission');
   }
   return user;
 }
 
-/**
- * Re-read the account behind a verified admission before the first side effect of a create.
- * A block or pepper rotation between admission and the write refuses the call there instead of
- * after a session or ownership row already exists.
- */
-export async function assertRuntimeAdmissionActive(
+async function requireAdmittedPrincipal(
   input: PrincipalLookup & { admission: VerifiedRuntimeAdmission }
-): Promise<void> {
-  await requireAdmittedPrincipal(input);
+): Promise<RuntimeAuthorizationPrincipal> {
+  const user = await getPrincipal(input, input.admission.userId);
+  return validateAdmittedPrincipal(input.admission, user);
+}
+
+const runtimeAdmissionSnapshotMaximumAgeMs = 60_000;
+
+declare const runtimeAdmissionSnapshotBrand: unique symbol;
+
+/**
+ * An opaque, single-use principal snapshot minted only by `assertRuntimeAdmissionActive`.
+ * Callers pass it back to `createRuntimeAuthorizationForAdmission` instead of re-reading the
+ * account; a plain principal object is refused.
+ */
+export type RuntimeAdmissionSnapshot = {
+  readonly [runtimeAdmissionSnapshotBrand]: true;
+};
+
+type StoredRuntimeAdmissionSnapshot = {
+  principal: RuntimeAuthorizationPrincipal;
+  admission: VerifiedRuntimeAdmission;
+  expiresAt: number;
+};
+
+const runtimeAdmissionSnapshots = new WeakMap<object, StoredRuntimeAdmissionSnapshot>();
+
+function sameAdmission(a: VerifiedRuntimeAdmission, b: VerifiedRuntimeAdmission): boolean {
+  return (
+    a.userId === b.userId &&
+    a.pepper === b.pepper &&
+    (a.organizationId ?? undefined) === (b.organizationId ?? undefined) &&
+    (a.tokenSource ?? undefined) === (b.tokenSource ?? undefined) &&
+    (a.createdOnPlatform ?? undefined) === (b.createdOnPlatform ?? undefined)
+  );
 }
 
 /**
- * Seal a destination runtime authorization from a caller-verified admission instead of a bearer.
- * The principal is re-read so a block or pepper change between verification and sealing refuses,
- * and the named organization must be the one the admission proved. Nothing here is a credential:
- * a captured admission string cannot be replayed against any other procedure.
+ * Re-read the account behind a verified admission before the first side effect of a create.
+ * A block or pepper rotation between admission and the write refuses the call there instead of
+ * after a session or ownership row already exists. The returned opaque snapshot records that
+ * verification for one matching seal, bounded to 60 seconds; sealing from it does not re-read
+ * the account, and a block or pepper rotation after this check is rejected at token use.
+ */
+export async function assertRuntimeAdmissionActive(
+  input: PrincipalLookup & { admission: VerifiedRuntimeAdmission }
+): Promise<RuntimeAdmissionSnapshot> {
+  const principal = await requireAdmittedPrincipal(input);
+  const snapshot = Object.freeze({}) as unknown as RuntimeAdmissionSnapshot;
+  runtimeAdmissionSnapshots.set(snapshot, {
+    principal: { ...principal },
+    admission: { ...input.admission },
+    expiresAt: Date.now() + runtimeAdmissionSnapshotMaximumAgeMs,
+  });
+  return snapshot;
+}
+
+/**
+ * Seal a destination runtime authorization from a caller-verified admission instead of a bearer,
+ * and the named organization must be the one the admission proved. Without a snapshot the
+ * principal is re-read so a block or pepper change between verification and sealing refuses.
+ * With the single-use snapshot returned by `assertRuntimeAdmissionActive` for this exact
+ * admission, the principal is revalidated against the admission but not re-read, so a block or
+ * pepper rotation after that assertion is instead refused when the destination token is verified
+ * or renewed. Nothing here is a credential: a captured admission string cannot be replayed
+ * against any other procedure.
  */
 export async function createRuntimeAuthorizationForAdmission(
   input: CommonInput &
     BindingDiagnostics & {
       admission: VerifiedRuntimeAdmission;
+      /** The opaque single-use snapshot from `assertRuntimeAdmissionActive`; consumed on use. */
+      verifiedPrincipal?: RuntimeAdmissionSnapshot;
       resourceKind: RuntimeAuthorization['resourceKind'];
       resourceId: string;
       environment: RuntimeEnvironment;
@@ -473,9 +527,29 @@ export async function createRuntimeAuthorizationForAdmission(
   if ((input.organizationId ?? undefined) !== (input.admission.organizationId ?? undefined)) {
     throw new Error('Invalid runtime admission');
   }
-  const user = await requireAdmittedPrincipal(input);
+  const { verifiedPrincipal, ...rest } = input;
+  let user: RuntimeAuthorizationPrincipal;
+  if (verifiedPrincipal === undefined) {
+    user = await requireAdmittedPrincipal(input);
+  } else {
+    const snapshot =
+      typeof verifiedPrincipal === 'object' && verifiedPrincipal !== null
+        ? runtimeAdmissionSnapshots.get(verifiedPrincipal)
+        : undefined;
+    if (typeof verifiedPrincipal === 'object' && verifiedPrincipal !== null) {
+      runtimeAdmissionSnapshots.delete(verifiedPrincipal);
+    }
+    if (
+      snapshot === undefined ||
+      snapshot.expiresAt <= Date.now() ||
+      !sameAdmission(snapshot.admission, input.admission)
+    ) {
+      throw new Error('Invalid runtime admission');
+    }
+    user = validateAdmittedPrincipal(input.admission, snapshot.principal);
+  }
   return await assembleRuntimeAuthorization({
-    ...input,
+    ...rest,
     user,
     authorizationUser: user,
     admissionSource: 'user',

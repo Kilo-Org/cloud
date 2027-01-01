@@ -1136,8 +1136,7 @@ export async function runCreate(
         const afterPreflight = await owners.allocation.read();
         const workspaceRow = readWorkspaceSpecRow(db);
         if (
-          workspaceRow === null ||
-          workspaceRow.desired_state === 'deleted' ||
+          workspaceRow?.desired_state === 'deleted' ||
           owners.stop.inFlight() ||
           afterPreflight.kind !== 'creating' ||
           afterPreflight.allocationId !== allocationId

@@ -6,7 +6,9 @@ import {
   hasWorkspaceLayers,
   workspaceEnvironmentId,
   workspaceIdleTimeoutMs,
+  workspaceSpecIdentityKey,
   workspaceSpecPayloadSchema,
+  workspaceSpecRecordFromRow,
   type WorkspaceSpecRecord,
 } from './workspace-spec.js';
 
@@ -50,6 +52,35 @@ describe('workspaceSpecPayloadSchema payer', () => {
 
   it.each([[''], ['a'.repeat(257)]])('rejects invalid payer identifier %#', id => {
     expect(workspaceSpecPayloadSchema.safeParse(spec(id)).success).toBe(false);
+  });
+});
+
+describe('stored workspace spec records', () => {
+  it('keeps raw spec_json internal and uses it as the identity key', () => {
+    const raw = JSON.stringify(workspaceSpecPayloadSchema.parse(spec('usr_owner')), null, 2);
+    const record = workspaceSpecRecordFromRow({
+      id: 'current',
+      workspace_id: 'ws-1',
+      contract: 'sandbox_v1',
+      harness: 'kilo2',
+      origin: null,
+      idle_timeout_ms: null,
+      spec_json: raw,
+      prepare_spec_json: null,
+      spec_revision: 1,
+      desired_state: 'stopped',
+      allocation_generation: null,
+      prepare_attempt: 0,
+      prepare_deadline_at: null,
+      ready_generation: null,
+      setup_executed_generation: null,
+      last_error: null,
+      updated_at: 1,
+    });
+
+    expect(record).not.toHaveProperty('specJson');
+    expect(record).not.toHaveProperty('spec_json');
+    expect(workspaceSpecIdentityKey(record)).toBe(raw);
   });
 });
 

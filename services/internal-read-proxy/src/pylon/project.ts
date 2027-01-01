@@ -517,9 +517,12 @@ interface HtmlConversion {
  * conversion stops after emitting enough plain text at a token boundary (with a bounded
  * continuation measured in emitted characters for long tokens), skipping markup, CSS,
  * comments, and format characters for free. A later `run` with a larger limit continues from
- * the saved position and sink state, so widening a budget never rescans an already-scanned
- * prefix. Format characters are matched after adjacent surrogate halves are paired, even when
- * zero-output markup or an empty entity sits between them.
+ * the saved position and sink state, so widening a budget does not rescan an already-scanned
+ * prefix, except when a raw text block nested inside a comment, unclosed tag, or tag triggers
+ * the one-time `restartWithStripped`/`resetWithStripped` fallback (which resets `pos` to 0,
+ * clears sink/pending/entity state, disables `allowFallback`, and rescans once over the
+ * stripped copy). Format characters are matched after adjacent surrogate halves are paired,
+ * even when zero-output markup or an empty entity sits between them.
  */
 class HtmlConverter {
   private source: string;
@@ -1036,7 +1039,9 @@ export function projectPylonHtml(
   // Conversion stops once the plain-text budget is reached, so ordinary long inputs stay bounded
   // near `max`; leading markup, CSS, comments, and format characters are skipped without counting
   // toward that budget, so they never hide visible content that follows them. Widening reuses
-  // the converter's scan position and sink, so a hidden prefix is never scanned twice.
+  // the converter's scan position and sink, so widening does not rescan a hidden prefix except
+  // for the one-time nested raw-block fallback, which `PylonHtmlProjectionWork.scannedHtmlChars`
+  // accounts for.
   const converter = new HtmlConverter(html);
   let budget = Math.min(RAW_TEXT_MAX_CHARS, Math.max(1, max + PYLON_BOUNDARY_MARGIN));
   let scannedHtmlChars = 0;

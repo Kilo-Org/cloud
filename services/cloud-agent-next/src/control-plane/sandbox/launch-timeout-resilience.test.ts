@@ -1834,6 +1834,50 @@ describe('ensureCompute queue split and admission handoff', () => {
     expect(stopRef).toHaveBeenCalledWith('provider-ref-1', allocationId);
   });
 
+  it('creates a standalone sandbox when no workspace spec exists', async () => {
+    const f = await sqliteFixture();
+    const { platform, owners, dispatch, create } = launchCreateFixture(f);
+    f.sqlite.exec('DELETE FROM workspace_spec');
+    let allocationId = '';
+    try {
+      await ensureCompute(platform, f.db as never, owners, {
+        sandboxKind: 'isolated',
+      } as never);
+      allocationId = dispatch.mock.calls[0]![0].allocationId;
+      await expect(
+        settleWithin(runCreate(platform, f.storage, f.db as never, owners, allocationId), 1_000)
+      ).resolves.toBeUndefined();
+    } finally {
+      downloadedStartupMock.mockImplementation(async () => ({ argv: [] as readonly string[] }));
+    }
+
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+  it('keeps a create when the stored spec_json is not canonically formatted', async () => {
+    const f = await sqliteFixture();
+    const { platform, owners, dispatch, create } = launchCreateFixture(f);
+    const stored = f.sqlite
+      .prepare("SELECT spec_json FROM workspace_spec WHERE id = 'current'")
+      .get() as { spec_json: string };
+    f.sqlite
+      .prepare("UPDATE workspace_spec SET spec_json = ? WHERE id = 'current'")
+      .run(JSON.stringify(JSON.parse(stored.spec_json), null, 2));
+    let allocationId = '';
+    try {
+      await ensureCompute(platform, f.db as never, owners, {} as never);
+      expect(dispatch.mock.calls.length).toBeGreaterThan(0);
+      allocationId = dispatch.mock.calls[0]![0].allocationId;
+      await expect(
+        settleWithin(runCreate(platform, f.storage, f.db as never, owners, allocationId), 1_000)
+      ).resolves.toBeUndefined();
+    } finally {
+      downloadedStartupMock.mockImplementation(async () => ({ argv: [] as readonly string[] }));
+    }
+
+    expect(dispatch.mock.calls[0]![0].type).toBe('ensure');
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
   it('discards a create when workspace identity changes during preflight', async () => {
     const f = await sqliteFixture();
     const { platform, owners, dispatch, create } = launchCreateFixture(f);

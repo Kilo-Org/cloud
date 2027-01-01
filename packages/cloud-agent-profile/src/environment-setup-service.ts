@@ -1990,10 +1990,11 @@ export type CleanupSetupRunsOptions = {
   staleDraftBatchSize?: number;
   /**
    * Creates the SSM writer that retires deleted draft network-secret references. Drafts can
-   * carry copied `{ aws: ... }` references, so deleting a draft must settle them through
-   * `unreferencedParameters` before the last row naming a parameter disappears. The writer must
-   * supply `pinnedParameters` covering the live-workspace pins, or keep every candidate when
-   * that verification is unavailable.
+   * carry copied `{ aws: ... }` references, so the cleanup retires them inside the deletion
+   * transaction and settles each writer after that transaction commits. Settling deletes only
+   * parameters that are unreferenced at that point and not pinned by a live workspace. The
+   * writer must supply `pinnedParameters` covering the live-workspace pins, or keep every
+   * candidate when that verification is unavailable.
    */
   networkSecretWritesFor?: (owner: EnvironmentOwner) => NetworkSecretWrites;
 };

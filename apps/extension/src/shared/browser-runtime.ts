@@ -6658,26 +6658,6 @@ export const createBrowserRuntime = ({
 
         // A guarded `browser_tabs new` answers with what the tool itself would: the tab it opened, at its new url.
         if (openedForStep !== undefined) {
-          if (intercepted.stopped.length > 0) {
-            // The document the tab loaded was a file, and the pause failed it: that is a refusal, not a tab answer.
-            return needsPermissionOutcome(
-              [
-                {
-                  class: 'sensitive',
-                  origin: preflight?.ok ? preflight.origin : '',
-                  reason: SENSITIVE_REASON.download,
-                },
-              ],
-              {
-                afterAction: true,
-                error: downloadsStoppedWithoutPermissionError(
-                  intercepted.stopped.map(file => file.filename)
-                ),
-                keptFiles: [],
-              }
-            );
-          }
-
           if (!settled.ok) {
             return { kind: 'result', result: settled };
           }

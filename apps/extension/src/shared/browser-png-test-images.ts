@@ -1,5 +1,6 @@
 /* eslint-disable import/no-nodejs-modules -- test-only images: Node's zlib writes the speed-compressed PNGs Chrome's screencast returns, and reads them back */
 import { crc32, deflateSync, inflateSync } from 'node:zlib';
+import { pngIdatFlevel, PNG_SIGNATURE } from './browser-png';
 
 const DEFAULT_SIZE = { height: 48, width: 64 } as const;
 
@@ -77,7 +78,7 @@ export const writeRgbPng = (options: {
 
   return new Uint8Array(
     Buffer.concat([
-      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+      Buffer.from(PNG_SIGNATURE),
       pngChunk('IHDR', header),
       ...(options.extraChunks ?? []),
       ...Array.from({ length: parts }, (_unused, part) =>
@@ -133,9 +134,5 @@ export const pngScanlinesOf = (png: Uint8Array): Buffer => {
   return inflateSync(Buffer.concat(data));
 };
 
-/** The zlib FLEVEL of a PNG's image data (0 fastest … 3 slowest): the second byte after the first IDAT type. */
-export const pngCompressionLevelOf = (png: Uint8Array): number => {
-  const idatType = Buffer.from(png).indexOf('IDAT', 8, 'latin1');
-
-  return (png[idatType + 5] ?? 0) >>> 6;
-};
+/** The zlib FLEVEL of a PNG's image data (0 fastest … 3 slowest), read from its IDAT stream. */
+export const pngCompressionLevelOf = (png: Uint8Array): number => pngIdatFlevel(png) ?? 0;

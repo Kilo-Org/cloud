@@ -1705,6 +1705,7 @@ describe('isolated screenshot mask', () => {
     pngBytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
     pngBytes.set([73, 72, 68, 82], 12);
     const view = new DataView(pngBytes.buffer);
+    view.setUint32(8, 13);
     view.setUint32(16, 200);
     view.setUint32(20, 200);
     const dataUrl = `data:image/png;base64,${Buffer.from(pngBytes).toString('base64')}`;

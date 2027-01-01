@@ -6,6 +6,7 @@ import {
   workflowScriptResultSchema,
 } from './agent-workflow-runner';
 import type { WorkflowScriptEnvelope } from './agent-workflow-runner';
+import { readPngDimensionsFromBase64 } from './browser-png';
 import { TAB_TAKEN_ERROR } from './browser-caller';
 import {
   applyAgentSnapshotLine,
@@ -254,8 +255,6 @@ const screencastFrameSchema = z.object({
  * its application segments, which fit well inside this prefix.
  */
 const IMAGE_HEADER_BASE64_CHARS = 8192;
-/** The PNG signature: 137 80 78 71 13 10 26 10 opens every PNG. */
-const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10] as const;
 /** `SOF0`..`SOF15` as decimal bytes, minus 196, 200 and 204, which carry something other than a frame. */
 const JPEG_FRAME_MARKERS = new Set([
   192, 193, 194, 195, 197, 198, 199, 201, 202, 203, 205, 206, 207,
@@ -292,19 +291,7 @@ const imagePixelSize = (
   }
 
   if (format === 'png') {
-    const isPng = bytes.length >= 24 && PNG_SIGNATURE.every((byte, index) => bytes[index] === byte);
-
-    if (!isPng) {
-      return undefined;
-    }
-
-    // IHDR follows the 8-byte signature, a 4-byte length and the 4-byte type: width then height,
-    // Each a 4-byte big-endian integer, so 256 ^ 3 down to 256 ^ 0 are the byte positions.
-    const at = (offset: number): number => bytes[offset] ?? 0;
-    const width = ((at(16) * 256 + at(17)) * 256 + at(18)) * 256 + at(19);
-    const height = ((at(20) * 256 + at(21)) * 256 + at(22)) * 256 + at(23);
-
-    return { height, width };
+    return readPngDimensionsFromBase64(base64) ?? undefined;
   }
 
   // 255 216 is the JPEG start-of-image marker: anything else is not a jpeg at all.

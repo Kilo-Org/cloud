@@ -7,6 +7,8 @@
  * worker; the module never touches `document`.
  */
 
+import { encodeBase64, PNG_DATA_URL_PREFIX, readPngDimensionsFromBase64 } from './browser-png';
+
 /** A region to mask, in CSS pixels relative to the captured image origin (viewport, clip, or scroll-translated for full page). */
 export interface ScreenshotBox {
   height: number;
@@ -34,35 +36,8 @@ export interface ScreenshotMaskInput {
 /** A masked data URL, or the reason no data URL may be returned. */
 export type ScreenshotMaskResult = { dataUrl: string; ok: true } | { error: string; ok: false };
 
-const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
-const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-const PREFIX_CODES = Uint8Array.from(
-  PNG_DATA_URL_PREFIX,
-  character => character.codePointAt(0) ?? 0
-);
-const PAD_CODE = '='.codePointAt(0) ?? 0;
-const base64Code = (index: number): number => BASE64_ALPHABET.codePointAt(index) ?? 0;
-
-const encodePngBytesAsDataUrl = (bytes: Uint8Array): string => {
-  const encodedLength = Math.ceil(bytes.length / 3) * 4;
-  const output = new Uint8Array(PREFIX_CODES.length + encodedLength);
-  output.set(PREFIX_CODES);
-  let cursor = PREFIX_CODES.length;
-
-  for (let offset = 0; offset < bytes.length; offset += 3) {
-    const remaining = bytes.length - offset;
-    const first = bytes[offset] ?? 0;
-    const second = bytes[offset + 1] ?? 0;
-    const third = bytes[offset + 2] ?? 0;
-
-    output[cursor++] = base64Code(first >> 2);
-    output[cursor++] = base64Code(((first & 3) << 4) | (second >> 4));
-    output[cursor++] = remaining > 1 ? base64Code(((second & 15) << 2) | (third >> 6)) : PAD_CODE;
-    output[cursor++] = remaining > 2 ? base64Code(third & 63) : PAD_CODE;
-  }
-
-  return new TextDecoder('ascii').decode(output);
-};
+const encodePngBytesAsDataUrl = (bytes: Uint8Array): string =>
+  `${PNG_DATA_URL_PREFIX}${encodeBase64(bytes)}`;
 
 const readBlobAsPngDataUrl = (blob: Blob): Promise<string> =>
   // oxlint-disable-next-line promise/avoid-new -- FileReader reports completion only through events.
@@ -121,57 +96,17 @@ interface MaskRect {
   startY: number;
 }
 
-const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
-const PNG_IHDR_TYPE = [73, 72, 68, 82];
-
-const BASE64_LOOKUP = new Int16Array(128).fill(-1);
-for (let index = 0; index < BASE64_ALPHABET.length; index++) {
-  const code = BASE64_ALPHABET.codePointAt(index);
-  if (code !== undefined && code < BASE64_LOOKUP.length) {
-    BASE64_LOOKUP[code] = index;
-  }
-}
-
-const decodeBase64Char = (code: number): number =>
-  code < BASE64_LOOKUP.length ? (BASE64_LOOKUP[code] ?? -1) : -1;
-
 /**
  * Reads the IHDR dimensions from a base64 PNG data URL without decoding the
  * whole image. Returns null when the header cannot be parsed, so the caller
  * falls back to decoding the image.
  */
 export const parsePngDimensions = (dataUrl: string): { height: number; width: number } | null => {
-  const payload = dataUrl.slice(PNG_DATA_URL_PREFIX.length);
-  if (payload.length < 32) {
+  if (!dataUrl.startsWith(PNG_DATA_URL_PREFIX)) {
     return null;
   }
-  const bytes = new Uint8Array(24);
-  for (let byteIndex = 0; byteIndex < bytes.length; byteIndex += 3) {
-    const charIndex = (byteIndex / 3) * 4;
-    const c0 = decodeBase64Char(payload.codePointAt(charIndex) ?? -1);
-    const c1 = decodeBase64Char(payload.codePointAt(charIndex + 1) ?? -1);
-    const c2 = decodeBase64Char(payload.codePointAt(charIndex + 2) ?? -1);
-    const c3 = decodeBase64Char(payload.codePointAt(charIndex + 3) ?? -1);
-    if (c0 < 0 || c1 < 0 || c2 < 0 || c3 < 0) {
-      return null;
-    }
-    bytes[byteIndex] = (c0 << 2) | (c1 >> 4);
-    bytes[byteIndex + 1] = ((c1 & 15) << 4) | (c2 >> 2);
-    bytes[byteIndex + 2] = ((c2 & 3) << 6) | c3;
-  }
-  if (
-    PNG_SIGNATURE.some((byte, index) => bytes[index] !== byte) ||
-    PNG_IHDR_TYPE.some((code, offset) => bytes[12 + offset] !== code)
-  ) {
-    return null;
-  }
-  const view = new DataView(bytes.buffer);
-  const width = view.getUint32(16);
-  const height = view.getUint32(20);
-  if (width === 0 || height === 0) {
-    return null;
-  }
-  return { height, width };
+
+  return readPngDimensionsFromBase64(dataUrl.slice(PNG_DATA_URL_PREFIX.length));
 };
 
 const resolveMaskRect = (box: ScreenshotBox, scale: number): MaskRect | null => {

@@ -1,6 +1,7 @@
 /* eslint-disable max-lines */
 import { z } from 'zod';
 import { toBrowserOrigin } from './browser-agent-checks';
+import { PNG_DATA_URL_PREFIX, readPngDimensionsFromBytes } from './browser-png';
 import { browserCallerSchema } from './browser-caller';
 import type { BrowserCaller } from './browser-caller';
 import { createSerialAsyncChain } from './serial-async-chain';
@@ -662,10 +663,8 @@ export const getInspectableTab = async ({
   }
 };
 
-const pngDataUrlPrefix = 'data:image/png;base64,';
 const pngHeaderBase64Length = 32;
 const pngHeaderScanLength = 64;
-const pngSignature = [137, 80, 78, 71, 13, 10, 26, 10] as const;
 const isAsciiWhitespace = (character: string): boolean =>
   character === ' ' ||
   character === '\t' ||
@@ -675,7 +674,7 @@ const isAsciiWhitespace = (character: string): boolean =>
 
 const getPngDimensions = (dataUrl: string): { height: number; width: number } | undefined => {
   try {
-    const payloadStart = pngDataUrlPrefix.length;
+    const payloadStart = PNG_DATA_URL_PREFIX.length;
     const scanEnd = Math.min(dataUrl.length, payloadStart + pngHeaderScanLength);
     let headerBase64 = '';
 
@@ -702,23 +701,13 @@ const getPngDimensions = (dataUrl: string): { height: number; width: number } | 
       return undefined;
     }
 
-    for (let index = 0; index < pngSignature.length; index += 1) {
-      if (header.codePointAt(index) !== pngSignature[index]) {
-        return undefined;
-      }
+    const bytes = new Uint8Array(header.length);
+
+    for (let index = 0; index < header.length; index += 1) {
+      bytes[index] = header.codePointAt(index) ?? 0;
     }
 
-    const readUint32 = (offset: number): number => {
-      let value = 0;
-
-      for (let index = 0; index < 4; index += 1) {
-        value = value * 256 + (header.codePointAt(offset + index) ?? 0);
-      }
-
-      return value;
-    };
-
-    return { height: readUint32(20), width: readUint32(16) };
+    return readPngDimensionsFromBytes(bytes) ?? undefined;
   } catch {
     return undefined;
   }
@@ -728,7 +717,7 @@ const getPngDimensions = (dataUrl: string): { height: number; width: number } | 
 const screenshotCaptureChain = createSerialAsyncChain();
 
 const viewportScreenshotOf = (dataUrl: string): EvalTabResult => {
-  if (!dataUrl.startsWith('data:image/png;base64,')) {
+  if (!dataUrl.startsWith(PNG_DATA_URL_PREFIX)) {
     return { error: 'Viewport screenshot API returned an invalid image.', ok: false };
   }
   const dimensions = getPngDimensions(dataUrl);

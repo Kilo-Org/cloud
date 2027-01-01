@@ -8,12 +8,19 @@
  * the compression changes.
  */
 
-const SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10] as const;
+export const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10] as const;
+export const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
 /** A chunk's length and type before its data, and its CRC after. */
 const CHUNK_HEADER = 8;
 const CHUNK_OVERHEAD = 12;
 /** The four bytes "IDAT" read as a big-endian 32-bit integer. */
 const IDAT_TYPE = 0x49_44_41_54;
+/** The four bytes "IHDR" read as a big-endian 32-bit integer. */
+const IHDR_TYPE = 0x49_48_44_52;
+/** An IHDR chunk's data length: width, height, bit depth, color type, compression, filter and interlace. */
+const IHDR_DATA_LENGTH = 13;
+/** A PNG header up to and including the IHDR width and height: signature, chunk header, and dimensions. */
+const PNG_DIMENSIONS_HEADER_BYTES = 24;
 
 /**
  * The zlib header's FLEVEL field (RFC 1950): 0 and 1 mark the fastest and fast
@@ -28,7 +35,7 @@ const BYTE_MASK = 255;
 const CRC_POLYNOMIAL = 3_988_292_384;
 const CRC_ALL_ONES = 4_294_967_295;
 
-const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+export const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const BASE64_PAD = 61;
 const BASE64_ENCODE_TABLE = (() => {
   const table = new Uint8Array(BASE64_ALPHABET.length);
@@ -124,7 +131,10 @@ interface PngImageData {
  * specification requires them to be).
  */
 const readImageData = (png: Uint8Array<ArrayBuffer>): PngImageData | undefined => {
-  if (png.length < SIGNATURE.length || SIGNATURE.some((byte, index) => png[index] !== byte)) {
+  if (
+    png.length < PNG_SIGNATURE.length ||
+    PNG_SIGNATURE.some((byte, index) => png[index] !== byte)
+  ) {
     return undefined;
   }
 
@@ -132,7 +142,7 @@ const readImageData = (png: Uint8Array<ArrayBuffer>): PngImageData | undefined =
   const data: Uint8Array<ArrayBuffer>[] = [];
   let firstStart = -1;
   let lastEnd = -1;
-  let offset: number = SIGNATURE.length;
+  let offset: number = PNG_SIGNATURE.length;
 
   while (offset < png.length) {
     if (offset + CHUNK_OVERHEAD > png.length) {
@@ -243,7 +253,7 @@ export const recompressPng = async (
   }
 };
 
-const encodeBase64 = (bytes: Uint8Array): string => {
+export const encodeBase64 = (bytes: Uint8Array): string => {
   const encoded = new Uint8Array(Math.ceil(bytes.length / 3) * 4);
   let output = 0;
   let index = 0;
@@ -374,19 +384,19 @@ const isSpeedCompressedBase64Png = (base64: string): boolean => {
   // Any valid base64 decodes to at most this many bytes; whitespace and padding only make it smaller.
   const maxBytes = Math.floor((base64.length * 3) / 4);
 
-  if (maxBytes < SIGNATURE.length) {
+  if (maxBytes < PNG_SIGNATURE.length) {
     return false;
   }
 
   const reader = createBase64Reader(base64);
 
-  for (const expected of SIGNATURE) {
+  for (const expected of PNG_SIGNATURE) {
     if (reader.readByte() !== expected) {
       return false;
     }
   }
 
-  let offset: number = SIGNATURE.length;
+  let offset: number = PNG_SIGNATURE.length;
   let firstByte: number | undefined = undefined;
 
   while (offset < maxBytes) {
@@ -433,6 +443,95 @@ const isSpeedCompressedBase64Png = (base64: string): boolean => {
   }
 
   return false;
+};
+
+/** Reads the IHDR dimensions from a PNG header slice, validating the signature, IHDR length and type, and non-zero size. */
+export const readPngDimensionsFromBytes = (
+  bytes: Uint8Array
+): { height: number; width: number } | null => {
+  if (
+    bytes.length < PNG_DIMENSIONS_HEADER_BYTES ||
+    PNG_SIGNATURE.some((byte, index) => bytes[index] !== byte)
+  ) {
+    return null;
+  }
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+  if (view.getUint32(8) !== IHDR_DATA_LENGTH || view.getUint32(12) !== IHDR_TYPE) {
+    return null;
+  }
+
+  const width = view.getUint32(16);
+  const height = view.getUint32(20);
+
+  return width === 0 || height === 0 ? null : { height, width };
+};
+
+/** Reads the IHDR dimensions from a base64 PNG without decoding the whole image. */
+export const readPngDimensionsFromBase64 = (
+  base64: string
+): { height: number; width: number } | null => {
+  const reader = createBase64Reader(base64);
+  const header = new Uint8Array(PNG_DIMENSIONS_HEADER_BYTES);
+
+  for (let index = 0; index < header.length; index += 1) {
+    const byte = reader.readByte();
+
+    if (byte === undefined) {
+      return null;
+    }
+
+    header[index] = byte;
+  }
+
+  return readPngDimensionsFromBytes(header);
+};
+
+/**
+ * The zlib FLEVEL of a PNG's IDAT stream, walking chunk boundaries and reading
+ * the two header bytes across split chunks. `undefined` for bytes that are not
+ * a complete PNG or have no IDAT chunk.
+ */
+export const pngIdatFlevel = (png: Uint8Array): number | undefined => {
+  if (
+    png.length < PNG_SIGNATURE.length ||
+    PNG_SIGNATURE.some((byte, index) => png[index] !== byte)
+  ) {
+    return undefined;
+  }
+
+  const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+  let firstByte: number | undefined = undefined;
+  let foundIdat = false;
+  let offset: number = PNG_SIGNATURE.length;
+
+  while (offset + CHUNK_OVERHEAD <= png.length) {
+    const length = view.getUint32(offset);
+    const end = offset + CHUNK_OVERHEAD + length;
+
+    if (end > png.length) {
+      return undefined;
+    }
+
+    if (view.getUint32(offset + 4) === IDAT_TYPE) {
+      foundIdat = true;
+
+      for (let index = offset + CHUNK_HEADER; index < offset + CHUNK_HEADER + length; index += 1) {
+        const byte = png[index] ?? 0;
+
+        if (firstByte === undefined) {
+          firstByte = byte;
+        } else {
+          return byte >>> 6;
+        }
+      }
+    }
+
+    offset = end;
+  }
+
+  return foundIdat && firstByte === undefined ? 0 : undefined;
 };
 
 /** `recompressPng` for a base64 PNG, the form CDP returns; anything it cannot read comes back unchanged. */

@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- zero-copy stream recording helpers share PNG fixtures with the suite. */
 import { describe, expect, it, vi } from 'vitest';
-import { recompressPng, recompressPngBase64 } from './browser-png';
+import { pngIdatFlevel, recompressPng, recompressPngBase64 } from './browser-png';
 import {
   pngChunk,
   pngChunksOf,
@@ -420,6 +420,21 @@ describe('base64 png re-deflate', () => {
     expect(results).toStrictEqual(inputs);
     expect(atobSpy).not.toHaveBeenCalled();
     vi.restoreAllMocks();
+  });
+
+  it('reads IDAT compression level from chunk boundaries, not IDAT-like bytes in other chunks', () => {
+    const fakeIdat = writeRgbPng({
+      extraChunks: [pngChunk('tEXt', Buffer.from([0x49, 0x44, 0x41, 0x54, 0xff, 0xff]))],
+      level: 0,
+    });
+    const oneByteLeading = withLeadingIdatChunks(writeRgbPng({ level: 0 }), [1]);
+
+    expect(pngCompressionLevelOf(fakeIdat)).toBe(0);
+    expect(pngCompressionLevelOf(oneByteLeading)).toBe(0);
+    expect(pngIdatFlevel(fakeIdat)).toBe(0);
+    expect(pngIdatFlevel(oneByteLeading)).toBe(0);
+    expect(pngIdatFlevel(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]))).toBeUndefined();
+    expect(pngIdatFlevel(new Uint8Array([1, 2, 3]))).toBeUndefined();
   });
 
   it('re-deflates speed-compressed PNGs with empty and one-byte leading IDAT chunks', async () => {

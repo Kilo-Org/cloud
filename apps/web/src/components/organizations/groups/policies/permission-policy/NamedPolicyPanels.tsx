@@ -176,8 +176,8 @@ export function NamedPolicyDraftEditorPanel({
 }: {
   organizationId: string;
   policyId: string;
-  policy?: NamedPolicyEditorValue & { id: string };
-  onApply: (policy: NamedPolicyEditorValue) => void;
+  policy?: NamedPolicyEditorValue & { id: string; expectedPolicyRevision?: number };
+  onApply: (policy: NamedPolicyEditorValue, expectedPolicyRevision?: number) => void;
   onClose: () => void;
 }) {
   const api = useTRPC().organizations.groups.adminPermissionPolicy;
@@ -213,13 +213,14 @@ export function NamedPolicyDraftEditorPanel({
     return (
       <NamedPolicyEditorForm
         policy={policy}
+        basePolicyRevision={policy.expectedPolicyRevision}
         showSupportNotice={response.managed === true}
         storedOrganizationLock={storedOrganizationLock}
         organizationLocksEnabled={response.organizationLocksEnabled === true}
         readOnly={!response.writesEnabled}
         submitLabel="Apply"
-        onSubmit={edited => {
-          onApply(edited);
+        onSubmit={(edited, expectedPolicyRevision) => {
+          onApply(edited, expectedPolicyRevision);
           onClose();
         }}
         onClose={onClose}
@@ -260,8 +261,8 @@ export function NamedPolicyDraftEditorPanel({
       organizationLocksEnabled={fetched.data.organizationLocksEnabled === true}
       readOnly={!fetched.data.writesEnabled}
       submitLabel="Apply"
-      onSubmit={edited => {
-        onApply(edited);
+      onSubmit={(edited, expectedPolicyRevision) => {
+        onApply(edited, expectedPolicyRevision);
         onClose();
       }}
       onClose={onClose}

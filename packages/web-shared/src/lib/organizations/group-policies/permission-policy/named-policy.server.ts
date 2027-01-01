@@ -1121,11 +1121,22 @@ export async function applyNamedPolicyChanges(
   const changes: { change: string; details: AuditDetail }[] = [];
   const createdIds = new Map<string, string>();
   const draftIds = new Set<string>();
+  const basePolicyRevision = pendingPolicyRevision - 1;
   for (const draft of drafts) {
     if (draftIds.has(draft.id)) {
       throw new TRPCError({ code: 'BAD_REQUEST', message: 'Duplicate named policy draft.' });
     }
     draftIds.add(draft.id);
+    if (
+      draft.type === 'update' &&
+      draft.expectedPolicyRevision !== undefined &&
+      draft.expectedPolicyRevision !== basePolicyRevision
+    ) {
+      throw new TRPCError({
+        code: 'CONFLICT',
+        message: 'This policy was updated since you opened it. Reload and try again.',
+      });
+    }
     const update =
       draft.type === 'create'
         ? await insertNamedPolicy(tx, organizationId, draft)

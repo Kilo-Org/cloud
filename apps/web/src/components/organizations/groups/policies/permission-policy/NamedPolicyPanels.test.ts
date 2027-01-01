@@ -469,20 +469,22 @@ describe('NamedPolicyEditorPanel save invalidation', () => {
     };
     mounted = entry;
     const onClose = jest.fn();
-    const element = createElement(NamedPolicyEditorPanel, {
+    const props = {
       organizationId: 'organization-id',
       policyId: 'policy-id',
-      defaultKind: 'client_configuration',
+      defaultKind: 'client_configuration' as const,
       onClose,
-    });
+    };
     act(() => {
       entry.root = createRoot(dom.container);
-      entry.root.render(element);
+      entry.root.render(createElement(NamedPolicyEditorPanel, { ...props }));
     });
+    const queriesBeforeRefresh = mockUseQuery.mock.calls.length;
     policyRevision = 4;
     act(() => {
-      entry.root?.render(element);
+      entry.root?.render(createElement(NamedPolicyEditorPanel, { ...props }));
     });
+    expect(mockUseQuery.mock.calls.length).toBeGreaterThan(queriesBeforeRefresh);
 
     await clickAndFlush(button(dom.container, 'Save changes'));
 
@@ -493,6 +495,124 @@ describe('NamedPolicyEditorPanel save invalidation', () => {
       document: {},
       expectedPolicyRevision: 3,
     });
+  });
+
+  it('passes the revision captured by the draft editor through apply after a background refresh', async () => {
+    let policyRevision = 3;
+    mockUseQuery.mockImplementation((options: unknown) => {
+      if ((options as { __name?: string }).__name === 'get') {
+        return {
+          data: {
+            activeSchemaVersion: 2,
+            organizationLocksEnabled: false,
+            writesEnabled: true,
+            policyRevision,
+            policy: existingPolicy,
+          },
+        };
+      }
+      return {
+        data: {
+          managed: false,
+          activeSchemaVersion: 2,
+          organizationLocksEnabled: false,
+          writesEnabled: true,
+          policyRevision,
+          policies: [existingPolicy],
+        },
+      };
+    });
+    const dom = installDom();
+    const entry: { root?: Root; cleanup: () => void } = {
+      cleanup: () => {
+        if (entry.root) act(() => entry.root?.unmount());
+        dom.cleanup();
+      },
+    };
+    mounted = entry;
+    const onApply = jest.fn();
+    const onClose = jest.fn();
+    const props = {
+      organizationId: 'organization-id',
+      policyId: 'policy-id',
+      onApply,
+      onClose,
+    };
+    act(() => {
+      entry.root = createRoot(dom.container);
+      entry.root.render(createElement(NamedPolicyDraftEditorPanel, { ...props }));
+    });
+    const queriesBeforeRefresh = mockUseQuery.mock.calls.length;
+    policyRevision = 4;
+    act(() => {
+      entry.root?.render(createElement(NamedPolicyDraftEditorPanel, { ...props }));
+    });
+    expect(mockUseQuery.mock.calls.length).toBeGreaterThan(queriesBeforeRefresh);
+
+    await clickAndFlush(button(dom.container, 'Apply'));
+
+    expect(onApply).toHaveBeenCalledWith(
+      {
+        kind: 'client_configuration',
+        name: 'Client configuration',
+        schema_version: 2,
+        document: {},
+      },
+      3
+    );
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes the stored draft revision through apply when reopening a local draft', async () => {
+    mockUseQuery.mockReturnValue({
+      data: {
+        managed: false,
+        activeSchemaVersion: 2,
+        organizationLocksEnabled: false,
+        writesEnabled: true,
+        policyRevision: 4,
+        policies: [existingPolicy],
+      },
+    });
+    const dom = installDom();
+    const entry: { root?: Root; cleanup: () => void } = {
+      cleanup: () => {
+        if (entry.root) act(() => entry.root?.unmount());
+        dom.cleanup();
+      },
+    };
+    mounted = entry;
+    const onApply = jest.fn();
+    const onClose = jest.fn();
+    const props = {
+      organizationId: 'organization-id',
+      policyId: 'policy-id',
+      policy: {
+        ...existingPolicy,
+        kind: 'client_configuration' as const,
+        schema_version: 2 as const,
+        expectedPolicyRevision: 3,
+      },
+      onApply,
+      onClose,
+    };
+    act(() => {
+      entry.root = createRoot(dom.container);
+      entry.root.render(createElement(NamedPolicyDraftEditorPanel, props));
+    });
+
+    await clickAndFlush(button(dom.container, 'Apply'));
+
+    expect(onApply).toHaveBeenCalledWith(
+      {
+        kind: 'client_configuration',
+        name: 'Client configuration',
+        schema_version: 2,
+        document: {},
+      },
+      3
+    );
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('surfaces a conflict error without toasting, closing, or invalidating', async () => {

@@ -13076,6 +13076,10 @@ describe('download-performance', () => {
     // The Fetch domain is still live, but the stored owner changed and a late stop belongs to the new session.
     expect(enables()).toBe(2);
     expect(writes).toBeGreaterThan(writesBeforeOwnerChange);
+    expect(store.get(RESPONSE_INTERCEPT_STATE_KEY)?.armed).toContainEqual({
+      ownerSession: 'session-2',
+      tabId: TAB_ID,
+    });
 
     cdp.emit('Fetch.requestPaused', {
       documentURL: `${MAIN_ORIGIN}/late.pdf`,
@@ -13106,13 +13110,51 @@ describe('download-performance', () => {
     await runtime.suspend();
   });
 
+  it('retries a failed interceptor persist on the next same-owner arm', async () => {
+    const stored: PersistedResponseInterceptState[] = [];
+    let failedArmWrite = false;
+    const persistence: ResponseInterceptPersistence = {
+      read: async () => {},
+      write: async state => {
+        if (!failedArmWrite && state.armed.some(entry => entry.tabId === TAB_ID)) {
+          failedArmWrite = true;
+          throw new Error('storage failed');
+        }
+
+        stored.push(structuredClone(state));
+      },
+    };
+    const { runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: persistence,
+    });
+
+    await navigateTo(runtime, agent(), dashboard);
+    await flushMicrotasks();
+    expect(failedArmWrite).toBe(true);
+    expect(stored.some(state => state.armed.some(entry => entry.tabId === TAB_ID))).toBe(false);
+
+    await navigateTo(runtime, agent(), dashboard);
+    await flushMicrotasks();
+
+    expect(stored.at(-1)?.armed).toContainEqual({
+      ownerSession: 'session-1',
+      tabId: TAB_ID,
+    });
+    await runtime.suspend();
+  });
+
   it('restores distinct persisted tabs concurrently while ordering duplicate records per tab', async () => {
     const firstGate = Promise.withResolvers<BrowserTabInfo>();
     const secondGate = Promise.withResolvers<BrowserTabInfo>();
     const reads: number[] = [];
+    const lookupCounts = new Map<number, number>();
     let firstReads = 0;
     const tabsApi: BrowserTabsApi = {
       get: async tabId => {
+        const lookups = (lookupCounts.get(tabId) ?? 0) + 1;
+        lookupCounts.set(tabId, lookups);
+
         if (tabId === TAB_ID) {
           firstReads += 1;
 
@@ -13125,7 +13167,7 @@ describe('download-performance', () => {
           return tabInfo(TAB_ID);
         }
 
-        if (tabId === TAB_ID + 1 && reads.filter(id => id === TAB_ID + 1).length === 0) {
+        if (tabId === TAB_ID + 1 && lookups === 1) {
           reads.push(tabId);
 
           return secondGate.promise;
@@ -13169,7 +13211,7 @@ describe('download-performance', () => {
       ).toBe(true);
     });
     // While the first tab is still pending, its duplicate record has not started another lookup or armed it.
-    expect(reads.filter(id => id === TAB_ID)).toHaveLength(1);
+    expect(lookupCounts.get(TAB_ID)).toBe(1);
     expect(
       second.cdp
         .sent()
@@ -13263,11 +13305,13 @@ describe('download-performance', () => {
     const staleGate = Promise.withResolvers<BrowserTabInfo>();
     const staleStarted = Promise.withResolvers<void>();
     let stalePending = false;
+    let staleTarget = 0;
     const tabsApi: BrowserTabsApi = {
       get: async tabId => {
-        readCounts.set(tabId, (readCounts.get(tabId) ?? 0) + 1);
+        const count = (readCounts.get(tabId) ?? 0) + 1;
+        readCounts.set(tabId, count);
 
-        if (tabId === mainTab && stalePending) {
+        if (tabId === mainTab && stalePending && count === staleTarget) {
           stalePending = false;
           staleStarted.resolve();
 
@@ -13315,8 +13359,11 @@ describe('download-performance', () => {
     expect(added.count).toBe(1);
     expect(removed.count).toBe(0);
 
-    stalePending = true;
     const staleUrl = `${MAIN_ORIGIN}/older`;
+    const readsBeforePending = readCounts.get(mainTab) ?? 0;
+    stalePending = true;
+    // The second lookup of this call is the guard snapshot, after the reachability precheck.
+    staleTarget = readsBeforePending + 2;
     tabs.set(mainTab, tabInfo(mainTab, staleUrl));
 
     const pendingCall = clickOn(runtime, agent());
@@ -13328,11 +13375,14 @@ describe('download-performance', () => {
 
     staleGate.resolve(tabInfo(mainTab, staleUrl));
     await pendingCall;
-    await flushMicrotasks();
 
     // The earlier snapshot cannot overwrite the newer URL event, and the follow-up read confirms the fresh page.
+    expect(registrations.some(registration => registration.page === staleUrl)).toBe(false);
     expect(registrations.at(-1)?.page).toBe(freshUrl);
     expect(registrations.at(-1)?.tabId).toBe(mainTab);
+    expect((readCounts.get(mainTab) ?? 0) - readsBeforePending).toBe(3);
+    await flushMicrotasks();
+    expect(registrations.at(-1)?.page).toBe(freshUrl);
     expect(added.count).toBe(1);
 
     await runtime.noteTabCreated(popupTab, mainTab);

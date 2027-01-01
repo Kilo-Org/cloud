@@ -2336,6 +2336,7 @@ export const createBrowserRuntime = ({
    */
   let interceptWriteDirty = false;
   let interceptWriteActive = false;
+  let interceptWriteFailed = false;
   let interceptWriteTail: Promise<void> = Promise.resolve();
   const releasedInterceptorTabs = createReleasedInterceptorTabs((session, tabId) =>
     groups.isTabAllowed(session, tabId)
@@ -2387,6 +2388,7 @@ export const createBrowserRuntime = ({
   /** One page-update watcher per registered tab, reused across calls until the tab or its session ends. */
   interface DownloadPageWatcher {
     readonly eventVersion: () => number;
+    readonly latestUrl: () => string | undefined;
     readonly invalidate: () => void;
     readonly read: () => void;
     readonly stop: () => void;
@@ -2437,6 +2439,7 @@ export const createBrowserRuntime = ({
     // Resolves after a newer URL was applied cannot restore the stale page.
     let latestSequence = 0;
     let eventVersion = 0;
+    let latestUrl: string | undefined = undefined;
     const apply = (url: string | undefined, sequence: number): void => {
       if (
         stopped ||
@@ -2448,6 +2451,7 @@ export const createBrowserRuntime = ({
         return;
       }
 
+      latestUrl = url;
       const current = tabDownloadRegistrations.get(tabId);
 
       if (
@@ -2505,6 +2509,10 @@ export const createBrowserRuntime = ({
         candidate => candidate !== undefined && candidate !== '' && candidate !== 'about:blank'
       );
 
+      // An event that carried no url invalidates any earlier one: the follow-up read, not an older page, is the
+      // Current document until it answers.
+      latestUrl = url;
+
       if (url !== undefined) {
         apply(url, ++latestSequence);
         return;
@@ -2521,6 +2529,7 @@ export const createBrowserRuntime = ({
       invalidate: () => {
         latestSequence += 1;
       },
+      latestUrl: () => latestUrl,
       read,
       stop: () => {
         if (stopped) {
@@ -2545,10 +2554,28 @@ export const createBrowserRuntime = ({
     const previous = tabDownloadPageWatchers.get(tabId);
     const created = previous === undefined || previous.stopped();
     const watcher = ensureDownloadPageWatcher(tabId);
-    const eventVersion = watcher.eventVersion();
-    const tab = await tabsApi.get?.(tabId);
 
-    return { created, eventVersion, tabId, url: tab?.url ?? '', watcher };
+    try {
+      let eventVersion = watcher.eventVersion();
+      let tab = await tabsApi.get?.(tabId);
+
+      // A page update that landed during the lookup makes this answer older than the watcher's event: re-read so
+      // The snapshot handed to the hold carries the page the event announced instead of the stale document.
+      while (!watcher.stopped() && watcher.eventVersion() !== eventVersion) {
+        eventVersion = watcher.eventVersion();
+        // eslint-disable-next-line no-await-in-loop -- each update during the lookup requires one fresh read
+        tab = await tabsApi.get?.(tabId);
+      }
+
+      return { created, eventVersion, tabId, url: tab?.url ?? '', watcher };
+    } catch (error) {
+      if (created && tabDownloadPageWatchers.get(tabId) === watcher) {
+        watcher.stop();
+        tabDownloadPageWatchers.delete(tabId);
+      }
+
+      throw error;
+    }
   };
 
   /** Reads the guard page, reusing the snapshot when one was taken after the watcher was installed. */
@@ -2598,12 +2625,24 @@ export const createBrowserRuntime = ({
     }
 
     const generation = ++nextTabDownloadRegistration;
-    const registeredPage = page === 'about:blank' ? '' : page;
+    const watcher = ensureDownloadPageWatcher(tabId);
+    const snapshotOfWatcher =
+      snapshot !== undefined &&
+      snapshot.tabId === tabId &&
+      snapshot.watcher === watcher &&
+      !watcher.stopped();
+    const snapshotStale =
+      snapshot !== undefined &&
+      snapshotOfWatcher &&
+      watcher.eventVersion() !== snapshot.eventVersion;
+    // A page update that landed after the snapshot makes its url stale: use the update's url when it carried one,
+    // Otherwise register blank so the follow-up read supplies the page instead of the older snapshot overwriting it.
+    const updatedUrl = snapshotStale ? watcher.latestUrl() : undefined;
+    const effectivePage = snapshotStale ? (updatedUrl ?? '') : page;
+    const registeredPage = effectivePage === 'about:blank' ? '' : effectivePage;
 
     tabDownloadRegistrations.set(tabId, { generation, page: registeredPage, session, step });
     downloadHold.tab({ page: registeredPage, session, step, tabId });
-
-    const watcher = ensureDownloadPageWatcher(tabId);
 
     watcher.invalidate();
 
@@ -2611,10 +2650,8 @@ export const createBrowserRuntime = ({
     // Update since: a blank popup still needs its immediate lookup, and a changed event needs a follow-up read.
     const fresh =
       snapshot !== undefined &&
-      snapshot.tabId === tabId &&
-      snapshot.watcher === watcher &&
-      !watcher.stopped() &&
-      watcher.eventVersion() === snapshot.eventVersion &&
+      snapshotOfWatcher &&
+      !snapshotStale &&
       registeredPage !== '' &&
       snapshot.url === registeredPage;
 
@@ -2829,8 +2866,10 @@ export const createBrowserRuntime = ({
           try {
             // eslint-disable-next-line no-await-in-loop -- each retry saves the latest snapshot after the last settled
             await responseInterceptPersistence.write(snapshotInterceptState());
+            interceptWriteFailed = false;
           } catch {
-            // A write that fails leaves the previous record: a later change retries the whole record.
+            // A write that fails leaves the previous record: the next call retries the whole record.
+            interceptWriteFailed = true;
           }
         }
       } finally {
@@ -4179,7 +4218,13 @@ export const createBrowserRuntime = ({
 
       const afterEntry = storedEntry();
 
-      if (before.present !== afterEntry.present || before.owner !== afterEntry.owner) {
+      // Retry when the previous write failed or is still in flight, so a lost first write cannot strand the arm.
+      if (
+        before.present !== afterEntry.present ||
+        before.owner !== afterEntry.owner ||
+        interceptWriteFailed ||
+        interceptWriteActive
+      ) {
         persistInterceptState();
       }
 

@@ -818,6 +818,95 @@ describe('kilo server spawn environment', () => {
     }
   });
 
+  it.skipIf(process.platform !== 'linux')(
+    'hides server credentials from same-user processes on Linux',
+    () => {
+      const runtimeRoot = mkdtempSync(join(tmpdir(), 'kilo-server-proc-environ-'));
+      const probePath = join(runtimeRoot, 'probe.mjs');
+      const childProbePath = join(runtimeRoot, 'child-probe.mjs');
+      writeFileSync(
+        childProbePath,
+        [
+          "import { readFileSync } from 'node:fs';",
+          'try {',
+          "  const content = readFileSync(`/proc/${process.ppid}/environ`, 'utf8');",
+          '  console.log(JSON.stringify({ ok: true, content }));',
+          '} catch (error) {',
+          '  console.log(JSON.stringify({ ok: false, code: error.code ?? null }));',
+          '}',
+          '',
+        ].join('\n')
+      );
+      writeFileSync(
+        probePath,
+        [
+          "import { spawnSync } from 'node:child_process';",
+          "import { dlopen, FFIType } from 'bun:ffi';",
+          'let dumpable = null;',
+          'try {',
+          "  const lib = dlopen('libc.so.6', {",
+          '    prctl: {',
+          '      args: [FFIType.i32, FFIType.u64, FFIType.u64, FFIType.u64, FFIType.u64],',
+          '      returns: FFIType.i32,',
+          '    },',
+          '  });',
+          '  dumpable = lib.symbols.prctl(3, 0, 0, 0, 0);',
+          '} catch {}',
+          `const childProbePath = ${JSON.stringify(childProbePath)};`,
+          "const read = spawnSync(process.execPath, [childProbePath], { encoding: 'utf8' });",
+          'let readResult;',
+          'try {',
+          '  readResult = JSON.parse(read.stdout);',
+          '} catch {',
+          '  readResult = { ok: false, code: null, stdout: read.stdout, stderr: read.stderr };',
+          '}',
+          'console.log(JSON.stringify({',
+          '  dumpable,',
+          '  password: process.env.KILO_SERVER_PASSWORD ?? null,',
+          '  wakeupSecret: process.env.KILO_CLOUD_WAKEUP_SECRET ?? null,',
+          '  read: readResult,',
+          '}));',
+          '',
+        ].join('\n')
+      );
+      const credential = createKiloServerCredential();
+      const wakeupSecret = 'wakeup-secret-proc-environ';
+      const prepared = prepareKiloServerSpawnEnv({
+        ...baseEnv,
+        XDG_RUNTIME_DIR: runtimeRoot,
+      });
+      try {
+        const result = spawnSync(process.execPath, [probePath], {
+          env: {
+            ...prepared.env,
+            ...credential.env,
+            KILO_CLOUD_WAKEUP_SECRET: wakeupSecret,
+          },
+          encoding: 'utf8',
+        });
+        expect(result.status).toBe(0);
+        const parsed = JSON.parse(result.stdout) as {
+          dumpable: number | null;
+          password: string | null;
+          wakeupSecret: string | null;
+          read: { ok: boolean; code?: string | null; content?: string };
+        };
+        expect(parsed.password).toBe(credential.env.KILO_SERVER_PASSWORD);
+        expect(parsed.wakeupSecret).toBe(wakeupSecret);
+        expect(parsed.dumpable).toBe(0);
+        if (parsed.read.ok) {
+          expect(parsed.read.content ?? '').not.toContain(credential.env.KILO_SERVER_PASSWORD);
+          expect(parsed.read.content ?? '').not.toContain(wakeupSecret);
+        } else {
+          expect(['EACCES', 'EPERM']).toContain(parsed.read.code ?? '');
+        }
+      } finally {
+        prepared.cleanup();
+        rmSync(runtimeRoot, { recursive: true, force: true });
+      }
+    }
+  );
+
   it('applies the preload hook to a standalone compiled Bun executable', () => {
     const root = mkdtempSync(join(tmpdir(), 'kilo-server-compiled-'));
     try {

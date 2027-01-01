@@ -659,6 +659,9 @@ describe('runAutoCommit', () => {
     await expect(runAutoCommit(createOpts(opts).opts)).resolves.toEqual({ success: true });
     expect(proxyOf('push')).toBe(proxy);
     expect(proxyOf('commit')).toBeUndefined();
+    const pushOptions = mockGit.mock.calls.find(([args]) => args[0] === 'push')?.[1];
+    const pushConfigArgs = pushOptions?.configArgs ?? [];
+    expect(pushConfigArgs).not.toContain('http.proxy=');
 
     mockGit.mockClear();
     await expect(runAutoCommit(createOpts({ ...opts, workload }).opts)).resolves.toEqual({
@@ -1694,6 +1697,7 @@ describe('runAutoCommit', () => {
       await run(['config', 'user.email', 'test@example.com']);
       await run(['config', 'commit.gpgsign', 'false']);
       await run(['remote', 'add', 'origin', trusted]);
+      await run(['config', 'http.postBuffer', '524288000']);
       await fs.appendFile(
         path.join(workspacePath, '.git', 'config'),
         '\n[remote "origin"]\n\tprune\n'
@@ -1813,6 +1817,227 @@ describe('runAutoCommit', () => {
     }
   });
 
+  it.each([
+    ['http.proxy', 'http://127.0.0.1:9'],
+    ['http.https://example.test.sslVerify', 'false'],
+    ['http.sslCAInfo', '/tmp/ca.pem'],
+    ['http.extraHeader', 'X-Test: value'],
+    ['http.cookieFile', '/tmp/cookies'],
+    ['http.saveCookies', 'true'],
+    ['http.followRedirects', 'true'],
+    ['http.proactiveAuth', 'true'],
+    ['http.curloptResolve', 'example.test:443:127.0.0.1'],
+    ['http.pinnedPubkey', 'sha256//x'],
+    ['http.emptyAuth', 'true'],
+    ['http.delegation', 'true'],
+    ['http.schannelCheckRevoke', 'false'],
+    ['credential.helper', '!false'],
+    ['credential.https://example.test.helper', '!false'],
+    ['core.gitProxy', 'false'],
+    ['core.askPass', 'false'],
+    ['push.followTags', 'true'],
+    ['push.gpgSign', 'true'],
+    ['push.pushOption', '--force'],
+    ['push.recurseSubmodules', 'on-demand'],
+    ['push.useForceIfIncludes', 'true'],
+    ['gpg.program', 'false'],
+    ['gpg.ssh.program', 'false'],
+    ['gpg.ssh.defaultKeyCommand', 'false'],
+  ])('refuses a push when non-command git config sets %s', async (key, value) => {
+    mockGetCurrentBranch.mockResolvedValue('feature/topic');
+    setupHappyPathGit('feature/topic');
+    const implementation = mockGit.getMockImplementation();
+    if (!implementation) throw new Error('Missing Git fixture');
+    mockGit.mockImplementation(async (args, options) => {
+      if (args[0] === 'config' && args.includes('--get-regexp')) {
+        return ok(`local\0${key}\n${value}\0`);
+      }
+      return implementation(args, options);
+    });
+
+    const { opts, events } = createOpts();
+    expect(await runAutoCommit(opts)).toEqual({ success: true });
+    expect(events.at(-1)?.data).toMatchObject({ success: true, pushStatus: 'failed' });
+    expect(events.at(-1)?.data.message).toContain('not safe for pushing');
+    expect(mockGit.mock.calls.some(([args]) => args[0] === 'push')).toBe(false);
+  });
+
+  it.each([
+    ['missing trailing NUL', 'local\0http.proxy\nvalue'],
+    ['odd token count', 'local\0http.proxy\nvalue\0local'],
+    ['empty scope', '\0http.proxy\nvalue\0'],
+    ['newline-smuggled key', 'local\0url.https://example.test\n.pushinsteadof\nvalue\0'],
+  ])('fails closed when git config output is malformed (%s)', async (_label, output) => {
+    mockGetCurrentBranch.mockResolvedValue('feature/topic');
+    setupHappyPathGit('feature/topic');
+    const implementation = mockGit.getMockImplementation();
+    if (!implementation) throw new Error('Missing Git fixture');
+    mockGit.mockImplementation(async (args, options) => {
+      if (args[0] === 'config' && args.includes('--get-regexp')) return ok(output);
+      return implementation(args, options);
+    });
+
+    const { opts, events } = createOpts();
+    expect(await runAutoCommit(opts)).toEqual({ success: true });
+    expect(events.at(-1)?.data).toMatchObject({ success: true, pushStatus: 'failed' });
+    expect(events.at(-1)?.data.message).toContain('could not check the origin push URL');
+    expect(mockGit.mock.calls.some(([args]) => args[0] === 'push')).toBe(false);
+  });
+
+  it('allows command-scope credentials and benign local credential settings on push', async () => {
+    mockGetCurrentBranch.mockResolvedValue('feature/topic');
+    setupHappyPathGit('feature/topic');
+    const implementation = mockGit.getMockImplementation();
+    if (!implementation) throw new Error('Missing Git fixture');
+    mockGit.mockImplementation(async (args, options) => {
+      if (args[0] === 'config' && args.includes('--get-regexp')) {
+        return ok(
+          'command\0credential.helper\n!kilo-credential-helper\0' +
+            'command\0credential.usehttppath\ntrue\0' +
+            'local\0credential.usehttppath\ntrue\0' +
+            'local\0credential.username\nagent\0' +
+            'local\0push.default\nsimple\0'
+        );
+      }
+      return implementation(args, options);
+    });
+
+    const { opts, events } = createOpts();
+    expect(await runAutoCommit(opts)).toEqual({ success: true });
+    expect(events.at(-1)?.data).toMatchObject({
+      success: true,
+      pushStatus: 'unknown',
+      message: 'Changes committed; push command completed',
+    });
+    expect(mockGit.mock.calls.some(([args]) => args[0] === 'push')).toBe(true);
+  });
+
+  it('clears env-supplied git config files and hardens push configuration', async () => {
+    mockGetCurrentBranch.mockResolvedValue('feature/topic');
+    setupHappyPathGit('feature/topic');
+    const implementation = mockGit.getMockImplementation();
+    if (!implementation) throw new Error('Missing Git fixture');
+    mockGit.mockImplementation(async (args, options) => {
+      if (args[0] === 'config' && args.includes('--get-regexp')) {
+        return ok(
+          'command\0credential.helper\n!kilo-credential-helper\0' +
+            'command\0http.proxy\nhttp://platform.test:8080\0'
+        );
+      }
+      return implementation(args, options);
+    });
+
+    const { opts } = createOpts({
+      env: {
+        HOME: '/home/session',
+        GIT_CONFIG: '/tmp/untrusted-config',
+        GIT_CONFIG_PARAMETERS: "'http.sslVerify=false'",
+        GIT_CONFIG_COUNT: '2',
+        GIT_CONFIG_KEY_0: 'credential.helper',
+        GIT_CONFIG_VALUE_0: '!kilo-credential-helper',
+        GIT_CONFIG_KEY_1: 'http.proxy',
+        GIT_CONFIG_VALUE_1: 'http://platform.test:8080',
+      },
+    });
+    expect(await runAutoCommit(opts)).toEqual({ success: true });
+
+    const pushCall = mockGit.mock.calls.find(([args]) => args[0] === 'push');
+    expect(pushCall).toBeDefined();
+    const pushOptions = pushCall?.[1];
+    expect(pushOptions?.env?.GIT_CONFIG).toBeUndefined();
+    expect(pushOptions?.env?.GIT_CONFIG_PARAMETERS).toBeUndefined();
+    expect(pushOptions?.env?.GIT_CONFIG_KEY_0).toBe('credential.helper');
+    const configArgs = pushOptions?.configArgs ?? [];
+    const configValues = configArgs.flatMap((value, index, all) =>
+      all[index - 1] === '-c' ? [value] : []
+    );
+    expect(configValues).toEqual(
+      expect.arrayContaining([
+        'http.sslVerify=true',
+        'http.extraHeader=',
+        'http.cookieFile=',
+        'http.saveCookies=false',
+        'core.gitProxy=',
+        'core.askPass=',
+        'credential.helper=',
+        'credential.helper=!kilo-credential-helper',
+        'push.followTags=false',
+        'push.gpgSign=false',
+        'push.useForceIfIncludes=false',
+        'push.pushOption=',
+        'push.recurseSubmodules=no',
+        'gpg.program=',
+        'gpg.ssh.program=',
+        'gpg.ssh.defaultKeyCommand=',
+      ])
+    );
+    expect(configValues.indexOf('credential.helper=')).toBeLessThan(
+      configValues.lastIndexOf('credential.helper=!kilo-credential-helper')
+    );
+    expect(configValues).not.toContain('http.proxy=');
+  });
+
+  it('resets http.proxy on push only when no proxy is configured', async () => {
+    mockGetCurrentBranch.mockResolvedValue('feature/topic');
+    setupHappyPathGit('feature/topic');
+    const { opts } = createOpts({ env: { HOME: '/home/session' } });
+    expect(await runAutoCommit(opts)).toEqual({ success: true });
+
+    const pushOptions = mockGit.mock.calls.find(([args]) => args[0] === 'push')?.[1];
+    const configArgs = pushOptions?.configArgs ?? [];
+    const configValues = configArgs.flatMap((value, index, all) =>
+      all[index - 1] === '-c' ? [value] : []
+    );
+    expect(configValues).toContain('http.proxy=');
+  });
+
+  it('refuses a local git config proxy before pushing to the trusted origin', async () => {
+    const actual = await vi.importActual<typeof Utils>('../../../wrapper/src/utils.js');
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'proxy-config-autocommit-'));
+    const workspacePath = path.join(root, 'workspace');
+    const trusted = path.join(root, 'trusted.git');
+    const home = path.join(root, 'home');
+    const env = {
+      PATH: process.env.PATH,
+      HOME: home,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+    };
+    const run = async (args: string[]) => {
+      const result = await actual.git(args, { cwd: workspacePath, env, inheritEnv: false });
+      expect(result.exitCode).toBe(0);
+      return result.stdout.trim();
+    };
+    try {
+      await fs.mkdir(workspacePath);
+      await fs.mkdir(home);
+      await run(['init', '--bare', trusted]);
+      await run(['init', '--initial-branch=work']);
+      await run(['config', 'user.name', 'Test Agent']);
+      await run(['config', 'user.email', 'test@example.com']);
+      await run(['config', 'commit.gpgsign', 'false']);
+      await run(['remote', 'add', 'origin', trusted]);
+      await run(['config', 'http.proxy', 'http://127.0.0.1:9']);
+      await run(['config', 'credential.helper', '!false']);
+      await fs.writeFile(path.join(workspacePath, 'result.txt'), 'blocked config\n');
+      mockGetCurrentBranch.mockImplementation(actual.getCurrentBranch);
+      mockHasGitUpstream.mockImplementation(actual.hasGitUpstream);
+      mockGit.mockImplementation(actual.git);
+
+      const { opts, events } = createOpts({ workspacePath, env, remoteUrl: trusted });
+      await expect(runAutoCommit(opts)).resolves.toEqual({ success: true });
+      expect(events.at(-1)?.data).toMatchObject({ success: true, pushStatus: 'failed' });
+      expect(events.at(-1)?.data.message).toContain('not safe for pushing');
+      expect(await run(['--git-dir', trusted, 'branch', '--list'])).toBe('');
+      expect(await run(['status', '--porcelain'])).toBe('');
+    } finally {
+      mockGit.mockReset();
+      mockGetCurrentBranch.mockReset();
+      mockHasGitUpstream.mockReset();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('keeps abort semantics when cancellation interrupts destination resolution', async () => {
     mockGetCurrentBranch.mockResolvedValue('feature/topic');
     const controller = new AbortController();
@@ -1881,6 +2106,31 @@ describe('runAutoCommit', () => {
     });
   });
 
+  it('clears env-supplied git config files on the signed commit git commands', async () => {
+    mockGetCurrentBranch.mockResolvedValue('feature/cool-stuff');
+    setupSignedCommitGit({ owner: 'kilo-org', existingBranch: true });
+    const { opts } = createOpts({
+      env: {
+        GH_TOKEN: signedCredential,
+        HOME: '/home/session',
+        GIT_CONFIG: '/tmp/untrusted-config',
+        GIT_CONFIG_PARAMETERS: "'http.sslVerify=false'",
+      },
+      remoteUrl: 'https://github.com/kilo-org/repo.git',
+    });
+
+    expect(await runAutoCommit(opts)).toEqual({ success: true });
+    const networkCalls = mockGit.mock.calls.filter(
+      ([args]) => args.includes('ls-remote') || args[0] === 'fetch'
+    );
+    expect(networkCalls.some(([args]) => args.includes('ls-remote'))).toBe(true);
+    expect(networkCalls.some(([args]) => args[0] === 'fetch')).toBe(true);
+    for (const [, options] of networkCalls) {
+      expect(options?.env?.GIT_CONFIG).toBeUndefined();
+      expect(options?.env?.GIT_CONFIG_PARAMETERS).toBeUndefined();
+    }
+  });
+
   it('rejects a redirected destination before publishing a signed commit', async () => {
     mockGetCurrentBranch.mockResolvedValue('feature/cool-stuff');
     const trusted = 'https://github.com/kilo-org/repo.git';
@@ -1894,7 +2144,7 @@ describe('runAutoCommit', () => {
     if (!implementation) throw new Error('Missing Git fixture');
     mockGit.mockImplementation(async (args, options) => {
       if (args[0] === 'config' && args.includes('--get-regexp')) {
-        return ok(`url.${redirected}.pushinsteadof\n${trusted}`);
+        return ok(`local\0url.${redirected}.pushinsteadof\n${trusted}\0`);
       }
       return implementation(args, options);
     });

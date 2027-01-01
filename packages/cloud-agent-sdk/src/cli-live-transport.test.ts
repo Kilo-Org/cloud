@@ -1,6 +1,7 @@
 import { createChatProcessor } from './chat-processor';
 import { createMemoryStorage } from './storage/memory';
-import type { ChatEvent, ServiceEvent } from './normalizer';
+import { normalizeCliEvent, type ChatEvent, type ServiceEvent } from './normalizer';
+import type * as NormalizerModule from './normalizer';
 import {
   createCliLiveTransport,
   REMOTE_MODEL_DISCOVERY_MAX_ATTEMPTS,
@@ -31,6 +32,20 @@ import {
 } from './limits';
 import { deferred, kiloId, makeSnapshot, stubTextPart, stubUserMessage } from './test-helpers';
 import type { RemoteAttachmentPart } from './transport';
+
+jest.mock('./normalizer', () => {
+  const actual = jest.requireActual<typeof NormalizerModule>('./normalizer');
+  return {
+    ...actual,
+    normalizeCliEvent: jest.fn(actual.normalizeCliEvent),
+  };
+});
+
+const normalizeCliEventMock = jest.mocked(normalizeCliEvent);
+
+beforeEach(() => {
+  normalizeCliEventMock.mockClear();
+});
 
 const KILO_SESSION_ID = kiloId('kilo-ses-1');
 const NEW_KILO_SESSION_ID = 'ses_12345678901234567890123456';
@@ -1248,6 +1263,71 @@ describe('CliLiveTransport unified user web connection', () => {
       'message.updated',
       'message.part.updated',
       'message.updated',
+    ]);
+    transport.destroy();
+  });
+
+  it('normalizes buffered, immediate, and invalid root CLI events exactly once', async () => {
+    let resolveSnapshot: ((snapshot: SessionSnapshot) => void) | undefined;
+    const fetchSnapshot = jest.fn(
+      () =>
+        new Promise<SessionSnapshot>(resolve => {
+          resolveSnapshot = resolve;
+        })
+    );
+    const { userWebConnection, transport, chatEvents, serviceEvents } = createTransportWithSinks({
+      fetchSnapshot,
+    });
+    transport.connect();
+
+    userWebConnection.emitCli({
+      sessionId: KILO_SESSION_ID,
+      event: 'message.updated',
+      data: {
+        info: {
+          id: 'msg-live',
+          sessionID: KILO_SESSION_ID,
+          role: 'assistant',
+          time: { created: 1 },
+        },
+      },
+    });
+    userWebConnection.emitCli({
+      sessionId: KILO_SESSION_ID,
+      event: 'session.created',
+      data: { info: { id: 'ses_live' } },
+    });
+    userWebConnection.emitCli({
+      sessionId: KILO_SESSION_ID,
+      event: 'session.updated',
+      data: { info: { id: 'ses_live', title: 'Updated' } },
+    });
+    userWebConnection.emitCli({
+      sessionId: KILO_SESSION_ID,
+      event: 'session.status',
+      data: { sessionID: KILO_SESSION_ID, status: { type: 'busy' } },
+    });
+    userWebConnection.emitCli({
+      sessionId: KILO_SESSION_ID,
+      event: 'unrecognized.event',
+      data: {},
+    });
+
+    expect(normalizeCliEventMock).toHaveBeenCalledTimes(5);
+    expect(chatEvents).toHaveLength(0);
+    expect(serviceEvents).toEqual([expect.objectContaining({ type: 'session.status' })]);
+
+    resolveSnapshot?.(makeSnapshot({ id: KILO_SESSION_ID }));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(normalizeCliEventMock).toHaveBeenCalledTimes(5);
+    expect(chatEvents.map(event => event.type)).toEqual(['message.updated']);
+    expect(serviceEvents.map(event => event.type)).toEqual([
+      'session.status',
+      'session.created',
+      'session.created',
+      'session.updated',
     ]);
     transport.destroy();
   });

@@ -132,9 +132,128 @@ describe('createSandboxWakeupPolicy', () => {
     kv.put('cloud-wakeup/s3', projection({ id: 'w3', mode: 'stay-awake', dueAt: NOW + 30_000 }));
     const policy = createSandboxWakeupPolicy(kv, () => true, { maxCachedProjections: 1 });
 
-    expect(policy.read(NOW).holdUntil).toBe(NOW + 30_000 + CLOUD_WAKEUP_HOLD_MARGIN_MS);
-    expect(policy.read(NOW + 1).holdUntil).toBe(NOW + 30_000 + CLOUD_WAKEUP_HOLD_MARGIN_MS);
+    const expected = NOW + 30_000 + CLOUD_WAKEUP_HOLD_MARGIN_MS;
+    expect(policy.read(NOW).holdUntil).toBe(expected);
+    expect(policy.read(NOW + 1).holdUntil).toBe(expected);
+    expect(listCalls()).toBe(1);
+  });
+
+  it('checks org enablement at most once per distinct org per evaluation', () => {
+    const { kv, listCalls } = fakeKv();
+    kv.put(
+      'cloud-wakeup/s1',
+      projection({ id: 'w1', mode: 'stay-awake', dueAt: NOW + 60_000, orgId: ORG })
+    );
+    kv.put(
+      'cloud-wakeup/s2',
+      projection({ id: 'w2', mode: 'sleep', dueAt: NOW + 120_000, orgId: ORG })
+    );
+    kv.put(
+      'cloud-wakeup/s3',
+      projection({ id: 'w3', mode: 'stay-awake', dueAt: NOW + 90_000, orgId: OTHER_ORG })
+    );
+    const checkedOrgs: string[] = [];
+    const policy = createSandboxWakeupPolicy(
+      kv,
+      orgId => {
+        checkedOrgs.push(orgId);
+        return true;
+      },
+      { maxCachedProjections: 1 }
+    );
+
+    expect(policy.read(NOW).holdUntil).toBe(NOW + 90_000 + CLOUD_WAKEUP_HOLD_MARGIN_MS);
+    expect(listCalls()).toBe(1);
+    expect(checkedOrgs).toHaveLength(2);
+    expect(new Set(checkedOrgs)).toEqual(new Set([ORG, OTHER_ORG]));
+
+    checkedOrgs.length = 0;
+    expect(policy.read(NOW + 1).holdUntil).toBe(NOW + 90_000 + CLOUD_WAKEUP_HOLD_MARGIN_MS);
+    expect(listCalls()).toBe(1);
+    expect(checkedOrgs).toHaveLength(2);
+    expect(new Set(checkedOrgs)).toEqual(new Set([ORG, OTHER_ORG]));
+  });
+
+  it('re-hydrates overflow summaries at the next expiry and stays cached before it', () => {
+    const { kv, store, listCalls } = fakeKv();
+    kv.put('cloud-wakeup/s1', projection({ id: 'w1', mode: 'stay-awake', dueAt: NOW + 10_000 }));
+    kv.put('cloud-wakeup/s2', projection({ id: 'w2', mode: 'stay-awake', dueAt: NOW + 20_000 }));
+    const expiry = NOW + 20_000 + CLOUD_WAKEUP_HOLD_MARGIN_MS;
+    const policy = createSandboxWakeupPolicy(kv, () => true, { maxCachedProjections: 1 });
+
+    expect(policy.read(NOW).holdUntil).toBe(expiry);
+    expect(listCalls()).toBe(1);
+
+    expect(policy.read(NOW + 10_000 + CLOUD_WAKEUP_HOLD_MARGIN_MS).holdUntil).toBe(expiry);
+    expect(store.has('cloud-wakeup/s1')).toBe(false);
+    expect(listCalls()).toBe(1);
+
+    expect(policy.read(expiry - 1).holdUntil).toBe(expiry);
+    expect(listCalls()).toBe(1);
+
+    expect(policy.read(expiry).holdUntil).toBe(0);
     expect(listCalls()).toBe(2);
+    expect(store.has('cloud-wakeup/s2')).toBe(false);
+  });
+
+  it('re-hydrates overflow summaries once when a sleep early-capture window lapses', () => {
+    const { kv, store, listCalls } = fakeKv();
+    const cachedCutoff = NOW + 2_000;
+    kv.put(
+      'cloud-wakeup/s1',
+      projection({
+        id: 'w1',
+        mode: 'sleep',
+        dueAt: cachedCutoff + CLOUD_WAKEUP_MIN_SLEEP_MS,
+      })
+    );
+    const cutoff = NOW + 5_000;
+    kv.put(
+      'cloud-wakeup/s2',
+      projection({
+        id: 'w2',
+        mode: 'sleep',
+        dueAt: cutoff + CLOUD_WAKEUP_MIN_SLEEP_MS,
+      })
+    );
+    const policy = createSandboxWakeupPolicy(kv, () => true, { maxCachedProjections: 1 });
+
+    expect(policy.read(NOW).earlyCapture).toBe(true);
+    expect(listCalls()).toBe(1);
+
+    expect(policy.read(cachedCutoff).earlyCapture).toBe(true);
+    expect(store.has('cloud-wakeup/s1')).toBe(true);
+    expect(policy.read(cachedCutoff + 1).earlyCapture).toBe(true);
+    expect(store.has('cloud-wakeup/s1')).toBe(false);
+    expect(policy.read(cutoff - 1).earlyCapture).toBe(true);
+    expect(policy.read(cutoff).earlyCapture).toBe(true);
+    expect(listCalls()).toBe(1);
+
+    expect(policy.read(cutoff + 1).earlyCapture).toBe(false);
+    expect(store.has('cloud-wakeup/s2')).toBe(false);
+    expect(listCalls()).toBe(2);
+
+    expect(policy.read(cutoff + 2).earlyCapture).toBe(false);
+    expect(listCalls()).toBe(2);
+  });
+
+  it('re-hydrates overflow summaries on add and end', () => {
+    const { kv, store, listCalls } = fakeKv();
+    kv.put('cloud-wakeup/s1', projection({ id: 'w1', mode: 'stay-awake', dueAt: NOW + 60_000 }));
+    kv.put('cloud-wakeup/s2', projection({ id: 'w2', mode: 'sleep', dueAt: NOW + 120_000 }));
+    const policy = createSandboxWakeupPolicy(kv, () => true, { maxCachedProjections: 1 });
+
+    expect(policy.read(NOW).holdUntil).toBe(NOW + 60_000 + CLOUD_WAKEUP_HOLD_MARGIN_MS);
+    expect(listCalls()).toBe(1);
+
+    policy.add('s3', ORG, wakeup({ id: 'w3', mode: 'stay-awake', dueAt: NOW + 180_000 }));
+    expect(policy.read(NOW).holdUntil).toBe(NOW + 180_000 + CLOUD_WAKEUP_HOLD_MARGIN_MS);
+    expect(listCalls()).toBe(2);
+
+    policy.end('s2', 'w2');
+    expect(store.has('cloud-wakeup/s2')).toBe(false);
+    expect(policy.read(NOW).holdUntil).toBe(NOW + 180_000 + CLOUD_WAKEUP_HOLD_MARGIN_MS);
+    expect(listCalls()).toBe(3);
   });
 
   it('synchronizes add with the cache and respects the settled-wakeup race window', () => {

@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BENCHMARK_ADMISSION_HEADERS } from '@kilocode/auto-routing-contracts';
 import {
+  BENCHMARK_ADMISSION_HEADERS,
   BENCHMARK_CASE_STOP_HEADER as RUNNER_CASE_STOP_HEADER,
   BENCHMARK_CASE_STOP_REASONS as RUNNER_CASE_STOP_REASONS,
+} from '@kilocode/auto-routing-contracts';
+import {
   PROBE_BODY_MAX_BYTES,
   PROBE_GATEWAY_ENDPOINTS,
   BenchmarkCaseCancelledError,

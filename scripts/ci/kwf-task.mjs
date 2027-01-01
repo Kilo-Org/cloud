@@ -110,6 +110,7 @@ const MOBILE_TRPC_INSTALL_FILTERS = Object.freeze([
   ROOT_PROJECT,
 ]);
 const EXTENSION_INSTALL_FILTERS = Object.freeze(['kilo-extension...', 'web...', ROOT_PROJECT]);
+const EXTENSION_BUILD_FIREFOX_INSTALL_FILTERS = Object.freeze(['kilo-extension...', ROOT_PROJECT]);
 const CLOUD_AGENT_INSTALL_FILTERS = Object.freeze([
   'cloud-agent-next...',
   '@kilocode/cloud-agent-wrapper...',
@@ -441,6 +442,8 @@ function installPlanFor(kind, input) {
       return { filters: MOBILE_INSTALL_FILTERS, ignoreScripts: true };
     case 'extension-verify':
       return { filters: EXTENSION_INSTALL_FILTERS, ignoreScripts: false };
+    case 'extension-build-firefox':
+      return { filters: EXTENSION_BUILD_FIREFOX_INSTALL_FILTERS, ignoreScripts: false };
     case 'catalog-pr':
     case 'catalog-main':
       return {
@@ -1139,10 +1142,12 @@ function buildCommands(kind, input, options = {}) {
     case 'extension-verify':
       validateInputFields(input, []);
       return {
-        steps: [
-          step('pnpm', ['--filter', 'kilo-extension', 'build:firefox']),
-          step('pnpm', ['--filter', 'kilo-extension', 'verify']),
-        ],
+        steps: [step('pnpm', ['--filter', 'kilo-extension', 'verify'])],
+      };
+    case 'extension-build-firefox':
+      validateInputFields(input, []);
+      return {
+        steps: [step('pnpm', ['--filter', 'kilo-extension', 'build:firefox'])],
       };
     case 'extension-e2e-shard': {
       validateShardInput(input, { total: 4, label: 'extension-e2e' });
@@ -1407,6 +1412,7 @@ export const TASK_INPUT_KINDS = Object.freeze([
   'mobile-i18n-catalogs',
   'mobile-check-unused',
   'extension-verify',
+  'extension-build-firefox',
   'extension-e2e-shard',
   'catalog-pr',
   'catalog-main',

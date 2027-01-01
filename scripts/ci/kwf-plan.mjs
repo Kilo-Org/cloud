@@ -252,7 +252,9 @@ function ensureRootManifestDependencies(repoDir, filters) {
 
 function runAffected(repoDir, policyRoot, baseSha, full) {
   const script = resolve(policyRoot, 'scripts/affected-workspaces.mjs');
-  const args = full ? ['--full', baseSha ?? ''] : [baseSha ?? ''];
+  const args = full
+    ? ['--full', baseSha ?? '']
+    : [baseSha ?? '', '--also-omit-reader-edge', 'apps/mobile:packages/trpc'];
   const out = execFileSync(process.execPath, [script, ...args], {
     cwd: repoDir,
     encoding: 'utf8',
@@ -432,31 +434,7 @@ function selectExtension({ policyRoot, changedFiles, event, baseValid, effective
   };
 }
 
-function runProjectedAffected(repoDir, policyRoot, baseSha) {
-  const script = resolve(policyRoot, 'scripts/affected-workspaces.mjs');
-  const out = execFileSync(
-    process.execPath,
-    [script, baseSha, '--also-omit-reader-edge', 'apps/mobile:packages/trpc'],
-    {
-      cwd: repoDir,
-      encoding: 'utf8',
-      maxBuffer: 64 * 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    }
-  );
-  const parsed = requireObject(JSON.parse(out), 'projected affected');
-  return requireObject(parsed.without_reader_edge, 'projected affected without_reader_edge');
-}
-
-function selectMobile({
-  policyRoot,
-  repoDir,
-  changedFiles,
-  affected,
-  baseSha,
-  event,
-  effectiveFull,
-}) {
+function selectMobile({ policyRoot, changedFiles, affected, baseSha, event, effectiveFull }) {
   if (effectiveFull) {
     return { mobile: true, lintOnly: false, trpcOnly: false, catalogs: true, forceFull: true };
   }
@@ -478,17 +456,21 @@ function selectMobile({
     (affected.packages ?? []).includes('kilo-app') ||
     (affected.test_only_packages ?? []).includes('kilo-app');
   if (!selected) return { mobile: false, lintOnly, trpcOnly: false, catalogs, forceFull: false };
-  let trpcOnly = false;
-  try {
-    const projected = runProjectedAffected(repoDir, policyRoot, baseSha);
-    const projectedSelected =
-      projected.full === true ||
-      (projected.packages ?? []).includes('kilo-app') ||
-      (projected.test_only_packages ?? []).includes('kilo-app');
-    trpcOnly = !projectedSelected;
-  } catch {
-    trpcOnly = false;
+  const projected = affected.without_reader_edge;
+  const projectedValid =
+    typeof projected === 'object' &&
+    projected !== null &&
+    !Array.isArray(projected) &&
+    typeof projected.full === 'boolean' &&
+    Array.isArray(projected.packages) &&
+    Array.isArray(projected.test_only_packages);
+  if (!projectedValid) {
+    return { mobile: true, lintOnly, trpcOnly: false, catalogs, forceFull: false };
   }
+  const trpcOnly =
+    projected.full !== true &&
+    !projected.packages.includes('kilo-app') &&
+    !projected.test_only_packages.includes('kilo-app');
   return { mobile: true, lintOnly, trpcOnly, catalogs, forceFull: false };
 }
 
@@ -1046,22 +1028,19 @@ function makeMobileTask(row, addTask, mobile) {
 }
 
 function makeExtensionTasks(rows, addTask) {
-  const verifyRows = rows.filter(row =>
-    ['build-firefox', 'verify'].includes(row.id.slice('extension/'.length))
-  );
-  if (verifyRows.length > 0) {
-    addTask({
-      key: 'extension-ci/extension/verify',
-      suite: 'extension-ci',
-      profile: verifyRows[0].profile.lane,
-      obligations: verifyRows.map(row => row.id),
-      timeoutSeconds: TIMEOUT_SECONDS.extension,
-      input: { kind: 'extension-verify' },
-    });
-  }
   for (const row of rows) {
     const suffix = row.id.slice('extension/'.length);
-    if (suffix === 'build-firefox' || suffix === 'verify') continue;
+    if (suffix === 'build-firefox' || suffix === 'verify') {
+      addTask({
+        key: `extension-ci/${row.id}`,
+        suite: 'extension-ci',
+        profile: row.profile.lane,
+        obligations: [row.id],
+        timeoutSeconds: TIMEOUT_SECONDS.extension,
+        input: { kind: suffix === 'verify' ? 'extension-verify' : 'extension-build-firefox' },
+      });
+      continue;
+    }
     const match = /^e2e-chrome-(\d+)\/(\d+)$/.exec(suffix);
     if (!match) fail(`unknown extension obligation ${row.id}`);
     const shard = Number(match[1]);
@@ -1154,7 +1133,6 @@ export function buildNativePlan(rawInput, options = {}) {
   });
   const mobile = selectMobile({
     policyRoot,
-    repoDir,
     changedFiles,
     affected,
     baseSha: baseSha ?? '',

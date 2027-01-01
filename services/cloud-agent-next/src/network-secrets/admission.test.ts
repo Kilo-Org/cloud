@@ -185,9 +185,43 @@ describe('network secret admission', () => {
         )
       ).resolves.toMatchObject({ type: 'network', key: 'SERVICE_TOKEN', value: fixture.value });
     }
-    expect(readContext).toHaveBeenCalledTimes(12);
+    expect(readContext).toHaveBeenCalledTimes(6);
     expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(privateDecrypt)).toHaveBeenCalledTimes(1);
+  });
+  it('returns after one serialized read for a denied or unmatched request', async () => {
+    const fixture = await networkSecretFixture();
+    let serialCalls = 0;
+    const serial = <T>(operation: () => Promise<T>): Promise<T> => {
+      serialCalls += 1;
+      return operation();
+    };
+    const readContext = vi.fn(fixture.deps.readContext);
+    const authenticate = vi.fn(fixture.deps.authenticate);
+    const deps = { ...fixture.deps, serial, readContext, authenticate };
+    await expect(
+      admitNetworkSecretCredential(
+        fixture.alias,
+        deps,
+        fixture.keys,
+        ['https://api.example.com'],
+        'https://api.example.com/'
+      )
+    ).resolves.toEqual({ type: 'network-denied', key: 'SERVICE_TOKEN', reason: 'policy_denied' });
+    expect(serialCalls).toBe(1);
+    expect(readContext).toHaveBeenCalledTimes(1);
+    expect(authenticate).toHaveBeenCalledTimes(1);
+
+    const unmatched = createControlPlaneCredential('ses-other-sandbox', 'secret');
+    serialCalls = 0;
+    readContext.mockClear();
+    authenticate.mockClear();
+    await expect(
+      admitNetworkSecretCredential(unmatched, deps, fixture.keys, [], 'https://api.example.com/')
+    ).resolves.toBeNull();
+    expect(serialCalls).toBe(1);
+    expect(readContext).toHaveBeenCalledTimes(1);
+    expect(authenticate).toHaveBeenCalledTimes(1);
   });
   it('expires cached decryptions after the TTL using the injected clock', async () => {
     const fixture = await networkSecretFixture();
@@ -521,8 +555,8 @@ describe('network secret admission', () => {
           }),
         },
       ]);
-      expect(serialCalls).toBe(4);
-      expect(readContext).toHaveBeenCalledTimes(4);
+      expect(serialCalls).toBe(2);
+      expect(readContext).toHaveBeenCalledTimes(2);
       expect(vi.mocked(privateDecrypt)).toHaveBeenCalledTimes(2);
     });
 
@@ -668,7 +702,7 @@ describe('network secret admission', () => {
         ...fixture.deps,
         readContext: async () => {
           reads += 1;
-          if (reads === 4) fixture.grant.expiresAt = 0;
+          if (reads === 2) fixture.grant.expiresAt = 0;
           return fixture.context;
         },
       };

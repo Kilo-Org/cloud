@@ -4704,6 +4704,23 @@ describe('background tab viewport capture', () => {
     await expect(session.captureViewportImage('png')).resolves.toBe(frame);
   });
 
+  it('reads a PNG frame size from its header without decoding the base64 prefix', async () => {
+    const layout = { clientHeight: 1114, clientWidth: 2000 };
+    const frame = pngOfSize(2000, 1114);
+    const { session } = createSession({
+      layoutViewport: layout,
+      screencast: { data: frame, deviceHeight: 557, deviceWidth: 1000 },
+    });
+    const atobSpy = vi.spyOn(globalThis, 'atob');
+
+    try {
+      await expect(session.captureViewportImage('png')).resolves.toBe(frame);
+      expect(atobSpy).not.toHaveBeenCalled();
+    } finally {
+      atobSpy.mockRestore();
+    }
+  });
+
   it('refuses a frame whose header it cannot read, rather than scale the mask onto a guess', async () => {
     const { session } = createSession({
       layoutViewport: LAYOUT,

@@ -250,9 +250,10 @@ const screencastFrameSchema = z.object({
 });
 
 /**
- * How many base64 characters of a frame are decoded to read its pixel size:
- * a PNG header sits in the first 24 bytes, and a JPEG's frame header follows
- * its application segments, which fit well inside this prefix.
+ * How many base64 characters of a JPEG frame are decoded to read its pixel
+ * size: the frame header follows its application segments, which fit well
+ * inside this prefix. A PNG header needs only its first 24 bytes and is read
+ * without decoding the prefix.
  */
 const IMAGE_HEADER_BASE64_CHARS = 8192;
 /** `SOF0`..`SOF15` as decimal bytes, minus 196, 200 and 204, which carry something other than a frame. */
@@ -283,15 +284,15 @@ const imagePixelSize = (
   base64: string,
   format: 'jpeg' | 'png'
 ): { readonly height: number; readonly width: number } | undefined => {
+  if (format === 'png') {
+    return readPngDimensionsFromBase64(base64) ?? undefined;
+  }
+
   const prefix = base64.slice(0, IMAGE_HEADER_BASE64_CHARS - (IMAGE_HEADER_BASE64_CHARS % 4));
   const bytes = decodeBase64(prefix);
 
   if (bytes === undefined) {
     return undefined;
-  }
-
-  if (format === 'png') {
-    return readPngDimensionsFromBase64(base64) ?? undefined;
   }
 
   // 255 216 is the JPEG start-of-image marker: anything else is not a jpeg at all.

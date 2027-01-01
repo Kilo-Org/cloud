@@ -424,14 +424,18 @@ describe('base64 png re-deflate', () => {
 
   it('reads IDAT compression level from chunk boundaries, not IDAT-like bytes in other chunks', () => {
     const fakeIdat = writeRgbPng({
-      extraChunks: [pngChunk('tEXt', Buffer.from([0x49, 0x44, 0x41, 0x54, 0xff, 0xff]))],
+      extraChunks: [pngChunk('tEXt', Buffer.from([73, 68, 65, 84, 255, 255]))],
       level: 0,
     });
-    const oneByteLeading = withLeadingIdatChunks(writeRgbPng({ level: 0 }), [1]);
 
     expect(pngCompressionLevelOf(fakeIdat)).toBe(0);
-    expect(pngCompressionLevelOf(oneByteLeading)).toBe(0);
     expect(pngIdatFlevel(fakeIdat)).toBe(0);
+  });
+
+  it('reads IDAT compression level across leading one-byte chunks and rejects invalid PNGs', () => {
+    const oneByteLeading = withLeadingIdatChunks(writeRgbPng({ level: 0 }), [1]);
+
+    expect(pngCompressionLevelOf(oneByteLeading)).toBe(0);
     expect(pngIdatFlevel(oneByteLeading)).toBe(0);
     expect(pngIdatFlevel(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]))).toBeUndefined();
     expect(pngIdatFlevel(new Uint8Array([1, 2, 3]))).toBeUndefined();

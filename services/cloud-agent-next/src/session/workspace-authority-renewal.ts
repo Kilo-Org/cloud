@@ -44,7 +44,7 @@ function workspaceCacheKey(ownerId: string, workspaceSessionId: string): string 
 }
 
 function workspaceStatusCacheTtlMs(env: Env): number {
-  const lifetimeMs = (runtimeAuthorizationLifetime(env) as { lifetimeMs?: number }).lifetimeMs;
+  const lifetimeMs = runtimeAuthorizationLifetime(env).lifetimeMs;
   return lifetimeMs === undefined
     ? WORKSPACE_STATUS_CACHE_TTL_MS
     : Math.min(WORKSPACE_STATUS_CACHE_TTL_MS, Math.floor(lifetimeMs / 2));

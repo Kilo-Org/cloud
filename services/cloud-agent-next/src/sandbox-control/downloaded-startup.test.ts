@@ -381,6 +381,8 @@ describe('startup selection and preflight', () => {
         deadlineAt,
       });
     const parse = vi.spyOn(runtimeReleaseDescriptorSchema, 'parse');
+    // The grant embeds a second-resolution iat; freeze time so cold and warm mint identical argv.
+    vi.useFakeTimers();
     try {
       const cold = await launch();
       expect(parse).toHaveBeenCalledTimes(1);
@@ -391,6 +393,7 @@ describe('startup selection and preflight', () => {
     } finally {
       parse.mockRestore();
       invalidateRuntimeReleaseCache();
+      vi.useRealTimers();
     }
   });
 

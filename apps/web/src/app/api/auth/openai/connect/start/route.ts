@@ -21,17 +21,11 @@ import {
   type OpenAiConnectAuthorization,
   type StandaloneOpenAiConnectFacts,
 } from '@/lib/auth/openai/connect-oauth';
+import { sanitizedErrorName } from '@/lib/sanitize-error-for-telemetry';
 
 const ROUTE = '/api/auth/openai/connect/start';
 
 type StartOperation = 'build_authorization' | 'store_continuation';
-
-const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
-
-function sanitizedErrorName(error: unknown): string {
-  if (!(error instanceof Error)) return 'NonError';
-  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
-}
 
 /** One structured line per unexpected start exception: bounded operation and error name only. */
 function reportStartError(operation: StartOperation, error: unknown): void {

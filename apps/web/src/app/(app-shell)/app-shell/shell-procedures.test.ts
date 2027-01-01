@@ -116,6 +116,7 @@ describe('the shell tRPC entry point', () => {
   it('mounts the model list the Slack, Linear, Discord and GitHub pages read', () => {
     expect(shellPaths).toContain('models.selectorList');
     expect(shellPaths).toContain('models.preferred');
+    expect(shellPaths).toContain('models.aliasTargets');
   });
 
   // The organization cards read through `app/api/organizations/hooks.ts`, which
@@ -161,6 +162,7 @@ describe('the shell tRPC entry point', () => {
     expect(named.size).toBeGreaterThan(20);
     expect([...named]).toContain('models.preferred');
     expect([...named]).toContain('models.selectorList');
+    expect([...named]).toContain('models.aliasTargets');
 
     const shell = new Set(shellPaths);
     expect([...named].filter(path => !shell.has(path)).sort()).toEqual([]);

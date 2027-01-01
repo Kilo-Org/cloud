@@ -20,7 +20,7 @@ import {
 } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
+import { useAliasTargets } from '@/lib/hooks/use-openrouter-models';
 import { useTRPC } from '@/lib/trpc/utils';
 import { BenchmarkProgressPanel } from './BenchmarkProgressPanel';
 import { BenchmarkQuotePanel } from './BenchmarkQuotePanel';
@@ -39,12 +39,7 @@ import {
   mergeCases,
   startFailureCopy,
 } from './benchmark-display';
-import {
-  EMPTY_ALIAS_TARGETS,
-  aliasTargetsFromModels,
-  customRoutersQueryKey,
-  entryLabel,
-} from './custom-router-display';
+import { EMPTY_ALIAS_TARGETS, customRoutersQueryKey, entryLabel } from './custom-router-display';
 import { PoolBenchmarkWarnings } from './PoolBenchmarkWarnings';
 
 type Props = {
@@ -94,21 +89,22 @@ export function PoolBenchmarkDialog({ router, organizationId, onClose, returnFoc
   const [filter, setFilter] = useState<PaidBenchmarkCaseStatus | 'all'>('all');
   const [pagination, setPagination] = useState<CasePageState | null>(null);
   const [quoteRequested, setQuoteRequested] = useState(false);
-  const needsCatalogAliasTargets = router.entries.some(
-    entry =>
-      entry.entry.kind === 'gateway' &&
-      entry.entry.model.startsWith('~') &&
-      entry.aliasTarget === undefined
+  const unresolvedAliases = router.entries.flatMap(entry =>
+    entry.entry.kind === 'gateway' &&
+    entry.entry.model.startsWith('~') &&
+    entry.aliasTarget === undefined
+      ? [entry.entry.model]
+      : []
   );
-  // The catalog's live alias targets only matter for an alias entry whose status omitted the
-  // resolved target (an older Worker response).
-  const modelsQuery = useModelSelectorList(organizationId, needsCatalogAliasTargets);
+  // Live alias targets only matter for an alias entry whose status omitted the resolved target
+  // (an older Worker response); concrete pools and status-resolved aliases issue no request.
+  const aliasTargetsQuery = useAliasTargets(unresolvedAliases);
   const aliasTargets = useMemo(
     () =>
-      needsCatalogAliasTargets
-        ? aliasTargetsFromModels(modelsQuery.data?.data)
+      unresolvedAliases.length > 0
+        ? (aliasTargetsQuery.data ?? EMPTY_ALIAS_TARGETS)
         : EMPTY_ALIAS_TARGETS,
-    [needsCatalogAliasTargets, modelsQuery.data]
+    [unresolvedAliases.length, aliasTargetsQuery.data]
   );
 
   const progressQuery = useQuery({

@@ -9,11 +9,9 @@ import type { CustomRouterSummary } from '@kilocode/auto-routing-contracts';
 globalThis.React = React;
 
 const mockListState: { routers: CustomRouterSummary[] } = { routers: [] };
-const mockModelsState: {
-  data: Array<{ id: string; alias_target?: string }>;
-} = { data: [] };
+const mockAliasTargetsState: { data: ReadonlyMap<string, string> } = { data: new Map() };
 const mockWarningState: { aliasTargets?: ReadonlyMap<string, string> } = {};
-const mockModelSelectorEnabled: Array<boolean | undefined> = [];
+const mockAliasTargetCalls: Array<readonly string[]> = [];
 const mockQueries: Array<{
   queryKey?: unknown;
   refetchInterval?: (current: {
@@ -83,10 +81,10 @@ jest.mock('@/lib/trpc/utils', () => ({
 }));
 
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
-  useModelSelectorList: (_organizationId: string | undefined, enabled?: boolean) => {
-    mockModelSelectorEnabled.push(enabled);
+  useAliasTargets: (aliases: readonly string[]) => {
+    mockAliasTargetCalls.push(aliases);
     return {
-      data: { data: mockModelsState.data },
+      data: mockAliasTargetsState.data,
       isLoading: false,
       error: null,
     };
@@ -195,6 +193,7 @@ describe('CustomRoutersCard paused benchmark status', () => {
       routerWith({ reason: 'insufficient funds', pausedModels: ['vendor/a'] }),
     ];
     mockQueries.length = 0;
+    mockAliasTargetCalls.length = 0;
     const dom = installDom();
     let root: Root | undefined;
     try {
@@ -214,6 +213,7 @@ describe('CustomRoutersCard paused benchmark status', () => {
       // Only the list query, never a per-router progress query with its own poll timer.
       expect(mockQueries).toHaveLength(1);
       expect(mockQueries[0]?.queryKey).toEqual(['auto-routing-custom-routers', 'personal']);
+      expect(mockAliasTargetCalls).toEqual([[]]);
     } finally {
       if (root) act(() => root?.unmount());
       dom.cleanup();
@@ -267,7 +267,7 @@ describe('CustomRoutersCard paused benchmark status', () => {
     }
   });
 
-  it('passes catalog-derived alias targets to benchmark warnings for an older Worker', async () => {
+  it('passes alias targets to benchmark warnings for an older Worker', async () => {
     const router = routerWith();
     router.entries = [
       {
@@ -278,12 +278,9 @@ describe('CustomRoutersCard paused benchmark status', () => {
       },
     ];
     mockListState.routers = [router];
-    mockModelsState.data = [
-      { id: '~vendor/model-latest', alias_target: 'vendor/model-3' },
-      { id: 'vendor/model-3' },
-    ];
+    mockAliasTargetsState.data = new Map([['~vendor/model-latest', 'vendor/model-3']]);
     mockWarningState.aliasTargets = undefined;
-    mockModelSelectorEnabled.length = 0;
+    mockAliasTargetCalls.length = 0;
     const dom = installDom();
     let root: Root | undefined;
     try {
@@ -298,14 +295,14 @@ describe('CustomRoutersCard paused benchmark status', () => {
         await Promise.resolve();
       });
 
-      expect(mockModelSelectorEnabled).toEqual([true]);
+      expect(mockAliasTargetCalls).toEqual([['~vendor/model-latest']]);
       expect(mockWarningState.aliasTargets).toEqual(
         new Map([['~vendor/model-latest', 'vendor/model-3']])
       );
     } finally {
-      mockModelsState.data = [];
+      mockAliasTargetsState.data = new Map();
       mockWarningState.aliasTargets = undefined;
-      mockModelSelectorEnabled.length = 0;
+      mockAliasTargetCalls.length = 0;
       if (root) act(() => root?.unmount());
       dom.cleanup();
     }
@@ -332,9 +329,9 @@ describe('CustomRoutersCard paused benchmark status', () => {
       },
     ];
     mockListState.routers = [router];
-    mockModelsState.data = [{ id: '~vendor/model-latest', alias_target: 'vendor/model-3' }];
+    mockAliasTargetsState.data = new Map([['~vendor/model-latest', 'vendor/model-3']]);
     mockWarningState.aliasTargets = undefined;
-    mockModelSelectorEnabled.length = 0;
+    mockAliasTargetCalls.length = 0;
     const dom = installDom();
     let root: Root | undefined;
     try {
@@ -349,7 +346,7 @@ describe('CustomRoutersCard paused benchmark status', () => {
         await Promise.resolve();
       });
 
-      expect(mockModelSelectorEnabled).toEqual([false]);
+      expect(mockAliasTargetCalls).toEqual([[]]);
       expect(dom.container.textContent).toContain('Active on old target');
       expect(dom.container.textContent).toContain('vendor/model-4');
       expect((mockWarningState.aliasTargets as ReadonlyMap<string, string> | undefined)?.size).toBe(
@@ -357,9 +354,9 @@ describe('CustomRoutersCard paused benchmark status', () => {
       );
     } finally {
       mockListState.routers = [];
-      mockModelsState.data = [];
+      mockAliasTargetsState.data = new Map();
       mockWarningState.aliasTargets = undefined;
-      mockModelSelectorEnabled.length = 0;
+      mockAliasTargetCalls.length = 0;
       if (root) act(() => root?.unmount());
       dom.cleanup();
     }

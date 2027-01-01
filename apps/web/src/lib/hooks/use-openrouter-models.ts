@@ -77,6 +77,32 @@ export function useModelSelectorList(
   };
 }
 
+/**
+ * Resolve gateway alias entries to their current target model ids through the
+ * narrow alias-target endpoint. Disabled when there are no unresolved aliases,
+ * so concrete pools issue no request at all.
+ */
+export function useAliasTargets(aliases: readonly string[], enabled = true) {
+  const trpc = useTRPC();
+  const normalized = useMemo(() => [...new Set(aliases)].sort(), [aliases]);
+  const effectiveEnabled = enabled && normalized.length > 0;
+  const query = useQuery({
+    ...trpc.models.aliasTargets.queryOptions(normalized.length > 0 ? { aliases: normalized } : {}, {
+      enabled: effectiveEnabled,
+    }),
+    enabled: effectiveEnabled,
+  });
+  const data = useMemo(() => new Map(Object.entries(query.data ?? {})), [query.data]);
+
+  return {
+    data,
+    isLoading: query.isLoading,
+    isFetching: query.isFetching,
+    error: query.error,
+    refetch: query.refetch,
+  };
+}
+
 export function useCloudAgentModelSelectorList({
   organizationId,
   enabled,

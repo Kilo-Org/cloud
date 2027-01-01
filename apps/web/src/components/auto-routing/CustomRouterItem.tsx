@@ -6,13 +6,12 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { InlineDeleteConfirmation } from '@/components/ui/inline-delete-confirmation';
 import { cn } from '@/lib/utils';
-import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
+import { useAliasTargets } from '@/lib/hooks/use-openrouter-models';
 import { PoolBenchmarkWarnings } from './PoolBenchmarkWarnings';
 import {
   BASE_ROUTER_OPTIONS,
   EMPTY_ALIAS_TARGETS,
   MODE_OPTIONS,
-  aliasTargetsFromModels,
   entryLabel,
   entryRoutingStatus,
 } from './custom-router-display';
@@ -29,7 +28,6 @@ type Props = {
 
 export function CustomRouterItem({
   router,
-  organizationId,
   canDelete,
   deleting,
   deleteDisabled = false,
@@ -48,21 +46,23 @@ export function CustomRouterItem({
     : null;
 
   // The status response carries the resolved alias target, which distinguishes "still serving the
-  // benchmarked target" from "must re-benchmark". Load the full catalog only for an alias entry
-  // whose status omitted the field (an older Worker); concrete pools never load it.
-  const needsCatalogAliasTargets = router.entries.some(
-    entry =>
-      entry.entry.kind === 'gateway' &&
-      entry.entry.model.startsWith('~') &&
-      entry.aliasTarget === undefined
+  // benchmarked target" from "must re-benchmark". Resolve only the alias entries whose status
+  // omitted the field (an older Worker) through the narrow alias-target lookup; concrete pools and
+  // status-resolved aliases issue no request.
+  const unresolvedAliases = router.entries.flatMap(entry =>
+    entry.entry.kind === 'gateway' &&
+    entry.entry.model.startsWith('~') &&
+    entry.aliasTarget === undefined
+      ? [entry.entry.model]
+      : []
   );
-  const modelsQuery = useModelSelectorList(organizationId, needsCatalogAliasTargets);
+  const aliasTargetsQuery = useAliasTargets(unresolvedAliases);
   const aliasTargets = useMemo(
     () =>
-      needsCatalogAliasTargets
-        ? aliasTargetsFromModels(modelsQuery.data?.data)
+      unresolvedAliases.length > 0
+        ? (aliasTargetsQuery.data ?? EMPTY_ALIAS_TARGETS)
         : EMPTY_ALIAS_TARGETS,
-    [needsCatalogAliasTargets, modelsQuery.data]
+    [unresolvedAliases.length, aliasTargetsQuery.data]
   );
 
   return (

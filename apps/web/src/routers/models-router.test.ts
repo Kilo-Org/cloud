@@ -12,6 +12,7 @@ const mockGetPreferredModels = jest.fn();
 const mockGetCustomPricingConfig = jest.fn();
 const mockRequestCountryCode = jest.fn();
 const mockGetPersonalModelList = jest.fn();
+const mockGetLatestAliasTargets = jest.fn();
 const mockLoadAvailableModelsForOrganization = jest.fn();
 const mockResolveOrganizationAccess = jest.fn();
 const mockAddAutoRoutingModels = jest.fn();
@@ -31,6 +32,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list', ()
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/handlers/models', () => ({
   getPersonalModelList: (...args: unknown[]) => mockGetPersonalModelList(...args),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets', () => ({
+  getLatestAliasTargets: (...args: unknown[]) => mockGetLatestAliasTargets(...args),
 }));
 jest.mock(
   '@kilocode/web-shared/routers/organizations/organization-available-models-procedure',
@@ -70,6 +74,7 @@ beforeEach(() => {
   mockRequestCountryCode.mockReturnValue(null);
   mockAddAutoRoutingModels.mockImplementation(async (data: unknown[]) => data);
   mockResolveOrganizationAccess.mockResolvedValue({ kind: 'member', role: 'member' });
+  mockGetLatestAliasTargets.mockResolvedValue(new Map());
 });
 
 const ORGANIZATION_ID = 'a4f1c2d3-0000-4000-8000-9a1b2c3d4e01';
@@ -394,5 +399,52 @@ describe('modelsRouter.selectorList', () => {
       code: 'UNAUTHORIZED',
     });
     expect(mockLoadAvailableModelsForOrganization).not.toHaveBeenCalled();
+  });
+});
+
+describe('modelsRouter.aliasTargets', () => {
+  const targets = new Map([
+    ['~vendor/a', { alias: '~vendor/a', target: 'vendor/a-1' }],
+    ['~vendor/b', { alias: '~vendor/b', target: 'vendor/b-2' }],
+  ]);
+
+  it('resolves requested aliases from the cached config without loading the model catalog', async () => {
+    mockGetLatestAliasTargets.mockResolvedValue(targets);
+
+    await expect(
+      caller().aliasTargets({
+        aliases: ['~vendor/b', '~vendor/missing', '~vendor/a', '~vendor/b'],
+      })
+    ).resolves.toEqual({
+      '~vendor/a': 'vendor/a-1',
+      '~vendor/b': 'vendor/b-2',
+    });
+
+    expect(mockGetLatestAliasTargets).toHaveBeenCalledTimes(1);
+    expect(mockLoadAvailableModelsForOrganization).not.toHaveBeenCalled();
+    expect(mockGetPersonalModelList).not.toHaveBeenCalled();
+    expect(mockResolveOrganizationAccess).not.toHaveBeenCalled();
+  });
+
+  it('returns every stored target when aliases are omitted', async () => {
+    mockGetLatestAliasTargets.mockResolvedValue(targets);
+
+    await expect(caller().aliasTargets()).resolves.toEqual({
+      '~vendor/a': 'vendor/a-1',
+      '~vendor/b': 'vendor/b-2',
+    });
+    await expect(caller().aliasTargets({})).resolves.toEqual({
+      '~vendor/a': 'vendor/a-1',
+      '~vendor/b': 'vendor/b-2',
+    });
+  });
+
+  it('rejects alias lists over the request bounds', async () => {
+    await expect(
+      caller().aliasTargets({ aliases: Array.from({ length: 201 }, (_, i) => `~vendor/${i}`) })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(caller().aliasTargets({ aliases: ['~' + 'a'.repeat(200)] })).rejects.toMatchObject(
+      { code: 'BAD_REQUEST' }
+    );
   });
 });

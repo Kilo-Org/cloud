@@ -10,6 +10,7 @@ import {
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { getPreferredModels } from '@kilocode/web-shared/lib/ai-gateway/preferred-models';
 import { getPersonalModelList } from '@kilocode/web-shared/lib/ai-gateway/handlers/models';
+import { getLatestAliasTargets } from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 import { loadOrganizationModelCatalog } from '@kilocode/web-shared/lib/ai-gateway/handlers/organization-model-catalog';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { providerDisplayNames } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/provider-display-names';
@@ -210,5 +211,35 @@ export const modelsRouter = createTRPCRouter({
         }
         throw error;
       }
+    }),
+
+  /**
+   * Resolve gateway alias ids to their current target model ids from the
+   * 60-second-cached gateway alias-target config. This is the narrow lookup
+   * custom-router surfaces use instead of loading an organization's full model
+   * catalog just to read `alias_target` values.
+   */
+  aliasTargets: baseProcedure
+    .input(
+      z
+        .object({
+          aliases: z.array(z.string().max(200)).max(200).optional(),
+        })
+        .optional()
+    )
+    .output(z.record(z.string(), z.string()))
+    .query(async ({ input }) => {
+      const targets = await getLatestAliasTargets();
+      const requested = input?.aliases;
+      const entries: Array<[string, string]> = [];
+      if (requested === undefined) {
+        for (const [alias, entry] of targets) entries.push([alias, entry.target]);
+      } else {
+        for (const alias of new Set(requested)) {
+          const entry = targets.get(alias);
+          if (entry) entries.push([alias, entry.target]);
+        }
+      }
+      return Object.fromEntries(entries);
     }),
 });

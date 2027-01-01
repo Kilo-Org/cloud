@@ -405,6 +405,10 @@ const pageTextWaitExpression = (options: {
     const check = () => {
       if (finished) return;
       lastCheckAt = Date.now();
+      if (mutationTimer !== undefined) {
+        clearTimeout(mutationTimer);
+        mutationTimer = undefined;
+      }
       const body = document && document.body;
       const text = (body && body.innerText) || (body && body.textContent) || "";
       const normalized = readNormalized(body, text);
@@ -435,10 +439,21 @@ const pageTextWaitExpression = (options: {
         return;
       }
       const delay = Math.max(1, Math.min(mutationThrottleMs, mutationThrottleMs - elapsed));
-      mutationTimer = setTimeout(() => {
+      let scheduled;
+      try {
+        scheduled = setTimeout(() => {
+          mutationTimer = undefined;
+          if (!finished) requestCheck();
+        }, delay);
+      } catch {
+        scheduled = undefined;
+      }
+      if (typeof scheduled === "number" ? !(scheduled > 0) : !scheduled) {
         mutationTimer = undefined;
-        if (!finished) requestCheck();
-      }, delay);
+        requestCheck();
+        return;
+      }
+      mutationTimer = scheduled;
     };
 
     const schedulePoll = () => {
@@ -458,21 +473,26 @@ const pageTextWaitExpression = (options: {
       globalThis[cancelKey] = cancel;
     } catch {}
 
-    check();
-    if (finished) return;
-    if (typeof MutationObserver !== "undefined") {
-      observer = new MutationObserver(() => {
-        invalidateCache();
-        scheduleMutationCheck();
-      });
-      observer.observe(initialDocument, {
-        attributes: true,
-        characterData: true,
-        childList: true,
-        subtree: true,
-      });
+    try {
+      check();
+      if (finished) return;
+      if (typeof MutationObserver !== "undefined") {
+        observer = new MutationObserver(() => {
+          invalidateCache();
+          scheduleMutationCheck();
+        });
+        observer.observe(initialDocument, {
+          attributes: true,
+          characterData: true,
+          childList: true,
+          subtree: true,
+        });
+      }
+      schedulePoll();
+    } catch (error) {
+      cleanup();
+      throw error;
     }
-    schedulePoll();
   }))()`;
 
 const filenameNote = (filename: string | undefined): string =>
@@ -555,6 +575,41 @@ type PageTextWaitOutcome =
   | { readonly kind: 'value'; readonly value: boolean | undefined };
 
 /**
+ * Run one page evaluation bounded by both a host watchdog (so a frozen page
+ * cannot hold the tool call past its deadline) and a CDP `timeout` (so a
+ * frozen renderer is detached). A late rejection after the watchdog wins is
+ * observed by `Promise.race`'s attached rejection handler.
+ */
+const runPageEvaluationBounded = async (
+  session: BrowserToolPageSession,
+  expression: string,
+  remainingMs: number
+): Promise<PageTextWaitOutcome> => {
+  let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+  // eslint-disable-next-line promise/avoid-new -- a plain timer has no promise-returning primitive to defer to
+  const hostTimeout = new Promise<{ readonly kind: 'timeout' }>(resolve => {
+    timer = setTimeout(() => {
+      resolve({ kind: 'timeout' });
+    }, remainingMs + PAGE_WAIT_HOST_TIMEOUT_GRACE_MS);
+  });
+  const cdpTimeoutMs =
+    remainingMs + PAGE_WAIT_HOST_TIMEOUT_GRACE_MS + PAGE_WAIT_CDP_TIMEOUT_GRACE_MS;
+  const pendingRead = (async (): Promise<PageTextWaitOutcome> => {
+    const value = await readPageBoolean(session, expression, { timeoutMs: cdpTimeoutMs });
+
+    return { kind: 'value', value };
+  })();
+
+  try {
+    return await Promise.race([pendingRead, hostTimeout]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+};
+
+/**
  * One host-bounded attempt of the in-page wait. The page's own deadline is
  * backed up by a host watchdog (the page may fake or freeze `Date.now` and
  * `setTimeout`) and by a CDP `timeout` bound. A watchdog timeout cancels the
@@ -567,39 +622,13 @@ const runPageTextWaitOnce = async (options: {
   readonly session: BrowserToolPageSession;
 }): Promise<PageTextWaitOutcome> => {
   const { cancelKey, expression, remainingMs, session } = options;
-  let timer: ReturnType<typeof setTimeout> | undefined = undefined;
-  // eslint-disable-next-line promise/avoid-new -- a plain timer has no promise-returning primitive to defer to
-  const hostTimeout = new Promise<{ readonly kind: 'timeout' }>(resolve => {
-    timer = setTimeout(() => {
-      resolve({ kind: 'timeout' });
-    }, remainingMs + PAGE_WAIT_HOST_TIMEOUT_GRACE_MS);
-  });
-  const cdpTimeoutMs =
-    remainingMs + PAGE_WAIT_HOST_TIMEOUT_GRACE_MS + PAGE_WAIT_CDP_TIMEOUT_GRACE_MS;
-  const readOutcome = async (): Promise<PageTextWaitOutcome> => {
-    const value = await readPageBoolean(session, expression, { timeoutMs: cdpTimeoutMs });
+  const outcome = await runPageEvaluationBounded(session, expression, remainingMs);
 
-    return { kind: 'value', value };
-  };
-  const pendingRead = readOutcome();
-
-  try {
-    const outcome = await Promise.race([pendingRead, hostTimeout]);
-
-    if (outcome.kind === 'timeout') {
-      // The in-flight CDP evaluation may still reject after the watchdog wins
-      // (CDP timeout, navigation, or detach); keep that late rejection observed.
-      // eslint-disable-next-line promise/prefer-await-to-then -- observed in the background after the timeout wins
-      pendingRead.catch(() => null);
-      await cancelPageWait(session, cancelKey);
-    }
-
-    return outcome;
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
+  if (outcome.kind === 'timeout') {
+    await cancelPageWait(session, cancelKey);
   }
+
+  return outcome;
 };
 
 /**
@@ -673,15 +702,37 @@ const waitForPageText = async (
     return outcome.value ? now() - start : undefined;
   }
 
+  const fallbackRemaining = deadline - now();
+
+  if (fallbackRemaining <= 0) {
+    return undefined;
+  }
+
   const fallbackElapsed = await waitForCondition(
     deps,
     async () => {
-      const fallback = await readPageBoolean(deps.session, pageTextPredicateExpression(needle));
-      const hasText = fallback ?? needle.length === 0;
+      const remaining = deadline - now();
+
+      if (remaining <= 0) {
+        return false;
+      }
+
+      const predicateExpression = pageTextPredicateExpression(needle);
+      const fallbackOutcome = await runPageEvaluationBounded(
+        deps.session,
+        predicateExpression,
+        remaining
+      );
+
+      if (fallbackOutcome.kind !== 'value') {
+        return false;
+      }
+
+      const hasText = fallbackOutcome.value ?? needle.length === 0;
 
       return inverted ? !hasText : hasText;
     },
-    Math.max(0, deadline - now())
+    fallbackRemaining
   );
 
   return fallbackElapsed === undefined ? undefined : now() - start;

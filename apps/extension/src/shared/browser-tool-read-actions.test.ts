@@ -2570,16 +2570,23 @@ describe('browser_wait_for', () => {
       waitTimeoutMs: 1000,
     });
     await flushMicrotasks();
+    expect(page.observers).toHaveLength(0);
 
-    page.setInnerText('Ready');
+    await vi.advanceTimersByTimeAsync(100);
+    await flushMicrotasks();
+    expect(page.observers).toHaveLength(1);
+
+    page.setInnerText('Ready', true);
+    await flushMicrotasks();
     await vi.advanceTimersByTimeAsync(100);
     await flushMicrotasks();
     const result = await pending;
 
     expect(result.ok).toBe(true);
-    expect(result.ok ? result.value : '').toBe('Text "Ready" appeared after 0.1 seconds.');
+    expect(result.ok ? result.value : '').toBe('Text "Ready" appeared after 0.2 seconds.');
     expect(commands.filter(command => command.method === 'Runtime.evaluate')).toHaveLength(2);
-    expect(page.observers.every(observer => observer.disconnected)).toBe(true);
+    expect(page.observers).toHaveLength(1);
+    expect(page.observers[0]?.disconnected).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -2698,25 +2705,220 @@ describe('browser_wait_for', () => {
     });
     expect(rejectors).toHaveLength(1);
 
+    expect(vi.getTimerCount()).toBe(0);
+
     const unhandled: unknown[] = [];
     const onUnhandledRejection = (reason: unknown): void => {
       unhandled.push(reason);
     };
 
+    vi.useRealTimers();
     process.on('unhandledRejection', onUnhandledRejection);
     try {
       rejectors[0]?.(new Error('Execution context was destroyed.'));
       await flushMicrotasks();
-      // eslint-disable-next-line promise/avoid-new -- yields a turn so Node emits any unhandled rejection
+      // eslint-disable-next-line promise/avoid-new -- yields a macrotask so Node emits any unhandled rejection
       await new Promise<void>(resolve => {
-        process.nextTick(resolve);
+        setImmediate(resolve);
       });
     } finally {
       process.off('unhandledRejection', onUnhandledRejection);
     }
 
     expect(unhandled).toStrictEqual([]);
+  });
+
+  it('checks a DOM mutation when page timers and clock are frozen', async () => {
+    vi.useFakeTimers();
+    const page = createFakePage({ innerText: '' });
+    const { session } = createSession({
+      runtimeResult: async expression => {
+        if (expression.includes('const cancel = globalThis[')) {
+          return { result: { value: true } };
+        }
+
+        // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval -- evaluates the generated in-page wait with frozen page clock and timers
+        const run = new Function(
+          'document',
+          'MutationObserver',
+          'Date',
+          'setTimeout',
+          'clearTimeout',
+          `return (${expression});`
+        ) as (...args: unknown[]) => unknown;
+        const neverScheduled = (): number => 0;
+
+        return {
+          result: {
+            value: await run(
+              page.document,
+              page.MutationObserver,
+              { now: () => 0 },
+              neverScheduled,
+              neverScheduled
+            ),
+          },
+        };
+      },
+    });
+    const pending = runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, {
+      pollIntervalMs: 100,
+      waitTimeoutMs: 1000,
+    });
+    await flushMicrotasks();
+    expect(page.observers).toHaveLength(1);
+
+    page.setInnerText('Ready', true);
+    await flushMicrotasks();
+    const result = await pending;
+
+    expect(result.ok).toBe(true);
+    expect(page.observers[0]?.disconnected).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('clears a pending mutation timer once a poll check runs', async () => {
+    vi.useFakeTimers();
+    const page = createFakePage({ innerText: 'Loading' });
+    const { result: pending } = startFakeWait(
+      page,
+      { text: 'Ready' },
+      {
+        pollIntervalMs: 100,
+        waitTimeoutMs: 300,
+      }
+    );
+    await flushMicrotasks();
+    const readsBeforeMutating = page.reads.innerTextCount;
+
+    page.notifyMutation();
+    await flushMicrotasks();
+    expect(page.reads.innerTextCount).toBe(readsBeforeMutating);
+
+    await vi.advanceTimersByTimeAsync(100);
+    await flushMicrotasks();
+    expect(page.reads.innerTextCount).toBe(readsBeforeMutating + 1);
+
+    await vi.advanceTimersByTimeAsync(200);
+    const result = await pending;
+
+    expect(result.ok).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('bounds fallback predicate evaluations with the remaining wait deadline', async () => {
+    vi.useFakeTimers();
+    const { commands, session } = createSession({
+      runtimeResult: expression => {
+        if (expression.includes('const cancel = globalThis[')) {
+          return { result: { value: true } };
+        }
+
+        if (expression.includes('const cancelKey =')) {
+          return { result: { value: 'not-a-boolean' } };
+        }
+
+        // eslint-disable-next-line promise/avoid-new -- deferred read models a page that stops responding during fallback polling
+        return new Promise(() => {});
+      },
+    });
+    const pending = runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, {
+      pollIntervalMs: 100,
+      waitTimeoutMs: 500,
+    });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(550);
+    await flushMicrotasks();
+    const result = await pending;
+
+    expect(result).toMatchObject({
+      error: 'Timed out waiting for text "Ready" after 0.5 seconds.',
+      ok: false,
+    });
+    const fallbackEvaluations = commands.filter(
+      command =>
+        command.method === 'Runtime.evaluate' &&
+        String(command.params?.['expression']).includes('document.body')
+    );
+
+    expect(fallbackEvaluations.length).toBeGreaterThan(0);
+    expect(fallbackEvaluations[0]?.params?.['timeout']).toBeTypeOf('number');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('times out an inverted wait when a fallback evaluation hits the host watchdog', async () => {
+    vi.useFakeTimers();
+    const { commands, session } = createSession({
+      runtimeResult: expression => {
+        if (expression.includes('const cancel = globalThis[')) {
+          return { result: { value: true } };
+        }
+
+        if (expression.includes('const cancelKey =')) {
+          return { result: { value: 'not-a-boolean' } };
+        }
+
+        // eslint-disable-next-line promise/avoid-new -- deferred read models a page that stops responding during fallback polling
+        return new Promise(() => {});
+      },
+    });
+    const pending = runReadBrowserTool('browser_wait_for', { textGone: 'Ready' }, session, {
+      pollIntervalMs: 100,
+      waitTimeoutMs: 500,
+    });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(550);
+    await flushMicrotasks();
+    const result = await pending;
+
+    expect(result).toMatchObject({
+      error: 'Timed out waiting for text "Ready" to disappear after 0.5 seconds.',
+      ok: false,
+    });
+    const fallbackEvaluations = commands.filter(
+      command =>
+        command.method === 'Runtime.evaluate' &&
+        String(command.params?.['expression']).includes('document.body')
+    );
+
+    expect(fallbackEvaluations.length).toBeGreaterThan(0);
+    expect(fallbackEvaluations[0]?.params?.['timeout']).toBeTypeOf('number');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('removes the page cancel hook when wait setup throws', async () => {
+    const cancelKeys = (): string[] =>
+      Object.keys(globalThis).filter(key => key.startsWith('__kiloBrowserWaitCancel_'));
+    const before = cancelKeys();
+    const page = createFakePage();
+    const throwingDocument = {};
+    Object.defineProperty(throwingDocument, 'body', {
+      get: () => {
+        throw new Error('the page getter failed');
+      },
+    });
+    const { session } = createSession({
+      runtimeResult: async expression => {
+        if (expression.includes('const cancel = globalThis[')) {
+          return { result: { value: true } };
+        }
+
+        // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval -- evaluates the generated in-page wait against a throwing document getter
+        const run = new Function('document', 'MutationObserver', `return (${expression});`) as (
+          document: unknown,
+          mutationObserver: unknown
+        ) => unknown;
+
+        return { result: { value: await run(throwingDocument, page.MutationObserver) } };
+      },
+    });
+    const result = await runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, {
+      pollIntervalMs: 100,
+      waitTimeoutMs: 1000,
+    });
+
+    expect(result).toMatchObject({ error: 'the page getter failed', ok: false });
+    expect(cancelKeys()).toStrictEqual(before);
   });
 
   it('propagates unrelated page evaluation errors unchanged', async () => {

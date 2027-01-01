@@ -2569,3 +2569,120 @@ describe('v2 session transcript export', () => {
     expect(spanAttributes.length).toBeGreaterThan(0);
   });
 });
+
+describe('cloud agent workspace metadata export telemetry', () => {
+  it('keeps canary folder and worktree metadata out of logs, safe errors and spans', async () => {
+    const canaryMarkers = [
+      'CANARY_FOLDER_NAME_PII',
+      'CANARY_WORKTREE_BRANCH_PII',
+      'CANARY_WORKTREE_URL_PII',
+      'CANARY_MANIFEST_PII',
+      'CANARY_WORKSPACE_READ_ERROR_PII',
+    ];
+    const warehouseQuery: ReplicaQuery = async text => {
+      if (text.includes('FROM cloud_agent_workspace_folders')) {
+        return [
+          {
+            id: '00000000-0000-4000-8000-000000000001',
+            kilo_user_id: 'user-1',
+            organization_id: null,
+            name: canaryMarkers[0],
+            color: 'default',
+            position: 0,
+            kind: 'manual',
+            smart_preset: null,
+            sort_mode: 'manual',
+            manual_worktree_order: ['wt-canary-1'],
+          },
+        ];
+      }
+      if (text.includes('FROM cloud_agent_worktrees')) {
+        return [
+          {
+            worktree_id: 'worktree-canary-1',
+            kilo_user_id: 'user-1',
+            organization_id: null,
+            version: 2,
+            folder_id: '00000000-0000-4000-8000-000000000001',
+            parent_worktree_id: null,
+            base_branch: canaryMarkers[1],
+            base_sha: 'abc123',
+            git_url: canaryMarkers[2],
+            git_branch: canaryMarkers[1],
+            sidebar_position: 'a0',
+            name: 'Synthetic worktree',
+            closed_session_ids: [],
+            tab_order: [],
+            last_activity_at: null,
+            session_manifest: [{ session_id: 'session-canary-1', title: canaryMarkers[3] }],
+          },
+        ];
+      }
+      return [];
+    };
+    const sourceAdapters = createSourceAdapters({ warehouseQuery }).filter(candidate =>
+      ['cloud_agent_workspace_folders', 'cloud_agent_worktrees'].includes(candidate.name)
+    );
+    expect(sourceAdapters).toHaveLength(2);
+
+    const consoleCalls: string[] = [];
+    const capture = (...args: unknown[]) => {
+      consoleCalls.push(args.map(String).join(' '));
+    };
+    vi.spyOn(console, 'log').mockImplementation(capture);
+    vi.spyOn(console, 'warn').mockImplementation(capture);
+    vi.spyOn(console, 'error').mockImplementation(capture);
+    const spanAttributes: string[] = [];
+    const spanImplementation = (name: string, callback: (span: unknown) => unknown): unknown =>
+      callback({
+        isTraced: true,
+        setAttribute: (key: string, value: unknown) => {
+          spanAttributes.push(`${name}:${key}=${String(value)}`);
+        },
+      });
+    vi.spyOn(tracing, 'enterSpan').mockImplementation(
+      spanImplementation as unknown as typeof tracing.enterSpan
+    );
+
+    const chunks: Uint8Array[] = [];
+    const writer = {
+      write: vi.fn(async (chunk: Uint8Array) => {
+        chunks.push(chunk);
+      }),
+    };
+    const failingSource: SourceAdapter = {
+      name: 'cloud_agent_worktree_failing_source',
+      readPage: async () => {
+        throw new Error(`simulated read error carrying ${canaryMarkers[4]}`);
+      },
+    };
+    const adapters: SourceAdapter[] = [...sourceAdapters, failingSource];
+    const result = await streamExportSources({
+      adapters,
+      initialAdapter: adapters[0]!,
+      subject: { type: 'user', kiloUserId: 'user-1' },
+      snapshotAt: '2026-01-01T00:00:00.000000Z',
+      writer,
+      encoder: new TextEncoder(),
+      processingStartedAt: Date.now(),
+      onSourceFailed: (source, cause) => {
+        logExportEvent('warn', 'export_source_failed', {
+          exportId: 'export-canary-workspace-metadata',
+          source,
+          ...safeError(cause),
+        });
+      },
+    });
+
+    const exportFile = chunks.map(chunk => new TextDecoder().decode(chunk)).join('');
+    for (const marker of canaryMarkers.slice(0, 4)) {
+      expect(exportFile).toContain(marker);
+    }
+    expect(exportFile).not.toContain(canaryMarkers[4]);
+    expect(result.failedSources).toEqual(['cloud_agent_worktree_failing_source']);
+
+    const telemetry = [...consoleCalls, ...spanAttributes].join('\n');
+    for (const marker of canaryMarkers) expect(telemetry).not.toContain(marker);
+    expect(spanAttributes.length).toBeGreaterThan(0);
+  });
+});

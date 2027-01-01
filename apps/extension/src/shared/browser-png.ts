@@ -185,17 +185,15 @@ const readImageData = (png: Uint8Array<ArrayBuffer>): PngImageData | undefined =
   let lastEnd = -1;
 
   for (const chunk of chunks) {
-    if (chunk.type !== PNG_IDAT_TYPE) {
-      continue;
-    }
+    if (chunk.type === PNG_IDAT_TYPE) {
+      if (firstStart !== -1 && lastEnd !== chunk.start) {
+        return undefined;
+      }
 
-    if (firstStart !== -1 && lastEnd !== chunk.start) {
-      return undefined;
+      firstStart = firstStart === -1 ? chunk.start : firstStart;
+      lastEnd = chunk.end;
+      data.push(png.subarray(chunk.dataStart, chunk.dataEnd));
     }
-
-    firstStart = firstStart === -1 ? chunk.start : firstStart;
-    lastEnd = chunk.end;
-    data.push(png.subarray(chunk.dataStart, chunk.dataEnd));
   }
 
   return data.length === 0
@@ -341,7 +339,7 @@ const readPngHeaderDimensions = (base64: string): { height: number; width: numbe
     index < base64.length && headerBase64.length < PNG_HEADER_BASE64_LENGTH;
     index += 1
   ) {
-    const code = base64.charCodeAt(index);
+    const code = base64.codePointAt(index) ?? 0;
 
     if (!isBase64Whitespace(code)) {
       headerBase64 += base64[index];

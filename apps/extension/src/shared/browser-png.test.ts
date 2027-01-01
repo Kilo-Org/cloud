@@ -260,7 +260,7 @@ describe('png re-deflate', () => {
     const fast = withLeadingIdatChunks(writeRgbPng({ level: 0 }), [0, 1]);
     const compressed = withLeadingIdatChunks(writeRgbPng({ level: 6 }), [0, 1]);
     const disguised = writeRgbPng({
-      extraChunks: [pngChunk('gAMA', Buffer.from('IDAT\u0000\u00c0', 'latin1'))],
+      extraChunks: [pngChunk('gAMA', Buffer.from('IDAT\u0000\u00C0', 'latin1'))],
       level: 0,
     });
 

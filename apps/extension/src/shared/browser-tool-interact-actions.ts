@@ -5,7 +5,7 @@ import {
   dropPathsSchema,
   dropTargetSchema,
   FRESH_SNAPSHOT_HINT,
-  looksLikeBrowserRef,
+  parseBrowserRef,
   STALE_REF_ERROR,
 } from './browser-agent-checks';
 import {
@@ -163,7 +163,7 @@ const resolveTargetOrError = async (
       return { ok: true, target: bound };
     }
 
-    if (looksLikeBrowserRef(target)) {
+    if (parseBrowserRef(target) !== undefined) {
       return { error: STALE_REF_ERROR, ok: false };
     }
 
@@ -183,7 +183,7 @@ const resolveTargetOrError = async (
     return { ok: true, target: resolved };
   }
 
-  if (looksLikeBrowserRef(target)) {
+  if (parseBrowserRef(target) !== undefined) {
     return { error: STALE_REF_ERROR, ok: false };
   }
 

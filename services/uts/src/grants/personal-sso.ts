@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { WaitUntil } from '../db/client';
 import type { OrgBinding } from '../sso-authority/prefetch';
 import {
+  AUTHORITY_CALL_DEADLINE_MS,
   browserSessionProofMatches,
   proofMatches,
   requiresSsoAuthority,
@@ -110,8 +111,8 @@ export async function resolvePersonalGrantSso(
 /** Bounds direct `observe`-mode domain-SSO telemetry probes so slow Web lookups never exhaust synchronous fallback callers. */
 export const OBSERVE_PERSONAL_DOMAIN_SSO_TIMEOUT_MS = 500;
 
-/** Bounds detached `waitUntil` `observe`-mode probes across cold authority phases while staying far below the request deadline. */
-export const OBSERVE_PERSONAL_DOMAIN_SSO_BACKGROUND_TIMEOUT_MS = 5_000;
+/** Bounds detached `waitUntil` `observe`-mode probes across cold authority phases within one authority call deadline. */
+export const OBSERVE_PERSONAL_DOMAIN_SSO_BACKGROUND_TIMEOUT_MS = AUTHORITY_CALL_DEADLINE_MS;
 
 /** How long a resolved observe-mode domain authority is reused for telemetry. */
 export const OBSERVE_PERSONAL_DOMAIN_SSO_CACHE_TTL_MS = 60_000;
@@ -369,7 +370,8 @@ export async function observePersonalDomainSso(
       if (raced === OBSERVE_TIMEOUT || didTimeOut) {
         if (ownsInFlight()) {
           const previous = observeDomainBackoff.get(domain);
-          const shouldReportTimeout = previous?.timeoutReported !== true;
+          const shouldReportTimeout =
+            previous?.timeoutReported !== true && observeGlobalBackoff?.timeoutReported !== true;
           recordObserveDomainFailure(domain, Date.now(), { timeoutReported: true });
           if (shouldReportTimeout) reportObservePersonalDomainSsoTimeout(input, timeoutMs);
         }

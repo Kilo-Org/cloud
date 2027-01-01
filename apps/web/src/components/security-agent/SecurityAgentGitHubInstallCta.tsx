@@ -29,7 +29,7 @@ type SecurityAgentGitHubInstallCtaProps = {
 
 export function SecurityAgentGitHubInstallCta({ installUrl }: SecurityAgentGitHubInstallCtaProps) {
   return (
-    <Card className="bg-surface-raised mx-auto w-full max-w-3xl overflow-hidden">
+    <Card className="mx-auto w-full max-w-3xl overflow-hidden">
       <CardHeader className="gap-4 p-5 pb-4 sm:p-6 sm:pb-4">
         <div className="flex flex-col gap-4">
           <div className="min-w-0 space-y-2">

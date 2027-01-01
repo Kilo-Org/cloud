@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { renderRuntimeBootstrap } from './runtime-bootstrap.js';
 import { RUNTIME_BUN_PATH } from '../shared/runtime-distribution.js';
 import {
+  encodeRuntimeRelease,
   RUNTIME_DESCRIPTOR_MAX_BYTES,
+  runtimeReleaseDescriptorSchema,
   serializeRuntimeRelease,
   type RuntimeInventoryEntry,
   type RuntimeReleaseDescriptor,
@@ -130,6 +132,73 @@ describe('runtime release descriptor', () => {
   it('serializes the compact descriptor within the 64 KiB launch cap', () => {
     const bytes = serializeRuntimeRelease(descriptor());
     expect(bytes.byteLength).toBeLessThanOrEqual(RUNTIME_DESCRIPTOR_MAX_BYTES);
+  });
+
+  it('encodes a validated descriptor identically without re-running schema validation', () => {
+    const value = descriptor();
+    const parse = vi.spyOn(runtimeReleaseDescriptorSchema, 'parse');
+    try {
+      const encoded = encodeRuntimeRelease(value);
+      expect(parse).not.toHaveBeenCalled();
+      expect(new TextDecoder().decode(encoded)).toBe(
+        new TextDecoder().decode(serializeRuntimeRelease(value))
+      );
+      expect(parse).toHaveBeenCalledTimes(1);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('accepts an already-validated descriptor in startup rendering without revalidating it', () => {
+    const value = descriptor();
+    const input = {
+      artifactBaseUrl: 'https://runtime.example.com/artifacts',
+      reportUrl: 'https://runtime.example.com/startup',
+      allocationId: 'allocation_test',
+      grant: 'runtime-test-grant',
+      deadlineAt: Date.now() + 300_000,
+    };
+    const parse = vi.spyOn(runtimeReleaseDescriptorSchema, 'parse');
+    try {
+      const fromObject = renderRuntimeBootstrap({ ...input, descriptor: value });
+      expect(parse).not.toHaveBeenCalled();
+      const fromText = renderRuntimeBootstrap({ ...input, descriptor: JSON.stringify(value) });
+      expect(parse).toHaveBeenCalledTimes(1);
+      expect(fromObject.argv).toEqual(fromText.argv);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('enforces the descriptor byte cap on both raw text and pre-validated descriptors', () => {
+    const oversized = descriptor();
+    // Keep every field schema-valid so the descriptor fails on size alone.
+    const extraEntries = 20;
+    for (let index = 0; index < extraEntries; index += 1) {
+      const name = `package/lib/${'x'.repeat(4000)}-${index}.js`;
+      oversized.inventory.push(['cli', name, 0o100644, 1, shaFor(name)]);
+    }
+    oversized.artifacts[0].fileCount += extraEntries;
+    oversized.artifacts[0].expandedBytes += extraEntries;
+    const input = {
+      artifactBaseUrl: 'https://runtime.example.com/artifacts',
+      reportUrl: 'https://runtime.example.com/startup',
+      allocationId: 'allocation_test',
+      grant: 'runtime-test-grant',
+      deadlineAt: Date.now() + 300_000,
+    };
+    expect(() =>
+      renderRuntimeBootstrap({ ...input, descriptor: JSON.stringify(oversized) })
+    ).toThrow(`above the ${RUNTIME_DESCRIPTOR_MAX_BYTES} byte cap`);
+    const parse = vi.spyOn(runtimeReleaseDescriptorSchema, 'parse');
+    try {
+      expect(() => renderRuntimeBootstrap({ ...input, descriptor: oversized })).toThrow(
+        `above the ${RUNTIME_DESCRIPTOR_MAX_BYTES} byte cap`
+      );
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it('names the setup lock state and the failing stage in the startup-failure report', () => {

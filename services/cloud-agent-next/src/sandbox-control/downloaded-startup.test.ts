@@ -31,6 +31,7 @@ import {
 import { mintSandboxLaunchCredential } from './credential.js';
 import {
   RUNTIME_BASE_ABI,
+  runtimeReleaseDescriptorSchema,
   runtimeReleaseHarness,
   serializeRuntimeRelease,
   type RuntimeInventoryEntry,
@@ -404,6 +405,34 @@ describe('startup selection and preflight', () => {
       expect(() => selectedRuntimeCli({ KILO_RUNTIME_CLI_PATH: path })).toThrow(
         'Invalid selected runtime CLI'
       );
+  });
+});
+
+describe('runtime launch validation', () => {
+  const bucket = {
+    async head() {
+      return { size: 1 };
+    },
+  } as unknown as R2Bucket;
+
+  it('validates an uncached inline descriptor once per container launch', async () => {
+    const parse = vi.spyOn(runtimeReleaseDescriptorSchema, 'parse');
+    try {
+      await downloadedStartup({
+        env: {
+          WORKER_URL: 'https://worker.test',
+          NEXTAUTH_SECRET: secret,
+          RUNTIME_RELEASE_BUCKET: bucket,
+        },
+        descriptor: text,
+        sandboxId: 'sbx_test',
+        allocationId: crypto.randomUUID(),
+        deadlineAt: Date.now() + 420000,
+      });
+      expect(parse).toHaveBeenCalledTimes(1);
+    } finally {
+      parse.mockRestore();
+    }
   });
 });
 

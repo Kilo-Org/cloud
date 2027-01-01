@@ -21,8 +21,8 @@ import { CONTROL_SUPERVISOR_PATH, ENVIRONMENT_BUILDER_PATH } from './container-p
 import type { ProviderStartupCommand } from './provider.js';
 import { RUNTIME_ARCHIVE_SCANNER_SOURCE } from './runtime-archive.js';
 import {
+  encodeRuntimeRelease,
   parseRuntimeRelease,
-  serializeRuntimeRelease,
   RUNTIME_BASE_ABI,
   RUNTIME_BASE_BUN_VERSION,
   RUNTIME_FETCH_ATTEMPTS,
@@ -30,6 +30,7 @@ import {
   RUNTIME_FETCH_STALL_MS,
   RUNTIME_HARD_MAX_EXPANDED_BYTES,
   runtimeReleaseHarness,
+  type RuntimeReleaseDescriptor,
 } from './runtime-release.js';
 import { STARTUP_FAILURES, STARTUP_FAILURE_LOCK_PROCESS_NAMES } from './startup-failure.js';
 import { SANDBOX_SNAPSHOT_RESTORE_CONFIRMED_ENV } from '../shared/control-plane-protocol.js';
@@ -459,7 +460,7 @@ try {
 `;
 
 export function renderRuntimeBootstrap(input: {
-  descriptor: string;
+  descriptor: string | RuntimeReleaseDescriptor;
   artifactBaseUrl: string;
   reportUrl: string;
   allocationId: string;
@@ -467,8 +468,9 @@ export function renderRuntimeBootstrap(input: {
   deadlineAt: number;
   mainProcess?: 'environment-builder';
 }): ProviderStartupCommand {
-  const descriptor = parseRuntimeRelease(input.descriptor);
-  serializeRuntimeRelease(descriptor);
+  const descriptor =
+    typeof input.descriptor === 'string' ? parseRuntimeRelease(input.descriptor) : input.descriptor;
+  encodeRuntimeRelease(descriptor);
   const artifactUrl = new URL(input.artifactBaseUrl);
   const reportUrl = new URL(input.reportUrl);
   if (

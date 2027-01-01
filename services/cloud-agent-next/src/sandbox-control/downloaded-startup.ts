@@ -14,7 +14,6 @@ import {
   runtimeReleaseHarness,
   RUNTIME_ARTIFACT_HTTP_PREFIX,
   SHA256_PATTERN,
-  serializeRuntimeRelease,
 } from './runtime-release.js';
 
 export const RUNTIME_RELEASE_FAULT_ENV = 'RUNTIME_RELEASE_FAULT_UNTIL';
@@ -88,7 +87,7 @@ export async function downloadedStartup(input: {
   let command: ProviderStartupCommand;
   try {
     command = renderRuntimeBootstrap({
-      descriptor: new TextDecoder().decode(serializeRuntimeRelease(release)),
+      descriptor: release,
       artifactBaseUrl: new URL(RUNTIME_ARTIFACT_HTTP_PREFIX, input.env.WORKER_URL).toString(),
       reportUrl:
         input.reportUrl ??

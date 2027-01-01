@@ -278,6 +278,18 @@ function setInput(id: string, value: string) {
   input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
 }
 
+function getDateInput() {
+  const input = dom.container.querySelector('#edit-credit-expiry-date');
+  if (!input) throw new Error('Missing date input');
+  return input as HTMLInputElement;
+}
+
+function getReasonInput() {
+  const input = dom.container.querySelector('#edit-credit-expiry-reason');
+  if (!input) throw new Error('Missing reason input');
+  return input as HTMLInputElement;
+}
+
 function neverExpireCheckbox() {
   const found = Array.from(dom.container.querySelectorAll('input[type="checkbox"]')).find(element =>
     element.parentElement?.textContent?.includes('Never expire')
@@ -300,19 +312,27 @@ function submitButton() {
   return button;
 }
 
+function findButton(text: string) {
+  const button = Array.from(dom.container.querySelectorAll('button')).find(candidate =>
+    candidate.textContent?.includes(text)
+  );
+  if (!button) throw new Error(`Missing button: ${text}`);
+  return button;
+}
+
 function alertText() {
   return dom.container.querySelector('[role="alert"]')?.textContent ?? null;
 }
 
-async function renderDialog() {
-  mockTransactions = [promotionalTransaction];
+async function renderDialog(transaction: Record<string, unknown> = promotionalTransaction) {
+  mockTransactions = [transaction];
   const root = createRoot(dom.container);
   activeRoot = root;
   await settle(() => {
     root.render(createElement(OrganizationAdminCreditTransactions, { organizationId }));
   });
   const editButton = dom.container.querySelector(
-    `[data-testid="edit-expiry-${promoTransactionId}"]`
+    `[data-testid="edit-expiry-${String(transaction.id)}"]`
   ) as HTMLButtonElement | null;
   if (!editButton) throw new Error('Edit expiry button missing');
   await settle(() => {
@@ -393,6 +413,135 @@ describe('OrganizationAdminCreditTransactions cache invalidation', () => {
     );
     expect(html).toContain('edit-expiry-11111111-1111-4111-8111-111111111111');
     expect(html).not.toContain('edit-expiry-22222222-2222-4222-8222-222222222222');
+  });
+});
+
+describe('OrganizationAdminCreditTransactions expiry dialog', () => {
+  it('prefills the existing date and disables saving until the form changes', async () => {
+    await renderDialog();
+
+    const dateInput = getDateInput();
+    expect(dateInput.value).toBe('2099-12-31');
+    expect(findButton('Save expiration')).toHaveProperty('disabled', true);
+
+    await settle(() => setInput('edit-credit-expiry-date', ''));
+    expect(findButton('Save expiration')).toHaveProperty('disabled', true);
+  });
+
+  it('prefills Never expire for a transaction without an expiry date and keeps saving disabled', async () => {
+    await renderDialog({ ...promotionalTransaction, expiry_date: null });
+
+    expect(neverExpireCheckbox().checked).toBe(true);
+    expect(getDateInput().disabled).toBe(true);
+    expect(findButton('Save expiration')).toHaveProperty('disabled', true);
+  });
+
+  it('submits an ISO expiry date, trims the reason, shows the server message, and closes', async () => {
+    mockUpdateCreditExpiryMutateAsync.mockResolvedValue({ message: 'Expiration updated' });
+    await renderDialog();
+    await settle(() => setInput('edit-credit-expiry-date', alternateExpiryDate));
+    await settle(() => setInput('edit-credit-expiry-reason', '  correcting promo date  '));
+
+    const saveButton = findButton('Save expiration');
+    expect(saveButton).toHaveProperty('disabled', false);
+
+    await submitExpiryForm();
+
+    expect(mockUpdateCreditExpiryMutateAsync).toHaveBeenCalledWith({
+      organizationId,
+      transactionId: promoTransactionId,
+      expiry_date: new Date(alternateExpiryDate).toISOString(),
+      reason: 'correcting promo date',
+    });
+    expect(mockToastSuccess).toHaveBeenCalledWith('Expiration updated');
+    expect(dom.container.querySelector('[data-dialog="open"]')).toBeNull();
+  });
+
+  it('sends undefined when the reason is empty or whitespace-only', async () => {
+    mockUpdateCreditExpiryMutateAsync.mockResolvedValue({ message: 'Expiration updated' });
+    await renderDialog();
+    await settle(() => setInput('edit-credit-expiry-date', alternateExpiryDate));
+    await settle(() => setInput('edit-credit-expiry-reason', '   '));
+
+    await submitExpiryForm();
+
+    expect(mockUpdateCreditExpiryMutateAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: undefined })
+    );
+  });
+
+  it('toggling Never expire clears the date and submits a null expiry date', async () => {
+    mockUpdateCreditExpiryMutateAsync.mockResolvedValue({ message: 'Expiration updated' });
+    await renderDialog();
+    await settle(() => setNeverExpire(true));
+    expect(getDateInput().value).toBe('');
+    expect(getDateInput().disabled).toBe(true);
+
+    await submitExpiryForm();
+
+    expect(mockUpdateCreditExpiryMutateAsync).toHaveBeenCalledWith({
+      organizationId,
+      transactionId: promoTransactionId,
+      expiry_date: null,
+      reason: undefined,
+    });
+  });
+
+  it('preserves the form and enables Try again after a retryable failure', async () => {
+    mockUpdateCreditExpiryMutateAsync.mockRejectedValue(new Error('Temporary outage'));
+    await renderDialog();
+    await settle(() => setInput('edit-credit-expiry-date', alternateExpiryDate));
+    await settle(() => setInput('edit-credit-expiry-reason', 'promo correction'));
+    await submitExpiryForm();
+
+    expect(getDateInput().value).toBe(alternateExpiryDate);
+    expect(getReasonInput().value).toBe('promo correction');
+    expect(dom.container.textContent).toContain('Temporary outage');
+    expect(dom.container.textContent).toContain('Temporary error — you can safely try again.');
+    const retryButton = findButton('Try again');
+    expect(retryButton).toHaveProperty('disabled', false);
+  });
+
+  it('disables submission after a non-retryable failure until the date changes', async () => {
+    mockUpdateCreditExpiryMutateAsync.mockRejectedValue(
+      trpcError('BAD_REQUEST', 'Invalid expiration date')
+    );
+    await renderDialog();
+    await settle(() => setInput('edit-credit-expiry-date', alternateExpiryDate));
+    await submitExpiryForm();
+
+    expect(dom.container.textContent).toContain('Invalid expiration date');
+    expect(dom.container.textContent).toContain(
+      'Fix the date or close this dialog and refresh transactions.'
+    );
+    expect(findButton('Save expiration')).toHaveProperty('disabled', true);
+
+    await settle(() => setInput('edit-credit-expiry-date', changedExpiryDate));
+    expect(dom.container.querySelector('[role="alert"]')).toBeNull();
+    expect(findButton('Save expiration')).toHaveProperty('disabled', false);
+  });
+
+  it('disables all controls and shows Saving while the mutation is in flight', async () => {
+    let resolveMutation: (value: { message: string }) => void = () => {};
+    mockUpdateCreditExpiryMutateAsync.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          resolveMutation = resolve;
+        })
+    );
+    await renderDialog();
+    await settle(() => setInput('edit-credit-expiry-date', alternateExpiryDate));
+    await settle(() => setInput('edit-credit-expiry-reason', 'promo correction'));
+    await submitExpiryForm();
+
+    expect(getDateInput().disabled).toBe(true);
+    expect(neverExpireCheckbox().disabled).toBe(true);
+    expect(getReasonInput().disabled).toBe(true);
+    expect(findButton('Cancel')).toHaveProperty('disabled', true);
+    const savingButton = findButton('Saving...');
+    expect(savingButton).toHaveProperty('disabled', true);
+
+    await settle(() => resolveMutation({ message: 'Expiration updated' }));
   });
 });
 

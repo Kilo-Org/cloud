@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Sandboxopties opnieuw proberen",
       "sandboxDedicatedLegacy": "Dedicated Standard (verouderd)",
       "sandboxUnavailableSuffix": "(niet beschikbaar)"
+    },
+    "environments": {
+      "title": "Cloud Agent-omgevingen",
+      "subtitle": "Beheer repository-omgevingen voor Cloud Agent-sessies.",
+      "new": "Nieuwe omgeving",
+      "create": "Omgeving aanmaken",
+      "editA11y": "{{name}} bewerken",
+      "deleteA11y": "{{name}} verwijderen",
+      "emptyTitle": "Nog geen omgevingen",
+      "emptyDescription": "Maak een omgeving om configuratie, variabelen en secrets te hergebruiken in Cloud Agent-sessies.",
+      "deleteMessage": "Cloud Agent-sessies gebruiken {{name}} niet meer. Dit kan niet ongedaan worden gemaakt.",
+      "webTitle": "Omgevingseditor",
+      "webDescription": "Maak en bewerk omgevingen in de Cloud Agent-instellingen op het web."
     }
   },
   "sessionShare": {

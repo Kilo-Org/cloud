@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Thử lại các tùy chọn sandbox",
       "sandboxDedicatedLegacy": "Tiêu chuẩn chuyên dụng (cũ)",
       "sandboxUnavailableSuffix": "(không khả dụng)"
+    },
+    "environments": {
+      "title": "Môi trường Cloud Agent",
+      "subtitle": "Quản lý môi trường kho lưu trữ cho các phiên Cloud Agent.",
+      "new": "Môi trường mới",
+      "create": "Tạo môi trường",
+      "editA11y": "Chỉnh sửa {{name}}",
+      "deleteA11y": "Xóa {{name}}",
+      "emptyTitle": "Chưa có môi trường nào",
+      "emptyDescription": "Tạo một môi trường để tái sử dụng thiết lập, biến và bí mật trên các phiên Cloud Agent.",
+      "deleteMessage": "Các phiên Cloud Agent sẽ không còn dùng {{name}}. Không thể hoàn tác thao tác này.",
+      "webTitle": "Trình chỉnh sửa môi trường",
+      "webDescription": "Tạo và chỉnh sửa môi trường trong cài đặt Cloud Agent trên web."
     }
   },
   "sessionShare": {

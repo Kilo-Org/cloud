@@ -461,6 +461,7 @@ export async function handleLlmProxyRequest(
         balanceAndSettingsPromise,
         organizationGroupPolicyPromise,
         loadStoredByokKeys,
+        boundedSpending: request.headers.has('x-kilo-max-cost-microdollars'),
         feature,
       });
   // An unavailable router yields to the caller's auth failure and still owes classifier cost, so

@@ -5304,6 +5304,19 @@
       "sandboxRetry": "Coba lagi opsi sandbox",
       "sandboxDedicatedLegacy": "Dedicated Standard (lama)",
       "sandboxUnavailableSuffix": "(tidak tersedia)"
+    },
+    "environments": {
+      "title": "Lingkungan Cloud Agent",
+      "subtitle": "Kelola lingkungan repositori untuk sesi Cloud Agent.",
+      "new": "Lingkungan baru",
+      "create": "Buat lingkungan",
+      "editA11y": "Ubah {{name}}",
+      "deleteA11y": "Hapus {{name}}",
+      "emptyTitle": "Belum ada lingkungan",
+      "emptyDescription": "Buat lingkungan untuk menggunakan kembali penyiapan, variabel, dan rahasia di semua sesi Cloud Agent.",
+      "deleteMessage": "Sesi Cloud Agent tidak akan lagi menggunakan {{name}}. Tindakan ini tidak dapat dibatalkan.",
+      "webTitle": "Editor lingkungan",
+      "webDescription": "Buat dan ubah lingkungan di pengaturan Cloud Agent di web."
     }
   },
   "sessionShare": {

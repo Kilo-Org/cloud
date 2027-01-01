@@ -5394,6 +5394,19 @@
       "sandboxRetry": "सैंडबॉक्स विकल्प फिर से लोड करें",
       "sandboxDedicatedLegacy": "डेडिकेटेड स्टैंडर्ड (लीगेसी)",
       "sandboxUnavailableSuffix": "(उपलब्ध नहीं)"
+    },
+    "environments": {
+      "title": "Cloud Agent एनवायरनमेंट",
+      "subtitle": "Cloud Agent सत्रों के लिए रिपॉज़िटरी एनवायरनमेंट प्रबंधित करें।",
+      "new": "नया एनवायरनमेंट",
+      "create": "एनवायरनमेंट बनाएँ",
+      "editA11y": "{{name}} संपादित करें",
+      "deleteA11y": "{{name}} हटाएँ",
+      "emptyTitle": "अभी कोई एनवायरनमेंट नहीं है",
+      "emptyDescription": "Cloud Agent सत्रों में सेटअप, वेरिएबल और सीक्रेट दोबारा उपयोग करने के लिए एक एनवायरनमेंट बनाएँ।",
+      "deleteMessage": "Cloud Agent सत्र अब {{name}} का उपयोग नहीं करेंगे। इसे पूर्ववत नहीं किया जा सकता।",
+      "webTitle": "एनवायरनमेंट एडिटर",
+      "webDescription": "वेब पर Cloud Agent सेटिंग्स में एनवायरनमेंट बनाएँ और संपादित करें।"
     }
   },
   "sessionShare": {

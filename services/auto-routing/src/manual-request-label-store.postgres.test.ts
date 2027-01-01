@@ -49,6 +49,27 @@ const before = boundary - 1_000;
 const after = boundary + 1_000;
 const day = 86_400_000;
 
+/** Creates the monthly label partitions covering the fixture's cross-month and day-36 timestamps. */
+async function provisionLabelPartitions(from: number, to: number) {
+  const monthOf = (time: number) => {
+    const date = new Date(time);
+    return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1);
+  };
+  const lastMonth = monthOf(to);
+  for (let month = monthOf(from); month <= lastMonth; month = monthOf(month + 32 * day)) {
+    const start = new Date(month).toISOString();
+    const end = new Date(monthOf(month + 32 * day)).toISOString();
+    for (const parent of ['manual_request_labels', 'manual_request_label_attempts']) {
+      const name = `${parent}_${start.slice(0, 7).replace('-', '_')}`;
+      await client.db.execute(
+        sql.raw(
+          `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."${parent}" FOR VALUES FROM ('${start}') TO ('${end}')`
+        )
+      );
+    }
+  }
+}
+
 function usageAt(time: number) {
   return deterministicUuidV7(time, randomBytes(16).toString('hex'));
 }
@@ -174,6 +195,7 @@ describe('manual request label store', () => {
       poolConfig: { application_name: applicationName },
       ssl: false,
     });
+    await provisionLabelPartitions(Math.min(Date.now(), before), before + 37 * day);
     await insertUser(kiloUserId);
     await insertUser(`${kiloUserId}-other`);
   });

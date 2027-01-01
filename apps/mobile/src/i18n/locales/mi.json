@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Whakamātauria anō ngā kōwhiringa sandbox",
       "sandboxDedicatedLegacy": "Paerewa Motuhake (tawhito)",
       "sandboxUnavailableSuffix": "(kāore i te wātea)"
+    },
+    "environments": {
+      "title": "Ngā taiao Cloud Agent",
+      "subtitle": "Whakahaere i ngā taiao pūranga mō ngā wāhanga Cloud Agent.",
+      "new": "Taiao hou",
+      "create": "Waihanga taiao",
+      "editA11y": "Whakarerekē {{name}}",
+      "deleteA11y": "Muku {{name}}",
+      "emptyTitle": "Kāore anō he taiao",
+      "emptyDescription": "Waihangatia he taiao hei whakamahi anō i ngā whakaritenga, i ngā taurangi me ngā muna puta noa i ngā wāhanga Cloud Agent.",
+      "deleteMessage": "Kāore ngā wāhanga Cloud Agent e whakamahi anō i a {{name}}. Kāore e taea tēnei te whakakore.",
+      "webTitle": "Etita taiao",
+      "webDescription": "Waihangatia, whakarerekētia hoki ngā taiao i roto i ngā tautuhinga Cloud Agent i runga i te tukutuku."
     }
   },
   "sessionShare": {

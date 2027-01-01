@@ -5492,6 +5492,19 @@
       "sandboxRetry": "Réessayer les options de bac à sable",
       "sandboxDedicatedLegacy": "Standard dédié (hérité)",
       "sandboxUnavailableSuffix": "(indisponible)"
+    },
+    "environments": {
+      "title": "Environnements Cloud Agent",
+      "subtitle": "Gérez les environnements de dépôt pour les sessions Cloud Agent.",
+      "new": "Nouvel environnement",
+      "create": "Créer un environnement",
+      "editA11y": "Modifier {{name}}",
+      "deleteA11y": "Supprimer {{name}}",
+      "emptyTitle": "Aucun environnement pour l’instant",
+      "emptyDescription": "Créez un environnement pour réutiliser la configuration, les variables et les secrets dans les sessions Cloud Agent.",
+      "deleteMessage": "Les sessions Cloud Agent n’utiliseront plus {{name}}. Cette action est irréversible.",
+      "webTitle": "Éditeur d’environnement",
+      "webDescription": "Créez et modifiez des environnements dans les paramètres Cloud Agent sur le web."
     }
   },
   "sessionShare": {

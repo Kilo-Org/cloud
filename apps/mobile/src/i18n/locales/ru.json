@@ -5591,6 +5591,19 @@
       "sandboxRetry": "Повторить загрузку параметров песочницы",
       "sandboxDedicatedLegacy": "Выделенный стандартный (устаревший)",
       "sandboxUnavailableSuffix": "(недоступно)"
+    },
+    "environments": {
+      "title": "Среды Cloud Agent",
+      "subtitle": "Управляйте средами репозиториев для сессий Cloud Agent.",
+      "new": "Новая среда",
+      "create": "Создать среду",
+      "editA11y": "Изменить {{name}}",
+      "deleteA11y": "Удалить {{name}}",
+      "emptyTitle": "Сред пока нет",
+      "emptyDescription": "Создайте среду, чтобы повторно использовать настройки, переменные и секреты в сессиях Cloud Agent.",
+      "deleteMessage": "Сессии Cloud Agent больше не будут использовать {{name}}. Это действие нельзя отменить.",
+      "webTitle": "Редактор сред",
+      "webDescription": "Создавайте и редактируйте среды в настройках Cloud Agent в веб-интерфейсе."
     }
   },
   "sessionShare": {

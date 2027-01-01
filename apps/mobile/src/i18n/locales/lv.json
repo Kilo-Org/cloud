@@ -5492,6 +5492,19 @@
       "sandboxRetry": "Mēģināt vēlreiz ielādēt smilškastes opcijas",
       "sandboxDedicatedLegacy": "Dedicētais standarts (mantojums)",
       "sandboxUnavailableSuffix": "(nav pieejama)"
+    },
+    "environments": {
+      "title": "Cloud Agent vides",
+      "subtitle": "Pārvaldiet repozitoriju vides Cloud Agent sesijām.",
+      "new": "Jauna vide",
+      "create": "Izveidot vidi",
+      "editA11y": "Rediģēt {{name}}",
+      "deleteA11y": "Dzēst {{name}}",
+      "emptyTitle": "Vēl nav nevienas vides",
+      "emptyDescription": "Izveidojiet vidi, lai atkārtoti izmantotu iestatījumus, mainīgos un noslēpumus visās Cloud Agent sesijās.",
+      "deleteMessage": "Cloud Agent sesijas vairs neizmantos {{name}}. To nevar atsaukt.",
+      "webTitle": "Vides redaktors",
+      "webDescription": "Izveidojiet un rediģējiet vides Cloud Agent iestatījumos tīmeklī."
     }
   },
   "sessionShare": {

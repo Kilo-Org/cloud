@@ -5492,6 +5492,19 @@
       "sandboxRetry": "Pokušaj ponovo opcije sandboxa",
       "sandboxDedicatedLegacy": "Namjenski Standard (naslijeđeno)",
       "sandboxUnavailableSuffix": "(nedostupan)"
+    },
+    "environments": {
+      "title": "Okruženja Cloud Agent-a",
+      "subtitle": "Upravljajte okruženjima repozitorija za sesije Cloud Agent-a.",
+      "new": "Novo okruženje",
+      "create": "Kreiraj okruženje",
+      "editA11y": "Uredi {{name}}",
+      "deleteA11y": "Obriši {{name}}",
+      "emptyTitle": "Još nema okruženja",
+      "emptyDescription": "Kreirajte okruženje za ponovno korištenje podešavanja, varijabli i tajni u sesijama Cloud Agent-a.",
+      "deleteMessage": "Sesije Cloud Agent-a više neće koristiti {{name}}. Ovo se ne može poništiti.",
+      "webTitle": "Uređivač okruženja",
+      "webDescription": "Kreirajte i uređujte okruženja u postavkama Cloud Agent-a na webu."
     }
   },
   "sessionShare": {

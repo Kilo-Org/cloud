@@ -5393,6 +5393,19 @@
       "sandboxRetry": "تلاش دوباره برای گزینه‌های سندباکس",
       "sandboxDedicatedLegacy": "استاندارد اختصاصی (قدیمی)",
       "sandboxUnavailableSuffix": "(در دسترس نیست)"
+    },
+    "environments": {
+      "title": "محیط‌های Cloud Agent",
+      "subtitle": "مدیریت محیط‌های مخزن برای نشست‌های Cloud Agent.",
+      "new": "محیط جدید",
+      "create": "ساخت محیط",
+      "editA11y": "ویرایش {{name}}",
+      "deleteA11y": "حذف {{name}}",
+      "emptyTitle": "هنوز محیطی وجود ندارد",
+      "emptyDescription": "برای استفاده مجدد از راه‌اندازی، متغیرها و اسرار در نشست‌های Cloud Agent، یک محیط بسازید.",
+      "deleteMessage": "نشست‌های Cloud Agent دیگر از {{name}} استفاده نخواهند کرد. این کار قابل بازگشت نیست.",
+      "webTitle": "ویرایشگر محیط",
+      "webDescription": "محیط‌ها را در تنظیمات Cloud Agent در وب بسازید و ویرایش کنید."
     }
   },
   "sessionShare": {

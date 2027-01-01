@@ -122,6 +122,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/eligibility';
 import { getGatewaySettingsRefusal } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { openRouterServesAllowedProvider as openRouterServesAllowedProviderForRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/free-model-route-eligibility';
 import {
   resolveEmbeddingOrDecisionRoute,
   resolveTranscriptionRoute,
@@ -132,6 +133,7 @@ import {
   hasRecentPartnerUpstreamError,
   rememberPartnerUpstreamError,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/partner-upstream-error-cache';
+import { isFreeModelUpstreamCoolingDown } from '@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache';
 import { requestsPaidServerFeatures } from '@kilocode/web-shared/lib/ai-gateway/providers/remove-paid-server-features';
 import {
   getLocalFakeLlmProvider,
@@ -145,6 +147,8 @@ export type ProviderRoute = {
   provider: Provider;
   userByok: BYOKResult[] | null;
   readonly isFree: boolean;
+  /** Set when routing resolved this free gateway route's cooldown state in Redis. */
+  freeModelCoolingDown?: boolean;
   /** Skip paid-auth and organization policy checks. Used by bespoke direct-byok
    *  ids and non-public custom_llm2 because both already require explicit admin
    *  opt-in. A request that is neither free nor user funded still needs a
@@ -859,10 +863,32 @@ async function selectProvider(
     decision.step({ step: 'direct-byok-model', outcome: 'skipped', reason: 'no-match' });
   }
 
-  let kiloGateway: Promise<'vercel' | 'openrouter'> | undefined;
-  /** The gateway of Kilo's own route for the request. */
-  const kiloGatewayOf = () =>
-    (kiloGateway ??= shouldRouteToVercel(
+  let kiloGateway:
+    | Promise<{
+        gateway: 'vercel' | 'openrouter';
+        freeModelCoolingDown?: boolean;
+      }>
+    | undefined;
+  const openRouterServesAllowedProvider = () =>
+    openRouterServesAllowedProviderForRequest({
+      requestedModel,
+      getRoutingProviderConfig: () => input.getRoutingProviderConfig(),
+      kiloIgnoredProviders: input.kiloIgnoredProviders ?? [],
+    });
+  /**
+   * The gateway of Kilo's own route for the request. A free model cooling down on
+   * Vercel may use Kilo's OpenRouter route instead when the organization allows
+   * OpenRouter, the OpenRouter catalog serves the model, and at least one of its
+   * endpoints satisfies the effective provider preferences. The catalog and
+   * endpoint eligibility checks run before Redis, so ineligible models read no
+   * cooldown state; a checked healthy Vercel route carries that state to the
+   * upstream attempt. Paid models keep the configured gateway choice.
+   */
+  const resolvePreferredKiloGateway = async (): Promise<{
+    gateway: 'vercel' | 'openrouter';
+    freeModelCoolingDown?: boolean;
+  }> => {
+    const routesToVercel = await shouldRouteToVercel(
       {
         requestedModel,
         request,
@@ -874,14 +900,34 @@ async function selectProvider(
           await input.getRoutingProviderConfig(),
           input.kiloIgnoredProviders ?? []
         )
-    ).then(routesToVercel => (routesToVercel ? 'vercel' : 'openrouter')));
+    );
+    const preferred = routesToVercel ? 'vercel' : 'openrouter';
+    if (
+      !isFree ||
+      preferred !== 'vercel' ||
+      (input.openRouterDisabled ?? false) ||
+      !(await openRouterServesAllowedProvider())
+    ) {
+      return { gateway: preferred };
+    }
+    if (await isFreeModelUpstreamCoolingDown(requestedModel, 'vercel')) {
+      return { gateway: 'openrouter' };
+    }
+    return { gateway: 'vercel', freeModelCoolingDown: false };
+  };
+  const kiloGatewayOf = () =>
+    (kiloGateway ??= resolvePreferredKiloGateway()).then(choice => choice.gateway);
   /** Kilo's own gateway route for the request, paid with Kilo credits. */
   const kiloGatewayRoute = async (kiloCreditsFallback = false): Promise<ProviderRoute> => {
+    const choice = await (kiloGateway ??= resolvePreferredKiloGateway());
     return {
-      provider: (await kiloGatewayOf()) === 'vercel' ? VERCEL_AI_GATEWAY : OPENROUTER,
+      provider: choice.gateway === 'vercel' ? VERCEL_AI_GATEWAY : OPENROUTER,
       userByok: null,
       isFree,
       bypassAccessCheck: false,
+      ...(choice.freeModelCoolingDown === undefined
+        ? {}
+        : { freeModelCoolingDown: choice.freeModelCoolingDown }),
       ...(kiloCreditsFallback && !isFree ? { kiloCreditsFallback: true as const } : {}),
     };
   };

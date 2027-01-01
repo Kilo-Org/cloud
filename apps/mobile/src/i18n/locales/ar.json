@@ -5789,6 +5789,19 @@
       "sandboxRetry": "إعادة محاولة خيارات الصندوق الرملي",
       "sandboxDedicatedLegacy": "قياسي مخصص (قديم)",
       "sandboxUnavailableSuffix": "(غير متاح)"
+    },
+    "environments": {
+      "title": "بيئات Cloud Agent",
+      "subtitle": "إدارة بيئات المستودعات لجلسات Cloud Agent.",
+      "new": "بيئة جديدة",
+      "create": "إنشاء بيئة",
+      "editA11y": "تحرير {{name}}",
+      "deleteA11y": "حذف {{name}}",
+      "emptyTitle": "لا توجد بيئات بعد",
+      "emptyDescription": "أنشئ بيئة لإعادة استخدام الإعداد والمتغيرات والأسرار عبر جلسات Cloud Agent.",
+      "deleteMessage": "لن تستخدم جلسات Cloud Agent {{name}} بعد الآن. لا يمكن التراجع عن هذا.",
+      "webTitle": "محرر البيئة",
+      "webDescription": "أنشئ البيئات وحرّرها في إعدادات Cloud Agent على الويب."
     }
   },
   "sessionShare": {

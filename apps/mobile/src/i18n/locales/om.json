@@ -5393,6 +5393,19 @@
       "sandboxRetry": "Filannoo saandiboksii irra deebi'ii yaali",
       "sandboxDedicatedLegacy": "Istaandardii addaa (durii)",
       "sandboxUnavailableSuffix": "(hin argamu)"
+    },
+    "environments": {
+      "title": "Naannoowwan Cloud Agent",
+      "subtitle": "Naannoowwan kuusaa seeshiniiwwan Cloud Agent'f bulchi.",
+      "new": "Naannoo haaraa",
+      "create": "Naannoo uumi",
+      "editA11y": "{{name}} gulaali",
+      "deleteA11y": "{{name}} haqi",
+      "emptyTitle": "Naannoowwan ammaaf hin jiran",
+      "emptyDescription": "Qophii, jijjiiramoota fi iccitii seeshiniiwwan Cloud Agent keessatti irra deebi'ii fayyadamuuf naannoo uumi.",
+      "deleteMessage": "Seeshiniiwwan Cloud Agent {{name}} fayyadamuu hin dhiisanu. Kun deebi'ee hin danda'amu.",
+      "webTitle": "Gulaala naannoo",
+      "webDescription": "Naannoowwan qindeessaa Cloud Agent weebii irratti uumii gulaali."
     }
   },
   "sessionShare": {

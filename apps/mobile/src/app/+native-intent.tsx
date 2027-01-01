@@ -589,6 +589,20 @@ export function redirectSystemPath({
     if (memberChildOrgsFixture) {
       return `/(auth)/member-child-orgs-fixture?state=${memberChildOrgsFixture[1]}`;
     }
+    // Dev-only environments list states (`kiloapp:///dev/environments-fixture?state=happy`
+    // or `.../environments-fixture/<state>`): each link opens one fixed state without a backend.
+    const environmentsFixture =
+      /(?:^|\/)dev\/environments-fixture(?:\/(happy|empty|loading|error))?\/?(?:\?([^#]*))?(?:#.*)?$/.exec(
+        path
+      );
+    if (environmentsFixture) {
+      const state = environmentsFixture[1];
+      const query = environmentsFixture[2];
+      if (state !== undefined) {
+        return `/(auth)/environments-fixture?state=${state}`;
+      }
+      return `/(auth)/environments-fixture${query ? `?${query}` : ''}`;
+    }
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (/(?:^|\/)dev\/support-fixture\/?(?:[?#].*)?$/.test(path)) return '/(auth)/support-fixture';
     // Dev-only GitHub identity hint states under the repository field.

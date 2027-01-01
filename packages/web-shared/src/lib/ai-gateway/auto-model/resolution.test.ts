@@ -3,6 +3,8 @@ import type * as GatewayModelsCache from '@kilocode/web-shared/lib/ai-gateway/pr
 import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import type * as AutoFreeConfigModule from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config';
 import type * as AutoFreeStickinessModule from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
+import type * as FreeModelUpstreamErrorCacheModule from '@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache';
+import type { FreeModelGateway } from '@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache';
 
 const claudeReasoning: GatewayModelMap[string]['reasoning'] = {
   mandatory: false,
@@ -51,6 +53,16 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness',
     '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness'
   ),
   readAutoFreeStickyModel: jest.fn(async () => null),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache', () => ({
+  ...jest.requireActual<typeof FreeModelUpstreamErrorCacheModule>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache'
+  ),
+  getFreeModelCooldownGateways: jest.fn(async () => new Map()),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => ({
+  isVercelModel: jest.fn(async (model: string) => model === 'dual/model:free'),
+  isVercelRoutingEnabledForModel: jest.fn(async () => true),
 }));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-routers', () => ({
@@ -125,6 +137,9 @@ const { autoFreeStickyKey, readAutoFreeStickyModel: mockedReadAutoFreeStickyMode
 const { findCustomRouter: mockedFindCustomRouter } = jest.requireMock<
   jest.Mocked<typeof CustomRouters>
 >('@kilocode/web-shared/lib/ai-gateway/custom-routers');
+const { getFreeModelCooldownGateways: mockedGetFreeModelCooldownGateways } = jest.requireMock<
+  jest.Mocked<typeof FreeModelUpstreamErrorCacheModule>
+>('@kilocode/web-shared/lib/ai-gateway/providers/free-model-upstream-error-cache');
 
 const sampleDecision: AutoRoutingDecision = {
   model: 'anthropic/claude-haiku-4',
@@ -1016,6 +1031,315 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
     expect(result).toEqual({
       kind: 'ok',
       resolved: { model: 'poolside/laguna-s-2.1:free', reasoning: { enabled: false } },
+    });
+  });
+
+  it('routes around a free model cooling down on every gateway that serves it', async () => {
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'nvidia/nemotron-3-ultra-550b-a55b:free', weight: 100, reasoning: {} },
+      { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: { enabled: true } },
+    ]);
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([
+        ['nvidia/nemotron-3-ultra-550b-a55b:free', new Set<FreeModelGateway>(['openrouter'])],
+      ])
+    );
+
+    const result = await resolveAutoModel(
+      { ...baseParams, model: KILO_AUTO_FREE_MODEL.id, apiKind: 'chat_completions' },
+      zeroBalancePromise
+    );
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'poolside/laguna-s-2.1:free', reasoning: { enabled: true } },
+    });
+  });
+
+  it('ignores a remembered sticky model that is cooling down', async () => {
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'nvidia/nemotron-3-ultra-550b-a55b:free', weight: 1, reasoning: {} },
+      { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: {} },
+    ]);
+    mockedReadAutoFreeStickyModel.mockReset().mockResolvedValueOnce('poolside/laguna-s-2.1:free');
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([['poolside/laguna-s-2.1:free', new Set<FreeModelGateway>(['openrouter'])]])
+    );
+
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FREE_MODEL.id,
+        apiKind: 'chat_completions',
+        sessionId: 'task-1',
+      },
+      zeroBalancePromise
+    );
+
+    expect(result).toMatchObject({
+      kind: 'ok',
+      resolved: { model: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
+    });
+  });
+
+  it('keeps a candidate when only one of its gateways is cooling down', async () => {
+    mockedGetOpenRouterChatModelIds.mockResolvedValue(new Set(['dual/model:free']));
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'dual/model:free', weight: 1, reasoning: { enabled: true } },
+    ]);
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([['dual/model:free', new Set<FreeModelGateway>(['openrouter'])]])
+    );
+
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FREE_MODEL.id,
+        apiKind: 'chat_completions',
+        getAutoFreeRouteGateways: async () => ({ openRouter: true, vercel: true }),
+      },
+      zeroBalancePromise
+    );
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'dual/model:free', reasoning: { enabled: true } },
+    });
+  });
+
+  it('skips a candidate with a healthy OpenRouter route when the organization disables OpenRouter', async () => {
+    mockedGetOpenRouterChatModelIds.mockResolvedValue(
+      new Set(['dual/model:free', 'poolside/laguna-s-2.1:free'])
+    );
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'dual/model:free', weight: 100, reasoning: { enabled: true } },
+      { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: { enabled: true } },
+    ]);
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([['dual/model:free', new Set<FreeModelGateway>(['vercel'])]])
+    );
+    const random = jest.spyOn(Math, 'random').mockReturnValue(0);
+
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FREE_MODEL.id,
+        apiKind: 'chat_completions',
+        openRouterDisabled: true,
+        getAutoFreeRouteGateways: async () => ({ openRouter: false, vercel: true }),
+      },
+      zeroBalancePromise
+    );
+    random.mockRestore();
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'poolside/laguna-s-2.1:free', reasoning: { enabled: true } },
+    });
+  });
+
+  it('treats a cooling Vercel-opted-out candidate as unhealthy when OpenRouter is disabled', async () => {
+    mockedGetOpenRouterChatModelIds.mockResolvedValue(
+      new Set(['dual/model:free', 'poolside/laguna-s-2.1:free'])
+    );
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'dual/model:free', weight: 100, reasoning: { enabled: true } },
+      { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: { enabled: true } },
+    ]);
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([['dual/model:free', new Set<FreeModelGateway>(['vercel'])]])
+    );
+    const random = jest.spyOn(Math, 'random').mockReturnValue(0);
+
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FREE_MODEL.id,
+        apiKind: 'chat_completions',
+        openRouterDisabled: true,
+        getAutoFreeRouteGateways: async () => ({ openRouter: false, vercel: false }),
+      },
+      zeroBalancePromise
+    );
+    random.mockRestore();
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'poolside/laguna-s-2.1:free', reasoning: { enabled: true } },
+    });
+  });
+
+  it('keeps policy-allowed candidates and attempts upstream when every candidate is cooling down', async () => {
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: { enabled: true } },
+    ]);
+    const isAutoFreeCandidateAllowed = jest.fn(
+      async (modelId: string) => modelId === 'poolside/laguna-s-2.1:free'
+    );
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([['poolside/laguna-s-2.1:free', new Set<FreeModelGateway>(['openrouter'])]])
+    );
+
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FREE_MODEL.id,
+        apiKind: 'chat_completions',
+        isAutoFreeCandidateAllowed,
+      },
+      zeroBalancePromise
+    );
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'poolside/laguna-s-2.1:free', reasoning: { enabled: true } },
+    });
+    expect(isAutoFreeCandidateAllowed).toHaveBeenCalledWith('poolside/laguna-s-2.1:free');
+  });
+
+  it('skips openrouter/free fallback when effective provider preferences reject it', async () => {
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: { enabled: true } },
+    ]);
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([['poolside/laguna-s-2.1:free', new Set<FreeModelGateway>(['openrouter'])]])
+    );
+
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FREE_MODEL.id,
+        apiKind: 'chat_completions',
+        getAutoFreeRouteGateways: async modelId => ({
+          openRouter: modelId === 'poolside/laguna-s-2.1:free',
+          vercel: false,
+        }),
+      },
+      zeroBalancePromise
+    );
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'poolside/laguna-s-2.1:free', reasoning: { enabled: true } },
+    });
+  });
+
+  it('selects a healthy openrouter/free fallback when every configured candidate is cooling', async () => {
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: { enabled: true } },
+    ]);
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([['poolside/laguna-s-2.1:free', new Set<FreeModelGateway>(['openrouter'])]])
+    );
+
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FREE_MODEL.id,
+        apiKind: 'chat_completions',
+      },
+      zeroBalancePromise
+    );
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'openrouter/free', reasoning: { enabled: true } },
+    });
+    expect(mockedGetFreeModelCooldownGateways).toHaveBeenLastCalledWith([
+      'poolside/laguna-s-2.1:free',
+      'openrouter/free',
+    ]);
+  });
+
+  it('keeps policy-allowed candidates when the openrouter/free fallback is also cooling', async () => {
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: { enabled: true } },
+    ]);
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([
+        ['poolside/laguna-s-2.1:free', new Set<FreeModelGateway>(['openrouter'])],
+        ['openrouter/free', new Set<FreeModelGateway>(['openrouter'])],
+      ])
+    );
+
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FREE_MODEL.id,
+        apiKind: 'chat_completions',
+      },
+      zeroBalancePromise
+    );
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'poolside/laguna-s-2.1:free', reasoning: { enabled: true } },
+    });
+  });
+
+  it('treats a candidate as unhealthy when OpenRouter endpoints reject the effective provider restrictions', async () => {
+    mockedGetOpenRouterChatModelIds.mockResolvedValue(
+      new Set(['dual/model:free', 'poolside/laguna-s-2.1:free'])
+    );
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'dual/model:free', weight: 100, reasoning: { enabled: true } },
+      { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: { enabled: true } },
+    ]);
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([['dual/model:free', new Set<FreeModelGateway>(['vercel'])]])
+    );
+    const getAutoFreeRouteGateways = jest.fn(async (modelId: string) =>
+      modelId === 'dual/model:free'
+        ? { openRouter: false, vercel: true }
+        : { openRouter: true, vercel: false }
+    );
+    const random = jest.spyOn(Math, 'random').mockReturnValue(0);
+
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FREE_MODEL.id,
+        apiKind: 'chat_completions',
+        getAutoFreeRouteGateways,
+      },
+      zeroBalancePromise
+    );
+    random.mockRestore();
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'poolside/laguna-s-2.1:free', reasoning: { enabled: true } },
+    });
+    expect(getAutoFreeRouteGateways).toHaveBeenCalledWith('dual/model:free');
+  });
+
+  it('does not treat Vercel as a failover for a cooling OpenRouter-preferred candidate', async () => {
+    mockedGetOpenRouterChatModelIds.mockResolvedValue(
+      new Set(['dual/model:free', 'poolside/laguna-s-2.1:free'])
+    );
+    mockedGetConfiguredAutoFreeModels.mockResolvedValue([
+      { model: 'dual/model:free', weight: 100, reasoning: { enabled: true } },
+      { model: 'poolside/laguna-s-2.1:free', weight: 1, reasoning: { enabled: true } },
+    ]);
+    mockedGetFreeModelCooldownGateways.mockResolvedValueOnce(
+      new Map([['dual/model:free', new Set<FreeModelGateway>(['openrouter'])]])
+    );
+    const random = jest.spyOn(Math, 'random').mockReturnValue(0);
+
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: KILO_AUTO_FREE_MODEL.id,
+        apiKind: 'chat_completions',
+        getAutoFreeRouteGateways: async () => ({ openRouter: true, vercel: false }),
+      },
+      zeroBalancePromise
+    );
+    random.mockRestore();
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'poolside/laguna-s-2.1:free', reasoning: { enabled: true } },
     });
   });
 });

@@ -5393,6 +5393,19 @@
       "sandboxRetry": "د سینډ بکس انتخابونه بیا هڅه کړئ",
       "sandboxDedicatedLegacy": "ځانګړی معیاري (پخوانی)",
       "sandboxUnavailableSuffix": "(شتون نه لري)"
+    },
+    "environments": {
+      "title": "د Cloud Agent چاپېریالونه",
+      "subtitle": "د Cloud Agent ناستو لپاره د زېرمې چاپېریالونه مدیریت کړئ.",
+      "new": "نوی چاپېریال",
+      "create": "چاپېریال جوړ کړئ",
+      "editA11y": "{{name}} سم کړئ",
+      "deleteA11y": "{{name}} ړنګ کړئ",
+      "emptyTitle": "تر اوسه هېڅ چاپېریال نشته",
+      "emptyDescription": "یو چاپېریال جوړ کړئ چې د Cloud Agent د ناستو په اوږدو کې تنظیمات، متغیرونه او رازونه بیا وکاروئ.",
+      "deleteMessage": "د Cloud Agent ناستې نور {{name}} نه کاروي. دا بیرته نه شي کول کېدای.",
+      "webTitle": "د چاپېریال سمونګر",
+      "webDescription": "چاپېریالونه په ویب کې د Cloud Agent په تنظیماتو کې جوړ او سم کړئ."
     }
   },
   "sessionShare": {

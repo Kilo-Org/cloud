@@ -5308,6 +5308,19 @@
       "sandboxRetry": "Tún gbìyànjú àwọn àṣàyàn sandbox",
       "sandboxDedicatedLegacy": "Standard Ìyàsọ́tọ̀ (àtijó)",
       "sandboxUnavailableSuffix": "(kò wà)"
+    },
+    "environments": {
+      "title": "Àwọn àyíká Cloud Agent",
+      "subtitle": "Ṣàkóso àwọn àyíká repository fún àwọn ìjíròrò Cloud Agent.",
+      "new": "Àyíká tuntun",
+      "create": "Ṣẹ̀dá àyíká",
+      "editA11y": "Ṣe àtúnṣe {{name}}",
+      "deleteA11y": "Pa {{name}} rẹ́",
+      "emptyTitle": "Kò sí àyíká kankan síbẹ̀",
+      "emptyDescription": "Ṣẹ̀dá àyíká kan láti tún ìṣètò, àwọn oníyípadà àti àwọn àṣírí lò káàkiri àwọn ìjíròrò Cloud Agent.",
+      "deleteMessage": "Àwọn ìjíròrò Cloud Agent kò ní lò {{name}} mọ́. A kò lè yí èyí padà.",
+      "webTitle": "Olùṣàtúnṣe àyíká",
+      "webDescription": "Ṣẹ̀dá àti ṣàtúnṣe àwọn àyíká nínú àwọn ètò Cloud Agent lórí wẹ́ẹ̀bù."
     }
   },
   "sessionShare": {

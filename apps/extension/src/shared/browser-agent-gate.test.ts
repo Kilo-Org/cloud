@@ -2076,6 +2076,293 @@ describe('script calls', () => {
 
 /* eslint-disable vitest/no-conditional-in-test -- the concurrent-probe fake branches on CDP ownership probes to measure overlap */
 describe('preflight work deduplication', () => {
+  const flushMicrotasks = async (): Promise<void> => {
+    for (let turn = 0; turn < 200; turn += 1) {
+      // eslint-disable-next-line no-await-in-loop -- deterministic draining of pending promise continuations
+      await Promise.resolve();
+    }
+  };
+
+  const targetProbeSend = (method: string, params?: Record<string, unknown>): boolean =>
+    method === 'Runtime.callFunctionOn' &&
+    typeof params?.['functionDeclaration'] === 'string' &&
+    !params['functionDeclaration'].includes('ownerDocument');
+
+  it('starts the target sensitivity probe while the action-frame read is still pending', async () => {
+    const base = createSession();
+    let probeCalls = 0;
+    const session = {
+      ...base,
+      send: async (
+        method: string,
+        params?: Record<string, unknown>,
+        sessionId?: string
+      ): Promise<Record<string, unknown> | undefined> => {
+        if (targetProbeSend(method, params)) {
+          probeCalls += 1;
+        }
+
+        return base.send(method, params, sessionId);
+      },
+    };
+    const inventory: AgentFrameInventory = {
+      childSessions: new Map(),
+      complete: true,
+      frames: [{ id: 'main', origin: 'https://app.example.com', url: MAIN_URL }],
+    };
+    const readDeferred = Promise.withResolvers<AgentFrameInventory>();
+    let actionFrameReads = 0;
+    const pending = run({
+      args: { target: 'e5' },
+      readActionFrames: () => {
+        actionFrameReads += 1;
+
+        return readDeferred.promise;
+      },
+      readFrames: async () => inventory,
+      session,
+      toolName: 'browser_click',
+    });
+
+    await flushMicrotasks();
+    const probeStartedWhileReadPending = probeCalls === 1;
+    readDeferred.resolve(inventory);
+    const result = await pending;
+
+    expect(probeStartedWhileReadPending).toBe(true);
+    expect(actionFrameReads).toBe(1);
+    expect(result.ok).toBe(true);
+  });
+
+  it('skips the action-frame read and probe for uploads and file drops', async () => {
+    const inventory: AgentFrameInventory = {
+      childSessions: new Map(),
+      complete: true,
+      frames: [{ id: 'main', origin: 'https://app.example.com', url: MAIN_URL }],
+    };
+    const base = createSession();
+    let actionFrameReads = 0;
+    let probeCalls = 0;
+    const session = {
+      ...base,
+      send: async (
+        method: string,
+        params?: Record<string, unknown>,
+        sessionId?: string
+      ): Promise<Record<string, unknown> | undefined> => {
+        if (targetProbeSend(method, params)) {
+          probeCalls += 1;
+        }
+
+        return base.send(method, params, sessionId);
+      },
+    };
+    const readActionFrames = async (): Promise<AgentFrameInventory> => {
+      actionFrameReads += 1;
+
+      return inventory;
+    };
+    const upload = await run({
+      args: { paths: ['/tmp/receipt.pdf'] },
+      readActionFrames,
+      readFrames: async () => inventory,
+      session,
+      toolName: 'browser_file_upload',
+    });
+    const drop = await run({
+      args: { paths: ['/tmp/receipt.pdf'], target: 'e5' },
+      readActionFrames,
+      readFrames: async () => inventory,
+      session,
+      toolName: 'browser_drop',
+    });
+
+    expect(sensitiveReasonOf(upload)).toBe(SENSITIVE_REASON.fileUpload);
+    expect(sensitiveReasonOf(drop)).toBe(SENSITIVE_REASON.fileUpload);
+    expect(actionFrameReads).toBe(0);
+    expect(probeCalls).toBe(0);
+  });
+
+  it('still reads action frames for data-only and empty-path drops', async () => {
+    const inventory: AgentFrameInventory = {
+      childSessions: new Map(),
+      complete: true,
+      frames: [{ id: 'main', origin: 'https://app.example.com', url: MAIN_URL }],
+    };
+    let actionFrameReads = 0;
+    const readActionFrames = async (): Promise<AgentFrameInventory> => {
+      actionFrameReads += 1;
+
+      return inventory;
+    };
+    const emptyPaths = await run({
+      args: { paths: [], target: 'e5' },
+      readActionFrames,
+      readFrames: async () => inventory,
+      toolName: 'browser_drop',
+    });
+    const dataOnly = await run({
+      args: { data: 'text/plain', target: 'e5' },
+      readActionFrames,
+      readFrames: async () => inventory,
+      toolName: 'browser_drop',
+    });
+
+    expect(emptyPaths.ok).toBe(true);
+    expect(dataOnly.ok).toBe(true);
+    expect(actionFrameReads).toBe(2);
+  });
+
+  it('keeps OAuth consent ahead of a sensitive probe verdict', async () => {
+    const oauthInventory: AgentFrameInventory = {
+      childSessions: new Map(),
+      complete: true,
+      frames: [
+        {
+          id: 'main',
+          origin: 'https://accounts.google.com',
+          url: 'https://accounts.google.com/o/oauth2/v2/auth',
+        },
+      ],
+    };
+    let probeCalls = 0;
+    const base = createSession({
+      probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false },
+    });
+    const session = {
+      ...base,
+      send: async (
+        method: string,
+        params?: Record<string, unknown>,
+        sessionId?: string
+      ): Promise<Record<string, unknown> | undefined> => {
+        if (targetProbeSend(method, params)) {
+          probeCalls += 1;
+        }
+
+        return base.send(method, params, sessionId);
+      },
+    };
+    const result = await run({
+      args: { target: 'e5' },
+      authorized: [
+        ...grants,
+        { class: 'act', origin: 'https://accounts.google.com' },
+        { class: 'read', origin: 'https://accounts.google.com' },
+      ],
+      readActionFrames: async () => oauthInventory,
+      readFrames: async () => oauthInventory,
+      session,
+      toolName: 'browser_click',
+    });
+
+    expect(probeCalls).toBeGreaterThan(0);
+    expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.oauthConsent);
+  });
+
+  it('keeps an unverified target frame ahead of a sensitive probe verdict', async () => {
+    const frames = [
+      { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/' },
+      {
+        id: 'f1',
+        origin: 'https://pay.example.com',
+        parentId: 'main',
+        url: 'https://pay.example.com/widget',
+      },
+    ];
+    const result = await run({
+      args: { target: 'e12' },
+      readActionFrames: async () => ({
+        childSessions: new Map(),
+        complete: true,
+        frames: frames.slice(0, 1),
+      }),
+      readFrames: async () => ({
+        childSessions: new Map(),
+        complete: true,
+        frames,
+      }),
+      session: createSession({
+        nestedFrames: [
+          {
+            frameId: 'f1',
+            ownerBackendNodeId: 12,
+            securityOrigin: 'https://pay.example.com',
+            url: 'https://pay.example.com/widget',
+          },
+        ],
+        presentFieldFrames: ['main'],
+        targetNodeName: 'IFRAME',
+      }),
+      toolName: 'browser_evaluate',
+    });
+
+    expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.frameUnverified);
+  });
+
+  it('drains a pending probe before propagating an action-frame read failure and releasing handles', async () => {
+    const base = createSession();
+    const probeGate = Promise.withResolvers<void>();
+    let probeStarted = false;
+    const session = {
+      ...base,
+      send: async (
+        method: string,
+        params?: Record<string, unknown>,
+        sessionId?: string
+      ): Promise<Record<string, unknown> | undefined> => {
+        if (targetProbeSend(method, params)) {
+          probeStarted = true;
+          await probeGate.promise;
+        }
+
+        return base.send(method, params, sessionId);
+      },
+    };
+    const readDeferred = Promise.withResolvers<AgentFrameInventory>();
+    let settled = false;
+    const pending = run({
+      args: { target: 'e5' },
+      readActionFrames: () => readDeferred.promise,
+      readFrames: async () => ({
+        childSessions: new Map(),
+        complete: true,
+        frames: [{ id: 'main', origin: 'https://app.example.com', url: MAIN_URL }],
+      }),
+      session,
+      toolName: 'browser_click',
+    });
+    const observed = (async (): Promise<'resolved' | 'rejected'> => {
+      try {
+        await pending;
+        settled = true;
+
+        return 'resolved';
+      } catch {
+        settled = true;
+
+        return 'rejected';
+      }
+    })();
+
+    await flushMicrotasks();
+    const probeStartedBeforeFailure = probeStarted;
+    readDeferred.reject(new Error('action frames unavailable'));
+    await flushMicrotasks();
+    const settledBeforeProbeFinished = settled;
+    const releasedBeforeProbeFinished = session.sends.some(
+      entry => entry.method === 'Runtime.releaseObject'
+    );
+    probeGate.resolve();
+    const outcome = await observed;
+
+    expect(probeStartedBeforeFailure).toBe(true);
+    expect(settledBeforeProbeFinished).toBe(false);
+    expect(releasedBeforeProbeFinished).toBe(false);
+    expect(outcome).toBe('rejected');
+    expect(session.sends.some(entry => entry.method === 'Runtime.releaseObject')).toBe(true);
+  });
+
   it('reads the frame tree once for a call that does not classify a sensitive step', async () => {
     const session = createSession();
     const result = await run({

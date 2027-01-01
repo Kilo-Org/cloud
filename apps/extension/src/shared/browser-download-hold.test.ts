@@ -742,6 +742,80 @@ describe('the approved repeat', () => {
 
     expect(hold.needOf('session-1')).toBeUndefined();
   });
+
+  it('refuses a file after its armed approval expires', async () => {
+    const downloads = makeDownloads();
+    const { hold, reports } = makeHold(downloads);
+
+    hold.tab(agentTab());
+    hold.arm(armedNeed({ url: 'https://app.example/reports/q4.pdf' }));
+
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    hold.handle({ id: 1, referrer: page, url: 'https://app.example/reports/q4.pdf' }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hold.tracked(1)?.kind).toBe('blocked');
+    expect(reports).toEqual(['stopped:q4.pdf']);
+  });
+
+  it('keeps a page approval to one same-page file and refuses the next', async () => {
+    const downloads = makeDownloads();
+    const { hold, reports } = makeHold(downloads);
+
+    hold.tab(agentTab());
+    hold.arm(armedNeed({ url: 'https://app.example/reports/q4.pdf' }));
+
+    expect(
+      hold.handle(
+        { id: 1, referrer: page, url: 'https://app.example/reports/q4.pdf?click=2' },
+        () => {}
+      )
+    ).toBe(false);
+    expect(hold.tracked(1)?.kind).toBe('allowed');
+
+    hold.handle(
+      { id: 2, referrer: page, url: 'https://app.example/reports/q4.pdf?click=3' },
+      () => {}
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hold.tracked(2)?.kind).toBe('blocked');
+    expect(reports).toEqual(['stopped:q4.pdf']);
+  });
+
+  it('matches an exact approval only on the exact url and keeps page approvals on the approved tab', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+    const exact: ApprovalNeed = {
+      expiresAt: Date.now() + 60_000,
+      kind: 'armed',
+      session: 'session-1',
+      step,
+      tabId: 7,
+      target: { kind: 'exact', url: 'https://app.example/reports/q4.pdf' },
+    };
+
+    hold.tab(agentTab());
+    hold.arm(exact);
+
+    hold.handle(
+      { id: 1, referrer: page, url: 'https://app.example/reports/q4.pdf?click=2' },
+      () => {}
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hold.tracked(1)?.kind).toBe('blocked');
+
+    hold.tab({ detach: 7 });
+    hold.tab(agentTab({ tabId: 8 }));
+    hold.arm(armedNeed({ tabId: 7, url: 'https://app.example/reports/q4.pdf' }));
+    hold.handle(
+      { id: 2, referrer: 'https://app.example/reports', url: 'https://app.example/reports/q4.pdf' },
+      () => {}
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hold.tracked(2)?.kind).toBe('blocked');
+  });
 });
 
 describe('an unattributable download', () => {

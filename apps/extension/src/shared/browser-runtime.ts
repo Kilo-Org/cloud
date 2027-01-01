@@ -32,8 +32,15 @@ import type {
 } from './browser-agent-checks';
 import { postAgentNavigate, preflightAgentCall, takeStartedDownloads } from './browser-agent-gate';
 import type { BrowserSensitiveStep } from './browser-agent-gate';
-import { ATTRIBUTION_WAIT_MS, DOWNLOAD_PATH_SEPARATOR, targetOf } from './browser-download-hold';
+import {
+  ATTRIBUTION_WAIT_MS,
+  createDownloadApprovalStore,
+  DOWNLOAD_PATH_SEPARATOR,
+  downloadTargetMatches,
+  targetOf,
+} from './browser-download-hold';
 import type {
+  ApprovalNeed,
   DownloadHold,
   DownloadHoldNavigation,
   DownloadSettle,
@@ -404,14 +411,6 @@ const CLOSED_SESSION_LIMIT = 64;
  * browser does not retain every handle it has seen.
  */
 const SESSION_INCARNATION_LIMIT = 64;
-
-/**
- * How long a refused `browser_tabs new` step remembers the tab it opened, and
- * how many such tabs are remembered at once: the approved repeat redeems its
- * token promptly, and an expired entry is memory.
- */
-const STEP_TAB_TTL_MS = 2 * 60_000;
-const STEP_TAB_LIMIT = 32;
 
 /**
  * How long the guard waits for a download it stopped to reach `complete` or
@@ -1457,13 +1456,6 @@ interface OpenWatch {
 const downloadUrlOf = (item: { readonly url?: string | undefined }): string | undefined =>
   item.url === undefined || item.url === '' ? undefined : item.url;
 
-/**
- * Whether a url names the file a need names. A page that repeats its step can regenerate the query — a counter, a
- * signed link — so the file is identified by its page (origin and pathname), which is what the human approved.
- */
-const sameFileUrl = (needUrl: string, url: string | undefined): boolean =>
-  url !== undefined && (url === needUrl || pageOf(url) === pageOf(needUrl));
-
 /** Whether the browser created this item at or after `since`; an item with no readable time is taken as new. */
 const startedSince = (item: BrowserDownloadItem, since: number): boolean => {
   if (item.startTime === undefined) {
@@ -2260,6 +2252,9 @@ export const createBrowserRuntime = ({
   timings: timingOverrides,
 }: BrowserRuntimeDeps): BrowserRuntime => {
   const tokens = stepTokens ?? createStepTokenStore(now === undefined ? {} : { now });
+  /** The one approval a session's download redeemed, used by the guard when no hold persists its own copy. */
+  const approvals = createDownloadApprovalStore(now === undefined ? {} : { now });
+  const nowMs = (): number => (now === undefined ? Date.now() : now());
   /** The bounded windows this runtime pays: a test may shorten them while it runs on real timers. */
   const currentTimings = (): ResolvedRuntimeTimings => resolveRuntimeTimings(timingOverrides?.());
   // One WebMCP discovery/execution pair for every caller of this runtime: a CLI agent's call carries no options of its own, and reaches the page the way the panel's does.
@@ -2622,13 +2617,6 @@ export const createBrowserRuntime = ({
   const unguardedDownloads = new Map<string, DownloadReport[]>();
   /** Names one guard attempt; a record is counted by the attempt that opened it and by no other. */
   let attempts = 0;
-  /**
-   * The one file an approval buys, per session: the refused step's tab and the url its download had. The approval
-   * covers that file alone — a second download during the approved call, on another tab or another url, is
-   * Guarded as usual — so the need is bound to the first item the browser creates for that tab and url.
-   */
-  const approvedNeeds = new Map<string, StepTokenNeed & { itemId: number | undefined }>();
-
   /** Adds a delayed stop to one session's bounded queue, deduplicating the same file and url. */
   const queueLateStop = (session: string, stop: InterceptedStop): boolean => {
     const existing = lateInterceptedDownloads.get(session) ?? [];
@@ -2718,28 +2706,47 @@ export const createBrowserRuntime = ({
     })();
   };
 
-  /** Whether this item is the one file the session's approval bought; the first item for its tab and url is it. */
-  const approvedItem = (
-    session: string,
-    item: { readonly id: number; readonly tabId?: number | undefined; readonly url?: string }
-  ): boolean => {
-    const need = approvedNeeds.get(session);
+  /** The session's live approval: the hold's persisted record when present, else this runtime's local one. */
+  const currentApproval = (session: string): ApprovalNeed | undefined =>
+    downloadHold === undefined ? approvals.needOf(session) : downloadHold.needOf(session);
+
+  /** Whether this item is the one file the session's approval bought; a claim spends it so no second file passes. */
+  const approvedItem = (session: string, item: BrowserDownloadItem): boolean => {
+    const need = currentApproval(session);
 
     if (need === undefined) {
       return false;
     }
 
-    if (need.itemId !== undefined) {
+    if (need.kind === 'spent') {
       return need.itemId === item.id;
     }
 
-    const named = need.kind === 'exact' ? item.url === need.url : sameFileUrl(need.url, item.url);
+    const itemTab = item.tabId ?? need.tabId;
 
-    if ((item.tabId !== undefined && item.tabId !== need.tabId) || !named) {
+    if (item.tabId !== undefined && item.tabId !== need.tabId) {
       return false;
     }
 
-    need.itemId = item.id;
+    if (downloadHold !== undefined) {
+      return downloadTargetMatches(need.target, {
+        ...(item.filename === undefined ? {} : { filename: item.filename }),
+        id: item.id,
+        ...(item.url === undefined ? {} : { url: item.url }),
+      });
+    }
+
+    const armed = approvals.armedFor(session, itemTab, {
+      ...(item.filename === undefined ? {} : { filename: item.filename }),
+      id: item.id,
+      ...(item.url === undefined ? {} : { url: item.url }),
+    });
+
+    if (armed === undefined) {
+      return false;
+    }
+
+    approvals.spend(armed, item.id, fileNameOf(item));
 
     return true;
   };
@@ -2755,83 +2762,17 @@ export const createBrowserRuntime = ({
    * a guard sees for an approved download carries the url and nothing else.
    */
   const approvedNeedUrl = (session: string, url: string, tabId: number): boolean => {
-    const need = approvedNeeds.get(session);
-
-    if (need === undefined || need.tabId !== tabId) {
-      return false;
+    if (downloadHold === undefined) {
+      return approvals.matchesUrl(session, tabId, url);
     }
 
-    return need.kind === 'exact' ? url === need.url : sameFileUrl(need.url, url);
-  };
+    const need = downloadHold.needOf(session);
 
-  /**
-   * The tab a refused download step opened, keyed by the step itself. Its approved repeat navigates that tab: a
-   * `browser_tabs new` sent again would open a second tab and download the file twice.
-   */
-  const stepTabs = new Map<string, { readonly tabId: number; readonly since: number }>();
-
-  /**
-   * The step alone identifies its tab: the repeat may arrive on the caller's tab or on the one the step opened, and
-   * both are the same approval.
-   */
-  const stepTabKey = (binding: {
-    readonly argumentHash: string;
-    readonly session: string;
-    readonly toolName: string;
-  }): string => [binding.session, binding.toolName, binding.argumentHash].join('|');
-
-  /**
-   * A download approval belongs to one step on one tab, so that is what its record is filed under. Each tab's
-   * approval stays available for that tab's own retry.
-   */
-  const stepBindingKey = (binding: {
-    readonly argumentHash: string;
-    readonly session: string;
-    readonly tabId: number;
-    readonly toolName: string;
-  }): string =>
-    [binding.session, binding.toolName, binding.argumentHash, String(binding.tabId)].join('|');
-
-  /** Remembers the tab a refused `browser_tabs new` step opened, for the one repeat its token buys. */
-  const rememberStepTab = (step: DownloadStep): void => {
-    if (step.toolName !== 'browser_tabs') {
-      return;
-    }
-
-    const at = Date.now();
-
-    for (const [key, entry] of stepTabs) {
-      if (entry.since + STEP_TAB_TTL_MS < at) {
-        stepTabs.delete(key);
-      }
-    }
-
-    // The step's own tab is the one it opened, and the token issued for this step binds the same id.
-    stepTabs.set(stepTabKey(step), { since: at, tabId: step.tabId });
-
-    // Bounded: only a token that is about to be redeemed can still read one, and an expired entry is memory.
-    while (stepTabs.size > STEP_TAB_LIMIT) {
-      const oldest = stepTabs.keys().next().value;
-
-      if (oldest === undefined) {
-        break;
-      }
-
-      stepTabs.delete(oldest);
-    }
-  };
-
-  /** The tab a refused step opened, while its entry is live: the repeat redeems its token against this tab. */
-  const peekStepTab = (binding: {
-    readonly argumentHash: string;
-    readonly session: string;
-    readonly toolName: string;
-  }): number | undefined => {
-    const entry = stepTabs.get(stepTabKey(binding));
-
-    return entry === undefined || entry.since + STEP_TAB_TTL_MS < Date.now()
-      ? undefined
-      : entry.tabId;
+    return (
+      need !== undefined &&
+      need.tabId === tabId &&
+      downloadTargetMatches(need.target, { id: -1, url })
+    );
   };
 
   /** Closes a tab this call opened and then cannot use: a refusal must not leave it in the session's group. */
@@ -2852,97 +2793,6 @@ export const createBrowserRuntime = ({
     } catch {
       return undefined;
     }
-  };
-
-  /** The tab a refused step opened, taken once: the repeat that redeems the token is the only call that may have it. */
-  const takeStepTab = (binding: {
-    readonly argumentHash: string;
-    readonly session: string;
-    readonly toolName: string;
-  }): number | undefined => {
-    const tabId = peekStepTab(binding);
-
-    stepTabs.delete(stepTabKey(binding));
-
-    return tabId;
-  };
-
-  /**
-   * The binding each download approval was issued under, filed under the step it belongs to and the tab that approval
-   * was issued for. A refusal's retry is not re-classified as sensitive — post-action, the gate sees a file it never
-   * asked about — so the retry has no sensitive element of its own: the token still has to match the call it was
-   * issued for.
-   */
-  const approvedStepBindings = new Map<
-    string,
-    {
-      readonly binding: {
-        readonly element?: string | undefined;
-        readonly origin: string;
-        readonly tabId: number;
-      };
-      readonly since: number;
-    }
-  >();
-
-  /** Remembers the binding a download token was issued under, for the one repeat its token buys. */
-  const rememberApprovedBinding = (
-    step: {
-      readonly argumentHash: string;
-      readonly session: string;
-      readonly toolName: string;
-    },
-    binding: {
-      readonly element?: string | undefined;
-      readonly origin: string;
-      readonly tabId: number;
-    }
-  ): void => {
-    const at = Date.now();
-
-    for (const [key, entry] of approvedStepBindings) {
-      if (entry.since + STEP_TAB_TTL_MS < at) {
-        approvedStepBindings.delete(key);
-      }
-    }
-
-    approvedStepBindings.set(stepBindingKey({ ...step, tabId: binding.tabId }), {
-      binding,
-      since: at,
-    });
-
-    // Bounded the same way the step tabs are: only a token that is about to be redeemed can still read one.
-    while (approvedStepBindings.size > STEP_TAB_LIMIT) {
-      const oldest = approvedStepBindings.keys().next().value;
-
-      if (oldest === undefined) {
-        break;
-      }
-
-      approvedStepBindings.delete(oldest);
-    }
-  };
-
-  /** The binding a download approval for this step on this tab was issued under, while its entry is live. */
-  const peekApprovedBinding = (
-    step: {
-      readonly argumentHash: string;
-      readonly session: string;
-      readonly toolName: string;
-    },
-    tabId: number
-  ):
-    | {
-        readonly element?: string | undefined;
-        readonly origin: string;
-        readonly tabId: number;
-      }
-    | undefined => {
-    const entry = approvedStepBindings.get(stepBindingKey({ ...step, tabId }));
-
-    return entry === undefined || entry.since + STEP_TAB_TTL_MS < Date.now()
-      ? undefined
-      : entry.binding;
   };
 
   /**
@@ -2973,7 +2823,7 @@ export const createBrowserRuntime = ({
       toolName: step.toolName,
     });
 
-    rememberApprovedBinding(step, binding);
+    tokens.rememberApprovedBinding(step, binding);
 
     return token;
   };
@@ -2990,22 +2840,8 @@ export const createBrowserRuntime = ({
     }
 
     unguardedDownloads.delete(session);
-    approvedNeeds.delete(session);
+    approvals.clearSession(session);
     lastApprovedAt.delete(session);
-
-    // The session's steps are over with it: no later call may resolve one of their tabs.
-    for (const key of stepTabs.keys()) {
-      if (key.startsWith(`${session}|`)) {
-        stepTabs.delete(key);
-      }
-    }
-
-    // Nor may it redeem an approval for one of them: the token is burnt with the session that would present it.
-    for (const key of approvedStepBindings.keys()) {
-      if (key.startsWith(`${session}|`)) {
-        approvedStepBindings.delete(key);
-      }
-    }
   };
 
   /** A session that ends owes no approval, and its stopped files stay unreported: there is no model left to tell. */
@@ -3137,13 +2973,13 @@ export const createBrowserRuntime = ({
 
     // The file this session's approval bought is nobody's record: no record of an earlier step may adopt it, or the
     // Stop that follows would cancel the file the human approved.
-    const approvedNeed = approvedNeeds.get(session);
+    const approvedNeed = currentApproval(session);
 
     if (
-      approvedNeed !== undefined &&
-      approvedNeed.itemId === undefined &&
+      approvedNeed?.kind === 'armed' &&
       approvedNeed.tabId === input.tabId &&
-      sameFileUrl(approvedNeed.url, input.url)
+      input.url !== undefined &&
+      downloadTargetMatches(approvedNeed.target, { id: -1, url: input.url })
     ) {
       return undefined;
     }
@@ -4287,22 +4123,9 @@ export const createBrowserRuntime = ({
       tabDownloadSteps.delete(tabId);
     }
 
-    for (const [key, entry] of stepTabs) {
-      if (key.startsWith(`${sessionHandle}|`) && entry.tabId === tabId) {
-        stepTabs.delete(key);
-      }
-    }
-
-    for (const [key, entry] of approvedStepBindings) {
-      if (key.startsWith(`${sessionHandle}|`) && entry.binding.tabId === tabId) {
-        approvedStepBindings.delete(key);
-      }
-    }
-
-    if (approvedNeeds.get(sessionHandle)?.tabId === tabId) {
-      approvedNeeds.delete(sessionHandle);
-      lastApprovedAt.delete(sessionHandle);
-    }
+    tokens.clearTab(tabId);
+    approvals.forgetTab(tabId);
+    lastApprovedAt.delete(sessionHandle);
 
     const interceptorOwner =
       tabInterceptors.get(tabId)?.ownerSession() ?? dormantInterceptors.get(tabId)?.ownerSession;
@@ -4348,17 +4171,9 @@ export const createBrowserRuntime = ({
     chains.delete(tabId);
     // A step that opened this tab can never be repeated on it: forgetting the entry keeps a stale approval from
     // Resolving to a dead tab id.
-    for (const [key, entry] of stepTabs) {
-      if (entry.tabId === tabId) {
-        stepTabs.delete(key);
-      }
-    }
+    tokens.clearTab(tabId);
     // A download approval issued for a step on this tab has no call left to redeem it on.
-    for (const [key, entry] of approvedStepBindings) {
-      if (entry.binding.tabId === tabId) {
-        approvedStepBindings.delete(key);
-      }
-    }
+    approvals.forgetTab(tabId);
     inFlight.delete(tabId);
     activeCallSessions.delete(tabId);
     // A closed tab has no next call, so its linger is over and nothing will report what it left: both go with it.
@@ -4798,7 +4613,7 @@ export const createBrowserRuntime = ({
     // The tab this step opened, for the one repeat its token buys: sending `browser_tabs new` again would open
     // A second tab and download the file twice instead of receiving the one the human approved.
     if (step !== undefined) {
-      rememberStepTab(step);
+      tokens.rememberStepTab(step);
     }
 
     return needsPermissionOutcome([{ class: 'sensitive', origin, reason }], {
@@ -4839,7 +4654,7 @@ export const createBrowserRuntime = ({
 
     // A `browser_tabs new` step opened its tab before the file landed: the approved repeat navigates that tab.
     if (step !== undefined) {
-      rememberStepTab(step);
+      tokens.rememberStepTab(step);
     }
 
     const origin = step?.origin ?? '';
@@ -5455,7 +5270,11 @@ export const createBrowserRuntime = ({
         // A `browser_tabs new` step ran on the tab it opened, so its token binds that tab. The repeat may arrive on
         // That tab or on the one the CLI held before, and both are the same approval.
         const rememberedTab = stepOpensTab
-          ? peekStepTab({ argumentHash: stepHash, session: sessionKey, toolName: stepToolName })
+          ? tokens.peekStepTab({
+              argumentHash: stepHash,
+              session: sessionKey,
+              toolName: stepToolName,
+            })
           : undefined;
         // A remembered tab the browser no longer has is gone: the step cannot run, and asking must not console the
         // Approval by burning its token, so the call is refused before anything is consumed.
@@ -5537,7 +5356,7 @@ export const createBrowserRuntime = ({
             toolName: stepToolName,
           };
           const candidates: StepTokenBinding[] = [gateBinding];
-          const rememberedBinding = peekApprovedBinding(
+          const rememberedBinding = tokens.peekApprovedBinding(
             {
               argumentHash: stepHash,
               session: sessionKey,
@@ -5601,10 +5420,9 @@ export const createBrowserRuntime = ({
         // The approval buys exactly one file: the one the refused step started, the same tab and url. Any other
         // Download during this call — another url, another tab — is guarded as usual and reported with its own token.
         if (downloadApproved) {
-          lastApprovedAt.set(sessionKey, Date.now());
+          lastApprovedAt.set(sessionKey, nowMs());
 
           if (approvedNeed !== undefined) {
-            approvedNeeds.set(sessionKey, { itemId: undefined, ...approvedNeed });
             approvedFile = { need: approvedNeed, session: sessionKey };
           }
         }
@@ -5629,7 +5447,11 @@ export const createBrowserRuntime = ({
         // Navigates that tab instead, which is the guarded navigate the approval was for.
         const reusedTab =
           downloadApproved && stepOpensTab
-            ? takeStepTab({ argumentHash: stepHash, session: sessionKey, toolName: stepToolName })
+            ? tokens.takeStepTab({
+                argumentHash: stepHash,
+                session: sessionKey,
+                toolName: stepToolName,
+              })
             : undefined;
 
         // The approval is for that tab: without it a fresh `browser_tabs new` would start the file again, so the
@@ -6011,17 +5833,24 @@ export const createBrowserRuntime = ({
           }
         }
 
-        // The approval the repeat redeemed is the one file the hold lets through, and the item is held while the
-        // Tool runs: it has to be armed before the tool starts, whatever step the call is.
-        if (downloadHold !== undefined && approvedFile !== null) {
-          downloadHold.arm({
-            expiresAt: Date.now() + STEP_TOKEN_TTL_MS,
+        // The approval the repeat redeemed is the one file its guard lets through, and it is armed before the tool
+        // Runs whatever step the call is. The hold persists its own canonical record when present; without a hold
+        // the same canonical store backs the legacy guard.
+        if (approvedFile !== null) {
+          const armed: ApprovalNeed = {
+            expiresAt: nowMs() + STEP_TOKEN_TTL_MS,
             kind: 'armed',
             session: approvedFile.session,
             step: downloadStep,
             tabId: approvedFile.need.tabId,
             target: targetOfNeed(approvedFile.need),
-          });
+          };
+
+          if (downloadHold !== undefined) {
+            downloadHold.arm(armed);
+          } else {
+            approvals.arm(armed);
+          }
         }
 
         const downloadGuard =
@@ -6602,7 +6431,7 @@ export const createBrowserRuntime = ({
           // A second tab and download the file twice instead of receiving the one the human approved. The step ran
           // On the tab it opened, whether the transport opened it or this runtime did.
           if (downloadStep !== undefined) {
-            rememberStepTab(downloadStep);
+            tokens.rememberStepTab(downloadStep);
           }
 
           // The click already ran and the download was cancelled. `afterAction` tells the CLI not to replay it.

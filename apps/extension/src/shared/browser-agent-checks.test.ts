@@ -19,6 +19,7 @@ import {
   runsPageCode,
   SENSITIVE_REASON,
   sensitiveReasonForField,
+  STEP_TOKEN_TTL_MS,
   toBrowserOrigin,
   toolGrantClass,
 } from './browser-agent-checks';
@@ -477,6 +478,78 @@ describe('step tokens', () => {
     clock += 60_000;
     expect(store.take(second, [binding]).ok).toBe(false);
     expect(store.size()).toBe(0);
+  });
+
+  it('keeps step-retry metadata on the step-token clock and expires it after its lifetime', () => {
+    let clock = 1000;
+    const store = createStepTokenStore({ now: () => clock, random: () => 'token-meta' });
+    const step = {
+      argumentHash: 'step-hash',
+      session: 'session-1',
+      tabId: 7,
+      toolName: 'browser_tabs',
+    };
+    const approved = { element: 'e12', origin: 'https://example.com', tabId: 7 };
+
+    store.rememberStepTab(step);
+    store.rememberApprovedBinding(step, approved);
+
+    clock += STEP_TOKEN_TTL_MS - 1;
+    expect(store.peekStepTab(step)).toBe(7);
+    expect(store.peekApprovedBinding(step, 7)).toStrictEqual(approved);
+
+    clock += 1;
+    expect(store.peekStepTab(step)).toBeUndefined();
+    expect(store.peekApprovedBinding(step, 7)).toBeUndefined();
+  });
+
+  it('consumes a remembered step tab once and clears metadata with its session or tab', () => {
+    const store = createStepTokenStore({
+      now: () => 1000,
+      random: () => 'token-cleanup',
+    });
+    const first = {
+      argumentHash: 'step-one',
+      session: 'session-1',
+      tabId: 7,
+      toolName: 'browser_tabs',
+    };
+    const second = { ...first, argumentHash: 'step-two', tabId: 8 };
+    const binding = { element: 'e1', origin: 'https://example.com', tabId: 7 };
+
+    store.rememberStepTab(first);
+    store.rememberStepTab(second);
+    store.rememberApprovedBinding(first, binding);
+
+    expect(store.takeStepTab(first)).toBe(7);
+    expect(store.peekStepTab(first)).toBeUndefined();
+    expect(store.peekStepTab(second)).toBe(8);
+    expect(store.peekApprovedBinding(first, 7)).toStrictEqual(binding);
+
+    store.clearTab(7);
+    expect(store.peekApprovedBinding(first, 7)).toBeUndefined();
+
+    store.rememberApprovedBinding(second, { ...binding, tabId: 8 });
+    store.clearSession('session-1');
+    expect(store.peekStepTab(second)).toBeUndefined();
+    expect(store.peekApprovedBinding(second, 8)).toBeUndefined();
+  });
+
+  it('bounds remembered step-retry metadata', () => {
+    const store = createStepTokenStore({ now: () => 1000 });
+    const stepAt = (tabId: number) => ({
+      argumentHash: `step-${String(tabId)}`,
+      session: 'session-1',
+      tabId,
+      toolName: 'browser_tabs',
+    });
+
+    for (let tabId = 0; tabId < 40; tabId += 1) {
+      store.rememberStepTab(stepAt(tabId));
+    }
+
+    expect(store.peekStepTab(stepAt(0))).toBeUndefined();
+    expect(store.peekStepTab(stepAt(39))).toBe(39);
   });
 });
 

@@ -431,10 +431,10 @@ const nameOfItem = (
 };
 
 /** Whether this download is the file a target names. */
-const targetMatches = (
+export const downloadTargetMatches = (
   target: DownloadTarget,
   item: DownloadHoldItem,
-  announcement: DownloadHoldAnnouncement | undefined
+  announcement?: DownloadHoldAnnouncement | undefined
 ): boolean => {
   if (target.kind === 'exact') {
     return item.url === target.url;
@@ -512,6 +512,121 @@ export interface DownloadHoldNavigation {
   readonly until: number;
 }
 
+/**
+ * The one approval a session holds: armed until its token lifetime ends, then spent by the one file it bought.
+ * Both the hold and the legacy guard read and write through this store, so their lifetime, tab scoping, and
+ * target matching cannot drift apart.
+ */
+export interface DownloadApprovalStore {
+  /** Arms the approval a redeemed step token carries, replacing the session's earlier one. */
+  readonly arm: (need: ApprovalNeed) => void;
+  /** The armed approval matching this tab and item, with expired approvals dropped before matching. */
+  readonly armedFor: (
+    session: string,
+    tabId: number,
+    item: DownloadHoldItem,
+    announcement?: DownloadHoldAnnouncement | undefined
+  ) => ApprovalNeed | undefined;
+  /** Matches an approved download from its url alone, before the browser names its item. */
+  readonly matchesUrl: (session: string, tabId: number, url: string) => boolean;
+  readonly clearSession: (session: string) => void;
+  /** Drops every approval issued for a disposed tab. */
+  readonly forgetTab: (tabId: number) => void;
+  /** The session's approval, dropped once its token's own lifetime is over. */
+  readonly needOf: (session: string) => ApprovalNeed | undefined;
+  /** Marks the approval spent: the one file it bought is the only one it can exempt. */
+  readonly spend: (need: ApprovalNeed, itemId: number, filename: string) => ApprovalNeed;
+}
+
+export const createDownloadApprovalStore = ({
+  now = Date.now,
+  onSpent,
+}: {
+  readonly now?: () => number;
+  readonly onSpent?: ((need: ApprovalNeed) => void) | undefined;
+} = {}): DownloadApprovalStore => {
+  const needs = new Map<string, ApprovalNeed>();
+
+  const needOf = (session: string): ApprovalNeed | undefined => {
+    const need = needs.get(session);
+
+    if (need === undefined) {
+      return undefined;
+    }
+
+    if (need.kind === 'armed' && need.expiresAt <= now()) {
+      // The token that carried it is gone, so the approval it asked for is gone too.
+      needs.delete(session);
+
+      return undefined;
+    }
+
+    return need;
+  };
+
+  const armedFor = (
+    session: string,
+    tabId: number,
+    item: DownloadHoldItem,
+    announcement?: DownloadHoldAnnouncement | undefined
+  ): ApprovalNeed | undefined => {
+    const need = needOf(session);
+
+    return need?.kind === 'armed' &&
+      need.tabId === tabId &&
+      downloadTargetMatches(need.target, item, announcement)
+      ? need
+      : undefined;
+  };
+
+  const spend = (need: ApprovalNeed, itemId: number, filename: string): ApprovalNeed => {
+    const spent: ApprovalNeed = {
+      filename,
+      itemId,
+      kind: 'spent',
+      session: need.session,
+      step: need.step,
+      tabId: need.tabId,
+      target: need.target,
+    };
+
+    needs.set(need.session, spent);
+    // The one file the approval bought is spent: a record that keeps the armed need would let a restarted worker
+    // Arm the same approval again, and a second file would land without a new human answer.
+    onSpent?.(spent);
+
+    return spent;
+  };
+
+  return {
+    armedFor,
+    arm: need => {
+      needs.set(need.session, need);
+    },
+    clearSession: session => {
+      needs.delete(session);
+    },
+    forgetTab: tabId => {
+      for (const [session, need] of needs) {
+        if (need.tabId === tabId) {
+          needs.delete(session);
+        }
+      }
+    },
+    matchesUrl: (session, tabId, url) => {
+      const need = needOf(session);
+
+      return (
+        need !== undefined &&
+        need.tabId === tabId &&
+        downloadTargetMatches(need.target, { id: -1, url })
+      );
+    },
+    needOf,
+    spend,
+  };
+};
+
 export const createDownloadHold = ({
   cancel,
   now = Date.now,
@@ -535,7 +650,10 @@ export const createDownloadHold = ({
 
     return value ?? fallback;
   };
-  const needs = new Map<string, ApprovalNeed>();
+  const approvals = createDownloadApprovalStore({
+    now,
+    ...(onSpent === undefined ? {} : { onSpent }),
+  });
   const tracked = new Map<number, TrackedDownload>();
   const owed = new Map<string, DownloadHoldReport[]>();
   /** Live agent tabs, by id: the page each one is on, its session, and the step that last ran there. */
@@ -663,22 +781,7 @@ export const createDownloadHold = ({
   };
 
   /** The session's approval, dropped once its token's own lifetime is over. */
-  const needOf = (session: string): ApprovalNeed | undefined => {
-    const need = needs.get(session);
-
-    if (need === undefined) {
-      return undefined;
-    }
-
-    if (need.kind === 'armed' && need.expiresAt <= now()) {
-      // The token that carried it is gone, so the approval it asked for is gone too.
-      needs.delete(session);
-
-      return undefined;
-    }
-
-    return need;
-  };
+  const needOf = (session: string): ApprovalNeed | undefined => approvals.needOf(session);
 
   /** Forgets announcements past their window: an item that lands later opens a fresh decision. */
   const pruneAnnouncements = (at: number): void => {
@@ -902,26 +1005,6 @@ export const createDownloadHold = ({
     }
   };
 
-  /** Marks the need spent: the approval bought this one item and no other. */
-  const spend = (need: ApprovalNeed, itemId: number, filename: string): ApprovalNeed => {
-    const spent: ApprovalNeed = {
-      filename,
-      itemId,
-      kind: 'spent',
-      session: need.session,
-      step: need.step,
-      tabId: need.tabId,
-      target: need.target,
-    };
-
-    needs.set(need.session, spent);
-    // The one file the approval bought is spent: a record that keeps the armed need would let a restarted worker
-    // Arm the same approval again, and a second file would land without a new human answer.
-    onSpent?.(spent);
-
-    return spent;
-  };
-
   /**
    * `held` → `escaped`: the hold cannot prove the file is gone, so the model is told it may exist. The state is
    * returned rather than written: a settling download stays `held` until its report is queued, so a call's settle
@@ -950,7 +1033,7 @@ export const createDownloadHold = ({
       filename: state.filename,
       itemId: state.itemId,
       kind: 'allowed',
-      need: spend(state.need, state.itemId, state.filename),
+      need: approvals.spend(state.need, state.itemId, state.filename),
       since: state.since,
       tabId: state.tabId,
       url: state.url,
@@ -1017,15 +1100,7 @@ export const createDownloadHold = ({
     tab: DownloadHoldTab,
     item: DownloadHoldItem,
     announcement: DownloadHoldAnnouncement | undefined
-  ): ApprovalNeed | undefined => {
-    const need = needOf(tab.session);
-
-    return need?.kind === 'armed' &&
-      need.tabId === tab.tabId &&
-      targetMatches(need.target, item, announcement)
-      ? need
-      : undefined;
-  };
+  ): ApprovalNeed | undefined => approvals.armedFor(tab.session, tab.tabId, item, announcement);
 
   /** What carries a file no approval asked for: the step whose download it is. */
   const ownerOf = (tab: DownloadHoldTab, item: DownloadHoldItem): ApprovalNeed | undefined => {
@@ -1201,7 +1276,7 @@ export const createDownloadHold = ({
 
         // No item ever claimed it: the browser raised the item where this guard could
         // not see it, or never raised one at all. Either way the file may exist.
-        const need = needs.get(session) ?? {
+        const need = needOf(session) ?? {
           expiresAt: now(),
           kind: 'armed' as const,
           session,
@@ -1255,10 +1330,10 @@ export const createDownloadHold = ({
       }
     },
     arm: need => {
-      needs.set(need.session, need);
+      approvals.arm(need);
     },
     closeSession: session => {
-      needs.delete(session);
+      approvals.clearSession(session);
       owed.delete(session);
 
       for (const [tabId, tab] of tabs) {

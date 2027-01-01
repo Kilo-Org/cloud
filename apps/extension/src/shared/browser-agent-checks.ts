@@ -624,6 +624,9 @@ export const sensitiveReasonForField = (kind: BrowserSensitiveField['kind']): st
 /** How long a step token, and the one file its need names, lives. */
 export const STEP_TOKEN_TTL_MS = 60_000;
 
+/** How many step-retry records are kept at once: only a token about to be redeemed can still read one. */
+const STEP_TAB_LIMIT = 32;
+
 /** What a step token binds: the tab, the element, the tool, and the exact arguments. */
 export interface StepTokenBinding {
   readonly argumentHash: string;
@@ -660,11 +663,45 @@ export interface StepTokenTake {
   readonly reason?: string | undefined;
 }
 
+/** The call identity a step-retry record is filed under. */
+export interface StepTokenStep {
+  readonly argumentHash: string;
+  readonly session: string;
+  readonly toolName: string;
+}
+
+/** A `browser_tabs new` step's identity, including the tab it opened. */
+export interface StepTokenStepInput extends StepTokenStep {
+  readonly tabId: number;
+}
+
+/** The binding a download approval was issued under, restored for its retry. */
+export interface StepApprovalBinding {
+  readonly element?: string | undefined;
+  readonly origin: string;
+  readonly tabId: number;
+}
+
 export interface StepTokenStore {
-  /** Burns every token a session still holds: an ended session's approvals must not outlive it. */
+  /** Burns every token and retry record a session still holds: an ended session's approvals must not outlive it. */
   readonly clearSession: (session: string) => void;
+  /** Forgets the retry records of a closed tab: no call is left to redeem them on it. */
+  readonly clearTab: (tabId: number) => void;
   /** Issues a single-use token bound to one call; the clock is the store's, not the caller's. */
   readonly issue: (input: StepTokenIssue) => string;
+  /** The tab a refused `browser_tabs new` step opened, while its token lifetime is live. */
+  readonly peekStepTab: (step: StepTokenStep) => number | undefined;
+  /** Takes the tab a refused `browser_tabs new` step opened, once: the repeat redeeming its token consumes it. */
+  readonly takeStepTab: (step: StepTokenStep) => number | undefined;
+  /** Remembers the tab a refused `browser_tabs new` step opened, for the one repeat its token buys. */
+  readonly rememberStepTab: (step: StepTokenStepInput) => void;
+  /** Remembers the binding a download token was issued under, for the one repeat its token buys. */
+  readonly rememberApprovedBinding: (step: StepTokenStep, binding: StepApprovalBinding) => void;
+  /** The binding a download approval for this step on this tab was issued under, while live. */
+  readonly peekApprovedBinding: (
+    step: StepTokenStep,
+    tabId: number
+  ) => StepApprovalBinding | undefined;
   /**
    * Consumes a token and answers what it carried. The need lives exactly as long as the token — a human may take
    * Minutes to approve — so it is never tied to a download record the browser's own pruning removes. The bindings are
@@ -884,6 +921,19 @@ export const createStepTokenStore = ({
       readonly reason: string;
     }
   >();
+  /** Retry metadata lives on the step-token clock and dies with its token lifetime, so the two never drift. */
+  const stepTabs = new Map<
+    string,
+    { readonly expiresAt: number; readonly session: string; readonly tabId: number }
+  >();
+  const approvedBindings = new Map<
+    string,
+    { readonly binding: StepApprovalBinding; readonly expiresAt: number; readonly session: string }
+  >();
+  const stepKey = (step: StepTokenStep): string =>
+    [step.session, step.toolName, step.argumentHash].join('|');
+  const bindingKey = (step: StepTokenStep, tabId: number): string =>
+    [step.session, step.toolName, step.argumentHash, String(tabId)].join('|');
 
   const prune = (): void => {
     const time = now();
@@ -892,6 +942,30 @@ export const createStepTokenStore = ({
       if (stored.expiresAt <= time) {
         tokens.delete(token);
       }
+    }
+
+    for (const [key, entry] of stepTabs) {
+      if (entry.expiresAt <= time) {
+        stepTabs.delete(key);
+      }
+    }
+
+    for (const [key, entry] of approvedBindings) {
+      if (entry.expiresAt <= time) {
+        approvedBindings.delete(key);
+      }
+    }
+  };
+
+  const bound = <Value>(map: Map<string, Value>): void => {
+    while (map.size > STEP_TAB_LIMIT) {
+      const oldest = map.keys().next().value;
+
+      if (oldest === undefined) {
+        break;
+      }
+
+      map.delete(oldest);
     }
   };
 
@@ -926,6 +1000,75 @@ export const createStepTokenStore = ({
           tokens.delete(token);
         }
       }
+
+      for (const [key, entry] of stepTabs) {
+        if (entry.session === session) {
+          stepTabs.delete(key);
+        }
+      }
+
+      for (const [key, entry] of approvedBindings) {
+        if (entry.session === session) {
+          approvedBindings.delete(key);
+        }
+      }
+    },
+    clearTab: tabId => {
+      prune();
+
+      for (const [key, entry] of stepTabs) {
+        if (entry.tabId === tabId) {
+          stepTabs.delete(key);
+        }
+      }
+
+      for (const [key, entry] of approvedBindings) {
+        if (entry.binding.tabId === tabId) {
+          approvedBindings.delete(key);
+        }
+      }
+    },
+    peekApprovedBinding: (step, tabId) => {
+      prune();
+
+      return approvedBindings.get(bindingKey(step, tabId))?.binding;
+    },
+    peekStepTab: step => {
+      prune();
+
+      return stepTabs.get(stepKey(step))?.tabId;
+    },
+    rememberApprovedBinding: (step, binding) => {
+      prune();
+      approvedBindings.set(bindingKey(step, binding.tabId), {
+        binding,
+        expiresAt: now() + STEP_TOKEN_TTL_MS,
+        session: step.session,
+      });
+      bound(approvedBindings);
+    },
+    rememberStepTab: step => {
+      if (step.toolName !== 'browser_tabs') {
+        return;
+      }
+
+      prune();
+      stepTabs.set(stepKey(step), {
+        expiresAt: now() + STEP_TOKEN_TTL_MS,
+        session: step.session,
+        tabId: step.tabId,
+      });
+      bound(stepTabs);
+    },
+    takeStepTab: step => {
+      prune();
+
+      const key = stepKey(step);
+      const tabId = stepTabs.get(key)?.tabId;
+
+      stepTabs.delete(key);
+
+      return tabId;
     },
     issue: input => {
       prune();

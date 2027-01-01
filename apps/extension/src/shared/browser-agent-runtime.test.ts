@@ -25,6 +25,7 @@ import type {
 } from './browser-runtime';
 import {
   AGENT_TAB_OUTSIDE_GROUP_ERROR,
+  createStepTokenStore,
   DOWNLOAD_BLOCKED_BY_BROWSER_ERROR,
   DOWNLOAD_STEP_TAB_GONE_ERROR,
   hashBrowserToolArguments,
@@ -32,8 +33,9 @@ import {
   NEEDS_PERMISSION_ERROR,
   ORIGIN_CHANGED_ERROR,
   SENSITIVE_REASON,
+  STEP_TOKEN_TTL_MS,
 } from './browser-agent-checks';
-import type { BrowserGrant } from './browser-agent-checks';
+import type { BrowserGrant, StepTokenStore } from './browser-agent-checks';
 import { createRuntimeBrowserBridge } from './local-agents/browser-bridge';
 import { LOCAL_AGENT_ERROR_CODES } from './local-agents/jsonrpc';
 import { INTERCEPT_IDLE_DISARM_MS } from './browser-download-intercept';
@@ -623,8 +625,10 @@ const createHarness = async (
     readonly downloadsGranted?: boolean;
     readonly downloadsResolver?: () => BrowserDownloadsApi | undefined;
     readonly leases?: TabLeaseRegistry;
+    readonly now?: () => number;
     readonly responseInterceptPersistence?: ResponseInterceptPersistence;
     readonly share?: boolean;
+    readonly stepTokens?: StepTokenStore;
     readonly tabGroups?: BrowserTabGroupController;
     readonly tabsApi?: BrowserTabsApi;
     readonly useProductionTimings?: boolean;
@@ -651,10 +655,12 @@ const createHarness = async (
     ...(downloadsApi === undefined ? {} : { downloadsApi }),
     ...(options.downloadHold === undefined ? {} : { downloadHold: options.downloadHold }),
     leases,
+    ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.responseInterceptPersistence === undefined
       ? {}
       : { responseInterceptPersistence: options.responseInterceptPersistence }),
     scriptingApi: undefined,
+    ...(options.stepTokens === undefined ? {} : { stepTokens: options.stepTokens }),
     ...(options.tabGroups === undefined ? {} : { tabGroups: options.tabGroups }),
     tabsApi: options.tabsApi ?? createTabsApi(),
     ...(options.useProductionTimings === true
@@ -1868,6 +1874,163 @@ describe('agent browser calls', () => {
     });
     expect(expectStepToken(approved)).toBeDefined();
     expect([downloads.cancelled, downloads.removed]).toStrictEqual([[41, 43], []]);
+  });
+
+  it('stops an approved file when its approval expires before the item arrives', async () => {
+    const downloads = createFakeDownloads();
+    let clock = Date.now();
+    const { cdp, runtime } = await createHarness({
+      downloadsApi: downloads.api,
+      now: () => clock,
+    });
+    let presses = 0;
+
+    cdp.setHandlers({
+      'Input.dispatchMouseEvent': params => {
+        if (params?.['type'] === 'mousePressed') {
+          presses += 1;
+
+          if (presses === 1) {
+            downloads.emit({ id: 41, tabId: TAB_ID, url: `${MAIN_ORIGIN}/report.txt` });
+          } else if (presses === 2) {
+            // The approval armed before the tool runs expires before the browser creates its item.
+            clock += STEP_TOKEN_TTL_MS + 1;
+            downloads.emit({ id: 42, tabId: TAB_ID, url: `${MAIN_ORIGIN}/report.txt` });
+          }
+        }
+
+        return {};
+      },
+    });
+
+    const click = (sensitive: readonly string[]) =>
+      runtime.runTool({
+        agent: { authorized: [readGrant, actGrant], sensitive: [...sensitive] },
+        arguments: { target: '#pay' },
+        caller: agent(),
+        tabId: TAB_ID,
+        toolName: 'browser_click',
+      });
+
+    const refused = await click([]);
+
+    expect(refused.kind).toBe('needs_permission');
+
+    const approved = await click([expectStepToken(refused)]);
+
+    expect(approved).toMatchObject({
+      afterAction: true,
+      items: [{ class: 'sensitive', origin: MAIN_ORIGIN, reason: SENSITIVE_REASON.download }],
+      kind: 'needs_permission',
+    });
+    expect(downloads.cancelled).toStrictEqual([41, 42]);
+  });
+
+  it('keeps only the first same-page file of an approved gesture in the legacy guard', async () => {
+    const downloads = createFakeDownloads();
+    const { cdp, runtime } = await createHarness({ downloadsApi: downloads.api });
+    let commands = 0;
+
+    cdp.setHandlers({
+      'Input.dispatchMouseEvent': () => {
+        const click = Math.floor(commands / 2);
+
+        commands += 1;
+
+        if (commands % 2 === 0) {
+          if (click === 0) {
+            downloads.emit({ id: 41, tabId: TAB_ID, url: `${MAIN_ORIGIN}/report.txt` });
+          } else if (click === 1) {
+            downloads.emit({
+              id: 42,
+              tabId: TAB_ID,
+              url: `${MAIN_ORIGIN}/report.txt?click=2`,
+            });
+            downloads.emit({
+              id: 43,
+              tabId: TAB_ID,
+              url: `${MAIN_ORIGIN}/report.txt?click=3`,
+            });
+          }
+        }
+
+        return {};
+      },
+    });
+
+    const click = (sensitive: readonly string[]) =>
+      runtime.runTool({
+        agent: { authorized: [readGrant, actGrant], sensitive: [...sensitive] },
+        arguments: { target: '#pay' },
+        caller: agent(),
+        tabId: TAB_ID,
+        toolName: 'browser_click',
+      });
+
+    const refused = await click([]);
+
+    expect(refused.kind).toBe('needs_permission');
+
+    const approved = await click([expectStepToken(refused)]);
+
+    expect(approved).toMatchObject({
+      afterAction: true,
+      items: [{ class: 'sensitive', origin: MAIN_ORIGIN, reason: SENSITIVE_REASON.download }],
+      kind: 'needs_permission',
+    });
+    expect(expectStepToken(approved)).toBeDefined();
+    expect(downloads.cancelled).toStrictEqual([41, 43]);
+  });
+
+  it('stores a download approval binding in the step-token store until its lifetime ends', async () => {
+    let clock = Date.now();
+    const tokens = createStepTokenStore({ now: () => clock });
+    const downloads = createFakeDownloads();
+    const { cdp, runtime } = await createHarness({
+      downloadsApi: downloads.api,
+      now: () => clock,
+      stepTokens: tokens,
+    });
+    let presses = 0;
+
+    cdp.setHandlers({
+      'Input.dispatchMouseEvent': params => {
+        if (params?.['type'] === 'mousePressed') {
+          presses += 1;
+
+          if (presses === 1) {
+            downloads.emit({ id: 41, tabId: TAB_ID, url: `${MAIN_ORIGIN}/report.txt` });
+          }
+        }
+
+        return {};
+      },
+    });
+
+    const click = (sensitive: readonly string[]) =>
+      runtime.runTool({
+        agent: { authorized: [readGrant, actGrant], sensitive: [...sensitive] },
+        arguments: { target: '#pay' },
+        caller: agent(),
+        tabId: TAB_ID,
+        toolName: 'browser_click',
+      });
+
+    const refused = await click([]);
+    const step = {
+      argumentHash: hashStepTokenArguments({ target: '#pay' }),
+      session: 'session-1',
+      toolName: 'browser_click',
+    };
+
+    expect(refused.kind).toBe('needs_permission');
+    expect(tokens.peekApprovedBinding(step, TAB_ID)).toMatchObject({
+      origin: MAIN_ORIGIN,
+      tabId: TAB_ID,
+    });
+
+    clock += STEP_TOKEN_TTL_MS;
+    expect(tokens.peekApprovedBinding(step, TAB_ID)).toBeUndefined();
   });
 
   it('reports the browser blocking an approved download, and keeps the approval unspent', async () => {
@@ -7478,6 +7641,7 @@ describe('agent browser calls', () => {
       readonly unreadableTabUrl?: boolean;
       /** No file is in the browser's download history, so the guard's search cannot claim one. */
       readonly noSeededFile?: boolean;
+      readonly stepTokens?: StepTokenStore;
     } = {}
   ) => {
     const downloads = createFakeDownloads();
@@ -7582,6 +7746,7 @@ describe('agent browser calls', () => {
         ? { downloadsResolver: () => (created.length === 0 ? stepDownloads : undefined) }
         : downloadsDependency),
       ...(options.leases === undefined ? {} : { leases: options.leases }),
+      ...(options.stepTokens === undefined ? {} : { stepTokens: options.stepTokens }),
       tabGroups: controller,
       tabsApi,
     });
@@ -7721,6 +7886,42 @@ describe('agent browser calls', () => {
       run,
     };
   };
+
+  it('keeps an opened browser_tabs new tab in the step-token store on its token lifetime', async () => {
+    let clock = Date.now();
+    const tokens = createStepTokenStore({ now: () => clock });
+    const fixture = await tabsNewFixture({ stepTokens: tokens });
+    const step = {
+      argumentHash: hashStepTokenArguments({ action: 'new', url: `${MAIN_ORIGIN}/report.txt` }),
+      session: 'session-1',
+      toolName: 'browser_tabs',
+    };
+
+    const refused = await fixture.run(agent());
+
+    expect(refused.kind).toBe('needs_permission');
+    expect(tokens.peekStepTab(step)).toBe(fixture.newTab);
+
+    clock += STEP_TOKEN_TTL_MS;
+    expect(tokens.peekStepTab(step)).toBeUndefined();
+  });
+
+  it('clears an opened step tab from the step-token store when the tab is disposed', async () => {
+    const tokens = createStepTokenStore({ now: () => Date.now() });
+    const fixture = await tabsNewFixture({ stepTokens: tokens });
+    const step = {
+      argumentHash: hashStepTokenArguments({ action: 'new', url: `${MAIN_ORIGIN}/report.txt` }),
+      session: 'session-1',
+      toolName: 'browser_tabs',
+    };
+
+    await fixture.run(agent());
+
+    expect(tokens.peekStepTab(step)).toBe(fixture.newTab);
+
+    await fixture.runtime.disposeTab(fixture.newTab);
+    expect(tokens.peekStepTab(step)).toBeUndefined();
+  });
 
   it('ends the call on the driven tab when that tab is taken over, after its guard settles', async () => {
     vi.useFakeTimers();

@@ -22,7 +22,11 @@ import {
   environmentRepositoryEntrySchema,
 } from '../environment-contracts';
 import { ENVIRONMENT_SETUP_LIMITS } from '../environment-setup-contracts';
-import { MAX_PROFILE_COMMAND_LENGTH, MAX_PROFILE_COMMANDS } from '../profile-commands-service';
+import {
+  filterWritableCommands,
+  MAX_PROFILE_COMMAND_LENGTH,
+  MAX_PROFILE_COMMANDS,
+} from '../profile-commands-service';
 import { MAX_PROFILE_VARS } from '../profile-vars-service';
 import { setupScriptSchema } from '../setup-script';
 import { profileSummarySchema } from './profiles';
@@ -262,21 +266,18 @@ export const profileNameSchema = z.string().min(1).max(MAX_PROFILE_NAME_LENGTH);
 export const profileDescriptionSchema = z.string().max(MAX_PROFILE_DESCRIPTION_LENGTH);
 
 export const profileVarInputSchema = z.object({
-  key: z.string().min(1).max(256),
-  value: z.string().max(10000),
+  key: z.string().min(1).max(ENVIRONMENT_LIMITS.MAX_KEY_LENGTH),
+  value: z.string().max(ENVIRONMENT_LIMITS.MAX_SECRET_VALUE_LENGTH),
   isSecret: z.boolean(),
   networkSecret: networkSecretPolicySchema.optional(),
 });
 
-/** The service drops whitespace-only rows before applying the cap; the schema counts those rows. */
+/** The service drops whitespace-only rows before applying the cap; the schema uses the same filter. */
 export const profileCommandsInputSchema = z
   .array(z.string().max(MAX_PROFILE_COMMAND_LENGTH))
-  .max(MAX_PROFILE_COMMANDS + 1)
-  .refine(
-    commands =>
-      commands.filter(command => command.trim().length > 0).length <= MAX_PROFILE_COMMANDS,
-    { message: `Profiles are limited to ${MAX_PROFILE_COMMANDS} setup commands` }
-  );
+  .refine(commands => filterWritableCommands(commands).length <= MAX_PROFILE_COMMANDS, {
+    message: `Profiles are limited to ${MAX_PROFILE_COMMANDS} setup commands`,
+  });
 
 export const createProfileBodySchema = z.object({
   name: profileNameSchema,

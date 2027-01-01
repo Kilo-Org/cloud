@@ -180,6 +180,7 @@ export type { CloudAgentSecretSealer, SecretEncryption } from './secret-sealing'
 export {
   MAX_PROFILE_COMMANDS,
   MAX_PROFILE_COMMAND_LENGTH,
+  filterWritableCommands,
   writableCommands,
   setCommands,
   listCommands,

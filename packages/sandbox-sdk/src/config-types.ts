@@ -253,16 +253,15 @@ const profileNameSchema = z.string().min(1).max(100);
 const profileDescriptionSchema = z.string().max(500);
 
 const profileVarInputSchema = z.strictObject({
-  key: z.string().min(1).max(256),
-  value: z.string().max(10000),
+  key: z.string().min(1).max(ENVIRONMENT_LIMITS.MAX_KEY_LENGTH),
+  value: z.string().max(ENVIRONMENT_LIMITS.MAX_SECRET_VALUE_LENGTH),
   isSecret: z.boolean(),
   networkSecret: networkSecretPolicySchema.optional(),
 });
 
-/** The service drops whitespace-only rows before applying the cap; the schema counts those rows. */
+/** The service drops whitespace-only rows before applying the cap; the schema uses the same filter. */
 const profileCommandsInputSchema = z
   .array(z.string().max(MAX_PROFILE_COMMAND_LENGTH))
-  .max(MAX_PROFILE_COMMANDS + 1)
   .refine(
     commands =>
       commands.filter(command => command.trim().length > 0).length <= MAX_PROFILE_COMMANDS,

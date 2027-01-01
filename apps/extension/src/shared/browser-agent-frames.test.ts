@@ -253,7 +253,7 @@ describe('frame tree reading', () => {
     ]);
   });
 
-  it('gives a child frame an opaque origin when the protocol omits its security origin', async () => {
+  it('reads a child frame origin from its url when the protocol omits its security origin', async () => {
     const session = createFakeSession({
       'Page.getFrameTree': () => ({
         frameTree: {
@@ -262,7 +262,7 @@ describe('frame tree reading', () => {
               frame: {
                 id: 'ad',
                 parentId: 'main',
-                url: 'https://app.example.com/ad',
+                url: 'https://pay.example.com/ad',
               },
             },
           ],
@@ -277,8 +277,18 @@ describe('frame tree reading', () => {
 
     const frames = await readAgentFrameTree(session);
 
-    expect(withheldFramesOf(frames, ['https://app.example.com'])).toStrictEqual([
-      { frameId: 'ad', origin: 'opaque:null' },
+    expect(frames).toStrictEqual([
+      {
+        id: 'main',
+        origin: 'https://app.example.com',
+        url: 'https://app.example.com/dashboard',
+      },
+      {
+        id: 'ad',
+        origin: 'https://pay.example.com',
+        parentId: 'main',
+        url: 'https://pay.example.com/ad',
+      },
     ]);
   });
 
@@ -1930,12 +1940,7 @@ const oopifSession = (
         sessionId === OOPIF_SESSION
           ? {
               frameTree: {
-                frame: {
-                  id: OOPIF_ID,
-                  parentId: 'main',
-                  securityOrigin: OOPIF_ORIGIN,
-                  url: `${OOPIF_ORIGIN}/frame`,
-                },
+                frame: { id: OOPIF_ID, parentId: 'main', url: `${OOPIF_ORIGIN}/frame` },
               },
             }
           : {
@@ -2094,7 +2099,6 @@ describe('out-of-process iframes', () => {
                     frame: {
                       id: 'oopif-leaf',
                       parentId: 'oopif-inner',
-                      securityOrigin: OOPIF_ORIGIN,
                       url: `${OOPIF_ORIGIN}/leaf`,
                     },
                   },
@@ -2102,17 +2106,11 @@ describe('out-of-process iframes', () => {
                 frame: {
                   id: 'oopif-inner',
                   parentId: OOPIF_ID,
-                  securityOrigin: OOPIF_ORIGIN,
                   url: `${OOPIF_ORIGIN}/inner`,
                 },
               },
             ],
-            frame: {
-              id: OOPIF_ID,
-              parentId: 'main',
-              securityOrigin: OOPIF_ORIGIN,
-              url: `${OOPIF_ORIGIN}/frame`,
-            },
+            frame: { id: OOPIF_ID, parentId: 'main', url: `${OOPIF_ORIGIN}/frame` },
           },
         },
       ],
@@ -2174,17 +2172,11 @@ describe('out-of-process iframes', () => {
                 frame: {
                   id: 'oopif-inner',
                   parentId: OOPIF_ID,
-                  securityOrigin: OOPIF_ORIGIN,
                   url: `${OOPIF_ORIGIN}/inner`,
                 },
               },
             ],
-            frame: {
-              id: OOPIF_ID,
-              parentId: 'main',
-              securityOrigin: OOPIF_ORIGIN,
-              url: `${OOPIF_ORIGIN}/frame`,
-            },
+            frame: { id: OOPIF_ID, parentId: 'main', url: `${OOPIF_ORIGIN}/frame` },
           },
         },
       ],
@@ -2282,17 +2274,11 @@ describe('out-of-process iframes', () => {
                 frame: {
                   id: 'oopif-secret',
                   parentId: OOPIF_ID,
-                  securityOrigin: secretOrigin,
                   url: `${secretOrigin}/embed`,
                 },
               },
             ],
-            frame: {
-              id: OOPIF_ID,
-              parentId: 'main',
-              securityOrigin: OOPIF_ORIGIN,
-              url: `${OOPIF_ORIGIN}/frame`,
-            },
+            frame: { id: OOPIF_ID, parentId: 'main', url: `${OOPIF_ORIGIN}/frame` },
           },
         },
       ],
@@ -2375,7 +2361,6 @@ describe('out-of-process iframes', () => {
                     frame: {
                       id: 'oopif-secret',
                       parentId: 'oopif-sub',
-                      securityOrigin: secretOrigin,
                       url: `${secretOrigin}/embed`,
                     },
                   },
@@ -2383,17 +2368,11 @@ describe('out-of-process iframes', () => {
                 frame: {
                   id: 'oopif-sub',
                   parentId: OOPIF_ID,
-                  securityOrigin: OOPIF_ORIGIN,
                   url: `${OOPIF_ORIGIN}/sub`,
                 },
               },
             ],
-            frame: {
-              id: OOPIF_ID,
-              parentId: 'main',
-              securityOrigin: OOPIF_ORIGIN,
-              url: `${OOPIF_ORIGIN}/frame`,
-            },
+            frame: { id: OOPIF_ID, parentId: 'main', url: `${OOPIF_ORIGIN}/frame` },
           },
         },
       ],
@@ -2450,12 +2429,7 @@ describe('out-of-process iframes', () => {
         `${OOPIF_SESSION}:tree`,
         {
           frameTree: {
-            frame: {
-              id: OOPIF_ID,
-              parentId: 'main',
-              securityOrigin: OOPIF_ORIGIN,
-              url: `${OOPIF_ORIGIN}/frame`,
-            },
+            frame: { id: OOPIF_ID, parentId: 'main', url: `${OOPIF_ORIGIN}/frame` },
           },
         },
       ],
@@ -2468,17 +2442,11 @@ describe('out-of-process iframes', () => {
                 frame: {
                   id: 'oopif-secret',
                   parentId: 'oopif-inner',
-                  securityOrigin: secretOrigin,
                   url: `${secretOrigin}/embed`,
                 },
               },
             ],
-            frame: {
-              id: 'oopif-inner',
-              parentId: OOPIF_ID,
-              securityOrigin: innerOrigin,
-              url: `${innerOrigin}/inner`,
-            },
+            frame: { id: 'oopif-inner', parentId: OOPIF_ID, url: `${innerOrigin}/inner` },
           },
         },
       ],
@@ -2550,17 +2518,11 @@ describe('out-of-process iframes', () => {
                 frame: {
                   id: 'secret-a',
                   parentId: OOPIF_ID,
-                  securityOrigin: secretOrigin,
                   url: `${secretOrigin}/embed`,
                 },
               },
             ],
-            frame: {
-              id: OOPIF_ID,
-              parentId: 'main',
-              securityOrigin: OOPIF_ORIGIN,
-              url: `${OOPIF_ORIGIN}/frame`,
-            },
+            frame: { id: OOPIF_ID, parentId: 'main', url: `${OOPIF_ORIGIN}/frame` },
           },
         },
       ],
@@ -2568,12 +2530,7 @@ describe('out-of-process iframes', () => {
         `${siblingSession}:tree`,
         {
           frameTree: {
-            frame: {
-              id: 'oopif-b',
-              parentId: 'main',
-              securityOrigin: siblingOrigin,
-              url: `${siblingOrigin}/panel`,
-            },
+            frame: { id: 'oopif-b', parentId: 'main', url: `${siblingOrigin}/panel` },
           },
         },
       ],

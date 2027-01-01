@@ -341,7 +341,7 @@ export const normalizeFrameOrigin = (
   url: string | undefined,
   childFrame: boolean
 ): string => {
-  if (childFrame && (declaredOrigin === undefined || OPAQUE_DECLARED_ORIGINS.has(declaredOrigin))) {
+  if (childFrame && declaredOrigin !== undefined && OPAQUE_DECLARED_ORIGINS.has(declaredOrigin)) {
     return OPAQUE_ORIGIN;
   }
 

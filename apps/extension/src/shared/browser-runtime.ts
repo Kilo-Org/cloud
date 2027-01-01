@@ -15,6 +15,7 @@ import {
   hashStepTokenArguments,
   isOriginGranted,
   NEEDS_PERMISSION_ERROR,
+  OPAQUE_ORIGIN,
   ORIGIN_CHANGED_ERROR,
   parseToolArguments,
   SENSITIVE_REASON,
@@ -669,7 +670,7 @@ const argumentText = (value: unknown): string | undefined => {
  * or whose origin was never reported names none, and no grant can cover it.
  */
 const dialogOriginOf = (dialog: BrowserToolDialog): string =>
-  dialog.origin === undefined ? 'opaque:null' : (toBrowserOrigin(dialog.origin) ?? 'opaque:null');
+  dialog.origin === undefined ? OPAQUE_ORIGIN : (toBrowserOrigin(dialog.origin) ?? OPAQUE_ORIGIN);
 
 /**
  * Whether a caller may read a dialog's message. A panel reads every page; an

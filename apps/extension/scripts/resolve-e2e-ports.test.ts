@@ -22,8 +22,8 @@ const devStatus = (
     Object.entries(BASE_DEFAULT_PORTS).map(([name, port]) => [name, port + portOffset] as const)
   )
 ): unknown => ({
-  portOffset,
   defaultPorts,
+  portOffset,
   services: services.map(service => ({ group: 'app', status: 'up', ...service })),
   session: 'kilo-dev-test',
 });

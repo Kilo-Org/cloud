@@ -152,7 +152,8 @@ const DEPENDABOT_AVAILABILITY_CACHE_TTL_MS = 30 * 60_000;
 // A non-definitive probe answer can turn definitive once a transient provider condition
 // clears, so it is retried far sooner than a definitive answer. It is still cached for
 // that short window so one repository-list read cannot repeat the same outbound request
-// on the very next read.
+// on the very next read. Permanent access-blocked denials are the exception: they are
+// cached as unknown for the normal availability TTL to avoid repeating denied requests.
 const DEPENDABOT_AVAILABILITY_UNKNOWN_RETRY_TTL_MS = 2 * 60_000;
 const DEPENDABOT_AVAILABILITY_CACHE_MAX_ENTRIES = 10_000;
 // Mobile control-plane procedures time out after 10 s. Probing stops starting new
@@ -294,7 +295,10 @@ function classifyDependabotError(
  * in flight still populate the cache, so later calls cover more repositories. A
  * non-definitive outcome is cached briefly and retried after that short TTL, so a
  * transient provider condition does not pin the repository to an unknown answer for the
- * full cache window. A cached non-definitive outcome is never reported as disabled.
+ * full cache window. Permanent access-blocked denials are the exception: they are cached
+ * as unknown for the normal availability TTL because they are stable repository-level
+ * settings and should not be re-probed every few minutes. A cached non-definitive outcome
+ * is never reported as disabled.
  */
 export async function checkDependabotAlertsAvailability(
   installationId: string,

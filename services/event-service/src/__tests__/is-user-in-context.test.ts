@@ -1,5 +1,5 @@
-import { env } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { env, runInDurableObject } from 'cloudflare:test';
+import { afterEach, describe, expect, it } from 'vitest';
 
 // EVENT_SERVICE_SELF is configured in vitest.config.mts via miniflare's
 // kCurrentWorker symbol — it's a service binding pointed at this same worker
@@ -10,6 +10,26 @@ function getSelf() {
   };
 }
 
+const openSockets: WebSocket[] = [];
+
+afterEach(() => {
+  for (const ws of openSockets.splice(0)) {
+    try {
+      ws.close();
+    } catch {
+      // Already closed by the server.
+    }
+  }
+});
+
+function countSocketsWithContexts(state: DurableObjectState, contexts: string[]): number {
+  return state.getWebSockets().filter(ws => {
+    const attachment = ws.deserializeAttachment() as { contexts?: string[] } | null;
+    const subscribed = new Set(attachment?.contexts ?? []);
+    return contexts.every(context => subscribed.has(context));
+  }).length;
+}
+
 async function subscribe(userId: string, contexts: string[]): Promise<WebSocket> {
   const id = env.USER_SESSION_DO.idFromName(userId);
   const stub = env.USER_SESSION_DO.get(id);
@@ -17,9 +37,17 @@ async function subscribe(userId: string, contexts: string[]): Promise<WebSocket>
     headers: { Upgrade: 'websocket' },
   });
   const ws = res.webSocket!;
+  openSockets.push(ws);
   ws.accept();
+  const baseline = await runInDurableObject(stub, (_instance, state) =>
+    countSocketsWithContexts(state, contexts)
+  );
   ws.send(JSON.stringify({ type: 'context.subscribe', contexts }));
-  await new Promise(r => setTimeout(r, 50));
+  await expect
+    .poll(() =>
+      runInDurableObject(stub, (_instance, state) => countSocketsWithContexts(state, contexts))
+    )
+    .toBeGreaterThan(baseline);
   return ws;
 }
 

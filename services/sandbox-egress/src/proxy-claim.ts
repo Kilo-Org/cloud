@@ -206,8 +206,10 @@ function isStackNotSignaling(error: unknown): boolean {
 
 const DEFAULT_FAILURE_SIGNAL_TIMEOUT_MS = 30_000;
 const FAILURE_SIGNAL_MAX_ATTEMPTS = 5;
+const SIGNAL_RETRY_INITIAL_BACKOFF_MS = 250;
+const SIGNAL_RETRY_MAX_BACKOFF_MS = 10_000;
 
-function isRetryableFailureSignalError(error: unknown): boolean {
+function isRetryableSignalError(error: unknown): boolean {
   if (!(error instanceof AwsRequestError)) return true;
   if (error.status === 0 || error.status === 408 || error.status === 429 || error.status >= 500) {
     return true;
@@ -266,7 +268,7 @@ async function signalFailureWithRetry(
       lastError = error;
       attempts += 1;
       if (
-        !isRetryableFailureSignalError(error) ||
+        !isRetryableSignalError(error) ||
         attempts >= FAILURE_SIGNAL_MAX_ATTEMPTS ||
         input.now() >= deadline
       ) {
@@ -275,7 +277,7 @@ async function signalFailureWithRetry(
       const waitMs = Math.min(backoffMs, deadline - input.now());
       if (waitMs <= 0) return { outcome: 'failed', error: lastError };
       await input.sleep(waitMs);
-      backoffMs = Math.min(backoffMs * 2, 10_000);
+      backoffMs = Math.min(backoffMs * 2, SIGNAL_RETRY_MAX_BACKOFF_MS);
     }
   }
 }
@@ -625,6 +627,11 @@ export type ProxySignalResult = { signaled: 'SUCCESS' } | { signaled: 'skipped' 
  * confirmation of .10 + EIP, then signals CloudFormation SUCCESS once. The marker makes later boots
  * skip the wait: a completed stack rejects every signal, and its healthy proxy stays untouched.
  * During creation a timeout still signals FAILURE and releases .10 so CFN rolls back at once.
+ *
+ * Once readiness and IMDS ownership are confirmed, a SUCCESS signaling failure is not readiness
+ * evidence: retryable errors back off until the deadline and non-retryable errors fail fast, but
+ * neither sends FAILURE nor releases the claimed address. Only positively observing that the
+ * proxy is no longer ready and owned re-enters the failure-rollback path.
  */
 export async function proxyClaimSignal(deps: ProxyClaimDeps): Promise<ProxySignalResult> {
   const sleep = deps.sleep ?? (ms => delay(ms));
@@ -634,6 +641,9 @@ export async function proxyClaimSignal(deps: ProxyClaimDeps): Promise<ProxySigna
   const markerFile = deps.config.signalMarkerFile ?? DEFAULT_SIGNAL_MARKER_FILE;
   const deadline = now() + (deps.signalTimeoutMs ?? 120_000);
   let interfaceId: string | undefined;
+  let hasSignalError = false;
+  let lastSignalError: unknown;
+  let signalBackoffMs = SIGNAL_RETRY_INITIAL_BACKOFF_MS;
 
   async function markSignaled() {
     await deps.writeSignalMarker(markerFile).catch(() => {});
@@ -647,41 +657,69 @@ export async function proxyClaimSignal(deps: ProxyClaimDeps): Promise<ProxySigna
       (await deps.aws.describeAddress(deps.config.egressAllocationId))?.publicIp;
     if (!expectedEgressIp) throw new Error('Expected egress IP unavailable for readiness signal');
     while (true) {
+      let ready = false;
+      let state: InstanceNetworkState | undefined;
       try {
-        const [ready, state] = await Promise.all([
-          deps.hasReadyMarker(readyFile),
-          deps.networkState(),
-        ]);
+        [ready, state] = await Promise.all([deps.hasReadyMarker(readyFile), deps.networkState()]);
         interfaceId = state.interfaceId;
-        if (ready && ownsAddressAndEip(state, deps.config.proxyAddress, expectedEgressIp)) {
-          try {
-            await deps.aws.signalResource(
-              deps.config.stackName,
-              deps.config.proxyResourceId,
-              deps.identity.instanceId,
-              'SUCCESS'
-            );
-          } catch (error) {
-            if (!isStackNotSignaling(error)) throw error;
-            await markSignaled();
-            return { signaled: 'skipped' };
-          }
-          await markSignaled();
-          return { signaled: 'SUCCESS' };
-        }
       } catch (error) {
-        // A transient IMDS read or signal failure is not evidence that the proxy is unhealthy.
-        // Retry until the deadline; only then does a creating stack get a FAILURE signal.
+        // A transient IMDS read is not evidence that the proxy is unhealthy, and must not clear a
+        // previously recorded SUCCESS signaling failure so a blip at the deadline cannot roll back
+        // a ready proxy.
         console.error(
           `proxy-claim: readiness retry: ${error instanceof Error ? error.message : String(error)}`
         );
       }
+      if (state && ready && ownsAddressAndEip(state, deps.config.proxyAddress, expectedEgressIp)) {
+        try {
+          await deps.aws.signalResource(
+            deps.config.stackName,
+            deps.config.proxyResourceId,
+            deps.identity.instanceId,
+            'SUCCESS'
+          );
+          await markSignaled();
+          return { signaled: 'SUCCESS' };
+        } catch (error) {
+          if (isStackNotSignaling(error)) {
+            await markSignaled();
+            return { signaled: 'skipped' };
+          }
+          hasSignalError = true;
+          lastSignalError = error;
+          if (!isRetryableSignalError(error)) {
+            throw new Error('CloudFormation SUCCESS signal failed', { cause: error });
+          }
+          console.error(
+            `proxy-claim: signal retry: ${error instanceof Error ? error.message : String(error)}`
+          );
+          // Retry with bounded exponential backoff below.
+        }
+      } else if (state) {
+        // Readiness was positively observed to be absent or ownership lost; a proxy that stays
+        // unready past the deadline must still signal FAILURE and release its claim.
+        hasSignalError = false;
+        lastSignalError = undefined;
+        signalBackoffMs = SIGNAL_RETRY_INITIAL_BACKOFF_MS;
+      }
       if (now() >= deadline) {
+        if (hasSignalError) {
+          throw new Error('CloudFormation SUCCESS signal was not delivered before deadline', {
+            cause: lastSignalError,
+          });
+        }
         throw new Error('Proxy did not become ready with .10 and EIP before signal deadline');
       }
-      await sleep(1_000);
+      if (hasSignalError) {
+        const waitMs = Math.min(signalBackoffMs, deadline - now());
+        signalBackoffMs = Math.min(signalBackoffMs * 2, SIGNAL_RETRY_MAX_BACKOFF_MS);
+        await sleep(waitMs);
+      } else {
+        await sleep(1_000);
+      }
     }
   } catch (error) {
+    if (hasSignalError) throw error;
     // Only a stack that still waits for this signal may fail and release .10. A rejected FAILURE
     // means the stack finished creating, so the healthy proxy keeps its address. Transient
     // FAILURE-signal errors are retried with a bounded budget; regardless of how signaling ends

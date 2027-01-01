@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { decodeJwt } from 'jose';
+import type * as KilocodeDb from '@kilocode/db';
+
+const { getWorkerDbMock } = vi.hoisted(() => ({ getWorkerDbMock: vi.fn() }));
+
+vi.mock('@kilocode/db', async importOriginal => {
+  const actual = await importOriginal<typeof KilocodeDb>();
+  return { ...actual, getWorkerDb: getWorkerDbMock };
+});
 import { signModernKiloToken, verifyKiloTokenForPolicy } from './kilo-token-policy.js';
 import {
   checkRuntimeAuthorization,
@@ -112,6 +120,7 @@ const commonInput = {
 
 describe('runtime authorization', () => {
   beforeEach(() => {
+    getWorkerDbMock.mockReset();
     principals.set('user', {
       id: 'user',
       apiTokenPepper: 'user-pepper',
@@ -215,6 +224,47 @@ describe('runtime authorization', () => {
     });
   });
 
+  it('opens one WorkerDb per renewal and none when adapters handle the lookups', async () => {
+    const deviceSessionId = crypto.randomUUID();
+    liveDeviceSessions.add(`${deviceSessionId}:user`);
+    const created = await createRuntimeAuthorization({
+      ...commonInput,
+      token: (await admission({ deviceSessionId })).token,
+    });
+    const db = {
+      select: vi.fn((selection: Record<string, unknown>) => {
+        const rows =
+          'apiTokenPepper' in selection
+            ? [principals.get('user')]
+            : 'organizationDeletedAt' in selection
+              ? [memberships.get('org:user')]
+              : [{ id: 'device-session' }];
+        const result = Promise.resolve(rows);
+        return {
+          from: () => ({
+            where: () => result,
+            innerJoin: () => ({ where: () => result }),
+          }),
+        };
+      }),
+    };
+    getWorkerDbMock.mockReturnValue(db);
+
+    await checkRuntimeAuthorization({
+      secret,
+      connectionString: 'postgres://unused',
+      authorization: created.authorization,
+    });
+    expect(getWorkerDbMock).toHaveBeenCalledTimes(1);
+
+    await checkRuntimeAuthorization({
+      secret,
+      connectionString: 'postgres://unused',
+      authorization: created.authorization,
+      adapters: adapters(),
+    });
+    expect(getWorkerDbMock).toHaveBeenCalledTimes(1);
+  });
   it('reuses one principal and membership lookup when a user authorizes itself', async () => {
     const lookups = { principal: [] as string[], membership: [] as string[] };
     const counting: RuntimeAuthorizationAdapters = {

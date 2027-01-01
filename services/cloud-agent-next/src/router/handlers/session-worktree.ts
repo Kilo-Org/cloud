@@ -451,7 +451,15 @@ export async function loadWorkspaceSource(
   ctx: TRPCContext,
   workspaceId: CloudAgentWorktreeId,
   organizationId: string | undefined,
-  options?: { allowInteractiveOrigin?: boolean }
+  options?: {
+    allowInteractiveOrigin?: boolean;
+    /**
+     * Set only when the caller has already verified live direct membership for
+     * this exact organizationId, such as the parent-workspace callback after
+     * WorkspaceDO.authorizeChat().
+     */
+    organizationMembershipVerified?: boolean;
+  }
 ): Promise<WorktreeSource> {
   if (ctx.botId !== undefined || ctx.cloudAgentAuthority !== undefined) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
@@ -459,7 +467,7 @@ export async function loadWorkspaceSource(
   const normalizedOrganizationId =
     organizationId === undefined ? undefined : canonicalOrganizationId(organizationId);
   assertHostedTenant(effectiveHostedTenant(ctx), normalizedOrganizationId);
-  if (normalizedOrganizationId) {
+  if (normalizedOrganizationId && options?.organizationMembershipVerified !== true) {
     await assertOrganizationMembership(db, ctx.userId, normalizedOrganizationId);
   }
 
@@ -2130,6 +2138,7 @@ export async function createWorkspaceCallbackSession(input: {
   };
   const source = await loadWorkspaceSource(db, ctx, input.workspaceId, input.organizationId, {
     allowInteractiveOrigin: true,
+    organizationMembershipVerified: true,
   });
   const fingerprint = await sha256Hex(
     JSON.stringify({

@@ -27,6 +27,8 @@ import {
   continuedSiblingIntentFingerprint,
   createContinuedWorkspaceSibling,
   createSessionWorktreeHandlers,
+  createWorkspaceCallbackSession,
+  loadWorkspaceSource,
   runSiblingCreate,
   type SiblingCreateRun,
   type WorktreeSource,
@@ -2453,6 +2455,100 @@ describe('runSiblingCreate clone registration rollback', () => {
       expect.objectContaining({ intent: 'continue_workspace_session' })
     );
     expect(destinationStub.registerSessionFromMetadata).toHaveBeenCalledTimes(1);
+  });
+
+  it('requires membership verification for loadWorkspaceSource callers unless explicitly already verified', async () => {
+    const ownershipProfileId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const unverified = fixture({
+      organizationId: ORGANIZATION_ID,
+      ownershipResults: [
+        [{ organizationId: ORGANIZATION_ID, deletionStartedAt: null }],
+        [
+          ownershipRow({
+            organizationId: ORGANIZATION_ID,
+            profileId: ownershipProfileId,
+            gitBranch: null,
+          }),
+        ],
+      ],
+    });
+    await loadWorkspaceSource(
+      unverified.db,
+      unverified.context,
+      WORKTREE_ID as WorktreeSource['worktreeId'],
+      ORGANIZATION_ID
+    );
+    expect(assertOrganizationMembershipMock).toHaveBeenCalledTimes(1);
+    expect(assertOrganizationMembershipMock).toHaveBeenCalledWith(
+      unverified.db,
+      USER_ID,
+      ORGANIZATION_ID
+    );
+
+    assertOrganizationMembershipMock.mockClear();
+    const verified = fixture({
+      organizationId: ORGANIZATION_ID,
+      ownershipResults: [
+        [{ organizationId: ORGANIZATION_ID, deletionStartedAt: null }],
+        [
+          ownershipRow({
+            organizationId: ORGANIZATION_ID,
+            profileId: ownershipProfileId,
+            gitBranch: null,
+          }),
+        ],
+      ],
+    });
+    await loadWorkspaceSource(
+      verified.db,
+      verified.context,
+      WORKTREE_ID as WorktreeSource['worktreeId'],
+      ORGANIZATION_ID,
+      { organizationMembershipVerified: true }
+    );
+    expect(assertOrganizationMembershipMock).not.toHaveBeenCalled();
+  });
+
+  it('skips the duplicate membership check for parent-workspace callback sessions', async () => {
+    const { context } = fixture({
+      organizationId: ORGANIZATION_ID,
+      ownershipResults: [
+        [{ organizationId: ORGANIZATION_ID, deletionStartedAt: null }],
+        [
+          ownershipRow({
+            organizationId: ORGANIZATION_ID,
+            profileId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+            gitBranch: null,
+          }),
+        ],
+      ],
+    });
+    admitOperationMock.mockRejectedValueOnce(new Error('admission-reached'));
+
+    await expect(
+      createWorkspaceCallbackSession({
+        env: context.env,
+        userId: USER_ID,
+        authToken: CURRENT_AUTH_TOKEN,
+        organizationId: ORGANIZATION_ID,
+        workspaceId: WORKTREE_ID as WorktreeSource['worktreeId'],
+        operationKey: OPERATION_KEY,
+        siblingSessionId: DESTINATION_WORKSPACE_ID,
+        messageId: 'message-callback',
+        prompt: 'Child result',
+        title: 'Child result',
+        runtimeAuthorization: {
+          token: 'callback-runtime-token',
+          tokens: {
+            'kilo-api': 'callback-runtime-token',
+            'kilo-gateway': 'callback-runtime-token',
+            'session-ingest': 'callback-runtime-token',
+          },
+          seal: 'callback-runtime-seal',
+        },
+      })
+    ).rejects.toThrow('admission-reached');
+    expect(assertOrganizationMembershipMock).not.toHaveBeenCalled();
   });
 
   it('keeps onlyIfEmpty cleanup for a non-clone sibling rejection', async () => {

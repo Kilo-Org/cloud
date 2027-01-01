@@ -1,5 +1,11 @@
 import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
-import { getWorkerDb, kilocode_users, organization_memberships, organizations } from '@kilocode/db';
+import {
+  getWorkerDb,
+  kilocode_users,
+  organization_memberships,
+  organizations,
+  type WorkerDb,
+} from '@kilocode/db';
 import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
 import { device_sessions } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
@@ -135,9 +141,25 @@ async function digest(value: string | null): Promise<string> {
 
 type PrincipalLookup = Pick<CommonInput, 'connectionString' | 'adapters'>;
 
+type WorkerDbResolver = () => WorkerDb;
+
+function defaultWorkerDbResolver(input: PrincipalLookup): WorkerDbResolver {
+  return () => getWorkerDb(input.connectionString);
+}
+
+/** Opens at most one WorkerDb per renewal, and none when adapters answer every lookup. */
+function lazyWorkerDbResolver(input: CommonInput): WorkerDbResolver {
+  let db: WorkerDb | undefined;
+  return () => {
+    db ??= getWorkerDb(input.connectionString);
+    return db;
+  };
+}
+
 async function getPrincipal(
   input: PrincipalLookup,
-  userId: string
+  userId: string,
+  resolveDb: WorkerDbResolver = defaultWorkerDbResolver(input)
 ): Promise<RuntimeAuthorizationPrincipal | null> {
   if (input.adapters?.getPrincipal) {
     const principal = await input.adapters.getPrincipal({
@@ -146,7 +168,7 @@ async function getPrincipal(
     });
     return principal === null ? null : principalSchema.parse(principal);
   }
-  const db = getWorkerDb(input.connectionString);
+  const db = resolveDb();
   const [row] = await db
     .select({
       id: kilocode_users.id,
@@ -163,7 +185,8 @@ async function getPrincipal(
 async function getMembership(
   input: CommonInput,
   userId: string,
-  organizationId: string
+  organizationId: string,
+  resolveDb: WorkerDbResolver = defaultWorkerDbResolver(input)
 ): Promise<RuntimeAuthorizationMembership | null> {
   if (input.adapters?.getMembership) {
     const membership = await input.adapters.getMembership({
@@ -173,7 +196,7 @@ async function getMembership(
     });
     return membership === null ? null : membershipSchema.parse(membership);
   }
-  const db = getWorkerDb(input.connectionString);
+  const db = resolveDb();
   // The lookup is deliberately the direct membership row only: an inherited
   // parent-organization role authorizes reads and organization-scoped session
   // creation on the Discord bot surface, not runtime delegation.
@@ -206,7 +229,8 @@ const deviceSessionIdShape = z.string().uuid();
 async function readDeviceSessionActive(
   input: CommonInput,
   deviceSessionId: string,
-  userId: string
+  userId: string,
+  resolveDb: WorkerDbResolver = defaultWorkerDbResolver(input)
 ): Promise<boolean> {
   if (!deviceSessionIdShape.safeParse(deviceSessionId).success) return false;
   if (input.adapters?.isDeviceSessionActive) {
@@ -216,7 +240,7 @@ async function readDeviceSessionActive(
       userId,
     });
   }
-  const db = getWorkerDb(input.connectionString);
+  const db = resolveDb();
   const [row] = await db
     .select({ id: device_sessions.id })
     .from(device_sessions)
@@ -243,11 +267,12 @@ async function requireBindings(
   user: RuntimeAuthorizationPrincipal;
   authorizationUser: RuntimeAuthorizationPrincipal;
 }> {
-  const user = await getPrincipal(input, record.userId);
+  const resolveDb = lazyWorkerDbResolver(input);
+  const user = await getPrincipal(input, record.userId, resolveDb);
   const authorizationUser =
     record.userId === record.authorizationUserId
       ? user
-      : await getPrincipal(input, record.authorizationUserId);
+      : await getPrincipal(input, record.authorizationUserId, resolveDb);
   if (user === null || authorizationUser === null) return rejectBinding(input, 'principal_missing');
   if (isBlockedAccount(user) || isBlockedAccount(authorizationUser))
     return rejectBinding(input, 'principal_blocked');
@@ -257,11 +282,11 @@ async function requireBindings(
   )
     return rejectBinding(input, 'pepper_changed');
   if (record.organizationId) {
-    const userMembership = await getMembership(input, user.id, record.organizationId);
+    const userMembership = await getMembership(input, user.id, record.organizationId, resolveDb);
     const authorizationMembership =
       user.id === authorizationUser.id
         ? userMembership
-        : await getMembership(input, authorizationUser.id, record.organizationId);
+        : await getMembership(input, authorizationUser.id, record.organizationId, resolveDb);
     if (userMembership === null || authorizationMembership === null)
       return rejectBinding(input, 'membership_missing');
     if (
@@ -287,7 +312,8 @@ async function requireBindings(
     const active = await readDeviceSessionActive(
       input,
       record.bindings.deviceSessionId,
-      record.userId
+      record.userId,
+      resolveDb
     );
     if (!active) return rejectBinding(input, 'device_session_inactive');
   }

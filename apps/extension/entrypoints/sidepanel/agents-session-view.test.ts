@@ -4,9 +4,13 @@
 import { createElement as h, StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
 import type { ReactElement } from 'react';
-import type { StandalonePermission, StandaloneQuestion } from '@kilocode/cloud-agent-sdk';
+import type {
+  StandalonePermission,
+  StandaloneQuestion,
+  StoredMessage,
+} from '@kilocode/cloud-agent-sdk';
 import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
 import { AgentsBlockingCards } from './agents-blocking-cards';
 import { AgentsComposer } from './agents-composer';
@@ -660,6 +664,13 @@ describe('question card error handling', () => {
 });
 
 const atomMap = new Map<object, string>();
+const atomListeners = vi.hoisted(() => new Map<string, Set<() => void>>());
+
+function notifyAtom(label: string): void {
+  for (const listener of atomListeners.get(label) ?? []) {
+    listener();
+  }
+}
 
 function createAtom(label: string) {
   const a = {};
@@ -786,28 +797,51 @@ vi.mock('./account-credential-context', () => ({
   }),
 }));
 
+const mockUseExtensionAgents = vi.fn(() => ({
+  manager: mockManager,
+  organizationId: storedOrganizationId,
+  store: mockStore,
+  trpcClient: mockTrpcClient,
+  userWebConnection: mockUserWebConnection,
+}));
+
 // eslint-disable-next-line jest/no-untyped-mock-factory, vitest/prefer-import-in-mock -- mock type inference is sufficient; dynamic import changes factory signature
 vi.mock('./agents-provider', () => ({
-  useExtensionAgents: () => ({
-    manager: mockManager,
-    organizationId: storedOrganizationId,
-    store: mockStore,
-    trpcClient: mockTrpcClient,
-    userWebConnection: mockUserWebConnection,
-  }),
+  useExtensionAgents: () => mockUseExtensionAgents(),
 }));
 
 // eslint-disable-next-line jest/no-untyped-mock-factory, vitest/prefer-import-in-mock -- mock type inference is sufficient; dynamic import changes factory signature
 vi.mock('jotai', async () => {
   const actual = await vi.importActual('jotai');
+  const React = await import('react');
   return {
     ...(actual as object),
     useAtomValue: (atom: object) => {
       const label = atomMap.get(atom);
-      if (label !== undefined && label in storedAtomValues) {
-        return storedAtomValues[label];
-      }
-      return null;
+      const subscribe = React.useCallback(
+        (listener: () => void) => {
+          if (label === undefined) {
+            return () => {};
+          }
+          let listeners = atomListeners.get(label);
+          if (listeners === undefined) {
+            listeners = new Set();
+            atomListeners.set(label, listeners);
+          }
+          listeners.add(listener);
+          return () => {
+            listeners.delete(listener);
+          };
+        },
+        [label]
+      );
+      const getSnapshot = () => {
+        if (label !== undefined && label in storedAtomValues) {
+          return storedAtomValues[label];
+        }
+        return null;
+      };
+      return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     },
   };
 });
@@ -1831,6 +1865,73 @@ describe('agents session view integration', () => {
       b => b.textContent === 'Compact now'
     );
     expect(compactBtn?.getAttribute('disabled')).not.toBeNull();
+  });
+
+  it('isolates transcript and context atom updates from the parent session view', () => {
+    const storedMessage = (id: string): StoredMessage => ({
+      info: {
+        agent: '',
+        cost: 0,
+        id,
+        mode: 'code',
+        modelID: 'test',
+        parentID: 'msg-parent',
+        path: { cwd: '/', root: '/' },
+        providerID: 'kilo',
+        role: 'assistant',
+        sessionID: 'ses-1',
+        time: { completed: 3000, created: 2000 },
+        tokens: { cache: { read: 0, write: 0 }, input: 0, output: 0, reasoning: 0 },
+      },
+      parts: [
+        {
+          id: `part-${id}`,
+          messageID: id,
+          sessionID: 'ses-1',
+          text: 'Hello',
+          type: 'text',
+        },
+      ],
+    });
+    storedModelOptions = [gatewayModel];
+    storedAtomValues['contextUsage'] = usageAtom;
+    storedAtomValues['fetchedSessionData'] = { title: 'T', totalCostMicrodollars: 0 };
+    const { container } = renderView();
+    const parentRenders = mockUseExtensionAgents.mock.calls.length;
+
+    expect(container.textContent).toContain('No messages yet');
+    expect(
+      container.querySelector('[aria-label^="Context usage"]')?.getAttribute('aria-label')
+    ).toBe('Context usage: 12,000 / 200,000 tokens (6%)');
+
+    const setAtom = (label: string, value: unknown): void => {
+      act(() => {
+        storedAtomValues[label] = value;
+        notifyAtom(label);
+      });
+    };
+
+    setAtom('dynamicMessages', [storedMessage('msg-tail')]);
+    expect(container.textContent).not.toContain('No messages yet');
+    expect(mockUseExtensionAgents).toHaveBeenCalledTimes(parentRenders);
+
+    setAtom('dynamicMessages', []);
+    expect(container.textContent).toContain('No messages yet');
+    expect(mockUseExtensionAgents).toHaveBeenCalledTimes(parentRenders);
+
+    setAtom('staticMessages', [storedMessage('msg-1')]);
+    expect(container.textContent).not.toContain('No messages yet');
+    expect(mockUseExtensionAgents).toHaveBeenCalledTimes(parentRenders);
+
+    setAtom('contextUsage', { ...usageAtom, contextTokens: 24_000 });
+    expect(
+      container.querySelector('[aria-label^="Context usage"]')?.getAttribute('aria-label')
+    ).toBe('Context usage: 24,000 / 200,000 tokens (12%)');
+    expect(mockUseExtensionAgents).toHaveBeenCalledTimes(parentRenders);
+
+    setAtom('totalCost', 3.5);
+    expect(container.textContent).toContain('Session cost $3.5000');
+    expect(mockUseExtensionAgents).toHaveBeenCalledTimes(parentRenders);
   });
 
   const originalScrollIntoView = Object.getOwnPropertyDescriptor(

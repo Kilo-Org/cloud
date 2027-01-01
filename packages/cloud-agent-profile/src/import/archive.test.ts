@@ -1,3 +1,4 @@
+import { Deflate } from 'fflate';
 import { describe, expect, test } from 'vitest';
 import {
   decodeConfigArchive,
@@ -12,6 +13,7 @@ import {
   resolveSkillBundleRoot,
   type ImportArchiveErrorCode,
 } from './index';
+import { visitDeflateBlocks } from './deflate-overhead';
 import {
   MAX_IMPORT_ARCHIVE_ENTRIES,
   MAX_IMPORT_ARCHIVE_EXPANDED_BYTES,
@@ -89,6 +91,17 @@ function writeEmptyStoredBlocks(writer: DeflateBitWriter, count: number): void {
   }
 }
 
+function writeStoredBlock(writer: DeflateBitWriter, length: number, final: boolean): void {
+  writer.writeBits(final ? 1 : 0, 1);
+  writer.writeBits(0, 2);
+  writer.alignToByte();
+  writer.writeBits(length, 16);
+  writer.writeBits(~length & 0xffff, 16);
+  for (let index = 0; index < length; index += 1) {
+    writer.writeBits(0, 8);
+  }
+}
+
 function writeFixedBlockHeader(writer: DeflateBitWriter, final: boolean): void {
   writer.writeBits(final ? 1 : 0, 1);
   writer.writeBits(1, 2);
@@ -125,6 +138,30 @@ function writeHighRatioPrefix(writer: DeflateBitWriter): void {
     writeFixedLength258(writer);
   }
   writeFixedEndOfBlock(writer);
+}
+
+function writeDynamicLiteralBlock(
+  writer: DeflateBitWriter,
+  literalSymbol: number,
+  count: number,
+  final: boolean
+): void {
+  writer.writeBits(final ? 1 : 0, 1);
+  writer.writeBits(2, 2);
+  writer.writeBits(0, 5);
+  writer.writeBits(0, 5);
+  writer.writeBits(5, 4);
+  for (const length of [0, 0, 0, 1, 0, 0, 0, 0, 1]) {
+    writer.writeBits(length, 3);
+  }
+  for (let index = 0; index < 257 + 1; index += 1) {
+    const length = index === literalSymbol || index === 256 ? 10 : 0;
+    writer.writeBits(length === 10 ? 1 : 0, 1);
+  }
+  for (let index = 0; index < count; index += 1) {
+    writer.writeHuffman(0, 10);
+  }
+  writer.writeHuffman(1, 10);
 }
 
 type DeflatedZipEntry = {
@@ -269,9 +306,96 @@ describe('decodeConfigArchive', () => {
     writeEmptyFixedBlocks(fixedWriter, 2000);
 
     for (const compressed of [storedWriter.finish(), fixedWriter.finish()]) {
-      const zip = buildDeflatedZip([{ path: 'agent/empty.md', compressed, originalSize: 0 }]);
-      expectArchiveError(() => decodeConfigArchive(zip), 'invalid-archive');
+      const zip = buildDeflatedZip([{ path: 'agent/empty.md', compressed, originalSize: 1000 }]);
+      try {
+        decodeConfigArchive(zip);
+      } catch (error) {
+        expect(error).toBeInstanceOf(ImportArchiveError);
+        expect((error as ImportArchiveError).code).toBe('invalid-archive');
+        expect((error as ImportArchiveError).message).toBe(
+          'agent/empty.md consumes excessive input without output'
+        );
+        continue;
+      }
+      throw new Error('Expected excessive zero-output input error');
     }
+  });
+
+  test('rejects a single Huffman block that expands past its declared size', () => {
+    const writer = new DeflateBitWriter();
+    writeFixedBlockHeader(writer, true);
+    for (let index = 0; index < 1000; index += 1) {
+      writeFixedLength258(writer);
+    }
+    writeFixedEndOfBlock(writer);
+    const compressed = writer.finish();
+    expect(compressed.byteLength).toBeLessThanOrEqual(2048 + Math.ceil((1000 * 5) / 4));
+    const zip = buildDeflatedZip([{ path: 'agent/oversized.md', compressed, originalSize: 1000 }]);
+
+    try {
+      decodeConfigArchive(zip);
+    } catch (error) {
+      expect(error).toBeInstanceOf(ImportArchiveError);
+      expect((error as ImportArchiveError).code).toBe('invalid-archive');
+      expect((error as ImportArchiveError).message).toBe(
+        'agent/oversized.md exceeds its declared size'
+      );
+      return;
+    }
+    throw new Error('Expected declared-size expansion error');
+  });
+
+  test('rejects a single stored block that expands past its declared size', () => {
+    const writer = new DeflateBitWriter();
+    writeStoredBlock(writer, 1000, true);
+    const compressed = writer.finish();
+    expect(compressed.byteLength).toBeLessThanOrEqual(2048 + Math.ceil((500 * 5) / 4));
+    const zip = buildDeflatedZip([
+      { path: 'agent/stored-oversized.md', compressed, originalSize: 500 },
+    ]);
+
+    try {
+      decodeConfigArchive(zip);
+    } catch (error) {
+      expect(error).toBeInstanceOf(ImportArchiveError);
+      expect((error as ImportArchiveError).code).toBe('invalid-archive');
+      expect((error as ImportArchiveError).message).toBe(
+        'agent/stored-oversized.md exceeds its declared size'
+      );
+      return;
+    }
+    throw new Error('Expected declared-size expansion error');
+  });
+
+  test('rejects oversubscribed Huffman trees during the block pre-scan', () => {
+    const writer = new DeflateBitWriter();
+    writer.writeBits(1, 1);
+    writer.writeBits(2, 2);
+    writer.writeBits(0, 5);
+    writer.writeBits(0, 5);
+    writer.writeBits(0, 4);
+    for (const length of [1, 1, 1, 0]) {
+      writer.writeBits(length, 3);
+    }
+
+    expect(() => Array.from(visitDeflateBlocks(writer.finish()))).toThrow(
+      'Oversubscribed deflate Huffman tree'
+    );
+  });
+
+  test('rejects trailing bytes after a valid final deflate block', () => {
+    const writer = new DeflateBitWriter();
+    writeStoredBlock(writer, 1000, true);
+    const deflated = writer.finish();
+    const trailingBytes = 2200;
+    const compressed = new Uint8Array(deflated.length + trailingBytes);
+    compressed.set(deflated);
+    expect(compressed.byteLength).toBeLessThanOrEqual(2048 + Math.ceil((1000 * 5) / 4));
+    const zip = buildDeflatedZip([
+      { path: 'agent/trailing-bytes.md', compressed, originalSize: 1000 },
+    ]);
+
+    expectArchiveError(() => decodeConfigArchive(zip), 'invalid-archive');
   });
 
   test('rejects trailing zero-output blocks after valid output', () => {
@@ -286,7 +410,17 @@ describe('decodeConfigArchive', () => {
       },
     ]);
 
-    expectArchiveError(() => decodeConfigArchive(zip), 'invalid-archive');
+    try {
+      decodeConfigArchive(zip);
+    } catch (error) {
+      expect(error).toBeInstanceOf(ImportArchiveError);
+      expect((error as ImportArchiveError).code).toBe('invalid-archive');
+      expect((error as ImportArchiveError).message).toBe(
+        'agent/trailing.md consumes excessive input without output'
+      );
+      return;
+    }
+    throw new Error('Expected excessive zero-output input error');
   });
 
   test('rejects excessive block overhead after compressible output', () => {
@@ -306,6 +440,171 @@ describe('decodeConfigArchive', () => {
     expectArchiveError(() => decodeConfigArchive(zip), 'invalid-archive');
   });
 
+  test('rejects repeated overhead runs interspersed with compressible output', () => {
+    const writer = new DeflateBitWriter();
+    const cycles = 12;
+    const overheadBlocks = 212;
+    for (let cycle = 0; cycle < cycles; cycle += 1) {
+      for (let block = 0; block < overheadBlocks; block += 1) {
+        writeFixedBlockHeader(writer, false);
+        writeFixedLiteralA(writer);
+        writeFixedEndOfBlock(writer);
+      }
+      writeHighRatioPrefix(writer);
+    }
+    writeFixedBlockHeader(writer, true);
+    writeFixedEndOfBlock(writer);
+    const compressed = writer.finish();
+    const originalSize = cycles * (overheadBlocks + HIGH_RATIO_PREFIX_BYTES);
+    const zip = buildDeflatedZip([{ path: 'agent/repeated.md', compressed, originalSize }]);
+
+    try {
+      decodeConfigArchive(zip);
+    } catch (error) {
+      expect(error).toBeInstanceOf(ImportArchiveError);
+      expect((error as ImportArchiveError).code).toBe('invalid-archive');
+      expect((error as ImportArchiveError).message).toBe(
+        'agent/repeated.md has excessive compressed input overhead'
+      );
+      return;
+    }
+    throw new Error('Expected excessive compressed input overhead error');
+  });
+
+  test('rejects balanced overhead cycles whose excess is offset by output', () => {
+    const writer = new DeflateBitWriter();
+    const cycles = 12;
+    const overheadBlocks = 172;
+    const storedBytes = 210;
+    for (let cycle = 0; cycle < cycles; cycle += 1) {
+      for (let block = 0; block < overheadBlocks; block += 1) {
+        writeFixedBlockHeader(writer, false);
+        writeFixedLiteralA(writer);
+        writeFixedEndOfBlock(writer);
+      }
+      writeStoredBlock(writer, storedBytes, false);
+    }
+    writeFixedBlockHeader(writer, true);
+    writeFixedEndOfBlock(writer);
+    const compressed = writer.finish();
+    const originalSize = cycles * (overheadBlocks + storedBytes);
+    const zip = buildDeflatedZip([{ path: 'agent/balanced.md', compressed, originalSize }]);
+
+    try {
+      decodeConfigArchive(zip);
+    } catch (error) {
+      expect(error).toBeInstanceOf(ImportArchiveError);
+      expect((error as ImportArchiveError).code).toBe('invalid-archive');
+      expect((error as ImportArchiveError).message).toBe(
+        'agent/balanced.md has excessive compressed input overhead'
+      );
+      return;
+    }
+    throw new Error('Expected excessive compressed input overhead error');
+  });
+
+  test('accepts balanced overhead cycles within the entry budget', () => {
+    const writer = new DeflateBitWriter();
+    const cycles = 12;
+    const overheadBlocks = 50;
+    const storedBytes = 210;
+    for (let cycle = 0; cycle < cycles; cycle += 1) {
+      for (let block = 0; block < overheadBlocks; block += 1) {
+        writeFixedBlockHeader(writer, false);
+        writeFixedLiteralA(writer);
+        writeFixedEndOfBlock(writer);
+      }
+      writeStoredBlock(writer, storedBytes, false);
+    }
+    writeFixedBlockHeader(writer, true);
+    writeFixedEndOfBlock(writer);
+    const compressed = writer.finish();
+    const originalSize = cycles * (overheadBlocks + storedBytes);
+    const zip = buildDeflatedZip([{ path: 'agent/balanced.md', compressed, originalSize }]);
+
+    const decoded = decodeConfigArchive(zip);
+    expect(decoded.entries[0]?.content.length).toBe(originalSize);
+  });
+
+  test('rejects repeated empty blocks paired with match output', () => {
+    const writer = new DeflateBitWriter();
+    writeHighRatioPrefix(writer);
+    const cycles = 200;
+    for (let cycle = 0; cycle < cycles; cycle += 1) {
+      for (let block = 0; block < 10; block += 1) {
+        writeFixedBlockHeader(writer, false);
+        writeFixedEndOfBlock(writer);
+      }
+      writeFixedBlockHeader(writer, false);
+      writeFixedLength258(writer);
+      writeFixedEndOfBlock(writer);
+    }
+    writeFixedBlockHeader(writer, true);
+    writeFixedEndOfBlock(writer);
+    const compressed = writer.finish();
+    const originalSize = HIGH_RATIO_PREFIX_BYTES + cycles * 258;
+    const zip = buildDeflatedZip([{ path: 'agent/paired.md', compressed, originalSize }]);
+
+    try {
+      decodeConfigArchive(zip);
+    } catch (error) {
+      expect(error).toBeInstanceOf(ImportArchiveError);
+      expect((error as ImportArchiveError).code).toBe('invalid-archive');
+      expect((error as ImportArchiveError).message).toBe(
+        'agent/paired.md has excessive compressed input overhead'
+      );
+      return;
+    }
+    throw new Error('Expected excessive compressed input overhead error');
+  });
+
+  test('decodes a long exact-ratio dynamic Huffman entry', () => {
+    const writer = new DeflateBitWriter();
+    const outputLength = 300_000;
+    writeDynamicLiteralBlock(writer, 0x61, outputLength, true);
+    const compressed = writer.finish();
+    const zip = buildDeflatedZip([
+      { path: 'agent/ratio.md', compressed, originalSize: outputLength },
+    ]);
+
+    const decoded = decodeConfigArchive(zip);
+    expect(decoded.entries).toHaveLength(1);
+    expect(decoded.entries[0]?.content).toBe('a'.repeat(outputLength));
+  });
+
+  test('decodes a legitimate multi-block dynamic Huffman entry', () => {
+    const data = new Uint8Array(256 * 1024);
+    let state = 123456789;
+    for (let index = 0; index < data.length; index += 1) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      data[index] = index % 13 === 0 ? 33 + (state % 90) : 65 + (index % 26);
+    }
+    const deflator = new Deflate();
+    const compressedChunks: Uint8Array[] = [];
+    deflator.ondata = chunk => {
+      compressedChunks.push(chunk);
+    };
+    const chunkSize = 32 * 1024;
+    for (let offset = 0; offset < data.length; offset += chunkSize) {
+      deflator.push(data.subarray(offset, offset + chunkSize), offset + chunkSize >= data.length);
+    }
+    const compressed = new Uint8Array(
+      compressedChunks.reduce((sum, chunk) => sum + chunk.length, 0)
+    );
+    let writeOffset = 0;
+    for (const chunk of compressedChunks) {
+      compressed.set(chunk, writeOffset);
+      writeOffset += chunk.length;
+    }
+
+    const decoded = decodeConfigArchive(
+      buildDeflatedZip([{ path: 'agent/dynamic.md', compressed, originalSize: data.length }])
+    );
+    expect(decoded.entries).toHaveLength(1);
+    expect(decoded.entries[0]?.path).toBe('agent/dynamic.md');
+    expect(decoded.entries[0]?.content).toBe(new TextDecoder().decode(data));
+  });
+
   test('rejects archive-wide zero-output block runs across entries', () => {
     const entries = Array.from({ length: 9 }, (_, index) => {
       const writer = new DeflateBitWriter();
@@ -317,7 +616,17 @@ describe('decodeConfigArchive', () => {
       };
     });
 
-    expectArchiveError(() => decodeConfigArchive(buildDeflatedZip(entries)), 'invalid-archive');
+    try {
+      decodeConfigArchive(buildDeflatedZip(entries));
+    } catch (error) {
+      expect(error).toBeInstanceOf(ImportArchiveError);
+      expect((error as ImportArchiveError).code).toBe('invalid-archive');
+      expect((error as ImportArchiveError).message).toBe(
+        'Archive consumes excessive input without output'
+      );
+      return;
+    }
+    throw new Error('Expected archive-wide excessive zero-output input error');
   });
 
   test('rejects archive-wide excessive compressed input overhead across entries', () => {

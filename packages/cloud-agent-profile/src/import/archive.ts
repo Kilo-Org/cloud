@@ -4,6 +4,7 @@ import {
   isExcludedArchiveMetadataName,
 } from './archive-exclusions';
 import { CONFIG_FILE_NAMES } from './config-file';
+import { DeflateOutputLimitError, visitDeflateBlocks } from './deflate-overhead';
 import { IMPORT_CATEGORY_DIRECTORY_NAMES } from './directory-names';
 import {
   MAX_IMPORT_ARCHIVE_ENTRIES,
@@ -140,10 +141,11 @@ const INFLATE_INPUT_CHUNK_BYTES = 512;
 const MAX_INFLATE_INPUT_WITHOUT_OUTPUT_BYTES = 2048;
 const MAX_INFLATE_ENTRY_EXCESS_INPUT_BYTES = 2048;
 const MAX_INFLATE_ARCHIVE_EXCESS_INPUT_BYTES = 16384;
+const BITS_PER_BYTE = 8;
 
 type InflateBudget = {
-  zeroOutputInputBytes: number;
-  excessInputBytes: number;
+  zeroOutputInputBits: number;
+  excessInputBits: number;
 };
 
 function invalidArchive(message: string): ImportArchiveError {
@@ -302,9 +304,47 @@ function inflateEntry(
   );
   const output = new Uint8Array(entry.originalSize);
   let outputLength = 0;
-  let inputBytesWithoutOutput = 0;
-  let excessInputBytes = 0;
-  let peakExcessInputBytes = 0;
+  let inputBitsWithoutOutput = 0;
+  let excessInputBits = 0;
+  const maxEntryExcessInputBits = MAX_INFLATE_ENTRY_EXCESS_INPUT_BYTES * BITS_PER_BYTE;
+
+  try {
+    for (const block of visitDeflateBlocks(zipBytes.subarray(entry.dataStart, entry.dataEnd), {
+      maxOutputBytes: entry.originalSize,
+    })) {
+      if (block.outputBytes === 0) {
+        inputBitsWithoutOutput += block.inputBits;
+        budget.zeroOutputInputBits += block.inputBits;
+        if (inputBitsWithoutOutput > MAX_INFLATE_INPUT_WITHOUT_OUTPUT_BYTES * BITS_PER_BYTE) {
+          throw invalidArchive(`${path} consumes excessive input without output`);
+        }
+        if (budget.zeroOutputInputBits > MAX_INFLATE_ARCHIVE_EXCESS_INPUT_BYTES * BITS_PER_BYTE) {
+          throw invalidArchive('Archive consumes excessive input without output');
+        }
+      } else {
+        inputBitsWithoutOutput = 0;
+      }
+
+      const blockExcessInputBits = block.inputBits - block.outputBytes * 10;
+      if (blockExcessInputBits > 0) {
+        excessInputBits += blockExcessInputBits;
+        if (excessInputBits > maxEntryExcessInputBits) {
+          throw invalidArchive(`${path} has excessive compressed input overhead`);
+        }
+      }
+    }
+  } catch (error) {
+    if (error instanceof ImportArchiveError) throw error;
+    if (error instanceof DeflateOutputLimitError) {
+      throw invalidArchive(`${path} exceeds its declared size`);
+    }
+    throw invalidArchive('Failed to decompress a ZIP entry');
+  }
+
+  budget.excessInputBits += excessInputBits;
+  if (budget.excessInputBits > MAX_INFLATE_ARCHIVE_EXCESS_INPUT_BYTES * BITS_PER_BYTE) {
+    throw invalidArchive('Archive has excessive compressed input overhead');
+  }
 
   const inflate = new Inflate({}, chunk => {
     if (chunk.length === 0) return;
@@ -320,42 +360,12 @@ function inflateEntry(
     let cursor = entry.dataStart;
     do {
       const end = Math.min(cursor + INFLATE_INPUT_CHUNK_BYTES, entry.dataEnd);
-      const inputBytes = end - cursor;
-      const outputBefore = outputLength;
       inflate.push(zipBytes.subarray(cursor, end), end === entry.dataEnd);
-      const producedBytes = outputLength - outputBefore;
-
-      if (producedBytes === 0) {
-        inputBytesWithoutOutput += inputBytes;
-        budget.zeroOutputInputBytes += inputBytes;
-        if (inputBytesWithoutOutput > MAX_INFLATE_INPUT_WITHOUT_OUTPUT_BYTES) {
-          throw invalidArchive(`${path} consumes excessive input without output`);
-        }
-        if (budget.zeroOutputInputBytes > MAX_INFLATE_ARCHIVE_EXCESS_INPUT_BYTES) {
-          throw invalidArchive('Archive consumes excessive input without output');
-        }
-      } else {
-        inputBytesWithoutOutput = 0;
-      }
-
-      excessInputBytes = Math.max(
-        0,
-        excessInputBytes + inputBytes - Math.ceil((producedBytes * 5) / 4)
-      );
-      if (excessInputBytes > MAX_INFLATE_ENTRY_EXCESS_INPUT_BYTES) {
-        throw invalidArchive(`${path} has excessive compressed input overhead`);
-      }
-      if (excessInputBytes > peakExcessInputBytes) peakExcessInputBytes = excessInputBytes;
       cursor = end;
     } while (cursor < entry.dataEnd);
   } catch (error) {
     if (error instanceof ImportArchiveError) throw error;
     throw invalidArchive('Failed to decompress a ZIP entry');
-  }
-
-  budget.excessInputBytes += peakExcessInputBytes;
-  if (budget.excessInputBytes > MAX_INFLATE_ARCHIVE_EXCESS_INPUT_BYTES) {
-    throw invalidArchive('Archive has excessive compressed input overhead');
   }
 
   if (outputLength !== entry.originalSize) {
@@ -442,7 +452,7 @@ function decodeArchive(
 
   const decoded: ArchiveEntry[] = [];
   let actualExpandedTotal = 0;
-  const inflateBudget: InflateBudget = { zeroOutputInputBytes: 0, excessInputBytes: 0 };
+  const inflateBudget: InflateBudget = { zeroOutputInputBits: 0, excessInputBits: 0 };
   for (const item of inventory) {
     const bytes =
       item.entry.compression === 0

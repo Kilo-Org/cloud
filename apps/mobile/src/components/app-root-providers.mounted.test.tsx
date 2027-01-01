@@ -36,9 +36,11 @@ describe('app-root-providers.app-lock', () => {
         // Keep the background return locked: a background lock that immediately
         // re-authenticates would unlock again whether or not the stale effect ran.
         native.authenticateAsync.mockResolvedValue({ success: false, error: 'user_cancel' });
-        const startedAt = Date.now();
+        // Freeze the clock before the transition so the provider captures a
+        // deterministic startedAt, then advance exactly to the lock threshold.
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
         lifecycle.change('background');
-        const clock = vi.spyOn(Date, 'now').mockReturnValue(startedAt + 300_000);
+        clock.mockReturnValue(300_000);
         lifecycle.change('active');
         clock.mockRestore();
         unlockWaits.push(whenAppUnlocked(50));

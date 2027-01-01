@@ -103,6 +103,28 @@ function inspectPluginsTree(root) {
   return { fileCount: state.fileCount, unpackedBytes: state.unpackedBytes };
 }
 
+function captureStderrTail(stream, limit = 2048) {
+  const chunks = [];
+  let size = 0;
+  stream.on('data', chunk => {
+    chunks.push(chunk);
+    size += chunk.length;
+    while (size > limit) {
+      const first = chunks[0];
+      const excess = size - limit;
+      if (first.length <= excess) {
+        chunks.shift();
+        size -= first.length;
+      } else {
+        chunks[0] = first.subarray(excess);
+        size -= excess;
+      }
+    }
+  });
+  stream.on('error', () => {});
+  return () => Buffer.concat(chunks).toString('utf8');
+}
+
 export function archiveTtscPlugins(repositoryRoot, options = {}) {
   const maxCompressedBytes = options.maxCompressedBytes ?? MAX_COMPRESSED_BYTES;
   const root = resolve(repositoryRoot);
@@ -112,8 +134,8 @@ export function archiveTtscPlugins(repositoryRoot, options = {}) {
   const chunks = [];
   let total = 0;
   let limitError = null;
-  tar.stderr.resume();
-  zstd.stderr.resume();
+  const tarStderr = captureStderrTail(tar.stderr);
+  const zstdStderr = captureStderrTail(zstd.stderr);
   zstd.stdin.on('error', () => {});
   tar.stdout.on('error', () => {});
   zstd.stdout.on('data', chunk => {
@@ -128,15 +150,18 @@ export function archiveTtscPlugins(repositoryRoot, options = {}) {
     chunks.push(chunk);
   });
   tar.stdout.pipe(zstd.stdin);
-  const wait = (child, tool) =>
+  const wait = (child, tool, readStderr) =>
     new Promise((resolveExit, rejectExit) => {
       child.on('error', error => rejectExit(toolError(tool, error.code)));
       child.on('close', code => {
-        if (code === 0) resolveExit();
-        else rejectExit(ttscError('archive_failed', `${tool} exited ${code}`));
+        if (code === 0) return resolveExit();
+        const detail = readStderr().trim();
+        rejectExit(
+          ttscError('archive_failed', `${tool} exited ${code}${detail ? `: ${detail}` : ''}`)
+        );
       });
     });
-  return Promise.all([wait(tar, 'tar'), wait(zstd, 'zstd')]).then(
+  return Promise.all([wait(tar, 'tar', tarStderr), wait(zstd, 'zstd', zstdStderr)]).then(
     () => {
       if (limitError) throw limitError;
       return Buffer.concat(chunks);

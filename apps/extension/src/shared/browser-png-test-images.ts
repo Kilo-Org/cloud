@@ -1,5 +1,6 @@
 /* eslint-disable import/no-nodejs-modules -- test-only images: Node's zlib writes the speed-compressed PNGs Chrome's screencast returns, and reads them back */
 import { crc32, deflateSync, inflateSync } from 'node:zlib';
+import { PNG_IDAT_TYPE, pngIdatFlevel, readPngChunks } from './browser-png';
 
 const DEFAULT_SIZE = { height: 48, width: 64 } as const;
 
@@ -96,21 +97,11 @@ export interface PngChunks {
 
 export const pngChunksOf = (png: Uint8Array): PngChunks => {
   const bytes = Buffer.from(png);
-  const types: string[] = [];
-  const nonImageChunks: string[] = [];
-
-  for (let offset = 8; offset < bytes.length;) {
-    const length = bytes.readUInt32BE(offset);
-    const type = bytes.toString('latin1', offset + 4, offset + 8);
-
-    types.push(type);
-
-    if (type !== 'IDAT') {
-      nonImageChunks.push(bytes.toString('hex', offset, offset + 12 + length));
-    }
-
-    offset += 12 + length;
-  }
+  const chunks = readPngChunks(png) ?? [];
+  const types = chunks.map(chunk => bytes.toString('latin1', chunk.start + 4, chunk.start + 8));
+  const nonImageChunks = chunks
+    .filter(chunk => chunk.type !== PNG_IDAT_TYPE)
+    .map(chunk => bytes.toString('hex', chunk.start, chunk.end));
 
   return { nonImageChunks, types };
 };
@@ -118,24 +109,24 @@ export const pngChunksOf = (png: Uint8Array): PngChunks => {
 /** A PNG's filtered scanlines: its IDAT data joined and inflated, the bytes every pixel is decoded from. */
 export const pngScanlinesOf = (png: Uint8Array): Buffer => {
   const bytes = Buffer.from(png);
-  const data: Buffer[] = [];
-
-  for (let offset = 8; offset < bytes.length;) {
-    const length = bytes.readUInt32BE(offset);
-
-    if (bytes.toString('latin1', offset + 4, offset + 8) === 'IDAT') {
-      data.push(bytes.subarray(offset + 8, offset + 8 + length));
-    }
-
-    offset += 12 + length;
-  }
+  const data = (readPngChunks(png) ?? [])
+    .filter(chunk => chunk.type === PNG_IDAT_TYPE)
+    .map(chunk => bytes.subarray(chunk.dataStart, chunk.dataEnd));
 
   return inflateSync(Buffer.concat(data));
 };
 
-/** The zlib FLEVEL of a PNG's image data (0 fastest … 3 slowest): the second byte after the first IDAT type. */
+/** The zlib FLEVEL of a PNG's image data (0 fastest … 3 slowest), read across all IDAT payloads. */
 export const pngCompressionLevelOf = (png: Uint8Array): number => {
-  const idatType = Buffer.from(png).indexOf('IDAT', 8, 'latin1');
+  const chunks = readPngChunks(png);
 
-  return (png[idatType + 5] ?? 0) >>> 6;
+  if (chunks === undefined) {
+    return 0;
+  }
+
+  return pngIdatFlevel(
+    chunks
+      .filter(chunk => chunk.type === PNG_IDAT_TYPE)
+      .map(chunk => png.subarray(chunk.dataStart, chunk.dataEnd))
+  );
 };

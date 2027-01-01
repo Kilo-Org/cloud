@@ -44,7 +44,7 @@ import {
   readWithheldFrameBoxes,
   withheldFramesOf,
 } from './browser-agent-frames';
-import { recompressPngBase64 } from './browser-png';
+import { PNG_DATA_URL_PREFIX, recompressPngBase64 } from './browser-png';
 import { maskScreenshotDataUrl } from './browser-screenshot-masking';
 import type {
   ScreenshotBox,
@@ -710,7 +710,6 @@ const NO_SCROLL = { x: 0, y: 0 } as const;
 
 /** The masker re-encodes every masked image as PNG, so a masked capture reports that type. */
 const MASKED_SCREENSHOT_MEDIA_TYPE = 'image/png';
-const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
 
 interface AgentMaskBoxes {
   readonly boxes: readonly ScreenshotBox[];

@@ -256,6 +256,19 @@ describe('png re-deflate', () => {
     await expect(recompressPng(png)).resolves.toBe(png);
   });
 
+  it('reads compression level across empty and one-byte leading IDAT chunks and ignores IDAT bytes in other chunks', () => {
+    const fast = withLeadingIdatChunks(writeRgbPng({ level: 0 }), [0, 1]);
+    const compressed = withLeadingIdatChunks(writeRgbPng({ level: 6 }), [0, 1]);
+    const disguised = writeRgbPng({
+      extraChunks: [pngChunk('gAMA', Buffer.from('IDAT\u0000\u00c0', 'latin1'))],
+      level: 0,
+    });
+
+    expect(pngCompressionLevelOf(fast)).toBe(0);
+    expect(pngCompressionLevelOf(compressed)).toBe(2);
+    expect(pngCompressionLevelOf(disguised)).toBe(0);
+  });
+
   it('leaves a PNG whose recompressed size is not smaller unchanged', async () => {
     const png = withAdvertisedSpeedHeader(writeRgbPng({ level: 9 }));
 

@@ -29,6 +29,7 @@ import {
 } from './browser-agent-isolated-probe';
 import type { IsolatedAgentProbe, IsolatedFrameTree } from './browser-agent-isolated-probe';
 import type { AgentFrameInventory } from './browser-agent-frames';
+import { decodeBase64 as decodeBase64Bytes, parsePngDimensionsFromBase64 } from './browser-png';
 import { spliceScriptingFrames } from './browser-tool-scripting-frames';
 import { KILO_BROWSER_TOOL_PREFIX, toKiloBrowserToolName } from './browser-tool-contract';
 import { BROWSER_TOOL_DIALOG_OPEN_ERROR, BrowserToolDialogOpenError } from './browser-tool-dialog';
@@ -254,8 +255,6 @@ const screencastFrameSchema = z.object({
  * its application segments, which fit well inside this prefix.
  */
 const IMAGE_HEADER_BASE64_CHARS = 8192;
-/** The PNG signature: 137 80 78 71 13 10 26 10 opens every PNG. */
-const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10] as const;
 /** `SOF0`..`SOF15` as decimal bytes, minus 196, 200 and 204, which carry something other than a frame. */
 const JPEG_FRAME_MARKERS = new Set([
   192, 193, 194, 195, 197, 198, 199, 201, 202, 203, 205, 206, 207,
@@ -264,7 +263,7 @@ const JPEG_FRAME_MARKERS = new Set([
 /** The bytes of a base64 prefix, or `undefined` when it is not base64 at all. */
 const decodeBase64 = (text: string): Uint8Array | undefined => {
   try {
-    return Uint8Array.from(atob(text), character => character.codePointAt(0) ?? 0);
+    return decodeBase64Bytes(text);
   } catch {
     return undefined;
   }
@@ -284,27 +283,15 @@ const imagePixelSize = (
   base64: string,
   format: 'jpeg' | 'png'
 ): { readonly height: number; readonly width: number } | undefined => {
+  if (format === 'png') {
+    return parsePngDimensionsFromBase64(base64) ?? undefined;
+  }
+
   const prefix = base64.slice(0, IMAGE_HEADER_BASE64_CHARS - (IMAGE_HEADER_BASE64_CHARS % 4));
   const bytes = decodeBase64(prefix);
 
   if (bytes === undefined) {
     return undefined;
-  }
-
-  if (format === 'png') {
-    const isPng = bytes.length >= 24 && PNG_SIGNATURE.every((byte, index) => bytes[index] === byte);
-
-    if (!isPng) {
-      return undefined;
-    }
-
-    // IHDR follows the 8-byte signature, a 4-byte length and the 4-byte type: width then height,
-    // Each a 4-byte big-endian integer, so 256 ^ 3 down to 256 ^ 0 are the byte positions.
-    const at = (offset: number): number => bytes[offset] ?? 0;
-    const width = ((at(16) * 256 + at(17)) * 256 + at(18)) * 256 + at(19);
-    const height = ((at(20) * 256 + at(21)) * 256 + at(22)) * 256 + at(23);
-
-    return { height, width };
   }
 
   // 255 216 is the JPEG start-of-image marker: anything else is not a jpeg at all.

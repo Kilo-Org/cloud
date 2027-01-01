@@ -1,11 +1,8 @@
 /* eslint-disable max-lines -- every probe answer the Firefox gate reads is parsed here against one payload set: frames, targets, focus, presence and mask boxes */
 import { z } from 'zod';
 import { originPatternMatches, toBrowserOrigin } from './browser-agent-checks';
-import {
-  MASK_FAILED_ERROR,
-  maskScreenshotDataUrl,
-  parsePngDimensions,
-} from './browser-screenshot-masking';
+import { parsePngDimensions } from './browser-png';
+import { MASK_FAILED_ERROR, maskScreenshotDataUrl } from './browser-screenshot-masking';
 import type { ScreenshotBox } from './browser-screenshot-masking';
 import type { EvalTabResult } from './tab-debugger';
 

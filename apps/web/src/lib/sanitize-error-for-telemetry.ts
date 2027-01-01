@@ -1,3 +1,83 @@
+export const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+
+export type SanitizeErrorNameOptions = {
+  pattern?: RegExp;
+  allowName?: (name: string) => boolean;
+  allowDomException?: boolean;
+};
+
+/**
+ * A bounded error name for structured logs and error tracking. Non-error throws
+ * are labelled `NonError`; an unreadable, unsafe, or disallowed name is `Error`.
+ */
+export function sanitizedErrorName(error: unknown, options: SanitizeErrorNameOptions = {}): string {
+  const { pattern = ERROR_NAME_PATTERN, allowName, allowDomException = false } = options;
+  const isDomException =
+    allowDomException &&
+    typeof error === 'object' &&
+    error !== null &&
+    Object.prototype.toString.call(error) === '[object DOMException]';
+  if (!(error instanceof Error) && !isDomException) return 'NonError';
+  const name = (error as { name: unknown }).name;
+  if (typeof name !== 'string') return 'Error';
+  if (allowName !== undefined && !allowName(name)) return 'Error';
+  return pattern.test(name) ? name : 'Error';
+}
+
+/**
+ * The genuine frame lines of an error's stack, or none when the stack does not
+ * start with a header this error actually describes. The message may contain
+ * newlines and even lines shaped like stack frames, so the header is stripped
+ * verbatim before parsing frames instead of matching frame-like lines anywhere.
+ */
+export function extractStackFrames(error: Error): string[] {
+  const originalStack = error.stack;
+  if (typeof originalStack !== 'string') return [];
+  if (typeof error.name !== 'string' || typeof error.message !== 'string') return [];
+
+  const headers: string[] = [];
+  if (error.name) {
+    if (!error.message) headers.push(`${error.name}: `);
+    headers.push(error.message ? `${error.name}: ${error.message}` : error.name);
+  }
+  if (error.message) headers.push(error.message);
+
+  const header = headers.find(candidate => originalStack.startsWith(candidate));
+  if (!header) return [];
+
+  const remainder = originalStack.slice(header.length);
+  if (!remainder.startsWith('\n')) return [];
+
+  return remainder
+    .split('\n')
+    .slice(1)
+    .filter(line => /^\s+at\s/.test(line));
+}
+
+export type BuildSanitizedTelemetryErrorOptions = {
+  preserveStackFrames?: boolean;
+};
+
+/**
+ * A fresh, credential-free Error carrying only the bounded message, name, and a
+ * stack with the sanitized header (and optionally the original genuine frames).
+ * No cause or other property of the thrown value is copied.
+ */
+export function buildSanitizedTelemetryError(
+  error: unknown,
+  message: string,
+  errorName: string,
+  options: BuildSanitizedTelemetryErrorOptions = {}
+): Error {
+  const sanitizedError = new Error(message);
+  sanitizedError.name = errorName;
+  const header = `${errorName}: ${message}`;
+  const frameLines =
+    options.preserveStackFrames && error instanceof Error ? extractStackFrames(error) : [];
+  sanitizedError.stack = frameLines.length > 0 ? `${header}\n${frameLines.join('\n')}` : header;
+  return sanitizedError;
+}
+
 const MAX_CAUSE_DEPTH = 5;
 const REDACTED = '[redacted]';
 

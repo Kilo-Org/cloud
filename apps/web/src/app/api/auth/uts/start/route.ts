@@ -1,5 +1,4 @@
 import type { NextRequest } from 'next/server';
-import { captureException } from '@sentry/nextjs';
 import {
   KILO_WEB_START_PATH,
   UTS_SIGNIN_MODE_PARAM,
@@ -46,10 +45,9 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { registerSignupJa4 } from '@kilocode/web-shared/lib/uts-bff/signup-ja4';
 import { isUtsBrowserStartRateLimited } from '@/lib/auth/uts-browser-start-rate-limit';
-import { getPostgresErrorCode } from '@/lib/db-errors';
+import { reportAuthRouteError } from '@/lib/auth/report-route-error';
 
 const FINISH_SIGN_OUT_PATH = '/users/finish-sign-out';
-const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 
 type StartOperation =
   | 'read_authority'
@@ -59,32 +57,15 @@ type StartOperation =
   | 'create_binding'
   | 'store_continuation';
 
-function sanitizedErrorName(error: unknown): string {
-  if (!(error instanceof Error)) return 'NonError';
-  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
-}
-
 /** One structured line per unexpected start exception: bounded operation and error metadata only. */
 function reportStartError(operation: StartOperation, error: unknown): void {
-  const errorName = sanitizedErrorName(error);
-  const errorCode = getPostgresErrorCode(error);
-  console.error(
-    JSON.stringify({
-      event: 'uts.start.error',
-      route: KILO_WEB_START_PATH,
-      operation,
-      errorName,
-      ...(errorCode === null ? {} : { errorCode }),
-    })
-  );
-  const sanitized = new Error(`UTS start failed: ${operation}`);
-  sanitized.name = errorName;
-  captureException(sanitized, {
-    tags: {
-      route: KILO_WEB_START_PATH,
-      operation,
-      ...(errorCode === null ? {} : { errorCode }),
-    },
+  reportAuthRouteError({
+    event: 'uts.start.error',
+    route: KILO_WEB_START_PATH,
+    operation,
+    error,
+    message: `UTS start failed: ${operation}`,
+    includeErrorCode: true,
   });
 }
 

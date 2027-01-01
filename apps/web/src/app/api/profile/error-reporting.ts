@@ -1,12 +1,7 @@
 import { captureException } from '@sentry/nextjs';
+import { sanitizedErrorName } from '@/lib/sanitize-error-for-telemetry';
 
-const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 const ERROR_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
-
-function sanitizedErrorName(error: unknown): string {
-  if (!(error instanceof Error)) return 'NonError';
-  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
-}
 
 function rawErrorCode(error: unknown): unknown {
   if (typeof error !== 'object' || error === null) return undefined;

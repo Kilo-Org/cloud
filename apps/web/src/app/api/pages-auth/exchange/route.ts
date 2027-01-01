@@ -41,12 +41,11 @@ import {
 import { hasPagesVerifiedPrimaryAddress } from '@/lib/pages-auth/pages-verified-email';
 import { getUserAuthProviders, readAccountMailboxProofQuarantine } from '@/lib/user';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
+import { sanitizeErrorForTelemetry, sanitizedErrorName } from '@/lib/sanitize-error-for-telemetry';
 import { ssoProofFromContext } from '@/lib/organizations/organization-sso-admission';
 
 const MAX_EXCHANGE_BODY_BYTES = 64 * 1024;
 const PAGES_AUTH_EXCHANGE_PATH = '/api/pages-auth/exchange';
-const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 const EXPECTED_POLICY_REJECTION_MESSAGES: ReadonlySet<string> = new Set([
   'Unexpected token audience',
   'Missing or invalid token issued-at',
@@ -109,11 +108,6 @@ function parseExchange(body: unknown): Exchange | null {
   return parsed.success ? { kind: 'token', ...parsed.data } : null;
 }
 
-function boundedErrorName(error: unknown): string {
-  if (!(error instanceof Error)) return 'NonError';
-  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
-}
-
 function isExpectedPagesTokenRejection(error: unknown): boolean {
   return (
     error instanceof joseErrors.JOSEError ||
@@ -133,7 +127,7 @@ function reportPagesTokenVerificationError(
       event: 'pages_auth.exchange.token_verification_error',
       route: PAGES_AUTH_EXCHANGE_PATH,
       operation,
-      errorName: boundedErrorName(error),
+      errorName: sanitizedErrorName(error),
       ...(reason === undefined ? {} : { reason }),
     })
   );

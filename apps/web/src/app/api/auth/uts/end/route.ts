@@ -1,5 +1,4 @@
 import { randomBytes } from 'node:crypto';
-import { captureException } from '@sentry/nextjs';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { kilocode_users } from '@kilocode/db/schema';
@@ -59,7 +58,7 @@ import {
 } from '@/lib/auth/uts-sign-out-everywhere';
 import { SIGN_OUT_CLEAR_SITE_DATA } from '@/lib/auth/sign-out-scope';
 import * as utsEndContract from '@/lib/auth/uts-end-contract';
-import { getPostgresErrorCode } from '@/lib/db-errors';
+import { reportAuthRouteError } from '@/lib/auth/report-route-error';
 
 const scopeSchema = z.enum(['end', 'end_all']);
 
@@ -103,34 +102,17 @@ type EndOperation =
   | 'retire_authority'
   | 'record_sign_out';
 
-function sanitizedErrorName(error: unknown): string {
-  if (!(error instanceof Error)) return 'NonError';
-  return KNOWN_ERROR_NAMES.has(error.name) ? error.name : 'Error';
-}
-
 /** One structured line per unexpected end exception: bounded operation and error metadata only. */
 function reportEndError(operation: EndOperation, error: unknown): void {
-  const errorCode = getPostgresErrorCode(error);
-  const errorName = sanitizedErrorName(error);
-  console.error(
-    JSON.stringify({
-      event: 'uts.end.error',
-      route: ROUTE,
-      operation,
-      errorName,
-      ...(errorCode === null ? {} : { errorCode }),
-    })
-  );
-  const reported = new Error(
-    `uts.end.error:${operation}:${errorName}${errorCode === null ? '' : `:${errorCode}`}`
-  );
-  reported.name = errorName;
-  captureException(reported, {
-    tags: {
-      route: ROUTE,
-      operation,
-      ...(errorCode === null ? {} : { errorCode }),
-    },
+  reportAuthRouteError({
+    event: 'uts.end.error',
+    route: ROUTE,
+    operation,
+    error,
+    message: ({ errorName, errorCode }) =>
+      `uts.end.error:${operation}:${errorName}${errorCode === null ? '' : `:${errorCode}`}`,
+    nameOptions: { allowName: name => KNOWN_ERROR_NAMES.has(name) },
+    includeErrorCode: true,
   });
 }
 

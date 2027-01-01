@@ -5,10 +5,9 @@ import { OAuth2Client } from 'google-auth-library';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { processGooglePlayKiloPassNotification } from '@/lib/kilo-pass/google-play-notifications';
-import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
+import { sanitizeErrorForTelemetry, sanitizedErrorName } from '@/lib/sanitize-error-for-telemetry';
 
 const ROUTE = '/api/kilo-pass/play/notifications';
-const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 const ERROR_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 
 type PlayRtdnAuthFailureReason =
@@ -23,11 +22,6 @@ class PlayRtdnAuthError extends Error {
     super(reason);
     this.name = 'PlayRtdnAuthError';
   }
-}
-
-function sanitizedErrorName(error: unknown): string {
-  if (!(error instanceof Error)) return 'NonError';
-  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
 }
 
 function rawErrorCode(error: unknown): unknown {

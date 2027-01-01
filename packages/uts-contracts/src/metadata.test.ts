@@ -38,10 +38,8 @@ describe('ProtectedResourceMetadataSchema (RFC 9728 section 2)', () => {
     expect(ProtectedResourceMetadataSchema.parse(document)).toEqual(document);
   });
 
-  it.each([
-    ['a query component', 'https://api.kilo.ai?version=1'],
-    ['an encoded fragment delimiter', 'https://api.kilo.ai/%23section'],
-  ])('accepts a resource URI with %s', (_name, resource) => {
+  it('accepts a resource URI with an encoded fragment delimiter', () => {
+    const resource = 'https://api.kilo.ai/%23section';
     expect(ProtectedResourceMetadataSchema.parse({ resource })).toEqual({ resource });
   });
 
@@ -50,6 +48,9 @@ describe('ProtectedResourceMetadataSchema (RFC 9728 section 2)', () => {
     ['empty document', { resource: undefined }],
     ['non-URL resource', { resource: 'not a url' }],
     ['empty resource', { resource: '' }],
+    ['resource with a query component', { resource: 'https://api.kilo.ai?version=1' }],
+    ['resource with a trailing query delimiter', { resource: 'https://api.kilo.ai?' }],
+    ['resource with a host query', { resource: 'https://api.kilo.ai:443?version=1' }],
     ['resource with a fragment', { resource: 'https://api.kilo.ai#section' }],
     ['resource with a trailing fragment delimiter', { resource: 'https://api.kilo.ai#' }],
     ['resource with a host fragment', { resource: 'https://api.kilo.ai:443#section' }],

@@ -119,7 +119,8 @@ export type CredentialScopeCheck =
   | { status: 'unknown_scope' }
   | { status: 'not_pat_eligible' }
   | { status: 'not_bot_key_eligible' }
-  | { status: 'org_required' };
+  | { status: 'org_required' }
+  | { status: 'org_forbidden' };
 
 /**
  * Whether a long-lived credential may carry `scope`. A PAT and an org bot key share the
@@ -137,6 +138,7 @@ export function credentialScopeCheck(
   if (!entry.patEligible) return { status: 'not_pat_eligible' };
   if (kind === 'bot_key' && entry.botKeyEligible === false)
     return { status: 'not_bot_key_eligible' };
+  if (orgId !== null && entry.accountOnly === true) return { status: 'org_forbidden' };
   if (entry.subjects.kind === 'org_member' && orgId === null) return { status: 'org_required' };
   return { status: 'allowed' };
 }

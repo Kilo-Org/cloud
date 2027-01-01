@@ -1241,8 +1241,9 @@ organization a request names against the subject itself.
   5 minutes; a scope needs the `org` claim exactly when its subjects are organization members, in
   any role or in listed roles; no delegated token carries a privileged, step-up, staff or
   credential-changing scope; a scope limited to listed roles is neither third-party-safe nor
-  PAT-eligible). Only `kilo-gateway:inference` and the three sandbox v1 scopes
-  (`cloud-agent-next:sandboxes.v1.read`, `cloud-agent-next:sandboxes.v1.use`,
+  PAT-eligible). Only `kilo-gateway:inference`, `kilo-api:exa.search` (personal tokens only:
+  account-only, and org bot keys are refused by its `botKeyEligible: false`), and the three
+  sandbox v1 scopes (`cloud-agent-next:sandboxes.v1.read`, `cloud-agent-next:sandboxes.v1.use`,
   `cloud-agent-next:sandboxes.v1.config`) are PAT-eligible, matching the `patEligible: true`
   entries of `UTS_SCOPE_REGISTRY`. The account API scopes
   (`uts:pats.manage`, `uts:bot-keys.manage`) require a CLI or web BFF session. Other scopes include

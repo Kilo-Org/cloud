@@ -222,7 +222,9 @@ export function AccountCredentialsCard({
       ? sandboxAccess.personal
       : selectedOrg !== undefined && selectedOrg.sandboxEnabled !== false);
   const effectiveScopes = selectedScopes.filter(
-    s => !SANDBOX_SCOPE_SET.has(s) || selectedContextSandboxEnabled
+    s =>
+      (!SANDBOX_SCOPE_SET.has(s) || selectedContextSandboxEnabled) &&
+      (isPersonalAccount || s !== KILO_API_UTS_SCOPES.exaSearch)
   );
   const accountValid = isPersonalAccount || selectedOrg !== undefined;
   const showAccountPicker = !organization && (memberOrganizations.length > 0 || !accountValid);
@@ -552,12 +554,14 @@ export function AccountCredentialsCard({
       (nextIsPersonal
         ? sandboxAccess.personal
         : nextOrg !== undefined && nextOrg.sandboxEnabled !== false);
-    if (!nextSandboxEnabled) {
-      setSelectedScopes(current => {
-        const kept = current.filter(s => !SANDBOX_SCOPE_SET.has(s));
-        return kept.length > 0 ? kept : [KILO_GATEWAY_INFERENCE_SCOPE];
-      });
-    }
+    setSelectedScopes(current => {
+      const kept = current.filter(
+        s =>
+          (nextSandboxEnabled || !SANDBOX_SCOPE_SET.has(s)) &&
+          (nextIsPersonal || s !== KILO_API_UTS_SCOPES.exaSearch)
+      );
+      return kept.length > 0 ? kept : [KILO_GATEWAY_INFERENCE_SCOPE];
+    });
   }
 
   function create(event: FormEvent<HTMLFormElement>) {
@@ -884,7 +888,10 @@ export function AccountCredentialsCard({
                     <div className="grid gap-2 sm:grid-cols-2">
                       {CREDENTIAL_SCOPE_OPTIONS.map(option => {
                         const isSandbox = SANDBOX_SCOPE_SET.has(option);
-                        const disabled = pending || (isSandbox && !selectedContextSandboxEnabled);
+                        const disabled =
+                          pending ||
+                          (isSandbox && !selectedContextSandboxEnabled) ||
+                          (option === KILO_API_UTS_SCOPES.exaSearch && !isPersonalAccount);
                         const checked = effectiveScopes.includes(option);
                         return (
                           <label
@@ -915,9 +922,11 @@ export function AccountCredentialsCard({
                     <p className="text-muted-foreground text-xs">
                       {hasUnavailableSandboxSelection
                         ? 'Sandbox access is unavailable for the selected context.'
-                        : selectedContextSandboxEnabled
-                          ? 'Select one or more scopes for this token. Scopes cannot be edited after creation.'
-                          : 'Sandbox scopes are disabled for the selected context.'}
+                        : !isPersonalAccount
+                          ? 'Web search (Exa) is available only on personal tokens.'
+                          : selectedContextSandboxEnabled
+                            ? 'Select one or more scopes for this token. Scopes cannot be edited after creation.'
+                            : 'Sandbox scopes are disabled for the selected context.'}
                     </p>
                   </fieldset>
                 )}

@@ -183,6 +183,8 @@ function scopeRefusal(
         400,
         'this scope needs the credential bound to an organization'
       );
+    case 'org_forbidden':
+      return accountError('invalid_request', 400, 'this scope cannot be bound to an organization');
   }
 }
 

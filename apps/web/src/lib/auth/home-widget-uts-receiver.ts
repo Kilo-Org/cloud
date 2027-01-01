@@ -106,9 +106,11 @@ export async function authenticateUtsHomeWidget(
     { waitUntil, clientAddress: null }
   );
   if (!result.ok) {
+    // A PAT presented here fails verification as a 400 (no client address on this path, so its
+    // lookup never runs); it is a rejected credential, not a transient outage.
     throw new TRPCError({
       code:
-        result.status === 401
+        result.status === 401 || result.status === 400
           ? 'UNAUTHORIZED'
           : result.status === 403
             ? 'FORBIDDEN'

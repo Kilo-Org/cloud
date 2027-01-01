@@ -409,8 +409,12 @@ describe('the UTS scope registry', () => {
       issuance: 'grant',
       delegatesTo: [],
       consentText: null,
+      accountOnly: true,
     });
     expect(credentialScopeCheck('kilo-api:exa.search', null)).toEqual({ status: 'allowed' });
+    expect(credentialScopeCheck('kilo-api:exa.search', 'org-1')).toEqual({
+      status: 'org_forbidden',
+    });
     expect(credentialScopeCheck('kilo-api:exa.search', null, 'bot_key')).toEqual({
       status: 'not_bot_key_eligible',
     });

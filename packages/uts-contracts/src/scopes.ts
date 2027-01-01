@@ -1046,9 +1046,14 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // The browser extension's and the mobile app's web-search tool, `POST /api/exa/search`.
   // A PAT may also carry it, for scripts and other unattended callers of the proxy: the route
   // bills each call to the caller's allowance or balance, so the scope is spend-bearing like
-  // inference. Org bot keys never carry it (no bot principal is billed for personal search).
+  // inference. Org bot keys never carry it (no bot principal is billed for personal search),
+  // and no org-bound token may carry it: the route is personal, and organization billing
+  // happens through the organization header on a personal token instead.
   'kilo-api:exa.search': {
-    ...firstPartyScope(KILO_API_AUDIENCE, [EXTENSION, MOBILE], { requiresSession: false }),
+    ...firstPartyScope(KILO_API_AUDIENCE, [EXTENSION, MOBILE], {
+      requiresSession: false,
+      accountOnly: true,
+    }),
     patEligible: true,
     botKeyEligible: false,
   },

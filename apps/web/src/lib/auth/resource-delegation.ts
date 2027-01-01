@@ -646,7 +646,7 @@ async function forwardUtsControlToken(
     null
   );
   if (!verified.ok) {
-    if (verified.status === 401) unauthorized();
+    if (verified.status === 401 || verified.status === 400) unauthorized();
     if (verified.status === 403) {
       forbidden('Cloud Agent authority cannot broaden its organization');
     }

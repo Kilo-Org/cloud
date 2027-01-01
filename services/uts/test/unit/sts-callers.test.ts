@@ -38,7 +38,7 @@ import type { UtsConfig } from '../../src/env';
 import type { StsCallerVerifier } from '../../src/exchange/endpoint';
 import { handleRequest } from '../../src/http';
 import { hexOfHash } from '../pat-format-support';
-import { handlePatLookup } from '../../src/pat/http';
+import { EXA_SEARCH_PAT_TARGET, handlePatLookup } from '../../src/pat/http';
 import { type PatRow, lookupPatHash } from '../../src/pat/lookup';
 import { deployedStsCallers, resetStsCallerVerifier } from '../../src/sts-callers';
 import { env } from '../runtime/test-env';
@@ -777,17 +777,22 @@ describe('the PAT lookup HTTP boundary', () => {
   );
 
   it.each(['production', 'development'] as const)(
-    'refuses the %s web workload before lookup',
+    'resolves the %s web workload to the Exa target before lookup',
     async environment => {
       const token = await stsToken('web', UTS_PAT_LOOKUP_SCOPE, { environment });
-      const lookup = vi.fn(async () => ({ status: 'not_found' as const }));
+      const seen: { target?: unknown } = {};
+      const lookup = vi.fn(async (_hash: string, target: unknown) => {
+        seen.target = target;
+        return { status: 'not_found' as const };
+      });
       const response = await handlePatLookup(request(token), {
         environment,
         callers: callers(environment).patLookupCallers,
         lookup,
       });
-      expect(response.status).toBe(403);
-      expect(lookup).not.toHaveBeenCalled();
+      expect(response.status).toBe(200);
+      expect(lookup).toHaveBeenCalledTimes(1);
+      expect(seen.target).toEqual(EXA_SEARCH_PAT_TARGET);
     }
   );
 

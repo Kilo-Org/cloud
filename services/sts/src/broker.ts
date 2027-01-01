@@ -33,6 +33,7 @@ import type { GithubRun } from './identity/verify';
 import { policyIndex } from './policy';
 import { mintPolicyIdentityDigest, type PolicyIndex } from './policy/load';
 import { callWithDeadline } from './rpc';
+import { currentRpcTraceContext } from './trace';
 import { defaultMintAuthority, serveMint, type MintAuthority } from './tokens/mint';
 
 export type SecretsBrokerProps = { caller: string };
@@ -337,7 +338,8 @@ export async function serveBundle(
       request,
       options.run ?? null,
       identityDigest,
-      capability
+      capability,
+      currentRpcTraceContext()
     );
   }, options.deadlineMs ?? BUNDLE_OBJECT_DEADLINE_MS);
   if (outcome.status === 'answered') return outcome.value;

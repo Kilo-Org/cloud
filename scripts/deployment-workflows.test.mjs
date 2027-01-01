@@ -261,6 +261,9 @@ test('workflows use hosted or KWF runners and only reference valid local actions
   const workflows = readdirSync(workflowDirectory)
     .filter(file => /\.ya?ml$/.test(file))
     .toSorted();
+  const reusableRunner =
+    "${{ vars.RUNNER_DEFAULT_LABEL || (github.repository == 'Kilo-Org/cloud' && 'blacksmith-2vcpu-ubuntu-2404-arm' || 'ubuntu-latest') }}";
+  const reusableWorkflowFiles = new Set(['reconcile-env-vars.yml', 'validate-env-vars.yml']);
   const runnerExpressions = new Set([
     "${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404-arm' }}",
     "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404-arm' }}",
@@ -277,6 +280,7 @@ test('workflows use hosted or KWF runners and only reference valid local actions
   ]);
   for (const file of workflows) {
     const document = load(readFileSync(new URL(file, workflowDirectory), 'utf8'));
+    const reusable = reusableWorkflowFiles.has(file) && document.on?.workflow_call !== undefined;
     for (const [name, job] of Object.entries(document.jobs)) {
       const location = `${file}:${name}`;
       const runner = job['runs-on'];
@@ -284,9 +288,14 @@ test('workflows use hosted or KWF runners and only reference valid local actions
       if (
         !reuse &&
         (typeof runner !== 'string' ||
-          (!runnerExpressions.has(runner) && !literalRunners.has(runner)))
+          (!runnerExpressions.has(runner) &&
+            !literalRunners.has(runner) &&
+            !(reusable && runner === reusableRunner)))
       ) {
         violations.push(`${location} runs-on: ${JSON.stringify(runner)}`);
+      }
+      if (runner === reusableRunner && !reusable) {
+        violations.push(`${location} uses the cross-repo fallback outside a reusable workflow`);
       }
       const permissions = job.permissions ?? document.permissions;
       const hasOidc = permissions === 'write-all' || permissions?.['id-token'] === 'write';
@@ -325,6 +334,18 @@ test('workflow matrix rows and worker branches stay on Blacksmith targets', () =
     workers.jobs['deploy-changed-sts']['runs-on'],
     "${{ matrix.worker == 'services/auto-routing-benchmark' && (vars.RUNNER_X64_LABEL || 'blacksmith-4vcpu-ubuntu-2404') || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404-arm') }}"
   );
+  const reusableRunner =
+    "${{ vars.RUNNER_DEFAULT_LABEL || (github.repository == 'Kilo-Org/cloud' && 'blacksmith-2vcpu-ubuntu-2404-arm' || 'ubuntu-latest') }}";
+  for (const [file, jobs] of [
+    ['reconcile-env-vars', ['prepare-engine', 'reconcile']],
+    ['validate-env-vars', ['validate']],
+  ]) {
+    const document = workflow(file);
+    assert.ok(document.on?.workflow_call, `${file} is a reusable workflow`);
+    for (const job of jobs) {
+      assert.equal(document.jobs[job]['runs-on'], reusableRunner, `${file}:${job}`);
+    }
+  }
 });
 
 // The upload's predeploy, skipped when the bundle gate already built the entry

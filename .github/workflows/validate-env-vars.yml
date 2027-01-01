@@ -50,7 +50,7 @@ permissions:
 
 jobs:
   validate:
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404-arm' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || (github.repository == 'Kilo-Org/cloud' && 'blacksmith-2vcpu-ubuntu-2404-arm' || 'ubuntu-latest') }}
     timeout-minutes: 10
     permissions:
       contents: read

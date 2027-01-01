@@ -218,8 +218,22 @@ test('repository-only STS and UTS selections never widen', () => {
 test('cloudflare-latency-ingest is isolated by name without fast metadata', () => {
   const latency = row('cloudflare-latency-ingest', 'services/latency-ingest', null, DEF);
   assert.equal(isPackable(latency, { runnerMedium: MED, runnerDefault: DEF }), false);
+  const packable = [
+    'kiloclaw',
+    '@kilocode/db',
+    '@kilocode/cloud-agent-profile',
+    'event-service',
+    'cloudflare-ai-attribution',
+    '@kilocode/worker-utils',
+    'cloudflare-audit-relay',
+    'kilo-code-review-worker',
+    'container-usage-meter',
+    'auto-routing',
+    'cloudflare-gmail-push',
+    'cloudflare-git-token-service',
+  ];
   const rows = [
-    ...Array.from({ length: 12 }, (_, i) => row('cloudflare-sts', 'services/sts', `node-${i + 1}`)),
+    ...packable.map(name => row(name, 'services/' + name.replace(/^@/, ''), null, DEF)),
     latency,
   ];
   const { matrix } = packMatrix(rows, {
@@ -227,6 +241,9 @@ test('cloudflare-latency-ingest is isolated by name without fast metadata', () =
     runnerMedium: MED,
     runnerDefault: DEF,
   });
+  const packed = matrix.filter(r => r.bin);
+  assert.ok(packed.length > 0, 'the eligible rows actually pack into bins');
+  assert.ok(packed.some(r => r.bin && r.members.length > 0), 'packed bins have members');
   assert.ok(
     matrix.some(r => !r.bin && r.name === 'cloudflare-latency-ingest'),
     'the latency-ingest row stays a standalone job'

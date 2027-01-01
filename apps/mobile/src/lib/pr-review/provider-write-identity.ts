@@ -4,33 +4,18 @@
 // so the merge and discussion hooks reach these builders without loading the
 // review-mutation hook module.
 
+import {
+  providerFingerprintInput,
+  type ProviderWriteIdentity,
+} from '@kilocode/app-shared/provider-review';
+
 import { type ProviderPrScope } from '@/lib/pr-review/provider-pr-ref';
 
-// The fingerprint builder itself lives in the shared provider-review contract
-// so mobile and server hash the exact same fields in the exact same order.
-// Re-exported here so existing mobile importers keep their entrypoint.
-export { providerFingerprintInput } from '@kilocode/app-shared/provider-review';
-
-/**
- * The provider write identity every `providerReview` mutation input carries,
- * also used by the read-query builders in `provider-pr-queries.ts`, so the
- * reads and invalidations always hit the same cache entries.
- */
-export type ProviderWriteIdentity =
-  | {
-      platform: 'gitlab';
-      projectPath: string;
-      mrIid: number;
-      instanceHint?: string;
-      organizationId?: string;
-    }
-  | {
-      platform: 'bitbucket';
-      workspace: string;
-      repoSlug: string;
-      prId: number;
-      organizationId: string;
-    };
+// The fingerprint builder and write-identity schema live in the shared
+// provider-review contract so mobile and server hash the exact same fields in
+// the exact same order. Re-exported here so existing mobile importers keep
+// their entrypoint.
+export { providerFingerprintInput, type ProviderWriteIdentity };
 
 /** The canonical provider identity of one scope, shared by reads and writes. */
 export function providerWriteIdentity(scope: ProviderPrScope): ProviderWriteIdentity {

@@ -866,13 +866,13 @@ describe('listChecks', () => {
     expect(result.checks).toEqual([
       {
         name: 'refs/merge-requests/12/merge',
-        status: 'running',
+        status: 'in_progress',
         conclusion: null,
         detailsUrl: `${INSTANCE_URL}/group/sub/repo/-/pipelines/41`,
       },
       {
         name: 'e2e',
-        status: 'success',
+        status: 'completed',
         conclusion: 'success',
         detailsUrl: `${INSTANCE_URL}/group/sub/repo/-/pipelines/42`,
       },
@@ -913,8 +913,8 @@ describe('listChecks', () => {
     expect(result.checks).toHaveLength(51);
     expect(result.checks[50]).toEqual({
       name: 'failing-overtime',
-      status: 'failed',
-      conclusion: 'failed',
+      status: 'completed',
+      conclusion: 'failure',
       detailsUrl: `${INSTANCE_URL}/-/pipelines/51`,
     });
     const pages = fetchMock.mock.calls

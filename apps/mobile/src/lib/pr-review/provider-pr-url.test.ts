@@ -178,25 +178,14 @@ describe('parseProviderPrUrl — GitLab', () => {
     });
   });
 
-  it('parses thousands of repeated merge_requests segments in linear time', () => {
+  it('rejects thousands of repeated merge_requests segments in linear time', () => {
     const count = 10_000;
     const pairs = Array.from({ length: count }, () => 'merge_requests/1');
     const repeated = pairs.join('/');
     const prefix = `https://gitlab.com/g/r/${repeated}`;
-    const prefixProjectPath = `g/r/${pairs.slice(0, count - 1).join('/')}`;
     const startedAt = performance.now();
-    expect(parseProviderPrUrl(prefix)).toEqual({
-      platform: 'gitlab',
-      projectPath: prefixProjectPath,
-      mrIid: 1,
-      instanceHint: 'https://gitlab.com',
-    });
-    expect(parseProviderPrUrl(`${prefix}/-/merge_requests/42`)).toEqual({
-      platform: 'gitlab',
-      projectPath: `g/r/${repeated}`,
-      mrIid: 42,
-      instanceHint: 'https://gitlab.com',
-    });
+    expect(parseProviderPrUrl(prefix)).toBeNull();
+    expect(parseProviderPrUrl(`${prefix}/-/merge_requests/42`)).toBeNull();
     expect(performance.now() - startedAt).toBeLessThan(1_000);
   });
 
@@ -259,6 +248,11 @@ describe('parseProviderPrUrl — GitLab', () => {
     expect(parseProviderPrUrl('https://gitlab.com/g/r/-/issues/5')).toBeNull();
     expect(parseProviderPrUrl('https://gitlab.com/g/r')).toBeNull();
   });
+
+  it('rejects a GitLab project path longer than the shared 1024 character bound', () => {
+    const longPath = `g/${'a'.repeat(1023)}`;
+    expect(parseProviderPrUrl(`https://gitlab.com/${longPath}/-/merge_requests/1`)).toBeNull();
+  });
 });
 
 describe('parseProviderPrUrl — Bitbucket', () => {
@@ -300,6 +294,11 @@ describe('parseProviderPrUrl — Bitbucket', () => {
     expect(parseProviderPrUrl('https://bitbucket.org/acme/api/pull-requests/042')).toBeNull();
     expect(parseProviderPrUrl('https://bitbucket.org/-acme/api/pull-requests/42')).toBeNull();
     expect(parseProviderPrUrl('https://bitbucket.org/acme/.api/pull-requests/42')).toBeNull();
+  });
+
+  it('rejects Bitbucket slugs longer than the shared 100 character bound', () => {
+    const longSlug = `a${'b'.repeat(100)}`;
+    expect(parseProviderPrUrl(`https://bitbucket.org/${longSlug}/api/pull-requests/42`)).toBeNull();
   });
 });
 

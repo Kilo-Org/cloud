@@ -34,7 +34,11 @@ import {
   type PrLedgerIntent,
 } from '@kilocode/app-shared/pr-review';
 import {
+  providerBitbucketIdentityShape,
+  providerCapabilitiesIdentityBitbucketShape,
+  providerCapabilitiesIdentityGitLabShape,
   providerFingerprintInput,
+  providerGitLabIdentityShape,
   providerPrTerm,
   PROVIDER_REVIEW_EVENTS,
   ProviderReviewError,
@@ -86,12 +90,6 @@ import {
 
 // ----- input schemas ----------------------------------------------------------
 
-// GitLab project paths are full nested paths (`group/sub/repo`) — never just
-// the last segment. The authorization layer matches them against the
-// integration's repository cache; the regex only bounds the shape.
-const gitlabProjectPathRegex = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/;
-const bitbucketSlugRegex = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
-
 // tRPC's `useInfiniteQuery` integration injects a `direction` discriminator
 // ('forward'|'backward') into the procedure input alongside `cursor`. The
 // input stays `.strict()` (unknown fields still rejected), so it must accept
@@ -125,25 +123,8 @@ const providerInlineCommentInput = CommentAnchorSchema.extend({
     body: comment.body,
   }));
 
-const gitlabIdentityShape = {
-  platform: z.literal('gitlab'),
-  organizationId: z.uuid().optional(),
-  projectPath: z.string().regex(gitlabProjectPathRegex).max(1024),
-  mrIid: z.number().int().positive(),
-  // Display/matching only — the authorization layer refuses a hint whose
-  // origin differs from the connected instance; it is never an API base.
-  instanceHint: z.string().min(1).max(2048).optional(),
-};
-
-const bitbucketIdentityShape = {
-  platform: z.literal('bitbucket'),
-  // Bitbucket Cloud is organization-context only: the id is required and the
-  // org guard always runs.
-  organizationId: z.uuid(),
-  workspace: z.string().regex(bitbucketSlugRegex).max(100),
-  repoSlug: z.string().regex(bitbucketSlugRegex).max(100),
-  prId: z.number().int().positive(),
-};
+const gitlabIdentityShape = providerGitLabIdentityShape;
+const bitbucketIdentityShape = providerBitbucketIdentityShape;
 
 /** One provider-discriminated PR/MR ref input, `.strict()` on both arms. */
 function providerRefInput<T extends z.ZodRawShape>(extra: T) {
@@ -155,14 +136,8 @@ function providerRefInput<T extends z.ZodRawShape>(extra: T) {
 
 /** The ref-only identity (inbox, capabilities): no repository to pin. */
 const providerIdentityInput = z.discriminatedUnion('platform', [
-  z
-    .object({
-      platform: z.literal('gitlab'),
-      organizationId: z.uuid().optional(),
-      instanceHint: z.string().min(1).max(2048).optional(),
-    })
-    .strict(),
-  z.object({ platform: z.literal('bitbucket'), organizationId: z.uuid() }).strict(),
+  z.object(providerCapabilitiesIdentityGitLabShape).strict(),
+  z.object(providerCapabilitiesIdentityBitbucketShape).strict(),
 ]);
 
 const GetPullRequestInput = providerRefInput({});
@@ -182,17 +157,14 @@ const ListChecksInput = providerRefInput({});
 const ListInboxInput = z.discriminatedUnion('platform', [
   z
     .object({
-      platform: z.literal('gitlab'),
-      organizationId: z.uuid().optional(),
-      instanceHint: z.string().min(1).max(2048).optional(),
+      ...providerCapabilitiesIdentityGitLabShape,
       cursor: pageCursor,
       direction: infiniteQueryDirection,
     })
     .strict(),
   z
     .object({
-      platform: z.literal('bitbucket'),
-      organizationId: z.uuid(),
+      ...providerCapabilitiesIdentityBitbucketShape,
       cursor: pageCursor,
       direction: infiniteQueryDirection,
     })

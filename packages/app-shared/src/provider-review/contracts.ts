@@ -11,6 +11,7 @@
  * from here, so a provider difference never leaks past its mapper.
  */
 
+import * as z from 'zod';
 import type { CodeReviewPlatform } from '../code-review/enums';
 
 /**
@@ -50,6 +51,93 @@ export type BitbucketPrRef = {
 };
 
 export type ProviderPrRef = GitHubPrRef | GitLabMrRef | BitbucketPrRef;
+
+/** Bounds shared by every GitLab/Bitbucket identity parser on mobile and server. */
+export const GITLAB_PROJECT_PATH_MAX_LENGTH = 1024;
+export const BITBUCKET_SLUG_MAX_LENGTH = 100;
+export const PROVIDER_INSTANCE_HINT_MAX_LENGTH = 2048;
+
+const GITLAB_PROJECT_PATH_SEGMENT_PATTERN = /^[A-Za-z0-9_.-]+$/;
+const BITBUCKET_SLUG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+
+/** Whether a single segment can name a GitLab project path component. */
+export function isGitLabProjectPathSegment(segment: string): boolean {
+  return (
+    segment !== '.' &&
+    segment !== '..' &&
+    segment !== '-' &&
+    GITLAB_PROJECT_PATH_SEGMENT_PATTERN.test(segment)
+  );
+}
+
+/** Whether a full nested GitLab project path is valid and within bounds. */
+export function isGitLabProjectPath(projectPath: string): boolean {
+  if (projectPath.length === 0 || projectPath.length > GITLAB_PROJECT_PATH_MAX_LENGTH) {
+    return false;
+  }
+  const segments = projectPath.split('/');
+  return segments.length >= 2 && segments.every(isGitLabProjectPathSegment);
+}
+
+/** Whether a single segment names a valid Bitbucket workspace/repository slug. */
+export function isBitbucketSlug(slug: string): boolean {
+  return (
+    slug.length > 0 && slug.length <= BITBUCKET_SLUG_MAX_LENGTH && BITBUCKET_SLUG_PATTERN.test(slug)
+  );
+}
+
+const gitlabProjectPathSchema = z
+  .string()
+  .max(GITLAB_PROJECT_PATH_MAX_LENGTH)
+  .refine(isGitLabProjectPath, { message: 'Invalid GitLab project path' });
+const bitbucketSlugSchema = z.string().regex(BITBUCKET_SLUG_PATTERN).max(BITBUCKET_SLUG_MAX_LENGTH);
+const instanceHintSchema = z.string().min(1).max(PROVIDER_INSTANCE_HINT_MAX_LENGTH);
+
+/** Shared GitLab identity fields for write inputs and capability lookups. */
+export const providerGitLabIdentityShape = {
+  platform: z.literal('gitlab'),
+  organizationId: z.uuid().optional(),
+  projectPath: gitlabProjectPathSchema,
+  mrIid: z.number().int().positive(),
+  instanceHint: instanceHintSchema.optional(),
+};
+
+/** Shared Bitbucket identity fields: organizationId is required. */
+export const providerBitbucketIdentityShape = {
+  platform: z.literal('bitbucket'),
+  organizationId: z.uuid(),
+  workspace: bitbucketSlugSchema,
+  repoSlug: bitbucketSlugSchema,
+  prId: z.number().int().positive(),
+};
+
+/** Shared capability-lookup identity fields (no repository to pin). */
+export const providerCapabilitiesIdentityGitLabShape = {
+  platform: z.literal('gitlab'),
+  organizationId: z.uuid().optional(),
+  instanceHint: instanceHintSchema.optional(),
+};
+
+export const providerCapabilitiesIdentityBitbucketShape = {
+  platform: z.literal('bitbucket'),
+  organizationId: z.uuid(),
+};
+
+/** The provider write identity every mutation input and read query carries. */
+export const ProviderWriteIdentitySchema = z.discriminatedUnion('platform', [
+  z.object(providerGitLabIdentityShape).strict(),
+  z.object(providerBitbucketIdentityShape).strict(),
+]);
+
+export type ProviderWriteIdentity = z.infer<typeof ProviderWriteIdentitySchema>;
+
+/** The provider identity a capabilities lookup carries. */
+export const ProviderCapabilitiesIdentitySchema = z.discriminatedUnion('platform', [
+  z.object(providerCapabilitiesIdentityGitLabShape).strict(),
+  z.object(providerCapabilitiesIdentityBitbucketShape).strict(),
+]);
+
+export type ProviderCapabilitiesIdentity = z.infer<typeof ProviderCapabilitiesIdentitySchema>;
 
 /**
  * The canonical cache/draft/recents key for one ref.
@@ -302,6 +390,53 @@ export type ProviderPrCheck = {
 export type ProviderPrChecksResult = {
   checks: ProviderPrCheck[];
 };
+
+const TERMINAL_PROVIDER_CHECK_STATUSES = new Set([
+  'completed',
+  'success',
+  'successful',
+  'failed',
+  'failure',
+  'canceled',
+  'cancelled',
+  'skipped',
+  'manual',
+]);
+
+function canonicalCheckConclusion(conclusion: string): string {
+  const lower = conclusion.toLowerCase();
+  if (lower === 'failed') return 'failure';
+  if (lower === 'canceled') return 'cancelled';
+  if (lower === 'successful') return 'success';
+  return conclusion;
+}
+
+function conclusionFromCheckStatus(status: string): string | null {
+  if (status === 'success' || status === 'successful') return 'success';
+  if (status === 'failed' || status === 'failure') return 'failure';
+  if (status === 'canceled' || status === 'cancelled') return 'cancelled';
+  if (status === 'skipped') return 'skipped';
+  return null;
+}
+
+/**
+ * Normalize one provider check into the canonical GitHub-style run shape.
+ * Idempotent and accepts both raw provider values and canonical values, so
+ * old clients reading new DTOs and new clients reading old DTOs agree.
+ */
+export function normalizeProviderPrCheck(check: ProviderPrCheck): ProviderPrCheck {
+  const status = check.status.toLowerCase();
+  const conclusion =
+    check.conclusion === null
+      ? conclusionFromCheckStatus(status)
+      : canonicalCheckConclusion(check.conclusion);
+  const completed = check.conclusion !== null || TERMINAL_PROVIDER_CHECK_STATUSES.has(status);
+  return {
+    ...check,
+    status: completed ? 'completed' : 'in_progress',
+    conclusion,
+  };
+}
 
 /** The four rollup buckets every provider's checks are classified into. */
 export type ProviderPrCheckRollupStatus = 'success' | 'failure' | 'pending' | 'skipped';

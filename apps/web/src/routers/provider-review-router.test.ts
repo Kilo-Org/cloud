@@ -272,6 +272,15 @@ describe('providerReviewRouter inputs', () => {
     expect(gitlabRead.getMergeRequest).not.toHaveBeenCalled();
   });
 
+  it('rejects malformed GitLab project paths before any provider call', async () => {
+    for (const projectPath of ['group/-/repo', 'group/../repo', `group/${'a'.repeat(1025)}`]) {
+      await expect(caller.getPullRequest({ ...gitlabBase, projectPath })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+    }
+    expect(gitlabRead.getMergeRequest).not.toHaveBeenCalled();
+  });
+
   it('requires organizationId on the Bitbucket arm', async () => {
     await expect(
       caller.getPullRequest({

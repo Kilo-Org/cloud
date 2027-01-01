@@ -14,6 +14,7 @@ import 'server-only';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import {
+  normalizeProviderPrCheck,
   type ProviderPrChecksResult,
   type ProviderPrFile,
   type ProviderPrFilesPage,
@@ -1222,8 +1223,6 @@ async function fetchBuildStatusesPage(
   return { values, nextCursor: page.nextCursor };
 }
 
-const FINISHED_BUILD_STATES = new Set(['SUCCESSFUL', 'FAILED']);
-
 /**
  * The builds running on the PR head commit, as the shared checks DTO. A
  * finished build keeps the provider verdict; a running or stopped build reads
@@ -1245,13 +1244,14 @@ export async function listChecks(
     for (let page = 0; page < MAX_BUILD_PAGES; page++) {
       const result = await fetchBuildStatusesPage(access, headSha, cursor);
       for (const status of result.values) {
-        const state = status.state.toUpperCase();
-        checks.push({
-          name: status.name ?? status.key ?? 'build',
-          status: FINISHED_BUILD_STATES.has(state) ? 'completed' : 'pending',
-          conclusion: state === 'SUCCESSFUL' ? 'success' : state === 'FAILED' ? 'failed' : null,
-          detailsUrl: status.links?.status?.href ?? status.url ?? null,
-        });
+        checks.push(
+          normalizeProviderPrCheck({
+            name: status.name ?? status.key ?? 'build',
+            status: status.state,
+            conclusion: null,
+            detailsUrl: status.links?.status?.href ?? status.url ?? null,
+          })
+        );
       }
       if (!result.nextCursor) break;
       cursor = result.nextCursor;

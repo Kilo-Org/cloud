@@ -12,7 +12,13 @@
 // GitHub arm; this resolver delegates to it rather than re-spelling the
 // pattern.
 
-import { type ProviderPrRef } from '@kilocode/app-shared/provider-review';
+import {
+  isBitbucketSlug,
+  isGitLabProjectPath,
+  isGitLabProjectPathSegment,
+  PROVIDER_INSTANCE_HINT_MAX_LENGTH,
+  type ProviderPrRef,
+} from '@kilocode/app-shared/provider-review';
 
 import { parseGitHubPrUrl, tidyReviewLinkCandidate } from '@/lib/github-pr-url';
 
@@ -21,11 +27,6 @@ const PULL_REQUESTS_SEGMENT = 'pull-requests';
 const BITBUCKET_HOST = 'bitbucket.org';
 /** Hosts that can never be a GitLab instance, so a GitHub URL never leaks into the GitLab arm. */
 const NON_GITLAB_HOSTS = new Set(['github.com', 'www.github.com']);
-
-/** A path segment GitLab accepts in a project path: the server's own shape. */
-const GITLAB_SEGMENT_PATTERN = /^[A-Za-z0-9_.-]+$/;
-/** A Bitbucket workspace/repository slug: the server's own shape. */
-const BITBUCKET_SLUG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
 type SplitUrl = {
   /** Lowercased scheme, e.g. `https`. */
@@ -80,15 +81,6 @@ export function parseProviderPrNumber(segment: string | undefined): number | nul
 }
 
 /**
- * Whether a single segment names a valid Bitbucket workspace/repository slug.
- * Shared with the route parser in `provider-pr-ref`, so a pasted URL and a
- * deep link accept exactly the same Bitbucket identity.
- */
-export function isBitbucketSlug(segment: string): boolean {
-  return BITBUCKET_SLUG_PATTERN.test(segment);
-}
-
-/**
  * `https://<host>/<group>.../<repo>/-/merge_requests/<n>` and the legacy
  * `https://<host>/<project>/merge_requests/<n>`, on ANY host — gitlab.com
  * and self-managed instances alike. The project path is the FULL nested
@@ -111,7 +103,7 @@ function parseGitLabMrUrl(url: SplitUrl): ProviderPrRef | null {
     if (segment === undefined) {
       break;
     }
-    if (!isGitLabPathSegment(segment)) {
+    if (!isGitLabProjectPathSegment(segment)) {
       // `-` is the only invalid segment a modern marker can contain. Since
       // no path after an invalid segment can have a valid prefix, a valid
       // modern marker here is the unique winner; anything else ends the scan.
@@ -135,26 +127,20 @@ function parseGitLabMrUrl(url: SplitUrl): ProviderPrRef | null {
   if (bestPathEnd < 0 || bestMrIid === null) {
     return null;
   }
+  const projectPath = segments.slice(0, bestPathEnd).join('/');
+  if (!isGitLabProjectPath(projectPath)) {
+    return null;
+  }
+  const instanceHint = `${url.scheme}://${url.host}`;
+  if (instanceHint.length > PROVIDER_INSTANCE_HINT_MAX_LENGTH) {
+    return null;
+  }
   return {
     platform: 'gitlab',
-    projectPath: segments.slice(0, bestPathEnd).join('/'),
+    projectPath,
     mrIid: bestMrIid,
-    instanceHint: `${url.scheme}://${url.host}`,
+    instanceHint,
   };
-}
-
-/**
- * Whether a single segment can name a GitLab project path component. Shared
- * with the route parser in `provider-pr-ref`, so a pasted URL and a deep link
- * accept exactly the same project paths.
- */
-export function isGitLabPathSegment(segment: string): boolean {
-  // '.', '..' and the bare '-' separator are shapes the server never names a
-  // project with; accepting them would let `/repo/-/merge_requests/1` read as
-  // the project `repo/-`.
-  return (
-    segment !== '.' && segment !== '..' && segment !== '-' && GITLAB_SEGMENT_PATTERN.test(segment)
-  );
 }
 
 /**

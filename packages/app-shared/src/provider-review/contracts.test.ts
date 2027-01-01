@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest';
 
 import {
   gitlabInstanceOrigin,
+  isBitbucketSlug,
+  isGitLabProjectPath,
+  normalizeProviderPrCheck,
+  ProviderWriteIdentitySchema,
   providerFingerprintInput,
   providerPrCheckRollupStatus,
   providerPrIdentityKey,
@@ -209,4 +213,79 @@ describe('gitlabInstanceOrigin', () => {
     expect(gitlabInstanceOrigin('gitlab.example.com:8443')).toBe('gitlab.example.com:8443');
     expect(gitlabInstanceOrigin('gitlab.example.com/?x=1')).toBe('gitlab.example.com');
   });
+});
+
+describe('provider identity validation', () => {
+  it('accepts nested GitLab paths and rejects reserved segments and oversize paths', () => {
+    expect(isGitLabProjectPath('group/sub/repo')).toBe(true);
+    expect(isGitLabProjectPath('repo')).toBe(false);
+    expect(isGitLabProjectPath('group/-/repo')).toBe(false);
+    expect(isGitLabProjectPath('group/../repo')).toBe(false);
+    expect(isGitLabProjectPath(`group/${'a'.repeat(1024)}`)).toBe(false);
+  });
+
+  it('bounds Bitbucket slugs to 100 characters and requires an alphanumeric first character', () => {
+    expect(isBitbucketSlug('acme-api_1.0')).toBe(true);
+    expect(isBitbucketSlug('-acme')).toBe(false);
+    expect(isBitbucketSlug('a'.repeat(100))).toBe(true);
+    expect(isBitbucketSlug('a'.repeat(101))).toBe(false);
+  });
+
+  it('rejects malformed and non-strict identity inputs in the shared write schema', () => {
+    expect(
+      ProviderWriteIdentitySchema.safeParse({
+        platform: 'gitlab',
+        projectPath: 'group/-/repo',
+        mrIid: 1,
+      }).success
+    ).toBe(false);
+    expect(
+      ProviderWriteIdentitySchema.safeParse({
+        platform: 'gitlab',
+        projectPath: 'group/repo',
+        mrIid: 1,
+        unknown: true,
+      }).success
+    ).toBe(false);
+    expect(
+      ProviderWriteIdentitySchema.safeParse({
+        platform: 'bitbucket',
+        workspace: 'acme',
+        repoSlug: 'api',
+        prId: 1,
+      }).success
+    ).toBe(false);
+  });
+});
+
+describe('normalizeProviderPrCheck', () => {
+  it.each([
+    ['running', null, 'in_progress', null],
+    ['pending', null, 'in_progress', null],
+    ['success', 'success', 'completed', 'success'],
+    ['successful', null, 'completed', 'success'],
+    ['failed', 'failed', 'completed', 'failure'],
+    ['failure', 'failure', 'completed', 'failure'],
+    ['canceled', 'canceled', 'completed', 'cancelled'],
+    ['cancelled', 'cancelled', 'completed', 'cancelled'],
+    ['skipped', null, 'completed', 'skipped'],
+    ['manual', null, 'completed', null],
+    ['completed', 'success', 'completed', 'success'],
+    ['completed', null, 'completed', null],
+  ] as const)(
+    'normalizes %s/%s to %s/%s',
+    (status, conclusion, expectedStatus, expectedConclusion) => {
+      const normalized = normalizeProviderPrCheck({
+        name: 'build',
+        status,
+        conclusion,
+        detailsUrl: null,
+      });
+      expect(normalized).toMatchObject({
+        status: expectedStatus,
+        conclusion: expectedConclusion,
+      });
+      expect(normalizeProviderPrCheck(normalized)).toEqual(normalized);
+    }
+  );
 });

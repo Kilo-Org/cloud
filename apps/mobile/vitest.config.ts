@@ -1,5 +1,5 @@
-import { readdirSync, readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { accessSync, constants, lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import blacksmith from '@useblacksmith/vitest';
 import { defineConfig } from 'vitest/config';
@@ -53,6 +53,36 @@ function buildFsReadingDependencies(rootDir: string): Record<string, string[]> {
 }
 
 const configRootDir = fileURLToPath(new URL('.', import.meta.url));
+const KWF_TRANSFORM_CACHE_ROOT = '/cache/kwf-transforms';
+// Native KWF tasks bind an OverlayFS transform cache at the fixed root below
+// and set KWF_NATIVE=1 only after the mount is active and writable. The root
+// fsModuleCachePath is inherited by both projects (Vitest falls back to the
+// root cache and keeps the workspace metadata file there) unless one overrides it.
+function resolveKwfTransformCacheDir(): string | undefined {
+  if (process.env.KWF_NATIVE !== '1') return undefined;
+  const configured = process.env.KWF_TRANSFORM_CACHE_DIR ?? KWF_TRANSFORM_CACHE_ROOT;
+  if (typeof configured !== 'string' || !isAbsolute(configured)) return undefined;
+  const root = resolve(configured);
+  const familyDir = join(root, 'mobile');
+  try {
+    const rootStats = lstatSync(root);
+    if (rootStats.isSymbolicLink() || !rootStats.isDirectory()) return undefined;
+    accessSync(root, constants.W_OK | constants.X_OK);
+    try {
+      const familyStats = lstatSync(familyDir);
+      if (familyStats.isSymbolicLink() || !familyStats.isDirectory()) return undefined;
+      accessSync(familyDir, constants.W_OK | constants.X_OK);
+    } catch (error) {
+      if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') {
+        return undefined;
+      }
+    }
+    return familyDir;
+  } catch {
+    return undefined;
+  }
+}
+const kwfTransformCacheDir = resolveKwfTransformCacheDir();
 
 export default defineConfig({
   plugins: useBlacksmithTestSelection
@@ -91,6 +121,7 @@ export default defineConfig({
       ]
     : [],
   test: {
+    ...(kwfTransformCacheDir ? { fsModuleCachePath: kwfTransformCacheDir } : {}),
     // Duration-weighted sharding over the checked-in timing manifest keeps
     // the 24 CI shards balanced instead of letting slow suites pile into the
     // tail shards. @useblacksmith/vitest wraps this root sequencer in its own

@@ -1,14 +1,46 @@
-import { accessSync, constants, existsSync, statfsSync } from 'node:fs';
+import { accessSync, constants, existsSync, lstatSync, statfsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
 import { pgCjsDependenciesPlugin } from './test/helpers/pg-cjs-plugin.js';
 import { FAKE_DOWNLOADED_RUNTIME_ENV } from './test/integration/helpers/fake-runtime-env.js';
 
 const WARM_VITE_CACHE_ROOT = '/home/runner/actions-runner/_work/.kwf-jest-cache';
+const KWF_TRANSFORM_CACHE_ROOT = '/cache/kwf-transforms';
+// Native KWF tasks bind an OverlayFS transform cache at the fixed root below
+// and set KWF_NATIVE=1 only after the mount is active and writable. Preserve
+// the per-lane suffix so concurrent lanes never share a cache directory.
+function resolveKwfTransformCacheDir(): string | undefined {
+  if (process.env.KWF_NATIVE !== '1') return undefined;
+  const configured = process.env.KWF_TRANSFORM_CACHE_DIR ?? KWF_TRANSFORM_CACHE_ROOT;
+  if (typeof configured !== 'string' || !isAbsolute(configured)) return undefined;
+  const root = resolve(configured);
+  const familyDir = `${root}/vite-cloud-agent-next${process.env.CLOUD_AGENT_VITE_CACHE_SUFFIX ?? ''}`;
+  try {
+    const rootStats = lstatSync(root);
+    if (rootStats.isSymbolicLink() || !rootStats.isDirectory()) return undefined;
+    accessSync(root, constants.W_OK | constants.X_OK);
+    const fsStats = statfsSync(root);
+    if (fsStats.blocks > 0 && fsStats.bavail / fsStats.blocks <= 0.2) return undefined;
+    try {
+      const familyStats = lstatSync(familyDir);
+      if (familyStats.isSymbolicLink() || !familyStats.isDirectory()) return undefined;
+      accessSync(familyDir, constants.W_OK | constants.X_OK);
+    } catch (error) {
+      if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') {
+        return undefined;
+      }
+    }
+    return familyDir;
+  } catch {
+    return undefined;
+  }
+}
 function resolveWarmCacheDir(): string | undefined {
+  const nativeCacheDir = resolveKwfTransformCacheDir();
+  if (nativeCacheDir) return nativeCacheDir;
   const isWarmSpot =
     process.env.KWF_WARM_RUNNER === '1' ||
     (process.env.RUNNER_NAME?.startsWith('kwf-spot-') ?? false);

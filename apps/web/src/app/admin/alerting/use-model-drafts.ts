@@ -52,7 +52,7 @@ function withoutKeys<T>(drafts: Record<string, T>, keys: string[] | Set<string>)
  *
  * Drafts can be keyed by arbitrary model IDs, so own-property lookups and
  * writes are used throughout. Removed server models have their dirty and added
- * drafts pruned when the configured model set shrinks.
+ * drafts pruned when models disappear from the configured set.
  */
 export function useModelDrafts<TConfig extends ModelConfig, TDraft>({
   configs,

@@ -38,6 +38,7 @@ import { createNativeDial } from './native-transport';
 import type { NativeMessagingRuntime } from './native-transport';
 import { PAIRING_PATH, isBrokenPairingUrl, parsePairingUrl } from './pairing';
 import { savePairingNotice } from './pairing-notice';
+import { LOCAL_AGENT_WEB_NAVIGATION_PERMISSION } from './permissions';
 import { redeemPairingKey } from './redeem';
 import type { LocalAgentFetch } from './redeem';
 import { createPairingConsumption } from './pairing-consumption';
@@ -1167,12 +1168,12 @@ export const startLocalAgentsHost = (
 
   try {
     permissions?.onAdded?.addListener(added => {
-      if (added.permissions?.includes('webNavigation') === true) {
+      if (added.permissions?.includes(LOCAL_AGENT_WEB_NAVIGATION_PERMISSION) === true) {
         installPageOpenedTracking();
       }
     });
     permissions?.onRemoved?.addListener(removed => {
-      if (removed.permissions?.includes('webNavigation') === true) {
+      if (removed.permissions?.includes(LOCAL_AGENT_WEB_NAVIGATION_PERMISSION) === true) {
         uninstallPageOpenedTracking();
       }
     });

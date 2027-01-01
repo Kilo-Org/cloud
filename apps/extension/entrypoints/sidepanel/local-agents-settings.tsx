@@ -20,6 +20,10 @@ import {
   LOCAL_AGENT_STATUS_STORAGE_KEY,
   loadLocalAgentStatus,
 } from '@/src/shared/local-agents/status';
+import {
+  LOCAL_AGENT_OPTIONAL_PERMISSIONS,
+  LOCAL_AGENT_WEB_NAVIGATION_PERMISSION,
+} from '@/src/shared/local-agents/permissions';
 import type { LocalAgentEndpointStatus } from '@/src/shared/local-agents/status';
 import { createSerialAsyncChain } from '@/src/shared/serial-async-chain';
 import { setLocalAgentsEnabled } from './local-agent-toggle';
@@ -83,7 +87,7 @@ const requestLocalAgentPermissions = async (): Promise<void> => {
   try {
     await Promise.race([
       browser.permissions.request({
-        permissions: ['downloads', 'nativeMessaging', 'webNavigation'],
+        permissions: [...LOCAL_AGENT_OPTIONAL_PERMISSIONS],
       }),
       settled.promise,
     ]);
@@ -96,7 +100,9 @@ const requestLocalAgentPermissions = async (): Promise<void> => {
 
 const readPairingPermission = async (): Promise<boolean | undefined> => {
   try {
-    return await browser.permissions.contains({ permissions: ['webNavigation'] });
+    return await browser.permissions.contains({
+      permissions: [LOCAL_AGENT_WEB_NAVIGATION_PERMISSION],
+    });
   } catch {
     return undefined;
   }
@@ -203,7 +209,7 @@ export const LocalAgentsSettings = (): JSX.Element => {
       }
     };
     const onPermissionChanged = (change: { permissions?: string[] }): void => {
-      if (change.permissions?.includes('webNavigation') === true) {
+      if (change.permissions?.includes(LOCAL_AGENT_WEB_NAVIGATION_PERMISSION) === true) {
         void refreshPairingPermission();
       }
     };

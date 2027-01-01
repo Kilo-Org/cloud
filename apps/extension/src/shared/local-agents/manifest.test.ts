@@ -2,6 +2,11 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import extensionConfig from '../../../wxt.config';
+import { STOP_ALL_LOCAL_AGENTS_COMMAND } from './commands';
+import {
+  LOCAL_AGENT_OPTIONAL_PERMISSIONS,
+  LOCAL_AGENT_WEB_NAVIGATION_PERMISSION,
+} from './permissions';
 
 /*
  * Chrome refuses to load an extension whose command has no `description`, and
@@ -40,6 +45,7 @@ describe('extension manifest', () => {
       const commands = Object.values(manifest.commands ?? {});
 
       expect(commands.length).toBeGreaterThan(0);
+      expect(manifest.commands).toHaveProperty(STOP_ALL_LOCAL_AGENTS_COMMAND);
       expect(commands.length).toBeLessThanOrEqual(4);
 
       for (const command of commands) {
@@ -57,7 +63,8 @@ describe('extension manifest', () => {
       const manifest = readManifest(browser);
 
       expect(manifest.permissions).toContain('alarms');
-      expect(manifest.optional_permissions).toContain('nativeMessaging');
+      expect(manifest.optional_permissions).toEqual([...LOCAL_AGENT_OPTIONAL_PERMISSIONS]);
+      expect(manifest.permissions).not.toContain(LOCAL_AGENT_WEB_NAVIGATION_PERMISSION);
     }
   });
 
@@ -75,8 +82,8 @@ describe('extension manifest', () => {
     for (const browser of ['chrome', 'firefox'] as const) {
       const manifest = readManifest(browser);
 
-      expect(manifest.permissions).not.toContain('webNavigation');
-      expect(manifest.optional_permissions).toContain('webNavigation');
+      expect(manifest.permissions).not.toContain(LOCAL_AGENT_WEB_NAVIGATION_PERMISSION);
+      expect(manifest.optional_permissions).toContain(LOCAL_AGENT_WEB_NAVIGATION_PERMISSION);
     }
   });
 

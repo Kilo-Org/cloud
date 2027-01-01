@@ -3,6 +3,8 @@ import tailwindcss from '@tailwindcss/vite';
 
 import { buildOutputRoot } from './scripts/build-output-root';
 import { sbomModulesPlugin } from './scripts/sbom-modules-plugin';
+import { STOP_ALL_LOCAL_AGENTS_COMMAND } from './src/shared/local-agents/commands';
+import { LOCAL_AGENT_OPTIONAL_PERMISSIONS } from './src/shared/local-agents/permissions';
 
 const posthogApiKey = process.env['VITE_POSTHOG_API_KEY'];
 if (posthogApiKey === undefined || posthogApiKey.trim().length === 0) {
@@ -35,7 +37,7 @@ export default defineConfig({
       },
     },
     commands: {
-      'stop-all-local-agents': {
+      [STOP_ALL_LOCAL_AGENTS_COMMAND]: {
         // Chrome refuses to start the background worker when a command has no description.
         description: 'Stop all local agents',
         suggested_key: { default: 'Alt+Shift+K' },
@@ -58,7 +60,7 @@ export default defineConfig({
     name: 'Kilo Code',
     // Optional permissions never disable installs; Chrome prompts when the switch turns on.
     // `downloads` is optional on purpose: a required permission that adds a warning disables the extension for every existing user until they accept it.
-    optional_permissions: ['downloads', 'nativeMessaging', 'webNavigation'],
+    optional_permissions: [...LOCAL_AGENT_OPTIONAL_PERMISSIONS],
     permissions:
       browser === 'firefox'
         ? ['alarms', 'contextMenus', 'identity', 'scripting', 'storage', 'tabGroups', 'tabs']

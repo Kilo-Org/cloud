@@ -27,10 +27,8 @@ import { useSshKeyMutations } from '@/lib/ssh/use-ssh';
 import { registerTempFile } from '@/lib/temp-file-registry';
 
 const PEM_LINES = 8;
-type ImportMessageKey =
-  | 'ssh.keys.unsupported'
-  | 'ssh.keys.unreadable'
-  | 'ssh.import.unreadableFile';
+// prettier-ignore
+type ImportMessageKey = 'ssh.keys.unsupported' | 'ssh.keys.unreadable' | 'ssh.import.unreadableFile';
 type ImportFailure =
   | { readonly kind: 'wrongPassphrase' }
   | { readonly kind: 'unreadable'; readonly messageKey: ImportMessageKey };

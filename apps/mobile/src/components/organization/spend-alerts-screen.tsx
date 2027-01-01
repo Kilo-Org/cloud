@@ -168,7 +168,52 @@ function useSpendAlertSettings(organizationId: string | undefined, enabled: bool
  */
 type SpendAlertSaveContext = Readonly<{ generationKey: string; generation: number }>;
 
-function useSaveSpendAlerts(onSaved: (posted: SpendAlertSaveInput) => void) {
+/**
+ * The server values this form renders, serialized for change detection. Both
+ * the rendered row and a save response use this shape so a save whose payload
+ * matches the form adopts its own baseline instead of looking like a refresh.
+ */
+function spendAlertsServerBaseline(settings: {
+  enabled?: boolean | null;
+  rules?:
+    | readonly {
+        kind: string;
+        enabled: boolean;
+        threshold?: number | null;
+        windowHours?: number | null;
+        multiplierBasisPoints?: number | null;
+        emailEnabled: boolean;
+        pushEnabled: boolean;
+      }[]
+    | null;
+}): string {
+  const threshold = settings.rules?.find(rule => rule.kind === 'threshold');
+  const anomaly = settings.rules?.find(rule => rule.kind === 'anomaly');
+  return JSON.stringify({
+    enabled: settings.enabled ?? false,
+    threshold:
+      threshold == null
+        ? null
+        : [
+            threshold.enabled,
+            threshold.threshold,
+            threshold.windowHours,
+            threshold.emailEnabled,
+            threshold.pushEnabled,
+          ],
+    anomaly:
+      anomaly == null
+        ? null
+        : [
+            anomaly.enabled,
+            anomaly.multiplierBasisPoints,
+            anomaly.emailEnabled,
+            anomaly.pushEnabled,
+          ],
+  });
+}
+
+function useSaveSpendAlerts(onSaved: (posted: SpendAlertSaveInput, savedBaseline: string) => void) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const save = useMutation(
@@ -195,7 +240,7 @@ function useSaveSpendAlerts(onSaved: (posted: SpendAlertSaveInput) => void) {
         // The row now holds what the draft held, so the draft is dropped
         // before any later render: a restored copy could otherwise outlive the
         // record it was typed over.
-        onSaved(posted);
+        onSaved(posted, spendAlertsServerBaseline(data));
       },
     })
   );
@@ -390,28 +435,7 @@ function SpendAlertsForm({
   // The last server-derived baseline this form adopted. A foreground refresh
   // can deliver a newer payload, so the form compares each payload against it
   // and rebases the clean form onto the new server values.
-  const serverBaseline = JSON.stringify({
-    enabled: storedEnabled,
-    threshold:
-      threshold == null
-        ? null
-        : [
-            threshold.enabled,
-            threshold.threshold,
-            threshold.windowHours,
-            threshold.emailEnabled,
-            threshold.pushEnabled,
-          ],
-    anomaly:
-      anomaly == null
-        ? null
-        : [
-            anomaly.enabled,
-            anomaly.multiplierBasisPoints,
-            anomaly.emailEnabled,
-            anomaly.pushEnabled,
-          ],
-  });
+  const serverBaseline = spendAlertsServerBaseline({ enabled: storedEnabled, rules });
   const serverBaselineRef = useRef(serverBaseline);
 
   const [enabled, setEnabled] = useState(restored?.enabled ?? storedEnabled);
@@ -659,7 +683,7 @@ function SpendAlertsForm({
     };
   };
 
-  const save = useSaveSpendAlerts(posted => {
+  const save = useSaveSpendAlerts((posted, savedBaseline) => {
     // Only a save whose draft is still the one on screen may drop it: an edit
     // made while the request was in flight belongs to the person, and clearing
     // would throw that away on the request's success. `buildInput` reads the
@@ -668,8 +692,14 @@ function SpendAlertsForm({
     const current = buildInput();
     if (current !== null && areStructuredValuesEqual(current, posted)) {
       onDraftClear();
-      // The saved row is now the baseline: clear the local-edit and restored
-      // markers so the clean form can rebase onto later server payloads again.
+      // The save's own response matches what the form posted, so adopt it as
+      // the baseline: otherwise its cache write reads as a foreground refresh
+      // (remounting the fields and clearing the confirmation). A response that
+      // differs still rebases onto the server's normalized row. Clear the
+      // local-edit and restored markers so later payloads rebase again.
+      if (savedBaseline === spendAlertsServerBaseline(posted)) {
+        serverBaselineRef.current = savedBaseline;
+      }
       touchedRef.current = false;
       restoredAppliedRef.current = false;
       clearedRestoredRef.current = restoredRef.current;

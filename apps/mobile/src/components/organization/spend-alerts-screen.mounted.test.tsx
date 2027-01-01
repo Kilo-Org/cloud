@@ -818,6 +818,54 @@ describe('SpendAlertsScreen foreground refresh', () => {
     expect(fieldByLabel(renderer, MULTIPLIER).props.defaultValue).toBe('2');
   });
 
+  it('keeps the form and confirmation when the save response matches the posted values', async () => {
+    saveMutationFn.mockResolvedValue(
+      settingsFixture({
+        rules: [thresholdRule({ threshold: 40 }), anomalyRule({ multiplierBasisPoints: 250 })],
+      })
+    );
+    const { renderer } = await mountLoaded();
+
+    type(renderer, LIMIT, '40.0');
+    type(renderer, MULTIPLIER, '2.50');
+    press(buttonByVariant(renderer));
+
+    await waitFor(
+      () => byType(renderer, 'AccessibleStatus')[0]?.props.message === i18n.t('spendAlerts.saved')
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // The save's own cache write is not a foreground refresh: the raw field
+    // text stays put and the confirmation still describes what is on screen.
+    expect(byType(renderer, 'AccessibleStatus')[0]?.props.message).toBe(
+      i18n.t('spendAlerts.saved')
+    );
+    expect(fieldByLabel(renderer, LIMIT).props.defaultValue).toBe('40.0');
+    expect(fieldByLabel(renderer, MULTIPLIER).props.defaultValue).toBe('2.50');
+  });
+
+  it('keeps a cleared field and the confirmation when a disabled rule serializes its fallback', async () => {
+    const { renderer } = await mountLoaded();
+
+    type(renderer, LIMIT, '');
+    toggle(switchByLabel(renderer, i18n.t('spendAlerts.thresholdTitle')), false);
+    press(buttonByVariant(renderer));
+
+    await waitFor(
+      () => byType(renderer, 'AccessibleStatus')[0]?.props.message === i18n.t('spendAlerts.saved')
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(byType(renderer, 'AccessibleStatus')[0]?.props.message).toBe(
+      i18n.t('spendAlerts.saved')
+    );
+    expect(fieldByLabel(renderer, LIMIT).props.defaultValue).toBeUndefined();
+  });
+
   it('clears the saved confirmation when a foreground refresh swaps the values', async () => {
     const { renderer, queryClient } = await mountLoaded();
 

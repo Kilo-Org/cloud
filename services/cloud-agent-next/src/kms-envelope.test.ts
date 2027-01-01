@@ -308,11 +308,17 @@ describe('shared per-isolate KMS DEK cache', () => {
 
       cache.set('x', bytes(5), 'cloud-agent-env');
       cache.set('y', bytes(6), 'byoc-credentials');
-      cache.set('z', bytes(7));
+      expect(cache.get('x')).toBeDefined();
       fillSpy.mockClear();
       cache.invalidateScope('cloud-agent-env');
       expect(fillSpy).toHaveBeenCalledWith(0);
       expect(cache.get('x')).toBeUndefined();
+      expect(cache.get('y')).toBeDefined();
+
+      cache.set('z', bytes(7));
+      fillSpy.mockClear();
+      cache.invalidateScope('cloud-agent-env');
+      expect(fillSpy).toHaveBeenCalledWith(0);
       expect(cache.get('z')).toBeUndefined();
       expect(cache.get('y')).toBeDefined();
 

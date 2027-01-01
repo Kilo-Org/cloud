@@ -1498,67 +1498,137 @@ export function ensureTrustedSymlinkAt(
   }
 }
 
-function removeChildDirectory(
-  libc: Libc,
-  flags: PlatformFlags,
-  parentFd: number,
-  name: string,
-  depth: number
-): void {
-  const childFd = libc.openat(
-    parentFd,
-    cstring(name),
-    O_RDONLY | flags.O_DIRECTORY | flags.O_NOFOLLOW | flags.O_CLOEXEC,
-    0
-  );
-  if (childFd < 0) throw libcCallError(libc, `Refusing to remove directory ${name}`);
+function readTrustedDirectoryNames(
+  dirFd: number,
+  budget: { remaining: number },
+  label: string
+): string[] {
+  const names: string[] = [];
+  const dir = fs.opendirSync(pinnedDescriptorPath(dirFd));
   try {
-    removeDirectoryContents(libc, flags, childFd, depth + 1, name);
+    for (;;) {
+      const entry = dir.readSync();
+      if (entry === null) break;
+      if (budget.remaining <= 0) {
+        throw trustedPathError('EACCES', `Refusing directory with too many entries ${label}`);
+      }
+      budget.remaining -= 1;
+      names.push(entry.name);
+    }
   } finally {
-    closePinnedDescriptor(childFd);
+    dir.closeSync();
   }
-  if (libc.unlinkat(parentFd, cstring(name), flags.AT_REMOVEDIR) !== 0) {
-    throw libcCallError(libc, `Refusing to remove directory ${name}`);
-  }
+  return names;
 }
 
-function removeDirectoryContents(
+async function removeDirectoryContents(
   libc: Libc,
   flags: PlatformFlags,
   dirFd: number,
   depth: number,
   label: string
-): void {
+): Promise<void> {
   if (depth > 64) throw trustedPathError('EACCES', `Refusing deep directory ${label}`);
-  const children = fs.readdirSync(pinnedDescriptorPath(dirFd), { withFileTypes: true });
-  if (children.length > MAX_TREE_ENTRIES) {
-    throw trustedPathError('EACCES', `Refusing directory with too many entries ${label}`);
-  }
-  for (const child of children) {
-    const name = child.name;
-    if (child.isDirectory()) {
-      removeChildDirectory(libc, flags, dirFd, name, depth);
-      continue;
+  type Frame = {
+    parentFd: number;
+    name: string;
+    depth: number;
+    dirFd: number;
+    children: string[];
+    index: number;
+    isRoot: boolean;
+  };
+  const budget = { remaining: MAX_TREE_ENTRIES };
+  const stack: Frame[] = [
+    {
+      parentFd: dirFd,
+      name: label,
+      depth,
+      dirFd,
+      children: readTrustedDirectoryNames(dirFd, budget, label),
+      index: 0,
+      isRoot: true,
+    },
+  ];
+  let work = 0;
+  const step = async (): Promise<void> => {
+    work += 1;
+    if (work >= REMOVE_YIELD_INTERVAL) {
+      work = 0;
+      await yieldToEventLoop();
     }
-    if (libc.unlinkat(dirFd, cstring(name), 0) === 0) continue;
-    const unlinkCode = errnoCode(libc.errno());
-    const message = `Refusing to remove ${name}`;
-    const info = inspectTrustedChild(dirFd, name, message);
-    if (info === null) continue;
-    if (info.kind === 'directory') {
-      removeChildDirectory(libc, flags, dirFd, name, depth);
-      continue;
+  };
+  try {
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1];
+      if (frame === undefined) break;
+      if (frame.index < frame.children.length) {
+        const name = frame.children[frame.index];
+        frame.index += 1;
+        if (name === undefined) continue;
+        if (libc.unlinkat(frame.dirFd, cstring(name), 0) === 0) {
+          await step();
+          continue;
+        }
+        const unlinkCode = errnoCode(libc.errno());
+        const message = `Refusing to remove ${name}`;
+        const info = inspectTrustedChild(frame.dirFd, name, message);
+        if (info === null) {
+          await step();
+          continue;
+        }
+        if (info.kind !== 'directory') {
+          throw trustedPathError(unlinkCode, message);
+        }
+        const childFd = libc.openat(
+          frame.dirFd,
+          cstring(name),
+          O_RDONLY | flags.O_DIRECTORY | flags.O_NOFOLLOW | flags.O_CLOEXEC,
+          0
+        );
+        if (childFd < 0) throw libcCallError(libc, `Refusing to remove directory ${name}`);
+        try {
+          if (frame.depth + 1 > 64) {
+            throw trustedPathError('EACCES', `Refusing deep directory ${name}`);
+          }
+          stack.push({
+            parentFd: frame.dirFd,
+            name,
+            depth: frame.depth + 1,
+            dirFd: childFd,
+            children: readTrustedDirectoryNames(childFd, budget, name),
+            index: 0,
+            isRoot: false,
+          });
+        } catch (error) {
+          closePinnedDescriptor(childFd);
+          throw error;
+        }
+        await step();
+        continue;
+      }
+      stack.pop();
+      if (!frame.isRoot) {
+        closePinnedDescriptor(frame.dirFd);
+        if (libc.unlinkat(frame.parentFd, cstring(frame.name), flags.AT_REMOVEDIR) !== 0) {
+          throw libcCallError(libc, `Refusing to remove directory ${frame.name}`);
+        }
+      }
+      await step();
     }
-    throw trustedPathError(unlinkCode, message);
+  } finally {
+    for (const frame of stack) {
+      if (!frame.isRoot) closePinnedDescriptor(frame.dirFd);
+    }
   }
 }
 
-function removeTrustedEntryUnchecked(
+async function removeTrustedEntryUnchecked(
   libc: Libc,
   flags: PlatformFlags,
   parentFd: number,
   name: string
-): 'removed' | 'missing' {
+): Promise<'removed' | 'missing'> {
   const dirFd = libc.openat(
     parentFd,
     cstring(name),
@@ -1567,7 +1637,7 @@ function removeTrustedEntryUnchecked(
   );
   if (dirFd >= 0) {
     try {
-      removeDirectoryContents(libc, flags, dirFd, 0, name);
+      await removeDirectoryContents(libc, flags, dirFd, 0, name);
     } finally {
       closePinnedDescriptor(dirFd);
     }
@@ -1590,14 +1660,20 @@ function removeTrustedEntryUnchecked(
 }
 
 /** Removes a file, symlink or directory tree relative to a pinned parent. */
-export function removeTrustedEntryAt(parentFd: number, name: string): 'removed' | 'missing' {
+export async function removeTrustedEntryAt(
+  parentFd: number,
+  name: string
+): Promise<'removed' | 'missing'> {
   assertRemovableComponent(name);
   const libc = requireLibc();
   return removeTrustedEntryUnchecked(libc, flagsForArch(), parentFd, name);
 }
 
 /** Removes one path beneath a pinned root, refusing traversal or links. */
-export function removeTrustedPathAt(rootFd: number, relativePath: string): 'removed' | 'missing' {
+export async function removeTrustedPathAt(
+  rootFd: number,
+  relativePath: string
+): Promise<'removed' | 'missing'> {
   if (relativePath.length === 0 || relativePath.includes('\0') || path.isAbsolute(relativePath)) {
     throw trustedPathError('EACCES', 'Refusing unsafe removal path');
   }
@@ -1628,7 +1704,7 @@ export function removeTrustedPathAt(rootFd: number, relativePath: string): 'remo
       current = next;
       owns = true;
     }
-    return removeTrustedEntryUnchecked(libc, flags, current, targetName);
+    return await removeTrustedEntryUnchecked(libc, flags, current, targetName);
   } finally {
     if (owns) closePinnedDescriptor(current);
   }

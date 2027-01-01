@@ -13113,9 +13113,9 @@ describe('download-performance', () => {
   it('retries a failed interceptor persist on the next same-owner arm', async () => {
     const stored: PersistedResponseInterceptState[] = [];
     let failedArmWrite = false;
-    const persistence: ResponseInterceptPersistence = {
-      read: async () => {},
-      write: async state => {
+    const persistence = createStorageSessionResponseInterceptPersistence({
+      getItem: () => undefined,
+      setItem: (_key, state) => {
         if (!failedArmWrite && state.armed.some(entry => entry.tabId === TAB_ID)) {
           failedArmWrite = true;
           throw new Error('storage failed');
@@ -13123,7 +13123,7 @@ describe('download-performance', () => {
 
         stored.push(structuredClone(state));
       },
-    };
+    });
     const { runtime } = await createHarness({
       downloadsGranted: false,
       responseInterceptPersistence: persistence,

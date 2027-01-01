@@ -740,6 +740,228 @@ describe('todos session links', () => {
   });
 });
 
+describe('todos session candidates', () => {
+  it('returns only the narrow unlinked candidates without wide session columns or joins', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ name: 'Cloud', gitUrl: 'kilo-org/cloud' });
+    const item = await caller.items.create({ listId: list.id, title: 'Cloud task' });
+    const session = await insertSession({
+      title: 'Cloud session',
+      git_url: 'https://github.com/Kilo-Org/cloud.git',
+    });
+
+    let candidates: Awaited<ReturnType<typeof caller.items.sessionCandidates>> = [];
+    const sqls = await captureSelectSql(async () => {
+      candidates = await caller.items.sessionCandidates({ id: item.id });
+    });
+
+    expect(candidates).toEqual([
+      {
+        sessionId: session.session_id,
+        title: 'Cloud session',
+        gitUrl: 'https://github.com/Kilo-Org/cloud.git',
+      },
+    ]);
+    const allSql = sqls.join('\n');
+    expect(allSql).not.toMatch(
+      /cloud_agent_worktrees|live_summary|briefing_excerpt|pr_url|last_activity_at/
+    );
+    expect(allSql).toContain('todo_item_sessions');
+    expect(allSql).toMatch(/IS NOT DISTINCT FROM/i);
+    expect(allSql).toMatch(/NOT EXISTS/i);
+    expect(allSql).toMatch(/ORDER BY .*updated_at.* DESC/i);
+    expect(allSql).toMatch(/LIMIT/i);
+  });
+
+  it('excludes child, placeholder, other-tenant, and target-linked sessions while keeping other links', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ name: 'List' });
+    const item = await caller.items.create({ listId: list.id, title: 'Target' });
+    const otherItem = await caller.items.create({ listId: list.id, title: 'Other' });
+    const visible = await insertSession({ title: 'Visible' });
+    await insertSession({
+      title: 'Child',
+      parent_session_id: visible.session_id,
+    });
+    await insertSession({
+      title: null,
+      status: null,
+      created_on_platform: 'unknown',
+      total_cost_microdollars: null,
+    });
+    await insertSession({
+      title: 'Partial placeholder',
+      status: 'idle',
+      total_cost_microdollars: null,
+    });
+    await insertSession({
+      title: 'Other tenant',
+      organization_id: ORGANIZATION_ID,
+    });
+    const linkedToTarget = await insertSession({ title: 'Linked target' });
+    const linkedToOther = await insertSession({ title: 'Linked other' });
+    await db.insert(todo_item_sessions).values([
+      {
+        kilo_user_id: USER_ID,
+        todo_item_id: item.id,
+        session_id: linkedToTarget.session_id,
+        origin: 'linked',
+      },
+      {
+        kilo_user_id: USER_ID,
+        todo_item_id: otherItem.id,
+        session_id: linkedToOther.session_id,
+        origin: 'linked',
+      },
+    ]);
+
+    const candidates = await caller.items.sessionCandidates({ id: item.id });
+    expect(candidates.map(candidate => candidate.title).sort()).toEqual([
+      'Linked other',
+      'Partial placeholder',
+      'Visible',
+    ]);
+    expect(candidates.map(candidate => candidate.sessionId)).not.toContain(
+      linkedToTarget.session_id
+    );
+
+    await expect(
+      callerFor(otherUser).items.sessionCandidates({ id: item.id })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('scopes organization candidates to the list tenant', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({
+      organizationId: ORGANIZATION_ID,
+      name: 'Organization',
+    });
+    const item = await caller.items.create({ listId: list.id, title: 'Org task' });
+    const organizationSession = await insertSession({
+      organization_id: ORGANIZATION_ID,
+      title: 'Organization session',
+    });
+    await insertSession({ title: 'Personal session' });
+    await insertSession({
+      organization_id: FOREIGN_ORGANIZATION_ID,
+      title: 'Foreign session',
+    });
+
+    const candidates = await caller.items.sessionCandidates({ id: item.id });
+    expect(candidates.map(candidate => candidate.sessionId)).toEqual([
+      organizationSession.session_id,
+    ]);
+  });
+
+  it('filters accepted repository spellings in SQL before the limit and excludes name collisions', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ name: 'Notes', gitUrl: 'drain-labs/notes' });
+    const item = await caller.items.create({ listId: list.id, title: 'Notes task' });
+    const baseTime = Date.parse('2026-01-01T00:00:00Z');
+    const collisionIds = Array.from({ length: 60 }, (_, index) => `ses_collision_${index}`);
+    await db.insert(cli_sessions_v2).values(
+      collisionIds.map((sessionId, index) => ({
+        session_id: sessionId,
+        kilo_user_id: USER_ID,
+        title: `Collision ${index}`,
+        created_on_platform: 'cloud-agent-web',
+        git_url: 'https://github.com/drain-labs/notes-extra',
+        updated_at: new Date(baseTime + (index + 100) * 1000).toISOString(),
+      }))
+    );
+
+    const olderExact = await insertSession({
+      title: 'Exact older',
+      git_url: 'https://github.com/Drain-Labs/Notes.git',
+      updated_at: new Date(baseTime).toISOString(),
+    });
+    const variants = [
+      'https://github.com/drain-labs/notes.git',
+      'https://github.com/drain-labs/notes',
+      'ssh://git@github.com/drain-labs/notes.git',
+      'git@github.com:drain-labs/notes.git',
+      'drain-labs/notes',
+      'https://GitHub.com/Drain-Labs/Notes.git',
+      'https://gitlab.com/drain-labs/notes/-/tree/main',
+    ];
+    const variantSessions: Awaited<ReturnType<typeof insertSession>>[] = [];
+    for (const [index, gitUrl] of variants.entries()) {
+      variantSessions.push(
+        await insertSession({
+          title: `Variant ${index}`,
+          git_url: gitUrl,
+          updated_at: new Date(baseTime + (index + 1) * 1000).toISOString(),
+        })
+      );
+    }
+    await insertSession({
+      title: 'Nested collision',
+      git_url: 'https://github.com/other/drain-labs/notes',
+      updated_at: new Date(baseTime + 200 * 1000).toISOString(),
+    });
+    const malformedIds = Array.from({ length: 60 }, (_, index) => `ses_malformed_${index}`);
+    await db.insert(cli_sessions_v2).values(
+      malformedIds.map((sessionId, index) => ({
+        session_id: sessionId,
+        kilo_user_id: USER_ID,
+        title: `Malformed ${index}`,
+        created_on_platform: 'cloud-agent-web',
+        git_url: index % 2 === 0 ? 'https:///drain-labs/notes' : 'https://drain-labs/notes',
+        updated_at: new Date(baseTime + (index + 300) * 1000).toISOString(),
+      }))
+    );
+
+    const candidates = await caller.items.sessionCandidates({ id: item.id });
+    const ids = candidates.map(candidate => candidate.sessionId);
+    expect(ids).toContain(olderExact.session_id);
+    expect(ids).toEqual(expect.arrayContaining(variantSessions.map(session => session.session_id)));
+    expect(ids).not.toContain(collisionIds[0]);
+    expect(ids).not.toContain(malformedIds[0]);
+    expect(ids).not.toContain(malformedIds[1]);
+    expect(
+      candidates.every(
+        candidate => candidate.gitUrl !== 'https://github.com/drain-labs/notes-extra'
+      )
+    ).toBe(true);
+
+    const unicodeList = await caller.lists.create({
+      name: 'Unicode',
+      gitUrl: 'org/山田-API',
+    });
+    const unicodeItem = await caller.items.create({
+      listId: unicodeList.id,
+      title: 'Unicode task',
+    });
+    const encoded = await insertSession({
+      title: 'Encoded session',
+      git_url: 'https://github.com/org/%E5%B1%B1%E7%94%B0-API.git',
+    });
+    const unicodeCandidates = await caller.items.sessionCandidates({ id: unicodeItem.id });
+    expect(unicodeCandidates.map(candidate => candidate.sessionId)).toEqual([encoded.session_id]);
+  });
+
+  it('orders candidates by updated_at descending and caps them at 50', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ name: 'List' });
+    const item = await caller.items.create({ listId: list.id, title: 'Task' });
+    const baseTime = Date.parse('2026-01-01T00:00:00Z');
+    await db.insert(cli_sessions_v2).values(
+      Array.from({ length: 55 }, (_, index) => ({
+        session_id: `ses_recent_${index}`,
+        kilo_user_id: USER_ID,
+        title: `Recent ${index}`,
+        created_on_platform: 'cloud-agent-web',
+        updated_at: new Date(baseTime + index * 1000).toISOString(),
+      }))
+    );
+
+    const candidates = await caller.items.sessionCandidates({ id: item.id });
+    expect(candidates).toHaveLength(50);
+    expect(candidates[0]?.title).toBe('Recent 54');
+    expect(candidates[49]?.title).toBe('Recent 5');
+  });
+});
+
 describe('todos deletion', () => {
   it('deletes links but keeps sessions when a to-do or list is deleted', async () => {
     const caller = callerFor();

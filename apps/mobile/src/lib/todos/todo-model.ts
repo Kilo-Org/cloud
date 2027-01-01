@@ -6,7 +6,6 @@ import {
   TODO_TITLE_MAX_LENGTH,
 } from '@kilocode/app-shared/utils';
 
-import { projectOptionKey } from '@/components/agents/session-list-helpers';
 import { parseGitHubPrUrl } from '@/lib/github-pr-url';
 import {
   DEFAULT_REPOSITORY_PLATFORM,
@@ -114,25 +113,6 @@ export function todoListRepoSelection(
   const match = matches.find(repo => repo.platform === DEFAULT_REPOSITORY_PLATFORM) ?? matches[0];
   return toRepositorySelectionKey(
     match ?? { platform: DEFAULT_REPOSITORY_PLATFORM, fullName: gitUrl }
-  );
-}
-
-/**
- * Sessions offered for linking to a to-do: those in the list's repository when
- * it names one, never the sessions already linked. Both sides compare through
- * the project key, so the list and a session match when they name the same
- * repository in any accepted form (https, ssh, a `.git` suffix, `owner/repo`).
- */
-export function todoLinkCandidates<T extends { session_id: string; git_url: string | null }>(
-  sessions: readonly T[],
-  options: { repository: string | null; linkedSessionIds: ReadonlySet<string> }
-): T[] {
-  const repository = options.repository ? projectOptionKey(options.repository) : null;
-  return sessions.filter(
-    session =>
-      !options.linkedSessionIds.has(session.session_id) &&
-      (repository === null ||
-        (session.git_url !== null && projectOptionKey(session.git_url) === repository))
   );
 }
 

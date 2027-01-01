@@ -18,12 +18,12 @@ import {
 } from '@/test/render-with-providers';
 
 type StoredSessionRow = {
-  session_id: string;
+  sessionId: string;
   title: string | null;
-  git_url: string | null;
+  gitUrl: string | null;
 };
 
-const fetchSessions = vi.hoisted(() => vi.fn<() => Promise<{ cliSessions: StoredSessionRow[] }>>());
+const fetchSessions = vi.hoisted(() => vi.fn<() => Promise<StoredSessionRow[]>>());
 const onClose = vi.hoisted(() => vi.fn<() => void>());
 const onLink = vi.hoisted(() => vi.fn<(sessionId: string) => void>());
 const sheetWork = vi.hoisted(() => ({ observerCalls: 0, fetchCalls: 0 }));
@@ -69,29 +69,28 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 vi.mock('@tanstack/react-query', async importOriginal => {
   const actual = (await importOriginal()) as typeof TanStackQuery;
   const { useEffect } = await import('react');
-  const useInfiniteQuery = (...args: unknown[]) => {
+  const useQuery = (...args: unknown[]) => {
     useEffect(() => {
       sheetWork.observerCalls += 1;
     }, []);
-    return (actual.useInfiniteQuery as (...inner: unknown[]) => unknown)(...args);
+    return (actual.useQuery as (...inner: unknown[]) => unknown)(...args);
   };
-  return { ...actual, useInfiniteQuery: useInfiniteQuery as typeof actual.useInfiniteQuery };
+  return { ...actual, useQuery: useQuery as typeof actual.useQuery };
 });
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
-    cliSessionsV2: {
-      list: {
-        infiniteQueryOptions: () => ({
-          queryKey: ['stored-sessions'],
-          queryFn: () => {
-            sheetWork.fetchCalls += 1;
-            return fetchSessions();
-          },
-          // TanStack v5 refuses an infinite query without an initial page param.
-          initialPageParam: null,
-          getNextPageParam: () => undefined,
-          retryDelay: 0,
-        }),
+    todos: {
+      items: {
+        sessionCandidates: {
+          queryOptions: () => ({
+            queryKey: ['todo-session-candidates'],
+            queryFn: () => {
+              sheetWork.fetchCalls += 1;
+              return fetchSessions();
+            },
+            retry: false,
+          }),
+        },
       },
     },
   }),
@@ -174,7 +173,7 @@ beforeEach(() => {
 
 describe('TodoLinkSessionSheet', () => {
   it('closes from the empty state, where no session row offers an exit', async () => {
-    fetchSessions.mockResolvedValue({ cliSessions: [] });
+    fetchSessions.mockResolvedValue([]);
     const mounted = await mountSheet();
     await waitFor(() => bodyText(mounted).includes(i18n.t('todos.linkSession.empty')));
 
@@ -187,12 +186,10 @@ describe('TodoLinkSessionSheet', () => {
   });
 
   it('closes from the candidate list and still links a picked session', async () => {
-    fetchSessions.mockResolvedValue({
-      cliSessions: [
-        { session_id: 'session-1', title: 'Refactor the parser', git_url: null },
-        { session_id: 'session-2', title: 'Fix the flake', git_url: null },
-      ],
-    });
+    fetchSessions.mockResolvedValue([
+      { sessionId: 'session-1', title: 'Refactor the parser', gitUrl: null },
+      { sessionId: 'session-2', title: 'Fix the flake', gitUrl: null },
+    ]);
     const mounted = await mountSheet();
     await waitFor(() => bodyText(mounted).includes('Fix the flake'));
 
@@ -227,9 +224,9 @@ describe('TodoLinkSessionSheet', () => {
   });
 
   it('mounts the query and rows only while presented and keeps them through dismissal', async () => {
-    fetchSessions.mockResolvedValue({
-      cliSessions: [{ session_id: 'session-1', title: 'Refactor the parser', git_url: null }],
-    });
+    fetchSessions.mockResolvedValue([
+      { sessionId: 'session-1', title: 'Refactor the parser', gitUrl: null },
+    ]);
     const mounted = await mountSheet(null, false);
 
     expect(sheetWork.observerCalls).toBe(0);
@@ -267,7 +264,7 @@ describe('TodoLinkSessionSheet', () => {
   });
 
   it('turns off the native drag dismissal, because the body scrolls', async () => {
-    fetchSessions.mockResolvedValue({ cliSessions: [] });
+    fetchSessions.mockResolvedValue([]);
     const mounted = await mountSheet('kilo-org/cloud');
     await waitFor(() => closeControl(mounted) !== undefined);
 

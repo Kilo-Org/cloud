@@ -1154,6 +1154,25 @@ describe('workspace delegation and child registry', () => {
     ).rejects.toThrow();
   });
 
+  it('validates an optional authority while listing children', async () => {
+    const { workspace } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    await expect(workspace.listChildren({ authority, limit: 5 })).resolves.toEqual({
+      sessions: [{ cloudAgentSessionId: childSessionId, initialMessageId: 'msg_initial' }],
+    });
+    await expect(
+      workspace.listChildren({
+        authority: { ...authority, authorizationId: crypto.randomUUID() },
+        limit: 5,
+      })
+    ).rejects.toThrow('Cloud Agent parent authority denied');
+    renew.mockRejectedValueOnce(new RuntimeAuthorizationRevokedError());
+    await expect(workspace.listChildren({ authority, limit: 5 })).rejects.toThrow(
+      'Cloud Agent parent authority denied'
+    );
+  });
+
   it('persists verified lineage in a batch and lists it as lineage verified', async () => {
     const { workspace, storage } = fixture();
     const issued = await workspace.issueMcpGrant(binding);

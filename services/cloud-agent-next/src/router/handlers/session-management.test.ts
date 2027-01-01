@@ -465,6 +465,28 @@ describe('interruptSession', () => {
       message: 'Failed to interrupt session: Stop failed',
     });
   });
+
+  it('reports success when Stop confirms open work was interrupted', async () => {
+    const { caller, stub } = setup();
+    stub.stop.mockResolvedValueOnce({ interrupted: true });
+
+    await expect(caller.interruptSession({ sessionId })).resolves.toEqual({
+      success: true,
+      message: 'Session interruption accepted',
+      processesFound: false,
+    });
+  });
+
+  it('reports no session work when Stop finds nothing to interrupt', async () => {
+    const { caller, stub } = setup();
+    stub.stop.mockResolvedValueOnce({ interrupted: false });
+
+    await expect(caller.interruptSession({ sessionId })).resolves.toEqual({
+      success: false,
+      message: 'No session work to interrupt',
+      processesFound: false,
+    });
+  });
 });
 
 describe('background activity authorization', () => {

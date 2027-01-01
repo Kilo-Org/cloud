@@ -121,6 +121,7 @@ const recordVerifiedChildrenSchema = z
   .strict();
 const childListSchema = z
   .object({
+    authority: CloudAgentAuthoritySchema.optional(),
     limit: z.number().int().min(1).max(50),
     cursor: z.uuid().optional(),
   })
@@ -763,7 +764,10 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
 
   async listChildren(input: unknown): Promise<WorkspaceChildPage> {
     const page = childListSchema.parse(input);
-    const record = await this.record();
+    const record =
+      page.authority === undefined
+        ? await this.record()
+        : (await this.liveAuthority(page.authority, checkRuntimeAuthorization)).record;
     if (record === undefined) throw denied();
     const entries = await this.ctx.storage.list<unknown>({
       prefix: CHILD_PREFIX,

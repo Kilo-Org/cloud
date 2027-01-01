@@ -152,7 +152,10 @@ export const WEB_SOURCE_GUARD_TESTS = [
 // those exact readers lets PRs and merge queues run related mode instead of all
 // 72 shards; any trigger not listed here still fails closed to full web tests.
 export const WEB_TRIGGER_READER_TESTS = {
-  'docs/kfactory-operations.md': ['apps/web/src/lib/kfactory/storage.test.ts'],
+  'docs/kfactory-operations.md': [
+    'apps/web/src/lib/kfactory/storage.test.ts',
+    'apps/web/src/lib/kfactory/local-planning-skill.test.ts',
+  ],
   'docs/kfactory-messages-api.md': ['apps/web/src/lib/kfactory/messages.test.ts'],
   'docs/kfactory-configurations-api.md': ['apps/web/src/lib/kfactory/local-planning-skill.test.ts'],
   'docs/kfactory-local-planning.md': ['apps/web/src/lib/kfactory/local-planning-skill.test.ts'],

@@ -431,7 +431,11 @@ test('a mapped doc file alone routes to its reader tests in related mode', () =>
     assert.equal(out.web_test_mode, 'related', eventName);
     assert.deepEqual(
       JSON.parse(out.web_test_files),
-      ['apps/web/src/lib/kfactory/storage.test.ts', ...WEB_SOURCE_GUARD_TESTS],
+      [
+        'apps/web/src/lib/kfactory/storage.test.ts',
+        'apps/web/src/lib/kfactory/local-planning-skill.test.ts',
+        ...WEB_SOURCE_GUARD_TESTS,
+      ],
       eventName
     );
   }
@@ -451,6 +455,7 @@ test('a mapped doc file beside a web source routes to source and reader tests', 
       [
         'apps/web/src/components/X.tsx',
         'apps/web/src/lib/kfactory/storage.test.ts',
+        'apps/web/src/lib/kfactory/local-planning-skill.test.ts',
         ...WEB_SOURCE_GUARD_TESTS,
       ],
       eventName
@@ -525,7 +530,10 @@ test('unmapped non-source triggers stay full web mode', () => {
 
 test('every mapped non-source trigger routes to existing reader tests and push stays full', () => {
   const expected = {
-    'docs/kfactory-operations.md': ['apps/web/src/lib/kfactory/storage.test.ts'],
+    'docs/kfactory-operations.md': [
+      'apps/web/src/lib/kfactory/storage.test.ts',
+      'apps/web/src/lib/kfactory/local-planning-skill.test.ts',
+    ],
     'docs/kfactory-messages-api.md': ['apps/web/src/lib/kfactory/messages.test.ts'],
     'docs/kfactory-configurations-api.md': [
       'apps/web/src/lib/kfactory/local-planning-skill.test.ts',

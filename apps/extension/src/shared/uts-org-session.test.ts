@@ -22,7 +22,11 @@ import {
   utsOrgAccessToken,
 } from './uts-org-session';
 import type { ExtensionUtsScope } from './uts-scopes';
-import { EXTENSION_ORG_AGENT_SCOPES, EXTENSION_UTS_SCOPES } from './uts-scopes';
+import {
+  EXTENSION_ORG_AGENT_SCOPES,
+  EXTENSION_UTS_SCOPE_LIST,
+  EXTENSION_UTS_SCOPES,
+} from './uts-scopes';
 import type { readSession } from './uts-session-store';
 import { UTS_TARGETS } from './uts-target';
 
@@ -72,6 +76,7 @@ const harness = vi.hoisted(() => ({
   fetchSawAccountLock: [] as boolean[],
   fetchSawLock: [] as boolean[],
   lockCounts: new Map<string, number>(),
+  lockRequests: 0,
   locks: new Set<string>(),
   mintSawAccountLock: [] as boolean[],
   mintSawLock: [] as boolean[],
@@ -210,6 +215,7 @@ function requestLock(
     typeof input === 'function'
       ? new AbortController().signal
       : (input.signal ?? new AbortController().signal);
+  harness.lockRequests += 1;
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
       reject(signal.reason instanceof Error ? signal.reason : new Error('aborted'));
@@ -303,6 +309,7 @@ beforeEach(() => {
   harness.fetchSawAccountLock = [];
   harness.fetchSawLock = [];
   harness.lockCounts.clear();
+  harness.lockRequests = 0;
   harness.locks.clear();
   harness.mintSawAccountLock = [];
   harness.mintSawLock = [];
@@ -835,6 +842,413 @@ describe('utsOrgAccessToken', () => {
     ).rejects.toMatchObject({ reason: 'expired' });
     // eslint-disable-next-line vitest/prefer-called-once -- the installed linter also requires CalledTimes
     expect(authWire.mintTokens).toHaveBeenCalledTimes(1);
+  });
+
+  it('serves a warm live token without acquiring a lock or reading the store', async () => {
+    const grant = syntheticId(101);
+    const org = syntheticId(102);
+    const expected = { grantId: grant, subject: accountId };
+    store.readOrgSession.mockResolvedValue(activeRecord(org, refreshTokenFor('W'), grant));
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) =>
+      mintedResult(grant, options.scopes, 'warm')
+    );
+
+    const first = await utsOrgAccessToken(
+      production,
+      accountId,
+      org,
+      scopeA,
+      expected,
+      new AbortController().signal
+    );
+    store.readOrgSession.mockClear();
+    authWire.mintTokens.mockClear();
+    harness.lockRequests = 0;
+
+    const second = await utsOrgAccessToken(
+      production,
+      accountId,
+      org,
+      scopeA,
+      expected,
+      new AbortController().signal
+    );
+
+    expect(first).toBe('warm-0');
+    expect(second).toBe(first);
+    expect(store.readOrgSession).not.toHaveBeenCalled();
+    expect(authWire.mintTokens).not.toHaveBeenCalled();
+    expect(harness.lockRequests).toBe(0);
+  });
+
+  it('re-reads the stored grant once the fixed verified-grant TTL expires', async () => {
+    const grant = syntheticId(103);
+    const org = syntheticId(104);
+    const expected = { grantId: grant, subject: accountId };
+    store.readOrgSession.mockResolvedValue(activeRecord(org, refreshTokenFor('X'), grant));
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) =>
+      mintedResult(grant, options.scopes, 'ttl')
+    );
+    const base = Date.now();
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(base);
+    try {
+      const token = await utsOrgAccessToken(
+        production,
+        accountId,
+        org,
+        scopeA,
+        expected,
+        new AbortController().signal
+      );
+      store.readOrgSession.mockClear();
+      authWire.mintTokens.mockClear();
+      harness.lockRequests = 0;
+
+      nowSpy.mockReturnValue(base + 20_000);
+      await expect(
+        utsOrgAccessToken(
+          production,
+          accountId,
+          org,
+          scopeA,
+          expected,
+          new AbortController().signal
+        )
+      ).resolves.toBe(token);
+      expect(harness.lockRequests).toBe(0);
+      expect(store.readOrgSession).not.toHaveBeenCalled();
+
+      nowSpy.mockReturnValue(base + 30_000);
+      await expect(
+        utsOrgAccessToken(
+          production,
+          accountId,
+          org,
+          scopeA,
+          expected,
+          new AbortController().signal
+        )
+      ).resolves.toBe(token);
+      expect(store.readOrgSession.mock.calls).toStrictEqual([[env, accountId, org]]);
+      expect(authWire.mintTokens).not.toHaveBeenCalled();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('drops the verified grant when a suspended document becomes visible again', async () => {
+    const grant = syntheticId(105);
+    const org = syntheticId(106);
+    const expected = { grantId: grant, subject: accountId };
+    const visibility = new EventTarget();
+    vi.stubGlobal('document', visibility);
+    let live: ReturnType<typeof activeRecord> | undefined = activeRecord(
+      org,
+      refreshTokenFor('Y'),
+      grant
+    );
+    store.readOrgSession.mockImplementation(async () => live);
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) =>
+      mintedResult(grant, options.scopes, 'visible')
+    );
+
+    await utsOrgAccessToken(
+      production,
+      accountId,
+      org,
+      scopeA,
+      expected,
+      new AbortController().signal
+    );
+    store.readOrgSession.mockClear();
+    authWire.mintTokens.mockClear();
+    harness.lockRequests = 0;
+    live = undefined;
+    visibility.dispatchEvent(new Event('visibilitychange'));
+
+    await expect(
+      utsOrgAccessToken(production, accountId, org, scopeA, expected, new AbortController().signal)
+    ).rejects.toMatchObject({ reason: 'expired' });
+    expect(store.readOrgSession.mock.calls).toStrictEqual([[env, accountId, org]]);
+    expect(authWire.mintTokens).not.toHaveBeenCalled();
+  });
+
+  it('clears a warm cached token when another document broadcasts a change', async () => {
+    const grant = syntheticId(107);
+    const org = syntheticId(108);
+    const expected = { grantId: grant, subject: accountId };
+    store.readOrgSession.mockResolvedValue(activeRecord(org, refreshTokenFor('Z'), grant));
+    let mintCount = 0;
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) => {
+      mintCount += 1;
+      return mintedResult(grant, options.scopes, `broadcast${String(mintCount)}`);
+    });
+    const primed = await utsOrgAccessToken(
+      production,
+      accountId,
+      org,
+      scopeA,
+      expected,
+      new AbortController().signal
+    );
+    store.readOrgSession.mockClear();
+    authWire.mintTokens.mockClear();
+    const delivered = Promise.withResolvers<void>();
+    const relay = (): void => {
+      delivered.resolve();
+    };
+    orgSessionChanges(env).addEventListener('message', relay, { once: true });
+    const otherDocument = new BroadcastChannel(utsOrgSessionStore(env));
+    try {
+      // eslint-disable-next-line unicorn/require-post-message-target-origin -- a BroadcastChannel has no target origin.
+      otherDocument.postMessage({ accountId, organizationId: org });
+      await delivered.promise;
+    } finally {
+      orgSessionChanges(env).removeEventListener('message', relay);
+      otherDocument.close();
+    }
+
+    const fresh = await utsOrgAccessToken(
+      production,
+      accountId,
+      org,
+      scopeA,
+      expected,
+      new AbortController().signal
+    );
+
+    expect(fresh).not.toBe(primed);
+    expect(store.readOrgSession.mock.calls).toStrictEqual([
+      [env, accountId, org],
+      [env, accountId, org],
+    ]);
+    expect(authWire.mintTokens).toHaveBeenCalledWith(
+      production,
+      expect.anything(),
+      expect.objectContaining({ organizationId: org, scopes: [scopeA] })
+    );
+  });
+
+  it('coalesces concurrent scopes into one deduplicated bounded mint', async () => {
+    const grant = syntheticId(109);
+    const org = syntheticId(110);
+    const expected = { grantId: grant, subject: accountId };
+    store.readOrgSession.mockResolvedValue(activeRecord(org, refreshTokenFor('A'), grant));
+    const mintedScopes: ExtensionUtsScope[][] = [];
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) => {
+      const { scopes } = options;
+      mintedScopes.push([...scopes]);
+      return mintedResult(grant, scopes, 'batch');
+    });
+    const { signal } = new AbortController();
+
+    const [first, duplicate, second] = await Promise.all([
+      utsOrgAccessToken(production, accountId, org, scopeA, expected, signal),
+      utsOrgAccessToken(production, accountId, org, scopeA, expected, signal),
+      utsOrgAccessToken(production, accountId, org, scopeB, expected, signal),
+    ]);
+
+    expect(first).toBe(duplicate);
+    expect(second).not.toBe(first);
+    expect(mintedScopes).toHaveLength(1);
+    expect(mintedScopes[0]?.toSorted()).toStrictEqual([scopeA, scopeB].toSorted());
+    expect(store.readOrgSession.mock.calls).toStrictEqual([
+      [env, accountId, org],
+      [env, accountId, org],
+    ]);
+  });
+
+  it('splits uncached scopes into mint requests no larger than the contract limit', async () => {
+    const grant = syntheticId(111);
+    const org = syntheticId(112);
+    const expected = { grantId: grant, subject: accountId };
+    store.readOrgSession.mockResolvedValue(activeRecord(org, refreshTokenFor('B'), grant));
+    const mintedScopes: ExtensionUtsScope[][] = [];
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) => {
+      const { scopes } = options;
+      mintedScopes.push([...scopes]);
+      return mintedResult(grant, scopes, 'chunk');
+    });
+    const { signal } = new AbortController();
+
+    const tokens = await Promise.all(
+      EXTENSION_UTS_SCOPE_LIST.map(scope =>
+        utsOrgAccessToken(production, accountId, org, scope, expected, signal)
+      )
+    );
+
+    expect(tokens).toHaveLength(EXTENSION_UTS_SCOPE_LIST.length);
+    expect(EXTENSION_UTS_SCOPE_LIST.length).toBeGreaterThan(8);
+    expect(mintedScopes.map(scopes => scopes.length)).toStrictEqual(
+      Array.from({ length: Math.ceil(EXTENSION_UTS_SCOPE_LIST.length / 8) }, (_unused, index) =>
+        Math.min(8, EXTENSION_UTS_SCOPE_LIST.length - index * 8)
+      )
+    );
+    expect(mintedScopes.flat().toSorted()).toStrictEqual([...EXTENSION_UTS_SCOPE_LIST].toSorted());
+  });
+
+  it('joins an in-flight mint for the same scope without issuing a duplicate request', async () => {
+    const grant = syntheticId(113);
+    const org = syntheticId(114);
+    const expected = { grantId: grant, subject: accountId };
+    store.readOrgSession.mockResolvedValue(activeRecord(org, refreshTokenFor('C'), grant));
+    const release = Promise.withResolvers<MintedTokens>();
+    const started = Promise.withResolvers<void>();
+    authWire.mintTokens.mockImplementation(async () => {
+      started.resolve();
+      return release.promise;
+    });
+    const { signal } = new AbortController();
+
+    const first = utsOrgAccessToken(production, accountId, org, scopeA, expected, signal);
+    await started.promise;
+    const second = utsOrgAccessToken(production, accountId, org, scopeA, expected, signal);
+    await Promise.resolve();
+    release.resolve(mintedResult(grant, [scopeA], 'shared'));
+
+    const [firstToken, secondToken] = await Promise.all([first, second]);
+
+    expect(firstToken).toBe(secondToken);
+    // eslint-disable-next-line vitest/prefer-called-once -- the installed linter also requires CalledTimes
+    expect(authWire.mintTokens).toHaveBeenCalledTimes(1);
+    expect(store.readOrgSession.mock.calls).toStrictEqual([
+      [env, accountId, org],
+      [env, accountId, org],
+    ]);
+  });
+
+  it('rejects only the caller whose scope was not issued', async () => {
+    const grant = syntheticId(115);
+    const org = syntheticId(116);
+    const expected = { grantId: grant, subject: accountId };
+    store.readOrgSession.mockResolvedValue(activeRecord(org, refreshTokenFor('D'), grant));
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) =>
+      mintedResult(
+        grant,
+        options.scopes.filter(scope => scope !== scopeB),
+        'partial'
+      )
+    );
+    const { signal } = new AbortController();
+
+    const first = utsOrgAccessToken(production, accountId, org, scopeA, expected, signal);
+    const second = utsOrgAccessToken(production, accountId, org, scopeB, expected, signal);
+    const [firstResult, secondResult] = await Promise.allSettled([first, second]);
+
+    expect(firstResult).toStrictEqual({ status: 'fulfilled', value: 'partial-0' });
+    expect(secondResult).toMatchObject({ reason: { reason: 'issuer' }, status: 'rejected' });
+    store.readOrgSession.mockClear();
+    authWire.mintTokens.mockClear();
+    harness.lockRequests = 0;
+    await expect(
+      utsOrgAccessToken(production, accountId, org, scopeA, expected, signal)
+    ).resolves.toBe('partial-0');
+    expect(store.readOrgSession).not.toHaveBeenCalled();
+    expect(authWire.mintTokens).not.toHaveBeenCalled();
+    expect(harness.lockRequests).toBe(0);
+  });
+
+  it('rejects only the aborted waiter in a shared batch', async () => {
+    const grant = syntheticId(117);
+    const org = syntheticId(118);
+    const expected = { grantId: grant, subject: accountId };
+    store.readOrgSession.mockResolvedValue(activeRecord(org, refreshTokenFor('E'), grant));
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) =>
+      mintedResult(grant, options.scopes, 'sibling')
+    );
+    const aborted = new AbortController();
+
+    const first = utsOrgAccessToken(production, accountId, org, scopeA, expected, aborted.signal);
+    const second = utsOrgAccessToken(
+      production,
+      accountId,
+      org,
+      scopeB,
+      expected,
+      new AbortController().signal
+    );
+    aborted.abort();
+
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(second).resolves.toBe('sibling-0');
+    expect(authWire.mintTokens).toHaveBeenCalledWith(
+      production,
+      expect.anything(),
+      expect.objectContaining({ organizationId: org, scopes: [scopeB] })
+    );
+  });
+
+  it('skips the queued batch without reading or minting when every waiter aborts', async () => {
+    const grant = syntheticId(119);
+    const org = syntheticId(120);
+    const expected = { grantId: grant, subject: accountId };
+    store.readOrgSession.mockResolvedValue(activeRecord(org, refreshTokenFor('F'), grant));
+    const firstAbort = new AbortController();
+    const secondAbort = new AbortController();
+
+    const first = utsOrgAccessToken(
+      production,
+      accountId,
+      org,
+      scopeA,
+      expected,
+      firstAbort.signal
+    );
+    const second = utsOrgAccessToken(
+      production,
+      accountId,
+      org,
+      scopeB,
+      expected,
+      secondAbort.signal
+    );
+    firstAbort.abort();
+    secondAbort.abort();
+
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(second).rejects.toMatchObject({ name: 'AbortError' });
+    await Promise.resolve();
+    expect(store.readOrgSession).not.toHaveBeenCalled();
+    expect(authWire.mintTokens).not.toHaveBeenCalled();
+  });
+
+  it('bounds the verified-grant cache by evicting its oldest entry', async () => {
+    const grant = syntheticId(121);
+    store.readOrgSession.mockImplementation((_environment, _account, organizationId) =>
+      Promise.resolve(activeRecord(organizationId, refreshTokenFor('G'), grant))
+    );
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) =>
+      mintedResult(grant, options.scopes, 'bounded')
+    );
+    const { signal } = new AbortController();
+    for (let index = 0; index < 65; index += 1) {
+      // eslint-disable-next-line no-await-in-loop -- priming sequential cache entries keeps insertion order deterministic.
+      await utsOrgAccessToken(
+        production,
+        accountId,
+        syntheticId(200 + index),
+        scopeA,
+        { grantId: grant, subject: accountId },
+        signal
+      );
+    }
+    store.readOrgSession.mockClear();
+    authWire.mintTokens.mockClear();
+    harness.lockRequests = 0;
+
+    await expect(
+      utsOrgAccessToken(
+        production,
+        accountId,
+        syntheticId(200),
+        scopeA,
+        { grantId: grant, subject: accountId },
+        signal
+      )
+    ).resolves.toBe('bounded-0');
+    expect(store.readOrgSession.mock.calls).toStrictEqual([[env, accountId, syntheticId(200)]]);
+    expect(authWire.mintTokens).not.toHaveBeenCalled();
+    expect(harness.lockRequests).toBeGreaterThan(0);
   });
 });
 

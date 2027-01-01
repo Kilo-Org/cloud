@@ -222,6 +222,30 @@ void test('exec skips decoding output after the retention cap without onOutput',
   }
 });
 
+void test('exec still rejects invalid base64 after the retention cap without onOutput', async () => {
+  const cap = 1024 * 1024;
+  const frames = [
+    startFrame,
+    {
+      type: 'output',
+      seq: 0,
+      stream: 'stdout',
+      encoding: 'base64',
+      data: Buffer.alloc(cap, 'a').toString('base64'),
+    },
+    { type: 'output', seq: 1, stream: 'stdout', encoding: 'base64', data: 'not base64!' },
+    exitFrame,
+  ];
+  const { client } = mock(call =>
+    call.url.pathname === sandboxPath ? Response.json(sandbox) : stream(frames)
+  );
+  const box = await client.sandboxes.get(sandboxId);
+  await assert.rejects(box.exec(['test']), {
+    code: 'invalid_response',
+    message: 'The sandbox API returned invalid process output.',
+  });
+});
+
 void test('exec still decodes and delivers live output for chunks beyond the retention cap', async () => {
   const cap = 1024 * 1024;
   const frames = [

@@ -2,9 +2,12 @@
 
 class FakeRequest extends EventTarget {
   result: unknown;
+  // oxlint-disable-next-line anti-slop/no-known-value-widening -- fake IndexedDB request errors can be any thrown value
   error: unknown = null;
+  // oxlint-disable-next-line anti-slop/no-unknown-returns -- fake IndexedDB requests resolve arbitrary stored values
   private readonly run: () => unknown;
   private readonly tx: FakeTransaction | undefined;
+  // oxlint-disable-next-line anti-slop/no-unknown-returns -- fake IndexedDB requests resolve arbitrary stored values
   constructor(run: () => unknown, tx?: FakeTransaction) {
     super();
     this.run = run;
@@ -62,6 +65,7 @@ class FakeObjectStore {
 }
 
 class FakeTransaction extends EventTarget {
+  // oxlint-disable-next-line anti-slop/no-known-value-widening -- fake IndexedDB transaction errors can be any thrown value
   error: unknown = null;
   private readonly store: FakeObjectStore;
   private done = false;
@@ -147,6 +151,7 @@ class FakeDatabase extends EventTarget {
 
 class FakeOpenRequest extends EventTarget {
   result!: FakeDatabase;
+  // oxlint-disable-next-line anti-slop/no-known-value-widening -- fake IndexedDB open errors can be any thrown value
   error: unknown = null;
   private readonly db: FakeDatabase;
   private readonly upgrade: boolean;

@@ -293,6 +293,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
             commands: input.commands,
             sandboxAllocation: input.sandboxAllocation,
             egressMode: input.egressMode,
+            cacheConnection: input.cacheConnection,
           }),
       },
       provider: createBuilderProvider({

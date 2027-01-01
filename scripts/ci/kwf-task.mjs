@@ -943,6 +943,7 @@ function buildCommands(kind, input, options = {}) {
         const steps = [];
         const workerEnv = {
           VITEST_MAX_WORKERS: String(envWorkerCap('VITEST_MAX_WORKERS', packedWorkerCap(member))),
+          ...DISABLED_TEST_SELECTION_ENV,
         };
         if (member.name === 'auto-routing-benchmark' && member.suite === 'python') {
           const venvDir = join(runnerTemp, 'auto-routing-python-venv');

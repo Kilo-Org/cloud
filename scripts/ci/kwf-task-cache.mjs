@@ -144,10 +144,14 @@ const FORBIDDEN_TREE_PREFIXES = Object.freeze([
   'services/uts-feed',
 ]);
 const MEMBER_KEYS = new Set(['name', 'dir', 'suite', 'heartbeatResponsible', 'lane']);
-// Blacksmith selective execution changes which tests a shard runs based on
+// Blacksmith selective execution changes which tests a task runs based on
 // BLACKSMITH_TEST_SELECTION. kwf-task.mjs pins it to '0' for these kinds, so
 // the key binds that fixed disabled mode and fails closed for any other mode.
-const FIXED_TEST_SELECTION_KINDS = new Set(['web-test-shard', 'mobile-test-shard']);
+const FIXED_TEST_SELECTION_KINDS = new Set([
+  'web-test-shard',
+  'mobile-test-shard',
+  'workspace-packed-bin',
+]);
 const FIXED_TEST_SELECTION_MODE = 'disabled';
 
 function isRecord(value) {

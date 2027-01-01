@@ -485,7 +485,7 @@ test('workspace-packed-bin preserves the extra workflow steps for standalone wor
       input: { kind: 'workspace-packed-bin', bin: null, members },
     });
   const stepsAfterInstall = command => command.steps.slice(1);
-  const workerEnv = { VITEST_MAX_WORKERS: '4' };
+  const workerEnv = { VITEST_MAX_WORKERS: '4', BLACKSMITH_TEST_SELECTION: '0' };
   assert.deepEqual(
     stepsAfterInstall(resolveMembers([{ name: 'kilo-mcp', dir: 'services/kilo-mcp' }])),
     [
@@ -2176,6 +2176,21 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     webFull.steps.at(-1).env.BLACKSMITH_TEST_SELECTION,
     '0',
     'full web-test-shard pins selective test execution off'
+  );
+  const packedBin = resolveTaskCommand(
+    task({
+      input: {
+        kind: 'workspace-packed-bin',
+        bin: null,
+        members: [{ name: '@kilocode/shared', dir: 'packages/shared' }],
+      },
+    }),
+    options
+  );
+  assert.equal(
+    packedBin.steps.at(-1).env.BLACKSMITH_TEST_SELECTION,
+    '0',
+    'workspace-packed-bin pins selective test execution off'
   );
   assert.deepEqual(mobileTest.steps.find(entry => entry.args[1] === '@kilocode/harness-sdk').args, [
     '--filter',

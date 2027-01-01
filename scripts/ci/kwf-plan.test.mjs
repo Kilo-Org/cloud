@@ -2229,6 +2229,18 @@ test('task cache keys cover the audited deterministic task allowlist', () => {
         input: { kind: 'mobile-test-shard', shard: 1, total: 24 },
       },
     ],
+    [
+      'workspace-packed-bin',
+      {
+        key: 'ci/workspace-tests/shared',
+        obligations: ['workspace-tests/@kilocode/shared'],
+        input: {
+          kind: 'workspace-packed-bin',
+          bin: null,
+          members: [{ name: '@kilocode/shared', dir: 'packages/shared' }],
+        },
+      },
+    ],
   ]) {
     const disabledKey = computeTaskCacheKey(
       cacheArgs(taskOverrides, { testSelection: 'disabled' })

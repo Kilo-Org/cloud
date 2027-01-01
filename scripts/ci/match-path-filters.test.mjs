@@ -495,13 +495,15 @@ test('a mapped kfactory skill doc beside a web source routes to source and reade
       eventName,
     });
     assert.equal(out.kilocode_backend, 'true', eventName);
-    assert.equal(out.web_test_mode, 'related', eventName);
+    assert.equal(out.web_test_mode, 'related-sharded', eventName);
     assert.deepEqual(
       JSON.parse(out.web_test_files),
       [
         'apps/web/src/components/X.tsx',
         'apps/web/src/lib/kfactory/local-planning-routes.test.ts',
         'apps/web/src/lib/kfactory/local-planning-skill.test.ts',
+        'apps/web/src/lib/kfactory/m0-smoke/m0-smoke.integration.test.ts',
+        'apps/web/src/lib/kfactory/m0-smoke/m0-smoke.unit.test.ts',
         ...WEB_SOURCE_GUARD_TESTS,
       ],
       eventName
@@ -543,6 +545,8 @@ test('every mapped non-source trigger routes to existing reader tests and push s
     'docs/kfactory-skills/**': [
       'apps/web/src/lib/kfactory/local-planning-routes.test.ts',
       'apps/web/src/lib/kfactory/local-planning-skill.test.ts',
+      'apps/web/src/lib/kfactory/m0-smoke/m0-smoke.integration.test.ts',
+      'apps/web/src/lib/kfactory/m0-smoke/m0-smoke.unit.test.ts',
     ],
     '.kilo/skills/kilo-mcp/SKILL.md': ['apps/web/src/scripts/mcp-catalog/skill.test.ts'],
     'apps/web/src/scripts/mcp-catalog/skill-template.md': [

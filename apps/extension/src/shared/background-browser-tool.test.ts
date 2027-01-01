@@ -3,10 +3,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   BROWSER_TOOL_MESSAGE,
+  CLAIM_TAB_MESSAGE,
   DISPOSE_BROWSER_CALLER_MESSAGE,
   EVAL_TAB_MESSAGE,
+  RELEASE_BROWSER_CALLER_MESSAGE,
   TAB_NOT_INSPECTABLE_ERROR,
   WEB_MCP_DISCOVER_MESSAGE,
+  WEB_MCP_EXECUTE_MESSAGE,
 } from '@/src/shared/tab-debugger';
 import type {
   BrowserScriptingApi,
@@ -18,6 +21,8 @@ import type {
   TabDebuggerRequest,
 } from '@/src/shared/tab-debugger';
 import type { BrowserDownloadsApi } from '@/src/shared/browser-runtime';
+import { TAB_TAKEN_ERROR } from '@/src/shared/browser-caller';
+import type { BrowserCaller } from '@/src/shared/browser-caller';
 import type { BrowserTabGroupsApi } from '@/src/shared/browser-tab-groups';
 import { startDownloadHold } from '@/src/shared/browser-download-hold-host';
 import { storage } from '#imports';
@@ -494,6 +499,262 @@ describe('background browser tool branch', () => {
     });
     // No page command may run for an invalid call.
     expect(state.commands).toStrictEqual([]);
+  });
+});
+
+describe('background WebMCP execution branch', () => {
+  const panel = (conversationId: string): BrowserCaller => ({
+    conversationId,
+    kind: 'panel',
+    panelId: 'panel-1',
+  });
+  const agent: BrowserCaller = {
+    controllerId: 'controller-1',
+    kind: 'agent',
+    sessionHandle: 'session-1',
+  };
+  const definitionSignature = '["double","Double","D","https://example.com",{}]';
+  const executeRequest = ({
+    caller,
+    tabId,
+    takeOver,
+  }: {
+    readonly caller: BrowserCaller;
+    readonly tabId: number;
+    readonly takeOver?: boolean;
+  }): TabDebuggerRequest => ({
+    arguments: '{}',
+    caller,
+    definitionSignature,
+    documentId: 'doc-1',
+    tabId,
+    ...(takeOver === undefined ? {} : { takeOver }),
+    toolName: 'double',
+    type: WEB_MCP_EXECUTE_MESSAGE,
+  });
+
+  it('queues behind a caller holding the tab lease until it is released', async () => {
+    const tabs = new Map([[70, { id: 70, title: 'Example', url: 'https://example.com/' }]]);
+    const { api: tabsApi } = createFakeTabsApi(tabs);
+    const holder = panel('conversation-a');
+    const requester = panel('conversation-b');
+    let executions = 0;
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async () => {
+        executions += 1;
+        return [{ result: { ok: true, value: 'done' } }];
+      },
+    };
+
+    await expect(
+      handleTabDebuggerRequest({
+        debuggerApi: undefined,
+        request: { caller: holder, tabId: 70, type: CLAIM_TAB_MESSAGE },
+        scriptingApi,
+        tabsApi,
+      })
+    ).resolves.toMatchObject({ granted: true, ok: true });
+
+    const pending = handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: executeRequest({ caller: requester, tabId: 70 }),
+      scriptingApi,
+      tabsApi,
+    });
+
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(executions).toBe(0);
+
+    await handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: { caller: holder, type: RELEASE_BROWSER_CALLER_MESSAGE },
+      scriptingApi: undefined,
+      tabsApi,
+    });
+
+    await expect(pending).resolves.toStrictEqual({
+      ok: true,
+      result: { ok: true, value: 'done' },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+    expect(executions).toBe(1);
+  });
+
+  it('asks a panel to confirm before taking an agent-held tab and only executes after takeOver', async () => {
+    const tabs = new Map([[71, { id: 71, title: 'Example', url: 'https://example.com/' }]]);
+    const { api: tabsApi } = createFakeTabsApi(tabs);
+    let executions = 0;
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async () => {
+        executions += 1;
+        return [{ result: { ok: true, value: 'done' } }];
+      },
+    };
+
+    await expect(
+      handleTabDebuggerRequest({
+        debuggerApi: undefined,
+        request: { caller: agent, tabId: 71, type: CLAIM_TAB_MESSAGE },
+        scriptingApi,
+        tabsApi,
+      })
+    ).resolves.toMatchObject({ granted: true, ok: true });
+
+    const panelCaller = panel('conversation-a');
+    const first = await handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: executeRequest({ caller: panelCaller, tabId: 71 }),
+      scriptingApi,
+      tabsApi,
+    });
+
+    expect(first).toStrictEqual({
+      ok: true,
+      takeOver: { holderKind: 'agent', sessionTitle: 'Kilo CLI session', tabId: 71 },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+    expect(executions).toBe(0);
+
+    const confirmed = await handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: executeRequest({ caller: panelCaller, tabId: 71, takeOver: true }),
+      scriptingApi,
+      tabsApi,
+    });
+
+    expect(confirmed).toStrictEqual({
+      ok: true,
+      result: { ok: true, value: 'done' },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+    expect(executions).toBe(1);
+  });
+
+  it('serializes concurrent WebMCP calls on the same tab', async () => {
+    const tabs = new Map([[72, { id: 72, title: 'Example', url: 'https://example.com/' }]]);
+    const { api: tabsApi } = createFakeTabsApi(tabs);
+    const caller = panel('conversation-a');
+    const firstExecution =
+      Promise.withResolvers<Awaited<ReturnType<BrowserScriptingApi['executeScript']>>>();
+    let executions = 0;
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: () => {
+        executions += 1;
+        return executions === 1
+          ? firstExecution.promise
+          : Promise.resolve([{ result: { ok: true, value: 'second' } }]);
+      },
+    };
+
+    const first = handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: executeRequest({ caller, tabId: 72 }),
+      scriptingApi,
+      tabsApi,
+    });
+    await vi.waitFor(() => {
+      expect(executions).toBe(1);
+    });
+
+    const second = handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: executeRequest({ caller, tabId: 72 }),
+      scriptingApi,
+      tabsApi,
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(executions).toBe(1);
+
+    firstExecution.resolve([{ result: { ok: true, value: 'first' } }]);
+    await expect(first).resolves.toMatchObject({ result: { ok: true, value: 'first' } });
+    await expect(second).resolves.toMatchObject({ result: { ok: true, value: 'second' } });
+    expect(executions).toBe(2);
+  });
+
+  it('cancels an agent WebMCP call when a panel confirms take-over', async () => {
+    const tabs = new Map([[73, { id: 73, title: 'Example', url: 'https://example.com/' }]]);
+    const { api: tabsApi } = createFakeTabsApi(tabs);
+    const firstExecution =
+      Promise.withResolvers<Awaited<ReturnType<BrowserScriptingApi['executeScript']>>>();
+    let executions = 0;
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: () => {
+        executions += 1;
+        return executions === 1
+          ? firstExecution.promise
+          : Promise.resolve([{ result: { ok: true, value: 'panel' } }]);
+      },
+    };
+
+    await handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: { caller: agent, tabId: 73, type: CLAIM_TAB_MESSAGE },
+      scriptingApi,
+      tabsApi,
+    });
+
+    const agentCall = handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: executeRequest({ caller: agent, tabId: 73 }),
+      scriptingApi,
+      tabsApi,
+    });
+    await vi.waitFor(() => {
+      expect(executions).toBe(1);
+    });
+
+    const panelCaller = panel('conversation-a');
+    const panelCall = handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: executeRequest({ caller: panelCaller, tabId: 73, takeOver: true }),
+      scriptingApi,
+      tabsApi,
+    });
+
+    await expect(agentCall).resolves.toStrictEqual({
+      ok: true,
+      result: { error: TAB_TAKEN_ERROR, ok: false },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+    await expect(panelCall).resolves.toStrictEqual({
+      ok: true,
+      result: { ok: true, value: 'panel' },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+
+    firstExecution.resolve([{ result: { ok: true, value: 'late' } }]);
+  });
+
+  it('fails closed when scripting or tabs APIs are unavailable', async () => {
+    const tabs = new Map([[74, { id: 74, title: 'Example', url: 'https://example.com/' }]]);
+    const { api: tabsApi } = createFakeTabsApi(tabs);
+    const caller = panel('conversation-a');
+    let executions = 0;
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async () => {
+        executions += 1;
+        return [{ result: { ok: true, value: 'done' } }];
+      },
+    };
+
+    await expect(
+      handleTabDebuggerRequest({
+        debuggerApi: undefined,
+        request: executeRequest({ caller, tabId: 74 }),
+        scriptingApi: undefined,
+        tabsApi,
+      })
+    ).resolves.toStrictEqual({ error: 'WebMCP execution API is unavailable.', ok: false });
+
+    await expect(
+      handleTabDebuggerRequest({
+        debuggerApi: undefined,
+        request: executeRequest({ caller, tabId: 74 }),
+        scriptingApi,
+        tabsApi: undefined,
+      })
+    ).resolves.toStrictEqual({ error: 'Tab lease API is unavailable.', ok: false });
+    expect(executions).toBe(0);
   });
 });
 

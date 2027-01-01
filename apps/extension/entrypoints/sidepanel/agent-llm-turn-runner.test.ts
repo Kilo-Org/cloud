@@ -1252,10 +1252,11 @@ describe('safe turn runner workflow wiring', () => {
     );
   });
 
-  it('routes a WebMCP event to executeWebMcpToolCall before any other branch', async () => {
+  it('routes a WebMCP event to executeWebMcpToolCall with the caller and turn signal', async () => {
     vi.mocked(runLlmTurn).mockClear();
     vi.mocked(executeWebMcpToolCall).mockClear();
     vi.mocked(executeWorkflowToolCall).mockClear();
+    const stop = new AbortController();
 
     vi.mocked(runLlmTurn).mockImplementation(async options => {
       const toolCall = {
@@ -1271,11 +1272,23 @@ describe('safe turn runner workflow wiring', () => {
       await options.executeToolCall(toolCall);
     });
 
+    const browserCaller = {
+      conversationId: 'conversation-1',
+      kind: 'panel' as const,
+      panelId: 'panel-1',
+    };
     await runAgentLlmTurn(
-      buildOptions({ mode: 'safe', workflowToolContext: makeWorkflowCtx('safe') })
+      buildOptions({
+        browserCaller,
+        mode: 'safe',
+        signal: stop.signal,
+        workflowToolContext: makeWorkflowCtx('safe'),
+      })
     );
 
     expect(executeWebMcpToolCall).toHaveBeenCalledOnce();
+    expect(vi.mocked(executeWebMcpToolCall).mock.calls[0]?.[1]).toStrictEqual(browserCaller);
+    expect(vi.mocked(executeWebMcpToolCall).mock.calls[0]?.[2]).toBe(stop.signal);
     expect(executeWorkflowToolCall).not.toHaveBeenCalled();
   });
 

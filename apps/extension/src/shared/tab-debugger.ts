@@ -279,9 +279,11 @@ export type TabDebuggerRequest =
     }
   | {
       readonly arguments: string;
+      readonly caller: BrowserCaller;
       readonly definitionSignature: string;
       readonly documentId: string;
       readonly tabId: number;
+      readonly takeOver?: boolean;
       readonly toolName: string;
       readonly type: typeof WEB_MCP_EXECUTE_MESSAGE;
     }
@@ -332,6 +334,11 @@ export type TabDebuggerResponse =
   | {
       readonly result: EvalTabResult;
       readonly ok: true;
+      readonly type: typeof WEB_MCP_EXECUTE_MESSAGE;
+    }
+  | {
+      readonly ok: true;
+      readonly takeOver: BrowserTabTakeOverRequest;
       readonly type: typeof WEB_MCP_EXECUTE_MESSAGE;
     }
   | {
@@ -428,9 +435,11 @@ const tabDebuggerRequestSchema = z.union([
   }),
   z.object({
     arguments: z.string(),
+    caller: browserCallerSchema,
     definitionSignature: z.string(),
     documentId: z.string(),
     tabId: z.number(),
+    takeOver: z.boolean().optional(),
     toolName: z.string(),
     type: z.literal(WEB_MCP_EXECUTE_MESSAGE),
   }),
@@ -498,6 +507,15 @@ const tabDebuggerResponseSchema = z.union([
   z.object({
     ok: z.literal(true),
     result: evalTabResultSchema,
+    type: z.literal(WEB_MCP_EXECUTE_MESSAGE),
+  }),
+  z.object({
+    ok: z.literal(true),
+    takeOver: z.object({
+      holderKind: z.literal('agent'),
+      sessionTitle: z.string(),
+      tabId: z.number(),
+    }),
     type: z.literal(WEB_MCP_EXECUTE_MESSAGE),
   }),
   z.object({

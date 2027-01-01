@@ -286,7 +286,7 @@ export const runAgentLlmTurn = ({
 
       if (isWebMcpToolCallEvent(toolCall)) {
         try {
-          const result = await executeWebMcpToolCall(toolCall);
+          const result = await executeWebMcpToolCall(toolCall, browserCaller, options.signal);
           // WebMCP tools are page-defined and not proven read-only: a successful call can re-register page tools without changing the document.
           invalidateWebMcpDiscovery();
           return result;

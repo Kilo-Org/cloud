@@ -104,7 +104,7 @@ import type {
 } from './browser-tool-session';
 import { AGENT_TAB_WAIT_MS } from './browser-tab-leases';
 import type { TabLeaseRegistry, TabSessionOwner } from './browser-tab-leases';
-import { getInspectableTab, isInspectablePageUrl } from './tab-debugger';
+import { executeWebMcpToolInTab, getInspectableTab, isInspectablePageUrl } from './tab-debugger';
 import type {
   BrowserScriptingApi,
   BrowserTabsApi,
@@ -184,6 +184,17 @@ export interface BrowserEvalRunInput {
   readonly expectedOrigin: string;
   readonly tabId: number;
   readonly timeoutMs?: number;
+}
+
+export interface BrowserWebMcpExecuteRunInput {
+  readonly arguments: string;
+  readonly caller: BrowserCaller;
+  readonly definitionSignature: string;
+  readonly documentId: string;
+  readonly tabId: number;
+  /** A panel sets this only after its take-over confirmation. */
+  readonly takeOver?: boolean;
+  readonly toolName: string;
 }
 
 /** One tab a session opens for itself, after the gate allowed the call that needed it. */
@@ -330,6 +341,10 @@ export interface BrowserRuntime {
   readonly disposeTab: (tabId: number) => Promise<void>;
   /** Runs workflow `page` scripts through the tab's one attachment. */
   readonly evalInTab: (input: BrowserEvalRunInput) => Promise<EvalTabResult>;
+  /** Runs one page-registered WebMCP tool under the caller's tab lease. */
+  readonly executeWebMcpTool: (
+    input: BrowserWebMcpExecuteRunInput
+  ) => Promise<BrowserToolRunOutcome>;
   /** The sessions the group controller knows, for the settings UI. */
   readonly listSessions: () => BrowserTabGroupSessionSummary[];
   /** Creates the session's group `Kilo · <title>` (or tracks tabs without one). */
@@ -6908,6 +6923,112 @@ export const createBrowserRuntime = ({
     });
   };
 
+  const executeWebMcpTool = async ({
+    arguments: argumentsText,
+    caller,
+    definitionSignature,
+    documentId,
+    tabId,
+    takeOver,
+    toolName,
+  }: BrowserWebMcpExecuteRunInput): Promise<BrowserToolRunOutcome> => {
+    if (scriptingApi === undefined) {
+      return {
+        kind: 'result',
+        result: { error: 'WebMCP execution API is unavailable.', ok: false },
+      };
+    }
+
+    if (responseInterceptPersistence !== undefined) {
+      await interceptHydration.promise;
+    }
+
+    if (caller.kind !== 'agent') {
+      await restoreSessions();
+    }
+
+    const lease = await leases.acquire(tabId, caller, {
+      currentOwner: () => liveSessionOwner(tabId),
+      ...(takeOver === undefined ? {} : { takeOver }),
+    });
+
+    if (lease.kind === 'needs_take_over') {
+      return { kind: 'needs_take_over', owner: lease.owner };
+    }
+
+    if (lease.kind === 'busy') {
+      return { kind: 'result', result: { error: TAB_BUSY_ERROR, ok: false } };
+    }
+
+    if (lease.kind === 'taken') {
+      return { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
+    }
+
+    // Only a confirmed take-over ends the agent's in-flight call; a holder re-entering its own lease ends nothing.
+    if (lease.takeover !== undefined) {
+      inFlight.get(tabId)?.();
+    }
+
+    return runExclusive<BrowserToolRunOutcome>(tabId, async () => {
+      const lostAgentTab = (): boolean =>
+        caller.kind === 'agent' && leases.holder(tabId)?.key !== browserCallerKey(caller);
+
+      if (lostAgentTab()) {
+        return { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
+      }
+
+      if (caller.kind !== 'agent') {
+        await disarmTabInterceptor(tabId);
+        takeOverDownloads(tabId);
+      } else if (downloadsApi?.() !== undefined) {
+        await disarmAllTabInterceptors();
+      }
+
+      if (lostAgentTab()) {
+        return { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
+      }
+
+      const run = executeWebMcpToolInTab({
+        arguments: argumentsText,
+        definitionSignature,
+        documentId,
+        scriptingApi,
+        tabId,
+        toolName,
+      });
+
+      if (caller.kind !== 'agent') {
+        return { kind: 'result', result: await run };
+      }
+
+      const { promise: takenAway, resolve: markTaken } = Promise.withResolvers<void>();
+      let taken = false;
+      const callerHook = (): void => {
+        taken = true;
+        markTaken();
+      };
+
+      inFlight.set(tabId, callerHook);
+
+      try {
+        const outcome = await Promise.race([
+          run.then(result => ({ kind: 'result' as const, result })),
+          takenAway.then(() => ({ kind: 'taken' as const })),
+        ]);
+
+        if (taken || outcome.kind === 'taken') {
+          return { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
+        }
+
+        return { kind: 'result', result: outcome.result };
+      } finally {
+        if (inFlight.get(tabId) === callerHook) {
+          inFlight.delete(tabId);
+        }
+      }
+    });
+  };
+
   const evalInTab = async ({
     caller,
     code,
@@ -7309,6 +7430,7 @@ export const createBrowserRuntime = ({
     disposeCaller,
     disposeTab,
     evalInTab,
+    executeWebMcpTool,
     listSessions: () => groups.listSessions(),
     noteTabCreated,
     noteTabGroupRemoved,

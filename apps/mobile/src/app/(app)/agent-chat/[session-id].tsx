@@ -39,6 +39,10 @@ import { parseResumeAnchor } from '@/lib/session-resume';
 import { useRestoredAccountId } from '@/lib/hooks/use-restored-account-id';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { shouldRetrySessionNotFound } from '@/lib/spawned-not-found-retry';
+import {
+  foregroundMetadataRefreshOptions,
+  refreshForegroundQueryIfStale,
+} from '@/lib/query/foreground-refresh-policy';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
 type SessionRuntimeStateResult = Awaited<
@@ -219,8 +223,9 @@ export default function SessionDetailScreen() {
   // One in-flight refresh per metadata snapshot identity (owner generation,
   // account, auth epoch, session, route organization, and query enabled state).
   // The coordinator keeps no completed result: once settled its in-flight
-  // entries clear, so the next return refetches, while overlapping
-  // focus/foreground callers share one request.
+  // entries clear, so overlapping focus/foreground/content callers share one
+  // request while the next return goes back through the QueryClient freshness
+  // policy.
   const refreshSnapshotIdentity = `${providerKey}:${metadataQueryHash}:${
     metadataQueryEnabled ? '1' : '0'
   }`;
@@ -348,12 +353,14 @@ export default function SessionDetailScreen() {
           // Reuse the route's account-scoped query entry without a second
           // request: fetchQuery targets the same queryHash, shares the raw read
           // through the coordinator, and writes the result (or its retryable
-          // error) into the route's metadata cache.
+          // error) into the route's metadata cache. Leaving `staleTime`
+          // unset honors the route query's effective QueryClient freshness
+          // policy, and `retry: false` keeps the pending-ingest NOT_FOUND
+          // budget out of foreground refreshes.
           return await queryClient.fetchQuery({
-            ...target.options,
+            ...foregroundMetadataRefreshOptions(target.options),
             queryKey: target.queryKey,
             queryHash: target.queryHash,
-            staleTime: 0,
             queryFn: fetchSessionMetadata,
           });
         }
@@ -412,10 +419,7 @@ export default function SessionDetailScreen() {
     {
       onRefresh: async () => {
         if (resolvedPreferenceQueryKey !== null) {
-          void queryClient.invalidateQueries({
-            queryKey: resolvedPreferenceQueryKey,
-            exact: true,
-          });
+          void refreshForegroundQueryIfStale(queryClient, resolvedPreferenceQueryKey);
         }
         if (canRefreshMetadata) {
           try {

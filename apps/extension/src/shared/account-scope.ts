@@ -16,6 +16,7 @@ export const ACCOUNT_STORE_KEYS = {
   memorySettings: 'local:kiloMemorySettings',
   pendingAgentMemoryDraft: 'local:kiloPendingAgentMemoryDraft',
   pendingWorkflowSave: 'local:kiloPendingWorkflowSave',
+  remoteMcpServerTools: 'local:kiloRemoteMcpServerTools',
   remoteMcpServers: 'local:kiloRemoteMcpServers',
   remoteMcpTools: 'local:kiloRemoteMcpTools',
   webMcpSettings: 'local:kiloWebMcpSettings',
@@ -27,6 +28,7 @@ export const ACCOUNT_SCOPED_STORE_KEYS = Object.freeze(
 );
 export const AGENT_CONVERSATION_ITEM_STORE_KEY = ACCOUNT_STORE_KEYS.agentConversationItem;
 export const AGENT_WORKFLOW_ITEM_STORE_KEY = ACCOUNT_STORE_KEYS.agentWorkflowItem;
+export const REMOTE_MCP_SERVER_TOOLS_STORE_KEY = ACCOUNT_STORE_KEYS.remoteMcpServerTools;
 export const REMOTE_MCP_TOOLS_STORE_KEY = ACCOUNT_STORE_KEYS.remoteMcpTools;
 
 const itemStoreKey = (
@@ -54,7 +56,7 @@ export const workflowItemStoreKey = (
 export const remoteMcpServerToolsStoreKey = (
   subject: string | null,
   serverId: string
-): `local:${string}` => itemStoreKey(REMOTE_MCP_TOOLS_STORE_KEY, subject, serverId);
+): `local:${string}` => itemStoreKey(REMOTE_MCP_SERVER_TOOLS_STORE_KEY, subject, serverId);
 
 let currentAccount: string | null = null;
 let scopeGeneration = 0;
@@ -98,7 +100,7 @@ const decodeAccountSubject = (value: string): string => {
 const ITEM_STORE_KEYS: ReadonlySet<string> = new Set([
   AGENT_CONVERSATION_ITEM_STORE_KEY,
   AGENT_WORKFLOW_ITEM_STORE_KEY,
-  REMOTE_MCP_TOOLS_STORE_KEY,
+  REMOTE_MCP_SERVER_TOOLS_STORE_KEY,
 ]);
 
 export const scopedKeyAccount = (key: string): string | null => {

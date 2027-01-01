@@ -5,7 +5,7 @@ import {
   ACCOUNT_STORE_KEYS,
   AGENT_CONVERSATION_ITEM_STORE_KEY,
   AGENT_WORKFLOW_ITEM_STORE_KEY,
-  REMOTE_MCP_TOOLS_STORE_KEY,
+  REMOTE_MCP_SERVER_TOOLS_STORE_KEY,
   remoteMcpServerToolsStoreKey,
   scopedKeyAccount,
 } from './account-scope';
@@ -119,12 +119,12 @@ describe('account storage on sign-out', () => {
       'kiloPendingAgentMemoryDraft:user-2': { text: 'kept draft' },
       'kiloPendingWorkflowSave:user-1': { name: 'old draft' },
       'kiloPendingWorkflowSave:user-2': { name: 'kept draft' },
+      'kiloRemoteMcpServerTools::server-unscoped': [],
+      'kiloRemoteMcpServerTools:user-1::server-1': [],
+      'kiloRemoteMcpServerTools:user-2::server-2': [],
       'kiloRemoteMcpServers:user-2': { servers: [] },
-      'kiloRemoteMcpTools::server-unscoped': [],
       'kiloRemoteMcpTools:user-1': { tools: { 'server-1': [] } },
-      'kiloRemoteMcpTools:user-1::server-1': [],
       'kiloRemoteMcpTools:user-2': { tools: { 'server-2': [] } },
-      'kiloRemoteMcpTools:user-2::server-2': [],
       'kiloWebMcpSettings:user-1': { allowWebMcpInSafeMode: true },
       'kiloWebMcpSettings:user-2': { allowWebMcpInSafeMode: false },
       'kiloWorkflowSettings:user-1': { autoApproveWorkflowRuns: true },
@@ -144,9 +144,9 @@ describe('account storage on sign-out', () => {
       'kiloMemorySettings:user-2': { autoApproveMemorySaves: false },
       'kiloPendingAgentMemoryDraft:user-2': { text: 'kept draft' },
       'kiloPendingWorkflowSave:user-2': { name: 'kept draft' },
+      'kiloRemoteMcpServerTools:user-2::server-2': [],
       'kiloRemoteMcpServers:user-2': { servers: [] },
       'kiloRemoteMcpTools:user-2': { tools: { 'server-2': [] } },
-      'kiloRemoteMcpTools:user-2::server-2': [],
       'kiloWebMcpSettings:user-2': { allowWebMcpInSafeMode: false },
       'kiloWorkflowSettings:user-2': { autoApproveWorkflowRuns: false },
     });
@@ -164,23 +164,56 @@ describe('account storage on sign-out', () => {
     for (const itemKey of [AGENT_CONVERSATION_ITEM_STORE_KEY, AGENT_WORKFLOW_ITEM_STORE_KEY]) {
       expect(scopedKeyAccount(`${itemKey}::conv-1`)).toBeNull();
     }
-    expect(scopedKeyAccount(`${REMOTE_MCP_TOOLS_STORE_KEY}::server-1`)).toBeNull();
+    expect(scopedKeyAccount(`${REMOTE_MCP_SERVER_TOOLS_STORE_KEY}::server-1`)).toBeNull();
     expect(scopedKeyAccount(remoteMcpServerToolsStoreKey('team::alice', 'server-1'))).toBe(
       'team::alice'
     );
+    expect(scopedKeyAccount(remoteMcpServerToolsStoreKey(':alice', 'server-1'))).toBe(':alice');
   });
 
   it('attributes encoded per-server tools keys to their exact subject', async () => {
     const aliceKey = remoteMcpServerToolsStoreKey('team::alice', 'server-1');
     const bobKey = remoteMcpServerToolsStoreKey('team::bob', 'server-2');
+    const colonKey = remoteMcpServerToolsStoreKey(':alice', 'server-3');
     const { local, storage } = createLocalStorage({
       [aliceKey.slice('local:'.length)]: ['alice'],
       [bobKey.slice('local:'.length)]: ['bob'],
+      [colonKey.slice('local:'.length)]: ['colon'],
     });
 
     await clearAccountStorage(storage, 'team::alice');
     expect(local.has(aliceKey.slice('local:'.length))).toBe(false);
     expect(local.get(bobKey.slice('local:'.length))).toStrictEqual(['bob']);
+    expect(local.get(colonKey.slice('local:'.length))).toStrictEqual(['colon']);
+
+    await clearAccountStorage(storage, ':alice');
+    expect(local.has(colonKey.slice('local:'.length))).toBe(false);
+    expect(local.get(bobKey.slice('local:'.length))).toStrictEqual(['bob']);
+  });
+
+  it('attributes legacy monolithic tools keys to colon-bearing subjects', async () => {
+    const { local, storage } = createLocalStorage({
+      'kiloRemoteMcpTools::alice': { tools: { colon: [] } },
+      'kiloRemoteMcpTools:team': { tools: { team: [] } },
+      'kiloRemoteMcpTools:team::alice': { tools: { alice: [] } },
+      'kiloRemoteMcpTools:team::bob': { tools: { bob: [] } },
+    });
+    expect(scopedKeyAccount('local:kiloRemoteMcpTools::alice')).toBe(':alice');
+    expect(scopedKeyAccount('local:kiloRemoteMcpTools:team::alice')).toBe('team::alice');
+
+    await clearAccountStorage(storage, 'team');
+    expect(local.has('kiloRemoteMcpTools:team')).toBe(false);
+    expect(local.has('kiloRemoteMcpTools:team::alice')).toBe(true);
+    expect(local.has('kiloRemoteMcpTools::alice')).toBe(true);
+
+    await clearAccountStorage(storage, 'team::alice');
+    expect(local.has('kiloRemoteMcpTools:team::alice')).toBe(false);
+    expect(local.has('kiloRemoteMcpTools:team::bob')).toBe(true);
+    expect(local.has('kiloRemoteMcpTools::alice')).toBe(true);
+
+    await clearAccountStorage(storage, ':alice');
+    expect(local.has('kiloRemoteMcpTools::alice')).toBe(false);
+    expect(local.has('kiloRemoteMcpTools:team::bob')).toBe(true);
   });
 
   it('attributes encoded per-conversation item keys to their exact subject', async () => {
@@ -270,8 +303,8 @@ describe('account storage on sign-out', () => {
       kiloMemorySettings: { autoApproveMemorySaves: true },
       kiloPendingAgentMemoryDraft: { text: 'legacy memory draft' },
       kiloPendingWorkflowSave: { name: 'legacy draft' },
+      'kiloRemoteMcpServerTools::server-1': [],
       kiloRemoteMcpServers: { servers: [] },
-      'kiloRemoteMcpTools::server-1': [],
       kiloRemoteMcpTools: { tools: { 'server-1': [] } },
       kiloWebMcpSettings: { allowWebMcpInSafeMode: true },
       kiloWorkflowSettings: { autoApproveWorkflowRuns: true },
@@ -292,9 +325,9 @@ describe('account storage on sign-out', () => {
       'kiloMemorySettings:user-1': { autoApproveMemorySaves: true },
       'kiloPendingAgentMemoryDraft:user-1': { text: 'legacy memory draft' },
       'kiloPendingWorkflowSave:user-1': { name: 'legacy draft' },
+      'kiloRemoteMcpServerTools:user-1::server-1': [],
       'kiloRemoteMcpServers:user-1': { servers: [] },
       'kiloRemoteMcpTools:user-1': { tools: { 'server-1': [] } },
-      'kiloRemoteMcpTools:user-1::server-1': [],
       'kiloWebMcpSettings:user-1': { allowWebMcpInSafeMode: true },
       'kiloWorkflowSettings:user-1': { autoApproveWorkflowRuns: true },
     });
@@ -313,9 +346,9 @@ describe('account storage on sign-out', () => {
       'kiloMemorySettings:user-1',
       'kiloPendingAgentMemoryDraft:user-1',
       'kiloPendingWorkflowSave:user-1',
+      'kiloRemoteMcpServerTools:user-1::server-1',
       'kiloRemoteMcpServers:user-1',
       'kiloRemoteMcpTools:user-1',
-      'kiloRemoteMcpTools:user-1::server-1',
       'kiloWebMcpSettings:user-1',
       'kiloWorkflowSettings:user-1',
     ]);
@@ -331,7 +364,7 @@ describe('legacy store quarantine', () => {
       kiloAgentDrafts: { draft: true },
       'kiloAgentWorkflowItem::wf-1': { id: 'wf-1' },
       kiloLocalAgentSettings: { enabled: true },
-      'kiloRemoteMcpTools::server-1': [],
+      'kiloRemoteMcpServerTools::server-1': [],
       kiloRemoteMcpTools: { tools: { 'server-1': [] } },
     });
 
@@ -350,7 +383,9 @@ describe('legacy store quarantine', () => {
     expect(local.get('kiloQuarantined:user-1:kiloRemoteMcpTools')).toStrictEqual({
       tools: { 'server-1': [] },
     });
-    expect(local.get('kiloQuarantined:user-1:kiloRemoteMcpTools::server-1')).toStrictEqual([]);
+    expect(local.get('kiloQuarantined:user-1:kiloRemoteMcpServerTools::server-1')).toStrictEqual(
+      []
+    );
     expect(local.get('kiloQuarantined:user-1:kiloAgentConversations')).toStrictEqual({
       conversations: [{ title: 'old' }],
     });

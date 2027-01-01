@@ -3,7 +3,7 @@ import {
   ACCOUNT_SCOPED_STORE_KEYS,
   AGENT_CONVERSATION_ITEM_STORE_KEY,
   AGENT_WORKFLOW_ITEM_STORE_KEY,
-  REMOTE_MCP_TOOLS_STORE_KEY,
+  REMOTE_MCP_SERVER_TOOLS_STORE_KEY,
   scopedKeyAccount,
 } from './account-scope';
 import { LOCAL_AGENT_ENDPOINTS_STORAGE_KEY } from './local-agents/endpoints';
@@ -99,7 +99,7 @@ export const migrateAccountStorage = async (
   const itemMoves = [
     AGENT_CONVERSATION_ITEM_STORE_KEY,
     AGENT_WORKFLOW_ITEM_STORE_KEY,
-    REMOTE_MCP_TOOLS_STORE_KEY,
+    REMOTE_MCP_SERVER_TOOLS_STORE_KEY,
   ].flatMap(base => {
     const itemPrefix = `${base.slice('local:'.length)}::`;
     const itemNamePrefix = `${base.slice('local:'.length)}:${encodeURIComponent(subject)}::`;

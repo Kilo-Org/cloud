@@ -594,13 +594,13 @@ describe('remote MCP storage', () => {
         accesses.push(`get:${key}`);
         return values.get(key);
       },
-      setItem: (key, value) => {
-        accesses.push(`set:${key}`);
-        values.set(key, value);
-      },
       removeItem: key => {
         accesses.push(`remove:${key}`);
         values.delete(key);
+      },
+      setItem: (key, value) => {
+        accesses.push(`set:${key}`);
+        values.set(key, value);
       },
     };
 
@@ -624,8 +624,12 @@ describe('remote MCP storage', () => {
     expect(values.has(REMOTE_MCP_TOOLS_STORAGE_KEY)).toBe(false);
 
     accesses.length = 0;
+    const disabledServers: (typeof loaded.servers)[number][] = [];
+    for (const server of loaded.servers) {
+      disabledServers.push({ ...server, enabled: false });
+    }
     await expect(loadRemoteMcpStore(storage)).resolves.toStrictEqual({
-      servers: loaded.servers.map(server => ({ ...server, enabled: false })),
+      servers: disabledServers,
     });
     expect(accesses).not.toContain(`get:${REMOTE_MCP_TOOLS_STORAGE_KEY}`);
   });
@@ -643,13 +647,13 @@ describe('remote MCP storage', () => {
         accesses.push(`get:${key}`);
         return values.get(key);
       },
-      setItem: (key, value) => {
-        accesses.push(`set:${key}`);
-        values.set(key, value);
-      },
       removeItem: key => {
         accesses.push(`remove:${key}`);
         values.delete(key);
+      },
+      setItem: (key, value) => {
+        accesses.push(`set:${key}`);
+        values.set(key, value);
       },
     };
 
@@ -686,13 +690,13 @@ describe('remote MCP storage', () => {
         accesses.push(`get:${key}`);
         return values.get(key);
       },
-      setItem: (key, value) => {
-        accesses.push(`set:${key}`);
-        values.set(key, value);
-      },
       removeItem: key => {
         accesses.push(`remove:${key}`);
         values.delete(key);
+      },
+      setItem: (key, value) => {
+        accesses.push(`set:${key}`);
+        values.set(key, value);
       },
     };
 
@@ -725,14 +729,14 @@ describe('remote MCP storage', () => {
     ]);
     const storage: RemoteMcpStorageArea = {
       getItem: key => values.get(key),
+      removeItem: key => {
+        values.delete(key);
+      },
       setItem: (key, value) => {
         if (key === REMOTE_MCP_STORAGE_KEY) {
           throw new Error('server write failed');
         }
         values.set(key, value);
-      },
-      removeItem: key => {
-        values.delete(key);
       },
     };
 

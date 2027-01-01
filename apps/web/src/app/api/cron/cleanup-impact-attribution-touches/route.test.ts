@@ -286,6 +286,49 @@ describe('GET /api/cron/cleanup-impact-attribution-touches', () => {
     );
   });
 
+  it('reports combined and per-source deleted counts when both cleanups delete rows', async () => {
+    mockCleanupTouches.mockResolvedValueOnce({
+      deletedCount: 3,
+      batchesRun: 2,
+      hasMore: false,
+      timedOut: false,
+    });
+    mockCleanupRegistrationAttempts.mockResolvedValueOnce({
+      deletedCount: 4,
+      batchesRun: 1,
+      hasMore: true,
+      timedOut: false,
+    });
+
+    const response = await GET(makeRequest());
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.deletedCount).toBe(3);
+    expect(body.deletedRegistrationAttemptsCount).toBe(4);
+    expect(body.batchSize).toBe(2500);
+    expect(body.batchesRun).toBe(2);
+    expect(body.registrationAttemptBatchSize).toBe(2500);
+    expect(body.registrationAttemptBatchesRun).toBe(1);
+    expect(body.hasMore).toBe(true);
+    expect(body.timedOut).toBe(false);
+    expect(mockEmitScheduledJobEvent).toHaveBeenCalledTimes(1);
+    expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outcome: 'succeeded',
+        deleted_impact_attribution_touches_count: 3,
+        deleted_impact_advocate_registration_attempts_count: 4,
+        deleted_count: 7,
+        batch_size: 2500,
+        batches_run: 2,
+        registration_attempt_batch_size: 2500,
+        registration_attempt_batches_run: 1,
+        has_more: true,
+        timed_out: false,
+      })
+    );
+  });
+
   it('deletes expired completed registration attempts while preserving active attempts', async () => {
     const owner = await insertTestUser({
       google_user_email: 'canary-route-owner@example.test',

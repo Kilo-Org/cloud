@@ -1,11 +1,7 @@
 /* eslint-disable max-lines -- cohesive unit suite for the remote MCP settings logic: draft building, storage application and formatting helpers */
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import {
-  REMOTE_MCP_AUTH_TYPES,
-  isRemoteMcpAuthType,
-  type RemoteMcpAuthType,
-  type RemoteMcpStore,
-} from '../../src/shared/remote-mcp';
+import { REMOTE_MCP_AUTH_TYPES, isRemoteMcpAuthType } from '../../src/shared/remote-mcp';
+import type { RemoteMcpAuthType, RemoteMcpStore } from '../../src/shared/remote-mcp';
 import {
   applyUpsert,
   buildDraftFromForm,

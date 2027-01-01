@@ -83,9 +83,7 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Add server/i }));
     const select = screen.getByLabelText('Auth') as HTMLSelectElement;
-    expect(
-      Array.from(select.options).map(option => [option.value, option.textContent])
-    ).toStrictEqual([
+    expect([...select.options].map(option => [option.value, option.textContent])).toStrictEqual([
       ['none', 'None'],
       ['bearer', 'Bearer token'],
       ['header', 'Custom header'],

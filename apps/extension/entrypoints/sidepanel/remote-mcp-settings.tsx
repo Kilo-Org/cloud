@@ -4,12 +4,11 @@ import { useAtom } from 'jotai';
 import { ChevronDown, ChevronRight, KeyRound, Plus, RefreshCw, Server, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { JSX } from 'react';
-import {
-  REMOTE_MCP_AUTH_TYPES,
-  isRemoteMcpAuthType,
-  type RemoteMcpAuthType,
-  type RemoteMcpServer,
-  type RemoteMcpStore,
+import { REMOTE_MCP_AUTH_TYPES, isRemoteMcpAuthType } from '../../src/shared/remote-mcp';
+import type {
+  RemoteMcpAuthType,
+  RemoteMcpServer,
+  RemoteMcpStore,
 } from '../../src/shared/remote-mcp';
 import { loadRemoteMcpStore, updateRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
 import { remoteMcpStoreAtom } from './agent-chat-atoms';

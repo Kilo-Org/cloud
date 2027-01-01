@@ -7,10 +7,11 @@ import type { Owner } from '@/lib/owner';
 export type AgentConfigOwner = Owner;
 
 /**
- * The canonical per-owner agent-config advisory lock key. Every writer that
- * changes an agent config row's state — manual enable/disable toggles, config
- * saves, code-review action-required auto-disable and email marking — uses this
- * same key so those mutations serialize instead of interleaving.
+ * The canonical per-owner agent-config advisory lock key, shared by the writers that take the
+ * per-owner transaction advisory lock — manual enable/disable toggles, config saves, and
+ * code-review action-required auto-disable and email marking — so those mutations serialize
+ * instead of interleaving. Other writers serialize through row locks (`SELECT ... FOR UPDATE` /
+ * row updates) or optimistic `config_revision`/`updated_at` fencing.
  */
 export function agentConfigLockKey(
   owner: AgentConfigOwner,

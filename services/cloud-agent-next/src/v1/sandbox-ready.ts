@@ -4,7 +4,7 @@ import type { V1Auth } from './auth.js';
 import { assertWorkspaceEntitled } from './admission.js';
 import { V1Failure, invalid, notFound } from './errors.js';
 import {
-  refreshSandbox,
+  refreshSandboxForWait,
   requireRunning,
   sandboxInfo,
   startOutcome,
@@ -14,6 +14,9 @@ import {
 
 /** How long one readiness refresh may take before a stalled RPC is abandoned. */
 const REFRESH_TIMEOUT_MS = 5_000;
+
+/** How often one readiness wait re-reads the origin worktree deletion intent. */
+const DELETION_CHECK_INTERVAL_MS = 4_000;
 
 /** The request's `Prefer: wait=N` clamped to 0..20 seconds. */
 function preferWaitSeconds(request: Request): number {
@@ -98,14 +101,17 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-type RefreshResult = { timedOut: true } | { timedOut: false; handle: SandboxHandle };
+type RefreshResult =
+  | { timedOut: true }
+  | { timedOut: false; handle: SandboxHandle; deletionChecked: boolean };
 
 async function refreshWithinBudget(
   env: Env,
   auth: V1Auth,
   handle: SandboxHandle,
   signal: AbortSignal,
-  timeoutMs: number
+  timeoutMs: number,
+  checkDeletion: boolean
 ): Promise<RefreshResult> {
   throwIfRequestAborted(signal);
   const attempt = new AbortController();
@@ -137,13 +143,17 @@ async function refreshWithinBudget(
       onRequestAbort();
       return;
     }
-    const refresh = refreshSandbox(env, auth, handle, attempt.signal);
+    const refresh = refreshSandboxForWait(env, auth, handle, attempt.signal, checkDeletion);
     refresh.then(
       value => {
         if (settled) return;
         settled = true;
         cleanup();
-        resolve({ timedOut: false, handle: value });
+        resolve({
+          timedOut: false,
+          handle: value.handle,
+          deletionChecked: value.deletionChecked,
+        });
       },
       error => {
         if (settled) return;
@@ -180,6 +190,23 @@ export async function requireReady(
   }
   const wait = preferWaitSeconds(request);
   const deadline = wait > 0 ? Date.now() + wait * 1000 : null;
+  let nextDeletionCheckAt = 0;
+  const refresh = async (current: SandboxHandle, timeoutMs: number) => {
+    const startedAt = Date.now();
+    const checkDeletion = startedAt >= nextDeletionCheckAt;
+    const refreshed = await refreshWithinBudget(
+      env,
+      auth,
+      current,
+      signal,
+      timeoutMs,
+      checkDeletion
+    );
+    if (!refreshed.timedOut && refreshed.deletionChecked && !signal.aborted) {
+      nextDeletionCheckAt = startedAt + DELETION_CHECK_INTERVAL_MS;
+    }
+    return refreshed;
+  };
   if (handle.status === 'stopped') {
     throwIfRequestAborted(signal);
     await abortable(signal, () => wakeSandbox(env, auth, handle));
@@ -188,7 +215,7 @@ export async function requireReady(
       deadline === null
         ? REFRESH_TIMEOUT_MS
         : Math.min(REFRESH_TIMEOUT_MS, Math.max(0, deadline - Date.now()));
-    const refreshed = await refreshWithinBudget(env, auth, handle, signal, timeoutMs);
+    const refreshed = await refresh(handle, timeoutMs);
     if (!refreshed.timedOut) {
       handle = refreshed.handle;
       const started = startOutcome(handle);
@@ -203,7 +230,7 @@ export async function requireReady(
     while (Date.now() < deadline) {
       await sleep(Math.min(delay, deadline - Date.now()), signal);
       const timeoutMs = Math.min(REFRESH_TIMEOUT_MS, Math.max(0, deadline - Date.now()));
-      const refreshed = await refreshWithinBudget(env, auth, handle, signal, timeoutMs);
+      const refreshed = await refresh(handle, timeoutMs);
       if (!refreshed.timedOut) {
         handle = refreshed.handle;
         const polled = startOutcome(handle);

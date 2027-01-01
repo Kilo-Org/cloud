@@ -239,7 +239,7 @@ describe('reading readiness without re-resolving ownership', () => {
     expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(600);
     expect(control.getV1WorkspaceSummary).toHaveBeenCalledTimes(2);
-    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(2);
+    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(1);
 
     const result = await outcome;
     expect(result.ok).toBe(false);
@@ -285,7 +285,8 @@ describe('reading readiness without re-resolving ownership', () => {
     expect(result.ok).toBe(false);
     // Backoff (400, 800, 1600, then 2000 capped) yields twelve reads, not fifty fixed ticks.
     expect(control.getV1WorkspaceSummary).toHaveBeenCalledTimes(12);
-    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(12);
+    // The deletion check runs on the first poll and then every four seconds.
+    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(5);
     expect(loadWorkspaceForOwner).not.toHaveBeenCalled();
     expect(getPgDb).not.toHaveBeenCalled();
   });
@@ -809,6 +810,228 @@ describe('deletion intent recorded outside the workspace DO', () => {
     await expect(
       refreshSandbox(env, { ...auth, factory } as unknown as V1Auth, handle)
     ).rejects.toMatchObject({ status: 409, code: 'workspace_deleting' });
+  });
+});
+
+describe('throttled deletion checks during one readiness wait', () => {
+  it('keeps deletion throttles independent across concurrent waits', async () => {
+    vi.useFakeTimers();
+    const otherWorkspaceId = 'worktree_00000000-0000-4000-8000-000000000002';
+    let firstChecks = 0;
+    let secondChecks = 0;
+    vi.mocked(loadWorkspaceDeletionForOwner).mockImplementation(async (_env, _principal, id) => {
+      if (id === otherWorkspaceId) secondChecks += 1;
+      else firstChecks += 1;
+      return { deletionStartedAt: null, deletionCompletedAt: null };
+    });
+    const firstControl = makeControl(summary('starting'));
+    const first = makeHandle('starting', firstControl, summary('starting'));
+    const otherSummary = summary('starting', { workspaceId: otherWorkspaceId });
+    const secondControl = makeControl(otherSummary);
+    const second = makeHandle('starting', secondControl, otherSummary);
+    second.row.worktreeId = otherWorkspaceId;
+
+    const firstOutcome = settle(requireReady(env, auth, first, request(20)));
+    await vi.advanceTimersByTimeAsync(1_000);
+    const secondOutcome = settle(requireReady(env, auth, second, request(20)));
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expectSandboxStarting(await firstOutcome);
+    expectSandboxStarting(await secondOutcome);
+    expect(firstChecks).toBe(5);
+    expect(secondChecks).toBe(5);
+  });
+
+  it('rechecks deletion before dispatching a sandbox that became ready between checks', async () => {
+    vi.useFakeTimers();
+    const control = makeControl();
+    control.getV1WorkspaceSummary
+      .mockResolvedValueOnce(summary('starting'))
+      .mockResolvedValueOnce(summary('active'));
+    const handle = makeHandle('starting', control, summary('starting'));
+    vi.mocked(loadWorkspaceDeletionForOwner)
+      .mockResolvedValueOnce({ deletionStartedAt: null, deletionCompletedAt: null })
+      .mockResolvedValueOnce({
+        deletionStartedAt: '2026-12-18T00:00:00.000Z',
+        deletionCompletedAt: null,
+      });
+    const outcome = settle(requireReady(env, auth, handle, request(20)));
+
+    await vi.advanceTimersByTimeAsync(1_200);
+    const result = await outcome;
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toMatchObject({ status: 409, code: 'workspace_deleting' });
+    }
+    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(2);
+    expect(control.getV1WorkspaceSummary).toHaveBeenCalledTimes(2);
+  });
+
+  const terminalDeletionRows: Array<
+    [string, Awaited<ReturnType<typeof loadWorkspaceDeletionForOwner>>]
+  > = [
+    ['missing', null],
+    [
+      'completed',
+      {
+        deletionStartedAt: '2026-12-18T00:00:00.000Z',
+        deletionCompletedAt: '2026-12-18T00:01:00.000Z',
+      },
+    ],
+  ];
+
+  it.each(terminalDeletionRows)(
+    'answers not found when the deletion row is %s before dispatch',
+    async (_label, deletion) => {
+      vi.useFakeTimers();
+      const control = makeControl();
+      control.getV1WorkspaceSummary
+        .mockResolvedValueOnce(summary('starting'))
+        .mockResolvedValueOnce(summary('active'));
+      const handle = makeHandle('starting', control, summary('starting'));
+      vi.mocked(loadWorkspaceDeletionForOwner)
+        .mockResolvedValueOnce({ deletionStartedAt: null, deletionCompletedAt: null })
+        .mockResolvedValueOnce(deletion);
+      const outcome = settle(requireReady(env, auth, handle, request(20)));
+
+      await vi.advanceTimersByTimeAsync(1_200);
+      const result = await outcome;
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error).toMatchObject({ status: 404, code: 'not_found' });
+      }
+    }
+  );
+
+  it('conceals deletion from a mismatched factory grant during a throttled wait', async () => {
+    vi.useFakeTimers();
+    const grantSpec = spec({
+      factoryGrantId: factory.grantId,
+      owner: { userId: 'user-1', orgId },
+      payer: { type: 'org', id: orgId },
+    });
+    const matchingOwnerSpec = spec({
+      owner: { userId: 'user-1', orgId },
+      payer: { type: 'org', id: orgId },
+    });
+    const control = makeControl();
+    control.getV1WorkspaceSummary
+      .mockResolvedValueOnce(summary('starting', { spec: grantSpec }))
+      .mockResolvedValueOnce(summary('active', { spec: matchingOwnerSpec }));
+    const handle = makeHandle('starting', control, summary('starting', { spec: grantSpec }));
+    handle.row.orgId = orgId;
+    vi.mocked(loadWorkspaceDeletionForOwner)
+      .mockResolvedValueOnce({ deletionStartedAt: null, deletionCompletedAt: null })
+      .mockResolvedValueOnce({
+        deletionStartedAt: '2026-12-18T00:00:00.000Z',
+        deletionCompletedAt: null,
+      });
+    const factoryAuth = { ...auth, factory } as unknown as V1Auth;
+    const outcome = settle(requireReady(env, factoryAuth, handle, request(20)));
+
+    await vi.advanceTimersByTimeAsync(1_200);
+    const result = await outcome;
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toMatchObject({ status: 404, code: 'not_found' });
+    }
+    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports workspace_deleting to a matching factory grant during a throttled wait', async () => {
+    vi.useFakeTimers();
+    const grantSpec = spec({
+      factoryGrantId: factory.grantId,
+      owner: { userId: 'user-1', orgId },
+      payer: { type: 'org', id: orgId },
+    });
+    const control = makeControl();
+    control.getV1WorkspaceSummary
+      .mockResolvedValueOnce(summary('starting', { spec: grantSpec }))
+      .mockResolvedValueOnce(summary('active', { spec: grantSpec }));
+    const handle = makeHandle('starting', control, summary('starting', { spec: grantSpec }));
+    handle.row.orgId = orgId;
+    vi.mocked(loadWorkspaceDeletionForOwner)
+      .mockResolvedValueOnce({ deletionStartedAt: null, deletionCompletedAt: null })
+      .mockResolvedValueOnce({
+        deletionStartedAt: '2026-12-18T00:00:00.000Z',
+        deletionCompletedAt: null,
+      });
+    const factoryAuth = { ...auth, factory } as unknown as V1Auth;
+    const outcome = settle(requireReady(env, factoryAuth, handle, request(20)));
+
+    await vi.advanceTimersByTimeAsync(1_200);
+    const result = await outcome;
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toMatchObject({ status: 409, code: 'workspace_deleting' });
+    }
+  });
+
+  it('fails fast on a deletion tombstone seen during a throttled poll', async () => {
+    vi.useFakeTimers();
+    const control = makeControl();
+    control.getV1WorkspaceSummary
+      .mockResolvedValueOnce(summary('starting'))
+      .mockResolvedValueOnce(summary('active', { desiredState: 'deleted' }));
+    const handle = makeHandle('starting', control, summary('starting'));
+    const outcome = settle(requireReady(env, auth, handle, request(20)));
+
+    await vi.advanceTimersByTimeAsync(1_200);
+    const result = await outcome;
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toMatchObject({ status: 409, code: 'workspace_deleting' });
+    }
+    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(2);
+  });
+
+  it('checks workspace identity on every summary during a throttled wait', async () => {
+    vi.useFakeTimers();
+    const control = makeControl();
+    control.getV1WorkspaceSummary
+      .mockResolvedValueOnce(summary('starting'))
+      .mockResolvedValueOnce(
+        summary('active', { workspaceId: 'worktree_00000000-0000-4000-8000-000000000002' })
+      );
+    const handle = makeHandle('starting', control, summary('starting'));
+    const outcome = settle(requireReady(env, auth, handle, request(20)));
+
+    await vi.advanceTimersByTimeAsync(1_200);
+    const result = await outcome;
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toMatchObject({ status: 403, code: 'workspace_not_programmable' });
+    }
+    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not advance the next deletion check after a stalled check completes late', async () => {
+    vi.useFakeTimers();
+    let resolveFirst!: (value: {
+      deletionStartedAt: string | null;
+      deletionCompletedAt: string | null;
+    }) => void;
+    const control = makeControl(summary('starting'));
+    const handle = makeHandle('starting', control, summary('starting'));
+    vi.mocked(loadWorkspaceDeletionForOwner)
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockResolvedValue({ deletionStartedAt: null, deletionCompletedAt: null });
+    const outcome = settle(requireReady(env, auth, handle, request(20)));
+
+    await vi.advanceTimersByTimeAsync(5_400);
+    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(1);
+    resolveFirst({ deletionStartedAt: null, deletionCompletedAt: null });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(800);
+    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(13_800);
+    expectSandboxStarting(await outcome);
   });
 });
 

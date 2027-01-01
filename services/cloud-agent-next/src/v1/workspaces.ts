@@ -211,18 +211,14 @@ export async function requireSandbox(
   };
 }
 
-/**
- * Re-reads readiness through the existing authorized handle. The caller already verified ownership,
- * so only the durable deletion intent and the Durable Object summary are read: no full ownership
- * row, worktree id parsing or stub lookup is repeated while a wake is in progress. The lightweight
- * deletion read catches worktree deletions that started in Postgres and never tombstoned the DO.
- */
-export async function refreshSandbox(
+type RefreshedSandbox = { handle: SandboxHandle; deletionChecked: boolean };
+
+async function readDeletionForRefresh(
   env: Env,
   auth: Pick<V1Auth, 'principal' | 'factory'>,
   handle: SandboxHandle,
   signal?: AbortSignal
-): Promise<SandboxHandle> {
+): Promise<boolean> {
   signal?.throwIfAborted();
   const deletion = await loadWorkspaceDeletionForOwner(env, auth.principal, handle.row.worktreeId);
   signal?.throwIfAborted();
@@ -233,8 +229,41 @@ export async function refreshSandbox(
   if (!auth.factory && deleting) {
     throw new V1Failure(409, 'workspace_deleting', 'The sandbox is being deleted');
   }
-  const summary = await readSummary(handle.control, handle.row);
+  return deleting;
+}
+
+async function refreshSandboxInternal(
+  env: Env,
+  auth: Pick<V1Auth, 'principal' | 'factory'>,
+  handle: SandboxHandle,
+  signal: AbortSignal | undefined,
+  checkDeletion: boolean
+): Promise<RefreshedSandbox> {
   signal?.throwIfAborted();
+  let deleting = false;
+  if (checkDeletion) {
+    deleting = await readDeletionForRefresh(env, auth, handle, signal);
+  }
+  let summary: Awaited<ReturnType<typeof readSummary>>;
+  try {
+    summary = await readSummary(handle.control, handle.row);
+  } catch (error) {
+    if (!checkDeletion) await readDeletionForRefresh(env, auth, handle, signal);
+    throw error;
+  }
+  signal?.throwIfAborted();
+  const status = statusFromRuntime(summary.runtime);
+  const needsDeletionCheck =
+    status === 'running' ||
+    status === 'failed' ||
+    summary.runtime?.workspace?.lastError === 'quota_exceeded' ||
+    summary.runtime?.workspace?.desiredState === 'deleted' ||
+    (auth.factory !== undefined && summary.unavailable);
+  let deletionChecked = checkDeletion;
+  if (!deletionChecked && needsDeletionCheck) {
+    deleting = await readDeletionForRefresh(env, auth, handle, signal);
+    deletionChecked = true;
+  }
   if (auth.factory) {
     if (summary.unavailable) {
       throw unavailable('workspace_unavailable', 'The workspace is unavailable', 2);
@@ -248,11 +277,45 @@ export async function refreshSandbox(
     throw new V1Failure(409, 'workspace_deleting', 'The sandbox is being deleted');
   }
   return {
-    ...handle,
-    status: statusFromRuntime(summary.runtime),
-    runtime: summary.runtime,
-    summaryUnavailable: summary.unavailable,
+    handle: {
+      ...handle,
+      status,
+      runtime: summary.runtime,
+      summaryUnavailable: summary.unavailable,
+    },
+    deletionChecked,
   };
+}
+
+/**
+ * Re-reads readiness through the existing authorized handle. The caller already verified ownership,
+ * so only the durable deletion intent and the Durable Object summary are read: no full ownership
+ * row, worktree id parsing or stub lookup is repeated while a wake is in progress. The lightweight
+ * deletion read catches worktree deletions that started in Postgres and never tombstoned the DO.
+ */
+export async function refreshSandbox(
+  env: Env,
+  auth: Pick<V1Auth, 'principal' | 'factory'>,
+  handle: SandboxHandle,
+  signal?: AbortSignal
+): Promise<SandboxHandle> {
+  const refreshed = await refreshSandboxInternal(env, auth, handle, signal, true);
+  return refreshed.handle;
+}
+
+/**
+ * The `Prefer: wait` variant of a readiness refresh. It may skip the origin deletion-intent read
+ * between scheduled checks, but still performs a fresh read before returning ready compute, a start
+ * failure, a deletion tombstone or a factory refusal that depends on it.
+ */
+export async function refreshSandboxForWait(
+  env: Env,
+  auth: Pick<V1Auth, 'principal' | 'factory'>,
+  handle: SandboxHandle,
+  signal: AbortSignal | undefined,
+  checkDeletion: boolean
+): Promise<RefreshedSandbox> {
+  return await refreshSandboxInternal(env, auth, handle, signal, checkDeletion);
 }
 
 /** A summary read failure is not the same answer as a workspace that adopted no spec. */

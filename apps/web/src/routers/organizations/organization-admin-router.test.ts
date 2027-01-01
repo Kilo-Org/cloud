@@ -5,6 +5,7 @@ import {
 } from '@/routers/router-test-caller';
 import { organizationsRouter } from './organization-router';
 import { PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES } from '@kilocode/organization-entitlement';
+import type * as OrganizationEntitlement from '@kilocode/organization-entitlement';
 import type * as AppSharedCommerce from '@kilocode/app-shared/commerce';
 import { Client, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -51,6 +52,27 @@ import {
 
 const mockAfterResponse = jest.fn(async (_work: () => void | Promise<void>) => {});
 const mockDestroy = jest.fn().mockResolvedValue({ ok: true });
+
+jest.mock('@kilocode/organization-entitlement', () => {
+  const actual = jest.requireActual<typeof OrganizationEntitlement>(
+    '@kilocode/organization-entitlement'
+  );
+  let override: readonly string[] | undefined;
+  return {
+    ...actual,
+    get PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES() {
+      return override ?? actual.PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES;
+    },
+    __setPaidSeatSubscriptionStatusesOverride(value: readonly string[] | undefined) {
+      override = value;
+    },
+  };
+});
+
+const { __setPaidSeatSubscriptionStatusesOverride: setPaidSeatSubscriptionStatusesOverride } =
+  jest.requireMock<{
+    __setPaidSeatSubscriptionStatusesOverride: (value: readonly string[] | undefined) => void;
+  }>('@kilocode/organization-entitlement');
 
 jest.mock('@/lib/kiloclaw/kiloclaw-internal-client', () => ({
   KiloClawInternalClient: jest.fn().mockImplementation(() => ({ destroy: mockDestroy })),
@@ -2221,9 +2243,11 @@ describe('organization admin router', () => {
   it('derives MRR values and subscription_amount_usd sorting from the canonical paid status set', async () => {
     const caller = await createSessionCallerForUser(adminUser.id);
     const prefix = 'Admin MRR status fixture';
-    const paidStatuses = PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES as unknown as string[];
     const transientStatus = 'provider_future_paid_status';
-    paidStatuses.push(transientStatus);
+    setPaidSeatSubscriptionStatusesOverride([
+      ...PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES,
+      transientStatus,
+    ]);
     const cases = [
       { name: 'active', status: 'active', amount: 10 },
       { name: 'trialing', status: 'trialing', amount: 20 },
@@ -2280,7 +2304,7 @@ describe('organization admin router', () => {
         `${prefix} active`,
       ]);
     } finally {
-      paidStatuses.pop();
+      setPaidSeatSubscriptionStatusesOverride(undefined);
       if (purchaseIds.length > 0) {
         await db
           .delete(organization_seats_purchases)

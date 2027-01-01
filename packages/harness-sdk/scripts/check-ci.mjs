@@ -43,18 +43,31 @@ export const createRunState = ({
         child.kill?.(signal);
         return;
       }
+      let fellBack = false;
+      const fallBack = () => {
+        if (fellBack) {
+          return;
+        }
+        fellBack = true;
+        child.kill?.(signal);
+      };
       let taskkill;
       try {
         taskkill = spawnTaskkill('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
           stdio: 'ignore',
         });
       } catch {
-        child.kill?.(signal);
+        fallBack();
         return;
       }
-      taskkill.on?.('error', () => {
-        child.kill?.(signal);
-      });
+      const fallBackOnFailure = code => {
+        if (code !== 0) {
+          fallBack();
+        }
+      };
+      taskkill.on?.('error', fallBack);
+      taskkill.on?.('exit', fallBackOnFailure);
+      taskkill.on?.('close', fallBackOnFailure);
       return;
     }
     try {
@@ -128,10 +141,11 @@ export async function runPhase(scripts, options) {
   let next = 0;
   let failed;
   const results = [];
+  const pnpmCommand = platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
 
   const runOne = script =>
     new Promise(resolve => {
-      const child = spawnProcess('pnpm', [script], {
+      const child = spawnProcess(pnpmCommand, [script], {
         cwd: root,
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: platform !== 'win32',

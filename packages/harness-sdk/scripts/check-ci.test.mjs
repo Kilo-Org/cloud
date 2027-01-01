@@ -239,12 +239,14 @@ test('win32 kills the full process tree with taskkill', () => {
   const kills = [];
   const groupKills = [];
   const taskkillCalls = [];
+  let taskkill;
   const state = createRunState({
     platform: 'win32',
     kill: (pid, signal) => groupKills.push([pid, signal]),
     spawnTaskkill: (command, args, options) => {
       taskkillCalls.push([command, args, options]);
-      return new EventEmitter();
+      taskkill = new EventEmitter();
+      return taskkill;
     },
   });
   const child = {
@@ -259,6 +261,8 @@ test('win32 kills the full process tree with taskkill', () => {
   assert.deepEqual(taskkillCalls, [
     ['taskkill', ['/pid', '6000', '/T', '/F'], { stdio: 'ignore' }],
   ]);
+  taskkill.emit('exit', 0, null);
+  taskkill.emit('close', 0, null);
   assert.deepEqual(kills, []);
   assert.deepEqual(groupKills, []);
   state.unregister(child);
@@ -286,6 +290,66 @@ test('win32 falls back to child.kill when taskkill cannot spawn', () => {
   taskkill.emit('error', new Error('taskkill failed to spawn'));
   assert.deepEqual(kills, ['SIGTERM']);
   state.unregister(child);
+});
+
+test('win32 falls back to child.kill when taskkill exits non-zero without double killing', () => {
+  for (const [event, code] of [
+    ['exit', 1],
+    ['close', 128],
+  ]) {
+    const kills = [];
+    let taskkill;
+    const state = createRunState({
+      platform: 'win32',
+      spawnTaskkill: () => {
+        taskkill = new EventEmitter();
+        return taskkill;
+      },
+    });
+    const child = {
+      pid: 6002,
+      kill: signal => {
+        kills.push(signal);
+        return true;
+      },
+    };
+    state.register(child);
+    state.abort({ kind: 'signal', signal: 'SIGTERM' });
+    taskkill.emit(event, code, null);
+    assert.deepEqual(kills, ['SIGTERM']);
+    taskkill.emit('error', new Error('late failure'));
+    taskkill.emit('exit', 3, null);
+    taskkill.emit('close', 3, null);
+    assert.deepEqual(kills, ['SIGTERM']);
+    state.unregister(child);
+  }
+});
+
+test('win32 spawns the pnpm.cmd shim and linux spawns pnpm', async () => {
+  for (const [platform, expected] of [
+    ['linux', 'pnpm'],
+    ['win32', 'pnpm.cmd'],
+  ]) {
+    const commands = [];
+    const spawnProcess = (command, args) => {
+      commands.push([command, args[0]]);
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      setImmediate(() => child.emit('close', 0, null));
+      return child;
+    };
+    const result = await runCheckCi({
+      phases: [['ok']],
+      parallelism: 1,
+      spawnProcess,
+      platform,
+      signalSource: signalSourceWith(),
+      write: () => {},
+    });
+    assert.equal(result.ok, true);
+    assert.deepEqual(commands, [[expected, 'ok']]);
+  }
 });
 
 test('fail-fast stops queued work and skips the next phase', async () => {

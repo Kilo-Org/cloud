@@ -267,7 +267,7 @@ const config: ExpoConfig = {
       AttributionCopyEndpoint: 'https://appsflyer-skadnetwork.com/',
       // Shared with the native iOS readers so the app group comes from one
       // build-time contract rather than a duplicated Swift string literal.
-      KiloAppGroupIdentifier: IOS_APP_CONTRACT.appGroupIdentifier,
+      [IOS_APP_CONTRACT.appGroupIdentifierInfoPlistKey]: IOS_APP_CONTRACT.appGroupIdentifier,
       // Dev-only signal paired with the testing-mode entitlement above: the
       // artifacts provider module reads it from the app bundle's Info.plist
       // to decide whether to register the domain with the automatically-
@@ -553,7 +553,7 @@ const config: ExpoConfig = {
       'expo-widgets',
       {
         groupIdentifier: IOS_APP_CONTRACT.appGroupIdentifier,
-        bundleIdentifier: `${IOS_APP_CONTRACT.bundleIdentifier}.ExpoWidgetsTarget`,
+        bundleIdentifier: `${IOS_APP_CONTRACT.bundleIdentifier}.${IOS_APP_CONTRACT.widgetTargetName}`,
         enablePushNotifications: true,
         widgets: [
           {

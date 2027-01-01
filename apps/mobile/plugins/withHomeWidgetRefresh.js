@@ -10,9 +10,9 @@ const {
 
 const IOS_APP_CONTRACT = require('./ios-app-contract.json');
 const HOME_WIDGET_CONTRACT = require('./home-widget-contract.json');
-const TARGET = 'ExpoWidgetsTarget';
+const TARGET = IOS_APP_CONTRACT.widgetTargetName;
 const GROUP = IOS_APP_CONTRACT.appGroupIdentifier;
-const KEYCHAIN = `$(AppIdentifierPrefix)${IOS_APP_CONTRACT.bundleIdentifier}.home-widget-refresh`;
+const KEYCHAIN = `$(AppIdentifierPrefix)${IOS_APP_CONTRACT.bundleIdentifier}.${IOS_APP_CONTRACT.homeWidgetKeychainAccessGroupSuffix}`;
 const CONTRACT_FILE = 'HomeWidgetContract.swift';
 const MODULE_FILES = [
   'HomeWidgetRefreshStore.swift',
@@ -94,7 +94,7 @@ module.exports = function withHomeWidgetRefresh(config) {
     {
       ...previous,
       targetName: TARGET,
-      bundleIdentifier: `${config.ios.bundleIdentifier}.${TARGET}`,
+      bundleIdentifier: `${config.ios?.bundleIdentifier ?? IOS_APP_CONTRACT.bundleIdentifier}.${TARGET}`,
       entitlements: {
         ...previous?.entitlements,
         'com.apple.security.application-groups': [GROUP],

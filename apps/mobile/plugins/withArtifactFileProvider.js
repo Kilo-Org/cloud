@@ -42,8 +42,9 @@ const {
 // here adds a write phase or a write capability.
 const TARGET_NAME = 'ArtifactsFileProvider';
 const IOS_APP_CONTRACT = require('./ios-app-contract.json');
-const BUNDLE_IDENTIFIER = `${IOS_APP_CONTRACT.bundleIdentifier}.${TARGET_NAME}`;
 const ARTIFACT_MIRROR_CONTRACT = require('./artifact-mirror-contract.json');
+const bundleIdentifierFor = config =>
+  `${config.ios?.bundleIdentifier ?? IOS_APP_CONTRACT.bundleIdentifier}.${TARGET_NAME}`;
 // The group the app already carries (expo-widgets' withAppGroupEntitlements) and
 // the one `src/lib/artifacts/artifact-mirror-paths.ts` mirrors into.
 const APP_GROUP_IDENTIFIER = IOS_APP_CONTRACT.appGroupIdentifier;
@@ -204,7 +205,7 @@ function withFileProviderTarget(config) {
 
     const xCConfigurationList = addXCConfigurationList(xcodeProject, {
       targetName: TARGET_NAME,
-      bundleIdentifier: BUNDLE_IDENTIFIER,
+      bundleIdentifier: bundleIdentifierFor(projectConfig),
       deploymentTarget,
       appleTeamId: projectConfig.ios?.appleTeamId,
       marketingVersion,
@@ -286,7 +287,7 @@ function withFileProviderEasConfig(config) {
                 ...appExtensions,
                 {
                   targetName: TARGET_NAME,
-                  bundleIdentifier: BUNDLE_IDENTIFIER,
+                  bundleIdentifier: bundleIdentifierFor(config),
                   entitlements: {
                     'com.apple.security.application-groups': [APP_GROUP_IDENTIFIER],
                     ...(isProductionBuild(config)

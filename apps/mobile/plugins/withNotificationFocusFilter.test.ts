@@ -30,6 +30,10 @@ const withNotificationFocusFilter = require('./withNotificationFocusFilter.js') 
   config: ModConfig,
   props?: { appGroupIdentifier?: string }
 ) => ModConfig;
+const IOS_APP_CONTRACT = require('./ios-app-contract.json') as {
+  appGroupIdentifier: string;
+  appGroupIdentifierInfoPlistKey: string;
+};
 
 const temporaryProjects: string[] = [];
 
@@ -85,6 +89,14 @@ describe('withNotificationFocusFilter', () => {
     );
     expect(plist).toContain('<string>$(PRODUCT_MODULE_NAME).PluginNotificationExtension</string>');
     expect(plist).not.toContain('$(PRODUCT_MODULE_NAME).NotificationService<');
+  });
+
+  it('writes the shared app group key and identifier into the extension Info.plist', async () => {
+    const plist = await prebuildExtension(
+      'final class PluginNotificationExtension: UNNotificationServiceExtension {}\n'
+    );
+    expect(plist).toContain(`<key>${IOS_APP_CONTRACT.appGroupIdentifierInfoPlistKey}</key>`);
+    expect(plist).toContain(`<string>${IOS_APP_CONTRACT.appGroupIdentifier}</string>`);
   });
 
   it('fails prebuild when the Swift source declares no notification service extension', async () => {

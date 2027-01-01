@@ -48,10 +48,12 @@ export type RemoteCommandParseResult =
  * replacement or disconnect. Consumers must gate on
  * `state.canExitSession === true` and fail closed otherwise.
  *
- * `refresh: 'error'` indicates a transient failure that retained the prior
- * catalog; `refresh: 'upgrade-required'` indicates a relay-reported
- * `CLI_UPGRADE_REQUIRED` that requires the user to upgrade the CLI; the
- * `message` field carries the actionable copy in both cases.
+ * `refresh: 'error'` indicates a failed discovery: transient same-owner
+ * failures retain the prior catalog, while malformed catalog parses and
+ * `CATALOG_TOO_LARGE` responses clear it to `[]`; `refresh: 'upgrade-required'`
+ * indicates a relay-reported `CLI_UPGRADE_REQUIRED` that requires the user to
+ * upgrade the CLI and also clears the catalog to `[]`; the `message` field
+ * carries the actionable copy in both cases.
  */
 export type RemoteCommandState = {
   ownerConnectionId: string | null;

@@ -28,7 +28,9 @@ replacement or disconnect. Consumers must gate on
 
 ## Non-fatal refresh failures
 
-`refresh: 'error'` indicates a transient failure that retained the prior
-catalog. `refresh: 'upgrade-required'` indicates a relay-reported
-`CLI_UPGRADE_REQUIRED` that requires the user to upgrade the CLI. In both
-cases the `message` field carries the actionable copy.
+`refresh: 'error'` indicates a failed discovery. Transient same-owner failures
+retain the prior catalog, while malformed catalog parses and
+`CATALOG_TOO_LARGE` responses clear it to `[]`. `refresh: 'upgrade-required'`
+indicates a relay-reported `CLI_UPGRADE_REQUIRED` that requires the user to
+upgrade the CLI and also clears the catalog to `[]`. In both cases the
+`message` field carries the actionable copy.

@@ -27,6 +27,7 @@ import {
   continuedSiblingIntentFingerprint,
   createContinuedWorkspaceSibling,
   createSessionWorktreeHandlers,
+  loadWorkspaceSource,
   runSiblingCreate,
   type SiblingCreateRun,
   type WorktreeSource,
@@ -2304,6 +2305,171 @@ describe('createWorktreeChat registration rollback and unknown-outcome reconcili
       rowId: LEDGER_ROW_ID,
     });
     expect(destinationStub.registerSessionFromMetadata).not.toHaveBeenCalled();
+  });
+});
+
+describe('loadWorkspaceSource read planning', () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function controlledDb(workspace: Promise<unknown>, roots: Promise<unknown>) {
+    const next = vi.fn().mockReturnValueOnce(workspace).mockReturnValueOnce(roots);
+    const db = {
+      select: vi.fn(() => ({
+        from: vi.fn(() => ({
+          where: vi.fn(() => ({ limit: next, orderBy: next })),
+        })),
+      })),
+    } as unknown as WorkerDb;
+    return { db, next };
+  }
+
+  it('starts the workspace and root reads before awaiting either result', async () => {
+    const { context } = fixture();
+    const workspaceRead = deferred<unknown>();
+    const rootsRead = deferred<unknown>();
+    const { db, next } = controlledDb(workspaceRead.promise, rootsRead.promise);
+
+    const result = loadWorkspaceSource(
+      db,
+      context,
+      WORKTREE_ID as WorktreeSource['worktreeId'],
+      undefined
+    );
+    expect(next).toHaveBeenCalledTimes(2);
+    workspaceRead.resolve([{ organizationId: null, deletionStartedAt: null }]);
+    rootsRead.resolve([ownershipRow({ profileId: null })]);
+    await expect(result).resolves.toMatchObject({ worktreeId: WORKTREE_ID });
+  });
+
+  it('keeps workspace refusal ahead of a simultaneous root read failure', async () => {
+    const { context } = fixture();
+    const workspaceRead = deferred<unknown>();
+    const rootsRead = deferred<unknown>();
+    const { db } = controlledDb(workspaceRead.promise, rootsRead.promise);
+
+    const result = loadWorkspaceSource(
+      db,
+      context,
+      WORKTREE_ID as WorktreeSource['worktreeId'],
+      undefined
+    );
+    workspaceRead.resolve([]);
+    rootsRead.reject(new Error('synthetic roots failure'));
+    await expect(result).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'workspace_unavailable',
+    });
+  });
+
+  it('prefetches eligible root metadata with bounded fan-out and ordered fallback', async () => {
+    const rootIds = [SOURCE_WORKSPACE_ID, DESTINATION_WORKSPACE_ID, ALTERNATE_SOURCE_WORKSPACE_ID];
+    const rootKiloIds = [
+      SOURCE_KILO_SESSION_ID,
+      DESTINATION_KILO_SESSION_ID,
+      ALTERNATE_SOURCE_KILO_SESSION_ID,
+    ];
+    const roots = rootIds.map((cloudAgentSessionId, index) =>
+      ownershipRow({
+        cloudAgentSessionId,
+        kiloSessionId: rootKiloIds[index]!,
+        cloudAgentSessionScopeId: cloudAgentSessionId,
+        organizationId: null,
+        gitBranch: null,
+        profileId: null,
+      })
+    );
+    const metadataReads = new Map<string, ReturnType<typeof deferred<unknown>>>();
+    const { context, sandboxSessionNamespace, sourceStub } = fixture();
+    const metadataStubs = new Map<string, typeof sourceStub>();
+    const calls: string[] = [];
+    let active = 0;
+    let maxActive = 0;
+    let signalFirstMetadata!: () => void;
+    let signalThirdMetadata!: () => void;
+    const firstMetadataStarted = new Promise<void>(resolve => {
+      signalFirstMetadata = resolve;
+    });
+    const thirdMetadataStarted = new Promise<void>(resolve => {
+      signalThirdMetadata = resolve;
+    });
+    for (const id of rootIds) {
+      const read = deferred<unknown>();
+      metadataReads.set(id, read);
+      metadataStubs.set(id, {
+        ...sourceStub,
+        getMetadata: vi.fn(() => {
+          calls.push(id);
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          if (calls.length === 1) signalFirstMetadata();
+          if (calls.length === 3) signalThirdMetadata();
+          return read.promise.finally(() => {
+            active -= 1;
+          });
+        }) as unknown as typeof sourceStub.getMetadata,
+      });
+    }
+    const originalGet = sandboxSessionNamespace.get.getMockImplementation()!;
+    sandboxSessionNamespace.get.mockImplementation((name: string) => {
+      const sessionId = name.slice(name.lastIndexOf(':') + 1);
+      return metadataStubs.get(sessionId) ?? originalGet(name);
+    });
+    const db = makeDb([[{ organizationId: null, deletionStartedAt: null }], roots]);
+
+    const result = loadWorkspaceSource(
+      db,
+      context,
+      WORKTREE_ID as WorktreeSource['worktreeId'],
+      undefined
+    );
+    await firstMetadataStarted;
+    expect(calls).toEqual([rootIds[0], rootIds[1]]);
+    metadataReads.get(rootIds[0]!)!.resolve({});
+    await thirdMetadataStarted;
+    expect(calls).toEqual(rootIds);
+    expect(maxActive).toBeLessThanOrEqual(2);
+    metadataReads.get(rootIds[1]!)!.resolve(
+      sourceMetadata({
+        cloudAgentSessionId: rootIds[1]!,
+        kiloSessionId: rootKiloIds[1]!,
+      })
+    );
+    metadataReads.get(rootIds[2]!)!.resolve({});
+    const source = await result;
+    expect(source.ownership.cloudAgentSessionId).toBe(rootIds[1]);
+  });
+
+  it('reuses only a verified same-attempt delegation for organization membership', async () => {
+    const metadata = sourceMetadata({ organizationId: ORGANIZATION_ID });
+    const { context } = fixture({ metadata, organizationId: ORGANIZATION_ID });
+    const load = async (verifiedDelegation: { ownerId: string; organizationId: string | null }) => {
+      const db = makeDb([
+        [{ organizationId: ORGANIZATION_ID, deletionStartedAt: null }],
+        [ownershipRow({ organizationId: ORGANIZATION_ID, profileId: null })],
+      ]);
+      await loadWorkspaceSource(
+        db,
+        context,
+        WORKTREE_ID as WorktreeSource['worktreeId'],
+        ORGANIZATION_ID,
+        { allowInteractiveOrigin: true, verifiedDelegation }
+      );
+    };
+
+    await load({ ownerId: USER_ID, organizationId: ORGANIZATION_ID });
+    expect(assertOrganizationMembershipMock).not.toHaveBeenCalled();
+    await load({ ownerId: 'oauth/other', organizationId: ORGANIZATION_ID });
+    expect(assertOrganizationMembershipMock).toHaveBeenCalledTimes(1);
+    await load({ ownerId: USER_ID, organizationId: OTHER_ORGANIZATION_ID });
+    expect(assertOrganizationMembershipMock).toHaveBeenCalledTimes(2);
   });
 });
 

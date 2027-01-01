@@ -67,19 +67,27 @@ export async function deliverParentWorkspaceCallback(
   }
 
   try {
-    const lineage = await resolveCallbackChildLineage(
-      env,
-      source.userId,
-      job.payload.cloudAgentSessionId
-    );
-
-    const { operationKey, siblingSessionId } = await callbackWorkspaceSessionIds(
+    // The deterministic destination ids depend only on the validated payload, so
+    // derive them while the child lineage is read. Keep awaiting lineage first so
+    // an invalid lineage still wins over an id derivation failure.
+    const idsLookup = callbackWorkspaceSessionIds(
       source.userId,
       interaction
         ? { sessionId: job.payload.cloudAgentSessionId, messageId: job.payload.question.id }
         : job.payload,
       source.messageId
+    ).then(
+      ids => ({ ok: true as const, ids }),
+      (error: unknown) => ({ ok: false as const, error })
     );
+    const lineage = await resolveCallbackChildLineage(
+      env,
+      source.userId,
+      job.payload.cloudAgentSessionId
+    );
+    const idsResult = await idsLookup;
+    if (!idsResult.ok) throw idsResult.error;
+    const { operationKey, siblingSessionId } = idsResult.ids;
     const delegated = await getWorkspaceStub(
       env,
       source.userId,
@@ -111,6 +119,10 @@ export async function deliverParentWorkspaceCallback(
         : parentWorkspaceCallbackPrompt(job.payload, siblingSessionId),
       title: `${interaction ? 'Child question' : 'Child result'} ${job.payload.cloudAgentSessionId.slice(-8)}`,
       runtimeAuthorization,
+      verifiedDelegation: {
+        ownerId: source.userId,
+        organizationId: delegated.organizationId ?? null,
+      },
     });
     if (created.cloudAgentSessionId !== siblingSessionId) {
       throw conflicts.sessionConflict(conflicts.CALLBACK_WORKSPACE_SESSION_MISMATCH_MESSAGE);

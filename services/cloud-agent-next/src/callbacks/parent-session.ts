@@ -136,6 +136,20 @@ export async function deliverWorkspaceSessionCallback(
   }
 
   try {
+    // Start the account check alongside the session reads, but keep awaiting it
+    // only after the target and current-access checks so their refusal precedence
+    // is unchanged. Resolving to a result object also handles a speculative
+    // rejection even when an earlier check fails first.
+    const accountLookup = (async () => {
+      try {
+        return {
+          ok: true as const,
+          account: await findKiloUserPepper(env.HYPERDRIVE.connectionString, source.userId),
+        };
+      } catch (error) {
+        return { ok: false as const, error };
+      }
+    })();
     const [workspace, target] = await Promise.all([
       resolveCallbackWorkspace(env, source.userId, job.payload.cloudAgentSessionId),
       // The named chat only. A deleted target fails rather than moving to another chat.
@@ -159,16 +173,15 @@ export async function deliverWorkspaceSessionCallback(
       expectedOrganizationId: target.identity.orgId ?? null,
       expectedKiloSessionId: target.auth.kiloSessionId,
     });
-    let account: Awaited<ReturnType<typeof findKiloUserPepper>>;
-    try {
-      account = await findKiloUserPepper(env.HYPERDRIVE.connectionString, source.userId);
-    } catch (error) {
+    const accountResult = await accountLookup;
+    if (!accountResult.ok) {
       throw new TRPCError({
         code: 'SERVICE_UNAVAILABLE',
         message: 'Account status is temporarily unavailable',
-        cause: error,
+        cause: accountResult.error,
       });
     }
+    const { account } = accountResult;
     if (!account || account.blocked) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace session callback denied' });
     }

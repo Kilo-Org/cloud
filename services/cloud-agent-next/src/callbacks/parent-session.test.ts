@@ -1,3 +1,4 @@
+import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseChildSessionCallbackPrompt } from '@kilocode/worker-utils/cloud-agent-child-callback';
 import type { SessionMetadata } from '../persistence/session-metadata.js';
@@ -344,6 +345,57 @@ describe('workspace session callback delivery', () => {
       expect.objectContaining({ prefetchedMetadata: target }),
       'workspace_session_callback'
     );
+  });
+
+  it('starts the account lookup before session access and waits for it before queueing', async () => {
+    let accountLookupStarted = false;
+    let accountLookupBeforeAccess = false;
+    let signalAccountStarted!: () => void;
+    let signalAccessStarted!: () => void;
+    let releaseAccount!: (value: { pepper: null; blocked: boolean }) => void;
+    const accountStarted = new Promise<void>(resolve => {
+      signalAccountStarted = resolve;
+    });
+    const accessStarted = new Promise<void>(resolve => {
+      signalAccessStarted = resolve;
+    });
+    assertAccess.mockImplementation(async () => {
+      accountLookupBeforeAccess = accountLookupStarted;
+      signalAccessStarted();
+    });
+    findKiloUserPepper.mockImplementation(() => {
+      accountLookupStarted = true;
+      signalAccountStarted();
+      return new Promise(resolve => {
+        releaseAccount = resolve;
+      });
+    });
+    const delivery = deliverWorkspaceSessionCallback(env, job, 1);
+    await accessStarted;
+    expect(accountLookupBeforeAccess).toBe(true);
+    await accountStarted;
+    expect(queuePrompt).not.toHaveBeenCalled();
+    releaseAccount({ pepper: null, blocked: false });
+    expect(await delivery).toEqual({ type: 'success' });
+    expect(queuePrompt).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves target denial precedence over a simultaneous account lookup failure', async () => {
+    getMetadata.mockImplementation(async (_env, owner, sessionId) =>
+      owner === userId && sessionId === childId ? child : null
+    );
+    findKiloUserPepper.mockRejectedValue(new Error('synthetic account outage'));
+    expect(await deliverWorkspaceSessionCallback(env, job, 1)).toMatchObject({ type: 'failed' });
+    expect(queuePrompt).not.toHaveBeenCalled();
+  });
+
+  it('preserves session-access denial precedence over a simultaneous account lookup failure', async () => {
+    findKiloUserPepper.mockRejectedValue(new Error('synthetic account outage'));
+    assertAccess.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' })
+    );
+    expect(await deliverWorkspaceSessionCallback(env, job, 1)).toMatchObject({ type: 'failed' });
+    expect(queuePrompt).not.toHaveBeenCalled();
   });
 
   it('routes the queue job through the workspace session delivery path', async () => {

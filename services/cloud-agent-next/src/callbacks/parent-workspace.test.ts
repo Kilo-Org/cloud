@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import type * as WorkerUtils from '@kilocode/worker-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from '../cloud-agent-authority.js';
 import type { SessionMetadata } from '../persistence/session-metadata.js';
@@ -11,12 +12,25 @@ import {
 } from './parent-workspace.js';
 import type { CallbackJob } from './types.js';
 
-const { getMetadata, describeWorkspace, authorizeChat, createSession } = vi.hoisted(() => ({
-  getMetadata: vi.fn(),
-  describeWorkspace: vi.fn(),
-  authorizeChat: vi.fn(),
-  createSession: vi.fn(),
-}));
+const { getMetadata, describeWorkspace, authorizeChat, createSession, sha256Hex } = vi.hoisted(
+  () => ({
+    getMetadata: vi.fn(),
+    describeWorkspace: vi.fn(),
+    authorizeChat: vi.fn(),
+    createSession: vi.fn(),
+    sha256Hex: vi.fn(),
+  })
+);
+vi.mock('@kilocode/worker-utils', async importOriginal => {
+  const actual = await importOriginal<typeof WorkerUtils>();
+  return {
+    ...actual,
+    sha256Hex: (...args: Parameters<typeof actual.sha256Hex>) =>
+      sha256Hex.getMockImplementation() === undefined
+        ? actual.sha256Hex(...args)
+        : sha256Hex(...args),
+  };
+});
 vi.mock('../session/metadata.js', () => ({ fetchSessionMetadata: getMetadata }));
 vi.mock('../control-plane/workspace/workspace-stub.js', () => ({
   getWorkspaceStub: (_env: unknown, owner: string, workspaceSessionId: string) =>
@@ -46,6 +60,7 @@ let job: CallbackJob;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  sha256Hex.mockReset();
   child = {
     metadataSchemaVersion: 2,
     identity: { userId, sessionId: childId, orgId: 'org' },
@@ -109,6 +124,7 @@ describe('parent workspace callback delivery', () => {
       siblingSessionId: ids.siblingSessionId,
       messageId: job.parentSession!.messageId,
       runtimeAuthorization: { token: 'sibling-token', seal: 'sibling-seal' },
+      verifiedDelegation: { ownerId: userId, organizationId: 'org' },
     });
     expect(input.prompt).not.toContain('Child result');
     expect(JSON.parse(input.prompt.split('\n')[2])).toMatchObject({
@@ -118,6 +134,44 @@ describe('parent workspace callback delivery', () => {
     });
     expect(JSON.parse(input.prompt.split('\n')[2])).not.toHaveProperty('result');
     expect(getMetadata).not.toHaveBeenCalledWith(env, userId, parentId);
+  });
+
+  it('derives deterministic callback ids while child lineage is read', async () => {
+    let lineageRead = false;
+    let idsDerivedBeforeLineage = false;
+    let started = 0;
+    let signalIdsStarted!: () => void;
+    const idsStarted = new Promise<void>(resolve => {
+      signalIdsStarted = resolve;
+    });
+    const resolvers: Array<(value: string) => void> = [];
+    sha256Hex.mockImplementation(() => {
+      idsDerivedBeforeLineage = !lineageRead;
+      started += 1;
+      if (started === 2) signalIdsStarted();
+      return new Promise<string>(resolve => {
+        resolvers.push(resolve);
+      });
+    });
+    getMetadata.mockImplementation(async (_env, owner, sessionId) => {
+      if (owner !== userId || sessionId !== childId) return null;
+      lineageRead = true;
+      return child;
+    });
+    const delivery = deliverParentWorkspaceCallback(env, job, 1);
+    await idsStarted;
+    expect(idsDerivedBeforeLineage).toBe(true);
+    expect(authorizeChat).not.toHaveBeenCalled();
+    for (const resolve of resolvers) resolve('a'.repeat(64));
+    expect(await delivery).toEqual({ type: 'success' });
+  });
+
+  it('keeps invalid lineage refusal precedence when id derivation fails', async () => {
+    delete child.parentCloudAgentSessionId;
+    sha256Hex.mockRejectedValue(new Error('synthetic hash failure'));
+    expect(await deliverParentWorkspaceCallback(env, job, 1)).toMatchObject({ type: 'failed' });
+    expect(authorizeChat).not.toHaveBeenCalled();
+    expect(createSession).not.toHaveBeenCalled();
   });
 
   it('keeps the operation and destination identity stable across queue retries', async () => {

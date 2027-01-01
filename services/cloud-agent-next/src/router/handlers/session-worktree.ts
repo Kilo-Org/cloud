@@ -88,6 +88,7 @@ import {
   modelIdSchema,
 } from '../schemas.js';
 import { assertOrganizationMembership } from './organization-membership.js';
+import { requireInteractiveSessionSso } from '../../interactive-session-sso.js';
 import { assertModeAvailableForProfile } from './session-creation-preflight.js';
 import {
   canonicalOrganizationId,
@@ -320,17 +321,26 @@ type SourceRequirements = {
   allowInteractiveOrigin?: boolean;
 };
 
-async function loadSourceMetadata(
+type SettledResult<T> = { ok: true; value: T } | { ok: false; error: unknown };
+
+function settle<T>(promise: PromiseLike<T>): Promise<SettledResult<T>> {
+  return Promise.resolve(promise).then(
+    value => ({ ok: true as const, value }),
+    (error: unknown) => ({ ok: false as const, error })
+  );
+}
+
+async function fetchSourceMetadata(ctx: TRPCContext, ownership: OwnershipRow): Promise<unknown> {
+  return getSandboxSessionStub(ctx.env, ctx.userId, ownership.cloudAgentSessionId).getMetadata();
+}
+
+function buildSourceFromMetadata(
   ctx: TRPCContext,
   ownership: OwnershipRow,
   worktreeId: CloudAgentWorktreeId,
-  requirements: SourceRequirements
-): Promise<WorktreeSource | null> {
-  const rawMetadata = await getSandboxSessionStub(
-    ctx.env,
-    ctx.userId,
-    ownership.cloudAgentSessionId
-  ).getMetadata();
+  requirements: SourceRequirements,
+  rawMetadata: unknown
+): WorktreeSource | null {
   const parsedMetadata = CurrentSessionMetadataSchema.safeParse(rawMetadata);
   if (!parsedMetadata.success) return null;
 
@@ -380,6 +390,16 @@ async function loadSourceMetadata(
     repository,
     worktreeId,
   };
+}
+
+async function loadSourceMetadata(
+  ctx: TRPCContext,
+  ownership: OwnershipRow,
+  worktreeId: CloudAgentWorktreeId,
+  requirements: SourceRequirements
+): Promise<WorktreeSource | null> {
+  const rawMetadata = await fetchSourceMetadata(ctx, ownership);
+  return buildSourceFromMetadata(ctx, ownership, worktreeId, requirements, rawMetadata);
 }
 
 async function loadWorktreeSource(
@@ -440,6 +460,11 @@ function workspaceIdentityConflict(): TRPCError {
   return new TRPCError({ code: 'CONFLICT', message: WORKSPACE_IDENTITY_CONFLICT });
 }
 
+export type VerifiedWorkspaceDelegation = {
+  ownerId: string;
+  organizationId: string | null;
+};
+
 /**
  * Load a usable hosted source for `workspaceId` without a caller-supplied
  * source session. The immutable workspace identity (repository, ref, profile,
@@ -451,7 +476,11 @@ export async function loadWorkspaceSource(
   ctx: TRPCContext,
   workspaceId: CloudAgentWorktreeId,
   organizationId: string | undefined,
-  options?: { allowInteractiveOrigin?: boolean }
+  options?: {
+    allowInteractiveOrigin?: boolean;
+    /** Same-attempt delegation minted by the workspace authority for this owner and org. */
+    verifiedDelegation?: VerifiedWorkspaceDelegation;
+  }
 ): Promise<WorktreeSource> {
   if (ctx.botId !== undefined || ctx.cloudAgentAuthority !== undefined) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
@@ -459,49 +488,74 @@ export async function loadWorkspaceSource(
   const normalizedOrganizationId =
     organizationId === undefined ? undefined : canonicalOrganizationId(organizationId);
   assertHostedTenant(effectiveHostedTenant(ctx), normalizedOrganizationId);
-  if (normalizedOrganizationId) {
-    await assertOrganizationMembership(db, ctx.userId, normalizedOrganizationId);
-  }
+  const delegation = options?.verifiedDelegation;
+  const delegatedMembership =
+    delegation !== undefined &&
+    delegation.ownerId === ctx.userId &&
+    sameOrganizationId(delegation.organizationId ?? undefined, normalizedOrganizationId);
+  const membershipRead = settle(
+    normalizedOrganizationId === undefined
+      ? Promise.resolve()
+      : delegatedMembership
+        ? requireInteractiveSessionSso(db, normalizedOrganizationId)
+        : assertOrganizationMembership(db, ctx.userId, normalizedOrganizationId)
+  );
+  // Start each read inside an async boundary so a synchronous query-build
+  // failure becomes a rejection and cannot preempt the membership refusal.
+  const workspaceRead = settle(
+    (async () =>
+      db
+        .select({
+          organizationId: cloud_agent_worktrees.organization_id,
+          deletionStartedAt: cloud_agent_worktrees.deletion_started_at,
+        })
+        .from(cloud_agent_worktrees)
+        .where(
+          and(
+            eq(cloud_agent_worktrees.worktree_id, workspaceId),
+            eq(cloud_agent_worktrees.kilo_user_id, ctx.userId)
+          )
+        )
+        .limit(1))()
+  );
+  const rootsRead = settle(
+    (async () =>
+      db
+        .select({
+          kiloSessionId: cli_sessions_v2.session_id,
+          cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+          userId: cli_sessions_v2.kilo_user_id,
+          organizationId: cli_sessions_v2.organization_id,
+          worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
+          createdOnPlatform: cli_sessions_v2.created_on_platform,
+          parentSessionId: cli_sessions_v2.parent_session_id,
+          cloudAgentSessionScopeId: cli_sessions_v2.cloud_agent_session_scope_id,
+          gitUrl: cli_sessions_v2.git_url,
+          gitBranch: cli_sessions_v2.git_branch,
+          profileId: cli_sessions_v2.profile_id,
+        })
+        .from(cli_sessions_v2)
+        .where(
+          and(
+            eq(cli_sessions_v2.kilo_user_id, ctx.userId),
+            eq(cli_sessions_v2.cloud_agent_worktree_id, workspaceId),
+            isNull(cli_sessions_v2.parent_session_id)
+          )
+        )
+        .orderBy(asc(cli_sessions_v2.created_at), asc(cli_sessions_v2.session_id)))()
+  );
 
-  const [workspace] = await db
-    .select({
-      organizationId: cloud_agent_worktrees.organization_id,
-      deletionStartedAt: cloud_agent_worktrees.deletion_started_at,
-    })
-    .from(cloud_agent_worktrees)
-    .where(
-      and(
-        eq(cloud_agent_worktrees.worktree_id, workspaceId),
-        eq(cloud_agent_worktrees.kilo_user_id, ctx.userId)
-      )
-    )
-    .limit(1);
+  const membershipResult = await membershipRead;
+  if (!membershipResult.ok) throw membershipResult.error;
+  const workspaceResult = await workspaceRead;
+  if (!workspaceResult.ok) throw workspaceResult.error;
+  const [workspace] = workspaceResult.value;
   if (!workspace) throw workspaceUnavailable();
   if (workspace.deletionStartedAt !== null) throw workspaceDeleting();
 
-  const roots = await db
-    .select({
-      kiloSessionId: cli_sessions_v2.session_id,
-      cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
-      userId: cli_sessions_v2.kilo_user_id,
-      organizationId: cli_sessions_v2.organization_id,
-      worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
-      createdOnPlatform: cli_sessions_v2.created_on_platform,
-      parentSessionId: cli_sessions_v2.parent_session_id,
-      cloudAgentSessionScopeId: cli_sessions_v2.cloud_agent_session_scope_id,
-      gitUrl: cli_sessions_v2.git_url,
-      gitBranch: cli_sessions_v2.git_branch,
-      profileId: cli_sessions_v2.profile_id,
-    })
-    .from(cli_sessions_v2)
-    .where(
-      and(
-        eq(cli_sessions_v2.kilo_user_id, ctx.userId),
-        eq(cli_sessions_v2.cloud_agent_worktree_id, workspaceId),
-        isNull(cli_sessions_v2.parent_session_id)
-      )
-    )
-    .orderBy(asc(cli_sessions_v2.created_at), asc(cli_sessions_v2.session_id));
+  const rootsResult = await rootsRead;
+  if (!rootsResult.ok) throw rootsResult.error;
+  const roots = rootsResult.value;
   if (roots.length === 0) throw workspaceUnavailable();
 
   const workspaceOrganizationId = roots[0]?.organizationId ?? null;
@@ -515,15 +569,45 @@ export async function loadWorkspaceSource(
     throw workspaceIdentityConflict();
   }
 
-  let source: WorktreeSource | undefined;
+  const candidates: OwnershipRow[] = [];
   for (const root of roots) {
     const parsed = ownershipRowSchema.safeParse(root);
     if (!parsed.success || parsed.data.parentSessionId !== null) continue;
-    const candidate = await loadSourceMetadata(ctx, parsed.data, workspaceId, {
-      organizationId: normalizedOrganizationId,
-      allowedOrigins: HOSTED_WORKSPACE_SOURCE_ORIGINS,
-      allowInteractiveOrigin: options?.allowInteractiveOrigin,
-    });
+    candidates.push(parsed.data);
+  }
+  const sourceRequirements: SourceRequirements = {
+    organizationId: normalizedOrganizationId,
+    allowedOrigins: HOSTED_WORKSPACE_SOURCE_ORIGINS,
+    allowInteractiveOrigin: options?.allowInteractiveOrigin,
+  };
+  const SOURCE_METADATA_PREFETCH = 2;
+  const prefetched = new Map<number, Promise<SettledResult<unknown>>>();
+  let nextToStart = 0;
+  const fillPrefetch = () => {
+    while (nextToStart < candidates.length && prefetched.size < SOURCE_METADATA_PREFETCH) {
+      const index = nextToStart++;
+      const ownership = candidates[index];
+      if (ownership === undefined) return;
+      prefetched.set(index, settle(fetchSourceMetadata(ctx, ownership)));
+    }
+  };
+  fillPrefetch();
+  let source: WorktreeSource | undefined;
+  for (let index = 0; index < candidates.length; index++) {
+    const ownership = candidates[index];
+    const pending = prefetched.get(index);
+    if (ownership === undefined || pending === undefined) break;
+    const rawMetadata = await pending;
+    prefetched.delete(index);
+    fillPrefetch();
+    if (!rawMetadata.ok) throw rawMetadata.error;
+    const candidate = buildSourceFromMetadata(
+      ctx,
+      ownership,
+      workspaceId,
+      sourceRequirements,
+      rawMetadata.value
+    );
     if (candidate) {
       source = candidate;
       break;
@@ -2120,6 +2204,7 @@ export async function createWorkspaceCallbackSession(input: {
   prompt: string;
   title: string;
   runtimeAuthorization: DelegatedRuntimeTokens & { seal: string };
+  verifiedDelegation?: VerifiedWorkspaceDelegation;
 }): Promise<WorktreeResult> {
   const db = getPgDb(input.env);
   const ctx: TRPCContext = {
@@ -2130,6 +2215,9 @@ export async function createWorkspaceCallbackSession(input: {
   };
   const source = await loadWorkspaceSource(db, ctx, input.workspaceId, input.organizationId, {
     allowInteractiveOrigin: true,
+    ...(input.verifiedDelegation === undefined
+      ? {}
+      : { verifiedDelegation: input.verifiedDelegation }),
   });
   const fingerprint = await sha256Hex(
     JSON.stringify({

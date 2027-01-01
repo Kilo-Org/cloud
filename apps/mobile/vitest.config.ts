@@ -6,6 +6,7 @@ import { defineConfig } from 'vitest/config';
 
 import mountedConfig from './vitest.mounted.config';
 import pureConfig from './vitest.pure.config';
+import MobileTimingSequencer from './vitest-timing-sequencer';
 
 const useBlacksmithTestSelection =
   process.env.BLACKSMITH_TEST_SELECTION === '1' ||
@@ -90,6 +91,13 @@ export default defineConfig({
       ]
     : [],
   test: {
+    // Duration-weighted sharding over the checked-in timing manifest keeps
+    // the 24 CI shards balanced instead of letting slow suites pile into the
+    // tail shards. @useblacksmith/vitest wraps this root sequencer in its own
+    // stable-shards wrapper when selective execution is active.
+    sequence: {
+      sequencer: MobileTimingSequencer,
+    },
     // Pass imported project objects (not string file paths) so @useblacksmith/vitest
     // attaches its transform and configureVitest hooks to both Vitest 5 projects.
     projects: [pureConfig, mountedConfig],

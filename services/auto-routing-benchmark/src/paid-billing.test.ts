@@ -998,16 +998,21 @@ describe('paid billing outbox', () => {
     });
 
     it('keeps the intent pending without a request when production has no STS binding', async () => {
-      vi.spyOn(console, 'warn').mockImplementation(() => {});
-      seedPinIntent();
-      const seen: Headers[] = [];
-      const summary = await drainPaidBillingOutbox(
-        { ...env(), STS_ENVIRONMENT: 'production', STS: undefined },
-        { limit: 5, fetchImpl: recordingFetch(seen), now: 1_000 }
-      );
-      expect(summary.retried).toBe(1);
-      expect(seen).toHaveLength(0);
-      expect(outboxStatus(`pins:${REQUEST_ID}`)).toBe('pending');
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        seedPinIntent();
+        const seen: Headers[] = [];
+        const summary = await drainPaidBillingOutbox(
+          { ...env(), STS_ENVIRONMENT: 'production', STS: undefined },
+          { limit: 5, fetchImpl: recordingFetch(seen), now: 1_000 }
+        );
+        expect(summary.retried).toBe(1);
+        expect(seen).toHaveLength(0);
+        expect(outboxStatus(`pins:${REQUEST_ID}`)).toBe('pending');
+      } finally {
+        warnSpy.mockRestore();
+      }
+      expect(vi.isMockFunction(console.warn)).toBe(false);
     });
   });
 

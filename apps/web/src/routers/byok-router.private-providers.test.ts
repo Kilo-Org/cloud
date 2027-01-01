@@ -627,7 +627,7 @@ describe('BYOK private providers', () => {
     test('conflicts when the stored host changed after the host check', async () => {
       const created = await createPrivateProvider();
       const caller = await createCallerForUser(owner.id);
-      const changed = { ...DEFINITION, base_url: 'https://attacker.example.com/v1' };
+      const changed = { ...DEFINITION, base_url: 'https://llm.example.com/v1?stored=1' };
       afterPrivateProviderUrlCheck = async () => {
         await db
           .update(byok_api_keys)
@@ -639,7 +639,7 @@ describe('BYOK private providers', () => {
         caller.byok.updatePrivateProvider({
           organizationId: organization.id,
           id: created.id,
-          definition: { ...DEFINITION, base_url: 'https://llm.example.com/v2' },
+          definition: { ...DEFINITION, base_url: 'https://llm.example.com/v1?next=1' },
         })
       ).rejects.toMatchObject({
         code: 'CONFLICT',
@@ -648,10 +648,13 @@ describe('BYOK private providers', () => {
       expect((await storedRow(created.id)).settings.private_provider).toEqual(changed);
     });
 
-    test('keeps the stored credentials when only the path changes', async () => {
+    test('keeps the stored credentials for a query on the same path', async () => {
       const created = await createPrivateProvider();
       const caller = await createCallerForUser(owner.id);
-      const definition = { ...DEFINITION, base_url: 'https://llm.example.com/v2' };
+      const definition = {
+        ...DEFINITION,
+        base_url: 'https://llm.example.com/v1?api-version=preview',
+      };
 
       await caller.byok.updatePrivateProvider({
         organizationId: organization.id,
@@ -662,6 +665,47 @@ describe('BYOK private providers', () => {
       const row = await storedRow(created.id);
       expect(row.settings.private_provider).toEqual(definition);
       expect(JSON.parse(decryptStoredKey(row))).toEqual(API_KEY_CREDENTIALS);
+    });
+
+    test.each([
+      ['another path', 'https://llm.example.com/v2'],
+      ['a sibling path prefix', 'https://llm.example.com/v10'],
+      ['the root path', 'https://llm.example.com'],
+      ['a dot-segment path', 'https://llm.example.com/v1/../admin'],
+      ['an encoded dot-segment path', 'https://llm.example.com/v1/%2e%2e/admin'],
+      ['an encoded path separator', 'https://llm.example.com/v1%2fadmin'],
+    ])('requires credentials when the base URL moves to %s', async (_case, base_url) => {
+      const created = await createPrivateProvider();
+      const caller = await createCallerForUser(owner.id);
+
+      await expect(
+        caller.byok.updatePrivateProvider({
+          organizationId: organization.id,
+          id: created.id,
+          definition: { ...DEFINITION, base_url },
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'Enter the credentials again to use a different host',
+      });
+      expect((await storedRow(created.id)).settings.private_provider).toEqual(DEFINITION);
+    });
+
+    test('requires credentials when the Vertex project changes', async () => {
+      const created = await createPrivateProvider(VERTEX_DEFINITION, SERVICE_ACCOUNT);
+      const caller = await createCallerForUser(owner.id);
+
+      await expect(
+        caller.byok.updatePrivateProvider({
+          organizationId: organization.id,
+          id: created.id,
+          definition: { ...VERTEX_DEFINITION, project: 'other-project' },
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'Enter the credentials again to use a different host',
+      });
+      expect((await storedRow(created.id)).settings.private_provider).toEqual(VERTEX_DEFINITION);
     });
 
     test('lets only owners and admins set or change a model catalog mode', async () => {
@@ -715,7 +759,7 @@ describe('BYOK private providers', () => {
       );
     });
 
-    test('checks the host of a base URL with a query, not its query', async () => {
+    test('checks the host and path of a base URL with a query, not its query', async () => {
       const created = await createPrivateProvider();
       const caller = await createCallerForUser(owner.id);
 
@@ -732,10 +776,23 @@ describe('BYOK private providers', () => {
         code: 'BAD_REQUEST',
         message: 'Enter the credentials again to use a different host',
       });
+      await expect(
+        caller.byok.updatePrivateProvider({
+          organizationId: organization.id,
+          id: created.id,
+          definition: {
+            ...DEFINITION,
+            base_url: 'https://llm.example.com/openai/v1?api-version=2025-04-01',
+          },
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'Enter the credentials again to use a different host',
+      });
 
       const definition = {
         ...DEFINITION,
-        base_url: 'https://llm.example.com/openai/v1?api-version=2025-04-01',
+        base_url: 'https://llm.example.com/v1?api-version=2025-04-01',
       };
       await caller.byok.updatePrivateProvider({
         organizationId: organization.id,
@@ -1154,12 +1211,12 @@ describe('BYOK private providers', () => {
 
       await caller.byok.listModelsFromPrivateProvider({
         organizationId: organization.id,
-        connection: connectionAt('https://llm.example.com/other/v2', 'x-api-key'),
+        connection: connectionAt('https://llm.example.com/v1?api-version=preview', 'x-api-key'),
         id: created.id,
       });
 
       const headers = headersOf(upstream.calls[0]);
-      expect(upstream.calls[0].url).toBe('https://llm.example.com/other/v2/models');
+      expect(upstream.calls[0].url).toBe('https://llm.example.com/v1/models?api-version=preview');
       expect(headers.get('x-api-key')).toBe('stored');
       expect(headers.get('anthropic-version')).toBe('2023-06-01');
       expect(headers.has('authorization')).toBe(false);
@@ -1185,6 +1242,12 @@ describe('BYOK private providers', () => {
       ['another port', 'https://llm.example.com:8443/v1'],
       ['another scheme', 'http://llm.example.com/v1'],
       ['a host that only looks the same', 'https://llm.example.com.attacker.example/v1'],
+      ['another path on the stored host', 'https://llm.example.com/v2'],
+      ['a sibling path prefix on the stored host', 'https://llm.example.com/v10'],
+      ['the root path on the stored host', 'https://llm.example.com'],
+      ['a dot-segment path on the stored host', 'https://llm.example.com/v1/../admin'],
+      ['an encoded dot-segment path on the stored host', 'https://llm.example.com/v1/%2e%2e/admin'],
+      ['an encoded path separator on the stored host', 'https://llm.example.com/v1%2fadmin'],
       [
         'another host with the stored host in its query',
         'https://attacker.example.com/v1?h=https://llm.example.com',

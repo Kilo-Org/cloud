@@ -16,7 +16,10 @@ import {
   modelEntries,
   parseByokPrivateProviderModelsResponse,
 } from '@/lib/byok/private-provider-models';
-import { privateProviderOriginChanged } from '@/lib/byok/private-provider-origin';
+import {
+  privateProviderBaseUrlChanged,
+  privateProviderUrlPathIsUnsafe,
+} from '@/lib/byok/private-provider-origin';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { signBedrockRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/aws-bedrock-signing';
 import {
@@ -188,8 +191,8 @@ function stringField(value: unknown, ...path: string[]): string | undefined {
 /**
  * Where the page after `page` is, if the response says there is one: Anthropic's `has_more` with
  * `last_id` (`?after_id=`), or a `next` link. `null` means this is the last page; `undefined`
- * means there is another page that cannot be followed. A link must stay on the origin of the
- * model list, because every request carries the credentials.
+ * means there is another page that cannot be followed. A link must stay within the origin and
+ * normalized path prefix of the model list, because every request carries the credentials.
  */
 function nextModelsPageUrl({
   page,
@@ -205,9 +208,10 @@ function nextModelsPageUrl({
     stringField(page, 'next_page_url') ??
     stringField(page, 'links', 'next');
   if (link) {
+    if (privateProviderUrlPathIsUnsafe(link)) return undefined;
     try {
       const url = new URL(link, currentUrl);
-      return privateProviderOriginChanged(modelsUrl, url.href) ? undefined : url.href;
+      return privateProviderBaseUrlChanged(modelsUrl, url.href) ? undefined : url.href;
     } catch {
       return undefined;
     }

@@ -80,26 +80,86 @@ describe('private provider origins', () => {
 });
 
 describe('findPrivateProviderCredentialsChange', () => {
-  it('keeps the credentials for changes on the same hosts', () => {
+  it('keeps the credentials for changes on the same host and normalized path', () => {
     expect(
       findPrivateProviderCredentialsChange(OPENAI, {
         ...OPENAI,
         name: 'Renamed',
-        base_url: 'https://llm.example.com/v2',
+        base_url: 'https://llm.example.com/v1/?api-version=preview',
       })
     ).toBeNull();
     expect(
-      findPrivateProviderCredentialsChange(VERTEX, { ...VERTEX, project: 'other-project' })
+      findPrivateProviderCredentialsChange(OPENAI, {
+        ...OPENAI,
+        base_url: 'https://llm.example.com/v1',
+      })
     ).toBeNull();
   });
 
-  it('needs new credentials for another host, region or location', () => {
+  it('needs new credentials for another host, path, region or location', () => {
     expect(
       findPrivateProviderCredentialsChange(OPENAI, { ...OPENAI, base_url: 'https://evil.example' })
+    ).toBe('host');
+    expect(
+      findPrivateProviderCredentialsChange(OPENAI, {
+        ...OPENAI,
+        base_url: 'https://llm.example.com/v2',
+      })
+    ).toBe('host');
+    expect(
+      findPrivateProviderCredentialsChange(OPENAI, {
+        ...OPENAI,
+        base_url: 'https://llm.example.com/v10',
+      })
+    ).toBe('host');
+    expect(
+      findPrivateProviderCredentialsChange(
+        { ...OPENAI, base_url: 'https://llm.example.com' },
+        { ...OPENAI, base_url: 'https://llm.example.com/subpath' }
+      )
+    ).toBe('host');
+    expect(
+      findPrivateProviderCredentialsChange(OPENAI, {
+        ...OPENAI,
+        base_url: 'https://llm.example.com/v1/../admin',
+      })
+    ).toBe('host');
+    expect(
+      findPrivateProviderCredentialsChange(OPENAI, {
+        ...OPENAI,
+        base_url: 'https://llm.example.com/v1/%2e%2e/admin',
+      })
+    ).toBe('host');
+    expect(
+      findPrivateProviderCredentialsChange(OPENAI, {
+        ...OPENAI,
+        base_url: 'https://llm.example.com/v1%2fadmin',
+      })
+    ).toBe('host');
+    expect(
+      findPrivateProviderCredentialsChange(OPENAI, {
+        ...OPENAI,
+        base_url: 'https://llm.example.com/v1%5cadmin',
+      })
+    ).toBe('host');
+    expect(
+      findPrivateProviderCredentialsChange(OPENAI, {
+        ...OPENAI,
+        base_url: 'https://llm.example.com\\v1\\..\\v1',
+      })
+    ).toBe('host');
+    expect(
+      findPrivateProviderCredentialsChange(OPENAI, {
+        ...OPENAI,
+        base_url: 'https://llm.example.com/v1/.\t./v1',
+      })
     ).toBe('host');
     expect(findPrivateProviderCredentialsChange(BEDROCK, { ...BEDROCK, region: 'us-west-2' })).toBe(
       'host'
     );
+    expect(
+      findPrivateProviderCredentialsChange(VERTEX, { ...VERTEX, project: 'other-project' })
+    ).toBe('host');
     expect(
       findPrivateProviderCredentialsChange(VERTEX, { ...VERTEX, location: 'us-central1' })
     ).toBe('host');
@@ -132,7 +192,7 @@ describe('findPrivateProviderModelsUrlChange', () => {
     region: 'us-east-1',
   };
 
-  it('lets the stored credentials list models on a stored host', () => {
+  it('lets the stored credentials list models on a stored host and path', () => {
     expect(
       findPrivateProviderModelsUrlChange(
         BEDROCK,
@@ -140,6 +200,98 @@ describe('findPrivateProviderModelsUrlChange', () => {
         'https://bedrock-mantle.us-east-1.api.aws/v1/models'
       )
     ).toBeNull();
+    const openaiConnection = {
+      type: 'standard',
+      credentials_type: 'api_key',
+      base_url: 'https://llm.example.com/v1/?api-version=preview',
+      api_kinds: ['chat_completions'],
+      reasoning_format: 'reasoning-content',
+      send_prompt_cache_key: false,
+      send_max_completion_tokens: false,
+      disable_url_suffix: false,
+    } satisfies ByokPrivateProviderConnection;
+    expect(
+      findPrivateProviderModelsUrlChange(
+        OPENAI,
+        openaiConnection,
+        'https://llm.example.com/v1/models?page=2'
+      )
+    ).toBeNull();
+  });
+
+  it('refuses another path on the stored host model list', () => {
+    const connection = {
+      type: 'standard',
+      credentials_type: 'api_key',
+      base_url: 'https://llm.example.com/v1',
+      api_kinds: ['chat_completions'],
+      reasoning_format: 'reasoning-content',
+      send_prompt_cache_key: false,
+      send_max_completion_tokens: false,
+      disable_url_suffix: false,
+    } satisfies ByokPrivateProviderConnection;
+    expect(
+      findPrivateProviderModelsUrlChange(OPENAI, connection, 'https://llm.example.com/v2/models')
+    ).toBe('host');
+    expect(
+      findPrivateProviderModelsUrlChange(OPENAI, connection, 'https://llm.example.com/v10/models')
+    ).toBe('host');
+    expect(
+      findPrivateProviderModelsUrlChange(
+        OPENAI,
+        connection,
+        'https://llm.example.com/v1/%2e%2e/admin/models'
+      )
+    ).toBe('host');
+    expect(
+      findPrivateProviderModelsUrlChange(
+        OPENAI,
+        connection,
+        'https://llm.example.com/v1%2fadmin/models'
+      )
+    ).toBe('host');
+    expect(
+      findPrivateProviderModelsUrlChange(
+        OPENAI,
+        connection,
+        'https://llm.example.com/v1%5cadmin/models'
+      )
+    ).toBe('host');
+    expect(
+      findPrivateProviderModelsUrlChange(
+        OPENAI,
+        connection,
+        'https://llm.example.com\\v1\\models\\%2e%2e\\admin\\models'
+      )
+    ).toBe('host');
+    expect(
+      findPrivateProviderModelsUrlChange(
+        OPENAI,
+        connection,
+        'https://llm.example.com\\v1\\..\\v1\\models'
+      )
+    ).toBe('host');
+    expect(
+      findPrivateProviderModelsUrlChange(
+        OPENAI,
+        connection,
+        'https://llm.example.com/v1/%\t2e%\t2e/admin/models'
+      )
+    ).toBe('host');
+    expect(
+      findPrivateProviderModelsUrlChange(
+        OPENAI,
+        connection,
+        'https://llm.example.com/v1/.\t./v1/models'
+      )
+    ).toBe('host');
+    expect(
+      findPrivateProviderModelsUrlChange(
+        OPENAI,
+        { ...connection, base_url: 'https://llm.example.com/v2' },
+        'https://llm.example.com/v2/models'
+      )
+    ).toBe('host');
   });
 
   it('refuses another host or credentials type', () => {

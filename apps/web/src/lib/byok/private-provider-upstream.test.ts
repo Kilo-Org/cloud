@@ -326,6 +326,26 @@ describe('fetchByokPrivateProviderModels', () => {
     expect(urls).toEqual([`${BASE_URL}/models`]);
   });
 
+  test.each([
+    ['another path on the same origin', '/admin/models'],
+    ['a sibling path prefix', '/v1/models2'],
+    ['a dot-segment path', '/v1/models/../admin'],
+    ['an encoded dot-segment path', '/v1/models/%2e%2e/admin'],
+    ['an encoded path separator', '/v1/models%2fadmin'],
+    ['an encoded backslash separator', '/v1/models%5cadmin'],
+    ['a backslash-delimited dot-segment path', '/v1/models\\%2e%2e\\admin'],
+    ['a dot-segment split by a tab', '/v1/models/.\t./admin'],
+    ['an encoded dot-segment split by a tab', '/v1/%\t2e%\t2e/admin'],
+  ])('does not send credentials to a next link with %s', async (_case, next) => {
+    const urls = mockPages({ data: models('a'), next });
+
+    const result = await list();
+
+    expect(internalIds(result)).toEqual(['a']);
+    expect(result.truncated).toBe(true);
+    expect(urls).toEqual([`${BASE_URL}/models`]);
+  });
+
   test('stops after the page limit and reports the list as truncated', async () => {
     const urls = mockPages(
       ...Array.from({ length: 12 }, (_, index) => ({

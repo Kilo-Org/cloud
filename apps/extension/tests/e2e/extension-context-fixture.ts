@@ -469,70 +469,20 @@ const installUtsRoutes = (
   return state.ready;
 };
 
-/** Seeds storage and reloads in the same page task, so the live panel cannot write its own
- * in-memory defaults over the seed before the reload. */
-export const seedExtensionStorageAndReload = async (
+const writeExtensionStorage = async (
   page: Page,
-  items: Record<string, unknown>
-): Promise<void> => {
-  await page.evaluate(
-    async ({
-      conversationItemKey,
-      scopedKeys,
-      storageItems,
-    }: {
-      conversationItemKey: string;
-      scopedKeys: readonly string[];
-      storageItems: Record<string, unknown>;
-    }) => {
-      const subject =
-        (globalThis as typeof globalThis & { __kiloE2eSubject?: string }).__kiloE2eSubject ??
-        'user-1';
-      const scoped = new Set(scopedKeys);
-      const mirrored: Record<string, unknown> = {};
-      for (const [key, value] of Object.entries(storageItems)) {
-        if (scoped.has(key)) {
-          mirrored[`${key}:${subject}`] = value;
-        } else if (key.startsWith(`${conversationItemKey}::`)) {
-          mirrored[
-            `${conversationItemKey}:${encodeURIComponent(subject)}${key.slice(conversationItemKey.length)}`
-          ] = value;
-        } else {
-          mirrored[key] = value;
-        }
-      }
-      const local = (
-        globalThis as typeof globalThis & {
-          chrome?: {
-            storage?: { local?: { set: (items: Record<string, unknown>) => Promise<void> } };
-          };
-        }
-      ).chrome?.storage?.local;
-      if (local === undefined) {
-        throw new Error('Extension runtime storage is unavailable.');
-      }
-      await local.set(mirrored);
-      globalThis.location.reload();
-    },
-    {
-      conversationItemKey: AGENT_CONVERSATION_ITEM_BARE_STORE_KEY,
-      scopedKeys: ACCOUNT_SCOPED_BARE_STORE_KEYS,
-      storageItems: items,
-    }
-  );
-};
-
-export const setExtensionStorage = async (
-  page: Page,
-  items: Record<string, unknown>
+  items: Record<string, unknown>,
+  reloadAfterWrite: boolean
 ): Promise<void> => {
   await page.evaluate(
     ({
       conversationItemKey,
+      reload,
       scopedKeys,
       storageItems,
     }: {
       conversationItemKey: string;
+      reload: boolean;
       scopedKeys: readonly string[];
       storageItems: Record<string, unknown>;
     }) =>
@@ -583,16 +533,30 @@ export const setExtensionStorage = async (
             return;
           }
 
+          if (reload) {
+            globalThis.location.reload();
+          }
           resolve();
         });
       }),
     {
       conversationItemKey: AGENT_CONVERSATION_ITEM_BARE_STORE_KEY,
+      reload: reloadAfterWrite,
       scopedKeys: ACCOUNT_SCOPED_BARE_STORE_KEYS,
       storageItems: items,
     }
   );
 };
+
+/** Seeds storage and reloads in the same page task, so the live panel cannot write its own
+ * in-memory defaults over the seed before the reload. */
+export const seedExtensionStorageAndReload = (
+  page: Page,
+  items: Record<string, unknown>
+): Promise<void> => writeExtensionStorage(page, items, true);
+
+export const setExtensionStorage = (page: Page, items: Record<string, unknown>): Promise<void> =>
+  writeExtensionStorage(page, items, false);
 
 /**
  * Seed the UTS account the panel checks on load: one active grant in the environment's
@@ -720,28 +684,42 @@ export const setExtensionSyncStorage = async (
   );
 };
 
-export const readExtensionSyncStorage = (page: Page, key: string): Promise<unknown> =>
+type StorageReadRequest = string | { storageArea: 'local' | 'sync'; storageKey: string };
+
+const readExtensionStorageArea = (
+  page: Page,
+  key: string,
+  area: 'local' | 'sync'
+): Promise<unknown> =>
   page.evaluate(
-    storageKey =>
+    (request: StorageReadRequest) =>
       new Promise<unknown>((resolve, reject) => {
+        const storageArea = typeof request === 'string' ? 'local' : request.storageArea;
+        const storageKey = typeof request === 'string' ? request : request.storageKey;
         const chromeApi = (
           globalThis as typeof globalThis & {
             chrome?: {
               runtime?: { lastError?: { message?: string } };
-              storage?: {
-                sync?: {
-                  get: (keys: string[], callback: (items: Record<string, unknown>) => void) => void;
-                };
-              };
+              storage?: Partial<
+                Record<
+                  'local' | 'sync',
+                  {
+                    get: (
+                      keys: string[],
+                      callback: (items: Record<string, unknown>) => void
+                    ) => void;
+                  }
+                >
+              >;
             };
           }
         ).chrome;
 
         const runtime = chromeApi?.runtime;
-        const storage = chromeApi?.storage?.sync;
+        const storage = chromeApi?.storage?.[storageArea];
 
         if (runtime === undefined || storage === undefined) {
-          reject(new Error('Extension sync storage is unavailable.'));
+          reject(new Error(`Extension ${storageArea} storage is unavailable.`));
           return;
         }
 
@@ -756,47 +734,15 @@ export const readExtensionSyncStorage = (page: Page, key: string): Promise<unkno
           resolve(items[storageKey]);
         });
       }),
-    key
+    // Keep the bare-key argument for local reads so existing evaluate() stubs stay compatible.
+    area === 'local' ? key : { storageArea: area, storageKey: key }
   );
+
+export const readExtensionSyncStorage = (page: Page, key: string): Promise<unknown> =>
+  readExtensionStorageArea(page, key, 'sync');
 
 export const readExtensionLocalStorage = (page: Page, key: string): Promise<unknown> =>
-  page.evaluate(
-    storageKey =>
-      new Promise<unknown>((resolve, reject) => {
-        const chromeApi = (
-          globalThis as typeof globalThis & {
-            chrome?: {
-              runtime?: { lastError?: { message?: string } };
-              storage?: {
-                local?: {
-                  get: (keys: string[], callback: (items: Record<string, unknown>) => void) => void;
-                };
-              };
-            };
-          }
-        ).chrome;
-
-        const runtime = chromeApi?.runtime;
-        const storage = chromeApi?.storage?.local;
-
-        if (runtime === undefined || storage === undefined) {
-          reject(new Error('Extension local storage is unavailable.'));
-          return;
-        }
-
-        storage.get([storageKey], items => {
-          const message = runtime.lastError?.message;
-
-          if (message !== undefined && message !== '') {
-            reject(new Error(message));
-            return;
-          }
-
-          resolve(items[storageKey]);
-        });
-      }),
-    key
-  );
+  readExtensionStorageArea(page, key, 'local');
 
 export const waitForStoredConversationText = async (page: Page, text: string): Promise<void> => {
   await expect

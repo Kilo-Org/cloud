@@ -9,6 +9,7 @@ import {
   openSettings,
   extensionPath,
   launchExtensionContext,
+  readExtensionLocalStorage,
   seedExtensionAuth,
   setExtensionStorage,
   startFixtureServer,
@@ -102,55 +103,12 @@ const openAuthenticatedSidePanel = async (
 const memoryListPreview = (text: string): string =>
   text.trim().replaceAll(/\s+/g, ' ').slice(0, 40);
 
-const readExtensionStorage = (
-  page: Page,
-  keys: readonly string[]
-): Promise<Record<string, unknown>> =>
-  page.evaluate(
-    storageKeys =>
-      new Promise<Record<string, unknown>>((resolve, reject) => {
-        const chromeApi = (
-          globalThis as typeof globalThis & {
-            chrome?: {
-              runtime?: { lastError?: { message?: string } };
-              storage?: {
-                local?: {
-                  get: (keys: string[], callback: (items: Record<string, unknown>) => void) => void;
-                };
-              };
-            };
-          }
-        ).chrome;
-
-        const runtime = chromeApi?.runtime;
-        const storage = chromeApi?.storage?.local;
-
-        if (runtime === undefined || storage === undefined) {
-          reject(new Error('Extension runtime storage is unavailable.'));
-          return;
-        }
-
-        storage.get([...storageKeys], items => {
-          const message = runtime.lastError?.message;
-
-          if (message !== undefined && message !== '') {
-            reject(new Error(message));
-            return;
-          }
-
-          resolve(items);
-        });
-      }),
-    keys
-  );
-
 const readAccountSubject = async (sidePanel: Page): Promise<string> => {
   let subject: string | undefined = undefined;
   await expect
     .poll(
       async () => {
-        const stored = await readExtensionStorage(sidePanel, ['kiloAccountOwner']);
-        const ownerRaw = stored['kiloAccountOwner'];
+        const ownerRaw = await readExtensionLocalStorage(sidePanel, 'kiloAccountOwner');
         let owner: unknown = ownerRaw;
         if (typeof ownerRaw === 'string') {
           try {
@@ -343,10 +301,13 @@ test('memories can be saved from a pending draft and listed in settings', async 
     await card.getByRole('button', { name: 'Save memory' }).click();
     await expect(card).toBeHidden();
 
-    const stored = await readExtensionStorage(sidePanel, [memoriesKey, draftKey]);
-    expect(stored[draftKey]).toBeUndefined();
+    const [storedMemory, storedDraft] = await Promise.all([
+      readExtensionLocalStorage(sidePanel, memoriesKey),
+      readExtensionLocalStorage(sidePanel, draftKey),
+    ]);
+    expect(storedDraft).toBeUndefined();
 
-    const saved = findStoredMemoryByText(stored[memoriesKey], draft.text);
+    const saved = findStoredMemoryByText(storedMemory, draft.text);
     expect(saved).toMatchObject({
       note: 'Ops note',
       pageTitle: draft.pageTitle,
@@ -386,11 +347,11 @@ test('memories save card cancel discards the draft', async () => {
 
     await expect
       .poll(async () => {
-        const stored = await readExtensionStorage(sidePanel, [memoriesKey, draftKey]);
-        return {
-          draft: stored[draftKey] ?? null,
-          memories: stored[memoriesKey] ?? null,
-        };
+        const [memories, draft] = await Promise.all([
+          readExtensionLocalStorage(sidePanel, memoriesKey),
+          readExtensionLocalStorage(sidePanel, draftKey),
+        ]);
+        return { draft: draft ?? null, memories: memories ?? null };
       })
       .toStrictEqual({ draft: null, memories: null });
   } finally {
@@ -838,8 +799,9 @@ test('memories settings auto-approve toggle starts off and persists', async () =
     const settingsKey = await readScopedStorageKey(sidePanel, MEMORY_SETTINGS_KEY);
     await expect
       .poll(async () => {
-        const stored = await readExtensionStorage(sidePanel, [settingsKey]);
-        const settings = memorySettingsSchema.safeParse(stored[settingsKey]);
+        const settings = memorySettingsSchema.safeParse(
+          await readExtensionLocalStorage(sidePanel, settingsKey)
+        );
 
         return settings.success && settings.data.autoApproveMemorySaves;
       })

@@ -518,85 +518,99 @@ describe('StreamDO legacy drain', () => {
       const blockerEntered = deferred<void>();
       const releaseBlocker = deferred<void>();
       let alarmReadDuringBlock = false;
-      let getOwner: object = state.storage;
-      while (!Object.prototype.hasOwnProperty.call(getOwner, 'get')) {
-        const parent = Object.getPrototypeOf(getOwner) as object | null;
-        if (parent === null) break;
-        getOwner = parent;
-      }
-      const getDesc = Object.getOwnPropertyDescriptor(getOwner, 'get');
-      const originalGet = state.storage.get as unknown as (
-        this: unknown,
-        ...args: unknown[]
-      ) => Promise<unknown>;
-      let alarmOwner: object = state.storage;
-      while (!Object.prototype.hasOwnProperty.call(alarmOwner, 'getAlarm')) {
-        const parent = Object.getPrototypeOf(alarmOwner) as object | null;
-        if (parent === null) break;
-        alarmOwner = parent;
-      }
-      const alarmDesc = Object.getOwnPropertyDescriptor(alarmOwner, 'getAlarm');
-      const originalGetAlarm = state.storage.getAlarm as unknown as (
-        this: unknown,
-        ...args: unknown[]
-      ) => Promise<number | null>;
-
-      let blockedOnce = false;
-      Object.defineProperty(getOwner, 'get', {
-        configurable: true,
-        value: async function (this: unknown, ...args: unknown[]) {
-          if (!blockedOnce && args[0] === 'dead_letter_backup_counters') {
-            blockedOnce = true;
-            blockerEntered.resolve();
-            await releaseBlocker.promise;
-          }
-          return originalGet.apply(this, args);
-        },
-      });
-      Object.defineProperty(alarmOwner, 'getAlarm', {
-        configurable: true,
-        value: function (this: unknown, ...args: unknown[]) {
-          alarmReadDuringBlock = true;
-          return originalGetAlarm.apply(this, args);
-        },
-      });
-
-      const enqueuedAt = Date.now();
-      const blocker = instance.holdDeadLetterBackup({
-        key: deadLetterKey(stream, new Date(enqueuedAt), 'test-msg'),
-        owner: stream,
-        enqueuedAt,
-        messageId: 'test-msg',
-        queue: 'audit-relay-dlq',
-        bytes: new Uint8Array([1, 2, 3]),
-        disposition: {
-          fate: 'waiting',
-          reason: 'test',
-          attempts: 1,
-          final: false,
-          stream,
-          fromSeq: null,
-          toSeq: null,
-        },
-      });
-      await blockerEntered.promise;
-
+      let getOwner: object | undefined;
+      let getDesc: PropertyDescriptor | undefined;
+      let alarmOwner: object | undefined;
+      let alarmDesc: PropertyDescriptor | undefined;
+      let patchedGet = false;
+      let patchedGetAlarm = false;
+      let blocker: Promise<unknown> | undefined;
+      let resume: Promise<void> | undefined;
       let resumed = false;
-      const resume = instance.resumeLegacyDrain().then(() => {
-        resumed = true;
-      });
+
       try {
+        getOwner = state.storage;
+        while (!Object.prototype.hasOwnProperty.call(getOwner, 'get')) {
+          const parent = Object.getPrototypeOf(getOwner) as object | null;
+          if (parent === null) break;
+          getOwner = parent;
+        }
+        getDesc = Object.getOwnPropertyDescriptor(getOwner, 'get');
+        const originalGet = state.storage.get as unknown as (
+          this: unknown,
+          ...args: unknown[]
+        ) => Promise<unknown>;
+        alarmOwner = state.storage;
+        while (!Object.prototype.hasOwnProperty.call(alarmOwner, 'getAlarm')) {
+          const parent = Object.getPrototypeOf(alarmOwner) as object | null;
+          if (parent === null) break;
+          alarmOwner = parent;
+        }
+        alarmDesc = Object.getOwnPropertyDescriptor(alarmOwner, 'getAlarm');
+        const originalGetAlarm = state.storage.getAlarm as unknown as (
+          this: unknown,
+          ...args: unknown[]
+        ) => Promise<number | null>;
+
+        let blockedOnce = false;
+        Object.defineProperty(getOwner, 'get', {
+          configurable: true,
+          value: async function (this: unknown, ...args: unknown[]) {
+            if (!blockedOnce && args[0] === 'dead_letter_backup_counters') {
+              blockedOnce = true;
+              blockerEntered.resolve();
+              await releaseBlocker.promise;
+            }
+            return originalGet.apply(this, args);
+          },
+        });
+        patchedGet = true;
+        Object.defineProperty(alarmOwner, 'getAlarm', {
+          configurable: true,
+          value: function (this: unknown, ...args: unknown[]) {
+            alarmReadDuringBlock = true;
+            return originalGetAlarm.apply(this, args);
+          },
+        });
+        patchedGetAlarm = true;
+
+        const enqueuedAt = Date.now();
+        blocker = instance.holdDeadLetterBackup({
+          key: deadLetterKey(stream, new Date(enqueuedAt), 'test-msg'),
+          owner: stream,
+          enqueuedAt,
+          messageId: 'test-msg',
+          queue: 'audit-relay-dlq',
+          bytes: new Uint8Array([1, 2, 3]),
+          disposition: {
+            fate: 'waiting',
+            reason: 'test',
+            attempts: 1,
+            final: false,
+            stream,
+            fromSeq: null,
+            toSeq: null,
+          },
+        });
+        await blockerEntered.promise;
+
+        resume = instance.resumeLegacyDrain().then(() => {
+          resumed = true;
+        });
         for (let i = 0; i < 10; i++) await Promise.resolve();
         expect(alarmReadDuringBlock).toBe(false);
         expect(resumed).toBe(false);
       } finally {
-        if (alarmDesc === undefined) Reflect.deleteProperty(alarmOwner, 'getAlarm');
-        else Object.defineProperty(alarmOwner, 'getAlarm', alarmDesc);
-        if (getDesc === undefined) Reflect.deleteProperty(getOwner, 'get');
-        else Object.defineProperty(getOwner, 'get', getDesc);
+        if (patchedGetAlarm && alarmOwner !== undefined) {
+          if (alarmDesc === undefined) Reflect.deleteProperty(alarmOwner, 'getAlarm');
+          else Object.defineProperty(alarmOwner, 'getAlarm', alarmDesc);
+        }
+        if (patchedGet && getOwner !== undefined) {
+          if (getDesc === undefined) Reflect.deleteProperty(getOwner, 'get');
+          else Object.defineProperty(getOwner, 'get', getDesc);
+        }
+        releaseBlocker.resolve();
       }
-
-      releaseBlocker.resolve();
       await blocker;
       await resume;
       expect(resumed).toBe(true);

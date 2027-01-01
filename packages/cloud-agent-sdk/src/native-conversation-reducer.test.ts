@@ -1,3 +1,5 @@
+import v8 from 'node:v8';
+import vm from 'node:vm';
 import { z } from 'zod';
 import { kilo2MessageSchema } from '@kilocode/session-ingest-contracts';
 import {
@@ -1931,4 +1933,26 @@ test('native event schemas retain nested unknown fields', () => {
     )
   );
   expect(projected.at(-1)?.message['files']).toEqual(files);
+});
+
+test('index caches do not retain projected arrays after callers release them', async () => {
+  const prime = () => {
+    let messages = startAnswer([], 1);
+    messages = applyNativeEvent(
+      messages,
+      frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 0, delta: 'a' }, 2)
+    );
+    const content = messages[0]?.message.content;
+    if (!content) throw new Error('Missing projected content');
+    return { transcript: new WeakRef<object>(messages), content: new WeakRef<object>(content) };
+  };
+  const { transcript, content } = prime();
+  v8.setFlagsFromString('--expose_gc');
+  const gc = vm.runInNewContext('gc') as () => void;
+  for (let attempt = 0; attempt < 20; attempt++) {
+    gc();
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  expect(transcript.deref()).toBeUndefined();
+  expect(content.deref()).toBeUndefined();
 });

@@ -643,9 +643,10 @@ function boundContentParts(content: StoredContentPart[]): StoredContentPart[] {
 }
 
 /**
- * Bounded, expiring lookup caches for projected versions. Entries are keyed by the exposed
- * immutable array (or an owned mutable array) and are invalidated when its structure changes
- * or a caller mutates it. Evicted or expired entries only cost a rescan, never correctness.
+ * Bounded, expiring lookup caches for projected versions. Entries are weakly keyed by the exposed
+ * immutable array (or an owned mutable array), so versions from cleared or closed conversations
+ * are released with their arrays, and entries are invalidated when structure changes or a caller
+ * mutates it. Evicted or expired entries only cost a rescan, never correctness.
  */
 const VERSION_INDEX_CACHE_MAX = 128;
 const VERSION_INDEX_CACHE_TTL_MS = 30_000;
@@ -665,37 +666,66 @@ type TranscriptIndex = {
   assistants: Map<string, number>;
 };
 
-const contentPartIndexes = new Map<object, VersionIndexCacheEntry<ContentPartIndex>>();
-const transcriptIndexes = new Map<object, VersionIndexCacheEntry<TranscriptIndex>>();
+class VersionIndexCache<T> {
+  private readonly entries = new WeakMap<object, VersionIndexCacheEntry<T>>();
+  private refs: WeakRef<object>[] = [];
 
-function readVersionIndex<T>(
-  cache: Map<object, VersionIndexCacheEntry<T>>,
-  key: object
-): T | undefined {
-  const entry = cache.get(key);
-  if (!entry) return undefined;
-  if (Date.now() >= entry.expiresAt) {
-    cache.delete(key);
-    return undefined;
+  read(key: object): T | undefined {
+    const entry = this.entries.get(key);
+    if (!entry) return undefined;
+    if (Date.now() >= entry.expiresAt) {
+      this.entries.delete(key);
+      return undefined;
+    }
+    return entry.value;
   }
-  // Refresh the entry so hot versions stay near the fresh end of the bounded cache.
-  cache.delete(key);
-  cache.set(key, entry);
-  return entry.value;
+
+  write(key: object, value: T): void {
+    const now = Date.now();
+    const existing = this.entries.get(key);
+    if (existing && now < existing.expiresAt) {
+      existing.value = value;
+      existing.expiresAt = now + VERSION_INDEX_CACHE_TTL_MS;
+      return;
+    }
+    this.entries.set(key, { value, expiresAt: now + VERSION_INDEX_CACHE_TTL_MS });
+    const live: WeakRef<object>[] = [];
+    let tracked = false;
+    for (const ref of this.refs) {
+      const refKey = ref.deref();
+      if (!refKey) continue;
+      const entry = this.entries.get(refKey);
+      if (!entry) continue;
+      if (now >= entry.expiresAt) {
+        this.entries.delete(refKey);
+        continue;
+      }
+      if (refKey === key) tracked = true;
+      live.push(ref);
+    }
+    if (!tracked) live.push(new WeakRef(key));
+    while (live.length > VERSION_INDEX_CACHE_MAX) {
+      const oldest = live.shift();
+      const oldestKey = oldest?.deref();
+      if (oldestKey) this.entries.delete(oldestKey);
+    }
+    this.refs = live;
+  }
+
+  delete(key: object): void {
+    this.entries.delete(key);
+  }
 }
 
-function writeVersionIndex<T>(
-  cache: Map<object, VersionIndexCacheEntry<T>>,
-  key: object,
-  value: T
-): void {
-  if (cache.has(key)) cache.delete(key);
-  while (cache.size >= VERSION_INDEX_CACHE_MAX) {
-    const oldest = cache.keys().next().value;
-    if (oldest === undefined) break;
-    cache.delete(oldest);
-  }
-  cache.set(key, { value, expiresAt: Date.now() + VERSION_INDEX_CACHE_TTL_MS });
+const contentPartIndexes = new VersionIndexCache<ContentPartIndex>();
+const transcriptIndexes = new VersionIndexCache<TranscriptIndex>();
+
+function readVersionIndex<T>(cache: VersionIndexCache<T>, key: object): T | undefined {
+  return cache.read(key);
+}
+
+function writeVersionIndex<T>(cache: VersionIndexCache<T>, key: object, value: T): void {
+  cache.write(key, value);
 }
 
 function invalidateContentPartIndex(value: unknown): void {

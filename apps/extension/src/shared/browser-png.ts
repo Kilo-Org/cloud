@@ -273,10 +273,9 @@ type Base64Uint8Array = Uint8Array & { toBase64?: () => string };
 
 const yieldToEventLoop = async (): Promise<void> => {
   const { scheduler } = globalThis as { scheduler?: { yield?: () => Promise<void> } };
-  const schedulerYield = scheduler?.yield;
 
-  if (schedulerYield !== undefined) {
-    await schedulerYield();
+  if (scheduler?.yield !== undefined) {
+    await scheduler.yield();
     return;
   }
 

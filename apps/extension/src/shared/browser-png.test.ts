@@ -530,7 +530,13 @@ describe('base64 png re-deflate', () => {
     const fromDescriptor = Object.getOwnPropertyDescriptor(Uint8Array, 'fromBase64');
     const toDescriptor = Object.getOwnPropertyDescriptor(Uint8Array.prototype, 'toBase64');
     const schedulerDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'scheduler');
-    const yieldSpy = vi.fn(async () => {});
+    const scheduler = {
+      yield: vi.fn(async function (this: unknown) {
+        if (this !== scheduler) {
+          throw new TypeError('Illegal invocation');
+        }
+      }),
+    };
 
     Object.defineProperty(Uint8Array, 'fromBase64', {
       configurable: true,
@@ -545,7 +551,7 @@ describe('base64 png re-deflate', () => {
     });
     Object.defineProperty(globalThis, 'scheduler', {
       configurable: true,
-      value: { yield: yieldSpy },
+      value: scheduler,
       writable: true,
     });
 
@@ -565,7 +571,7 @@ describe('base64 png re-deflate', () => {
       expectSameImage(recompressedBytes, fast);
       expect(unpaddedBytes.equals(recompressedBytes)).toBe(true);
       expect(spacedBytes.equals(recompressedBytes)).toBe(true);
-      expect(yieldSpy.mock.calls.length).toBeGreaterThan(0);
+      expect(scheduler.yield.mock.calls.length).toBeGreaterThan(0);
     } finally {
       restoreProperty(globalThis, 'scheduler', schedulerDescriptor);
       restoreProperty(Uint8Array, 'fromBase64', fromDescriptor);

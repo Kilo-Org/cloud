@@ -72,7 +72,10 @@ const UNADOPTABLE_RECHECK_MS = 10 * 60_000;
 const CHILD_PREFIX = 'child:';
 const CHILD_WORKTREE_PREFIX = 'child_worktree:';
 const CHILD_WORKTREE_INDEX_READY_KEY = 'child_worktree_index_ready';
+const AUTHORITY_CACHE_TTL_MS = 60_000;
 export const STACK_TARGET_PROBE_CONCURRENCY = 8;
+
+type CachedValue<T> = { value: T; expiresAt: number };
 
 /** A session id this Worker allocated; an RPC caller never chooses one. */
 function serverAllocatedSessionId(candidate: string): string {
@@ -162,6 +165,9 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   private readonly workspaceSessionId: string | null;
   private adopting: Promise<WorkspaceAuthorityRecord | undefined> | null = null;
   private backfillingChildWorktreeIndex: Promise<void> | null = null;
+  private cachedRecord: CachedValue<WorkspaceAuthorityRecord> | null = null;
+  private cachedDeleted: CachedValue<boolean> | null = null;
+  private cachedChildWorktreeIndexReady: CachedValue<true> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -385,7 +391,17 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
    * existed. Backfill it once, paginated and deletion-safe, then mark it ready.
    */
   private async ensureChildWorktreeIndex(): Promise<void> {
-    if ((await this.ctx.storage.get(CHILD_WORKTREE_INDEX_READY_KEY)) !== undefined) return;
+    const now = Date.now();
+    if (
+      this.cachedChildWorktreeIndexReady !== null &&
+      this.cachedChildWorktreeIndexReady.expiresAt > now
+    ) {
+      return;
+    }
+    if ((await this.ctx.storage.get(CHILD_WORKTREE_INDEX_READY_KEY)) !== undefined) {
+      this.cachedChildWorktreeIndexReady = { value: true, expiresAt: now + AUTHORITY_CACHE_TTL_MS };
+      return;
+    }
     this.backfillingChildWorktreeIndex ??= this.backfillChildWorktreeIndex().finally(() => {
       this.backfillingChildWorktreeIndex = null;
     });
@@ -415,7 +431,12 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       if (lastKey === undefined || lastKey === cursor) break;
       cursor = lastKey;
     }
-    this.putUnlessDeleted({ [CHILD_WORKTREE_INDEX_READY_KEY]: true });
+    if (this.putUnlessDeleted({ [CHILD_WORKTREE_INDEX_READY_KEY]: true })) {
+      this.cachedChildWorktreeIndexReady = {
+        value: true,
+        expiresAt: Date.now() + AUTHORITY_CACHE_TTL_MS,
+      };
+    }
   }
 
   private async readChildMetadata(authority: CloudAgentAuthority, childSessionId: string) {
@@ -479,9 +500,9 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       organizationId: null,
       delegationExpiresAt: null,
     };
-    if (await this.isDeleted()) return { state: 'deleted', ...absent };
     const record = await this.record();
     if (record === undefined) {
+      if (await this.isDeleted()) return { state: 'deleted', ...absent };
       // A workspace-first sandbox has an identity before any chat gives it
       // authority. It still reports unestablished: it may not launch children
       // or issue an MCP credential.
@@ -530,7 +551,6 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     ) {
       return this.refuseEstablishment('workspace_identity_conflict');
     }
-    if (await this.isDeleted()) return this.refuseEstablishment('workspace_identity_mismatch');
     let identity: WorkspaceIdentityRecord;
     try {
       identity = WorkspaceIdentityRecordSchema.parse({
@@ -544,7 +564,16 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     } catch {
       return this.refuseEstablishment('workspace_identity_mismatch');
     }
-    const stored = await this.readIdentity();
+    const values = await this.ctx.storage.get([DELETED_KEY, IDENTITY_KEY, RECORD_KEY]);
+    const now = Date.now();
+    if (values.get(DELETED_KEY) !== undefined) {
+      this.applyDeleted(true, now);
+      return this.refuseEstablishment('workspace_identity_mismatch');
+    }
+    this.cachedDeleted = { value: false, expiresAt: now + AUTHORITY_CACHE_TTL_MS };
+    const authority = this.parseRecord(values.get(RECORD_KEY));
+    this.cacheRecord(authority, now);
+    const stored = this.parseIdentity(values.get(IDENTITY_KEY));
     if (stored !== undefined) {
       if (
         stored.ownerId !== identity.ownerId ||
@@ -556,7 +585,6 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       this.lifecycleDiagnostic('workspace_identity_unchanged');
       return 'unchanged';
     }
-    const authority = await this.readRecord();
     if (
       authority !== undefined &&
       (authority.ownerId !== identity.ownerId ||
@@ -583,8 +611,9 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     expectedAuthorizationId: string;
     runtimeAuthorizationSeal: string;
   }): Promise<{ status: 'renewed' | 'not-needed' | 'denied' | 'retry' }> {
-    const record = await this.readRecord();
-    if (record === undefined || (await this.isDeleted())) return { status: 'denied' };
+    const first = await this.readRecordAndDeleted();
+    const record = first.record;
+    if (record === undefined || first.deleted) return { status: 'denied' };
     let fresh: RuntimeAuthorization;
     try {
       fresh = await unsealRuntimeAuthorization(
@@ -604,8 +633,9 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     if (fresh.state !== 'active' || Date.parse(fresh.delegationExpiresAt) <= now) {
       return { status: 'denied' };
     }
-    const current = await this.readRecord();
-    if (current === undefined || (await this.isDeleted())) return { status: 'denied' };
+    const second = await this.readRecordAndDeleted();
+    const current = second.record;
+    if (current === undefined || second.deleted) return { status: 'denied' };
     const unavailable = workspaceAuthorityUnavailableReason(current, now);
     if (unavailable === 'stored_authorization_revoked') return { status: 'denied' };
     if (unavailable === undefined) return { status: 'not-needed' };
@@ -703,9 +733,11 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
    * workspace that never established an authority is deleted the same way.
    */
   async markDeleted(): Promise<void> {
-    const alreadyDeleted = await this.isDeleted();
-    const hadIdentity = (await this.readIdentity()) !== undefined;
-    const hadAuthority = (await this.readRecord()) !== undefined;
+    this.applyDeleted(true, Date.now());
+    const values = await this.ctx.storage.get([DELETED_KEY, IDENTITY_KEY, RECORD_KEY]);
+    const alreadyDeleted = values.get(DELETED_KEY) !== undefined;
+    const hadIdentity = this.parseIdentity(values.get(IDENTITY_KEY)) !== undefined;
+    const hadAuthority = this.parseRecord(values.get(RECORD_KEY)) !== undefined;
     if (!alreadyDeleted) await this.ctx.storage.put(DELETED_KEY, { deletedAt: Date.now() });
     await this.ctx.storage.delete([
       RECORD_KEY,
@@ -720,6 +752,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
         await this.ctx.storage.delete([...batch.keys()]);
       }
     }
+    this.applyDeleted(true, Date.now());
     if (!alreadyDeleted) {
       this.lifecycleDiagnostic(
         hadIdentity || hadAuthority ? 'workspace_deleted' : 'workspace_deleted_unestablished'
@@ -803,10 +836,10 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   private async requireUnchanged(
     record: WorkspaceAuthorityRecord
   ): Promise<WorkspaceAuthorityRecord> {
-    const current = await this.readRecord();
+    const { record: current, deleted } = await this.readRecordAndDeleted();
     if (
+      deleted ||
       current === undefined ||
-      (await this.isDeleted()) ||
       current.authorization.id !== record.authorization.id ||
       workspaceAuthorityUnavailableReason(current, Date.now()) !== undefined
     ) {
@@ -830,10 +863,28 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
 
   /** The stored record, adopting it once from the chat that created the workspace. */
   private async record(): Promise<WorkspaceAuthorityRecord | undefined> {
-    if (await this.isDeleted()) return undefined;
-    const stored = await this.readRecord();
+    const now = Date.now();
+    if (
+      this.cachedDeleted !== null &&
+      this.cachedDeleted.expiresAt > now &&
+      this.cachedDeleted.value
+    ) {
+      return undefined;
+    }
+    if (this.cachedRecord !== null && this.cachedRecord.expiresAt > now) {
+      return this.cachedRecord.value;
+    }
+    const values = await this.ctx.storage.get([DELETED_KEY, RECORD_KEY, UNADOPTABLE_UNTIL_KEY]);
+    const readAt = Date.now();
+    if (values.get(DELETED_KEY) !== undefined) {
+      this.applyDeleted(true, readAt);
+      return undefined;
+    }
+    this.cachedDeleted = { value: false, expiresAt: readAt + AUTHORITY_CACHE_TTL_MS };
+    const stored = this.parseRecord(values.get(RECORD_KEY));
+    this.cacheRecord(stored, readAt);
     if (stored !== undefined) return stored;
-    const unadoptableUntil = await this.ctx.storage.get<number>(UNADOPTABLE_UNTIL_KEY);
+    const unadoptableUntil = values.get(UNADOPTABLE_UNTIL_KEY);
     if (typeof unadoptableUntil === 'number' && unadoptableUntil > Date.now()) return undefined;
     this.adopting ??= this.adoptFromAnchor().finally(() => {
       this.adopting = null;
@@ -864,13 +915,20 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       this.putUnlessDeleted({ [UNADOPTABLE_UNTIL_KEY]: Date.now() + UNADOPTABLE_RECHECK_MS });
       return undefined;
     }
-    if (await this.isDeleted()) return undefined;
-    const existing = await this.readRecord();
+    const values = await this.ctx.storage.get([DELETED_KEY, RECORD_KEY, IDENTITY_KEY]);
+    const readAt = Date.now();
+    if (values.get(DELETED_KEY) !== undefined) {
+      this.applyDeleted(true, readAt);
+      return undefined;
+    }
+    this.cachedDeleted = { value: false, expiresAt: readAt + AUTHORITY_CACHE_TTL_MS };
+    const existing = this.parseRecord(values.get(RECORD_KEY));
+    this.cacheRecord(existing, readAt);
     if (existing !== undefined) return existing;
     // A workspace-first sandbox recorded its identity before any chat. Only the
     // same owner, tenant and worktree may adopt authority, so a first chat from
     // another scope cannot take over the workspace.
-    const identity = await this.readIdentity();
+    const identity = this.parseIdentity(values.get(IDENTITY_KEY));
     if (
       identity !== undefined &&
       (identity.ownerId !== record.ownerId ||
@@ -911,7 +969,29 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   }
 
   private async readRecord(): Promise<WorkspaceAuthorityRecord | undefined> {
-    const parsed = WorkspaceAuthorityRecordSchema.safeParse(await this.ctx.storage.get(RECORD_KEY));
+    const record = this.parseRecord(await this.ctx.storage.get(RECORD_KEY));
+    this.cacheRecord(record, Date.now());
+    return record;
+  }
+
+  private async readRecordAndDeleted(): Promise<{
+    record: WorkspaceAuthorityRecord | undefined;
+    deleted: boolean;
+  }> {
+    const values = await this.ctx.storage.get([RECORD_KEY, DELETED_KEY]);
+    const now = Date.now();
+    if (values.get(DELETED_KEY) !== undefined) {
+      this.applyDeleted(true, now);
+      return { record: undefined, deleted: true };
+    }
+    this.cachedDeleted = { value: false, expiresAt: now + AUTHORITY_CACHE_TTL_MS };
+    const record = this.parseRecord(values.get(RECORD_KEY));
+    this.cacheRecord(record, now);
+    return { record, deleted: false };
+  }
+
+  private parseRecord(value: unknown): WorkspaceAuthorityRecord | undefined {
+    const parsed = WorkspaceAuthorityRecordSchema.safeParse(value);
     if (
       !parsed.success ||
       parsed.data.ownerId !== this.ownerId ||
@@ -922,10 +1002,23 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     return parsed.data;
   }
 
+  private cacheRecord(record: WorkspaceAuthorityRecord | undefined, now: number): void {
+    this.cachedRecord =
+      record === undefined ? null : { value: record, expiresAt: now + AUTHORITY_CACHE_TTL_MS };
+  }
+
+  private applyDeleted(deleted: true, now: number): void {
+    this.cachedDeleted = { value: deleted, expiresAt: now + AUTHORITY_CACHE_TTL_MS };
+    this.cachedRecord = null;
+    this.cachedChildWorktreeIndexReady = null;
+  }
+
   private async readIdentity(): Promise<WorkspaceIdentityRecord | undefined> {
-    const parsed = WorkspaceIdentityRecordSchema.safeParse(
-      await this.ctx.storage.get(IDENTITY_KEY)
-    );
+    return this.parseIdentity(await this.ctx.storage.get(IDENTITY_KEY));
+  }
+
+  private parseIdentity(value: unknown): WorkspaceIdentityRecord | undefined {
+    const parsed = WorkspaceIdentityRecordSchema.safeParse(value);
     if (
       !parsed.success ||
       parsed.data.ownerId !== this.ownerId ||
@@ -958,13 +1051,31 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
    */
   private putUnlessDeleted(entries: Record<string, unknown>): boolean {
     const { kv } = this.ctx.storage;
-    if (kv.get(DELETED_KEY) !== undefined) return false;
+    const now = Date.now();
+    if (kv.get(DELETED_KEY) !== undefined) {
+      this.applyDeleted(true, now);
+      return false;
+    }
     for (const [key, value] of Object.entries(entries)) kv.put(key, value);
+    this.cachedDeleted = { value: false, expiresAt: now + AUTHORITY_CACHE_TTL_MS };
+    if (Object.hasOwn(entries, RECORD_KEY)) {
+      this.cacheRecord(this.parseRecord(entries[RECORD_KEY]), now);
+    }
     return true;
   }
 
   private async isDeleted(): Promise<boolean> {
-    return (await this.ctx.storage.get(DELETED_KEY)) !== undefined;
+    const now = Date.now();
+    if (this.cachedDeleted !== null && this.cachedDeleted.expiresAt > now) {
+      return this.cachedDeleted.value;
+    }
+    const deleted = (await this.ctx.storage.get(DELETED_KEY)) !== undefined;
+    if (deleted) {
+      this.applyDeleted(true, now);
+    } else {
+      this.cachedDeleted = { value: false, expiresAt: now + AUTHORITY_CACHE_TTL_MS };
+    }
+    return deleted;
   }
 
   private async secret(): Promise<string> {

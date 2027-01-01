@@ -109,6 +109,7 @@ export const GET = createAdminLogExportRoute<Params, Row>({
   trpcPath: '/admin/api/api-request-log/download',
   auditMessage: 'Started API request log ZIP export',
   filenamePrefix: 'api-request-log',
+  maxDurationSeconds: maxDuration,
   auditMetadata: ({ ids, generationIds }) => ({
     logIds: ids.length > 0 ? ids : null,
     generationIdCount: generationIds.length,

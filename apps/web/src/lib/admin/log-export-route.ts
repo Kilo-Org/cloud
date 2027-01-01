@@ -33,6 +33,7 @@ type ExportRouteOptions<Params, Row extends ExportRow> = {
   trpcPath: string;
   auditMessage: string;
   filenamePrefix: string;
+  maxDurationSeconds: number;
   auditMetadata: (params: Params) => Record<string, unknown>;
   filenameSuffix: (params: Params) => string;
   parseParams: (searchParams: URLSearchParams) => Params | Response;
@@ -87,7 +88,7 @@ export function createAdminLogExportRoute<Params, Row extends ExportRow>(
 
       const stream = streamBatchedZipExport<Row>({
         startedAt,
-        maxDurationSeconds: 1800,
+        maxDurationSeconds: options.maxDurationSeconds,
         order: 'creation time',
         firstBatch,
         fetchBatch: prepared.fetchBatch,

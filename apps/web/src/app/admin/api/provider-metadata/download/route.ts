@@ -111,6 +111,7 @@ export const GET = createAdminLogExportRoute<Params, Row>({
   trpcPath: '/admin/api/provider-metadata/download',
   auditMessage: 'Started provider metadata ZIP export',
   filenamePrefix: 'provider-metadata',
+  maxDurationSeconds: maxDuration,
   auditMetadata: ({ usageId }) => ({ usageId }),
   filenameSuffix: ({ usageId }) => (usageId !== null ? `_id-${usageId}` : ''),
   parseParams: searchParams => {

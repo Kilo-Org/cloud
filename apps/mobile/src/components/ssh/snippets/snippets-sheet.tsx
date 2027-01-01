@@ -97,14 +97,13 @@ function SnippetsSheetBody({
     if (pending !== null) {
       return (
         <View className="gap-4">
-          <ScrollView
-            showsVerticalScrollIndicator={false}
-            className={`${LIST_MAX_HEIGHT_CLASS} rounded-md bg-muted p-2`}
-          >
-            <Text variant="mono" className="text-xs text-foreground">
-              {isolateLtrBidiText(displaySafeText(pending.command))}
-            </Text>
-          </ScrollView>
+          <View className="rounded-md bg-muted p-2">
+            <ScrollView showsVerticalScrollIndicator={false} className={LIST_MAX_HEIGHT_CLASS}>
+              <Text variant="mono" className="text-xs text-foreground">
+                {isolateLtrBidiText(displaySafeText(pending.command))}
+              </Text>
+            </ScrollView>
+          </View>
           <View className="flex-row gap-2">
             <Button
               variant="outline"

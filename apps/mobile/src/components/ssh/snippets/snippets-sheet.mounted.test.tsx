@@ -270,6 +270,34 @@ it('clears pending confirmation when the sheet is closed from the header', () =>
   expect(snippetRow(renderer, 'Multi')).toBeDefined();
 });
 
+it('keeps padding off the scroll container in the pending command preview', () => {
+  state.snippets = [{ id: 'global', hostId: null, label: 'Multi', command: 'echo one\necho two' }];
+  const renderer = mount(true);
+
+  press(snippetRow(renderer, 'Multi'));
+
+  const scroll = renderer.root.findByType('ScrollView');
+  const className: unknown = scroll.props.className;
+  if (typeof className !== 'string') {
+    throw new Error('preview scroll view has no className');
+  }
+  const tokens = className.split(/\s+/);
+  expect(tokens.some(token => /^(?:p|px|py|pt|pb|ps|pe|pl|pr)-/.test(token))).toBe(false);
+  expect(tokens).toContain('max-h-102');
+
+  const wrapper = renderer.root.findAllByType('View').find(node => node.children.includes(scroll));
+  if (wrapper === undefined) {
+    throw new Error('preview scroll view is not wrapped in a View');
+  }
+  const wrapperClassName: unknown = wrapper.props.className;
+  if (typeof wrapperClassName !== 'string') {
+    throw new Error('preview wrapper has no className');
+  }
+  expect(wrapperClassName.split(/\s+/)).toEqual(
+    expect.arrayContaining(['rounded-md', 'bg-muted', 'p-2'])
+  );
+});
+
 it('sends a plain single-line snippet immediately', () => {
   const onSelect = vi.fn<(snippet: unknown) => void>();
   const renderer = mount(true, onSelect);

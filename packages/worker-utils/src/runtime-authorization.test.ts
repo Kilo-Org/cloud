@@ -268,7 +268,7 @@ describe('runtime authorization', () => {
     }
   });
 
-  it('returns the verified principal and reuses a supplied snapshot after revalidating it', async () => {
+  it('reuses a verified admission snapshot once and refuses forged, expired, or mismatched snapshots', async () => {
     const adapter = adapters();
     const input = {
       ...commonInput,
@@ -280,26 +280,66 @@ describe('runtime authorization', () => {
         tokenSource: 'cloud-agent',
       },
     };
-    const principal = await assertRuntimeAdmissionActive(input);
-    expect(principal).toMatchObject({ id: 'user', apiTokenPepper: 'user-pepper' });
+    const snapshot = await assertRuntimeAdmissionActive(input);
     expect(adapter.getPrincipal).toHaveBeenCalledTimes(1);
 
     await expect(
-      createRuntimeAuthorizationForAdmission({ ...input, verifiedPrincipal: principal })
+      createRuntimeAuthorizationForAdmission({ ...input, verifiedPrincipal: snapshot })
     ).resolves.toMatchObject({ authorization: { userId: 'user', organizationId: 'org' } });
     expect(adapter.getPrincipal).toHaveBeenCalledTimes(1);
 
-    for (const verifiedPrincipal of [
-      { ...principal, id: 'other' },
-      { ...principal, blockedAt: '2026-01-01T00:00:00.000Z' },
-      { ...principal, apiTokenPepper: 'rotated-away' },
-      { ...principal, id: '' },
+    // The snapshot is single-use.
+    await expect(
+      createRuntimeAuthorizationForAdmission({ ...input, verifiedPrincipal: snapshot })
+    ).rejects.toThrow('Invalid runtime admission');
+    expect(adapter.getPrincipal).toHaveBeenCalledTimes(1);
+
+    // A plain principal shape cannot forge the capability.
+    for (const forged of [
+      {},
+      {
+        id: 'user',
+        apiTokenPepper: 'user-pepper',
+        blockedAt: null,
+        blockedReason: null,
+        isBot: false,
+      },
     ]) {
       await expect(
-        createRuntimeAuthorizationForAdmission({ ...input, verifiedPrincipal })
+        createRuntimeAuthorizationForAdmission({
+          ...input,
+          verifiedPrincipal: forged as never,
+        })
       ).rejects.toThrow('Invalid runtime admission');
     }
-    expect(adapter.getPrincipal).toHaveBeenCalledTimes(1);
+
+    // A snapshot minted for a different admission is refused.
+    await expect(
+      createRuntimeAuthorizationForAdmission({
+        ...input,
+        admission: { ...input.admission, userId: 'other' },
+        verifiedPrincipal: await assertRuntimeAdmissionActive(input),
+      })
+    ).rejects.toThrow('Invalid runtime admission');
+    await expect(
+      createRuntimeAuthorizationForAdmission({
+        ...input,
+        admission: { ...input.admission, tokenSource: 'other' },
+        verifiedPrincipal: await assertRuntimeAdmissionActive(input),
+      })
+    ).rejects.toThrow('Invalid runtime admission');
+
+    // The snapshot expires after its bounded freshness window.
+    const expired = await assertRuntimeAdmissionActive(input);
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(Date.now() + 60_000);
+      await expect(
+        createRuntimeAuthorizationForAdmission({ ...input, verifiedPrincipal: expired })
+      ).rejects.toThrow('Invalid runtime admission');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('issues the earlier combined token unless per-destination tokens are requested', async () => {

@@ -42,7 +42,7 @@ function sealInput(overrides: { connectionString?: string; organizationId?: stri
     secret,
     connectionString: overrides.connectionString ?? connectionString,
     resourceId: 'session',
-    ...(overrides.organizationId === undefined ? { organizationId: 'org' } : {}),
+    organizationId: overrides.organizationId ?? 'org',
     environment: 'production' as const,
   };
 }
@@ -129,6 +129,27 @@ describe('createWorktreeChatAdmission', () => {
     await chatAdmission.sealRuntimeAuthorization(sealInput());
 
     expect(getPrincipal).toHaveBeenCalledTimes(1);
+  });
+
+  it('honors an organizationId override when sealing', async () => {
+    const { adapter, getMembership } = countingAdapters();
+    const chatAdmission = admission(adapter, { organizationId: 'other-org' });
+
+    await expect(
+      chatAdmission.sealRuntimeAuthorization(sealInput({ organizationId: 'other-org' }))
+    ).resolves.toMatchObject({ authorization: { organizationId: 'other-org' } });
+    expect(getMembership).toHaveBeenCalledWith(
+      expect.objectContaining({ organizationId: 'other-org', userId: 'user' })
+    );
+  });
+
+  it('rejects a seal organizationId that differs from the admitted organization', async () => {
+    const { adapter } = countingAdapters();
+    const chatAdmission = admission(adapter, { organizationId: 'org' });
+
+    await expect(
+      chatAdmission.sealRuntimeAuthorization(sealInput({ organizationId: 'other-org' }))
+    ).rejects.toThrow('Invalid runtime admission');
   });
 
   it('rejects a missing, blocked, or rotated-pepper principal on seal without a prior check', async () => {

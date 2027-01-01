@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   boundIngestEvent,
   isWithinIngestEventLimit,
@@ -295,7 +295,40 @@ describe('isWithinIngestEventLimit', () => {
     expect(isWithinIngestEventLimit('€'.repeat(Math.floor(MAX_INGEST_EVENT_BYTES / 3) + 1))).toBe(
       false
     );
+    expect(isWithinIngestEventLimit('😀'.repeat(MAX_INGEST_EVENT_BYTES / 4))).toBe(true);
+    expect(isWithinIngestEventLimit('😀'.repeat(MAX_INGEST_EVENT_BYTES / 4 + 1))).toBe(false);
     expect(isWithinIngestEventLimit({ text: 'a'.repeat(MAX_INGEST_EVENT_BYTES) })).toBe(false);
+    expect(isWithinIngestEventLimit(undefined)).toBe(true);
+    expect(isWithinIngestEventLimit({ value: 1n })).toBe(false);
+  });
+
+  it('rejects strings whose UTF-16 length already exceeds the byte cap without scanning', () => {
+    const charCodeAt = vi.spyOn(String.prototype, 'charCodeAt');
+    let result = true;
+    let calls = -1;
+    try {
+      result = isWithinIngestEventLimit('a'.repeat(MAX_INGEST_EVENT_BYTES + 1));
+      calls = charCodeAt.mock.calls.length;
+    } finally {
+      charCodeAt.mockRestore();
+    }
+    expect(result).toBe(false);
+    expect(calls).toBe(0);
+  });
+
+  it('stops scanning a multi-byte string once the running byte count exceeds the cap', () => {
+    const charCodeAt = vi.spyOn(String.prototype, 'charCodeAt');
+    let result = true;
+    let calls = -1;
+    try {
+      result = isWithinIngestEventLimit('€'.repeat(MAX_INGEST_EVENT_BYTES));
+      calls = charCodeAt.mock.calls.length;
+    } finally {
+      charCodeAt.mockRestore();
+    }
+    expect(result).toBe(false);
+    expect(calls).toBeGreaterThan(0);
+    expect(calls).toBeLessThanOrEqual(Math.floor(MAX_INGEST_EVENT_BYTES / 3) + 2);
   });
 });
 
@@ -469,5 +502,42 @@ describe('boundIngestEvent', () => {
         },
       })
     ).toBeNull();
+  });
+
+  it('serializes an oversized event once when projection and slimming are no-ops', () => {
+    const stringify = vi.spyOn(JSON, 'stringify');
+    let result: unknown = 'unset';
+    let calls = -1;
+    try {
+      result = boundIngestEvent({
+        type: 'kilo.chunk',
+        properties: { text: huge },
+      });
+      calls = stringify.mock.calls.length;
+    } finally {
+      stringify.mockRestore();
+    }
+    expect(result).toBeNull();
+    expect(calls).toBe(1);
+  });
+
+  it('skips re-serializing an unchanged slimmed payload after projection', () => {
+    const stringify = vi.spyOn(JSON, 'stringify');
+    let result: unknown = 'unset';
+    let calls = -1;
+    try {
+      result = boundIngestEvent({
+        type: 'session.error',
+        properties: {
+          error: { name: 'APIError', data: { message: 'provider failed' } },
+          filler: huge,
+        },
+      });
+      calls = stringify.mock.calls.length;
+    } finally {
+      stringify.mockRestore();
+    }
+    expect(result).toBeNull();
+    expect(calls).toBe(2);
   });
 });

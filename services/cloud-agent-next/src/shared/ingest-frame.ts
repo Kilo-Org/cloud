@@ -24,7 +24,9 @@ import { projectSafeAssistantError } from './assistant-failure.js';
  */
 export const MAX_INGEST_EVENT_BYTES = 1 * 1024 * 1024;
 
-function utf8ByteLength(value: string): number {
+function isUtf8WithinLimit(value: string): boolean {
+  // Every UTF-16 code unit encodes to at least one UTF-8 byte.
+  if (value.length > MAX_INGEST_EVENT_BYTES) return false;
   let bytes = 0;
   for (let index = 0; index < value.length; index++) {
     const code = value.charCodeAt(index);
@@ -39,8 +41,9 @@ function utf8ByteLength(value: string): number {
       bytes += 4;
       index++;
     } else bytes += 3;
+    if (bytes > MAX_INGEST_EVENT_BYTES) return false;
   }
-  return bytes;
+  return true;
 }
 
 /** Whether a serialized or serializable ingest value fits in the persisted byte cap. */
@@ -55,7 +58,7 @@ export function isWithinIngestEventLimit(value: unknown): boolean {
     }
   }
   if (serialized === undefined) return true;
-  return utf8ByteLength(serialized) <= MAX_INGEST_EVENT_BYTES;
+  return isUtf8WithinLimit(serialized);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -241,7 +244,9 @@ export function boundIngestEvent(
     const normalized = normalizedConversationEvent(projected);
     return normalized !== null && withinIngestEventLimit(normalized) ? normalized : null;
   }
-  if (withinIngestEventLimit(projected)) return projected;
+  if (projected.properties !== event.properties && withinIngestEventLimit(projected)) {
+    return projected;
+  }
   const slimmed = slimPersistedKilocodeEvent({
     type: projected.type,
     event: projected.type,
@@ -250,6 +255,7 @@ export function boundIngestEvent(
   if (!isRecord(slimmed)) return null;
   const slimmedProperties = slimmed.properties;
   if (!isRecord(slimmedProperties)) return null;
+  if (slimmedProperties === projected.properties) return null;
   const bounded = withIngestProperties(projected, slimmedProperties);
   return withinIngestEventLimit(bounded) ? bounded : null;
 }

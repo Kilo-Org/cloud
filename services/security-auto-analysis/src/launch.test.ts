@@ -1688,19 +1688,35 @@ describe('startSecurityAnalysis scheduled triage reuse', () => {
       return Response.json({ result: { data: { executionId: 'exec-123', status: 'running' } } });
     });
 
-    await expect(
-      startSecurityAnalysis(
-        scheduledParams(cloudAgentFetch as never, {
-          finding: fallbackFinding as never,
-          triageModel: 'opencode-go/retired-model',
-          analysisModel: 'opencode-go/retired-model',
-        })
-      )
-    ).resolves.toMatchObject({ started: true, triageOnly: false });
+    const params = scheduledParams(cloudAgentFetch as never, {
+      finding: fallbackFinding as never,
+      triageModel: 'opencode-go/retired-model',
+      analysisModel: 'opencode-go/retired-model',
+    });
+
+    await expect(startSecurityAnalysis(params)).resolves.toMatchObject({
+      started: true,
+      triageOnly: false,
+    });
 
     expect(triageSecurityFinding).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(vi.mocked(setFindingPending).mock.calls[0]?.[2]).toEqual(fallbackFinding.analysis);
+    const prepareAnalysis = vi.mocked(setFindingPending).mock.calls[1]?.[2];
+    expect(setFindingPending).toHaveBeenNthCalledWith(
+      2,
+      {},
+      params.lifecycleClaim,
+      expect.objectContaining({
+        triage: existingTriage,
+        triageModel: 'kilo-auto/efficient',
+        analysisModel: 'kilo-auto/efficient',
+        modelUsed: 'kilo-auto/efficient',
+      }),
+      { phase: 'prepare' }
+    );
+    expect(prepareAnalysis?.triageModel).not.toBe('opencode-go/retired-model');
+    expect(prepareAnalysis?.findingDataSnapshot).toEqual(previousAnalysis.findingDataSnapshot);
   });
 });
 

@@ -1,5 +1,6 @@
 /* eslint-disable max-lines, no-promise-executor-return, promise/avoid-new, promise/always-return, promise/prefer-await-to-then, jest/no-conditional-in-test, unicorn/consistent-function-scoping -- Stream fixtures need raw promises and conditional fakes. */
 import { describe, expect, it, vi } from 'vitest';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import {
   fetchKiloGatewayChatCompletionStream,
@@ -10,6 +11,12 @@ import {
 import type { KiloGatewayToolDefinition, KiloGatewayToolName } from './kilo-api-client';
 import type { FetchLike } from './kilo-api-url';
 import { buildWebMcpToolDefinitions } from './web-mcp-tools';
+
+const organizationHeader = vi.hoisted(() => 'x-test-organizationid');
+vi.mock('@kilocode/uts-contracts', async importOriginal => ({
+  ...(await importOriginal<typeof UtsContracts>()),
+  ORGANIZATION_ID_HEADER: organizationHeader,
+}));
 
 const jsonRequestBodySchema = z.record(z.string(), z.unknown());
 
@@ -118,7 +125,7 @@ describe('kilo gateway chat stream client', () => {
     });
     expect(contentDeltas).toStrictEqual(['I will ', 'inspect.']);
     expect(seen[0]?.headers.get('accept')).toBe('text/event-stream');
-    expect(seen[0]?.headers.get('x-kilocode-organizationid')).toBe('org-1');
+    expect(seen[0]?.headers.get(organizationHeader)).toBe('org-1');
     expect(seen[0]?.body).toMatchObject({ stream: true });
   });
 

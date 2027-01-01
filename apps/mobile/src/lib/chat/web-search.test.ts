@@ -3,6 +3,7 @@ import { onlineManager } from '@tanstack/react-query';
 import { ToolFailure } from '@kilocode/harness-sdk';
 import { Effect, Result } from 'effect';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 
 import { i18n } from '@/i18n';
 
@@ -16,6 +17,12 @@ import {
   webSearchDefault,
   webSearchEnabledFor,
 } from './web-search-setting';
+
+const organizationHeader = vi.hoisted(() => 'x-test-organizationid');
+vi.mock('@kilocode/uts-contracts', async importOriginal => ({
+  ...(await importOriginal<typeof UtsContracts>()),
+  ORGANIZATION_ID_HEADER: organizationHeader,
+}));
 
 const world = vi.hoisted(() => ({
   token: 'token-one' as string | null,
@@ -184,7 +191,7 @@ describe('a web search', () => {
     const [request] = world.requests;
     expect(request?.url).toBe('http://localhost:3000/api/exa/search');
     expect(request?.headers.Authorization).toBe('Bearer token-one');
-    expect(request?.headers['x-kilocode-organizationid']).toBe('org-1');
+    expect(request?.headers[organizationHeader]).toBe('org-1');
     expect(JSON.parse(request?.body ?? '')).toEqual({
       query: 'who won the match last night',
       numResults: 5,

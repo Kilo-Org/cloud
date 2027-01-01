@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import {
   fetchKiloOrganizations,
   fetchKiloGatewayModels,
@@ -7,6 +8,12 @@ import {
   thinkingEffortLabel,
 } from './kilo-api-client';
 import type { FetchLike } from './kilo-api-url';
+
+const organizationHeader = vi.hoisted(() => 'x-test-organizationid');
+vi.mock('@kilocode/uts-contracts', async importOriginal => ({
+  ...(await importOriginal<typeof UtsContracts>()),
+  ORGANIZATION_ID_HEADER: organizationHeader,
+}));
 
 const jsonResponse = (body: unknown, init: ResponseInit = {}): Response =>
   Response.json(body, {
@@ -61,8 +68,8 @@ describe('kilo API client', () => {
     expect(Object.fromEntries(request.headers.entries())).toMatchObject({
       accept: 'application/json',
       authorization: 'Bearer token-1',
-      'x-kilocode-organizationid': 'org-1',
     });
+    expect(request.headers.get(organizationHeader)).toBe('org-1');
   });
 
   it('fetches organizations with bearer auth', async () => {

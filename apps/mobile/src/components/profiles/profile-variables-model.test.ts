@@ -118,10 +118,17 @@ describe('validateNetworkSecretInput', () => {
     expect(validateNetworkSecretInput({ ...valid, key: 'GH_TOKEN' })).toBe('key-reserved');
     expect(validateNetworkSecretInput({ ...valid, key: 'GITLAB_TOKEN' })).toBe('key-reserved');
     expect(validateNetworkSecretInput({ ...valid, key: 'BITBUCKET_TOKEN' })).toBe('key-reserved');
+    expect(validateNetworkSecretInput({ ...valid, key: 'HOME' })).toBe('key-reserved');
+    expect(validateNetworkSecretInput({ ...valid, key: 'PATH' })).toBe('key-reserved');
+    expect(validateNetworkSecretInput({ ...valid, key: 'KILO_API_KEY' })).toBe('key-reserved');
+    expect(validateNetworkSecretInput({ ...valid, key: 'XDG_CONFIG_HOME' })).toBe('key-reserved');
+    expect(validateNetworkSecretInput({ ...valid, key: 'NODE_OPTIONS' })).toBe('key-reserved');
+    expect(validateNetworkSecretInput({ ...valid, key: 'LD_PRELOAD' })).toBe('key-reserved');
+    expect(validateNetworkSecretInput({ ...valid, key: 'home' })).toBeNull();
     expect(validateNetworkSecretInput(valid, ['SENTRY_TOKEN'])).toBe('duplicate');
   });
 
-  it('requires a non-empty value within the bound without newlines or NUL', () => {
+  it('requires a bounded non-empty value without newlines, NUL, or masked placeholders', () => {
     expect(validateNetworkSecretInput({ ...valid, value: '' })).toBe('value-required');
     expect(validateNetworkSecretInput({ ...valid, value: 'a'.repeat(8193) })).toBe(
       'value-too-long'
@@ -129,6 +136,8 @@ describe('validateNetworkSecretInput', () => {
     expect(validateNetworkSecretInput({ ...valid, value: 'a\nb' })).toBe('value-invalid');
     expect(validateNetworkSecretInput({ ...valid, value: 'a\rb' })).toBe('value-invalid');
     expect(validateNetworkSecretInput({ ...valid, value: 'a\0b' })).toBe('value-invalid');
+    expect(validateNetworkSecretInput({ ...valid, value: '••••' })).toBe('value-invalid');
+    expect(validateNetworkSecretInput({ ...valid, value: '<unchanged>' })).toBe('value-invalid');
   });
 
   it('requires between one and ten valid hosts', () => {

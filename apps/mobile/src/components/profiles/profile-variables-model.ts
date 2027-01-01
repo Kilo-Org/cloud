@@ -8,6 +8,8 @@
  * edit applies.
  */
 
+import { isReservedEnvironmentKey } from '@kilocode/app-shared/agent-profile';
+
 import {
   cleanVariableKey,
   isReservedVariableKey,
@@ -81,6 +83,9 @@ const SCM_ENVIRONMENT_KEYS: ReadonlySet<string> = new Set([
   'GITLAB_SUBFOLDER',
   'BITBUCKET_TOKEN',
 ]);
+
+const MASKED_SECRET_VALUE = '••••';
+const ENVIRONMENT_SECRET_PLACEHOLDER = '<unchanged>';
 
 const FORBIDDEN_NETWORK_SECRET_HOSTS: ReadonlySet<string> = new Set([
   'api.github.com',
@@ -207,7 +212,7 @@ export function validateNetworkSecretInput(
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
     return 'key-invalid';
   }
-  if (SCM_ENVIRONMENT_KEYS.has(key)) {
+  if (isReservedEnvironmentKey(key) || SCM_ENVIRONMENT_KEYS.has(key)) {
     return 'key-reserved';
   }
   if (takenKeys.includes(key)) {
@@ -219,7 +224,11 @@ export function validateNetworkSecretInput(
   if (input.value.length > NETWORK_SECRET_LIMITS.MAX_VALUE_LENGTH) {
     return 'value-too-long';
   }
-  if (/[\r\n\0]/.test(input.value)) {
+  if (
+    input.value === MASKED_SECRET_VALUE ||
+    input.value === ENVIRONMENT_SECRET_PLACEHOLDER ||
+    /[\r\n\0]/.test(input.value)
+  ) {
     return 'value-invalid';
   }
   if (input.allowedHosts.length === 0) {

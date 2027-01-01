@@ -1215,6 +1215,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
     markRetryable(
       this.prototype.getMetadata,
+      this.prototype.getMetadataAndRuntimeAuthorizationStatus,
       this.prototype.getFactoryQuestions,
       this.prototype.getAvailableCommands,
       this.prototype.exportWorkspaceAuthoritySeed,
@@ -6972,6 +6973,24 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         ? workspaceSessionIdForMetadata(this.metadata)
         : undefined;
     return workspaceSessionId === undefined ? status : { ...status, workspaceSessionId };
+  }
+
+  /**
+   * One read returning both stored metadata and runtime-authorization status
+   * for continuation preflight, avoiding two RPCs to the same instance.
+   */
+  async getMetadataAndRuntimeAuthorizationStatus(): Promise<{
+    metadata: SessionMetadata | null;
+    status: {
+      state: 'legacy' | 'active' | 'expired' | 'revoked';
+      id?: string;
+      workspaceSessionId?: string;
+    };
+  }> {
+    await this.initialized;
+    const metadata = this.metadataSnapshot();
+    const status = await this.getRuntimeAuthorizationStatus();
+    return { metadata, status };
   }
 
   /**

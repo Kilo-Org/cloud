@@ -11,6 +11,8 @@
  * preflight on the caller's identity and hands the preflighted intent back for
  * admission, where the DO rebuilds it and refuses if the session moved on.
  */
+import { TRPCError } from '@trpc/server';
+import { SESSION_READ_UNAVAILABLE_MESSAGES } from '@kilocode/app-shared/cloud-agent-error';
 import type { BalanceOnlyResult } from '../balance-validation.js';
 import { validateUtsWriteAdmission } from '../uts-write-admission.js';
 import {
@@ -24,14 +26,20 @@ import {
 } from './prompt-balance.js';
 import type {} from '../control-plane/session/session-do.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
+import { createDOReplayBudget } from '../utils/do-replay-budget.js';
+import { withSessionDOReplay } from './session-rpc-replay.js';
+import { parseFetchedSessionMetadata } from './metadata.js';
 import { currentCallbackTraceContext } from '../trace.js';
 import type { Env } from '../types.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { ControlPlaneAnswerReply } from '../shared/control-plane-protocol.js';
+import type { SessionMetadata } from '../persistence/session-metadata.js';
 import { preflightSessionRuntime } from './model-preflight.js';
 import {
+  classifyRuntimeAuthorizationStatus,
   inspectRuntimeAuthorizationStatus,
   preflightAndAdmitContinuation,
+  runtimeAuthorizationStatusReadRequired,
   type QueueMessageContext,
   type QueueMessageInput,
 } from './queue-message.js';
@@ -177,23 +185,68 @@ export async function answerWithAdmission(params: {
     return { outcome: 'unavailable' };
   }
 
-  const [balanceResult, metadataResult, statusResult] = await Promise.allSettled([
-    balancePreflight,
-    preflightSessionRuntime({
+  const preflight = (async () => {
+    if (!runtimeAuthorizationStatusReadRequired(continuationCtx)) {
+      const metadata = await preflightSessionRuntime({
+        env: params.env,
+        ctx: params.ctx,
+        userId: params.userId,
+        cloudAgentSessionId: params.cloudAgentSessionId,
+        procedure: 'kilo.answer',
+      });
+      const runtimeAuthorization = await inspectRuntimeAuthorizationStatus(
+        params.cloudAgentSessionId,
+        continuationCtx
+      );
+      return { metadata, runtimeAuthorization };
+    }
+    const combined = await withSessionDOReplay<{
+      metadata: SessionMetadata | null;
+      status: {
+        state: 'legacy' | 'active' | 'expired' | 'revoked';
+        id?: string;
+        workspaceSessionId?: string;
+      };
+    }>(
+      () =>
+        getSandboxSessionStub(params.env, params.userId, params.cloudAgentSessionId, {
+          retry: { maxRetries: 0 },
+        }).getMetadataAndRuntimeAuthorizationStatus(),
+      createDOReplayBudget(),
+      'read',
+      'getMetadata',
+      () =>
+        new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: SESSION_READ_UNAVAILABLE_MESSAGES.getMetadata,
+        })
+    );
+    const parsedMetadata = parseFetchedSessionMetadata(
+      params.userId,
+      params.cloudAgentSessionId,
+      combined.metadata
+    );
+    const metadata = await preflightSessionRuntime({
       env: params.env,
       ctx: params.ctx,
       userId: params.userId,
       cloudAgentSessionId: params.cloudAgentSessionId,
       procedure: 'kilo.answer',
-    }),
-    inspectRuntimeAuthorizationStatus(params.cloudAgentSessionId, continuationCtx),
-  ]);
-  // Preserve serial precedence: balance refusal wins, then metadata errors,
-  // then read-only runtime-authorization refusals.
-  if (balanceResult.status === 'rejected') throw balanceResult.reason;
-  if (balanceResult.value.outcome === 'balance') return balanceResult.value;
-  if (metadataResult.status === 'rejected') throw metadataResult.reason;
-  if (statusResult.status === 'rejected') throw statusResult.reason;
+      metadata: parsedMetadata,
+    });
+    const runtimeAuthorization = classifyRuntimeAuthorizationStatus(
+      params.cloudAgentSessionId,
+      continuationCtx,
+      combined.status
+    );
+    return { metadata, runtimeAuthorization };
+  })();
+  void preflight.catch(() => undefined);
+  // Preserve serial precedence: balance refusal wins before awaiting any
+  // metadata or runtime-authorization error.
+  const balanceResult = await balancePreflight;
+  if (balanceResult.outcome === 'balance') return balanceResult;
+  const reads = await preflight;
 
   const intent = dispatch.intent;
   const input: QueueMessageInput = {
@@ -218,10 +271,7 @@ export async function answerWithAdmission(params: {
         ? stub.admitAnswerContinuation(payload)
         : stub.admitAnswerContinuation(payload, traceContext);
     },
-    {
-      metadata: metadataResult.value,
-      runtimeAuthorization: statusResult.value,
-    }
+    reads
   );
   if (admitted === 'sent') return { outcome: 'sent' };
   if (admitted === 'queue-full') return { outcome: 'queue-full' };

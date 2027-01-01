@@ -102,14 +102,32 @@ function makeStub(overrides: {
   answer?: unknown;
   getMetadata?: ReturnType<typeof vi.fn>;
   getRuntimeAuthorizationStatus?: ReturnType<typeof vi.fn>;
+  getMetadataAndRuntimeAuthorizationStatus?: ReturnType<typeof vi.fn>;
   admitAnswerContinuation?: ReturnType<typeof vi.fn>;
   recoverExpiredRuntimeAuthorization?: ReturnType<typeof vi.fn>;
 }) {
+  const getMetadata = overrides.getMetadata ?? vi.fn().mockResolvedValue(metadata);
+  const getRuntimeAuthorizationStatus =
+    overrides.getRuntimeAuthorizationStatus ?? vi.fn().mockResolvedValue({ state: 'active' });
+  const getMetadataOverride = overrides.getMetadata as unknown as (() => unknown) | undefined;
+  const getRuntimeAuthorizationStatusOverride =
+    overrides.getRuntimeAuthorizationStatus as unknown as (() => unknown) | undefined;
+  const getMetadataAndRuntimeAuthorizationStatus =
+    overrides.getMetadataAndRuntimeAuthorizationStatus ??
+    vi.fn(async () => {
+      const [resolvedMetadata, status] = await Promise.all([
+        getMetadataOverride ? getMetadataOverride() : metadata,
+        getRuntimeAuthorizationStatusOverride
+          ? getRuntimeAuthorizationStatusOverride()
+          : { state: 'active' as const },
+      ]);
+      return { metadata: resolvedMetadata, status };
+    });
   const stub = {
     answer: vi.fn().mockResolvedValue(overrides.answer ?? continuationReply),
-    getMetadata: overrides.getMetadata ?? vi.fn().mockResolvedValue(metadata),
-    getRuntimeAuthorizationStatus:
-      overrides.getRuntimeAuthorizationStatus ?? vi.fn().mockResolvedValue({ state: 'active' }),
+    getMetadata,
+    getRuntimeAuthorizationStatus,
+    getMetadataAndRuntimeAuthorizationStatus,
     admitAnswerContinuation: overrides.admitAnswerContinuation ?? vi.fn().mockResolvedValue('sent'),
     recoverExpiredRuntimeAuthorization:
       overrides.recoverExpiredRuntimeAuthorization ??
@@ -127,22 +145,19 @@ beforeEach(() => {
 });
 
 describe('answerWithAdmission continuation preflight', () => {
-  it('runs the balance, metadata, and runtime-authorization reads concurrently after beforeContinuation', async () => {
+  it('runs balance concurrently with the single consolidated continuation read', async () => {
     const balanceGate = deferred<BalanceOnlyResult>();
-    const metadataGate = deferred<CloudAgentSessionState>();
-    const statusGate = deferred<{ state: 'active' }>();
+    const combinedGate = deferred<{
+      metadata: CloudAgentSessionState;
+      status: { state: 'active' };
+    }>();
     let beforeContinuationRan = false;
     let balanceStarted = false;
-    let metadataStarted = false;
-    let statusStarted = false;
+    let combinedStarted = false;
     const stub = makeStub({
-      getMetadata: vi.fn(() => {
-        metadataStarted = true;
-        return metadataGate.promise;
-      }),
-      getRuntimeAuthorizationStatus: vi.fn(() => {
-        statusStarted = true;
-        return statusGate.promise;
+      getMetadataAndRuntimeAuthorizationStatus: vi.fn(() => {
+        combinedStarted = true;
+        return combinedGate.promise;
       }),
     });
 
@@ -165,16 +180,17 @@ describe('answerWithAdmission continuation preflight', () => {
     });
     await flushMicrotasks();
 
-    // Every Wave A read is in flight before any one of them completes.
+    // Balance and the one combined Session DO read overlap.
     expect(balanceStarted).toBe(true);
-    expect(metadataStarted).toBe(true);
-    expect(statusStarted).toBe(true);
+    expect(combinedStarted).toBe(true);
+    expect(stub.getMetadataAndRuntimeAuthorizationStatus).toHaveBeenCalledOnce();
 
     balanceGate.resolve({ success: true });
-    metadataGate.resolve(metadata);
-    statusGate.resolve({ state: 'active' });
+    combinedGate.resolve({ metadata, status: { state: 'active' } });
 
     await expect(pending).resolves.toEqual({ outcome: 'sent' });
+    expect(stub.getMetadata).not.toHaveBeenCalled();
+    expect(stub.getRuntimeAuthorizationStatus).not.toHaveBeenCalled();
     expect(stub.admitAnswerContinuation).toHaveBeenCalledOnce();
   });
 
@@ -216,10 +232,59 @@ describe('answerWithAdmission continuation preflight', () => {
       })
     ).resolves.toEqual({ outcome: 'sent' });
 
-    expect(stub.getMetadata).toHaveBeenCalledTimes(1);
-    expect(stub.getRuntimeAuthorizationStatus).toHaveBeenCalledTimes(1);
+    expect(stub.getMetadataAndRuntimeAuthorizationStatus).toHaveBeenCalledTimes(1);
+    expect(stub.getMetadata).not.toHaveBeenCalled();
+    expect(stub.getRuntimeAuthorizationStatus).not.toHaveBeenCalled();
     expect(assertKiloModelAvailable).toHaveBeenCalledTimes(1);
     expect(stub.admitAnswerContinuation).toHaveBeenCalledOnce();
+  });
+
+  it('uses a single getMetadata read when runtime-authorization inspection is not required', async () => {
+    const stub = makeStub({});
+
+    await expect(
+      answerWithAdmission({
+        env: makeEnv(),
+        userId: USER_ID,
+        authToken: 'fixture',
+        cloudAgentSessionId: SESSION_ID,
+        reply: { action: 'answer', questionId: 'q_1', answers: [['yes']] },
+        deps: { validatePromptBalance: vi.fn().mockResolvedValue({ success: true }) },
+      })
+    ).resolves.toEqual({ outcome: 'sent' });
+
+    expect(stub.getMetadata).toHaveBeenCalledTimes(1);
+    expect(stub.getMetadataAndRuntimeAuthorizationStatus).not.toHaveBeenCalled();
+    expect(stub.getRuntimeAuthorizationStatus).not.toHaveBeenCalled();
+    expect(stub.admitAnswerContinuation).toHaveBeenCalledOnce();
+  });
+
+  it('returns balance refusal without awaiting the pending combined read and absorbs its rejection', async () => {
+    const combinedGate = deferred<{
+      metadata: CloudAgentSessionState;
+      status: { state: 'active' };
+    }>();
+    makeStub({
+      getMetadataAndRuntimeAuthorizationStatus: vi.fn(() => combinedGate.promise),
+    });
+
+    await expect(
+      answerWithAdmission({
+        env: makeEnv(),
+        userId: USER_ID,
+        authToken: delegatedToken,
+        cloudAgentSessionId: SESSION_ID,
+        reply: { action: 'answer', questionId: 'q_1', answers: [['yes']] },
+        deps: {
+          validatePromptBalance: vi
+            .fn()
+            .mockResolvedValue({ success: false, status: 402, message: 'no credits' }),
+        },
+      })
+    ).resolves.toEqual({ outcome: 'balance', status: 402, message: 'no credits' });
+
+    combinedGate.reject(new Error('late metadata failure'));
+    await flushMicrotasks();
   });
 
   it('recovers an expired runtime authorization from the single metadata read', async () => {
@@ -241,8 +306,7 @@ describe('answerWithAdmission continuation preflight', () => {
       })
     ).resolves.toEqual({ outcome: 'sent' });
 
-    expect(stub.getMetadata).toHaveBeenCalledTimes(1);
-    expect(stub.getRuntimeAuthorizationStatus).toHaveBeenCalledTimes(1);
+    expect(stub.getMetadataAndRuntimeAuthorizationStatus).toHaveBeenCalledTimes(1);
     expect(createRuntimeAuthorizationMock).toHaveBeenCalledTimes(1);
     expect(stub.recoverExpiredRuntimeAuthorization).toHaveBeenCalledWith({
       ownerId: USER_ID,
@@ -402,6 +466,7 @@ describe('answerWithAdmission continuation preflight', () => {
       expect(validatePromptBalance).not.toHaveBeenCalled();
       expect(stub.getMetadata).not.toHaveBeenCalled();
       expect(stub.getRuntimeAuthorizationStatus).not.toHaveBeenCalled();
+      expect(stub.getMetadataAndRuntimeAuthorizationStatus).not.toHaveBeenCalled();
       expect(assertKiloModelAvailable).not.toHaveBeenCalled();
       expect(stub.admitAnswerContinuation).not.toHaveBeenCalled();
     }
@@ -421,6 +486,7 @@ describe('answerWithAdmission continuation preflight', () => {
 
     expect(stub.getMetadata).not.toHaveBeenCalled();
     expect(stub.getRuntimeAuthorizationStatus).not.toHaveBeenCalled();
+    expect(stub.getMetadataAndRuntimeAuthorizationStatus).not.toHaveBeenCalled();
     expect(assertKiloModelAvailable).not.toHaveBeenCalled();
     expect(stub.admitAnswerContinuation).not.toHaveBeenCalled();
   });

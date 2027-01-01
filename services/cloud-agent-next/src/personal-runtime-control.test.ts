@@ -71,6 +71,10 @@ function fixture(worktreeId: string | null = target.worktreeId) {
   const legacySecret = vi.fn();
   const legacyContext = vi.fn();
   const getRuntimeAuthorizationStatus = vi.fn().mockResolvedValue({ state: 'legacy' });
+  const getMetadataAndRuntimeAuthorizationStatus = vi.fn(async () => ({
+    metadata: await getMetadata(),
+    status: await getRuntimeAuthorizationStatus(),
+  }));
   const control = {
     getMetadata,
     cancelQueuedMessage,
@@ -78,6 +82,7 @@ function fixture(worktreeId: string | null = target.worktreeId) {
     answer,
     admitAnswerContinuation,
     getRuntimeAuthorizationStatus,
+    getMetadataAndRuntimeAuthorizationStatus,
   };
   const app = new Hono<HonoContext>();
   app.use('/trpc/*', authMiddleware, balanceMiddleware);
@@ -139,6 +144,7 @@ function fixture(worktreeId: string | null = target.worktreeId) {
     answer,
     admitAnswerContinuation,
     getRuntimeAuthorizationStatus,
+    getMetadataAndRuntimeAuthorizationStatus,
   };
 }
 

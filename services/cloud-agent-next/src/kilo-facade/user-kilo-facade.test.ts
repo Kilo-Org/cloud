@@ -53,6 +53,8 @@ import {
   type KiloFacadeNativeTailOpener,
 } from './user-kilo-facade';
 import type { NativeEventTail, NativeTailOpenResult, NativeTailSink } from './native-event-tail.js';
+import type { BalanceOnlyResult } from '../balance-validation.js';
+import { preflightSessionRuntime } from '../session/model-preflight.js';
 import { pendingQueueFullAdmissionFailure } from '../session/queue-message.js';
 import { currentTraceContext } from '../trace.js';
 
@@ -2385,6 +2387,122 @@ describe('handleKiloFacadeRequest', () => {
     await expect(response.json()).resolves.toMatchObject({ error: 'KILO_ROUTE_UNSUPPORTED' });
     expect(validatePromptBalance).not.toHaveBeenCalled();
     expect(admitPrompt).not.toHaveBeenCalled();
+  });
+
+  it('overlaps prompt balance validation with read-only preflight and refuses on balance first', async () => {
+    const env = envStub();
+    const admitPrompt = vi.fn();
+    const balanceGate = Promise.withResolvers<BalanceOnlyResult>();
+    const preflightGate = Promise.withResolvers<never>();
+    let preflightStarted = false;
+    vi.mocked(preflightSessionRuntime).mockImplementation(() => {
+      preflightStarted = true;
+      return preflightGate.promise;
+    });
+    const validatePromptBalance = vi.fn(() => balanceGate.promise);
+
+    const pending = handleKiloFacadeRequest({
+      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}/prompt_async`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ parts: [{ type: 'text', text: 'hello' }] }),
+      }),
+      env,
+      userId: 'usr_1',
+      authToken: 'fixture',
+      deps: {
+        resolveRootSessionForKiloSession: vi.fn(async () => ({
+          cloudAgentSessionId: firstWorkspaceSessionId,
+        })),
+        validatePromptBalance,
+        admitPrompt,
+      },
+    });
+    await vi.waitFor(() => expect(validatePromptBalance).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(preflightStarted).toBe(true));
+    expect(admitPrompt).not.toHaveBeenCalled();
+
+    balanceGate.resolve({
+      success: false,
+      status: 402,
+      message: 'Insufficient credits: $1 minimum required',
+    });
+    const response = await pending;
+    expect(response.status).toBe(402);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'KILO_BALANCE_VALIDATION_FAILED',
+    });
+    expect(admitPrompt).not.toHaveBeenCalled();
+
+    preflightGate.reject(new Error('late preflight failure'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+
+  it('propagates balance validation failures outside the prompt preflight error boundary', async () => {
+    const balanceError = new TRPCError({ code: 'BAD_REQUEST', message: 'balance unavailable' });
+    const validatePromptBalance = vi.fn(async (): Promise<BalanceOnlyResult> => {
+      throw balanceError;
+    });
+
+    await expect(
+      handleKiloFacadeRequest({
+        request: new Request(`http://worker.test/kilo/session/${kiloSessionId}/prompt_async`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ parts: [{ type: 'text', text: 'hello' }] }),
+        }),
+        env: envStub(),
+        userId: 'usr_1',
+        authToken: 'fixture',
+        deps: {
+          resolveRootSessionForKiloSession: vi.fn(async () => ({
+            cloudAgentSessionId: firstWorkspaceSessionId,
+          })),
+          validatePromptBalance,
+          admitPrompt: vi.fn(),
+        },
+      })
+    ).rejects.toBe(balanceError);
+    expect(validatePromptBalance).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps command balance refusal ahead of a concurrent preflight metadata error', async () => {
+    const admitPrompt = vi.fn();
+    const validatePromptBalance = vi.fn(async () => ({
+      success: false as const,
+      status: 402 as const,
+      message: 'Insufficient credits',
+    }));
+    vi.mocked(preflightSessionRuntime).mockRejectedValue(
+      new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' })
+    );
+
+    const response = await handleKiloFacadeRequest({
+      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}/command`, {
+        method: 'POST',
+        body: JSON.stringify({ command: 'commit' }),
+      }),
+      env: envStub(),
+      userId: 'usr_1',
+      authToken: 'fixture',
+      deps: {
+        resolveRootSessionForKiloSession: vi.fn(async () => ({
+          cloudAgentSessionId: firstWorkspaceSessionId,
+        })),
+        validatePromptBalance,
+        admitPrompt,
+      },
+    });
+
+    expect(response.status).toBe(402);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'KILO_BALANCE_VALIDATION_FAILED',
+      message: 'Insufficient credits',
+    });
+    expect(validatePromptBalance).toHaveBeenCalledTimes(1);
+    expect(preflightSessionRuntime).toHaveBeenCalledTimes(1);
+    expect(admitPrompt).not.toHaveBeenCalled();
+    await new Promise(resolve => setTimeout(resolve, 0));
   });
 
   it('applies public balance validation before durable prompt admission', async () => {

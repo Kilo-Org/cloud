@@ -293,14 +293,47 @@ describe('Worker workspace artifact procedures', () => {
       expect(harness.control.getByName).not.toHaveBeenCalled();
     });
 
-    it('rejects denied access before resolving the sandbox', async () => {
+    it('rejects denied access without resolving the sandbox after overlapping the metadata read', async () => {
       queryAccess.mockResolvedValue(null);
       const harness = setup();
       await expect(
         harness.caller.listWorkspaceArtifacts({ cloudAgentSessionId: sessionId })
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-      expect(harness.session.get).not.toHaveBeenCalled();
+      expect(harness.sessionStub.getMetadata).toHaveBeenCalledOnce();
       expect(harness.control.getByName).not.toHaveBeenCalled();
+    });
+
+    it('starts the Session DO metadata read while session access is still pending', async () => {
+      const accessGate = Promise.withResolvers<AccessibleCloudAgentSession | null>();
+      queryAccess.mockReturnValue(accessGate.promise);
+      const harness = setup();
+
+      const reading = harness.caller.listWorkspaceArtifacts({ cloudAgentSessionId: sessionId });
+      await vi.waitFor(() => expect(queryAccess).toHaveBeenCalledTimes(1));
+      expect(harness.sessionStub.getMetadata).toHaveBeenCalledOnce();
+      expect(harness.control.getByName).not.toHaveBeenCalled();
+
+      accessGate.resolve(access);
+      await expect(reading).resolves.toEqual(list);
+      expect(harness.controlStub.listWorkspaceArtifacts).toHaveBeenCalledOnce();
+    });
+
+    it('reuses matching validated metadata without a speculative Session DO read', async () => {
+      const harness = setup({
+        validatedSessionAccess: {
+          kiloSessionId: access.kiloSessionId,
+          organizationId: access.organizationId,
+          kiloUserId: 'user_owner',
+          cloudAgentSessionId: sessionId,
+          sessionMetadata: metadata,
+        },
+      });
+
+      await expect(
+        harness.caller.listWorkspaceArtifacts({ cloudAgentSessionId: sessionId })
+      ).resolves.toEqual(list);
+      expect(harness.sessionStub.getMetadata).not.toHaveBeenCalled();
+      expect(harness.controlStub.listWorkspaceArtifacts).toHaveBeenCalledOnce();
     });
 
     it('does not reuse validated metadata for a different session', async () => {
@@ -344,7 +377,32 @@ describe('Worker workspace artifact procedures', () => {
       await expect(
         harness.caller.listWorkspaceArtifacts({ cloudAgentSessionId: sessionId })
       ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
-      expect(harness.session.get).not.toHaveBeenCalled();
+      expect(harness.sessionStub.getMetadata).toHaveBeenCalledOnce();
+      expect(harness.control.getByName).not.toHaveBeenCalled();
+    });
+
+    it('keeps the access refusal when the overlapping metadata read also fails', async () => {
+      queryAccess.mockResolvedValue(null);
+      const harness = setup();
+      harness.sessionStub.getMetadata.mockRejectedValue(new Error('metadata read failed'));
+      await expect(
+        harness.caller.listWorkspaceArtifacts({ cloudAgentSessionId: sessionId })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(harness.sessionStub.getMetadata).toHaveBeenCalledOnce();
+      expect(harness.control.getByName).not.toHaveBeenCalled();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    it('keeps the access lookup failure when the overlapping metadata read also fails', async () => {
+      queryAccess.mockRejectedValueOnce(new Error('database unavailable'));
+      const harness = setup();
+      harness.sessionStub.getMetadata.mockRejectedValue(new Error('metadata read failed'));
+      await expect(
+        harness.caller.listWorkspaceArtifacts({ cloudAgentSessionId: sessionId })
+      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      expect(harness.sessionStub.getMetadata).toHaveBeenCalledOnce();
+      expect(harness.control.getByName).not.toHaveBeenCalled();
+      await new Promise(resolve => setTimeout(resolve, 0));
     });
 
     it('rejects a session owned by another user before routing to the sandbox', async () => {
@@ -799,6 +857,25 @@ describe('Worker workspace artifact procedures', () => {
   });
 
   describe('deleteWorkspaceArtifact', () => {
+    it('keeps the delete behind the session access check', async () => {
+      const accessGate = Promise.withResolvers<AccessibleCloudAgentSession | null>();
+      queryAccess.mockReturnValue(accessGate.promise);
+      const harness = setup();
+
+      const deleting = harness.caller.deleteWorkspaceArtifact({
+        cloudAgentSessionId: sessionId,
+        relativePath: entry.relativePath,
+        expectedHash: entry.contentHash,
+      });
+      await vi.waitFor(() => expect(queryAccess).toHaveBeenCalledTimes(1));
+      expect(harness.sessionStub.getMetadata).not.toHaveBeenCalled();
+
+      accessGate.resolve(access);
+      await expect(deleting).resolves.toEqual({ status: 'deleted', revision: 4 });
+      expect(harness.sessionStub.getMetadata).toHaveBeenCalledOnce();
+      expect(harness.controlStub.deleteWorkspaceArtifactForUser).toHaveBeenCalledOnce();
+    });
+
     it('deletes through the offline-safe user RPC', async () => {
       const harness = setup();
 

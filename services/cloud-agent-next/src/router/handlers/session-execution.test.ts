@@ -3,10 +3,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
   preflightAndQueuePromptMessageMock,
-  preflightRuntimeAuthorizationRecoveryMock,
+  inspectRuntimeAuthorizationStatusMock,
+  completeRuntimeAuthorizationRecoveryMock,
   replayPreparedInitialMessageIfAlreadyAdmittedMock,
   admitPreparedInitialMessageMock,
   preflightPreparedInitialPromptModelMock,
+  renewWorkspaceAuthorityForUserSendMock,
   requireCurrentSessionAccessMock,
   fetchSessionMetadataMock,
   checkBotRuntimeMock,
@@ -15,10 +17,12 @@ const {
   authorizeBotSessionMock,
 } = vi.hoisted(() => ({
   preflightAndQueuePromptMessageMock: vi.fn(),
-  preflightRuntimeAuthorizationRecoveryMock: vi.fn(),
+  inspectRuntimeAuthorizationStatusMock: vi.fn(),
+  completeRuntimeAuthorizationRecoveryMock: vi.fn(),
   replayPreparedInitialMessageIfAlreadyAdmittedMock: vi.fn(),
   admitPreparedInitialMessageMock: vi.fn(),
   preflightPreparedInitialPromptModelMock: vi.fn(),
+  renewWorkspaceAuthorityForUserSendMock: vi.fn(),
   requireCurrentSessionAccessMock: vi.fn(),
   fetchSessionMetadataMock: vi.fn(),
   checkBotRuntimeMock: vi.fn(),
@@ -29,7 +33,11 @@ const {
 
 vi.mock('../../session/queue-message.js', () => ({
   preflightAndQueuePromptMessage: preflightAndQueuePromptMessageMock,
-  preflightRuntimeAuthorizationRecovery: preflightRuntimeAuthorizationRecoveryMock,
+  inspectRuntimeAuthorizationStatus: inspectRuntimeAuthorizationStatusMock,
+  completeRuntimeAuthorizationRecovery: completeRuntimeAuthorizationRecoveryMock,
+}));
+vi.mock('../../session/workspace-authority-renewal.js', () => ({
+  renewWorkspaceAuthorityForUserSend: renewWorkspaceAuthorityForUserSendMock,
 }));
 vi.mock('../../session/prepared-session-admission.js', () => ({
   admitPreparedInitialMessage: admitPreparedInitialMessageMock,
@@ -58,7 +66,11 @@ import type * as BotWorkGrantModule from '../../bot-work-grant.js';
 import { router } from '../auth.js';
 import type { TRPCContext } from '../../types.js';
 import { parseSessionMetadata, type SessionMetadata } from '../../persistence/session-metadata.js';
-import { authorizeBotExecution, createSessionExecutionV2Handlers } from './session-execution.js';
+import {
+  authorizeBotExecution,
+  createSessionExecutionV2Handlers,
+  startBotExecutionAuthorization,
+} from './session-execution.js';
 
 const cloudAgentSessionId = 'workspace_12345678-1234-4234-8234-123456789012';
 const messageId = 'msg_018f1e2d3c4bAbCdEfGhIjKlMn';
@@ -106,7 +118,12 @@ beforeEach(() => {
     messageId,
     delivery: 'queued',
   });
-  preflightRuntimeAuthorizationRecoveryMock.mockReset().mockResolvedValue(undefined);
+  inspectRuntimeAuthorizationStatusMock.mockReset().mockResolvedValue({
+    workspaceSessionId: undefined,
+    decodedClaims: null,
+  });
+  completeRuntimeAuthorizationRecoveryMock.mockReset().mockResolvedValue(undefined);
+  renewWorkspaceAuthorityForUserSendMock.mockReset().mockResolvedValue(undefined);
   replayPreparedInitialMessageIfAlreadyAdmittedMock.mockReset().mockResolvedValue(undefined);
   admitPreparedInitialMessageMock.mockReset().mockResolvedValue({
     cloudAgentSessionId,
@@ -285,9 +302,15 @@ describe('initiateFromKilocodeSessionV2 metadata reuse', () => {
       { cloudAgentSessionId },
       sharedAdmissionContext
     );
-    expect(preflightRuntimeAuthorizationRecoveryMock).toHaveBeenCalledWith(
+    expect(inspectRuntimeAuthorizationStatusMock).toHaveBeenCalledWith(
       cloudAgentSessionId,
       sharedAdmissionContext
+    );
+    expect(completeRuntimeAuthorizationRecoveryMock).toHaveBeenCalledWith(
+      cloudAgentSessionId,
+      sharedAdmissionContext,
+      { workspaceSessionId: undefined, decodedClaims: null },
+      botMetadata
     );
     expect(admitPreparedInitialMessageMock).toHaveBeenCalledWith(
       { cloudAgentSessionId },
@@ -317,9 +340,15 @@ describe('initiateFromKilocodeSessionV2 metadata reuse', () => {
       { cloudAgentSessionId },
       sharedAdmissionContext
     );
-    expect(preflightRuntimeAuthorizationRecoveryMock).toHaveBeenCalledWith(
+    expect(inspectRuntimeAuthorizationStatusMock).toHaveBeenCalledWith(
       cloudAgentSessionId,
       sharedAdmissionContext
+    );
+    expect(completeRuntimeAuthorizationRecoveryMock).toHaveBeenCalledWith(
+      cloudAgentSessionId,
+      sharedAdmissionContext,
+      { workspaceSessionId: undefined, decodedClaims: null },
+      storedMetadata
     );
     expect(preflightPreparedInitialPromptModelMock).toHaveBeenCalledWith(
       expect.objectContaining({ metadata: storedMetadata })
@@ -362,7 +391,8 @@ describe('initiateFromKilocodeSessionV2 metadata reuse', () => {
 
     expect(fetchSessionMetadataMock).toHaveBeenCalledTimes(1);
     expect(replayPreparedInitialMessageIfAlreadyAdmittedMock).not.toHaveBeenCalled();
-    expect(preflightRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+    expect(inspectRuntimeAuthorizationStatusMock).not.toHaveBeenCalled();
+    expect(completeRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
     expect(preflightPreparedInitialPromptModelMock).not.toHaveBeenCalled();
     expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
     metadataRead.resolve(null);
@@ -382,7 +412,8 @@ describe('initiateFromKilocodeSessionV2 metadata reuse', () => {
     expect(checkBotRuntimeMock).toHaveBeenCalledTimes(1);
     expect(fetchSessionMetadataMock).not.toHaveBeenCalled();
     expect(replayPreparedInitialMessageIfAlreadyAdmittedMock).not.toHaveBeenCalled();
-    expect(preflightRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+    expect(inspectRuntimeAuthorizationStatusMock).not.toHaveBeenCalled();
+    expect(completeRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
     expect(preflightPreparedInitialPromptModelMock).not.toHaveBeenCalled();
     expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
   });
@@ -401,7 +432,8 @@ describe('initiateFromKilocodeSessionV2 metadata reuse', () => {
 
     await expect(initiation).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(replayPreparedInitialMessageIfAlreadyAdmittedMock).not.toHaveBeenCalled();
-    expect(preflightRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+    expect(inspectRuntimeAuthorizationStatusMock).not.toHaveBeenCalled();
+    expect(completeRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
     expect(preflightPreparedInitialPromptModelMock).not.toHaveBeenCalled();
     expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
   });
@@ -417,7 +449,8 @@ describe('initiateFromKilocodeSessionV2 metadata reuse', () => {
 
     await expect(initiation).rejects.toThrow('metadata read failed');
     expect(replayPreparedInitialMessageIfAlreadyAdmittedMock).not.toHaveBeenCalled();
-    expect(preflightRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+    expect(inspectRuntimeAuthorizationStatusMock).not.toHaveBeenCalled();
+    expect(completeRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
     expect(preflightPreparedInitialPromptModelMock).not.toHaveBeenCalled();
     expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
   });
@@ -438,9 +471,177 @@ describe('initiateFromKilocodeSessionV2 metadata reuse', () => {
 
     expect(fetchSessionMetadataMock).toHaveBeenCalledTimes(1);
     expect(replayPreparedInitialMessageIfAlreadyAdmittedMock).toHaveBeenCalledTimes(1);
-    expect(preflightRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+    expect(inspectRuntimeAuthorizationStatusMock).toHaveBeenCalledTimes(1);
+    expect(completeRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+    expect(renewWorkspaceAuthorityForUserSendMock).not.toHaveBeenCalled();
     expect(preflightPreparedInitialPromptModelMock).not.toHaveBeenCalled();
     expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
+  });
+
+  it('returns not found before a concurrent runtime-authorization error', async () => {
+    fetchSessionMetadataMock.mockResolvedValue(null);
+    inspectRuntimeAuthorizationStatusMock.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization denied' })
+    );
+    const caller = appRouter.createCaller(context);
+
+    await expect(
+      caller.initiateFromKilocodeSessionV2({ cloudAgentSessionId })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(inspectRuntimeAuthorizationStatusMock).toHaveBeenCalledTimes(1);
+    expect(completeRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+    expect(renewWorkspaceAuthorityForUserSendMock).not.toHaveBeenCalled();
+    expect(preflightPreparedInitialPromptModelMock).not.toHaveBeenCalled();
+    expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects retired metadata before a concurrent runtime-authorization error', async () => {
+    const retiredMetadata = {
+      ...botMetadata,
+      workspace: { sandboxId: 'dind-retired' },
+    } as unknown as SessionMetadata;
+    fetchSessionMetadataMock.mockResolvedValue(retiredMetadata);
+    inspectRuntimeAuthorizationStatusMock.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization denied' })
+    );
+    const caller = appRouter.createCaller(context);
+
+    await expect(
+      caller.initiateFromKilocodeSessionV2({ cloudAgentSessionId })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(inspectRuntimeAuthorizationStatusMock).toHaveBeenCalledTimes(1);
+    expect(completeRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+    expect(renewWorkspaceAuthorityForUserSendMock).not.toHaveBeenCalled();
+    expect(preflightPreparedInitialPromptModelMock).not.toHaveBeenCalled();
+    expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
+  });
+
+  it('denies a discord run stream without an initial message before recovery or renewal', async () => {
+    checkBotRuntimeMock.mockResolvedValue({ live: true, metadata: botMetadata });
+    const caller = appRouter.createCaller({
+      ...context,
+      botWorkGrant: { ...launchBotWorkGrant, platform: 'discord' },
+    } as TRPCContext);
+
+    await expect(
+      caller.initiateFromKilocodeSessionV2({
+        cloudAgentSessionId,
+        discordRunStream: true,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(completeRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+    expect(renewWorkspaceAuthorityForUserSendMock).not.toHaveBeenCalled();
+    expect(preflightPreparedInitialPromptModelMock).not.toHaveBeenCalled();
+    expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
+  });
+
+  it('lets a replay hit win over a concurrent runtime-authorization error', async () => {
+    replayPreparedInitialMessageIfAlreadyAdmittedMock.mockResolvedValue({
+      cloudAgentSessionId,
+      status: 'started',
+      streamUrl: `/stream?cloudAgentSessionId=${cloudAgentSessionId}`,
+      messageId,
+      delivery: 'queued',
+    });
+    inspectRuntimeAuthorizationStatusMock.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization denied' })
+    );
+    const caller = appRouter.createCaller(context);
+
+    await expect(
+      caller.initiateFromKilocodeSessionV2({ cloudAgentSessionId })
+    ).resolves.toMatchObject({ messageId, executionId: messageId });
+
+    expect(inspectRuntimeAuthorizationStatusMock).toHaveBeenCalledTimes(1);
+    expect(completeRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+    expect(renewWorkspaceAuthorityForUserSendMock).not.toHaveBeenCalled();
+    expect(preflightPreparedInitialPromptModelMock).not.toHaveBeenCalled();
+    expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
+  });
+
+  it('runs replay and runtime inspection concurrently, recovering before overlapping renewal and model preflight', async () => {
+    const replayGate = deferred<undefined>();
+    const inspectionGate = deferred<{ workspaceSessionId: undefined; decodedClaims: null }>();
+    let replayStarted = false;
+    let inspectionStarted = false;
+    replayPreparedInitialMessageIfAlreadyAdmittedMock.mockImplementation(() => {
+      replayStarted = true;
+      return replayGate.promise;
+    });
+    inspectRuntimeAuthorizationStatusMock.mockImplementation(() => {
+      inspectionStarted = true;
+      return inspectionGate.promise;
+    });
+    const caller = appRouter.createCaller(context);
+
+    const initiation = caller.initiateFromKilocodeSessionV2({ cloudAgentSessionId });
+    await vi.waitFor(() => expect(requireCurrentSessionAccessMock).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() =>
+      expect(replayPreparedInitialMessageIfAlreadyAdmittedMock).toHaveBeenCalled()
+    );
+    expect(replayStarted).toBe(true);
+    expect(inspectionStarted).toBe(true);
+    expect(completeRuntimeAuthorizationRecoveryMock).not.toHaveBeenCalled();
+
+    const inspection = { workspaceSessionId: undefined, decodedClaims: null };
+    replayGate.resolve(undefined);
+    inspectionGate.resolve(inspection);
+    await expect(initiation).resolves.toMatchObject({ messageId, executionId: messageId });
+    expect(completeRuntimeAuthorizationRecoveryMock.mock.invocationCallOrder[0]).toBeLessThan(
+      renewWorkspaceAuthorityForUserSendMock.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
+    );
+  });
+
+  it('keeps a workspace renewal failure ahead of a concurrent model preflight failure', async () => {
+    renewWorkspaceAuthorityForUserSendMock.mockRejectedValue(new Error('renewal failed'));
+    preflightPreparedInitialPromptModelMock.mockRejectedValue(new Error('model failed'));
+    const caller = appRouter.createCaller(context);
+
+    await expect(caller.initiateFromKilocodeSessionV2({ cloudAgentSessionId })).rejects.toThrow(
+      'renewal failed'
+    );
+    expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
+  });
+
+  it('denies a still-pending bot authorization before replay returns a hit', async () => {
+    const authGate = deferred<void>();
+    checkBotRuntimeMock.mockResolvedValue({ live: true, metadata: botMetadata });
+    authorizeBotSessionMock.mockReturnValue(authGate.promise);
+    replayPreparedInitialMessageIfAlreadyAdmittedMock.mockResolvedValue({
+      cloudAgentSessionId,
+      status: 'started',
+      streamUrl: `/stream?cloudAgentSessionId=${cloudAgentSessionId}`,
+      messageId,
+      delivery: 'queued',
+    });
+    const caller = appRouter.createCaller({
+      ...context,
+      botWorkGrant: launchBotWorkGrant,
+    } as TRPCContext);
+
+    const initiation = caller.initiateFromKilocodeSessionV2({ cloudAgentSessionId });
+    await vi.waitFor(() =>
+      expect(replayPreparedInitialMessageIfAlreadyAdmittedMock).toHaveBeenCalled()
+    );
+    authGate.reject(new TRPCError({ code: 'FORBIDDEN', message: 'Bot work grant denied' }));
+
+    await expect(initiation).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(admitPreparedInitialMessageMock).not.toHaveBeenCalled();
+  });
+
+  it('returns session metadata while bot authorization is still pending', async () => {
+    const authGate = deferred<void>();
+    checkBotRuntimeMock.mockResolvedValue({ live: true, metadata: botMetadata });
+    authorizeBotSessionMock.mockReturnValue(authGate.promise);
+    const botContext = { ...context, botWorkGrant } as TRPCContext;
+
+    const started = await startBotExecutionAuthorization(botContext, cloudAgentSessionId, 'health');
+    expect(started.metadata).toEqual(botMetadata);
+    expect(started.authorization).toBeInstanceOf(Promise);
+    expect(authorizeBotSessionMock).toHaveBeenCalledTimes(1);
+
+    authGate.reject(new TRPCError({ code: 'FORBIDDEN', message: 'Bot work grant denied' }));
+    await expect(started.authorization).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 });
 

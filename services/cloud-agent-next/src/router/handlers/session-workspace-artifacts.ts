@@ -81,8 +81,34 @@ async function resolveWorkspaceArtifactSandbox(
   cloudAgentSessionId: string,
   expectedOrganizationId?: string | null,
   budget?: DOReplayBudget,
-  validatedSessionAccess?: ValidatedSessionAccess
+  validatedSessionAccess?: ValidatedSessionAccess,
+  overlapMetadataRead = false
 ): Promise<WorkspaceArtifactSandbox> {
+  const readMetadata = async (): Promise<SessionMetadata | null> => {
+    if (budget) {
+      return readSessionDO(
+        env,
+        userId,
+        cloudAgentSessionId,
+        'getMetadata',
+        async (stub): Promise<SessionMetadata | null> => stub.getMetadata(),
+        budget
+      );
+    }
+    return getSandboxSessionStub(env, userId, cloudAgentSessionId).getMetadata();
+  };
+
+  const canReuseValidatedMetadata =
+    validatedSessionAccess?.kiloUserId === userId &&
+    validatedSessionAccess.cloudAgentSessionId === cloudAgentSessionId &&
+    (expectedOrganizationId === undefined ||
+      sameOrganizationId(validatedSessionAccess.organizationId, expectedOrganizationId)) &&
+    validatedSessionAccess.sessionMetadata !== undefined &&
+    validatedSessionAccess.sessionMetadata !== null;
+  const speculativeMetadata =
+    overlapMetadataRead && !canReuseValidatedMetadata ? readMetadata() : undefined;
+  if (speculativeMetadata !== undefined) void speculativeMetadata.catch(() => undefined);
+
   const access = await requireCurrentSessionAccess({
     env,
     kiloUserId: userId,
@@ -100,16 +126,9 @@ async function resolveWorkspaceArtifactSandbox(
   const metadata =
     reusableMetadata !== undefined && reusableMetadata !== null
       ? reusableMetadata
-      : budget
-        ? await readSessionDO(
-            env,
-            userId,
-            cloudAgentSessionId,
-            'getMetadata',
-            async (stub): Promise<SessionMetadata | null> => stub.getMetadata(),
-            budget
-          )
-        : await getSandboxSessionStub(env, userId, cloudAgentSessionId).getMetadata();
+      : speculativeMetadata !== undefined
+        ? await speculativeMetadata
+        : await readMetadata();
   if (!metadata) {
     // Access came from the database, so this session exists. Its Durable
     // Object has no metadata until preparation registers it, which a later
@@ -281,7 +300,8 @@ export function createSessionWorkspaceArtifactsHandlers() {
             input.cloudAgentSessionId,
             expectedSessionOrganizationId(ctx),
             createDOReplayBudget(signal),
-            ctx.validatedSessionAccess
+            ctx.validatedSessionAccess,
+            true
           );
           if (sandbox.kind === 'unregistered') {
             // The database granted access, so preparation is still registering
@@ -322,7 +342,8 @@ export function createSessionWorkspaceArtifactsHandlers() {
             input.cloudAgentSessionId,
             expectedSessionOrganizationId(ctx),
             undefined,
-            ctx.validatedSessionAccess
+            ctx.validatedSessionAccess,
+            true
           );
           if (sandbox.kind === 'unregistered') {
             // A download follows a successful list, but the session may still be

@@ -51,7 +51,7 @@ import type {
 import { createMessageId } from '../session/message-id.js';
 import { interruptControlSession } from '../router/control-plane-session.js';
 import {
-  preflightAndAdmitPromptMessage,
+  preflightAndAdmitWithBalance,
   pendingQueueFullAdmissionFailure,
 } from '../session/queue-message.js';
 import { parseBasicKiloPrompt } from './basic-prompt.js';
@@ -687,16 +687,7 @@ async function admitBasicPrompt(params: {
       'Balance bypass is not supported for public Kilo prompt mutations'
     );
   }
-  const balance = await (params.deps?.validatePromptBalance ?? defaultValidatePromptBalance)({
-    env: params.env,
-    ctx: params.ctx,
-    authToken: params.authToken,
-    userId: params.userId,
-    cloudAgentSessionId: params.cloudAgentSessionId,
-  });
-  if (!balance.success) {
-    return promptBalanceFailureResponse(balance);
-  }
+  const authToken = params.authToken;
   const command = {
     turn: {
       type: 'prompt',
@@ -710,14 +701,15 @@ async function admitBasicPrompt(params: {
     ...command,
   };
   const admitPrompt = params.deps?.admitPrompt ?? defaultAdmitPrompt;
+  let balanceFailure: { error: unknown } | undefined;
   try {
-    return await preflightAndAdmitPromptMessage(
+    const result = await preflightAndAdmitWithBalance(
       { cloudAgentSessionId: params.cloudAgentSessionId, ...command },
       {
         env: params.env,
         executionCtx: params.ctx,
         userId: params.userId,
-        authToken: params.authToken,
+        authToken,
       },
       'kilo.prompt_async',
       () =>
@@ -727,9 +719,27 @@ async function admitBasicPrompt(params: {
           userId: params.userId,
           cloudAgentSessionId: params.cloudAgentSessionId,
           request,
-        })
+        }),
+      async () => {
+        try {
+          return await (params.deps?.validatePromptBalance ?? defaultValidatePromptBalance)({
+            env: params.env,
+            ctx: params.ctx,
+            authToken,
+            userId: params.userId,
+            cloudAgentSessionId: params.cloudAgentSessionId,
+          });
+        } catch (error) {
+          balanceFailure = { error };
+          throw error;
+        }
+      }
     );
+    if (result.outcome === 'balance') return promptBalanceFailureResponse(result.balance);
+    return result.value;
   } catch (error) {
+    // Balance validation failures sit outside the prompt preflight error boundary.
+    if (balanceFailure !== undefined && balanceFailure.error === error) throw error;
     return promptPreflightError(error);
   }
 }
@@ -1767,16 +1777,7 @@ async function admitHostedCommand(params: {
   if (!params.authToken) {
     return facadeError(500, 'KILO_FACADE_UNAVAILABLE', 'Durable prompt admission is unavailable');
   }
-  const balance = await (params.deps?.validatePromptBalance ?? defaultValidatePromptBalance)({
-    env: params.env,
-    ctx: params.ctx,
-    authToken: params.authToken,
-    userId: params.userId,
-    cloudAgentSessionId: params.cloudAgentSessionId,
-  });
-  if (!balance.success) {
-    return promptBalanceFailureResponse(balance);
-  }
+  const authToken = params.authToken;
   const messageId = params.body.messageID ?? createMessageId();
   const command = {
     turn: {
@@ -1797,14 +1798,15 @@ async function admitHostedCommand(params: {
   const request: SubmittedSessionMessageRequest = { userId: params.userId, ...command };
   const admitPrompt = params.deps?.admitPrompt ?? defaultAdmitPrompt;
   let admission: SessionMessageAdmissionResult;
+  let balanceFailure: { error: unknown } | undefined;
   try {
-    admission = await preflightAndAdmitPromptMessage(
+    const result = await preflightAndAdmitWithBalance(
       { cloudAgentSessionId: params.cloudAgentSessionId, ...command },
       {
         env: params.env,
         executionCtx: params.ctx,
         userId: params.userId,
-        authToken: params.authToken,
+        authToken,
       },
       'kilo.command',
       () =>
@@ -1814,9 +1816,27 @@ async function admitHostedCommand(params: {
           userId: params.userId,
           cloudAgentSessionId: params.cloudAgentSessionId,
           request,
-        })
+        }),
+      async () => {
+        try {
+          return await (params.deps?.validatePromptBalance ?? defaultValidatePromptBalance)({
+            env: params.env,
+            ctx: params.ctx,
+            authToken,
+            userId: params.userId,
+            cloudAgentSessionId: params.cloudAgentSessionId,
+          });
+        } catch (error) {
+          balanceFailure = { error };
+          throw error;
+        }
+      }
     );
+    if (result.outcome === 'balance') return promptBalanceFailureResponse(result.balance);
+    admission = result.value;
   } catch (error) {
+    // Balance validation failures sit outside the prompt preflight error boundary.
+    if (balanceFailure !== undefined && balanceFailure.error === error) throw error;
     return promptPreflightError(error);
   }
   if (!admission.success) return promptAdmissionError(admission);

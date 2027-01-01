@@ -37,6 +37,7 @@ vi.mock('../execution/attachment-prompt-parts.js', () => ({
 
 import {
   pendingQueueFullAdmissionFailure,
+  preflightAndAdmitWithBalance,
   preflightAndQueuePromptMessage,
   preflightRuntimeAuthorizationRecovery,
   projectAdmissionToPublicAck,
@@ -818,5 +819,65 @@ describe('preflightRuntimeAuthorizationRecovery', () => {
 
     expect(fetchSessionMetadata).not.toHaveBeenCalled();
     expect(getSession).not.toHaveBeenCalled();
+  });
+});
+
+describe('preflightAndAdmitWithBalance', () => {
+  it('overlaps balance validation with read-only preflight and returns balance refusal first', async () => {
+    const send = makeSend({ type: 'ok' });
+    const env = makeEnv({ send }) as Env;
+    const balanceGate = Promise.withResolvers<
+      { success: true } | { success: false; status: 402; message: string }
+    >();
+    const preflightGate = Promise.withResolvers<undefined>();
+    let preflightStarted = false;
+    vi.mocked(preflightSessionRuntime).mockImplementation(() => {
+      preflightStarted = true;
+      return preflightGate.promise;
+    });
+    const admit = vi.fn(async () => 'admitted');
+
+    const pending = preflightAndAdmitWithBalance(
+      promptInput,
+      { env, userId: 'user_abc' },
+      'send',
+      admit,
+      () => balanceGate.promise
+    );
+    await vi.waitFor(() => expect(preflightStarted).toBe(true));
+    balanceGate.resolve({ success: false, status: 402, message: 'no credits' });
+
+    await expect(pending).resolves.toEqual({
+      outcome: 'balance',
+      balance: { success: false, status: 402, message: 'no credits' },
+    });
+    expect(admit).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+
+    preflightGate.reject(new Error('late preflight failure'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+
+  it('lets a bot authorization failure beat a concurrent runtime-authorization error', async () => {
+    const send = makeSend({ type: 'ok' });
+    const getRuntimeAuthorizationStatus = vi.fn().mockResolvedValue({ state: 'revoked' as const });
+    const env = makeEnv({ getRuntimeAuthorizationStatus, send }) as Env;
+    const currentAuthToken = jwt.sign({ tokenPurpose: 'cloud-agent' }, 'fixture');
+
+    await expect(
+      preflightAndAdmitWithBalance(
+        promptInput,
+        {
+          env,
+          userId: 'user_abc',
+          authToken: currentAuthToken,
+          botAuthorization: Promise.reject(new Error('bot authorization denied')),
+        },
+        'send',
+        async () => 'admitted',
+        async () => ({ success: true })
+      )
+    ).rejects.toThrow('bot authorization denied');
+    expect(send).not.toHaveBeenCalled();
   });
 });

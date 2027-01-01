@@ -43,7 +43,7 @@ import {
   isSandboxAllocationAvailable,
 } from '../../sandbox-selection.js';
 import { CODE_REVIEW_PLATFORM } from '../../session-identity.js';
-import { authorizeBotExecution } from './session-execution.js';
+import { startBotExecutionAuthorization } from './session-execution.js';
 import { getPgDb } from '../../db/pg.js';
 import { sessionIngest } from '../../session-ingest-auth.js';
 import { cli_sessions_v2, organization_memberships, organizations } from '@kilocode/db/schema';
@@ -754,38 +754,22 @@ export function createSessionManagementHandlers() {
             cloudAgentSessionId: sessionId,
             expectedOrganizationId: expectedSessionOrganizationId(ctx),
           });
-          const botMetadata = await authorizeBotExecution(ctx, sessionId, 'health');
+          const { metadata: botMetadata, authorization: botAuthorization } =
+            await startBotExecutionAuthorization(ctx, sessionId, 'health');
 
           const budget = createDOReplayBudget(signal);
-          let metadata: CloudAgentSessionState | null | undefined = botMetadata;
-          if (metadata === undefined) {
-            metadata = await readSessionDO(
-              env,
-              userId,
-              sessionId,
-              'getMetadata',
-              async (stub): Promise<CloudAgentSessionState | null> => stub.getMetadata(),
-              budget
-            );
-          }
-
-          if (!metadata) {
-            logger.info('Session not found');
-            throw new TRPCError({
-              code: 'NOT_FOUND',
-              message: 'Session not found',
-            });
-          }
-
-          const sandboxId: SandboxId =
-            metadata.workspace?.sandboxId ??
-            (await generateSandboxId(metadata.identity.sessionId, {
-              createdOnPlatform: metadata.identity.createdOnPlatform,
-            }));
-
-          logger.setTags({ sandboxId, orgId: metadata.identity.orgId ?? '(personal)' });
-
-          const activeMessageWork = await (async (): Promise<{
+          const metadataPromise: Promise<CloudAgentSessionState | null> =
+            botMetadata === undefined
+              ? readSessionDO(
+                  env,
+                  userId,
+                  sessionId,
+                  'getMetadata',
+                  async (stub): Promise<CloudAgentSessionState | null> => stub.getMetadata(),
+                  budget
+                )
+              : Promise.resolve(botMetadata);
+          const activeMessageWorkPromise = (async (): Promise<{
             messageId: string;
             status: 'pending' | 'running';
             health: 'healthy' | 'stale';
@@ -807,26 +791,62 @@ export function createSessionManagementHandlers() {
                 ? { messageId: queued.messageId, status: 'pending', health: 'healthy' }
                 : null;
           })();
+          let sandboxStatusFailure: { error: unknown } | undefined;
+          const sandboxStatusPromise = (async (): Promise<
+            'healthy' | 'destroyed' | 'unreachable' | 'unknown'
+          > => {
+            try {
+              const snapshot = await getSandboxSessionStub(
+                env,
+                userId,
+                sessionId
+              ).getSandboxStatus();
+              return sandboxStatusFromLifecycle(snapshot.status);
+            } catch (error) {
+              sandboxStatusFailure = { error };
+              return 'unknown';
+            }
+          })();
+          const [authorizationResult, metadataResult, activeWorkResult, sandboxStatusResult] =
+            await Promise.allSettled([
+              botAuthorization ?? Promise.resolve(),
+              metadataPromise,
+              activeMessageWorkPromise,
+              sandboxStatusPromise,
+            ]);
+          if (authorizationResult.status === 'rejected') throw authorizationResult.reason;
+          if (metadataResult.status === 'rejected') throw metadataResult.reason;
+          const metadata = metadataResult.value;
+
+          if (!metadata) {
+            logger.info('Session not found');
+            throw new TRPCError({
+              code: 'NOT_FOUND',
+              message: 'Session not found',
+            });
+          }
+          if (activeWorkResult.status === 'rejected') throw activeWorkResult.reason;
+          if (sandboxStatusResult.status === 'rejected') throw sandboxStatusResult.reason;
+
+          const sandboxId: SandboxId =
+            metadata.workspace?.sandboxId ??
+            (await generateSandboxId(metadata.identity.sessionId, {
+              createdOnPlatform: metadata.identity.createdOnPlatform,
+            }));
+
+          logger.setTags({ sandboxId, orgId: metadata.identity.orgId ?? '(personal)' });
+          if (sandboxStatusFailure !== undefined) {
+            const error = sandboxStatusFailure.error;
+            logger
+              .withFields({ error: error instanceof Error ? error.message : String(error) })
+              .warn('Sandbox status read failed');
+          }
+
+          const activeMessageWork = activeWorkResult.value;
           const activeExecutionId = activeMessageWork?.messageId;
           const activeExecutionStatus = activeMessageWork?.status;
           const executionHealth = activeMessageWork?.health ?? 'none';
-
-          const sandboxStatus: 'healthy' | 'destroyed' | 'unreachable' | 'unknown' =
-            await (async (): Promise<'healthy' | 'destroyed' | 'unreachable' | 'unknown'> => {
-              try {
-                const snapshot = await getSandboxSessionStub(
-                  env,
-                  userId,
-                  sessionId
-                ).getSandboxStatus();
-                return sandboxStatusFromLifecycle(snapshot.status);
-              } catch (error) {
-                logger
-                  .withFields({ error: error instanceof Error ? error.message : String(error) })
-                  .warn('Sandbox status read failed');
-                return 'unknown';
-              }
-            })();
+          const sandboxStatus = sandboxStatusResult.value;
 
           const storedAllocation = metadata.workspace?.sandboxAllocation;
           // Continuation reuses only compute the owner can still select. The

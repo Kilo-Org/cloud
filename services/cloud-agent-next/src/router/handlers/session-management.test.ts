@@ -1487,6 +1487,46 @@ describe('getSessionHealth bot metadata reuse', () => {
       expect.objectContaining({ binding, sessionId, phase: 'health' })
     );
   });
+
+  it('overlaps pending bot authorization with health reads and rejects authorization failure first', async () => {
+    const harness = setup();
+    const metadata = await harness.stub.getMetadata();
+    harness.stub.getMetadata.mockClear();
+    const binding = {
+      grantId: 'e5a9ee5b-d850-44de-98a7-7ce3d320a989',
+      subject: userId,
+      target: 'installation:3ea229bc-d450-4a9b-972e-1616200747f0',
+      organizationId: null,
+      purpose: 'slack-bot',
+    } as const;
+    harness.stub.checkBotRuntime.mockResolvedValueOnce({ live: true, metadata });
+    const authGate = Promise.withResolvers<void>();
+    authorizeBotSession.mockReturnValueOnce(authGate.promise);
+    const caller = router(createSessionManagementHandlers()).createCaller({
+      ...harness.context,
+      botWorkGrant: { binding, platform: 'slack', token: 'fixture' },
+    });
+
+    const health = caller.getSessionHealth({ cloudAgentSessionId: sessionId });
+    await vi.waitFor(() => expect(harness.stub.getSession).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(harness.stub.getSandboxStatus).toHaveBeenCalledOnce());
+    authGate.reject(new TRPCError({ code: 'FORBIDDEN', message: 'Bot work grant denied' }));
+
+    await expect(health).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(harness.stub.getMetadata).not.toHaveBeenCalled();
+  });
+
+  it('returns not found before a concurrent active-work failure when metadata is absent', async () => {
+    const harness = setup();
+    harness.stub.getMetadata.mockResolvedValue(null);
+    harness.stub.getSession.mockRejectedValue(new Error('getSession failed'));
+    harness.stub.getSandboxStatus.mockRejectedValue(new Error('sandbox status failed'));
+
+    await expect(
+      harness.caller.getSessionHealth({ cloudAgentSessionId: sessionId })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(harness.stub.getSession).toHaveBeenCalledOnce();
+  });
 });
 
 describe('getSessionHealth code-review allocation authorization', () => {

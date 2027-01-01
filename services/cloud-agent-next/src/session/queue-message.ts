@@ -8,6 +8,7 @@
  * Returns the explicitly compatibility-projected public acknowledgment shape.
  */
 import { TRPCError } from '@trpc/server';
+import type { BalanceOnlyResult } from '../balance-validation.js';
 import { createDOReplayBudget, type DOReplayBudget } from '../utils/do-replay-budget.js';
 
 import type {
@@ -138,6 +139,8 @@ export type QueueMessageContext = {
   requireRuntimeAuthorization?: boolean;
   /** Already-fetched session metadata for this chat, reused by preflight and admission. */
   prefetchedMetadata?: SessionMetadata | null;
+  /** Pending bot authorization that must overlap read-only preflight waves. */
+  botAuthorization?: Promise<void>;
   /** The request's cancellation signal, when the caller has one. */
   signal?: AbortSignal;
 };
@@ -163,18 +166,20 @@ export type RuntimeAuthorizationInspection = {
   expectedOldId?: string;
 };
 
-/**
- * Read-only half of runtime-authorization preflight: decides whether the send
- * may proceed on its current authorization, must recover an expired one, or is
- * refused. Performs no writes so it can run alongside the other Wave A reads.
- */
-export async function inspectRuntimeAuthorizationStatus(
-  cloudAgentSessionId: string,
-  ctx: QueueMessageContext
-): Promise<RuntimeAuthorizationInspection> {
+export type SessionRuntimeAuthorizationStatus = {
+  state: 'legacy' | 'active' | 'expired' | 'revoked';
+  id?: string;
+  /** The workspace whose Cloud Agent authority a user send in this chat may renew. */
+  workspaceSessionId?: string;
+};
+
+function decodeRuntimeAuthorizationClaims(ctx: QueueMessageContext): {
+  claims: ReturnType<typeof jwt.decode>;
+  readsStatus: boolean;
+} {
   const authToken = ctx.authToken;
   if (!authToken && !ctx.utsWrite && !ctx.requireRuntimeAuthorization) {
-    return { workspaceSessionId: undefined, decodedClaims: null };
+    return { claims: null, readsStatus: false };
   }
   const claims = authToken ? jwt.decode(authToken) : null;
   const scoped = claims !== null && typeof claims === 'object';
@@ -183,19 +188,25 @@ export async function inspectRuntimeAuthorizationStatus(
     !ctx.requireRuntimeAuthorization &&
     (!scoped || !('aud' in claims || 'tokenPurpose' in claims || 'credentialExchange' in claims))
   ) {
-    return { workspaceSessionId: undefined, decodedClaims: claims };
+    return { claims, readsStatus: false };
   }
+  return { claims, readsStatus: true };
+}
+
+/** Whether preflight must read the Session DO's stored authorization state. */
+export function runtimeAuthorizationStatusReadRequired(ctx: QueueMessageContext): boolean {
+  return decodeRuntimeAuthorizationClaims(ctx).readsStatus;
+}
+
+/** Applies the stored runtime-authorization status to preflight refusal semantics. */
+export function classifyRuntimeAuthorizationStatus(
+  cloudAgentSessionId: string,
+  ctx: QueueMessageContext,
+  state: SessionRuntimeAuthorizationStatus
+): RuntimeAuthorizationInspection {
+  const { claims } = decodeRuntimeAuthorizationClaims(ctx);
+  const scoped = claims !== null && typeof claims === 'object';
   const cloudAgentScoped = scoped && 'cloudAgentAuthority' in claims;
-  const sessionId = cloudAgentSessionId as SessionId;
-  const budget = ctx.replayBudget ?? createDOReplayBudget();
-  const state = await readSessionDO(
-    ctx.env,
-    ctx.userId,
-    sessionId,
-    'getRuntimeAuthorizationStatus',
-    async stub => stub.getRuntimeAuthorizationStatus(),
-    budget
-  );
   // `legacy` is a credential-compatibility status for a stored authorization,
   // not the retired `agent_*` session plane.
   if (state.state === 'legacy' || state.state === 'active') {
@@ -209,7 +220,7 @@ export async function inspectRuntimeAuthorizationStatus(
     );
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
   }
-  if (cloudAgentScoped || !authToken) {
+  if (cloudAgentScoped || !ctx.authToken) {
     logRuntimeAuthorizationDiagnostic(cloudAgentSessionId, 'preflight', 'delegation_expired');
     if (ctx.utsWrite === 'personal-runtime-control') {
       throw new TRPCError({
@@ -225,6 +236,32 @@ export async function inspectRuntimeAuthorizationStatus(
     decodedClaims: claims,
     expectedOldId: state.id,
   };
+}
+
+/**
+ * Read-only half of runtime-authorization preflight: decides whether the send
+ * may proceed on its current authorization, must recover an expired one, or is
+ * refused. Performs no writes so it can run alongside the other Wave A reads.
+ */
+export async function inspectRuntimeAuthorizationStatus(
+  cloudAgentSessionId: string,
+  ctx: QueueMessageContext
+): Promise<RuntimeAuthorizationInspection> {
+  const { claims, readsStatus } = decodeRuntimeAuthorizationClaims(ctx);
+  if (!readsStatus) {
+    return { workspaceSessionId: undefined, decodedClaims: claims };
+  }
+  const sessionId = cloudAgentSessionId as SessionId;
+  const budget = ctx.replayBudget ?? createDOReplayBudget();
+  const state = await readSessionDO(
+    ctx.env,
+    ctx.userId,
+    sessionId,
+    'getRuntimeAuthorizationStatus',
+    async stub => stub.getRuntimeAuthorizationStatus(),
+    budget
+  );
+  return classifyRuntimeAuthorizationStatus(cloudAgentSessionId, ctx, state);
 }
 
 /**
@@ -411,15 +448,14 @@ export async function preflightAndAdmitContinuation<T>(
   return admit(input, metadata === undefined ? ctx : { ...ctx, prefetchedMetadata: metadata });
 }
 
-export async function preflightAndAdmitPromptMessage<T>(
+async function runPromptPreflightWave(
   input: QueueMessageInput,
   ctx: QueueMessageContext,
-  procedure: string,
-  admit: (input: QueueMessageInput, ctx: QueueMessageContext) => Promise<T>
-): Promise<T> {
+  procedure: string
+): Promise<ContinuationPreflightReads> {
   const prefetched = ctx.prefetchedMetadata;
   assertPrefetchedMetadataIdentity(prefetched, ctx.userId, input.cloudAgentSessionId);
-  const [metadataResult, statusResult] = await Promise.allSettled([
+  const [metadataResult, statusResult, botResult] = await Promise.allSettled([
     preflightSessionRuntime({
       env: ctx.env,
       ctx: ctx.executionCtx,
@@ -430,13 +466,56 @@ export async function preflightAndAdmitPromptMessage<T>(
       ...(prefetched === undefined ? {} : { metadata: prefetched }),
     }),
     inspectRuntimeAuthorizationStatus(input.cloudAgentSessionId, ctx),
+    ctx.botAuthorization ?? Promise.resolve(),
   ]);
+  // Preserve serial refusal precedence: bot authorization ran before the other
+  // preflight reads, then metadata validation, then runtime authorization.
+  if (botResult.status === 'rejected') throw botResult.reason;
   if (metadataResult.status === 'rejected') throw metadataResult.reason;
   if (statusResult.status === 'rejected') throw statusResult.reason;
-  return preflightAndAdmitContinuation(input, ctx, procedure, admit, {
+  return {
     metadata: metadataResult.value,
     runtimeAuthorization: statusResult.value,
-  });
+  };
+}
+
+export async function preflightAndAdmitPromptMessage<T>(
+  input: QueueMessageInput,
+  ctx: QueueMessageContext,
+  procedure: string,
+  admit: (input: QueueMessageInput, ctx: QueueMessageContext) => Promise<T>
+): Promise<T> {
+  const reads = await runPromptPreflightWave(input, ctx, procedure);
+  return preflightAndAdmitContinuation(input, ctx, procedure, admit, reads);
+}
+
+export type PromptBalanceAdmission<T> =
+  | { outcome: 'balance'; balance: Extract<BalanceOnlyResult, { success: false }> }
+  | { outcome: 'admitted'; value: T };
+
+/**
+ * Overlaps payer balance validation with the prompt preflight's read-only wave
+ * while keeping balance refusal ahead of every metadata, authorization, and
+ * write stage.
+ */
+export async function preflightAndAdmitWithBalance<T>(
+  input: QueueMessageInput,
+  ctx: QueueMessageContext,
+  procedure: string,
+  admit: (input: QueueMessageInput, ctx: QueueMessageContext) => Promise<T>,
+  validateBalance: () => Promise<BalanceOnlyResult>
+): Promise<PromptBalanceAdmission<T>> {
+  const balancePreflight = Promise.resolve().then(validateBalance);
+  void balancePreflight.catch(() => undefined);
+  const preflight = runPromptPreflightWave(input, ctx, procedure);
+  void preflight.catch(() => undefined);
+  const balance = await balancePreflight;
+  if (!balance.success) return { outcome: 'balance', balance };
+  const reads = await preflight;
+  return {
+    outcome: 'admitted',
+    value: await preflightAndAdmitContinuation(input, ctx, procedure, admit, reads),
+  };
 }
 
 export function preflightAndQueuePromptMessage(

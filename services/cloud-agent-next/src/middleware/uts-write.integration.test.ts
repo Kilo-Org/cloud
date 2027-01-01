@@ -62,6 +62,11 @@ vi.mock('../session/queue-message.js', async importOriginal => ({
   ...(await importOriginal<typeof QueueMessageModule>()),
   preflightAndQueuePromptMessage: enqueue,
   preflightRuntimeAuthorizationRecovery: vi.fn(),
+  inspectRuntimeAuthorizationStatus: vi.fn(async () => ({
+    workspaceSessionId: undefined,
+    decodedClaims: null,
+  })),
+  completeRuntimeAuthorizationRecovery: vi.fn(async () => undefined),
 }));
 vi.mock('../session/prepared-session-admission.js', () => ({
   replayPreparedInitialMessageIfAlreadyAdmitted: vi.fn(),

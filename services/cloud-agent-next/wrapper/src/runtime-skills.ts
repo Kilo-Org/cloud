@@ -13,8 +13,11 @@ import {
   copyTrustedDirectoryAt,
   duplicatePinnedDirectory,
   ensureTrustedChildDirectory,
+  lstatPinnedChildAt,
+  openPinnedDirectoryAtResult,
   openTrustedChildDirectory,
   openTrustedFileAt,
+  pinnedDescriptorPath,
   pinnedDirectoryOpenFlags,
   removeTrustedEntryAt,
   removeTrustedPathAt,
@@ -28,6 +31,9 @@ export const MAX_CONCURRENT_REMOTE_SKILL_INSTALLS = 4;
 export const RUNTIME_SKILLS_PNPM_CACHE_MAX_BYTES = 256 * 1024 * 1024;
 export const RUNTIME_SKILLS_PNPM_CACHE_TTL_MS = 24 * 60 * 60 * 1_000;
 export const RUNTIME_SKILLS_CACHE_WALK_CONCURRENCY = 8;
+export const RUNTIME_SKILLS_CACHE_WALK_MAX_DEPTH = 64;
+export const RUNTIME_SKILLS_CACHE_WALK_MAX_DIR_ENTRIES = 10_000;
+export const RUNTIME_SKILLS_CACHE_WALK_MAX_TOTAL_ENTRIES = 100_000;
 
 export type RuntimeSkillInstallOptions = {
   run?: typeof runProcess;
@@ -55,13 +61,13 @@ type CacheRootState = {
 };
 
 type CacheEntry = {
-  path: string;
+  relativePath: string;
   size: number;
   mtimeMs: number;
 };
 
 type CacheWalkNode = {
-  path: string;
+  relativePath?: string;
   parent: number | null;
   directory: boolean;
   size: number;
@@ -71,7 +77,17 @@ type CacheWalkNode = {
   hasChildren: boolean;
 };
 
-type CacheWalkTask = () => Promise<void>;
+type CacheWalkTask = {
+  run: () => Promise<void>;
+  cancel?: () => void;
+};
+
+type CacheDirRef = {
+  fd: number;
+  owns: boolean;
+  refs: number;
+  closed: boolean;
+};
 
 const cacheRootStates = new Map<string, CacheRootState>();
 
@@ -146,16 +162,31 @@ async function acquirePnpmCache(root: string, signal?: AbortSignal): Promise<voi
 function createCacheWalkRunner(concurrency: number): {
   enqueue: (task: CacheWalkTask) => void;
   run: () => Promise<void>;
+  isAborted: () => boolean;
 } {
   const queue: Array<CacheWalkTask | undefined> = [];
   let nextIndex = 0;
   let active = 0;
+  let failed = false;
+  let failure: unknown;
   const waiters: Array<() => void> = [];
   const wake = (): void => {
     const pending = waiters.splice(0);
     for (const resolve of pending) resolve();
   };
+  const cancelPending = (): void => {
+    while (nextIndex < queue.length) {
+      const task = queue[nextIndex];
+      queue[nextIndex] = undefined;
+      nextIndex++;
+      task?.cancel?.();
+    }
+  };
   const enqueue = (task: CacheWalkTask): void => {
+    if (failed) {
+      task.cancel?.();
+      return;
+    }
     queue.push(task);
     wake();
   };
@@ -168,39 +199,123 @@ function createCacheWalkRunner(concurrency: number): {
           nextIndex++;
           active++;
           try {
-            if (task !== undefined) await task();
+            if (task !== undefined) await task.run();
+          } catch (error) {
+            if (!failed) {
+              failed = true;
+              failure = error;
+              cancelPending();
+              wake();
+            }
           } finally {
             active--;
             if (active === 0) wake();
           }
           continue;
         }
-        if (active === 0) return;
+        if (failed || active === 0) return;
         await new Promise<void>(resolve => waiters.push(resolve));
       }
     };
     await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    if (failed) throw failure;
   };
-  return { enqueue, run };
+  return { enqueue, run, isAborted: () => failed };
 }
 
 // Only container directories are traversed; every other child (a whole dlx
 // entry, the pnpm store, or a standalone cache file) is pruned atomically so
 // pnpm never observes a partially removed dlx tree or store entry.
-function isCacheContainer(root: string, candidate: string): boolean {
-  const relative = path.relative(root, candidate);
-  return relative === 'pnpm-cache' || relative === path.join('pnpm-cache', 'dlx');
+function isCacheContainerRelative(relativePath: string): boolean {
+  return relativePath === 'pnpm-cache' || relativePath === path.join('pnpm-cache', 'dlx');
 }
 
-async function collectCacheEntries(root: string): Promise<CacheEntry[]> {
+function isValidCacheChildName(name: string): boolean {
+  return (
+    name.length > 0 &&
+    name !== '.' &&
+    name !== '..' &&
+    !name.includes('/') &&
+    !name.includes('\\') &&
+    !name.includes('\0')
+  );
+}
+
+async function collectCacheEntries(rootFd: number): Promise<CacheEntry[]> {
   const nodes: CacheWalkNode[] = [];
   const rootNodes: number[] = [];
+  const visitedDirs = new Set<string>();
   const runner = createCacheWalkRunner(RUNTIME_SKILLS_CACHE_WALK_CONCURRENCY);
+  let totalEntries = 0;
 
-  const addNode = (nodePath: string, parent: number | null, info: Stats): number => {
+  const abortWalk = (message: string): never => {
+    throw new Error(message);
+  };
+
+  const createDirRef = (fd: number, owns: boolean): CacheDirRef => ({
+    fd,
+    owns,
+    refs: 1,
+    closed: false,
+  });
+
+  const acquireDirRef = (ref: CacheDirRef): void => {
+    ref.refs++;
+  };
+
+  const releaseDirRef = (ref: CacheDirRef): void => {
+    ref.refs--;
+    if (ref.refs === 0 && ref.owns && !ref.closed) {
+      ref.closed = true;
+      closePinnedDescriptor(ref.fd);
+    }
+  };
+
+  const countEntry = (perDirectory: { count: number }): void => {
+    perDirectory.count++;
+    if (perDirectory.count > RUNTIME_SKILLS_CACHE_WALK_MAX_DIR_ENTRIES) {
+      abortWalk('Cache directory entry limit exceeded');
+    }
+    totalEntries++;
+    if (totalEntries > RUNTIME_SKILLS_CACHE_WALK_MAX_TOTAL_ENTRIES) {
+      abortWalk('Cache total entry limit exceeded');
+    }
+  };
+
+  const assertDepth = (depth: number): void => {
+    if (depth > RUNTIME_SKILLS_CACHE_WALK_MAX_DEPTH) {
+      abortWalk('Cache traversal depth limit exceeded');
+    }
+  };
+
+  const verifyDirectoryIdentity = (
+    fd: number,
+    expected: { dev: number; ino: number },
+    depth: number
+  ): void => {
+    let info: Stats;
+    try {
+      info = fsSync.fstatSync(fd);
+    } catch {
+      return abortWalk('Unable to inspect pinned cache directory');
+    }
+    if (!info.isDirectory() || info.dev !== expected.dev || info.ino !== expected.ino) {
+      abortWalk('Pinned cache directory identity mismatch');
+    }
+    const key = `${info.dev}:${info.ino}`;
+    if (visitedDirs.has(key)) abortWalk('Cache directory cycle detected');
+    visitedDirs.add(key);
+    assertDepth(depth);
+  };
+
+  const addNode = (
+    relativePath: string | undefined,
+    parent: number | null,
+    info: Stats
+  ): number => {
     const index = nodes.length;
     nodes.push({
-      path: nodePath,
+      ...(relativePath === undefined ? {} : { relativePath }),
       parent,
       directory: info.isDirectory(),
       size: info.isDirectory() ? 0 : info.size,
@@ -213,46 +328,170 @@ async function collectCacheEntries(root: string): Promise<CacheEntry[]> {
     return index;
   };
 
-  const scanEntryDirectory = async (nodeIndex: number, directory: string): Promise<void> => {
-    const children = await fs.readdir(directory, { withFileTypes: true }).catch(() => undefined);
-    if (children === undefined) return;
-    for (const child of children) {
-      const fullPath = path.join(directory, child.name);
-      runner.enqueue(async () => {
-        const info = await fs.lstat(fullPath).catch(() => undefined);
-        if (info === undefined) return;
-        const childIndex = addNode(fullPath, nodeIndex, info);
-        if (info.isDirectory()) runner.enqueue(() => scanEntryDirectory(childIndex, fullPath));
-      });
-    }
-  };
-
-  const scanContainer = async (directory: string): Promise<void> => {
-    const children = await fs.readdir(directory, { withFileTypes: true }).catch(() => undefined);
-    if (children === undefined) return;
-    for (const child of children) {
-      const fullPath = path.join(directory, child.name);
-      const containerPath = isCacheContainer(root, fullPath);
-      if (containerPath && child.isDirectory()) {
-        runner.enqueue(() => scanContainer(fullPath));
-        continue;
-      }
-      runner.enqueue(async () => {
-        // Reuse the directory entry type for container directories; every other
-        // entry is statted once and its metadata feeds measurement directly.
-        const info = await fs.lstat(fullPath).catch(() => undefined);
-        if (info === undefined) return;
-        if (containerPath && info.isDirectory()) {
-          await scanContainer(fullPath);
-          return;
+  const enqueueContainerChild = (
+    parentRef: CacheDirRef,
+    name: string,
+    expected: Stats,
+    relativePath: string,
+    depth: number
+  ): void => {
+    acquireDirRef(parentRef);
+    let parentReleased = false;
+    const releaseParent = (): void => {
+      if (parentReleased) return;
+      parentReleased = true;
+      releaseDirRef(parentRef);
+    };
+    runner.enqueue({
+      cancel: releaseParent,
+      run: async () => {
+        let childRef: CacheDirRef | undefined;
+        try {
+          const opened = openPinnedDirectoryAtResult(parentRef.fd, name);
+          if (!opened.ok) {
+            if (expected.isSymbolicLink() || opened.code === 'ELOOP') {
+              abortWalk('Refusing linked cache container');
+            }
+            if (opened.code === 'ENOTDIR') {
+              if (expected.isDirectory()) abortWalk('Cache container identity changed');
+              addNode(relativePath, null, expected);
+              return;
+            }
+            return;
+          }
+          childRef = createDirRef(opened.fd, true);
+          releaseParent();
+          if (!expected.isDirectory()) abortWalk('Cache container identity mismatch');
+          verifyDirectoryIdentity(childRef.fd, expected, depth);
+          await scanContainerDirectory(childRef, relativePath, depth);
+        } finally {
+          releaseParent();
+          if (childRef !== undefined) releaseDirRef(childRef);
         }
-        const nodeIndex = addNode(fullPath, null, info);
-        if (info.isDirectory()) runner.enqueue(() => scanEntryDirectory(nodeIndex, fullPath));
-      });
-    }
+      },
+    });
   };
 
-  runner.enqueue(() => scanContainer(root));
+  const enqueueEntryChild = (
+    parentRef: CacheDirRef,
+    name: string,
+    relativePath: string,
+    parentNode: number | null,
+    depth: number
+  ): void => {
+    acquireDirRef(parentRef);
+    let parentReleased = false;
+    const releaseParent = (): void => {
+      if (parentReleased) return;
+      parentReleased = true;
+      releaseDirRef(parentRef);
+    };
+    runner.enqueue({
+      cancel: releaseParent,
+      run: async () => {
+        let childRef: CacheDirRef | undefined;
+        try {
+          const result = lstatPinnedChildAt(parentRef.fd, name);
+          if (!result.ok) return;
+          const info = result.stat;
+          const nodeIndex = addNode(
+            parentNode === null ? relativePath : undefined,
+            parentNode,
+            info
+          );
+          if (!info.isDirectory()) return;
+          assertDepth(depth);
+          const opened = openPinnedDirectoryAtResult(parentRef.fd, name);
+          if (!opened.ok) {
+            if (opened.code === 'ELOOP' || opened.code === 'ENOTDIR') {
+              abortWalk('Refusing linked cache directory');
+            }
+            return;
+          }
+          childRef = createDirRef(opened.fd, true);
+          releaseParent();
+          verifyDirectoryIdentity(childRef.fd, info, depth);
+          await scanEntryDirectory(nodeIndex, childRef, relativePath, depth);
+        } finally {
+          releaseParent();
+          if (childRef !== undefined) releaseDirRef(childRef);
+        }
+      },
+    });
+  };
+
+  async function scanEntryDirectory(
+    nodeIndex: number,
+    ref: CacheDirRef,
+    relativePath: string,
+    depth: number
+  ): Promise<void> {
+    const directory = await fs.opendir(pinnedDescriptorPath(ref.fd)).catch(() => undefined);
+    if (directory === undefined) return;
+    const perDirectory = { count: 0 };
+    try {
+      for (;;) {
+        if (runner.isAborted()) return;
+        const entry = await directory.read();
+        if (entry === null) return;
+        const name = entry.name;
+        if (!isValidCacheChildName(name)) abortWalk('Invalid cache entry name');
+        countEntry(perDirectory);
+        enqueueEntryChild(ref, name, path.join(relativePath, name), nodeIndex, depth + 1);
+      }
+    } finally {
+      await directory.close().catch(() => undefined);
+    }
+  }
+
+  async function scanContainerDirectory(
+    ref: CacheDirRef,
+    relativePath: string,
+    depth: number
+  ): Promise<void> {
+    const directory = await fs.opendir(pinnedDescriptorPath(ref.fd)).catch(() => undefined);
+    if (directory === undefined) return;
+    const perDirectory = { count: 0 };
+    try {
+      for (;;) {
+        if (runner.isAborted()) return;
+        const entry = await directory.read();
+        if (entry === null) return;
+        const name = entry.name;
+        if (!isValidCacheChildName(name)) abortWalk('Invalid cache entry name');
+        countEntry(perDirectory);
+        const childPath = path.join(relativePath, name);
+        if (isCacheContainerRelative(childPath)) {
+          const result = lstatPinnedChildAt(ref.fd, name);
+          if (!result.ok) continue;
+          enqueueContainerChild(ref, name, result.stat, childPath, depth + 1);
+          continue;
+        }
+        enqueueEntryChild(ref, name, childPath, null, depth + 1);
+      }
+    } finally {
+      await directory.close().catch(() => undefined);
+    }
+  }
+
+  let rootInfo: Stats;
+  try {
+    rootInfo = fsSync.fstatSync(rootFd);
+  } catch {
+    return [];
+  }
+  visitedDirs.add(`${rootInfo.dev}:${rootInfo.ino}`);
+  const rootRef = createDirRef(rootFd, false);
+  runner.enqueue({
+    cancel: () => releaseDirRef(rootRef),
+    run: async () => {
+      try {
+        await scanContainerDirectory(rootRef, '', 0);
+      } finally {
+        releaseDirRef(rootRef);
+      }
+    },
+  });
   await runner.run();
 
   const entries: Array<CacheEntry | undefined> = [];
@@ -263,7 +502,11 @@ async function collectCacheEntries(root: string): Promise<CacheEntry[]> {
     let mtimeMs = node.mtimeMs;
     if (node.directory && node.hasChildren) mtimeMs = node.childMtimeMs;
     if (node.parent === null) {
-      entries[index] = { path: node.path, size, mtimeMs };
+      entries[index] = {
+        relativePath: node.relativePath ?? abortWalk('Missing cache entry path'),
+        size,
+        mtimeMs,
+      };
       continue;
     }
     const parent = nodes[node.parent];
@@ -278,16 +521,8 @@ async function collectCacheEntries(root: string): Promise<CacheEntry[]> {
   });
 }
 
-async function removeCacheEntry(
-  root: string,
-  rootFd: number | undefined,
-  entryPath: string
-): Promise<void> {
-  if (rootFd === undefined) {
-    await fs.rm(entryPath, { recursive: true, force: true });
-    return;
-  }
-  removeTrustedPathAt(rootFd, path.relative(root, entryPath));
+async function removeCacheEntry(rootFd: number, relativePath: string): Promise<void> {
+  removeTrustedPathAt(rootFd, relativePath);
 }
 
 function maybeReleaseCacheRootState(root: string, state: CacheRootState): void {
@@ -306,33 +541,33 @@ async function prunePnpmCache(
   root: string,
   maxBytes: number,
   ttlMs: number,
-  ownedFd?: number
+  ownedFd: number
 ): Promise<void> {
   const isActive = () => (cacheRootStates.get(root)?.active ?? 0) > 0;
   try {
     if (isActive()) return;
-    let entries = await collectCacheEntries(root);
+    let entries = await collectCacheEntries(ownedFd);
     const cutoff = Date.now() - ttlMs;
     const expired = entries.filter(entry => entry.mtimeMs < cutoff);
     for (const entry of expired) {
       if (isActive()) return;
-      await removeCacheEntry(root, ownedFd, entry.path);
+      await removeCacheEntry(ownedFd, entry.relativePath);
     }
     if (expired.length > 0) {
-      const expiredPaths = new Set(expired.map(entry => entry.path));
-      entries = entries.filter(entry => !expiredPaths.has(entry.path));
+      const expiredPaths = new Set(expired.map(entry => entry.relativePath));
+      entries = entries.filter(entry => !expiredPaths.has(entry.relativePath));
     }
     let totalBytes = entries.reduce((total, entry) => total + entry.size, 0);
     if (totalBytes <= maxBytes) return;
     entries.sort((left, right) => left.mtimeMs - right.mtimeMs);
     for (const entry of entries) {
       if (isActive()) return;
-      await removeCacheEntry(root, ownedFd, entry.path);
+      await removeCacheEntry(ownedFd, entry.relativePath);
       totalBytes -= entry.size;
       if (totalBytes <= maxBytes) return;
     }
   } finally {
-    if (ownedFd !== undefined) closePinnedDescriptor(ownedFd);
+    closePinnedDescriptor(ownedFd);
   }
 }
 
@@ -344,21 +579,27 @@ function releasePnpmCache(root: string, maxBytes: number, ttlMs: number, rootFd?
   notifyIdleWaiters(state);
   if (state.invalidation !== undefined || state.maintenance !== undefined) return;
   let ownedFd: number | undefined;
-  if (rootFd !== undefined) {
-    try {
+  try {
+    if (rootFd !== undefined) {
+      const lexical = fsSync.lstatSync(root);
       ownedFd = duplicatePinnedDirectory(rootFd);
-      const lexical = fsSync.statSync(root);
       const pinned = fsSync.fstatSync(ownedFd);
-      if (lexical.dev !== pinned.dev || lexical.ino !== pinned.ino) {
+      if (!lexical.isDirectory() || lexical.dev !== pinned.dev || lexical.ino !== pinned.ino) {
         closePinnedDescriptor(ownedFd);
         maybeReleaseCacheRootState(root, state);
         return;
       }
-    } catch {
-      if (ownedFd !== undefined) closePinnedDescriptor(ownedFd);
-      maybeReleaseCacheRootState(root, state);
-      return;
+    } else {
+      ownedFd = fsSync.openSync(root, pinnedDirectoryOpenFlags());
     }
+  } catch {
+    if (ownedFd !== undefined) closePinnedDescriptor(ownedFd);
+    maybeReleaseCacheRootState(root, state);
+    return;
+  }
+  if (ownedFd === undefined) {
+    maybeReleaseCacheRootState(root, state);
+    return;
   }
   const maintenance = prunePnpmCache(root, maxBytes, ttlMs, ownedFd)
     .catch(() => undefined)

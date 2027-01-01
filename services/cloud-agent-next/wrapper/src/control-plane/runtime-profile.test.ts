@@ -45,6 +45,19 @@ async function waitForCondition(condition: () => boolean, timeoutMs = 2_000): Pr
   }
 }
 
+function descriptorMatchesPath(target: unknown, directory: string): boolean {
+  if (typeof target !== 'string') return false;
+  const tail = target.split('/').at(-1);
+  if (tail === undefined || !/^\d+$/.test(tail)) return false;
+  try {
+    const descriptor = fsSync.fstatSync(Number(tail));
+    const expected = fsSync.statSync(directory);
+    return descriptor.dev === expected.dev && descriptor.ino === expected.ino;
+  } catch {
+    return false;
+  }
+}
+
 function trackOpenDescriptors(options?: {
   openatFailure?: (parentFd: number, name: string) => Error | undefined;
 }): { leaked: () => number[]; restore: () => void } {
@@ -1313,20 +1326,19 @@ describe('runtime profile trusted staging', () => {
     const maintenanceStarted = Promise.withResolvers<void>();
     const releaseMaintenance = Promise.withResolvers<void>();
     let gated = false;
-    const originalReaddir = fs.readdir.bind(fs);
-    const readdirSpy = spyOn(fs, 'readdir').mockImplementation(((
+    const originalOpendir = fs.opendir.bind(fs);
+    const opendirSpy = spyOn(fs, 'opendir').mockImplementation(((
       ...args: unknown[]
     ): Promise<unknown> => {
-      const target = typeof args[0] === 'string' ? path.resolve(args[0]) : undefined;
-      if (!gated && target === path.resolve(cacheDir)) {
+      if (!gated && descriptorMatchesPath(args[0], cacheDir)) {
         gated = true;
         maintenanceStarted.resolve();
         return releaseMaintenance.promise.then(
-          () => Reflect.apply(originalReaddir, fs, args) as Promise<unknown>
+          () => Reflect.apply(originalOpendir, fs, args) as Promise<unknown>
         );
       }
-      return Reflect.apply(originalReaddir, fs, args) as Promise<unknown>;
-    }) as unknown as typeof fs.readdir);
+      return Reflect.apply(originalOpendir, fs, args) as Promise<unknown>;
+    }) as unknown as typeof fs.opendir);
     const tracker = trackOpenDescriptors();
     try {
       await fs.mkdir(cacheDir, { recursive: true });
@@ -1355,7 +1367,7 @@ describe('runtime profile trusted staging', () => {
     } finally {
       releaseMaintenance.resolve();
       tracker.restore();
-      readdirSpy.mockRestore();
+      opendirSpy.mockRestore();
       await fs.rm(home, { recursive: true, force: true });
     }
   });

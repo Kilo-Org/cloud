@@ -7,6 +7,9 @@ import { closePinnedDescriptor, loadLibc } from './control-plane/sandbox-files.j
 import { materializeRuntimeProfile } from './control-plane/runtime-profile.js';
 import {
   RUNTIME_SKILLS_CACHE_WALK_CONCURRENCY,
+  RUNTIME_SKILLS_CACHE_WALK_MAX_DEPTH,
+  RUNTIME_SKILLS_CACHE_WALK_MAX_DIR_ENTRIES,
+  RUNTIME_SKILLS_CACHE_WALK_MAX_TOTAL_ENTRIES,
   invalidateRuntimeSkillsPnpmCache,
   writeRuntimeSkills,
 } from './runtime-skills.js';
@@ -38,6 +41,78 @@ async function waitForCondition(condition: () => boolean, timeoutMs = 2_000): Pr
   while (!condition() && Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 10));
   }
+}
+
+async function expectKeptAfterMaintenance(target: string): Promise<void> {
+  await waitForCondition(() => !existsSync(target), 200);
+  expect(existsSync(target)).toBe(true);
+}
+
+function descriptorIdentity(fd: number): string {
+  const info = fsSync.fstatSync(fd);
+  return `${info.dev}:${info.ino}`;
+}
+
+function pathIdentity(target: string): string {
+  const info = fsSync.statSync(target);
+  return `${info.dev}:${info.ino}`;
+}
+
+function descriptorMatchesPath(target: unknown, directory: string): boolean {
+  if (typeof target !== 'string') return false;
+  const tail = target.split('/').at(-1);
+  if (tail === undefined || !/^\d+$/.test(tail)) return false;
+  try {
+    return descriptorIdentity(Number(tail)) === pathIdentity(directory);
+  } catch {
+    return false;
+  }
+}
+
+function descriptorTailFd(target: unknown): number | undefined {
+  if (typeof target !== 'string') return undefined;
+  const tail = target.split('/').at(-1);
+  if (tail === undefined || !/^\d+$/.test(tail)) return undefined;
+  return Number(tail);
+}
+
+function spyOnPinnedLstat(
+  interceptor: (parentFd: number, name: string, callOriginal: () => number) => number
+): () => void {
+  const libc = requireLibc();
+  const fstatat = libc.fstatat;
+  if (typeof fstatat === 'function') {
+    const original = fstatat.bind(libc);
+    const fstatatOwner = libc as typeof libc & {
+      fstatat: NonNullable<typeof libc.fstatat>;
+    };
+    const spy = spyOn(fstatatOwner, 'fstatat').mockImplementation((dirfd, name, statbuf, flags) =>
+      interceptor(dirfd, cName(name), () => original(dirfd, name, statbuf, flags))
+    );
+    return () => spy.mockRestore();
+  }
+  const original = libc.openat.bind(libc);
+  const directoryFlag =
+    process.platform === 'darwin' ? 0x100000 : process.arch === 'arm64' ? 0o40000 : 0o200000;
+  const isProbe = (flags: number): boolean => (flags & directoryFlag) === 0;
+  const spy = spyOn(libc, 'openat').mockImplementation((dirfd, name, flags, mode) => {
+    if (!isProbe(flags)) return original(dirfd, name, flags, mode);
+    return interceptor(dirfd, cName(name), () => original(dirfd, name, flags, mode));
+  });
+  return () => spy.mockRestore();
+}
+
+function syntheticDirectory(names: readonly string[]) {
+  let index = 0;
+  return {
+    async read() {
+      if (index >= names.length) return null;
+      return { name: names[index++], isFile: () => false } as never;
+    },
+    async close() {
+      return undefined;
+    },
+  } as unknown as Awaited<ReturnType<typeof fs.opendir>>;
 }
 
 async function installFixture(options?: ProcessOptions): Promise<void> {
@@ -801,20 +876,19 @@ describe('skills.sh container installation', () => {
     const maintenanceStarted = Promise.withResolvers<void>();
     const releaseMaintenance = Promise.withResolvers<void>();
     let gated = false;
-    const originalReaddir = fs.readdir.bind(fs);
-    const readdirSpy = spyOn(fs, 'readdir').mockImplementation(((
+    const originalOpendir = fs.opendir.bind(fs);
+    const opendirSpy = spyOn(fs, 'opendir').mockImplementation(((
       ...args: unknown[]
     ): Promise<unknown> => {
-      const target = typeof args[0] === 'string' ? path.resolve(args[0]) : undefined;
-      if (!gated && target === path.resolve(cacheDir)) {
+      if (!gated && descriptorMatchesPath(args[0], cacheDir)) {
         gated = true;
         maintenanceStarted.resolve();
         return releaseMaintenance.promise.then(
-          () => Reflect.apply(originalReaddir, fs, args) as Promise<unknown>
+          () => Reflect.apply(originalOpendir, fs, args) as Promise<unknown>
         );
       }
-      return Reflect.apply(originalReaddir, fs, args) as Promise<unknown>;
-    }) as unknown as typeof fs.readdir);
+      return Reflect.apply(originalOpendir, fs, args) as Promise<unknown>;
+    }) as unknown as typeof fs.opendir);
     try {
       const installing = writeRuntimeSkills(home, [{ name: 'first', source: 'acme/first' }], {
         pnpmCacheDir: cacheDir,
@@ -836,7 +910,7 @@ describe('skills.sh container installation', () => {
       expect(existsSync(expired)).toBe(false);
     } finally {
       releaseMaintenance.resolve();
-      readdirSpy.mockRestore();
+      opendirSpy.mockRestore();
       await fs.rm(home, { recursive: true, force: true });
       await fs.rm(cacheDir, { recursive: true, force: true });
     }
@@ -851,20 +925,19 @@ describe('skills.sh container installation', () => {
     let secondInstalls = 0;
     let thirdInstalls = 0;
     let invalidated = false;
-    const originalReaddir = fs.readdir.bind(fs);
-    const readdirSpy = spyOn(fs, 'readdir').mockImplementation(((
+    const originalOpendir = fs.opendir.bind(fs);
+    const opendirSpy = spyOn(fs, 'opendir').mockImplementation(((
       ...args: unknown[]
     ): Promise<unknown> => {
-      const target = typeof args[0] === 'string' ? path.resolve(args[0]) : undefined;
-      if (!gated && target === path.resolve(cacheDir)) {
+      if (!gated && descriptorMatchesPath(args[0], cacheDir)) {
         gated = true;
         maintenanceStarted.resolve();
         return releaseMaintenance.promise.then(
-          () => Reflect.apply(originalReaddir, fs, args) as Promise<unknown>
+          () => Reflect.apply(originalOpendir, fs, args) as Promise<unknown>
         );
       }
-      return Reflect.apply(originalReaddir, fs, args) as Promise<unknown>;
-    }) as unknown as typeof fs.readdir);
+      return Reflect.apply(originalOpendir, fs, args) as Promise<unknown>;
+    }) as unknown as typeof fs.opendir);
     const controller = new AbortController();
     try {
       await writeRuntimeSkills(home, [{ name: 'first', source: 'acme/first' }], {
@@ -912,7 +985,7 @@ describe('skills.sh container installation', () => {
       expect(existsSync(cacheDir)).toBe(false);
     } finally {
       releaseMaintenance.resolve();
-      readdirSpy.mockRestore();
+      opendirSpy.mockRestore();
       await fs.rm(home, { recursive: true, force: true });
       await fs.rm(cacheDir, { recursive: true, force: true });
     }
@@ -933,20 +1006,19 @@ describe('skills.sh container installation', () => {
     const maintenanceStarted = Promise.withResolvers<void>();
     const releaseMaintenance = Promise.withResolvers<void>();
     let gated = false;
-    const originalReaddir = fs.readdir.bind(fs);
-    const readdirSpy = spyOn(fs, 'readdir').mockImplementation(((
+    const originalOpendir = fs.opendir.bind(fs);
+    const opendirSpy = spyOn(fs, 'opendir').mockImplementation(((
       ...args: unknown[]
     ): Promise<unknown> => {
-      const target = typeof args[0] === 'string' ? path.resolve(args[0]) : undefined;
-      if (!gated && target === path.resolve(cacheDir)) {
+      if (!gated && descriptorMatchesPath(args[0], cacheDir)) {
         gated = true;
         maintenanceStarted.resolve();
         return releaseMaintenance.promise.then(
-          () => Reflect.apply(originalReaddir, fs, args) as Promise<unknown>
+          () => Reflect.apply(originalOpendir, fs, args) as Promise<unknown>
         );
       }
-      return Reflect.apply(originalReaddir, fs, args) as Promise<unknown>;
-    }) as unknown as typeof fs.readdir);
+      return Reflect.apply(originalOpendir, fs, args) as Promise<unknown>;
+    }) as unknown as typeof fs.opendir);
     try {
       await writeRuntimeSkills(home, [{ name: 'first', source: 'acme/first' }], {
         pnpmCacheDir: cacheDir,
@@ -965,7 +1037,7 @@ describe('skills.sh container installation', () => {
       expect(existsSync(expired)).toBe(false);
     } finally {
       releaseMaintenance.resolve();
-      readdirSpy.mockRestore();
+      opendirSpy.mockRestore();
       if (!cacheFdClosed) closePinnedDescriptor(cacheFd);
       await fs.rm(home, { recursive: true, force: true });
       await fs.rm(cacheDir, { recursive: true, force: true });
@@ -1022,6 +1094,288 @@ describe('skills.sh container installation', () => {
     }
   });
 
+  it('refuses to prune a cache root reached through a symlink', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-cache-symlink-root-'));
+    const home = path.join(root, 'home');
+    const cacheDir = path.join(root, 'cache');
+    const cacheLink = path.join(root, 'cache-link');
+    await fs.mkdir(home);
+    await fs.mkdir(cacheDir);
+    const expired = path.join(cacheDir, 'expired.bin');
+    await fs.writeFile(expired, 'old');
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1_000);
+    await fs.utimes(expired, old, old);
+    await fs.symlink(cacheDir, cacheLink);
+    const cacheFd = fsSync.openSync(
+      cacheDir,
+      fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+    );
+    try {
+      await writeRuntimeSkills(home, [{ name: 'first', source: 'acme/first' }], {
+        pnpmCacheDir: cacheLink,
+        pnpmCacheFd: cacheFd,
+        pnpmCacheTtlMs: 60 * 60 * 1_000,
+        run: async (_command, args, options) => {
+          await installNamedFixture(options, args[5]);
+          return success;
+        },
+      });
+      await expectKeptAfterMaintenance(expired);
+    } finally {
+      closePinnedDescriptor(cacheFd);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses to prune a cache root symlink without a pinned descriptor', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-cache-symlink-only-'));
+    const home = path.join(root, 'home');
+    const cacheDir = path.join(root, 'cache');
+    const cacheLink = path.join(root, 'cache-link');
+    await fs.mkdir(home);
+    await fs.mkdir(cacheDir);
+    const expired = path.join(cacheDir, 'expired.bin');
+    await fs.writeFile(expired, 'old');
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1_000);
+    await fs.utimes(expired, old, old);
+    await fs.symlink(cacheDir, cacheLink);
+    try {
+      await writeRuntimeSkills(home, [{ name: 'first', source: 'acme/first' }], {
+        pnpmCacheDir: cacheLink,
+        pnpmCacheTtlMs: 60 * 60 * 1_000,
+        run: async (_command, args, options) => {
+          await installNamedFixture(options, args[5]);
+          return success;
+        },
+      });
+      await expectKeptAfterMaintenance(expired);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('walks the pinned cache descriptor after the cache root path is swapped', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-cache-swap-'));
+    const home = path.join(root, 'home');
+    const cacheDir = path.join(root, 'cache');
+    const movedDir = path.join(root, 'moved-cache');
+    const outside = path.join(root, 'outside');
+    await fs.mkdir(home);
+    await fs.mkdir(cacheDir);
+    await fs.mkdir(outside);
+    const item = path.join(cacheDir, 'item.bin');
+    const movedItem = path.join(movedDir, 'item.bin');
+    const outsideItem = path.join(outside, 'item.bin');
+    await fs.writeFile(item, 'fresh');
+    await fs.writeFile(outsideItem, 'old');
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1_000);
+    await fs.utimes(outsideItem, old, old);
+    const cacheFd = fsSync.openSync(
+      cacheDir,
+      fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+    );
+    let swapped = false;
+    const swapRoot = (): void => {
+      if (swapped) return;
+      swapped = true;
+      fsSync.renameSync(cacheDir, movedDir);
+      fsSync.symlinkSync(outside, cacheDir);
+    };
+    const originalLstatSync = fsSync.lstatSync.bind(fsSync);
+    const originalStatSync = fsSync.statSync.bind(fsSync);
+    const lstatSyncSpy = spyOn(fsSync, 'lstatSync').mockImplementation(((
+      ...args: unknown[]
+    ): unknown => {
+      const result = Reflect.apply(originalLstatSync, fsSync, args);
+      if (typeof args[0] === 'string' && path.resolve(args[0]) === path.resolve(cacheDir)) {
+        swapRoot();
+      }
+      return result;
+    }) as unknown as typeof fsSync.lstatSync);
+    const statSyncSpy = spyOn(fsSync, 'statSync').mockImplementation(((
+      ...args: unknown[]
+    ): unknown => {
+      const result = Reflect.apply(originalStatSync, fsSync, args);
+      if (typeof args[0] === 'string' && path.resolve(args[0]) === path.resolve(cacheDir)) {
+        swapRoot();
+      }
+      return result;
+    }) as unknown as typeof fsSync.statSync);
+    try {
+      await writeRuntimeSkills(home, [{ name: 'first', source: 'acme/first' }], {
+        pnpmCacheDir: cacheDir,
+        pnpmCacheFd: cacheFd,
+        pnpmCacheTtlMs: 60 * 60 * 1_000,
+        run: async (_command, args, options) => {
+          await installNamedFixture(options, args[5]);
+          return success;
+        },
+      });
+      await expectKeptAfterMaintenance(movedItem);
+      expect(existsSync(outsideItem)).toBe(true);
+    } finally {
+      lstatSyncSpy.mockRestore();
+      statSyncSpy.mockRestore();
+      closePinnedDescriptor(cacheFd);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed when a cache container directory is a symlink', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-cache-container-'));
+    const home = path.join(root, 'home');
+    const cacheDir = path.join(root, 'cache');
+    const outside = path.join(root, 'outside');
+    await fs.mkdir(home);
+    await fs.mkdir(cacheDir);
+    await fs.mkdir(outside);
+    const expired = path.join(cacheDir, 'expired.bin');
+    const outsideKeep = path.join(outside, 'keep.bin');
+    await fs.writeFile(expired, 'old');
+    await fs.writeFile(outsideKeep, 'keep');
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1_000);
+    await fs.utimes(expired, old, old);
+    await fs.utimes(outsideKeep, old, old);
+    const containerLink = path.join(cacheDir, 'pnpm-cache');
+    await fs.symlink(outside, containerLink);
+    try {
+      await writeRuntimeSkills(home, [{ name: 'first', source: 'acme/first' }], {
+        pnpmCacheDir: cacheDir,
+        pnpmCacheTtlMs: 60 * 60 * 1_000,
+        run: async (_command, args, options) => {
+          await installNamedFixture(options, args[5]);
+          return success;
+        },
+      });
+      await expectKeptAfterMaintenance(expired);
+      expect(fsSync.lstatSync(containerLink).isSymbolicLink()).toBe(true);
+      expect(existsSync(outsideKeep)).toBe(true);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed when the cache directory depth exceeds the traversal bound', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-cache-depth-'));
+    const home = path.join(root, 'home');
+    const cacheDir = path.join(root, 'cache');
+    await fs.mkdir(home);
+    const expired = path.join(cacheDir, 'expired.bin');
+    await fs.mkdir(path.join(cacheDir, 'pnpm-cache', 'dlx', 'entry'), { recursive: true });
+    await fs.writeFile(expired, 'old');
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1_000);
+    await fs.utimes(expired, old, old);
+    let deep = path.join(cacheDir, 'pnpm-cache', 'dlx', 'entry');
+    for (let index = 0; index <= RUNTIME_SKILLS_CACHE_WALK_MAX_DEPTH; index++) {
+      deep = path.join(deep, `d${index}`);
+    }
+    await fs.mkdir(deep, { recursive: true });
+    try {
+      await writeRuntimeSkills(home, [{ name: 'first', source: 'acme/first' }], {
+        pnpmCacheDir: cacheDir,
+        pnpmCacheTtlMs: 60 * 60 * 1_000,
+        run: async (_command, args, options) => {
+          await installNamedFixture(options, args[5]);
+          return success;
+        },
+      });
+      await expectKeptAfterMaintenance(expired);
+      expect(existsSync(deep)).toBe(true);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed when a cache directory exceeds the entry bound', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-cache-dir-entries-'));
+    const home = path.join(root, 'home');
+    const cacheDir = path.join(root, 'cache');
+    await fs.mkdir(home);
+    const expired = path.join(cacheDir, 'expired.bin');
+    await fs.mkdir(cacheDir, { recursive: true });
+    await fs.writeFile(expired, 'old');
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1_000);
+    await fs.utimes(expired, old, old);
+    const names = Array.from(
+      { length: RUNTIME_SKILLS_CACHE_WALK_MAX_DIR_ENTRIES + 1 },
+      (_, index) => `entry-${index}`
+    );
+    const originalOpendir = fs.opendir.bind(fs);
+    const opendirSpy = spyOn(fs, 'opendir').mockImplementation(((
+      ...args: unknown[]
+    ): Promise<unknown> => {
+      if (descriptorMatchesPath(args[0], cacheDir)) {
+        return Promise.resolve(syntheticDirectory(names));
+      }
+      return Reflect.apply(originalOpendir, fs, args) as Promise<unknown>;
+    }) as unknown as typeof fs.opendir);
+    try {
+      await writeRuntimeSkills(home, [{ name: 'first', source: 'acme/first' }], {
+        pnpmCacheDir: cacheDir,
+        pnpmCacheTtlMs: 60 * 60 * 1_000,
+        run: async (_command, args, options) => {
+          await installNamedFixture(options, args[5]);
+          return success;
+        },
+      });
+      await expectKeptAfterMaintenance(expired);
+    } finally {
+      opendirSpy.mockRestore();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed when the cache total entry count exceeds the traversal bound', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-cache-total-entries-'));
+    const home = path.join(root, 'home');
+    const cacheDir = path.join(root, 'cache');
+    await fs.mkdir(home);
+    await fs.mkdir(cacheDir, { recursive: true });
+    const expired = path.join(cacheDir, 'expired.bin');
+    await fs.writeFile(expired, 'old');
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1_000);
+    await fs.utimes(expired, old, old);
+    const directoryCount =
+      Math.ceil(
+        RUNTIME_SKILLS_CACHE_WALK_MAX_TOTAL_ENTRIES / RUNTIME_SKILLS_CACHE_WALK_MAX_DIR_ENTRIES
+      ) + 1;
+    const directoryNames = Array.from({ length: directoryCount }, (_, index) => `dir-${index}`);
+    const directoryPaths = directoryNames.map(name => path.join(cacheDir, name));
+    for (const directoryPath of directoryPaths) await fs.mkdir(directoryPath);
+    const entryNames = Array.from(
+      { length: RUNTIME_SKILLS_CACHE_WALK_MAX_DIR_ENTRIES },
+      (_, index) => `entry-${index}`
+    );
+    const originalOpendir = fs.opendir.bind(fs);
+    const opendirSpy = spyOn(fs, 'opendir').mockImplementation(((
+      ...args: unknown[]
+    ): Promise<unknown> => {
+      if (descriptorMatchesPath(args[0], cacheDir)) {
+        return Promise.resolve(syntheticDirectory(directoryNames));
+      }
+      for (const directoryPath of directoryPaths) {
+        if (descriptorMatchesPath(args[0], directoryPath)) {
+          return Promise.resolve(syntheticDirectory(entryNames));
+        }
+      }
+      return Reflect.apply(originalOpendir, fs, args) as Promise<unknown>;
+    }) as unknown as typeof fs.opendir);
+    try {
+      await writeRuntimeSkills(home, [{ name: 'first', source: 'acme/first' }], {
+        pnpmCacheDir: cacheDir,
+        pnpmCacheTtlMs: 60 * 60 * 1_000,
+        run: async (_command, args, options) => {
+          await installNamedFixture(options, args[5]);
+          return success;
+        },
+      });
+      await expectKeptAfterMaintenance(expired);
+    } finally {
+      opendirSpy.mockRestore();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('tolerates metadata failures while pruning remaining cache entries', async () => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-cache-meta-'));
     const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-cache-'));
@@ -1036,24 +1390,26 @@ describe('skills.sh container installation', () => {
     await fs.utimes(skipMe, old, old);
     await fs.utimes(expired, old, old);
     await fs.utimes(unreadable, old, old);
-    const originalLstat = fs.lstat.bind(fs);
-    const originalReaddir = fs.readdir.bind(fs);
-    const lstatSpy = spyOn(fs, 'lstat').mockImplementation(((
-      ...args: unknown[]
-    ): Promise<unknown> => {
-      if (typeof args[0] === 'string' && path.resolve(args[0]) === path.resolve(skipMe)) {
-        return Promise.reject(Object.assign(new Error('metadata unavailable'), { code: 'EACCES' }));
+    const cacheIdentity = pathIdentity(cacheDir);
+    const restoreLstat = spyOnPinnedLstat((parentFd, name, callOriginal) => {
+      if (name === 'skip-me.bin') {
+        try {
+          if (descriptorIdentity(parentFd) === cacheIdentity) return -1;
+        } catch {
+          // Fall through to the real call.
+        }
       }
-      return Reflect.apply(originalLstat, fs, args) as Promise<unknown>;
-    }) as unknown as typeof fs.lstat);
-    const readdirSpy = spyOn(fs, 'readdir').mockImplementation(((
+      return callOriginal();
+    });
+    const originalOpendir = fs.opendir.bind(fs);
+    const opendirSpy = spyOn(fs, 'opendir').mockImplementation(((
       ...args: unknown[]
     ): Promise<unknown> => {
-      if (typeof args[0] === 'string' && path.resolve(args[0]) === path.resolve(unreadable)) {
+      if (descriptorMatchesPath(args[0], unreadable)) {
         return Promise.reject(Object.assign(new Error('unreadable'), { code: 'EACCES' }));
       }
-      return Reflect.apply(originalReaddir, fs, args) as Promise<unknown>;
-    }) as unknown as typeof fs.readdir);
+      return Reflect.apply(originalOpendir, fs, args) as Promise<unknown>;
+    }) as unknown as typeof fs.opendir);
     try {
       await writeRuntimeSkills(home, [{ name: 'first', source: 'acme/first' }], {
         pnpmCacheDir: cacheDir,
@@ -1068,8 +1424,8 @@ describe('skills.sh container installation', () => {
       expect(existsSync(unreadable)).toBe(false);
       expect(existsSync(skipMe)).toBe(true);
     } finally {
-      lstatSpy.mockRestore();
-      readdirSpy.mockRestore();
+      restoreLstat();
+      opendirSpy.mockRestore();
       await fs.rm(home, { recursive: true, force: true });
       await fs.rm(cacheDir, { recursive: true, force: true });
     }
@@ -1100,10 +1456,17 @@ describe('skills.sh container installation', () => {
     await fs.writeFile(expired, 'old');
     const past = new Date(Date.now() - 48 * 60 * 60 * 1_000);
     await fs.utimes(expired, past, past);
-    const originalLstat = fs.lstat.bind(fs);
-    const originalReaddir = fs.readdir.bind(fs);
     const lstatCalls = new Map<string, number>();
-    const readdirCalls = new Map<string, number>();
+    const opendirCalls = new Map<string, number>();
+    const dirByInode = new Map<string, string>();
+    const rememberDirectory = (directory: string): void => {
+      const info = fsSync.statSync(directory);
+      dirByInode.set(`${info.dev}:${info.ino}`, path.resolve(directory));
+      for (const child of fsSync.readdirSync(directory, { withFileTypes: true })) {
+        if (child.isDirectory()) rememberDirectory(path.join(directory, child.name));
+      }
+    };
+    rememberDirectory(cacheDir);
     let inFlight = 0;
     let maxInFlight = 0;
     const isCachePath = (target: string): boolean => {
@@ -1111,36 +1474,45 @@ describe('skills.sh container installation', () => {
       const resolvedCache = path.resolve(cacheDir);
       return resolved === resolvedCache || resolved.startsWith(`${resolvedCache}${path.sep}`);
     };
-    const lstatSpy = spyOn(fs, 'lstat').mockImplementation(((
+    const restoreLstat = spyOnPinnedLstat((parentFd, name, callOriginal) => {
+      try {
+        const parent = fsSync.fstatSync(parentFd);
+        const parentPath = dirByInode.get(`${parent.dev}:${parent.ino}`);
+        if (parentPath !== undefined) {
+          const fullPath = path.resolve(path.join(parentPath, name));
+          if (isCachePath(fullPath)) {
+            lstatCalls.set(fullPath, (lstatCalls.get(fullPath) ?? 0) + 1);
+          }
+        }
+      } catch {
+        // Leave the real call to report the failure.
+      }
+      return callOriginal();
+    });
+    const originalOpendir = fs.opendir.bind(fs);
+    const opendirSpy = spyOn(fs, 'opendir').mockImplementation(((
       ...args: unknown[]
     ): Promise<unknown> => {
-      const target = typeof args[0] === 'string' ? args[0] : undefined;
-      const tracked = target !== undefined && isCachePath(target);
-      if (tracked) {
-        const resolved = path.resolve(target);
-        lstatCalls.set(resolved, (lstatCalls.get(resolved) ?? 0) + 1);
+      const fd = descriptorTailFd(args[0]);
+      let directoryPath: string | undefined;
+      if (fd !== undefined) {
+        try {
+          const info = fsSync.fstatSync(fd);
+          directoryPath = dirByInode.get(`${info.dev}:${info.ino}`);
+        } catch {
+          // Leave the real call to report the failure.
+        }
+      }
+      if (directoryPath !== undefined && isCachePath(directoryPath)) {
+        opendirCalls.set(directoryPath, (opendirCalls.get(directoryPath) ?? 0) + 1);
         inFlight++;
         maxInFlight = Math.max(maxInFlight, inFlight);
+        return (Reflect.apply(originalOpendir, fs, args) as Promise<unknown>).finally(() => {
+          inFlight--;
+        });
       }
-      return (Reflect.apply(originalLstat, fs, args) as Promise<unknown>).finally(() => {
-        if (tracked) inFlight--;
-      });
-    }) as unknown as typeof fs.lstat);
-    const readdirSpy = spyOn(fs, 'readdir').mockImplementation(((
-      ...args: unknown[]
-    ): Promise<unknown> => {
-      const target = typeof args[0] === 'string' ? args[0] : undefined;
-      const tracked = target !== undefined && isCachePath(target);
-      if (tracked) {
-        const resolved = path.resolve(target);
-        readdirCalls.set(resolved, (readdirCalls.get(resolved) ?? 0) + 1);
-        inFlight++;
-        maxInFlight = Math.max(maxInFlight, inFlight);
-      }
-      return (Reflect.apply(originalReaddir, fs, args) as Promise<unknown>).finally(() => {
-        if (tracked) inFlight--;
-      });
-    }) as unknown as typeof fs.readdir);
+      return Reflect.apply(originalOpendir, fs, args) as Promise<unknown>;
+    }) as unknown as typeof fs.opendir);
     try {
       await writeRuntimeSkills(home, [{ name: 'first', source: 'acme/first' }], {
         pnpmCacheDir: cacheDir,
@@ -1153,14 +1525,15 @@ describe('skills.sh container installation', () => {
       await waitForCondition(() => !existsSync(expired));
       expect(maxInFlight).toBeGreaterThan(1);
       expect(maxInFlight).toBeLessThanOrEqual(RUNTIME_SKILLS_CACHE_WALK_CONCURRENCY);
+      expect(opendirCalls.size).toBeGreaterThan(0);
       for (const count of lstatCalls.values()) expect(count).toBe(1);
-      for (const count of readdirCalls.values()) expect(count).toBe(1);
+      for (const count of opendirCalls.values()) expect(count).toBe(1);
       for (const fixturePath of fixturePaths) {
         expect(lstatCalls.get(path.resolve(fixturePath))).toBe(1);
       }
     } finally {
-      lstatSpy.mockRestore();
-      readdirSpy.mockRestore();
+      restoreLstat();
+      opendirSpy.mockRestore();
       await invalidateRuntimeSkillsPnpmCache(cacheDir);
       await fs.rm(home, { recursive: true, force: true });
       await fs.rm(cacheDir, { recursive: true, force: true });

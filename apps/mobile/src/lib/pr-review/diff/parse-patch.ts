@@ -145,6 +145,18 @@ function processHunkHeader(state: ParseState, line: string): void {
   const oldLines = match[2] === undefined ? 1 : Number(match[2]);
   const newStart = Number(match[3]);
   const newLines = match[4] === undefined ? 1 : Number(match[4]);
+  if (
+    !Number.isSafeInteger(oldStart) ||
+    !Number.isSafeInteger(oldLines) ||
+    !Number.isSafeInteger(newStart) ||
+    !Number.isSafeInteger(newLines) ||
+    oldStart > Number.MAX_SAFE_INTEGER - oldLines ||
+    newStart > Number.MAX_SAFE_INTEGER - newLines
+  ) {
+    state.currentHunk = null;
+    state.abort = true;
+    return;
+  }
   state.currentHunk = {
     header: `@@ -${oldStart},${oldLines} +${newStart},${newLines} @@${match[5] ?? ''}`,
     oldStart,
@@ -179,6 +191,11 @@ function processBodyLine(state: ParseState, line: string): void {
   if (!state.currentHunk) {
     // Diff metadata lines (index, ---, +++, similarity, etc.) are
     // skipped — we only emit actual hunk bodies.
+    return;
+  }
+  if (!Number.isSafeInteger(state.oldLineNo) || !Number.isSafeInteger(state.newLineNo)) {
+    state.currentHunk = null;
+    state.abort = true;
     return;
   }
   if (line === NO_NEWLINE_MARKER) {

@@ -44,6 +44,19 @@ export type SelectionState = {
   selectedText: string;
 };
 
+const MAX_SELECTION_SPAN = 10_000;
+
+function singleLineSelection(tap: SelectionTap): SelectionState {
+  return {
+    path: tap.path,
+    side: tap.side,
+    hunkKey: tap.hunkKey,
+    startLine: tap.line,
+    line: tap.line,
+    selectedText: tap.text,
+  };
+}
+
 export function selectLine(
   state: SelectionState | null,
   tap: SelectionTap,
@@ -53,20 +66,23 @@ export function selectLine(
     !state ||
     state.path !== tap.path ||
     state.side !== tap.side ||
-    state.hunkKey !== tap.hunkKey
+    state.hunkKey !== tap.hunkKey ||
+    !Number.isSafeInteger(state.startLine) ||
+    !Number.isSafeInteger(state.line)
   ) {
-    return {
-      path: tap.path,
-      side: tap.side,
-      hunkKey: tap.hunkKey,
-      startLine: tap.line,
-      line: tap.line,
-      selectedText: tap.text,
-    };
+    return singleLineSelection(tap);
+  }
+
+  if (!Number.isSafeInteger(tap.line)) {
+    return state;
   }
 
   const startLine = Math.min(state.startLine, tap.line);
   const endLine = Math.max(state.line, tap.line);
+  const span = endLine - startLine;
+  if (!Number.isSafeInteger(span) || span > MAX_SELECTION_SPAN) {
+    return singleLineSelection(tap);
+  }
   const lines: string[] = [];
   for (let current = startLine; current <= endLine; current += 1) {
     lines.push(hunkLines.get(current) ?? tap.text);

@@ -277,4 +277,37 @@ describe('parsePatch', () => {
     // it can render "Open on GitHub" as a fallback.
     expect(result.hunks).toEqual([]);
   });
+
+  it('rejects hunk headers with unsafe line numbers and flushes preceding valid hunks', () => {
+    const validHunk = ['@@ -1,1 +1,1 @@', '-old', '+new'];
+    const unsafeHeaders = [
+      '@@ -9007199254740992,1 +1,1 @@',
+      '@@ -9007199254740991,2 +1,1 @@',
+      '@@ -1 +1,9007199254740991 @@',
+      `@@ -${'9'.repeat(400)},1 +1,1 @@`,
+      '@@ -1,1 +9007199254740992,1 @@',
+    ];
+
+    for (const header of unsafeHeaders) {
+      const patch = ['diff --git a/x.ts b/x.ts', ...validHunk, header, '-bad', '+bad'].join('\n');
+
+      const result = parsePatch(patch);
+      expect(result.hunks).toHaveLength(1);
+      expect(firstHunk(result.hunks).oldStart).toBe(1);
+      expect(firstHunk(result.hunks).lines).toHaveLength(2);
+    }
+  });
+
+  it('aborts when a hunk body pushes a line counter past Number.MAX_SAFE_INTEGER', () => {
+    const patch = [
+      'diff --git a/x.ts b/x.ts',
+      '@@ -9007199254740991,0 +1,1 @@',
+      ' one',
+      ' two',
+      ' three',
+    ].join('\n');
+
+    const result = parsePatch(patch);
+    expect(result.hunks).toEqual([]);
+  });
 });

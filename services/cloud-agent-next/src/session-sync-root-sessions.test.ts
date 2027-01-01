@@ -1,15 +1,22 @@
 import { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
+import { encodeCloudAgentRootSessionsCursor } from '@kilocode/session-ingest-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const pgResults = vi.hoisted(() => ({ rows: [] as unknown[][], error: null as Error | null }));
-const pgConditions = vi.hoisted(() => ({ values: [] as unknown[], joins: [] as unknown[] }));
+const pgConditions = vi.hoisted(() => ({
+  values: [] as unknown[],
+  joins: [] as unknown[],
+  orderBys: [] as unknown[][],
+  limits: [] as unknown[],
+}));
 const warn = vi.hoisted(() => vi.fn());
 const summaries = vi.hoisted(() => ({
   value: [] as unknown[],
   fail: false,
   requests: [] as Array<Record<string, unknown>>,
   deniedOrganizations: [] as string[],
+  pages: [] as Array<{ summaries: unknown[]; nextCursor: string | null }>,
 }));
 
 vi.mock('./db/pg.js', () => ({
@@ -31,8 +38,14 @@ vi.mock('./db/pg.js', () => ({
           pgConditions.values.push(condition);
           return chain;
         },
-        orderBy: () => chain,
-        limit: async () => rows,
+        orderBy: (...fields: unknown[]) => {
+          pgConditions.orderBys.push(fields);
+          return chain;
+        },
+        limit: async (value: unknown) => {
+          pgConditions.limits.push(value);
+          return rows;
+        },
         then: (resolve: (value: unknown) => unknown) => resolve(rows),
       };
       return chain;
@@ -52,9 +65,14 @@ vi.mock('@kilocode/worker-utils/session-sync-internal-client', () => ({
       if (tenant.type === 'organization' && summaries.deniedOrganizations.includes(tenant.id)) {
         return { ok: false, code: 'organization_access_denied' };
       }
-      return summaries.fail
+      if (summaries.fail) return { ok: false, code: 'transport_error' };
+      const nextPage =
+        summaries.pages.length > 0
+          ? summaries.pages.shift()
+          : { summaries: summaries.value, nextCursor: null };
+      return nextPage === undefined
         ? { ok: false, code: 'transport_error' }
-        : { ok: true, value: { summaries: summaries.value, nextCursor: null } };
+        : { ok: true, value: nextPage };
     },
   }),
 }));
@@ -101,11 +119,14 @@ beforeEach(() => {
   pgResults.error = null;
   pgConditions.values = [];
   pgConditions.joins = [];
+  pgConditions.orderBys = [];
+  pgConditions.limits = [];
   warn.mockReset();
   summaries.value = [summary()];
   summaries.fail = false;
   summaries.requests = [];
   summaries.deniedOrganizations = [];
+  summaries.pages = [];
 });
 
 describe('listHostedRootSessions discovery', () => {
@@ -123,7 +144,44 @@ describe('listHostedRootSessions discovery', () => {
         version: 1,
         tenant: { type: 'user', id: USER_ID },
         cloudAgentOnly: true,
+        limit: 101,
+      },
+    ]);
+  });
+
+  it('follows summary pages until limit plus one rows are available', async () => {
+    pgResults.rows = [[], []];
+    const firstPage = Array.from({ length: 200 }, (_, index) => ({
+      ...summary(),
+      sessionID: `ses_${String(index).padStart(26, '0')}`,
+      cloudAgentSessionId: `workspace_${String(index).padStart(8, '0')}-0000-4000-8000-000000000000`,
+    }));
+    summaries.pages = [
+      { summaries: firstPage, nextCursor: 'summary-cursor-1' },
+      { summaries: [summary()], nextCursor: 'summary-cursor-2' },
+    ];
+
+    const page = await listHostedRootSessions(env, undefined, {
+      userId: USER_ID,
+      organizationId: null,
+      limit: 200,
+    });
+
+    expect(page?.items).toHaveLength(200);
+    expect(page?.nextCursor).not.toBeNull();
+    expect(summaries.requests).toEqual([
+      {
+        version: 1,
+        tenant: { type: 'user', id: USER_ID },
+        cloudAgentOnly: true,
         limit: 200,
+      },
+      {
+        version: 1,
+        tenant: { type: 'user', id: USER_ID },
+        cloudAgentOnly: true,
+        limit: 200,
+        cursor: 'summary-cursor-1',
       },
     ]);
   });
@@ -143,7 +201,7 @@ describe('listHostedRootSessions discovery', () => {
         version: 1,
         tenant: { type: 'organization', id: ORG_ID },
         cloudAgentOnly: true,
-        limit: 200,
+        limit: 101,
       },
     ]);
   });
@@ -170,6 +228,27 @@ describe('listHostedRootSessions discovery', () => {
       expect(query.params).toContain(ORG_ID);
       expect(query.params).toContain(USER_ID);
     }
+  });
+
+  it('forwards the start filter and requests full pages when a post-query filter is set', async () => {
+    pgResults.rows = [[], []];
+
+    await listHostedRootSessions(env, undefined, {
+      userId: USER_ID,
+      organizationId: null,
+      limit: 100,
+      start: 5_000,
+    });
+
+    expect(summaries.requests).toEqual([
+      {
+        version: 1,
+        tenant: { type: 'user', id: USER_ID },
+        cloudAgentOnly: true,
+        limit: 200,
+        activeOrRecentSince: 5_000,
+      },
+    ]);
   });
 
   it('skips an inherited organization tenant Session Sync refuses and keeps the personal list', async () => {
@@ -232,6 +311,81 @@ describe('listHostedRootSessions discovery', () => {
     const [placementJoin] = pgConditions.joins;
     if (!(placementJoin instanceof SQL)) throw new Error('Expected a manifest join');
     expect(new PgDialect().sqlToQuery(placementJoin).params).toEqual([CLOUD_ID]);
+  });
+
+  it('filters malformed session ids and probes the manifest with JSONB containment', async () => {
+    const invalidNul = 'workspace_bad\u0000id';
+    summaries.value = [
+      summary(),
+      {
+        ...summary(),
+        sessionID: 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb',
+        cloudAgentSessionId: invalidNul,
+      },
+      { ...summary(), sessionID: 'ses_cccccccccccccccccccccccccc', cloudAgentSessionId: '' },
+    ];
+    pgResults.rows = [[], []];
+
+    await listHostedRootSessions(env, undefined, {
+      userId: USER_ID,
+      organizationId: null,
+      limit: 100,
+    });
+
+    const placementCondition = pgConditions.values.find(
+      condition =>
+        condition instanceof SQL &&
+        new PgDialect().sqlToQuery(condition).sql.includes('session_manifest')
+    );
+    if (!(placementCondition instanceof SQL)) throw new Error('Expected a placement predicate');
+    const query = new PgDialect().sqlToQuery(placementCondition);
+    expect(query.sql).toContain('@>');
+    expect(query.sql).toContain('::jsonb');
+    expect(query.params).toContain(JSON.stringify([{ cloudAgentSessionId: CLOUD_ID }]));
+    expect(JSON.stringify(query.params)).not.toContain('\u0000');
+    expect(query.params).not.toContain('');
+  });
+
+  it('pushes workspace, start, cursor, ordering and page limit into the legacy root query', async () => {
+    const cursor = encodeCloudAgentRootSessionsCursor({
+      updatedAt: '2026-10-18T22:31:14.123Z',
+      sessionId: SESSION_ID,
+    });
+    const workspaceId = 'worktree_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    pgResults.rows = [[], []];
+
+    await listHostedRootSessions(env, undefined, {
+      userId: USER_ID,
+      organizationId: null,
+      limit: 10,
+      workspaceId,
+      start: 1_000,
+      cursor,
+    });
+
+    const legacyCondition = pgConditions.values.find(
+      condition =>
+        condition instanceof SQL &&
+        new PgDialect().sqlToQuery(condition).sql.includes('"cloud_agent_worktree_id" is null')
+    );
+    if (!(legacyCondition instanceof SQL)) throw new Error('Expected a legacy root predicate');
+    const query = new PgDialect().sqlToQuery(legacyCondition);
+    expect(query.sql).toContain('"cloud_agent_session_id" is not null');
+    expect(query.sql).toContain('"parent_session_id" is null');
+    expect(query.sql).toContain('"cloud_agent_worktree_id" =');
+    expect(query.sql).toContain('"updated_at" >=');
+    expect(query.sql).toContain('"updated_at" <');
+    expect(query.sql).toContain('"session_id" <');
+    expect(query.params).toContain(workspaceId);
+    expect(query.params).toContain(SESSION_ID);
+    expect(query.params.some(value => value instanceof Date)).toBe(true);
+    expect(pgConditions.limits).toEqual([11]);
+    expect(pgConditions.orderBys).toHaveLength(1);
+    const orderBys = pgConditions.orderBys[0]?.map(field =>
+      field instanceof SQL ? new PgDialect().sqlToQuery(field).sql : String(field)
+    );
+    expect(orderBys?.[0]).toContain('"updated_at" desc');
+    expect(orderBys?.[1]).toContain('"session_id" desc');
   });
 
   it('drops an unsafe repository URL and an invalid branch from the retired row', async () => {

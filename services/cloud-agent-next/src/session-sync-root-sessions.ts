@@ -28,7 +28,7 @@ import {
   parentOrganizationsTable,
   parentOrganizationMembershipsTable,
 } from '@kilocode/worker-utils/organization-membership';
-import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 import { isValidGitUrl, sanitizeGitUrl } from '@kilocode/worker-utils/git-url';
 import { getPgDb } from './db/pg.js';
 import { logger } from './logger.js';
@@ -165,15 +165,23 @@ async function readSummaries(
     logUnavailable('tenant_discovery_failed');
     return null;
   }
+  const hasPostQueryFilter =
+    params.workspaceId !== undefined || params.cursor !== undefined || params.start !== undefined;
+  const limit = params.limit ?? 100;
+  const pageLimit = hasPostQueryFilter
+    ? SESSION_SYNC_LIST_MAX_LIMIT
+    : Math.min(limit + 1, SESSION_SYNC_LIST_MAX_LIMIT);
   const summaries = [];
   for (const tenant of tenants) {
     let cursor: string | undefined;
+    let tenantSummaryCount = 0;
     for (;;) {
       const page = await client.listSessionSummaries(params.userId, {
         version: 1,
         tenant,
         cloudAgentOnly: true,
-        limit: SESSION_SYNC_LIST_MAX_LIMIT,
+        limit: pageLimit,
+        ...(params.start === undefined ? {} : { activeOrRecentSince: params.start }),
         ...(cursor === undefined ? {} : { cursor }),
       });
       if (!page.ok) {
@@ -193,6 +201,7 @@ async function readSummaries(
         return null;
       }
       summaries.push(...page.value.summaries);
+      tenantSummaryCount += page.value.summaries.length;
       // The cap covers every tenant together, so it also ends a list of many one-page tenants.
       if (summaries.length >= ROOT_SESSION_ROW_CAP) {
         logger
@@ -201,6 +210,9 @@ async function readSummaries(
         return summaries;
       }
       if (page.value.nextCursor === null) break;
+      // Stop once this tenant has enough rows to answer `limit` plus one lookahead row, even when
+      // Session Sync's maximum page size requires reading more than one page.
+      if (!hasPostQueryFilter && tenantSummaryCount >= limit + 1) break;
       cursor = page.value.nextCursor;
     }
   }
@@ -213,11 +225,19 @@ async function readWorkspacePlacements(
   params: RootSessionsParams,
   cloudAgentSessionIds: string[]
 ): Promise<Map<string, WorkspacePlacement>> {
-  if (cloudAgentSessionIds.length === 0) return new Map();
+  // A NUL character cannot be stored in PostgreSQL text, and an empty id matches no session.
+  const sessionIds = cloudAgentSessionIds.filter(id => id.length > 0 && !id.includes('\u0000'));
+  if (sessionIds.length === 0) return new Map();
   const entrySessionId = sql<string>`manifest_entry.value ->> 'cloudAgentSessionId'`;
   const manifest = cloud_agent_worktrees.session_manifest;
   // PostgreSQL raises on a manifest that is not an array; such a workspace lists no session.
   const entries = sql`CASE WHEN jsonb_typeof(${manifest}) = 'array' THEN ${manifest} ELSE '[]'::jsonb END`;
+  // The containment probe lets PostgreSQL use the partial jsonb_path_ops GIN index on
+  // session_manifest instead of expanding every live worktree manifest.
+  const containmentPredicates = sessionIds.map(
+    id => sql`${manifest} @> ${JSON.stringify([{ cloudAgentSessionId: id }])}::jsonb`
+  );
+  const containment = or(...containmentPredicates);
   const rows = await getPgDb(env)
     .select({
       cloudAgentSessionId: entrySessionId,
@@ -228,11 +248,15 @@ async function readWorkspacePlacements(
     .from(cloud_agent_worktrees)
     .innerJoin(
       sql`jsonb_array_elements(${entries}) AS manifest_entry(value)`,
-      inArray(entrySessionId, cloudAgentSessionIds)
+      inArray(entrySessionId, sessionIds)
     )
     .where(
       and(
         eq(cloud_agent_worktrees.kilo_user_id, params.userId),
+        containment,
+        params.workspaceId === undefined
+          ? undefined
+          : eq(cloud_agent_worktrees.worktree_id, params.workspaceId),
         params.organizationId === undefined
           ? activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, params.userId)
           : params.organizationId === null
@@ -275,6 +299,8 @@ async function readLegacyRootSessions(
   env: Pick<Env, 'HYPERDRIVE'>,
   params: RootSessionsParams
 ): Promise<Map<string, LegacyRootSession>> {
+  const cursor =
+    params.cursor === undefined ? undefined : decodeCloudAgentRootSessionsCursor(params.cursor);
   const rows = await getPgDb(env)
     .select({
       sessionId: cli_sessions_v2.session_id,
@@ -321,11 +347,26 @@ async function readLegacyRootSessions(
             isNull(cloud_agent_worktrees.deletion_started_at),
             isNull(cloud_agent_worktrees.deletion_completed_at)
           )
-        )
+        ),
+        params.workspaceId === undefined
+          ? undefined
+          : eq(cli_sessions_v2.cloud_agent_worktree_id, params.workspaceId),
+        params.start === undefined
+          ? undefined
+          : sql`${cli_sessions_v2.updated_at} >= ${new Date(params.start)}`,
+        cursor === undefined
+          ? undefined
+          : or(
+              lt(cli_sessions_v2.updated_at, cursor.updatedAt),
+              and(
+                eq(cli_sessions_v2.updated_at, cursor.updatedAt),
+                lt(cli_sessions_v2.session_id, cursor.sessionId)
+              )
+            )
       )
     )
-    .orderBy(desc(cli_sessions_v2.updated_at))
-    .limit(ROOT_SESSION_ROW_CAP);
+    .orderBy(desc(cli_sessions_v2.updated_at), desc(cli_sessions_v2.session_id))
+    .limit(Math.min((params.limit ?? 100) + 1, ROOT_SESSION_ROW_CAP));
   return new Map(
     rows.flatMap(row =>
       row.cloudAgentSessionId === null

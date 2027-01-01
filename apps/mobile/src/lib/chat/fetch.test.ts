@@ -42,6 +42,7 @@ it('sends the canonical lowercase feature header while preserving caller headers
   expect(init.body).toBe('{"model":"kilo"}');
   expect(init.signal).toBeNull();
   expect(init.credentials).toBe('omit');
+  expect(init).not.toHaveProperty('redirect');
   expect(init.headers).toEqual({
     authorization: 'Bearer token',
     'content-type': 'application/json',
@@ -113,6 +114,62 @@ it('forwards the abort signal and streams response chunks', async () => {
     chunks.push(chunk);
   }
   expect(chunks.join('')).toBe('hello');
+});
+
+it('forwards an explicit redirect policy to fetch', async () => {
+  const fetchMock = vi.fn().mockResolvedValue({
+    ok: true,
+    status: 200,
+    text: () => Promise.resolve(''),
+    body: null,
+  });
+  vi.stubGlobal('fetch', fetchMock);
+
+  await chatFetch('https://gateway.example/v1/chat/completions', {
+    method: 'POST',
+    headers: {},
+    body: '{}',
+    redirect: 'error',
+  });
+
+  const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+  expect(init.redirect).toBe('error');
+});
+
+it('cancels the response stream when the consumer stops early', async () => {
+  let cancelled = false;
+  const fetchMock = vi.fn().mockResolvedValue({
+    ok: true,
+    status: 200,
+    text: () => Promise.resolve('unused'),
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('hel'));
+        controller.enqueue(new TextEncoder().encode('lo'));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    }),
+  });
+  vi.stubGlobal('fetch', fetchMock);
+
+  const result = await chatFetch('https://gateway.example/v1/chat/completions', {
+    method: 'POST',
+    headers: {},
+    body: '{}',
+  });
+  const stream = result.stream;
+  if (!stream) {
+    throw new Error('expected chatFetch to return a stream');
+  }
+
+  const iterator = stream()[Symbol.asyncIterator]();
+  const first = await iterator.next();
+  expect(first.value).toBe('hel');
+  await iterator.return?.();
+
+  expect(cancelled).toBe(true);
 });
 
 it('remoteChatFetch omits feature headers and credentials while rejecting redirects', async () => {

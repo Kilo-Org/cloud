@@ -28,16 +28,25 @@ const FEATURE: FeatureValue = 'mobile-chat';
 async function* decoded(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
+  let completed = false;
   try {
     for (;;) {
       // eslint-disable-next-line no-await-in-loop -- a stream is read one chunk after the previous one, which is the whole point
       const { done, value } = await reader.read();
       if (done) {
+        completed = true;
         return;
       }
       yield decoder.decode(value, { stream: true });
     }
   } finally {
+    if (!completed) {
+      try {
+        await reader.cancel();
+      } catch {
+        // Cancellation is cleanup and must not mask the original failure.
+      }
+    }
     reader.releaseLock();
   }
 }
@@ -48,6 +57,7 @@ export const chatFetch: FetchLike = async (url, request) => {
     headers: { ...request.headers, [FEATURE_HEADER]: FEATURE },
     body: request.body,
     ...(request.credentials === undefined ? {} : { credentials: request.credentials }),
+    ...(request.redirect === undefined ? {} : { redirect: request.redirect }),
     // The runtime's own signal type. Dropping it would leave a stopped answer
     // still arriving, and still being paid for, at the provider.
     signal: (request.signal ?? null) as AbortSignal | null,

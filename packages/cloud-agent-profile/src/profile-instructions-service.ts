@@ -7,7 +7,11 @@ import { and, eq, count, asc } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import type { ProfileOwner, ProfileInstructionMetadata, ProfileInstructionResponse } from './types';
-import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
+import {
+  buildProfileCollectionCondition,
+  lockProfileOwnership,
+  verifyProfileOwnership,
+} from './profile-utils';
 import {
   MAX_IMPORT_INSTRUCTIONS,
   instructionImportSchema,
@@ -76,12 +80,19 @@ async function assertInstructionLimit(
 
 export async function listInstructionsForProfile(
   db: WorkerDb,
-  profileId: string
+  profileId: string,
+  owner?: ProfileOwner
 ): Promise<ProfileInstructionResponse[]> {
   const rows = await db
     .select()
     .from(agent_environment_profile_instructions)
-    .where(eq(agent_environment_profile_instructions.profile_id, profileId))
+    .where(
+      buildProfileCollectionCondition(
+        agent_environment_profile_instructions.profile_id,
+        profileId,
+        owner
+      )
+    )
     .orderBy(asc(agent_environment_profile_instructions.name));
   return rows.map(toResponse);
 }

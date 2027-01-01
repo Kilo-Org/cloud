@@ -5569,7 +5569,8 @@
     "selectAll": "Dooro dhammaan",
     "deselectAll": "Ka saar doorashada dhammaan",
     "modelToggleA11y": "Oggolow {{model}}",
-    "pendingAutoEnable": "Si otomaatig ah ayuu u shidan doonaa"
+    "pendingAutoEnable": "Si otomaatig ah ayuu u shidan doonaa",
+    "providerDetailsA11y": "Fur faahfaahinta {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Raadinta dookhyada",

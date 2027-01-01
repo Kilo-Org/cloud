@@ -5569,7 +5569,8 @@
     "selectAll": "Khetha konke",
     "deselectAll": "Susa ukukhetha konke",
     "modelToggleA11y": "Vumela {{model}}",
-    "pendingAutoEnable": "Kuzovuleka ngokuzenzakalelayo"
+    "pendingAutoEnable": "Kuzovuleka ngokuzenzakalelayo",
+    "providerDetailsA11y": "Vula imininingwane ye-{{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Sesha okuncamelayo",

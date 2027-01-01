@@ -5668,7 +5668,8 @@
     "selectAll": "Selectați toate",
     "deselectAll": "Deselectați toate",
     "modelToggleA11y": "Permite {{model}}",
-    "pendingAutoEnable": "Se va activa automat"
+    "pendingAutoEnable": "Se va activa automat",
+    "providerDetailsA11y": "Deschide detaliile {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Căutare preferințe",

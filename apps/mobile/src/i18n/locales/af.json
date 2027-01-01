@@ -5569,7 +5569,8 @@
     "selectAll": "Kies alles",
     "deselectAll": "Ontkies alles",
     "modelToggleA11y": "Laat {{model}} toe",
-    "pendingAutoEnable": "Sal outomaties aanskakel"
+    "pendingAutoEnable": "Sal outomaties aanskakel",
+    "providerDetailsA11y": "Maak die besonderhede van {{provider}} oop"
   },
   "settingsSearch": {
     "placeholder": "Soek voorkeure",

@@ -5569,7 +5569,8 @@
     "selectAll": "Piliin lahat",
     "deselectAll": "Alisin ang lahat ng pinili",
     "modelToggleA11y": "Payagan ang {{model}}",
-    "pendingAutoEnable": "Awtomatikong mag-o-on"
+    "pendingAutoEnable": "Awtomatikong mag-o-on",
+    "providerDetailsA11y": "Buksan ang mga detalye ng {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Maghanap sa mga kagustuhan",

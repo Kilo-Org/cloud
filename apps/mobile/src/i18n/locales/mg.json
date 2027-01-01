@@ -5569,7 +5569,8 @@
     "selectAll": "Safidio daholo",
     "deselectAll": "Esory daholo",
     "modelToggleA11y": "Avelao hiasa {{model}}",
-    "pendingAutoEnable": "Hivelona ho azy"
+    "pendingAutoEnable": "Hivelona ho azy",
+    "providerDetailsA11y": "Sokafy ny antsipirian'ny {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Karohy ny safidy",

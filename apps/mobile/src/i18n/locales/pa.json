@@ -5569,7 +5569,8 @@
     "selectAll": "ਸਾਰੇ ਚੁਣੋ",
     "deselectAll": "ਸਾਰਿਆਂ ਦੀ ਚੋਣ ਹਟਾਓ",
     "modelToggleA11y": "{{model}} ਦੀ ਇਜਾਜ਼ਤ ਦਿਓ",
-    "pendingAutoEnable": "ਆਪਣੇ ਆਪ ਚਾਲੂ ਹੋ ਜਾਵੇਗਾ"
+    "pendingAutoEnable": "ਆਪਣੇ ਆਪ ਚਾਲੂ ਹੋ ਜਾਵੇਗਾ",
+    "providerDetailsA11y": "{{provider}} ਦੇ ਵੇਰਵੇ ਖੋਲ੍ਹੋ"
   },
   "settingsSearch": {
     "placeholder": "ਤਰਜੀਹਾਂ ਦੀ ਖੋਜ",

@@ -5569,7 +5569,8 @@
     "selectAll": "Изберете сите",
     "deselectAll": "Откажете избор на сите",
     "modelToggleA11y": "Дозволи {{model}}",
-    "pendingAutoEnable": "Ќе се вклучи автоматски"
+    "pendingAutoEnable": "Ќе се вклучи автоматски",
+    "providerDetailsA11y": "Отворете ги деталите за {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Пребарување поставки",

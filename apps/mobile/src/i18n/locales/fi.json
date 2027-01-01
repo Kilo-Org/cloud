@@ -5569,7 +5569,8 @@
     "selectAll": "Valitse kaikki",
     "deselectAll": "Poista kaikki valinnat",
     "modelToggleA11y": "Salli {{model}}",
-    "pendingAutoEnable": "Otetaan käyttöön automaattisesti"
+    "pendingAutoEnable": "Otetaan käyttöön automaattisesti",
+    "providerDetailsA11y": "Avaa palveluntarjoajan {{provider}} tiedot"
   },
   "settingsSearch": {
     "placeholder": "Hae asetuksia",

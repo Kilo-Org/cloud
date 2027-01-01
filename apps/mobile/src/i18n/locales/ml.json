@@ -5569,7 +5569,8 @@
     "selectAll": "എല്ലാം തിരഞ്ഞെടുക്കുക",
     "deselectAll": "എല്ലാം തിരഞ്ഞെടുക്കുന്നത് ഒഴിവാക്കുക",
     "modelToggleA11y": "{{model}} അനുവദിക്കുക",
-    "pendingAutoEnable": "സ്വയമേവ ഓണാകും"
+    "pendingAutoEnable": "സ്വയമേവ ഓണാകും",
+    "providerDetailsA11y": "{{provider}} വിശദാംശങ്ങൾ തുറക്കുക"
   },
   "settingsSearch": {
     "placeholder": "മുൻഗണനകൾ തിരയൽ",

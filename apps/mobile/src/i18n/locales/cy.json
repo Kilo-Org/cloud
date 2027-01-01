@@ -5965,7 +5965,8 @@
     "selectAll": "Dewiswch bob un",
     "deselectAll": "Dad-ddewiswch bob un",
     "modelToggleA11y": "Caniatáu {{model}}",
-    "pendingAutoEnable": "Bydd yn troi ymlaen yn awtomatig"
+    "pendingAutoEnable": "Bydd yn troi ymlaen yn awtomatig",
+    "providerDetailsA11y": "Agor manylion {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Chwilio am ddewisiadau",

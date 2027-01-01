@@ -5569,7 +5569,8 @@
     "selectAll": "Zaɓi duka",
     "deselectAll": "Cire duka",
     "modelToggleA11y": "Ba da izini ga {{model}}",
-    "pendingAutoEnable": "Za a kunna ta atomatik"
+    "pendingAutoEnable": "Za a kunna ta atomatik",
+    "providerDetailsA11y": "Buɗe bayanan {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Nemo zaɓuɓɓuka",

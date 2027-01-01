@@ -5569,7 +5569,8 @@
     "selectAll": "Barchasini tanlash",
     "deselectAll": "Barchasini tanlashni bekor qilish",
     "modelToggleA11y": "{{model}}ga ruxsat berish",
-    "pendingAutoEnable": "Avtomatik ravishda yoqiladi"
+    "pendingAutoEnable": "Avtomatik ravishda yoqiladi",
+    "providerDetailsA11y": "{{provider}} tafsilotlarini ochish"
   },
   "settingsSearch": {
     "placeholder": "Sozlamalarni qidirish",

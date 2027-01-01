@@ -5569,7 +5569,8 @@
     "selectAll": "سب منتخب کریں",
     "deselectAll": "سب غیر منتخب کریں",
     "modelToggleA11y": "{{model}} کی اجازت دیں",
-    "pendingAutoEnable": "خود بخود آن ہو جائے گا"
+    "pendingAutoEnable": "خود بخود آن ہو جائے گا",
+    "providerDetailsA11y": "{{provider}} کی تفصیلات کھولیں"
   },
   "settingsSearch": {
     "placeholder": "ترجیحات کی تلاش",

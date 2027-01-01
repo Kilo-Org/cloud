@@ -5569,7 +5569,8 @@
     "selectAll": "ሁሉንም ይምረጡ",
     "deselectAll": "ሁሉንም ከምርጫ ያስወግዱ",
     "modelToggleA11y": "{{model}}ን ፍቀድ",
-    "pendingAutoEnable": "በራስ-ሰር ይበራል"
+    "pendingAutoEnable": "በራስ-ሰር ይበራል",
+    "providerDetailsA11y": "የ{{provider}} ዝርዝሮችን ክፈት"
   },
   "settingsSearch": {
     "placeholder": "የምርጫዎች ፍለጋ",

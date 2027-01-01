@@ -5480,7 +5480,8 @@
     "selectAll": "Pilih semua",
     "deselectAll": "Batal pilih semua",
     "modelToggleA11y": "Izinkan {{model}}",
-    "pendingAutoEnable": "Akan diaktifkan secara otomatis"
+    "pendingAutoEnable": "Akan diaktifkan secara otomatis",
+    "providerDetailsA11y": "Buka detail {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Cari preferensi",

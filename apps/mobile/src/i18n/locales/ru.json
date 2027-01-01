@@ -5767,7 +5767,8 @@
     "selectAll": "Выбрать все",
     "deselectAll": "Снять выбор со всех",
     "modelToggleA11y": "Разрешить {{model}}",
-    "pendingAutoEnable": "Включится автоматически"
+    "pendingAutoEnable": "Включится автоматически",
+    "providerDetailsA11y": "Открыть сведения о {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Поиск настроек",

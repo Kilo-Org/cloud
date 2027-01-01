@@ -5569,7 +5569,8 @@
     "selectAll": "ყველას მონიშვნა",
     "deselectAll": "ყველას მონიშვნის მოხსნა",
     "modelToggleA11y": "{{model}}-ის დაშვება",
-    "pendingAutoEnable": "ავტომატურად ჩაირთვება"
+    "pendingAutoEnable": "ავტომატურად ჩაირთვება",
+    "providerDetailsA11y": "{{provider}}-ის დეტალების გახსნა"
   },
   "settingsSearch": {
     "placeholder": "პარამეტრების ძებნა",

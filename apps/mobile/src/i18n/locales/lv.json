@@ -5668,7 +5668,8 @@
     "selectAll": "Atlasīt visus",
     "deselectAll": "Noņemt atlasi visiem",
     "modelToggleA11y": "Atļaut {{model}}",
-    "pendingAutoEnable": "Tiks ieslēgts automātiski"
+    "pendingAutoEnable": "Tiks ieslēgts automātiski",
+    "providerDetailsA11y": "Atvērt {{provider}} informāciju"
   },
   "settingsSearch": {
     "placeholder": "Iestatījumu meklēšana",

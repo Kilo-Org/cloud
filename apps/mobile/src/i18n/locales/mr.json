@@ -5569,7 +5569,8 @@
     "selectAll": "सर्व निवडा",
     "deselectAll": "सर्व निवड रद्द करा",
     "modelToggleA11y": "{{model}} ला अनुमती द्या",
-    "pendingAutoEnable": "स्वयंचलितपणे चालू होईल"
+    "pendingAutoEnable": "स्वयंचलितपणे चालू होईल",
+    "providerDetailsA11y": "{{provider}} चे तपशील उघडा"
   },
   "settingsSearch": {
     "placeholder": "प्राधान्यांचा शोध",

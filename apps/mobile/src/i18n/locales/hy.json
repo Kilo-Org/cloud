@@ -5569,7 +5569,8 @@
     "selectAll": "Ընտրել բոլորը",
     "deselectAll": "Հանել բոլորի ընտրությունը",
     "modelToggleA11y": "Թույլատրել {{model}}",
-    "pendingAutoEnable": "Ավտոմատ կմիանա"
+    "pendingAutoEnable": "Ավտոմատ կմիանա",
+    "providerDetailsA11y": "Բացել {{provider}}-ի մանրամասները"
   },
   "settingsSearch": {
     "placeholder": "Նախապատվությունների որոնում",

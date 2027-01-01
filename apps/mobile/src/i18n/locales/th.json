@@ -5478,7 +5478,8 @@
     "selectAll": "เลือกทั้งหมด",
     "deselectAll": "ยกเลิกเลือกทั้งหมด",
     "modelToggleA11y": "อนุญาต {{model}}",
-    "pendingAutoEnable": "จะเปิดใช้งานโดยอัตโนมัติ"
+    "pendingAutoEnable": "จะเปิดใช้งานโดยอัตโนมัติ",
+    "providerDetailsA11y": "เปิดรายละเอียด {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "ค้นหาการตั้งค่า",

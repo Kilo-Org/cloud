@@ -5569,7 +5569,8 @@
     "selectAll": "બધું પસંદ કરો",
     "deselectAll": "બધું પસંદગીમાંથી કાઢો",
     "modelToggleA11y": "{{model}} ને મંજૂર કરો",
-    "pendingAutoEnable": "આપોઆપ ચાલુ થશે"
+    "pendingAutoEnable": "આપોઆપ ચાલુ થશે",
+    "providerDetailsA11y": "{{provider}}ની વિગતો ખોલો"
   },
   "settingsSearch": {
     "placeholder": "પસંદગીઓ શોધો",

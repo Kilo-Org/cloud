@@ -5569,7 +5569,8 @@
     "selectAll": "ସବୁ ବାଛନ୍ତୁ",
     "deselectAll": "ସମସ୍ତଙ୍କୁ ଅଚୟନ କରନ୍ତୁ",
     "modelToggleA11y": "{{model}} କୁ ଅନୁମତି ଦିଅନ୍ତୁ",
-    "pendingAutoEnable": "ସ୍ୱୟଂଚାଳିତ ଭାବରେ ଚାଲୁ ହେବ"
+    "pendingAutoEnable": "ସ୍ୱୟଂଚାଳିତ ଭାବରେ ଚାଲୁ ହେବ",
+    "providerDetailsA11y": "{{provider}} ବିବରଣୀ ଖୋଲନ୍ତୁ"
   },
   "settingsSearch": {
     "placeholder": "ପସନ୍ଦ ଖୋଜନ୍ତୁ",

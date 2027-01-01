@@ -5484,7 +5484,8 @@
     "selectAll": "Yan gbogbo",
     "deselectAll": "Yọ gbogbo àyàn",
     "modelToggleA11y": "Gbà {{model}} láàyè",
-    "pendingAutoEnable": "Yóò tan fúnra rẹ̀"
+    "pendingAutoEnable": "Yóò tan fúnra rẹ̀",
+    "providerDetailsA11y": "Ṣí àwọn àlàyé {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Ṣàwárí àwọn ààyò",

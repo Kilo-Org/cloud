@@ -5569,7 +5569,8 @@
     "selectAll": "Összes kijelölése",
     "deselectAll": "Összes kijelölésének törlése",
     "modelToggleA11y": "{{model}} engedélyezése",
-    "pendingAutoEnable": "Automatikusan bekapcsol"
+    "pendingAutoEnable": "Automatikusan bekapcsol",
+    "providerDetailsA11y": "{{provider}} részleteinek megnyitása"
   },
   "settingsSearch": {
     "placeholder": "Beállítások keresése",

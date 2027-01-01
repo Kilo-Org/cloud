@@ -5569,7 +5569,8 @@
     "selectAll": "Tümünü seç",
     "deselectAll": "Tümünün seçimini kaldır",
     "modelToggleA11y": "{{model}} modeline izin ver",
-    "pendingAutoEnable": "Otomatik olarak açılacak"
+    "pendingAutoEnable": "Otomatik olarak açılacak",
+    "providerDetailsA11y": "{{provider}} ayrıntılarını aç"
   },
   "settingsSearch": {
     "placeholder": "Tercih ara",

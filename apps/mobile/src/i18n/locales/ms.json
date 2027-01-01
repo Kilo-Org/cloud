@@ -5478,7 +5478,8 @@
     "selectAll": "Pilih semua",
     "deselectAll": "Nyahpilih semua",
     "modelToggleA11y": "Benarkan {{model}}",
-    "pendingAutoEnable": "Akan dihidupkan secara automatik"
+    "pendingAutoEnable": "Akan dihidupkan secara automatik",
+    "providerDetailsA11y": "Buka butiran {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Cari keutamaan",

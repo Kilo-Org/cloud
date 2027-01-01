@@ -5569,7 +5569,8 @@
     "selectAll": "Избери всички",
     "deselectAll": "Отмени избора на всички",
     "modelToggleA11y": "Разреши {{model}}",
-    "pendingAutoEnable": "Ще се включи автоматично"
+    "pendingAutoEnable": "Ще се включи автоматично",
+    "providerDetailsA11y": "Отвори подробности за {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Търсене в предпочитанията",

@@ -5668,7 +5668,8 @@
     "selectAll": "Seleccionar todo",
     "deselectAll": "Deseleccionar todo",
     "modelToggleA11y": "Permitir {{model}}",
-    "pendingAutoEnable": "Se activará automáticamente"
+    "pendingAutoEnable": "Se activará automáticamente",
+    "providerDetailsA11y": "Abrir los detalles de {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Buscar preferencias",

@@ -5767,7 +5767,8 @@
     "selectAll": "Vybrat vše",
     "deselectAll": "Odznačit vše",
     "modelToggleA11y": "Povolit {{model}}",
-    "pendingAutoEnable": "Zapne se automaticky"
+    "pendingAutoEnable": "Zapne se automaticky",
+    "providerDetailsA11y": "Otevřít podrobnosti o {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Hledat předvolby",

@@ -5482,7 +5482,8 @@
     "selectAll": "အားလုံးကို ရွေးရန်",
     "deselectAll": "အားလုံးကို ရွေးချယ်မှုပယ်ဖျက်ရန်",
     "modelToggleA11y": "{{model}} ကို ခွင့်ပြုရန်",
-    "pendingAutoEnable": "အလိုအလျောက် ဖွင့်ပေးမည်"
+    "pendingAutoEnable": "အလိုအလျောက် ဖွင့်ပေးမည်",
+    "providerDetailsA11y": "{{provider}} အသေးစိတ်ကို ဖွင့်ပါ"
   },
   "settingsSearch": {
     "placeholder": "ဆက်တင်များ ရှာရန်",

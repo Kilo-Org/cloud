@@ -5481,7 +5481,8 @@
     "selectAll": "ເລືອກທັງໝົດ",
     "deselectAll": "ຍົກເລີກການເລືອກທັງໝົດ",
     "modelToggleA11y": "ອະນຸຍາດ {{model}}",
-    "pendingAutoEnable": "ຈະເປີດໂດຍອັດຕະໂນມັດ"
+    "pendingAutoEnable": "ຈະເປີດໂດຍອັດຕະໂນມັດ",
+    "providerDetailsA11y": "ເປີດລາຍລະອຽດຂອງ {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "ຄົ້ນຫາການຕັ້ງຄ່າສ່ວນຕົວ",

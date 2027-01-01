@@ -5767,7 +5767,8 @@
     "selectAll": "Selecionar tudo",
     "deselectAll": "Desmarcar tudo",
     "modelToggleA11y": "Permitir {{model}}",
-    "pendingAutoEnable": "Será ativado automaticamente"
+    "pendingAutoEnable": "Será ativado automaticamente",
+    "providerDetailsA11y": "Abrir detalhes de {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Pesquisar nas preferências",

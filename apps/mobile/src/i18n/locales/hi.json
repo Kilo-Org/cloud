@@ -5570,7 +5570,8 @@
     "selectAll": "सभी चुनें",
     "deselectAll": "सभी का चयन हटाएँ",
     "modelToggleA11y": "{{model}} को अनुमति दें",
-    "pendingAutoEnable": "स्वचालित रूप से चालू हो जाएगा"
+    "pendingAutoEnable": "स्वचालित रूप से चालू हो जाएगा",
+    "providerDetailsA11y": "{{provider}} का विवरण खोलें"
   },
   "settingsSearch": {
     "placeholder": "सेटिंग्स में खोजें",

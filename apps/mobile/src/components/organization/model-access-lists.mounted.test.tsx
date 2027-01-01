@@ -421,6 +421,9 @@ describe('ProviderAllowList rows', () => {
     const sheet = () => currentRoot().findByType('ProviderDetailsSheet' as never);
 
     expect(row.props.pressTarget).toBe('content');
+    expect(row.props.contentAccessibilityLabel).toBe(
+      i18n.t('organizationModelAccess.providerDetailsA11y', { provider: 'anthropic' })
+    );
     expect(sheet().props.visible).toBe(false);
 
     act(() => {

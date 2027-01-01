@@ -5569,7 +5569,8 @@
     "selectAll": "සියල්ල තෝරන්න",
     "deselectAll": "සියල්ල තේරීම ඉවත් කරන්න",
     "modelToggleA11y": "{{model}} සඳහා ඉඩ දෙන්න",
-    "pendingAutoEnable": "ස්වයංක්‍රීයව සක්‍රීය වනු ඇත"
+    "pendingAutoEnable": "ස්වයංක්‍රීයව සක්‍රීය වනු ඇත",
+    "providerDetailsA11y": "{{provider}} විස්තර විවෘත කරන්න"
   },
   "settingsSearch": {
     "placeholder": "මනාප සොයන්න",

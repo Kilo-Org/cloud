@@ -5569,7 +5569,8 @@
     "selectAll": "Kōwhiria ngā mea katoa",
     "deselectAll": "Whakakorehia ngā mea katoa",
     "modelToggleA11y": "Whakaaetia {{model}}",
-    "pendingAutoEnable": "Ka kā aunoa"
+    "pendingAutoEnable": "Ka kā aunoa",
+    "providerDetailsA11y": "Whakatuwheratia ngā taipitopito mō {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Rapua ngā manakohanga",

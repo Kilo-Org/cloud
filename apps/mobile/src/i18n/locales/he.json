@@ -5668,7 +5668,8 @@
     "selectAll": "בחר הכול",
     "deselectAll": "בטל בחירת הכול",
     "modelToggleA11y": "אפשר את {{model}}",
-    "pendingAutoEnable": "יופעל אוטומטית"
+    "pendingAutoEnable": "יופעל אוטומטית",
+    "providerDetailsA11y": "פתח פרטים של {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "חיפוש העדפות",

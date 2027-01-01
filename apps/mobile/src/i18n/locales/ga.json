@@ -5866,7 +5866,8 @@
     "selectAll": "Roghnaigh gach rud",
     "deselectAll": "Díroghnaigh gach rud",
     "modelToggleA11y": "Ceadaigh {{model}}",
-    "pendingAutoEnable": "Cuirfear ar siúl go huathoibríoch é"
+    "pendingAutoEnable": "Cuirfear ar siúl go huathoibríoch é",
+    "providerDetailsA11y": "Oscail sonraí {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Cuardach roghanna",

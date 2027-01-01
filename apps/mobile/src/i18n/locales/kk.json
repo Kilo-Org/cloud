@@ -5569,7 +5569,8 @@
     "selectAll": "Барлығын таңдау",
     "deselectAll": "Барлығын таңдаудан алып тастау",
     "modelToggleA11y": "{{model}} рұқсат ету",
-    "pendingAutoEnable": "Автоматты түрде қосылады"
+    "pendingAutoEnable": "Автоматты түрде қосылады",
+    "providerDetailsA11y": "{{provider}} мәліметтерін ашу"
   },
   "settingsSearch": {
     "placeholder": "Параметрлерді іздеу",

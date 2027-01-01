@@ -5767,7 +5767,8 @@
     "selectAll": "Выбраць усе",
     "deselectAll": "Скасаваць выбар усіх",
     "modelToggleA11y": "Дазволіць {{model}}",
-    "pendingAutoEnable": "Уключыцца аўтаматычна"
+    "pendingAutoEnable": "Уключыцца аўтаматычна",
+    "providerDetailsA11y": "Адкрыць звесткі пра {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Пошук налад",

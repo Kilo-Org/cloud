@@ -5569,7 +5569,8 @@
     "selectAll": "Markera alla",
     "deselectAll": "Avmarkera alla",
     "modelToggleA11y": "Tillåt {{model}}",
-    "pendingAutoEnable": "Aktiveras automatiskt"
+    "pendingAutoEnable": "Aktiveras automatiskt",
+    "providerDetailsA11y": "Öppna information om {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Sök inställningar",

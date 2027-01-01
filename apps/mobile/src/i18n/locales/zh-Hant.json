@@ -5477,7 +5477,8 @@
     "selectAll": "全選",
     "deselectAll": "取消全選",
     "modelToggleA11y": "允許 {{model}}",
-    "pendingAutoEnable": "將自動開啟"
+    "pendingAutoEnable": "將自動開啟",
+    "providerDetailsA11y": "開啟 {{provider}} 詳細資料"
   },
   "settingsSearch": {
     "placeholder": "搜尋偏好設定",

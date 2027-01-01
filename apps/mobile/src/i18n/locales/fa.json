@@ -5569,7 +5569,8 @@
     "selectAll": "انتخاب همه",
     "deselectAll": "لغو انتخاب همه",
     "modelToggleA11y": "مجاز کردن {{model}}",
-    "pendingAutoEnable": "به‌طور خودکار روشن می‌شود"
+    "pendingAutoEnable": "به‌طور خودکار روشن می‌شود",
+    "providerDetailsA11y": "باز کردن جزئیات {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "جست‌وجوی تنظیمات دلخواه",

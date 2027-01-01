@@ -5569,7 +5569,8 @@
     "selectAll": "அனைத்தையும் தேர்ந்தெடு",
     "deselectAll": "அனைத்தையும் தேர்வுநீக்கு",
     "modelToggleA11y": "{{model}} அனுமதி",
-    "pendingAutoEnable": "தானாக இயக்கப்படும்"
+    "pendingAutoEnable": "தானாக இயக்கப்படும்",
+    "providerDetailsA11y": "{{provider}} விவரங்களைத் திறக்கவும்"
   },
   "settingsSearch": {
     "placeholder": "விருப்பத்தேர்வுத் தேடல்",

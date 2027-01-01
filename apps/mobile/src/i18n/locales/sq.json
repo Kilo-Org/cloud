@@ -5569,7 +5569,8 @@
     "selectAll": "Zgjidh të gjitha",
     "deselectAll": "Çzgjidh të gjitha",
     "modelToggleA11y": "Lejo {{model}}",
-    "pendingAutoEnable": "Do të aktivizohet automatikisht"
+    "pendingAutoEnable": "Do të aktivizohet automatikisht",
+    "providerDetailsA11y": "Hap detajet e {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Kërkim preferencash",

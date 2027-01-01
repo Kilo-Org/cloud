@@ -5767,7 +5767,8 @@
     "selectAll": "Izberi vse",
     "deselectAll": "Odznači vse",
     "modelToggleA11y": "Dovoli {{model}}",
-    "pendingAutoEnable": "Samodejno se bo vklopilo"
+    "pendingAutoEnable": "Samodejno se bo vklopilo",
+    "providerDetailsA11y": "Odprite podrobnosti za {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Iskanje nastavitev",

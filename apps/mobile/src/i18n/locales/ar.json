@@ -5965,7 +5965,8 @@
     "selectAll": "تحديد الكل",
     "deselectAll": "إلغاء تحديد الكل",
     "modelToggleA11y": "السماح بـ{{model}}",
-    "pendingAutoEnable": "سيُفعَّل تلقائيًا"
+    "pendingAutoEnable": "سيُفعَّل تلقائيًا",
+    "providerDetailsA11y": "فتح تفاصيل {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "البحث في الإعدادات",

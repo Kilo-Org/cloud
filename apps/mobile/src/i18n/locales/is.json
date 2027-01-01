@@ -5569,7 +5569,8 @@
     "selectAll": "Velja allt",
     "deselectAll": "Afvelja allt",
     "modelToggleA11y": "Leyfa {{model}}",
-    "pendingAutoEnable": "Verður virkt sjálfkrafa"
+    "pendingAutoEnable": "Verður virkt sjálfkrafa",
+    "providerDetailsA11y": "Opna upplýsingar um {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Leita að kjörstillingum",

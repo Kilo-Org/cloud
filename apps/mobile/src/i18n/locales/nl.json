@@ -5569,7 +5569,8 @@
     "selectAll": "Alles selecteren",
     "deselectAll": "Alles deselecteren",
     "modelToggleA11y": "{{model}} toestaan",
-    "pendingAutoEnable": "Wordt automatisch ingeschakeld"
+    "pendingAutoEnable": "Wordt automatisch ingeschakeld",
+    "providerDetailsA11y": "Details van {{provider}} openen"
   },
   "settingsSearch": {
     "placeholder": "Voorkeuren zoeken",

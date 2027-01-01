@@ -5569,7 +5569,8 @@
     "selectAll": "सबै छान्नुहोस्",
     "deselectAll": "सबै छनोट हटाउनुहोस्",
     "modelToggleA11y": "{{model}} लाई अनुमति दिनुहोस्",
-    "pendingAutoEnable": "स्वचालित रूपमा सक्रिय हुनेछ"
+    "pendingAutoEnable": "स्वचालित रूपमा सक्रिय हुनेछ",
+    "providerDetailsA11y": "{{provider}} को विवरण खोल्नुहोस्"
   },
   "settingsSearch": {
     "placeholder": "रुचिहरूको खोजी",

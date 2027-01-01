@@ -5569,7 +5569,8 @@
     "selectAll": "ಎಲ್ಲವನ್ನೂ ಆಯ್ಕೆಮಾಡಿ",
     "deselectAll": "ಎಲ್ಲವನ್ನೂ ಆಯ್ಕೆ ತೆಗೆದುಹಾಕಿ",
     "modelToggleA11y": "{{model}} ಅನ್ನು ಅನುಮತಿಸಿ",
-    "pendingAutoEnable": "ಸ್ವಯಂಚಾಲಿತವಾಗಿ ಆನ್ ಆಗುತ್ತದೆ"
+    "pendingAutoEnable": "ಸ್ವಯಂಚಾಲಿತವಾಗಿ ಆನ್ ಆಗುತ್ತದೆ",
+    "providerDetailsA11y": "{{provider}} ವಿವರಗಳನ್ನು ತೆರೆಯಿರಿ"
   },
   "settingsSearch": {
     "placeholder": "ಆದ್ಯತೆಗಳನ್ನು ಹುಡುಕಿ",

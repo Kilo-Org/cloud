@@ -5571,7 +5571,8 @@
     "selectAll": "అన్నీ ఎంచుకోండి",
     "deselectAll": "అన్నీ ఎంపిక తీసివేయండి",
     "modelToggleA11y": "{{model}}ని అనుమతించండి",
-    "pendingAutoEnable": "స్వయంచాలకంగా ఆన్ అవుతుంది"
+    "pendingAutoEnable": "స్వయంచాలకంగా ఆన్ అవుతుంది",
+    "providerDetailsA11y": "{{provider}} వివరాలను తెరవండి"
   },
   "settingsSearch": {
     "placeholder": "ప్రాధాన్యతల కోసం శోధన",

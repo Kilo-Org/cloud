@@ -5569,7 +5569,8 @@
     "selectAll": "Velg alle",
     "deselectAll": "Fjern alle valg",
     "modelToggleA11y": "Tillat {{model}}",
-    "pendingAutoEnable": "Slås på automatisk"
+    "pendingAutoEnable": "Slås på automatisk",
+    "providerDetailsA11y": "Åpne detaljer for {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Søk etter innstillinger…",

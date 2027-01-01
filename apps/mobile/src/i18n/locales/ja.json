@@ -5477,7 +5477,8 @@
     "selectAll": "すべて選択",
     "deselectAll": "すべて解除",
     "modelToggleA11y": "{{model}}を許可",
-    "pendingAutoEnable": "自動的にオンになります"
+    "pendingAutoEnable": "自動的にオンになります",
+    "providerDetailsA11y": "{{provider}}の詳細を開く"
   },
   "settingsSearch": {
     "placeholder": "設定を検索",

@@ -5569,7 +5569,8 @@
     "selectAll": "Alle auswählen",
     "deselectAll": "Alle abwählen",
     "modelToggleA11y": "{{model}} zulassen",
-    "pendingAutoEnable": "Wird automatisch aktiviert"
+    "pendingAutoEnable": "Wird automatisch aktiviert",
+    "providerDetailsA11y": "Details zu {{provider}} öffnen"
   },
   "settingsSearch": {
     "placeholder": "Einstellungen suchen",

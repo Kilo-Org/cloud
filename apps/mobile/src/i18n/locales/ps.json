@@ -5569,7 +5569,8 @@
     "selectAll": "ټول وټاکئ",
     "deselectAll": "ټول له ټاکلو لرې کړئ",
     "modelToggleA11y": "{{model}} ته اجازه ورکړه",
-    "pendingAutoEnable": "په اتوماتیک ډول به فعال شي"
+    "pendingAutoEnable": "په اتوماتیک ډول به فعال شي",
+    "providerDetailsA11y": "د {{provider}} توضیحات خلاص کړئ"
   },
   "settingsSearch": {
     "placeholder": "د غوره توبونو لټون",

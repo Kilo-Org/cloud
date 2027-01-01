@@ -5569,7 +5569,8 @@
     "selectAll": "Hunda filadhu",
     "deselectAll": "Hunda filachuu dhiisi",
     "modelToggleA11y": "{{model}} hayyami",
-    "pendingAutoEnable": "Ofumaa ni banama"
+    "pendingAutoEnable": "Ofumaa ni banama",
+    "providerDetailsA11y": "Bal'ina {{provider}} bani"
   },
   "settingsSearch": {
     "placeholder": "Barbaacha filannoowwanii",

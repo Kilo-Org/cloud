@@ -5569,7 +5569,8 @@
     "selectAll": "Hautatu guztiak",
     "deselectAll": "Deshautatu guztiak",
     "modelToggleA11y": "Baimendu {{model}}",
-    "pendingAutoEnable": "Automatikoki aktibatuko da"
+    "pendingAutoEnable": "Automatikoki aktibatuko da",
+    "providerDetailsA11y": "Ireki {{provider}} hornitzailearen xehetasunak"
   },
   "settingsSearch": {
     "placeholder": "Hobespenen bilaketa",

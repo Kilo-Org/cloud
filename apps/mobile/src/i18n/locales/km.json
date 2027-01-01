@@ -5477,7 +5477,8 @@
     "selectAll": "ជ្រើសរើសទាំងអស់",
     "deselectAll": "ឈប់ជ្រើសរើសទាំងអស់",
     "modelToggleA11y": "អនុញ្ញាត {{model}}",
-    "pendingAutoEnable": "នឹងបើកដោយស្វ័យប្រវត្តិ"
+    "pendingAutoEnable": "នឹងបើកដោយស្វ័យប្រវត្តិ",
+    "providerDetailsA11y": "បើកព័ត៌មានលម្អិតរបស់ {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "ស្វែងរកចំណូលចិត្ត",

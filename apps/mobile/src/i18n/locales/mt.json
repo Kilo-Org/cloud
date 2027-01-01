@@ -5866,7 +5866,8 @@
     "selectAll": "Agħżel kollha",
     "deselectAll": "Neħħi l-għażla kollha",
     "modelToggleA11y": "Ippermetti {{model}}",
-    "pendingAutoEnable": "Se jixgħel awtomatikament"
+    "pendingAutoEnable": "Se jixgħel awtomatikament",
+    "providerDetailsA11y": "Iftaħ id-dettalji ta' {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Tfittxija tal-preferenzi",

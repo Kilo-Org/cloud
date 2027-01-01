@@ -5569,7 +5569,8 @@
     "selectAll": "هەموو هەڵبژێرە",
     "deselectAll": "هەموو هەڵبژاردنەکان لابە",
     "modelToggleA11y": "ڕێگە بە {{model}} بدە",
-    "pendingAutoEnable": "بە شێوەی خۆکار چالاک دەبێت"
+    "pendingAutoEnable": "بە شێوەی خۆکار چالاک دەبێت",
+    "providerDetailsA11y": "وردەکارییەکانی {{provider}} بکەرەوە"
   },
   "settingsSearch": {
     "placeholder": "گەڕان بەدوای ڕێکخستنەکاندا",

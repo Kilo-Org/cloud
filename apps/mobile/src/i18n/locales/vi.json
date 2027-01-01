@@ -5569,7 +5569,8 @@
     "selectAll": "Chọn tất cả",
     "deselectAll": "Bỏ chọn tất cả",
     "modelToggleA11y": "Cho phép {{model}}",
-    "pendingAutoEnable": "Sẽ tự động bật"
+    "pendingAutoEnable": "Sẽ tự động bật",
+    "providerDetailsA11y": "Mở chi tiết {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Tìm tùy chọn",

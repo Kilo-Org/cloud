@@ -5569,7 +5569,8 @@
     "selectAll": "Επιλογή όλων",
     "deselectAll": "Αποεπιλογή όλων",
     "modelToggleA11y": "Επιτρέψτε {{model}}",
-    "pendingAutoEnable": "Θα ενεργοποιηθεί αυτόματα"
+    "pendingAutoEnable": "Θα ενεργοποιηθεί αυτόματα",
+    "providerDetailsA11y": "Άνοιγμα λεπτομερειών {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Αναζήτηση προτιμήσεων",

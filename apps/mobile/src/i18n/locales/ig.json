@@ -5482,7 +5482,8 @@
     "selectAll": "Họrọ ihe niile",
     "deselectAll": "Wepụ nhọpụta niile",
     "modelToggleA11y": "Kwe ka {{model}}",
-    "pendingAutoEnable": "A ga-agbanye ya na-akpaghị aka"
+    "pendingAutoEnable": "A ga-agbanye ya na-akpaghị aka",
+    "providerDetailsA11y": "Mepee nkọwa {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Chọọ Mmasị",

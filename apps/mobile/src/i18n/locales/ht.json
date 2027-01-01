@@ -5569,7 +5569,8 @@
     "selectAll": "Chwazi tout",
     "deselectAll": "Deseleksyone tout",
     "modelToggleA11y": "Pèmèt {{model}}",
-    "pendingAutoEnable": "Ap aktive otomatikman"
+    "pendingAutoEnable": "Ap aktive otomatikman",
+    "providerDetailsA11y": "Louvri detay {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Non preferans lan",

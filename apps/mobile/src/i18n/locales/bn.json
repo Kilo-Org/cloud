@@ -5569,7 +5569,8 @@
     "selectAll": "সবগুলো নির্বাচন করুন",
     "deselectAll": "সবগুলো নির্বাচন বাতিল করুন",
     "modelToggleA11y": "{{model}} অনুমোদন করুন",
-    "pendingAutoEnable": "স্বয়ংক্রিয়ভাবে চালু হবে"
+    "pendingAutoEnable": "স্বয়ংক্রিয়ভাবে চালু হবে",
+    "providerDetailsA11y": "{{provider}}-এর বিস্তারিত খুলুন"
   },
   "settingsSearch": {
     "placeholder": "সেটিংস খুঁজুন",

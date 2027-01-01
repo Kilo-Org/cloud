@@ -5569,7 +5569,8 @@
     "selectAll": "Бүгдийг сонгох",
     "deselectAll": "Бүгдийг сонгохгүй",
     "modelToggleA11y": "{{model}}-г зөвшөөрөх",
-    "pendingAutoEnable": "Автоматаар асаана"
+    "pendingAutoEnable": "Автоматаар асаана",
+    "providerDetailsA11y": "{{provider}}-ийн дэлгэрэнгүй мэдээллийг нээх"
   },
   "settingsSearch": {
     "placeholder": "Тохиргоо хайх",

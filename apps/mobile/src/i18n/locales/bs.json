@@ -5668,7 +5668,8 @@
     "selectAll": "Odaberi sve",
     "deselectAll": "Odznači sve",
     "modelToggleA11y": "Dozvoli {{model}}",
-    "pendingAutoEnable": "Automatski će se uključiti"
+    "pendingAutoEnable": "Automatski će se uključiti",
+    "providerDetailsA11y": "Otvori detalje za {{provider}}"
   },
   "settingsSearch": {
     "placeholder": "Pretraga postavki",

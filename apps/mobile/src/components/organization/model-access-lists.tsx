@@ -194,6 +194,7 @@ function ProviderSwitchRow({
     [title, ...badgeLabels, ...(headquarters === undefined ? [] : [headquarters])],
     activeI18n.language
   );
+  const detailsLabel = t('organizationModelAccess.providerDetailsA11y', { provider: title });
   const flip = () => {
     onValueChange(!value);
   };
@@ -206,6 +207,7 @@ function ProviderSwitchRow({
       testID={testID}
       className="gap-2"
       pressTarget="content"
+      contentAccessibilityLabel={detailsLabel}
       trailing={{
         kind: 'switch',
         value,

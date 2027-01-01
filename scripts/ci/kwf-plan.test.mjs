@@ -2297,6 +2297,10 @@ test('task cache eligibility fails closed for every unaudited input', () => {
       cacheArgs({}, { changedFiles: ['services/github-egress/src/index.ts'] }),
     ],
     [
+      'github-app-relay path',
+      cacheArgs({}, { changedFiles: ['services/github-app-relay/src/index.ts'] }),
+    ],
+    [
       'github-egress-client path',
       cacheArgs({}, { changedFiles: ['packages/github-egress-client/src/index.ts'] }),
     ],
@@ -2529,6 +2533,12 @@ test('task cache eligibility fails closed for every unaudited input', () => {
       'workspace github egress side-effect member',
       workspaceCacheArgs({
         members: [{ name: '@kilocode/github-egress', dir: 'services/github-egress' }],
+      }),
+    ],
+    [
+      'workspace github app relay member',
+      workspaceCacheArgs({
+        members: [{ name: 'github-app-relay', dir: 'services/github-app-relay' }],
       }),
     ],
     [

@@ -1,4 +1,5 @@
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
+import type { RequestedEnvironment } from '@kilocode/worker-utils/cloud-agent-authority';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
 import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import type { CallbackTarget } from '../callbacks/index.js';
@@ -111,11 +112,9 @@ export type SessionCreateRequest = {
    * additional member of it. `repositories` carries the branch of an additional
    * repository; the launch repository's branch is `repository.branch`.
    */
-  requestedEnvironment?: {
-    id: string;
+  requestedEnvironment?: RequestedEnvironment & {
     /** Revision the client selected; present when the contract requires optimistic concurrency. */
     configurationRevision?: number;
-    repositories?: { repoFullName: string; branch?: string }[];
   };
   /**
    * The environment setup run this session prepares, trusted only on a

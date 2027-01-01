@@ -22,7 +22,10 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import { containerBillingModeSchema } from '@kilocode/worker-utils/cloud-agent-compute';
 import { worktreeFileQuerySchema } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
-import { cloudAgentPromptSchema } from '@kilocode/worker-utils/cloud-agent-authority';
+import {
+  cloudAgentPromptSchema,
+  requestedEnvironmentSchema,
+} from '@kilocode/worker-utils/cloud-agent-authority';
 import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
 import {
   terminalPtyIdSchema,
@@ -431,31 +434,6 @@ export const CloseTerminalInput = z.object({
   cloudAgentSessionId: sessionIdSchema.describe('Cloud-agent session ID to close a terminal for'),
   ptyId: terminalPtyIdSchema,
 });
-
-/**
- * The environment the client selected: its id, and the branch of each
- * additional repository of a multi-repository environment. The server checks
- * both against the owner and the launch repository.
- */
-const requestedEnvironmentSchema = z
-  .object({
-    id: z.string().uuid(),
-    repositories: z
-      .array(
-        z
-          .object({
-            repoFullName: z.string().min(1).max(500),
-            branch: branchNameSchema.optional(),
-          })
-          .strict()
-      )
-      .max(100)
-      .optional(),
-  })
-  .strict()
-  .describe(
-    'Repository environment the client selected. The server verifies it belongs to the owner and contains the launch repository.'
-  );
 
 /**
  * Input schema for prepareSession endpoint.

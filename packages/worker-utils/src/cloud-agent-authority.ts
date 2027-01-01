@@ -130,6 +130,33 @@ export function validateCloudAgentAuthorityClaims(claims: unknown): CloudAgentAu
   return scopedTokenClaimsSchema.parse(claims).cloudAgentAuthority;
 }
 
+const forbiddenGitBranchCharacters = new Set(['~', '^', ':', '?', '*', '[', '\\', "'"]);
+
+function isShellSafeGitBranchName(value: string): boolean {
+  if (value === '@') return false;
+  if (value.startsWith('-') || value.startsWith('/') || value.endsWith('/')) return false;
+  if (value.endsWith('.') || value.includes('..') || value.includes('//')) return false;
+  if (value.includes('@{')) return false;
+  for (const character of value) {
+    const charCode = character.charCodeAt(0);
+    if (charCode <= 32 || charCode === 127 || forbiddenGitBranchCharacters.has(character)) {
+      return false;
+    }
+  }
+  return value
+    .split('/')
+    .every(segment => segment.length > 0 && !segment.startsWith('.') && !segment.endsWith('.lock'));
+}
+
+const shellSafeGitBranchSchema = z
+  .string()
+  .min(1, 'Branch name cannot be empty')
+  .max(255, 'Branch name too long')
+  .refine(
+    isShellSafeGitBranchName,
+    'Branch name must be a valid shell-safe Git branch or review ref'
+  );
+
 /**
  * The environment the user selected, and the branch of each additional
  * repository of a multi-repository environment. The worker checks both against
@@ -143,7 +170,7 @@ export const requestedEnvironmentSchema = z
         z
           .object({
             repoFullName: z.string().min(1).max(500),
-            branch: z.string().min(1).max(255).optional(),
+            branch: shellSafeGitBranchSchema.optional(),
           })
           .strict()
       )

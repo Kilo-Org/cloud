@@ -320,6 +320,35 @@ describe('SSH backup import scope', () => {
     expect(state.trackSshImport).not.toHaveBeenCalled();
   });
 
+  it('deletes the cached picker file when the account changes during picking', async () => {
+    const picking = deferred<{
+      canceled: boolean;
+      assets: { uri: string; name: string; size: number }[];
+    }>();
+    state.getDocumentAsync.mockReturnValue(picking.promise);
+    render();
+
+    let pending: Promise<void> = Promise.resolve();
+    await act(async () => {
+      pending = latest.pickFile();
+      await Promise.resolve();
+    });
+
+    state.accountId = ACCOUNT_B;
+    rerender();
+    await act(async () => {
+      picking.resolve({
+        canceled: false,
+        assets: [{ uri: 'cache://stale', name: 'old backup.age', size: 10 }],
+      });
+      await pending;
+    });
+
+    expect(state.fileDelete).toHaveBeenCalledWith('cache://stale');
+    expect(state.readSshBackupFile).not.toHaveBeenCalled();
+    expect(state.trackSshImport).not.toHaveBeenCalled();
+  });
+
   it('does not publish a decrypted preview started under a previous account', async () => {
     const decrypted = deferred<unknown>();
     state.openSshBackup.mockReturnValue(decrypted.promise);

@@ -137,11 +137,10 @@ export function useSshBackupImport(dev?: string) {
         type: '*/*',
         copyToCacheDirectory: true,
       });
-      if (!isCurrentScope(activeScope)) {
-        return;
-      }
       if (result.canceled) {
-        trackSshImport('cancelled', null);
+        if (isCurrentScope(activeScope)) {
+          trackSshImport('cancelled', null);
+        }
         return;
       }
       const asset = result.assets[0];
@@ -151,6 +150,9 @@ export function useSshBackupImport(dev?: string) {
       const file = new File(asset.uri);
       let read = '';
       try {
+        if (!isCurrentScope(activeScope)) {
+          return;
+        }
         read = await readSshBackupFile(file, asset.size);
       } finally {
         if (file.exists) {

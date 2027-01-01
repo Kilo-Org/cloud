@@ -64,14 +64,13 @@ export interface BrowserToolCaller {
 
 export const executeKiloBrowserToolCall = async (
   event: KiloBrowserToolCallEvent,
-  browserCaller: BrowserCaller | BrowserToolCaller,
+  browserCaller: BrowserToolCaller,
   signal?: AbortSignal
 ): Promise<EvalTabResult> => {
-  // A bare caller is a caller that has no mode: danger mode, whose tool set always has the dialog handler.
-  const target: BrowserToolCallTarget =
-    'caller' in browserCaller
-      ? { caller: browserCaller.caller, safeMode: browserCaller.safeMode === true }
-      : { caller: browserCaller, safeMode: false };
+  const target: BrowserToolCallTarget = {
+    caller: browserCaller.caller,
+    safeMode: browserCaller.safeMode === true,
+  };
 
   try {
     const first = await sendBrowserToolCall(event, target, false);

@@ -80,7 +80,9 @@ describe('side panel browser tool caller', () => {
     });
     mocks.sendTabDebuggerMessage.mockClear();
 
-    await expect(executeKiloBrowserToolCall(clickCall(), caller)).resolves.toStrictEqual({
+    await expect(
+      executeKiloBrowserToolCall(clickCall(), { caller, safeMode: false })
+    ).resolves.toStrictEqual({
       ok: true,
       value: 'Clicked "e5".',
     });
@@ -114,7 +116,9 @@ describe('side panel browser tool caller', () => {
       ok: false,
     });
 
-    await expect(executeKiloBrowserToolCall(clickCall(), caller)).resolves.toStrictEqual({
+    await expect(
+      executeKiloBrowserToolCall(clickCall(), { caller, safeMode: false })
+    ).resolves.toStrictEqual({
       error: 'The selected tab is not inspectable.',
       ok: false,
     });
@@ -131,7 +135,9 @@ describe('side panel browser tool caller', () => {
       type: BROWSER_TOOL_MESSAGE,
     });
 
-    await expect(executeKiloBrowserToolCall(clickCall(), caller)).resolves.toStrictEqual({
+    await expect(
+      executeKiloBrowserToolCall(clickCall(), { caller, safeMode: false })
+    ).resolves.toStrictEqual({
       error: 'Invalid arguments for kilo_browser_click: missing required argument "target".',
       ok: false,
     });
@@ -146,7 +152,7 @@ describe('side panel browser tool caller', () => {
     });
     const card = nextCard();
 
-    const call = executeKiloBrowserToolCall(clickCall(), caller);
+    const call = executeKiloBrowserToolCall(clickCall(), { caller, safeMode: false });
     const shown = await card;
 
     expect(shown).toMatchObject({ sessionTitle: 'Kilo CLI session Price check', tabId: 7 });
@@ -169,7 +175,7 @@ describe('side panel browser tool caller', () => {
     mocks.sendMessage.mockResolvedValueOnce(takeOverAsked);
     const card = nextCard();
 
-    const call = executeKiloBrowserToolCall(clickCall(), caller);
+    const call = executeKiloBrowserToolCall(clickCall(), { caller, safeMode: false });
     const shown = await card;
 
     answerTabTakeOver(shown.requestId, false);
@@ -193,7 +199,7 @@ describe('side panel browser tool caller', () => {
     const stop = new AbortController();
     const card = nextCard();
 
-    const call = executeKiloBrowserToolCall(clickCall(), caller, stop.signal);
+    const call = executeKiloBrowserToolCall(clickCall(), { caller, safeMode: false }, stop.signal);
     const shown = await card;
 
     stop.abort();
@@ -217,7 +223,9 @@ describe('side panel browser tool caller', () => {
       new Error('Could not establish connection. Receiving end does not exist.')
     );
 
-    await expect(executeKiloBrowserToolCall(clickCall(), caller)).resolves.toStrictEqual({
+    await expect(
+      executeKiloBrowserToolCall(clickCall(), { caller, safeMode: false })
+    ).resolves.toStrictEqual({
       error: 'Could not establish connection. Receiving end does not exist.',
       ok: false,
     });
@@ -228,7 +236,9 @@ describe('side panel browser tool caller', () => {
     // Chrome resolves with no answer (no listener) instead of rejecting.
     mocks.sendMessage.mockResolvedValueOnce(null);
 
-    await expect(executeKiloBrowserToolCall(clickCall(), caller)).resolves.toStrictEqual({
+    await expect(
+      executeKiloBrowserToolCall(clickCall(), { caller, safeMode: false })
+    ).resolves.toStrictEqual({
       error: 'Extension background returned an invalid response.',
       ok: false,
     });
@@ -238,7 +248,9 @@ describe('side panel browser tool caller', () => {
     mocks.sendMessage.mockReset();
     mocks.sendMessage.mockResolvedValueOnce({ totally: 'wrong' });
 
-    await expect(executeKiloBrowserToolCall(clickCall(), caller)).resolves.toStrictEqual({
+    await expect(
+      executeKiloBrowserToolCall(clickCall(), { caller, safeMode: false })
+    ).resolves.toStrictEqual({
       error: 'Extension background returned an invalid response.',
       ok: false,
     });
@@ -252,7 +264,9 @@ describe('side panel browser tool caller', () => {
       type: 'kilo.tabs.eval',
     });
 
-    await expect(executeKiloBrowserToolCall(clickCall(), caller)).resolves.toStrictEqual({
+    await expect(
+      executeKiloBrowserToolCall(clickCall(), { caller, safeMode: false })
+    ).resolves.toStrictEqual({
       error: 'Extension background returned the wrong response.',
       ok: false,
     });
@@ -262,7 +276,9 @@ describe('side panel browser tool caller', () => {
     mocks.sendMessage.mockReset();
     mocks.sendMessage.mockRejectedValueOnce('transport gone');
 
-    await expect(executeKiloBrowserToolCall(clickCall(), caller)).resolves.toStrictEqual({
+    await expect(
+      executeKiloBrowserToolCall(clickCall(), { caller, safeMode: false })
+    ).resolves.toStrictEqual({
       error: 'Failed to run the browser tool.',
       ok: false,
     });

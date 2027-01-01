@@ -847,6 +847,9 @@ describe('SpendAlertsScreen foreground refresh', () => {
   });
 
   it('keeps a cleared field and the confirmation when a disabled rule serializes its fallback', async () => {
+    saveMutationFn.mockResolvedValue(
+      settingsFixture({ rules: [thresholdRule({ enabled: false }), anomalyRule()] })
+    );
     const { renderer } = await mountLoaded();
 
     type(renderer, LIMIT, '');

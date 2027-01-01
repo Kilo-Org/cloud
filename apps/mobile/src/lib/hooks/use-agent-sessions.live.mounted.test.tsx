@@ -376,7 +376,14 @@ describe('live query presentation and refresh contracts', () => {
   it('posts an app-owned needs-input notification from a cached raise and dismisses it when answered', async () => {
     state.mountSync = true;
     client.setQueryData(QUERY_KEY, {
-      sessions: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+      sessions: [
+        makeCached({
+          id: 'ses_1',
+          title: 'Fix the bug',
+          status: 'question',
+          statusUpdatedAt: '2026-09-18T21:00:00.000Z',
+        }),
+      ],
     });
     await render();
     await waitForNotification(() => {
@@ -396,7 +403,12 @@ describe('live query presentation and refresh contracts', () => {
     await act(async () => {
       client.setQueryData(QUERY_KEY, {
         sessions: [
-          makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' }),
+          makeCached({
+            id: 'ses_1',
+            title: 'Fix the bug',
+            status: 'question',
+            statusUpdatedAt: '2026-09-18T21:00:00.000Z',
+          }),
           makeCached({ id: 'ses_2', status: 'running' }),
         ],
       });

@@ -1698,6 +1698,61 @@ describe('modern model validation trust boundary', () => {
     vi.restoreAllMocks();
   });
 
+  it('serves cached runtime-token validations without rereading the signing secret', async () => {
+    const bearer = await token();
+    let secretReads = 0;
+    const countingEnv = {
+      KILOCODE_BACKEND_BASE_URL: 'https://backend.test',
+      get NEXTAUTH_SECRET() {
+        secretReads += 1;
+        return secret;
+      },
+    };
+    const fetchMock = vi
+      .spyOn(global, 'fetch')
+      .mockImplementation(() => Promise.resolve(Response.json({ valid: true })));
+    const input = {
+      env: countingEnv,
+      submittedModel: 'private/model',
+      originalToken: bearer,
+      procedure: 'send',
+    };
+
+    await assertKiloModelAvailable(input);
+    expect(secretReads).toBe(1);
+    await assertKiloModelAvailable(input);
+    await assertKiloModelAvailable({
+      ...input,
+      env: { KILOCODE_BACKEND_BASE_URL: 'https://backend.test' },
+    });
+
+    expect(secretReads).toBe(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('revalidates runtime attestation after explicit cache invalidation', async () => {
+    const bearer = await token();
+    const fetchMock = vi
+      .spyOn(global, 'fetch')
+      .mockImplementation(() => Promise.resolve(Response.json({ valid: true })));
+    const input = {
+      env,
+      submittedModel: 'private/model',
+      originalToken: bearer,
+      procedure: 'send',
+    };
+
+    await assertKiloModelAvailable(input);
+    clearModelValidationCache();
+    await expect(
+      assertKiloModelAvailable({
+        ...input,
+        env: { KILOCODE_BACKEND_BASE_URL: 'https://backend.test' },
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it.each([undefined, 'org-1'])(
     'issues a bearer-bound proof for the intended audience (%s)',
     async organizationId => {

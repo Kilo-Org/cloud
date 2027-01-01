@@ -216,7 +216,7 @@ describe('createKilo2Reads', () => {
       '/api/session/active',
       '/api/session/ses_workspace',
       '/api/session/ses_other',
-      '/api/session?limit=100&directory=%2Fworkspace',
+      '/api/session?limit=100&location[directory]=%2Fworkspace',
     ]);
   });
 
@@ -233,7 +233,7 @@ describe('createKilo2Reads', () => {
       async request(path: string, options?: { signal?: AbortSignal }) {
         requests.push({ path, signal: options?.signal });
         return {
-          data: path.endsWith('directory=%2Fworkspace') ? [sessionInfo] : [],
+          data: path.endsWith('location[directory]=%2Fworkspace') ? [sessionInfo] : [],
           cursor: {},
         };
       },
@@ -274,7 +274,7 @@ describe('createKilo2Reads', () => {
     expect(listRequests()).toBe(1);
   });
 
-  it('primes the active session directory from a fallback listing', async () => {
+  it('excludes foreign-directory sessions from fallback status listings', async () => {
     const requests: RecordedRequest[] = [];
     const sessionInfo = {
       id: 'ses_a',
@@ -298,11 +298,152 @@ describe('createKilo2Reads', () => {
     const detailRequests = () =>
       requests.filter(request => request.path === '/api/session/ses_a').length;
 
-    expect(await reads.getSessionStatuses('/other')).toEqual({ ses_a: { type: 'busy' } });
+    expect(await reads.getSessionStatuses('/other')).toEqual({});
     expect(detailRequests()).toBe(1);
     failLookup = false;
     expect(await reads.getSessionStatuses('/workspace')).toEqual({ ses_a: { type: 'busy' } });
     expect(detailRequests()).toBe(1);
+  });
+
+  it('sends location[directory] and filters list results to the requested directory', async () => {
+    const requests: RecordedRequest[] = [];
+    const api = {
+      async request(path: string, options?: { signal?: AbortSignal }) {
+        requests.push({ path, signal: options?.signal });
+        return {
+          data: [
+            {
+              id: 'ses_a',
+              location: { directory: '/workspace' },
+              time: { created: 1, updated: 2 },
+            },
+            {
+              id: 'ses_b',
+              location: { directory: '/other' },
+              time: { created: 1, updated: 2 },
+            },
+            {
+              id: 'ses_c',
+              location: { directory: '/workspace' },
+              time: { created: 1, updated: 2 },
+            },
+          ],
+          cursor: {},
+        };
+      },
+      async data() {
+        throw new Error('unexpected data request');
+      },
+    } as unknown as Kilo2Api;
+
+    const sessions = await createKilo2Reads(api, '/workspace').list('/workspace');
+
+    expect(sessions.map(session => session.id)).toEqual(['ses_a', 'ses_c']);
+    expect(requests.map(request => request.path)).toEqual([
+      '/api/session?limit=100&location[directory]=%2Fworkspace',
+    ]);
+  });
+
+  it('excludes foreign-directory sessions from fallback status reads', async () => {
+    const requests: RecordedRequest[] = [];
+    const api = {
+      async request(path: string, options?: { signal?: AbortSignal }) {
+        requests.push({ path, signal: options?.signal });
+        return {
+          data: [
+            {
+              id: 'ses_a',
+              location: { directory: '/workspace' },
+              time: { created: 1, updated: 2 },
+            },
+            {
+              id: 'ses_b',
+              location: { directory: '/other' },
+              time: { created: 1, updated: 2 },
+            },
+          ],
+          cursor: {},
+        };
+      },
+      async data(path: string, options?: { signal?: AbortSignal }) {
+        requests.push({ path, signal: options?.signal });
+        if (path === '/api/session/active') {
+          return { ses_a: { type: 'running' }, ses_b: { type: 'running' } };
+        }
+        throw new Kilo2HttpError(500, path);
+      },
+    } as unknown as Kilo2Api;
+
+    const statuses = await createKilo2Reads(api, '/workspace').reads.getSessionStatuses(
+      '/workspace'
+    );
+
+    expect(statuses).toEqual({ ses_a: { type: 'busy' } });
+    expect(requests.at(-1)?.path).toBe('/api/session?limit=100&location[directory]=%2Fworkspace');
+  });
+
+  it('omits location[directory] for unfiltered list reads', async () => {
+    const requests: RecordedRequest[] = [];
+    const api = {
+      async request(path: string, options?: { signal?: AbortSignal }) {
+        requests.push({ path, signal: options?.signal });
+        return {
+          data: [
+            {
+              id: 'ses_a',
+              location: { directory: '/workspace' },
+              time: { created: 1, updated: 2 },
+            },
+            {
+              id: 'ses_b',
+              location: { directory: '/other' },
+              time: { created: 1, updated: 2 },
+            },
+          ],
+          cursor: {},
+        };
+      },
+      async data() {
+        throw new Error('unexpected data request');
+      },
+    } as unknown as Kilo2Api;
+
+    const sessions = await createKilo2Reads(api, '/workspace').list(undefined);
+
+    expect(sessions.map(session => session.id)).toEqual(['ses_a', 'ses_b']);
+    expect(requests.map(request => request.path)).toEqual(['/api/session?limit=100']);
+  });
+
+  it('bounds list pagination by total fetched rows before directory filtering', async () => {
+    const requests: RecordedRequest[] = [];
+    let page = 0;
+    const api = {
+      async request(path: string, options?: { signal?: AbortSignal }) {
+        requests.push({ path, signal: options?.signal });
+        page += 1;
+        return {
+          data: Array.from({ length: 100 }, (_, index) => ({
+            id: `ses_${page}_${index}`,
+            location: { directory: '/other' },
+            time: { created: 1, updated: 2 },
+          })),
+          cursor: { next: `cursor-${page}` },
+        };
+      },
+      async data() {
+        throw new Error('unexpected data request');
+      },
+    } as unknown as Kilo2Api;
+
+    let error: unknown;
+    try {
+      await createKilo2Reads(api, '/workspace').list('/workspace');
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain('bounded window');
+    expect(requests).toHaveLength(11);
   });
 
   it('rejects status reads aborted while the fallback directory listing is in flight', async () => {
@@ -831,7 +972,7 @@ describe('createKilo2Reads', () => {
     for (const id of inFlight) {
       expect(lookupSignals.get(id)?.aborted).toBe(true);
     }
-    expect(requests.at(-1)?.path).toBe('/api/session?limit=100&directory=%2Fworkspace');
+    expect(requests.at(-1)?.path).toBe('/api/session?limit=100&location[directory]=%2Fworkspace');
   });
 
   it('invalidates cached active session details when a session stops being active', async () => {

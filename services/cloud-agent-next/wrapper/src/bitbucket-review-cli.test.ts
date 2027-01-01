@@ -9,7 +9,8 @@ const repositoryUuid = '{11111111-1111-4111-8111-111111111111}';
 const workspaceUuid = '{33333333-3333-4333-8333-333333333333}';
 const firstHeadSha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const changedHeadSha = 'cccccccccccccccccccccccccccccccccccccccc';
-const pullRequestsUrl = `${API_ROOT}/repositories/acme-workspace/widgets/pullrequests`;
+const repositoryUrl = `${API_ROOT}/repositories/acme-workspace/widgets`;
+const pullRequestsUrl = `${repositoryUrl}/pullrequests`;
 const pullRequestUrl = `${pullRequestsUrl}/42`;
 const diffstatUrl = `${pullRequestUrl}/diffstat?pagelen=100`;
 const commentsUrl = `${pullRequestUrl}/comments`;
@@ -119,6 +120,29 @@ function unbracedPullRequestResponse(): Record<string, unknown> {
   return response;
 }
 
+function repositoryResponse(
+  overrides: {
+    uuid?: string;
+    fullName?: string;
+    workspaceUuid?: string;
+    workspaceSlug?: string;
+    omitWorkspace?: boolean;
+  } = {}
+): Record<string, unknown> {
+  return {
+    uuid: overrides.uuid ?? repositoryUuid,
+    full_name: overrides.fullName ?? 'acme-workspace/widgets',
+    ...(overrides.omitWorkspace
+      ? {}
+      : {
+          workspace: {
+            uuid: overrides.workspaceUuid ?? workspaceUuid,
+            slug: overrides.workspaceSlug ?? 'acme-workspace',
+          },
+        }),
+  };
+}
+
 function pullRequestResponseWithoutRepositoryWorkspace(): Record<string, unknown> {
   const response = pullRequestResponse();
   const source = response.source as {
@@ -203,6 +227,7 @@ function diffstatEntries(start: number, count: number) {
 
 function providerFetch(options: {
   requests: RecordedRequest[];
+  repository?: Record<string, unknown>;
   pullRequests?: Record<string, unknown>[];
   comments?: Record<string, unknown>[];
   diff?: string;
@@ -215,6 +240,9 @@ function providerFetch(options: {
   return async (url, init) => {
     options.requests.push({ url, init });
     const method = init.method ?? 'GET';
+    if (url === repositoryUrl && method === 'GET') {
+      return Response.json(options.repository ?? repositoryResponse());
+    }
     if (url === pullRequestUrl && method === 'GET') {
       const pullRequests = options.pullRequests ?? [pullRequestResponse()];
       const response = pullRequests[Math.min(pullRequestIndex, pullRequests.length - 1)];
@@ -408,6 +436,7 @@ describe('bb', () => {
       ['pr', 'current'],
       async (url, init) => {
         requests.push({ url, init });
+        if (url === repositoryUrl) return Response.json(repositoryResponse());
         const parsed = new URL(url);
         expect(`${parsed.origin}${parsed.pathname}`).toBe(pullRequestsUrl);
         expect(parsed.searchParams.get('q')).toBe(
@@ -422,7 +451,10 @@ describe('bb', () => {
     );
 
     expect(result.exitCode).toBe(0);
-    expect(requests.map(request => `${request.init.method} ${request.url}`).length).toBe(1);
+    expect(requests.map(request => `${request.init.method ?? 'GET'} ${request.url}`)).toEqual([
+      `GET ${repositoryUrl}`,
+      expect.stringContaining(`GET ${pullRequestsUrl}?`),
+    ]);
     expect(JSON.parse(result.stdout)).toEqual({
       pullRequest: expect.objectContaining({
         id: 42,
@@ -465,6 +497,7 @@ describe('bb', () => {
         if ((init.method ?? 'GET') !== 'GET') {
           throw new Error(`unexpected write: ${init.method} ${url}`);
         }
+        if (url === repositoryUrl) return Response.json(repositoryResponse());
         return Response.json({ values: [pullRequestResponse()] });
       },
       undefined,
@@ -473,7 +506,10 @@ describe('bb', () => {
     );
 
     expect(result.exitCode).toBe(0);
-    expect(requests).toHaveLength(1);
+    expect(requests.map(request => `${request.init.method ?? 'GET'} ${request.url}`)).toEqual([
+      `GET ${repositoryUrl}`,
+      expect.stringContaining(`GET ${pullRequestsUrl}?`),
+    ]);
     expect(JSON.parse(result.stdout)).toEqual({
       created: false,
       pullRequest: expect.objectContaining({ id: 42 }),
@@ -487,6 +523,9 @@ describe('bb', () => {
       async (url, init) => {
         requests.push({ url, init });
         const method = init.method ?? 'GET';
+        if (url === repositoryUrl && method === 'GET') {
+          return Response.json(repositoryResponse());
+        }
         if (url.startsWith(`${pullRequestsUrl}?`) && method === 'GET') {
           return Response.json({ values: [] });
         }
@@ -515,7 +554,9 @@ describe('bb', () => {
 
     expect(result.exitCode).toBe(0);
     expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+      `GET ${repositoryUrl}`,
       expect.stringContaining(`GET ${pullRequestsUrl}?`),
+      `GET ${repositoryUrl}`,
       `POST ${pullRequestsUrl}`,
     ]);
     expect(JSON.parse(result.stdout)).toEqual({
@@ -633,11 +674,15 @@ describe('bb', () => {
 
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain('diff --git');
-    expect(requests.map(request => request.url)).toEqual([`${pullRequestUrl}/diff?binary=false`]);
+    expect(requests.map(request => request.url)).toEqual([
+      repositoryUrl,
+      `${pullRequestUrl}/diff?binary=false`,
+    ]);
   });
 
   it('rejects a partial diff response instead of printing a valid-looking prefix', async () => {
-    const result = await execute(['pr', 'diff', '42'], async () => {
+    const result = await execute(['pr', 'diff', '42'], async url => {
+      if (url === repositoryUrl) return Response.json(repositoryResponse());
       return new Response('diff --git a/widget.ts b/widget.ts\n', { status: 206 });
     });
 
@@ -651,6 +696,7 @@ describe('bb', () => {
     const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diffstat/main..feature/widgets?from_pullrequest_id=42`;
     const fetch = async (url: string, init: RequestInit): Promise<Response> => {
       requests.push({ url, init });
+      if (url === repositoryUrl) return Response.json(repositoryResponse());
       if (url === `${pullRequestUrl}/diffstat?pagelen=100`) {
         return new Response(null, { status: 302, headers: { Location: redirect } });
       }
@@ -670,6 +716,7 @@ describe('bb', () => {
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toBe('src/widget.ts\nsrc/deleted.ts\n');
     expect(requests.map(request => request.url)).toEqual([
+      repositoryUrl,
       `${pullRequestUrl}/diffstat?pagelen=100`,
       `${redirect}&pagelen=100`,
     ]);
@@ -680,6 +727,7 @@ describe('bb', () => {
     const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diffstat/main..feature/widgets?from_pullrequest_id=42`;
     const fetch = async (url: string, init: RequestInit): Promise<Response> => {
       requests.push({ url, init });
+      if (url === repositoryUrl) return Response.json(repositoryResponse());
       if (url === `${pullRequestUrl}/diffstat?pagelen=100`) {
         return new Response(null, { status: 302, headers: { Location: redirect } });
       }
@@ -699,6 +747,7 @@ describe('bb', () => {
 
   it('maps a diffstat 555 response to provider_response_too_large', async () => {
     const result = await execute(['pr', 'diff', '42', '--name-only'], async url => {
+      if (url === repositoryUrl) return Response.json(repositoryResponse());
       if (url === `${pullRequestUrl}/diffstat?pagelen=100`) {
         return new Response(null, { status: 555 });
       }
@@ -717,6 +766,7 @@ describe('bb', () => {
     const secondPage = `${nextBase}&pagelen=100`;
     const fetch = async (url: string, init: RequestInit): Promise<Response> => {
       requests.push({ url, init });
+      if (url === repositoryUrl) return Response.json(repositoryResponse());
       if (url === `${pullRequestUrl}/diffstat?pagelen=100`) {
         return new Response(null, { status: 302, headers: { Location: redirect } });
       }
@@ -734,6 +784,7 @@ describe('bb', () => {
     expect(result.exitCode).toBe(0);
     expect(result.stdout.split('\n').filter(Boolean)).toHaveLength(149);
     expect(requests.map(request => request.url)).toEqual([
+      repositoryUrl,
       `${pullRequestUrl}/diffstat?pagelen=100`,
       firstPage,
       secondPage,
@@ -743,6 +794,7 @@ describe('bb', () => {
   it('rejects a diffstat page above the provider page ceiling', async () => {
     const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diffstat/main..feature/widgets?from_pullrequest_id=42`;
     const result = await execute(['pr', 'diff', '42', '--name-only'], async url => {
+      if (url === repositoryUrl) return Response.json(repositoryResponse());
       if (url === `${pullRequestUrl}/diffstat?pagelen=100`) {
         return new Response(null, { status: 302, headers: { Location: redirect } });
       }
@@ -761,6 +813,7 @@ describe('bb', () => {
     const endpoint = `${pullRequestUrl}/diffstat?pagelen=100`;
     const requests: string[] = [];
     const result = await execute(['pr', 'diff', '42', '--name-only'], async url => {
+      if (url === repositoryUrl) return Response.json(repositoryResponse());
       requests.push(url);
       const page = requests.length;
       return Response.json({
@@ -779,7 +832,8 @@ describe('bb', () => {
     const endpoint = `${pullRequestUrl}/diffstat?pagelen=100`;
     const padding = 'a'.repeat(900_000);
     let pages = 0;
-    const result = await execute(['pr', 'diff', '42', '--name-only'], async () => {
+    const result = await execute(['pr', 'diff', '42', '--name-only'], async url => {
+      if (url === repositoryUrl) return Response.json(repositoryResponse());
       pages++;
       return Response.json({
         padding,
@@ -800,6 +854,7 @@ describe('bb', () => {
       const endpoint = `${pullRequestUrl}/diffstat?pagelen=100`;
       const requests: string[] = [];
       const result = await execute(['pr', 'diff', '42', '--name-only'], async url => {
+        if (url === repositoryUrl) return Response.json(repositoryResponse());
         const page = requests.push(url);
         return Response.json({
           values: diffstatEntries(page, 1),
@@ -825,6 +880,7 @@ describe('bb', () => {
     const endpoint = `${pullRequestUrl}/diffstat`;
     const requests: string[] = [];
     const result = await execute(['pr', 'diff', '42', '--name-only'], async url => {
+      if (url === repositoryUrl) return Response.json(repositoryResponse());
       const page = requests.push(url);
       return Response.json({
         values: diffstatEntries(page, 1),
@@ -843,6 +899,7 @@ describe('bb', () => {
     const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diff/main..feature/widgets?from_pullrequest_id=42&topic=true`;
     const fetch = async (url: string, init: RequestInit): Promise<Response> => {
       requests.push({ url, init });
+      if (url === repositoryUrl) return Response.json(repositoryResponse());
       if (url === `${pullRequestUrl}/diff?binary=false`) {
         return new Response(null, { status: 302, headers: { Location: redirect } });
       }
@@ -858,6 +915,7 @@ describe('bb', () => {
 
     expect(result.exitCode).toBe(0);
     expect(requests.map(request => request.url)).toEqual([
+      repositoryUrl,
       `${pullRequestUrl}/diff?binary=false`,
       `${redirect}&binary=false`,
     ]);
@@ -868,6 +926,7 @@ describe('bb', () => {
     const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diff/main..feature/widgets?from_pullrequest_id=42&topic=true&context=3`;
     const fetch = async (url: string, init: RequestInit): Promise<Response> => {
       requests.push({ url, init });
+      if (url === repositoryUrl) return Response.json(repositoryResponse());
       if (url === `${pullRequestUrl}/diff?binary=false`) {
         return new Response(null, { status: 302, headers: { Location: redirect } });
       }
@@ -883,6 +942,7 @@ describe('bb', () => {
 
     expect(result.exitCode).toBe(0);
     expect(requests.map(request => request.url)).toEqual([
+      repositoryUrl,
       `${pullRequestUrl}/diff?binary=false`,
       `${redirect}&binary=false`,
     ]);
@@ -893,6 +953,7 @@ describe('bb', () => {
     const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diff/acme-workspace/widgets:b2baee27adc2%0D50c3b1607dd8`;
     const fetch = async (url: string, init: RequestInit): Promise<Response> => {
       requests.push({ url, init });
+      if (url === repositoryUrl) return Response.json(repositoryResponse());
       if (url === `${pullRequestUrl}/diff?binary=false`) {
         return new Response(null, { status: 302, headers: { Location: redirect } });
       }
@@ -908,6 +969,7 @@ describe('bb', () => {
 
     expect(result.exitCode).toBe(0);
     expect(requests.map(request => request.url)).toEqual([
+      repositoryUrl,
       `${pullRequestUrl}/diff?binary=false`,
       `${redirect}?binary=false`,
     ]);
@@ -918,6 +980,7 @@ describe('bb', () => {
     const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diff/main..feature/widgets?from_pullrequest_id=42&binary=false`;
     const fetch = async (url: string, init: RequestInit): Promise<Response> => {
       requests.push({ url, init });
+      if (url === repositoryUrl) return Response.json(repositoryResponse());
       if (url === `${pullRequestUrl}/diff?binary=false`) {
         return new Response(null, { status: 302, headers: { Location: redirect } });
       }
@@ -933,6 +996,7 @@ describe('bb', () => {
 
     expect(result.exitCode).toBe(0);
     expect(requests.map(request => request.url)).toEqual([
+      repositoryUrl,
       `${pullRequestUrl}/diff?binary=false`,
       redirect,
     ]);
@@ -944,6 +1008,7 @@ describe('bb', () => {
     const binaryExcluded = `${API_ROOT}/repositories/acme-workspace/widgets/diff/main..feature/widgets?from_pullrequest_id=42&binary=false`;
     const fetch = async (url: string, init: RequestInit): Promise<Response> => {
       requests.push({ url, init });
+      if (url === repositoryUrl) return Response.json(repositoryResponse());
       if (url === `${pullRequestUrl}/diff?binary=false`) {
         return new Response(null, { status: 302, headers: { Location: redirect } });
       }
@@ -959,6 +1024,7 @@ describe('bb', () => {
 
     expect(result.exitCode).toBe(0);
     expect(requests.map(request => request.url)).toEqual([
+      repositoryUrl,
       `${pullRequestUrl}/diff?binary=false`,
       binaryExcluded,
     ]);
@@ -968,6 +1034,7 @@ describe('bb', () => {
     const requests: RecordedRequest[] = [];
     const result = await execute(['pr', 'diff', '42'], async (url, init) => {
       requests.push({ url, init });
+      if (url === repositoryUrl) return Response.json(repositoryResponse());
       return new Response(null, {
         status: 302,
         headers: {
@@ -978,7 +1045,7 @@ describe('bb', () => {
 
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toBe('bb: redirect_rejected\n');
-    expect(requests).toHaveLength(1);
+    expect(requests).toHaveLength(2);
   });
 
   it('reads complete validated comment pagination for the explicit pull request', async () => {
@@ -987,6 +1054,7 @@ describe('bb', () => {
     const secondPageUrl = `${commentsUrl}?page=2&pagelen=100`;
     const fetch = async (url: string, init: RequestInit): Promise<Response> => {
       requests.push({ url, init });
+      if (url === repositoryUrl) return Response.json(repositoryResponse());
       if (url === firstPageUrl) {
         return Response.json({
           values: [
@@ -1013,7 +1081,11 @@ describe('bb', () => {
     const result = await execute(['comments', 'list', '42'], fetch);
 
     expect(result.exitCode).toBe(0);
-    expect(requests.map(request => request.url)).toEqual([firstPageUrl, secondPageUrl]);
+    expect(requests.map(request => request.url)).toEqual([
+      repositoryUrl,
+      firstPageUrl,
+      secondPageUrl,
+    ]);
     expect(JSON.parse(result.stdout)).toEqual({
       comments: [
         commentResponse(10, 'Current inline', {
@@ -1035,9 +1107,10 @@ describe('bb', () => {
         links: { html: { href: 'https://bitbucket.org/acme-workspace/widgets/pull-requests/42' } },
       },
     ];
-    const result = await execute(['comments', 'list', '42'], async () =>
-      Response.json({ values: comments })
-    );
+    const result = await execute(['comments', 'list', '42'], async url => {
+      if (url === repositoryUrl) return Response.json(repositoryResponse());
+      return Response.json({ values: comments });
+    });
 
     expect(result.exitCode).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({ comments });
@@ -1047,6 +1120,7 @@ describe('bb', () => {
     const requests: RecordedRequest[] = [];
     const result = await execute(['comments', 'list', '42'], async (url, init) => {
       requests.push({ url, init });
+      if (url === repositoryUrl) return Response.json(repositoryResponse());
       if (url.includes('page=2')) {
         return Response.json({ values: [commentResponse(22, 'Second page')] });
       }
@@ -1061,6 +1135,7 @@ describe('bb', () => {
       comments: [commentResponse(21, 'First page'), commentResponse(22, 'Second page')],
     });
     expect(requests.map(request => request.url)).toEqual([
+      repositoryUrl,
       `${commentsUrl}?pagelen=100`,
       `${commentsUrl}?page=2&pagelen=100&fields=values.content.raw`,
     ]);
@@ -1069,6 +1144,7 @@ describe('bb', () => {
   it('fails comment page overflow instead of returning an incomplete list', async () => {
     const requests: RecordedRequest[] = [];
     const result = await execute(['comments', 'list', '42'], async (url, init) => {
+      if (url === repositoryUrl) return Response.json(repositoryResponse());
       requests.push({ url, init });
       const parsed = new URL(url);
       const page = Number(parsed.searchParams.get('page') ?? '1');
@@ -1095,15 +1171,15 @@ describe('bb', () => {
   });
 
   it('fails a declared oversized diff without printing provider data', async () => {
-    const result = await execute(
-      ['pr', 'diff', '42'],
-      async () =>
-        new Response('secret-access-token provider detail', {
-          headers: {
-            'Content-Type': 'text/plain',
-            'Content-Length': String(10 * 1024 * 1024 + 1),
-          },
-        })
+    const result = await execute(['pr', 'diff', '42'], async url =>
+      url === repositoryUrl
+        ? Response.json(repositoryResponse())
+        : new Response('secret-access-token provider detail', {
+            headers: {
+              'Content-Type': 'text/plain',
+              'Content-Length': String(10 * 1024 * 1024 + 1),
+            },
+          })
     );
 
     expect(result.exitCode).toBe(1);
@@ -1113,10 +1189,10 @@ describe('bb', () => {
   });
 
   it('maps a Bitbucket too-large diff response to provider_response_too_large', async () => {
-    const result = await execute(
-      ['pr', 'diff', '42'],
-      async () => new Response(null, { status: 555 })
-    );
+    const result = await execute(['pr', 'diff', '42'], async url => {
+      if (url === repositoryUrl) return Response.json(repositoryResponse());
+      return new Response(null, { status: 555 });
+    });
 
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe('');
@@ -1128,7 +1204,8 @@ describe('bb', () => {
     const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diff/main..feature/widgets?from_pullrequest_id=42&topic=true`;
     const result = await execute(['pr', 'diff', '42'], async url => {
       requests.push(url);
-      if (requests.length === 1) {
+      if (url === repositoryUrl) return Response.json(repositoryResponse());
+      if (url === `${pullRequestUrl}/diff?binary=false`) {
         return new Response(null, { status: 302, headers: { Location: redirect } });
       }
       return new Response(null, { status: 555 });
@@ -1137,7 +1214,11 @@ describe('bb', () => {
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe('');
     expect(result.stderr).toBe('bb: provider_response_too_large\n');
-    expect(requests).toEqual([`${pullRequestUrl}/diff?binary=false`, `${redirect}&binary=false`]);
+    expect(requests).toEqual([
+      repositoryUrl,
+      `${pullRequestUrl}/diff?binary=false`,
+      `${redirect}&binary=false`,
+    ]);
   });
 
   it('creates a comment after one immediate open and non-draft PR reread', async () => {
@@ -1151,6 +1232,7 @@ describe('bb', () => {
 
     expect(result.exitCode).toBe(0);
     expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+      `GET ${repositoryUrl}`,
       `GET ${diffstatUrl}`,
       `GET ${pullRequestUrl}`,
       `POST ${commentsUrl}`,
@@ -1178,6 +1260,7 @@ describe('bb', () => {
 
     expect(result.exitCode).toBe(0);
     expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+      `GET ${repositoryUrl}`,
       `GET ${diffstatUrl}`,
       `GET ${commentsUrl}?pagelen=100`,
       `GET ${pullRequestUrl}`,
@@ -1206,6 +1289,7 @@ describe('bb', () => {
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain('bb: summary_already_exists\n');
     expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+      `GET ${repositoryUrl}`,
       `GET ${diffstatUrl}`,
       `GET ${commentsUrl}?pagelen=100`,
     ]);
@@ -1232,6 +1316,7 @@ describe('bb', () => {
 
     expect(result.exitCode).toBe(0);
     expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+      `GET ${repositoryUrl}`,
       `GET ${diffstatUrl}`,
       `GET ${commentsUrl}?pagelen=100`,
       `GET ${pullRequestUrl}`,
@@ -1280,6 +1365,7 @@ describe('bb', () => {
       're-run comments list and update your own summary, or create one when none exists'
     );
     expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+      `GET ${repositoryUrl}`,
       `GET ${diffstatUrl}`,
       `GET ${commentsUrl}/30`,
     ]);
@@ -1300,6 +1386,7 @@ describe('bb', () => {
 
     expect(result.exitCode).toBe(0);
     expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+      `GET ${repositoryUrl}`,
       `GET ${diffstatUrl}`,
       `GET ${commentsUrl}/30`,
       `GET ${pullRequestUrl}`,
@@ -1314,6 +1401,9 @@ describe('bb', () => {
       ['comments', 'create-batch', '42', '--input', '-'],
       async (url, init) => {
         requests.push({ url, init });
+        if (url === repositoryUrl && (init.method ?? 'GET') === 'GET') {
+          return Response.json(repositoryResponse());
+        }
         if (url === diffstatUrl && init.method === 'GET') {
           return Response.json({ values: [{ new: { path: 'src/widget.ts' } }] });
         }
@@ -1338,17 +1428,18 @@ describe('bb', () => {
 
     expect(result.exitCode).toBe(0);
     expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+      `GET ${repositoryUrl}`,
       `GET ${diffstatUrl}`,
       `GET ${pullRequestUrl}`,
       `POST ${commentsUrl}`,
       `GET ${pullRequestUrl}`,
       `POST ${commentsUrl}`,
     ]);
-    expect(requestBody(requests[2])).toEqual({
+    expect(requestBody(requests[3])).toEqual({
       content: { raw: 'First issue' },
       inline: { path: 'src/widget.ts', to: 7 },
     });
-    expect(requestBody(requests[4])).toEqual({
+    expect(requestBody(requests[5])).toEqual({
       content: { raw: 'Second issue' },
       inline: { path: 'src/widget.ts', to: 9 },
     });
@@ -1487,6 +1578,7 @@ describe('bb', () => {
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toBe('bb: review_head_changed\n');
     expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+      `GET ${repositoryUrl}`,
       `GET ${diffstatUrl}`,
       `GET ${pullRequestUrl}`,
       `POST ${commentsUrl}`,
@@ -1530,6 +1622,7 @@ describe('bb', () => {
         ['comments', ...command, '--input', '-'],
         async (url, init) => {
           requests.push({ url, init });
+          if (url === repositoryUrl) return Response.json(repositoryResponse());
           if (url === diffstatUrl) {
             return Response.json({ values: diffstatEntries(0, 1), next: `${diffstatUrl}&page=2` });
           }
@@ -1541,6 +1634,7 @@ describe('bb', () => {
       expect(result.exitCode).toBe(1);
       expect(result.stderr).toBe('bb: diffstat_pagination_cycle\n');
       expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+        `GET ${repositoryUrl}`,
         `GET ${diffstatUrl}`,
         `GET ${diffstatUrl}&page=2`,
       ]);
@@ -1559,6 +1653,7 @@ describe('bb', () => {
 
     expect(result.exitCode).toBe(0);
     expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+      `GET ${repositoryUrl}`,
       `GET ${diffstatUrl}`,
       `GET ${commentsUrl}/30`,
       `GET ${pullRequestUrl}`,
@@ -1616,6 +1711,7 @@ describe('bb', () => {
       're-run comments list and update your own summary, or create one when none exists'
     );
     expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+      `GET ${repositoryUrl}`,
       `GET ${diffstatUrl}`,
       `GET ${commentsUrl}/30`,
     ]);
@@ -1662,6 +1758,7 @@ describe('bb', () => {
 
     expect(result.exitCode).toBe(0);
     expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+      `GET ${repositoryUrl}`,
       `GET ${diffstatUrl}`,
       `GET ${commentsUrl}/30`,
       `GET ${pullRequestUrl}`,
@@ -1820,16 +1917,18 @@ describe('bb', () => {
   });
 
   it('normalizes provider failures without exposing raw errors or token data', async () => {
-    const result = await execute(['comments', 'list', '42'], async () =>
-      Response.json(
-        {
-          error: {
-            message: 'secret-access-token raw provider detail',
-            authorization: 'Bearer secret-access-token',
-          },
-        },
-        { status: 429 }
-      )
+    const result = await execute(['comments', 'list', '42'], async url =>
+      url === repositoryUrl
+        ? Response.json(repositoryResponse())
+        : Response.json(
+            {
+              error: {
+                message: 'secret-access-token raw provider detail',
+                authorization: 'Bearer secret-access-token',
+              },
+            },
+            { status: 429 }
+          )
     );
 
     expect(result.exitCode).toBe(1);
@@ -1837,5 +1936,244 @@ describe('bb', () => {
     expect(result.stderr).toBe('bb: rate_limited\n');
     expect(result.stderr).not.toContain('secret-access-token');
     expect(result.stderr).not.toContain('provider detail');
+  });
+
+  it.each([
+    [
+      'repository uuid',
+      repositoryResponse({ uuid: '{77777777-7777-4777-8777-777777777777}' }),
+      'repository_identity_mismatch',
+    ],
+    [
+      'workspace uuid',
+      repositoryResponse({ workspaceUuid: '{88888888-8888-4888-8888-888888888888}' }),
+      'repository_identity_mismatch',
+    ],
+    [
+      'workspace slug',
+      repositoryResponse({ workspaceSlug: 'other-workspace' }),
+      'repository_identity_mismatch',
+    ],
+    ['missing workspace', repositoryResponse({ omitWorkspace: true }), 'invalid_provider_response'],
+  ])(
+    'refuses read commands when repository metadata has a mismatched %s',
+    async (_label, repository, error) => {
+      for (const args of [
+        ['pr', 'current'],
+        ['pr', 'diff', '42'],
+        ['pr', 'diff', '42', '--name-only'],
+        ['comments', 'list', '42'],
+      ]) {
+        const requests: RecordedRequest[] = [];
+        const result = await execute(
+          args,
+          async (url, init) => {
+            requests.push({ url, init });
+            if (url === repositoryUrl) return Response.json(repository);
+            throw new Error(`unexpected request: ${url}`);
+          },
+          undefined,
+          trustedEnv(),
+          { currentBranch: async () => 'feature/widgets' }
+        );
+
+        expect(result.exitCode).toBe(1);
+        expect(result.stderr).toBe(`bb: ${error}\n`);
+        expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+          `GET ${repositoryUrl}`,
+        ]);
+      }
+    }
+  );
+
+  it.each([
+    [
+      'repository uuid',
+      repositoryResponse({ uuid: '{77777777-7777-4777-8777-777777777777}' }),
+      'repository_identity_mismatch',
+    ],
+    [
+      'workspace uuid',
+      repositoryResponse({ workspaceUuid: '{88888888-8888-4888-8888-888888888888}' }),
+      'repository_identity_mismatch',
+    ],
+    ['missing workspace', repositoryResponse({ omitWorkspace: true }), 'invalid_provider_response'],
+  ])(
+    'refuses pull request creation when repository metadata has a mismatched %s',
+    async (_label, repository, error) => {
+      const requests: RecordedRequest[] = [];
+      const result = await execute(
+        ['pr', 'create', '--title', 'Open safer widgets'],
+        async (url, init) => {
+          requests.push({ url, init });
+          if (url === repositoryUrl) return Response.json(repository);
+          throw new Error(`unexpected request: ${url}`);
+        },
+        undefined,
+        nonReviewEnv(),
+        { currentBranch: async () => 'feature/widgets' }
+      );
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toBe(`bb: ${error}\n`);
+      expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+        `GET ${repositoryUrl}`,
+      ]);
+    }
+  );
+
+  it('rechecks repository identity immediately before creating a pull request', async () => {
+    const requests: RecordedRequest[] = [];
+    let repositoryReads = 0;
+    const result = await execute(
+      ['pr', 'create', '--title', 'Open safer widgets'],
+      async (url, init) => {
+        requests.push({ url, init });
+        const method = init.method ?? 'GET';
+        if (url === repositoryUrl && method === 'GET') {
+          repositoryReads += 1;
+          return Response.json(
+            repositoryReads === 1
+              ? repositoryResponse()
+              : repositoryResponse({ uuid: '{77777777-7777-4777-8777-777777777777}' })
+          );
+        }
+        if (url.startsWith(`${pullRequestsUrl}?`) && method === 'GET') {
+          return Response.json({ values: [] });
+        }
+        throw new Error(`unexpected request: ${method} ${url}`);
+      },
+      undefined,
+      nonReviewEnv(),
+      { currentBranch: async () => 'feature/widgets' }
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toBe('bb: repository_identity_mismatch\n');
+    expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+      `GET ${repositoryUrl}`,
+      expect.stringContaining(`GET ${pullRequestsUrl}?`),
+      `GET ${repositoryUrl}`,
+    ]);
+  });
+
+  it.each([
+    { command: ['comments', 'create', '42'], input: { body: 'Summary' } },
+    {
+      command: ['comments', 'create-batch', '42'],
+      input: { comments: [{ body: 'Finding', inline: { path: 'src/widget.ts', to: 7 } }] },
+    },
+    {
+      command: ['comments', 'update', '42', '30'],
+      input: { body: '## Code Review Summary\n\n- Finding' },
+    },
+  ])(
+    'refuses $command when repository metadata mismatches before pre-write fetches',
+    async ({ command, input }) => {
+      const requests: RecordedRequest[] = [];
+      const result = await execute(
+        [...command, '--input', '-'],
+        async (url, init) => {
+          requests.push({ url, init });
+          if (url === repositoryUrl) {
+            return Response.json(
+              repositoryResponse({ uuid: '{77777777-7777-4777-8777-777777777777}' })
+            );
+          }
+          throw new Error(`unexpected request: ${url}`);
+        },
+        input
+      );
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toBe('bb: repository_identity_mismatch\n');
+      expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+        `GET ${repositoryUrl}`,
+      ]);
+    }
+  );
+
+  it('rejects a pull request view response for a different destination repository', async () => {
+    const requests: RecordedRequest[] = [];
+    const result = await execute(
+      ['pr', 'view', '42'],
+      providerFetch({
+        requests,
+        pullRequests: [
+          pullRequestResponse({
+            destinationRepositoryUuid: '{77777777-7777-4777-8777-777777777777}',
+          }),
+        ],
+      })
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toBe('bb: repository_identity_mismatch\n');
+    expect(requests.map(request => request.url)).toEqual([pullRequestUrl]);
+  });
+
+  it('rejects an open pull request lookup for a different destination repository', async () => {
+    const requests: RecordedRequest[] = [];
+    const result = await execute(
+      ['pr', 'current'],
+      async (url, init) => {
+        requests.push({ url, init });
+        if (url === repositoryUrl) return Response.json(repositoryResponse());
+        return Response.json({
+          values: [
+            pullRequestResponse({
+              destinationRepositoryUuid: '{77777777-7777-4777-8777-777777777777}',
+            }),
+          ],
+        });
+      },
+      undefined,
+      trustedEnv(),
+      { currentBranch: async () => 'feature/widgets' }
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toBe('bb: repository_identity_mismatch\n');
+    expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+      `GET ${repositoryUrl}`,
+      expect.stringContaining(`GET ${pullRequestsUrl}?`),
+    ]);
+  });
+
+  it('rejects a created pull request response for a different destination repository', async () => {
+    const requests: RecordedRequest[] = [];
+    const result = await execute(
+      ['pr', 'create', '--title', 'Open safer widgets'],
+      async (url, init) => {
+        requests.push({ url, init });
+        const method = init.method ?? 'GET';
+        if (url === repositoryUrl && method === 'GET') return Response.json(repositoryResponse());
+        if (url.startsWith(`${pullRequestsUrl}?`) && method === 'GET') {
+          return Response.json({ values: [] });
+        }
+        if (url === pullRequestsUrl && method === 'POST') {
+          return Response.json(
+            pullRequestResponse({
+              id: 43,
+              destinationRepositoryUuid: '{77777777-7777-4777-8777-777777777777}',
+            }),
+            { status: 201 }
+          );
+        }
+        throw new Error(`unexpected request: ${method} ${url}`);
+      },
+      undefined,
+      nonReviewEnv(),
+      { currentBranch: async () => 'feature/widgets' }
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toBe('bb: repository_identity_mismatch\n');
+    expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+      `GET ${repositoryUrl}`,
+      expect.stringContaining(`GET ${pullRequestsUrl}?`),
+      `GET ${repositoryUrl}`,
+      `POST ${pullRequestsUrl}`,
+    ]);
   });
 });

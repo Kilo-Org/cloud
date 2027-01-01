@@ -29,6 +29,8 @@ import {
   WRAPPER_REQUEST_TIMED_OUT,
   WRAPPER_WRITE_FAILED,
 } from '@kilocode/app-shared/cloud-agent-error';
+import { utf8ByteLengthExceeds } from '@kilocode/app-shared/cloud-agent';
+import { MAX_WORKTREE_SNAPSHOT_BYTES } from '../../shared/worktree-changes-wire.js';
 import { readWorkspaceSpec, readWorkspaceSpecState } from './workspace-spec.js';
 import type { WrapperLink } from './wrapper-link.js';
 
@@ -45,6 +47,9 @@ const NATIVE_READ_QUEUE_TIMED_OUT = 'Timed out waiting for the sandbox control q
 
 const PRE_SEND_NOT_READY_MESSAGES = new Set([WRAPPER_NOT_CONNECTED, WRAPPER_WRITE_FAILED]);
 
+/** Largest valid wrapper frame plus envelope headroom, in UTF-8 bytes. */
+export const MAX_WRAPPER_FRAME_BYTES = MAX_WORKTREE_SNAPSHOT_BYTES + 64 * 1024;
+
 export type WrapperFrameValidation = { ok: true; frame: ControlPlaneWrapperFrame } | { ok: false };
 
 /**
@@ -59,6 +64,16 @@ let wrapperTextDecoder: TextDecoder | null = null;
 
 /** Decodes and parses one incoming wrapper frame once, reusing a module-level decoder. */
 export function decodeWrapperMessage(message: string | ArrayBuffer): DecodedWrapperMessage {
+  if (typeof message === 'string') {
+    if (
+      message.length > MAX_WRAPPER_FRAME_BYTES ||
+      utf8ByteLengthExceeds(message, MAX_WRAPPER_FRAME_BYTES)
+    ) {
+      return { ok: false };
+    }
+  } else if (message.byteLength > MAX_WRAPPER_FRAME_BYTES) {
+    return { ok: false };
+  }
   try {
     const text =
       typeof message === 'string'

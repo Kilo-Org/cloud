@@ -2,6 +2,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, test } from 'vitest';
 import type { WorkerDb } from '@kilocode/db';
 import {
+  cloud_agent_environment_setup_runs,
   cloud_agent_environments,
   cloud_agent_environment_vars,
   organizations,
@@ -292,6 +293,28 @@ function environmentRow(overrides: Partial<CloudAgentEnvironment> = {}): CloudAg
     updated_at: '2026-01-01T00:00:00.000Z',
     ...overrides,
   };
+}
+
+const SETUP_RUN_ID = '33333333-3333-4333-8333-333333333333';
+
+function setupRunRow(overrides: { generatedSecretKeys?: string[] } = {}) {
+  return {
+    id: SETUP_RUN_ID,
+    draft_environment_id: ENV_ID,
+    owned_by_user_id: 'user-1',
+    owned_by_organization_id: null,
+    data: {
+      generated_secret_keys: overrides.generatedSecretKeys ?? [],
+      requirements: 'keep',
+    },
+  };
+}
+
+function setupRunUpdateValues(fake: ReturnType<typeof createFakeDatabase>) {
+  return fake.state.statements.filter(
+    statement =>
+      statement.kind === 'update' && statement.table === cloud_agent_environment_setup_runs
+  ) as { kind: 'update'; table: unknown; values: Record<string, unknown> }[];
 }
 
 function envelopeJson(prefix: string): string {
@@ -1343,6 +1366,183 @@ describe('environment service statement work', () => {
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(fake.state.statements.filter(statement => statement.kind !== 'select')).toEqual([]);
+  });
+
+  test('updateEnvironment revokes owner-overwritten secret keys from the draft setup run', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table }) => {
+        if (table === organizations) return [{ id: ORG_ID, deletedAt: null }];
+        if (table === cloud_agent_environment_setup_runs) {
+          return [
+            {
+              ...setupRunRow({ generatedSecretKeys: ['TOUCHED', 'AGENT_ONLY'] }),
+              owned_by_user_id: null,
+              owned_by_organization_id: ORG_ID,
+            },
+          ];
+        }
+        if (table === cloud_agent_environments) {
+          return [
+            environmentRow({
+              owned_by_user_id: null,
+              owned_by_organization_id: ORG_ID,
+              is_draft: true,
+            }),
+          ];
+        }
+        return [];
+      },
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 2 }] : undefined,
+    });
+
+    const result = await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: ORG_OWNER,
+      environmentId: ENV_ID,
+      secrets: [{ key: 'TOUCHED', value: 'owner-value' }],
+    });
+
+    expect(result).toEqual({ configurationRevision: 2 });
+    const organizationLockIndex = fake.state.statements.findIndex(
+      statement =>
+        statement.kind === 'select' &&
+        statement.table === organizations &&
+        statement.forStrength === 'share'
+    );
+    const setupRunLockIndex = fake.state.statements.findIndex(
+      statement =>
+        statement.kind === 'select' &&
+        statement.table === cloud_agent_environment_setup_runs &&
+        statement.forStrength === 'update'
+    );
+    const environmentLockIndex = fake.state.statements.findIndex(
+      statement =>
+        statement.kind === 'select' &&
+        statement.table === cloud_agent_environments &&
+        statement.forStrength === 'update'
+    );
+    expect(organizationLockIndex).toBeGreaterThanOrEqual(0);
+    expect(setupRunLockIndex).toBeGreaterThan(organizationLockIndex);
+    expect(environmentLockIndex).toBeGreaterThan(setupRunLockIndex);
+
+    const updates = setupRunUpdateValues(fake);
+    expect(updates).toHaveLength(1);
+    const rendered = new PgDialect().sqlToQuery(updates[0]!.values.data as SQL);
+    expect(rendered.sql).toContain('||');
+    expect(rendered.params).toContainEqual(
+      JSON.stringify({ generated_secret_keys: ['AGENT_ONLY'] })
+    );
+  });
+
+  test('updateEnvironment revokes deleted secret keys even when no stored secret row changed', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table }) => {
+        if (table === cloud_agent_environment_setup_runs) {
+          return [setupRunRow({ generatedSecretKeys: ['REMOVED', 'AGENT_ONLY'] })];
+        }
+        if (table === cloud_agent_environments) {
+          return [environmentRow({ is_draft: true })];
+        }
+        return [];
+      },
+    });
+
+    const result = await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: USER_OWNER,
+      environmentId: ENV_ID,
+      secrets: [{ key: 'REMOVED', delete: true }],
+    });
+
+    expect(result).toEqual({ configurationRevision: 1 });
+    expect(
+      fake.state.statements.filter(
+        statement => statement.kind === 'update' && statement.table === cloud_agent_environments
+      )
+    ).toEqual([]);
+    const updates = setupRunUpdateValues(fake);
+    expect(updates).toHaveLength(1);
+    expect(new PgDialect().sqlToQuery(updates[0]!.values.data as SQL).params).toContainEqual(
+      JSON.stringify({ generated_secret_keys: ['AGENT_ONLY'] })
+    );
+  });
+
+  test('updateEnvironment does not touch setup runs for metadata or plainVars-only edits', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table }) =>
+        table === cloud_agent_environments ? [environmentRow({ is_draft: true })] : [],
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 2 }] : undefined,
+    });
+
+    await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: USER_OWNER,
+      environmentId: ENV_ID,
+      name: 'Renamed',
+    });
+    await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: USER_OWNER,
+      environmentId: ENV_ID,
+      plainVars: { PLAIN: 'value' },
+    });
+
+    expect(
+      fake.state.statements.filter(
+        statement =>
+          (statement.kind === 'select' || statement.kind === 'update') &&
+          statement.table === cloud_agent_environment_setup_runs
+      )
+    ).toEqual([]);
+  });
+
+  test('updateEnvironment leaves generated_secret_keys untouched on non-draft environments', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table }) => {
+        if (table === cloud_agent_environment_setup_runs) {
+          return [setupRunRow({ generatedSecretKeys: ['TOUCHED'] })];
+        }
+        if (table === cloud_agent_environments) return [environmentRow({ is_draft: false })];
+        return [];
+      },
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 2 }] : undefined,
+    });
+
+    await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: USER_OWNER,
+      environmentId: ENV_ID,
+      secrets: [{ key: 'TOUCHED', value: 'owner-value' }],
+    });
+
+    expect(setupRunUpdateValues(fake)).toEqual([]);
+  });
+
+  test('updateEnvironment leaves generated_secret_keys untouched when validation fails', async () => {
+    const storedVars = Array.from({ length: 50 }, (_, index) => ({
+      key: `KEY_${index}`,
+      plainValue: 'value',
+      isSecret: false,
+      delivery: 'env',
+      networkValue: null,
+    }));
+    const fake = createFakeDatabase({
+      select: ({ table }) => {
+        if (table === cloud_agent_environment_setup_runs) {
+          return [setupRunRow({ generatedSecretKeys: ['EXTRA'] })];
+        }
+        if (table === cloud_agent_environments) return [environmentRow({ is_draft: true })];
+        if (table === cloud_agent_environment_vars) return storedVars;
+        return [];
+      },
+    });
+
+    await expect(
+      updateEnvironment(fake.db, publicKeyBase64, {
+        owner: USER_OWNER,
+        environmentId: ENV_ID,
+        secrets: [{ key: 'EXTRA', value: 'owner-value' }],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(setupRunUpdateValues(fake)).toEqual([]);
   });
 
   test('updateEnvironment does no UPDATE or variable count scan for a no-op edit', async () => {

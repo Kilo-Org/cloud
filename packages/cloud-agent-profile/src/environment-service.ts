@@ -59,6 +59,7 @@ import {
   allowedDraftRunCondition,
   buildEnvironmentOwnershipCondition,
   environmentContainsRepository,
+  setupRunOwnershipCondition,
   type EnvironmentSelection,
 } from './environment-lookup';
 import {
@@ -103,6 +104,33 @@ export async function lockActiveOrganization(
   if (!organization || organization.deletedAt) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
   }
+}
+
+/**
+ * Lock the setup run that owns a draft environment, if any. Callers take this
+ * lock after the organization lock and before the environment lock so updates
+ * share the `updateDraftByAgent` ordering.
+ */
+async function lockDraftSetupRun(
+  tx: EnvironmentTransaction,
+  environmentId: string,
+  owner: EnvironmentOwner
+) {
+  const [run] = await tx
+    .select({
+      id: cloud_agent_environment_setup_runs.id,
+      data: cloud_agent_environment_setup_runs.data,
+    })
+    .from(cloud_agent_environment_setup_runs)
+    .where(
+      and(
+        eq(cloud_agent_environment_setup_runs.draft_environment_id, environmentId),
+        setupRunOwnershipCondition(owner)
+      )
+    )
+    .for('update')
+    .limit(1);
+  return run;
 }
 
 function assertNoPlainSecretCollision(
@@ -674,6 +702,10 @@ async function updateEnvironmentInternal(
   }
 
   const finalSecretChanges = finalSecretChangeByKey(secretChanges ?? []);
+  const ownerSecretKeys =
+    lockedEnvironment === undefined && finalSecretChanges.size > 0
+      ? new Set(finalSecretChanges.keys())
+      : undefined;
   const addedSecretKeys = [...finalSecretChanges.values()]
     .filter(change => !('delete' in change))
     .map(change => change.key);
@@ -840,6 +872,7 @@ async function updateEnvironmentInternal(
   let environment: CloudAgentEnvironment;
   let state: ReturnType<typeof deriveUpdateState>;
   let networkRows: Awaited<ReturnType<typeof networkSecretRow>>[] = [];
+  let draftSetupRun: Awaited<ReturnType<typeof lockDraftSetupRun>> | undefined;
 
   if (lockedEnvironment !== undefined) {
     environment = lockedEnvironment;
@@ -889,6 +922,9 @@ async function updateEnvironmentInternal(
     if (input.owner.type === 'organization') {
       await lockActiveOrganization(tx, input.owner.id);
     }
+    if (ownerSecretKeys !== undefined) {
+      draftSetupRun = await lockDraftSetupRun(tx, input.environmentId, input.owner);
+    }
     const [locked] = await tx
       .select()
       .from(cloud_agent_environments)
@@ -917,6 +953,9 @@ async function updateEnvironmentInternal(
   } else {
     if (input.owner.type === 'organization') {
       await lockActiveOrganization(tx, input.owner.id);
+    }
+    if (ownerSecretKeys !== undefined) {
+      draftSetupRun = await lockDraftSetupRun(tx, input.environmentId, input.owner);
     }
     const [locked] = await tx
       .select()
@@ -985,6 +1024,19 @@ async function updateEnvironmentInternal(
   if (secretChanges !== undefined && secretChanges.length > 0) {
     if (await applySecretChanges(tx, input.environmentId, sealedSecrets, secretChanges)) {
       state.buildInputsChanged = true;
+    }
+  }
+
+  if (draftSetupRun && environment.is_draft && ownerSecretKeys !== undefined) {
+    const currentKeys = draftSetupRun.data.generated_secret_keys ?? [];
+    const nextKeys = currentKeys.filter(key => !ownerSecretKeys.has(key));
+    if (nextKeys.length !== currentKeys.length) {
+      await tx
+        .update(cloud_agent_environment_setup_runs)
+        .set({
+          data: sql`${cloud_agent_environment_setup_runs.data} || ${JSON.stringify({ generated_secret_keys: nextKeys })}::jsonb`,
+        })
+        .where(eq(cloud_agent_environment_setup_runs.id, draftSetupRun.id));
     }
   }
 

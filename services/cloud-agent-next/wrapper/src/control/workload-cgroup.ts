@@ -112,6 +112,8 @@ export type WorkloadProcessEntry = {
   argv: string[];
   exe?: string;
   startTime?: string;
+  /** True when only stat fields were read; never sufficient for identity verification. */
+  statOnly?: true;
 };
 
 export type WorkloadStats = {

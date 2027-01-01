@@ -68,7 +68,20 @@ jest.mock('@/components/ui/label', () => ({
   Label: ({ children, ...props }: React.LabelHTMLAttributes<HTMLLabelElement>) =>
     createElement('label', props, children),
 }));
-jest.mock('@/components/ui/switch', () => ({ Switch: () => null }));
+jest.mock('@/components/ui/switch', () => ({
+  Switch: ({
+    onCheckedChange,
+    ...props
+  }: React.InputHTMLAttributes<HTMLInputElement> & {
+    onCheckedChange?: (checked: boolean) => void;
+  }) =>
+    createElement('input', {
+      ...props,
+      type: 'checkbox',
+      onChange: (event: React.ChangeEvent<HTMLInputElement>) =>
+        onCheckedChange?.(event.target.checked),
+    }),
+}));
 jest.mock('@/components/ui/checkbox', () => ({
   Checkbox: ({
     onCheckedChange,
@@ -1884,6 +1897,299 @@ describe('TriggerForm save and invoke', () => {
 
     expect(mounted.onSubmit).not.toHaveBeenCalled();
     expect(toast.error).toHaveBeenCalledWith('Please fix form errors before submitting');
+  });
+});
+
+describe('TriggerForm webhook authentication', () => {
+  let root: Root | undefined;
+  let cleanup: (() => void) | undefined;
+
+  afterEach(() => {
+    if (root) act(() => root?.unmount());
+    root = undefined;
+    cleanup?.();
+    cleanup = undefined;
+  });
+
+  function render(props: Partial<TriggerFormProps>) {
+    const dom = installDom();
+    cleanup = dom.cleanup;
+    root = createRoot(dom.container);
+    const onSubmit = jest.fn<TriggerFormProps['onSubmit']>();
+    onSubmit.mockResolvedValue(undefined);
+    const allProps: TriggerFormProps = {
+      mode: 'edit',
+      initialData: initialData('high', 'webhook'),
+      repositories: [],
+      models,
+      onSubmit,
+      ...props,
+    };
+    act(() => root?.render(createElement(TriggerForm, allProps)));
+    return { container: dom.container, onSubmit, allProps };
+  }
+
+  it('omits unchanged authentication in edit submissions', async () => {
+    const unauthenticated = render({
+      initialData: { ...initialData('high', 'webhook'), webhookAuthConfigured: false },
+    });
+    submit(unauthenticated.container);
+    await act(async () => Promise.resolve());
+    const [disabledSubmission] = unauthenticated.onSubmit.mock.calls.at(-1) ?? [];
+    expect(Object.hasOwn(disabledSubmission as object, 'webhookAuth')).toBe(false);
+
+    act(() => root?.unmount());
+    const scheduled = render({
+      initialData: {
+        ...initialData('high', 'scheduled'),
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'x-webhook-secret',
+      },
+    });
+    submit(scheduled.container);
+    await act(async () => Promise.resolve());
+    const [scheduledSubmission] = scheduled.onSubmit.mock.calls.at(-1) ?? [];
+    expect(Object.hasOwn(scheduledSubmission as object, 'webhookAuth')).toBe(false);
+
+    act(() => root?.unmount());
+    const unchanged = render({
+      initialData: {
+        ...initialData('high', 'webhook'),
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'X-Webhook-Secret',
+      },
+    });
+    submit(unchanged.container);
+    await act(async () => Promise.resolve());
+    const [unchangedSubmission] = unchanged.onSubmit.mock.calls.at(-1) ?? [];
+    expect(Object.hasOwn(unchangedSubmission as object, 'webhookAuth')).toBe(false);
+  });
+
+  it('sends explicit disable only when authentication was configured', async () => {
+    const configured = render({
+      initialData: {
+        ...initialData('high', 'webhook'),
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'x-webhook-secret',
+      },
+    });
+    const toggle = configured.container.querySelector<HTMLInputElement>('#webhookAuthEnabled');
+    if (!toggle) throw new Error('webhook auth toggle missing');
+    setCheckbox(toggle, false);
+    submit(configured.container);
+    await act(async () => Promise.resolve());
+    expect(configured.onSubmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ webhookAuth: { enabled: false } })
+    );
+
+    act(() => root?.unmount());
+    const unconfigured = render({
+      initialData: { ...initialData('high', 'webhook'), webhookAuthConfigured: false },
+    });
+    submit(unconfigured.container);
+    await act(async () => Promise.resolve());
+    const [submission] = unconfigured.onSubmit.mock.calls.at(-1) ?? [];
+    expect(Object.hasOwn(submission as object, 'webhookAuth')).toBe(false);
+  });
+
+  it('emits enable, header change, and secret rotation updates', async () => {
+    const unconfigured = render({
+      initialData: { ...initialData('high', 'webhook'), webhookAuthConfigured: false },
+    });
+    const toggle = unconfigured.container.querySelector<HTMLInputElement>('#webhookAuthEnabled');
+    if (!toggle) throw new Error('webhook auth toggle missing');
+    setCheckbox(toggle, true);
+    const headerInput =
+      unconfigured.container.querySelector<HTMLInputElement>('#webhookAuthHeader');
+    const secretInput =
+      unconfigured.container.querySelector<HTMLInputElement>('#webhookAuthSecret');
+    if (!headerInput || !secretInput) throw new Error('webhook auth inputs missing');
+    changeValue(headerInput, 'x-new-header');
+    changeValue(secretInput, '0123456789abcdef');
+    submit(unconfigured.container);
+    await act(async () => Promise.resolve());
+    expect(unconfigured.onSubmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        webhookAuth: { enabled: true, header: 'x-new-header', secret: '0123456789abcdef' },
+      })
+    );
+
+    act(() => root?.unmount());
+    const configured = render({
+      initialData: {
+        ...initialData('high', 'webhook'),
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'x-webhook-secret',
+      },
+    });
+    const configuredHeader =
+      configured.container.querySelector<HTMLInputElement>('#webhookAuthHeader');
+    if (!configuredHeader) throw new Error('webhook auth header missing');
+    changeValue(configuredHeader, 'x-rotated-header');
+    submit(configured.container);
+    await act(async () => Promise.resolve());
+    expect(configured.onSubmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        webhookAuth: { enabled: true, header: 'x-rotated-header' },
+      })
+    );
+
+    act(() => root?.unmount());
+    const rotated = render({
+      initialData: {
+        ...initialData('high', 'webhook'),
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'x-webhook-secret',
+      },
+    });
+    const rotatedSecret = rotated.container.querySelector<HTMLInputElement>('#webhookAuthSecret');
+    if (!rotatedSecret) throw new Error('webhook auth secret missing');
+    changeValue(rotatedSecret, 'fedcba9876543210');
+    submit(rotated.container);
+    await act(async () => Promise.resolve());
+    expect(rotated.onSubmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        webhookAuth: { enabled: true, header: 'x-webhook-secret', secret: 'fedcba9876543210' },
+      })
+    );
+  });
+
+  it('omits authentication after toggling off and back on or resetting changed edit data', async () => {
+    const toggled = render({
+      initialData: {
+        ...initialData('high', 'webhook'),
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'x-webhook-secret',
+      },
+    });
+    const toggle = toggled.container.querySelector<HTMLInputElement>('#webhookAuthEnabled');
+    if (!toggle) throw new Error('webhook auth toggle missing');
+    setCheckbox(toggle, false);
+    setCheckbox(toggle, true);
+    submit(toggled.container);
+    await act(async () => Promise.resolve());
+    const [toggledSubmission] = toggled.onSubmit.mock.calls.at(-1) ?? [];
+    expect(Object.hasOwn(toggledSubmission as object, 'webhookAuth')).toBe(false);
+
+    act(() => root?.unmount());
+    const reset = render({
+      initialData: { ...initialData('high', 'webhook'), webhookAuthConfigured: false },
+    });
+    act(() =>
+      root?.render(
+        createElement(TriggerForm, {
+          ...reset.allProps,
+          initialData: {
+            ...initialData('high', 'webhook'),
+            webhookAuthConfigured: true,
+            webhookAuthHeader: 'x-webhook-secret',
+          },
+        })
+      )
+    );
+    submit(reset.container);
+    await act(async () => Promise.resolve());
+    const [resetSubmission] = reset.onSubmit.mock.calls.at(-1) ?? [];
+    expect(Object.hasOwn(resetSubmission as object, 'webhookAuth')).toBe(false);
+  });
+
+  it('omits authentication when a refetch clears configured auth', async () => {
+    const form = render({
+      initialData: {
+        ...initialData('high', 'webhook'),
+        webhookAuthConfigured: true,
+        webhookAuthHeader: 'x-webhook-secret',
+      },
+    });
+    act(() =>
+      root?.render(
+        createElement(TriggerForm, {
+          ...form.allProps,
+          initialData: { ...initialData('high', 'webhook'), webhookAuthConfigured: false },
+        })
+      )
+    );
+    submit(form.container);
+    await act(async () => Promise.resolve());
+    const [submission] = form.onSubmit.mock.calls.at(-1) ?? [];
+    expect(Object.hasOwn(submission as object, 'webhookAuth')).toBe(false);
+  });
+
+  it('omits authentication when a refetch enables configured auth before the form state commits', async () => {
+    const dom = installDom();
+    cleanup = dom.cleanup;
+    root = createRoot(dom.container);
+    const onSubmit = jest.fn<TriggerFormProps['onSubmit']>();
+    onSubmit.mockResolvedValue(undefined);
+    const baseProps: TriggerFormProps = {
+      mode: 'edit',
+      initialData: { ...initialData('high', 'webhook'), webhookAuthConfigured: false },
+      repositories: [],
+      models,
+      onSubmit,
+    };
+    let currentInitialData = baseProps.initialData;
+    let submitOnNextCommit = false;
+    function Probe() {
+      React.useEffect(() => {
+        if (!submitOnNextCommit) return;
+        submitOnNextCommit = false;
+        const formElement = dom.container.querySelector('form');
+        if (!formElement) throw new Error('form not found');
+        formElement.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      }, [currentInitialData]);
+      return createElement(TriggerForm, { ...baseProps, initialData: currentInitialData });
+    }
+
+    act(() => root?.render(createElement(Probe)));
+    currentInitialData = {
+      ...initialData('high', 'webhook'),
+      webhookAuthConfigured: true,
+      webhookAuthHeader: 'x-webhook-secret',
+    };
+    submitOnNextCommit = true;
+    act(() => root?.render(createElement(Probe)));
+    await act(async () => Promise.resolve());
+
+    const [submission] = onSubmit.mock.calls.at(-1) ?? [];
+    expect(Object.hasOwn(submission as object, 'webhookAuth')).toBe(false);
+  });
+
+  it('keeps create mode authentication updates', async () => {
+    const enabled = render({
+      mode: 'create',
+      initialData: { ...initialData('high', 'webhook'), webhookAuthConfigured: false },
+    });
+    const toggle = enabled.container.querySelector<HTMLInputElement>('#webhookAuthEnabled');
+    if (!toggle) throw new Error('webhook auth toggle missing');
+    setCheckbox(toggle, true);
+    const headerInput = enabled.container.querySelector<HTMLInputElement>('#webhookAuthHeader');
+    const secretInput = enabled.container.querySelector<HTMLInputElement>('#webhookAuthSecret');
+    if (!headerInput || !secretInput) throw new Error('webhook auth inputs missing');
+    changeValue(headerInput, 'x-create-header');
+    changeValue(secretInput, '0123456789abcdef');
+    submit(enabled.container);
+    await act(async () => Promise.resolve());
+    expect(enabled.onSubmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        webhookAuth: {
+          enabled: true,
+          header: 'x-create-header',
+          secret: '0123456789abcdef',
+        },
+      })
+    );
+
+    act(() => root?.unmount());
+    const disabled = render({
+      mode: 'create',
+      initialData: { ...initialData('high', 'scheduled'), webhookAuthConfigured: false },
+    });
+    submit(disabled.container);
+    await act(async () => Promise.resolve());
+    expect(disabled.onSubmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ webhookAuth: { enabled: false } })
+    );
   });
 });
 

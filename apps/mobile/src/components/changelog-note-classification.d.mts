@@ -1,12 +1,12 @@
-export type ChangelogNoteKind = 'new' | 'fix';
+type ChangelogNoteKind = 'new' | 'fix';
 
-export type ChangelogReaderNote = Readonly<{
+type ChangelogReaderNote = Readonly<{
   kind: ChangelogNoteKind;
   subject: string;
   scope: string | undefined;
 }>;
 
-export type ChangelogNoteClassifier = Readonly<{
+type ChangelogNoteClassifier = Readonly<{
   isNoChangeMarker(text: string): boolean;
   withoutPullRequest(subject: string): string;
   areaOfScope(scope: string | undefined): string | null;

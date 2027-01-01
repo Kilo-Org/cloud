@@ -2,7 +2,7 @@ import { type BannerState } from '@/lib/offline-banner-state';
 import { classifyListBody, type ListBody } from '@/lib/query/list-body-state';
 import { classifyReadFailureKind, readFailureKindVariant } from '@/lib/query/read-failure-variant';
 
-export type OrganizationScopeListState = Readonly<{
+type OrganizationScopeListState = Readonly<{
   body: ListBody;
   failureVariant: ReturnType<typeof readFailureKindVariant>;
 }>;

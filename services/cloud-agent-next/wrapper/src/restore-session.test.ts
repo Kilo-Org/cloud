@@ -1707,8 +1707,21 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     mockFetchOk(snapshot);
     const capturePath = path.join(tmpDir, 'import-input.json');
     writeCapturingMockKilo(binDir, capturePath);
-
-    const result = await restoreSession(SESSION_ID, workspace);
+    const realReadFileSync = fs.readFileSync.bind(fs);
+    const diffReads: string[] = [];
+    const readFileSync = spyOn(fs, 'readFileSync').mockImplementation(((
+      file: fs.PathOrFileDescriptor,
+      options?: unknown
+    ) => {
+      if (String(file).includes('.kilo-diffs-')) diffReads.push(String(file));
+      return realReadFileSync(file, options as never);
+    }) as typeof fs.readFileSync);
+    let result: Awaited<ReturnType<typeof restoreSession>>;
+    try {
+      result = await restoreSession(SESSION_ID, workspace);
+    } finally {
+      readFileSync.mockRestore();
+    }
 
     expect(result).toEqual({
       ok: false,
@@ -1716,6 +1729,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
       code: null,
       step: 'download',
     });
+    expect(diffReads).toEqual([]);
     expect(fs.existsSync(capturePath)).toBe(false);
     expect(snapshotDirectories()).toEqual([]);
   });

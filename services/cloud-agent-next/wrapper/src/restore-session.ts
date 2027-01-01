@@ -1605,14 +1605,14 @@ async function sanitizeAndExtractDiffsWithJq(
     }
     await sanitizedFile.close();
     sanitizedHandle = undefined;
+    const validation = snapshotValidationFromJqMetadata(metadata);
+    if (context?.rejectMetadata?.(validation)) {
+      return { ok: false, validation };
+    }
     const parsed: unknown = JSON.parse(fs.readFileSync(diffsTempPath, 'utf8'));
     if (!Array.isArray(parsed)) {
       log('jq_output_invalid');
       return { ok: false };
-    }
-    const validation = snapshotValidationFromJqMetadata(metadata);
-    if (context?.rejectMetadata?.(validation)) {
-      return { ok: false, validation };
     }
     fs.renameSync(sanitizedTempPath, snapshotPath);
     sanitizedTempCreated = false;

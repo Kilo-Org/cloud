@@ -1,5 +1,3 @@
-import { spawnSync } from 'node:child_process';
-import { join } from 'node:path';
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import type { GetWorktreeChangesOutput } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
@@ -557,23 +555,3 @@ it('cancels a pending hydration load when discarding a pre-hydration draft', asy
   expect(draft.allowOlderCapture).toBe(false);
   expect(clears).toEqual([key]);
 });
-
-it('passes page-owned review state and submission regressions', () => {
-  const result = spawnSync(
-    process.execPath,
-    [
-      '--conditions=import',
-      '--import',
-      'tsx',
-      '--test',
-      join(__dirname, 'worktree-review-state.test.mts'),
-    ],
-    { timeout: 25_000, stdio: 'pipe', encoding: 'utf8' }
-  );
-  expect(result.error).toBeUndefined();
-  expect({ status: result.status, output: result.stdout, error: result.stderr }).toEqual({
-    status: 0,
-    output: expect.any(String),
-    error: '',
-  });
-}, 30_000);

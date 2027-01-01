@@ -3,6 +3,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -29,6 +30,7 @@ import {
 import {
   MAX_ANNOTATIONS,
   MAX_RESULT_BYTES,
+  computeDistCacheKey,
   computeTtscPluginKey,
   computeTtscPluginKeys,
   executeTask,
@@ -3614,6 +3616,9 @@ function makeDistCacheWorkDir(name) {
   };
   write('packages/harness-sdk/src/index.ts', 'export const sdk = 1;\n');
   write('packages/trpc/src/index.ts', 'export const trpc = 1;\n');
+  write('scripts/build-key-inputs.mjs', '// fixture\n');
+  write('scripts/changed-dependencies.mjs', '// fixture\n');
+  write('scripts/validate.mjs', '// fixture\n');
   for (const [scriptPath, sourcePath] of [
     ['scripts/harness-sdk-build-key.mjs', 'packages/harness-sdk/src/index.ts'],
     ['scripts/trpc-declaration-key.mjs', 'packages/trpc/src/index.ts'],
@@ -4146,7 +4151,7 @@ test('executeTask falls back to normal builds on every invalid prewarmed dist ca
   }
 });
 
-test('tryRestorePrewarmedDist runs key scripts from policyRoot, not workDir', () => {
+test('tryRestorePrewarmedDist requires the workDir key script closure to match policyRoot', () => {
   const cacheDir = join(rootDir, 'prewarmed-dist-policy-root-cache');
   mkdirSync(cacheDir, { recursive: true });
   const workDir = makeDistCacheWorkDir('prewarmed-dist-policy-root-work');
@@ -4157,6 +4162,20 @@ test('tryRestorePrewarmedDist runs key scripts from policyRoot, not workDir', ()
     'index.js': 'export const sdk = 1;\n',
     'index.d.ts': 'export declare const sdk: number;\n',
   });
+  const trustedScript = [
+    "import { createHash } from 'node:crypto';",
+    "import { readFileSync } from 'node:fs';",
+    "const key = createHash('sha256').update(readFileSync('packages/harness-sdk/src/index.ts')).digest('hex');",
+    'console.log(`key=${key}`);',
+    '',
+  ].join('\n');
+  for (const [file, body] of [
+    ['harness-sdk-build-key.mjs', trustedScript],
+    ['build-key-inputs.mjs', '// fixture\n'],
+    ['changed-dependencies.mjs', '// fixture\n'],
+  ]) {
+    writeFileSync(join(policyRoot, 'scripts', file), body);
+  }
   const untrustedMarker = join(rootDir, 'untrusted-key-script-ran.marker');
   writeFileSync(
     join(workDir, 'scripts', 'harness-sdk-build-key.mjs'),
@@ -4167,19 +4186,7 @@ test('tryRestorePrewarmedDist runs key scripts from policyRoot, not workDir', ()
       '',
     ].join('\n')
   );
-  const trustedMarker = join(rootDir, 'trusted-key-script-ran.marker');
-  writeFileSync(
-    join(policyRoot, 'scripts', 'harness-sdk-build-key.mjs'),
-    [
-      "import { createHash } from 'node:crypto';",
-      "import { readFileSync, writeFileSync } from 'node:fs';",
-      `writeFileSync(${JSON.stringify(trustedMarker)}, 'ran');`,
-      "const key = createHash('sha256').update(readFileSync('packages/harness-sdk/src/index.ts')).digest('hex');",
-      'console.log(`key=${key}`);',
-      '',
-    ].join('\n')
-  );
-  const result = tryRestorePrewarmedDist({
+  const spec = {
     cacheDir,
     namespace: 'harness-sdk-dist',
     keyScript: 'scripts/harness-sdk-build-key.mjs',
@@ -4187,14 +4194,117 @@ test('tryRestorePrewarmedDist runs key scripts from policyRoot, not workDir', ()
     policyRoot,
     targetRelDir: 'packages/harness-sdk/dist',
     requiredEntries: ['index.js', 'index.d.ts'],
+  };
+  assert.deepEqual(tryRestorePrewarmedDist(spec), {
+    hit: false,
+    key: null,
+    reason: 'key-script-mismatch',
   });
+  assert.equal(
+    existsSync(untrustedMarker),
+    false,
+    'a workDir script differing from policyRoot never runs'
+  );
+  assert.equal(existsSync(join(workDir, 'packages/harness-sdk/dist')), false);
+  for (const file of [
+    'harness-sdk-build-key.mjs',
+    'build-key-inputs.mjs',
+    'changed-dependencies.mjs',
+  ]) {
+    writeFileSync(join(workDir, 'scripts', file), readFileSync(join(policyRoot, 'scripts', file)));
+  }
+  const result = tryRestorePrewarmedDist(spec);
   assert.equal(result.hit, true);
   assert.equal(result.key, key);
-  assert.equal(existsSync(trustedMarker), true, 'the policy-root key script ran');
-  assert.equal(existsSync(untrustedMarker), false, 'the workDir key script never ran');
+  assert.equal(existsSync(untrustedMarker), false, 'the untrusted workDir script never ran');
   assert.equal(
     readFileSync(join(workDir, 'packages/harness-sdk/dist/index.js'), 'utf8'),
     'export const sdk = 1;\n'
+  );
+});
+
+test('computeDistCacheKey runs the verified workDir script from a node_modules-less policyRoot', () => {
+  const policyRoot = join(rootDir, 'real-policy-root-no-modules');
+  mkdirSync(join(policyRoot, 'scripts'), { recursive: true });
+  const closure = ['harness-sdk-build-key.mjs', 'build-key-inputs.mjs', 'changed-dependencies.mjs'];
+  for (const name of closure) {
+    copyFileSync(join(repoRoot, 'scripts', name), join(policyRoot, 'scripts', name));
+  }
+  assert.equal(existsSync(join(policyRoot, 'node_modules')), false);
+  const workDir = join(rootDir, 'real-policy-key-work');
+  mkdirSync(join(workDir, 'scripts'), { recursive: true });
+  for (const name of closure) {
+    copyFileSync(join(repoRoot, 'scripts', name), join(workDir, 'scripts', name));
+  }
+  const write = (rel, body) => {
+    const target = join(workDir, rel);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, body);
+  };
+  write('packages/harness-sdk/src/index.ts', 'export const sdk = 1;\n');
+  write('packages/harness-sdk/package.json', '{"name":"@kilocode/harness-sdk"}\n');
+  write('packages/harness-sdk/tsconfig.json', '{}\n');
+  write('packages/harness-sdk/tsconfig.build.json', '{}\n');
+  write('.github/actions/harness-sdk-build/action.yml', 'name: fixture\n');
+  write('pnpm-workspace.yaml', "packages:\n  - 'packages/*'\n");
+  write(
+    'pnpm-lock.yaml',
+    [
+      "lockfileVersion: '9.0'",
+      'importers:',
+      '  packages/harness-sdk: {}',
+      'packages: {}',
+      'snapshots: {}',
+      '',
+    ].join('\n')
+  );
+  const tsrs = join(workDir, 'node_modules', '.bin', 'tsrs');
+  mkdirSync(dirname(tsrs), { recursive: true });
+  writeFileSync(tsrs, `#!${process.execPath}\nconsole.log('src/index.ts');\n`);
+  chmodSync(tsrs, 0o755);
+  const jsYamlSource = join(repoRoot, 'node_modules', 'js-yaml');
+  assert.equal(existsSync(jsYamlSource), true, 'root js-yaml must be installed');
+  mkdirSync(join(workDir, 'node_modules'), { recursive: true });
+  symlinkSync(jsYamlSource, join(workDir, 'node_modules', 'js-yaml'), 'dir');
+  const key = computeDistCacheKey(
+    workDir,
+    'scripts/harness-sdk-build-key.mjs',
+    undefined,
+    policyRoot
+  );
+  assert.match(key, /^[0-9a-f]{64}$/);
+  for (const [index, name] of closure.entries()) {
+    for (const file of closure) {
+      copyFileSync(join(repoRoot, 'scripts', file), join(workDir, 'scripts', file));
+    }
+    const marker = join(rootDir, `real-policy-mutated-${index}.marker`);
+    const original = readFileSync(join(workDir, 'scripts', name), 'utf8');
+    const lines = original.split('\n');
+    const body = lines[0].startsWith('#!') ? lines.slice(1).join('\n') : original;
+    const header = lines[0].startsWith('#!') ? `${lines[0]}\n` : '';
+    writeFileSync(
+      join(workDir, 'scripts', name),
+      [
+        header + "import { writeFileSync as writeMutatedMarker } from 'node:fs';",
+        body,
+        `writeMutatedMarker(${JSON.stringify(marker)}, 'ran');`,
+        '',
+      ].join('\n')
+    );
+    assert.equal(
+      computeDistCacheKey(workDir, 'scripts/harness-sdk-build-key.mjs', undefined, policyRoot),
+      null,
+      `mutating ${name} fails closed`
+    );
+    assert.equal(existsSync(marker), false, `mutated ${name} never executes`);
+  }
+  for (const file of closure) {
+    copyFileSync(join(repoRoot, 'scripts', file), join(workDir, 'scripts', file));
+  }
+  rmSync(join(workDir, 'scripts', 'changed-dependencies.mjs'));
+  assert.equal(
+    computeDistCacheKey(workDir, 'scripts/harness-sdk-build-key.mjs', undefined, policyRoot),
+    null
   );
 });
 

@@ -101,6 +101,19 @@ const DIST_MANIFEST_MAX_BYTES = 16 * 1024 * 1024;
 const MAX_CACHED_DIST_FILE_BYTES = 32 * 1024 * 1024;
 const MAX_CACHED_DIST_TOTAL_BYTES = 128 * 1024 * 1024;
 const DIST_KEY_SCRIPT_TIMEOUT_MS = 120000;
+const DIST_KEY_SCRIPT_CLOSURES = Object.freeze({
+  'scripts/harness-sdk-build-key.mjs': Object.freeze([
+    'scripts/harness-sdk-build-key.mjs',
+    'scripts/build-key-inputs.mjs',
+    'scripts/changed-dependencies.mjs',
+  ]),
+  'scripts/trpc-declaration-key.mjs': Object.freeze([
+    'scripts/trpc-declaration-key.mjs',
+    'scripts/build-key-inputs.mjs',
+    'scripts/changed-dependencies.mjs',
+    'scripts/validate.mjs',
+  ]),
+});
 const PREWARMED_DIST_CACHE = Object.freeze({
   harnessSdk: Object.freeze({
     packageName: '@kilocode/harness-sdk',
@@ -391,20 +404,46 @@ function parseDistManifest(content) {
   return entries;
 }
 
-function computeDistCacheKey(workDir, keyScript, remainingMs, policyRoot) {
+function regularFileDigest(root, relativePath) {
+  const rootPath = resolve(root);
+  const rootStats = safeLstat(rootPath);
+  if (rootStats === null || rootStats.isSymbolicLink() || !rootStats.isDirectory()) return null;
+  const normalized = normalizeDistRelativePath(relativePath, 'key script closure');
+  const parts = normalized.split('/');
+  let current = rootPath;
+  for (const part of parts.slice(0, -1)) {
+    current = resolve(current, part);
+    const stats = safeLstat(current);
+    if (stats === null || stats.isSymbolicLink() || !stats.isDirectory()) return null;
+  }
+  const filePath = resolve(current, parts.at(-1));
+  const stats = safeLstat(filePath);
+  if (stats === null || stats.isSymbolicLink() || !stats.isFile()) return null;
+  const rel = relative(realpathSync(rootPath), realpathSync(filePath));
+  if (rel === '' || rel === '..' || rel.startsWith('../') || isAbsolute(rel)) return null;
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+}
+
+export function computeDistCacheKey(workDir, keyScript, remainingMs, policyRoot = POLICY_ROOT) {
   const normalizedScript = normalizeDistRelativePath(keyScript, 'key script');
-  const scriptPath = resolve(policyRoot, normalizedScript);
-  const stats = safeLstat(scriptPath);
-  if (stats === null || stats.isSymbolicLink() || !stats.isFile()) {
-    throw new Error('key script is not a real file');
+  const closure = DIST_KEY_SCRIPT_CLOSURES[normalizedScript];
+  if (closure === undefined) return null;
+  const workRoot = resolve(workDir);
+  const policyRootPath = resolve(policyRoot);
+  for (const relativePath of closure) {
+    const policyDigest = regularFileDigest(policyRootPath, relativePath);
+    if (policyDigest === null) return null;
+    const workDigest = regularFileDigest(workRoot, relativePath);
+    if (workDigest === null || workDigest !== policyDigest) return null;
   }
   const timeoutMs =
     remainingMs === undefined
       ? DIST_KEY_SCRIPT_TIMEOUT_MS
       : Math.min(DIST_KEY_SCRIPT_TIMEOUT_MS, remainingMs);
-  if (timeoutMs <= 0) throw new Error('dist cache key deadline exceeded');
+  if (timeoutMs <= 0) return null;
+  const scriptPath = resolve(workRoot, normalizedScript);
   const stdout = execFileSync(process.execPath, [scriptPath], {
-    cwd: workDir,
+    cwd: workRoot,
     encoding: 'utf8',
     maxBuffer: 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -509,6 +548,7 @@ export function tryRestorePrewarmedDist({
   let key;
   try {
     key = computeDistCacheKey(workRoot, keyScript, remainingMs, policyRoot);
+    if (key === null) return { hit: false, key: null, reason: 'key-script-mismatch' };
     const entryDir = realDirectoryInside(
       namespaceDir.real,
       resolve(namespaceDir.real, key),

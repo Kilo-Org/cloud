@@ -275,13 +275,15 @@ describe('sandbox transfer client', () => {
     expect(result).toEqual({ status: 'unavailable', reason: 'timeout' });
   });
 
-  it('renews once on 401 and retries', async () => {
+  it('renews once on 401 and retries without waiting for backoff', async () => {
     let attempts = 0;
+    const sleep = vi.fn(() => Promise.resolve());
     const renewGrant = vi
       .fn()
       .mockResolvedValue({ grant: 'grant-two', expiresAt: Date.now() + 1000 });
     const subject = client({
       renewGrant,
+      sleep,
       fetch: (_url, init) => {
         attempts += 1;
         if (attempts === 1) {
@@ -300,6 +302,40 @@ describe('sandbox transfer client', () => {
       });
       expect(renewGrant).toHaveBeenCalledTimes(1);
       expect(attempts).toBe(2);
+      expect(sleep).not.toHaveBeenCalled();
+    } finally {
+      subject.stop();
+    }
+  });
+
+  it('backs off once before retrying after a transient failure of a renewed attempt', async () => {
+    let attempts = 0;
+    const sleeps: number[] = [];
+    const renewGrant = vi
+      .fn()
+      .mockResolvedValue({ grant: 'grant-two', expiresAt: Date.now() + 1000 });
+    const subject = client({
+      renewGrant,
+      sleep: ms => {
+        sleeps.push(ms);
+        return Promise.resolve();
+      },
+      fetch: () => {
+        attempts += 1;
+        if (attempts === 1) return Promise.resolve(new Response(null, { status: 401 }));
+        if (attempts === 2) return Promise.resolve(new Response(null, { status: 503 }));
+        return Promise.resolve(new Response(null, { status: 204 }));
+      },
+    });
+    try {
+      subject.setConnected(true);
+      expect(await subject.put('logs/files.tar.gz', { body: new Uint8Array([1]) })).toEqual({
+        status: 'ok',
+        statusCode: 204,
+      });
+      expect(renewGrant).toHaveBeenCalledTimes(1);
+      expect(attempts).toBe(3);
+      expect(sleeps).toEqual([500]);
     } finally {
       subject.stop();
     }

@@ -1,6 +1,8 @@
-import React, { createElement } from 'react';
+import React, { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { createRequire } from 'node:module';
 
 import {
   KiloPassCadence,
@@ -19,6 +21,59 @@ type QueryOptions = {
 
 let mockStateQuery: { data: unknown; isLoading: boolean };
 const mockQueryOptions: QueryOptions[] = [];
+let mockDialogCloseAutoFocus: ((event: { preventDefault: () => void }) => void) | undefined;
+
+type LinkedomModule = {
+  parseHTML: (html: string) => { window: Record<string, unknown>; document: Document };
+};
+
+function installDom() {
+  const requireFromHere = createRequire(__filename);
+  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+  const parsed = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>'
+  );
+  const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  const previous = new Map<string, unknown>();
+  for (const name of [
+    'window',
+    'document',
+    'HTMLElement',
+    'Element',
+    'Node',
+    'Event',
+    'IS_REACT_ACT_ENVIRONMENT',
+  ]) {
+    previous.set(name, globals[name]);
+  }
+  Object.assign(globals, {
+    window: parsed.window,
+    document: parsed.document,
+    HTMLElement: (parsed.window as { HTMLElement: typeof HTMLElement }).HTMLElement,
+    Element: (parsed.window as { Element: typeof Element }).Element,
+    Node: (parsed.window as { Node: typeof Node }).Node,
+    Event: (parsed.window as { Event: typeof Event }).Event,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  const container = parsed.document.getElementById('root');
+  if (!container) throw new Error('linkedom root missing');
+  return {
+    document: parsed.document,
+    container: container as HTMLElement,
+    cleanup: () => {
+      for (const [name, value] of previous) globals[name] = value;
+    },
+  };
+}
+
+function mockDetailFocusSubscription(): KiloPassSubscription {
+  return subscriptionFixture({
+    status: 'active',
+    tier: KiloPassTier.Tier19,
+    cadence: KiloPassCadence.Monthly,
+    paymentProvider: KiloPassPaymentProvider.Stripe,
+  });
+}
 
 function subscriptionFixture(overrides: Partial<KiloPassSubscription> = {}): KiloPassSubscription {
   return {
@@ -52,7 +107,8 @@ jest.mock('@/lib/trpc/utils', () => ({
       getScheduledChange: { queryOptions: () => ({ fixture: 'scheduled' }) },
       getBillingHistory: { queryOptions: () => ({ fixture: 'billing' }) },
       getCreditHistory: { queryOptions: () => ({ fixture: 'credits' }) },
-      cancelScheduledChange: { mutate: jest.fn() },
+      scheduleChange: { mutationOptions: () => ({}) },
+      cancelScheduledChange: { mutate: jest.fn(), mutationOptions: () => ({}) },
       getBillingHistoryQuery: { query: jest.fn() },
     },
   }),
@@ -73,7 +129,8 @@ jest.mock('@tanstack/react-query', () => ({
     }
     return { data: undefined, isLoading: false };
   },
-  useQueryClient: () => ({}),
+  useMutation: () => ({ isPending: false, mutateAsync: jest.fn() }),
+  useQueryClient: () => ({ invalidateQueries: jest.fn() }),
 }));
 
 jest.mock('@/components/ui/card', () => {
@@ -89,7 +146,48 @@ jest.mock('@/components/ui/card', () => {
     CardTitle: wrap('div'),
   };
 });
-jest.mock('@/components/ui/button', () => ({ Button: () => null }));
+jest.mock('@/components/ui/button', () => ({
+  Button: ({
+    children,
+    asChild: _asChild,
+    variant: _variant,
+    ...props
+  }: React.ButtonHTMLAttributes<HTMLButtonElement> & {
+    asChild?: boolean;
+    variant?: string;
+  }) => {
+    if (_asChild) return React.createElement(React.Fragment, null, children);
+    return React.createElement('button', { type: 'button', ...props }, children);
+  },
+}));
+jest.mock('@/components/ui/dialog', () => {
+  const Context = React.createContext(false);
+  return {
+    Dialog: ({ open, children }: { open: boolean; children?: React.ReactNode }) =>
+      React.createElement(Context.Provider, { value: open }, children),
+    DialogContent: ({
+      children,
+      onCloseAutoFocus,
+    }: {
+      children?: React.ReactNode;
+      onCloseAutoFocus?: (event: { preventDefault: () => void }) => void;
+    }) => {
+      mockDialogCloseAutoFocus = onCloseAutoFocus;
+      return React.useContext(Context)
+        ? React.createElement('div', { role: 'dialog' }, children)
+        : null;
+    },
+    DialogDescription: ({ children }: { children?: React.ReactNode }) =>
+      React.createElement('p', {}, children),
+    DialogFooter: ({ children }: { children?: React.ReactNode }) =>
+      React.createElement('div', {}, children),
+    DialogHeader: ({ children }: { children?: React.ReactNode }) =>
+      React.createElement('div', {}, children),
+    DialogTitle: ({ children }: { children?: React.ReactNode }) =>
+      React.createElement('h2', {}, children),
+  };
+});
+jest.mock('sonner', () => ({ toast: jest.fn() }));
 jest.mock('@/components/ui/alert', () => ({
   Alert: () => null,
   AlertDescription: () => null,
@@ -122,9 +220,21 @@ jest.mock('@/components/profile/kilo-pass/useKiloPassSubscriptionInfo', () => {
     KiloPassSubscriptionInfoProvider: ({ children }: { children?: React.ReactNode }) =>
       ActualReact.createElement(ActualReact.Fragment, null, children),
     useKiloPassSubscriptionInfo: () => ({
-      subscription: {},
-      view: { pendingCancellation: null },
-      actions: {},
+      subscription: mockDetailFocusSubscription(),
+      view: {
+        pendingCancellation: null,
+        header: { tierLabel: 'Pro', cadenceLabel: 'Monthly' },
+        actions: { cancel: null, resume: null, resumePaused: null },
+      },
+      actions: {
+        cancelSubscription: jest.fn(),
+        openCustomerPortal: jest.fn(),
+        isOpeningCustomerPortal: false,
+        resumeCancelledSubscription: jest.fn(),
+        resumePausedSubscription: jest.fn(),
+        isResumingSubscription: false,
+        isCancelingSubscription: false,
+      },
     }),
   };
 });
@@ -137,8 +247,17 @@ jest.mock('@/components/profile/kilo-pass/useKiloPassChurnkeyCancelFlow', () => 
 jest.mock('@/components/profile/kilo-pass/kiloPassSubscriptionCache', () => ({
   invalidateKiloPassSubscriptionCache: jest.fn(),
 }));
-jest.mock('@/components/profile/kilo-pass/KiloPassSubscriptionSettingsModal', () => ({
-  KiloPassSubscriptionSettingsModal: () => null,
+jest.mock('@/components/profile/kilo-pass/KiloPassSubscriptionSettingsUpdatePanel', () => ({
+  UpdateFooter: (props: { onScheduleChange?: () => void }) =>
+    React.createElement(
+      'button',
+      { type: 'button', onClick: props.onScheduleChange },
+      'Schedule change'
+    ),
+  UpdatePanel: () => null,
+}));
+jest.mock('@/components/profile/kilo-pass/KiloPassSubscriptionSettingsMainPanel', () => ({
+  MainPanel: () => null,
 }));
 jest.mock('@/components/profile/kilo-pass/KiloPassBonusRampDialog', () => ({
   KiloPassBonusRampDialog: () => null,
@@ -176,6 +295,10 @@ function renderDetail(initialPaymentProvider?: KiloPassPaymentProvider) {
 beforeEach(() => {
   mockQueryOptions.length = 0;
   mockStateQuery = { data: undefined, isLoading: true };
+});
+
+afterEach(() => {
+  mockDialogCloseAutoFocus = undefined;
 });
 
 describe('KiloPassDetail', () => {
@@ -278,6 +401,63 @@ describe('KiloPassDetail', () => {
 
     expect(markup).toContain('Available free bonus');
     expect(markup).toContain('$0.95');
+  });
+
+  it('moves focus to the detail container when the modal opener becomes disabled on close', () => {
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      mockStateQuery = {
+        data: {
+          subscription: mockDetailFocusSubscription(),
+          isEligibleForFirstMonthPromo: false,
+        },
+        isLoading: false,
+      };
+
+      root = createRoot(dom.container);
+      act(() => {
+        root?.render(createElement(KiloPassDetail));
+      });
+
+      const opener = [...dom.container.querySelectorAll<HTMLButtonElement>('button')].find(
+        button => button.textContent === 'Change Plan'
+      );
+      if (!opener) {
+        throw new Error('Expected Change Plan button to be rendered');
+      }
+      Object.defineProperty(dom.document, 'activeElement', {
+        configurable: true,
+        get: () => opener,
+      });
+      act(() => {
+        opener.click();
+      });
+      expect(mockDialogCloseAutoFocus).toBeDefined();
+
+      const fallback = dom.container.querySelector<HTMLDivElement>('div[tabindex="-1"]');
+      if (!fallback) {
+        throw new Error('Expected detail root fallback container to be rendered');
+      }
+      expect(fallback.isConnected).toBe(true);
+      expect(fallback.contains(opener)).toBe(true);
+
+      opener.disabled = true;
+      const openerFocusSpy = jest.spyOn(opener, 'focus');
+      const fallbackFocusSpy = jest.spyOn(fallback, 'focus');
+      const preventDefault = jest.fn();
+      act(() => {
+        mockDialogCloseAutoFocus?.({ preventDefault });
+      });
+
+      expect(preventDefault).toHaveBeenCalled();
+      expect(openerFocusSpy).not.toHaveBeenCalled();
+      expect(fallbackFocusSpy).toHaveBeenCalled();
+      expect(fallback.isConnected).toBe(true);
+    } finally {
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
   });
 
   it('hides the usage progress section when an issued bonus has no actual amount', () => {

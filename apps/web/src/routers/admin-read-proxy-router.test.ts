@@ -185,6 +185,74 @@ describe('admin.readProxy router', () => {
     expect(mockRevoke).toHaveBeenCalledTimes(2);
   });
 
+  it('derives mint input from the strict shared contract and forwards allowedGrants', async () => {
+    const user = await createUser({
+      is_admin: true,
+      can_use_internal_read_proxy: true,
+      internal_read_proxy_generation: 5,
+    });
+    const caller = await createSessionCallerForUser(user.id);
+    const allowedGrants = [{ bucket: 'cloud-agent-runtime' as const, prefixes: ['sessions/'] }];
+    mockMint.mockResolvedValue({
+      status: 'minted',
+      token: `kilo_irp_r2_${'A'.repeat(43)}`,
+      summary: {
+        tokenId: '33333333-3333-4333-8333-333333333333',
+        service: 'r2',
+        name: 'Scoped R2',
+        lastFour: 'AAAA',
+        createdAt: '2026-12-10T00:00:00.000Z',
+        expiresAt: '2026-12-17T00:00:00.000Z',
+        lastUsedAt: null,
+        revokedAt: null,
+        allowedGrants,
+      },
+    });
+
+    await caller.admin.readProxy.mintToken({
+      service: 'r2',
+      name: 'Scoped R2',
+      ttlDays: 7,
+      allowedGrants,
+    });
+    expect(mockMint).toHaveBeenCalledWith(expect.anything(), {
+      service: 'r2',
+      name: 'Scoped R2',
+      ttlDays: 7,
+      allowedGrants,
+      permissionGeneration: 5,
+    });
+
+    mockMint.mockClear();
+    await caller.admin.readProxy.mintToken({ name: 'Default service' });
+    expect(mockMint).toHaveBeenCalledWith(expect.anything(), {
+      service: 'db',
+      name: 'Default service',
+      ttlDays: 7,
+      permissionGeneration: 5,
+    });
+
+    mockMint.mockClear();
+    for (const input of [
+      { service: 'db', name: 'Extra', ttlDays: 7, extra: true },
+      { service: 'db', name: 'Generation', ttlDays: 7, permissionGeneration: 9 },
+      {
+        service: 'r2',
+        name: 'Both',
+        ttlDays: 7,
+        allowedBuckets: ['cloud-agent-runtime'],
+        allowedGrants,
+      },
+      { service: 'r2', name: 'No scope', ttlDays: 7 },
+      { service: 'perf-profile', name: 'Workload only', ttlDays: 7 },
+    ]) {
+      await expect(caller.admin.readProxy.mintToken(input as never)).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+    }
+    expect(mockMint).not.toHaveBeenCalled();
+  });
+
   it('accepts canonical revocation reasons, defaults to permission_revoked, and rejects unknown reasons', async () => {
     const superadmin = await createUser({ is_admin: true, is_super_admin: true });
     const target = await createUser({ internal_read_proxy_generation: 3 });

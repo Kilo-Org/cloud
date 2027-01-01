@@ -75,6 +75,28 @@ describe('step-up payload binding', () => {
     );
   });
 
+  test('a read-proxy proof binds whole-bucket and prefix-scoped grants distinctly', () => {
+    const derived = derivedTargetForAdminProcedure('admin.readProxy.mintToken');
+    const wholeBucket = derived?.id({
+      service: 'r2',
+      allowedGrants: [{ bucket: 'kilocode-sessions', prefixes: [''] }],
+    });
+    const otherBucket = derived?.id({
+      service: 'r2',
+      allowedGrants: [{ bucket: 'other-bucket', prefixes: [''] }],
+    });
+    const prefixed = derived?.id({
+      service: 'r2',
+      allowedGrants: [{ bucket: 'kilocode-sessions', prefixes: ['org/'] }],
+    });
+
+    expect(wholeBucket).toMatch(/^r2:grants\/[0-9a-f]{64};ttl=\d+d$/);
+    expect(otherBucket).toMatch(/^r2:grants\/[0-9a-f]{64};ttl=\d+d$/);
+    expect(prefixed).toMatch(/^r2:grants\/[0-9a-f]{64};ttl=\d+d$/);
+    expect(otherBucket).not.toBe(wholeBucket);
+    expect(prefixed).not.toBe(wholeBucket);
+  });
+
   test('a CI-bot provisioning proof binds the limits and the overwrite flag', () => {
     const derived = derivedTargetForAdminProcedure('admin.internalBotUsers.provisionCiBots');
     const first = derived?.id({

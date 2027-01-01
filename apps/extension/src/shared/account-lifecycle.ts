@@ -34,7 +34,10 @@ export type AccountState =
       action: 'check' | 'resume';
       canSignOut: boolean;
       grant: AccountGrant | null;
-      /** The credential store could not be read; Reset clears it before checking again. */
+      /**
+       * The stored sign-in might be recoverable: Reset re-reads it and deletes only corrupt data,
+       * leaving an unreadable store untouched before checking again.
+       */
       reset?: boolean;
     };
 

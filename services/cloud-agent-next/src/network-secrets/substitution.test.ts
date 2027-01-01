@@ -194,6 +194,47 @@ describe('network secret substitution', () => {
     if (result.type !== 'rewritten') throw new Error('Expected rewritten request');
     expect(result.audit).toHaveLength(2);
   });
+  it.each([
+    { label: 'sandbox', credentialTarget: 'sandbox' as const },
+    { label: 'environment-build', credentialTarget: 'environment-build' as const },
+    { label: 'legacy', credentialTarget: undefined },
+  ])('forwards a $label batch with routing target', async ({ credentialTarget }) => {
+    const other = createControlPlaneCredential('ses-network-test', 'secret');
+    const sandboxInput =
+      credentialTarget === undefined
+        ? { containerId: 'synthetic-container' }
+        : { containerId: 'synthetic-container', credentialTarget };
+    const resolve = vi.fn(async () => secret);
+    const resolveBatch = vi.fn(async ({ credentials }: { credentials: readonly string[] }) =>
+      credentials.map(credential => ({
+        ok: true as const,
+        result: { ...secret, key: credential === alias ? 'FIRST' : 'SECOND' },
+      }))
+    );
+    const result = await substituteNetworkSecrets(
+      new Request('https://api.example.com/path', {
+        method: 'POST',
+        headers: { 'x-first': alias, 'x-second': other },
+      }),
+      sandboxInput,
+      resolve,
+      resolveBatch
+    );
+    expect(result.type).toBe('rewritten');
+    if (result.type !== 'rewritten') throw new Error('Expected rewritten request');
+    expect(resolve).not.toHaveBeenCalled();
+    expect(resolveBatch).toHaveBeenCalledExactlyOnceWith({
+      credentials: [alias, other],
+      outboundContainerId: sandboxInput.containerId,
+      url: 'https://api.example.com/path',
+      method: 'POST',
+      ...(credentialTarget === undefined ? {} : { credentialTarget }),
+    });
+    expect(result.audit).toEqual([
+      { credentialKey: 'FIRST', credentialDecision: 'substituted' },
+      { credentialKey: 'SECOND', credentialDecision: 'substituted' },
+    ]);
+  });
   it('does not recommend retry for a fixed resolver configuration fault', async () => {
     const result = await substituteNetworkSecrets(
       new Request('https://api.example.com/', { headers: { authorization: `Bearer ${alias}` } }),

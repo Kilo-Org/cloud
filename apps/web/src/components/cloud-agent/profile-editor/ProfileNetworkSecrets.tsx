@@ -1,8 +1,8 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
+import { useRetireSecretDrafts } from '@/components/auth/useRetireSecretDrafts';
 import { Button } from '@/components/ui/button';
 import { NetworkSecretsEditor } from '@/components/cloud-agent-next/NetworkSecretsEditor';
 import {
@@ -50,18 +50,13 @@ export function ProfileNetworkSecrets({
   const peerSignedOutRef = useRef(false);
   const [form, setForm] = useState(emptyNetworkSecretForm);
   const changes = draft ? buildNetworkSecretChanges(draft.baseline, draft.rows) : [];
-  useEffect(() => {
-    const onStorage = (event: StorageEvent) => {
-      if (event.storageArea && event.storageArea !== window.localStorage) return;
-      if (!isPeerSignOutNotice(event.key, event.newValue)) return;
-      peerSignedOutRef.current = true;
-      setPeerSignedOut(true);
-      setDraft(null);
-      setForm(emptyNetworkSecretForm);
-    };
-    window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
+  const retireDrafts = useCallback(() => {
+    peerSignedOutRef.current = true;
+    setPeerSignedOut(true);
+    setDraft(null);
+    setForm(emptyNetworkSecretForm);
   }, []);
+  useRetireSecretDrafts(retireDrafts, { skipInitial: true });
   const save = async () => {
     if (peerSignedOutRef.current) return;
     setSaving(true);

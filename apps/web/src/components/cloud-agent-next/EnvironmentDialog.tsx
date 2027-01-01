@@ -19,7 +19,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
+import { useRetireSecretDrafts } from '@/components/auth/useRetireSecretDrafts';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -570,25 +570,20 @@ function EnvironmentForm({
   const deletePending = deleteEnvironment.isPending;
   const isInline = variant === 'inline';
 
-  useEffect(() => {
-    const onStorage = (event: StorageEvent) => {
-      if (event.storageArea && event.storageArea !== window.localStorage) return;
-      if (!isPeerSignOutNotice(event.key, event.newValue)) return;
-      peerSignedOutRef.current = true;
-      setPeerSignedOut(true);
-      setSavedVariables({ plainVars: [], secretKeys: [] });
-      setVariablesText('');
-      setSeededSecretKeys([]);
-      setSkippedSecrets([]);
-      setHandledSecretKeys([]);
-      setInitialNetworkSecrets([]);
-      setNetworkSecrets([]);
-      setNetworkSecretForm(emptyNetworkSecretForm);
-      setError(null);
-    };
-    window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
+  const retireDrafts = useCallback(() => {
+    peerSignedOutRef.current = true;
+    setPeerSignedOut(true);
+    setSavedVariables({ plainVars: [], secretKeys: [] });
+    setVariablesText('');
+    setSeededSecretKeys([]);
+    setSkippedSecrets([]);
+    setHandledSecretKeys([]);
+    setInitialNetworkSecrets([]);
+    setNetworkSecrets([]);
+    setNetworkSecretForm(emptyNetworkSecretForm);
+    setError(null);
   }, []);
+  useRetireSecretDrafts(retireDrafts, { skipInitial: true });
 
   useEffect(() => {
     onDirtyChange?.(hasUnsavedChanges);
@@ -709,13 +704,13 @@ function EnvironmentForm({
           id="environment-name"
           type="text"
           value={name}
-          readOnly={!canManage}
+          readOnly={!canManage || peerSignedOut}
           onChange={event => setName(event.target.value)}
           placeholder={defaultName}
           maxLength={ENVIRONMENT_LIMITS.MAX_NAME_LENGTH}
         />
       </div>
-      <fieldset disabled={!canManage} className="min-w-0">
+      <fieldset disabled={!canManage || peerSignedOut} className="min-w-0">
         <EnvironmentRepositoriesField
           organizationId={organizationId}
           repositories={repositories}
@@ -727,14 +722,14 @@ function EnvironmentForm({
           organizationId={organizationId}
           repository={sandboxRepository}
           value={sandboxAllocation}
-          disabled={!canManage || isSaving}
+          disabled={!canManage || peerSignedOut || isSaving}
           onChange={setSandboxAllocation}
         />
       )}
     </>
   );
 
-  const agentUpdate = canManage && existing && !existing.isDraft && (
+  const agentUpdate = canManage && existing && !existing.isDraft && !peerSignedOut && (
     <EnvironmentAgentUpdateButton
       active={active}
       organizationId={organizationId}
@@ -811,7 +806,7 @@ function EnvironmentForm({
       organizationName={organizationName}
       skipped={skippedSecrets}
       onSkippedChange={setSkippedSecrets}
-      disabled={!canManage || isSaving}
+      disabled={!canManage || peerSignedOut || isSaving}
     />
   );
   const saveAction = canManage && (
@@ -878,7 +873,10 @@ function EnvironmentForm({
         </div>
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4">
           {page === 'scripts' && buildPanel}
-          <fieldset disabled={isSaving || deletePending} className="min-w-0 space-y-5">
+          <fieldset
+            disabled={isSaving || deletePending || peerSignedOut}
+            className="min-w-0 space-y-5"
+          >
             <TabsContent value="network-secrets" className="mt-0">
               <NetworkSecretsEditor
                 source="environment"
@@ -886,7 +884,7 @@ function EnvironmentForm({
                 onChange={setNetworkSecrets}
                 form={networkSecretForm}
                 onFormChange={setNetworkSecretForm}
-                readOnly={!canManage}
+                readOnly={!canManage || peerSignedOut}
               />
             </TabsContent>
             <TabsContent value="overview" className="mt-0 space-y-5">
@@ -896,7 +894,7 @@ function EnvironmentForm({
               <EnvironmentScriptsEditor
                 script={script}
                 onChange={setScript}
-                readOnly={!canManage}
+                readOnly={!canManage || peerSignedOut}
               />
             </TabsContent>
             <TabsContent value="start" className="mt-0">
@@ -904,14 +902,14 @@ function EnvironmentForm({
                 kind="start"
                 script={startScript}
                 onChange={setStartScript}
-                readOnly={!canManage}
+                readOnly={!canManage || peerSignedOut}
               />
             </TabsContent>
             <TabsContent value="variables" className="mt-0 space-y-4">
               {secretRequests}
               <EnvironmentVariablesEditor
                 text={variablesText}
-                readOnly={!canManage}
+                readOnly={!canManage || peerSignedOut}
                 onChange={setVariablesText}
                 removedKeys={variables?.removedKeys ?? []}
                 error={variablesError}
@@ -929,7 +927,7 @@ function EnvironmentForm({
                 repositoryName={repositories.map(repositoryName).join(', ')}
                 onDelete={handleDelete}
                 isDeleting={deletePending}
-                disabled={isSaving}
+                disabled={isSaving || peerSignedOut}
               />
             )}
           </div>
@@ -994,7 +992,10 @@ function EnvironmentForm({
         )}
       </DialogHeader>
       <div className="min-h-0 space-y-5 overflow-y-auto px-6 pb-6">
-        <fieldset disabled={isSaving || deletePending} className="min-w-0 space-y-5">
+        <fieldset
+          disabled={isSaving || deletePending || peerSignedOut}
+          className="min-w-0 space-y-5"
+        >
           {page === 'overview' && (
             <>
               {overviewBaseFields}
@@ -1045,14 +1046,18 @@ function EnvironmentForm({
             </>
           )}
           {page === 'scripts' && (
-            <EnvironmentScriptsEditor script={script} onChange={setScript} readOnly={!canManage} />
+            <EnvironmentScriptsEditor
+              script={script}
+              onChange={setScript}
+              readOnly={!canManage || peerSignedOut}
+            />
           )}
           {page === 'start' && (
             <EnvironmentScriptsEditor
               kind="start"
               script={startScript}
               onChange={setStartScript}
-              readOnly={!canManage}
+              readOnly={!canManage || peerSignedOut}
             />
           )}
           {page === 'variables' && (
@@ -1060,7 +1065,7 @@ function EnvironmentForm({
               {secretRequests}
               <EnvironmentVariablesEditor
                 text={variablesText}
-                readOnly={!canManage}
+                readOnly={!canManage || peerSignedOut}
                 onChange={setVariablesText}
                 removedKeys={variables?.removedKeys ?? []}
                 error={variablesError}
@@ -1074,7 +1079,7 @@ function EnvironmentForm({
               onChange={setNetworkSecrets}
               form={networkSecretForm}
               onFormChange={setNetworkSecretForm}
-              readOnly={!canManage}
+              readOnly={!canManage || peerSignedOut}
             />
           )}
         </fieldset>
@@ -1090,7 +1095,7 @@ function EnvironmentForm({
               repositoryName={repositories.map(repositoryName).join(', ')}
               onDelete={handleDelete}
               isDeleting={deletePending}
-              disabled={isSaving}
+              disabled={isSaving || peerSignedOut}
             />
           )}
         </div>

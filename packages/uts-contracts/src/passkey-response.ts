@@ -27,6 +27,29 @@ export function optionalNativePasskeyField<T extends z.ZodType>(schema: T) {
   return z.preprocess(value => (value === null ? undefined : value), schema.optional());
 }
 
+/** WebAuthn options as the platform API JSON object: non-null and not an array. */
+export const passkeyOptionsObjectSchema = z.custom<Record<string, unknown>>(
+  value => typeof value === 'object' && value !== null && !Array.isArray(value)
+);
+
+/** A passkey route's `{ challengeId, options }` answer, with the route's options schema. */
+export function createPasskeyOptionsResponseSchema<T extends z.ZodType>(optionsSchema: T) {
+  return z.object({
+    challengeId: z.string().min(1),
+    options: optionsSchema,
+  });
+}
+
+/** The shared passkey options response envelope for clients that do not narrow the options. */
+export const passkeyOptionsResponseSchema = createPasskeyOptionsResponseSchema(
+  passkeyOptionsObjectSchema
+);
+
+export type PasskeyOptionsResponse<Options = Record<string, unknown>> = {
+  challengeId: string;
+  options: Options;
+};
+
 export const passkeyAuthenticatorAttachmentSchema = optionalNativePasskeyField(
   z.enum(['platform', 'cross-platform'])
 );

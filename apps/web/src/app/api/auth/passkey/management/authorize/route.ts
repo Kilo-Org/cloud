@@ -3,7 +3,10 @@ import { eq } from 'drizzle-orm';
 import * as z from 'zod';
 
 import { captureException, captureMessage } from '@sentry/nextjs';
-import { passkeyManagementOperationSchema } from '@kilocode/app-shared/auth';
+import {
+  PASSKEY_MANAGEMENT_ERROR_CODES,
+  passkeyManagementOperationSchema,
+} from '@kilocode/app-shared/auth';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import {
   commitSignInCode,
@@ -115,13 +118,19 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
     rawBody = await readBoundedJson(request, MAX_AUTHORIZE_BODY_BYTES);
   } catch (error) {
     if (error instanceof BoundedJsonTooLargeError) {
-      return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+      return NextResponse.json(
+        { error: PASSKEY_MANAGEMENT_ERROR_CODES.payloadTooLarge },
+        { status: 413 }
+      );
     }
     throw error;
   }
   const parsed = requestSchema.safeParse(rawBody);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
+    return NextResponse.json(
+      { error: PASSKEY_MANAGEMENT_ERROR_CODES.invalidRequest },
+      { status: 400 }
+    );
   }
   const data = parsed.data;
 
@@ -146,7 +155,10 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
   if (data.proof === 'passkey') {
     const ticket = await readSignInTicket(data.ticket);
     if (!ticket || ticket.kilo_user_id !== user.id) {
-      return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
+      return NextResponse.json(
+        { error: PASSKEY_MANAGEMENT_ERROR_CODES.invalidTicket },
+        { status: 401 }
+      );
     }
   } else {
     // The account is resolved from the address the code was delivered to. A
@@ -154,7 +166,10 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
     // spending an attempt on) that account's code.
     const codeUser = await findUserBySignInCodeEmail(data.email);
     if (!codeUser || codeUser.id !== user.id) {
-      return NextResponse.json({ error: 'INVALID_CODE' }, { status: 401 });
+      return NextResponse.json(
+        { error: PASSKEY_MANAGEMENT_ERROR_CODES.invalidCode },
+        { status: 401 }
+      );
     }
   }
 
@@ -189,13 +204,22 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
       captureMessage('passkey_management_legacy_sign_in_code_fallback: 1');
     }
     if (reserved.result === 'invalid') {
-      return NextResponse.json({ error: 'INVALID_CODE' }, { status: 401 });
+      return NextResponse.json(
+        { error: PASSKEY_MANAGEMENT_ERROR_CODES.invalidCode },
+        { status: 401 }
+      );
     }
     if (reserved.result === 'too_many_attempts') {
-      return NextResponse.json({ error: 'TOO_MANY_ATTEMPTS' }, { status: 429 });
+      return NextResponse.json(
+        { error: PASSKEY_MANAGEMENT_ERROR_CODES.tooManyAttempts },
+        { status: 429 }
+      );
     }
     if (reserved.result === 'in_progress') {
-      return NextResponse.json({ error: 'CODE_IN_PROGRESS' }, { status: 425 });
+      return NextResponse.json(
+        { error: PASSKEY_MANAGEMENT_ERROR_CODES.codeInProgress },
+        { status: 425 }
+      );
     }
   }
 
@@ -244,7 +268,12 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
 
     if (!minted) {
       return NextResponse.json(
-        { error: data.proof === 'email' ? 'INVALID_CODE' : 'INVALID_TICKET' },
+        {
+          error:
+            data.proof === 'email'
+              ? PASSKEY_MANAGEMENT_ERROR_CODES.invalidCode
+              : PASSKEY_MANAGEMENT_ERROR_CODES.invalidTicket,
+        },
         { status: 401 }
       );
     }

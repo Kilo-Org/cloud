@@ -32,7 +32,6 @@ import {
 import {
   PASSKEY_ENROLLMENT_CODE_LENGTH,
   PASSKEY_ENROLLMENT_ERROR_CODES,
-  type PasskeyEnrollmentOptionsResponse,
   type PasskeyEnrollmentRefusalResponse,
   type PasskeyEnrollmentSentResponse,
 } from '@/lib/auth/passkey-enrollment-codes';
@@ -56,6 +55,7 @@ import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-js
 import { scheduleSecurityNotice, securityNoticeRequestFromHeaders } from '@/lib/security-notices';
 import { PASSKEY_MANAGEMENT_ERROR_CODES } from '@kilocode/app-shared/auth';
 import { PASSKEY_STEP_UP_ERROR_CODES } from '@kilocode/web-shared/lib/auth/passkey-step-up-error-codes';
+import type { PasskeyOptionsResponse } from '@kilocode/uts-contracts';
 
 const MAX_REGISTER_BODY_BYTES = 64 * 1024;
 
@@ -346,7 +346,10 @@ async function handleNativeRegistration(
 
       // Minting options is a step of the attempt, not an added passkey.
       attempt.skipSuccessRow = true;
-      return NextResponse.json({ challengeId, options });
+      return NextResponse.json({
+        challengeId,
+        options,
+      } satisfies PasskeyOptionsResponse<typeof options>);
     }
 
     const narrowedGrant = { ...grant, challengeId: input.challengeId };
@@ -515,7 +518,7 @@ async function registerPasskey(request: NextRequest, attempt: AuthAuditAttempt):
       return NextResponse.json({
         challengeId,
         options,
-      } satisfies PasskeyEnrollmentOptionsResponse);
+      } satisfies PasskeyOptionsResponse<typeof options>);
     }
 
     const credential = await verifyRegistration(

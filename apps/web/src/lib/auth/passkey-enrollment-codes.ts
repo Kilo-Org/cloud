@@ -1,6 +1,10 @@
 import type { PublicKeyCredentialCreationOptionsJSON } from '@simplewebauthn/browser';
 import * as z from 'zod';
 import { EMAIL_VERIFICATION_CODE_LENGTH } from '@kilocode/app-shared/auth';
+import {
+  createPasskeyOptionsResponseSchema,
+  passkeyOptionsObjectSchema,
+} from '@kilocode/uts-contracts';
 
 /** The number of digits in the code emailed before a browser session adds a passkey. */
 export const PASSKEY_ENROLLMENT_CODE_LENGTH = EMAIL_VERIFICATION_CODE_LENGTH;
@@ -44,11 +48,8 @@ export const passkeyEnrollmentSentSchema = z.object({
 
 export type PasskeyEnrollmentSentResponse = z.infer<typeof passkeyEnrollmentSentSchema>;
 
-export const passkeyEnrollmentOptionsSchema = z.object({
-  challengeId: z.string(),
-  options: z.custom<PublicKeyCredentialCreationOptionsJSON>(
-    value => typeof value === 'object' && value !== null
-  ),
-});
+export const passkeyEnrollmentOptionsSchema = createPasskeyOptionsResponseSchema(
+  passkeyOptionsObjectSchema as unknown as z.ZodType<PublicKeyCredentialCreationOptionsJSON>
+);
 
 export type PasskeyEnrollmentOptionsResponse = z.infer<typeof passkeyEnrollmentOptionsSchema>;

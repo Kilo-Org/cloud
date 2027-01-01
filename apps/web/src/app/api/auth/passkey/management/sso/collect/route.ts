@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 
+import { PASSKEY_MANAGEMENT_ERROR_CODES } from '@kilocode/app-shared/auth';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
@@ -36,13 +37,19 @@ export const POST = withRestTiming(COLLECT_PATH, async (request: Request) => {
     rawBody = await readBoundedJson(request, MAX_COLLECT_BODY_BYTES);
   } catch (error) {
     if (error instanceof BoundedJsonTooLargeError) {
-      return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+      return NextResponse.json(
+        { error: PASSKEY_MANAGEMENT_ERROR_CODES.payloadTooLarge },
+        { status: 413 }
+      );
     }
     throw error;
   }
   const parsed = requestSchema.safeParse(rawBody);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
+    return NextResponse.json(
+      { error: PASSKEY_MANAGEMENT_ERROR_CODES.invalidRequest },
+      { status: 400 }
+    );
   }
 
   // Scoped to this account and this device session: another session of the
@@ -54,10 +61,16 @@ export const POST = withRestTiming(COLLECT_PATH, async (request: Request) => {
     binding,
   });
   if (!pending) {
-    return NextResponse.json({ error: 'SSO_APPROVAL_INVALID' }, { status: 403 });
+    return NextResponse.json(
+      { error: PASSKEY_MANAGEMENT_ERROR_CODES.ssoApprovalInvalid },
+      { status: 403 }
+    );
   }
   if (pending.state === 'pending') {
-    return NextResponse.json({ error: 'SSO_APPROVAL_PENDING' }, { status: 425 });
+    return NextResponse.json(
+      { error: PASSKEY_MANAGEMENT_ERROR_CODES.ssoApprovalPending },
+      { status: 425 }
+    );
   }
 
   // The domain must still require SSO for the approved organization.
@@ -66,7 +79,10 @@ export const POST = withRestTiming(COLLECT_PATH, async (request: Request) => {
     pending.ssoOrganizationId
   );
   if (!requiredOrganizationId) {
-    return NextResponse.json({ error: 'SSO_APPROVAL_INVALID' }, { status: 403 });
+    return NextResponse.json(
+      { error: PASSKEY_MANAGEMENT_ERROR_CODES.ssoApprovalInvalid },
+      { status: 403 }
+    );
   }
 
   const grant = await collectPasskeyManagementSsoGrant({
@@ -75,7 +91,10 @@ export const POST = withRestTiming(COLLECT_PATH, async (request: Request) => {
     binding,
   });
   if (!grant) {
-    return NextResponse.json({ error: 'SSO_APPROVAL_INVALID' }, { status: 403 });
+    return NextResponse.json(
+      { error: PASSKEY_MANAGEMENT_ERROR_CODES.ssoApprovalInvalid },
+      { status: 403 }
+    );
   }
 
   return NextResponse.json(

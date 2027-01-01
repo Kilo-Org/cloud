@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 
+import { PASSKEY_MANAGEMENT_ERROR_CODES } from '@kilocode/app-shared/auth';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import {
   createSignInCode,
@@ -20,7 +21,6 @@ import {
 import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { admitPasskeyManagementCaller } from '@/lib/auth/passkey-management';
-import { AUTH_REFUSAL_CODES } from '@/lib/auth/refusal-codes';
 
 const EMAIL_CODE_PATH = '/api/auth/passkey/management/email-code';
 
@@ -48,15 +48,24 @@ export const POST = withRestTiming(EMAIL_CODE_PATH, async (request: Request) => 
     body = await readBoundedJson(request, 64 * 1024);
   } catch (error) {
     if (!(error instanceof BoundedJsonTooLargeError)) throw error;
-    return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+    return NextResponse.json(
+      { error: PASSKEY_MANAGEMENT_ERROR_CODES.payloadTooLarge },
+      { status: 413 }
+    );
   }
   const parsed = requestSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
+    return NextResponse.json(
+      { error: PASSKEY_MANAGEMENT_ERROR_CODES.invalidRequest },
+      { status: 400 }
+    );
   }
 
   if (await isSendBudgetRefused(user.google_user_email, request)) {
-    return NextResponse.json({ error: AUTH_REFUSAL_CODES.rateLimited }, { status: 429 });
+    return NextResponse.json(
+      { error: PASSKEY_MANAGEMENT_ERROR_CODES.rateLimited },
+      { status: 429 }
+    );
   }
 
   const admission = await verifyNativeAdmissionOrRefuse(parsed.data, {
@@ -87,7 +96,10 @@ export const POST = withRestTiming(EMAIL_CODE_PATH, async (request: Request) => 
   const result = await sendSignInCodeEmail(codeEmail, code);
   if (!result.sent) {
     await deleteSignInCode(codeEmail, code, MAGIC_LINK_TOKEN_PURPOSE.passkeyManagement);
-    return NextResponse.json({ error: 'EMAIL_DELIVERY_FAILED' }, { status: 500 });
+    return NextResponse.json(
+      { error: PASSKEY_MANAGEMENT_ERROR_CODES.emailDeliveryFailed },
+      { status: 500 }
+    );
   }
 
   return NextResponse.json(

@@ -16,6 +16,7 @@ import {
 } from '@/lib/auth/passkey';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { authenticationResponseSchema } from '@/lib/auth/passkey-response';
+import type { PasskeyOptionsResponse } from '@kilocode/uts-contracts';
 import {
   auditAuthRoute,
   authAuditRequestFromHeaders,
@@ -140,7 +141,10 @@ async function scopedPasskeyRequest(
       });
       return bff.browserSessionResponse({
         status: 200,
-        json: { challengeId, options },
+        json: {
+          challengeId,
+          options,
+        } satisfies PasskeyOptionsResponse<typeof options>,
         setCookies: staleBrowserAuthorityCookies(selected, cookieHeader, secure),
       });
     }
@@ -243,7 +247,10 @@ async function authenticate(
 
       if (web !== null) return await scopedPasskeyRequest(request, web, parsed.data);
       const { challengeId, options } = await createAuthenticationOptions();
-      return NextResponse.json({ challengeId, options });
+      return NextResponse.json({
+        challengeId,
+        options,
+      } satisfies PasskeyOptionsResponse<typeof options>);
     }
 
     const limit = await checkFirewallRateLimit(VERIFY_RATE_LIMIT_ID, {

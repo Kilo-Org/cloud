@@ -1,7 +1,10 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 
-import { passkeyManagementOperationSchema } from '@kilocode/app-shared/auth';
+import {
+  PASSKEY_MANAGEMENT_ERROR_CODES,
+  passkeyManagementOperationSchema,
+} from '@kilocode/app-shared/auth';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 
@@ -49,13 +52,19 @@ export const POST = withRestTiming(START_PATH, async (request: Request) => {
     rawBody = await readBoundedJson(request, MAX_START_BODY_BYTES);
   } catch (error) {
     if (error instanceof BoundedJsonTooLargeError) {
-      return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+      return NextResponse.json(
+        { error: PASSKEY_MANAGEMENT_ERROR_CODES.payloadTooLarge },
+        { status: 413 }
+      );
     }
     throw error;
   }
   const parsed = requestSchema.safeParse(rawBody);
   if (!parsed.success) {
-    return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
+    return NextResponse.json(
+      { error: PASSKEY_MANAGEMENT_ERROR_CODES.invalidRequest },
+      { status: 400 }
+    );
   }
 
   const limitRefusal = await passkeyManagementRateLimitRefusal(user.id);
@@ -73,10 +82,13 @@ export const POST = withRestTiming(START_PATH, async (request: Request) => {
   // else proves this change with the email code or a passkey assertion.
   const authority = await resolvePasskeyManagementSsoAuthority(user.google_user_email);
   if (authority.status === 'misconfigured') {
-    return NextResponse.json({ error: 'SSO_ERROR' }, { status: 503 });
+    return NextResponse.json({ error: PASSKEY_MANAGEMENT_ERROR_CODES.ssoError }, { status: 503 });
   }
   if (authority.status !== 'required') {
-    return NextResponse.json({ error: 'SSO_NOT_REQUIRED' }, { status: 403 });
+    return NextResponse.json(
+      { error: PASSKEY_MANAGEMENT_ERROR_CODES.ssoNotRequired },
+      { status: 403 }
+    );
   }
 
   const pending = await createPasskeyManagementSsoRequest({

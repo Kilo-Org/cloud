@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { PASSKEY_MANAGEMENT_ERROR_CODES } from '@kilocode/app-shared/auth';
+import { passkeyOptionsResponseSchema } from '@kilocode/uts-contracts';
 
 import { buildAuthHeaders } from '@/lib/auth/auth-header';
 import { postAuth } from '@/lib/auth/auth-fetch';
@@ -140,17 +141,6 @@ export function classifyPasskeyError(error: unknown): PasskeyFailure {
   return 'failed';
 }
 
-/**
- * A ceremony's server-stored challenge and the options the platform API signs.
- * The options are handed to the platform verbatim — they are produced by
- * `simplewebauthn` on the server and their full shape is the platform's
- * contract, not this client's to re-declare.
- */
-const ceremonyOptionsSchema = z.object({
-  challengeId: z.string().min(1),
-  options: z.unknown(),
-});
-
 const ticketSchema = z.object({ ticket: z.string().min(1) });
 
 export type PasskeyTicketResult =
@@ -178,14 +168,14 @@ export async function mintPasskeyTicket(
     // refused: the same button is a working retry.
     return { status: 'error', failure: 'cancelled' };
   }
-  const ceremony = ceremonyOptionsSchema.safeParse(optionsResult.data);
+  const ceremony = passkeyOptionsResponseSchema.safeParse(optionsResult.data);
   if (!ceremony.success) {
     return { status: 'error', failure: 'failed' };
   }
 
   let assertion: CredentialResponse | null = null;
   try {
-    assertion = await api.get(ceremony.data.options as CeremonyOptions);
+    assertion = await api.get(ceremony.data.options);
   } catch (error) {
     return { status: 'error', failure: classifyPasskeyError(error) };
   }
@@ -361,14 +351,14 @@ export async function registerPasskey(
   if (!optionsResult.ok) {
     return { status: 'error', failure: registrationRefusal(optionsResult, 'options') };
   }
-  const ceremony = ceremonyOptionsSchema.safeParse(optionsResult.data);
+  const ceremony = passkeyOptionsResponseSchema.safeParse(optionsResult.data);
   if (!ceremony.success) {
     return { status: 'error', failure: 'failed' };
   }
 
   let attestation: CredentialResponse | null = null;
   try {
-    attestation = await api.create(ceremony.data.options as CeremonyOptions);
+    attestation = await api.create(ceremony.data.options);
   } catch (error) {
     return { status: 'error', failure: registrationFailure(error) };
   }

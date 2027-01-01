@@ -56,6 +56,7 @@ import {
 } from './target.js';
 import {
   EnvironmentBuildCoordinator,
+  nextBuildAlarmAt,
   type CoordinatorDeps,
   type RunnerAuth,
   type RunnerRefusal,
@@ -165,6 +166,13 @@ export class EnvironmentBuild extends DurableObject<Env> {
     this.store = new BuildStore(this.db);
     this.initialized = ctx.blockConcurrencyWhile(async () => {
       await migrate(this.db, migrations);
+      // Cold-start recovery: an object that was previously stranded with an active queued
+      // build and no alarm re-arms its next wakeup when it is next loaded.
+      const active = this.store.activeBuild();
+      if (active !== null) {
+        const next = nextBuildAlarmAt(active, Date.now());
+        if (next !== null) await this.armAlarm(next);
+      }
     });
   }
 

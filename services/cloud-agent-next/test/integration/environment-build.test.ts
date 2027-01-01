@@ -2546,6 +2546,122 @@ describe('environment build alarm fault isolation', () => {
   });
 });
 
+describe('environment build admission-alarm fault injection', () => {
+  /** Route coordinator alarm writes through the Durable Object's real storage slot. */
+  async function useRuntimeAlarm(harness: Harness): Promise<void> {
+    await runInDurableObject(harness.stub, instance => {
+      const host = instance as unknown as {
+        armAlarm(at: number): Promise<void>;
+        coordinator: EnvironmentBuildCoordinator;
+      };
+      const coordinator = host.coordinator as unknown as { deps: CoordinatorDeps };
+      coordinator.deps.armAlarm = at => host.armAlarm(at);
+    });
+  }
+
+  function currentAlarm(harness: Harness): Promise<number | null> {
+    return runInDurableObject(harness.stub, (_instance, state) => state.storage.getAlarm());
+  }
+
+  it('rejects a failed alarm write without committing the queued build, then retries once', async () => {
+    const harness = await setup();
+    await useRuntimeAlarm(harness);
+    const requestId = crypto.randomUUID();
+    let failureArmed = true;
+    let restoreSetAlarm: () => void = () => {};
+    await runInDurableObject(harness.stub, (_instance, state) => {
+      const original = state.storage.setAlarm;
+      Object.assign(state.storage, {
+        setAlarm: async (at: number | Date) => {
+          if (failureArmed) {
+            failureArmed = false;
+            throw new Error('injected alarm write failure');
+          }
+          await Reflect.apply(original, state.storage, [at]);
+        },
+      });
+      restoreSetAlarm = () => {
+        Object.assign(state.storage, { setAlarm: original });
+      };
+    });
+
+    await expect(manualBuild(harness, requestId)).rejects.toThrow('injected alarm write failure');
+    expect(failureArmed).toBe(false);
+    expect(await status(harness)).toMatchObject({ activeBuild: null, latestBuild: null });
+
+    restoreSetAlarm();
+    const retried = await manualBuild(harness, requestId);
+    expect(retried).toMatchObject({ status: 'accepted', created: true });
+    expect(await status(harness)).toMatchObject({
+      activeBuild: { state: 'queued' },
+    });
+    expect(await currentAlarm(harness)).not.toBeNull();
+  });
+
+  it('keeps a future wakeup when a crash happens after the admission commit', async () => {
+    const harness = await setup();
+    await useRuntimeAlarm(harness);
+    let crashed = false;
+    let restoreTransactionSync: () => void = () => {};
+    await runInDurableObject(harness.stub, (_instance, state) => {
+      const original = state.storage.transactionSync;
+      Object.assign(state.storage, {
+        transactionSync: <T>(write: () => T): T => {
+          const result = Reflect.apply(original, state.storage, [write]) as T;
+          if (!crashed) {
+            crashed = true;
+            throw new Error('injected crash after commit');
+          }
+          return result;
+        },
+      });
+      restoreTransactionSync = () => {
+        Object.assign(state.storage, { transactionSync: original });
+      };
+    });
+
+    await expect(manualBuild(harness)).rejects.toThrow('injected crash after commit');
+    expect(crashed).toBe(true);
+    expect(await status(harness)).toMatchObject({ activeBuild: { state: 'queued' } });
+    expect(await currentAlarm(harness)).not.toBeNull();
+    restoreTransactionSync();
+  });
+
+  it('re-arms a missing queued wakeup on acceptedBuild recovery and preserves an earlier valid alarm', async () => {
+    const harness = await setup();
+    const requestId = crypto.randomUUID();
+    const accepted = await harness.stub.requestBuild({
+      environmentId: harness.environmentId,
+      owner: OWNER,
+      expectedRevision: harness.environment.revision,
+      requestId,
+      trigger: 'manual',
+      actorUserId: 'user-1',
+      admission: 'sandbox_v1',
+    });
+    expect(accepted).toMatchObject({ status: 'accepted', created: true });
+
+    // Queue admission uses the fixture's recording alarm; switch to the runtime alarm slot
+    // only after the build is queued so its immediate admission alarm cannot race the test.
+    await useRuntimeAlarm(harness);
+    await runInDurableObject(harness.stub, (_instance, state) => state.storage.deleteAlarm());
+    expect(await currentAlarm(harness)).toBeNull();
+    const before = Date.now();
+    await expect(
+      harness.stub.acceptedBuild({ environmentId: harness.environmentId, requestId })
+    ).resolves.toMatchObject({ kind: 'accepted' });
+    const recovered = await currentAlarm(harness);
+    expect(recovered).not.toBeNull();
+    expect(recovered!).toBeGreaterThanOrEqual(before + PREPARING_TICK_MS);
+    expect(recovered!).toBeLessThanOrEqual(Date.now() + PREPARING_TICK_MS);
+
+    const earlier = Date.now() + 10_000;
+    await runInDurableObject(harness.stub, (_instance, state) => state.storage.setAlarm(earlier));
+    await harness.stub.acceptedBuild({ environmentId: harness.environmentId, requestId });
+    expect(await currentAlarm(harness)).toBe(earlier);
+  });
+});
+
 describe('preflight secret-read markers', () => {
   it('prunes its marker through the alarm and leaves later build operations working', async () => {
     const harness = await setup();

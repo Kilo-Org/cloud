@@ -13,9 +13,9 @@ import {
   EnkryptSyncCountsSchema,
   areEnkryptSyncCountsConsistent,
 } from '@kilocode/db/schema-types';
-import type { EnkryptSyncCounts } from '@kilocode/db/schema-types';
 import * as z from 'zod';
 import { EnkryptSyncError } from '@/lib/model-stats/enkrypt-errors';
+import { enkryptSyncCountMetadata } from '@/lib/model-stats/enkrypt-observability';
 import { syncEnkryptBenchmarks } from '@/lib/model-stats/sync-enkrypt';
 
 export const maxDuration = 120;
@@ -25,17 +25,6 @@ const SuccessSchema = EnkryptSyncCountsSchema.extend({
   checkedAt: z.string().datetime(),
 }).refine(areEnkryptSyncCountsConsistent);
 const HttpStatusSchema = z.number().int().min(100).max(599);
-
-function countMetadata(counts: EnkryptSyncCounts | undefined) {
-  return {
-    fetched_count: counts?.fetchedCount,
-    rejected_count: counts?.rejectedCount,
-    matched_count: counts?.matchedCount,
-    unmatched_count: counts?.unmatchedCount,
-    ambiguous_count: counts?.ambiguousCount,
-    updated_count: counts?.updatedCount,
-  };
-}
 
 export async function GET(request: NextRequest) {
   const refusal = await cronAuthorizationRefusal(request);
@@ -57,7 +46,7 @@ export async function GET(request: NextRequest) {
         status: summary.status,
         checked_at: summary.checkedAt,
         unchanged_count: unchangedCount,
-        ...countMetadata(summary),
+        ...enkryptSyncCountMetadata(summary),
       })
     );
 
@@ -78,7 +67,7 @@ export async function GET(request: NextRequest) {
     });
     const metadata = {
       category: error.category,
-      ...countMetadata(error.counts),
+      ...enkryptSyncCountMetadata(error.counts),
       ...(error.httpStatus === undefined ? {} : { http_status: error.httpStatus }),
     };
     captureException(error, {

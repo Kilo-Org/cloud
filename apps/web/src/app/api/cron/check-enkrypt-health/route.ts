@@ -10,6 +10,7 @@ import {
 } from '@kilocode/worker-utils/scheduled-job-observability';
 import { getEnkryptSyncHealth } from '@/lib/model-stats/enkrypt-status';
 import type { EnkryptSyncHealth } from '@/lib/model-stats/enkrypt-status';
+import { enkryptSyncCountMetadata } from '@/lib/model-stats/enkrypt-observability';
 
 export const maxDuration = 60;
 
@@ -47,12 +48,7 @@ export async function GET(request: NextRequest) {
     last_attempt_at: health.lastAttemptAt ?? undefined,
     last_success_at: health.lastSuccessAt ?? undefined,
     baseline_matched_count: health.baselineMatchedCount ?? undefined,
-    fetched_count: health.counts?.fetchedCount,
-    rejected_count: health.counts?.rejectedCount,
-    matched_count: health.counts?.matchedCount,
-    unmatched_count: health.counts?.unmatchedCount,
-    ambiguous_count: health.counts?.ambiguousCount,
-    updated_count: health.counts?.updatedCount,
+    ...enkryptSyncCountMetadata(health.counts),
   };
   emitScheduledJobEvent(
     healthy

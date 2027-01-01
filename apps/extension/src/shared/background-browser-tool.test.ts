@@ -5,6 +5,7 @@ import {
   BROWSER_TOOL_MESSAGE,
   DISPOSE_BROWSER_CALLER_MESSAGE,
   EVAL_TAB_MESSAGE,
+  RELEASE_BROWSER_CALLER_MESSAGE,
   TAB_NOT_INSPECTABLE_ERROR,
   WEB_MCP_DISCOVER_MESSAGE,
 } from '@/src/shared/tab-debugger';
@@ -566,10 +567,44 @@ describe('canonical background browser runtime dependencies', () => {
 });
 
 describe('the cached browser runtime', () => {
+  it('does not build a runtime for release or non-agent dispose cache misses', async () => {
+    const { api: tabsApi, state } = createFakeTabsApi(new Map());
+    const panelCaller = {
+      conversationId: 'conversation-1',
+      kind: 'panel',
+      panelId: 'panel-1',
+    } as const;
+
+    const released = await handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: { caller: panelCaller, type: RELEASE_BROWSER_CALLER_MESSAGE },
+      scriptingApi: undefined,
+      tabsApi,
+    });
+    const disposed = await handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: { caller: panelCaller, type: DISPOSE_BROWSER_CALLER_MESSAGE },
+      scriptingApi: undefined,
+      tabsApi,
+    });
+
+    expect(released).toStrictEqual({
+      ok: true,
+      released: 0,
+      type: RELEASE_BROWSER_CALLER_MESSAGE,
+    });
+    expect(disposed).toStrictEqual({
+      ok: true,
+      released: 0,
+      type: DISPOSE_BROWSER_CALLER_MESSAGE,
+    });
+    expect(state.removedListeners).toHaveLength(0);
+  });
+
   it('does not resolve a caller dispose until the hold has flushed', async () => {
     const { api: debuggerApi } = createFakeDebuggerApi();
     const tabs = new Map([[60, { id: 60, title: 'Example', url: 'https://example.com/' }]]);
-    const { api: tabsApi } = createFakeTabsApi(tabs);
+    const { api: tabsApi, state: tabsState } = createFakeTabsApi(tabs);
     const closed: string[] = [];
     const flush = Promise.withResolvers<void>();
     const hold = {
@@ -609,6 +644,7 @@ describe('the cached browser runtime', () => {
     })();
 
     await Promise.resolve();
+    expect(tabsState.removedListeners).toHaveLength(1);
     expect(closed).toStrictEqual(['session-1']);
     expect(settled).toBe(false);
 

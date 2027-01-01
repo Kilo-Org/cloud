@@ -375,7 +375,8 @@ export const handleTabDebuggerRequest = async ({
     }
 
     if (request.type === RELEASE_BROWSER_CALLER_MESSAGE) {
-      const runtime = tabsApi === undefined ? undefined : runtimeFor(tabsApi);
+      // A release has no work without an existing runtime; a cache miss must not build one.
+      const runtime = tabsApi === undefined ? undefined : browserRuntimes.get(tabsApi);
 
       return {
         ok: true,
@@ -385,8 +386,42 @@ export const handleTabDebuggerRequest = async ({
     }
 
     if (request.type === DISPOSE_BROWSER_CALLER_MESSAGE) {
-      const runtime = tabsApi === undefined ? undefined : runtimeFor(tabsApi);
-      const released = runtime?.disposeCaller(request.caller) ?? 0;
+      if (tabsApi === undefined) {
+        // The session's storage deletion lands before the dispose answers, so a reader never sees the closed session.
+        await dependencies.downloadHold?.flush?.();
+
+        return {
+          ok: true,
+          released: 0,
+          type: DISPOSE_BROWSER_CALLER_MESSAGE,
+        };
+      }
+
+      if (request.caller.kind !== 'agent') {
+        // Non-agent cleanup has no session storage to delete, so a cache miss must not build a runtime.
+        const existing = browserRuntimes.get(tabsApi);
+
+        if (existing === undefined) {
+          return {
+            ok: true,
+            released: 0,
+            type: DISPOSE_BROWSER_CALLER_MESSAGE,
+          };
+        }
+
+        const released = existing.disposeCaller(request.caller);
+
+        // The session's storage deletion lands before the dispose answers, so a reader never sees the closed session.
+        await dependencies.downloadHold?.flush?.();
+
+        return {
+          ok: true,
+          released,
+          type: DISPOSE_BROWSER_CALLER_MESSAGE,
+        };
+      }
+
+      const released = runtimeFor(tabsApi).disposeCaller(request.caller);
 
       // The session's storage deletion lands before the dispose answers, so a reader never sees the closed session.
       await dependencies.downloadHold?.flush?.();

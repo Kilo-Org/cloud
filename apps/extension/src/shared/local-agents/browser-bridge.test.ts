@@ -1047,6 +1047,17 @@ describe('local agent browser bridge', () => {
     });
   });
 
+  it('does not restore the runtime when ending no sessions', async () => {
+    const fake = createFakeRuntime();
+    const runtime = vi.fn(() => fake.runtime);
+    const bridge = createRuntimeBrowserBridge({ runtime });
+
+    await bridge.endSessions([]);
+
+    expect(runtime).not.toHaveBeenCalled();
+    expect(fake.closed).toStrictEqual([]);
+  });
+
   it('forgets a stopped handle after its time to live', async () => {
     let clock = 1000;
     const fake = createFakeRuntime();

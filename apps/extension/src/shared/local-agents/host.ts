@@ -320,6 +320,33 @@ const statusOf = (
   return statuses;
 };
 
+/**
+ * The side panel presents connection states by kind: attempt counters, retry
+ * deadlines, and transient reconnect phases are not distinct presentations.
+ */
+const statusDedupeState = (state: LocalAgentConnectionState): { kind: string; reason?: string } => {
+  switch (state.kind) {
+    case 'off':
+    case 'connected': {
+      return { kind: state.kind };
+    }
+    case 'host_missing': {
+      return { kind: state.kind, reason: state.reason };
+    }
+    default: {
+      return { kind: 'retrying' };
+    }
+  }
+};
+
+const statusDedupeKey = (endpoints: LocalAgentEndpointStatus[]): string =>
+  JSON.stringify(
+    endpoints.map(endpoint => ({
+      ...endpoint,
+      state: statusDedupeState(endpoint.state),
+    }))
+  );
+
 export const startLocalAgentsHost = (
   options: LocalAgentsHostApis = readLocalAgentsHostApis()
 ): LocalAgentsHost => {
@@ -389,7 +416,7 @@ export const startLocalAgentsHost = (
   const publishStatus = (): Promise<void> =>
     publish.enqueue(async () => {
       const endpoints = statusOf(connections, lastConnectedAt);
-      const serialized = JSON.stringify(endpoints);
+      const serialized = statusDedupeKey(endpoints);
 
       if (serialized === publishedStatus) {
         return;
@@ -732,7 +759,9 @@ export const startLocalAgentsHost = (
 
     // Every stopped session ends in the runtime too: its group turns grey (D12) and its leases are released.
     try {
-      await bridge.endSessions(revoked);
+      if (revoked.length > 0) {
+        await bridge.endSessions(revoked);
+      }
     } finally {
       // The rows are already gone, so a CLI that is not told now never learns its session stopped.
       for (const { controllerId, sessionHandle } of revoked) {

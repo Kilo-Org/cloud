@@ -613,6 +613,73 @@ describe('local agents host over a loopback endpoint', () => {
     host.stop();
   });
 
+  it('does not call endSessions when stopping with no active sessions', async () => {
+    const harness = createHarness();
+    seedEnabledWithEndpoint(harness.storage);
+    const host = startHost(harness);
+    await host.ready;
+    const socket = await connectSocketIfNeeded(harness);
+    await completeHandshake(socket);
+
+    socket.handlers.onText(
+      JSON.stringify({ controllerId: CONTROLLER_ID, type: 'controller.connected' })
+    );
+    await vi.waitFor(async () => {
+      await expect(loadLocalAgentControllers(harness.storage)).resolves.toHaveLength(1);
+    });
+
+    harness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: false });
+    harness.storage.notify(LOCAL_AGENT_SETTINGS_STORAGE_KEY);
+
+    await vi.waitFor(async () => {
+      await expect(loadLocalAgentControllers(harness.storage)).resolves.toStrictEqual([]);
+    });
+    await flushTasks();
+    expect(harness.bridge.endSessions).not.toHaveBeenCalled();
+    host.stop();
+  });
+
+  it('does not write endpoint status again for repeated offline reconnect attempts', async () => {
+    const harness = createHarness();
+    seedEnabledWithEndpoint(harness.storage);
+    let statusWrites = 0;
+    const baseStorage = { ...harness.storage };
+    harness.storage.setItem = (key, value) => {
+      if (key === LOCAL_AGENT_STATUS_STORAGE_KEY) {
+        statusWrites += 1;
+      }
+
+      return baseStorage.setItem(key, value);
+    };
+    const host = startHost(harness);
+    await host.ready;
+    const socket = await connectSocketIfNeeded(harness);
+
+    socket.handlers.onError();
+    await vi.waitFor(async () => {
+      const status = await loadLocalAgentStatus(harness.storage);
+
+      expect(status.some(endpoint => endpoint.transport === 'loopback')).toBe(true);
+    });
+    await flushTasks();
+    const baseline = statusWrites;
+
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const previousSockets = harness.sockets.length;
+
+      harness.clock.now += 60_000;
+      harness.listeners.alarm?.({ name: 'kilo-local-agents-watchdog' });
+      await vi.waitFor(() => {
+        expect(harness.sockets).toHaveLength(previousSockets + 1);
+      });
+      harness.sockets.at(-1)?.handlers.onError();
+      await flushTasks();
+    }
+
+    expect(statusWrites).toBe(baseline);
+    host.stop();
+  });
+
   it('does not rewrite unchanged endpoint status for RPC requests or watchdog ticks', async () => {
     const harness = createHarness();
     seedEnabledWithEndpoint(harness.storage);

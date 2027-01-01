@@ -192,43 +192,7 @@ export function buildGitLabAccessTokenFenceConditions(db: WorkerDb, fence: GitLa
       );
     }
   }
-  const enrollment = fence.enrollmentRead;
-  if (enrollment) {
-    const metadata = platform_integrations.metadata;
-    const grantMetadata = sql`${metadata}->${GITLAB_FORGE_GRANT_METADATA_KEY}::text`;
-    const selected = gitLabProjectSelectedSql(enrollment.projectId);
-    const binding = enrollment.binding;
-    // Postgres compares jsonb values structurally: a live binding must be unchanged and the
-    // retired state must be the exact null tombstone, never an absent or malformed value.
-    const bindingCondition = binding
-      ? sql<boolean>`${grantMetadata} = ${JSON.stringify(binding)}::jsonb`
-      : sql<boolean>`${grantMetadata} = 'null'::jsonb`;
-    const owner =
-      enrollment.ownerOrgId === null
-        ? { userId: enrollment.ownerUserId ?? '' }
-        : { userId: enrollment.ownerUserId ?? '', orgId: enrollment.ownerOrgId };
-    conditions.push(
-      liveGitLabIntegrationCondition(db, fence.integrationId, owner, [
-        enrollment.providerAccountId === null
-          ? isNull(platform_integrations.platform_account_id)
-          : eq(platform_integrations.platform_account_id, enrollment.providerAccountId),
-        bindingCondition,
-      ]),
-      exists(
-        db
-          .select({ id: agent_configs.id })
-          .from(agent_configs)
-          .where(and(...activeGitLabCodeReviewConfigConditions(owner), selected))
-      ),
-      liveUserCondition(db, fence.actor.userId)
-    );
-    if (enrollment.ownerOrgId !== null) {
-      conditions.push(
-        liveOrganizationMembershipCondition(db, enrollment.ownerOrgId, fence.actor.userId)
-      );
-    }
-  }
-  if (!workflow && !unenrolled && !enrollment) {
+  if (!workflow && !unenrolled) {
     const forgeGrant = fence.projectExactForgeGrant;
     const integrationConditions: SQL[] = [];
     if (forgeGrant) {

@@ -14,9 +14,9 @@ import {
   saveMaintenanceAlarmAt,
 } from '../socket-alarm.js';
 import {
+  createWorkspaceSnapshotRouteEligibility,
   readWorkspaceSnapshotAllocation,
   runIdleSnapshotCapture,
-  workspaceSnapshotRouteEligible,
   workspaceSnapshotIdleAt,
   workspaceSnapshotRoutesEligible,
   liveWorkspaceRoutes,
@@ -723,8 +723,12 @@ async function alarmCandidates(
   else if (snapshotRoutes.some(route => route.state !== 'ready'))
     snapshotReason = 'route_not_ready';
   else if (
-    !workspaceSnapshotRoutesEligible(snapshotRoutes, route =>
-      workspaceSnapshotRouteEligible(platform, db, owners, route)
+    !workspaceSnapshotRoutesEligible(
+      snapshotRoutes,
+      createWorkspaceSnapshotRouteEligibility(platform, db, owners, {
+        freshAllocationOnly: workspaceSpec?.spec.repositoryPolicy === 'isolated-read-only',
+        requiresSandboxV1: workspaceOwned,
+      })
     )
   )
     snapshotReason = 'route_ineligible';

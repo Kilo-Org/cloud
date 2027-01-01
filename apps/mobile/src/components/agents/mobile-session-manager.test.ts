@@ -454,7 +454,7 @@ describe('fetchSessionWithNotFoundRetry', () => {
 
       expect(queryMock).toHaveBeenCalledTimes(3);
       expect(sleep).toHaveBeenCalledTimes(2);
-      expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([125, 250]);
+      expect(sleep.mock.calls.map(([ms]) => ms)).toStrictEqual([125, 250]);
     } finally {
       randomSpy.mockRestore();
     }

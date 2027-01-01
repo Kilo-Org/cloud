@@ -53,7 +53,8 @@ export function findKnownHosts(db: SshDatabase, hostPattern: string): SshKnownHo
   return readRows({
     db,
     source: `select ${COLUMNS} from ssh_known_hosts
-      where account_id = ? and lower(host_pattern) = lower(?) order by key_algorithm`,
+      where account_id = ? and lower(host_pattern) = lower(?)
+      order by key_algorithm, host_pattern, fingerprint_sha256, id`,
     params: [accountId, hostPattern],
     schema: knownHostRowSchema,
   });

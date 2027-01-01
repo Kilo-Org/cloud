@@ -265,8 +265,9 @@ export function purgeLegacySshRows(db: SshDatabase): void {
 /**
  * Claims legacy unscoped rows for the account whose session was restored.
  *
- * A legacy known-host pin that collides with one the account already owns is
- * dropped, leaving the account's own pin in place. Everything else moves as-is.
+ * A legacy known-host pin that collides with one the account already owns,
+ * ignoring letter case, is dropped, leaving the account's own pin in place, and
+ * duplicate legacy pins keep the first row. Everything else moves as-is.
  */
 export function claimLegacySshRows(db: SshDatabase, accountId: string | null | undefined): void {
   const account = normalizeAccountId(accountId);
@@ -277,11 +278,20 @@ export function claimLegacySshRows(db: SshDatabase, accountId: string | null | u
     db.runSync(
       `delete from ssh_known_hosts
        where account_id = ''
-         and exists (
-           select 1 from ssh_known_hosts existing
-           where existing.account_id = ?
-             and existing.host_pattern = ssh_known_hosts.host_pattern
-             and existing.key_algorithm = ssh_known_hosts.key_algorithm
+         and (
+           exists (
+             select 1 from ssh_known_hosts existing
+             where existing.account_id = ?
+               and lower(existing.host_pattern) = lower(ssh_known_hosts.host_pattern)
+               and existing.key_algorithm = ssh_known_hosts.key_algorithm
+           )
+           or exists (
+             select 1 from ssh_known_hosts earlier
+             where earlier.account_id = ''
+               and earlier.rowid < ssh_known_hosts.rowid
+               and lower(earlier.host_pattern) = lower(ssh_known_hosts.host_pattern)
+               and earlier.key_algorithm = ssh_known_hosts.key_algorithm
+           )
          )`,
       [account]
     );

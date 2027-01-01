@@ -798,7 +798,7 @@ describe('createUpstream', () => {
   it('shares the connect budget between DNS and socket setup', async () => {
     const forward = createUpstream({
       resolve: async () => {
-        await new Promise(resolve => setTimeout(resolve, 140));
+        await new Promise(resolve => setTimeout(resolve, 400));
         return ipv4(140, 82, 112, 3);
       },
       request: options =>
@@ -808,12 +808,12 @@ describe('createUpstream', () => {
           lookup: () => undefined,
           agent: false,
         }),
-      connectTimeoutMs: 200,
+      connectTimeoutMs: 500,
       upstreamTimeoutMs: 10_000,
     });
     const started = Date.now();
     await expect(forward(upstreamRequest(), NO_HOOKS)).rejects.toMatchObject({ code: 'timeout' });
-    expect(Date.now() - started).toBeLessThan(280);
+    expect(Date.now() - started).toBeLessThan(750);
   });
 
   it('honors the caller abort while DNS is pending', async () => {

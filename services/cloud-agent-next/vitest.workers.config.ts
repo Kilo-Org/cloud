@@ -1,47 +1,21 @@
-import { accessSync, constants, existsSync, lstatSync, statfsSync } from 'node:fs';
+import { accessSync, constants, existsSync, statfsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
+import { resolveNativeTransformCacheDir } from '../../scripts/ci/native-transform-cache.mjs';
 import { pgCjsDependenciesPlugin } from './test/helpers/pg-cjs-plugin.js';
 import { FAKE_DOWNLOADED_RUNTIME_ENV } from './test/integration/helpers/fake-runtime-env.js';
 
 const WARM_VITE_CACHE_ROOT = '/home/runner/actions-runner/_work/.kwf-jest-cache';
-const KWF_TRANSFORM_CACHE_ROOT = '/cache/kwf-transforms';
-// Native KWF tasks bind an OverlayFS transform cache at the fixed root below
-// and set KWF_NATIVE=1 only after the mount is active and writable. Laned
-// runs keep their suffix under that root so each lane writes its own OverlayFS
-// upper directory instead of colliding with the shared unsuffixed lowerdir
-// (the trusted warmer seeds only the unsuffixed base directory).
-function resolveKwfTransformCacheDir(): string | undefined {
-  if (process.env.KWF_NATIVE !== '1') return undefined;
-  const configured = process.env.KWF_TRANSFORM_CACHE_DIR ?? KWF_TRANSFORM_CACHE_ROOT;
-  if (typeof configured !== 'string' || !isAbsolute(configured)) return undefined;
-  const root = resolve(configured);
-  const familyDir = `${root}/vite-cloud-agent-next${process.env.CLOUD_AGENT_VITE_CACHE_SUFFIX ?? ''}`;
-  try {
-    const rootStats = lstatSync(root);
-    if (rootStats.isSymbolicLink() || !rootStats.isDirectory()) return undefined;
-    accessSync(root, constants.W_OK | constants.X_OK);
-    const fsStats = statfsSync(root);
-    if (fsStats.blocks > 0 && fsStats.bavail / fsStats.blocks <= 0.2) return undefined;
-    try {
-      const familyStats = lstatSync(familyDir);
-      if (familyStats.isSymbolicLink() || !familyStats.isDirectory()) return undefined;
-      accessSync(familyDir, constants.W_OK | constants.X_OK);
-    } catch (error) {
-      if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') {
-        return undefined;
-      }
-    }
-    return familyDir;
-  } catch {
-    return undefined;
-  }
-}
 function resolveWarmCacheDir(): string | undefined {
-  const nativeCacheDir = resolveKwfTransformCacheDir();
+  // Native KWF tasks bind their own mounted root; laned runs suffix inside it
+  // so each lane writes its own OverlayFS upper directory instead of sharing
+  // the unsuffixed lowerdir (the trusted warmer seeds only the base directory).
+  const nativeCacheDir = resolveNativeTransformCacheDir('vite-cloud-agent-next', {
+    suffix: process.env.CLOUD_AGENT_VITE_CACHE_SUFFIX ?? '',
+  });
   if (nativeCacheDir) return nativeCacheDir;
   const isWarmSpot =
     process.env.KWF_WARM_RUNNER === '1' ||
@@ -53,7 +27,10 @@ function resolveWarmCacheDir(): string | undefined {
     if (fsStats.blocks > 0 && fsStats.bavail / fsStats.blocks <= 0.2) return undefined;
     // Laned rows run two Vitest processes in one job; each lane gets its own
     // cache root so concurrent dep-optimizer writes never share a directory.
-    return `${WARM_VITE_CACHE_ROOT}/vite-cloud-agent-next${process.env.CLOUD_AGENT_VITE_CACHE_SUFFIX ?? ''}`;
+    return join(
+      WARM_VITE_CACHE_ROOT,
+      `vite-cloud-agent-next${process.env.CLOUD_AGENT_VITE_CACHE_SUFFIX ?? ''}`
+    );
   } catch {
     return undefined;
   }

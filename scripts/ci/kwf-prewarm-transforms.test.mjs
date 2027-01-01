@@ -217,6 +217,30 @@ test('publishWarmedCache rejects a mobile cache with only metadata', t => {
     /mobile warm produced no module cache entries/
   );
   assert.equal(existsSync(join(out, 'mobile')), false, 'empty mobile cache must not publish');
+  assert.equal(existsSync(out), false, 'failed publish must remove a newly created out directory');
+});
+
+test('publishWarmedCache preserves a pre-existing out directory on failure', t => {
+  const root = makeTempDir(t);
+  const cacheRoot = join(root, 'missing-cache');
+  const newOut = join(root, 'new-out');
+  assert.throws(
+    () => publishWarmedCache('mobile', cacheRoot, newOut),
+    /no mobile fs module cache directory/
+  );
+  assert.equal(
+    existsSync(newOut),
+    false,
+    'failed publish must remove a newly created out directory'
+  );
+
+  const existingOut = join(root, 'existing-out');
+  mkdirSync(existingOut);
+  assert.throws(
+    () => publishWarmedCache('mobile', cacheRoot, existingOut),
+    /no mobile fs module cache directory/
+  );
+  assert.equal(existsSync(existingOut), true, 'pre-existing out directory must be preserved');
 });
 
 test('inspectOutputTree rejects symlinks and hardlinked output files', t => {

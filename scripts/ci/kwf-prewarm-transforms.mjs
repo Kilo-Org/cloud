@@ -291,18 +291,17 @@ export function publishWarmedCache(family, cacheRoot, out) {
   if (!Object.hasOwn(FAMILY_WARMERS, family)) fail(`unknown family ${family}`);
   const warmer = FAMILY_WARMERS[family];
   const outStats = lstatOrNull(out);
-  if (outStats) {
-    if (outStats.isSymbolicLink() || !outStats.isDirectory()) {
-      fail(`--out must be a writable directory: ${out}`);
-    }
-  } else {
-    mkdirSync(out, { recursive: true });
+  if (outStats && (outStats.isSymbolicLink() || !outStats.isDirectory())) {
+    fail(`--out must be a writable directory: ${out}`);
   }
-  accessSync(out, constants.W_OK | constants.X_OK);
-  const target = join(out, warmer.outputDir);
-  if (lstatOrNull(target) !== null) fail(`output path already exists: ${target}`);
-  const staging = mkdtempSync(join(out, '.kwf-prewarm-'));
+  const createdOut = outStats === null;
+  let staging = null;
   try {
+    if (createdOut) mkdirSync(out, { recursive: true });
+    accessSync(out, constants.W_OK | constants.X_OK);
+    const target = join(out, warmer.outputDir);
+    if (lstatOrNull(target) !== null) fail(`output path already exists: ${target}`);
+    staging = mkdtempSync(join(out, '.kwf-prewarm-'));
     const stagingTarget = join(staging, warmer.outputDir);
     if (family === 'web') publishWebTransforms(cacheRoot, stagingTarget);
     else if (family === 'workers') publishWorkersTransforms(cacheRoot, stagingTarget);
@@ -311,9 +310,11 @@ export function publishWarmedCache(family, cacheRoot, out) {
     if (counts.files === 0) fail(`${family} warm produced no files`);
     renameSync(stagingTarget, target);
     rmSync(staging, { recursive: true, force: true });
+    staging = null;
     return counts;
   } catch (error) {
-    rmSync(staging, { recursive: true, force: true });
+    if (staging !== null) rmSync(staging, { recursive: true, force: true });
+    if (createdOut) rmSync(out, { recursive: true, force: true });
     throw error;
   }
 }

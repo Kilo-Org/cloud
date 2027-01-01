@@ -26,6 +26,7 @@ import { workspaceBootstrapError } from './bootstrap-error.js';
 export const MAX_CONCURRENT_REMOTE_SKILL_INSTALLS = 4;
 export const RUNTIME_SKILLS_PNPM_CACHE_MAX_BYTES = 256 * 1024 * 1024;
 export const RUNTIME_SKILLS_PNPM_CACHE_TTL_MS = 24 * 60 * 60 * 1_000;
+export const MAX_PNPM_CACHE_WALK_CONCURRENCY = 8;
 
 export type RuntimeSkillInstallOptions = {
   run?: typeof runProcess;
@@ -138,26 +139,125 @@ async function acquirePnpmCache(root: string, signal?: AbortSignal): Promise<voi
   }
 }
 
-async function measureCacheEntry(entryPath: string): Promise<CacheEntry | undefined> {
-  const info = await fs.lstat(entryPath).catch(() => undefined);
-  if (info === undefined) return undefined;
-  if (!info.isDirectory()) {
-    return { path: entryPath, size: info.size, mtimeMs: info.mtimeMs };
-  }
-  let size = 0;
-  let mtimeMs = 0;
-  let hasChildren = false;
-  const children = await fs.readdir(entryPath, { withFileTypes: true }).catch(() => undefined);
-  if (children !== undefined) {
-    for (const child of children) {
-      const entry = await measureCacheEntry(path.join(entryPath, child.name));
-      if (entry === undefined) continue;
-      hasChildren = true;
-      size += entry.size;
-      if (entry.mtimeMs > mtimeMs) mtimeMs = entry.mtimeMs;
+type CacheWalkTask = () => void | Promise<void>;
+
+type CacheWalk = {
+  enqueue(task: CacheWalkTask): void;
+  run(): Promise<void>;
+};
+
+function createCacheWalk(concurrency: number): CacheWalk {
+  const queue: CacheWalkTask[] = [];
+  let running = 0;
+  let settled = false;
+  let resolveDone: (() => void) | undefined;
+  let rejectDone: ((error: unknown) => void) | undefined;
+  const done = new Promise<void>((resolve, reject) => {
+    resolveDone = resolve;
+    rejectDone = reject;
+  });
+  const pump = (): void => {
+    if (settled) return;
+    if (queue.length === 0 && running === 0) {
+      settled = true;
+      resolveDone?.();
+      return;
     }
-  }
-  return { path: entryPath, size, mtimeMs: hasChildren ? mtimeMs : info.mtimeMs };
+    while (running < concurrency && queue.length > 0) {
+      const task = queue.shift();
+      if (task === undefined) break;
+      running++;
+      Promise.resolve()
+        .then(task)
+        .then(
+          () => {
+            running--;
+            pump();
+          },
+          error => {
+            running--;
+            if (settled) return;
+            settled = true;
+            rejectDone?.(error);
+          }
+        );
+    }
+  };
+  return {
+    enqueue(task) {
+      if (settled) return;
+      queue.push(task);
+      pump();
+    },
+    run() {
+      pump();
+      return done;
+    },
+  };
+}
+
+function enqueueCacheEntryMeasurement(
+  walk: CacheWalk,
+  entryPath: string,
+  onDone: (entry: CacheEntry | undefined) => void
+): void {
+  const node = {
+    path: entryPath,
+    size: 0,
+    mtimeMs: 0,
+    directoryMtimeMs: 0,
+    hasChildren: false,
+    pendingChildren: 0,
+    completed: false,
+  };
+  const complete = (entry: CacheEntry | undefined): void => {
+    if (node.completed) return;
+    node.completed = true;
+    onDone(entry);
+  };
+  const finalize = (): void => {
+    if (node.completed || node.pendingChildren > 0) return;
+    complete({
+      path: node.path,
+      size: node.size,
+      mtimeMs: node.hasChildren ? node.mtimeMs : node.directoryMtimeMs,
+    });
+  };
+  walk.enqueue(async () => {
+    const info = await fs.lstat(entryPath).catch(() => undefined);
+    if (node.completed) return;
+    if (info === undefined) {
+      complete(undefined);
+      return;
+    }
+    if (!info.isDirectory()) {
+      complete({ path: entryPath, size: info.size, mtimeMs: info.mtimeMs });
+      return;
+    }
+    node.directoryMtimeMs = info.mtimeMs;
+    walk.enqueue(async () => {
+      const children = await fs.readdir(entryPath, { withFileTypes: true }).catch(() => undefined);
+      if (node.completed) return;
+      if (children === undefined) {
+        complete({ path: node.path, size: 0, mtimeMs: node.directoryMtimeMs });
+        return;
+      }
+      for (const child of children) {
+        node.pendingChildren++;
+        enqueueCacheEntryMeasurement(walk, path.join(entryPath, child.name), entry => {
+          if (node.completed) return;
+          node.pendingChildren--;
+          if (entry !== undefined) {
+            node.hasChildren = true;
+            node.size += entry.size;
+            if (entry.mtimeMs > node.mtimeMs) node.mtimeMs = entry.mtimeMs;
+          }
+          finalize();
+        });
+      }
+      finalize();
+    });
+  });
 }
 
 // Only container directories are traversed; every other child (a whole dlx
@@ -170,22 +270,25 @@ function isCacheContainer(root: string, candidate: string): boolean {
 
 async function collectCacheEntries(root: string): Promise<CacheEntry[]> {
   const entries: CacheEntry[] = [];
-  const collect = async (directory: string): Promise<void> => {
-    const children = await fs.readdir(directory, { withFileTypes: true }).catch(() => undefined);
-    if (children === undefined) return;
-    for (const child of children) {
-      const fullPath = path.join(directory, child.name);
-      const info = await fs.lstat(fullPath).catch(() => undefined);
-      if (info === undefined) continue;
-      if (info.isDirectory() && isCacheContainer(root, fullPath)) {
-        await collect(fullPath);
-        continue;
+  const walk = createCacheWalk(MAX_PNPM_CACHE_WALK_CONCURRENCY);
+  const collectDirectory = (directory: string): void => {
+    walk.enqueue(async () => {
+      const children = await fs.readdir(directory, { withFileTypes: true }).catch(() => undefined);
+      if (children === undefined) return;
+      for (const child of children) {
+        const fullPath = path.join(directory, child.name);
+        if (child.isDirectory() && isCacheContainer(root, fullPath)) {
+          collectDirectory(fullPath);
+          continue;
+        }
+        enqueueCacheEntryMeasurement(walk, fullPath, entry => {
+          if (entry !== undefined) entries.push(entry);
+        });
       }
-      const entry = await measureCacheEntry(fullPath);
-      if (entry !== undefined) entries.push(entry);
-    }
+    });
   };
-  await collect(root);
+  collectDirectory(root);
+  await walk.run();
   return entries;
 }
 
@@ -201,26 +304,39 @@ async function removeCacheEntry(
   removeTrustedPathAt(rootFd, path.relative(root, entryPath));
 }
 
-async function prunePnpmCache(
+function beginPrunePnpmCache(
   root: string,
   maxBytes: number,
   ttlMs: number,
   rootFd?: number
 ): Promise<void> {
-  const isActive = () => (cacheRootStates.get(root)?.active ?? 0) > 0;
-  if (isActive()) return;
   let ownedFd: number | undefined;
-  try {
-    if (rootFd !== undefined) {
-      try {
-        ownedFd = duplicatePinnedDirectory(rootFd);
-        const lexical = fsSync.statSync(root);
-        const pinned = fsSync.fstatSync(ownedFd);
-        if (lexical.dev !== pinned.dev || lexical.ino !== pinned.ino) return;
-      } catch {
-        return;
+  if (rootFd !== undefined) {
+    try {
+      ownedFd = duplicatePinnedDirectory(rootFd);
+      const lexical = fsSync.statSync(root);
+      const pinned = fsSync.fstatSync(ownedFd);
+      if (lexical.dev !== pinned.dev || lexical.ino !== pinned.ino) {
+        closePinnedDescriptor(ownedFd);
+        return Promise.resolve();
       }
+    } catch {
+      if (ownedFd !== undefined) closePinnedDescriptor(ownedFd);
+      return Promise.resolve();
     }
+  }
+  return prunePnpmCache(root, maxBytes, ttlMs, ownedFd);
+}
+
+async function prunePnpmCache(
+  root: string,
+  maxBytes: number,
+  ttlMs: number,
+  ownedFd?: number
+): Promise<void> {
+  const isActive = () => (cacheRootStates.get(root)?.active ?? 0) > 0;
+  try {
+    if (isActive()) return;
     let entries = await collectCacheEntries(root);
     const cutoff = Date.now() - ttlMs;
     const expired = entries.filter(entry => entry.mtimeMs < cutoff);
@@ -246,20 +362,14 @@ async function prunePnpmCache(
   }
 }
 
-async function releasePnpmCache(
-  root: string,
-  maxBytes: number,
-  ttlMs: number,
-  wait: boolean,
-  rootFd?: number
-): Promise<void> {
+function releasePnpmCache(root: string, maxBytes: number, ttlMs: number, rootFd?: number): void {
   const state = cacheRootStates.get(root);
   if (state === undefined) return;
   if (state.active > 0) state.active--;
   if (state.active > 0) return;
   notifyIdleWaiters(state);
   if (state.invalidation !== undefined || state.maintenance !== undefined) return;
-  const maintenance = prunePnpmCache(root, maxBytes, ttlMs, rootFd)
+  const maintenance = beginPrunePnpmCache(root, maxBytes, ttlMs, rootFd)
     .catch(() => undefined)
     .finally(() => {
       if (state.maintenance === maintenance) state.maintenance = undefined;
@@ -273,7 +383,6 @@ async function releasePnpmCache(
       }
     });
   state.maintenance = maintenance;
-  if (wait) await maintenance;
 }
 
 /** Drop the shared pnpm dlx cache used by remote runtime skill installations. */
@@ -307,6 +416,25 @@ export async function invalidateRuntimeSkillsPnpmCache(cacheDir: string): Promis
       invalidation.resolve();
     }
     return;
+  }
+}
+
+/** Wait for background pnpm cache maintenance and active installs to settle. */
+export async function waitForRuntimeSkillsPnpmCacheMaintenance(cacheDir: string): Promise<void> {
+  const root = path.resolve(cacheDir);
+  for (;;) {
+    const state = cacheRootStates.get(root);
+    if (state === undefined) return;
+    if (state.invalidation !== undefined) {
+      await state.invalidation.catch(() => undefined);
+      continue;
+    }
+    if (state.maintenance !== undefined) {
+      await state.maintenance.catch(() => undefined);
+      continue;
+    }
+    if (state.active === 0) return;
+    await waitForCacheIdle(state);
   }
 }
 
@@ -640,7 +768,6 @@ export async function writeRuntimeSkills(
   let batchRoot: string | undefined;
   let batchRootFd: number | null = null;
   let cacheAcquired = false;
-  let completed = false;
   let skillsFd: number | null = null;
   const remoteState: { failure?: unknown; failed: boolean } = { failed: false };
 
@@ -770,7 +897,6 @@ export async function writeRuntimeSkills(
     await remoteCompletion;
     if (remoteState.failed) throw remoteState.failure;
     throwIfAborted();
-    completed = true;
   } catch (error) {
     batchAbort.abort(error);
     failure = error;
@@ -795,16 +921,10 @@ export async function writeRuntimeSkills(
     } finally {
       try {
         if (cacheAcquired) {
-          // Prune in the background on failures so abort/error propagation is not
-          // delayed by cache maintenance; successful batches wait for the result.
+          // Prune in the background so completion and error propagation are not
+          // delayed by cache maintenance.
           try {
-            await releasePnpmCache(
-              cacheRoot,
-              cacheMaxBytes,
-              cacheTtlMs,
-              completed,
-              options.pnpmCacheFd
-            );
+            releasePnpmCache(cacheRoot, cacheMaxBytes, cacheTtlMs, options.pnpmCacheFd);
           } catch (error) {
             recordCleanupFailure(error);
           }

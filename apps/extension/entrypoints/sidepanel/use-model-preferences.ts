@@ -1,6 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryObserverResult, RefetchOptions } from '@tanstack/react-query';
-import { favoriteToggleAction } from '@kilocode/app-shared/model-variants';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { SignedInAccount } from '@/src/shared/account-credential';
 import { EXTENSION_UTS_SCOPES } from '@/src/shared/uts-scopes';
@@ -18,6 +17,7 @@ import {
   applyFavoriteToggleCompletionUi,
   deriveModelPreferencesStatus,
   emptyFavoriteIds,
+  favoriteToggleAction,
   reduceTerminalLatch,
   runOptimisticFavoriteToggle,
 } from './model-preferences-state';

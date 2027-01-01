@@ -1,9 +1,12 @@
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import type { FavoriteToggleAction } from '@kilocode/app-shared/model-variants';
+import { favoriteToggleAction } from '@kilocode/app-shared/model-variants';
 import type {
   ModelPreferencesErrorKind,
   ModelPreferencesLastSelected,
 } from '@/src/shared/model-preferences-client';
+
+export { favoriteToggleAction };
 
 export type ModelPreferencesStatus = 'loading' | 'ready' | 'retryable' | 'terminal';
 

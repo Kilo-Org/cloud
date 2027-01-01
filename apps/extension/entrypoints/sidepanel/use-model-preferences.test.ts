@@ -76,6 +76,32 @@ const favoritesResponse = (favorites: string[]): Response =>
 const mutationSuccessResponse = (): Response =>
   jsonResponse({ result: { data: { success: true } } });
 
+const parseFavoriteRequestBody = (body: BodyInit | null | undefined): { model: string } => {
+  if (typeof body !== 'string') {
+    throw new Error('expected string request body');
+  }
+  const parsed: unknown = JSON.parse(body);
+  if (
+    typeof parsed !== 'object' ||
+    parsed === null ||
+    !('model' in parsed) ||
+    typeof parsed.model !== 'string'
+  ) {
+    throw new Error('expected request body with a string model');
+  }
+  return { model: parsed.model };
+};
+
+const readRequestUrl = (input: RequestInfo | URL): string => {
+  if (typeof input === 'string') {
+    return input;
+  }
+  if (input instanceof URL) {
+    return input.href;
+  }
+  return input.url;
+};
+
 const errorResponse = (status: number): Response =>
   jsonResponse({ error: { message: `model preferences error ${status}` } }, status);
 
@@ -650,14 +676,11 @@ describe('useModelPreferences hook', () => {
     let favorites = ['model-a', 'remote:kilo:model-a'];
     const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === 'POST') {
-        const body = JSON.parse(String(init.body)) as { model: string };
-        const rawUrl =
-          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-        if (rawUrl.includes('modelPreferences.removeFavorite')) {
-          favorites = favorites.filter(id => id !== body.model);
-        } else {
-          favorites = [...favorites, body.model];
-        }
+        const body = parseFavoriteRequestBody(init.body);
+        const rawUrl = readRequestUrl(input);
+        favorites = rawUrl.includes('modelPreferences.removeFavorite')
+          ? favorites.filter(id => id !== body.model)
+          : [...favorites, body.model];
         return Promise.resolve(mutationSuccessResponse());
       }
 
@@ -686,15 +709,18 @@ describe('useModelPreferences hook', () => {
       fetchMock.mock.calls
         .filter(([, init]) => init?.method === 'POST')
         .map(([input, init]) => ({
-          model: (JSON.parse(String(init?.body)) as { model: string }).model,
-          url: typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+          model: parseFavoriteRequestBody(init?.body).model,
+          url: readRequestUrl(input),
         }));
 
-    expect(postCalls()).toMatchObject([
-      { model: 'model-a', url: expect.stringContaining('modelPreferences.removeFavorite') },
+    expect(postCalls()).toStrictEqual([
+      {
+        model: 'model-a',
+        url: 'https://api.kilo.test/api/trpc/modelPreferences.removeFavorite',
+      },
       {
         model: 'remote:kilo:model-a',
-        url: expect.stringContaining('modelPreferences.removeFavorite'),
+        url: 'https://api.kilo.test/api/trpc/modelPreferences.removeFavorite',
       },
     ]);
     await waitFor(() => {
@@ -707,9 +733,9 @@ describe('useModelPreferences hook', () => {
     await waitFor(() => {
       expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(3);
     });
-    expect(postCalls()[2]).toMatchObject({
+    expect(postCalls()[2]).toStrictEqual({
       model: 'model-a',
-      url: expect.stringContaining('modelPreferences.addFavorite'),
+      url: 'https://api.kilo.test/api/trpc/modelPreferences.addFavorite',
     });
   });
 

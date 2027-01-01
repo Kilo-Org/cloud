@@ -8,14 +8,17 @@ import {
   isCompactionSummaryPart,
   kilo2AssetKey,
   kilo2PartPosition,
+  kilo2Projection,
   kilo2ToolFileId,
   readKilo2Messages,
 } from './kilo2-source-messages';
+import { NATIVE_MESSAGE_MAX_PARTS } from './limits';
 import {
   kilo2MessageSchema,
   kilo2PartFileId,
   kilo2PartId,
   kilo2SummaryPartId,
+  type Kilo2Message,
 } from '@kilocode/session-ingest-contracts';
 import { findLatestContextUsage } from './context-usage';
 
@@ -1501,6 +1504,643 @@ describe('absolute remote native attachments display without their file part', (
     });
     expect(hasIncompleteKilo2Assets(unmappedMediaTool)).toBe(true);
     expect(hasUnresolvedKilo2Assets(unmappedMediaTool)).toBe(true);
+  });
+});
+
+describe('incremental live v2 message projection', () => {
+  const send = (
+    reader: ReturnType<typeof createConversationSourceReader>,
+    message: unknown,
+    extra: Record<string, unknown> = {}
+  ) =>
+    reader.read(
+      wire('conversation.message.updated', {
+        sessionID: session.id,
+        source,
+        message,
+        ...extra,
+      })
+    ).events;
+
+  const mixedMessage = (id: string, length = 24) => ({
+    id,
+    type: 'assistant',
+    time: { created: 2 },
+    content: Array.from({ length }, (_, index) => {
+      if (index % 4 === 0)
+        return {
+          type: 'tool',
+          id: `call_${index}`,
+          name: 'read',
+          state: {
+            status: 'completed',
+            input: { path: `file-${index}` },
+            content: [
+              { type: 'text', text: `result ${index}` },
+              {
+                type: 'file',
+                uri: `data:image/png;base64,AQ${index % 80}`,
+                mime: 'image/png',
+                name: `page-${index}.png`,
+              },
+            ],
+          },
+        };
+      if (index % 4 === 1)
+        return {
+          type: 'reasoning',
+          text: `thinking ${index}`,
+          time: { created: 2 + index, completed: 3 + index },
+        };
+      return { type: 'text', text: `line ${index}` };
+    }),
+  });
+
+  it('reuses unchanged content items on identical updates', () => {
+    const reader = createConversationSourceReader();
+    const message = mixedMessage('msg_identical');
+    const work = jest.spyOn(kilo2Projection, 'projectContentItem');
+    try {
+      const first = send(reader, message);
+      expect(first[0]).toMatchObject({ type: 'message.updated', info: { id: message.id } });
+      expect(first.filter(event => event.type === 'message.part.updated').length).toBeGreaterThan(
+        20
+      );
+      work.mockClear();
+      expect(send(reader, message)).toEqual([]);
+      expect(work).not.toHaveBeenCalled();
+    } finally {
+      work.mockRestore();
+    }
+  });
+
+  it('projects only one changed item in a long mixed message', () => {
+    const reader = createConversationSourceReader();
+    const message = mixedMessage('msg_single_change');
+    send(reader, message);
+    const work = jest.spyOn(kilo2Projection, 'projectContentItem');
+    try {
+      work.mockClear();
+      const changed = {
+        ...message,
+        content: message.content.map((item, index) =>
+          index === 22 && item.type === 'text' ? { ...item, text: 'changed' } : item
+        ),
+      };
+      const events = send(reader, changed);
+      expect(work).toHaveBeenCalledTimes(1);
+      expect(events).toEqual([
+        {
+          type: 'message.part.updated',
+          part: expect.objectContaining({
+            id: kilo2PartId(message.id, 22),
+            type: 'text',
+            text: 'changed',
+          }),
+        },
+      ]);
+    } finally {
+      work.mockRestore();
+    }
+  });
+
+  it('projects only appended items and removes absent entries silently', () => {
+    const reader = createConversationSourceReader();
+    const message = mixedMessage('msg_append_remove');
+    send(reader, message);
+    const work = jest.spyOn(kilo2Projection, 'projectContentItem');
+    try {
+      work.mockClear();
+      const appended = {
+        ...message,
+        content: [...message.content, { type: 'text', text: 'appended' }],
+      };
+      const appendedEvents = send(reader, appended);
+      expect(work).toHaveBeenCalledTimes(1);
+      expect(appendedEvents).toEqual([
+        {
+          type: 'message.part.updated',
+          part: expect.objectContaining({
+            id: kilo2PartId(message.id, message.content.length),
+            text: 'appended',
+          }),
+        },
+      ]);
+
+      work.mockClear();
+      const removed = send(reader, message);
+      expect(work).not.toHaveBeenCalled();
+      expect(removed).toEqual([]);
+
+      work.mockClear();
+      const restored = send(reader, appended);
+      expect(work).toHaveBeenCalledTimes(1);
+      expect(restored).toEqual([
+        {
+          type: 'message.part.updated',
+          part: expect.objectContaining({
+            id: kilo2PartId(message.id, message.content.length),
+            text: 'appended',
+          }),
+        },
+      ]);
+    } finally {
+      work.mockRestore();
+    }
+  });
+
+  it('reprojects only the changed positions when content is reordered', () => {
+    const reader = createConversationSourceReader();
+    const message = mixedMessage('msg_reorder');
+    send(reader, message);
+    const work = jest.spyOn(kilo2Projection, 'projectContentItem');
+    try {
+      work.mockClear();
+      const reordered = {
+        ...message,
+        content: message.content.map((item, index) => {
+          if (index === 18) return message.content[19];
+          if (index === 19) return message.content[18];
+          return item;
+        }),
+      };
+      const events = send(reader, reordered);
+      expect(work).toHaveBeenCalledTimes(2);
+      expect(events).toHaveLength(2);
+      expect(events).toEqual([
+        {
+          type: 'message.part.updated',
+          part: expect.objectContaining({
+            id: kilo2PartId(message.id, 18),
+            text: 'line 19',
+          }),
+        },
+        {
+          type: 'message.part.updated',
+          part: expect.objectContaining({
+            id: kilo2PartId(message.id, 19),
+            text: 'line 18',
+          }),
+        },
+      ]);
+    } finally {
+      work.mockRestore();
+    }
+  });
+
+  it('reprojects message context changes and emits only changed info or parts', () => {
+    const reader = createConversationSourceReader();
+    const message = mixedMessage('msg_context', 8);
+    send(reader, message);
+    const work = jest.spyOn(kilo2Projection, 'projectContentItem');
+    try {
+      work.mockClear();
+      const infoChanged = send(reader, { ...message, cost: 42 });
+      expect(work).toHaveBeenCalledTimes(message.content.length);
+      expect(infoChanged).toEqual([
+        {
+          type: 'message.updated',
+          info: expect.objectContaining({ id: message.id, cost: 42 }),
+        },
+      ]);
+
+      work.mockClear();
+      const parentChanged = send(reader, message, { parentID: user.id });
+      expect(work).toHaveBeenCalledTimes(message.content.length);
+      expect(parentChanged).toEqual([
+        {
+          type: 'message.updated',
+          info: expect.objectContaining({ id: message.id, parentID: user.id }),
+        },
+      ]);
+
+      work.mockClear();
+      const alternateSource = {
+        version: 'v2' as const,
+        session: {
+          ...session,
+          model: { providerID: 'kilo', id: 'other-model', variant: 'high' },
+        },
+      };
+      const modelChanged = send(reader, message, {
+        source: alternateSource,
+        parentID: user.id,
+      });
+      expect(work).toHaveBeenCalledTimes(message.content.length);
+      expect(modelChanged).toEqual([
+        {
+          type: 'message.updated',
+          info: expect.objectContaining({
+            id: message.id,
+            modelID: 'other-model',
+            variant: 'high',
+          }),
+        },
+      ]);
+    } finally {
+      work.mockRestore();
+    }
+  });
+
+  it('keeps tool-result file identities stable when only attachments change', () => {
+    const reader = createConversationSourceReader();
+    const content: NonNullable<Kilo2Message['content']> = [
+      { type: 'text', text: 'before' },
+      {
+        type: 'tool',
+        id: 'call_read',
+        name: 'read',
+        state: {
+          status: 'completed',
+          input: { path: 'page.png' },
+          content: [
+            { type: 'text', text: 'result' },
+            {
+              type: 'file',
+              uri: 'data:image/png;base64,AQID',
+              mime: 'image/png',
+              name: 'page.png',
+            },
+          ],
+        },
+      },
+      { type: 'text', text: 'after' },
+    ];
+    const message: Kilo2Message = {
+      id: 'msg_tool_files',
+      type: 'assistant',
+      time: { created: 2 },
+      content,
+    };
+    const fileId = kilo2ToolFileId(message.id, 1, 1);
+    const first = send(reader, message);
+    expect(first.filter(event => event.type === 'message.part.updated')).toHaveLength(4);
+    const work = jest.spyOn(kilo2Projection, 'projectContentItem');
+    try {
+      work.mockClear();
+      const editedContent = content.map((item, index) =>
+        index === 0 ? { ...item, text: 'before edited' } : item
+      );
+      const textChanged = send(reader, {
+        ...message,
+        content: editedContent,
+      });
+      expect(work).toHaveBeenCalledTimes(1);
+      expect(textChanged).toEqual([
+        {
+          type: 'message.part.updated',
+          part: expect.objectContaining({ id: kilo2PartId(message.id, 0), text: 'before edited' }),
+        },
+      ]);
+
+      work.mockClear();
+      const fileChanged = send(reader, {
+        ...message,
+        content: editedContent.map((item, index) => {
+          if (index !== 1 || !item.state) return item;
+          return {
+            ...item,
+            state: {
+              ...item.state,
+              content: [
+                { type: 'text', text: 'result' },
+                {
+                  type: 'file',
+                  uri: 'data:image/png;base64,BAUG',
+                  mime: 'image/png',
+                  name: 'page-updated.png',
+                },
+              ],
+            },
+          };
+        }),
+      });
+      expect(work).toHaveBeenCalledTimes(1);
+      expect(fileChanged).toEqual([
+        {
+          type: 'message.part.updated',
+          part: expect.objectContaining({
+            id: fileId,
+            type: 'file',
+            url: 'data:image/png;base64,BAUG',
+            filename: 'page-updated.png',
+          }),
+        },
+      ]);
+
+      work.mockClear();
+      const fileRemoved = send(reader, {
+        ...message,
+        content: editedContent.map((item, index) => {
+          if (index !== 1 || !item.state) return item;
+          return {
+            ...item,
+            state: {
+              ...item.state,
+              content: [{ type: 'text', text: 'result' }],
+            },
+          };
+        }),
+      });
+      expect(work).toHaveBeenCalledTimes(1);
+      expect(fileRemoved).toEqual([]);
+    } finally {
+      work.mockRestore();
+    }
+  });
+
+  it('keeps compaction content identities and reconciles state and summary changes', () => {
+    const reader = createConversationSourceReader();
+    const message = {
+      id: 'msg_compaction_incremental',
+      type: 'compaction',
+      time: { created: 2, completed: 3 },
+      reason: 'auto',
+      summary: 'first summary',
+      content: [
+        { type: 'text', text: 'summary body' },
+        {
+          type: 'tool',
+          id: 'call_compact',
+          name: 'read',
+          state: { status: 'completed', input: { path: 'a' }, content: [] },
+        },
+        { type: 'text', text: 'tail' },
+      ],
+    };
+    const first = send(reader, message);
+    expect(
+      first.flatMap(event => (event.type === 'message.part.updated' ? [event.part.id] : []))
+    ).toEqual([
+      kilo2PartId(message.id, 0),
+      kilo2SummaryPartId(message.id),
+      kilo2PartId(message.id, 1),
+      kilo2PartId(message.id, 2),
+      kilo2PartId(message.id, 3),
+    ]);
+    const work = jest.spyOn(kilo2Projection, 'projectContentItem');
+    try {
+      work.mockClear();
+      const tailEdited = {
+        ...message,
+        content: message.content.map((item, index) =>
+          index === 2 ? { ...item, text: 'tail edited' } : item
+        ),
+      };
+      const tailChanged = send(reader, tailEdited);
+      expect(work).toHaveBeenCalledTimes(1);
+      expect(tailChanged).toEqual([
+        {
+          type: 'message.part.updated',
+          part: expect.objectContaining({
+            id: kilo2PartId(message.id, 3),
+            text: 'tail edited',
+          }),
+        },
+      ]);
+
+      work.mockClear();
+      const summaryChanged = send(reader, { ...tailEdited, summary: 'second summary' });
+      expect(work).toHaveBeenCalledTimes(message.content.length);
+      expect(summaryChanged).toEqual([
+        {
+          type: 'message.part.updated',
+          part: expect.objectContaining({
+            id: kilo2SummaryPartId(message.id),
+            text: 'second summary',
+          }),
+        },
+      ]);
+
+      work.mockClear();
+      const failed = send(reader, {
+        ...tailEdited,
+        summary: 'second summary',
+        status: 'failed',
+      });
+      expect(work).toHaveBeenCalledTimes(message.content.length);
+      expect(failed).toEqual([
+        {
+          type: 'message.updated',
+          info: expect.objectContaining({
+            id: message.id,
+            error: expect.objectContaining({ name: 'UnknownError' }),
+          }),
+        },
+      ]);
+
+      work.mockClear();
+      const recovered = send(reader, { ...tailEdited, summary: 'second summary' });
+      expect(work).toHaveBeenCalledTimes(message.content.length);
+      expect(recovered).toEqual([
+        { type: 'message.updated', info: expect.objectContaining({ id: message.id }) },
+        {
+          type: 'message.part.updated',
+          part: expect.objectContaining({
+            id: kilo2SummaryPartId(message.id),
+            text: 'second summary',
+          }),
+        },
+      ]);
+      expect(recovered[0]).not.toHaveProperty('info.error');
+    } finally {
+      work.mockRestore();
+    }
+  });
+
+  it('invalidates a streamed part without reprojecting unchanged content', () => {
+    const reader = createConversationSourceReader();
+    const message = mixedMessage('msg_live_invalidation', 6);
+    send(reader, message);
+    const work = jest.spyOn(kilo2Projection, 'projectContentItem');
+    try {
+      const live = reader.read(
+        wire('conversation.event', {
+          sessionID: session.id,
+          source: { version: 'v2' },
+          event: {
+            id: 'evt_text',
+            type: 'session.text.ended',
+            data: {
+              sessionID: session.id,
+              assistantMessageID: message.id,
+              ordinal: 0,
+              text: 'line 2',
+            },
+          },
+        })
+      ).events;
+      expect(live).toEqual([
+        expect.objectContaining({
+          type: 'message.part.updated',
+          part: expect.objectContaining({ id: kilo2PartId(message.id, 2) }),
+        }),
+      ]);
+
+      work.mockClear();
+      const next = send(reader, message);
+      expect(work).not.toHaveBeenCalled();
+      expect(next).toEqual([
+        {
+          type: 'message.part.updated',
+          part: expect.objectContaining({
+            id: kilo2PartId(message.id, 2),
+            text: 'line 2',
+          }),
+        },
+      ]);
+    } finally {
+      work.mockRestore();
+    }
+  });
+
+  it('does not replace the last successful projection with unresolved or failed updates', () => {
+    const reader = createConversationSourceReader();
+    const message = {
+      id: 'msg_unresolved_preserves',
+      type: 'assistant',
+      time: { created: 2 },
+      content: [
+        { type: 'text', text: 'stable' },
+        {
+          type: 'tool',
+          id: 'call_unresolved_preserves',
+          name: 'browser',
+          state: {
+            status: 'completed',
+            input: {},
+            content: [{ type: 'text', text: 'result' }],
+          },
+        },
+      ],
+    };
+    send(reader, message);
+    const work = jest.spyOn(kilo2Projection, 'projectContentItem');
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      work.mockClear();
+      const unresolved = {
+        ...message,
+        content: [
+          { type: 'text', text: 'changed but unresolved' },
+          {
+            type: 'tool',
+            id: 'call_unresolved_preserves',
+            name: 'browser',
+            state: {
+              status: 'completed',
+              input: {},
+              content: [
+                {
+                  type: 'file',
+                  uri: `media:${'c'.repeat(64)}`,
+                  mime: 'image/png',
+                },
+              ],
+            },
+          },
+        ],
+      };
+      expect(send(reader, unresolved)).toEqual([]);
+      expect(work).not.toHaveBeenCalled();
+
+      work.mockImplementationOnce(() => {
+        throw new Error('projection failed');
+      });
+      const broken = {
+        ...message,
+        content: [{ type: 'text', text: 'stable edited' }, message.content[1]],
+      };
+      expect(send(reader, broken)).toEqual([]);
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining(message.id), expect.any(Error));
+
+      work.mockClear();
+      expect(send(reader, message)).toEqual([]);
+      expect(work).not.toHaveBeenCalled();
+    } finally {
+      work.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('falls back to full projection on cache expiry and eviction', () => {
+    let now = 200_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const work = jest.spyOn(kilo2Projection, 'projectContentItem');
+    try {
+      const reader = createConversationSourceReader();
+      const message = mixedMessage('msg_expiry_work', 5);
+      const initial = send(reader, message);
+      const initialPartCount = initial.filter(
+        event => event.type === 'message.part.updated'
+      ).length;
+      work.mockClear();
+      now += 60_001;
+      const expired = send(reader, message);
+      expect(work).toHaveBeenCalledTimes(message.content.length);
+      expect(expired[0]).toMatchObject({ type: 'message.updated', info: { id: message.id } });
+      expect(expired.filter(event => event.type === 'message.part.updated')).toHaveLength(
+        initialPartCount
+      );
+
+      const evictionReader = createConversationSourceReader();
+      for (let index = 0; index <= 2048; index += 1) {
+        send(evictionReader, {
+          id: `msg_eviction_${index}`,
+          type: 'assistant',
+          time: { created: 2 },
+          content: [{ type: 'text', text: `item ${index}` }],
+        });
+      }
+      work.mockClear();
+      const evicted = send(evictionReader, {
+        id: 'msg_eviction_0',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [{ type: 'text', text: 'item 0' }],
+      });
+      expect(work).toHaveBeenCalledTimes(1);
+      expect(evicted).toEqual([
+        { type: 'message.updated', info: expect.objectContaining({ id: 'msg_eviction_0' }) },
+        {
+          type: 'message.part.updated',
+          part: expect.objectContaining({
+            id: kilo2PartId('msg_eviction_0', 0),
+            text: 'item 0',
+          }),
+        },
+      ]);
+    } finally {
+      work.mockRestore();
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('falls back to full projection for oversized messages', () => {
+    const reader = createConversationSourceReader();
+    const content = Array.from({ length: NATIVE_MESSAGE_MAX_PARTS + 1 }, () => ({
+      type: 'noop',
+    }));
+    const message = {
+      id: 'msg_oversized',
+      type: 'assistant',
+      time: { created: 2 },
+      content,
+    };
+    const work = jest.spyOn(kilo2Projection, 'projectContentItem');
+    try {
+      const first = send(reader, message);
+      expect(work).toHaveBeenCalledTimes(content.length);
+      expect(first).toEqual([
+        { type: 'message.updated', info: expect.objectContaining({ id: message.id }) },
+      ]);
+
+      work.mockClear();
+      expect(send(reader, message)).toEqual([]);
+      expect(work).toHaveBeenCalledTimes(content.length);
+    } finally {
+      work.mockRestore();
+    }
   });
 });
 

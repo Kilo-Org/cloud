@@ -2,6 +2,8 @@ import {
   kilo2ConversationEventSchema,
   kilo2ConversationMessageSchema,
   kilo2PartId,
+  type Kilo2Message,
+  type Kilo2Session,
 } from '@kilocode/session-ingest-contracts';
 import { normalize, type NormalizedEvent } from './normalizer';
 import { setBounded, setBoundedExpiring } from './bounded-map';
@@ -13,11 +15,14 @@ import {
   type NativeTextReasoningEventType,
 } from './native-conversation-reducer';
 import {
-  projectKilo2Message,
+  hasUnresolvedKilo2Assets,
+  kilo2Projection,
+  projectKilo2MessageHeader,
   readKilo2ContentLayout,
   isCompactionSummaryPart,
   kilo2ContentLayoutKey,
   kilo2PartPosition,
+  type Kilo2ContentItem,
   type Kilo2ContentLayout,
 } from './kilo2-source-messages';
 import { NATIVE_MESSAGE_MAX_PARTS } from './limits';
@@ -28,10 +33,22 @@ const MAX_TRACKED_MESSAGES = 2048;
 const EMISSION_CACHE_TTL_MS = 60_000;
 
 type ProjectedMessage = SessionSnapshot['messages'][number];
+type CachedContentItem = {
+  native: Kilo2ContentItem;
+  parts: ProjectedMessage['parts'];
+};
+type CachedProjection = {
+  info: ProjectedMessage['info'];
+  headerParts: ProjectedMessage['parts'];
+  offset: 0 | 1;
+  type: string;
+  items: CachedContentItem[];
+};
 type EmittedMessage = {
   info: ProjectedMessage['info'];
   parts: Map<string, ProjectedMessage['parts'][number]>;
   expiresAt: number;
+  projection?: CachedProjection;
 };
 
 export type ConversationSource = { version: 'v1' } | { version: 'v2' };
@@ -87,6 +104,72 @@ export function createConversationSourceReader() {
   // update re-emits only what changed. Bounded and TTL-expiring to match the
   // other reader caches; a miss or expiry falls back to full emission.
   const emittedMessages = new Map<string, EmittedMessage>();
+  function projectLiveMessage(
+    session: Kilo2Session,
+    message: Kilo2Message,
+    parentID: string | undefined,
+    cached: EmittedMessage | undefined
+  ): { display: ProjectedMessage; projection: CachedProjection | undefined } | undefined {
+    if (hasUnresolvedKilo2Assets(message)) return undefined;
+    try {
+      const header = projectKilo2MessageHeader(session, message, parentID ?? '');
+      if (!header) return undefined;
+      if (!header.incremental) {
+        return { display: { info: header.info, parts: header.parts }, projection: undefined };
+      }
+      const content = header.message.content ?? [];
+      const reusable = cached?.projection;
+      if (content.length > NATIVE_MESSAGE_MAX_PARTS) {
+        const parts: ProjectedMessage['parts'] = [...header.parts];
+        for (const [index, item] of content.entries()) {
+          const itemParts = kilo2Projection.projectContentItem(
+            session,
+            header.message,
+            index,
+            item
+          );
+          for (const part of itemParts) parts.push(part);
+        }
+        return { display: { info: header.info, parts }, projection: undefined };
+      }
+      const reusableProjection =
+        reusable !== undefined &&
+        reusable.offset === header.offset &&
+        reusable.type === header.type &&
+        structurallyEqual(reusable.info, header.info) &&
+        structurallyEqual(reusable.headerParts, header.parts)
+          ? reusable
+          : undefined;
+      const headerParts = reusableProjection?.headerParts ?? header.parts;
+      const parts: ProjectedMessage['parts'] = [...headerParts];
+      const items: CachedContentItem[] = [];
+      for (const [index, item] of content.entries()) {
+        const previous = reusableProjection?.items[index];
+        if (previous !== undefined && structurallyEqual(previous.native, item)) {
+          items.push(previous);
+          for (const part of previous.parts) parts.push(part);
+          continue;
+        }
+        const itemParts = kilo2Projection.projectContentItem(session, header.message, index, item);
+        const entry = { native: item, parts: itemParts };
+        items.push(entry);
+        for (const part of itemParts) parts.push(part);
+      }
+      return {
+        display: { info: header.info, parts },
+        projection: {
+          info: header.info,
+          headerParts,
+          offset: header.offset,
+          type: header.type,
+          items,
+        },
+      };
+    } catch (error) {
+      console.error(`[ConversationSource] Native message ${message.id} projection failed:`, error);
+      return undefined;
+    }
+  }
   function markCompleted(messageId: string): void {
     completed.add(messageId);
     if (completed.size > MAX_TRACKED_MESSAGES) {
@@ -129,14 +212,15 @@ export function createConversationSourceReader() {
       const { source, message, parentID } = parsed.data;
       if (message.time.completed !== undefined) markCompleted(message.id);
       setBounded(layouts, message.id, readKilo2ContentLayout(message), MAX_TRACKED_MESSAGES);
-      // A live event must never throw into the socket handler: omit only the message
-      // that cannot display and keep the rest of the event batch.
-      const display = projectKilo2Message(source.session, message, parentID);
-      if (!display) return [];
-      observeReasoning(message.id, display.parts);
       const now = Date.now();
       const previous = emittedMessages.get(message.id);
       const cached = previous !== undefined && now < previous.expiresAt ? previous : undefined;
+      // A live event must never throw into the socket handler: omit only the message
+      // that cannot display and keep the rest of the event batch.
+      const projected = projectLiveMessage(source.session, message, parentID, cached);
+      if (!projected) return [];
+      const display = projected.display;
+      observeReasoning(message.id, display.parts);
       const events: NormalizedEvent[] = [];
       if (!cached || !structurallyEqual(cached.info, display.info)) {
         events.push({ type: 'message.updated', info: display.info });
@@ -152,7 +236,12 @@ export function createConversationSourceReader() {
       setBoundedExpiring(
         emittedMessages,
         message.id,
-        { info: display.info, parts: emittedParts, expiresAt: now + EMISSION_CACHE_TTL_MS },
+        {
+          info: display.info,
+          parts: emittedParts,
+          expiresAt: now + EMISSION_CACHE_TTL_MS,
+          ...(projected.projection === undefined ? {} : { projection: projected.projection }),
+        },
         MAX_TRACKED_MESSAGES,
         now
       );

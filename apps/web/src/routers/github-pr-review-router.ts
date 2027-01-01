@@ -325,6 +325,41 @@ const PULL_REQUEST_FRAGMENT_QUERY = /* GraphQL */ `
   }
 `;
 
+const COMMENT_REACTION_GROUPS_SELECTION = /* GraphQL */ `
+  reactionGroups {
+    content
+    viewerHasReacted
+    reactors(first: 0) {
+      totalCount
+    }
+  }
+`;
+
+const COMMENT_SELECTION = /* GraphQL */ `
+  databaseId
+  id
+  body
+  createdAt
+  author {
+    login
+    avatarUrl
+  }
+  ${COMMENT_REACTION_GROUPS_SELECTION}
+`;
+
+const REVIEW_THREAD_COMMENT_SELECTION = /* GraphQL */ `
+  databaseId
+  id
+  body
+  diffHunk
+  createdAt
+  author {
+    login
+    avatarUrl
+  }
+  ${COMMENT_REACTION_GROUPS_SELECTION}
+`;
+
 const REVIEW_THREADS_QUERY = /* GraphQL */ `
   query ${PR_REVIEW_GRAPHQL_OPERATIONS.PrReviewThreads}(
     $owner: String!
@@ -342,21 +377,7 @@ const REVIEW_THREADS_QUERY = /* GraphQL */ `
             endCursor
           }
           nodes {
-            databaseId
-            id
-            body
-            createdAt
-            author {
-              login
-              avatarUrl
-            }
-            reactionGroups {
-              content
-              viewerHasReacted
-              reactors(first: 0) {
-                totalCount
-              }
-            }
+            ${COMMENT_SELECTION}
           }
         }
         reviewThreads(first: $first, after: $after) {
@@ -381,22 +402,7 @@ const REVIEW_THREADS_QUERY = /* GraphQL */ `
                 endCursor
               }
               nodes {
-                databaseId
-                id
-                body
-                diffHunk
-                createdAt
-                author {
-                  login
-                  avatarUrl
-                }
-                reactionGroups {
-                  content
-                  viewerHasReacted
-                  reactors(first: 0) {
-                    totalCount
-                  }
-                }
+                ${REVIEW_THREAD_COMMENT_SELECTION}
               }
             }
           }
@@ -416,21 +422,7 @@ const REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY = /* GraphQL */ `
             endCursor
           }
           nodes {
-            databaseId
-            id
-            body
-            createdAt
-            author {
-              login
-              avatarUrl
-            }
-            reactionGroups {
-              content
-              viewerHasReacted
-              reactors(first: 0) {
-                totalCount
-              }
-            }
+            ${COMMENT_SELECTION}
           }
         }
       }
@@ -456,21 +448,7 @@ function buildThreadCommentsBatchQuery(threadCount: number): string {
               endCursor
             }
             nodes {
-              databaseId
-              id
-              body
-              createdAt
-              author {
-                login
-                avatarUrl
-              }
-              reactionGroups {
-                content
-                viewerHasReacted
-                reactors(first: 0) {
-                  totalCount
-                }
-              }
+              ${COMMENT_SELECTION}
             }
           }
         }
@@ -521,21 +499,7 @@ const CONVERSATION_COMMENTS_QUERY = /* GraphQL */ `
             endCursor
           }
           nodes {
-            databaseId
-            id
-            body
-            createdAt
-            author {
-              login
-              avatarUrl
-            }
-            reactionGroups {
-              content
-              viewerHasReacted
-              reactors(first: 0) {
-                totalCount
-              }
-            }
+            ${COMMENT_SELECTION}
           }
         }
       }
@@ -1044,38 +1008,6 @@ function advanceThreadCommentsState(
   }
   state.hasNext = true;
   state.cursor = nextCursor;
-}
-
-export async function fetchAllThreadComments(args: {
-  octokit: ReturnType<typeof createGitHubPrReviewOctokit>;
-  threadId: string;
-  initialConnection: GraphQlCommentConnection;
-  maxBytes?: number;
-  signal?: AbortSignal;
-}): Promise<{ comments: ReturnType<typeof normalizeComment>[]; truncated: boolean }> {
-  const { octokit, threadId, initialConnection, signal } = args;
-  const budget = createCommentByteBudget(args.maxBytes ?? REVIEW_THREADS_MAX_BYTES);
-  const state = initialThreadCommentsState(initialConnection, budget);
-  // Follow the comment cursor until GitHub reports no next page, the
-  // REVIEW_THREAD_COMMENTS_MAX_PAGES ceiling (410 comments), or the byte cap.
-  while (
-    state.hasNext &&
-    state.cursor &&
-    state.pagesLoaded < REVIEW_THREAD_COMMENTS_MAX_PAGES &&
-    !budget.truncated
-  ) {
-    assertNotAborted(signal);
-    const connection = await fetchThreadCommentsPage({
-      octokit,
-      threadId,
-      cursor: state.cursor,
-      signal,
-    });
-    state.pagesLoaded += 1;
-    advanceThreadCommentsState(state, connection, budget);
-  }
-  // A thread that still reports a next page after the loop hit the ceiling.
-  return { comments: state.collected, truncated: budget.truncated || state.hasNext };
 }
 
 export async function fetchAllThreadsComments(args: {
@@ -1997,8 +1929,8 @@ function assertFileWithinReadBudget(bytes: number): void {
 // `Link: rel="next"` is present exactly while another page exists. The last
 // page hint (`Link: rel="last"`) or `total_count` lets us fetch the remaining
 // pages in parallel.
-type CheckListPage = {
-  items: unknown[];
+type CheckListPage<T> = {
+  items: T[];
   linkHasNext: boolean | undefined;
   linkLastPage?: number | undefined;
   totalCount?: number | undefined;
@@ -2014,7 +1946,7 @@ function readLinkLastPage(headers: { link?: string } | undefined): number | unde
   return parsed !== null && Number.isInteger(parsed) && parsed >= 1 ? parsed : undefined;
 }
 
-function advertisedCheckListLastPage(page: CheckListPage): number | undefined {
+function advertisedCheckListLastPage(page: CheckListPage<unknown>): number | undefined {
   if (typeof page.linkLastPage === 'number' && page.linkLastPage >= 1) {
     return page.linkLastPage;
   }
@@ -2030,11 +1962,11 @@ function advertisedCheckListLastPage(page: CheckListPage): number | undefined {
  * at the ceiling with entries left behind, which the response carries so a
  * client can present the rows as partial instead of as the whole list.
  */
-async function fetchBoundedCheckList(args: {
-  fetchPage: (page: number) => Promise<CheckListPage>;
-}): Promise<{ items: unknown[]; truncated: boolean }> {
+async function fetchBoundedCheckList<T>(args: {
+  fetchPage: (page: number) => Promise<CheckListPage<T>>;
+}): Promise<{ items: T[]; truncated: boolean }> {
   const firstPage = await args.fetchPage(1);
-  const items: unknown[] = [...firstPage.items];
+  const items: T[] = [...firstPage.items];
   // The Link header decides, so a page shorter than the requested size can
   // still have more pages behind it. A response with no Link header (an
   // older proxy, a test double) falls back to the page-length heuristic,
@@ -2053,7 +1985,7 @@ async function fetchBoundedCheckList(args: {
     for (const result of results) {
       if (result.status === 'rejected') throw result.reason;
     }
-    let lastFetchedPage: CheckListPage | undefined;
+    let lastFetchedPage: CheckListPage<T> | undefined;
     for (const result of results) {
       if (result.status === 'fulfilled') {
         items.push(...result.value.items);
@@ -2120,13 +2052,13 @@ export const githubPrReviewRouter = createTRPCRouter({
           if (reposResult.status === 'rejected') throw reposResult.reason;
           if (graphQlResult.status === 'rejected') throw graphQlResult.reason;
 
-          const pr = (pullsResult.value as { data: unknown }).data;
-          const repo = (reposResult.value as { data: unknown }).data;
+          const pr = pullsResult.value.data;
+          const repo = reposResult.value.data;
           const graphQl = graphQlResult.value;
 
           return buildOverviewDto({
-            pr: pr as never,
-            repo: repo as never,
+            pr,
+            repo,
             graphQl,
             viewer: graphQl?.viewer ?? null,
           });
@@ -2191,8 +2123,8 @@ export const githubPrReviewRouter = createTRPCRouter({
           if (statusesResult.status === 'rejected') throw statusesResult.reason;
 
           return buildChecksResult({
-            checkRuns: checkRunsResult.value.items as never,
-            commitStatuses: statusesResult.value.items as never,
+            checkRuns: checkRunsResult.value.items,
+            commitStatuses: statusesResult.value.items,
             truncated: checkRunsResult.value.truncated || statusesResult.value.truncated,
           });
         },
@@ -2218,7 +2150,7 @@ export const githubPrReviewRouter = createTRPCRouter({
           return buildFilesPage({
             page,
             perPage: FILES_PAGE_SIZE,
-            rawFiles: response.data as never,
+            rawFiles: response.data,
             // GitHub answers with `Link: rel="next"` exactly while more pages
             // exist, so the header — not the page length — decides whether the
             // client keeps paging. A response with no Link header (an older

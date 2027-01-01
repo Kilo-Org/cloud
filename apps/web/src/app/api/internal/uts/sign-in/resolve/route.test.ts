@@ -978,7 +978,7 @@ it('refuses an exact provider sign-in for an account with an active deletion req
 });
 
 it('does not enroll an unconfirmed primary, even when the proof address matches it exactly', async () => {
-  const fixture = await seed('linkedin');
+  const fixture = await seed('google');
   await db
     .insert(uts_web_authority_versions)
     .values({ stream: 'user', subject: fixture.id, source_version: 40, mailbox_unconfirmed: true });
@@ -990,11 +990,11 @@ it('does not enroll an unconfirmed primary, even when the proof address matches 
     .select({ provider: user_auth_provider.provider })
     .from(user_auth_provider)
     .where(eq(user_auth_provider.kilo_user_id, fixture.id));
-  expect(methods).toEqual([{ provider: 'linkedin' }]);
+  expect(methods).toEqual([{ provider: 'google' }]);
 });
 
 it('refuses a new email method for a hold-enrolled account instead of answering retry', async () => {
-  const fixture = await seed('linkedin');
+  const fixture = await seed('google');
   await db
     .insert(uts_web_authority_versions)
     .values({ stream: 'user', subject: fixture.id, source_version: 41, hold_required: true });
@@ -1006,16 +1006,16 @@ it('refuses a new email method for a hold-enrolled account instead of answering 
     .select({ provider: user_auth_provider.provider })
     .from(user_auth_provider)
     .where(eq(user_auth_provider.kilo_user_id, fixture.id));
-  expect(methods).toEqual([{ provider: 'linkedin' }]);
+  expect(methods).toEqual([{ provider: 'google' }]);
 });
 
 it('refuses email enrollment while a mailbox proof correction is pending', async () => {
-  const fixture = await seed('linkedin');
+  const fixture = await seed('google');
   const correctionId = randomUUID();
   await db.insert(uts_mailbox_proof_corrections).values({
     id: correctionId,
     user_id: fixture.id,
-    provider: 'linkedin',
+    provider: 'google',
     provider_account_id: fixture.subject,
     expected_verified_email: fixture.email,
     observed_at: new Date().toISOString(),
@@ -1032,7 +1032,7 @@ it('refuses email enrollment while a mailbox proof correction is pending', async
       .select({ provider: user_auth_provider.provider })
       .from(user_auth_provider)
       .where(eq(user_auth_provider.kilo_user_id, fixture.id))
-  ).toEqual([{ provider: 'linkedin' }]);
+  ).toEqual([{ provider: 'google' }]);
   expect(
     await db.query.uts_mailbox_proof_corrections.findFirst({
       where: eq(uts_mailbox_proof_corrections.id, correctionId),
@@ -1176,7 +1176,7 @@ it('does not enroll through a malformed stored proof observation', async () => {
 });
 
 it('does not commit a mailbox method when UTS already reserves the address', async () => {
-  const fixture = await seed('linkedin');
+  const fixture = await seed('google');
   mockEmailReserved.mockResolvedValue(true);
   expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({
     outcome: 'refused',
@@ -1189,11 +1189,11 @@ it('does not commit a mailbox method when UTS already reserves the address', asy
       where: eq(uts_account_import_outbox.user_id, fixture.id),
     })
   ).toBeUndefined();
-  const linked = await db
+  const methods = await db
     .select({ provider: user_auth_provider.provider })
     .from(user_auth_provider)
     .where(eq(user_auth_provider.kilo_user_id, fixture.id));
-  expect(linked).toEqual([{ provider: 'linkedin' }]);
+  expect(methods).toEqual([{ provider: 'google' }]);
 });
 
 it('commits Web proof and a pending copy before calling UTS, and leaves them on transport failure', async () => {

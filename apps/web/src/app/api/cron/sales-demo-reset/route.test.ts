@@ -37,8 +37,8 @@ import {
   restoreSalesDemoOrganization,
   salesDemoMemberId,
 } from '@/lib/organizations/sales-demo';
-import { deleteAllSalesDemoOrgs } from '@/tests/helpers/sales-demo.helper';
 import type { User } from '@kilocode/db/schema';
+import { deleteAllSalesDemoOrgs } from '@/tests/helpers/sales-demo.helper';
 import { GET } from './route';
 
 const SALES_DEMO_INDEX = 'UQ_organizations_live_sales_demo_per_owner_v2';

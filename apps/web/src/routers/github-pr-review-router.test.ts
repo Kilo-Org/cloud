@@ -2,7 +2,8 @@
  * @jest-environment node
  */
 import { TRPCError } from '@trpc/server';
-import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerFactory, type TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import type { RouterCaller } from '@/routers/router-test-caller';
 import { isControlPlaneReadBudgetExceededError } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import type { User } from '@kilocode/db/schema';
 import {
@@ -200,7 +201,9 @@ jest.mock('@/lib/github-pr-review/client', () => ({
   GITHUB_API_BASE_URL: 'https://api.github.com',
 }));
 
-let createCaller: any;
+type PrReviewCaller = RouterCaller<typeof githubPrReviewRouter>;
+
+let createCaller: (ctx: TRPCContext) => PrReviewCaller;
 
 beforeAll(async () => {
   const mod = await import('./github-pr-review-router');
@@ -356,7 +359,7 @@ describe('githubPrReviewRouter.mergePullRequest', () => {
 
     expect(result.merged).toBe(true);
     expect(result.branchDeleted).toBe(false);
-    expect(typeof result.branchDeleteError).toBe('string');
+    expect(result).toMatchObject({ branchDeleteError: expect.any(String) });
   });
 });
 
@@ -2228,9 +2231,10 @@ describe('githubPrReviewRouter.listInbox', () => {
     getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
     const caller = createCaller({ user: { id: 'user-1' } as User });
 
-    await expect(
-      caller.listInbox({ q: 'is:pr author:me', direction: 'forward' })
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    const inputWithExtraField = { q: 'is:pr author:me', direction: 'forward' } as const;
+    await expect(caller.listInbox(inputWithExtraField)).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
   });
 
   it('surfaces a GraphQL errors[] FORBIDDEN as a tRPC FORBIDDEN', async () => {
@@ -3379,7 +3383,7 @@ const ledgerCommentInput = {
   body: 'ledger comment body',
   path: 'src/foo.ts',
   line: 4,
-  side: 'RIGHT',
+  side: 'RIGHT' as const,
   commitSha: '0'.repeat(40),
   operationKey: 'key-comment-1',
 };
@@ -4716,77 +4720,98 @@ describe('githubPrReviewRouter personal tenant scope', () => {
     message: 'Organization does not match the credential',
   };
 
-  const procedureInputs: Record<string, unknown> = {
-    getPullRequest: { owner: 'octocat', repo: 'hello', number: 1 },
-    listChecks: { owner: 'octocat', repo: 'hello', ref: 'main' },
-    listFiles: { owner: 'octocat', repo: 'hello', number: 1 },
-    getFileLines: {
-      owner: 'octocat',
-      repo: 'hello',
-      ref: 'main',
-      path: 'src/app.ts',
-      startLine: 1,
-      endLine: 2,
-    },
-    listReviewThreads: { owner: 'octocat', repo: 'hello', number: 1 },
-    listInbox: {},
-    createReviewComment: {
-      owner: 'octocat',
-      repo: 'hello',
-      number: 1,
-      body: 'hi',
-      path: 'src/app.ts',
-      line: 1,
-      side: 'RIGHT',
-      commitSha: 'a'.repeat(40),
-    },
-    replyToComment: { owner: 'octocat', repo: 'hello', number: 1, commentId: 1, body: 'hi' },
-    addIssueComment: { owner: 'octocat', repo: 'hello', number: 1, body: 'hi' },
-    updateComment: {
-      owner: 'octocat',
-      repo: 'hello',
-      number: 1,
-      commentId: 1,
-      kind: 'review',
-      body: 'hi',
-    },
-    deleteComment: {
-      owner: 'octocat',
-      repo: 'hello',
-      number: 1,
-      commentId: 1,
-      kind: 'review',
-    },
-    submitReview: {
-      owner: 'octocat',
-      repo: 'hello',
-      number: 1,
-      event: 'COMMENT',
-      commitSha: 'a'.repeat(40),
-    },
-    resolveThread: { threadId: 'PRRT_1' },
-    unresolveThread: { threadId: 'PRRT_1' },
-    addReaction: { commentNodeId: 'IC_1', content: 'THUMBS_UP' },
-    removeReaction: { commentNodeId: 'IC_1', content: 'THUMBS_UP' },
-    mergePullRequest: {
-      owner: 'octocat',
-      repo: 'hello',
-      number: 1,
-      method: 'squash',
-      deleteBranch: false,
-      expectedHeadSha: 'a'.repeat(40),
-    },
-    updateBranch: {
-      owner: 'octocat',
-      repo: 'hello',
-      number: 1,
-      expectedHeadSha: 'a'.repeat(40),
-    },
-    enableAutoMerge: { prNodeId: 'PR_1' },
-    disableAutoMerge: { prNodeId: 'PR_1' },
+  const procedureCalls: {
+    [K in keyof typeof githubPrReviewRouter._def.procedures]: (
+      caller: PrReviewCaller
+    ) => Promise<unknown>;
+  } = {
+    getPullRequest: caller => caller.getPullRequest({ owner: 'octocat', repo: 'hello', number: 1 }),
+    listChecks: caller => caller.listChecks({ owner: 'octocat', repo: 'hello', ref: 'main' }),
+    listFiles: caller => caller.listFiles({ owner: 'octocat', repo: 'hello', number: 1 }),
+    getFileLines: caller =>
+      caller.getFileLines({
+        owner: 'octocat',
+        repo: 'hello',
+        ref: 'main',
+        path: 'src/app.ts',
+        startLine: 1,
+        endLine: 2,
+      }),
+    listReviewThreads: caller =>
+      caller.listReviewThreads({ owner: 'octocat', repo: 'hello', number: 1 }),
+    listInbox: caller => caller.listInbox({}),
+    createReviewComment: caller =>
+      caller.createReviewComment({
+        owner: 'octocat',
+        repo: 'hello',
+        number: 1,
+        body: 'hi',
+        path: 'src/app.ts',
+        line: 1,
+        side: 'RIGHT',
+        commitSha: 'a'.repeat(40),
+      }),
+    replyToComment: caller =>
+      caller.replyToComment({
+        owner: 'octocat',
+        repo: 'hello',
+        number: 1,
+        commentId: 1,
+        body: 'hi',
+      }),
+    addIssueComment: caller =>
+      caller.addIssueComment({ owner: 'octocat', repo: 'hello', number: 1, body: 'hi' }),
+    updateComment: caller =>
+      caller.updateComment({
+        owner: 'octocat',
+        repo: 'hello',
+        number: 1,
+        commentId: 1,
+        kind: 'review',
+        body: 'hi',
+      }),
+    deleteComment: caller =>
+      caller.deleteComment({
+        owner: 'octocat',
+        repo: 'hello',
+        number: 1,
+        commentId: 1,
+        kind: 'review',
+      }),
+    submitReview: caller =>
+      caller.submitReview({
+        owner: 'octocat',
+        repo: 'hello',
+        number: 1,
+        event: 'COMMENT',
+        commitSha: 'a'.repeat(40),
+      }),
+    resolveThread: caller => caller.resolveThread({ threadId: 'PRRT_1' }),
+    unresolveThread: caller => caller.unresolveThread({ threadId: 'PRRT_1' }),
+    addReaction: caller => caller.addReaction({ commentNodeId: 'IC_1', content: 'THUMBS_UP' }),
+    removeReaction: caller =>
+      caller.removeReaction({ commentNodeId: 'IC_1', content: 'THUMBS_UP' }),
+    mergePullRequest: caller =>
+      caller.mergePullRequest({
+        owner: 'octocat',
+        repo: 'hello',
+        number: 1,
+        method: 'squash',
+        deleteBranch: false,
+        expectedHeadSha: 'a'.repeat(40),
+      }),
+    updateBranch: caller =>
+      caller.updateBranch({
+        owner: 'octocat',
+        repo: 'hello',
+        number: 1,
+        expectedHeadSha: 'a'.repeat(40),
+      }),
+    enableAutoMerge: caller => caller.enableAutoMerge({ prNodeId: 'PR_1' }),
+    disableAutoMerge: caller => caller.disableAutoMerge({ prNodeId: 'PR_1' }),
   };
 
-  const procedureNames = Object.keys(procedureInputs);
+  const procedureNames = Object.keys(procedureCalls);
 
   it('covers every procedure the router exposes', () => {
     const routerProcedureNames = Object.keys(githubPrReviewRouter._def.procedures).sort();
@@ -4799,9 +4824,9 @@ describe('githubPrReviewRouter personal tenant scope', () => {
   ])(
     'rejects every procedure carrying a $label before token, terms, or ledger side effects',
     async ({ claims }) => {
-      for (const name of procedureNames) {
+      for (const call of Object.values(procedureCalls)) {
         const caller = createCaller({ user: { id: 'user-1' } as User, ...claims });
-        await expect(caller[name](procedureInputs[name])).rejects.toMatchObject(scopeForbidden);
+        await expect(call(caller)).rejects.toMatchObject(scopeForbidden);
       }
       expect(getGitHubUserAccessToken).not.toHaveBeenCalled();
       expect(mockTermsLookup).not.toHaveBeenCalled();
@@ -4816,9 +4841,9 @@ describe('githubPrReviewRouter personal tenant scope', () => {
     getGitHubUserAccessToken.mockRejectedValue(
       new TRPCError({ code: 'UNAUTHORIZED', message: 'no-token-sentinel' })
     );
-    for (const name of procedureNames) {
+    for (const call of Object.values(procedureCalls)) {
       const caller = createCaller({ user: { id: 'user-1' } as User, ...claims });
-      await expect(caller[name](procedureInputs[name])).rejects.toMatchObject({
+      await expect(call(caller)).rejects.toMatchObject({
         message: 'no-token-sentinel',
       });
     }

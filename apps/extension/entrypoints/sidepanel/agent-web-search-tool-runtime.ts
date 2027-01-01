@@ -8,6 +8,7 @@ import {
   webSearchProxyResponseSchema,
 } from '@kilocode/app-shared/tool-detail';
 import type { FetchLike } from '@/src/shared/kilo-api-url';
+import { organizationHeaders } from '@/src/shared/kilo-api-url';
 import type { EvalTabResult } from '@/src/shared/tab-debugger';
 
 interface WebSearchToolCall {
@@ -41,9 +42,7 @@ const postSearch = async (query: string, context: WebSearchContext): Promise<Fet
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
-        ...(context.organizationId === undefined || context.organizationId === ''
-          ? {}
-          : { 'x-kilocode-organizationid': context.organizationId }),
+        ...organizationHeaders(context.organizationId),
       },
       method: 'POST',
       ...(context.signal === undefined ? {} : { signal: context.signal }),

@@ -6,6 +6,7 @@ import {
 } from '@kilocode/app-shared/model-variants';
 import { z } from 'zod';
 import type { FetchLike } from './kilo-api-url';
+import { organizationHeaders } from './kilo-api-url';
 export {
   fetchKiloGatewayChatCompletionStream,
   KiloGatewayHttpError,
@@ -84,16 +85,6 @@ const organizationSchema = z.object({
 const organizationsResponseSchema = z.object({
   organizations: z.array(z.unknown()),
 });
-
-const organizationHeaderName = 'x-kilocode-organizationid';
-
-const withOrganizationHeader = (
-  headers: Record<string, string>,
-  organizationId: string | undefined
-): Record<string, string> =>
-  organizationId === undefined || organizationId === ''
-    ? headers
-    : { ...headers, [organizationHeaderName]: organizationId };
 
 const compareModelOptions = (
   left: ParsedGatewayModelOption,
@@ -202,13 +193,11 @@ export const fetchKiloGatewayModels = async ({
   token,
 }: FetchKiloGatewayModelsOptions): Promise<KiloGatewayModelOption[]> => {
   const response = await fetch(`${trimTrailingSlash(apiBaseUrl)}/api/gateway/models`, {
-    headers: withOrganizationHeader(
-      {
-        Accept: 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      organizationId
-    ),
+    headers: {
+      Accept: 'application/json',
+      Authorization: `Bearer ${token}`,
+      ...organizationHeaders(organizationId),
+    },
     ...(signal === undefined ? {} : { signal }),
   });
 

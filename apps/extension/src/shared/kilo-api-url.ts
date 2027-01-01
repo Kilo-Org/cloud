@@ -1,3 +1,5 @@
+import { ORGANIZATION_ID_HEADER } from '@kilocode/uts-contracts';
+
 export const DEFAULT_KILO_API_BASE_URL = 'https://app.kilo.ai';
 export const DEFAULT_LOCAL_KILO_API_BASE_URL = 'http://localhost:3000';
 
@@ -5,6 +7,11 @@ export const DEFAULT_LOCAL_KILO_API_BASE_URL = 'http://localhost:3000';
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response> | Response;
 
 const trimTrailingSlash = (value: string): string => value.replace(/\/+$/, '');
+
+export const organizationHeaders = (organizationId: string | undefined): Record<string, string> =>
+  organizationId === undefined || organizationId === ''
+    ? {}
+    : { [ORGANIZATION_ID_HEADER]: organizationId };
 
 /**
  * The Kilo web app origin used for links the panel opens (credits, integrations). It is not a

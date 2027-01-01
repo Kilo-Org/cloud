@@ -9,6 +9,7 @@ import type {
 import type { KiloBrowserToolName } from './browser-tool-contract';
 import { KILO_BROWSER_TOOL_NAMES } from './browser-tool-contract';
 import type { FetchLike } from './kilo-api-url';
+import { organizationHeaders } from './kilo-api-url';
 
 interface FetchKiloGatewayChatCompletionStreamOptions {
   readonly apiBaseUrl: string;
@@ -133,7 +134,6 @@ interface StreamingDeltaHandlers {
 }
 
 const trimTrailingSlash = (value: string): string => value.replace(/\/+$/, '');
-const organizationHeaderName = 'x-kilocode-organizationid';
 // Map exposed catalog variants to the gateway reasoning effort. `xhigh` and `max` both run at xhigh effort; `max` additionally requests maximum verbosity (handled in toReasoningRequest).
 const variantToGatewayEffort = new Map<string, string>([
   ['high', 'high'],
@@ -761,9 +761,7 @@ export const fetchKiloGatewayChatCompletionStream = async ({
             Accept: 'text/event-stream',
             Authorization: `Bearer ${token}`,
             'Content-Type': 'application/json',
-            ...(organizationId === undefined || organizationId === ''
-              ? {}
-              : { [organizationHeaderName]: organizationId }),
+            ...organizationHeaders(organizationId),
           },
           method: 'POST',
           signal: stallController.signal,

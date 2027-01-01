@@ -149,6 +149,7 @@ describe('importCategoryViews', () => {
             changed('cmd-explain', disabledCommand, command('explain'), [
               { field: 'enabled', before: false, after: true },
               { field: 'template', before: 'old', after: 'new' },
+              { field: 'config.enabled', before: false, after: true },
             ]),
           ],
         },
@@ -180,11 +181,143 @@ describe('importCategoryViews', () => {
     });
     expect(views[1]?.items[0]).toMatchObject({
       reactivates: true,
-      changes: [{ field: 'template', before: 'old', after: 'new' }],
+      changes: [
+        { field: 'template', before: 'old', after: 'new' },
+        { field: 'config.enabled', before: 'false', after: 'true' },
+      ],
     });
-    expect(views[1]?.items[0]?.changes).toHaveLength(1);
+    expect(views[1]?.items[0]?.changes).toHaveLength(2);
     expect(views[2]?.items[0]).toMatchObject({ reactivates: true, changes: [] });
     expect(views[3]?.items[0]).toMatchObject({ reactivates: true, changes: [] });
+  });
+
+  it('keeps non-reactivation enabled changes and formats structured and scalar values', () => {
+    const views = importCategoryViews(
+      makePreview({
+        commands: {
+          added: [],
+          changed: [
+            changed(
+              'cmd-explain',
+              { ...command('old-explain'), enabled: true },
+              { ...command('explain'), enabled: false },
+              [
+                { field: 'enabled', before: true, after: false },
+                { field: 'config', before: { model: 'old' }, after: { model: 'new' } },
+                { field: 'count', before: 1, after: 2 },
+                { field: 'description', before: 'a\rb', after: 'a\nb' },
+              ]
+            ),
+          ],
+        },
+      })
+    );
+    expect(views[0]?.items[0]).toMatchObject({
+      label: 'explain',
+      reactivates: false,
+      changes: [
+        { field: 'enabled', before: 'true', after: 'false' },
+        { field: 'config', before: '{"model":"old"}', after: '{"model":"new"}' },
+        { field: 'count', before: '1', after: '2' },
+        { field: 'description', before: 'a\\rb', after: 'a\\nb' },
+      ],
+    });
+  });
+
+  it('keeps an enabled field change when the item itself is not reactivated', () => {
+    const views = importCategoryViews(
+      makePreview({
+        agents: {
+          added: [],
+          changed: [
+            changed('agent-existing', agent('planner'), agent('planner'), [
+              { field: 'enabled', before: false, after: true },
+            ]),
+          ],
+        },
+      })
+    );
+    expect(views[0]?.items[0]).toMatchObject({
+      reactivates: false,
+      changes: [{ field: 'enabled', before: 'false', after: 'true' }],
+    });
+  });
+
+  it('windows long values around their divergence with edge context', () => {
+    const prefix = 'p'.repeat(20);
+    const shared = 'a'.repeat(79);
+    const views = importCategoryViews(
+      makePreview({
+        commands: {
+          added: [],
+          changed: [
+            changed('cmd-explain', command('explain'), command('explain'), [
+              {
+                field: 'head',
+                before: `${prefix}OLD${'b'.repeat(100)}`,
+                after: `${prefix}NEW${'c'.repeat(100)}`,
+              },
+              {
+                field: 'tail',
+                before: `${shared}X`,
+                after: `${shared}Y${'z'.repeat(50)}`,
+              },
+              { field: 'exact', before: `${shared}X`, after: `${shared}Y` },
+            ]),
+          ],
+        },
+      })
+    );
+    expect(views[0]?.items[0]?.changes).toEqual([
+      {
+        field: 'head',
+        before: `${prefix}OLD${'b'.repeat(57)}…`,
+        after: `${prefix}NEW${'c'.repeat(57)}…`,
+      },
+      {
+        field: 'tail',
+        before: `${shared}X`,
+        after: `…${'a'.repeat(20)}Y${'z'.repeat(50)}`,
+      },
+      { field: 'exact', before: `${shared}X`, after: `${shared}Y` },
+    ]);
+  });
+
+  it('starts the window at the beginning when long values diverge early', () => {
+    const prefix = 'abcde';
+    const views = importCategoryViews(
+      makePreview({
+        commands: {
+          added: [],
+          changed: [
+            changed('cmd-explain', command('explain'), command('explain'), [
+              {
+                field: 'head',
+                before: `${prefix}${'x'.repeat(100)}`,
+                after: `${prefix}${'y'.repeat(100)}`,
+              },
+              {
+                field: 'start',
+                before: `X${'p'.repeat(100)}`,
+                after: `Y${'q'.repeat(100)}`,
+              },
+            ]),
+          ],
+        },
+      })
+    );
+    expect(views[0]?.items[0]?.changes).toEqual([
+      {
+        field: 'head',
+        before: `${prefix}${'x'.repeat(75)}…`,
+        after: `${prefix}${'y'.repeat(75)}…`,
+      },
+      {
+        field: 'start',
+        before: `X${'p'.repeat(79)}…`,
+        after: `Y${'q'.repeat(79)}…`,
+      },
+    ]);
   });
 
   it('formats null, empty, multiline, and long-prefix field values for display', () => {
@@ -278,6 +411,7 @@ describe('selection', () => {
             changed('cmd-explain', disabledCommand, command('explain'), [
               { field: 'enabled', before: false, after: true },
             ]),
+            changed('cmd-plain', command('plain'), command('plain'), []),
           ],
         },
         skills: {
@@ -309,6 +443,18 @@ describe('selection', () => {
         instructions: false,
       })
     ).toEqual(['pdf-tools']);
+  });
+
+  it('starts categories with nothing to import unselected', () => {
+    const partialViews = importCategoryViews(
+      makePreview({ instructions: populated.instructions, issues: [] })
+    );
+    expect(defaultImportSelection(partialViews)).toEqual({
+      agents: false,
+      commands: false,
+      skills: false,
+      instructions: true,
+    });
   });
 
   it('builds the id lists the server takes, dropping unselected sections', () => {

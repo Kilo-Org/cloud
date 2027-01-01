@@ -1,5 +1,5 @@
 import { testSts } from './sts-test-fixture';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DbClientModule from '@kilocode/db/client';
 import { getWorkerDb } from '@kilocode/db/client';
 import {
@@ -299,6 +299,10 @@ type PrecheckBailoutCase = {
 describe('GitLabOAuthCredentialRefresher', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('classifies missing database configuration as temporary unavailability', async () => {

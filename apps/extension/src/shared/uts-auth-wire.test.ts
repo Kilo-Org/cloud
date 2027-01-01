@@ -136,11 +136,13 @@ function orgTokenBody(target: UtsTarget, organizationId: string) {
 }
 
 function tokenSidOf(token: string): string {
-  const payload = token.split('.')[1];
+  const [, payload] = token.split('.');
   if (payload === undefined) {
     throw new Error('expected a JWT payload');
   }
-  const claims = JSON.parse(new TextDecoder().decode(decodeBase64Url(payload))) as { sid?: string };
+  const claims = z
+    .object({ sid: z.string().optional() })
+    .parse(JSON.parse(new TextDecoder().decode(decodeBase64Url(payload))));
   if (claims.sid === undefined) {
     throw new Error('expected a grant id in the token');
   }

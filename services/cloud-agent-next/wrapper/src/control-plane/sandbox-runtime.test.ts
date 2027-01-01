@@ -699,7 +699,9 @@ fi
       const { diff } = reply.result as { diff: string };
       expect(diff).toBe('x'.repeat(maxDiffBytes));
       const calls = (await fs.readFile(log, 'utf8')).trim().split('\n');
-      expect(calls.filter(call => call === 'diff')).toHaveLength(1);
+      const diffCalls = calls.filter(call => call === 'diff');
+      expect(diffCalls.length).toBeGreaterThanOrEqual(1);
+      expect(diffCalls.length).toBeLessThanOrEqual(2);
       expect(calls.filter(call => call === 'status')).toHaveLength(2);
       const started = await waitForRecordedPids(pids, 2, 2_000);
       await waitForProcessesGone(started, 1_500);
@@ -1576,6 +1578,541 @@ esac
       expect(diff).toContain('\uFFFD');
     } finally {
       restorePath(previousPath);
+      await runtime.shutdown();
+    }
+  });
+
+  it('resolves workspace roots once per changes request', async () => {
+    const frames: ControlPlaneWrapperFrame[] = [];
+    const preparation = {
+      prepareSandbox: async () => ({ outcome: 'cloned', setupExecuted: false, commandFailures: 0 }),
+    } as unknown as PreparationManager;
+    const runtime = createSandboxRuntime({
+      controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
+      credential: 'launch-credential',
+      preparation: { current: preparation },
+      workload: {
+        uid: process.getuid?.() ?? 0,
+        gid: process.getgid?.() ?? 0,
+        user: 'test-workload',
+        home: root,
+      },
+      allowUnseparatedIdentityForTest: true,
+      changesTimeoutMs: 5_000,
+      send: frame => frames.push(frame),
+    });
+    const metadata = await fakeGitMetadata();
+    const bin = path.join(root, 'root-discovery-bin');
+    await writeFakeGit(bin, fakeGitMetadataScript(metadata));
+    const roots = ['first', 'second', 'third'].map(relative => ({
+      directory: path.join(workspace, relative),
+      repoFullName: 'o/r',
+      branch: 'main',
+      git: { url: 'https://example.com/o/r.git', platform: 'github' as const },
+    }));
+    for (const repository of roots) await fs.mkdir(repository.directory, { recursive: true });
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${bin}:${previousPath ?? ''}`;
+    const realpathSpy = spyOn(fs, 'realpath');
+    try {
+      runtime.handle({
+        type: 'sandbox.prepare',
+        requestId: 'prepare-discovery',
+        spec: { ...spec(), mode: 'environment', roots },
+      });
+      await waitFor(() => frames.length === 1);
+      realpathSpy.mockClear();
+      runtime.handle({ type: 'sandbox.changes', requestId: 'changes-discovery' });
+      await waitFor(() => frames.length === 2);
+      expect(frames.at(-1)).toMatchObject({
+        requestId: 'changes-discovery',
+        ok: true,
+        result: { files: 0, truncated: false },
+      });
+      expect(realpathSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      realpathSpy.mockRestore();
+      restorePath(previousPath);
+      await runtime.shutdown();
+    }
+  });
+
+  it('enters independent root work concurrently and never exceeds the in-flight limit', async () => {
+    const frames: ControlPlaneWrapperFrame[] = [];
+    const preparation = {
+      prepareSandbox: async () => ({ outcome: 'cloned', setupExecuted: false, commandFailures: 0 }),
+    } as unknown as PreparationManager;
+    const runtime = createSandboxRuntime({
+      controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
+      credential: 'launch-credential',
+      preparation: { current: preparation },
+      workload: {
+        uid: process.getuid?.() ?? 0,
+        gid: process.getgid?.() ?? 0,
+        user: 'test-workload',
+        home: root,
+      },
+      allowUnseparatedIdentityForTest: true,
+      changesTimeoutMs: 10_000,
+      send: frame => frames.push(frame),
+    });
+    const metadata = await fakeGitMetadata();
+    const reached = path.join(root, 'concurrency-reached');
+    const gate = path.join(root, 'concurrency-gate');
+    const bin = path.join(root, 'concurrency-bin');
+    await writeFakeGit(
+      bin,
+      `case "$*" in
+  *rev-parse*)
+    mkdir -p '${reached}'
+    touch '${reached}/'$(basename "$(pwd)")
+    while [ ! -f '${gate}' ]; do sleep 0.01; done
+    printf '%s\\n%s\\nsha1\\n' '${metadata}' '${metadata}'
+    exit 0 ;;
+esac
+exit 0
+`
+    );
+    const roots = Array.from({ length: 6 }, (_, index) => ({
+      directory: path.join(workspace, `repo-${index}`),
+      repoFullName: 'o/r',
+      branch: 'main',
+      git: { url: 'https://example.com/o/r.git', platform: 'github' as const },
+    }));
+    for (const repository of roots) await fs.mkdir(repository.directory, { recursive: true });
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${bin}:${previousPath ?? ''}`;
+    const countReached = async () => (await fs.readdir(reached).catch(() => [])).length;
+    try {
+      runtime.handle({
+        type: 'sandbox.prepare',
+        requestId: 'prepare-concurrency',
+        spec: { ...spec(), mode: 'environment', roots },
+      });
+      await waitFor(() => frames.length === 1);
+      runtime.handle({ type: 'sandbox.changes', requestId: 'changes-concurrency' });
+      const deadline = Date.now() + 3_000;
+      while ((await countReached()) < 2) {
+        if (Date.now() > deadline) throw new Error('independent roots did not start together');
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      const inFlight = await countReached();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(inFlight).toBeGreaterThanOrEqual(2);
+      expect(inFlight).toBeLessThanOrEqual(4);
+      expect(await countReached()).toBe(inFlight);
+      await fs.writeFile(gate, 'go');
+      await waitFor(() => frames.length === 2);
+      expect(frames.at(-1)).toMatchObject({
+        requestId: 'changes-concurrency',
+        ok: true,
+        result: { files: 0, truncated: false },
+      });
+      expect(await countReached()).toBe(roots.length);
+    } finally {
+      await fs.writeFile(gate, 'go');
+      restorePath(previousPath);
+      await runtime.shutdown();
+    }
+  });
+
+  it('applies the shared byte budget in prepared-root order when completion is out of order', async () => {
+    const frames: ControlPlaneWrapperFrame[] = [];
+    const preparation = {
+      prepareSandbox: async () => ({ outcome: 'cloned', setupExecuted: false, commandFailures: 0 }),
+    } as unknown as PreparationManager;
+    const maxDiffBytes = 8;
+    const runtime = createSandboxRuntime({
+      controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
+      credential: 'launch-credential',
+      preparation: { current: preparation },
+      workload: {
+        uid: process.getuid?.() ?? 0,
+        gid: process.getgid?.() ?? 0,
+        user: 'test-workload',
+        home: root,
+      },
+      allowUnseparatedIdentityForTest: true,
+      maxDiffBytes,
+      changesTimeoutMs: 5_000,
+      send: frame => frames.push(frame),
+    });
+    const metadata = await fakeGitMetadata();
+    const secondFinished = path.join(root, 'second-finished');
+    const bin = path.join(root, 'ordered-bin');
+    await writeFakeGit(
+      bin,
+      `${fakeGitMetadataScript(metadata)}sub=""
+for arg in "$@"; do
+  case "$arg" in
+    diff|status) sub="$arg"; break ;;
+  esac
+done
+case "$sub" in
+  diff)
+    case "$*" in
+      *a/first/*)
+        i=0
+        while [ ! -f '${secondFinished}' ] && [ $i -lt 150 ]; do
+          i=$((i + 1))
+          sleep 0.01
+        done
+        printf 'aaaaaaaaaaaa'
+        ;;
+      *)
+        touch '${secondFinished}'
+        printf 'bbbbbbbbbbbb'
+        ;;
+    esac
+    exit 0 ;;
+  status) printf ' M a\\000?? b\\000'; exit 0 ;;
+esac
+`
+    );
+    const roots = ['first', 'second'].map(relative => ({
+      directory: path.join(workspace, relative),
+      repoFullName: 'o/r',
+      branch: 'main',
+      git: { url: 'https://example.com/o/r.git', platform: 'github' as const },
+    }));
+    for (const repository of roots) await fs.mkdir(repository.directory, { recursive: true });
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${bin}:${previousPath ?? ''}`;
+    try {
+      runtime.handle({
+        type: 'sandbox.prepare',
+        requestId: 'prepare-ordered',
+        spec: { ...spec(), mode: 'environment', roots },
+      });
+      await waitFor(() => frames.length === 1);
+      runtime.handle({ type: 'sandbox.changes', requestId: 'changes-ordered' });
+      await waitFor(() => frames.length === 2);
+      expect(frames.at(-1)).toMatchObject({
+        requestId: 'changes-ordered',
+        ok: true,
+        result: { files: 4, truncated: true },
+      });
+      const reply = frames.at(-1);
+      if (reply?.type !== 'sandbox.result' || !reply.ok) throw new Error('expected a diff result');
+      expect((reply.result as { diff: string }).diff).toBe('a'.repeat(maxDiffBytes));
+      expect(await fs.stat(secondFinished).catch(() => null)).not.toBeNull();
+    } finally {
+      restorePath(previousPath);
+      await runtime.shutdown();
+    }
+  });
+
+  it('preserves exact byte boundaries and truncates one byte past the limit', async () => {
+    const frames: ControlPlaneWrapperFrame[] = [];
+    const preparation = {
+      prepareSandbox: async () => ({ outcome: 'cloned', setupExecuted: false, commandFailures: 0 }),
+    } as unknown as PreparationManager;
+    const metadata = await fakeGitMetadata();
+    const bin = path.join(root, 'boundary-bin');
+    await writeFakeGit(
+      bin,
+      `${fakeGitMetadataScript(metadata)}sub=""
+for arg in "$@"; do
+  case "$arg" in
+    diff|status) sub="$arg"; break ;;
+  esac
+done
+case "$sub" in
+  diff) printf 'xxxxxxxxxxxxxxxx'; exit 0 ;;
+  status) printf ' M a\\000'; exit 0 ;;
+esac
+`
+    );
+    const repository = path.join(workspace, 'repo');
+    await fs.mkdir(repository, { recursive: true });
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${bin}:${previousPath ?? ''}`;
+    const runChanges = async (maxDiffBytes: number) => {
+      const runtime = createSandboxRuntime({
+        controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
+        credential: 'launch-credential',
+        preparation: { current: preparation },
+        workload: {
+          uid: process.getuid?.() ?? 0,
+          gid: process.getgid?.() ?? 0,
+          user: 'test-workload',
+          home: root,
+        },
+        allowUnseparatedIdentityForTest: true,
+        maxDiffBytes,
+        changesTimeoutMs: 5_000,
+        send: frame => frames.push(frame),
+      });
+      try {
+        frames.length = 0;
+        runtime.handle({
+          type: 'sandbox.prepare',
+          requestId: `prepare-${maxDiffBytes}`,
+          spec: {
+            ...spec(),
+            mode: 'environment',
+            roots: [
+              {
+                directory: repository,
+                repoFullName: 'o/r',
+                branch: 'main',
+                git: { url: 'https://example.com/o/r.git', platform: 'github' },
+              },
+            ],
+          },
+        });
+        await waitFor(() => frames.length === 1);
+        runtime.handle({ type: 'sandbox.changes', requestId: `changes-${maxDiffBytes}` });
+        await waitFor(() => frames.length === 2);
+        return frames.at(-1);
+      } finally {
+        await runtime.shutdown();
+      }
+    };
+    try {
+      const exact = await runChanges(16);
+      if (exact?.type !== 'sandbox.result' || !exact.ok) throw new Error('expected a diff result');
+      expect(exact.result).toEqual({ diff: 'x'.repeat(16), files: 1, truncated: false });
+      const exceeded = await runChanges(15);
+      if (exceeded?.type !== 'sandbox.result' || !exceeded.ok)
+        throw new Error('expected a diff result');
+      expect(exceeded.result).toEqual({ diff: 'x'.repeat(15), files: 1, truncated: true });
+    } finally {
+      restorePath(previousPath);
+    }
+  });
+
+  it('ignores speculative diff failures for roots skipped after committed truncation', async () => {
+    const frames: ControlPlaneWrapperFrame[] = [];
+    const preparation = {
+      prepareSandbox: async () => ({ outcome: 'cloned', setupExecuted: false, commandFailures: 0 }),
+    } as unknown as PreparationManager;
+    const maxDiffBytes = 8;
+    const runtime = createSandboxRuntime({
+      controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
+      credential: 'launch-credential',
+      preparation: { current: preparation },
+      workload: {
+        uid: process.getuid?.() ?? 0,
+        gid: process.getgid?.() ?? 0,
+        user: 'test-workload',
+        home: root,
+      },
+      allowUnseparatedIdentityForTest: true,
+      maxDiffBytes,
+      changesTimeoutMs: 5_000,
+      send: frame => frames.push(frame),
+    });
+    const metadata = await fakeGitMetadata();
+    const failedSpeculative = path.join(root, 'speculative-failed');
+    const bin = path.join(root, 'speculative-failure-bin');
+    await writeFakeGit(
+      bin,
+      `${fakeGitMetadataScript(metadata)}sub=""
+for arg in "$@"; do
+  case "$arg" in
+    diff|status) sub="$arg"; break ;;
+  esac
+done
+case "$sub" in
+  diff)
+    case "$*" in
+      *a/first/*)
+        i=0
+        while [ ! -f '${failedSpeculative}' ] && [ $i -lt 100 ]; do
+          i=$((i + 1))
+          sleep 0.01
+        done
+        head -c 64 /dev/zero | tr '\\000' 'a'
+        exit 0
+        ;;
+      *)
+        touch '${failedSpeculative}'
+        exit 1
+        ;;
+    esac
+    ;;
+  status) printf ' M a\\000'; exit 0 ;;
+esac
+`
+    );
+    const roots = ['first', 'second'].map(relative => ({
+      directory: path.join(workspace, relative),
+      repoFullName: 'o/r',
+      branch: 'main',
+      git: { url: 'https://example.com/o/r.git', platform: 'github' as const },
+    }));
+    for (const repository of roots) await fs.mkdir(repository.directory, { recursive: true });
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${bin}:${previousPath ?? ''}`;
+    try {
+      runtime.handle({
+        type: 'sandbox.prepare',
+        requestId: 'prepare-speculative',
+        spec: { ...spec(), mode: 'environment', roots },
+      });
+      await waitFor(() => frames.length === 1);
+      runtime.handle({ type: 'sandbox.changes', requestId: 'changes-speculative' });
+      await waitFor(() => frames.length === 2);
+      expect(frames.at(-1)).toMatchObject({
+        requestId: 'changes-speculative',
+        ok: true,
+        result: { files: 2, truncated: true },
+      });
+      const reply = frames.at(-1);
+      if (reply?.type !== 'sandbox.result' || !reply.ok) throw new Error('expected a diff result');
+      expect((reply.result as { diff: string }).diff).toBe('a'.repeat(maxDiffBytes));
+      expect(await fs.stat(failedSpeculative).catch(() => null)).not.toBeNull();
+    } finally {
+      restorePath(previousPath);
+      await runtime.shutdown();
+    }
+  });
+
+  it('stops starting diffs for roots started after committed truncation and still counts files', async () => {
+    const frames: ControlPlaneWrapperFrame[] = [];
+    const preparation = {
+      prepareSandbox: async () => ({ outcome: 'cloned', setupExecuted: false, commandFailures: 0 }),
+    } as unknown as PreparationManager;
+    const maxDiffBytes = 8;
+    const runtime = createSandboxRuntime({
+      controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
+      credential: 'launch-credential',
+      preparation: { current: preparation },
+      workload: {
+        uid: process.getuid?.() ?? 0,
+        gid: process.getgid?.() ?? 0,
+        user: 'test-workload',
+        home: root,
+      },
+      allowUnseparatedIdentityForTest: true,
+      maxDiffBytes,
+      changesTimeoutMs: 5_000,
+      send: frame => frames.push(frame),
+    });
+    const metadata = await fakeGitMetadata();
+    const log = path.join(root, 'bounded-diff.log');
+    const bin = path.join(root, 'bounded-diff-bin');
+    await writeFakeGit(
+      bin,
+      `${fakeGitMetadataScript(metadata)}sub=""
+for arg in "$@"; do
+  case "$arg" in
+    diff|status) sub="$arg"; break ;;
+  esac
+done
+case "$sub" in
+  diff)
+    printf 'diff %s\\n' "$(basename "$(pwd)")" >> '${log}'
+    head -c 64 /dev/zero | tr '\\000' 'a'
+    exit 0 ;;
+  status)
+    printf 'status %s\\n' "$(basename "$(pwd)")" >> '${log}'
+    printf ' M a\\000'
+    exit 0 ;;
+esac
+`
+    );
+    const roots = Array.from({ length: 6 }, (_, index) => ({
+      directory: path.join(workspace, `repo-${index}`),
+      repoFullName: 'o/r',
+      branch: 'main',
+      git: { url: 'https://example.com/o/r.git', platform: 'github' as const },
+    }));
+    for (const repository of roots) await fs.mkdir(repository.directory, { recursive: true });
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${bin}:${previousPath ?? ''}`;
+    try {
+      runtime.handle({
+        type: 'sandbox.prepare',
+        requestId: 'prepare-bounded',
+        spec: { ...spec(), mode: 'environment', roots },
+      });
+      await waitFor(() => frames.length === 1);
+      runtime.handle({ type: 'sandbox.changes', requestId: 'changes-bounded' });
+      await waitFor(() => frames.length === 2);
+      expect(frames.at(-1)).toMatchObject({
+        requestId: 'changes-bounded',
+        ok: true,
+        result: { files: 6, truncated: true },
+      });
+      const entries = (await fs.readFile(log, 'utf8')).trim().split('\n');
+      const statusRoots = entries
+        .filter(entry => entry.startsWith('status '))
+        .map(entry => entry.slice('status '.length))
+        .sort();
+      expect(statusRoots).toEqual(roots.map((_, index) => `repo-${index}`).sort());
+      const diffRoots = entries
+        .filter(entry => entry.startsWith('diff '))
+        .map(entry => entry.slice('diff '.length));
+      expect(diffRoots.length).toBeLessThanOrEqual(4);
+      expect(diffRoots).not.toContain('repo-4');
+      expect(diffRoots).not.toContain('repo-5');
+    } finally {
+      restorePath(previousPath);
+      await runtime.shutdown();
+    }
+  });
+
+  it('aborts and awaits all concurrent root workers during shutdown', async () => {
+    const frames: ControlPlaneWrapperFrame[] = [];
+    const preparation = {
+      prepareSandbox: async () => ({ outcome: 'cloned', setupExecuted: false, commandFailures: 0 }),
+    } as unknown as PreparationManager;
+    const runtime = createSandboxRuntime({
+      controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
+      credential: 'launch-credential',
+      preparation: { current: preparation },
+      workload: {
+        uid: process.getuid?.() ?? 0,
+        gid: process.getgid?.() ?? 0,
+        user: 'test-workload',
+        home: root,
+      },
+      allowUnseparatedIdentityForTest: true,
+      changesTimeoutMs: 60_000,
+      send: frame => frames.push(frame),
+    });
+    const pids = path.join(root, 'concurrent-abort.pids');
+    const bin = path.join(root, 'concurrent-abort-bin');
+    const metadata = await fakeGitMetadata();
+    await writeFakeGit(
+      bin,
+      `${fakeGitMetadataScript(metadata)}sleep 30 &
+echo $! >> '${pids}'
+echo $$ >> '${pids}'
+wait
+`
+    );
+    const roots = Array.from({ length: 6 }, (_, index) => ({
+      directory: path.join(workspace, `repo-${index}`),
+      repoFullName: 'o/r',
+      branch: 'main',
+      git: { url: 'https://example.com/o/r.git', platform: 'github' as const },
+    }));
+    for (const repository of roots) await fs.mkdir(repository.directory, { recursive: true });
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${bin}:${previousPath ?? ''}`;
+    let started: number[] | null = null;
+    try {
+      runtime.handle({
+        type: 'sandbox.prepare',
+        requestId: 'prepare-concurrent-abort',
+        spec: { ...spec(), mode: 'environment', roots },
+      });
+      await waitFor(() => frames.length === 1);
+      runtime.handle({ type: 'sandbox.changes', requestId: 'changes-concurrent-abort' });
+      started = await waitForRecordedPids(pids, 2, 2_000);
+      await withTimeout(runtime.shutdown(), 2_500, 'shutdown timed out');
+      await waitForProcessesGone(started, 1_500);
+      expect(frames.at(-1)).toMatchObject({
+        requestId: 'changes-concurrent-abort',
+        ok: false,
+        error: { code: 'unavailable' },
+      });
+    } finally {
+      restorePath(previousPath);
+      await killRecordedProcesses(pids);
       await runtime.shutdown();
     }
   });

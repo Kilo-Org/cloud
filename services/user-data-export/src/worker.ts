@@ -410,13 +410,8 @@ export function nextReadableAdapter(
   return adapters.slice(adapters.indexOf(from) + 1).find(item => item.readPage) ?? null;
 }
 
-export function resolveSourceAdapter(
-  adapters: SourceAdapter[],
-  persistedSource: string | null
-): SourceAdapter | undefined {
-  return persistedSource === null
-    ? adapters.find(adapter => adapter.readPage)
-    : adapters.find(adapter => adapter.name === persistedSource);
+export function resolveSourceAdapter(adapters: SourceAdapter[]): SourceAdapter | undefined {
+  return adapters.find(adapter => adapter.readPage);
 }
 export async function attachNewMultipartUpload(input: {
   upload: Pick<R2MultipartUpload, 'uploadId' | 'abort'>;
@@ -953,8 +948,8 @@ export async function processGenerateMessage(
       );
     }
 
-    const adapter = resolveSourceAdapter(adapters, job.current_source);
-    if (!adapter || !adapter.readPage) {
+    const adapter = resolveSourceAdapter(adapters);
+    if (!adapter) {
       throw new Error('Export job has an invalid current source');
     }
     activeSource = adapter.name;

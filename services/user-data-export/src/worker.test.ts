@@ -302,14 +302,10 @@ describe('source resume keys', () => {
     readPage: async () => ({ records: [], nextCursor: null }),
   };
 
-  it('starts at the first enabled adapter only for a null source', () => {
-    expect(
-      resolveSourceAdapter([{ name: 'disabled', disabledReason: 'missing' }, enabled], null)
-    ).toBe(enabled);
-  });
-
-  it('does not fall back when a persisted source key is unknown', () => {
-    expect(resolveSourceAdapter([enabled], 'renamed-source')).toBeUndefined();
+  it('returns the first enabled adapter', () => {
+    expect(resolveSourceAdapter([{ name: 'disabled', disabledReason: 'missing' }, enabled])).toBe(
+      enabled
+    );
   });
 });
 

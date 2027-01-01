@@ -254,15 +254,27 @@ export function isPermanentKilo2Asset(
  * inline bytes already display, and a permanent reference (see
  * `isPermanentKilo2Asset`) never receives a mapping, so recovery must not chase it.
  */
+function hasUnresolvedKilo2FileReferences(
+  references: readonly Kilo2FileReference[],
+  assetURLs?: Readonly<Record<string, string>>,
+  unavailable?: ReadonlySet<string>
+): boolean {
+  for (const file of references) {
+    if (resolveKilo2FileReference(file, assetURLs, unavailable)?.unresolved) return true;
+  }
+  return false;
+}
+
 export function hasUnresolvedKilo2Assets(
   message: Kilo2Message,
   assetURLs?: Readonly<Record<string, string>>,
   unavailable?: ReadonlySet<string>
 ): boolean {
-  for (const file of parseKilo2FileReferences(message)) {
-    if (resolveKilo2FileReference(file, assetURLs, unavailable)?.unresolved) return true;
-  }
-  return false;
+  return hasUnresolvedKilo2FileReferences(
+    parseKilo2FileReferences(message),
+    assetURLs,
+    unavailable
+  );
 }
 
 /**
@@ -615,10 +627,12 @@ export function projectKilo2Message(
   parentID?: string,
   options: Kilo2ProjectionOptions = {}
 ): ProjectedKilo2Message | undefined {
-  if (hasUnresolvedKilo2Assets(message, options.assetURLs, options.unavailable)) return undefined;
+  const references = parseKilo2FileReferences(message);
+  if (hasUnresolvedKilo2FileReferences(references, options.assetURLs, options.unavailable))
+    return undefined;
   let display: ProjectedKilo2Message | undefined;
   try {
-    display = projectSingleKilo2Message(session, message, parentID ?? '', options);
+    display = projectSingleKilo2Message(session, message, parentID ?? '', options, references);
   } catch (error) {
     console.error(`[ConversationSource] Native message ${message.id} projection failed:`, error);
   }

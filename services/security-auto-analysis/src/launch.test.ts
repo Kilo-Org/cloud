@@ -393,9 +393,12 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     ).resolves.toMatchObject({ started: true, triageOnly: false });
 
     expect(preparedBodies[0]).toMatchObject({ model: 'kilo-auto/efficient' });
-    expect(vi.mocked(setFindingPending).mock.calls[1]?.[2]).toMatchObject({
+    const persistedAnalysis = vi.mocked(setFindingPending).mock.calls[1]?.[2];
+    expect(persistedAnalysis).toMatchObject({
+      modelUsed: 'kilo-auto/efficient',
       analysisModel: 'kilo-auto/efficient',
     });
+    expect(persistedAnalysis?.modelUsed).toBe('kilo-auto/efficient');
     expect(warn).toHaveBeenCalledWith(
       'Configured model is not in the catalog, using the default model',
       {

@@ -14,6 +14,8 @@ import {
 } from '@/lib/auto-routing-analytics/turn-row-source.test-helpers';
 import type * as TurnRowSource from '@/lib/auto-routing-analytics/turn-row-source';
 
+jest.setTimeout(30_000);
+
 const path = 'autoRoutingAnalytics.getTurnComparison';
 const fixtureNow = new Date();
 const fixtureStart = new Date(

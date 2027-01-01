@@ -1640,7 +1640,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
           : undefined;
       const prepareInput = buildPrepareSessionInput({
         sessionInput,
-        prompt: skillCue ? `${skillCue}\n\n${sessionInput.prompt}` : sessionInput.prompt,
+        prompt: skillCue ? `${sessionInput.prompt}\n\n${skillCue}` : sessionInput.prompt,
         ...(runtimeSkills === undefined ? {} : { runtimeSkills }),
         callbackTarget,
       });

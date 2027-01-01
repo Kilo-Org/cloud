@@ -148,7 +148,7 @@
       }
     },
     {
-      "files": ["**/*.test.ts", "**/*.test.tsx", "tests/**", "scripts/**"],
+      "files": ["**/*.test.ts", "**/*.test.tsx", "**/*.test-helpers.ts", "tests/**", "scripts/**"],
       "rules": {
         "typescript/no-explicit-any": "off",
         "typescript/no-non-null-assertion": "off",

@@ -1,6 +1,6 @@
-/* eslint-disable max-classes-per-file, max-lines, vitest/no-hooks -- fake IndexedDB classes model the browser API and each test needs a fresh database. */
+/* eslint-disable vitest/no-hooks -- each test needs a fresh database. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FakeIndexedDB } from './uts-fake-indexeddb';
+import { FakeIndexedDB } from './uts-fake-indexeddb.test-helpers';
 import type { OrgSessionRecord } from './uts-org-session-store';
 import {
   listOrgSessions,

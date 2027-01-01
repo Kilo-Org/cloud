@@ -381,10 +381,11 @@ export async function getProfileOverview(
 /**
  * Get a single profile with all of its collections.
  *
- * Ownership and usage metadata are read from the owner-filtered profile row
- * while the owner-scoped collection reads start in the same wave. Every read
- * is constrained by the requested profile and owner, so a missing or unowned
- * profile returns no child rows and still resolves to NOT_FOUND.
+ * Ownership and usage metadata are read together from the owner-filtered
+ * profile row before the collection reads start, so a missing or unowned
+ * profile resolves to NOT_FOUND without loading any child table. Each
+ * collection read is still constrained by the requested profile and owner so
+ * an ownership change between statements cannot expose another owner's rows.
  * Secret values are masked.
  */
 export async function getProfile(
@@ -392,21 +393,29 @@ export async function getProfile(
   profileId: string,
   owner: ProfileOwner
 ): Promise<ProfileResponse> {
-  const [profileRows, vars, commands, mcpServers, skills, agents, kiloCommands, instructions] =
+  const [profile] = await db
+    .select({
+      id: agent_environment_profiles.id,
+      name: agent_environment_profiles.name,
+      description: agent_environment_profiles.description,
+      isDefault: agent_environment_profiles.is_default,
+      createdAt: agent_environment_profiles.created_at,
+      updatedAt: agent_environment_profiles.updated_at,
+      lastUsedAt: lastUsedAtForProfile,
+    })
+    .from(agent_environment_profiles)
+    .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
+    .limit(1);
+
+  if (!profile) {
+    throw new TRPCError({
+      code: 'NOT_FOUND',
+      message: 'Profile not found',
+    });
+  }
+
+  const [vars, commands, mcpServers, skills, agents, kiloCommands, instructions] =
     await Promise.all([
-      db
-        .select({
-          id: agent_environment_profiles.id,
-          name: agent_environment_profiles.name,
-          description: agent_environment_profiles.description,
-          isDefault: agent_environment_profiles.is_default,
-          createdAt: agent_environment_profiles.created_at,
-          updatedAt: agent_environment_profiles.updated_at,
-          lastUsedAt: lastUsedAtForProfile,
-        })
-        .from(agent_environment_profiles)
-        .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
-        .limit(1),
       listVarsForProfile(db, profileId, owner),
       db
         .select({
@@ -428,14 +437,6 @@ export async function getProfile(
       listKiloCommandsForProfile(db, profileId, owner),
       listInstructionsForProfile(db, profileId, owner),
     ]);
-
-  const [profile] = profileRows;
-  if (!profile) {
-    throw new TRPCError({
-      code: 'NOT_FOUND',
-      message: 'Profile not found',
-    });
-  }
 
   return {
     id: profile.id,

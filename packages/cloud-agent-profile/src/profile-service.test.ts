@@ -295,10 +295,20 @@ function createProfileReadDb(options: { rows: Map<unknown, unknown[]>; holdProfi
       const entry: ProfileReadQuery = { table: null, selection };
       const execute = () => {
         queries.push(entry);
+        const rows = filterSeededRows(entry, options.rows.get(entry.table) ?? [], options.rows).map(
+          row =>
+            entry.selection && isSeededRow(row)
+              ? Object.fromEntries(
+                  Object.keys(entry.selection)
+                    .filter(key => key in row)
+                    .map(key => [key, row[key]])
+                )
+              : row
+        );
         if (options.holdProfile && entry.table === agent_environment_profiles) {
-          return profileGate.promise.then(() => options.rows.get(entry.table) ?? []);
+          return profileGate.promise.then(() => rows);
         }
-        return Promise.resolve(options.rows.get(entry.table) ?? []);
+        return Promise.resolve(rows);
       };
       const query = {
         from(table: unknown) {
@@ -338,6 +348,49 @@ function renderCondition(condition: unknown) {
   return { sql: rendered.sql.toLowerCase(), params: rendered.params };
 }
 
+function isSeededRow(row: unknown): row is Record<string, unknown> {
+  return typeof row === 'object' && row !== null;
+}
+
+function ownershipColumnFor(sqlText: string): 'owned_by_user_id' | 'owned_by_organization_id' {
+  return sqlText.includes('owned_by_user_id') ? 'owned_by_user_id' : 'owned_by_organization_id';
+}
+
+/**
+ * Apply the rendered ownership predicate to seeded rows. The fake executes no
+ * SQL, so it reads the condition's parameter order: profile reads filter by
+ * profile id and owner id; child reads filter by profile id and require an
+ * owner-matching seeded profile for the EXISTS predicate.
+ */
+function filterSeededRows(
+  entry: ProfileReadQuery,
+  rows: unknown[],
+  rowsByTable: Map<unknown, unknown[]>
+): unknown[] {
+  if (!entry.where) return rows;
+  const where = renderCondition(entry.where);
+  const ownershipColumn = ownershipColumnFor(where.sql);
+
+  if (entry.table === agent_environment_profiles) {
+    const [profileId, ownerId] = where.params;
+    return rows.filter(
+      row => isSeededRow(row) && row.id === profileId && row[ownershipColumn] === ownerId
+    );
+  }
+
+  if (where.sql.includes('exists')) {
+    const [childProfileId, existsProfileId, ownerId] = where.params;
+    const profileRows = rowsByTable.get(agent_environment_profiles) ?? [];
+    const ownedProfileExists = profileRows.some(
+      row => isSeededRow(row) && row.id === existsProfileId && row[ownershipColumn] === ownerId
+    );
+    if (!ownedProfileExists) return [];
+    return rows.filter(row => isSeededRow(row) && row.profile_id === childProfileId);
+  }
+
+  return rows.filter(row => isSeededRow(row) && row.profile_id === where.params[0]);
+}
+
 function renderOrderBy(args: unknown[] | undefined): string {
   return (args ?? [])
     .map(arg => new PgDialect().sqlToQuery(sql`${arg as SQL}`).sql.toLowerCase())
@@ -365,6 +418,8 @@ describe('getProfile', () => {
     name: 'Alpha',
     description: 'Primary profile',
     isDefault: true,
+    owned_by_user_id: OWNER.id,
+    owned_by_organization_id: null,
     createdAt: CREATED_AT,
     updatedAt: UPDATED_AT,
     lastUsedAt: '2026-04-30 01:16:12.945+00',
@@ -385,6 +440,7 @@ describe('getProfile', () => {
       agent_environment_profile_vars,
       [
         {
+          profile_id: PROFILE_ID,
           key: 'API_KEY',
           value: '***',
           isSecret: true,
@@ -396,7 +452,10 @@ describe('getProfile', () => {
         },
       ],
     ],
-    [agent_environment_profile_commands, [{ sequence: 1, command: 'pnpm test' }]],
+    [
+      agent_environment_profile_commands,
+      [{ profile_id: PROFILE_ID, sequence: 1, command: 'pnpm test' }],
+    ],
     [
       agent_environment_profile_mcp_servers,
       [
@@ -491,7 +550,7 @@ describe('getProfile', () => {
     ],
   ]);
 
-  test('launches all owner-scoped reads together and maps populated collections', async () => {
+  test('checks owner-scoped profile and usage before reading collections', async () => {
     const { db, queries, releaseProfile } = createProfileReadDb({
       rows: populatedRows,
       holdProfile: true,
@@ -510,23 +569,27 @@ describe('getProfile', () => {
 
     await Promise.resolve();
     expect(settled).toBe(false);
-    expect(queries.map(query => query.table)).toEqual(
-      expect.arrayContaining([agent_environment_profiles, ...CHILD_TABLES])
-    );
-    expect(queries).toHaveLength(8);
+    expect(queries.map(query => query.table)).toEqual([agent_environment_profiles]);
+    expect(queries).toHaveLength(1);
 
-    const profileQuery = queries.find(query => query.table === agent_environment_profiles);
-    expect(profileQuery).toBeDefined();
-    const profileWhere = renderCondition(profileQuery?.where);
+    const profileQuery = queries[0];
+    const profileWhere = renderCondition(profileQuery.where);
     expect(profileWhere.sql).toContain('owned_by_user_id');
     expect(profileWhere.params).toEqual(expect.arrayContaining([PROFILE_ID, OWNER.id]));
     const profileSelection = renderQuerySql(
-      profileQuery?.selection ?? {},
+      profileQuery.selection ?? {},
       agent_environment_profiles
     );
     expect(profileSelection).toContain('cli_sessions_v2');
     expect(profileSelection).toContain('max(coalesce("cli_sessions_v2"."last_activity_at"');
     expect(profileSelection).toContain('"cli_sessions_v2"."created_at"');
+
+    releaseProfile();
+    const result = await request;
+    expect(queries.map(query => query.table)).toEqual(
+      expect.arrayContaining([agent_environment_profiles, ...CHILD_TABLES])
+    );
+    expect(queries).toHaveLength(8);
 
     for (const query of queries.filter(query => query.table !== agent_environment_profiles)) {
       assertScopedChildRead(query, PROFILE_ID, OWNER);
@@ -564,8 +627,7 @@ describe('getProfile', () => {
       }
     }
 
-    releaseProfile();
-    await expect(request).resolves.toEqual({
+    expect(result).toEqual({
       id: PROFILE_ID,
       name: 'Alpha',
       description: 'Primary profile',
@@ -658,7 +720,15 @@ describe('getProfile', () => {
 
   test('constrains every read to the organization owner', async () => {
     const ORG_OWNER: ProfileOwner = { type: 'organization', id: 'org-1' };
-    const { db, queries } = createProfileReadDb({ rows: populatedRows });
+    const orgRows = new Map(populatedRows);
+    orgRows.set(agent_environment_profiles, [
+      {
+        ...PROFILE_ROW,
+        owned_by_user_id: null,
+        owned_by_organization_id: ORG_OWNER.id,
+      },
+    ]);
+    const { db, queries } = createProfileReadDb({ rows: orgRows });
 
     await getProfile(db, PROFILE_ID, ORG_OWNER);
 
@@ -695,20 +765,37 @@ describe('getProfile', () => {
     expect(queries).toHaveLength(8);
   });
 
-  test('returns NOT_FOUND for absent and cross-owner profile IDs', async () => {
+  test('returns NOT_FOUND without reading collections for absent and cross-owner profile IDs', async () => {
     for (const owner of [OWNER, { type: 'organization', id: 'org-other' } as ProfileOwner]) {
-      for (const profileId of ['profile-missing', 'profile-owned-by-someone-else']) {
-        const { db, queries } = createProfileReadDb({ rows: new Map() });
+      const foreignProfileRow = {
+        ...PROFILE_ROW,
+        id: 'profile-owned-by-someone-else',
+        owned_by_user_id: owner.type === 'user' ? 'user-someone-else' : null,
+        owned_by_organization_id: owner.type === 'organization' ? 'org-someone-else' : null,
+      };
+      const cases = [
+        { profileId: 'profile-missing', rows: new Map<unknown, unknown[]>() },
+        {
+          profileId: 'profile-owned-by-someone-else',
+          rows: new Map<unknown, unknown[]>([[agent_environment_profiles, [foreignProfileRow]]]),
+        },
+      ];
+
+      for (const { profileId, rows } of cases) {
+        const { db, queries } = createProfileReadDb({ rows });
 
         await expect(getProfile(db, profileId, owner)).rejects.toMatchObject({
           code: 'NOT_FOUND',
           message: 'Profile not found',
         });
 
-        expect(queries).toHaveLength(8);
-        for (const query of queries.filter(query => query.table !== agent_environment_profiles)) {
-          assertScopedChildRead(query, profileId, owner);
-        }
+        expect(queries).toHaveLength(1);
+        expect(queries[0].table).toBe(agent_environment_profiles);
+        const where = renderCondition(queries[0].where);
+        expect(where.sql).toContain(
+          owner.type === 'user' ? 'owned_by_user_id' : 'owned_by_organization_id'
+        );
+        expect(where.params).toEqual(expect.arrayContaining([profileId, owner.id]));
       }
     }
   });

@@ -793,7 +793,10 @@ export function skipConsumedSpanParity(
   tracker.cursor = valueEnd;
 }
 
-function scanClosingBracketRun(text: string, index: number): { delimiter: boolean; next: number } {
+export function scanClosingBracketRun(
+  text: string,
+  index: number
+): { delimiter: boolean; next: number } {
   let next = index + 1;
   while (next < text.length) {
     const ch = text[next];
@@ -814,7 +817,7 @@ function scanClosingBracketRun(text: string, index: number): { delimiter: boolea
   };
 }
 
-function isRawFieldDelimiter(text: string, index: number): boolean {
+export function isRawFieldDelimiter(text: string, index: number): boolean {
   const ch = text[index];
   if (
     ch === undefined ||

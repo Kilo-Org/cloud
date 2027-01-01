@@ -44,7 +44,7 @@ import { logger } from '../logger.js';
 import type { Env } from '../types.js';
 import type { UtsSocketRecord, UtsSocketRevocationOutcome } from '../uts-socket-revocation.js';
 import { setPreviewParentMarkers } from './socket-auth.js';
-import { gateResponseBody, previewSocketGate, relaySockets } from './websocket-bridge.js';
+import { gatePreviewResponse, previewSocketGate } from './websocket-bridge.js';
 import {
   isPreviewEnabled,
   matchPreviewHost,
@@ -1133,41 +1133,18 @@ async function handleProxy(
     invalidatePreviewProxyLookup(previewTargetId(claims) ?? undefined, deps);
   }
   const sanitized = sanitizedResponse(response, claims.port, url.origin, secure);
-  if (sanitized.webSocket === null || sanitized.webSocket === undefined) {
-    const body: ReadableStream<Uint8Array> | null = sanitized.body;
-    if (body === null || (expiresAtMs === undefined && socketCheck === undefined)) {
-      return sanitized;
-    }
-    return new Response(
-      gateResponseBody(body, {
-        expiresAtMs,
-        ...(socketCheck === undefined
-          ? {}
-          : { gate: previewSocketGate({ check: socketCheck, expiresAtMs }) }),
-      }),
-      { status: sanitized.status, headers: sanitized.headers }
-    );
-  }
-  if (socketCheck === undefined || sanitized.status !== 101) {
+  if (
+    sanitized.webSocket !== null &&
+    sanitized.webSocket !== undefined &&
+    (socketCheck === undefined || sanitized.status !== 101)
+  ) {
     return sanitized;
   }
-  const pair = new WebSocketPair();
-  relaySockets(pair[1], sanitized.webSocket, {
-    gate: previewSocketGate({ check: socketCheck, expiresAtMs }),
-    ...(expiresAtMs === undefined
+  return gatePreviewResponse(sanitized, {
+    ...(expiresAtMs === undefined ? {} : { expiresAtMs }),
+    ...(socketCheck === undefined
       ? {}
-      : {
-          deadline: {
-            atMs: expiresAtMs,
-            closeCode: 1008,
-            reason: 'Preview session expired',
-          },
-        }),
-  });
-  return new Response(null, {
-    status: sanitized.status,
-    headers: sanitized.headers,
-    webSocket: pair[0],
+      : { gate: previewSocketGate({ check: socketCheck, expiresAtMs }) }),
   });
 }
 

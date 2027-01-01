@@ -4,10 +4,15 @@
  *
  * `list_directories` is a connection-scoped viewer command sent on the user-web
  * socket. It lists one directory level beneath a CLI connection's launch
- * directory, resolving an optional `path` relative to that root. The success
- * body is parsed with the strict `listDirectoriesV1Schema`; anything outside
- * that envelope (unknown keys, an over-limit entry array, an empty or
- * over-length entry string, or protocol drift) fails closed as `invalid`.
+ * directory, resolving an optional `path` relative to that root. The returned
+ * listing `path` and each `directories[].path` are relative to that same launch
+ * directory (the fixed base, not the requested directory), and must stay below
+ * it: rooted, drive-letter, UNC, or `..`-climbing paths are rejected.
+ *
+ * The success body is parsed with the strict `listDirectoriesV1Schema`; anything
+ * outside that envelope (unknown keys, an over-limit entry array, an empty or
+ * over-length entry string, an absolute or parent-climbing listing or entry
+ * path, or protocol drift) fails closed as `invalid`.
  *
  * The helper never throws and never logs. It classifies every outcome so the
  * caller can distinguish a permanent "this CLI cannot answer" result
@@ -35,7 +40,10 @@ export type ListDirectoriesResult =
  *
  * Sends one connection-scoped `list_directories` command with protocol version
  * 1 and an optional `path` (the CLI resolves it relative to its launch
- * directory), then classifies the outcome:
+ * directory), then classifies the outcome. The resolved `path` and every
+ * `directories[].path` are relative to the connection's launch directory, not
+ * the requested directory, and must remain below it; rooted, drive-letter,
+ * UNC, or `..`-climbing paths fail closed as `invalid`.
  *
  * - Resolved and schema-valid → `{ ok: true, path, directories }`.
  * - Resolved but outside the strict schema → `{ ok: false, reason: 'invalid' }`.

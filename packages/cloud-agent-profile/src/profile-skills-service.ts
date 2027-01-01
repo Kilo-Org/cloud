@@ -296,21 +296,21 @@ export type SkillForSession =
       source: string;
     };
 
-/** Columns needed to materialize one stored skill for a session. */
-export type SkillForSessionRow = {
+/** Raw stored skill fields needed to materialize a session entry. */
+export type StoredSkillForSessionRow = {
   name: string;
-  sourceType: string;
+  sourceType: AgentEnvironmentProfileSkill['source_type'];
   sourceUrl: string | null;
   rawMarkdown: string;
-  files: Record<string, string> | null;
+  files: Record<string, string> | null | undefined;
 };
 
 /**
- * Map a stored skill row to its session shape. Shared by the per-profile
- * getter and the bundled session-layer query so both validate skills.sh source
- * URLs and filter companion files identically.
+ * Materialize one stored skill for session preparation. Shared by the
+ * per-profile getter and the batched session read so both validate skills.sh
+ * references and filter companion files identically.
  */
-export function mapSkillForSession(skill: SkillForSessionRow): SkillForSession {
+export function materializeSkillForSession(skill: StoredSkillForSessionRow): SkillForSession {
   if (skill.sourceType === 'skills-sh') {
     const parsed = skill.sourceUrl ? parseSkillsShSourceUrl(skill.sourceUrl) : null;
     if (!parsed || parsed.skill !== skill.name) {
@@ -348,5 +348,5 @@ export async function getSkillsForSession(
     )
     .orderBy(agent_environment_profile_skills.name);
 
-  return skills.map(skill => mapSkillForSession(skill));
+  return skills.map(materializeSkillForSession);
 }

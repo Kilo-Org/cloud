@@ -521,8 +521,8 @@ function parseSecretValueRecord(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-/** Columns needed to materialize one stored MCP server for a session. */
-export type McpServerForSessionRow = {
+/** Raw stored MCP server fields needed to materialize a session entry. */
+export type StoredMcpServerForSessionRow = {
   id: string;
   name: string;
   type: 'local' | 'remote';
@@ -532,13 +532,13 @@ export type McpServerForSessionRow = {
 };
 
 /**
- * Map a stored MCP server row to its session shape. Shared by the per-profile
- * getter and the bundled session-layer query so both bind KMS leaves and drop
- * malformed values identically.
+ * Materialize one stored MCP server for session preparation. Shared by the
+ * per-profile getter and the batched session read so both bind secret AADs
+ * and drop malformed leaves identically.
  */
-export function mapMcpServerForSession(
+export function materializeMcpServerForSession(
   profileId: string,
-  server: McpServerForSessionRow
+  server: StoredMcpServerForSessionRow
 ): McpServerForSession {
   const config = server.config as StoredMcpConfig;
   const leafAad = (section: AgentProfileMcpSection) => (leaf: string) =>
@@ -574,16 +574,9 @@ export async function getMcpServersForSession(
   profileId: string
 ): Promise<McpServerForSession[]> {
   const servers = await db
-    .select({
-      id: agent_environment_profile_mcp_servers.id,
-      name: agent_environment_profile_mcp_servers.name,
-      type: agent_environment_profile_mcp_servers.type,
-      enabled: agent_environment_profile_mcp_servers.enabled,
-      timeout: agent_environment_profile_mcp_servers.timeout,
-      config: agent_environment_profile_mcp_servers.config,
-    })
+    .select()
     .from(agent_environment_profile_mcp_servers)
     .where(eq(agent_environment_profile_mcp_servers.profile_id, profileId));
 
-  return servers.map(server => mapMcpServerForSession(profileId, server));
+  return servers.map(server => materializeMcpServerForSession(profileId, server));
 }

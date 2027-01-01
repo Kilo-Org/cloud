@@ -268,19 +268,19 @@ export type SessionAgents = {
   skippedSlugs: string[];
 };
 
-/** Columns needed to materialize stored agents for a session. */
-export type AgentForSessionRow = {
+/** Raw stored agent fields needed to materialize session entries. */
+export type StoredAgentForSessionRow = {
   slug: string;
   name: string;
   config: unknown;
 };
 
 /**
- * Split stored agent rows into materialized agents and skipped CLI-owned
- * slugs. Shared by the per-profile getter and the bundled session-layer query
- * so both apply the reserved-slug rule and config validation identically.
+ * Split stored agents into session-materializable agents and reserved slugs.
+ * Shared by the per-profile getter and the batched session read so both
+ * validate stored configs and report skipped rows identically.
  */
-export function mapAgentsForSession(rows: readonly AgentForSessionRow[]): SessionAgents {
+export function materializeAgentsForSession(rows: StoredAgentForSessionRow[]): SessionAgents {
   return {
     agents: rows
       .filter(row => !isReservedAgentSlug(row.slug))
@@ -308,5 +308,5 @@ export async function getAgentsForSession(db: WorkerDb, profileId: string): Prom
     .from(agent_environment_profile_agents)
     .where(eq(agent_environment_profile_agents.profile_id, profileId))
     .orderBy(agent_environment_profile_agents.slug);
-  return mapAgentsForSession(rows);
+  return materializeAgentsForSession(rows);
 }

@@ -1,7 +1,7 @@
 const IMAGE_CONTEXT_OPEN = '<available_images>';
 const IMAGE_CONTEXT_CLOSE = '</available_images>';
 
-function isWhitespaceCode(code: number): boolean {
+export function isWhitespaceCode(code: number): boolean {
   return (
     (code >= 9 && code <= 13) ||
     code === 32 ||

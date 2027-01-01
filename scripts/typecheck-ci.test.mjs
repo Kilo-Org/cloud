@@ -4053,6 +4053,15 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   for (const path of scriptSuiteInputs) {
     assert.equal(matches(scripts, path), true, `a script-suite input: ${path}`);
   }
+  const utsDevConfig = 'services/uts/wrangler.dev.jsonc';
+  assert.equal(
+    matches(
+      scripts.filter(pattern => pattern !== utsDevConfig),
+      utsDevConfig
+    ),
+    false,
+    'the nested UTS dev Wrangler config needs its explicit script-suite filter entry'
+  );
   for (const path of dataRegressionInputs) {
     assert.equal(matches(data, path), true, `a data-regression input: ${path}`);
   }

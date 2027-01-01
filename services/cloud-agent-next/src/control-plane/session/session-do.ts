@@ -387,8 +387,10 @@ import type { SessionId } from '../../types/ids.js';
 import type { Env } from '../../types.js';
 import type { StreamEvent, StoredEvent } from '../../websocket/types.js';
 import {
+  closeExpiredStreamViewers,
   createStreamHandler,
   formatStreamEvent,
+  nextStreamViewerAlarm,
   type QueuedMessageSnapshot,
 } from '../../websocket/stream.js';
 import {
@@ -8068,8 +8070,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   private utsSocketAlarmAt(): number | null {
+    const streamSockets = this.ctx.getWebSockets('stream');
     const at = Math.min(
-      nextUtsSocketAlarm(this.ctx.getWebSockets('stream')) ?? Infinity,
+      nextUtsSocketAlarm(streamSockets) ?? Infinity,
+      nextStreamViewerAlarm(streamSockets) ?? Infinity,
       nextUtsSocketAlarm(this.ctx.getWebSockets('terminal')) ?? Infinity
     );
     return Number.isFinite(at) ? at : null;
@@ -8087,10 +8091,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   private async recheckUtsSocketLiveness(): Promise<void> {
     const check = this.utsSocketRevocationChecker();
+    const streamSockets = this.ctx.getWebSockets('stream');
+    const closed = closeExpiredStreamViewers(streamSockets);
     await Promise.all([
-      recheckUtsSockets(this.ctx.getWebSockets('stream'), check),
+      recheckUtsSockets(streamSockets, check),
       recheckUtsSockets(this.ctx.getWebSockets('terminal'), check),
     ]);
+    if (closed > 0) this.closeSandboxStatusSubscriptionIfIdle();
   }
 
   private utsSocketRevocationChecker(): UtsSocketRevocationChecker {

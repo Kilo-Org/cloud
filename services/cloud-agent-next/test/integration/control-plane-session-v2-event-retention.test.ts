@@ -22,6 +22,7 @@ import { runTransactionalWipe } from '../../src/control-plane/session/transactio
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import {
   setUtsSocketHeaders,
+  UTS_SOCKET_MAX_UNCHECKED_MS,
   UTS_SOCKET_RECHECK_INTERVAL_MS,
 } from '../../src/uts-socket-revocation.js';
 import { seedRegistration } from './helpers/seed-registration.js';
@@ -599,6 +600,41 @@ describe('event retention', () => {
       });
       expect(await readAlarm(stub)).toBe(checkedAt + UTS_SOCKET_RECHECK_INTERVAL_MS);
       clock.mockReturnValue(checkedAt + 21 * 60_000);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      await waitFor(() => expect(closeCode).toBe(1013));
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('closes an idle ticketed non-UTS stream when its viewer window ends', async () => {
+    const { stub } = await registeredSession();
+    await runInDurableObject(stub, (_instance, state) => state.storage.deleteAlarm());
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const response = await stub.fetch(
+        new Request(
+          'https://session.test/stream?replay=false&ticket=redeemed&viewerExpiresAt=9999999999999',
+          { headers: { Upgrade: 'websocket' } }
+        )
+      );
+      expect(response.status).toBe(101);
+      const socket = response.webSocket;
+      if (!socket) throw new Error('Missing session stream');
+      let closeCode: number | undefined;
+      socket.addEventListener('close', event => {
+        closeCode = event.code;
+      });
+      socket.accept();
+      const expectedExpiry = now + UTS_SOCKET_MAX_UNCHECKED_MS;
+      await runInDurableObject(stub, (_instance, state) => {
+        expect(state.getWebSockets('stream')[0]?.deserializeAttachment()).toMatchObject({
+          viewerExpiresAt: expectedExpiry,
+        });
+      });
+      expect(await readAlarm(stub)).toBe(expectedExpiry);
+      clock.mockReturnValue(expectedExpiry);
       expect(await runDurableObjectAlarm(stub)).toBe(true);
       await waitFor(() => expect(closeCode).toBe(1013));
     } finally {

@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
-import { createStreamHandler, formatStreamEvent, type StreamHandler } from './stream.js';
+import {
+  closeExpiredStreamViewers,
+  createStreamHandler,
+  formatStreamEvent,
+  nextStreamViewerAlarm,
+  type StreamHandler,
+} from './stream.js';
 import { parseStreamFilters } from './filters.js';
 import { WORKTREE_CHANGES_READY_EVENT } from '../shared/worktree-changes-wire.js';
 import type { StoredEvent, StreamFilters } from './types.js';
@@ -8,7 +14,7 @@ import type { SessionEventQueries } from '../control-plane/session/event-queries
 import type { EventQueryFilters } from '../session/queries/index.js';
 import { DEFAULT_SLASH_COMMANDS } from '../shared/default-slash-commands.generated';
 import { logger } from '../logger.js';
-import { setUtsSocketHeaders } from '../uts-socket-revocation.js';
+import { setUtsSocketHeaders, UTS_SOCKET_MAX_UNCHECKED_MS } from '../uts-socket-revocation.js';
 import { normalize, isChatEvent } from '../../../../packages/cloud-agent-sdk/src/normalizer';
 import { createServiceState } from '../../../../packages/cloud-agent-sdk/src/service-state';
 
@@ -792,6 +798,108 @@ describe('broadcastEvent closed sockets', () => {
   });
 });
 
+describe('stream viewer expiry', () => {
+  it('closes a ticketed non-UTS socket past its viewer window before replaying', async () => {
+    const now = 1_700_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const ws = makeFakeWebSocket();
+      const filters = { sessionId: SESSION_ID };
+      const handler = createStreamHandler(
+        makeFakeState(),
+        makeFakeEventQueries([makeEvent(1)]),
+        SESSION_ID
+      );
+
+      await expect(
+        handler.replayEvents(ws, filters, undefined, {
+          filters,
+          connectedAt: now - 1,
+          viewerExpiresAt: now,
+        })
+      ).resolves.toBe(false);
+      expect(ws.sentMessages).toEqual([]);
+      expect(ws.close).toHaveBeenCalledExactlyOnceWith(1013, 'Session revalidation required');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('closes a ticketed non-UTS socket past its viewer window without sending a frame', async () => {
+    const now = 1_700_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const open = Object.assign(makeFakeWebSocket(), {
+        deserializeAttachment: () => ({
+          filters: { sessionId: SESSION_ID },
+          connectedAt: 0,
+          viewerExpiresAt: now,
+        }),
+      });
+      const fresh = Object.assign(makeFakeWebSocket(), {
+        deserializeAttachment: () => ({
+          filters: { sessionId: SESSION_ID },
+          connectedAt: 0,
+          viewerExpiresAt: now + 1,
+        }),
+      });
+      const state = makeFakeState();
+      vi.spyOn(state, 'getWebSockets').mockReturnValue([open, fresh]);
+      const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID);
+
+      await handler.broadcastEvent(makeEvent(7));
+
+      expect(open.close).toHaveBeenCalledExactlyOnceWith(1013, 'Session revalidation required');
+      expect(open.sentMessages).toEqual([]);
+      expect(fresh.close).not.toHaveBeenCalled();
+      expect(fresh.sentMessages).toHaveLength(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('finds and closes expired open viewers while ignoring closed sockets and non-finite hints', () => {
+    const now = 1000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const make = (viewerExpiresAt: number | undefined, readyState = WebSocket.OPEN) =>
+        Object.assign(makeFakeWebSocket(), {
+          readyState,
+          deserializeAttachment: () => ({
+            filters: { sessionId: SESSION_ID },
+            connectedAt: 0,
+            viewerExpiresAt,
+          }),
+        });
+      const expired = make(now - 1);
+      const boundary = make(now);
+      const fresh = make(now + 1);
+      const nonFinite = make(Number.NaN);
+      const missing = make(undefined);
+      const closed = make(now - 1, WebSocket.CLOSED);
+
+      expect(nextStreamViewerAlarm([expired, boundary, fresh, nonFinite, missing, closed])).toBe(
+        now - 1
+      );
+      expect(nextStreamViewerAlarm([make(Number.POSITIVE_INFINITY), missing, closed])).toBeNull();
+      expect(
+        closeExpiredStreamViewers([expired, boundary, fresh, nonFinite, missing, closed])
+      ).toBe(3);
+      expect(expired.close).toHaveBeenCalledExactlyOnceWith(1013, 'Session revalidation required');
+      expect(boundary.close).toHaveBeenCalledExactlyOnceWith(1013, 'Session revalidation required');
+      expect(nonFinite.close).toHaveBeenCalledExactlyOnceWith(
+        1013,
+        'Session revalidation required'
+      );
+      expect(fresh.close).not.toHaveBeenCalled();
+      expect(missing.close).not.toHaveBeenCalled();
+      expect(closed.close).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+});
+
 describe('broadcastEvent fan-out', () => {
   const matchingFilters = { sessionId: SESSION_ID };
 
@@ -981,6 +1089,98 @@ describe('stream handler handleStreamRequest', () => {
     });
     return new Request(`https://example.com${path}`, { headers });
   }
+
+  it('bounds ticketed non-UTS stream upgrades and arms the viewer alarm', async () => {
+    const now = 1_700_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      let stored: Record<string, unknown> | undefined;
+      const serverWs = Object.assign(makeFakeWebSocket(), {
+        serializeAttachment: vi.fn((value: unknown) => {
+          stored = value as Record<string, unknown>;
+        }),
+      });
+      mockWebSocketPair(serverWs);
+      const state = makeFakeState();
+      const armUtsSocketAlarm = vi.fn(async () => {});
+      const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+        armUtsSocketAlarm,
+      });
+
+      const response = await handler.handleStreamRequest(
+        new Request(
+          `https://example.com/stream?replay=false&ticket=redeemed&viewerExpiresAt=${now + 1}`,
+          { headers: { Upgrade: 'websocket' } }
+        )
+      );
+
+      expect(response.status).toBe(200);
+      expect(stored?.viewerExpiresAt).toBe(now + UTS_SOCKET_MAX_UNCHECKED_MS);
+      expect(stored?.connectedAt).toBe(now);
+      expect(armUtsSocketAlarm).toHaveBeenCalledOnce();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('leaves internal non-ticketed stream upgrades unbounded', async () => {
+    let stored: Record<string, unknown> | undefined;
+    const serverWs = Object.assign(makeFakeWebSocket(), {
+      serializeAttachment: vi.fn((value: unknown) => {
+        stored = value as Record<string, unknown>;
+      }),
+    });
+    mockWebSocketPair(serverWs);
+    const state = makeFakeState();
+    const armUtsSocketAlarm = vi.fn(async () => {});
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+      armUtsSocketAlarm,
+    });
+
+    const response = await handler.handleStreamRequest(
+      new Request('https://example.com/stream?replay=false', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(stored).not.toHaveProperty('viewerExpiresAt');
+    expect(armUtsSocketAlarm).not.toHaveBeenCalled();
+  });
+
+  it('closes a ticketed non-UTS stream with a retryable code when its viewer window ends during bootstrap', async () => {
+    const now = 1_700_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const serverWs = makeFakeWebSocket();
+      mockWebSocketPair(serverWs);
+      const ancillary = Promise.withResolvers<{
+        events: StoredEvent[];
+        omittedItemCount: number;
+      }>();
+      const readStarted = Promise.withResolvers<void>();
+      const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+        getAncillaryBootstrap: async () => {
+          readStarted.resolve();
+          return ancillary.promise;
+        },
+      });
+      const connecting = handler.handleStreamRequest(
+        new Request('https://example.com/stream?replay=false&ticket=redeemed&bootstrap=true', {
+          headers: { Upgrade: 'websocket' },
+        })
+      );
+      await readStarted.promise;
+      clock.mockReturnValue(now + UTS_SOCKET_MAX_UNCHECKED_MS);
+      ancillary.resolve({ events: [makeEvent(1)], omittedItemCount: 0 });
+      await connecting;
+
+      expect(serverWs.sentMessages).toEqual([]);
+      expect(serverWs.close).toHaveBeenCalledExactlyOnceWith(1013, 'Session revalidation required');
+    } finally {
+      clock.mockRestore();
+    }
+  });
 
   it('rejects a stream upgrade with 429 when 32 open stream sockets are connected', async () => {
     const sockets = Array.from({ length: 32 }, () => makeFakeWebSocket());

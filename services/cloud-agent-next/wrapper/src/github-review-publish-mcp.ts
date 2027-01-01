@@ -18,6 +18,11 @@ import {
   parseGitHubReviewTarget,
   type GitHubReviewTarget,
 } from '../../src/shared/github-review-target.js';
+import {
+  parseLinkPage,
+  parseLinkParams,
+  splitLinkEntries,
+} from '../../src/shared/github-link-header.js';
 
 const GITHUB_COMMENT_MAX_CHARACTERS = 65_536;
 const ISSUE_COMMENTS_PER_PAGE = 100;
@@ -212,104 +217,6 @@ function parseRetryAfterMs(header: string | null, now: number): number | null {
 }
 
 type LinkPages = { next: number | null; last: number | null };
-
-function splitLinkEntries(header: string): string[] {
-  const entries: string[] = [];
-  let start = 0;
-  let inAngle = false;
-  let inQuote = false;
-  let escaped = false;
-  for (let index = 0; index < header.length; index++) {
-    const char = header[index];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (inQuote) {
-      if (char === '\\') escaped = true;
-      else if (char === '"') inQuote = false;
-      continue;
-    }
-    if (inAngle) {
-      if (char === '>') inAngle = false;
-      continue;
-    }
-    if (char === '<') {
-      inAngle = true;
-      continue;
-    }
-    if (char === '"') {
-      inQuote = true;
-      continue;
-    }
-    if (char === ',') {
-      entries.push(header.slice(start, index));
-      start = index + 1;
-    }
-  }
-  entries.push(header.slice(start));
-  return entries;
-}
-
-function parseLinkParams(input: string): Record<string, string> {
-  const params: Record<string, string> = {};
-  let index = 0;
-  while (index < input.length) {
-    while (index < input.length && (input[index] === ';' || /\s/.test(input[index]))) index++;
-    if (index >= input.length) break;
-    const keyStart = index;
-    while (
-      index < input.length &&
-      input[index] !== '=' &&
-      input[index] !== ';' &&
-      !/\s/.test(input[index])
-    ) {
-      index++;
-    }
-    const key = input.slice(keyStart, index).toLowerCase();
-    while (index < input.length && /\s/.test(input[index])) index++;
-    if (input[index] !== '=') continue;
-    index++;
-    while (index < input.length && /\s/.test(input[index])) index++;
-    let value = '';
-    if (input[index] === '"') {
-      index++;
-      while (index < input.length) {
-        const char = input[index];
-        if (char === '\\' && index + 1 < input.length) {
-          value += input[index + 1];
-          index += 2;
-          continue;
-        }
-        if (char === '"') {
-          index++;
-          break;
-        }
-        value += char;
-        index++;
-      }
-    } else {
-      const valueStart = index;
-      while (index < input.length && input[index] !== ';' && !/\s/.test(input[index])) index++;
-      value = input.slice(valueStart, index);
-    }
-    if (key.length > 0) params[key] = value;
-  }
-  return params;
-}
-
-function parseLinkPage(rawUrl: string): number | null {
-  let url: URL;
-  try {
-    url = new URL(rawUrl, 'https://api.github.com');
-  } catch {
-    return null;
-  }
-  const values = url.searchParams.getAll('page');
-  if (values.length !== 1 || !/^[1-9]\d*$/.test(values[0])) return null;
-  const page = Number(values[0]);
-  return Number.isSafeInteger(page) ? page : null;
-}
 
 function parseLinkHeader(header: string | null): LinkPages | null {
   if (header === null || header.trim().length === 0) return null;

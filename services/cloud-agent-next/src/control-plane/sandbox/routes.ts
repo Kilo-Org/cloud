@@ -316,6 +316,7 @@ export function writeRoute(db: Pick<RouteDatabase, 'insert'>, route: RouteRecord
     .values(row)
     .onConflictDoUpdate({ target: routesTable.session_id, set: row })
     .run();
+  invalidateRoutesInteractiveIdleCache(db);
 }
 
 export async function deleteRoute(
@@ -333,6 +334,7 @@ export async function deleteRoute(
     forgetCommandFailureNoteSync(acceptedHandles, sessionId);
     tx.delete(routesTable).where(eq(routesTable.session_id, sessionId)).run();
   });
+  invalidateRoutesInteractiveIdleCache(db);
 }
 
 /** Latest attempt deadline among preparing routes, or null when there is none. */
@@ -414,14 +416,53 @@ export function failStoredRoutesOnRestart(
       .where(eq(routesTable.session_id, route.session_id))
       .run();
   }
+  invalidateRoutesInteractiveIdleCache(tx);
+}
+
+/** How long the interactive idle decision stays in memory before SQLite is read again. */
+export const ROUTES_INTERACTIVE_IDLE_CACHE_TTL_MS = 60_000;
+
+type RoutesInteractiveIdleCacheEntry = {
+  value: boolean;
+  expiresAt: number;
+  epoch: number;
+};
+
+/** Cached route policy is scoped to one DO storage, one entry per storage. */
+const routesInteractiveIdleCaches = new WeakMap<object, RoutesInteractiveIdleCacheEntry>();
+let routesInteractiveIdleCacheEpoch = 0;
+
+function routesInteractiveIdleCacheKey(db: unknown): object | null {
+  const client = (db as { $client?: unknown }).$client;
+  return typeof client === 'object' && client !== null ? client : null;
+}
+
+/** Drops the cached interactive idle decision after any route write. */
+export function invalidateRoutesInteractiveIdleCache(db: unknown): void {
+  const key = routesInteractiveIdleCacheKey(db);
+  if (key === null) {
+    routesInteractiveIdleCacheEpoch += 1;
+    return;
+  }
+  routesInteractiveIdleCaches.delete(key);
 }
 
 /**
  * True when the routes keep the interactive idle window: one is still preparing, one's credential
- * source is unreadable, or their origins ask for it. Read from the table on every call, so no
- * route write can leave it stale; SQLite extracts only the origin.
+ * source is unreadable, or their origins ask for it. The decision is cached per storage and
+ * invalidated on every route write; SQLite extracts only the origin.
  */
 export function routesKeepInteractiveIdle(db: RouteDatabase): boolean {
+  const key = routesInteractiveIdleCacheKey(db);
+  const now = Date.now();
+  const cached = key === null ? undefined : routesInteractiveIdleCaches.get(key);
+  if (
+    cached !== undefined &&
+    cached.epoch === routesInteractiveIdleCacheEpoch &&
+    cached.expiresAt > now
+  ) {
+    return cached.value;
+  }
   const source = routesTable.credential_source;
   const routes = db
     .select({
@@ -431,10 +472,17 @@ export function routesKeepInteractiveIdle(db: RouteDatabase): boolean {
     })
     .from(routesTable)
     .all();
-  return (
+  const value =
     routes.some(route => route.state === 'preparing' || route.readable === 0) ||
-    sandboxIdlePolicyForOrigins(routes.map(route => route.origin)) === 'interactive'
-  );
+    sandboxIdlePolicyForOrigins(routes.map(route => route.origin)) === 'interactive';
+  if (key !== null) {
+    routesInteractiveIdleCaches.set(key, {
+      value,
+      expiresAt: now + ROUTES_INTERACTIVE_IDLE_CACHE_TTL_MS,
+      epoch: routesInteractiveIdleCacheEpoch,
+    });
+  }
+  return value;
 }
 
 /**

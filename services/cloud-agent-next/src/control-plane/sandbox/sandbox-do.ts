@@ -313,8 +313,8 @@ import {
   adoptWorkspaceSpec,
   isSandboxV1Workspace,
   readWorkspaceSpec,
+  readWorkspaceSpecStatus,
   requiresExactWorkspaceStop,
-  workspaceIdleTimeoutMs,
   workspaceEnvironmentId,
   requiresSandboxV1,
   workspaceMutable,
@@ -3452,7 +3452,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const timers = this.sandboxTimers();
     // The workspace's own timeout wins over every origin-derived default, down
     // to the stopped state: a caller that asked for 30 minutes keeps it.
-    const configured = workspaceIdleTimeoutMs(readWorkspaceSpec(this.db));
+    const configured = readWorkspaceSpecStatus(this.db)?.idleTimeoutMs ?? null;
     if (state?.kind !== 'connected') return configured ?? timers.idleMs;
     const interactive = routesKeepInteractiveIdle(this.db);
     const normal = configured ?? (interactive ? timers.idleMs : timers.unattendedIdleMs);

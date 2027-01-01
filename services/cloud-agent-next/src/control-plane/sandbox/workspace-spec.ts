@@ -1,7 +1,7 @@
 import { billingSubjectSchema } from '@kilocode/container-usage';
 import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
 import { egressModeSchema, MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
-import { and, eq, ne } from 'drizzle-orm';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 import { environmentReferenceSchema } from '../../environment-build/reference.js';
@@ -254,6 +254,96 @@ export function readWorkspaceSpecState(db: WorkspaceSpecDatabase): WorkspaceSpec
   };
 }
 
+/** How long the projected workspace status stays in memory before SQLite is read again. */
+export const WORKSPACE_SPEC_STATUS_CACHE_TTL_MS = 60_000;
+
+/** The narrow fields status snapshots and idle checks need from the workspace row. */
+export type WorkspaceSpecStatus = {
+  idleTimeoutMs: number | null;
+  repositoryPolicy: 'isolated-read-only' | null;
+};
+
+type WorkspaceSpecStatusCacheEntry = {
+  value: WorkspaceSpecStatus | null;
+  expiresAt: number;
+  epoch: number;
+};
+
+/**
+ * Projected status is scoped to one DO storage so all database wrappers share
+ * the row, with at most one cached entry per storage.
+ */
+const workspaceSpecStatusCaches = new WeakMap<object, WorkspaceSpecStatusCacheEntry>();
+let workspaceSpecStatusCacheEpoch = 0;
+
+function workspaceSpecStatusCacheKey(db: WorkspaceSpecDatabase): object | null {
+  const client = (db as { $client?: unknown }).$client;
+  return typeof client === 'object' && client !== null ? client : null;
+}
+
+function validFallbackIdleTimeoutMs(value: unknown): number | null {
+  return typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= WORKSPACE_IDLE_TIMEOUT_MIN_MS &&
+    value <= WORKSPACE_IDLE_TIMEOUT_MAX_MS
+    ? value
+    : null;
+}
+
+/**
+ * Reads only the status fields from `workspace_spec`, without selecting the
+ * full `spec_json`, parsing it, or running the full payload schema. Corrupt
+ * JSON falls back to the table column and a null repository policy.
+ */
+export function readWorkspaceSpecStatus(db: WorkspaceSpecDatabase): WorkspaceSpecStatus | null {
+  const key = workspaceSpecStatusCacheKey(db);
+  const now = Date.now();
+  const cached = key === null ? undefined : workspaceSpecStatusCaches.get(key);
+  if (
+    cached !== undefined &&
+    cached.epoch === workspaceSpecStatusCacheEpoch &&
+    cached.expiresAt > now
+  ) {
+    return cached.value;
+  }
+  const specJson = workspaceSpecTable.spec_json;
+  const row = db
+    .select({
+      idleTimeoutMs: workspaceSpecTable.idle_timeout_ms,
+      specIdleTimeoutMs: sql<unknown>`case when json_valid(${specJson}) then json_extract(${specJson}, '$.idleTimeoutMs') end`,
+      repositoryPolicy: sql<unknown>`case when json_valid(${specJson}) then json_extract(${specJson}, '$.repositoryPolicy') end`,
+    })
+    .from(workspaceSpecTable)
+    .where(eq(workspaceSpecTable.id, WORKSPACE_SPEC_ROW_ID))
+    .get();
+  const value: WorkspaceSpecStatus | null =
+    row === undefined
+      ? null
+      : {
+          idleTimeoutMs: row.idleTimeoutMs ?? validFallbackIdleTimeoutMs(row.specIdleTimeoutMs),
+          repositoryPolicy:
+            row.repositoryPolicy === 'isolated-read-only' ? 'isolated-read-only' : null,
+        };
+  if (key !== null) {
+    workspaceSpecStatusCaches.set(key, {
+      value,
+      expiresAt: now + WORKSPACE_SPEC_STATUS_CACHE_TTL_MS,
+      epoch: workspaceSpecStatusCacheEpoch,
+    });
+  }
+  return value;
+}
+
+/** Drops the cached projected status after any workspace_spec write. */
+export function invalidateWorkspaceSpecStatusCache(db: WorkspaceSpecDatabase): void {
+  const key = workspaceSpecStatusCacheKey(db);
+  if (key === null) {
+    workspaceSpecStatusCacheEpoch += 1;
+    return;
+  }
+  workspaceSpecStatusCaches.delete(key);
+}
+
 export type AdoptWorkspaceInput = {
   workspaceId: string;
   contract: WorkspaceContract;
@@ -306,6 +396,7 @@ export function adoptWorkspaceSpec(
   };
   const record = toRecord(row);
   db.insert(workspaceSpecTable).values(row).run();
+  invalidateWorkspaceSpecStatusCache(db);
   return record;
 }
 
@@ -322,6 +413,7 @@ function update(
       )
     )
     .run();
+  invalidateWorkspaceSpecStatusCache(db);
   return readWorkspaceSpec(db);
 }
 

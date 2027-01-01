@@ -29,6 +29,7 @@ import { listRoutes, type RouteDatabase, type RouteRecord } from './routes.js';
 import { workspaceDiskAllocation, workspaceDiskSnapshots } from './sqlite-schema.js';
 import {
   readWorkspaceSpec,
+  readWorkspaceSpecStatus,
   requiresSandboxV1,
   type WorkspaceSpecDatabase,
   type WorkspaceSpecRecord,
@@ -411,7 +412,7 @@ export function workspaceSnapshotStatus(
   db: WorkspaceSpecDatabase,
   identity: WorkspaceSnapshotIdentity | null
 ): WorkspaceSnapshotStatus {
-  if (identity === null || readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only')
+  if (identity === null || readWorkspaceSpecStatus(db)?.repositoryPolicy === 'isolated-read-only')
     return {};
   const descriptor = readWorkspaceSnapshot(db, identity.workspaceId);
   return descriptor !== null && sameWorkspaceSnapshotIdentity(descriptor, identity)

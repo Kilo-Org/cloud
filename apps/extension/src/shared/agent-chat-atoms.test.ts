@@ -60,13 +60,14 @@ describe('per-conversation atom eviction', () => {
 
   it('clearPerConversationAtoms clears run-state on sign-out', () => {
     const store = getDefaultStore();
+    const abort = new AbortController();
     store.set(
       activeConversationRunsAtom,
       new Map([
         [
           'conversation-1',
           {
-            abort: new AbortController(),
+            abort,
             selectedTabId: 1,
             selectedTabTitle: 'Tab',
             selectedTabUrl: 'https://example.test',
@@ -81,6 +82,7 @@ describe('per-conversation atom eviction', () => {
 
     clearPerConversationAtoms();
 
+    expect(abort.signal.aborted).toBe(true);
     expect(store.get(activeConversationRunsAtom).size).toBe(0);
     expect(store.get(runningConversationIdsAtom)).toStrictEqual([]);
     expect(store.get(compactingConversationIdsAtom)).toStrictEqual([]);

@@ -121,6 +121,9 @@ export const clearPerConversationAtoms = (): void => {
     evictConversationAtoms(id);
   }
   const store = getDefaultStore();
+  for (const run of store.get(activeConversationRunsAtom).values()) {
+    run.abort.abort();
+  }
   store.set(activeConversationRunsAtom, new Map());
   store.set(compactingConversationIdsAtom, []);
   // The shared remote MCP servers carry the previous account's credentials.

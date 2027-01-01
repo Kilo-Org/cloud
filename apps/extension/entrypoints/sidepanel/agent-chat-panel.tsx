@@ -792,7 +792,7 @@ export const AgentChatPanel = ({
       inspectableTabIds: new Set(inspectableTabs.map(tab => tab.id)),
       runs: store.get(activeConversationRunsAtom).values(),
     });
-  }, [inspectableTabs, isLoadingTabs]);
+  }, [inspectableTabs, isLoadingTabs, store]);
 
   useEffect(() => {
     if (!isConversationStoreLoaded || inspectableTabs.length === 0) {
@@ -1022,15 +1022,14 @@ export const AgentChatPanel = ({
     const currentRunHasUsage = (): boolean => hasUsage;
 
     store.set(activeConversationRunsAtom, current => {
-      const next = new Map(current);
-      next.set(conversationId, {
+      const entry = {
         abort,
         selectedTabId: runTab.selectedTabId,
         selectedTabTitle: runTab.selectedTab.title,
         selectedTabUrl: runTab.selectedTab.url,
         token: runToken,
-      });
-      return next;
+      };
+      return new Map([...current.entries(), [conversationId, entry] as const]);
     });
 
     return {

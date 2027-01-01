@@ -575,7 +575,7 @@ describe('requestUtsLocalCredential', () => {
         budgetMs: 200,
       });
       expect(retryAt).toBe(at + delay);
-      expect(fetchCalls).toBe(index + 1);
+      expect(fetchCalls).toBe((index + 1) * bindings.length);
       expect(map.get(UTS_SANDBOX_GRANT_KEY)).toMatchObject({
         retiring: bindings,
         retryAt: at + delay,

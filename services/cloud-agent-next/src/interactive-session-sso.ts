@@ -1,7 +1,22 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import {
+  admitsSsoPolicy,
+  decideOrganizationSsoPolicy,
+  interactiveSsoProof,
+} from '@kilocode/app-shared/organizations/sso-policy';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
+import { organizations } from '@kilocode/db/schema';
 import { TRPCError } from '@trpc/server';
-import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import {
+  admitsInteractiveOrganizationCredential,
+  buildSsoAuthoritiesByDomain,
+  collectOrganizationSsoDomains,
+  loadLiveDomainAuthorities,
+  organizationSsoAuthorityRowsSql,
+  organizationSsoDomainsSql,
+} from '@kilocode/worker-utils/organization-sso';
+import { eq, inArray } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import type { Env } from './types.js';
 
 /**
@@ -65,6 +80,8 @@ type InteractiveSsoRequestState = {
  * workload, delegated or hosted credential never sets it: its grant is its own admission.
  */
 const interactiveSso = new AsyncLocalStorage<InteractiveSsoRequestState>();
+
+const parentOrganizations = alias(organizations, 'interactive_sso_policy_parent_organizations');
 
 export function currentInteractiveSessionSso(): InteractiveSessionSso | undefined {
   return interactiveSso.getStore()?.sso;
@@ -143,6 +160,94 @@ export async function requireInteractiveSessionSso(
   }
 }
 
+type BatchedInteractiveSsoCheck = { organizationId: string; check: Promise<void> };
+
+/**
+ * Evaluates several uncached organizations in one batched read, registering each organization's
+ * check as in flight so concurrent callers coalesce on it. The caller owns cleanup of the
+ * registered entries once the checks settle.
+ */
+function createBatchedInteractiveSsoChecks(
+  source: Pick<Env, 'HYPERDRIVE'> | InteractiveSsoPolicyDb,
+  state: InteractiveSsoRequestState,
+  organizationIds: readonly string[]
+): BatchedInteractiveSsoCheck[] {
+  const batch = (async () => {
+    try {
+      const db = interactiveSsoPolicyDb(source);
+      const rows = await db
+        .select({
+          id: organizations.id,
+          deletedAt: organizations.deleted_at,
+          domains: organizationSsoDomainsSql(organizations.id),
+          parentOrganizationId: organizations.parent_organization_id,
+          parentId: parentOrganizations.id,
+          parentDeletedAt: parentOrganizations.deleted_at,
+          parentDomains: organizationSsoDomainsSql(parentOrganizations.id),
+          parentParentOrganizationId: parentOrganizations.parent_organization_id,
+          workosOrganizationId: organizations.external_org_id,
+          parentWorkosOrganizationId: parentOrganizations.external_org_id,
+          domainAuthorities: organizationSsoAuthorityRowsSql(organizations.id),
+        })
+        .from(organizations)
+        .leftJoin(
+          parentOrganizations,
+          eq(organizations.parent_organization_id, parentOrganizations.id)
+        )
+        .where(inArray(organizations.id, [...organizationIds]));
+
+      const preloadedAuthorities = rows.every(row => row.domainAuthorities !== undefined);
+      const { normalizedDomains, edgeNormalizedDomains } = collectOrganizationSsoDomains(rows);
+      const fallbackDomains = preloadedAuthorities ? edgeNormalizedDomains : normalizedDomains;
+      const fallbackRows =
+        fallbackDomains.size > 0 ? await loadLiveDomainAuthorities(db, [...fallbackDomains]) : [];
+      const authoritiesByDomain = buildSsoAuthoritiesByDomain(
+        preloadedAuthorities ? rows : [],
+        normalizedDomains,
+        fallbackRows
+      );
+      const policyInput = {
+        organizationsById: new Map(rows.map(row => [row.id, row])),
+        authoritiesByDomain,
+      };
+      const proof = interactiveSsoProof({
+        amr: state.sso.amr,
+        tokenOrganizationId: state.sso.tokenOrganizationId,
+        workosOrganizationId: state.sso.ssoOrganizationId,
+      });
+      const admitted = new Set<string>();
+      for (const organizationId of organizationIds) {
+        const policy = decideOrganizationSsoPolicy(policyInput, organizationId);
+        if (admitsSsoPolicy(policy, proof)) admitted.add(organizationId);
+      }
+      return { admitted, error: null as unknown };
+    } catch (error) {
+      return { admitted: new Set<string>(), error };
+    }
+  })();
+
+  return organizationIds.map(organizationId => {
+    const check = batch.then(result => {
+      if (result.error !== null) {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Organization SSO policy is unavailable',
+          cause: result.error,
+        });
+      }
+      if (!result.admitted.has(organizationId)) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'This organization requires SSO sign-in',
+        });
+      }
+      state.admittedOrganizationIds.add(organizationId);
+    });
+    state.inFlightChecks.set(organizationId, check);
+    return { organizationId, check };
+  });
+}
+
 /**
  * Keeps the items whose organization the request's interactive credential may act for. An item
  * with no organization is personal and stays; an organization whose live policy refuses the
@@ -153,7 +258,8 @@ export async function filterInteractiveSessionSso<T>(
   items: T[],
   organizationIdOf: (item: T) => string | null | undefined
 ): Promise<T[]> {
-  if (interactiveSso.getStore() === undefined || items.length === 0) return items;
+  const state = interactiveSso.getStore();
+  if (state === undefined || items.length === 0) return items;
   const canonicalOrganizationIds = items.map(item => {
     const organizationId = organizationIdOf(item);
     return organizationId === null || organizationId === undefined
@@ -165,19 +271,59 @@ export async function filterInteractiveSessionSso<T>(
   ];
   if (organizationIds.length === 0) return items;
 
-  const refused = new Set<string>();
-  const results = await Promise.allSettled(
-    organizationIds.map(organizationId => requireInteractiveSessionSso(source, organizationId))
-  );
-  for (const [index, result] of results.entries()) {
-    if (result.status === 'fulfilled') continue;
-    if (result.reason instanceof TRPCError && result.reason.code === 'FORBIDDEN') {
-      const organizationId = organizationIds[index];
-      if (organizationId !== undefined) refused.add(organizationId);
+  const { sso } = state;
+  const pendingOrganizationIds: string[] = [];
+  const checks: BatchedInteractiveSsoCheck[] = [];
+  for (const organizationId of organizationIds) {
+    if (
+      (sso.admittedOrganizationId !== undefined &&
+        sso.admittedOrganizationId.toLowerCase() === organizationId) ||
+      state.admittedOrganizationIds.has(organizationId)
+    ) {
       continue;
     }
-    throw result.reason;
+    const inFlight = state.inFlightChecks.get(organizationId);
+    if (inFlight !== undefined) {
+      checks.push({ organizationId, check: inFlight });
+      continue;
+    }
+    pendingOrganizationIds.push(organizationId);
   }
+
+  const refused = new Set<string>();
+  let batchedChecks: BatchedInteractiveSsoCheck[] | undefined;
+  try {
+    if (pendingOrganizationIds.length === 1 && pendingOrganizationIds[0] !== undefined) {
+      const organizationId = pendingOrganizationIds[0];
+      checks.push({
+        organizationId,
+        check: requireInteractiveSessionSso(source, organizationId),
+      });
+    } else if (pendingOrganizationIds.length > 1) {
+      batchedChecks = createBatchedInteractiveSsoChecks(source, state, pendingOrganizationIds);
+      checks.push(...batchedChecks);
+    }
+
+    const results = await Promise.allSettled(checks.map(entry => entry.check));
+    for (const [index, result] of results.entries()) {
+      if (result.status === 'fulfilled') continue;
+      if (result.reason instanceof TRPCError && result.reason.code === 'FORBIDDEN') {
+        const organizationId = checks[index]?.organizationId;
+        if (organizationId !== undefined) refused.add(organizationId);
+        continue;
+      }
+      throw result.reason;
+    }
+  } finally {
+    if (batchedChecks !== undefined) {
+      for (const { organizationId, check } of batchedChecks) {
+        if (state.inFlightChecks.get(organizationId) === check) {
+          state.inFlightChecks.delete(organizationId);
+        }
+      }
+    }
+  }
+
   if (refused.size === 0) return items;
   return items.filter((_, index) => {
     const organizationId = canonicalOrganizationIds[index];

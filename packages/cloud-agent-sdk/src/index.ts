@@ -191,6 +191,7 @@ export {
   resolveRemoteModelSelection,
   revalidateLegacyGatewayOverride,
   validateRemoteModelOverride,
+  validateRemoteModelOverrideForState,
 } from './session-model-options';
 export type {
   SessionModelCatalogRow,

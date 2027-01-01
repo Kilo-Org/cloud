@@ -26,6 +26,7 @@ import type {
   TransportSendPayload,
 } from './transport';
 import { modelRefsEqual } from './remote-model-catalog';
+import { validateRemoteModelOverrideForState } from './session-model-options';
 import type {
   ModelRef,
   ModelSelection,
@@ -2463,34 +2464,9 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
    */
   function validateRemoteModelOverride(state: RemoteModelState): void {
     const override = store.get(remoteModelOverrideAtom);
-    if (!override) return;
-    const sourceMatchesProtocol =
-      (state.protocol === 'v1' && override.source === 'cli-catalog') ||
-      (state.protocol === 'legacy' && override.source === 'legacy-gateway');
-    const provider = state.catalog?.providers.find(
-      item => item.id === override.selection.model.providerID
-    );
-    const catalogModel = provider?.models.find(
-      item => item.id === override.selection.model.modelID
-    );
-    const modelMatchesProtocol =
-      state.protocol === 'v1'
-        ? catalogModel !== undefined
-        : state.protocol === 'legacy' && override.selection.model.providerID === 'kilo';
-    if (!sourceMatchesProtocol || !modelMatchesProtocol) {
-      store.set(remoteModelOverrideAtom, null);
-      return;
-    }
-    if (
-      override.source === 'cli-catalog' &&
-      override.selection.variant &&
-      catalogModel &&
-      !catalogModel.variants.includes(override.selection.variant)
-    ) {
-      store.set(remoteModelOverrideAtom, {
-        source: 'cli-catalog',
-        selection: { model: override.selection.model },
-      });
+    const validated = validateRemoteModelOverrideForState(override, state);
+    if (validated !== override) {
+      store.set(remoteModelOverrideAtom, validated);
     }
   }
 

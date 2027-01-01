@@ -196,6 +196,36 @@ export function validateRemoteModelOverride<TOption extends SessionModelOverride
   };
 }
 
+export function validateRemoteModelOverrideForState(
+  override: RemoteModelOverride | null,
+  state: RemoteModelState
+): RemoteModelOverride | null {
+  if (!override || state.protocol === 'unknown') return override;
+
+  if (state.protocol === 'legacy') {
+    if (override.source !== 'legacy-gateway' || override.selection.model.providerID !== 'kilo') {
+      return null;
+    }
+    return override;
+  }
+
+  if (override.source !== 'cli-catalog') return null;
+
+  const provider = state.catalog?.providers.find(
+    item => item.id === override.selection.model.providerID
+  );
+  const catalogModel = provider?.models.find(item => item.id === override.selection.model.modelID);
+  if (!catalogModel) return null;
+
+  const variant = override.selection.variant;
+  if (!variant || catalogModel.variants.includes(variant)) return override;
+
+  return {
+    source: override.source,
+    selection: { model: override.selection.model },
+  };
+}
+
 export function revalidateLegacyGatewayOverride(
   override: RemoteModelOverride | null,
   gatewayModels: readonly { id: string; variants?: readonly string[] }[]

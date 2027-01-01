@@ -57,6 +57,7 @@ import type {
   UnreadablePermissionState,
 } from './types';
 import type { RemoteModelState } from './remote-model-catalog';
+import { validateRemoteModelOverrideForState } from './session-model-options';
 import type { RemoteCommandState } from './remote-command-catalog';
 import type { RemoteAttachmentPart } from './transport';
 import type { NormalizedEvent } from './normalizer';
@@ -13390,5 +13391,115 @@ describe('createSessionManager — spawned session open', () => {
     expect(atomValue<{ code?: string } | null>(config.store, mgr.atoms.statusIndicator)?.code).toBe(
       'child-session-not-found'
     );
+  });
+});
+
+describe('validateRemoteModelOverrideForState', () => {
+  const catalog: NonNullable<RemoteModelState['catalog']> = {
+    protocolVersion: 1,
+    providers: [
+      {
+        id: 'anthropic',
+        models: [
+          {
+            id: 'claude-sonnet-4',
+            variants: ['high'],
+            capabilities: { attachment: true, reasoning: true },
+            limits: { context: 200_000, output: 64_000 },
+          },
+        ],
+      },
+    ],
+    truncated: false,
+  };
+
+  it('leaves null and unknown-protocol overrides unchanged', () => {
+    const override = {
+      source: 'cli-catalog',
+      selection: { model: { providerID: 'anthropic', modelID: 'claude-sonnet-4' } },
+    } as const;
+    expect(
+      validateRemoteModelOverrideForState(null, {
+        ownerConnectionId: null,
+        protocol: 'unknown',
+        refresh: 'idle',
+      })
+    ).toBeNull();
+    expect(
+      validateRemoteModelOverrideForState(override, {
+        ownerConnectionId: null,
+        protocol: 'unknown',
+        refresh: 'idle',
+      })
+    ).toBe(override);
+  });
+
+  it('keeps legacy overrides only for the kilo provider with a matching source', () => {
+    const valid = {
+      source: 'legacy-gateway',
+      selection: { model: { providerID: 'kilo', modelID: 'kilo-auto' } },
+    } as const;
+    const state: RemoteModelState = {
+      ownerConnectionId: 'owner-a',
+      protocol: 'legacy',
+      refresh: 'idle',
+    };
+    expect(validateRemoteModelOverrideForState(valid, state)).toBe(valid);
+    expect(
+      validateRemoteModelOverrideForState(
+        {
+          source: 'legacy-gateway',
+          selection: { model: { providerID: 'openai', modelID: 'gpt-5' } },
+        },
+        state
+      )
+    ).toBeNull();
+    expect(
+      validateRemoteModelOverrideForState(
+        {
+          source: 'cli-catalog',
+          selection: { model: { providerID: 'kilo', modelID: 'kilo-auto' } },
+        },
+        state
+      )
+    ).toBeNull();
+  });
+
+  it('validates v1 catalog membership and strips removed variants', () => {
+    const state: RemoteModelState = {
+      ownerConnectionId: 'owner-a',
+      protocol: 'v1',
+      catalog,
+      refresh: 'idle',
+    };
+    const listed = {
+      source: 'cli-catalog',
+      selection: {
+        model: { providerID: 'anthropic', modelID: 'claude-sonnet-4' },
+        variant: 'high',
+      },
+    } as const;
+    expect(validateRemoteModelOverrideForState(listed, state)).toBe(listed);
+    expect(
+      validateRemoteModelOverrideForState(
+        {
+          source: 'cli-catalog',
+          selection: {
+            model: { providerID: 'anthropic', modelID: 'claude-sonnet-4' },
+            variant: 'max',
+          },
+        },
+        state
+      )
+    ).toEqual({
+      source: 'cli-catalog',
+      selection: { model: { providerID: 'anthropic', modelID: 'claude-sonnet-4' } },
+    });
+    expect(
+      validateRemoteModelOverrideForState(
+        { source: 'cli-catalog', selection: { model: { providerID: 'openai', modelID: 'gpt-5' } } },
+        state
+      )
+    ).toBeNull();
   });
 });

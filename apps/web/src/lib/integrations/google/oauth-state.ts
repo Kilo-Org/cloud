@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { z } from 'zod';
+import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 import { createOwnerSchema } from '@/lib/owner';
 import { createOAuthState, verifyOAuthState } from '@/lib/integrations/oauth-state';
 import {
@@ -24,7 +25,7 @@ export function isSafeGoogleOAuthReturnTo(value: string): boolean {
 const GoogleOAuthStatePayloadSchema = z.object({
   owner: createOwnerSchema({
     userId: z.string().min(1),
-    orgId: z.string().uuid(),
+    orgId: canonicalOrganizationIdSchema,
   }),
   instanceId: z.string().uuid(),
   capabilities: z.array(GoogleCapabilitySchema).min(1),

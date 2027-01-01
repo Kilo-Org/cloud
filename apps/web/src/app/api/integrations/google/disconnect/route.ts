@@ -1,6 +1,6 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import { z } from 'zod';
+import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -19,8 +19,6 @@ import {
   GOOGLE_OAUTH_ERROR_CODE,
   GOOGLE_OAUTH_SUCCESS_CODE,
 } from '@/lib/integrations/google/oauth-outcomes';
-
-const OrganizationIdSchema = z.string().uuid();
 
 function isSameOriginMutation(request: NextRequest): boolean {
   const origin = request.headers.get('origin');
@@ -60,7 +58,7 @@ export async function POST(request: NextRequest) {
     const scopeMismatch = signedOrganizationScopeMismatchResponse(auth, organizationIdParam);
     if (scopeMismatch) return scopeMismatch;
     if (organizationIdParam) {
-      const parsedOrgId = OrganizationIdSchema.safeParse(organizationIdParam);
+      const parsedOrgId = canonicalOrganizationIdSchema.safeParse(organizationIdParam);
       if (!parsedOrgId.success) {
         return NextResponse.redirect(
           new URL(

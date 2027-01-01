@@ -489,7 +489,7 @@ describe('GET /api/integrations/google/connect', () => {
     expect(mockedAssertOrganizationSso.mock.invocationCallOrder[0]).toBeLessThan(
       mockedRequireOrganizationKiloClawComputeEntitlement.mock.invocationCallOrder[0] ?? -1
     );
-    expect(mockedGetActiveOrgInstance).toHaveBeenCalledWith(USER_ID, ORG_ID.toUpperCase());
+    expect(mockedGetActiveOrgInstance).toHaveBeenCalledWith(USER_ID, ORG_ID);
   });
 
   test('forwards interactive UTS bearer SSO provenance to the organization SSO check', async () => {
@@ -558,6 +558,23 @@ describe('GET /api/integrations/google/connect', () => {
     expect(mockedRequireOrganizationKiloClawComputeEntitlement).not.toHaveBeenCalled();
     expect(mockedGetActiveOrgInstance).not.toHaveBeenCalled();
     expect(mockedCreateGoogleOAuthState).not.toHaveBeenCalled();
+  });
+
+  test('canonicalizes mixed-case organization IDs to lowercase', async () => {
+    const mixedCaseOrgId = ORG_ID.toUpperCase();
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest(`/api/integrations/google/connect?organizationId=${mixedCaseOrgId}`) as never
+    );
+
+    expect(response.status).toBe(307);
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith({ id: USER_ID }, ORG_ID);
+    expect(mockedGetActiveOrgInstance).toHaveBeenCalledWith(USER_ID, ORG_ID);
+    expect(mockedCreateGoogleOAuthState).toHaveBeenCalledWith(
+      expect.objectContaining({ owner: { type: 'org', id: ORG_ID } }),
+      USER_ID
+    );
   });
 
   test('checks organization membership before organization SSO', async () => {

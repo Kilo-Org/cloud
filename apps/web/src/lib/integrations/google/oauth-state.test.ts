@@ -27,6 +27,21 @@ describe('google oauth state', () => {
     });
   });
 
+  test('canonicalizes mixed-case organization owner ids to lowercase', async () => {
+    const state = await createGoogleOAuthState(
+      {
+        owner: { type: 'org', id: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA' },
+        instanceId: '00000000-0000-4000-8000-000000000001',
+        capabilities: [GOOGLE_CAPABILITY.CALENDAR_READ],
+      },
+      'user_123'
+    );
+
+    expect(await verifyGoogleOAuthState(state)).toMatchObject({
+      owner: { type: 'org', id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
+    });
+  });
+
   test('rejects a non-UUID organization owner id', async () => {
     const state = await createGoogleOAuthState(
       {

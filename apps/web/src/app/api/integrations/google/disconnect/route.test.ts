@@ -394,6 +394,23 @@ describe('POST /api/integrations/google/disconnect', () => {
     expect(mockedClearGoogleOAuthConnection).not.toHaveBeenCalled();
   });
 
+  test('canonicalizes mixed-case organization IDs to lowercase', async () => {
+    const mixedCaseOrgId = ORG_ID.toUpperCase();
+
+    const { POST } = await import('./route');
+    const response = await POST(
+      makeRequest(`/api/integrations/google/disconnect?organizationId=${mixedCaseOrgId}`) as never
+    );
+
+    expect(response.status).toBe(303);
+    expectRedirectLocation(
+      response,
+      `/organizations/${ORG_ID}/claw/settings?success=google_disconnected`
+    );
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith({ id: USER_ID }, ORG_ID);
+    expect(mockedGetActiveOrgInstance).toHaveBeenCalledWith(USER_ID, ORG_ID);
+  });
+
   test('checks organization membership before organization SSO', async () => {
     mockedEnsureMemberOrganizationAccess.mockRejectedValue(
       new TRPCError({

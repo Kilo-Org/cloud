@@ -9,6 +9,7 @@ import {
   text,
   uniqueIndex,
 } from 'drizzle-orm/sqlite-core';
+import { CLOUD_WAKEUP_MODES, CLOUD_WAKEUP_STATES } from '../../shared/cloud-wakeup.js';
 import { SESSION_MESSAGE_STATES } from './messages.js';
 
 export const events = sqliteTable(
@@ -183,8 +184,8 @@ export const cloudWakeups = sqliteTable(
     dueAt: integer('due_at').notNull(),
     nextAttemptAt: integer('next_attempt_at').notNull(),
     prompt: text('prompt').notNull(),
-    mode: text('mode', { enum: ['stay-awake', 'sleep'] }).notNull(),
-    state: text('state', { enum: ['pending', 'fired', 'cancelled', 'failed'] }).notNull(),
+    mode: text('mode', { enum: CLOUD_WAKEUP_MODES }).notNull(),
+    state: text('state', { enum: CLOUD_WAKEUP_STATES }).notNull(),
     failure: text('failure'),
   },
   table => [

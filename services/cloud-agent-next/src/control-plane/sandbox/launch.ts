@@ -573,6 +573,9 @@ export async function ensureCompute(
   const attempt = ++runtime.sequence;
   clearAdmissionHandoff(owners);
   const allocationId = crypto.randomUUID();
+  // Bound the baseline to enqueue order: a stop joined while the snapshot waits on the serial
+  // queue must be detected, not folded into the snapshot.
+  const stopRequestCount = (owners.stop as { requestCount?: () => number }).requestCount?.();
   const snapshot: EnsureSnapshot = await platform.enqueue(async () => {
     const state = await owners.allocation.read();
     const requiresV1 = requiresSandboxV1(db);
@@ -583,7 +586,7 @@ export async function ensureCompute(
       workspace,
       workspaceIdentity: admissionWorkspaceIdentity(workspace),
       desiredState: workspace?.desiredState ?? null,
-      stopRequestCount: (owners.stop as { requestCount?: () => number }).requestCount?.(),
+      stopRequestCount,
     };
   });
   if (runtime.sequence !== attempt) return;

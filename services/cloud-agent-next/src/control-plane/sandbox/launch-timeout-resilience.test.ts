@@ -1924,6 +1924,43 @@ describe('ensureCompute queue split and admission handoff', () => {
     expect(admitStart).not.toHaveBeenCalled();
     expect(dispatch).not.toHaveBeenCalled();
   });
+
+  it('refuses a stop joined while the snapshot is queued behind pending work', async () => {
+    const f = await sqliteFixture();
+    prepareWorkspace(f);
+    const runEnqueue = serialQueue();
+    const gate = deferred<void>();
+    let enqueueCalls = 0;
+    const enqueue = <T>(task: () => Promise<T>): Promise<T> => {
+      enqueueCalls += 1;
+      if (enqueueCalls !== 1) return runEnqueue(task);
+      return runEnqueue(async () => {
+        await gate.promise;
+        return task();
+      });
+    };
+    let stopRequests = 0;
+    const admitStart = vi.fn(async () => ({ billingGeneration: 'gen-1' }));
+    const owners = ensureOwners({
+      read: async () => initialAllocationState(),
+      admit: vi.fn(async () => ({
+        ok: true as const,
+        freshAdmission: { policy: 'charged' as const, admitted: true as const },
+      })),
+      admitStart,
+      stopRequestCount: () => stopRequests,
+    });
+    const dispatch = vi.fn(async () => initialAllocationState());
+    const platform = ensurePlatform(enqueue, dispatch);
+
+    const ensure = ensureCompute(platform, f.db as never, owners, {} as never);
+    stopRequests += 1;
+    gate.resolve(undefined);
+
+    await expect(settleWithin(ensure, 1_000)).rejects.toThrow('The workspace is stopping');
+    expect(admitStart).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
 });
 
 describe('passive billing projection and reset notices', () => {

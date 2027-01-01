@@ -120,12 +120,12 @@ type FileScanCoordination = {
   terminated: boolean;
   cancelled: boolean;
   outcome: CoordinatedScanOutcome | null;
+  activeClaims: number;
 };
 
 type FileScanOwnership = {
   coordinationKey: string;
   entry: FileScanCoordination;
-  shared: boolean;
 };
 
 const fileIndexCache = new Map<string, PullRequestFileIndex>();
@@ -211,6 +211,7 @@ function claimScanCoordinator(
     !existing.cancelled &&
     (!existing.terminated || existing.outcome?.kind === 'complete')
   ) {
+    existing.activeClaims += 1;
     return { role: 'waiter', entry: existing };
   }
   if (existing !== undefined) scanCoordinators.delete(key);
@@ -232,6 +233,7 @@ function claimScanCoordinator(
     terminated: false,
     cancelled: false,
     outcome: null,
+    activeClaims: 1,
   };
   scanCoordinators.set(key, entry);
   return { role: 'owner', entry };
@@ -243,6 +245,10 @@ function ownsScanCoordinator(key: string, entry: FileScanCoordination): boolean 
     entry.generation === scanCoordinationGeneration &&
     scanCoordinators.get(key) === entry
   );
+}
+
+function releaseScanCoordinatorClaim(entry: FileScanCoordination): void {
+  if (entry.activeClaims > 0) entry.activeClaims -= 1;
 }
 
 function publishCoordinatorPage(
@@ -299,6 +305,7 @@ function commitFileIndex(
   ownership: FileScanOwnership | null
 ): void {
   if (ownership !== null) {
+    releaseScanCoordinatorClaim(ownership.entry);
     if (!ownsScanCoordinator(ownership.coordinationKey, ownership.entry)) return;
     writeFileIndex(key, index);
     if (scanCoordinators.get(ownership.coordinationKey) === ownership.entry) {
@@ -314,8 +321,16 @@ function releaseFileIndexOwnership(
   options: { preserveShared?: boolean } = {}
 ): void {
   if (ownership === null) return;
-  if (options.preserveShared === true && ownership.shared) return;
-  if (scanCoordinators.get(ownership.coordinationKey) === ownership.entry) {
+  const { entry } = ownership;
+  releaseScanCoordinatorClaim(entry);
+  if (
+    options.preserveShared === true &&
+    entry.outcome?.kind === 'complete' &&
+    entry.activeClaims > 0
+  ) {
+    return;
+  }
+  if (scanCoordinators.get(ownership.coordinationKey) === entry) {
     scanCoordinators.delete(ownership.coordinationKey);
   }
 }
@@ -780,9 +795,10 @@ async function listPullRequestFilesLookup(
         needsRevalidation: true,
         key,
         pendingIndex: waited.index,
-        ownership: { coordinationKey, entry: claim.entry, shared: true },
+        ownership: { coordinationKey, entry: claim.entry },
       };
     }
+    releaseScanCoordinatorClaim(claim.entry);
     if (waited.kind === 'failure') throw new GitHubRequestError(waited.failure);
     const fallback = await runUncoordinatedFileIndexScan(target);
     return {
@@ -801,7 +817,7 @@ async function listPullRequestFilesLookup(
     needsRevalidation: true,
     key,
     pendingIndex: result.complete ? result.index : null,
-    ownership: result.complete ? { coordinationKey, entry: claim.entry, shared: false } : null,
+    ownership: result.complete ? { coordinationKey, entry: claim.entry } : null,
   };
 }
 
@@ -848,7 +864,9 @@ async function findPullRequestFileLookup(
   const coordinationKey = scanCoordinationKey(target, headSha);
   const claim = claimScanCoordinator(coordinationKey, Date.now());
   if (claim.role === 'waiter') {
-    const waited = await waitForFileMatch(target, claim.entry, path);
+    const waited = await waitForFileMatch(target, claim.entry, path).finally(() =>
+      releaseScanCoordinatorClaim(claim.entry)
+    );
     if (waited.kind === 'match') {
       return {
         file: waited.match,
@@ -874,7 +892,7 @@ async function findPullRequestFileLookup(
     needsRevalidation: true,
     key,
     pendingIndex: result.complete ? result.index : null,
-    ownership: result.complete ? { coordinationKey, entry: claim.entry, shared: false } : null,
+    ownership: result.complete ? { coordinationKey, entry: claim.entry } : null,
   };
 }
 

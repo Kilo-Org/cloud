@@ -858,6 +858,52 @@ describe('pull request file pagination', () => {
     expect(files).toBe(acceptedFiles);
   });
 
+  it('lets a waiter publish a shared complete index after the owner transiently fails revalidation', async () => {
+    const revalidationGates = [deferred<Response>(), deferred<Response>()];
+    let pulls = 0;
+    let filesRequests = 0;
+    const fetch = vi.fn((input: RequestInfo | URL) => {
+      const url = requestUrl(input);
+      if (/\/files\?/.test(url)) {
+        filesRequests += 1;
+        return Promise.resolve(jsonResponse(filesPayload));
+      }
+      pulls += 1;
+      if (pulls === 2) return revalidationGates[0]!.promise;
+      if (pulls === 4) return revalidationGates[1]!.promise;
+      return Promise.resolve(jsonResponse(livePullRequest()));
+    });
+    vi.stubGlobal('fetch', fetch);
+    const test = fixture({ rows: [cachedRow] });
+
+    const owner = test.caller.getHostedWorkspacePullRequest({ workspaceId });
+    await vi.waitFor(() => expect(pulls).toBe(2));
+    const waiter = test.caller.getHostedWorkspacePullRequest({ workspaceId });
+    await vi.waitFor(() => expect(pulls).toBe(4));
+    expect(filesRequests).toBe(1);
+
+    revalidationGates[0]!.resolve(jsonResponse({ message: 'unavailable' }, { status: 503 }));
+    await expect(owner).resolves.toMatchObject({ status: 'unavailable' });
+
+    revalidationGates[1]!.resolve(jsonResponse(livePullRequest()));
+    await expect(waiter).resolves.toMatchObject({ status: 'linked' });
+
+    const cachedFetch = vi.fn((input: RequestInfo | URL) => {
+      const url = requestUrl(input);
+      if (/\/files\?/.test(url)) {
+        return Promise.resolve(jsonResponse(filesPayload));
+      }
+      return Promise.resolve(jsonResponse(livePullRequest()));
+    });
+    vi.stubGlobal('fetch', cachedFetch);
+    await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
+      { status: 'linked' }
+    );
+    expect(cachedFetch.mock.calls.some(([input]) => requestUrl(input).includes('/files?'))).toBe(
+      false
+    );
+  });
+
   it.each([
     {
       label: 'a detected head move',

@@ -248,6 +248,8 @@ describe('consumeOwnerBatch repository identity', () => {
       );
 
       expect(startSecurityAnalysis).not.toHaveBeenCalled();
+      expect(markOwnerTokenFailure).not.toHaveBeenCalled();
+      expect(updateQueueFromPending).toHaveBeenCalledTimes(1);
       expect(updateQueueFromPending).toHaveBeenCalledWith(
         expect.anything(),
         expect.objectContaining({

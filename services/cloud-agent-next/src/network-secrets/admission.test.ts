@@ -22,6 +22,7 @@ import {
   NETWORK_SECRET_DECRYPT_CACHE_TTL_MS,
   NETWORK_SECRET_DECRYPT_DEK_CACHE_MAX,
 } from './admission.js';
+import { openCredentialAdmission } from '../sandbox-control/credential-admission.js';
 import { prepareCredentialGrant } from '../sandbox-control/session-credentials.js';
 import { buildFrameEnv } from '../control-plane/sandbox/frame-env.js';
 import { cloudAgentEnvelopeKeys } from '../kms-envelope.js';
@@ -262,6 +263,34 @@ describe('network secret admission', () => {
     ).resolves.toBeNull();
     expect(authenticate).toHaveBeenCalledTimes(1);
     expect(vi.mocked(privateDecrypt)).toHaveBeenCalledTimes(1);
+  });
+  it('does not decrypt when the identity is already stale before admission', async () => {
+    const fixture = await networkSecretFixture();
+    await expect(
+      admitNetworkSecretCredential(
+        fixture.alias,
+        {
+          ...fixture.deps,
+          authenticate: async () => ({ ok: true, isCurrent: () => false }),
+        },
+        fixture.keys,
+        [],
+        'https://api.example.com/'
+      )
+    ).resolves.toBeNull();
+    expect(vi.mocked(privateDecrypt)).not.toHaveBeenCalled();
+  });
+  it('opens a shared credential admission only for a current live identity', async () => {
+    const fixture = await networkSecretFixture();
+    await expect(openCredentialAdmission(fixture.deps)).resolves.toMatchObject({
+      context: { sandboxId: fixture.context.sandboxId },
+    });
+    await expect(
+      openCredentialAdmission({
+        ...fixture.deps,
+        authenticate: async () => ({ ok: true, isCurrent: () => false }),
+      })
+    ).resolves.toBeNull();
   });
   it('does not reveal denial reasons or decrypt before authentication succeeds', async () => {
     const fixture = await networkSecretFixture();

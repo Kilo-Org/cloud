@@ -18,8 +18,8 @@ import {
 import { ZodError } from 'zod';
 import {
   activeCredentialGrants,
-  isLiveCredentialContext,
-  sameCredentialAllocation,
+  confirmCredentialAdmission,
+  openCredentialAdmission,
   type CredentialAuthority,
   type CredentialAdmissionContext,
   type CredentialAdmissionDependencies,
@@ -309,12 +309,10 @@ export async function admitNetworkSecretCredential<
     return 'envelope' in match.secret ? { secret: match.secret } : null;
   };
 
-  const context = await deps.serial(deps.readContext);
-  if (!isLiveCredentialContext(context)) return null;
-  const identity = await deps.authenticate(context);
-  if (!identity.ok || !identity.isCurrent()) return null;
+  const admission = await openCredentialAdmission(deps);
+  if (!admission) return null;
 
-  const initial = matchLive(context);
+  const initial = matchLive(admission.context);
   if (initial === null || 'type' in initial) return initial;
   const pending = initial.secret;
   if (!('envelope' in pending)) return null;
@@ -322,9 +320,7 @@ export async function admitNetworkSecretCredential<
   const value = await openNetworkSecretEnvelope(pending.envelope, keys, now());
 
   // The grant may have expired, been revoked or been replaced while the envelope opened.
-  const confirmed = await deps.serial(async () => {
-    const current = await deps.readContext();
-    if (!sameCredentialAllocation(current, context) || !identity.isCurrent()) return null;
+  const confirmed = await confirmCredentialAdmission(deps, admission, current => {
     const match = matchLive(current);
     if (match === null || 'type' in match) return match;
     return 'envelope' in match.secret &&

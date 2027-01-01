@@ -98,25 +98,40 @@ export function activeCredentialGrants<G extends CredentialAuthority>(
   );
 }
 
-export async function withCredentialAdmission<
+export type CredentialAdmissionOpen<
+  G extends CredentialAuthority,
+  C extends CredentialAdmissionContext<G> = CredentialAdmissionContext<G>,
+> = {
+  context: C;
+  identity: Extract<CredentialIdentityVerification, { ok: true }>;
+};
+
+/** Opens an admission after checking the live allocation and a current identity. */
+export async function openCredentialAdmission<
+  G extends CredentialAuthority,
+  C extends CredentialAdmissionContext<G>,
+>(deps: CredentialAdmissionDependencies<G, C>): Promise<CredentialAdmissionOpen<G, C> | null> {
+  const context = await deps.serial(deps.readContext);
+  if (!isLiveCredentialContext(context)) return null;
+  const identity = await deps.authenticate(context);
+  if (!identity.ok || !identity.isCurrent()) return null;
+  return { context, identity };
+}
+
+/** Confirms the same live allocation and identity before releasing a credential. */
+export async function confirmCredentialAdmission<
   G extends CredentialAuthority,
   C extends CredentialAdmissionContext<G>,
   T,
 >(
   deps: CredentialAdmissionDependencies<G, C>,
-  use: (context: C, currentGrants: () => Promise<G[] | null>) => Promise<T>
-): Promise<T | CredentialAdmissionDenial> {
-  const context = await deps.serial(deps.readContext);
-  if (!isLiveCredentialContext(context)) {
-    return { ok: false, status: 403, code: 'allocation_unavailable' };
-  }
-  const identity = await deps.authenticate(context);
-  if (!identity.ok) return identity;
-  return deps.serial(() =>
-    use(context, async () => {
-      const current = await deps.readContext();
-      if (!sameCredentialAllocation(current, context) || !identity.isCurrent()) return null;
-      return activeCredentialGrants(current, (deps.now ?? Date.now)(), deps.grantAdmitted);
-    })
-  );
+  admission: CredentialAdmissionOpen<G, C>,
+  use: (context: C) => T | Promise<T>
+): Promise<T | null> {
+  return deps.serial(async () => {
+    const current = await deps.readContext();
+    if (!sameCredentialAllocation(current, admission.context) || !admission.identity.isCurrent())
+      return null;
+    return use(current);
+  });
 }

@@ -96,12 +96,20 @@ function result(requestId: string, ok: boolean, value: unknown): ControlPlaneSan
       };
 }
 
-const notPrepared: SandboxTerminalResult = {
+const notPrepared = {
   ok: false,
   code: 'not_ready',
   message: 'The workspace is not prepared',
   retryable: true,
-};
+} as const satisfies SandboxTerminalResult;
+
+function notReady(requestId: string): ControlPlaneSandboxResultFrame {
+  return result(requestId, false, {
+    code: notPrepared.code,
+    message: notPrepared.message,
+    retryable: notPrepared.retryable,
+  });
+}
 
 function terminalResult(
   requestId: string,
@@ -202,6 +210,16 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
     return { exec, files };
   }
 
+  function preparedRuntime(): {
+    directory: string;
+    roots: readonly string[];
+    exec: SandboxExec;
+    files: SandboxFiles;
+  } | null {
+    if (prepared === null || exec === null || files === null) return null;
+    return { directory: prepared.directory, roots: prepared.roots, exec, files };
+  }
+
   async function prepare(
     spec: SandboxPrepareSpec,
     credentials: Parameters<PreparationManager['prepareSandbox']>[1]
@@ -291,14 +309,9 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           return true;
         }
         case 'sandbox.changes': {
-          if (prepared === null) {
-            options.send(
-              result(frame.requestId, false, {
-                code: 'not_ready',
-                message: 'The workspace is not prepared',
-                retryable: true,
-              })
-            );
+          const runtime = preparedRuntime();
+          if (runtime === null) {
+            options.send(notReady(frame.requestId));
             return true;
           }
           const entry: { controller: AbortController; done: Promise<void> } = {
@@ -306,8 +319,8 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
             done: Promise.resolve(),
           };
           const operation = workspaceChanges(
-            prepared.directory,
-            prepared.roots,
+            runtime.directory,
+            runtime.roots,
             options.maxDiffBytes ?? MAX_DIFF_BYTES,
             options.workload,
             entry.controller.signal,
@@ -334,16 +347,9 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           return true;
         }
         case 'sandbox.process.start': {
-          const runtime =
-            prepared !== null && exec !== null && files !== null ? { exec, files } : null;
+          const runtime = preparedRuntime();
           if (runtime === null) {
-            options.send(
-              result(frame.requestId, false, {
-                code: 'not_ready',
-                message: 'The workspace is not prepared',
-                retryable: true,
-              })
-            );
+            options.send(notReady(frame.requestId));
             return true;
           }
           const started = runtime.exec.start(frame);
@@ -397,16 +403,9 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           return true;
         }
         case 'sandbox.file.op': {
-          const runtime =
-            prepared !== null && exec !== null && files !== null ? { exec, files } : null;
+          const runtime = preparedRuntime();
           if (runtime === null) {
-            options.send(
-              result(frame.requestId, false, {
-                code: 'not_ready',
-                message: 'The workspace is not prepared',
-                retryable: true,
-              })
-            );
+            options.send(notReady(frame.requestId));
             return true;
           }
           void runtime.files
@@ -430,16 +429,9 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           return true;
         }
         case 'sandbox.file.write.begin': {
-          const runtime =
-            prepared !== null && exec !== null && files !== null ? { exec, files } : null;
+          const runtime = preparedRuntime();
           if (runtime === null) {
-            options.send(
-              result(frame.requestId, false, {
-                code: 'not_ready',
-                message: 'The workspace is not prepared',
-                retryable: true,
-              })
-            );
+            options.send(notReady(frame.requestId));
             return true;
           }
           options.send(runtime.files.beginWrite(frame));
@@ -454,8 +446,7 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           return true;
         }
         case 'sandbox.file.write.end': {
-          const runtime =
-            prepared !== null && exec !== null && files !== null ? { exec, files } : null;
+          const runtime = preparedRuntime();
           if (runtime === null) return true;
           options.send(runtime.files.endWrite(frame));
           return true;

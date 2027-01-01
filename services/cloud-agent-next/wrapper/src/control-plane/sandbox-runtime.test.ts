@@ -102,6 +102,81 @@ describe('sandbox runtime readiness', () => {
       await runtime.shutdown();
     }
   });
+
+  it('replies not_ready to unprepared frames and ignores unfinished writes', async () => {
+    const frames: ControlPlaneWrapperFrame[] = [];
+    const runtime = createSandboxRuntime({
+      controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
+      credential: 'launch-credential',
+      preparation: { current: undefined },
+      workload: {
+        uid: process.getuid?.() ?? 0,
+        gid: process.getgid?.() ?? 0,
+        user: 'test-workload',
+        home: path.join(root, 'workload-home'),
+      },
+      allowUnseparatedIdentityForTest: true,
+      send: frame => frames.push(frame),
+    });
+    try {
+      runtime.handle({ type: 'sandbox.changes', requestId: 'changes' });
+      runtime.handle({
+        type: 'sandbox.process.start',
+        requestId: 'start',
+        processId: 'p-unprepared',
+        argv: ['true'],
+        timeoutMs: 1000,
+      } as ControlPlaneWrapperFrame);
+      runtime.handle({
+        type: 'sandbox.file.op',
+        requestId: 'file',
+        op: 'read',
+        path: 'missing.txt',
+      } as ControlPlaneWrapperFrame);
+      runtime.handle({
+        type: 'sandbox.file.write.begin',
+        requestId: 'write',
+        path: 'partial.txt',
+        size: 1,
+      } as ControlPlaneWrapperFrame);
+      runtime.handle({
+        type: 'sandbox.file.write.chunk',
+        requestId: 'write',
+        seq: 0,
+        data: 'AA==',
+      } as ControlPlaneWrapperFrame);
+      runtime.handle({ type: 'sandbox.file.write.end', requestId: 'write' });
+      runtime.handle({
+        type: 'sandbox.terminal.create',
+        requestId: 'terminal-create',
+        terminalId: 'terminal-1',
+        cols: 80,
+        rows: 24,
+      } as ControlPlaneWrapperFrame);
+      runtime.handle({
+        type: 'sandbox.terminal.connect',
+        requestId: 'terminal-connect',
+        terminalId: 'terminal-1',
+        capability: 'a'.repeat(64),
+      } as ControlPlaneWrapperFrame);
+
+      expect(
+        frames.map(frame => (frame.type === 'sandbox.result' ? frame.requestId : frame.type))
+      ).toEqual(['changes', 'start', 'file', 'write', 'terminal-create', 'terminal-connect']);
+      for (const frame of frames) {
+        expect(frame).toMatchObject({
+          ok: false,
+          error: {
+            code: 'not_ready',
+            message: 'The workspace is not prepared',
+            retryable: true,
+          },
+        });
+      }
+    } finally {
+      await runtime.shutdown();
+    }
+  });
 });
 
 describe('sandbox runtime manager disposal', () => {

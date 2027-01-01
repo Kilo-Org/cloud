@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TARGET_TAB_UNAVAILABLE_ABORT_REASON } from '@/src/shared/agent-llm-turn-runner-core';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
 import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
+import type { RemoteMcpServer, RemoteMcpStore } from '@/src/shared/remote-mcp';
 import type { InspectableTab } from '@/src/shared/tab-debugger';
 
 const fixture = vi.hoisted(() => ({
@@ -43,10 +44,14 @@ const panelFixture = vi.hoisted(() => ({
   runAgentHandler: undefined as ((options: CapturedRunOptions) => Promise<void> | void) | undefined,
   runAgentOptions: undefined as CapturedRunOptions | undefined,
   hydrateStoredDrafts: vi.fn(async () => ({})),
-  loadRemoteMcpStore: vi.fn(async () => ({ servers: [] })),
+  loadRemoteMcpStore: vi.fn(async (): Promise<RemoteMcpStore> => ({ servers: [] })),
   refreshRemoteMcpServersOnMount: vi.fn<
-    (options: { readonly signal: AbortSignal }) => Promise<undefined>
+    (options: {
+      readonly servers: readonly RemoteMcpServer[];
+      readonly signal: AbortSignal;
+    }) => Promise<undefined>
   >(async () => undefined),
+  remoteMcpStoreMutationVersion: vi.fn(() => 0),
   storageWatch: vi.fn((_key: string, _listener: () => void) => () => {}),
 }));
 
@@ -294,6 +299,7 @@ vi.mock('@/src/shared/agent-workflows-storage', () => ({
 
 vi.mock('@/src/shared/remote-mcp-storage', () => ({
   loadRemoteMcpStore: panelFixture.loadRemoteMcpStore,
+  remoteMcpStoreMutationVersion: panelFixture.remoteMcpStoreMutationVersion,
 }));
 
 vi.mock('@/src/shared/web-mcp-settings', () => ({
@@ -310,6 +316,7 @@ import {
   draftAtomFamily,
   evictConversationAtoms,
   queuedMessageAtomFamily,
+  remoteMcpStoreAtom,
   runningConversationIdsAtom,
   streamingAssistantTextAtomFamily,
   streamingMessageIdAtomFamily,
@@ -1286,6 +1293,8 @@ describe('hidden panel idle work', () => {
     panelFixture.loadRemoteMcpStore.mockImplementation(async () => ({ servers: [] }));
     panelFixture.refreshRemoteMcpServersOnMount.mockReset();
     panelFixture.refreshRemoteMcpServersOnMount.mockImplementation(async () => undefined);
+    panelFixture.remoteMcpStoreMutationVersion.mockReset();
+    panelFixture.remoteMcpStoreMutationVersion.mockReturnValue(0);
     panelFixture.storageWatch.mockClear();
   });
 
@@ -1361,6 +1370,84 @@ describe('hidden panel idle work', () => {
     expect(signals).toHaveLength(2);
     expect(panelFixture.refreshRemoteMcpServersOnMount).toHaveBeenCalledTimes(2);
     expect(panelFixture.hydrateStoredDrafts).toHaveBeenCalledOnce();
+  });
+
+  it('does not publish stale remote MCP hydration over live state and refreshes from live servers', async () => {
+    const pending = Promise.withResolvers<RemoteMcpStore>();
+    const hydratedServer: RemoteMcpServer = {
+      allowInSafeMode: false,
+      auth: { type: 'none' },
+      cachedTools: [],
+      displayName: 'Hydrated server',
+      enabled: true,
+      id: 'hydrated-server',
+      slug: 'hydrated-server',
+      status: 'untested',
+      url: 'https://hydrated.example.test',
+    };
+    const liveServer: RemoteMcpServer = {
+      ...hydratedServer,
+      displayName: 'Live server',
+      id: 'live-server',
+      slug: 'live-server',
+    };
+    const live = { servers: [liveServer] };
+    panelFixture.loadRemoteMcpStore.mockReturnValueOnce(pending.promise);
+    panelFixture.refreshRemoteMcpServersOnMount.mockImplementationOnce(async options => {
+      expect(options.servers).toStrictEqual([liveServer]);
+      return undefined;
+    });
+
+    render(renderPanelWithVisibility(true));
+    await waitFor(() => {
+      expect(panelFixture.loadRemoteMcpStore).toHaveBeenCalledOnce();
+    });
+    act(() => {
+      store.set(remoteMcpStoreAtom, live);
+    });
+    await act(async () => {
+      pending.resolve({ servers: [hydratedServer] });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(panelFixture.refreshRemoteMcpServersOnMount).toHaveBeenCalledOnce();
+    });
+    expect(store.get(remoteMcpStoreAtom)).toBe(live);
+  });
+
+  it('does not publish stale remote MCP hydration when a persisted mutation landed in flight', async () => {
+    const pending = Promise.withResolvers<RemoteMcpStore>();
+    panelFixture.loadRemoteMcpStore.mockReturnValueOnce(pending.promise);
+    panelFixture.remoteMcpStoreMutationVersion.mockReturnValueOnce(2).mockReturnValueOnce(3);
+
+    render(renderPanelWithVisibility(true));
+    await waitFor(() => {
+      expect(panelFixture.loadRemoteMcpStore).toHaveBeenCalledOnce();
+    });
+    await act(async () => {
+      pending.resolve({
+        servers: [
+          {
+            allowInSafeMode: false,
+            auth: { type: 'none' },
+            cachedTools: [],
+            displayName: 'Hydrated server',
+            enabled: true,
+            id: 'hydrated-server',
+            slug: 'hydrated-server',
+            status: 'untested',
+            url: 'https://hydrated.example.test',
+          },
+        ],
+      });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(panelFixture.refreshRemoteMcpServersOnMount).toHaveBeenCalledOnce();
+    });
+    expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [] });
   });
 
   it('retries draft hydration on show when hidden before it completes', async () => {

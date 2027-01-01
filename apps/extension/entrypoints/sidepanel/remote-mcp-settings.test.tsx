@@ -9,6 +9,7 @@ vi.mock('#imports', () => ({ storage: {} }));
 
 vi.mock('../../src/shared/remote-mcp-storage', () => ({
   loadRemoteMcpStore: vi.fn(),
+  remoteMcpStoreMutationVersion: vi.fn(),
   updateRemoteMcpStore: vi.fn(),
 }));
 
@@ -18,11 +19,15 @@ vi.mock('./remote-mcp-client', () => ({
 }));
 
 import type { RemoteMcpServer, RemoteMcpStore } from '../../src/shared/remote-mcp';
-import { loadRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
+import {
+  loadRemoteMcpStore,
+  remoteMcpStoreMutationVersion,
+} from '../../src/shared/remote-mcp-storage';
 import { remoteMcpStoreAtom } from './agent-chat-atoms';
 import { RemoteMcpSettings } from './remote-mcp-settings';
 
 const mockLoad = vi.mocked(loadRemoteMcpStore);
+const mockMutationVersion = vi.mocked(remoteMcpStoreMutationVersion);
 
 const lateServer: RemoteMcpServer = {
   allowInSafeMode: true,
@@ -39,6 +44,8 @@ const lateServer: RemoteMcpServer = {
 describe('RemoteMcpSettings hydration lifecycle', () => {
   beforeEach(() => {
     mockLoad.mockReset();
+    mockMutationVersion.mockReset();
+    mockMutationVersion.mockReturnValue(0);
   });
 
   it('does not overwrite the shared store when hydration resolves after unmount', async () => {
@@ -93,5 +100,65 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
     } finally {
       process.off('unhandledRejection', onUnhandled);
     }
+  });
+
+  it('does not publish hydration when a newer persisted mutation exists', async () => {
+    const pending = Promise.withResolvers<RemoteMcpStore>();
+    mockLoad.mockReturnValueOnce(pending.promise);
+    mockMutationVersion.mockReturnValueOnce(4).mockReturnValueOnce(5);
+    const store = createStore();
+
+    render(
+      <JotaiProvider store={store}>
+        <RemoteMcpSettings />
+      </JotaiProvider>
+    );
+    await act(async () => {
+      pending.resolve({ servers: [lateServer] });
+      await Promise.resolve();
+    });
+
+    expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [] });
+  });
+
+  it('does not publish stale hydration over a store populated in flight', async () => {
+    const pending = Promise.withResolvers<RemoteMcpStore>();
+    mockLoad.mockReturnValueOnce(pending.promise);
+    const store = createStore();
+
+    render(
+      <JotaiProvider store={store}>
+        <RemoteMcpSettings />
+      </JotaiProvider>
+    );
+    const live = { servers: [{ ...lateServer, id: 'live-server', slug: 'live-server' }] };
+    store.set(remoteMcpStoreAtom, live);
+    await act(async () => {
+      pending.resolve({ servers: [lateServer] });
+      await Promise.resolve();
+    });
+
+    expect(store.get(remoteMcpStoreAtom)).toBe(live);
+  });
+
+  it('does not overwrite a store that was already populated before hydration', async () => {
+    mockLoad.mockResolvedValueOnce({ servers: [lateServer] });
+    const store = createStore();
+    const live = { servers: [{ ...lateServer, id: 'live-server', slug: 'live-server' }] };
+    store.set(remoteMcpStoreAtom, live);
+
+    render(
+      <JotaiProvider store={store}>
+        <RemoteMcpSettings />
+      </JotaiProvider>
+    );
+    await waitFor(() => {
+      expect(mockLoad).toHaveBeenCalledOnce();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(store.get(remoteMcpStoreAtom)).toBe(live);
   });
 });

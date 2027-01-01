@@ -2,7 +2,8 @@
 /* eslint-disable max-lines, sort-keys -- Expected records mirror the attempt record field order. */
 /* eslint-disable typescript/no-unsafe-type-assertion -- Fixtures are narrowed fakes; a real BrowserContext/Page needs a browser. */
 import type { BrowserContext, Page } from '@playwright/test';
-import { access, chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { access, chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -16,6 +17,8 @@ import {
   CleanupBlockerError,
   createConversationStoreReader,
   launchContext,
+  listAttemptFiles,
+  main,
   scenarioMode,
   snapshotTurn,
   StorageParseError,
@@ -633,6 +636,61 @@ describe('benchmark scenario modes', () => {
         scenario => scenarioMode(scenario) === scenario.mode
       )
     ).toBe(true);
+  });
+});
+
+describe('benchmark output guards', () => {
+  it('treats a missing output directory as empty but rethrows other readdir failures', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kilo-bench-list-'));
+    try {
+      expect(await listAttemptFiles(join(dir, 'missing'))).toStrictEqual([]);
+      const filePath = join(dir, 'not-a-directory');
+      await writeFile(filePath, 'x');
+      await expect(listAttemptFiles(filePath)).rejects.toThrow();
+    } finally {
+      await rm(dir, { force: true, recursive: true });
+    }
+  });
+
+  it('reports non-object attempt JSON as a blocker during --append', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kilo-bench-append-'));
+    const originalArgv = process.argv;
+    try {
+      const gitHead = execFileSync('git', ['rev-parse', 'HEAD'], {
+        cwd: import.meta.dirname,
+        encoding: 'utf8',
+      }).trim();
+      await writeFile(
+        join(dir, 'summary.json'),
+        JSON.stringify({
+          gitHead,
+          scenario: { id: 'flights', modelId: 'kilo-auto/efficient' },
+          followUpDate: '2027-01-01',
+        })
+      );
+      await writeFile(join(dir, 'attempt-1.json'), 'null');
+      process.argv = [
+        'node',
+        'workflow-create-benchmark.ts',
+        '--append',
+        '--out',
+        dir,
+        '--no-build',
+        '--attempts',
+        '1',
+        '--date',
+        '2027-01-01',
+      ];
+
+      expect(await main()).toBe(2);
+      const blocker = JSON.parse(await readFile(join(dir, 'blocker.json'), 'utf8')) as {
+        reason?: unknown;
+      };
+      expect(blocker.reason).toContain('could not read attempt-1.json');
+    } finally {
+      process.argv = originalArgv;
+      await rm(dir, { force: true, recursive: true });
+    }
   });
 });
 

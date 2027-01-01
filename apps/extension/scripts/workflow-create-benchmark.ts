@@ -525,12 +525,15 @@ const parseArgs = (argv: readonly string[]): ParsedArgs => {
   return { attempts, out, noBuild, timeoutMs, date, append, scenario, model };
 };
 
-const listAttemptFiles = async (outDir: string): Promise<number[]> => {
+export const listAttemptFiles = async (outDir: string): Promise<number[]> => {
   let names: string[];
   try {
     names = await readdir(outDir);
-  } catch {
-    return [];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+      return [];
+    }
+    throw error;
   }
   const indexes: number[] = [];
   for (const name of names) {
@@ -2603,7 +2606,7 @@ const runAttempt = async (input: {
 
 // ── Main ────────────────────────────────────────────────────────────────────
 
-const main = async (): Promise<number> => {
+export const main = async (): Promise<number> => {
   let parsed: ParsedArgs;
   try {
     parsed = parseArgs(process.argv.slice(2));
@@ -2717,19 +2720,23 @@ const main = async (): Promise<number> => {
       firstAttempt = existingFiles.length === 0 ? 1 : Math.max(...existingFiles) + 1;
       const existingOrgIdHashes = new Set<string>();
       for (const index of existingFiles) {
-        let existing: { orgIdHash?: unknown };
+        let existing: RawRecord;
         try {
-          existing = JSON.parse(await readFile(join(outDir, `attempt-${index}.json`), 'utf8')) as {
-            orgIdHash?: unknown;
-          };
+          const parsedAttempt = JSON.parse(
+            await readFile(join(outDir, `attempt-${index}.json`), 'utf8')
+          ) as unknown;
+          if (!isRecord(parsedAttempt)) {
+            throw new Error(`attempt-${index}.json is not an object`);
+          }
+          existing = parsedAttempt;
         } catch {
           throw new BatchBlockerError(
             'build',
             `--append refused: could not read attempt-${index}.json in ${outDir}`
           );
         }
-        if (typeof existing.orgIdHash === 'string') {
-          existingOrgIdHashes.add(existing.orgIdHash);
+        if (typeof existing['orgIdHash'] === 'string') {
+          existingOrgIdHashes.add(existing['orgIdHash']);
         }
       }
       if (existingOrgIdHashes.size > 1) {

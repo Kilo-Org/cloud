@@ -394,28 +394,37 @@ function beginLookup<T>(start: () => T | Promise<T>): () => Promise<T> {
  */
 async function organizationSsoRefusal(
   c: Context<HonoContext>,
-  organizationId: string | null,
-  claims: UtsAccessTokenClaims,
-  procedure: string | undefined
+  organizationId: string,
+  proof: ReturnType<typeof interactiveOrganizationSsoProof>,
+  procedure: string | undefined,
+  cache: boolean
 ): Promise<Response | null> {
-  if (organizationId === null || !isInteractiveUserUtsGrant(claims)) return null;
   const connectionString = c.env.HYPERDRIVE.connectionString;
-  const proof = interactiveOrganizationSsoProof(claims);
-  const key = authCacheKey([
-    connectionString,
-    organizationId.toLowerCase(),
-    sortedUniqueAmrOrNull(proof.amr),
-    proof.tokenOrganizationId ?? null,
-    proof.ssoOrganizationId ?? null,
-  ]);
   let admitted: boolean;
   try {
-    admitted = await scopedAdmissionSsoCache.getOrLoad(key, () =>
-      admitsInteractiveOrganizationCredential(interactiveOrganizationSsoDb(connectionString), {
-        organizationId,
-        ...proof,
-      })
-    );
+    if (cache) {
+      const key = authCacheKey([
+        connectionString,
+        organizationId.toLowerCase(),
+        sortedUniqueAmrOrNull(proof.amr),
+        proof.tokenOrganizationId ?? null,
+        proof.ssoOrganizationId ?? null,
+      ]);
+      admitted = await scopedAdmissionSsoCache.getOrLoad(key, () =>
+        admitsInteractiveOrganizationCredential(interactiveOrganizationSsoDb(connectionString), {
+          organizationId,
+          ...proof,
+        })
+      );
+    } else {
+      admitted = await admitsInteractiveOrganizationCredential(
+        interactiveOrganizationSsoDb(connectionString),
+        {
+          organizationId,
+          ...proof,
+        }
+      );
+    }
   } catch {
     return ssoRefusal(503, 'Authentication is temporarily unavailable', procedure);
   }
@@ -917,7 +926,13 @@ async function admitScopedRoute(
     !deferListPreviewServicesSso &&
     isInteractiveUserUtsGrant(decision.claims)
       ? beginLookup(() =>
-          organizationSsoRefusal(c, ssoOrganizationId, decision.claims, plan.procedure)
+          organizationSsoRefusal(
+            c,
+            ssoOrganizationId,
+            interactiveOrganizationSsoProof(decision.claims),
+            plan.procedure,
+            true
+          )
         )
       : null;
   const account = await accountLookup();
@@ -1150,26 +1165,14 @@ export const authMiddleware = createMiddleware<HonoContext>(
         ? { amr: ['sso'] as const, ssoOrganizationId: result.ssoOrganizationId }
         : { amr: undefined };
     if (interactiveLegacyCredential && result.organizationId !== undefined) {
-      let admitted: boolean;
-      try {
-        admitted = await admitsInteractiveOrganizationCredential(
-          interactiveOrganizationSsoDb(c.env.HYPERDRIVE.connectionString),
-          {
-            organizationId: result.organizationId,
-            ...legacySsoProof,
-            tokenOrganizationId: result.organizationId,
-          }
-        );
-      } catch {
-        return ssoRefusal(
-          503,
-          'Authentication is temporarily unavailable',
-          procedureName ?? undefined
-        );
-      }
-      if (!admitted) {
-        return ssoRefusal(403, 'Session access denied', procedureName ?? undefined);
-      }
+      const refused = await organizationSsoRefusal(
+        c,
+        result.organizationId,
+        { ...legacySsoProof, tokenOrganizationId: result.organizationId },
+        procedureName ?? undefined,
+        false
+      );
+      if (refused !== null) return refused;
     }
 
     if (result.tokenPurpose !== 'internal-service' && result.internalApiUse !== true) {

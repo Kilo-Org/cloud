@@ -435,6 +435,24 @@ describe('selected tab context formatting', () => {
     expect(context).not.toContain('user@example.com');
     expect(context).not.toContain('magic-link');
   });
+
+  it('drops URL user info, query and hash from URL-valued tab titles', () => {
+    const url = new URL('https://example.com/reset?view=summary#frag-marker');
+
+    url.username = 'SYN_USER';
+    url.password = 'SYN_VALUE';
+
+    const context = formatSelectedTabSystemEnvironment({
+      title: `  ${url.href} `,
+      url: 'https://example.com/',
+    });
+
+    expect(context).toContain('\nSelected tab title: https://example.com/reset\n');
+    expect(context).not.toContain('SYN_USER');
+    expect(context).not.toContain('SYN_VALUE');
+    expect(context).not.toContain('view=summary');
+    expect(context).not.toContain('frag-marker');
+  });
 });
 
 describe('inspectable tab selection resolution', () => {

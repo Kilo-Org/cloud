@@ -19347,8 +19347,7 @@
           "type": "object",
           "properties": {
             "createdAt": {
-              "type": "string",
-              "minLength": 1
+              "type": "string"
             },
             "id": {
               "type": "string",
@@ -19430,8 +19429,7 @@
           "type": "object",
           "properties": {
             "createdAt": {
-              "type": "string",
-              "minLength": 1
+              "type": "string"
             },
             "id": {
               "type": "string",

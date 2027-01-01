@@ -1555,6 +1555,172 @@ describe('organization admin router', () => {
       );
     });
 
+    it('rejects expiry edits for promotional-shaped grants referenced by Kilo Pass issuance snapshots', async () => {
+      const caller = await createSessionCallerForUser(adminUser.id);
+      const futureExpiry = new Date(Date.now() + 45 * 24 * 3600 * 1000).toISOString();
+      const nowMs = Date.now();
+      const windowStart = new Date(nowMs - 24 * 60 * 60 * 1000).toISOString();
+      const windowEnd = new Date(nowMs + 24 * 60 * 60 * 1000).toISOString();
+
+      let snapshotId: string | undefined;
+      let agreementId: string | undefined;
+      let termVersionId: string | undefined;
+      const transactionIds: string[] = [];
+
+      try {
+        const [snapshotReferencedGrant, controlGrant] = await db
+          .insert(credit_transactions)
+          .values([
+            {
+              organization_id: testOrganization.id,
+              kilo_user_id: adminUser.id,
+              amount_microdollars: 5_000_000,
+              is_free: true,
+              paid_credit_policy: null,
+              credit_source: 'promotion',
+              credit_category: 'organization_custom',
+              stripe_payment_id: null,
+              coinbase_credit_block_id: null,
+              description: 'Snapshot-referenced promo-shaped grant',
+              expiry_date: null,
+              original_baseline_microdollars_used: 0,
+              expiration_baseline_microdollars_used: 0,
+            },
+            {
+              organization_id: testOrganization.id,
+              kilo_user_id: adminUser.id,
+              amount_microdollars: 5_000_000,
+              is_free: true,
+              paid_credit_policy: null,
+              credit_source: 'promotion',
+              credit_category: 'organization_custom',
+              stripe_payment_id: null,
+              coinbase_credit_block_id: null,
+              description: 'Unreferenced control promo grant',
+              expiry_date: null,
+              original_baseline_microdollars_used: 0,
+              expiration_baseline_microdollars_used: 0,
+            },
+          ])
+          .returning();
+        transactionIds.push(snapshotReferencedGrant.id, controlGrant.id);
+
+        await db
+          .update(organizations)
+          .set({
+            total_microdollars_acquired: 10_000_000,
+            microdollars_used: 0,
+            microdollars_balance: 10_000_000,
+            next_credit_expiration_at: null,
+          })
+          .where(eq(organizations.id, testOrganization.id));
+
+        const [termVersion] = await db
+          .insert(kilo_pass_org_term_versions)
+          .values({
+            version_key: crypto.randomUUID(),
+            tier: KiloPassTier.Tier19,
+            cadence: KiloPassCadence.Monthly,
+            billing_price_microdollars_per_pass: 19_000_000,
+            base_credit_microdollars_per_pass: 5_000_000,
+            bonus_credit_microdollars_per_pass: 0,
+            unlock_spend_microdollars_per_pass: 0,
+            bonus_mode: KiloPassOrgBonusMode.AfterBase,
+          })
+          .returning({ id: kilo_pass_org_term_versions.id });
+        termVersionId = termVersion.id;
+
+        const [agreement] = await db
+          .insert(kilo_pass_org_agreements)
+          .values({
+            parent_organization_id: testOrganization.id,
+            term_version_id: termVersion.id,
+            state: 'active',
+            processing_condition: 'ready',
+            purchase_channel: 'manual',
+            cadence: KiloPassCadence.Monthly,
+            purchased_pass_capacity: 1,
+            issuance_anchor_at: windowStart,
+          })
+          .returning({ id: kilo_pass_org_agreements.id });
+        agreementId = agreement.id;
+
+        const [snapshot] = await db
+          .insert(kilo_pass_org_issuance_snapshots)
+          .values({
+            agreement_id: agreement.id,
+            term_version_id: termVersion.id,
+            allocation_container_organization_id: testOrganization.id,
+            window_start: windowStart,
+            window_end: windowEnd,
+            qualifying_spend_starts_at: windowStart,
+            kind: 'regular',
+            tranche_key: 'snapshot-referenced-base',
+            allocated_pass_capacity: 1,
+            base_credit_microdollars: 5_000_000,
+            bonus_credit_microdollars: 0,
+            unlock_spend_microdollars: 0,
+            bonus_mode: KiloPassOrgBonusMode.AfterBase,
+            base_credit_transaction_id: snapshotReferencedGrant.id,
+          })
+          .returning({ id: kilo_pass_org_issuance_snapshots.id });
+        snapshotId = snapshot.id;
+
+        await expect(
+          caller.organizations.admin.updateCreditExpiry({
+            organizationId: testOrganization.id,
+            transactionId: snapshotReferencedGrant.id,
+            expiry_date: futureExpiry,
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+        const [unchangedGrant] = await db
+          .select({ expiry_date: credit_transactions.expiry_date })
+          .from(credit_transactions)
+          .where(eq(credit_transactions.id, snapshotReferencedGrant.id));
+        expect(unchangedGrant?.expiry_date).toBeNull();
+
+        const listed = await caller.organizations.admin.creditTransactions({
+          organizationId: testOrganization.id,
+          limit: 20,
+        });
+        expect(
+          listed.transactions.find(tx => tx.id === snapshotReferencedGrant.id)?.can_edit_expiry
+        ).toBe(false);
+        expect(listed.transactions.find(tx => tx.id === controlGrant.id)?.can_edit_expiry).toBe(
+          true
+        );
+
+        const updated = await caller.organizations.admin.updateCreditExpiry({
+          organizationId: testOrganization.id,
+          transactionId: controlGrant.id,
+          expiry_date: futureExpiry,
+        });
+        expect(updated.expiry_date).toBe(futureExpiry);
+      } finally {
+        if (snapshotId) {
+          await db
+            .delete(kilo_pass_org_issuance_snapshots)
+            .where(eq(kilo_pass_org_issuance_snapshots.id, snapshotId));
+        }
+        if (agreementId) {
+          await db
+            .delete(kilo_pass_org_agreements)
+            .where(eq(kilo_pass_org_agreements.id, agreementId));
+        }
+        if (termVersionId) {
+          await db
+            .delete(kilo_pass_org_term_versions)
+            .where(eq(kilo_pass_org_term_versions.id, termVersionId));
+        }
+        if (transactionIds.length > 0) {
+          await db
+            .delete(credit_transactions)
+            .where(inArray(credit_transactions.id, transactionIds));
+        }
+      }
+    });
+
     it('rejects paid grants, negative debits, closed lots, fully consumed lots, foreign transactions, and non-credit-managers', async () => {
       const caller = await createSessionCallerForUser(adminUser.id);
       const nonManagerCaller = await createSessionCallerForUser(adminWithoutCreditAccess.id);

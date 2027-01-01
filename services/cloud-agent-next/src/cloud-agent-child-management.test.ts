@@ -965,6 +965,7 @@ describe('listCloudAgentChildSessions', () => {
   });
 
   it('persists newly verified accessible children in one batched call', async () => {
+    const scoped = authority();
     const secondChildId = 'workspace_dddddddd-dddd-4ddd-8ddd-dddddddddddd';
     const inaccessibleId = 'workspace_eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
     const parent = stub({
@@ -1003,7 +1004,7 @@ describe('listCloudAgentChildSessions', () => {
     await expect(
       listCloudAgentChildSessions({
         env: {} as never,
-        authority: authority(),
+        authority: scoped,
         limit: 20,
       })
     ).resolves.toEqual({
@@ -1026,7 +1027,7 @@ describe('listCloudAgentChildSessions', () => {
     });
     expect(parent.recordVerifiedChildren).toHaveBeenCalledTimes(1);
     expect(parent.recordVerifiedChildren).toHaveBeenCalledWith({
-      authority: authority(),
+      authority: scoped,
       children: [
         {
           cloudAgentSessionId: CHILD_ID,

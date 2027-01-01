@@ -5358,6 +5358,9 @@ describe('cloud agent workspace metadata export sources', () => {
       expect(String(folderByField.get(field))).toContain('truncated');
       expect(String(folderByField.get(field)).length).toBeLessThan(hugeNul.length);
     }
+    expect(JSON.parse(String(folderByField.get('manual_worktree_order')))).toMatchObject({
+      truncated: true,
+    });
 
     const worktreeHarness = harness([worktreeRow]);
     const worktreeAdapter = requireAdapter(worktreeHarness.adapters, 'cloud_agent_worktrees');
@@ -5384,9 +5387,9 @@ describe('cloud agent workspace metadata export sources', () => {
       expect(value).toContain('truncated');
       expect(value.length).toBeLessThan(hugeNul.length);
     }
-    expect(JSON.parse(String(worktreeByField.get('session_manifest')))).toMatchObject({
-      truncated: true,
-    });
+    for (const field of ['closed_session_ids', 'tab_order', 'session_manifest']) {
+      expect(JSON.parse(String(worktreeByField.get(field)))).toMatchObject({ truncated: true });
+    }
   });
 
   it.each(['cloud_agent_workspace_folders', 'cloud_agent_worktrees'])(

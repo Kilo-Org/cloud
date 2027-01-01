@@ -808,9 +808,8 @@ const CLOUD_AGENT_WORKSPACE_FOLDER_FIELDS = {
   kind: boundedText(CLOUD_AGENT_WORKSPACE_FOLDER_FIELD_LIMITS.kind),
   smart_preset: boundedText(CLOUD_AGENT_WORKSPACE_FOLDER_FIELD_LIMITS.smart_preset),
   sort_mode: boundedText(CLOUD_AGENT_WORKSPACE_FOLDER_FIELD_LIMITS.sort_mode),
-  manual_worktree_order: boundedString(
-    CLOUD_AGENT_WORKSPACE_FOLDER_FIELD_LIMITS.manual_worktree_order,
-    warehouseTextArray
+  manual_worktree_order: boundedJson(
+    CLOUD_AGENT_WORKSPACE_FOLDER_FIELD_LIMITS.manual_worktree_order
   ),
 } satisfies FieldReaderMap;
 
@@ -858,11 +857,8 @@ const CLOUD_AGENT_WORKTREE_FIELDS = {
   git_branch: boundedText(CLOUD_AGENT_WORKTREE_FIELD_LIMITS.git_branch),
   sidebar_position: boundedText(CLOUD_AGENT_WORKTREE_FIELD_LIMITS.sidebar_position),
   name: boundedText(CLOUD_AGENT_WORKTREE_FIELD_LIMITS.name),
-  closed_session_ids: boundedString(
-    CLOUD_AGENT_WORKTREE_FIELD_LIMITS.closed_session_ids,
-    warehouseTextArray
-  ),
-  tab_order: boundedString(CLOUD_AGENT_WORKTREE_FIELD_LIMITS.tab_order, warehouseTextArray),
+  closed_session_ids: boundedJson(CLOUD_AGENT_WORKTREE_FIELD_LIMITS.closed_session_ids),
+  tab_order: boundedJson(CLOUD_AGENT_WORKTREE_FIELD_LIMITS.tab_order),
   last_activity_at: boundedString(CLOUD_AGENT_WORKTREE_FIELD_LIMITS.last_activity_at, value =>
     optionalTimestamp(value, 'last_activity_at')
   ),

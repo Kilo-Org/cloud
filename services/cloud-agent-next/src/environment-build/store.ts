@@ -339,13 +339,12 @@ export class BuildStore {
   }
 
   recordAutoFailure(revision: number, now: number): void {
-    const current = this.autoAttempt(revision);
     this.db
       .insert(autoAttempts)
       .values({ revision, failures: 1, last_failure_at: now, last_admitted_at: null })
       .onConflictDoUpdate({
         target: autoAttempts.revision,
-        set: { failures: (current?.failures ?? 0) + 1, last_failure_at: now },
+        set: { failures: sql`${autoAttempts.failures} + 1`, last_failure_at: now },
       })
       .run();
   }

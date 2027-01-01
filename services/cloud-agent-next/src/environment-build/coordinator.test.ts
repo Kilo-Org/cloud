@@ -1815,3 +1815,32 @@ describe('member authorization during admission and publication', () => {
     expect(calls).toHaveLength(2);
   });
 });
+
+describe('automatic failure recording', () => {
+  it('increments repeated failures while preserving admission', async () => {
+    const harness = await createHarness();
+
+    harness.store.recordAutoFailure(1, NOW);
+    expect(harness.store.autoAttempt(1)).toEqual({
+      failures: 1,
+      lastFailureAt: NOW,
+      lastAdmittedAt: null,
+    });
+
+    harness.store.recordAutoFailure(1, NOW + 5);
+    expect(harness.store.autoAttempt(1)).toEqual({
+      failures: 2,
+      lastFailureAt: NOW + 5,
+      lastAdmittedAt: null,
+    });
+
+    harness.store.recordAutoAdmitted(2, NOW);
+    harness.store.recordAutoFailure(2, NOW + 10);
+    harness.store.recordAutoFailure(2, NOW + 20);
+    expect(harness.store.autoAttempt(2)).toEqual({
+      failures: 2,
+      lastFailureAt: NOW + 20,
+      lastAdmittedAt: NOW,
+    });
+  });
+});

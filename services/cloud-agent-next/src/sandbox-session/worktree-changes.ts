@@ -325,6 +325,7 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
   let pendingInterruption: { generation: number; context: WorktreeChangesContext } | undefined;
 
   function readSnapshot(): WorktreeChangesSnapshot | null {
+    if (suppressed) return null;
     return snapshotCache.get(snapshotCacheKey, () => deps.storage.kv.get(WORKTREE_CHANGES_KEY));
   }
 
@@ -763,6 +764,7 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
     suppress(): void {
       suppressed = true;
       invalidate();
+      snapshotCache.invalidate(snapshotCacheKey);
     },
 
     purge(): void {

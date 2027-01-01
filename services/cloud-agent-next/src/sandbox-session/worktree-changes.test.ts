@@ -753,4 +753,23 @@ describe('saved workspace change states', () => {
     expect((await manager.refresh()).status).toBe('refreshed');
     expect(values.get(WORKTREE_STATES_KEY)).toMatchObject({ revision: 3 });
   });
+
+  it('serves no snapshot and does not repopulate storage after suppress and wipe', async () => {
+    const { manager, values } = fixture();
+    await manager.refresh();
+    expect(manager.savedStates().snapshot?.revision).toBe(1);
+
+    manager.suppress();
+    expect(manager.saved()).toBeUndefined();
+    expect(manager.savedStates()).toEqual({ snapshot: null, states: [] });
+    expect(await manager.get()).toEqual({ snapshot: null });
+    expect((await manager.refresh()).snapshot).toBeNull();
+
+    values.clear();
+    expect(manager.saved()).toBeUndefined();
+    expect(manager.savedStates()).toEqual({ snapshot: null, states: [] });
+    expect(await manager.get()).toEqual({ snapshot: null });
+    expect((await manager.refresh()).snapshot).toBeNull();
+    expect(values.has(WORKTREE_STATES_KEY)).toBe(false);
+  });
 });

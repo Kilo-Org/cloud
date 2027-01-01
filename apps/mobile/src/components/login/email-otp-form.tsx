@@ -6,6 +6,7 @@ import {
   EMAIL_VERIFICATION_CODE_PATTERN,
 } from '@kilocode/app-shared/auth';
 
+import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
 import { formFieldA11y } from '@/components/ui/form-field-a11y';
 import { Input } from '@/components/ui/input';
@@ -163,15 +164,7 @@ export function EmailOtpForm({
           onBelowFieldHeightChange?.(event.nativeEvent.layout.height);
         }}
       >
-        {error ? (
-          <Text
-            variant="muted"
-            className="text-center text-destructive"
-            accessibilityLiveRegion="polite"
-          >
-            {error}
-          </Text>
-        ) : null}
+        <AccessibleStatus message={error ?? null} className="text-center text-sm" />
         <Button
           size="lg"
           disabled={!hasCompleteCode || authBusy}

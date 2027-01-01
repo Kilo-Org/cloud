@@ -1090,6 +1090,121 @@ describe('CliLiveTransport unified user web connection', () => {
     transport.destroy();
   });
 
+  it('only forwards matching child status and error events on the live path', () => {
+    const { userWebConnection, transport, chatEvents, serviceEvents } = createTransportWithSinks();
+    transport.connect();
+    const child = kiloId(`ses_${'2'.repeat(26)}`);
+    const frame = (event: string, data: unknown) =>
+      userWebConnection.emitCli({
+        sessionId: child,
+        parentSessionId: KILO_SESSION_ID,
+        event,
+        data,
+      });
+
+    frame('cloud.message.queued', {
+      messageId: 'queued-1',
+      content: 'child content',
+      delivery: 'queued',
+    });
+    frame('session.created', { info: { id: 'created-by-child' } });
+    frame('session.updated', { info: { id: child } });
+    frame('session.queue.changed', { sessionID: child, queued: [] });
+    frame('commands.available', { commands: [] });
+    frame('session.status', { sessionID: KILO_SESSION_ID, status: { type: 'busy' } });
+    frame('session.error', { error: 'missing session id' });
+    frame('session.error', { error: 'root spoof', sessionID: KILO_SESSION_ID });
+    frame('session.error', { error: 'other child spoof', sessionID: 'other-child' });
+    expect(serviceEvents).toEqual([]);
+
+    frame('session.status', { sessionID: child, status: { type: 'busy' } });
+    frame('session.error', { error: 'child error', sessionID: child });
+    userWebConnection.emitCli({
+      sessionId: child,
+      parentSessionId: KILO_SESSION_ID,
+      event: 'message.removed',
+      data: { sessionID: child, messageID: 'child-message' },
+    });
+
+    expect(serviceEvents).toEqual([
+      expect.objectContaining({ type: 'session.status', sessionId: child }),
+      expect.objectContaining({
+        type: 'session.error',
+        error: 'child error',
+        sessionId: child,
+      }),
+    ]);
+    expect(chatEvents).toEqual([
+      expect.objectContaining({
+        type: 'message.removed',
+        sessionId: child,
+        messageId: 'child-message',
+      }),
+    ]);
+    transport.destroy();
+  });
+
+  it('only forwards matching child status and error events during child recovery', async () => {
+    jest.useFakeTimers();
+    try {
+      const child = kiloId(`ses_${'2'.repeat(26)}`);
+      const childRead = deferred<SessionSnapshotPageOutcome>();
+      const fetchSnapshotPage = jest
+        .fn<Promise<SessionSnapshotPageOutcome | null>, [KiloSessionId, { cursor?: string }]>()
+        .mockResolvedValueOnce(makeLivePage())
+        .mockReturnValueOnce(childRead.promise);
+      const { transport, userWebConnection, serviceEvents } = createPageTransport({
+        fetchSnapshotPage,
+      });
+      transport.connect();
+      await Promise.resolve();
+      await Promise.resolve();
+      serviceEvents.length = 0;
+
+      const frame = (event: string, data: unknown) =>
+        userWebConnection.emitCli({
+          sessionId: child,
+          parentSessionId: KILO_SESSION_ID,
+          event,
+          data,
+        });
+      frame('session.transcript.invalidate', null);
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(fetchSnapshotPage).toHaveBeenCalledTimes(2);
+
+      frame('cloud.message.queued', {
+        messageId: 'recovered-queued',
+        content: 'child content',
+        delivery: 'queued',
+      });
+      frame('session.created', { info: { id: 'recovered-created' } });
+      frame('session.updated', { info: { id: child } });
+      frame('session.queue.changed', { sessionID: child, queued: [] });
+      frame('commands.available', { commands: [] });
+      frame('session.status', { sessionID: KILO_SESSION_ID, status: { type: 'busy' } });
+      frame('session.error', { error: 'missing session id' });
+      frame('session.error', { error: 'root spoof', sessionID: KILO_SESSION_ID });
+      expect(serviceEvents).toEqual([]);
+
+      frame('session.status', { sessionID: child, status: { type: 'busy' } });
+      frame('session.error', { error: 'recovered child error', sessionID: child });
+      expect(serviceEvents).toEqual([
+        expect.objectContaining({ type: 'session.status', sessionId: child }),
+        expect.objectContaining({
+          type: 'session.error',
+          error: 'recovered child error',
+          sessionId: child,
+        }),
+      ]);
+
+      childRead.resolve(makeLivePage({ id: child }));
+      await jest.advanceTimersByTimeAsync(0);
+      transport.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('stops only when the known owner disconnects or drops the tracked session', () => {
     const { userWebConnection, transport, serviceEvents } = createTransportWithSinks();
     transport.connect();

@@ -4,7 +4,7 @@
  */
 import { RELAY_ERROR_CODES } from '@kilocode/session-ingest-contracts';
 
-import { normalizeCliEvent, isChatEvent, type ChatEvent } from './normalizer';
+import { normalizeCliEvent, isChatEvent, type ChatEvent, type NormalizedEvent } from './normalizer';
 import {
   replaySnapshotPage,
   replayStoredMessages,
@@ -583,6 +583,23 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
         .finally(request.settle);
     }
 
+    function forwardNormalizedEvent(sessionId: string, normalized: NormalizedEvent): void {
+      if (isChatEvent(normalized)) {
+        sink.onChatEvent(normalized);
+        return;
+      }
+      if (sessionId === config.kiloSessionId) {
+        sink.onServiceEvent(normalized);
+        return;
+      }
+      if (
+        (normalized.type === 'session.status' || normalized.type === 'session.error') &&
+        normalized.sessionId === sessionId
+      ) {
+        sink.onServiceEvent(normalized);
+      }
+    }
+
     function handleEventMessage(
       sessionId: string,
       parentSessionId: string | undefined,
@@ -594,11 +611,7 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
       const normalized = normalizeCliEvent(event, data);
       if (!normalized) return;
 
-      if (isChatEvent(normalized)) {
-        sink.onChatEvent(normalized);
-      } else {
-        sink.onServiceEvent(normalized);
-      }
+      forwardNormalizedEvent(sessionId, normalized);
     }
 
     function stopForDisconnectedSession(): void {
@@ -1138,8 +1151,7 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
                   break;
               }
               if (event) {
-                if (isChatEvent(event)) sink.onChatEvent(event);
-                else sink.onServiceEvent(event);
+                forwardNormalizedEvent(msg.sessionId, event);
               }
               return;
             }

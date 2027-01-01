@@ -35,8 +35,11 @@ type ImportFailure =
   | { readonly kind: 'wrongPassphrase' }
   | { readonly kind: 'unreadable'; readonly messageKey: ImportMessageKey };
 
-// prettier-ignore
-type ReadyKey = { readonly label: string; readonly publicKey: string; readonly fingerprint: string };
+type ReadyKey = {
+  readonly label: string;
+  readonly publicKey: string;
+  readonly fingerprint: string;
+};
 function failureMessageKey(failure: ImportFailure | null): string | null {
   if (failure === null || failure.kind === 'wrongPassphrase') {
     return null;

@@ -118,6 +118,7 @@ function fixture(
     userAuth?: unknown;
     egressEnabled?: boolean;
     egressLookupError?: boolean | 'query_failed' | 'wrapped_query_failed' | (() => unknown);
+    egressLookupGate?: Promise<void>;
   } = {}
 ) {
   const getCloudAgentWorkspace = vi.fn(async () =>
@@ -131,6 +132,7 @@ function fixture(
   const select = vi.fn(() => {
     let result: unknown[] = options.rows ?? [];
     let failLookup = false;
+    let gateLookup = false;
     const builder = {
       from: vi.fn((table: unknown) => {
         if (table === organizations) {
@@ -140,9 +142,11 @@ function fixture(
             options.egressLookupError === 'query_failed' ||
             options.egressLookupError === 'wrapped_query_failed' ||
             typeof options.egressLookupError === 'function';
+          gateLookup = options.egressLookupGate !== undefined;
         } else {
           result = options.rows ?? [];
           failLookup = false;
+          gateLookup = false;
         }
         return builder;
       }),
@@ -150,6 +154,9 @@ function fixture(
       where: vi.fn(() => builder),
       orderBy: vi.fn(() => builder),
       limit: vi.fn(async () => {
+        if (gateLookup && options.egressLookupGate !== undefined) {
+          await options.egressLookupGate;
+        }
         if (failLookup) {
           if (typeof options.egressLookupError === 'function') {
             throw options.egressLookupError();
@@ -222,6 +229,46 @@ function fetchMock(...responses: Array<Response | Error>) {
   return mock;
 }
 
+type Deferred<T> = {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+};
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function bulkFiles(page: number, includes?: string) {
+  const files = Array.from({ length: 50 }, (_, index) => ({
+    filename: `src/page-${page}-${index}.ts`,
+    status: 'modified',
+    additions: 1,
+    deletions: 0,
+    patch: `@@ -1 +1 @@\n-page-${page}-${index}\n+updated\n`,
+  }));
+  if (includes !== undefined) {
+    files[0] = {
+      filename: includes,
+      status: 'modified',
+      additions: 1,
+      deletions: 0,
+      patch: `@@ -1 +1 @@\n-${includes}\n+updated\n`,
+    };
+  }
+  return files;
+}
+
+function nextFilesPage(url: string): number {
+  return Number(new URL(url).searchParams.get('page'));
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
   vi.unstubAllGlobals();
@@ -235,6 +282,8 @@ describe('getHostedWorkspacePullRequest', () => {
     const fetch = fetchMock(
       jsonResponse(livePullRequest()),
       jsonResponse(filesPayload),
+      jsonResponse([]),
+      jsonResponse([]),
       jsonResponse(livePullRequest())
     );
 
@@ -274,7 +323,7 @@ describe('getHostedWorkspacePullRequest', () => {
         },
       ],
     });
-    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenCalledTimes(5);
     const headers = (fetch.mock.calls[0]?.[1] as RequestInit | undefined)?.headers as Record<
       string,
       string
@@ -294,15 +343,17 @@ describe('getHostedWorkspacePullRequest', () => {
     const fetch = fetchMock(
       jsonResponse(livePullRequest()),
       jsonResponse(filesPayload),
-      jsonResponse(livePullRequest()),
+      jsonResponse([]),
+      jsonResponse([]),
       jsonResponse(livePullRequest()),
       jsonResponse(livePullRequest())
     );
 
     await test.caller.getHostedWorkspacePullRequest({ workspaceId });
-    expect(fetch).toHaveBeenCalledTimes(3);
-    await test.caller.getHostedWorkspacePullRequest({ workspaceId });
     expect(fetch).toHaveBeenCalledTimes(5);
+    await test.caller.getHostedWorkspacePullRequest({ workspaceId });
+    expect(fetch).toHaveBeenCalledTimes(6);
+    expect(fetch.mock.calls[5]?.[0]).not.toContain('/files');
   });
 
   it('surfaces a timed-out GitHub request as unavailable', async () => {
@@ -318,11 +369,115 @@ describe('getHostedWorkspacePullRequest', () => {
     );
   });
 
+  it('loads pages with bounded concurrency and processes them in ascending order', async () => {
+    const test = fixture({ rows: [cachedRow] });
+    const pageResponses = new Map<number, Deferred<Response>>();
+    let activePages = 0;
+    let maxActivePages = 0;
+    const pageRequests: number[] = [];
+    const fetch = vi.fn((url: string) => {
+      if (!url.includes('/files?')) return Promise.resolve(jsonResponse(livePullRequest()));
+      const page = nextFilesPage(url);
+      pageRequests.push(page);
+      activePages += 1;
+      maxActivePages = Math.max(maxActivePages, activePages);
+      const response = deferred<Response>();
+      pageResponses.set(page, response);
+      return response.promise.finally(() => {
+        activePages -= 1;
+      });
+    });
+    vi.stubGlobal('fetch', fetch);
+
+    const result = test.caller.getHostedWorkspacePullRequest({ workspaceId });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(pageRequests).toEqual([1, 2, 3]);
+    expect(maxActivePages).toBe(3);
+
+    pageResponses.get(3)?.resolve(jsonResponse(bulkFiles(3)));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(pageRequests).toEqual([1, 2, 3]);
+
+    pageResponses.get(1)?.resolve(jsonResponse(bulkFiles(1)));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(pageRequests).toEqual([1, 2, 3, 4]);
+
+    pageResponses.get(2)?.resolve(jsonResponse(bulkFiles(2)));
+    pageResponses
+      .get(4)
+      ?.resolve(
+        jsonResponse([{ filename: 'src/final.ts', status: 'modified', additions: 1, deletions: 0 }])
+      );
+
+    const resolved = await result;
+    expect(resolved).toMatchObject({ status: 'linked', truncated: false });
+    expect(resolved.files.map(file => file.path)).toEqual([
+      ...bulkFiles(1).map(file => file.filename),
+      ...bulkFiles(2).map(file => file.filename),
+      ...bulkFiles(3).map(file => file.filename),
+      'src/final.ts',
+    ]);
+    expect(maxActivePages).toBe(3);
+    const pullRequests = fetch.mock.calls.filter(([url]) => !String(url).includes('/files?'));
+    expect(pullRequests).toHaveLength(2);
+  });
+
+  it('ignores speculative later-page failures beyond the first terminal page', async () => {
+    const test = fixture({ rows: [cachedRow] });
+    const pageRequests: number[] = [];
+    const fetch = fetchMock();
+    fetch.mockImplementation((url: string) => {
+      if (!url.includes('/files?')) return Promise.resolve(jsonResponse(livePullRequest()));
+      const page = nextFilesPage(url);
+      pageRequests.push(page);
+      if (page === 1) return Promise.resolve(jsonResponse(filesPayload));
+      return Promise.reject(new Error(`unexpected speculative page ${page}`));
+    });
+
+    await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
+      { status: 'linked', truncated: false }
+    );
+    expect(pageRequests).toEqual([1, 2, 3]);
+  });
+
+  it('does not publish an index built across a post-fetch head change', async () => {
+    const test = fixture({ rows: [cachedRow] });
+    const pullRequestShas = [headSha, otherSha, headSha, headSha];
+    const filesCalls: number[] = [];
+    const fetch = vi.fn((url: string) => {
+      if (url.includes('/files?')) {
+        filesCalls.push(nextFilesPage(url));
+        return Promise.resolve(jsonResponse(filesPayload));
+      }
+      const sha = pullRequestShas.shift() ?? headSha;
+      return Promise.resolve(
+        jsonResponse(
+          livePullRequest({
+            head: { ref: 'feature/diffs', sha, repo: { full_name: 'Kilo-Org/cloud' } },
+          })
+        )
+      );
+    });
+    vi.stubGlobal('fetch', fetch);
+
+    await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
+      { status: 'stale', reason: 'pull_request_changed' }
+    );
+    expect(filesCalls).toEqual([1, 2, 3]);
+
+    await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
+      { status: 'linked' }
+    );
+    expect(filesCalls).toEqual([1, 2, 3, 1, 2, 3]);
+  });
+
   it('flags a stale cache head without rejecting the live publication', async () => {
     const test = fixture({ rows: [{ ...cachedRow, pr_head_sha: otherSha }] });
     fetchMock(
       jsonResponse(livePullRequest()),
       jsonResponse(filesPayload),
+      jsonResponse([]),
+      jsonResponse([]),
       jsonResponse(livePullRequest())
     );
 
@@ -434,6 +589,8 @@ describe('getHostedWorkspacePullRequest', () => {
     fetchMock(
       jsonResponse(livePullRequest()),
       jsonResponse(filesPayload),
+      jsonResponse([]),
+      jsonResponse([]),
       jsonResponse(
         livePullRequest({
           head: { ref: 'feature/diffs', sha: otherSha, repo: { full_name: 'Kilo-Org/cloud' } },
@@ -470,6 +627,8 @@ describe('getHostedWorkspacePullRequestFile', () => {
     fetchMock(
       jsonResponse(livePullRequest()),
       jsonResponse(filesPayload),
+      jsonResponse([]),
+      jsonResponse([]),
       jsonResponse(livePullRequest())
     );
 
@@ -508,6 +667,8 @@ describe('getHostedWorkspacePullRequestFile', () => {
     fetchMock(
       jsonResponse(livePullRequest()),
       jsonResponse(filesPayload),
+      jsonResponse([]),
+      jsonResponse([]),
       jsonResponse(
         livePullRequest({
           head: { ref: 'feature/diffs', sha: otherSha, repo: { full_name: 'Kilo-Org/cloud' } },
@@ -546,11 +707,13 @@ describe('getHostedWorkspacePullRequestFile', () => {
       jsonResponse(livePullRequest()),
       jsonResponse(pageOne),
       jsonResponse(pageTwo),
+      jsonResponse([]),
+      jsonResponse([]),
       jsonResponse(livePullRequest())
     );
 
     await test.caller.getHostedWorkspacePullRequest({ workspaceId });
-    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(fetch).toHaveBeenCalledTimes(6);
 
     fetch.mockClear();
     fetch.mockResolvedValueOnce(jsonResponse(livePullRequest()));
@@ -577,6 +740,8 @@ describe('getHostedWorkspacePullRequestFile', () => {
     fetchMock(
       jsonResponse(livePullRequest()),
       jsonResponse(filesPayload),
+      jsonResponse([]),
+      jsonResponse([]),
       jsonResponse(livePullRequest())
     );
 
@@ -594,11 +759,141 @@ describe('getHostedWorkspacePullRequestFile', () => {
     });
   });
 
+  it('stops a single-file scan at the matching page and ignores speculative failures', async () => {
+    const test = fixture({ rows: [cachedRow] });
+    const pageRequests: number[] = [];
+    const fetch = vi.fn((url: string) => {
+      if (!url.includes('/files?')) return Promise.resolve(jsonResponse(livePullRequest()));
+      const page = nextFilesPage(url);
+      pageRequests.push(page);
+      if (page === 1) return Promise.resolve(jsonResponse(bulkFiles(1, 'src/app.ts')));
+      return Promise.reject(new Error(`unexpected page ${page}`));
+    });
+    vi.stubGlobal('fetch', fetch);
+
+    await expect(
+      test.caller.getHostedWorkspacePullRequestFile({
+        workspaceId,
+        path: 'src/app.ts',
+        expectedHeadSha: headSha,
+      })
+    ).resolves.toMatchObject({ status: 'available', patch: expect.any(String) });
+    expect(pageRequests).toEqual([1, 2, 3]);
+    expect(fetch.mock.calls.filter(([url]) => String(url).includes('/files?'))).toHaveLength(3);
+  });
+
+  it('does not publish a partial index from an early single-file match', async () => {
+    const test = fixture({ rows: [cachedRow] });
+    const pageRequests: number[] = [];
+    const fetch = vi.fn((url: string) => {
+      if (!url.includes('/files?')) return Promise.resolve(jsonResponse(livePullRequest()));
+      const page = nextFilesPage(url);
+      pageRequests.push(page);
+      if (page === 5) {
+        return Promise.resolve(
+          jsonResponse(
+            bulkFiles(5)
+              .slice(0, 1)
+              .map(() => {
+                return {
+                  filename: 'src/late.ts',
+                  status: 'modified',
+                  additions: 1,
+                  deletions: 0,
+                  patch: '@@ -1 +1 @@\n-late\n+late\n',
+                };
+              })
+          )
+        );
+      }
+      return Promise.resolve(jsonResponse(bulkFiles(page, page === 1 ? 'src/app.ts' : undefined)));
+    });
+    vi.stubGlobal('fetch', fetch);
+
+    await expect(
+      test.caller.getHostedWorkspacePullRequestFile({
+        workspaceId,
+        path: 'src/app.ts',
+        expectedHeadSha: headSha,
+      })
+    ).resolves.toMatchObject({ status: 'available' });
+    expect(pageRequests).toEqual([1, 2, 3]);
+
+    await expect(
+      test.caller.getHostedWorkspacePullRequestFile({
+        workspaceId,
+        path: 'src/late.ts',
+        expectedHeadSha: headSha,
+      })
+    ).resolves.toMatchObject({ status: 'available', patch: '@@ -1 +1 @@\n-late\n+late\n' });
+    expect(pageRequests).toEqual([1, 2, 3, 1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it('serves a cached missing-path read with only the initial PR verification', async () => {
+    const test = fixture({ rows: [cachedRow] });
+    const fetch = fetchMock(
+      jsonResponse(livePullRequest()),
+      jsonResponse(filesPayload),
+      jsonResponse([]),
+      jsonResponse([]),
+      jsonResponse(livePullRequest())
+    );
+
+    await test.caller.getHostedWorkspacePullRequest({ workspaceId });
+    fetch.mockClear();
+    fetch.mockResolvedValueOnce(jsonResponse(livePullRequest()));
+
+    await expect(
+      test.caller.getHostedWorkspacePullRequestFile({
+        workspaceId,
+        path: 'src/missing.ts',
+        expectedHeadSha: headSha,
+      })
+    ).resolves.toMatchObject({ status: 'not_listed' });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0]?.[0]).not.toContain('/files?');
+  });
+
+  it('rejects a cached-page patch when the PR head moves during the page fetch', async () => {
+    const pageOne = bulkFiles(1, 'src/app.ts').slice(0, 2);
+    const test = fixture({ rows: [cachedRow] });
+    const fetch = fetchMock(
+      jsonResponse(livePullRequest()),
+      jsonResponse(pageOne),
+      jsonResponse([]),
+      jsonResponse([]),
+      jsonResponse(livePullRequest())
+    );
+
+    await test.caller.getHostedWorkspacePullRequest({ workspaceId });
+    fetch.mockClear();
+    fetch.mockResolvedValueOnce(jsonResponse(livePullRequest()));
+    fetch.mockResolvedValueOnce(jsonResponse(pageOne));
+    fetch.mockResolvedValueOnce(
+      jsonResponse(
+        livePullRequest({
+          head: { ref: 'feature/diffs', sha: otherSha, repo: { full_name: 'Kilo-Org/cloud' } },
+        })
+      )
+    );
+
+    await expect(
+      test.caller.getHostedWorkspacePullRequestFile({
+        workspaceId,
+        path: 'src/app.ts',
+        expectedHeadSha: headSha,
+      })
+    ).resolves.toMatchObject({ status: 'stale', headSha: otherSha, patch: null });
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
   it('reports a path that the PR does not list', async () => {
     const test = fixture({ rows: [cachedRow] });
     fetchMock(
       jsonResponse(livePullRequest()),
       jsonResponse(filesPayload),
+      jsonResponse([]),
+      jsonResponse([]),
       jsonResponse(livePullRequest())
     );
 
@@ -662,6 +957,8 @@ describe('hosted workspace pull request egress route', () => {
       .fn()
       .mockResolvedValueOnce(jsonResponse(livePullRequest()))
       .mockResolvedValueOnce(jsonResponse(filesPayload))
+      .mockResolvedValueOnce(jsonResponse([]))
+      .mockResolvedValueOnce(jsonResponse([]))
       .mockResolvedValueOnce(jsonResponse(livePullRequest()));
   }
 
@@ -684,7 +981,7 @@ describe('hosted workspace pull request egress route', () => {
     });
     expect(egressMocks.create).toHaveBeenCalledTimes(1);
     expect(egressMocks.create.mock.calls[0]?.[1]).toBe(ORGANIZATION);
-    expect(egressFetch).toHaveBeenCalledTimes(3);
+    expect(egressFetch).toHaveBeenCalledTimes(5);
     expect(egressFetch.mock.calls[0]?.[0]).toEqual(expect.stringContaining('/pulls/145'));
     expect(directFetch).not.toHaveBeenCalled();
     expect(refusals()).toEqual([]);
@@ -696,6 +993,8 @@ describe('hosted workspace pull request egress route', () => {
     const directFetch = fetchMock(
       jsonResponse(livePullRequest()),
       jsonResponse(filesPayload),
+      jsonResponse([]),
+      jsonResponse([]),
       jsonResponse(livePullRequest())
     );
     const test = fixture({
@@ -709,7 +1008,7 @@ describe('hosted workspace pull request egress route', () => {
     );
     expect(egressMocks.create).not.toHaveBeenCalled();
     expect(egressFetch).not.toHaveBeenCalled();
-    expect(directFetch).toHaveBeenCalledTimes(3);
+    expect(directFetch).toHaveBeenCalledTimes(5);
     expect(refusals()).toEqual([]);
   });
 
@@ -878,7 +1177,8 @@ describe('hosted workspace pull request egress route', () => {
     await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
       { status: 'unavailable', reason: 'github_unavailable' }
     );
-    expect(mocks.resolveAuth).not.toHaveBeenCalled();
+    expect(mocks.resolveAuth).toHaveBeenCalledTimes(1);
+    expect(mocks.resolveAuth.mock.calls[0]?.[1]).toMatchObject({ allowUserAuthorization: false });
     expect(directFetch).not.toHaveBeenCalled();
     const logs = refusals();
     expect(logs).toEqual([
@@ -957,7 +1257,8 @@ describe('hosted workspace pull request egress route', () => {
     await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
       { status: 'unavailable', reason: 'github_unavailable' }
     );
-    expect(mocks.resolveAuth).not.toHaveBeenCalled();
+    expect(mocks.resolveAuth).toHaveBeenCalledTimes(1);
+    expect(mocks.resolveAuth.mock.calls[0]?.[1]).toMatchObject({ allowUserAuthorization: false });
     expect(directFetch).not.toHaveBeenCalled();
     const logs = refusals();
     expect(logs).toEqual([
@@ -1001,7 +1302,8 @@ describe('hosted workspace pull request egress route', () => {
       status: 'unavailable',
       reason: 'github_unavailable',
     });
-    expect(mocks.resolveAuth).not.toHaveBeenCalled();
+    expect(mocks.resolveAuth).toHaveBeenCalledTimes(1);
+    expect(mocks.resolveAuth.mock.calls[0]?.[1]).toMatchObject({ allowUserAuthorization: false });
     expect(directFetch).not.toHaveBeenCalled();
     const logs = refusals();
     expect(logs).toEqual([
@@ -1030,7 +1332,8 @@ describe('hosted workspace pull request egress route', () => {
     await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
       { status: 'unavailable', reason: 'github_unavailable' }
     );
-    expect(mocks.resolveAuth).not.toHaveBeenCalled();
+    expect(mocks.resolveAuth).toHaveBeenCalledTimes(1);
+    expect(mocks.resolveAuth.mock.calls[0]?.[1]).toMatchObject({ allowUserAuthorization: false });
     expect(directFetch).not.toHaveBeenCalled();
     const logs = refusals();
     expect(logs).toEqual([
@@ -1059,7 +1362,8 @@ describe('hosted workspace pull request egress route', () => {
     await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
       { status: 'unavailable', reason: 'github_unavailable' }
     );
-    expect(mocks.resolveAuth).not.toHaveBeenCalled();
+    expect(mocks.resolveAuth).toHaveBeenCalledTimes(1);
+    expect(mocks.resolveAuth.mock.calls[0]?.[1]).toMatchObject({ allowUserAuthorization: false });
     expect(directFetch).not.toHaveBeenCalled();
     const logs = refusals();
     expect(logs).toEqual([
@@ -1073,6 +1377,60 @@ describe('hosted workspace pull request egress route', () => {
     const serialized = JSON.stringify(logs);
     expect(serialized).not.toContain('select organizations.settings');
     expect(serialized).not.toContain(ORGANIZATION);
+  });
+
+  it('starts the installation credential lookup concurrently with the route lookup', async () => {
+    const routeGate = deferred<void>();
+    const authGate = deferred<unknown>();
+    const directFetch = fetchMock(
+      jsonResponse(livePullRequest()),
+      jsonResponse(filesPayload),
+      jsonResponse([]),
+      jsonResponse([]),
+      jsonResponse(livePullRequest())
+    );
+    const test = fixture({
+      rows: [cachedRow],
+      workspace: enrolledWorkspace,
+      egressEnabled: false,
+      egressLookupGate: routeGate.promise,
+      auth: installationAuth(ORGANIZATION),
+    });
+    mocks.resolveAuth.mockImplementation(() => authGate.promise);
+
+    const pending = test.caller.getHostedWorkspacePullRequest({ workspaceId });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(mocks.resolveAuth).toHaveBeenCalledTimes(1);
+    expect(mocks.resolveAuth.mock.calls[0]?.[1]).toMatchObject({ allowUserAuthorization: false });
+    expect(directFetch).not.toHaveBeenCalled();
+
+    routeGate.resolve();
+    authGate.resolve(installationAuth(ORGANIZATION));
+    await expect(pending).resolves.toMatchObject({ status: 'linked' });
+    expect(directFetch).toHaveBeenCalledTimes(5);
+  });
+
+  it('preserves route-failure precedence when the concurrent credential lookup rejects', async () => {
+    const test = fixture({
+      rows: [cachedRow],
+      workspace: enrolledWorkspace,
+      egressEnabled: true,
+      egressLookupError: true,
+      auth: installationAuth(ORGANIZATION),
+    });
+    mocks.resolveAuth.mockRejectedValue(new Error('credential lookup failed'));
+
+    await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
+      { status: 'unavailable', reason: 'github_unavailable' }
+    );
+    expect(refusals()).toEqual([
+      {
+        event: 'hosted_workspace_pull_request_egress_refused',
+        code: 'egress_route_lookup_failed',
+        caller: 'cloud-agent-next',
+        reason: 'connection_timeout',
+      },
+    ]);
   });
 
   it('does not repeat a lookup refusal the token-service client already logged', async () => {

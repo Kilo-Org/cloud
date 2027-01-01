@@ -32,6 +32,7 @@ const GITHUB_API = 'https://api.github.com';
 const GITHUB_REQUEST_TIMEOUT_MS = 10_000;
 const FILE_INDEX_TTL_MS = 2 * 60_000;
 const FILE_INDEX_MAX_ENTRIES = 4;
+const FILE_PAGE_CONCURRENCY = 3;
 
 type GitHubFailure = 'access_denied' | 'rate_limited' | 'not_found' | 'unavailable';
 
@@ -210,6 +211,10 @@ async function readFilePage(
   };
 }
 
+type PageOutcome =
+  | { ok: true; result: { files: PullRequestFile[]; hasNext: boolean } }
+  | { ok: false; error: unknown };
+
 async function buildFileIndex(
   target: PullRequestTarget,
   wantedPath?: string
@@ -217,8 +222,34 @@ async function buildFileIndex(
   const pathToPage = new Map<string, number>();
   const summaries: PullRequestFileSummary[] = [];
   let match: PullRequestFile | null = null;
-  for (let page = 1; page <= FILES_MAX_PAGES; page += 1) {
-    const pageResult = await readFilePage(target, page);
+  const inFlight = new Map<number, Promise<PageOutcome>>();
+  let nextPageToStart = 1;
+  let nextPageToProcess = 1;
+
+  const fillWindow = () => {
+    while (inFlight.size < FILE_PAGE_CONCURRENCY && nextPageToStart <= FILES_MAX_PAGES) {
+      const page = nextPageToStart;
+      nextPageToStart += 1;
+      inFlight.set(
+        page,
+        readFilePage(target, page).then(
+          result => ({ ok: true as const, result }),
+          (error: unknown) => ({ ok: false as const, error })
+        )
+      );
+    }
+  };
+
+  while (nextPageToProcess <= FILES_MAX_PAGES) {
+    fillWindow();
+    const pending = inFlight.get(nextPageToProcess);
+    if (pending === undefined) break;
+    const outcome = await pending;
+    inFlight.delete(nextPageToProcess);
+    const page = nextPageToProcess;
+    nextPageToProcess += 1;
+    if (!outcome.ok) throw outcome.error;
+    const pageResult = outcome.result;
     for (const file of pageResult.files) {
       if (summaries.length >= FILES_MAX_LISTED) {
         return { index: { pathToPage, summaries, truncated: true }, match };
@@ -226,7 +257,10 @@ async function buildFileIndex(
       pathToPage.set(file.filename, page);
       const { patch, ...summary } = file;
       summaries.push({ ...summary, patchAvailable: patch !== undefined && patch.length > 0 });
-      if (file.filename === wantedPath) match = file;
+      if (file.filename === wantedPath) {
+        match = file;
+        return { index: { pathToPage, summaries, truncated: false }, match };
+      }
     }
     if (!pageResult.hasNext) return { index: { pathToPage, summaries, truncated: false }, match };
     if (page === FILES_MAX_PAGES) {
@@ -236,34 +270,54 @@ async function buildFileIndex(
   return { index: { pathToPage, summaries, truncated: false }, match };
 }
 
+type BuiltFileIndex = {
+  key: string;
+  index: Omit<PullRequestFileIndex, 'expiresAt'>;
+};
+
 async function listPullRequestFiles(
   target: PullRequestTarget,
   headSha: string
-): Promise<{ files: PullRequestFileSummary[]; truncated: boolean }> {
+): Promise<{
+  files: PullRequestFileSummary[];
+  truncated: boolean;
+  built: BuiltFileIndex | null;
+}> {
   const key = fileIndexKey(target, headSha);
   const cached = readFileIndex(key);
-  if (cached !== null) return { files: cached.summaries, truncated: cached.truncated };
+  if (cached !== null) return { files: cached.summaries, truncated: cached.truncated, built: null };
   const { index } = await buildFileIndex(target);
-  writeFileIndex(key, index);
-  return { files: index.summaries, truncated: index.truncated };
+  return { files: index.summaries, truncated: index.truncated, built: { key, index } };
 }
 
 async function findPullRequestFile(
   target: PullRequestTarget,
   headSha: string,
   path: string
-): Promise<PullRequestFile | null> {
+): Promise<{
+  file: PullRequestFile | null;
+  built: BuiltFileIndex | null;
+  needsPostFetchVerification: boolean;
+}> {
   const key = fileIndexKey(target, headSha);
   const cached = readFileIndex(key);
   if (cached !== null) {
     const page = cached.pathToPage.get(path);
-    if (page === undefined) return null;
+    if (page === undefined) {
+      return { file: null, built: null, needsPostFetchVerification: false };
+    }
     const pageResult = await readFilePage(target, page);
-    return pageResult.files.find(file => file.filename === path) ?? null;
+    return {
+      file: pageResult.files.find(file => file.filename === path) ?? null,
+      built: null,
+      needsPostFetchVerification: true,
+    };
   }
   const { index, match } = await buildFileIndex(target, path);
-  writeFileIndex(key, index);
-  return match;
+  if (match !== null) {
+    return { file: match, built: null, needsPostFetchVerification: true };
+  }
+  return { file: null, built: { key, index }, needsPostFetchVerification: true };
 }
 
 function reasonForGitHubFailure(
@@ -428,24 +482,31 @@ async function resolveInstallationCredential(
     userId: workspace.userId,
     ...(workspace.organizationId === null ? {} : { orgId: workspace.organizationId }),
   };
-  let organizationRoute;
-  try {
-    organizationRoute = await resolveGitHubEgressRouteForOrganization({
-      organizationId: workspace.organizationId,
-      db: getPgDb(ctx.env),
-    });
-  } catch (error) {
+  const [routeOutcome, installationOutcome] = await Promise.allSettled([
+    Promise.resolve().then(() =>
+      resolveGitHubEgressRouteForOrganization({
+        organizationId: workspace.organizationId,
+        db: getPgDb(ctx.env),
+      })
+    ),
+    Promise.resolve().then(() =>
+      resolveCloudAgentGitHubAuthForRepo(
+        ctx.env,
+        { ...params, allowUserAuthorization: false },
+        ctx.executionCtx
+      )
+    ),
+  ]);
+  if (routeOutcome.status === 'rejected') {
     logHostedPullRequestEgressRefusal(
       'egress_route_lookup_failed',
-      routeLookupFailureReason(error)
+      routeLookupFailureReason(routeOutcome.reason)
     );
     return { kind: 'unavailable', reason: 'github_unavailable' };
   }
-  const installation = await resolveCloudAgentGitHubAuthForRepo(
-    ctx.env,
-    { ...params, allowUserAuthorization: false },
-    ctx.executionCtx
-  );
+  if (installationOutcome.status === 'rejected') throw installationOutcome.reason;
+  const organizationRoute = routeOutcome.value;
+  const installation = installationOutcome.value;
   if (installation.success) {
     if (
       installation.value.source !== 'installation' ||
@@ -618,9 +679,7 @@ function linkedOutput(
   };
 }
 
-async function readLinkedPullRequestFiles(
-  linked: LinkedPullRequest
-): Promise<{ files: PullRequestFileSummary[]; truncated: boolean }> {
+async function readLinkedPullRequestFiles(linked: LinkedPullRequest) {
   return await listPullRequestFiles(linked.target, linked.output.headSha);
 }
 
@@ -649,19 +708,22 @@ export const getHostedWorkspacePullRequest = protectedProcedure
     }
     try {
       const files = await readLinkedPullRequestFiles(resolution.linked);
-      const revalidated = await revalidateLinkedPullRequest(resolution.linked);
-      if (revalidated.kind === 'moved') {
-        return {
-          status: 'stale' as const,
-          workspaceId: workspace.workspaceId,
-          reason: 'pull_request_changed' as const,
-          pullRequest: null,
-          truncated: false,
-          files: [],
-        };
-      }
-      if (revalidated.kind !== 'same') {
-        return failureOutput(workspace.workspaceId, revalidated);
+      if (files.built !== null) {
+        const revalidated = await revalidateLinkedPullRequest(resolution.linked);
+        if (revalidated.kind === 'moved') {
+          return {
+            status: 'stale' as const,
+            workspaceId: workspace.workspaceId,
+            reason: 'pull_request_changed' as const,
+            pullRequest: null,
+            truncated: false,
+            files: [],
+          };
+        }
+        if (revalidated.kind !== 'same') {
+          return failureOutput(workspace.workspaceId, revalidated);
+        }
+        writeFileIndex(files.built.key, files.built.index);
       }
       return linkedOutput(workspace.workspaceId, resolution.linked, files);
     } catch (error) {
@@ -697,9 +759,9 @@ export const getHostedWorkspacePullRequestFile = protectedProcedure
         patch: null,
       };
     }
-    let file: PullRequestFile | null;
+    let lookup: Awaited<ReturnType<typeof findPullRequestFile>>;
     try {
-      file = await findPullRequestFile(resolution.linked.target, headSha, input.path);
+      lookup = await findPullRequestFile(resolution.linked.target, headSha, input.path);
     } catch (error) {
       if (!(error instanceof GitHubRequestError)) throw error;
       return {
@@ -711,20 +773,24 @@ export const getHostedWorkspacePullRequestFile = protectedProcedure
         patch: null,
       };
     }
-    const revalidated = await revalidateLinkedPullRequest(resolution.linked);
-    if (revalidated.kind === 'moved') {
-      return {
-        status: 'stale' as const,
-        path: input.path,
-        reason: null,
-        omissionReason: null,
-        headSha: revalidated.headSha,
-        patch: null,
-      };
+    if (lookup.needsPostFetchVerification) {
+      const revalidated = await revalidateLinkedPullRequest(resolution.linked);
+      if (revalidated.kind === 'moved') {
+        return {
+          status: 'stale' as const,
+          path: input.path,
+          reason: null,
+          omissionReason: null,
+          headSha: revalidated.headSha,
+          patch: null,
+        };
+      }
+      if (revalidated.kind !== 'same') {
+        return fileFailureOutput(input.path, failureOutput(workspace.workspaceId, revalidated));
+      }
     }
-    if (revalidated.kind !== 'same') {
-      return fileFailureOutput(input.path, failureOutput(workspace.workspaceId, revalidated));
-    }
+    if (lookup.built !== null) writeFileIndex(lookup.built.key, lookup.built.index);
+    const file = lookup.file;
     if (file === null) {
       return {
         status: 'not_listed' as const,

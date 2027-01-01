@@ -262,6 +262,15 @@ describe('UserAdminGdprRemoval polling', () => {
     await flush();
   }
 
+  async function dispatchStorage(key: string, newValue: string, storageArea: unknown = null) {
+    await act(async () => {
+      const event = new Event('storage');
+      Object.assign(event, { key, newValue, storageArea });
+      window.dispatchEvent(event);
+    });
+    await flush();
+  }
+
   it('backs off from 5s to a 60s cap', () => {
     expect([0, 1, 2, 3, 4, 5].map(getNextGdprPollDelayMs)).toEqual([
       5_000, 10_000, 20_000, 40_000, 60_000, 60_000,
@@ -536,5 +545,84 @@ describe('UserAdminGdprRemoval polling', () => {
 
     await clickButton('Refresh status');
     expect(mockAdminFetch.mock.calls[2]?.[0]).toBe('/admin/api/users/gdpr-removal?userId=user-1');
+  });
+
+  it('clears deletion state and stops polling on a peer-tab sign-out notice', async () => {
+    respondWithPayload();
+    await renderComponent();
+    expect(dom.container.innerHTML).toContain('Open deletion queue');
+    expect(dom.container.innerHTML).toContain('user@example.com');
+    expect(mockAdminFetch).toHaveBeenCalledTimes(1);
+
+    await dispatchStorage('unrelated-key', 'value');
+    expect(dom.container.innerHTML).toContain('Open deletion queue');
+
+    await dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signout' }, timestamp: 1 }),
+      {}
+    );
+    expect(dom.container.innerHTML).toContain('Open deletion queue');
+
+    await dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signout' }, timestamp: 1 })
+    );
+    expect(dom.container.innerHTML).toBe('');
+    await advance(120_000);
+    expect(mockAdminFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores an in-flight load response that resolves after a peer-tab sign-out notice', async () => {
+    const inFlightLoad = deferred<Response>();
+    mockAdminFetch.mockImplementationOnce(() => inFlightLoad.promise);
+    await renderComponent();
+    expect(mockAdminFetch).toHaveBeenCalledTimes(1);
+
+    await dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signout' }, timestamp: 1 })
+    );
+    expect(dom.container.innerHTML).toBe('');
+
+    await act(async () => {
+      inFlightLoad.resolve(Response.json(payload));
+      await Promise.resolve();
+      await Promise.resolve();
+      await jest.advanceTimersByTimeAsync(0);
+    });
+    await flush();
+    expect(dom.container.innerHTML).toBe('');
+    await advance(120_000);
+    expect(mockAdminFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores an in-flight poll response that resolves after a peer-tab sign-out notice', async () => {
+    const inFlightPoll = deferred<Response>();
+    mockAdminFetch
+      .mockImplementationOnce(async () => Response.json(payload))
+      .mockImplementationOnce(() => inFlightPoll.promise);
+    await renderComponent();
+    expect(mockAdminFetch).toHaveBeenCalledTimes(1);
+
+    await advance(5_000);
+    expect(mockAdminFetch).toHaveBeenCalledTimes(2);
+
+    await dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signout' }, timestamp: 1 })
+    );
+    expect(dom.container.innerHTML).toBe('');
+
+    await act(async () => {
+      inFlightPoll.resolve(Response.json(payload));
+      await Promise.resolve();
+      await Promise.resolve();
+      await jest.advanceTimersByTimeAsync(0);
+    });
+    await flush();
+    expect(dom.container.innerHTML).toBe('');
+    await advance(120_000);
+    expect(mockAdminFetch).toHaveBeenCalledTimes(2);
   });
 });

@@ -386,8 +386,11 @@ Blast radius:
    `KILO_ENV_SYNC_APP_PRIVATE_KEY`, `KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY`, or
    `KILO_INFRA_GITHUB_APP_PRIVATE_KEY`; keep `/shared/KILOCODE_MAINTAINER_APP_KEY` only while a
    legacy caller still reads it).
-3. Wait for the STS bundle (≤10 minutes) and for `GithubAppTokenDO` / `github-app-relay` to pick
-   up the rotated key on its next mint.
+3. `GithubAppTokenDO` reads `/ci/minting/<APP_PRIVATE_KEY_SECRET>` directly from Infisical through
+   a per-installation `MintingSecretCache` with a 4-minute TTL (`MINTING_CREDENTIAL_CACHE_MS`), so a
+   rotated key is picked up on the next mint after that cache expires. A GitHub `401` invalidates
+   the cached key immediately together with the cached App JWT. `github-app-relay` does not hold
+   or cache the private key, and there is no 10-minute STS bundle wait for this credential.
 4. Verify: `POST https://sts.kilo-sts.dev/v1/ci/github-app-token` with a granted caller returns an
    installation token, and `ai.kilo.sts.github_app_token.minted` appears in `kilo-audit`.
 5. Delete the old private key in that GitHub App's settings. Delete any legacy `/shared` copy if it
@@ -439,9 +442,9 @@ revoke the old login only after the app and every Worker read the new value.
    permitted to log in` (SQLSTATE `28000`); `psql` exits with status 2 in both cases. The app must
    still serve on the replacement. Only then revoke the old secret in Infisical. If a Worker holds
    a pooled connection, redeploy it; a stale instance must not keep serving on the disabled login.
-6. If the leak included the read replica, rotate `kilo_lease_replica_admin` from the Supabase SQL
-   editor and update its dynamic secret configuration; the replica sweeper picks it up on its next
-   run.
+6. Read-replica DSNs follow the same Infisical update and STS bundle propagation steps in 1-5.
+   `DB_MIGRATION_LEASE_TARGETS` only configures the primary Hyperdrive bindings (`app`, `uts`,
+   `app-readonly`, `app-dml`), so there is no separate replica role or sweeper to rotate.
 
 ---
 

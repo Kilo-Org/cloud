@@ -617,6 +617,23 @@ function catalogBaseUrlEncodedInToken(token: string | undefined): string | undef
 }
 
 // Decoding only selects the stricter path; every claim used to issue proof is verified below.
+type RuntimeCredentialClassification = {
+  runtimeCredential: boolean;
+  encodedBase?: string;
+  bearerToken?: string;
+};
+
+function classifyRuntimeCredential(token: string | undefined): RuntimeCredentialClassification {
+  if (!token) return { runtimeCredential: false };
+  const encodedBase = catalogBaseUrlEncodedInToken(token);
+  const bearerToken = encodedBase ? token.slice(token.lastIndexOf(':') + 1) : token;
+  const decoded = jwt.decode(bearerToken);
+  const runtimeCredential =
+    decoded !== null && typeof decoded !== 'string' && 'runtimeAuthorization' in decoded;
+  return { runtimeCredential, encodedBase, bearerToken };
+}
+
+// Decoding only selects the stricter path; every claim used to issue proof is verified below.
 async function attestCatalogContext(
   env: ModelValidationEnv,
   context: EffectiveCatalogContext,
@@ -624,13 +641,12 @@ async function attestCatalogContext(
   officialUrl: string,
   ctx?: SecretsExecutionContext
 ): Promise<void> {
-  if (!context.token) return;
-  const encodedBase = catalogBaseUrlEncodedInToken(context.token);
-  const token = encodedBase
-    ? context.token.slice(context.token.lastIndexOf(':') + 1)
-    : context.token;
-  const decoded = jwt.decode(token);
-  if (!decoded || typeof decoded === 'string' || !('runtimeAuthorization' in decoded)) return;
+  const {
+    runtimeCredential,
+    encodedBase,
+    bearerToken: token,
+  } = classifyRuntimeCredential(context.token);
+  if (!token || !runtimeCredential) return;
   context.runtimeCredential = true;
   const deny = () =>
     new TRPCError({ code: 'FORBIDDEN', message: 'Model catalog authentication unavailable' });
@@ -687,10 +703,11 @@ export async function assertKiloModelAvailable(
       context.organizationId
     );
   }
-  await attestCatalogContext(input.env, context, selectedUrl, officialUrl, input.ctx);
+  context.runtimeCredential = classifyRuntimeCredential(context.token).runtimeCredential;
   const cacheKey = modelValidationCacheKey(selectedUrl, officialUrl, modelId, context);
   let result: ModelValidationResult | undefined = readModelValidationCache(cacheKey);
   if (!result) {
+    await attestCatalogContext(input.env, context, selectedUrl, officialUrl, input.ctx);
     result = await validateFromSource(selectedUrl, publicOfficialUrl, source, modelId, context);
     if (result.type === 'valid') {
       writeModelValidationCache(cacheKey, result);

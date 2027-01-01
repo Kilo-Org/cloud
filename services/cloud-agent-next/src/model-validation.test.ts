@@ -1775,6 +1775,28 @@ describe('modern model validation trust boundary', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('serves cached runtime validation without re-reading the signing secret', async () => {
+    const bearer = await token();
+    const fetchMock = vi.spyOn(global, 'fetch').mockResolvedValue(Response.json({ valid: true }));
+    const input = {
+      env,
+      submittedModel: 'private/model',
+      originalToken: bearer,
+      procedure: 'start',
+    };
+
+    await assertKiloModelAvailable(input);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await expect(
+      assertKiloModelAvailable({ ...input, env: { ...env, NEXTAUTH_SECRET: undefined } })
+    ).resolves.toBeUndefined();
+    await expect(
+      assertKiloModelAvailable({ ...input, env: { ...env, NEXTAUTH_SECRET: 'rotated-secret' } })
+    ).resolves.toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('preserves non-runtime typed credential fallback without issuing proof', async () => {
     const bearer = (
       await signModernKiloToken({

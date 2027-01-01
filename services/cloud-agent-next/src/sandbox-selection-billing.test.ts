@@ -330,6 +330,55 @@ describe('billing enrollment sandbox selection', () => {
     });
     expect(getBillingPolicy).toHaveBeenCalledTimes(1);
   });
+
+  it('ignores a precomputed snapshot computed for another organization', async () => {
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'shadow', admitted: false });
+    const env = {
+      CONTAINER_USAGE_METER: { getBillingPolicy },
+      SANDBOX_SELECTION_IDS: 'org-a',
+    } as unknown as Env;
+    const userId = 'oauth/shared-user';
+    const snapshot = await getSandboxSelectionSnapshot(env, { userId, orgId: 'org-a' });
+    expect(snapshot.capabilities.enabled).toBe(true);
+    expect(getBillingPolicy).not.toHaveBeenCalled();
+
+    await expect(
+      assertSandboxAllocationAvailable(
+        env,
+        { userId, orgId: 'org-b' },
+        'cloudflare-containers-standard-3',
+        undefined,
+        undefined,
+        snapshot
+      )
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Sandbox selection is not enabled for this owner',
+    });
+    expect(getBillingPolicy).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores a precomputed snapshot computed for another context', async () => {
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'charged', admitted: true });
+    const env = { CONTAINER_USAGE_METER: { getBillingPolicy } } as unknown as Env;
+    const owner = { userId: 'oauth/billing-user' };
+    const snapshot = await getSandboxSelectionSnapshot(env, owner, {
+      ctx: { waitUntil: vi.fn() },
+    });
+    expect(getBillingPolicy).toHaveBeenCalledTimes(2);
+
+    await expect(
+      assertSandboxAllocationAvailable(
+        env,
+        owner,
+        'cloudflare-containers-standard-3',
+        undefined,
+        { waitUntil: vi.fn() },
+        snapshot
+      )
+    ).resolves.toBeUndefined();
+    expect(getBillingPolicy).toHaveBeenCalledTimes(4);
+  });
 });
 
 /**

@@ -265,7 +265,6 @@ export type RootOperations = {
   inspect: (root: PrepareRoot, signal: AbortSignal) => Promise<WorkspaceInspection>;
   /** Reconciles a restored repository with the route; a failure propagates and fails the preparation. */
   adopt: (root: PrepareRoot, signal: AbortSignal) => Promise<void>;
-  hasGit: (directory: string, signal: AbortSignal) => Promise<boolean>;
   /** Clones when there is no repository, then checks out the root's branch. */
   clone: (root: PrepareRoot, signal: AbortSignal) => Promise<void>;
   log: (message: string) => void;
@@ -307,9 +306,14 @@ export async function reconcileRoots(
     signal
   );
   if (inspections.every(inspection => inspection === 'same')) return { kind: 'same', inspections };
-  const needWork = roots.filter((_root, index) => inspections[index] !== 'same');
+  const pending = roots.flatMap((root, index) => {
+    const inspection = inspections[index];
+    return inspection === undefined || inspection === 'same' ? [] : [{ root, inspection }];
+  });
   const adoptedRoots = new Set<PrepareRoot>();
-  const foreignRoots = roots.filter((_root, index) => inspections[index] === 'foreign');
+  const foreignRoots = pending
+    .filter(entry => entry.inspection === 'foreign')
+    .map(entry => entry.root);
   await mapWithConcurrency(
     foreignRoots,
     RECONCILE_ROOT_CONCURRENCY,
@@ -327,18 +331,14 @@ export async function reconcileRoots(
     },
     signal
   );
-  const cloneRoots = needWork.filter(root => !adoptedRoots.has(root));
+  const cloneRoots = pending.filter(entry => !adoptedRoots.has(entry.root));
   const clonedFlags = await mapWithConcurrency(
     cloneRoots,
     RECONCILE_ROOT_CONCURRENCY,
-    async (root, _index, rootSignal) => {
-      // A clone happens only when there is no repository yet; a partly prepared
-      // workspace is reused, as before.
-      const cloned =
-        Boolean(root.spec.git) && !(await operations.hasGit(root.directory, rootSignal));
-      // A sibling failure or cancellation can land while hasGit is in flight;
-      // never start a clone for a root whose work was already abandoned.
-      rootSignal.throwIfAborted();
+    async ({ root, inspection }, _index, rootSignal) => {
+      // A clone happens only when there was no repository at inspection time; a
+      // partly prepared workspace is reused, as before.
+      const cloned = Boolean(root.spec.git) && inspection === 'empty';
       try {
         await operations.clone(root, rootSignal);
       } catch (error) {
@@ -349,5 +349,10 @@ export async function reconcileRoots(
     signal
   );
   const cloning = clonedFlags.some(cloned => cloned);
-  return { kind: 'prepared', inspections, adopted: adoptedRoots.size === needWork.length, cloning };
+  return {
+    kind: 'prepared',
+    inspections,
+    adopted: adoptedRoots.size === pending.length,
+    cloning,
+  };
 }

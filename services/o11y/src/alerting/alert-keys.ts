@@ -61,3 +61,49 @@ export function dimensionKeyVariants(
     !provider.includes(':') && !model.includes(':') && !clientName.includes(':');
   return { canonical, legacy: legacyIsUnambiguous ? legacy : null };
 }
+
+/** Cloudflare KV multi-get accepts at most 100 keys per call. */
+export const KV_BULK_GET_LIMIT = 100;
+
+/**
+ * Read dimension-keyed values in bounded KV multi-get batches, resolving the
+ * canonical key before the legacy fallback. Keys are deduplicated canonically
+ * (first entry wins) and fetched in insertion order.
+ */
+export async function readDimensionKeysBulk<T>(
+  kv: KVNamespace,
+  variants: Iterable<DimensionKeyVariants>,
+  parse: (raw: string | null) => T
+): Promise<Map<string, T>> {
+  const legacyByCanonical = new Map<string, string | null>();
+  for (const variant of variants) {
+    if (!legacyByCanonical.has(variant.canonical)) {
+      legacyByCanonical.set(variant.canonical, variant.legacy);
+    }
+  }
+
+  const fetchKeys: string[] = [];
+  const seen = new Set<string>();
+  for (const [canonical, legacy] of legacyByCanonical) {
+    for (const key of legacy ? [canonical, legacy] : [canonical]) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      fetchKeys.push(key);
+    }
+  }
+
+  const rawValues = new Map<string, string | null>();
+  for (let offset = 0; offset < fetchKeys.length; offset += KV_BULK_GET_LIMIT) {
+    const chunk = fetchKeys.slice(offset, offset + KV_BULK_GET_LIMIT);
+    const values = await kv.get(chunk);
+    for (const key of chunk) rawValues.set(key, values.get(key) ?? null);
+  }
+
+  const reads = new Map<string, T>();
+  for (const [canonical, legacy] of legacyByCanonical) {
+    let raw = rawValues.get(canonical) ?? null;
+    if (raw === null && legacy) raw = rawValues.get(legacy) ?? null;
+    reads.set(canonical, parse(raw));
+  }
+  return reads;
+}

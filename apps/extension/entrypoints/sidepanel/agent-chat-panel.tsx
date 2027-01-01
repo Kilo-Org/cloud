@@ -1150,8 +1150,9 @@ export const AgentChatPanel = ({
           executeRemoteMcpToolCall({
             event,
             fetch: globalThis.fetch,
+            mode: runMode,
             routes: remoteMcpRoutes,
-            servers: remoteMcpServers,
+            servers: store.get(remoteMcpStoreAtom).servers,
             signal: runState.abort.signal,
             storageArea: storage,
           }),

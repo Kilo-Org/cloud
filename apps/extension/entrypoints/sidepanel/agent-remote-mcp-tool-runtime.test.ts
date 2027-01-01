@@ -5,10 +5,15 @@ import type { KiloGatewayToolCallRequest } from '@/src/shared/kilo-api-client';
 
 const mocks = vi.hoisted(() => ({
   callRemoteMcpTool: vi.fn<(args: unknown) => Promise<unknown>>(),
+  loadRemoteMcpStore: vi.fn<(storageArea: unknown) => Promise<unknown>>(),
 }));
 
 // eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
 vi.mock('./remote-mcp-client', () => ({ callRemoteMcpTool: mocks.callRemoteMcpTool }));
+// eslint-disable-next-line vitest/prefer-import-in-mock, jest/no-untyped-mock-factory
+vi.mock('@/src/shared/remote-mcp-storage', () => ({
+  loadRemoteMcpStore: mocks.loadRemoteMcpStore,
+}));
 
 // eslint-disable-next-line import/first
 import { executeRemoteMcpToolCall } from './agent-remote-mcp-tool-runtime';
@@ -174,6 +179,162 @@ describe('remote MCP tool executor', () => {
       fetch: plainFetch,
       routes: routesFor([server]),
       servers: [{ ...server, enabled: false }],
+    });
+
+    expect(result.ok).toBe(false);
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
+  it('returns a tool error and never calls the client when safe mode is not allowed', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+    const server = connectedServer();
+
+    const result = await executeRemoteMcpToolCall({
+      event: searchEvent(),
+      fetch: plainFetch,
+      mode: 'safe',
+      routes: routesFor([server]),
+      servers: [server],
+    });
+
+    expect(result.ok).toBe(false);
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
+  it('returns a tool error and never calls the client when the cached tool is gone', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+    const server = connectedServer();
+
+    const result = await executeRemoteMcpToolCall({
+      event: searchEvent(),
+      fetch: plainFetch,
+      routes: routesFor([server]),
+      servers: [{ ...server, cachedTools: [] }],
+    });
+
+    expect(result.ok).toBe(false);
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
+  it('uses the persisted server record and rejects a removed persisted server', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+    mocks.callRemoteMcpTool.mockResolvedValueOnce({ content: [] });
+    const server = connectedServer();
+    const stored = connectedServer({ auth: { token: 'rotated', type: 'bearer' } });
+    const storageArea = {
+      getItem: vi.fn(),
+      setItem: vi.fn(),
+    };
+    mocks.loadRemoteMcpStore.mockResolvedValueOnce({ servers: [stored] });
+
+    const result = await executeRemoteMcpToolCall({
+      event: searchEvent(),
+      fetch: plainFetch,
+      mode: 'dangerous',
+      routes: routesFor([server]),
+      servers: [server],
+      storageArea,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(mocks.callRemoteMcpTool).toHaveBeenCalledWith(
+      expect.objectContaining({ server: stored, storageArea })
+    );
+
+    mocks.callRemoteMcpTool.mockClear();
+    mocks.loadRemoteMcpStore.mockResolvedValueOnce({ servers: [] });
+
+    const rejected = await executeRemoteMcpToolCall({
+      event: searchEvent(),
+      fetch: plainFetch,
+      mode: 'dangerous',
+      routes: routesFor([server]),
+      servers: [server],
+      storageArea,
+    });
+
+    expect(rejected.ok).toBe(false);
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
+  it('rejects a persisted server record that fails the availability checks', async () => {
+    const server = connectedServer({ allowInSafeMode: true });
+    const storageArea = { getItem: vi.fn(), setItem: vi.fn() };
+    const cases: ReadonlyArray<{
+      readonly mode: 'dangerous' | 'safe';
+      readonly stored: RemoteMcpServer;
+    }> = [
+      { mode: 'dangerous', stored: connectedServer({ enabled: false }) },
+      { mode: 'dangerous', stored: connectedServer({ status: 'needs_auth' }) },
+      { mode: 'safe', stored: connectedServer({ allowInSafeMode: false }) },
+      { mode: 'dangerous', stored: connectedServer({ cachedTools: [] }) },
+    ];
+
+    for (const entry of cases) {
+      mocks.callRemoteMcpTool.mockClear();
+      mocks.loadRemoteMcpStore.mockResolvedValueOnce({ servers: [entry.stored] });
+
+      const result = await executeRemoteMcpToolCall({
+        event: searchEvent(),
+        fetch: plainFetch,
+        mode: entry.mode,
+        routes: routesFor([server]),
+        servers: [server],
+        storageArea,
+      });
+
+      expect(result.ok).toBe(false);
+      expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+    }
+  });
+
+  it('returns a tool error when the persisted server URL or slug differs', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+    const server = connectedServer();
+    const storageArea = {
+      getItem: vi.fn(),
+      setItem: vi.fn(),
+    };
+    mocks.loadRemoteMcpStore.mockResolvedValueOnce({
+      servers: [connectedServer({ slug: 'other' })],
+    });
+
+    const slugResult = await executeRemoteMcpToolCall({
+      event: searchEvent(),
+      fetch: plainFetch,
+      routes: routesFor([server]),
+      servers: [server],
+      storageArea,
+    });
+
+    mocks.loadRemoteMcpStore.mockResolvedValueOnce({
+      servers: [connectedServer({ url: 'https://other.example.com/' })],
+    });
+
+    const urlResult = await executeRemoteMcpToolCall({
+      event: searchEvent(),
+      fetch: plainFetch,
+      routes: routesFor([server]),
+      servers: [server],
+      storageArea,
+    });
+
+    expect(slugResult.ok).toBe(false);
+    expect(urlResult.ok).toBe(false);
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
+  it('returns a tool error when the persisted store cannot be read', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+    const server = connectedServer();
+    mocks.loadRemoteMcpStore.mockRejectedValueOnce(new Error('storage offline'));
+
+    const result = await executeRemoteMcpToolCall({
+      event: searchEvent(),
+      fetch: plainFetch,
+      routes: routesFor([server]),
+      servers: [server],
+      storageArea: { getItem: vi.fn(), setItem: vi.fn() },
     });
 
     expect(result.ok).toBe(false);

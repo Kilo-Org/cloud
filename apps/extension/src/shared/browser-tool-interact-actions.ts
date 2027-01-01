@@ -10,6 +10,7 @@ import {
 } from './browser-agent-checks';
 import {
   classifyFocusedElement,
+  classifyTargetAndFocus,
   classifyTargetElement,
   RETARGET_TO_CONTROL_FUNCTION,
 } from './browser-agent-probes';
@@ -143,12 +144,28 @@ const verifyTypingTargetAndFocus = async (input: {
   readonly target: BrowserToolUniqueTarget;
   readonly targetText: string;
 }): Promise<string | undefined> => {
-  const [targetBlocked, focusBlocked] = await Promise.all([
-    verifyTargetStillPlain(input),
-    verifyFocusedStillPlain(input.session, input.guard, input.targetText),
-  ]);
+  const { guard, session, target, targetText } = input;
 
-  return targetBlocked ?? focusBlocked;
+  if (guard === undefined || isSensitiveExempt(guard, targetText)) {
+    return undefined;
+  }
+
+  if (session.isolatedProbe !== undefined) {
+    const [targetBlocked, focusBlocked] = await Promise.all([
+      verifyTargetStillPlain(input),
+      verifyFocusedStillPlain(session, guard, targetText),
+    ]);
+
+    return targetBlocked ?? focusBlocked;
+  }
+
+  const verdicts = await classifyTargetAndFocus(session, target, guard.mainFrameId);
+
+  if (verdicts.target.kind !== 'plain') {
+    return TARGET_CHANGED_SENSITIVE_ERROR;
+  }
+
+  return verdicts.focus.kind === 'plain' ? undefined : FOCUSED_CHANGED_SENSITIVE_ERROR;
 };
 
 const resolveTargetOrError = async (

@@ -6,6 +6,7 @@ import {
   boundedDocumentExpression,
   classifyFocusedElement,
   classifyProbeValue,
+  classifyTargetAndFocus,
   classifyTargetElement,
   createIsolatedWorldCache,
   frameExecutionContext,
@@ -204,6 +205,141 @@ describe('page-side target probe source', () => {
       'Page.createIsolatedWorld',
       'Runtime.evaluate',
     ]);
+  });
+});
+
+describe('combined target and focus classification', () => {
+  it('classifies the bound target and readable focus in one isolated-world evaluation', async () => {
+    const dom = new JSDOM(
+      '<!doctype html><body><input id="plain" type="text"><input id="pw" type="password"></body>'
+    );
+    const plain = queryElement<HTMLElement>(dom.window.document, '#plain');
+    const password = queryElement<HTMLElement>(dom.window.document, '#pw');
+    const { sends, session } = createSession({
+      'DOM.resolveNode': () => ({ object: { objectId: 'obj-9' } }),
+      'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+      'Runtime.callFunctionOn': params => {
+        // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval, typescript-eslint/no-unsafe-type-assertion -- runs the combined page-side probe against a real DOM
+        const load = new Function(
+          'document',
+          `return (${String(params?.['functionDeclaration'])})`
+        ) as (document: Document) => (this: Element) => string;
+
+        return { result: { value: load(dom.window.document).call(plain) } };
+      },
+    });
+
+    plain.focus();
+    const plainVerdicts = await classifyTargetAndFocus(
+      session,
+      { kind: 'selector', nodeId: 10, selector: '#plain' },
+      'main'
+    );
+
+    expect(plainVerdicts).toStrictEqual({
+      focus: { kind: 'plain' },
+      target: { kind: 'plain' },
+    });
+    expect(sends.slice(0, 3).map(entry => entry.method)).toStrictEqual([
+      'Page.createIsolatedWorld',
+      'DOM.resolveNode',
+      'Runtime.callFunctionOn',
+    ]);
+    expect(sends[1]?.params).toStrictEqual({ executionContextId: 9, nodeId: 10 });
+    expect(sends.filter(entry => entry.method === 'Runtime.evaluate')).toStrictEqual([]);
+
+    password.focus();
+    const passwordVerdicts = await classifyTargetAndFocus(
+      session,
+      { backendNodeId: 10, kind: 'ref', ref: 'e10' },
+      'main'
+    );
+
+    expect(passwordVerdicts.target).toStrictEqual({ kind: 'plain' });
+    expect(passwordVerdicts.focus).toStrictEqual({
+      kind: 'sensitive',
+      reason: 'typing a password',
+    });
+  });
+
+  it('fails closed on missing or malformed focused-element payloads', async () => {
+    const malformed = [
+      JSON.stringify({ target: CLEAN }),
+      JSON.stringify({ focus: null, target: CLEAN }),
+      JSON.stringify({ focus: { kind: 'probe' }, target: CLEAN }),
+      JSON.stringify({ focus: { kind: 'probe', value: 7 }, target: CLEAN }),
+      JSON.stringify({ focus: { kind: 'probe', value: '{}' }, target: CLEAN }),
+      JSON.stringify({ focus: { kind: 'probe', value: '{x' }, target: CLEAN }),
+      JSON.stringify({ focus: { kind: 'unknown' }, target: CLEAN }),
+      JSON.stringify({ focus: { kind: 'other' }, target: CLEAN }),
+    ];
+
+    for (const payload of malformed) {
+      const { sends, session } = createSession({
+        'DOM.resolveNode': () => ({ object: { objectId: 'obj-9' } }),
+        'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+        'Runtime.callFunctionOn': () => ({ result: { value: payload } }),
+      });
+
+      // eslint-disable-next-line no-await-in-loop -- each malformed payload is independent
+      const verdicts = await classifyTargetAndFocus(
+        session,
+        { kind: 'selector', nodeId: 10, selector: '#plain' },
+        'main'
+      );
+
+      expect(verdicts.target).toStrictEqual({ kind: 'plain' });
+      expect(verdicts.focus.kind).not.toBe('plain');
+      expect(sends.filter(entry => entry.method === 'Runtime.evaluate')).toStrictEqual([]);
+    }
+  });
+
+  it('fails closed on a missing or malformed combined probe reply', async () => {
+    const replies = [
+      { result: {} },
+      { result: { value: 42 } },
+      { result: { value: '{x' } },
+      { exceptionDetails: { text: 'TypeError' }, result: { value: CLEAN } },
+    ];
+
+    for (const reply of replies) {
+      const { session } = createSession({
+        'DOM.resolveNode': () => ({ object: { objectId: 'obj-9' } }),
+        'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+        'Runtime.callFunctionOn': () => reply,
+      });
+
+      // eslint-disable-next-line no-await-in-loop -- each malformed reply is independent
+      const verdicts = await classifyTargetAndFocus(
+        session,
+        { kind: 'selector', nodeId: 10, selector: '#plain' },
+        'main'
+      );
+
+      expect(verdicts.target.kind).not.toBe('plain');
+      expect(verdicts.focus.kind).not.toBe('plain');
+    }
+  });
+
+  it('runs the focused-element classifier as a fail-closed fallback for handle focus shapes', async () => {
+    const { sends, session } = createSession({
+      'DOM.resolveNode': () => ({ object: { objectId: 'obj-9' } }),
+      'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+      'Runtime.callFunctionOn': () => ({
+        result: { value: JSON.stringify({ focus: { kind: 'handle' }, target: CLEAN }) },
+      }),
+      'Runtime.evaluate': () => ({ result: { value: PASSWORD } }),
+    });
+
+    const verdicts = await classifyTargetAndFocus(
+      session,
+      { kind: 'selector', nodeId: 10, selector: '#plain' },
+      'main'
+    );
+
+    expect(verdicts.target).toStrictEqual({ kind: 'plain' });
+    expect(verdicts.focus).toStrictEqual({ kind: 'sensitive', reason: 'typing a password' });
+    expect(sends.filter(entry => entry.method === 'Runtime.evaluate')).toHaveLength(1);
   });
 });
 

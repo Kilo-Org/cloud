@@ -1770,11 +1770,13 @@ const redirectFocusIntoShadow = ({
 describe('agentInteractGuard target binding and pre-dispatch sensitivity re-check', () => {
   const createGuardedSession = ({
     nodes,
+    onCallFunctionOnResult,
     onCommand,
     onKeyUp,
     onResolveTarget,
   }: {
     readonly nodes: Record<string, Element>;
+    readonly onCallFunctionOnResult?: (value: unknown) => unknown;
     readonly onCommand?: (
       method: string,
       params: Record<string, unknown> | undefined
@@ -1831,8 +1833,10 @@ describe('agentInteractGuard target binding and pre-dispatch sensitivity re-chec
             String(params?.['functionDeclaration'] ?? ''),
             args.map(arg => arg.value)
           );
+          const resultValue =
+            onCallFunctionOnResult === undefined ? value : onCallFunctionOnResult(value);
 
-          return { result: value === undefined ? {} : { value } };
+          return { result: resultValue === undefined ? {} : { value: resultValue } };
         }
 
         if (method === 'Runtime.evaluate') {
@@ -2128,36 +2132,15 @@ describe('agentInteractGuard target binding and pre-dispatch sensitivity re-chec
     expect(commands.some(command => command.method === 'Input.dispatchKeyEvent')).toBe(false);
   });
 
-  it('probes the focused element while the post-focus target probe is still pending', async () => {
+  it('classifies target and focus in one isolated-world evaluation per slow-typing verification', async () => {
     const field = attachedField();
-
-    let isolatedResolves = 0;
-    let focusIssuedWhileTargetPending = false;
     const { commands, session } = createGuardedSession({
       nodes: { '10': field },
-      onCommand: async (method, params) => {
-        if (method !== 'DOM.resolveNode' || params?.['executionContextId'] === undefined) {
-          return;
-        }
-
-        isolatedResolves += 1;
-
-        if (isolatedResolves !== 2) {
-          return;
-        }
-
-        const settled = Promise.withResolvers<void>();
-        setTimeout(settled.resolve, 0);
-        await settled.promise;
-        focusIssuedWhileTargetPending = commands.some(
-          command => command.method === 'Runtime.evaluate'
-        );
-      },
     });
 
     const typed = await runInteractBrowserTool(
       'browser_type',
-      { target: '#field', text: 'hello' },
+      { slowly: true, target: '#field', text: 'abc' },
       session,
       {
         agentInteractGuard: {
@@ -2170,8 +2153,73 @@ describe('agentInteractGuard target binding and pre-dispatch sensitivity re-chec
     );
 
     expect(typed.ok).toBe(true);
-    expect(isolatedResolves).toBe(2);
-    expect(focusIssuedWhileTargetPending).toBe(true);
+    expect(commands.filter(command => command.method === 'Runtime.evaluate')).toStrictEqual([]);
+    const probeCalls = commands.filter(
+      command =>
+        command.method === 'Runtime.callFunctionOn' &&
+        String(command.params?.['functionDeclaration']).includes('var probe =')
+    );
+    const combinedCalls = probeCalls.filter(call =>
+      String(call.params?.['functionDeclaration']).includes('var focus = (function ()')
+    );
+
+    expect(probeCalls).toHaveLength(5);
+    expect(combinedCalls).toHaveLength(4);
+  });
+
+  it('blocks slow typing fail-closed when the combined probe omits focus classification', async () => {
+    const field = attachedField();
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': field },
+      onCallFunctionOnResult: value => {
+        if (typeof value !== 'string') {
+          return value;
+        }
+
+        try {
+          const parsed: unknown = JSON.parse(value);
+
+          if (
+            typeof parsed === 'object' &&
+            parsed !== null &&
+            'focus' in parsed &&
+            'target' in parsed
+          ) {
+            return JSON.stringify({ target: Reflect.get(parsed, 'target') });
+          }
+        } catch {
+          // Not a combined probe payload.
+        }
+
+        return value;
+      },
+    });
+
+    const typed = await runInteractBrowserTool(
+      'browser_type',
+      { slowly: true, target: '#field', text: 'ab' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#field', { kind: 'selector', nodeId: 10, selector: '#field' }],
+          ]),
+        },
+      }
+    );
+
+    expect(typed).toEqual({
+      error:
+        'The focused element changed into a sensitive field before the key press ran, so it was blocked. Take a new page snapshot and retry.',
+      ok: false,
+    });
+    expect(
+      commands.some(
+        command =>
+          command.method === 'Input.insertText' || command.method === 'Input.dispatchKeyEvent'
+      )
+    ).toBe(false);
   });
 
   it('reports the target error when both the target and focus become sensitive after focusing', async () => {

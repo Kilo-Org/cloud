@@ -1494,6 +1494,107 @@ const FOCUSED_ELEMENT_PROBE_EXPRESSION = `(() => {
   return null;
 })()`;
 
+/**
+ * Classifies the bound target element (`this`) and the focused element in one
+ * isolated-world evaluation. Focus shapes that need a node handle (an
+ * unreadable frame or a built-in element that may host a closed shadow root)
+ * are reported as `{ kind: 'handle' }` so the caller runs the existing
+ * focused-element classifier as a fail-closed fallback.
+ */
+export const SENSITIVE_TARGET_AND_FOCUS_PROBE_FUNCTION = `function () {
+  var probe = ${runIsolatedAgentProbe.toString()};
+  var htmlName = function (element) {
+    return element.namespaceURI === 'http://www.w3.org/1999/xhtml' ? element.localName : '';
+  };
+  var shadowHostable = {
+    article: true, aside: true, blockquote: true, body: true, div: true, footer: true,
+    h1: true, h2: true, h3: true, h4: true, h5: true, h6: true,
+    header: true, main: true, nav: true, p: true, section: true, span: true
+  };
+  var closedReadFailed = false;
+  var readOpenOrClosed = function (element) {
+    try {
+      return element.openOrClosedShadowRoot || null;
+    } catch (error) {
+      closedReadFailed = true;
+      return null;
+    }
+  };
+  var shadowRootOf = function (element) {
+    var openOrClosed = readOpenOrClosed(element);
+    if (openOrClosed) { return openOrClosed; }
+    var chromeDom = globalThis.chrome && globalThis.chrome.dom;
+    if (chromeDom && typeof chromeDom.openOrClosedShadowRoot === 'function') {
+      try {
+        var root = chromeDom.openOrClosedShadowRoot(element);
+        if (root) { return root; }
+      } catch (error) {
+        closedReadFailed = true;
+      }
+    }
+    return element.shadowRoot || null;
+  };
+  var closedRootsReadable = function () {
+    if (closedReadFailed) { return false; }
+    var root = document.documentElement;
+    if (root && 'openOrClosedShadowRoot' in root) {
+      readOpenOrClosed(root);
+      return !closedReadFailed;
+    }
+    var chromeDom = globalThis.chrome && globalThis.chrome.dom;
+    return Boolean(chromeDom && typeof chromeDom.openOrClosedShadowRoot === 'function');
+  };
+  var isEditable = function (element) {
+    if (element.isContentEditable === true) { return true; }
+    var attr = element.getAttribute ? element.getAttribute('contenteditable') : null;
+    return attr === '' || attr === 'true' || attr === 'plaintext-only';
+  };
+  var focus = (function () {
+    var doc = document;
+    var element = doc.activeElement;
+    while (element) {
+      var name = htmlName(element);
+      if (name === 'iframe' || name === 'frame') {
+        var child = null;
+        try { child = element.contentDocument; } catch (error) { child = null; }
+        if (!child) { return { kind: 'handle' }; }
+        doc = child;
+        element = doc.activeElement;
+        continue;
+      }
+      var shadow = shadowRootOf(element);
+      if (shadow) {
+        var inner = shadow.activeElement;
+        if (inner && inner !== element) {
+          element = inner;
+          continue;
+        }
+        return { kind: 'probe', value: probe('classify', '', element) };
+      }
+      if (!closedRootsReadable()) {
+        if (name.indexOf('-') !== -1) {
+          return { kind: 'unknown' };
+        }
+        if (shadowHostable[name] === true) {
+          if (name === 'body') {
+            return { kind: 'handle' };
+          }
+          if (!isEditable(element) && !element.hasAttribute('tabindex')) {
+            return { kind: 'unknown' };
+          }
+          return { kind: 'handle' };
+        }
+      }
+      return { kind: 'probe', value: probe('classify', '', element) };
+    }
+    return { kind: 'unknown' };
+  })();
+  return JSON.stringify({
+    target: probe('classify', '', this),
+    focus: focus
+  });
+}`;
+
 interface FocusedEvaluateResult {
   readonly exceptionDetails?: unknown;
   readonly result?: {
@@ -1923,6 +2024,142 @@ export type ClassifiableTarget =
       readonly selector: string;
     };
 
+type TargetObjectResolution =
+  | {
+      readonly frameId: string;
+      readonly objectId: string;
+      readonly ok: true;
+    }
+  | { readonly cause: string; readonly ok: false };
+
+/** Resolves one bound target node into the main-frame isolated world without re-querying selectors. */
+const resolveTargetObject = async (
+  session: ProbeSession,
+  resolvedPromise: Promise<ClassifiableTarget | undefined>,
+  frameId?: string
+): Promise<TargetObjectResolution> => {
+  const cache = isolatedWorldCacheOf(session);
+  let framePromise: Promise<string | undefined> | null = null;
+  let contextId: number | null = null;
+  let cached = false;
+  let contextPromise: Promise<StartedFrameContext | undefined> | null = null;
+  let resolvedFrameId = frameId;
+
+  if (frameId === undefined) {
+    const knownFrameId = cache.peekMainFrameId();
+    const warmContextId = knownFrameId === undefined ? undefined : cache.peek(knownFrameId);
+
+    if (knownFrameId !== undefined && warmContextId !== undefined) {
+      resolvedFrameId = knownFrameId;
+      contextId = warmContextId;
+      cached = true;
+    } else {
+      framePromise = mainFrameId(session);
+      contextPromise = (async () => {
+        const readyFrameId = await framePromise;
+
+        if (readyFrameId === undefined) {
+          return;
+        }
+
+        const hit = cache.peek(readyFrameId);
+
+        if (hit !== undefined) {
+          return { cached: true, executionContextId: hit };
+        }
+
+        const created = await obtainFrameWorld(session, readyFrameId);
+
+        return created === undefined ? undefined : { cached: false, executionContextId: created };
+      })();
+    }
+  } else {
+    contextId = cache.peek(frameId) ?? null;
+    cached = contextId !== null;
+
+    if (contextId === null) {
+      contextPromise = (async () => {
+        const created = await obtainFrameWorld(session, frameId);
+
+        return created === undefined ? undefined : { cached: false, executionContextId: created };
+      })();
+    }
+  }
+
+  const resolved = await resolvedPromise;
+
+  if (resolved === undefined) {
+    void contextPromise;
+    return { cause: 'the target did not resolve', ok: false };
+  }
+
+  if (resolved.kind === 'ambiguous') {
+    void contextPromise;
+    return { cause: 'the selector matches several elements', ok: false };
+  }
+
+  if (framePromise !== null) {
+    resolvedFrameId = await framePromise;
+  }
+
+  if (resolvedFrameId === undefined) {
+    void contextPromise;
+    return { cause: 'the target frame could not be read', ok: false };
+  }
+
+  if (contextId === null && contextPromise !== null) {
+    const started = await contextPromise;
+    contextId = started?.executionContextId ?? null;
+    cached = started?.cached === true;
+  }
+
+  if (contextId === null) {
+    return { cause: 'the target frame has no isolated world', ok: false };
+  }
+
+  let objectId: string | undefined = undefined;
+
+  // eslint-disable-next-line no-await-in-loop -- a stale cached context is retried once in a fresh world
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      objectId = objectIdOf(
+        // eslint-disable-next-line no-await-in-loop -- see above
+        await session.send(
+          'DOM.resolveNode',
+          resolved.kind === 'ref'
+            ? { backendNodeId: resolved.backendNodeId, executionContextId: contextId }
+            : { executionContextId: contextId, nodeId: resolved.nodeId }
+        )
+      );
+      break;
+    } catch {
+      if (attempt > 0 || !cached) {
+        return { cause: 'the target could not be resolved to an object', ok: false };
+      }
+
+      cache.evict(resolvedFrameId, undefined, contextId);
+      const freshContextId =
+        cache.peek(resolvedFrameId) ??
+        // eslint-disable-next-line no-await-in-loop -- see above
+        (await obtainFrameWorld(session, resolvedFrameId));
+
+      if (freshContextId === undefined) {
+        return { cause: 'the target frame has no isolated world', ok: false };
+      }
+
+      contextId = freshContextId;
+
+      cached = false;
+    }
+  }
+
+  if (objectId === undefined) {
+    return { cause: 'the target could not be resolved to an object', ok: false };
+  }
+
+  return { frameId: resolvedFrameId, objectId, ok: true };
+};
+
 /**
  * Classifies one target element. It resolves and probes inside the frame's
  * isolated world, so page script cannot shadow `type`/`getAttribute`; any
@@ -1988,128 +2225,146 @@ export const classifyTargetElement = async (
       resolvedTarget === undefined
         ? session.resolveTarget(target)
         : Promise.resolve(resolvedTarget);
-    const cache = isolatedWorldCacheOf(session);
-    let framePromise: Promise<string | undefined> | null = null;
-    let contextId: number | null = null;
-    let cached = false;
-    let contextPromise: Promise<StartedFrameContext | undefined> | null = null;
-    let resolvedFrameId = frameId;
+    const resolution = await resolveTargetObject(session, resolvedPromise, frameId);
 
-    if (frameId === undefined) {
-      const knownFrameId = cache.peekMainFrameId();
-      const warmContextId = knownFrameId === undefined ? undefined : cache.peek(knownFrameId);
-
-      if (knownFrameId !== undefined && warmContextId !== undefined) {
-        resolvedFrameId = knownFrameId;
-        contextId = warmContextId;
-        cached = true;
-      } else {
-        framePromise = mainFrameId(session);
-        contextPromise = (async () => {
-          const readyFrameId = await framePromise;
-
-          if (readyFrameId === undefined) {
-            return;
-          }
-
-          const hit = cache.peek(readyFrameId);
-
-          if (hit !== undefined) {
-            return { cached: true, executionContextId: hit };
-          }
-
-          const created = await obtainFrameWorld(session, readyFrameId);
-
-          return created === undefined ? undefined : { cached: false, executionContextId: created };
-        })();
-      }
-    } else {
-      contextId = cache.peek(frameId) ?? null;
-      cached = contextId !== null;
-
-      if (contextId === null) {
-        contextPromise = (async () => {
-          const created = await obtainFrameWorld(session, frameId);
-
-          return created === undefined ? undefined : { cached: false, executionContextId: created };
-        })();
-      }
+    if (!resolution.ok) {
+      return { cause: resolution.cause, kind: 'unknown' };
     }
 
-    const resolved = await resolvedPromise;
-
-    if (resolved === undefined) {
-      void contextPromise;
-      return { cause: 'the target did not resolve', kind: 'unknown' };
-    }
-
-    if (resolved.kind === 'ambiguous') {
-      void contextPromise;
-      return { cause: 'the selector matches several elements', kind: 'unknown' };
-    }
-
-    if (framePromise !== null) {
-      resolvedFrameId = await framePromise;
-    }
-
-    if (resolvedFrameId === undefined) {
-      void contextPromise;
-      return { cause: 'the target frame could not be read', kind: 'unknown' };
-    }
-
-    if (contextId === null && contextPromise !== null) {
-      const started = await contextPromise;
-      contextId = started?.executionContextId ?? null;
-      cached = started?.cached === true;
-    }
-
-    if (contextId === null) {
-      return { cause: 'the target frame has no isolated world', kind: 'unknown' };
-    }
-
-    let objectId: string | undefined = undefined;
-
-    // eslint-disable-next-line no-await-in-loop -- a stale cached context is retried once in a fresh world
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try {
-        objectId = objectIdOf(
-          // eslint-disable-next-line no-await-in-loop -- see above
-          await session.send(
-            'DOM.resolveNode',
-            resolved.kind === 'ref'
-              ? { backendNodeId: resolved.backendNodeId, executionContextId: contextId }
-              : { executionContextId: contextId, nodeId: resolved.nodeId }
-          )
-        );
-        break;
-      } catch {
-        if (attempt > 0 || !cached) {
-          return { cause: 'the target could not be resolved to an object', kind: 'unknown' };
-        }
-
-        cache.evict(resolvedFrameId, undefined, contextId);
-        const freshContextId =
-          cache.peek(resolvedFrameId) ??
-          // eslint-disable-next-line no-await-in-loop -- see above
-          (await obtainFrameWorld(session, resolvedFrameId));
-
-        if (freshContextId === undefined) {
-          return { cause: 'the target frame has no isolated world', kind: 'unknown' };
-        }
-
-        contextId = freshContextId;
-
-        cached = false;
-      }
-    }
-
-    if (objectId === undefined) {
-      return { cause: 'the target could not be resolved to an object', kind: 'unknown' };
-    }
-
-    return await classifyObject(session, objectId, options);
+    return await classifyObject(session, resolution.objectId, options);
   } catch {
     return { cause: 'the target could not be inspected', kind: 'unknown' };
+  }
+};
+
+interface CombinedFocusPayload {
+  readonly kind: 'handle' | 'probe' | 'unknown';
+  readonly value?: string | undefined;
+}
+
+interface CombinedProbePayload {
+  readonly focus: CombinedFocusPayload | undefined;
+  readonly target: string;
+}
+
+const parseCombinedFocusPayload = (focus: unknown): CombinedFocusPayload | undefined => {
+  if (!isRecord(focus)) {
+    return;
+  }
+
+  const { kind, value } = focus;
+
+  if (!isString(kind)) {
+    return;
+  }
+
+  if (kind === 'probe') {
+    return isString(value) ? { kind, value } : undefined;
+  }
+
+  return kind === 'handle' || kind === 'unknown' ? { kind } : undefined;
+};
+
+const parseCombinedProbePayload: PayloadParser<CombinedProbePayload> = value => {
+  if (!isRecord(value) || !isString(value['target'])) {
+    return;
+  }
+
+  return {
+    focus: parseCombinedFocusPayload(value['focus']),
+    target: value['target'],
+  };
+};
+
+const parseCombinedProbeWireValue = (value: unknown): CombinedProbePayload | undefined => {
+  if (!isString(value)) {
+    return;
+  }
+
+  let parsed: unknown = undefined;
+
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return;
+  }
+
+  return parseCombinedProbePayload(parsed);
+};
+
+export interface TargetAndFocusVerdicts {
+  readonly focus: SensitiveVerdict;
+  readonly target: SensitiveVerdict;
+}
+
+/**
+ * Classifies a bound target and the focused element in one isolated-world
+ * evaluation. Every missing, malformed or unresolved answer blocks both
+ * checks; only focus shapes that need a node handle fall back to the existing
+ * focused-element classifier.
+ */
+export const classifyTargetAndFocus = async (
+  session: ProbeSession,
+  target: ClassifiableTarget,
+  frameId?: string
+): Promise<TargetAndFocusVerdicts> => {
+  try {
+    const resolution = await resolveTargetObject(session, Promise.resolve(target), frameId);
+
+    if (!resolution.ok) {
+      return {
+        focus: { cause: 'the focused element could not be inspected', kind: 'unknown' },
+        target: { cause: resolution.cause, kind: 'unknown' },
+      };
+    }
+
+    let response: unknown = undefined;
+
+    try {
+      response = await session.send('Runtime.callFunctionOn', {
+        functionDeclaration: SENSITIVE_TARGET_AND_FOCUS_PROBE_FUNCTION,
+        objectId: resolution.objectId,
+        returnByValue: true,
+      });
+    } catch {
+      return {
+        focus: { cause: 'the focused element could not be inspected', kind: 'unknown' },
+        target: { cause: 'the probe call failed', kind: 'unknown' },
+      };
+    }
+
+    const payload = parseCombinedProbeWireValue(evaluateValueOf(response)?.value);
+
+    if (payload === undefined) {
+      return {
+        focus: { cause: 'the probe payload did not match its schema', kind: 'unknown' },
+        target: { cause: 'the probe payload did not match its schema', kind: 'unknown' },
+      };
+    }
+
+    const targetVerdict = classifyProbeValue(payload.target);
+    let focusVerdict: SensitiveVerdict = {
+      cause: 'the focused element could not be read',
+      kind: 'unknown',
+    };
+
+    if (payload.focus === undefined) {
+      focusVerdict = {
+        cause: 'the focused-element payload did not match its schema',
+        kind: 'unknown',
+      };
+    } else if (payload.focus.kind === 'probe') {
+      focusVerdict = classifyProbeValue(payload.focus.value);
+    } else if (payload.focus.kind === 'handle') {
+      focusVerdict = await classifyFocusedElement(session, resolution.frameId);
+    }
+
+    return { focus: focusVerdict, target: targetVerdict };
+  } catch {
+    return {
+      focus: { cause: 'the focused element could not be inspected', kind: 'unknown' },
+      target: { cause: 'the target could not be inspected', kind: 'unknown' },
+    };
   }
 };
 

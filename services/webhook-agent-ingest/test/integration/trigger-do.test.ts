@@ -1036,32 +1036,6 @@ describe('TriggerDO', () => {
     });
   });
 
-  describe('isActive', () => {
-    it('should return false for unconfigured trigger', async () => {
-      const id = env.TRIGGER_DO.idFromName('unconfigured/trigger');
-      const stub = env.TRIGGER_DO.get(id);
-
-      const isActive = await stub.isActive();
-
-      expect(isActive).toBe(false);
-    });
-
-    it('should return true for configured trigger', async () => {
-      const id = env.TRIGGER_DO.idFromName(`${testUserNamespace}/${testTriggerId}`);
-      const stub = env.TRIGGER_DO.get(id);
-
-      await stub.configure(testUserNamespace, testTriggerId, {
-        githubRepo: 'owner/repo',
-        mode: 'code',
-        model: 'openai/gpt-4.1',
-        promptTemplate: 'Process this webhook:\n\n{{body}}',
-      });
-      const isActive = await stub.isActive();
-
-      expect(isActive).toBe(true);
-    });
-  });
-
   describe('exists', () => {
     it('should return false for unconfigured trigger', async () => {
       const id = env.TRIGGER_DO.idFromName('unconfigured/trigger');
@@ -1082,7 +1056,6 @@ describe('TriggerDO', () => {
       });
       await stub.updateConfig({ isActive: false });
 
-      expect(await stub.isActive()).toBe(false);
       expect(await stub.exists()).toBe(true);
     });
 
@@ -2045,7 +2018,6 @@ describe('TriggerDO', () => {
   it('stores nothing when a request names a trigger that was never configured', async () => {
     const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName('user/nobody/never-configured'));
 
-    await expect(stub.getAuthConfig()).resolves.toBeNull();
     await expect(
       stub.captureRequest({
         method: 'POST',
@@ -2122,7 +2094,7 @@ describe('TriggerDO', () => {
       ).resolves.toEqual([]);
 
       // The schema is rebuilt lazily on the warm instance, so requests still answer.
-      await expect(stub.isActive()).resolves.toBe(false);
+      await expect(stub.exists()).resolves.toBe(false);
       await expect(stub.listRequests()).resolves.toEqual({ requests: [] });
     });
   });

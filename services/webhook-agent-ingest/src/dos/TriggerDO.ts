@@ -225,12 +225,10 @@ export class TriggerDO extends DurableObject<Env> {
   /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
   static {
     retryable(
-      this.prototype.isActive,
       this.prototype.exists,
       this.prototype.getConfig,
       this.prototype.getConfigForResponse,
       this.prototype.getExecutionUserId,
-      this.prototype.getAuthConfig,
       this.prototype.listRequests,
       this.prototype.listRequestSummaries,
       this.prototype.listAdminRequestSummaries,
@@ -563,11 +561,6 @@ export class TriggerDO extends DurableObject<Env> {
     return { success: true };
   }
 
-  async isActive(): Promise<boolean> {
-    const config = await this.getConfig();
-    return config?.isActive ?? false;
-  }
-
   async exists(): Promise<boolean> {
     return (await this.getConfig()) !== null;
   }
@@ -800,11 +793,6 @@ export class TriggerDO extends DurableObject<Env> {
     });
 
     return { success: true };
-  }
-
-  async getAuthConfig(): Promise<StoredWebhookAuth | null> {
-    const config = await this.getConfig();
-    return extractStoredWebhookAuth(config);
   }
 
   private async resolveWebhookAuthOnCreate(

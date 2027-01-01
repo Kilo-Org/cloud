@@ -309,6 +309,35 @@ describe('runAutoCommit', () => {
     expect(mockGetCurrentBranch).not.toHaveBeenCalled();
   });
 
+  it('recovers branch and upstream from truncated status output', async () => {
+    mockGetCurrentBranch.mockResolvedValue('feature/topic');
+    mockGit.mockImplementation(async args => {
+      if (args[0] === 'status')
+        return {
+          ...ok('1 .M N... 100644 100644 100644 aaaaaaa bbbbbbb file.ts\n'),
+          stdoutTruncated: true,
+        };
+      if (args[0] === 'rev-parse' && args.at(-1) === '@{u}') return ok('origin/feature/topic\n');
+      if (args.includes('reflog')) return raw(`${commitHash}\n`);
+      if (args.includes('cat-file')) return commitObject('test commit');
+      return ok();
+    });
+
+    const { opts, events } = createOpts();
+    const result = await runAutoCommit(opts);
+
+    expect(result).toEqual({ success: true });
+    expect(mockGetCurrentBranch).toHaveBeenCalledWith(
+      '/workspace',
+      expect.any(Number),
+      undefined,
+      expect.any(Object),
+      expect.any(Object)
+    );
+    expect(mockGit.mock.calls.some(([args]) => args[0] === 'commit')).toBe(true);
+    expect(events.some(event => event.data.skipped === true)).toBe(false);
+  });
+
   const protectedBranchStatus = (branch: string) =>
     mockGit.mockImplementation(async args => {
       if (args[0] === 'status') return ok(statusV2({ branch }));

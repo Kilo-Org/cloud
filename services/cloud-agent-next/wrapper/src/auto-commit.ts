@@ -322,6 +322,14 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       ...(workloadSpawn === undefined ? {} : { spawn: workloadSpawn }),
     });
   };
+  const resolveUpstreamBranch = async (): Promise<string | undefined> => {
+    const upstream = await runAutoGit(
+      ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'],
+      GIT_LOCAL_TIMEOUT_MS
+    );
+    if (upstream.exitCode !== 0) return undefined;
+    return upstream.stdout.trim() || undefined;
+  };
   // The environment the wrapper pins for the runtime; personal signing is on
   // only when it carries the facade endpoint.
   const personalSigning = gitSigningEnvironmentActive(env ?? process.env);
@@ -584,8 +592,24 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     }
     logToFile(`auto-commit: git status exitCode=${status.exitCode}`);
     const branchStatus = parseBranchStatus(status.stdout);
-    // Check current branch (agent may have switched branches during execution)
-    const branch = branchStatus.branch;
+    // Check current branch (agent may have switched branches during execution).
+    // Output keeps only the tail, so a large status drops the branch headers;
+    // recover them with dedicated calls instead of treating the branch as detached.
+    let branch = branchStatus.branch;
+    let upstreamName = branchStatus.upstream;
+    const dirty = branchStatus.dirty || status.stdoutTruncated === true;
+    if (status.stdoutTruncated === true) {
+      logToFile('auto-commit: git status output truncated; reading branch and upstream separately');
+      try {
+        branch = await readCurrentBranch();
+        upstreamName = await resolveUpstreamBranch();
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'git branch failed';
+        logToFile(`auto-commit: ${msg}`);
+        emitCompleted(onEvent, { success: false, message: msg }, messageId);
+        return { success: false, error: msg };
+      }
+    }
     logToFile(`auto-commit: branch=${branch || '(detached HEAD)'}`);
     if (!branch) {
       logToFile('auto-commit: skipping - detached HEAD state');
@@ -636,7 +660,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       );
     }
 
-    if (!branchStatus.dirty) {
+    if (!dirty) {
       logToFile('auto-commit: skipping - no uncommitted changes');
       emitCompleted(
         onEvent,
@@ -646,17 +670,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       return { success: true, skipped: true };
     }
 
-    const resolveUpstreamBranch = async (): Promise<string | undefined> => {
-      const upstream = await runAutoGit(
-        ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'],
-        GIT_LOCAL_TIMEOUT_MS
-      );
-      if (upstream.exitCode !== 0) return undefined;
-      return upstream.stdout.trim() || undefined;
-    };
-
     // Check actual git upstream (not stale config) to decide push strategy.
-    const upstreamName = branchStatus.upstream;
     let trackingUpstream = upstreamName !== undefined;
     logToFile(`auto-commit: hasGitUpstream=${trackingUpstream}`);
     if (upstreamName !== undefined && upstreamName.startsWith('origin/')) {

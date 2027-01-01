@@ -644,7 +644,7 @@ describe('Session Sync descendant authorization', () => {
       userID: f.userId,
       expiresAt: expect.any(Number),
     });
-    expect(calls).toEqual([[f.kiloSessionId, childId]]);
+    expect(calls).toContainEqual([f.kiloSessionId, childId]);
   });
 
   it('retries a pending lineage while another user manifest entry claims the session', async () => {
@@ -825,6 +825,263 @@ describe('Session Sync descendant authorization', () => {
       step: 'ownership_unproven',
     });
   });
+
+  it(
+    'probes candidate roots at a bounded concurrency and short-circuits on the first owner',
+    { timeout: 10_000 },
+    async () => {
+      const memberCloudSessionId = `workspace_${crypto.randomUUID()}`;
+      const memberRoots = Array.from({ length: 5 }, (_, index) => ({
+        kiloSessionId: `ses_syntheticmember${index}`,
+        cloudAgentSessionId: memberCloudSessionId,
+      }));
+      const f = await fixture({
+        scopeId: 'synthetic-scope',
+        expectedOrganizationId: null,
+        memberRoots,
+      });
+      postgres({});
+      const rootIds = [f.kiloSessionId, ...memberRoots.map(root => root.kiloSessionId)];
+      const winningRoot = memberRoots[0].kiloSessionId;
+      const gates = new Map(
+        rootIds.map(id => [id, Promise.withResolvers<DescendantState>()] as const)
+      );
+      const yieldStub = getSandboxSessionStub(
+        f.bindings,
+        f.userId,
+        `workspace_${crypto.randomUUID()}`
+      );
+      const pump = async (condition: () => boolean) => {
+        for (let turn = 0; turn < 1000 && !condition(); turn += 1) {
+          await runInDurableObject(yieldStub, () => undefined);
+        }
+      };
+      const calls: string[] = [];
+      let started = 0;
+      let active = 0;
+      let maxActive = 0;
+      await runInDurableObject(f.stub, instance => {
+        vi.spyOn(
+          Object.getPrototypeOf(instance),
+          'getSessionSyncDescendantState'
+        ).mockImplementation(async (root: unknown) => {
+          const id = String(root);
+          const gate = gates.get(id);
+          if (gate === undefined) throw new Error(`unexpected root probe ${id}`);
+          calls.push(id);
+          started += 1;
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          try {
+            return await gate.promise;
+          } finally {
+            active -= 1;
+          }
+        });
+      });
+      const result = f.service.authorizeUpload({ handle: f.handle, sessionID: childId });
+      try {
+        await pump(() => started >= 4);
+        const startedAtCheck = started;
+        if (!calls.includes(winningRoot)) {
+          gates.get(f.kiloSessionId)?.resolve('missing');
+          await pump(() => calls.includes(winningRoot));
+        }
+        gates.get(winningRoot)?.resolve('owned');
+        expect(await result).toEqual({ userID: f.userId, expiresAt: expect.any(Number) });
+        expect(startedAtCheck).toBe(4);
+        expect(maxActive).toBe(4);
+        expect([...calls].sort()).toEqual([...rootIds.slice(0, 4)].sort());
+      } finally {
+        for (const gate of gates.values()) gate.resolve('missing');
+        await pump(() => active === 0);
+        for (let turn = 0; turn < 5; turn += 1) {
+          await runInDurableObject(yieldStub, () => undefined);
+        }
+      }
+    }
+  );
+
+  it(
+    'deduplicates stored fallback roots and probes them at the bounded concurrency',
+    { timeout: 10_000 },
+    async () => {
+      const f = await fixture();
+      const storedCloudSessionId = `workspace_${crypto.randomUUID()}`;
+      const storedRoots = Array.from({ length: 6 }, (_, index) => ({
+        rootId: `ses_syntheticstored${index}`,
+        cloudSessionId: storedCloudSessionId,
+      }));
+      postgres({
+        roots: [
+          [f.sessionId, f.kiloSessionId],
+          [f.sessionId, f.kiloSessionId],
+          ...storedRoots.flatMap(root => [
+            [root.cloudSessionId, root.rootId] as [string, string],
+            [root.cloudSessionId, root.rootId] as [string, string],
+          ]),
+        ],
+      });
+      const rootIds = [f.kiloSessionId, ...storedRoots.map(root => root.rootId)];
+      const gates = new Map(
+        rootIds.map(id => [id, Promise.withResolvers<DescendantState>()] as const)
+      );
+      const yieldStub = getSandboxSessionStub(
+        f.bindings,
+        f.userId,
+        `workspace_${crypto.randomUUID()}`
+      );
+      const pump = async (condition: () => boolean) => {
+        for (let turn = 0; turn < 1000 && !condition(); turn += 1) {
+          await runInDurableObject(yieldStub, () => undefined);
+        }
+      };
+      const calls: string[] = [];
+      const startedIds = new Set<string>();
+      let storedStarted = 0;
+      let active = 0;
+      let maxActive = 0;
+      await runInDurableObject(f.stub, instance => {
+        vi.spyOn(
+          Object.getPrototypeOf(instance),
+          'getSessionSyncDescendantState'
+        ).mockImplementation(async (root: unknown) => {
+          const id = String(root);
+          const gate = gates.get(id);
+          if (gate === undefined) throw new Error(`unexpected root probe ${id}`);
+          calls.push(id);
+          if (id === f.kiloSessionId) return 'settled';
+          startedIds.add(id);
+          storedStarted += 1;
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          try {
+            return await gate.promise;
+          } finally {
+            active -= 1;
+          }
+        });
+      });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const result = f.service.authorizeUpload({ handle: f.handle, sessionID: childId });
+      try {
+        await pump(() => storedStarted >= 4);
+        const initiallyStarted = storedStarted;
+        const resolveStarted = () => {
+          for (const id of startedIds) gates.get(id)?.resolve('missing');
+        };
+        resolveStarted();
+        await pump(() => storedStarted >= storedRoots.length);
+        resolveStarted();
+        expect(await result).toEqual({ retryable: 'ownership_unproven' });
+        expect(initiallyStarted).toBe(4);
+        expect(maxActive).toBe(4);
+        expect([...calls].sort()).toEqual([...rootIds].sort());
+        expect(warnings(warn)).toContainEqual({
+          event: 'session_sync_upload_authorization_failed',
+          step: 'ownership_unproven',
+        });
+      } finally {
+        for (const gate of gates.values()) gate.resolve('missing');
+        await pump(() => active === 0 && startedIds.size >= storedRoots.length);
+        for (let turn = 0; turn < 5; turn += 1) {
+          await runInDurableObject(yieldStub, () => undefined);
+        }
+      }
+    }
+  );
+
+  it(
+    'keeps the batch step pending when a sibling settles before the deadline',
+    { timeout: 10_000 },
+    async () => {
+      const memberCloudSessionId = `workspace_${crypto.randomUUID()}`;
+      const memberRoots = Array.from({ length: 4 }, (_, index) => ({
+        kiloSessionId: `ses_syntheticmember${index}`,
+        cloudAgentSessionId: memberCloudSessionId,
+      }));
+      const f = await fixture({
+        scopeId: 'synthetic-scope',
+        expectedOrganizationId: null,
+        memberRoots,
+      });
+      postgres({});
+      const rootIds = [f.kiloSessionId, ...memberRoots.map(root => root.kiloSessionId)];
+      const gates = new Map(
+        rootIds.map(id => [id, Promise.withResolvers<DescendantState>()] as const)
+      );
+      const yieldStub = getSandboxSessionStub(
+        f.bindings,
+        f.userId,
+        `workspace_${crypto.randomUUID()}`
+      );
+      const pump = async (condition: () => boolean) => {
+        for (let turn = 0; turn < 1000 && !condition(); turn += 1) {
+          await runInDurableObject(yieldStub, () => undefined);
+        }
+      };
+      let callCount = 0;
+      let active = 0;
+      await runInDurableObject(f.stub, instance => {
+        vi.spyOn(
+          Object.getPrototypeOf(instance),
+          'getSessionSyncDescendantState'
+        ).mockImplementation(async (root: unknown) => {
+          const id = String(root);
+          const gate = gates.get(id);
+          if (gate === undefined) throw new Error(`unexpected root probe ${id}`);
+          callCount += 1;
+          active += 1;
+          try {
+            return await gate.promise;
+          } finally {
+            active -= 1;
+          }
+        });
+      });
+      let now = Date.now();
+      let advanceAfter = 0;
+      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => {
+        if (advanceAfter > 0) {
+          advanceAfter -= 1;
+          if (advanceAfter === 0) now += 5_000;
+        }
+        return now;
+      });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const result = f.service.authorizeUpload({ handle: f.handle, sessionID: childId });
+        const rejected = expect(result).rejects.toThrow(
+          'Native session ownership lookup timed out'
+        );
+        await pump(() => callCount >= 4);
+        // After the sibling probe settles, withCallScope checks the clock twice and the worker loop
+        // checks it once before taking the next queued candidate; advancing after the second check
+        // expires the budget between probes while the other sibling probes are still in flight.
+        advanceAfter = 3;
+        gates.get(rootIds[0])?.resolve('missing');
+        await rejected;
+        const failures = warnings(warn).filter(
+          line => line['event'] === 'session_sync_upload_authorization_failed'
+        );
+        expect(failures).toEqual([
+          {
+            event: 'session_sync_upload_authorization_failed',
+            step: 'deadline',
+            errorName: 'Error',
+            pendingStep: 'ownership_lineage',
+          },
+        ]);
+      } finally {
+        nowSpy.mockRestore();
+        for (const gate of gates.values()) gate.resolve('missing');
+        await pump(() => active === 0);
+        for (let turn = 0; turn < 5; turn += 1) {
+          await runInDurableObject(yieldStub, () => undefined);
+        }
+      }
+    }
+  );
 });
 
 /**

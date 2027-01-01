@@ -841,8 +841,9 @@ describe('kilo server spawn environment', () => {
         probePath,
         [
           "import { spawnSync } from 'node:child_process';",
+          "import { readFileSync } from 'node:fs';",
           "import { dlopen, FFIType } from 'bun:ffi';",
-          'let dumpable = null;',
+          'let prctlFn = null;',
           'try {',
           "  const lib = dlopen('libc.so.6', {",
           '    prctl: {',
@@ -850,8 +851,9 @@ describe('kilo server spawn environment', () => {
           '      returns: FFIType.i32,',
           '    },',
           '  });',
-          '  dumpable = lib.symbols.prctl(3, 0, 0, 0, 0);',
+          '  prctlFn = lib.symbols.prctl;',
           '} catch {}',
+          'const dumpable = prctlFn ? prctlFn(3, 0, 0, 0, 0) : null;',
           `const childProbePath = ${JSON.stringify(childProbePath)};`,
           "const read = spawnSync(process.execPath, [childProbePath], { encoding: 'utf8' });",
           'let readResult;',
@@ -860,10 +862,25 @@ describe('kilo server spawn environment', () => {
           '} catch {',
           '  readResult = { ok: false, code: null, stdout: read.stdout, stderr: read.stderr };',
           '}',
+          'let selfEnviron = null;',
+          'let selfReadError = null;',
+          'try {',
+          '  if (prctlFn && prctlFn(4, 1, 0, 0, 0) === 0) {',
+          "    selfEnviron = readFileSync('/proc/self/environ', 'utf8');",
+          '  } else {',
+          "    selfReadError = 'PR_SET_DUMPABLE failed';",
+          '  }',
+          '} catch (error) {',
+          '  selfReadError = error.code ?? String(error);',
+          '} finally {',
+          '  if (prctlFn) prctlFn(4, 0, 0, 0, 0);',
+          '}',
           'console.log(JSON.stringify({',
           '  dumpable,',
           '  password: process.env.KILO_SERVER_PASSWORD ?? null,',
           '  wakeupSecret: process.env.KILO_CLOUD_WAKEUP_SECRET ?? null,',
+          '  selfEnviron,',
+          '  selfReadError,',
           '  read: readResult,',
           '}));',
           '',
@@ -889,11 +906,17 @@ describe('kilo server spawn environment', () => {
           dumpable: number | null;
           password: string | null;
           wakeupSecret: string | null;
+          selfEnviron: string | null;
+          selfReadError: string | null;
           read: { ok: boolean; code?: string | null; content?: string };
         };
         expect(parsed.password).toBe(credential.env.KILO_SERVER_PASSWORD);
         expect(parsed.wakeupSecret).toBe(wakeupSecret);
         expect(parsed.dumpable).toBe(0);
+        expect(parsed.selfReadError).toBeNull();
+        expect(parsed.selfEnviron ?? '').toContain('PATH=');
+        expect(parsed.selfEnviron ?? '').not.toContain(credential.env.KILO_SERVER_PASSWORD);
+        expect(parsed.selfEnviron ?? '').not.toContain(wakeupSecret);
         if (parsed.read.ok) {
           expect(parsed.read.content ?? '').not.toContain(credential.env.KILO_SERVER_PASSWORD);
           expect(parsed.read.content ?? '').not.toContain(wakeupSecret);

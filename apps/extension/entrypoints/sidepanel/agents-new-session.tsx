@@ -700,8 +700,8 @@ export const AgentsNewSession = ({
       }
     }
 
-    // Fallback: the shared default (frontier Auto, any Auto route, preferred catalog
-    // model, then the first catalog entry).
+    // Fallback order: frontier Auto, any Auto route, preferred catalog model.
+    // Then the first catalog entry.
     setSelectedModel(getDefaultGatewayModelId(modelOptions) ?? '');
     setSelectedVariant('');
   }, [modelOptions, lastSelected, isModelUserSelected]);

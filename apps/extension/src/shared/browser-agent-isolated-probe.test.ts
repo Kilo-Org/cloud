@@ -9,7 +9,11 @@ import {
 } from './browser-agent-isolated-probe';
 import type { IsolatedAgentProbe, IsolatedProbeResult } from './browser-agent-isolated-probe';
 import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
-import { classifyFocusedElement, classifyTargetElement } from './browser-agent-probes';
+import {
+  MAX_HIDDEN_TEXT_VISITED_NODES,
+  classifyFocusedElement,
+  classifyTargetElement,
+} from './browser-agent-probes';
 import { readAgentFrames } from './browser-agent-frames';
 import { preflightAgentCall } from './browser-agent-gate';
 import { SENSITIVE_REASON } from './browser-agent-checks';
@@ -453,6 +457,60 @@ describe('isolated agent probe in the page', () => {
         },
       })
     ).toStrictEqual({ hidden: ['Invisible', 'Gone', 'Aria hidden', 'Unseen'] });
+  });
+
+  it('bounds element traversal and fails closed on an element-heavy page', () => {
+    const labelAttributeReads = { value: 0 };
+    const filler = '<i></i>'.repeat(MAX_HIDDEN_TEXT_VISITED_NODES + 5000);
+    const answer = runInPage(`${filler}<p style="display: none">Late hidden</p>`, 'hidden-text', {
+      selector: JSON.stringify(['Late hidden', 'Absent name']),
+      setup: window => {
+        window.Element.prototype.getClientRects = function getClientRects() {
+          return [{ height: 20, left: 0, top: 0, width: 100 } as DOMRect] as unknown as DOMRectList;
+        };
+        // eslint-disable-next-line typescript/unbound-method -- test spy wraps the prototype method
+        const originalGetAttribute = window.Element.prototype.getAttribute;
+        const labelAttributes: ReadonlySet<string> = new Set([
+          'aria-label',
+          'alt',
+          'title',
+          'placeholder',
+        ]);
+
+        window.Element.prototype.getAttribute = function getAttribute(this: Element, name: string) {
+          labelAttributeReads.value += Number(labelAttributes.has(name));
+          return originalGetAttribute.call(this, name);
+        };
+      },
+    });
+
+    expect(answer).toStrictEqual({ hidden: ['Late hidden', 'Absent name'] });
+    expect(labelAttributeReads.value).toBeLessThanOrEqual(4 * (MAX_HIDDEN_TEXT_VISITED_NODES + 1));
+  });
+
+  it('counts short text nodes toward the visited-node budget', () => {
+    const setup = (window: JSDOM['window']) => {
+      window.Element.prototype.getClientRects = function getClientRects() {
+        return [{ height: 20, left: 0, top: 0, width: 100 } as DOMRect] as unknown as DOMRectList;
+      };
+    };
+    const selector = JSON.stringify(['Visible name']);
+    const elementsOnly = runInPage(
+      `${'<i></i>'.repeat(16_000)}<p>Visible name</p>`,
+      'hidden-text',
+      { selector, setup }
+    );
+    const withShortText = runInPage(
+      `${'<i></i>'.repeat(11_000)}${'<span>x</span>'.repeat(5000)}<p>Visible name</p>`,
+      'hidden-text',
+      { selector, setup }
+    );
+
+    // The element-only page stays under the total-node budget, so the visible label is resolved.
+    expect(elementsOnly).toStrictEqual({ hidden: [] });
+    // The short text nodes push the same page over the budget before the walk reaches the label,
+    // So fail-closed behavior reports the unreached label as hidden.
+    expect(withShortText).toStrictEqual({ hidden: ['Visible name'] });
   });
 
   it('reads sensitive values inside open and readable closed shadow roots', () => {

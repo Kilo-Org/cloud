@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import {
   MAX_HIDDEN_TEXT_NODES,
+  MAX_HIDDEN_TEXT_VISITED_NODES,
   hiddenTextProbeExpression,
   readFrameHiddenText,
 } from './browser-agent-probes';
@@ -73,6 +74,7 @@ interface ProbePage {
     readonly closestCalls: number;
     readonly getComputedStyleCalls: number;
     readonly hidden: ReadonlySet<string>;
+    readonly labelAttributeReads: number;
     readonly viewportReads: number;
     readonly viewportReadsByKey: Readonly<Record<string, number>>;
     readonly whitespaceReplacements: number;
@@ -164,6 +166,7 @@ const probePage = (
   }
 
   let ariaHiddenAttributeReads = 0;
+  let labelAttributeReads = 0;
   let closestCalls = 0;
   let viewportReads = 0;
   const viewportReadsByKey = new Map<string, number>();
@@ -176,6 +179,10 @@ const probePage = (
   ) {
     if (name === 'aria-hidden') {
       ariaHiddenAttributeReads += 1;
+    }
+
+    if (name === 'aria-label' || name === 'alt' || name === 'title' || name === 'placeholder') {
+      labelAttributeReads += 1;
     }
 
     return originalGetAttribute.call(this, name);
@@ -261,6 +268,7 @@ const probePage = (
       } as typeof String.prototype.replace);
 
       ariaHiddenAttributeReads = 0;
+      labelAttributeReads = 0;
       closestCalls = 0;
       viewportReads = 0;
       viewportReadsByKey.clear();
@@ -281,6 +289,7 @@ const probePage = (
         closestCalls,
         getComputedStyleCalls,
         hidden: new Set(payload.hidden),
+        labelAttributeReads,
         viewportReads,
         viewportReadsByKey: Object.fromEntries(viewportReadsByKey),
         whitespaceReplacements,
@@ -595,6 +604,25 @@ describe('candidate-scoped hidden text probe', () => {
     const result = page.run(hiddenTextProbeExpression(['Late hidden', 'Absent name']));
 
     expect([...result.hidden]).toStrictEqual(['Late hidden']);
+  });
+
+  it('bounds element traversal and fails closed on an element-heavy page', () => {
+    const filler = '<i></i>'.repeat(MAX_HIDDEN_TEXT_VISITED_NODES + 5000);
+    const page = probePage(`${filler}<p style="display: none">Late hidden</p>`);
+    const result = page.run(hiddenTextProbeExpression(['Late hidden', 'Absent name']));
+
+    expect([...result.hidden].toSorted()).toStrictEqual(['Absent name', 'Late hidden']);
+    expect(JSON.parse(result.answer)).toMatchObject({ truncated: true });
+    expect(result.labelAttributeReads).toBeLessThanOrEqual(4 * (MAX_HIDDEN_TEXT_VISITED_NODES + 1));
+  });
+
+  it('counts short text nodes toward the visited-node budget', () => {
+    const filler = `${'<i></i>'.repeat(11_000)}${'<span>x</span>'.repeat(5000)}<p style="display: none">Late hidden</p>`;
+    const page = probePage(filler);
+    const result = page.run(hiddenTextProbeExpression(['Late hidden', 'Absent name']));
+
+    expect([...result.hidden].toSorted()).toStrictEqual(['Absent name', 'Late hidden']);
+    expect(JSON.parse(result.answer)).toMatchObject({ truncated: true });
   });
 
   it('does not report a visibility-visible descendant of a hidden body as hidden', () => {

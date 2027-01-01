@@ -36,11 +36,9 @@ export async function handleGitLabCredentialBrokerRequest(
     selector,
     workflowGrantId,
     {
-      // A non-UTS project-exact read stays inside the pre-enrollment fallback, or the short
-      // rollout enrollment lane for an older Web release; the service applies the matching
-      // release fence either way.
+      // A non-UTS project-exact read stays inside the pre-enrollment fallback; the service
+      // applies the matching release fence.
       unenrolledFallback: unenrolledFallback || nonUtsProjectExact,
-      ...(nonUtsProjectExact && !unenrolledFallback ? { enrollmentRead: true } : {}),
     }
   );
   if (result.status !== 'available') return result;

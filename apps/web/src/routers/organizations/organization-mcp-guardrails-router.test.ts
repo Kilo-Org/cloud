@@ -14,6 +14,8 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { Client, db, pool } from '@kilocode/web-shared/lib/drizzle';
+import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import type * as OrganizationAuditLogsModule from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { computeDatabaseUrl } from '@kilocode/db';
 import { and, desc, eq } from 'drizzle-orm';
 import type { McpCatalogItem } from '@/lib/organizations/guardrails/catalog';
@@ -53,6 +55,17 @@ jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual<Record<string, unknown>>('@sentry/nextjs'),
   captureException: (...args: unknown[]) => mockCaptureException(...args),
 }));
+
+jest.mock('@kilocode/web-shared/lib/organizations/organization-audit-logs', () => {
+  const actual = jest.requireActual<typeof OrganizationAuditLogsModule>(
+    '@kilocode/web-shared/lib/organizations/organization-audit-logs'
+  );
+  return {
+    ...actual,
+    createAuditLog: jest.fn(actual.createAuditLog),
+    createAuditLogs: jest.fn(actual.createAuditLogs),
+  };
+});
 
 // The connection tests seed thousands of events and run EXPLAIN ANALYZE.
 jest.setTimeout(30_000);
@@ -1332,6 +1345,53 @@ describe('organization guardrails router', () => {
       });
       expect(enabled.status).toBe('enabled');
       expect((await latestAuditLog()).message).toBe('Enabled MCP server pkg (npm:pkg)');
+    });
+
+    it('rolls back the status update when audit logging fails and passes the transaction', async () => {
+      const { caller, added } = await addPackage();
+      const createAudit = jest.mocked(createAuditLog);
+      createAudit.mockClear();
+      createAudit.mockRejectedValueOnce(new Error('Audit write failed'));
+      const transactionSpy = jest.spyOn(db, 'transaction');
+
+      await expect(
+        caller.organizations.mcpGuardrails.setStatus({
+          organizationId,
+          guardrailId: added.id,
+          status: 'disabled',
+        })
+      ).rejects.toThrow('Audit write failed');
+
+      const [entry] = createAudit.mock.calls[0] ?? [];
+      expect(entry?.tx).toBeDefined();
+      expect(entry?.tx).not.toBe(db);
+      expect(transactionSpy).toHaveBeenCalledTimes(1);
+      const [stored] = await db
+        .select()
+        .from(organization_guardrails)
+        .where(eq(organization_guardrails.id, added.id));
+      expect(stored?.status).toBe('enabled');
+      expect((await latestAuditLog()).action).toBe('organization.guardrail.add');
+    });
+
+    it('rejects with NOT_FOUND and writes no audit log when the guardrail disappears before the update', async () => {
+      const { caller, added } = await addPackage();
+      const createAudit = jest.mocked(createAuditLog);
+      createAudit.mockClear();
+      const commitTransaction = db.transaction.bind(db);
+      jest.spyOn(db, 'transaction').mockImplementationOnce(async run => {
+        await db.delete(organization_guardrails).where(eq(organization_guardrails.id, added.id));
+        return commitTransaction(run);
+      });
+
+      await expect(
+        caller.organizations.mcpGuardrails.setStatus({
+          organizationId,
+          guardrailId: added.id,
+          status: 'disabled',
+        })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Guardrail not found' });
+      expect(createAudit).not.toHaveBeenCalled();
     });
 
     it('deletes an guardrail and audits it', async () => {

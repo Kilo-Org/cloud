@@ -1,4 +1,5 @@
-import { Effect, Layer, Stream } from 'effect';
+import { Effect, Stream } from 'effect';
+import type { Layer } from 'effect';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -98,9 +99,9 @@ for (const entry of entries) {
     continue;
   }
   try {
-    const module = (await import(pathToFileURL(file).href)) as Record<string, unknown>;
-    loaded[entry.subpath] = module;
-    const missing = entry.promises.filter(name => module[name] === undefined);
+    const imported = (await import(pathToFileURL(file).href)) as Record<string, unknown>;
+    loaded[entry.subpath] = imported;
+    const missing = entry.promises.filter(name => imported[name] === undefined);
     if (missing.length > 0) {
       broken.push(`${entry.subpath} exports no ${missing.join(', no ')}`);
     }
@@ -112,8 +113,8 @@ for (const entry of entries) {
 /* An entry point is what a consumer bundles. A name that leaks back into the
    main one takes its whole file with it, and nothing in a type says so. */
 for (const [subpath, names] of Object.entries(withheld)) {
-  const module = loaded[subpath];
-  const found = names.filter(name => module?.[name] !== undefined);
+  const entryModule = loaded[subpath];
+  const found = names.filter(name => entryModule?.[name] !== undefined);
   if (found.length > 0) {
     broken.push(`${subpath} exports ${found.join(', ')}, which belongs to another entry point`);
   }

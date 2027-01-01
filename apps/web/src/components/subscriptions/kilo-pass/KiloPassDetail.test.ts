@@ -21,7 +21,14 @@ type QueryOptions = {
 
 let mockStateQuery: { data: unknown; isLoading: boolean };
 const mockQueryOptions: QueryOptions[] = [];
+const mockCursorPaginationOptions: Array<{ resetKey: unknown }> = [];
 let mockDialogCloseAutoFocus: ((event: { preventDefault: () => void }) => void) | undefined;
+let mockUtsBrowserStatus: {
+  status: 'authenticated' | 'unauthenticated' | 'loading';
+  viewerUser?: { id: string } | null;
+  viewerSession?: string | null;
+  identityReset?: number;
+} | null = null;
 
 type LinkedomModule = {
   parseHTML: (html: string) => { window: Record<string, unknown>; document: Document };
@@ -78,6 +85,7 @@ function mockDetailFocusSubscription(): KiloPassSubscription {
 function subscriptionFixture(overrides: Partial<KiloPassSubscription> = {}): KiloPassSubscription {
   return {
     status: 'canceled',
+    subscriptionId: '00000000-0000-4000-8000-000000000001',
     tier: KiloPassTier.Tier19,
     cadence: KiloPassCadence.Monthly,
     cancelAtPeriodEnd: false,
@@ -263,12 +271,18 @@ jest.mock('@/components/profile/kilo-pass/KiloPassBonusRampDialog', () => ({
   KiloPassBonusRampDialog: () => null,
 }));
 jest.mock('@/components/subscriptions/useCursorPagination', () => ({
-  useCursorPagination: () => ({
-    entries: [],
-    hasMore: false,
-    loadMore: jest.fn(),
-    isLoadingMore: false,
-  }),
+  useCursorPagination: (options: { resetKey: unknown }) => {
+    mockCursorPaginationOptions.push({ resetKey: options.resetKey });
+    return {
+      entries: [],
+      hasMore: false,
+      loadMore: jest.fn(),
+      isLoadingMore: false,
+    };
+  },
+}));
+jest.mock('@/components/auth/uts-browser-status-context', () => ({
+  useUtsBrowserStatus: () => mockUtsBrowserStatus,
 }));
 
 type KiloPassDetailProps = { initialPaymentProvider?: KiloPassPaymentProvider };
@@ -284,6 +298,15 @@ function queryOptionsFor(fixture: QueryOptions['fixture']): QueryOptions {
   return matches[matches.length - 1];
 }
 
+function renderResetKey(): unknown {
+  mockCursorPaginationOptions.length = 0;
+  renderDetail();
+  expect(mockCursorPaginationOptions).toHaveLength(2);
+  const [billing, credits] = mockCursorPaginationOptions;
+  expect(credits?.resetKey).toBe(billing?.resetKey);
+  return billing?.resetKey;
+}
+
 function renderDetail(initialPaymentProvider?: KiloPassPaymentProvider) {
   return renderToStaticMarkup(
     initialPaymentProvider === undefined
@@ -294,6 +317,8 @@ function renderDetail(initialPaymentProvider?: KiloPassPaymentProvider) {
 
 beforeEach(() => {
   mockQueryOptions.length = 0;
+  mockCursorPaginationOptions.length = 0;
+  mockUtsBrowserStatus = null;
   mockStateQuery = { data: undefined, isLoading: true };
 });
 
@@ -507,6 +532,99 @@ describe('KiloPassDetail', () => {
       if (root) act(() => root?.unmount());
       dom.cleanup();
     }
+  });
+
+  it('changes the pagination reset key when store subscription ids change', () => {
+    const baseSubscription = subscriptionFixture({
+      paymentProvider: KiloPassPaymentProvider.AppStore,
+      stripeSubscriptionId: null,
+    });
+    mockStateQuery = {
+      data: {
+        subscription: subscriptionFixture({
+          ...baseSubscription,
+          subscriptionId: '00000000-0000-4000-8000-000000000001',
+        }),
+        isEligibleForFirstMonthPromo: false,
+      },
+      isLoading: false,
+    };
+    const first = renderResetKey();
+
+    mockStateQuery = {
+      data: {
+        subscription: subscriptionFixture({
+          ...baseSubscription,
+          subscriptionId: '00000000-0000-4000-8000-000000000002',
+        }),
+        isEligibleForFirstMonthPromo: false,
+      },
+      isLoading: false,
+    };
+    const second = renderResetKey();
+
+    expect(second).not.toBe(first);
+  });
+
+  it('keys pagination on viewer identity and stays stable across identical renders', () => {
+    mockStateQuery = {
+      data: {
+        subscription: subscriptionFixture({
+          paymentProvider: KiloPassPaymentProvider.GooglePlay,
+          stripeSubscriptionId: null,
+        }),
+        isEligibleForFirstMonthPromo: false,
+      },
+      isLoading: false,
+    };
+    mockUtsBrowserStatus = {
+      status: 'authenticated',
+      viewerUser: { id: 'user-a' },
+      viewerSession: 'family:expiry-1',
+      identityReset: 0,
+    };
+    const base = renderResetKey();
+    expect(renderResetKey()).toBe(base);
+
+    mockUtsBrowserStatus = {
+      ...mockUtsBrowserStatus,
+      viewerUser: { id: 'user-b' },
+    };
+    expect(renderResetKey()).not.toBe(base);
+
+    mockUtsBrowserStatus = {
+      ...mockUtsBrowserStatus,
+      viewerUser: { id: 'user-a' },
+      viewerSession: 'family:expiry-2',
+    };
+    expect(renderResetKey()).not.toBe(base);
+
+    mockUtsBrowserStatus = {
+      ...mockUtsBrowserStatus,
+      viewerSession: 'family:expiry-1',
+      identityReset: 1,
+    };
+    expect(renderResetKey()).not.toBe(base);
+  });
+
+  it('disables personal queries when the browser session is unauthenticated', () => {
+    mockUtsBrowserStatus = { status: 'unauthenticated' };
+
+    renderDetail(KiloPassPaymentProvider.Stripe);
+
+    expect(queryOptionsFor('state').enabled).toBe(false);
+    expect(queryOptionsFor('billing').enabled).toBe(false);
+    expect(queryOptionsFor('credits').enabled).toBe(false);
+  });
+
+  it('keeps personal queries enabled when the browser session is authenticated', () => {
+    mockUtsBrowserStatus = { status: 'authenticated' };
+
+    renderDetail(KiloPassPaymentProvider.Stripe);
+
+    expect(queryOptionsFor('state').enabled).toBe(true);
+    expect(queryOptionsFor('billing').enabled).toBe(true);
+    expect(queryOptionsFor('credits').enabled).toBe(true);
   });
 
   it('hides the usage progress section when an issued bonus has no actual amount', () => {

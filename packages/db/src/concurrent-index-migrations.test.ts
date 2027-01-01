@@ -16,12 +16,13 @@
 import { describe, expect, it } from '@jest/globals';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
-import * as fs from 'fs';
-import * as path from 'path';
 import * as schema from './schema';
+import {
+  readMigrationJournal,
+  readMigrationSql,
+  readSnapshot,
+} from './__tests__/migration-test-helpers';
 
-const MIGRATIONS_DIR = path.join(__dirname, 'migrations');
-const META_DIR = path.join(MIGRATIONS_DIR, 'meta');
 const CONCURRENT_GUARD_START_IDX = 480;
 
 // Legacy / reviewed exceptions (allowed, never required):
@@ -32,21 +33,12 @@ const CONCURRENT_GUARD_START_IDX = 480;
 const LEGACY_MISSING_TRAILING_BEGIN = new Set([591]);
 const REVIEWED_PARTITION_PARENT_MIGRATIONS = new Set([562]);
 
-type JournalEntry = { idx: number; when: number; tag: string };
-
 type SnapshotIndex = {
   name: string;
   columns: { expression: string; isExpression: boolean; asc: boolean; nulls: string }[];
   where?: string;
   concurrently?: boolean;
 };
-
-function readJournalEntries(): JournalEntry[] {
-  const journal = JSON.parse(fs.readFileSync(path.join(META_DIR, '_journal.json'), 'utf-8')) as {
-    entries: JournalEntry[];
-  };
-  return journal.entries;
-}
 
 function stripSqlStringLiterals(sql: string): string {
   return sql.replace(/'(?:''|[^'])*'/g, "''");
@@ -259,11 +251,13 @@ export function findConcurrentMigrationViolations(
 
 describe('concurrent index migrations', () => {
   it('keeps every concurrent index migration (idx >= 480) zero-downtime and retry-safe', () => {
-    const entries = readJournalEntries().filter(entry => entry.idx >= CONCURRENT_GUARD_START_IDX);
+    const entries = readMigrationJournal().entries.filter(
+      entry => entry.idx >= CONCURRENT_GUARD_START_IDX
+    );
     let checked = 0;
 
     for (const entry of entries) {
-      const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, `${entry.tag}.sql`), 'utf-8');
+      const sql = readMigrationSql(entry.tag);
       if (!/\bCONCURRENTLY\b/i.test(sql)) continue;
       checked++;
 
@@ -506,28 +500,9 @@ describe('concurrent index migrations', () => {
   });
 
   it('keeps the organization cli_sessions_v2 updated_at index partial and concurrent', () => {
-    const latest = readJournalEntries().at(-1);
+    const latest = readMigrationJournal().entries.at(-1);
     if (!latest) throw new Error('migration journal is empty');
-    const snapshotPath = path.join(
-      META_DIR,
-      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
-    );
-    const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as {
-      tables: Record<
-        string,
-        {
-          indexes: Record<
-            string,
-            {
-              name: string;
-              columns: { expression: string; asc: boolean; nulls: string }[];
-              where?: string;
-              concurrently?: boolean;
-            }
-          >;
-        }
-      >;
-    };
+    const snapshot = readSnapshot<SnapshotIndex>(latest.idx);
 
     expect(
       snapshot.tables['public.cli_sessions_v2']?.indexes[
@@ -550,31 +525,9 @@ describe('concurrent index migrations', () => {
   });
 
   it('keeps the briefing excerpt clearing index partial and concurrent', () => {
-    const latest = readJournalEntries().at(-1);
+    const latest = readMigrationJournal().entries.at(-1);
     if (!latest) throw new Error('migration journal is empty');
-    const snapshotPath = path.join(
-      META_DIR,
-      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
-    );
-    const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as {
-      tables: Record<
-        string,
-        {
-          indexes: Record<
-            string,
-            {
-              name: string;
-              columns: { expression: string; isExpression: boolean; asc: boolean; nulls: string }[];
-              isUnique: boolean;
-              where?: string;
-              concurrently?: boolean;
-              method?: string;
-              with?: Record<string, unknown>;
-            }
-          >;
-        }
-      >;
-    };
+    const snapshot = readSnapshot<SnapshotIndex>(latest.idx);
 
     expect(
       snapshot.tables['public.cli_sessions_v2']?.indexes[
@@ -595,31 +548,9 @@ describe('concurrent index migrations', () => {
   });
 
   it('keeps the workspace PR refresh candidate index covering, ordered, partial, and concurrent', () => {
-    const latest = readJournalEntries().at(-1);
+    const latest = readMigrationJournal().entries.at(-1);
     if (!latest) throw new Error('migration journal is empty');
-    const snapshotPath = path.join(
-      META_DIR,
-      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
-    );
-    const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as {
-      tables: Record<
-        string,
-        {
-          indexes: Record<
-            string,
-            {
-              name: string;
-              columns: { expression: string; isExpression: boolean; asc: boolean; nulls: string }[];
-              isUnique: boolean;
-              where?: string;
-              concurrently?: boolean;
-              method?: string;
-              with?: Record<string, unknown>;
-            }
-          >;
-        }
-      >;
-    };
+    const snapshot = readSnapshot<SnapshotIndex>(latest.idx);
 
     expect(
       snapshot.tables['public.cli_sessions_v2']?.indexes[
@@ -655,15 +586,9 @@ describe('concurrent index migrations', () => {
   });
 
   it('serves unified session list scopes and timestamp order with non-partial concurrent indexes', () => {
-    const latest = readJournalEntries().at(-1);
+    const latest = readMigrationJournal().entries.at(-1);
     if (!latest) throw new Error('migration journal is empty');
-    const snapshotPath = path.join(
-      META_DIR,
-      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
-    );
-    const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as {
-      tables: Record<string, { indexes: Record<string, SnapshotIndex> }>;
-    };
+    const snapshot = readSnapshot<SnapshotIndex>(latest.idx);
 
     const expected: [string, string, string][] = [
       ['cli_sessions', 'updated_at', 'IDX_cli_sessions_user_org_updated'],
@@ -738,15 +663,9 @@ describe('concurrent index migrations', () => {
   });
 
   it('indexes the failure-history retention expression concurrently', () => {
-    const latest = readJournalEntries().at(-1);
+    const latest = readMigrationJournal().entries.at(-1);
     if (!latest) throw new Error('migration journal is empty');
-    const snapshotPath = path.join(
-      META_DIR,
-      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
-    );
-    const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as {
-      tables: Record<string, { indexes: Record<string, SnapshotIndex> }>;
-    };
+    const snapshot = readSnapshot<SnapshotIndex>(latest.idx);
 
     expect(
       snapshot.tables['public.cloud_agent_session_runs']?.indexes[
@@ -771,15 +690,9 @@ describe('concurrent index migrations', () => {
   });
 
   it('keeps the api_request_log_2 created_at id keyset index concurrent and non-partial', () => {
-    const latest = readJournalEntries().at(-1);
+    const latest = readMigrationJournal().entries.at(-1);
     if (!latest) throw new Error('migration journal is empty');
-    const snapshotPath = path.join(
-      META_DIR,
-      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
-    );
-    const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as {
-      tables: Record<string, { indexes: Record<string, SnapshotIndex> }>;
-    };
+    const snapshot = readSnapshot<SnapshotIndex>(latest.idx);
 
     const indexes = snapshot.tables['public.api_request_log_2']?.indexes ?? {};
     expect(indexes['idx_api_request_log_2_created_at_id']).toEqual({
@@ -800,23 +713,9 @@ describe('concurrent index migrations', () => {
 
   it('keeps the shared CLI session user/created composite index concurrent and additive', () => {
     const migrationTag = '0659_shared_cli_sessions_user_created_index';
-    const migration = readJournalEntries().find(entry => entry.tag === migrationTag);
+    const migration = readMigrationJournal().entries.find(entry => entry.tag === migrationTag);
     if (!migration) throw new Error(`migration journal entry not found: ${migrationTag}`);
-    const snapshotPath = path.join(
-      META_DIR,
-      `${migration.idx.toString().padStart(4, '0')}_snapshot.json`
-    );
-    const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as {
-      tables: Record<
-        string,
-        {
-          indexes: Record<
-            string,
-            SnapshotIndex & { isUnique?: boolean; method?: string; with?: Record<string, unknown> }
-          >;
-        }
-      >;
-    };
+    const snapshot = readSnapshot<SnapshotIndex>(migration.idx);
 
     const indexes = snapshot.tables['public.shared_cli_sessions']?.indexes;
     expect(indexes?.['IDX_shared_cli_sessions_user_created']).toEqual({
@@ -840,8 +739,7 @@ describe('concurrent index migrations', () => {
       expect(indexes?.[retained]).toBeDefined();
     }
 
-    const statements = fs
-      .readFileSync(path.join(MIGRATIONS_DIR, `${migrationTag}.sql`), 'utf-8')
+    const statements = readMigrationSql(migrationTag)
       .split('--> statement-breakpoint')
       .map(statement => statement.trim());
     expect(statements).toEqual([
@@ -858,23 +756,9 @@ describe('concurrent index migrations', () => {
 
   it('keeps the organization audit log org/created composite index concurrent and additive', () => {
     const migrationTag = '0662_organization_audit_logs_org_created_index';
-    const migration = readJournalEntries().find(entry => entry.tag === migrationTag);
+    const migration = readMigrationJournal().entries.find(entry => entry.tag === migrationTag);
     if (!migration) throw new Error(`migration journal entry not found: ${migrationTag}`);
-    const snapshotPath = path.join(
-      META_DIR,
-      `${migration.idx.toString().padStart(4, '0')}_snapshot.json`
-    );
-    const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as {
-      tables: Record<
-        string,
-        {
-          indexes: Record<
-            string,
-            SnapshotIndex & { isUnique?: boolean; method?: string; with?: Record<string, unknown> }
-          >;
-        }
-      >;
-    };
+    const snapshot = readSnapshot<SnapshotIndex>(migration.idx);
 
     const indexes = snapshot.tables['public.organization_audit_logs']?.indexes;
     expect(indexes?.['IDX_organization_audit_logs_organization_id_created_at']).toEqual({
@@ -901,8 +785,7 @@ describe('concurrent index migrations', () => {
       expect(indexes?.[retained]).toBeDefined();
     }
 
-    const statements = fs
-      .readFileSync(path.join(MIGRATIONS_DIR, `${migrationTag}.sql`), 'utf-8')
+    const statements = readMigrationSql(migrationTag)
       .split('--> statement-breakpoint')
       .map(statement => statement.trim());
     expect(statements).toEqual([
@@ -919,14 +802,9 @@ describe('concurrent index migrations', () => {
 
   // Canonical pure-suite global schema-diff guard: do not duplicate this check in per-migration tests.
   it('has no pending schema diff against the latest migration snapshot', async () => {
-    const entries = readJournalEntries();
-    const latest = entries.at(-1);
+    const latest = readMigrationJournal().entries.at(-1);
     if (!latest) throw new Error('migration journal is empty');
-    const snapshotPath = path.join(
-      META_DIR,
-      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
-    );
-    const latestSnapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8'));
+    const latestSnapshot = readSnapshot<Parameters<typeof generateMigration>[0]>(latest.idx);
     const currentSnapshot = await generateDrizzleJson(schema);
     const diff = await generateMigration(latestSnapshot, currentSnapshot);
     expect(diff).toEqual([]);

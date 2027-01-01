@@ -329,18 +329,21 @@ export function WebhookRequestsContent({
   }
 
   // Fetch trigger data to get the inbound URL
-  const {
-    data: triggerData,
-    isLoading: isLoadingTrigger,
-    error: triggerError,
-  } = useQuery(
-    adminScope
-      ? trpc.admin.webhookTriggers.get.queryOptions({ ...adminScope, triggerId })
-      : trpc.webhookTriggers.get.queryOptions({
-          triggerId,
-          organizationId: organizationId ?? undefined,
-        })
-  );
+  const adminTriggerQuery = useQuery({
+    ...trpc.admin.webhookTriggers.get.queryOptions(
+      { ...(adminScope ?? { scope: 'user', userId: '' }), triggerId },
+      { enabled: !!adminScope }
+    ),
+  });
+  const ownerTriggerQuery = useQuery({
+    ...trpc.webhookTriggers.get.queryOptions(
+      { triggerId, organizationId: organizationId ?? undefined },
+      { enabled: !adminScope }
+    ),
+  });
+  const triggerData = adminScope ? adminTriggerQuery.data : ownerTriggerQuery.data;
+  const isLoadingTrigger = adminScope ? adminTriggerQuery.isLoading : ownerTriggerQuery.isLoading;
+  const triggerError = adminScope ? adminTriggerQuery.error : ownerTriggerQuery.error;
 
   // Fetch requests, refreshing every 10 seconds only while at least one request
   // is still being processed. Both queries return server-side summary
@@ -399,19 +402,27 @@ export function WebhookRequestsContent({
   const requestsError = adminQueryActive ? adminRequestsError : ownerRequestsError;
   const refetchRequests = adminQueryActive ? refetchAdminRequests : refetchOwnerRequests;
 
+  const inboundUrl =
+    !isAdminView &&
+    triggerData &&
+    'inboundUrl' in triggerData &&
+    typeof triggerData.inboundUrl === 'string'
+      ? triggerData.inboundUrl
+      : undefined;
+
   // Copy webhook URL to clipboard
   const handleCopyUrl = useCallback(async () => {
-    if (!triggerData?.inboundUrl) return;
+    if (!inboundUrl) return;
 
     try {
-      await navigator.clipboard.writeText(triggerData.inboundUrl);
+      await navigator.clipboard.writeText(inboundUrl);
       setCopiedUrl(true);
       toast.success('Webhook URL copied to clipboard');
       setTimeout(() => setCopiedUrl(false), 2000);
     } catch {
       toast.error('Failed to copy URL');
     }
-  }, [triggerData?.inboundUrl]);
+  }, [inboundUrl]);
 
   // Build session URL based on context (using kiloSessionId for /cloud/chat?sessionId=)
   const getSessionUrl = useCallback(
@@ -488,9 +499,9 @@ export function WebhookRequestsContent({
         </p>
 
         {/* Webhook URL with copy button (webhook triggers only) */}
-        {triggerData?.activationMode !== 'scheduled' && triggerData?.inboundUrl && (
+        {triggerData?.activationMode !== 'scheduled' && inboundUrl && (
           <div className="bg-muted/50 mt-4 flex items-center gap-2 rounded-md border p-3">
-            <code className="flex-1 truncate font-mono text-sm">{triggerData.inboundUrl}</code>
+            <code className="flex-1 truncate font-mono text-sm">{inboundUrl}</code>
             <Button variant="ghost" size="sm" onClick={handleCopyUrl} aria-label="Copy webhook URL">
               {copiedUrl ? (
                 <Check className="h-4 w-4 text-green-500" />

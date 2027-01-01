@@ -16,6 +16,7 @@ import {
   type SignerKeysRead,
   type UtsPublicJwk,
 } from '@kilocode/uts-contracts';
+import { computeDpopAth } from '@kilocode/verify';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -35,7 +36,11 @@ import {
   shardAccessTokenKeys,
 } from '../../src/signer-keys';
 import type { CredentialNotice } from '../../src/notices/credential';
-import { type AccountDeps, handleAccountRequest } from '../../src/account/routes';
+import {
+  type AccountDeps,
+  chargeAccountRouteQuota,
+  handleAccountRequest,
+} from '../../src/account/routes';
 import type { AccountAccess, AccountStore } from '../../src/account/store';
 import type { FeedEntry } from '../../src/revocation/entries';
 import type { SignableClaims } from '../../src/keys/claims';
@@ -97,6 +102,7 @@ function fakeAccount(implementation: Partial<AccountStore>) {
     };
   }
   const store: AccountStore = {
+    consumeDpopProof: recorded('consumeDpopProof', implementation.consumeDpopProof),
     createPat: recorded('createPat', implementation.createPat),
     listPats: recorded('listPats', implementation.listPats),
     revokePat: recorded('revokePat', implementation.revokePat),
@@ -120,6 +126,8 @@ function deps(
   return {
     config,
     account,
+    withStoreScope: work => work(),
+    releaseStore: () => undefined,
     keys: shardAccessTokenKeys(env, config),
     notices: null,
     publish: recordingPublisher().publish,
@@ -289,6 +297,262 @@ describe('account API authentication', () => {
       expect(response.status).toBe(403);
       expect(await response.json()).toMatchObject({ error: 'access_denied' });
     }
+    expect(unused.calls).toEqual([]);
+  });
+
+  async function dpopFixture(
+    scope = UTS_PATS_MANAGE_SCOPE,
+    overrides: Partial<SignableClaims> = {}
+  ) {
+    const pair = await generateKeyPair('ES256', { extractable: true });
+    const pub = await exportJWK(pair.publicKey);
+    const jkt = await calculateJwkThumbprint(pub);
+    const token = await accessToken({ scope, cnf: { jkt }, ...overrides });
+    const ath = await computeDpopAth(token);
+    return { pair, pub, jkt, token, ath };
+  }
+
+  function dpopRequest(
+    url: string,
+    token: string,
+    proof: string,
+    init: { method?: string; headers?: Record<string, string> } = {}
+  ) {
+    return new Request(url, {
+      method: init.method ?? 'GET',
+      headers: {
+        Authorization: `DPoP ${token}`,
+        DPoP: proof,
+        ...init.headers,
+      },
+    });
+  }
+
+  async function dpopProofFor(
+    fixture: Awaited<ReturnType<typeof dpopFixture>>,
+    htu: string,
+    jti: string,
+    htm = 'GET',
+    iat = Math.floor(Date.now() / 1000)
+  ) {
+    return await new SignJWT({ jti, htm, htu, iat, ath: fixture.ath })
+      .setProtectedHeader({ alg: 'ES256', typ: 'dpop+jwt', jwk: fixture.pub })
+      .sign(fixture.pair.privateKey);
+  }
+
+  it('rejects replayed DPoP proofs through the shared account store', async () => {
+    const fixture = await dpopFixture();
+    const htu = `${config.endpoints.issuer}/account/pats`;
+    const proof = await dpopProofFor(fixture, htu, `acct-dpop-${crypto.randomUUID()}`);
+    const seen = new Set<string>();
+    const store = fakeAccount({
+      listPats: async () => ({ outcome: 'listed', pats: [] }),
+      consumeDpopProof: async ({ jkt: jktBytes, jti }) => {
+        const key = `${Buffer.from(jktBytes).toString('base64url')}.${jti}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      },
+    });
+    const first = await call(dpopRequest(htu, fixture.token, proof), deps(store.access));
+    expect(first.status).toBe(200);
+    const replay = await call(dpopRequest(htu, fixture.token, proof), deps(store.access));
+    expect(replay.status).toBe(401);
+    expect(replay.headers.get('WWW-Authenticate')).toContain('DPoP');
+    expect(await replay.json()).toMatchObject({ error: 'invalid_token' });
+  });
+
+  it('fails closed when the DPoP replay store is unavailable', async () => {
+    const fixture = await dpopFixture();
+    const htu = `${config.endpoints.issuer}/account/pats`;
+    const proof = await dpopProofFor(fixture, htu, `acct-dpop-${crypto.randomUUID()}`);
+    const store = fakeAccount({
+      listPats: async () => ({ outcome: 'listed', pats: [] }),
+      consumeDpopProof: async () => {
+        throw new Error('database unavailable');
+      },
+    });
+    const response = await call(dpopRequest(htu, fixture.token, proof), deps(store.access));
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ error: 'temporarily_unavailable' });
+  });
+
+  it('charges the route quota before consuming a DPoP proof', async () => {
+    const accountId = `oauth/${crypto.randomUUID()}`;
+    let wait: number | null = null;
+    for (let index = 0; index < 1000 && wait === null; index++) {
+      wait = chargeAccountRouteQuota(accountId);
+    }
+    expect(wait).not.toBeNull();
+    const fixture = await dpopFixture(UTS_PATS_MANAGE_SCOPE, { sub: accountId });
+    const htu = `${config.endpoints.issuer}/account/pats`;
+    const proof = await dpopProofFor(fixture, htu, `acct-dpop-${crypto.randomUUID()}`);
+    const store = fakeAccount({
+      consumeDpopProof: async () => true,
+      listPats: async () => ({ outcome: 'listed', pats: [] }),
+    });
+    const response = await call(dpopRequest(htu, fixture.token, proof), deps(store.access));
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({ error: 'too_many_requests' });
+    expect(store.calls).toEqual([]);
+  });
+
+  it('consumes a DPoP proof and serves the route inside one store scope', async () => {
+    const fixture = await dpopFixture();
+    const htu = `${config.endpoints.issuer}/account/pats`;
+    const proof = await dpopProofFor(fixture, htu, `acct-dpop-${crypto.randomUUID()}`);
+    let scopes = 0;
+    let active = 0;
+    const inside = () => {
+      expect(scopes).toBe(1);
+      expect(active).toBe(1);
+    };
+    const store = fakeAccount({
+      consumeDpopProof: async () => {
+        inside();
+        return true;
+      },
+      listPats: async () => {
+        inside();
+        return { outcome: 'listed', pats: [] };
+      },
+    });
+    const accountDeps = deps(store.access, {
+      withStoreScope: work => {
+        scopes++;
+        active++;
+        return work().finally(() => {
+          active--;
+        });
+      },
+    });
+    const response = await call(dpopRequest(htu, fixture.token, proof), accountDeps);
+    expect(response.status).toBe(200);
+    expect(scopes).toBe(1);
+    expect(store.calls.map(call => call.method)).toEqual(['consumeDpopProof', 'listPats']);
+  });
+
+  it('releases the held connection before reading a DPoP-bound create body', async () => {
+    const accountId = `oauth/${crypto.randomUUID()}`;
+    const fixture = await dpopFixture(UTS_PATS_MANAGE_SCOPE, { sub: accountId });
+    const htu = `${config.endpoints.issuer}/account/pats`;
+    const proof = await dpopProofFor(fixture, htu, `acct-dpop-${crypto.randomUUID()}`, 'POST');
+    let held = false;
+    const events: string[] = [];
+    // The body's first chunk is queued; the stream asks for more only once the handler has taken
+    // it and waits on the rest, which is after the held connection has been released.
+    const reachedBody = Promise.withResolvers<void>();
+    let bodyController: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        bodyController = controller;
+        controller.enqueue(
+          new TextEncoder().encode(
+            JSON.stringify({ name: 'ci', scope: KILO_GATEWAY_INFERENCE_SCOPE })
+          )
+        );
+      },
+      pull() {
+        reachedBody.resolve();
+      },
+    });
+    const store = fakeAccount({
+      consumeDpopProof: async () => {
+        held = true;
+        events.push('consume');
+        return true;
+      },
+      createPat: async () => {
+        held = true;
+        events.push('create');
+        return { outcome: 'created', ...created };
+      },
+    });
+    const accountDeps = deps(store.access, {
+      withStoreScope: work =>
+        work().finally(() => {
+          held = false;
+        }),
+      releaseStore: () => {
+        if (held) {
+          held = false;
+          events.push('release');
+        }
+      },
+    });
+    const pending = call(
+      new Request(htu, {
+        method: 'POST',
+        headers: {
+          Authorization: `DPoP ${fixture.token}`,
+          DPoP: proof,
+          'Content-Type': 'application/json',
+        },
+        body,
+      }),
+      accountDeps
+    );
+    await reachedBody.promise;
+    expect(events).toEqual(['consume', 'release']);
+    expect(held).toBe(false);
+    bodyController?.close();
+    const response = await pending;
+    expect(response.status).toBe(201);
+    expect(events).toEqual(['consume', 'release', 'create']);
+  });
+
+  it('releases the held connection before publishing a DPoP-bound revoke', async () => {
+    const accountId = `oauth/${crypto.randomUUID()}`;
+    const fixture = await dpopFixture(UTS_PATS_MANAGE_SCOPE, { sub: accountId });
+    const patId = crypto.randomUUID();
+    const htu = `${config.endpoints.issuer}/account/pats/${patId}`;
+    const proof = await dpopProofFor(fixture, htu, `acct-dpop-${crypto.randomUUID()}`, 'DELETE');
+    let held = false;
+    const events: string[] = [];
+    const entry = credentialEntry('pat', patId);
+    const store = fakeAccount({
+      consumeDpopProof: async () => {
+        held = true;
+        events.push('consume');
+        return true;
+      },
+      revokePat: async () => {
+        held = true;
+        events.push('revoke');
+        return { outcome: 'revoked', feedEntries: [entry] };
+      },
+    });
+    const feed = recordingPublisher();
+    const accountDeps = deps(store.access, {
+      withStoreScope: work =>
+        work().finally(() => {
+          held = false;
+        }),
+      releaseStore: () => {
+        events.push(held ? 'release' : 'release-without-held');
+        held = false;
+      },
+      publish: async entries => {
+        events.push(held ? 'publish-while-held' : 'publish');
+        return await feed.publish(entries);
+      },
+    });
+    const response = await call(
+      dpopRequest(htu, fixture.token, proof, { method: 'DELETE' }),
+      accountDeps
+    );
+    expect(response.status).toBe(204);
+    expect(events).toEqual(['consume', 'revoke', 'release', 'publish']);
+    expect(feed.batches).toEqual([[entry]]);
+  });
+
+  it('does not consume a DPoP proof for an unauthorized scope', async () => {
+    const fixture = await dpopFixture();
+    const htu = `${config.endpoints.issuer}/account/orgs/${ORG}/bot-keys`;
+    const proof = await dpopProofFor(fixture, htu, `acct-dpop-${crypto.randomUUID()}`);
+    const response = await call(dpopRequest(htu, fixture.token, proof), deps(unused.access));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: 'insufficient_scope' });
     expect(unused.calls).toEqual([]);
   });
 

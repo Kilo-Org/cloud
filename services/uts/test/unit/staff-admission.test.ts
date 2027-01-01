@@ -16,10 +16,16 @@ import type * as RevokeStore from '../../src/keys/revoke-store';
 import type * as Prefetch from '../../src/sso-authority/prefetch';
 import type { SsoAuthority } from '../../src/sso-authority/ports';
 import type { UtsConfig } from '../../src/env';
+import type * as AccountAuth from '../../src/account/bearer';
 
 const withIdentityStore = vi.hoisted(() => vi.fn());
 const readStaffSession = vi.hoisted(() => vi.fn());
 const browserSessionConnectionById = vi.hoisted(() => vi.fn());
+type RealAccountCheck = (typeof AccountAuth)['checkAccountBearer'];
+const accountCheck = vi.hoisted(() => vi.fn());
+const realAccountCheck = vi.hoisted(() => ({
+  fn: undefined as RealAccountCheck | undefined,
+}));
 
 vi.mock('../../src/db/client', async importOriginal => {
   const actual = await importOriginal<typeof DbClient>();
@@ -32,6 +38,11 @@ vi.mock('../../src/keys/revoke-store', async importOriginal => {
 vi.mock('../../src/sso-authority/prefetch', async importOriginal => {
   const actual = await importOriginal<typeof Prefetch>();
   return { ...actual, browserSessionConnectionById };
+});
+vi.mock('../../src/account/bearer', async importOriginal => {
+  const actual = await importOriginal<typeof AccountAuth>();
+  realAccountCheck.fn = actual.checkAccountBearer;
+  return { ...actual, checkAccountBearer: accountCheck };
 });
 
 import { staffAdmission } from '../../src/operator/staff';
@@ -123,6 +134,10 @@ describe('staff admission step-up purpose wiring', () => {
     withIdentityStore.mockReset();
     readStaffSession.mockReset();
     browserSessionConnectionById.mockReset();
+    accountCheck.mockReset();
+    const realCheck = realAccountCheck.fn;
+    if (realCheck === undefined) throw new Error('account auth module was not loaded');
+    accountCheck.mockImplementation(realCheck);
     withIdentityStore.mockImplementation(
       async (
         _connectionString: string,
@@ -234,6 +249,24 @@ describe('staff admission step-up purpose wiring', () => {
       decisionBinding: binding,
     });
     expect(readStaffSession).toHaveBeenCalledWith(expect.anything(), sessionId, kid, null, null);
+  });
+
+  it('refuses a bound token whose proof was not recorded', async () => {
+    const admit = await admission();
+    accountCheck.mockResolvedValueOnce({
+      status: 'ok',
+      caller: {
+        accountId: ACCOUNT,
+        grantId: crypto.randomUUID(),
+        orgId: null,
+        kid: tokenKid(0, 'G'.repeat(43)),
+      },
+      dpop: { jkt: 'A'.repeat(43), jti: 'staff-dpop-proof-0001', iat: NOW },
+    });
+    const token = await accessToken(UTS_RECOVERY_CLEAR_SCOPE, crypto.randomUUID());
+    await expect(admit(`DPoP ${token}`)).resolves.toEqual({ status: 'unavailable' });
+    expect(withIdentityStore).not.toHaveBeenCalled();
+    expect(readStaffSession).not.toHaveBeenCalled();
   });
 
   it('keeps step-up policy and purpose metadata aligned with the scope registry', () => {

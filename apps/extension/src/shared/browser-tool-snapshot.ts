@@ -275,7 +275,7 @@ export interface BrowserAriaSnapshotCapture {
  * Interactive roles carry `[ref=eN]`, matching the scripting backend's
  * `__buildAria` so both backends present one snapshot format.
  */
-const INTERACTIVE_ROLES: ReadonlySet<string> = new Set([
+export const INTERACTIVE_ROLES: ReadonlySet<string> = new Set([
   'button',
   'checkbox',
   'combobox',
@@ -293,7 +293,7 @@ const INTERACTIVE_ROLES: ReadonlySet<string> = new Set([
   'treeitem',
 ]);
 
-const TEXT_ROLES: ReadonlySet<string> = new Set([
+export const TEXT_ROLES: ReadonlySet<string> = new Set([
   'InlineTextBox',
   'LineBreak',
   'StaticText',
@@ -305,8 +305,12 @@ const collapseWhitespace = (value: string): string => value.replaceAll(/\s+/gu, 
 const normalizeAriaName = (value: string): string =>
   collapseWhitespace(value).slice(0, MAX_BROWSER_TOOL_NAME_LENGTH);
 
+/** Prefix every aria ref carries; shared by CDP, DOM fallback and frame splicing. */
+const ARIA_REF_PREFIX = 'e';
+
 /** `[ref=eN]` targets are encoded from the backend node id, so a ref survives every snapshot of the same document. */
-export const toAriaRef = (backendNodeId: number): string => `e${String(backendNodeId)}`;
+export const toAriaRef = (backendNodeId: number): string =>
+  `${ARIA_REF_PREFIX}${String(backendNodeId)}`;
 
 const axValueText = (value: BrowserAriaAxValue | undefined): string =>
   value?.value === undefined ? '' : String(value.value);
@@ -902,7 +906,7 @@ export const buildDomAriaSnapshotFunction = ({
   var rootSelector = typeof options.rootSelector === 'string' ? options.rootSelector : null;
   var maxNameLength = typeof options.maxNameLength === 'number' ? options.maxNameLength : ${String(MAX_BROWSER_TOOL_NAME_LENGTH)};
   var refStart = typeof options.refStart === 'number' ? options.refStart : 0;
-  var INTERACTIVE_ROLES = ['button','checkbox','combobox','link','listbox','menuitem','option','radio','searchbox','slider','spinbutton','switch','tab','textbox','treeitem'];
+  var INTERACTIVE_ROLES = ${JSON.stringify([...INTERACTIVE_ROLES])};
   var ROLE_BY_TAG = {
     a: 'link', button: 'button', h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading',
     h5: 'heading', h6: 'heading', img: 'img', li: 'listitem', ol: 'list', option: 'option',
@@ -1052,7 +1056,7 @@ export const buildDomAriaSnapshotFunction = ({
   };
   var refFor = function (element) {
     nextRef += 1;
-    var ref = 'e' + nextRef;
+    var ref = ${JSON.stringify(ARIA_REF_PREFIX)} + nextRef;
     refs.push({ ref: ref, selector: selectorOf(element) });
     return ref;
   };

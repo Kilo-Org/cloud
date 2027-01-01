@@ -49,6 +49,25 @@ describe('TRIAL_DURATION_DAYS', () => {
   });
 });
 
+describe('DEFAULT_APPLE_APP_BUNDLE_ID', () => {
+  it('tracks the canonical iOS bundle ID instead of hardcoding a copy', () => {
+    let loaded!: typeof ConstantsModule;
+    try {
+      jest.isolateModules(() => {
+        jest.doMock('@kilocode/app-shared/universal-links', () => ({
+          IOS_BUNDLE_ID: 'com.example.mock',
+        }));
+        loaded = jest.requireActual<typeof ConstantsModule>('./constants');
+      });
+    } finally {
+      jest.dontMock('@kilocode/app-shared/universal-links');
+    }
+    expect(loaded.DEFAULT_APPLE_APP_BUNDLE_ID).toBe('com.example.mock');
+    expect(loaded.resolveAppleAppBundleId()).toBe('com.example.mock');
+    expect(loaded.resolveAppleAppBundleId('com.example.configured')).toBe('com.example.configured');
+  });
+});
+
 describe('allow_fake_login', () => {
   it('enables fake login only off Vercel in non-production with DEBUG_SHOW_DEV_UI set', () => {
     expect(

@@ -127,13 +127,9 @@ const RUNNER_FILE_ENV = [
 export const CONFIG_WORKER_LIMITS = { 'cloudflare-uts': 2 };
 // Suites of a config-limited workspace whose test command loads a Node
 // config instead of the capped Workerd one.
-export const NODE_RUNTIME_SUITES = new Set([
-  'cloudflare-uts#repo-script-unit-1',
-  'cloudflare-uts#repo-script-unit-2',
-  'cloudflare-uts#repo-script-unit-3',
-  'cloudflare-uts#repo-script-repo',
-  'cloudflare-uts#repo-script-script',
-]);
+export function isNodeRuntimeSuite(id) {
+  return id === 'cloudflare-uts#repo-script' || id.startsWith('cloudflare-uts#repo-script-');
+}
 
 export function packedWorkerCap(member) {
   if (
@@ -141,7 +137,7 @@ export function packedWorkerCap(member) {
     (member.name === 'cloudflare-sts' && member.suite?.startsWith('node-'))
   )
     return 1;
-  if (NODE_RUNTIME_SUITES.has(logicalId(member))) return PACKED_WORKER_CAP;
+  if (isNodeRuntimeSuite(logicalId(member))) return PACKED_WORKER_CAP;
   const limit = CONFIG_WORKER_LIMITS[member.name];
   return limit === undefined ? PACKED_WORKER_CAP : Math.min(PACKED_WORKER_CAP, limit);
 }

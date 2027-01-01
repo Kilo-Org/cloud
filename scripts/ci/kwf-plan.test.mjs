@@ -1555,8 +1555,32 @@ test('harness-sdk splits into parallel checks, test, and build native tasks', ()
   try {
     git(['reset', '--quiet', '--hard', base]);
     git(['clean', '--quiet', '-f']);
-    const target = join(dir, 'packages/harness-sdk/src/index.ts');
+    const sdkDir = join(dir, 'packages/harness-sdk');
+    const target = join(sdkDir, 'src/index.ts');
     mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(
+      join(sdkDir, 'package.json'),
+      `${JSON.stringify(
+        {
+          name: '@kilocode/harness-sdk',
+          version: '0.0.0',
+          scripts: { test: 'echo fixture-test' },
+        },
+        null,
+        2
+      )}\n`
+    );
+    writeFileSync(join(sdkDir, 'tsconfig.json'), `${JSON.stringify({ files: [] })}\n`);
+    writeFileSync(join(sdkDir, 'src/index.test.ts'), 'export const test = true;\n');
+    writeFileSync(target, 'export const sdk = 1;\n');
+    const workspaceYaml = join(dir, 'pnpm-workspace.yaml');
+    writeFileSync(
+      workspaceYaml,
+      `${readFileSync(workspaceYaml, 'utf8')}  - 'packages/harness-sdk'\n`
+    );
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'harness sdk workspace fixture']);
+    const fixtureBase = git(['rev-parse', 'HEAD']).trim();
     writeFileSync(target, 'export const sdk = 2;\n');
     git(['add', '-A']);
     git(['commit', '--quiet', '-m', 'harness sdk change']);
@@ -1567,13 +1591,22 @@ test('harness-sdk splits into parallel checks, test, and build native tasks', ()
         event: 'pull_request',
         repo: 'Kilo-Org/cloud',
         testedSha: headSha,
-        baseSha: base,
-        policySha: base,
+        baseSha: fixtureBase,
+        policySha: fixtureBase,
         prNumber: 23,
       },
       { cwd: dir, policyRoot: repoRoot }
     );
     assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    const selection = plan.tasks.map(task => task.input.affected).find(Boolean);
+    assert.ok(selection, 'plan carries the bounded affected selection');
+    assert.equal(selection.full, false, 'harness-sdk change selects incrementally');
+    const ciObligations = plan.suites.find(suite => suite.name === 'ci').obligations;
+    assert.ok(
+      !ciObligations.includes('dedicated/build-ai-gateway'),
+      'incremental plan has no full-only obligations'
+    );
+    assert.ok(!ciObligations.includes('dedicated/drizzle-check'));
     const tasks = plan.tasks.filter(task =>
       task.obligations.some(obligation => obligation.startsWith('dedicated/harness-sdk-'))
     );

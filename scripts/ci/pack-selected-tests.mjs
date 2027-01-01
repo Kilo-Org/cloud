@@ -62,7 +62,11 @@ export const HEAVY_WORKERD_SUITES = new Set(['cloudflare-sts', 'cloudflare-uts']
 // Rows whose measured wall time at the packed worker cap exceeds the lane
 // target stay in their own legacy job. Every other packed row runs at cap 4;
 // rows heavier than the lane target get a lane of their own in packMatrix
-// instead of stacking.
+// instead of stacking. The UTS Node suites all stay unpacked: the unit shards
+// are the former 66-80s repo-script workload spread across three processes,
+// and repo-script-repo (9s) plus repo-script-script (7s) spawn subprocesses
+// (`wrangler --dry-run`, child timers, and git-driven fixtures) that do not
+// belong inside a packed bin beside another workspace's process tree.
 export const UNPACKED_CAPPED = new Set([
   'cloudflare-uts#repo-script-unit-1',
   'cloudflare-uts#repo-script-unit-2',

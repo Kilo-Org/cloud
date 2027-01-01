@@ -5,7 +5,6 @@ import {
   fetchKiloGatewayChatCompletionStream,
   KiloGatewayHttpError,
   KiloGatewayStreamStalledError,
-  parseKiloGatewayChatCompletionStream,
 } from './kilo-api-client';
 import type { KiloGatewayToolDefinition, KiloGatewayToolName } from './kilo-api-client';
 import type { FetchLike } from './kilo-api-url';
@@ -449,7 +448,7 @@ describe('kilo gateway chat stream client', () => {
     ).rejects.toThrow('Gateway tool call arguments were not an object.');
   });
 
-  it('ignores streamed chunks that fail payload validation', () => {
+  it('ignores streamed chunks that fail payload validation', async () => {
     const contentDeltas: string[] = [];
     const reasoningDeltas: string[] = [];
     const malformedPayloads = [
@@ -472,16 +471,21 @@ describe('kilo gateway chat stream client', () => {
       'data: [DONE]\n\n',
     ].join('');
 
-    const completion = parseKiloGatewayChatCompletionStream(
-      sse,
-      new Set<KiloGatewayToolName>(),
-      delta => {
+    const fetch: FetchLike = () => streamResponse([sse]);
+    const completion = await fetchKiloGatewayChatCompletionStream({
+      apiBaseUrl: 'https://app.kilo.ai',
+      fetch,
+      messages: [],
+      model: 'anthropic/claude-sonnet-4',
+      onContentDelta: delta => {
         contentDeltas.push(delta);
       },
-      delta => {
+      onReasoningDelta: delta => {
         reasoningDeltas.push(delta);
-      }
-    );
+      },
+      token: 'token-1',
+      tools: [],
+    });
 
     expect(completion).toStrictEqual({
       content: 'ok',
@@ -505,12 +509,21 @@ describe('kilo gateway chat stream client', () => {
     ['a non-object function', '{"index":0,"function":"bad"}'],
     ['a non-string function name', '{"index":0,"function":{"name":7}}'],
     ['non-string function arguments', '{"index":0,"function":{"arguments":7}}'],
-  ])('rejects a tool call delta with %s', (_label, toolCall) => {
+  ])('rejects a tool call delta with %s', async (_label, toolCall) => {
     const sse = `data: {"choices":[{"delta":{"tool_calls":[${toolCall}]}}]}\n\ndata: [DONE]\n\n`;
+    const fetch: FetchLike = () => streamResponse([sse]);
 
-    expect(() =>
-      parseKiloGatewayChatCompletionStream(sse, new Set<KiloGatewayToolName>(), () => {})
-    ).toThrow(TypeError);
+    await expect(
+      fetchKiloGatewayChatCompletionStream({
+        apiBaseUrl: 'https://app.kilo.ai',
+        fetch,
+        messages: [],
+        model: 'anthropic/claude-sonnet-4',
+        onContentDelta: () => {},
+        token: 'token-1',
+        tools: [],
+      })
+    ).rejects.toThrow(TypeError);
   });
 
   it('ignores empty content deltas before visible content', async () => {
@@ -847,36 +860,44 @@ describe('kilo gateway chat stream client', () => {
     expect(seenBody).not.toHaveProperty('reasoning');
   });
 
-  it('extracts usage from the trailing usage chunk', () => {
+  it('extracts usage from the trailing usage chunk', async () => {
     const sse = [
       'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n',
       'data: {"choices":[],"usage":{"prompt_tokens":1200,"completion_tokens":34,"total_tokens":1234}}\n\n',
       'data: [DONE]\n\n',
     ].join('');
-
-    const completion = parseKiloGatewayChatCompletionStream(
-      sse,
-      new Set<KiloGatewayToolName>(),
-      () => {}
-    );
+    const fetch: FetchLike = () => streamResponse([sse]);
+    const completion = await fetchKiloGatewayChatCompletionStream({
+      apiBaseUrl: 'https://app.kilo.ai',
+      fetch,
+      messages: [],
+      model: 'anthropic/claude-sonnet-4',
+      onContentDelta: () => {},
+      token: 'token-1',
+      tools: [],
+    });
 
     expect(completion.usage).toStrictEqual({
       promptTokens: 1200,
     });
   });
 
-  it('carries costUsd when the usage chunk includes cost', () => {
+  it('carries costUsd when the usage chunk includes cost', async () => {
     const sse = [
       'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n',
       'data: {"choices":[],"usage":{"prompt_tokens":1200,"completion_tokens":34,"total_tokens":1234,"cost":0.0123}}\n\n',
       'data: [DONE]\n\n',
     ].join('');
-
-    const completion = parseKiloGatewayChatCompletionStream(
-      sse,
-      new Set<KiloGatewayToolName>(),
-      () => {}
-    );
+    const fetch: FetchLike = () => streamResponse([sse]);
+    const completion = await fetchKiloGatewayChatCompletionStream({
+      apiBaseUrl: 'https://app.kilo.ai',
+      fetch,
+      messages: [],
+      model: 'anthropic/claude-sonnet-4',
+      onContentDelta: () => {},
+      token: 'token-1',
+      tools: [],
+    });
 
     expect(completion.usage).toStrictEqual({
       costUsd: 0.0123,
@@ -884,18 +905,22 @@ describe('kilo gateway chat stream client', () => {
     });
   });
 
-  it('omits costUsd when the usage chunk has no cost field', () => {
+  it('omits costUsd when the usage chunk has no cost field', async () => {
     const sse = [
       'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n',
       'data: {"choices":[],"usage":{"prompt_tokens":800,"completion_tokens":10,"total_tokens":810}}\n\n',
       'data: [DONE]\n\n',
     ].join('');
-
-    const completion = parseKiloGatewayChatCompletionStream(
-      sse,
-      new Set<KiloGatewayToolName>(),
-      () => {}
-    );
+    const fetch: FetchLike = () => streamResponse([sse]);
+    const completion = await fetchKiloGatewayChatCompletionStream({
+      apiBaseUrl: 'https://app.kilo.ai',
+      fetch,
+      messages: [],
+      model: 'anthropic/claude-sonnet-4',
+      onContentDelta: () => {},
+      token: 'token-1',
+      tools: [],
+    });
 
     expect(completion.usage).toStrictEqual({
       promptTokens: 800,
@@ -903,18 +928,22 @@ describe('kilo gateway chat stream client', () => {
     expect(completion.usage).not.toHaveProperty('costUsd');
   });
 
-  it('parses prompt_tokens when cost is null and omits costUsd', () => {
+  it('parses prompt_tokens when cost is null and omits costUsd', async () => {
     const sse = [
       'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n',
       'data: {"choices":[],"usage":{"prompt_tokens":500,"completion_tokens":2,"total_tokens":502,"cost":null}}\n\n',
       'data: [DONE]\n\n',
     ].join('');
-
-    const completion = parseKiloGatewayChatCompletionStream(
-      sse,
-      new Set<KiloGatewayToolName>(),
-      () => {}
-    );
+    const fetch: FetchLike = () => streamResponse([sse]);
+    const completion = await fetchKiloGatewayChatCompletionStream({
+      apiBaseUrl: 'https://app.kilo.ai',
+      fetch,
+      messages: [],
+      model: 'anthropic/claude-sonnet-4',
+      onContentDelta: () => {},
+      token: 'token-1',
+      tools: [],
+    });
 
     expect(completion.usage).toStrictEqual({
       promptTokens: 500,

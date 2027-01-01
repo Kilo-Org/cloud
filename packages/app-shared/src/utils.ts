@@ -182,3 +182,9 @@ export {
   type UsageFiltersInput,
   type UsageUiDimension,
 } from './usage-filters';
+
+export {
+  ERROR_FINISH_REASONS,
+  NON_ERROR_FINISH_REASONS,
+  isErrorFinishReason,
+} from './finish-reason';

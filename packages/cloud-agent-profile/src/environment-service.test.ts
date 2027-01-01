@@ -19,6 +19,8 @@ import {
   loadEnvironmentForSession,
   loadEnvironmentForSandbox,
   loadHostedEnvironmentForSession,
+  listEnvironments,
+  listEnvironmentsForOwner,
   listHostedEnvironmentSummaries,
   lockActiveOrganization,
   readEnvironmentReference,
@@ -101,6 +103,12 @@ function createFakeDatabase(config: FakeDbConfig = {}) {
     }
     leftJoin() {
       return this;
+    }
+    leftJoinLateral() {
+      return this;
+    }
+    as() {
+      return { plainVarCount: 'plainVarCount', secretCount: 'secretCount' };
     }
     where(clause: unknown) {
       this.whereClause = clause;
@@ -501,6 +509,15 @@ describe('environment service statement work', () => {
     }
     expect(sessionFake.state.statements).toHaveLength(1);
     expect(sessionFake.state.statements[0]).toMatchObject({ kind: 'select' });
+    const sessionStatement = sessionFake.state.statements[0];
+    if (!sessionStatement || sessionStatement.kind !== 'select') {
+      throw new Error('Expected session select');
+    }
+    const sessionSelection = sessionStatement.selection as { vars?: SQL };
+    const renderedSessionVars = new PgDialect()
+      .sqlToQuery(sessionSelection.vars!)
+      .sql.toLowerCase();
+    expect(renderedSessionVars).toContain('case when count(*) over () = 1');
 
     const sandboxFake = makeFake();
     const sandbox = await loadEnvironmentForSandbox(sandboxFake.db, {
@@ -516,6 +533,61 @@ describe('environment service statement work', () => {
     expect(build?.plainVars).toEqual({ PLAIN: 'plain-value' });
     expect(buildFake.state.statements).toHaveLength(1);
     expect(buildFake.state.statements[0]).toMatchObject({ kind: 'select' });
+  });
+
+  test('list APIs read environments with counts in one statement, including empty results', async () => {
+    const empty = createFakeDatabase();
+    await expect(
+      listEnvironments(empty.db, USER_OWNER, {
+        platform: 'github',
+        repoFullName: 'acme/widgets',
+      })
+    ).resolves.toEqual([]);
+    expect(empty.state.statements).toHaveLength(1);
+    expect(empty.state.statements[0]).toMatchObject({
+      kind: 'select',
+      table: cloud_agent_environments,
+    });
+
+    await expect(listEnvironmentsForOwner(empty.db, USER_OWNER)).resolves.toEqual([]);
+    expect(empty.state.statements).toHaveLength(2);
+    expect(empty.state.statements[1]).toMatchObject({
+      kind: 'select',
+      table: cloud_agent_environments,
+    });
+
+    const fake = createFakeDatabase({
+      select: ({ table }) =>
+        table === cloud_agent_environments
+          ? [
+              { environment: environmentRow(), plainVarCount: 2, secretCount: 3 },
+              {
+                environment: environmentRow({ id: '33333333-3333-4333-8333-333333333333' }),
+                plainVarCount: null,
+                secretCount: null,
+              },
+            ]
+          : [],
+    });
+
+    const summaries = await listEnvironments(fake.db, USER_OWNER, {
+      platform: 'github',
+      repoFullName: 'acme/widgets',
+    });
+    expect(summaries).toEqual([
+      expect.objectContaining({ id: ENV_ID, plainVarCount: 2, secretCount: 3 }),
+      expect.objectContaining({
+        id: '33333333-3333-4333-8333-333333333333',
+        plainVarCount: 0,
+        secretCount: 0,
+      }),
+    ]);
+    expect(fake.state.statements).toHaveLength(1);
+    expect(
+      fake.state.statements.some(
+        statement => statement.kind === 'select' && statement.table === cloud_agent_environment_vars
+      )
+    ).toBe(false);
   });
 
   test('readEnvironmentReference projects only reference columns without ordering', async () => {

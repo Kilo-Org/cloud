@@ -542,4 +542,31 @@ describe('GET /api/cron/cleanup-impact-attribution-touches', () => {
       })
     );
   });
+
+  it('emits a failure event and rethrows when registration-attempt cleanup rejects', async () => {
+    const failure = new Error('registration attempt cleanup failed');
+    failure.name = 'RegistrationCleanupError';
+    mockCleanupTouches.mockResolvedValueOnce({
+      deletedCount: 2,
+      batchesRun: 1,
+      hasMore: false,
+      timedOut: false,
+    });
+    mockCleanupRegistrationAttempts.mockRejectedValueOnce(failure);
+
+    await expect(GET(makeRequest())).rejects.toBe(failure);
+
+    expect(mockCleanupTouches).toHaveBeenCalledTimes(1);
+    expect(mockCleanupRegistrationAttempts).toHaveBeenCalledTimes(1);
+    expect(mockEmitScheduledJobEvent).toHaveBeenCalledTimes(1);
+    expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outcome: 'failed',
+        exception_name: 'RegistrationCleanupError',
+      })
+    );
+    expect(mockEmitScheduledJobEvent).not.toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: 'succeeded' })
+    );
+  });
 });

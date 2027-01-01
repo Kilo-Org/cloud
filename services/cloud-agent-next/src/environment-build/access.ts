@@ -1,6 +1,8 @@
 import { isAmbiguousInstallation, scmFailureKind } from '../scm-broker/failure.js';
 import type { BuildTrigger } from './sqlite-schema.js';
+import { kilocode_users } from '@kilocode/db';
 import type { WorkerDb } from '@kilocode/db/client';
+import { eq } from 'drizzle-orm';
 import { findOrganizationMemberRole } from '@kilocode/worker-utils/account-access';
 import {
   resolveCloudAgentGitHubAuthForRepo,
@@ -41,7 +43,15 @@ export async function environmentActorAccess(
   owner: EnvironmentScope['owner'],
   userId: string
 ): Promise<EnvironmentActorAccess> {
-  if (owner.type === 'user') return owner.id === userId ? 'manage' : 'none';
+  if (owner.type === 'user') {
+    if (owner.id !== userId) return 'none';
+    const [user] = await db
+      .select({ id: kilocode_users.id })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, userId))
+      .limit(1);
+    return user === undefined ? 'none' : 'manage';
+  }
   const role = await findOrganizationMemberRole(db, owner.id, userId);
   if (role === null) return 'none';
   return canManageOrganization(role) ? 'manage' : 'read';

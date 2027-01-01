@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { isMainModule } from '../validate.mjs';
 import { packCloudAgentParts } from './cloud-agent-plan.mjs';
 import { FULL_WEB_SHARDS, evaluateFilters, matchesFilterPattern } from './match-path-filters.mjs';
-import { DB_SUITES } from './full-inventory.mjs';
+import { DB_SUITES, EXTENSION_IDENTITIES } from './full-inventory.mjs';
 import { logicalId, packMatrix } from './pack-selected-tests.mjs';
 import { isValidCommit } from './resolve-base-sha.mjs';
 import { buildSelectedObligations, validateSelectedObligations } from './selected-obligations.mjs';
@@ -73,6 +73,17 @@ export const GHA_DELEGATED_CI_OBLIGATIONS = Object.freeze([
 ]);
 
 const GHA_DELEGATED_CI_OBLIGATION_SET = new Set(GHA_DELEGATED_CI_OBLIGATIONS);
+
+// The Chrome e2e shards need a hosted Chromium/xvfb runner the native sandbox
+// does not provide. extension-ci.yml still enforces them on GHA; the native
+// plan executes only the Firefox build and extension verify obligations.
+export const GHA_DELEGATED_EXTENSION_OBLIGATIONS = Object.freeze(
+  EXTENSION_IDENTITIES.filter(identity => identity.startsWith('e2e-chrome-')).map(
+    identity => `extension/${identity}`
+  )
+);
+
+const GHA_DELEGATED_EXTENSION_OBLIGATION_SET = new Set(GHA_DELEGATED_EXTENSION_OBLIGATIONS);
 
 const TIMEOUT_SECONDS = Object.freeze({
   repoChecks: 900,
@@ -602,7 +613,11 @@ function buildTasksFromObligations({
   filters,
   mobile,
 }) {
-  const rows = doc.obligations.filter(row => !GHA_DELEGATED_CI_OBLIGATION_SET.has(row.id));
+  const rows = doc.obligations.filter(
+    row =>
+      !GHA_DELEGATED_CI_OBLIGATION_SET.has(row.id) &&
+      !GHA_DELEGATED_EXTENSION_OBLIGATION_SET.has(row.id)
+  );
   const tasks = [];
   const usedKeys = new Set();
   const seenRawKeys = new Set();

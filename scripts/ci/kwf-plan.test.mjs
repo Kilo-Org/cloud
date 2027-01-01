@@ -20,6 +20,7 @@ import { FULL_WEB_SHARDS, evaluateFilters, matchesFilterPattern } from './match-
 import { buildSelectedObligations, rowsByFamily } from './selected-obligations.mjs';
 import {
   GHA_DELEGATED_CI_OBLIGATIONS,
+  GHA_DELEGATED_EXTENSION_OBLIGATIONS,
   RELATED_WEB_SOURCE_SHARD_TOTAL,
   buildNativePlan,
   validateNativePlan,
@@ -355,13 +356,22 @@ const CASES = [
     mutate: { 'apps/extension/src/index.ts': 'export const ext = 2;\n' },
     spot: plan => {
       const suites = normalizeSuites(plan);
-      assert.equal(suites['extension-ci'].disposition, 'unsupported');
-      const hosted = plan.tasks.filter(
-        task => task.suite === 'extension-ci' && task.profile === 'hosted'
+      assert.equal(suites['extension-ci'].disposition, 'execute');
+      assert.deepEqual(suites['extension-ci'].obligations, [
+        'extension/build-firefox',
+        'extension/verify',
+      ]);
+      const extensionTasks = plan.tasks.filter(task => task.suite === 'extension-ci');
+      assert.equal(extensionTasks.length, 1, 'Firefox build and verify share one native task');
+      assert.equal(extensionTasks[0].profile, 'normal');
+      assert.equal(extensionTasks[0].input.kind, 'extension-verify');
+      assert.equal(
+        plan.tasks.some(task => task.suite === 'extension-ci' && task.profile === 'hosted'),
+        false,
+        'Chrome e2e shards stay on GHA'
       );
-      assert.equal(hosted.length, 4, 'all four Chrome e2e shards are explicit hosted tasks');
-      for (const task of hosted) {
-        assert.equal(task.input.kind, 'extension-e2e-shard');
+      for (const obligation of GHA_DELEGATED_EXTENSION_OBLIGATIONS) {
+        assert.ok(!suites['extension-ci'].obligations.includes(obligation));
       }
     },
   },
@@ -414,10 +424,18 @@ const CASES = [
         );
       }
       for (const identity of EXTENSION_IDENTITIES) {
-        assert.ok(
-          suites['extension-ci'].obligations.includes(`extension/${identity}`),
-          `conservative full extension obligation ${identity}`
-        );
+        const obligation = `extension/${identity}`;
+        if (GHA_DELEGATED_EXTENSION_OBLIGATIONS.includes(obligation)) {
+          assert.ok(
+            !suites['extension-ci'].obligations.includes(obligation),
+            `delegated extension obligation ${obligation} stays on GHA`
+          );
+        } else {
+          assert.ok(
+            suites['extension-ci'].obligations.includes(obligation),
+            `conservative full extension obligation ${identity}`
+          );
+        }
       }
       for (let shard = 1; shard <= FULL_WEB_SHARDS.length; shard++) {
         assert.ok(
@@ -433,7 +451,7 @@ const CASES = [
       }
       assert.ok(suites.ci.obligations.includes('uts-postgres/identity-store-1'));
       assert.equal(suites.ci.disposition, 'execute');
-      assert.equal(suites['extension-ci'].disposition, 'unsupported');
+      assert.equal(suites['extension-ci'].disposition, 'execute');
       assert.equal(suites['kilo-mcp-catalog'].disposition, 'execute');
       assert.deepEqual(suites['kilo-mcp-catalog'].obligations, ['catalog/pr']);
     },
@@ -446,7 +464,10 @@ const CASES = [
     spot: plan => {
       const suites = normalizeSuites(plan);
       assert.equal(suites['kilo-app-ci'].obligations.length, MOBILE_IDENTITIES.length);
-      assert.equal(suites['extension-ci'].obligations.length, EXTENSION_IDENTITIES.length);
+      assert.equal(
+        suites['extension-ci'].obligations.length,
+        EXTENSION_IDENTITIES.length - GHA_DELEGATED_EXTENSION_OBLIGATIONS.length
+      );
       assert.equal(
         suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length,
         FULL_WEB_SHARDS.length
@@ -475,7 +496,10 @@ const CASES = [
     spot: plan => {
       const suites = normalizeSuites(plan);
       assert.equal(suites['kilo-app-ci'].obligations.length, MOBILE_IDENTITIES.length);
-      assert.equal(suites['extension-ci'].obligations.length, EXTENSION_IDENTITIES.length);
+      assert.equal(
+        suites['extension-ci'].obligations.length,
+        EXTENSION_IDENTITIES.length - GHA_DELEGATED_EXTENSION_OBLIGATIONS.length
+      );
       assert.equal(
         suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length,
         FULL_WEB_SHARDS.length
@@ -629,7 +653,9 @@ for (const caseDef of CASES) {
 
     const expectedCi = expectedCiObligations(expectedDoc);
     const expectedMobile = rowsByFamily(expectedDoc, 'mobile').sort();
-    const expectedExtension = rowsByFamily(expectedDoc, 'extension').sort();
+    const expectedExtension = rowsByFamily(expectedDoc, 'extension')
+      .filter(id => !GHA_DELEGATED_EXTENSION_OBLIGATIONS.includes(id))
+      .sort();
     const expectedCatalog = caseDef.catalog ?? [];
     const suites = normalizeSuites(plan);
     assert.deepEqual(suites.ci.obligations, expectedCi);
@@ -661,7 +687,10 @@ for (const caseDef of CASES) {
         `${caseDef.name}: suite ${suiteName} disposition`
       );
     }
-    for (const obligation of GHA_DELEGATED_CI_OBLIGATIONS) {
+    for (const obligation of [
+      ...GHA_DELEGATED_CI_OBLIGATIONS,
+      ...GHA_DELEGATED_EXTENSION_OBLIGATIONS,
+    ]) {
       assert.ok(
         !plan.tasks.some(task => task.obligations.includes(obligation)),
         `${caseDef.name}: delegated obligation ${obligation} has no native task`
@@ -889,7 +918,7 @@ test('sensitive CI policy paths trigger conservative full planning', () => {
       );
       assert.equal(
         suites['extension-ci'].obligations.length,
-        EXTENSION_IDENTITIES.length,
+        EXTENSION_IDENTITIES.length - GHA_DELEGATED_EXTENSION_OBLIGATIONS.length,
         `${rel} triggers full extension planning`
       );
       assert.equal(
@@ -1055,7 +1084,8 @@ test('invalid base selection keeps baseValid false and does not force full ident
     const suites = normalizeSuites(plan);
     assert.ok(suites.ci.obligations.includes('dedicated/format-check'));
     assert.ok(!suites['extension-ci'].obligations.includes('extension/verify'));
-    assert.ok(suites['extension-ci'].obligations.includes('extension/e2e-chrome-1/4'));
+    assert.deepEqual(suites['extension-ci'].obligations, []);
+    assert.equal(suites['extension-ci'].disposition, 'not_applicable');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -1292,7 +1322,7 @@ test('GHA-delegated CI obligations stay on GHA without poisoning suite ci', () =
   }
 });
 
-test('extension-ci stays unsupported while kilo-mcp-catalog main publish is delegated to GHA', () => {
+test('extension-ci delegates Chrome e2e to GHA while running Firefox build and verify natively', () => {
   const { dir, base, git } = fixture;
   const buildFor = ({ name, mutate, event, forceFull = false }) => {
     git(['reset', '--quiet', '--hard', base]);
@@ -1328,16 +1358,20 @@ test('extension-ci stays unsupported while kilo-mcp-catalog main publish is dele
     });
     assert.deepEqual(validateNativePlan(extensionPlan), { ok: true, problems: [] });
     const extensionSuites = normalizeSuites(extensionPlan);
-    assert.equal(extensionSuites['extension-ci'].disposition, 'unsupported');
-    assert.equal(
-      extensionPlan.tasks.filter(
-        task =>
-          task.suite === 'extension-ci' &&
-          task.profile === 'hosted' &&
-          task.input.kind === 'extension-e2e-shard'
-      ).length,
-      4
+    assert.equal(extensionSuites['extension-ci'].disposition, 'execute');
+    assert.deepEqual(
+      extensionPlan.tasks
+        .filter(task => task.suite === 'extension-ci')
+        .map(task => [task.profile, task.input.kind]),
+      [['normal', 'extension-verify']]
     );
+    for (const obligation of GHA_DELEGATED_EXTENSION_OBLIGATIONS) {
+      assert.ok(!extensionSuites['extension-ci'].obligations.includes(obligation));
+      assert.ok(
+        !extensionPlan.tasks.some(task => task.obligations.includes(obligation)),
+        `${obligation} stays on GHA`
+      );
+    }
     assert.equal(extensionSuites.ci.disposition, 'execute');
 
     const mainPlan = buildFor({

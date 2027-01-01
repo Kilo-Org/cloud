@@ -355,17 +355,25 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
     'mobile-i18n-catalogs',
     'mobile-check-unused',
     'extension-verify',
-    'extension-e2e-shard',
   ]) {
     assert.ok(kinds.has(kind), `full plan emits ${kind}`);
   }
   assert.ok(!kinds.has('catalog-main'), 'catalog-main is delegated to GHA kilo-mcp-catalog.yml');
+  assert.ok(!kinds.has('extension-e2e-shard'), 'extension e2e is delegated to GHA');
   const hosted = [...resolvedFull.values()].filter(command => !command.supported);
-  assert.ok(hosted.length > 0, 'hosted/isolated obligations are explicit and unsupported');
-  assert.ok(
-    hosted.some(command => command.kind === 'extension-e2e-shard'),
-    'extension e2e is unsupported on the native sandbox'
+  assert.equal(hosted.length, 0, 'no unsupported task remains in the full plan');
+  const extensionE2e = resolveTaskCommand(
+    {
+      version: 1,
+      taskKey: 'ci/extension-e2e-delegated',
+      suite: 'extension-ci',
+      profile: 'normal',
+      input: { kind: 'extension-e2e-shard', shard: 1, total: 4 },
+    },
+    { cwd: repoRoot }
   );
+  assert.equal(extensionE2e.supported, false);
+  assert.match(extensionE2e.unsupportedReason, /hosted Chromium/);
   const pythonTask = fullPlan.tasks.find(task =>
     task.input.members?.some(
       member => member.name === 'auto-routing-benchmark' && member.suite === 'python'
@@ -1571,6 +1579,20 @@ test('SIGTERM cancels a one-step task and repeated signals still clean the group
       // The process may already be gone.
     }
   };
+  const processGone = pid => {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return true;
+    }
+    try {
+      // A killed orphan can linger as a zombie under a PID 1 that never reaps.
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z';
+    } catch {
+      return false;
+    }
+  };
 
   const singleDir = makeFixture('signal-single', false);
   const singleResult = join(singleDir, 'result.json');
@@ -1606,18 +1628,7 @@ test('SIGTERM cancels a one-step task and repeated signals still clean the group
     const exit = await withTimeout(repeat.exit, 4000, 'repeat exit');
     assert.equal(exit.code, 143);
     assert.ok(Date.now() - started < 2000, 'repeated SIGTERM escalates bounded');
-    await waitFor(
-      () => {
-        try {
-          process.kill(repeatPid, 0);
-          return false;
-        } catch {
-          return true;
-        }
-      },
-      3000,
-      'repeat group child killed'
-    );
+    await waitFor(() => processGone(repeatPid), 3000, 'repeat group child killed');
   } finally {
     if (repeat.child.exitCode === null) repeat.child.kill('SIGKILL');
     if (repeatPid !== null) killPid(repeatPid);

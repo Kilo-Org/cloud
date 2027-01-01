@@ -163,6 +163,7 @@ WITH failed_rows AS (
       updated_at = now()
   WHERE id = '<queue_id>'
     AND queue_status = 'pending'
+    AND claimed_at <= now() - interval '15 minutes'
     AND failure_code = 'START_CALL_AMBIGUOUS'
     AND last_error_redacted = 'Session registration could not be confirmed.'
   RETURNING finding_id
@@ -188,6 +189,7 @@ WITH requeued_rows AS (
       updated_at = now()
   WHERE id = '<queue_id>'
     AND queue_status = 'pending'
+    AND claimed_at <= now() - interval '15 minutes'
     AND (failure_code IS DISTINCT FROM 'START_CALL_AMBIGUOUS'
          OR last_error_redacted IS DISTINCT FROM 'Session registration could not be confirmed.')
   RETURNING finding_id
@@ -195,8 +197,7 @@ WITH requeued_rows AS (
 UPDATE security_findings
 SET analysis_status = NULL,
     updated_at = now()
-WHERE id IN (SELECT finding_id FROM requeued_rows)
-  AND (ignored_reason IS NULL OR ignored_reason NOT LIKE 'superseded:%');
+WHERE id IN (SELECT finding_id FROM requeued_rows);
 
 -- Fail a stuck running row
 WITH failed_rows AS (
@@ -207,6 +208,7 @@ WITH failed_rows AS (
       updated_at = now()
   WHERE id = '<queue_id>'
     AND queue_status = 'running'
+    AND updated_at <= now() - interval '2 hours'
   RETURNING finding_id
 )
 UPDATE security_findings

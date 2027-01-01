@@ -79,6 +79,60 @@ const PEER_SIGN_OUT = JSON.stringify({
   timestamp: 1764331200,
 });
 
+const ORGANIZATION_AUDIT_LOGS_QUERY_KEYS = [
+  [['organizations', 'auditLogs', 'list'], { input: { organizationId: 'org-1' }, type: 'query' }],
+  [
+    ['organizations', 'auditLogs', 'getSummary'],
+    { input: { organizationId: 'org-1' }, type: 'query' },
+  ],
+] as const;
+
+const ORGANIZATION_WITH_MEMBERS_QUERY_KEY = [
+  ['organizations', 'withMembers'],
+  { input: { organizationId: 'org-1' }, type: 'query' },
+] as const;
+
+const ORGANIZATION_QUERY_KEYS = [
+  ...ORGANIZATION_AUDIT_LOGS_QUERY_KEYS,
+  ORGANIZATION_WITH_MEMBERS_QUERY_KEY,
+] as const;
+
+const ORGANIZATION_ROOT_QUERY_KEYS = [
+  [['organizations', 'auditLogs']],
+  [['organizations', 'withMembers']],
+] as const;
+
+function seedOrganizationQueries(queryClient: QueryClient) {
+  for (const key of ORGANIZATION_QUERY_KEYS) {
+    queryClient.setQueryData(key, { marker: 'organization-query' });
+  }
+}
+
+function expectOrganizationQueriesPreserved(queryClient: QueryClient | undefined) {
+  for (const key of ORGANIZATION_QUERY_KEYS) {
+    expect(queryClient?.getQueryData(key)).toEqual({ marker: 'organization-query' });
+  }
+}
+
+function expectOrganizationQueriesCleared(queryClient: QueryClient | undefined) {
+  for (const key of ORGANIZATION_QUERY_KEYS) {
+    expect(queryClient?.getQueryData(key)).toBeUndefined();
+  }
+}
+
+function spyOrganizationCacheCleanup(queryClient: QueryClient) {
+  const cancel = jest.spyOn(queryClient, 'cancelQueries');
+  const remove = jest.spyOn(queryClient, 'removeQueries');
+  return () => {
+    for (const queryKey of ORGANIZATION_ROOT_QUERY_KEYS) {
+      expect(cancel).toHaveBeenCalledWith({ queryKey });
+      expect(remove).toHaveBeenCalledWith({ queryKey });
+    }
+    cancel.mockRestore();
+    remove.mockRestore();
+  };
+}
+
 function SessionProbe() {
   const viewer = useBrowserViewer();
   const mode = useBrowserSessionMode();
@@ -598,6 +652,8 @@ describe('UtsSessionProvider revalidation', () => {
     }
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    seedOrganizationQueries(client!);
+    const expectOrganizationCacheCleanup = spyOrganizationCacheCleanup(client!);
 
     await act(async () => {
       dispatchStorage('nextauth.message', PEER_SIGN_OUT);
@@ -620,6 +676,8 @@ describe('UtsSessionProvider revalidation', () => {
       expect(client?.getQueryState(key)?.isInvalidated).toBe(true);
     }
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expectOrganizationQueriesCleared(client);
+    expectOrganizationCacheCleanup();
   });
 
   test('a back-forward cache restore drops cached device lists while no card is mounted', async () => {
@@ -629,16 +687,21 @@ describe('UtsSessionProvider revalidation', () => {
     await mount();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    seedOrganizationQueries(client!);
 
     await act(async () => {
       dispatchPageShow(false);
     });
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expectOrganizationQueriesPreserved(client);
 
+    const expectOrganizationCacheCleanup = spyOrganizationCacheCleanup(client!);
     await act(async () => {
       dispatchPageShow(true);
     });
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expectOrganizationQueriesCleared(client);
+    expectOrganizationCacheCleanup();
     expect(requested).toEqual([SESSION_PATH]);
   });
 
@@ -649,6 +712,8 @@ describe('UtsSessionProvider revalidation', () => {
     await mount();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    seedOrganizationQueries(client!);
+    const expectOrganizationCacheCleanup = spyOrganizationCacheCleanup(client!);
 
     await act(async () => {
       jest.advanceTimersByTime(61_000);
@@ -661,6 +726,8 @@ describe('UtsSessionProvider revalidation', () => {
     });
     await settle(() => probe().status === 'unauthenticated', 'the ended session answer');
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expectOrganizationQueriesCleared(client);
+    expectOrganizationCacheCleanup();
   });
 
   test('initial session resolution preserves a hydrated device list', async () => {
@@ -671,6 +738,7 @@ describe('UtsSessionProvider revalidation', () => {
     await render();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    seedOrganizationQueries(client!);
 
     await act(async () => {
       firstCheck.resolve(signedInAnswer());
@@ -680,6 +748,7 @@ describe('UtsSessionProvider revalidation', () => {
     await settle(() => probe().text === 'person@example.com', 'the first viewer answer');
 
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expectOrganizationQueriesPreserved(client);
   });
 
   test('a transient unavailable session check preserves a cached device list until it recovers', async () => {
@@ -690,6 +759,7 @@ describe('UtsSessionProvider revalidation', () => {
     await mount();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    seedOrganizationQueries(client!);
 
     await act(async () => {
       jest.advanceTimersByTime(61_000);
@@ -709,6 +779,7 @@ describe('UtsSessionProvider revalidation', () => {
     );
     await flush();
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expectOrganizationQueriesPreserved(client);
 
     await act(async () => {
       await jest.advanceTimersByTimeAsync(5_100);
@@ -717,6 +788,7 @@ describe('UtsSessionProvider revalidation', () => {
     await settle(() => probe().text === 'person@example.com', 'the recovered viewer answer');
     await flush();
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expectOrganizationQueriesPreserved(client);
   });
 
   test('replacing an established signed-in session drops cached device lists', async () => {
@@ -729,6 +801,8 @@ describe('UtsSessionProvider revalidation', () => {
     await mount();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    seedOrganizationQueries(client!);
+    const expectOrganizationCacheCleanup = spyOrganizationCacheCleanup(client!);
 
     await act(async () => {
       jest.advanceTimersByTime(61_000);
@@ -752,6 +826,8 @@ describe('UtsSessionProvider revalidation', () => {
     await flush();
 
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expectOrganizationQueriesCleared(client);
+    expectOrganizationCacheCleanup();
   });
 
   test('a peer sign-out checks at once even before the first answer', async () => {

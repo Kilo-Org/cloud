@@ -10,7 +10,7 @@ import {
   useState,
   type PropsWithChildren,
 } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useUser } from '@/hooks/useUser';
 import type { ClientUser } from '@/lib/user/client-user';
 import {
@@ -34,6 +34,19 @@ import {
 } from './uts-browser-status-context';
 
 export { UtsBrowserStatusContext, useUtsBrowserStatus };
+
+export const ORGANIZATION_AUDIT_LOGS_ROOT_QUERY_KEY = [['organizations', 'auditLogs']] as const;
+export const ORGANIZATION_WITH_MEMBERS_ROOT_QUERY_KEY = [['organizations', 'withMembers']] as const;
+
+export function clearOrganizationAuditLogQueries(queryClient: QueryClient) {
+  for (const queryKey of [
+    ORGANIZATION_AUDIT_LOGS_ROOT_QUERY_KEY,
+    ORGANIZATION_WITH_MEMBERS_ROOT_QUERY_KEY,
+  ]) {
+    void queryClient.cancelQueries({ queryKey });
+    queryClient.removeQueries({ queryKey });
+  }
+}
 
 const SESSION_PATH = '/api/auth/uts/session';
 const SESSION_VIEWER_PATH = '/api/auth/uts/session/viewer';
@@ -228,9 +241,11 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     queryClient.removeQueries({ queryKey: ['user'], exact: true });
   }, [queryClient]);
 
-  const clearSignedInDevices = useCallback(() => {
-    // Cached device lists are session-scoped; a sign-out, session end, or back-forward cache
-    // restore must not let a later mount reuse them, even when no devices card is mounted.
+  const clearSessionBoundQueries = useCallback(() => {
+    // Cached device lists and organization audit logs are session-scoped; a sign-out, session end,
+    // or back-forward cache restore must not let a later mount reuse them, even when the pages
+    // that read them are not mounted.
+    clearOrganizationAuditLogQueries(queryClient);
     queryClient.removeQueries({ queryKey: signedInDevicesRootQueryKey() });
   }, [queryClient]);
 
@@ -238,7 +253,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     const onStorage = (event: StorageEvent) => {
       if (event.storageArea && event.storageArea !== window.localStorage) return;
       if (!isPeerSignOutNotice(event.key, event.newValue)) return;
-      clearSignedInDevices();
+      clearSessionBoundQueries();
       if (!enabled) {
         // Legacy NextAuth mode owns a bare ['user'] query. Cancel any in-flight read, then
         // publish null so mounted observers drop stale identity immediately. Meanwhile keep the
@@ -268,7 +283,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       void refetch();
     };
     const onPageShow = (event: PageTransitionEvent) => {
-      if (event.persisted) clearSignedInDevices();
+      if (event.persisted) clearSessionBoundQueries();
     };
     window.addEventListener('storage', onStorage);
     window.addEventListener('pageshow', onPageShow);
@@ -276,7 +291,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('pageshow', onPageShow);
     };
-  }, [enabled, queryClient, refetch, retireSeededUser, clearSignedInDevices]);
+  }, [enabled, queryClient, refetch, retireSeededUser, clearSessionBoundQueries]);
 
   const check = data?.check;
   const signedIn = check?.kind === 'signed_out' ? null : (check?.signedIn ?? null);
@@ -328,10 +343,10 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     const signedOut = check?.kind === 'signed_out';
     if (signedOut && !previouslySignedOutRef.current) {
       invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
-      clearSignedInDevices();
+      clearSessionBoundQueries();
     }
     previouslySignedOutRef.current = signedOut;
-  }, [enabled, check, queryClient, clearSignedInDevices]);
+  }, [enabled, check, queryClient, clearSessionBoundQueries]);
 
   const previousViewerSessionRef = useRef<string | null | undefined>(undefined);
   const lastSignedInViewerSessionRef = useRef<string | null>(null);
@@ -344,13 +359,13 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       const lastSignedIn = lastSignedInViewerSessionRef.current;
       lastSignedInViewerSessionRef.current = viewerSession;
       if (lastSignedIn !== null && lastSignedIn !== viewerSession) {
-        clearSignedInDevices();
+        clearSessionBoundQueries();
       }
     }
     if (previous !== undefined && previous !== viewerSession) {
       invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
     }
-  }, [viewerSession, queryClient, clearSignedInDevices]);
+  }, [viewerSession, queryClient, clearSessionBoundQueries]);
 
   useEffect(() => {
     if (

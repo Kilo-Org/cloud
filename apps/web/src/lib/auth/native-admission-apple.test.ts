@@ -631,7 +631,12 @@ function testDerOid(encoded: number[]): Buffer {
 }
 
 function testDerInteger(value: number): Buffer {
-  const bytes = value > 0x7f ? [0x00, value] : [value];
+  if (value === 0) return testDerElement(0x02, Buffer.from([0x00]));
+  const bytes: number[] = [];
+  for (let remaining = value; remaining > 0; remaining = Math.floor(remaining / 0x100)) {
+    bytes.unshift(remaining & 0xff);
+  }
+  if ((bytes[0] & 0x80) !== 0) bytes.unshift(0x00);
   return testDerElement(0x02, Buffer.from(bytes));
 }
 

@@ -160,6 +160,10 @@ function sendQuietly(socket: WebSocket, data: string | Uint8Array): void {
   }
 }
 
+function isPreviewSessionExpired(expiresAtMs: number | undefined, now = Date.now()): boolean {
+  return expiresAtMs !== undefined && expiresAtMs <= now;
+}
+
 function nextBrowserDeadline(expiresAtMs: number | undefined, uts: UtsSocketLivenessState): number {
   let at = expiresAtMs ?? Infinity;
   const utsAlarm = nextUtsLivenessAlarm(uts);
@@ -243,7 +247,7 @@ export class PreviewTunnel extends DurableObject<Env> {
       const entry = this.browserMeta.get(socket);
       if (entry === undefined) continue;
       if (socket.readyState !== WebSocket.OPEN || this.releasedBrowsers.has(socket)) continue;
-      if (entry.expiresAtMs !== undefined && entry.expiresAtMs <= now) {
+      if (isPreviewSessionExpired(entry.expiresAtMs, now)) {
         this.onSocketClosed(socket, 1008, 'Preview session expired');
         continue;
       }
@@ -388,7 +392,7 @@ export class PreviewTunnel extends DurableObject<Env> {
     const entry = this.browserMeta.get(socket);
     if (entry === undefined) return false;
     const now = Date.now();
-    if (entry.expiresAtMs !== undefined && entry.expiresAtMs <= now) {
+    if (isPreviewSessionExpired(entry.expiresAtMs, now)) {
       this.onSocketClosed(socket, 1008, 'Preview session expired');
       return false;
     }
@@ -514,29 +518,32 @@ export class PreviewTunnel extends DurableObject<Env> {
       path: `${url.pathname}${url.search}`,
       headers: tunnelRequestHeaders(request.headers),
     };
-    return request.headers.get('Upgrade')?.toLowerCase() === 'websocket'
-      ? this.proxyWebSocket(request, target)
-      : this.proxyHttp(request, target);
-  }
-
-  private async proxyHttp(request: Request, target: OpenTarget): Promise<Response> {
     const expiryHeader = request.headers.get(PREVIEW_MARKER_EXPIRES_HEADER);
     const expiresAtMs = expiryHeader === null ? undefined : Number(expiryHeader);
-    const parent = readPreviewParentMarkers(request.headers);
     if (
       expiresAtMs !== undefined &&
-      (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now())
+      (!Number.isSafeInteger(expiresAtMs) || isPreviewSessionExpired(expiresAtMs))
     ) {
-      return new Response('Preview session expired', { status: 401 });
+      return previewTunnelFailureResponse('expired');
     }
-    const expired = () => expiresAtMs !== undefined && expiresAtMs <= Date.now();
+    return request.headers.get('Upgrade')?.toLowerCase() === 'websocket'
+      ? this.proxyWebSocket(request, target, expiresAtMs)
+      : this.proxyHttp(request, target, expiresAtMs);
+  }
+
+  private async proxyHttp(
+    request: Request,
+    target: OpenTarget,
+    expiresAtMs: number | undefined
+  ): Promise<Response> {
+    const parent = readPreviewParentMarkers(request.headers);
     const method = request.method;
     const prepared = prepareOpenFrame({ type: 'open', stream: 0, open: { ...target, method } });
     if (!prepared.ok) return previewTunnelFailureResponse(prepared.failure);
     const acquired = await this.httpSlots.acquire();
-    if (expired()) {
+    if (isPreviewSessionExpired(expiresAtMs)) {
       if (acquired) this.httpSlots.release();
-      return new Response('Preview session expired', { status: 401 });
+      return previewTunnelFailureResponse('expired');
     }
     if (!acquired) return previewTunnelFailureResponse('busy');
     let release: (() => void) | null = () => this.httpSlots.release();
@@ -566,7 +573,7 @@ export class PreviewTunnel extends DurableObject<Env> {
         expiresAtMs
       );
       if (!opened.ok) {
-        if (expired()) return new Response('Preview session expired', { status: 401 });
+        if (isPreviewSessionExpired(expiresAtMs)) return previewTunnelFailureResponse('expired');
         return previewTunnelFailureResponse(opened.failure);
       }
       const stream = opened.stream;
@@ -575,23 +582,19 @@ export class PreviewTunnel extends DurableObject<Env> {
       stream.startHeadBackstop(this.limits.headBackstopMs);
       const head = await stream.headResult();
       if (head.ok) return head.response;
-      if (expired()) return new Response('Preview session expired', { status: 401 });
+      if (isPreviewSessionExpired(expiresAtMs)) return previewTunnelFailureResponse('expired');
       return previewTunnelFailureResponse(head.failure);
     } finally {
       release?.();
     }
   }
 
-  private async proxyWebSocket(request: Request, target: OpenTarget): Promise<Response> {
-    const expiryHeader = request.headers.get(PREVIEW_MARKER_EXPIRES_HEADER);
-    const expiresAtMs = expiryHeader === null ? undefined : Number(expiryHeader);
+  private async proxyWebSocket(
+    request: Request,
+    target: OpenTarget,
+    expiresAtMs: number | undefined
+  ): Promise<Response> {
     const parent = readPreviewParentMarkers(request.headers);
-    if (
-      expiresAtMs !== undefined &&
-      (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now())
-    ) {
-      return new Response('Preview session expired', { status: 401 });
-    }
     const protocols = offeredProtocols(request.headers.get('Sec-WebSocket-Protocol'));
     const prepared = prepareOpenFrame({
       type: 'ws_open',
@@ -637,9 +640,9 @@ export class PreviewTunnel extends DurableObject<Env> {
         return previewTunnelFailureResponse(result.failure);
       }
       if (expiresAtMs !== undefined || parent !== null) {
-        if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
+        if (isPreviewSessionExpired(expiresAtMs)) {
           closeAcceptedBrowser?.(1008, 'Preview session expired');
-          return new Response('Preview session expired', { status: 401 });
+          return previewTunnelFailureResponse('expired');
         }
         try {
           if (candidateAlarmAt === undefined) await this.armBrowserAlarm();
@@ -651,9 +654,9 @@ export class PreviewTunnel extends DurableObject<Env> {
             .error('Failed to arm the preview browser liveness alarm');
           return previewTunnelFailureResponse('unavailable');
         }
-        if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
+        if (isPreviewSessionExpired(expiresAtMs)) {
           closeAcceptedBrowser?.(1008, 'Preview session expired');
-          return new Response('Preview session expired', { status: 401 });
+          return previewTunnelFailureResponse('expired');
         }
       }
       return result.response;
@@ -680,7 +683,7 @@ export class PreviewTunnel extends DurableObject<Env> {
   ): Promise<Opened<S>> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const wait = await this.currentOrDemandedTunnel();
-      if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
+      if (isPreviewSessionExpired(expiresAtMs)) {
         pipeline?.abort();
         return { ok: false, failure: 'expired' };
       }

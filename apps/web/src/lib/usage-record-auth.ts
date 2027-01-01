@@ -28,7 +28,7 @@ const USAGE_RECORD_PATHS = [
   ENKRYPT_USAGE_WRITE_PATH,
   EXA_USAGE_WRITE_PATH,
 ] as const;
-type UsageRecordPath = (typeof USAGE_RECORD_PATHS)[number];
+export type UsageRecordPath = (typeof USAGE_RECORD_PATHS)[number];
 
 /**
  * The observation label of a record route (design section 9.4, item 9): the fixed route family,

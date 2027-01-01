@@ -11,6 +11,7 @@ import {
   matchesWorkflowScope,
 } from './agent-workflows';
 import type { AgentWorkflow } from './agent-workflows';
+import { buildFillElementPageHelper } from './browser-page-fill-helper';
 import type { EvalTabResult } from './tab-debugger';
 
 export type WorkflowRunResult =
@@ -317,28 +318,7 @@ const findByText = (roots, target) => {
   }
   return partial;
 };
-const fillElement = (el, value) => {
-  if (el instanceof HTMLSelectElement) {
-    const option = [...el.options].find(
-      (opt) => normText(opt.value) === normText(value) || normText(opt.textContent) === normText(value)
-    );
-    if (!option) {
-      const labels = [...el.options].slice(0, 20).map((opt) => (opt.textContent ?? '').trim()).filter(Boolean);
-      throw new Error('No option matches "' + value + '". Options: ' + labels.join(', ').slice(0, 300));
-    }
-    el.value = option.value;
-  } else if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
-    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-    if (setter) { setter.call(el, value); } else { el.value = value; }
-  } else if (el.isContentEditable) {
-    el.textContent = value;
-  } else {
-    throw new Error('The matched element is not a fillable input. Target the inner input element, or use page.clickText to open it first.');
-  }
-  el.dispatchEvent(new Event('input', { bubbles: true }));
-  el.dispatchEvent(new Event('change', { bubbles: true }));
-};
+${buildFillElementPageHelper('The matched element is not a fillable input. Target the inner input element, or use page.clickText to open it first.')}
 const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const waitLimit = (timeoutMs) =>
   typeof timeoutMs === 'number' && timeoutMs > 0 ? Math.min(timeoutMs, 25000) : 15000;

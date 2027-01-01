@@ -166,6 +166,7 @@ describe('memory page title sanitization', () => {
     expect(sanitizeMemoryPageTitle('file:///tmp/report.html?token=secret#fragment')).toBe(
       'file:///tmp/report.html'
     );
+    expect(sanitizeMemoryPageTitle('https://[malformed')).toBe('');
   });
 });
 

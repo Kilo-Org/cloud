@@ -1,7 +1,7 @@
 export const sanitizeTabContextText = (text: string): string =>
   text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
-export const sanitizeTabContextUrl = (url: string): string => {
+export const sanitizeTabContextUrl = (url: string, fallback = '[invalid URL]'): string => {
   try {
     const parsedUrl = new URL(url);
 
@@ -12,6 +12,6 @@ export const sanitizeTabContextUrl = (url: string): string => {
 
     return parsedUrl.toString();
   } catch {
-    return '[invalid URL]';
+    return fallback;
   }
 };

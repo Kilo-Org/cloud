@@ -447,7 +447,7 @@ class FakeKeyboardEvent {
   }
 }
 
-/** Stands in for `HTMLInputElement`: a real value accessor so the native-setter path in `__fillElement` runs. */
+/** Stands in for `HTMLInputElement`: a real value accessor so the native-setter path in `fillElement` runs. */
 class FakeInputElement {
   #value = '';
   readonly events: { type: string; key?: string }[] = [];
@@ -1218,20 +1218,6 @@ describe('browser tool session', () => {
     expect(session.consoleMessages().map(message => message.text)).toStrictEqual([
       'after same-origin navigation',
     ]);
-    await expect(session.callTool('browser_console_messages', {})).resolves.toStrictEqual({
-      ok: true,
-      value: '[log] after same-origin navigation',
-    });
-    await expect(
-      session.callTool('browser_console_messages', { all: true })
-    ).resolves.toStrictEqual({
-      ok: true,
-      value: [
-        '[log] before subframe navigation',
-        '[log] before same-origin navigation',
-        '[log] after same-origin navigation',
-      ].join('\n'),
-    });
 
     log('before cross-origin navigation');
     debuggerApi.emitEvent(7, 'Page.frameNavigated', {
@@ -1341,61 +1327,6 @@ describe('browser tool session', () => {
     expect(requests).toHaveLength(MAX_BROWSER_TOOL_NETWORK_REQUESTS);
     expect(requests.at(-1)?.requestId).toBe(`r-${MAX_BROWSER_TOOL_NETWORK_REQUESTS + 2}`);
     expect(requests.some(request => request.requestId === 'fail-1')).toBe(false);
-  });
-
-  it('renders the body part with the shared field rules', async () => {
-    const { debuggerApi, session } = createSession({
-      responseBodies: { r1: { body: '{"ok":true,"refreshToken":"rt-fixture-1"}' } },
-    });
-
-    await session.attach();
-    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
-      request: { url: 'https://example.com/api' },
-      requestId: 'r1',
-    });
-    debuggerApi.emitEvent(7, 'Network.responseReceived', {
-      requestId: 'r1',
-      response: { status: 200 },
-    });
-
-    const result = await session.callTool('kilo_browser_network_request', {
-      number: 1,
-      part: 'body',
-    });
-
-    const text = JSON.stringify(result);
-
-    expect(text).toContain(String.raw`\"refreshToken\": \"[REDACTED]\"`);
-    expect(text).not.toContain('rt-fixture-1');
-  });
-
-  it('replaces fields inside a base64 response body', async () => {
-    const { debuggerApi, session } = createSession({
-      responseBodies: {
-        r1: { base64Encoded: true, body: btoa('{"ok":true,"sessionId":"s-fixture-1"}') },
-      },
-    });
-
-    await session.attach();
-    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
-      request: { url: 'https://example.com/api' },
-      requestId: 'r1',
-    });
-    debuggerApi.emitEvent(7, 'Network.responseReceived', {
-      requestId: 'r1',
-      response: { status: 200 },
-    });
-
-    const result = await session.callTool('kilo_browser_network_request', {
-      number: 1,
-      part: 'body',
-    });
-
-    const text = JSON.stringify(result);
-
-    expect(text).toContain('(base64, decoded)');
-    expect(text).toContain(String.raw`\"sessionId\": \"[REDACTED]\"`);
-    expect(text).not.toContain('s-fixture-1');
   });
 
   it('records the frame id and scopes requests since load to the main-frame document', async () => {
@@ -1532,23 +1463,6 @@ describe('browser tool session', () => {
     expect(session.networkRequests()).toStrictEqual([]);
     expect(session.networkRequestsSinceLoad()).toStrictEqual([]);
 
-    const scope = { readableOrigins: ['https://granted.example'] };
-    await expect(
-      session.callTool('kilo_browser_network_requests', {}, scope)
-    ).resolves.toStrictEqual({ ok: true, value: 'No network requests.' });
-    await expect(
-      session.callTool('kilo_browser_network_request', { number: 1 }, scope)
-    ).resolves.toStrictEqual({
-      error: 'No matching network request. List the network requests for the numbered list.',
-      ok: false,
-    });
-    await expect(
-      session.callTool('kilo_browser_network_request', { part: 'body', requestId: 'api-a' }, scope)
-    ).resolves.toStrictEqual({
-      error: 'No matching network request. List the network requests for the numbered list.',
-      ok: false,
-    });
-
     // Requests from the new page are then cleared by a non-Document navigation.
     debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
       frameId: 'main',
@@ -1566,9 +1480,6 @@ describe('browser tool session', () => {
     });
 
     expect(session.networkRequests()).toStrictEqual([]);
-    await expect(
-      session.callTool('kilo_browser_network_requests', {}, scope)
-    ).resolves.toStrictEqual({ ok: true, value: 'No network requests.' });
   });
 
   it('keeps only the committed navigation requests on normal navigations', async () => {
@@ -1737,15 +1648,8 @@ describe('browser tool session', () => {
     expect(session.networkRequests().map(request => request.requestId)).toStrictEqual(['doc-next']);
   });
 
-  it('clears a failed same-URL document on a bfcache restore for scoped tools', async () => {
-    const { debuggerApi, session } = createSession({
-      responseBodies: { 'failed-post': { body: '{"value":"restored"}' } },
-    });
-    const scope = { readableOrigins: ['https://granted.example'] };
-    const noMatch = {
-      error: 'No matching network request. List the network requests for the numbered list.',
-      ok: false,
-    };
+  it('clears a failed same-URL document on a bfcache restore', async () => {
+    const { debuggerApi, session } = createSession();
 
     await session.attach();
     debuggerApi.emitEvent(7, 'Page.frameNavigated', {
@@ -1782,19 +1686,6 @@ describe('browser tool session', () => {
     });
 
     expect(session.networkRequests()).toStrictEqual([]);
-    await expect(
-      session.callTool('kilo_browser_network_requests', {}, scope)
-    ).resolves.toStrictEqual({ ok: true, value: 'No network requests.' });
-    await expect(
-      session.callTool('kilo_browser_network_request', { number: 1 }, scope)
-    ).resolves.toStrictEqual(noMatch);
-    await expect(
-      session.callTool(
-        'kilo_browser_network_request',
-        { part: 'body', requestId: 'failed-post' },
-        scope
-      )
-    ).resolves.toStrictEqual(noMatch);
   });
 
   it('restricts loader-id-less URL fallback to a single pending document', async () => {
@@ -1861,7 +1752,6 @@ describe('browser tool session', () => {
 
   it('ignores late requests for a retired main-frame loader across frame swaps', async () => {
     const { debuggerApi, session } = createSession();
-    const scope = { readableOrigins: ['https://granted.example'] };
 
     await session.attach();
     debuggerApi.emitEvent(7, 'Page.frameNavigated', {
@@ -1925,32 +1815,10 @@ describe('browser tool session', () => {
     });
 
     expect(session.networkRequests().map(request => request.requestId)).toStrictEqual(['api-b']);
-    await expect(
-      session.callTool('kilo_browser_network_requests', {}, scope)
-    ).resolves.toStrictEqual({ ok: true, value: '1. GET https://granted.example/api' });
-    await expect(
-      session.callTool('kilo_browser_network_request', { requestId: 'late-no-frame' }, scope)
-    ).resolves.toStrictEqual({
-      error: 'No matching network request. List the network requests for the numbered list.',
-      ok: false,
-    });
-    await expect(
-      session.callTool('kilo_browser_network_request', { requestId: 'late-old-frame' }, scope)
-    ).resolves.toStrictEqual({
-      error: 'No matching network request. List the network requests for the numbered list.',
-      ok: false,
-    });
-    await expect(
-      session.callTool('kilo_browser_network_request', { requestId: 'late-aux' }, scope)
-    ).resolves.toStrictEqual({
-      error: 'No matching network request. List the network requests for the numbered list.',
-      ok: false,
-    });
   });
 
   it('keeps retired main-frame loaders rejected after many navigations', async () => {
     const { debuggerApi, session } = createSession();
-    const scope = { readableOrigins: ['https://granted.example'] };
 
     await session.attach();
     debuggerApi.emitEvent(7, 'Page.frameNavigated', {
@@ -1982,20 +1850,10 @@ describe('browser tool session', () => {
     });
 
     expect(session.networkRequests()).toStrictEqual([]);
-    await expect(
-      session.callTool('kilo_browser_network_requests', {}, scope)
-    ).resolves.toStrictEqual({ ok: true, value: 'No network requests.' });
-    await expect(
-      session.callTool('kilo_browser_network_request', { requestId: 'late-0' }, scope)
-    ).resolves.toStrictEqual({
-      error: 'No matching network request. List the network requests for the numbered list.',
-      ok: false,
-    });
   });
 
   it('ignores late requests for cleared subframe, frameless, and detached loaders', async () => {
     const { debuggerApi, session } = createSession();
-    const scope = { readableOrigins: ['https://granted.example'] };
 
     await session.attach();
     debuggerApi.emitEvent(7, 'Page.frameNavigated', {
@@ -2094,9 +1952,6 @@ describe('browser tool session', () => {
     });
 
     expect(session.networkRequests().map(request => request.requestId)).toStrictEqual(['api-b']);
-    await expect(
-      session.callTool('kilo_browser_network_requests', {}, scope)
-    ).resolves.toStrictEqual({ ok: true, value: '1. GET https://granted.example/api' });
   });
 
   it('treats an empty loader id as absent so worker requests stay visible after a navigation', async () => {
@@ -4509,6 +4364,7 @@ describe('browser tool session scripting backend', () => {
     });
 
     expect(input.value).toBe('ada@example.com');
+    expect(input.events.map(event => event.type)).toStrictEqual(['input', 'change']);
   });
 
   it('unchecks a checkbox when the contract value is the string "false"', async () => {
@@ -4615,6 +4471,21 @@ describe('browser tool session scripting backend', () => {
     expect(
       debuggerBackedSession.getToolUnavailableError('kilo_browser_console_messages')
     ).toBeUndefined();
+  });
+
+  it('guides a debugger-backed direct callTool for debugger-only tools to the debugger handlers', async () => {
+    const { session } = createSession();
+
+    await expect(session.callTool('kilo_browser_console_messages', {})).resolves.toStrictEqual({
+      error:
+        'kilo_browser_console_messages runs through the debugger tool handlers, not the scripting tool path.',
+      ok: false,
+    });
+    await expect(session.callTool('browser_network_requests', {})).resolves.toStrictEqual({
+      error:
+        'kilo_browser_network_requests runs through the debugger tool handlers, not the scripting tool path.',
+      ok: false,
+    });
   });
 });
 

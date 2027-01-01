@@ -18,6 +18,8 @@ import {
 import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
+import { captureException } from '@sentry/nextjs';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 
 const requestSchema = z.object({
   email: z.string().email(),
@@ -156,8 +158,16 @@ export const POST = withRestTiming('/api/auth/native/otp', async (request: Reque
   // trimmed, lowercased string; a plus suffix or Gmail dots stay part of it.
   const codeEmail = getDeliveredEmailAddress(email);
   const { code, challengeId } = await createSignInCode(codeEmail);
-  const result = await sendSignInCodeEmail(codeEmail, code);
-  if (!result.sent) {
+  let sent = false;
+  try {
+    const result = await sendSignInCodeEmail(codeEmail, code);
+    sent = result.sent;
+  } catch (error) {
+    captureException(sanitizeErrorForTelemetry(error, [codeEmail, code]), {
+      tags: { route: '/api/auth/native/otp', operation: 'send_sign_in_code_email' },
+    });
+  }
+  if (!sent) {
     await deleteSignInCode(codeEmail, code);
     await enforceResponseFloor(startTime);
     return NextResponse.json(

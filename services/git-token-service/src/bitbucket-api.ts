@@ -1,6 +1,7 @@
 import {
   BitbucketWorkspaceSlugSchema,
   collectBitbucketWorkspaceRepositories,
+  hasNonVisibleAscii,
   normalizeBitbucketUuid,
   type BitbucketRepository,
   type BitbucketRepositoryTraversalErrorCode,
@@ -50,14 +51,6 @@ export class BitbucketApiError extends Error {
 
 function isValidBitbucketPathSegment(value: string): boolean {
   return BitbucketWorkspaceSlugSchema.safeParse(value).success;
-}
-
-export function hasNonVisibleAscii(value: string): boolean {
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (code < 0x21 || code > 0x7e) return true;
-  }
-  return false;
 }
 
 export async function cancelBitbucketResponseBody(response: Response): Promise<void> {

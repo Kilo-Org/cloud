@@ -24,8 +24,7 @@ import { appShellRedirect } from '@/lib/app-shell/redirect';
 import { loadAppShellUser, type AppShellSession } from '@/lib/app-shell/session';
 import {
   APP_SHELL_FLOW_COOKIE,
-  appShellFlowCookieOptions,
-  createAppShellFlowToken,
+  attachAppShellFlowCookie,
   verifyAppShellFlowToken,
 } from '@/lib/integrations/oauth/app-shell-flow';
 import { beginProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
@@ -404,14 +403,7 @@ export async function startStatefulOAuthConnect(
 
   const response = NextResponse.redirect(buildOAuthUrl(state));
   if (shellSession) {
-    response.cookies.set(
-      APP_SHELL_FLOW_COOKIE,
-      await createAppShellFlowToken({
-        session: shellSession,
-        state,
-      }),
-      appShellFlowCookieOptions()
-    );
+    await attachAppShellFlowCookie(response, { session: shellSession, state });
   }
   return response;
 }

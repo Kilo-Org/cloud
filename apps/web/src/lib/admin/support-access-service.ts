@@ -236,6 +236,7 @@ export type SupportGrantSummary = {
   reason: string;
   ticketReference: string | null;
   requestedAt: string;
+  requestedDurationSeconds: number;
   requestExpiresAt: string | null;
   issuedAt: string | null;
   expiresAt: string | null;
@@ -269,6 +270,7 @@ export function toSupportGrantSummary(
     reason: grant.reason,
     ticketReference: grant.ticket_reference,
     requestedAt: grant.requested_at,
+    requestedDurationSeconds: grant.requested_duration_seconds,
     requestExpiresAt: grant.request_expires_at,
     issuedAt: grant.issued_at,
     expiresAt: grant.expires_at,

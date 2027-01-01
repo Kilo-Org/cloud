@@ -1,4 +1,4 @@
-import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import {
   MANAGER_LOGIN_PATH,
@@ -7,6 +7,7 @@ import {
 } from '@kilocode/sts-contracts';
 import type { SHARED_SECRET_FOLDER_PATH } from '@kilocode/sts-contracts';
 import { MANAGER_FETCH_TIMEOUT_MS, MINTING_FOLDER } from '../constants';
+import { readBoundedJson } from '../http-json';
 import { parseRetryAfterMs } from '../retry-after';
 import type { ManagerConfig } from '../env';
 import { currentTraceContext, withTraceRequestInit } from '../trace';
@@ -216,24 +217,12 @@ type CappedJsonResult =
 
 /** Reads a JSON body only up to `limit` bytes, distinguishing overflow from invalid JSON. */
 async function readCappedJsonResult(response: Response, limit: number): Promise<CappedJsonResult> {
-  const declared = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > limit) {
-    void response.body?.cancel().catch(() => undefined);
-    return { ok: false, reason: 'too_large' };
-  }
-  if (response.body === null) return { ok: false, reason: 'invalid' };
-  const read = await readBoundedBody(response.body, limit);
-  if (!read.ok) {
-    if (read.reason === 'too_large') return { ok: false, reason: 'too_large' };
-    // A mid-body disconnect is a transport failure, never a parsed answer: callers settle
-    // their execution claim from this typed error instead of hanging.
+  const read = await readBoundedJson(response, limit);
+  if (read.ok) return { ok: true, value: read.value };
+  if (read.reason === 'read_failed') {
     throw new ManagerUnreachableError('manager response stream failed', null);
   }
-  try {
-    return { ok: true, value: JSON.parse(new TextDecoder().decode(read.bytes)) };
-  } catch {
-    return { ok: false, reason: 'invalid' };
-  }
+  return { ok: false, reason: read.reason === 'too_large' ? 'too_large' : 'invalid' };
 }
 
 /** Reads a JSON body only up to `limit` bytes; null on overflow or invalid JSON (never partial). */

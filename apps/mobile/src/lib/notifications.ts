@@ -98,6 +98,9 @@ import {
 } from './needs-input-presentation';
 import { ANDROID_NOTIFICATION_CHANNELS_MARKER_KEY } from './storage-keys';
 
+/** The single cache key every surface reads and invalidates for the device push token. */
+export const DEVICE_PUSH_TOKEN_QUERY_KEY = ['devicePushToken'] as const;
+
 const easConfigSchema = z.object({ projectId: z.string().min(1) });
 
 function getProjectId(): string {

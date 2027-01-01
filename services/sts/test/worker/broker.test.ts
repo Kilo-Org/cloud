@@ -1,10 +1,9 @@
 import {
-  BROKER_CALLER_BUCKET_MS,
   mintBrokerCallerProof,
-  type BrokerMethod,
   type BundleResult,
   type MintRequest,
 } from '@kilocode/sts-contracts';
+import { mintUnboundedBrokerCallerProof } from '@kilocode/sts-contracts/testing';
 import { runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
@@ -28,57 +27,6 @@ function callerKeysEnv(keys: Record<string, string>): Env {
   return Object.assign(Object.defineProperties({}, Object.getOwnPropertyDescriptors(env)), {
     STS_BROKER_CALLER_HMAC_KEYS: JSON.stringify(keys),
   }) as Env;
-}
-
-function toBase64url(bytes: Uint8Array): string {
-  const binString = Array.from(bytes, byte => String.fromCodePoint(byte)).join('');
-  return btoa(binString).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-/** Pre-bound canonical text, used only to mint proofs for arguments outside the current bounds. */
-function unboundedCanonicalArgument(value: unknown): string {
-  if (value === undefined) return 'undefined';
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
-    return JSON.stringify(value);
-  }
-  if (typeof value === 'number' && Number.isFinite(value)) return JSON.stringify(value);
-  if (Array.isArray(value)) {
-    return `[${Array.from(value, unboundedCanonicalArgument).join(',')}]`;
-  }
-  if (typeof value === 'object') {
-    const prototype: unknown = Object.getPrototypeOf(value);
-    if (prototype === Object.prototype || prototype === null) {
-      const members = Object.entries(value)
-        .filter(([, member]) => member !== undefined)
-        .sort(([left], [right]) => (left < right ? -1 : 1))
-        .map(([key, member]) => `${JSON.stringify(key)}:${unboundedCanonicalArgument(member)}`);
-      return `{${members.join(',')}}`;
-    }
-  }
-  throw new TypeError('a broker RPC argument is not plain data');
-}
-
-async function mintUnboundedProof(
-  key: string,
-  method: BrokerMethod,
-  caller: string,
-  args: readonly unknown[]
-): Promise<string> {
-  const encoder = new TextEncoder();
-  const digest = new Uint8Array(
-    await crypto.subtle.digest('SHA-256', encoder.encode(unboundedCanonicalArgument(args)))
-  );
-  const cryptoKey = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(key),
-    { name: 'HMAC', hash: 'SHA-384' },
-    false,
-    ['sign']
-  );
-  const bucket = Math.floor(Date.now() / BROKER_CALLER_BUCKET_MS);
-  const message = `v3\nSecretsBroker\n${method}\n${config.environment}\n${caller}\n${bucket}\n${toBase64url(digest)}`;
-  const tag = new Uint8Array(await crypto.subtle.sign('HMAC', cryptoKey, encoder.encode(message)));
-  return `v3.${toBase64url(tag)}`;
 }
 
 function argumentBoundViolations(): unknown[] {
@@ -579,7 +527,9 @@ describe('SecretsBroker caller proof', () => {
       const proof =
         request === cyclic
           ? `v3.${'A'.repeat(64)}`
-          : await mintUnboundedProof(O11Y_BROKER_KEY, 'getBundle', 'o11y', [request]);
+          : await mintUnboundedBrokerCallerProof(O11Y_BROKER_KEY, 'getBundle', 'o11y', [request], {
+              environment: config.environment,
+            });
       await expect(
         new SecretsBroker(bindingContext('o11y'), brokerEnv).getBundle(request, proof)
       ).resolves.toEqual({ status: 'denied', reason: 'identity_rejected' });
@@ -599,7 +549,13 @@ describe('SecretsBroker caller proof', () => {
       const proof =
         request === cyclic
           ? `v3.${'A'.repeat(64)}`
-          : await mintUnboundedProof(O11Y_BROKER_KEY, 'mintTokens', 'usage-ingest', [request]);
+          : await mintUnboundedBrokerCallerProof(
+              O11Y_BROKER_KEY,
+              'mintTokens',
+              'usage-ingest',
+              [request],
+              { environment: config.environment }
+            );
       await expect(
         new SecretsBroker(bindingContext('usage-ingest'), brokerEnv).mintTokens(
           request as MintRequest,
@@ -624,7 +580,13 @@ describe('SecretsBroker caller proof', () => {
       const proof =
         request === cyclic
           ? `v3.${'A'.repeat(64)}`
-          : await mintUnboundedProof(O11Y_BROKER_KEY, 'secretCrudChallenge', 'uts', args);
+          : await mintUnboundedBrokerCallerProof(
+              O11Y_BROKER_KEY,
+              'secretCrudChallenge',
+              'uts',
+              args,
+              { environment: config.environment }
+            );
       await expect(
         new SecretsBroker(bindingContext('uts'), brokerEnv).secretCrudChallenge(
           request,

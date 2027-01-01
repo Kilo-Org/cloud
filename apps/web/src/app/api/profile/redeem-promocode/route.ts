@@ -31,7 +31,10 @@ export async function POST(
     return NextResponse.json({ error: 'Invalid JSON in request body' }, { status: 400 });
   }
 
-  const { credit_category } = body as { credit_category?: unknown };
+  const credit_category =
+    typeof body === 'object' && body !== null && !Array.isArray(body) && 'credit_category' in body
+      ? body.credit_category
+      : undefined;
 
   if (!credit_category || typeof credit_category !== 'string') {
     return NextResponse.json({ error: 'Promotional code is required' }, { status: 400 });

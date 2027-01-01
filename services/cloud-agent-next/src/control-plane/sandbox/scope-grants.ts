@@ -124,23 +124,43 @@ export function writeScopeGrant(db: GrantDatabase, grant: SessionCredentialGrant
 }
 
 /**
- * Removes a session from every scope grant and retires the accepted-handle set
- * of any grant that lost its last member. Both writes run in the caller's
- * `transactionSync`, so the SQL delete and the KV retirement commit together.
+ * Removes sessions from every scope grant and retires the accepted-handle set
+ * of any grant that lost its last member. The table is scanned once for the
+ * whole batch and each modified grant is written at most once. Both writes run
+ * in the caller's `transactionSync`, so the SQL delete and the KV retirement
+ * commit together.
  */
-export function removeScopeMember(
+export function removeScopeMembers(
   db: GrantDatabase,
   store: SyncAcceptedHandleStorage,
-  sessionId: string
+  sessionIds: readonly string[]
 ): void {
+  const uniqueSessionIds = [...new Set(sessionIds)];
+  if (uniqueSessionIds.length === 0) return;
   for (const grant of listScopeGrants(db)) {
-    const remaining = removeSessionCredentialMembership([grant], sessionId)[0];
+    let remaining: SessionCredentialGrant | undefined = grant;
+    for (const sessionId of uniqueSessionIds) {
+      if (remaining === undefined) break;
+      remaining = removeSessionCredentialMembership([remaining], sessionId)[0];
+    }
     if (remaining === undefined) {
       const id = scopeGrantId(grant);
       db.delete(scopeGrants).where(eq(scopeGrants.id, id)).run();
       retireAcceptedHandlesSync(store, id);
     } else if (remaining !== grant) writeScopeGrant(db, remaining);
   }
+}
+
+/**
+ * Removes a session from every scope grant and retires the accepted-handle set
+ * of any grant that lost its last member.
+ */
+export function removeScopeMember(
+  db: GrantDatabase,
+  store: SyncAcceptedHandleStorage,
+  sessionId: string
+): void {
+  removeScopeMembers(db, store, [sessionId]);
 }
 
 /** Deletes every scope grant and the whole accepted-handle side store together. */

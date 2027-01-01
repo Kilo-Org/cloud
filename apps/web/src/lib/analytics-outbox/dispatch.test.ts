@@ -41,9 +41,7 @@ jest.mock('@sentry/nextjs', () => ({
 
 jest.mock('@kilocode/db/analytics-outbox', () => ({
   claimDueOutboxEvents: jest.fn(),
-  markOutboxDelivered: jest.fn(),
   markOutboxDeliveredBatch: jest.fn(),
-  markOutboxRetry: jest.fn(),
   markOutboxRetryBatch: jest.fn(),
   purgeExpired: jest.fn(),
   reclaimStaleSendingEvents: jest.fn(),

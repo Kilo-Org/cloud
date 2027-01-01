@@ -37,7 +37,7 @@ const GITHUB_API = 'https://api.github.com';
 const GITHUB_REQUEST_TIMEOUT_MS = 10_000;
 const FILE_INDEX_TTL_MS = 2 * 60_000;
 const FILE_INDEX_MAX_ENTRIES = 4;
-const FILE_PAGE_FETCH_CONCURRENCY = 4;
+export const HOSTED_PULL_REQUEST_FILE_FETCH_CONCURRENCY = 4;
 const SCAN_COORDINATION_TTL_MS = 15_000;
 const SCAN_COORDINATION_MAX_LIFETIME_MS = 60_000;
 const SCAN_COORDINATION_MAX_ENTRIES = 8;
@@ -120,6 +120,12 @@ type FileScanCoordination = {
   terminated: boolean;
   cancelled: boolean;
   outcome: CoordinatedScanOutcome | null;
+  activeClaims: number;
+};
+
+type FileScanOwnership = {
+  coordinationKey: string;
+  entry: FileScanCoordination;
 };
 
 const fileIndexCache = new Map<string, PullRequestFileIndex>();
@@ -171,6 +177,10 @@ function writeFileIndex(key: string, index: PullRequestFileIndexData): void {
   fileIndexCache.set(key, { ...index, expiresAt: now + FILE_INDEX_TTL_MS });
 }
 
+function deleteFileIndex(key: string): void {
+  fileIndexCache.delete(key);
+}
+
 function pruneScanCoordinators(now: number): void {
   for (const [key, entry] of scanCoordinators) {
     if (entry.generation !== scanCoordinationGeneration || entry.expiresAt <= now) {
@@ -180,13 +190,28 @@ function pruneScanCoordinators(now: number): void {
   }
 }
 
+export function resetHostedWorkspacePullRequestCachesForTest(): void {
+  fileIndexCache.clear();
+  for (const entry of scanCoordinators.values()) {
+    entry.cancelled = true;
+    entry.terminated = true;
+  }
+  scanCoordinators.clear();
+  scanCoordinationGeneration += 1;
+}
+
 function claimScanCoordinator(
   key: string,
   now: number
 ): { role: 'owner' | 'waiter'; entry: FileScanCoordination } {
   pruneScanCoordinators(now);
   const existing = scanCoordinators.get(key);
-  if (existing !== undefined && !existing.terminated && !existing.cancelled) {
+  if (
+    existing !== undefined &&
+    !existing.cancelled &&
+    (!existing.terminated || existing.outcome?.kind === 'complete')
+  ) {
+    existing.activeClaims += 1;
     return { role: 'waiter', entry: existing };
   }
   if (existing !== undefined) scanCoordinators.delete(key);
@@ -208,6 +233,7 @@ function claimScanCoordinator(
     terminated: false,
     cancelled: false,
     outcome: null,
+    activeClaims: 1,
   };
   scanCoordinators.set(key, entry);
   return { role: 'owner', entry };
@@ -219,6 +245,10 @@ function ownsScanCoordinator(key: string, entry: FileScanCoordination): boolean 
     entry.generation === scanCoordinationGeneration &&
     scanCoordinators.get(key) === entry
   );
+}
+
+function releaseScanCoordinatorClaim(entry: FileScanCoordination): void {
+  if (entry.activeClaims > 0) entry.activeClaims -= 1;
 }
 
 function publishCoordinatorPage(
@@ -261,10 +291,48 @@ function finishScanCoordinator(
   outcome: CoordinatedScanOutcome | null,
   cancelled = false
 ): void {
-  if (scanCoordinators.get(key) === entry) scanCoordinators.delete(key);
   if (cancelled) entry.cancelled = true;
+  if (cancelled || outcome?.kind !== 'complete') {
+    if (scanCoordinators.get(key) === entry) scanCoordinators.delete(key);
+  }
   entry.terminated = true;
   entry.outcome = outcome;
+}
+
+function commitFileIndex(
+  key: string,
+  index: PullRequestFileIndexData,
+  ownership: FileScanOwnership | null
+): void {
+  if (ownership !== null) {
+    releaseScanCoordinatorClaim(ownership.entry);
+    if (!ownsScanCoordinator(ownership.coordinationKey, ownership.entry)) return;
+    writeFileIndex(key, index);
+    if (scanCoordinators.get(ownership.coordinationKey) === ownership.entry) {
+      scanCoordinators.delete(ownership.coordinationKey);
+    }
+    return;
+  }
+  writeFileIndex(key, index);
+}
+
+function releaseFileIndexOwnership(
+  ownership: FileScanOwnership | null,
+  options: { preserveShared?: boolean } = {}
+): void {
+  if (ownership === null) return;
+  const { entry } = ownership;
+  releaseScanCoordinatorClaim(entry);
+  if (
+    options.preserveShared === true &&
+    entry.outcome?.kind === 'complete' &&
+    entry.activeClaims > 0
+  ) {
+    return;
+  }
+  if (scanCoordinators.get(ownership.coordinationKey) === entry) {
+    scanCoordinators.delete(ownership.coordinationKey);
+  }
 }
 
 function sleep(ms: number): Promise<void> {
@@ -403,16 +471,6 @@ async function waitForFileMatch(
     if (entry.expiresAt <= now || now >= deadline) return { kind: 'fallback' };
     await sleep(SCAN_COORDINATION_POLL_MS);
   }
-}
-
-export function resetHostedWorkspacePullRequestCachesForTest(): void {
-  fileIndexCache.clear();
-  for (const entry of scanCoordinators.values()) {
-    entry.cancelled = true;
-    entry.terminated = true;
-  }
-  scanCoordinators.clear();
-  scanCoordinationGeneration += 1;
 }
 
 export type PullRequestTarget = {
@@ -583,7 +641,10 @@ async function buildFileIndex(
       if (page === 1) {
         trackPage(1);
       } else if (parallelLastPage !== null && page <= parallelLimit()) {
-        while (nextPageToFetch <= parallelLimit() && pending.size < FILE_PAGE_FETCH_CONCURRENCY) {
+        while (
+          nextPageToFetch <= parallelLimit() &&
+          pending.size < HOSTED_PULL_REQUEST_FILE_FETCH_CONCURRENCY
+        ) {
           trackPage(nextPageToFetch);
           nextPageToFetch += 1;
         }
@@ -657,12 +718,10 @@ async function buildFileIndex(
 
 async function runOwnedFileIndexScan(
   target: PullRequestTarget,
-  headSha: string,
   coordinationKey: string,
   coordination: FileScanCoordination,
   wantedPath?: string
 ): Promise<BuildFileIndexResult> {
-  const key = fileIndexKey(target, headSha);
   try {
     const result = await buildFileIndex(target, {
       ...(wantedPath === undefined ? {} : { wantedPath }),
@@ -670,9 +729,6 @@ async function runOwnedFileIndexScan(
         publishCoordinatorPage(coordinationKey, coordination, page, files, hasNext),
     });
     if (result.complete) {
-      if (ownsScanCoordinator(coordinationKey, coordination)) {
-        writeFileIndex(key, result.index);
-      }
       finishScanCoordinator(coordinationKey, coordination, {
         kind: 'complete',
         index: result.index,
@@ -701,36 +757,143 @@ async function runOwnedFileIndexScan(
 
 async function runUncoordinatedFileIndexScan(
   target: PullRequestTarget,
-  headSha: string,
   wantedPath?: string
 ): Promise<BuildFileIndexResult> {
-  const result = await buildFileIndex(target, {
+  return await buildFileIndex(target, {
     ...(wantedPath === undefined ? {} : { wantedPath }),
   });
-  if (result.complete) writeFileIndex(fileIndexKey(target, headSha), result.index);
-  return result;
+}
+
+type PullRequestFileListResult =
+  | { files: PullRequestFileSummary[]; truncated: boolean; needsRevalidation: false }
+  | {
+      files: PullRequestFileSummary[];
+      truncated: boolean;
+      needsRevalidation: true;
+      key: string;
+      pendingIndex: PullRequestFileIndexData | null;
+      ownership: FileScanOwnership | null;
+    };
+
+async function listPullRequestFilesLookup(
+  target: PullRequestTarget,
+  headSha: string
+): Promise<PullRequestFileListResult> {
+  const key = fileIndexKey(target, headSha);
+  const cached = readFileIndex(key);
+  if (cached !== null) {
+    return { files: cached.summaries, truncated: cached.truncated, needsRevalidation: false };
+  }
+  const coordinationKey = scanCoordinationKey(target, headSha);
+  const claim = claimScanCoordinator(coordinationKey, Date.now());
+  if (claim.role === 'waiter') {
+    const waited = await waitForListBuild(claim.entry);
+    if (waited.kind === 'complete') {
+      return {
+        files: waited.index.summaries,
+        truncated: waited.index.truncated,
+        needsRevalidation: true,
+        key,
+        pendingIndex: waited.index,
+        ownership: { coordinationKey, entry: claim.entry },
+      };
+    }
+    releaseScanCoordinatorClaim(claim.entry);
+    if (waited.kind === 'failure') throw new GitHubRequestError(waited.failure);
+    const fallback = await runUncoordinatedFileIndexScan(target);
+    return {
+      files: fallback.index.summaries,
+      truncated: fallback.index.truncated,
+      needsRevalidation: true,
+      key,
+      pendingIndex: fallback.complete ? fallback.index : null,
+      ownership: null,
+    };
+  }
+  const result = await runOwnedFileIndexScan(target, coordinationKey, claim.entry);
+  return {
+    files: result.index.summaries,
+    truncated: result.index.truncated,
+    needsRevalidation: true,
+    key,
+    pendingIndex: result.complete ? result.index : null,
+    ownership: result.complete ? { coordinationKey, entry: claim.entry } : null,
+  };
 }
 
 export async function listPullRequestFiles(
   target: PullRequestTarget,
   headSha: string
 ): Promise<{ files: PullRequestFileSummary[]; truncated: boolean }> {
+  const result = await listPullRequestFilesLookup(target, headSha);
+  if (result.needsRevalidation && result.pendingIndex !== null) {
+    commitFileIndex(result.key, result.pendingIndex, result.ownership);
+  }
+  return { files: result.files, truncated: result.truncated };
+}
+
+type PullRequestFileLookup =
+  | { file: PullRequestFile | null; needsRevalidation: false }
+  | {
+      file: PullRequestFile | null;
+      needsRevalidation: true;
+      key: string;
+      pendingIndex: PullRequestFileIndexData | null;
+      ownership: FileScanOwnership | null;
+    };
+
+async function findPullRequestFileLookup(
+  target: PullRequestTarget,
+  headSha: string,
+  path: string
+): Promise<PullRequestFileLookup> {
   const key = fileIndexKey(target, headSha);
   const cached = readFileIndex(key);
-  if (cached !== null) return { files: cached.summaries, truncated: cached.truncated };
+  if (cached !== null) {
+    const page = cached.pathToPage.get(path);
+    if (page === undefined) return { file: null, needsRevalidation: false };
+    const pageResult = await readFilePage(target, page);
+    return {
+      file: pageResult.files.find(file => file.filename === path) ?? null,
+      needsRevalidation: true,
+      key,
+      pendingIndex: null,
+      ownership: null,
+    };
+  }
   const coordinationKey = scanCoordinationKey(target, headSha);
   const claim = claimScanCoordinator(coordinationKey, Date.now());
   if (claim.role === 'waiter') {
-    const waited = await waitForListBuild(claim.entry);
-    if (waited.kind === 'complete') {
-      return { files: waited.index.summaries, truncated: waited.index.truncated };
+    const waited = await waitForFileMatch(target, claim.entry, path).finally(() =>
+      releaseScanCoordinatorClaim(claim.entry)
+    );
+    if (waited.kind === 'match') {
+      return {
+        file: waited.match,
+        needsRevalidation: true,
+        key,
+        pendingIndex: null,
+        ownership: null,
+      };
     }
     if (waited.kind === 'failure') throw new GitHubRequestError(waited.failure);
-    const fallback = await runUncoordinatedFileIndexScan(target, headSha);
-    return { files: fallback.index.summaries, truncated: fallback.index.truncated };
+    const fallback = await runUncoordinatedFileIndexScan(target, path);
+    return {
+      file: fallback.match,
+      needsRevalidation: true,
+      key,
+      pendingIndex: fallback.complete ? fallback.index : null,
+      ownership: null,
+    };
   }
-  const result = await runOwnedFileIndexScan(target, headSha, coordinationKey, claim.entry);
-  return { files: result.index.summaries, truncated: result.index.truncated };
+  const result = await runOwnedFileIndexScan(target, coordinationKey, claim.entry, path);
+  return {
+    file: result.match,
+    needsRevalidation: true,
+    key,
+    pendingIndex: result.complete ? result.index : null,
+    ownership: result.complete ? { coordinationKey, entry: claim.entry } : null,
+  };
 }
 
 export async function findPullRequestFile(
@@ -738,25 +901,11 @@ export async function findPullRequestFile(
   headSha: string,
   path: string
 ): Promise<PullRequestFile | null> {
-  const key = fileIndexKey(target, headSha);
-  const cached = readFileIndex(key);
-  if (cached !== null) {
-    const page = cached.pathToPage.get(path);
-    if (page === undefined) return null;
-    const pageResult = await readFilePage(target, page);
-    return pageResult.files.find(file => file.filename === path) ?? null;
+  const result = await findPullRequestFileLookup(target, headSha, path);
+  if (result.needsRevalidation && result.pendingIndex !== null) {
+    commitFileIndex(result.key, result.pendingIndex, result.ownership);
   }
-  const coordinationKey = scanCoordinationKey(target, headSha);
-  const claim = claimScanCoordinator(coordinationKey, Date.now());
-  if (claim.role === 'waiter') {
-    const waited = await waitForFileMatch(target, claim.entry, path);
-    if (waited.kind === 'match') return waited.match;
-    if (waited.kind === 'failure') throw new GitHubRequestError(waited.failure);
-    const fallback = await runUncoordinatedFileIndexScan(target, headSha, path);
-    return fallback.match;
-  }
-  const result = await runOwnedFileIndexScan(target, headSha, coordinationKey, claim.entry, path);
-  return result.match;
+  return result.file;
 }
 
 function reasonForGitHubFailure(
@@ -921,7 +1070,7 @@ async function resolveInstallationCredential(
     userId: workspace.userId,
     ...(workspace.organizationId === null ? {} : { orgId: workspace.organizationId }),
   };
-  let organizationRoute;
+  let organizationRoute: Awaited<ReturnType<typeof resolveGitHubEgressRouteForOrganization>>;
   try {
     organizationRoute = await resolveGitHubEgressRouteForOrganization({
       organizationId: workspace.organizationId,
@@ -1120,8 +1269,8 @@ function linkedOutput(
 
 async function readLinkedPullRequestFiles(
   linked: LinkedPullRequest
-): Promise<{ files: PullRequestFileSummary[]; truncated: boolean }> {
-  return await listPullRequestFiles(linked.target, linked.output.headSha);
+): Promise<PullRequestFileListResult> {
+  return await listPullRequestFilesLookup(linked.target, linked.output.headSha);
 }
 
 function fileFailureOutput(
@@ -1149,19 +1298,32 @@ export const getHostedWorkspacePullRequest = protectedProcedure
     }
     try {
       const files = await readLinkedPullRequestFiles(resolution.linked);
-      const revalidated = await revalidateLinkedPullRequest(resolution.linked);
-      if (revalidated.kind === 'moved') {
-        return {
-          status: 'stale' as const,
-          workspaceId: workspace.workspaceId,
-          reason: 'pull_request_changed' as const,
-          pullRequest: null,
-          truncated: false,
-          files: [],
-        };
-      }
-      if (revalidated.kind !== 'same') {
-        return failureOutput(workspace.workspaceId, revalidated);
+      if (files.needsRevalidation) {
+        const revalidated = await revalidateLinkedPullRequest(resolution.linked);
+        if (revalidated.kind === 'moved') {
+          deleteFileIndex(files.key);
+          releaseFileIndexOwnership(files.ownership);
+          return {
+            status: 'stale' as const,
+            workspaceId: workspace.workspaceId,
+            reason: 'pull_request_changed' as const,
+            pullRequest: null,
+            truncated: false,
+            files: [],
+          };
+        }
+        if (revalidated.kind === 'unverified') {
+          deleteFileIndex(files.key);
+          releaseFileIndexOwnership(files.ownership);
+          return failureOutput(workspace.workspaceId, revalidated);
+        }
+        if (revalidated.kind === 'unavailable') {
+          releaseFileIndexOwnership(files.ownership, { preserveShared: true });
+          return failureOutput(workspace.workspaceId, revalidated);
+        }
+        if (files.pendingIndex !== null) {
+          commitFileIndex(files.key, files.pendingIndex, files.ownership);
+        }
       }
       return linkedOutput(workspace.workspaceId, resolution.linked, files);
     } catch (error) {
@@ -1197,9 +1359,9 @@ export const getHostedWorkspacePullRequestFile = protectedProcedure
         patch: null,
       };
     }
-    let file: PullRequestFile | null;
+    let lookup: PullRequestFileLookup;
     try {
-      file = await findPullRequestFile(resolution.linked.target, headSha, input.path);
+      lookup = await findPullRequestFileLookup(resolution.linked.target, headSha, input.path);
     } catch (error) {
       if (!(error instanceof GitHubRequestError)) throw error;
       return {
@@ -1211,20 +1373,34 @@ export const getHostedWorkspacePullRequestFile = protectedProcedure
         patch: null,
       };
     }
-    const revalidated = await revalidateLinkedPullRequest(resolution.linked);
-    if (revalidated.kind === 'moved') {
-      return {
-        status: 'stale' as const,
-        path: input.path,
-        reason: null,
-        omissionReason: null,
-        headSha: revalidated.headSha,
-        patch: null,
-      };
+    if (lookup.needsRevalidation) {
+      const revalidated = await revalidateLinkedPullRequest(resolution.linked);
+      if (revalidated.kind === 'moved') {
+        deleteFileIndex(lookup.key);
+        releaseFileIndexOwnership(lookup.ownership);
+        return {
+          status: 'stale' as const,
+          path: input.path,
+          reason: null,
+          omissionReason: null,
+          headSha: revalidated.headSha,
+          patch: null,
+        };
+      }
+      if (revalidated.kind === 'unverified') {
+        deleteFileIndex(lookup.key);
+        releaseFileIndexOwnership(lookup.ownership);
+        return fileFailureOutput(input.path, failureOutput(workspace.workspaceId, revalidated));
+      }
+      if (revalidated.kind === 'unavailable') {
+        releaseFileIndexOwnership(lookup.ownership, { preserveShared: true });
+        return fileFailureOutput(input.path, failureOutput(workspace.workspaceId, revalidated));
+      }
+      if (lookup.pendingIndex !== null) {
+        commitFileIndex(lookup.key, lookup.pendingIndex, lookup.ownership);
+      }
     }
-    if (revalidated.kind !== 'same') {
-      return fileFailureOutput(input.path, failureOutput(workspace.workspaceId, revalidated));
-    }
+    const file = lookup.file;
     if (file === null) {
       return {
         status: 'not_listed' as const,

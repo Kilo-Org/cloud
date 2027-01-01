@@ -42,7 +42,6 @@ jest.mock('@/lib/auth/passkey', () => ({
   readSignInTicketWithUserAndSsoAuthority: jest.fn(),
 }));
 jest.mock('@/lib/user');
-import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 jest.mock('@/lib/auth/kilo-token-signing');
 jest.mock('@kilocode/web-shared/lib/tokens', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/tokens'),
@@ -188,28 +187,9 @@ const mockCheckDomainSignInEligibility = jest.mocked(checkDomainSignInEligibilit
 const mockRequireAdmissionPayload = jest.mocked(requireAdmissionPayload);
 const mockVerifyAdmissionAsync = jest.mocked(verifyAdmissionAsync);
 const mockPersistAttestedKey = jest.mocked(persistAttestedKey);
-const mockCreateDeviceSession = createDeviceSession as unknown as jest.MockedFunction<
-  (params: {
-    userId: string;
-    userAgent?: string;
-    claim?: (tx: DrizzleTransaction) => Promise<unknown>;
-  }) => Promise<string | null>
->;
+const mockCreateDeviceSession = jest.mocked(createDeviceSession);
 const mockCreateDeviceSessionWithAttestedKey = jest.mocked(createDeviceSessionWithAttestedKey);
-const mockCreateDeviceSessionWithCredentials =
-  createDeviceSessionWithCredentials as unknown as jest.MockedFunction<
-    (params: {
-      userId: string;
-      userAgent?: string;
-      user: User;
-      claim?: (tx: DrizzleTransaction) => Promise<unknown>;
-    }) => Promise<{
-      token: string;
-      refreshToken: string;
-      expiresIn: number;
-      sessionId: string;
-    } | null>
-  >;
+const mockCreateDeviceSessionWithCredentials = jest.mocked(createDeviceSessionWithCredentials);
 const mockIsNativeTokenAddressRateLimited = jest.mocked(isNativeTokenAddressRateLimited);
 const mockIsNativeTokenUserRateLimited = jest.mocked(checkNativeTokenUserRateLimit);
 const mockRevokeDeviceSession = jest.mocked(revokeDeviceSession);
@@ -264,7 +244,7 @@ describe('POST /api/auth/native/token', () => {
       success: true,
       user: fakeUser,
       isNew: false,
-    } as never);
+    });
     mockGenerateApiToken.mockResolvedValue('minted-jwt');
     mockReadNextAuthSecret.mockReset().mockResolvedValue(SIGNING_SECRET);
     mockCreateDeviceSession.mockResolvedValue('session-1');
@@ -1102,7 +1082,7 @@ describe('POST /api/auth/native/token', () => {
     });
 
     it('releases the reservation when createOrUpdateUser fails', async () => {
-      mockCreateOrUpdateUser.mockResolvedValue({ success: false, error: 'BLOCKED' } as never);
+      mockCreateOrUpdateUser.mockResolvedValue({ success: false, error: 'BLOCKED' });
 
       const response = await POST(
         createRequest({ provider: 'email', email: 'emailuser@example.com', code: '123456' })
@@ -1113,7 +1093,7 @@ describe('POST /api/auth/native/token', () => {
     });
 
     it('keeps the refusal when releasing the reservation fails', async () => {
-      mockCreateOrUpdateUser.mockResolvedValue({ success: false, error: 'BLOCKED' } as never);
+      mockCreateOrUpdateUser.mockResolvedValue({ success: false, error: 'BLOCKED' });
       const email = 'emailuser@example.com';
       const code = '654321';
       const challengeId = 'challenge-id-fixture';
@@ -1231,7 +1211,7 @@ describe('POST /api/auth/native/token', () => {
         targetUserId: 'user-1',
         accountHasVerifiedPrimaryAddress: true,
         providerAlreadyPresent: false,
-      } as never);
+      });
       mockCreatePendingLink.mockResolvedValue({
         secret: 'pending-secret',
         pendingLink: {
@@ -1268,7 +1248,7 @@ describe('POST /api/auth/native/token', () => {
       mockResolvePendingLink.mockResolvedValue({
         status: 'linked',
         provider: 'github',
-      } as never);
+      });
 
       const response = await POST(
         createRequest({
@@ -1289,7 +1269,10 @@ describe('POST /api/auth/native/token', () => {
       mockCreateOrUpdateUser.mockResolvedValue({
         success: false,
         error: 'DIFFERENT-OAUTH',
-      } as never);
+        targetUserId: 'user-1',
+        accountHasVerifiedPrimaryAddress: true,
+        providerAlreadyPresent: false,
+      });
 
       const response = await POST(
         createRequest({
@@ -1312,16 +1295,23 @@ describe('POST /api/auth/native/token', () => {
       { error: 'SIGNUP-UNAVAILABLE' as const, status: 503 },
     ])('retry after $error reserves and settles the same code', async ({ error, status }) => {
       mockCreateOrUpdateUser
-        .mockResolvedValueOnce({
-          success: false,
-          error,
-        } as never)
+        .mockResolvedValueOnce(
+          error === 'DIFFERENT-OAUTH'
+            ? {
+                success: false,
+                error: 'DIFFERENT-OAUTH',
+                targetUserId: 'user-1',
+                accountHasVerifiedPrimaryAddress: true,
+                providerAlreadyPresent: false,
+              }
+            : { success: false, error: 'SIGNUP-UNAVAILABLE' }
+        )
         // Second call falls back to the beforeEach success default.
         .mockResolvedValueOnce({
           success: true,
           user: fakeUser,
           isNew: false,
-        } as never);
+        });
 
       const email = 'retry-oauth@example.com';
       const code = '654321';
@@ -1541,7 +1531,7 @@ describe('POST /api/auth/native/token', () => {
       success: true,
       user: { ...fakeUser, blocked_reason: 'manual block' },
       isNew: false,
-    } as never);
+    });
 
     const response = await POST(createRequest({ provider: 'google', idToken: 'google-id-token' }));
 
@@ -1645,7 +1635,7 @@ describe('POST /api/auth/native/token', () => {
       success: true,
       user: { ...fakeUser, google_user_email: 'user@sso-required.com' },
       isNew: false,
-    } as never);
+    });
     mockCheckDomainSignInEligibility
       .mockResolvedValueOnce({ ok: true, existingUser: false })
       .mockResolvedValueOnce({
@@ -1682,7 +1672,7 @@ describe('POST /api/auth/native/token', () => {
       user: fakeUser,
       isNew: false,
       verifiedSsoAuthority,
-    } as never);
+    });
 
     const response = await POST(createRequest({ provider: 'google', idToken: 'google-id-token' }));
 
@@ -1702,7 +1692,7 @@ describe('POST /api/auth/native/token', () => {
       success: true,
       user: { ...fakeUser, google_user_email: 'user@sso-required.com' },
       isNew: false,
-    } as never);
+    });
     mockCheckDomainSignInEligibility
       .mockResolvedValueOnce({ ok: true, existingUser: false })
       .mockResolvedValueOnce({
@@ -1879,8 +1869,8 @@ describe('POST /api/auth/native/token', () => {
       });
       mockCreateOrUpdateUser.mockImplementation(async (...args) =>
         (await args[7]?.())
-          ? ({ success: true, user: fakeUser, isNew: true } as never)
-          : ({ success: false, error: 'ADMISSION_REQUIRED' } as never)
+          ? { success: true, user: fakeUser, isNew: true }
+          : { success: false, error: 'ADMISSION_REQUIRED' }
       );
 
       const response = await POST(
@@ -2744,7 +2734,7 @@ describe('POST /api/auth/native/token', () => {
         user: { ...fakeUser, blocked_reason: 'manual block' },
         isNew: false,
         deferredSignInEvent: deferredEvent,
-      } as never);
+      });
 
       const response = await POST(
         createRequest({ provider: 'google', idToken: 'google-id-token' })
@@ -2765,7 +2755,7 @@ describe('POST /api/auth/native/token', () => {
         user: { ...fakeUser, blocked_reason: null, blocked_at: '2026-01-15T12:00:00.000Z' },
         isNew: false,
         deferredSignInEvent: deferredEvent,
-      } as never);
+      });
 
       const response = await POST(
         createRequest({ provider: 'google', idToken: 'google-id-token' })
@@ -2786,7 +2776,7 @@ describe('POST /api/auth/native/token', () => {
         user: { ...fakeUser, google_user_email: 'user@sso-required.com' },
         isNew: false,
         deferredSignInEvent: deferredEvent,
-      } as never);
+      });
       mockCheckDomainSignInEligibility
         .mockResolvedValueOnce({ ok: true, existingUser: false })
         .mockResolvedValueOnce({
@@ -2818,7 +2808,7 @@ describe('POST /api/auth/native/token', () => {
         user: fakeUser,
         isNew: false,
         deferredSignInEvent: deferredEvent,
-      } as never);
+      });
 
       const response = await POST(
         createRequest({ provider: 'google', idToken: 'google-id-token' })
@@ -2839,7 +2829,7 @@ describe('POST /api/auth/native/token', () => {
         user: fakeUser,
         isNew: true,
         // no deferredSignInEvent — new user sign-up, not a sign-in
-      } as never);
+      });
 
       const response = await POST(
         createRequest({ provider: 'google', idToken: 'google-id-token' })
@@ -2856,7 +2846,7 @@ describe('POST /api/auth/native/token', () => {
         success: true,
         user: fakeUser,
         isNew: true,
-      } as never);
+      });
 
       const response = await POST(
         createRequest({ provider: 'email', email: 'new@example.com', code: '123456' })
@@ -2875,7 +2865,7 @@ describe('POST /api/auth/native/token', () => {
         success: true,
         user: fakeUser,
         isNew: true,
-      } as never);
+      });
 
       const response = await POST(
         createRequest({ provider: 'apple', idToken: 'apple-id-token', nonce: 'test-nonce' })
@@ -2894,7 +2884,7 @@ describe('POST /api/auth/native/token', () => {
         success: true,
         user: fakeUser,
         isNew: true,
-      } as never);
+      });
 
       const response = await POST(
         createRequest({ provider: 'google', idToken: 'google-id-token' })
@@ -3809,7 +3799,7 @@ describe('POST /api/auth/native/token', () => {
         success: true,
         user: account,
         isNew: false,
-      } as never);
+      });
 
       expect((await POST(createRequest(appleBody))).status).toBe(200);
 

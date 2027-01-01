@@ -96,7 +96,7 @@ import { type AccountDeps, handleAccountRequest, isAccountPath } from './account
 import { type AccountPorts, accountAccess } from './account/store';
 import { brokerProofFromEnv } from '@kilocode/sts-contracts';
 import { stsOrgsDirectory, stsSsoAuthority } from './sso-authority/sts';
-import { withIdentityStore } from './db/client';
+import { createIdentityStoreSession, withIdentityStore } from './db/client';
 import { patLookupsInFlight, readConfig, type Env, type UtsConfig } from './env';
 import { identityStoreBinding, operatorStoreBinding } from './grants/binding';
 import {
@@ -621,6 +621,7 @@ function accountDeps(
 ): AccountDeps | null {
   const binding = identityStoreBinding(env);
   if (binding.kind === 'unprovisioned') return null;
+  const session = createIdentityStoreSession(binding.connectionString, ctx);
   // A bot-key action is fenced on Web's live organization list and SSO policy, never on a
   // memoized answer or the organization mirror.
   const ports: AccountPorts = liveAuthorityPorts(env, ctx, config, mint);
@@ -636,9 +637,11 @@ function accountDeps(
   return {
     config,
     account: work =>
-      accountAccess(binding.connectionString, ctx, ports, undefined, {
+      accountAccess(binding.connectionString, ctx, ports, session, {
         personalDomainSsoMode: config.personalDomainSsoMode,
       })(work),
+    withStoreScope: work => session.scope(work),
+    releaseStore: () => session.release(),
     keys: shardAccessTokenKeys(env, config),
     notices,
     publish: feedPublisher(env, config, ctx),

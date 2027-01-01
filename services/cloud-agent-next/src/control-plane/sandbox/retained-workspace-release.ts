@@ -112,14 +112,18 @@ export type RetainedWorkspaceReleaseInput = {
   disk: Pick<WorkspaceSnapshotAllocation, 'restore' | 'prepared' | 'recovery'> | undefined;
 };
 
+type RetainedWorkspaceReleaseGuardInput = Pick<
+  RetainedWorkspaceReleaseInput,
+  'allocationKind' | 'unconfirmedStop' | 'workspace'
+>;
+
 /**
- * The one owner of the release decision for a retained BYOC disk. A workspace
- * with no route at all is unattended: nothing can resume it without a new
- * prepare, and that prepare warms the workspace again. An interactive origin
- * does not block the release; it selects the longer grace period.
+ * The blockers decided before reading route state or the disk allocation. It
+ * keeps the exact precedence prefix of the full release decision for callers
+ * that can short-circuit those reads.
  */
-export function retainedWorkspaceReleaseBlocker(
-  input: RetainedWorkspaceReleaseInput
+export function retainedWorkspaceReleaseGuardBlocker(
+  input: RetainedWorkspaceReleaseGuardInput
 ): RetainedWorkspaceReleaseBlocker | undefined {
   if (input.allocationKind !== 'stopped') return 'allocation_not_stopped';
   if (input.unconfirmedStop) return 'unconfirmed_stop';
@@ -131,9 +135,43 @@ export function retainedWorkspaceReleaseBlocker(
   if (workspace?.contract === 'sandbox_v1') return 'sandbox_v1_workspace';
   // An explicit lifetime is the caller's choice: it wins over the default.
   if (workspace !== null && workspace.idleTimeoutMs !== null) return 'explicit_lifetime';
-  if (input.routes.some(route => route.state === 'preparing')) return 'preparing_route';
-  if (retainedRestorePending(input.disk)) return 'pending_restore';
   return undefined;
+}
+
+export type RetainedWorkspaceReleasePostGuardInput = {
+  /** Whether any route is preparing. Evaluated lazily so guards short-circuit it. */
+  hasPreparingRoute: () => boolean;
+  /** The persisted disk allocation. Evaluated lazily so guards short-circuit it. */
+  readDisk: () => RetainedWorkspaceReleaseInput['disk'];
+};
+
+/**
+ * The post-guard part of the release decision, shared by the pure policy and
+ * the production reader so precedence and blockers cannot drift apart.
+ */
+export function retainedWorkspaceReleasePostGuardBlocker(
+  input: RetainedWorkspaceReleasePostGuardInput
+): RetainedWorkspaceReleaseBlocker | undefined {
+  if (input.hasPreparingRoute()) return 'preparing_route';
+  if (retainedRestorePending(input.readDisk())) return 'pending_restore';
+  return undefined;
+}
+
+/**
+ * The one owner of the release decision for a retained BYOC disk. A workspace
+ * with no route at all is unattended: nothing can resume it without a new
+ * prepare, and that prepare warms the workspace again. An interactive origin
+ * does not block the release; it selects the longer grace period.
+ */
+export function retainedWorkspaceReleaseBlocker(
+  input: RetainedWorkspaceReleaseInput
+): RetainedWorkspaceReleaseBlocker | undefined {
+  const guardBlocker = retainedWorkspaceReleaseGuardBlocker(input);
+  if (guardBlocker !== undefined) return guardBlocker;
+  return retainedWorkspaceReleasePostGuardBlocker({
+    hasPreparingRoute: () => input.routes.some(route => route.state === 'preparing'),
+    readDisk: () => input.disk,
+  });
 }
 
 /**

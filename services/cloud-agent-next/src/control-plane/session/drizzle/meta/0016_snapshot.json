@@ -352,6 +352,20 @@
           ],
           "isUnique": false
         },
+        "idx_events_type": {
+          "name": "idx_events_type",
+          "columns": [
+            "stream_event_type"
+          ],
+          "isUnique": false
+        },
+        "idx_events_timestamp": {
+          "name": "idx_events_timestamp",
+          "columns": [
+            "timestamp"
+          ],
+          "isUnique": false
+        },
         "idx_events_id_execution": {
           "name": "idx_events_id_execution",
           "columns": [
@@ -359,6 +373,23 @@
             "execution_id"
           ],
           "isUnique": false
+        },
+        "idx_events_mutation_cursor": {
+          "name": "idx_events_mutation_cursor",
+          "columns": [
+            "mutation_cursor"
+          ],
+          "isUnique": false
+        },
+        "idx_events_kilocode_removals": {
+          "name": "idx_events_kilocode_removals",
+          "columns": [
+            "session_id",
+            "json_extract(\"payload\", '$.event')",
+            "json_extract(\"payload\", '$.properties.messageID')"
+          ],
+          "isUnique": false,
+          "where": "\"events\".\"stream_event_type\" = 'kilocode' AND json_valid(\"events\".\"payload\") AND (json_extract(\"events\".\"payload\", '$.event') = 'message.removed' OR json_extract(\"events\".\"payload\", '$.event') = 'message.part.removed')"
         },
         "idx_events_kilo2_messages": {
           "name": "idx_events_kilo2_messages",
@@ -374,16 +405,6 @@
           "isUnique": false,
           "where": "\"events\".\"stream_event_type\" = 'kilocode' AND \"events\".\"entity_id\" >= 'message/' AND \"events\".\"entity_id\" < 'message0' AND json_valid(\"events\".\"payload\") AND json_extract(\"events\".\"payload\", '$.event') = 'conversation.message.updated'"
         },
-        "idx_events_kilocode_removals": {
-          "name": "idx_events_kilocode_removals",
-          "columns": [
-            "session_id",
-            "json_extract(\"payload\", '$.event')",
-            "json_extract(\"payload\", '$.properties.messageID')"
-          ],
-          "isUnique": false,
-          "where": "\"events\".\"stream_event_type\" = 'kilocode' AND json_valid(\"events\".\"payload\") AND (json_extract(\"events\".\"payload\", '$.event') = 'message.removed' OR json_extract(\"events\".\"payload\", '$.event') = 'message.part.removed')"
-        },
         "idx_events_malformed_messages": {
           "name": "idx_events_malformed_messages",
           "columns": [
@@ -391,19 +412,6 @@
           ],
           "isUnique": false,
           "where": "\"events\".\"stream_event_type\" = 'kilocode' AND \"events\".\"entity_id\" >= 'message/' AND \"events\".\"entity_id\" < 'message0' AND json_valid(\"events\".\"payload\") = 0"
-        },
-        "idx_events_messages_parent_id": {
-          "name": "idx_events_messages_parent_id",
-          "columns": [
-            "session_id",
-            "json_extract(\"payload\", '$.properties.sessionID')",
-            "json_extract(\"payload\", '$.properties.parentID')",
-            "id",
-            "entity_id",
-            "json_valid(\"payload\")"
-          ],
-          "isUnique": false,
-          "where": "\"events\".\"entity_id\" >= 'message/' AND \"events\".\"entity_id\" < 'message0' AND json_valid(\"events\".\"payload\") AND json_extract(\"events\".\"payload\", '$.properties.parentID') IS NOT NULL"
         },
         "idx_events_messages_session_id": {
           "name": "idx_events_messages_session_id",
@@ -413,46 +421,6 @@
           ],
           "isUnique": false,
           "where": "\"events\".\"entity_id\" >= 'message/' AND \"events\".\"entity_id\" < 'message0'"
-        },
-        "idx_events_mutation_cursor": {
-          "name": "idx_events_mutation_cursor",
-          "columns": [
-            "mutation_cursor"
-          ],
-          "isUnique": false
-        },
-        "idx_events_preparation_attempt_mutation_cursor": {
-          "name": "idx_events_preparation_attempt_mutation_cursor",
-          "columns": [
-            "stream_event_type",
-            "mutation_cursor",
-            "id"
-          ],
-          "isUnique": false,
-          "where": "\"events\".\"stream_event_type\" = 'preparing' AND \"events\".\"entity_id\" >= 'preparation/attempt/' AND \"events\".\"entity_id\" < 'preparation/attempt0'"
-        },
-        "idx_events_prunable_mutation_cursor": {
-          "name": "idx_events_prunable_mutation_cursor",
-          "columns": [
-            "mutation_cursor",
-            "entity_id"
-          ],
-          "isUnique": false,
-          "where": "\"events\".\"entity_id\" IS NULL OR (\"events\".\"entity_id\" >= 'worktree-changes/' AND \"events\".\"entity_id\" < 'worktree-changes0') OR (\"events\".\"entity_id\" >= 'workspace-artifacts/' AND \"events\".\"entity_id\" < 'workspace-artifacts0')"
-        },
-        "idx_events_timestamp": {
-          "name": "idx_events_timestamp",
-          "columns": [
-            "timestamp"
-          ],
-          "isUnique": false
-        },
-        "idx_events_type": {
-          "name": "idx_events_type",
-          "columns": [
-            "stream_event_type"
-          ],
-          "isUnique": false
         },
         "idx_events_v1_messages": {
           "name": "idx_events_v1_messages",
@@ -467,6 +435,52 @@
           ],
           "isUnique": false,
           "where": "\"events\".\"stream_event_type\" = 'kilocode' AND \"events\".\"entity_id\" >= 'message/' AND \"events\".\"entity_id\" < 'message0' AND json_valid(\"events\".\"payload\") AND json_extract(\"events\".\"payload\", '$.event') = 'message.updated'"
+        },
+        "idx_events_prunable_mutation_cursor": {
+          "name": "idx_events_prunable_mutation_cursor",
+          "columns": [
+            "mutation_cursor",
+            "entity_id"
+          ],
+          "isUnique": false,
+          "where": "\"events\".\"entity_id\" IS NULL OR (\"events\".\"entity_id\" >= 'worktree-changes/' AND \"events\".\"entity_id\" < 'worktree-changes0') OR (\"events\".\"entity_id\" >= 'workspace-artifacts/' AND \"events\".\"entity_id\" < 'workspace-artifacts0')"
+        },
+        "idx_events_messages_parent_id": {
+          "name": "idx_events_messages_parent_id",
+          "columns": [
+            "session_id",
+            "json_extract(\"payload\", '$.properties.sessionID')",
+            "json_extract(\"payload\", '$.properties.parentID')",
+            "id",
+            "entity_id",
+            "json_valid(\"payload\")"
+          ],
+          "isUnique": false,
+          "where": "\"events\".\"entity_id\" >= 'message/' AND \"events\".\"entity_id\" < 'message0' AND json_valid(\"events\".\"payload\") AND json_extract(\"events\".\"payload\", '$.properties.parentID') IS NOT NULL"
+        },
+        "idx_events_v1_messages_parent_id": {
+          "name": "idx_events_v1_messages_parent_id",
+          "columns": [
+            "session_id",
+            "json_extract(\"payload\", '$.properties.info.sessionID')",
+            "json_extract(\"payload\", '$.properties.info.parentID')",
+            "id",
+            "entity_id"
+          ],
+          "isUnique": false,
+          "where": "\"events\".\"stream_event_type\" = 'kilocode' AND \"events\".\"entity_id\" >= 'message/' AND \"events\".\"entity_id\" < 'message0' AND json_valid(\"events\".\"payload\") AND json_extract(\"events\".\"payload\", '$.event') = 'message.updated' AND json_extract(\"events\".\"payload\", '$.properties.info.role') = 'assistant' AND json_extract(\"events\".\"payload\", '$.properties.info.parentID') IS NOT NULL"
+        },
+        "idx_events_v1_messages_legacy_parent_id": {
+          "name": "idx_events_v1_messages_legacy_parent_id",
+          "columns": [
+            "session_id",
+            "json_extract(\"payload\", '$.properties.sessionID')",
+            "json_extract(\"payload\", '$.properties.info.parentID')",
+            "id",
+            "entity_id"
+          ],
+          "isUnique": false,
+          "where": "\"events\".\"stream_event_type\" = 'kilocode' AND \"events\".\"entity_id\" >= 'message/' AND \"events\".\"entity_id\" < 'message0' AND json_valid(\"events\".\"payload\") AND json_extract(\"events\".\"payload\", '$.event') = 'message.updated' AND json_extract(\"events\".\"payload\", '$.properties.info.role') = 'assistant' AND json_extract(\"events\".\"payload\", '$.properties.info.parentID') IS NOT NULL AND json_type(\"events\".\"payload\", '$.properties.info.sessionID') IS NOT 'text'"
         }
       },
       "foreignKeys": {},

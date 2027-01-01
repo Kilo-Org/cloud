@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { WorkloadNameSchema } from './service-names';
+import { utf8ByteLengthWithin } from './utf8';
 
 export { WorkloadNameSchema };
 export type { WorkloadName } from './service-names';
@@ -64,28 +65,6 @@ export const STS_FETCHED_AT_HEADER = 'x-sts-fetched-at';
 export const BUNDLE_MAX_SECRETS = 1024;
 export const BUNDLE_MAX_SECRET_VALUE_BYTES = 256 * 1024;
 export const BUNDLE_MAX_MISSING = 1024;
-
-function utf8ByteLengthWithin(value: string, maxBytes: number): boolean {
-  let bytes = 0;
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (code < 0x80) bytes += 1;
-    else if (code < 0x800) bytes += 2;
-    else if (code >= 0xd800 && code <= 0xdbff) {
-      const next = index + 1 < value.length ? value.charCodeAt(index + 1) : 0;
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        index += 1;
-      } else {
-        bytes += 3;
-      }
-    } else {
-      bytes += 3;
-    }
-    if (bytes > maxBytes) return false;
-  }
-  return true;
-}
 
 export const BundleSecretSchema = z.strictObject({
   value: z

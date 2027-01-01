@@ -47,7 +47,10 @@ import {
 import { assertChargeAllowed } from '@kilocode/web-shared/lib/bouncer/charge-gate';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
-import { isSeatLineItem } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
+import {
+  getSubscriptionSeatBreakdown,
+  isSeatLineItem,
+} from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getStripePriceIdForKiloPass } from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
 import { getOrganizationKiloPassMetadata } from '@kilocode/web-shared/lib/kilo-pass-org/stripe-metadata';
@@ -72,6 +75,19 @@ const SubscriptionRequestSchema = OrganizationIdInputSchema.extend({
 const UpdateSeatCountInputSchema = OrganizationIdInputSchema.extend({
   newSeatCount: z.number().int().min(MIN_ORGANIZATION_SEATS),
 });
+
+async function requireMostRecentSeatPurchase(
+  organizationId: string
+): Promise<OrganizationSeatsPurchase> {
+  const latestPurchase = await getMostRecentSeatPurchase(organizationId);
+  if (!latestPurchase) {
+    throw new TRPCError({
+      code: 'NOT_FOUND',
+      message: 'No subscription found for this organization',
+    });
+  }
+  return latestPurchase;
+}
 
 type OrganizationSubscriptionResponse = {
   subscription: StripeSubscription | null;
@@ -407,16 +423,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
       const { organizationId } = input;
 
       // Get the most recent subscription from the organization_seats_purchases table
-      const latestPurchase = await getMostRecentSeatPurchase(organizationId);
-
-      if (!latestPurchase) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'No subscription found for this organization',
-        });
-      }
-
-      const purchase = latestPurchase;
+      const purchase = await requireMostRecentSeatPurchase(organizationId);
       await handleCancelSubscription(purchase.subscription_stripe_id);
 
       return successResult({
@@ -431,16 +438,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
       const { organizationId } = input;
 
       // Get the most recent subscription from the organization_seats_purchases table
-      const latestPurchase = await getMostRecentSeatPurchase(organizationId);
-
-      if (!latestPurchase) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'No subscription found for this organization',
-        });
-      }
-
-      const purchase = latestPurchase;
+      const purchase = await requireMostRecentSeatPurchase(organizationId);
       const result = await handleStopCancellation(purchase.subscription_stripe_id);
       return result;
     }),
@@ -462,19 +460,11 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
       }
 
       // Get the most recent subscription from the organization_seats_purchases table
-      const latestPurchase = await getMostRecentSeatPurchase(organizationId);
-
-      if (!latestPurchase) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'No subscription found for this organization',
-        });
-      }
-
-      const purchase = latestPurchase;
+      const purchase = await requireMostRecentSeatPurchase(organizationId);
       const subscription = await retrieveSubscription(purchase.subscription_stripe_id);
-      const paidSeatItem = subscription.items.data.find(item =>
-        KNOWN_SEAT_PRICE_IDS.has(item.price.id)
+      const { paidSeatItem, freeSeatCount } = getSubscriptionSeatBreakdown(
+        subscription,
+        KNOWN_SEAT_PRICE_IDS
       );
       if (!paidSeatItem) {
         throw new TRPCError({
@@ -493,9 +483,6 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
           message: `Invalid paid seat quantity in subscription ${purchase.subscription_stripe_id}`,
         });
       }
-      const freeSeatCount = subscription.items.data
-        .filter(item => isSeatLineItem(item) && !KNOWN_SEAT_PRICE_IDS.has(item.price.id))
-        .reduce((sum, item) => sum + (item.quantity ?? 0), 0);
       const currentStripeSeatCount = paidSeatQuantity + freeSeatCount;
 
       if (newSeatCount > currentStripeSeatCount) {
@@ -625,13 +612,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
     .mutation(async ({ input }) => {
       const { organizationId, targetCycle } = input;
 
-      const latestPurchase = await getMostRecentSeatPurchase(organizationId);
-      if (!latestPurchase) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'No subscription found for this organization',
-        });
-      }
+      const latestPurchase = await requireMostRecentSeatPurchase(organizationId);
       const client = await getStripeClient();
 
       const subscription = await retrieveSubscription(latestPurchase.subscription_stripe_id);
@@ -802,13 +783,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
     .mutation(async ({ input }) => {
       const { organizationId } = input;
 
-      const latestPurchase = await getMostRecentSeatPurchase(organizationId);
-      if (!latestPurchase) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'No subscription found for this organization',
-        });
-      }
+      const latestPurchase = await requireMostRecentSeatPurchase(organizationId);
       const client = await getStripeClient();
 
       const subscription = await retrieveSubscription(latestPurchase.subscription_stripe_id);

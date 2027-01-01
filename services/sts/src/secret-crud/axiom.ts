@@ -240,21 +240,6 @@ export function readsFromAxiomResponse(body: unknown): number | null {
   return countAggregate(body, 'reads');
 }
 
-/** Per-workload max stamped sequence rows, or null when the answer is not that shape. */
-export function axiomMaxSeqFromAxiomResponse(body: unknown): Record<string, number> | null {
-  const rows = tabularRows(body);
-  if (rows === null) return null;
-  const byWorkload: Record<string, number> = {};
-  for (const row of rows) {
-    const workload = row.workload;
-    const maxSeq = row.axiom_max_seq;
-    if (typeof workload !== 'string' || workload.length === 0) continue;
-    if (typeof maxSeq !== 'number' || !Number.isFinite(maxSeq) || maxSeq < 0) return null;
-    byWorkload[workload] = maxSeq;
-  }
-  return byWorkload;
-}
-
 /** The latest ingested audit event time in epoch ms, or null when not provable. */
 function parseTimestampMs(value: unknown): number | null {
   if (typeof value !== 'string') return null;

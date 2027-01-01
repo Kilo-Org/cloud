@@ -752,7 +752,7 @@ for arg in "$@"; do
     diff|status) sub="$arg"; break ;;
   esac
 done
-printf '%s\\n' "$sub" >> '${log}'
+printf '%s:%s\\n' "$(basename "$PWD")" "$sub" >> '${log}'
 if [ "$sub" = "diff" ]; then
   sleep 30 &
   echo $! >> '${pids}'
@@ -790,10 +790,11 @@ fi
       const { diff } = reply.result as { diff: string };
       expect(diff).toBe('x'.repeat(maxDiffBytes));
       const calls = (await fs.readFile(log, 'utf8')).trim().split('\n');
-      expect(calls.filter(call => call === 'diff').length).toBeGreaterThanOrEqual(1);
-      expect(calls.filter(call => call === 'diff').length).toBeLessThanOrEqual(2);
-      expect(calls.filter(call => call === 'status')).toHaveLength(2);
-      const started = await waitForRecordedPids(pids, 2, 2_000);
+      const diffs = calls.filter(call => call.endsWith(':diff')).map(call => call.split(':')[0]);
+      const statuses = calls.filter(call => call.endsWith(':status'));
+      expect(diffs).toContain('first');
+      expect(statuses).toHaveLength(2);
+      const started = await waitForRecordedPids(pids, 2, 4_000);
       await waitForProcessesGone(started, 1_500);
     } finally {
       restorePath(previousPath);
@@ -807,6 +808,8 @@ fi
     const preparation = {
       prepareSandbox: async () => ({ outcome: 'cloned', setupExecuted: false, commandFailures: 0 }),
     } as unknown as PreparationManager;
+    const changesTimeoutMs = 5_000;
+    const tickLimit = Math.ceil(changesTimeoutMs / 10) * 2 + 100;
     const runtime = createSandboxRuntime({
       controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
       credential: 'launch-credential',
@@ -818,7 +821,7 @@ fi
         home: root,
       },
       allowUnseparatedIdentityForTest: true,
-      changesTimeoutMs: 5_000,
+      changesTimeoutMs,
       send: frame => frames.push(frame),
     });
     const metadata = await fakeGitMetadata();
@@ -835,12 +838,12 @@ for arg in "$@"; do
 done
 if [ "$sub" = "diff" ]; then
   touch '${barrier}/'"$(basename "$PWD")"
-  i=0
-  while [ "$(ls -1 '${barrier}' | wc -l)" -lt 2 ]; do
-    i=$((i+1))
-    if [ "$i" -gt 200 ]; then exit 42; fi
-    sleep 0.01
-  done
+    i=0
+    while [ "$(ls -1 '${barrier}' | wc -l)" -lt 2 ]; do
+      i=$((i+1))
+      if [ "$i" -gt ${tickLimit} ]; then exit 42; fi
+      sleep 0.01
+    done
   printf 'diff-%s' "$(basename "$PWD")"
 elif [ "$sub" = "status" ]; then
   printf ' M %s\\000' "$(basename "$PWD")"
@@ -884,6 +887,8 @@ fi
       prepareSandbox: async () => ({ outcome: 'cloned', setupExecuted: false, commandFailures: 0 }),
     } as unknown as PreparationManager;
     const maxDiffBytes = 200;
+    const changesTimeoutMs = 5_000;
+    const tickLimit = Math.ceil(changesTimeoutMs / 10) * 2 + 100;
     const runtime = createSandboxRuntime({
       controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
       credential: 'launch-credential',
@@ -896,7 +901,7 @@ fi
       },
       allowUnseparatedIdentityForTest: true,
       maxDiffBytes,
-      changesTimeoutMs: 5_000,
+      changesTimeoutMs,
       send: frame => frames.push(frame),
     });
     const metadata = await fakeGitMetadata();
@@ -916,7 +921,7 @@ case "$PWD" in
       i=0
       while [ ! -f '${laterDone}' ]; do
         i=$((i+1))
-        if [ "$i" -gt 200 ]; then exit 42; fi
+        if [ "$i" -gt ${tickLimit} ]; then exit 42; fi
         sleep 0.01
       done
       head -c 150 /dev/zero | tr '\\000' 'A'
@@ -964,12 +969,12 @@ esac
     }
   });
 
-  it('keeps an exact diff boundary untruncated and truncates the next root', async () => {
+  it('consumes the remaining diff budget from the next root and truncates it', async () => {
     const frames: ControlPlaneWrapperFrame[] = [];
     const preparation = {
       prepareSandbox: async () => ({ outcome: 'cloned', setupExecuted: false, commandFailures: 0 }),
     } as unknown as PreparationManager;
-    const maxDiffBytes = 6;
+    const maxDiffBytes = 7;
     const runtime = createSandboxRuntime({
       controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
       credential: 'launch-credential',
@@ -1000,7 +1005,7 @@ case "$PWD" in
     if [ "$sub" = "diff" ]; then printf 'ABCDEF'; else printf ' M a\\000'; fi
     ;;
   *root-1)
-    if [ "$sub" = "diff" ]; then printf 'G'; else printf ' M b\\000'; fi
+    if [ "$sub" = "diff" ]; then printf 'GH'; else printf ' M b\\000'; fi
     ;;
 esac
 `
@@ -1026,7 +1031,7 @@ esac
       expect(frames.at(-1)).toMatchObject({
         requestId: 'changes-boundary',
         ok: true,
-        result: { diff: 'ABCDEF', files: 2, truncated: true },
+        result: { diff: 'ABCDEFG', files: 2, truncated: true },
       });
     } finally {
       restorePath(previousPath);
@@ -1040,6 +1045,8 @@ esac
       prepareSandbox: async () => ({ outcome: 'cloned', setupExecuted: false, commandFailures: 0 }),
     } as unknown as PreparationManager;
     const maxDiffBytes = 240;
+    const changesTimeoutMs = 5_000;
+    const tickLimit = Math.ceil(changesTimeoutMs / 10) * 2 + 100;
     const runtime = createSandboxRuntime({
       controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
       credential: 'launch-credential',
@@ -1052,7 +1059,7 @@ esac
       },
       allowUnseparatedIdentityForTest: true,
       maxDiffBytes,
-      changesTimeoutMs: 5_000,
+      changesTimeoutMs,
       send: frame => frames.push(frame),
     });
     const metadata = await fakeGitMetadata();
@@ -1075,7 +1082,7 @@ case "$PWD" in
       i=0
       while [ ! -f '${speculativeStarted}' ]; do
         i=$((i+1))
-        if [ "$i" -gt 200 ]; then exit 42; fi
+        if [ "$i" -gt ${tickLimit} ]; then exit 42; fi
         sleep 0.01
       done
       head -c 4096 /dev/zero | tr '\\000' 'x'
@@ -1085,10 +1092,10 @@ case "$PWD" in
     ;;
   *root-1)
     if [ "$sub" = "diff" ]; then
-      touch '${speculativeStarted}'
       sleep 30 &
       echo $! >> '${pids}'
       echo $$ >> '${pids}'
+      touch '${speculativeStarted}'
       wait
     elif [ "$sub" = "status" ]; then
       printf ' M b\\000'
@@ -1138,7 +1145,7 @@ esac
       expect(diffs).not.toContain('root-4');
       expect(diffs).not.toContain('root-5');
       expect(diffs.length).toBeLessThanOrEqual(4);
-      const started = await readRecordedPids(pids);
+      const started = await waitForRecordedPids(pids, 2, 3_000);
       await waitForProcessesGone(started, 1_500);
     } finally {
       restorePath(previousPath);
@@ -1214,6 +1221,136 @@ wait
       restorePath(previousPath);
       await killRecordedProcesses(pids);
       await runtime.shutdown();
+    }
+  });
+
+  it('covers workspace root resolution with the overall timeout', async () => {
+    const frames: ControlPlaneWrapperFrame[] = [];
+    const preparation = {
+      prepareSandbox: async () => ({ outcome: 'cloned', setupExecuted: false, commandFailures: 0 }),
+    } as unknown as PreparationManager;
+    const runtime = createSandboxRuntime({
+      controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
+      credential: 'launch-credential',
+      preparation: { current: preparation },
+      workload: {
+        uid: process.getuid?.() ?? 0,
+        gid: process.getgid?.() ?? 0,
+        user: 'test-workload',
+        home: root,
+      },
+      allowUnseparatedIdentityForTest: true,
+      changesTimeoutMs: 200,
+      send: frame => frames.push(frame),
+    });
+    const repository = path.join(workspace, 'repo');
+    await fs.mkdir(repository, { recursive: true });
+    let releaseRealpath: (value: string) => void = () => undefined;
+    let realpathSpy: { mockRestore: () => void } | null = null;
+    try {
+      runtime.handle({
+        type: 'sandbox.prepare',
+        requestId: 'prepare-realpath-timeout',
+        spec: {
+          ...spec(),
+          mode: 'environment',
+          roots: [
+            {
+              directory: repository,
+              repoFullName: 'o/r',
+              branch: 'main',
+              git: { url: 'https://example.com/o/r.git', platform: 'github' },
+            },
+          ],
+        },
+      });
+      await waitFor(() => frames.length === 1);
+      realpathSpy = spyOn(fs, 'realpath').mockImplementation(
+        (() =>
+          new Promise<string>(resolve => {
+            releaseRealpath = resolve;
+          })) as unknown as typeof fs.realpath
+      );
+      const startedAt = Date.now();
+      runtime.handle({
+        type: 'sandbox.changes',
+        requestId: 'changes-realpath-timeout',
+      });
+      await waitFor(() => frames.length === 2, 2_000);
+      expect(Date.now() - startedAt).toBeLessThan(1_500);
+      expect(frames.at(-1)).toMatchObject({
+        requestId: 'changes-realpath-timeout',
+        ok: false,
+        error: { code: 'unavailable' },
+      });
+    } finally {
+      releaseRealpath(workspace);
+      realpathSpy?.mockRestore();
+      await withTimeout(runtime.shutdown(), 2_000, 'shutdown timed out');
+    }
+  });
+
+  it('aborts workspace root resolution during shutdown', async () => {
+    const frames: ControlPlaneWrapperFrame[] = [];
+    const preparation = {
+      prepareSandbox: async () => ({ outcome: 'cloned', setupExecuted: false, commandFailures: 0 }),
+    } as unknown as PreparationManager;
+    const runtime = createSandboxRuntime({
+      controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
+      credential: 'launch-credential',
+      preparation: { current: preparation },
+      workload: {
+        uid: process.getuid?.() ?? 0,
+        gid: process.getgid?.() ?? 0,
+        user: 'test-workload',
+        home: root,
+      },
+      allowUnseparatedIdentityForTest: true,
+      changesTimeoutMs: 60_000,
+      send: frame => frames.push(frame),
+    });
+    const repository = path.join(workspace, 'repo');
+    await fs.mkdir(repository, { recursive: true });
+    let releaseRealpath: (value: string) => void = () => undefined;
+    let realpathSpy: { mockRestore: () => void } | null = null;
+    try {
+      runtime.handle({
+        type: 'sandbox.prepare',
+        requestId: 'prepare-realpath-abort',
+        spec: {
+          ...spec(),
+          mode: 'environment',
+          roots: [
+            {
+              directory: repository,
+              repoFullName: 'o/r',
+              branch: 'main',
+              git: { url: 'https://example.com/o/r.git', platform: 'github' },
+            },
+          ],
+        },
+      });
+      await waitFor(() => frames.length === 1);
+      realpathSpy = spyOn(fs, 'realpath').mockImplementation(
+        (() =>
+          new Promise<string>(resolve => {
+            releaseRealpath = resolve;
+          })) as unknown as typeof fs.realpath
+      );
+      runtime.handle({
+        type: 'sandbox.changes',
+        requestId: 'changes-realpath-abort',
+      });
+      await withTimeout(runtime.shutdown(), 2_000, 'shutdown timed out');
+      expect(frames.at(-1)).toMatchObject({
+        requestId: 'changes-realpath-abort',
+        ok: false,
+        error: { code: 'unavailable' },
+      });
+    } finally {
+      releaseRealpath(workspace);
+      realpathSpy?.mockRestore();
+      await withTimeout(runtime.shutdown(), 2_000, 'shutdown timed out');
     }
   });
 

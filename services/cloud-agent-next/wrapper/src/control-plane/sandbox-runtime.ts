@@ -648,13 +648,30 @@ async function waitForGitProcessExit(running: RunningGitProcess): Promise<void> 
   if (Number.isInteger(pid)) await waitForProcessGroupExit(pid);
 }
 
-async function workspaceRoots(directory: string): Promise<string[]> {
+async function workspaceRoots(directory: string, signal: AbortSignal): Promise<string[]> {
+  if (signal.aborted) throw new Error('Workspace changes were aborted');
   const roots = new Set([path.resolve(directory)]);
   try {
-    roots.add(await fs.realpath(directory));
-  } catch {
+    const resolved = await new Promise<string>((resolve, reject) => {
+      const onAbort = () => reject(new Error('Workspace changes were aborted'));
+      signal.addEventListener('abort', onAbort, { once: true });
+      fs.realpath(directory).then(
+        value => {
+          signal.removeEventListener('abort', onAbort);
+          resolve(value);
+        },
+        error => {
+          signal.removeEventListener('abort', onAbort);
+          reject(error);
+        }
+      );
+    });
+    roots.add(resolved);
+  } catch (error) {
+    if (signal.aborted) throw error;
     // The pinned open below reports a missing or unreadable workspace.
   }
+  if (signal.aborted) throw new Error('Workspace changes were aborted');
   return [...roots];
 }
 
@@ -864,7 +881,6 @@ type RootDiffOutcome =
       kind: 'buffer';
       buffer: DiffBuffer;
       exitCode: number | null;
-      full?: AppliedDiff;
     };
 
 type RootChangesOutcome = {
@@ -888,7 +904,6 @@ async function workspaceChanges(
 ): Promise<{ diff: string; files: number; truncated: boolean }> {
   if (workload === null) throw new Error('Workload isolation is unavailable');
   if (roots.length === 0) throw new Error('The workspace has no repositories');
-  const rootPaths = await workspaceRoots(directory);
   const env = {
     PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
     HOME: workload.home,
@@ -900,6 +915,7 @@ async function workspaceChanges(
     GIT_ATTR_NOSYSTEM: '1',
   };
   const identity = { uid: workload.uid, gid: workload.gid };
+  let rootPaths: string[] = [];
   const controller = new AbortController();
   const onParentAbort = () => controller.abort();
   if (signal.aborted) controller.abort();
@@ -932,7 +948,7 @@ async function workspaceChanges(
     }
   };
   const tasks = new Set<Promise<void>>();
-  const outcomes: Promise<RootTaskOutcome>[] = [];
+  const outcomes: (Promise<RootTaskOutcome> | undefined)[] = [];
   let nextStart = 0;
   let consumed = 0;
   const spawn = (
@@ -1093,13 +1109,13 @@ async function workspaceChanges(
         } else if (!diffRead.ok) {
           diffOutcome = { kind: 'error', error: diffRead.error };
         } else {
-          const full = applyDiffBudget(diffRead.buffer, maxBytes, maxBytes);
-          if (full.truncated) setDiffCutoff(index);
+          // Raw overflow is already known here and cancels speculative later diffs early;
+          // decoded expansion is checked once the ordered consumer applies the budget.
+          if (diffRead.buffer.overflow) setDiffCutoff(index);
           diffOutcome = {
             kind: 'buffer',
             buffer: diffRead.buffer,
             exitCode: diff.child.exitCode,
-            full,
           };
         }
       }
@@ -1165,11 +1181,15 @@ async function workspaceChanges(
   let truncated = false;
   let completed = false;
   try {
+    rootPaths = await workspaceRoots(directory, controller.signal);
     schedule();
     for (let index = 0; index < roots.length; index += 1) {
       if (fatalError !== null) throw fatalError;
       if (controller.signal.aborted) throw new Error('Workspace changes were aborted');
-      const outcome = await outcomes[index];
+      const pending = outcomes[index];
+      if (pending === undefined) throw new Error('The repository task was not scheduled');
+      outcomes[index] = undefined;
+      const outcome = await pending;
       if (fatalError !== null) throw fatalError;
       if (!outcome.ok) {
         if (!controller.signal.aborted) fail(outcome.error);
@@ -1183,12 +1203,7 @@ async function workspaceChanges(
         fail(diffOutcome.error);
         throw diffOutcome.error;
       } else {
-        output =
-          diffOutcome.full !== undefined &&
-          remainingRaw === maxBytes &&
-          remainingDecoded === maxBytes
-            ? diffOutcome.full
-            : applyDiffBudget(diffOutcome.buffer, remainingRaw, remainingDecoded);
+        output = applyDiffBudget(diffOutcome.buffer, remainingRaw, remainingDecoded);
         if (!output.truncated && diffOutcome.exitCode !== 0) {
           const error = new Error('git changes failed');
           fail(error);

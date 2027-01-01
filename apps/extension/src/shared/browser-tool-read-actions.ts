@@ -260,6 +260,28 @@ const normalizePageText = (value: string): string =>
 
 /** Text longer than this is normalized on every sample instead of cached in the page wait. */
 const MAX_CACHED_PAGE_TEXT_LENGTH = 100_000;
+/**
+ * Extra time host-side watchdog timers allow past the wait deadline: first for
+ * a working page to resolve its own timer and disconnect its observer, then for
+ * a cleanup evaluation to run before the tool call returns.
+ */
+const PAGE_WAIT_HOST_TIMEOUT_GRACE_MS = 50;
+const PAGE_WAIT_CLEANUP_TIMEOUT_MS = 100;
+/** Hard bound passed to CDP in case both the page and the cleanup evaluation are frozen. */
+const PAGE_WAIT_CDP_TIMEOUT_GRACE_MS = 1000;
+let pageWaitCancelSequence = 0;
+
+const nextPageWaitCancelKey = (): string => {
+  pageWaitCancelSequence += 1;
+
+  return `__kiloBrowserWaitCancel_${String(pageWaitCancelSequence)}`;
+};
+
+const PAGE_NAVIGATION_ERROR_PATTERN =
+  /execution context was destroyed|cannot find (?:default )?execution context|cannot find context with specified id|inspected target navigated|navigated or closed|frame was removed/iu;
+
+const isNavigationEvaluateError = (error: unknown): boolean =>
+  PAGE_NAVIGATION_ERROR_PATTERN.test(error instanceof Error ? error.message : String(error));
 
 /**
  * The fallback in-page predicate for a normalized needle, used only when the
@@ -276,14 +298,18 @@ const pageTextPredicateExpression = (normalizedNeedle: string): string =>
 /**
  * One awaited in-page evaluation that resolves when the normalized needle
  * appears (or disappears when inverted) or the deadline passes. It observes
- * document subtree mutations, coalesces checks, and also samples on the
- * polling cadence because CSSOM, stylesheet, media query and animation changes
- * can alter `innerText` without DOM mutations. The last normalized text is
- * cached until the wait deadline or an observed mutation; oversized text is
- * normalized without caching.
+ * document subtree mutations, coalesces and throttles mutation-driven checks,
+ * and also samples on the polling cadence because CSSOM, stylesheet, media
+ * query and animation changes can alter `innerText` without DOM mutations. The
+ * last normalized text is cached until the wait deadline or an observed
+ * mutation; oversized text is normalized without caching. The expression
+ * registers a cancellation hook so a host-side timeout can abort a page whose
+ * clock or timers are faked and disconnect its observer.
  */
 const pageTextWaitExpression = (options: {
+  readonly cancelKey: string;
   readonly inverted: boolean;
+  readonly mutationThrottleMs: number;
   readonly needle: string;
   readonly pollIntervalMs: number;
   readonly timeoutMs: number;
@@ -292,7 +318,9 @@ const pageTextWaitExpression = (options: {
     const needle = ${JSON.stringify(options.needle)};
     const inverted = ${JSON.stringify(options.inverted)};
     const pollIntervalMs = ${JSON.stringify(options.pollIntervalMs)};
+    const mutationThrottleMs = ${JSON.stringify(options.mutationThrottleMs)};
     const timeoutMs = ${JSON.stringify(options.timeoutMs)};
+    const cancelKey = ${JSON.stringify(options.cancelKey)};
     const maxCachedLength = ${JSON.stringify(MAX_CACHED_PAGE_TEXT_LENGTH)};
     const start = Date.now();
     const deadline = start + timeoutMs;
@@ -304,8 +332,11 @@ const pageTextWaitExpression = (options: {
     let cachedAt;
     let observer;
     let pollTimer;
+    let mutationTimer;
     let checkQueued = false;
     let finished = false;
+    let lastCheckAt = start;
+    let cancel;
 
     const invalidateCache = () => {
       cachedDocument = undefined;
@@ -325,6 +356,15 @@ const pageTextWaitExpression = (options: {
         clearTimeout(pollTimer);
         pollTimer = undefined;
       }
+      if (mutationTimer !== undefined) {
+        clearTimeout(mutationTimer);
+        mutationTimer = undefined;
+      }
+      try {
+        if (globalThis[cancelKey] === cancel) {
+          delete globalThis[cancelKey];
+        }
+      } catch {}
     };
 
     const finish = (matched) => {
@@ -332,6 +372,10 @@ const pageTextWaitExpression = (options: {
       finished = true;
       cleanup();
       resolve(matched);
+    };
+
+    cancel = () => {
+      finish(false);
     };
 
     const readNormalized = (body, text) => {
@@ -360,6 +404,7 @@ const pageTextWaitExpression = (options: {
 
     const check = () => {
       if (finished) return;
+      lastCheckAt = Date.now();
       const body = document && document.body;
       const text = (body && body.innerText) || (body && body.textContent) || "";
       const normalized = readNormalized(body, text);
@@ -382,6 +427,20 @@ const pageTextWaitExpression = (options: {
       });
     };
 
+    const scheduleMutationCheck = () => {
+      if (finished || mutationTimer !== undefined) return;
+      const elapsed = Date.now() - lastCheckAt;
+      if (elapsed >= mutationThrottleMs) {
+        requestCheck();
+        return;
+      }
+      const delay = Math.max(1, Math.min(mutationThrottleMs, mutationThrottleMs - elapsed));
+      mutationTimer = setTimeout(() => {
+        mutationTimer = undefined;
+        if (!finished) requestCheck();
+      }, delay);
+    };
+
     const schedulePoll = () => {
       if (finished) return;
       const remaining = deadline - Date.now();
@@ -395,12 +454,16 @@ const pageTextWaitExpression = (options: {
       }, delay);
     };
 
+    try {
+      globalThis[cancelKey] = cancel;
+    } catch {}
+
     check();
     if (finished) return;
     if (typeof MutationObserver !== "undefined") {
       observer = new MutationObserver(() => {
         invalidateCache();
-        requestCheck();
+        scheduleMutationCheck();
       });
       observer.observe(initialDocument, {
         attributes: true,
@@ -447,29 +510,170 @@ const waitForCondition = async (
 };
 
 /**
+ * Ask the page to abort an in-flight wait and disconnect its observer. This is
+ * best effort and bounded: a frozen page must not keep the tool call waiting.
+ */
+const cancelPageWait = async (
+  session: BrowserToolPageSession,
+  cancelKey: string
+): Promise<void> => {
+  const expression = `(() => {
+    const cancel = globalThis[${JSON.stringify(cancelKey)}];
+    if (typeof cancel === "function") cancel();
+    return true;
+  })()`;
+  const cleanup = (async (): Promise<void> => {
+    try {
+      await session.send('Runtime.evaluate', {
+        expression,
+        returnByValue: true,
+        timeout: PAGE_WAIT_CLEANUP_TIMEOUT_MS,
+      });
+    } catch {
+      // A navigation or detach may remove the context before cleanup runs.
+    }
+  })();
+  let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+  // eslint-disable-next-line promise/avoid-new -- a plain timer has no promise-returning primitive to defer to
+  const timedOut = new Promise<void>(resolve => {
+    timer = setTimeout(() => {
+      resolve();
+    }, PAGE_WAIT_CLEANUP_TIMEOUT_MS);
+  });
+
+  try {
+    await Promise.race([cleanup, timedOut]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+};
+
+type PageTextWaitOutcome =
+  | { readonly kind: 'timeout' }
+  | { readonly kind: 'value'; readonly value: boolean | undefined };
+
+/**
+ * One host-bounded attempt of the in-page wait. The page's own deadline is
+ * backed up by a host watchdog (the page may fake or freeze `Date.now` and
+ * `setTimeout`) and by a CDP `timeout` bound. A watchdog timeout cancels the
+ * in-page wait so its observer and timers are released.
+ */
+const runPageTextWaitOnce = async (options: {
+  readonly cancelKey: string;
+  readonly expression: string;
+  readonly remainingMs: number;
+  readonly session: BrowserToolPageSession;
+}): Promise<PageTextWaitOutcome> => {
+  const { cancelKey, expression, remainingMs, session } = options;
+  let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+  // eslint-disable-next-line promise/avoid-new -- a plain timer has no promise-returning primitive to defer to
+  const hostTimeout = new Promise<{ readonly kind: 'timeout' }>(resolve => {
+    timer = setTimeout(() => {
+      resolve({ kind: 'timeout' });
+    }, remainingMs + PAGE_WAIT_HOST_TIMEOUT_GRACE_MS);
+  });
+  const cdpTimeoutMs =
+    remainingMs + PAGE_WAIT_HOST_TIMEOUT_GRACE_MS + PAGE_WAIT_CDP_TIMEOUT_GRACE_MS;
+  const readOutcome = async (): Promise<PageTextWaitOutcome> => {
+    const value = await readPageBoolean(session, expression, { timeoutMs: cdpTimeoutMs });
+
+    return { kind: 'value', value };
+  };
+  const pendingRead = readOutcome();
+
+  try {
+    const outcome = await Promise.race([pendingRead, hostTimeout]);
+
+    if (outcome.kind === 'timeout') {
+      // The in-flight CDP evaluation may still reject after the watchdog wins
+      // (CDP timeout, navigation, or detach); keep that late rejection observed.
+      // eslint-disable-next-line promise/prefer-await-to-then -- observed in the background after the timeout wins
+      pendingRead.catch(() => null);
+      await cancelPageWait(session, cancelKey);
+    }
+
+    return outcome;
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+};
+
+/**
  * Wait for normalized page text with one in-page evaluation in the normal
- * case. A non-boolean CDP result keeps the historical host-polling fallback.
+ * case. A navigation that destroys the execution context re-issues the wait in
+ * the new document while the shared deadline remains. A non-boolean CDP result
+ * keeps the historical host-polling fallback.
  */
 const waitForPageText = async (
   deps: BrowserReadActionDeps,
   options: { readonly inverted: boolean; readonly needle: string; readonly timeoutMs: number }
 ): Promise<number | undefined> => {
   const now = getNow(deps);
+  const pause = getPause(deps);
   const start = now();
-  const { inverted, needle, timeoutMs } = options;
-  const expression = pageTextWaitExpression({
-    inverted,
-    needle,
-    pollIntervalMs: deps.pollIntervalMs ?? BROWSER_TOOL_WAIT_POLL_INTERVAL_MS,
-    timeoutMs,
-  });
-  const waitMet = await readPageBoolean(deps.session, expression);
+  const deadline = start + options.timeoutMs;
+  const pollInterval = deps.pollIntervalMs ?? BROWSER_TOOL_WAIT_POLL_INTERVAL_MS;
+  const mutationThrottleMs = Math.max(
+    1,
+    Math.min(pollInterval, BROWSER_TOOL_WAIT_POLL_INTERVAL_MS)
+  );
+  const { inverted, needle } = options;
+  let outcome: PageTextWaitOutcome | undefined = undefined;
 
-  if (waitMet !== undefined) {
-    return waitMet ? now() - start : undefined;
+  while (outcome === undefined) {
+    const remaining = deadline - now();
+
+    if (remaining <= 0) {
+      return undefined;
+    }
+
+    const cancelKey = nextPageWaitCancelKey();
+    const expression = pageTextWaitExpression({
+      cancelKey,
+      inverted,
+      mutationThrottleMs,
+      needle,
+      pollIntervalMs: pollInterval,
+      timeoutMs: remaining,
+    });
+
+    try {
+      // eslint-disable-next-line no-await-in-loop -- sequential page attempts share one deadline
+      outcome = await runPageTextWaitOnce({
+        cancelKey,
+        expression,
+        remainingMs: remaining,
+        session: deps.session,
+      });
+    } catch (error) {
+      if (!isNavigationEvaluateError(error)) {
+        throw error;
+      }
+
+      const waitFor = deadline - now();
+
+      if (waitFor <= 0) {
+        return undefined;
+      }
+
+      // eslint-disable-next-line no-await-in-loop -- poll after a navigation before reinjecting the wait
+      await pause(Math.max(1, Math.min(pollInterval, waitFor)));
+    }
   }
 
-  return waitForCondition(
+  if (outcome.kind === 'timeout') {
+    return undefined;
+  }
+
+  if (outcome.value !== undefined) {
+    return outcome.value ? now() - start : undefined;
+  }
+
+  const fallbackElapsed = await waitForCondition(
     deps,
     async () => {
       const fallback = await readPageBoolean(deps.session, pageTextPredicateExpression(needle));
@@ -477,8 +681,10 @@ const waitForPageText = async (
 
       return inverted ? !hasText : hasText;
     },
-    timeoutMs
+    Math.max(0, deadline - now())
   );
+
+  return fallbackElapsed === undefined ? undefined : now() - start;
 };
 
 /**

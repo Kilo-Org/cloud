@@ -1107,10 +1107,16 @@ const buildDomSnapshotExpression = (options: {
 
 const readRuntimeEvaluateValue = async (
   session: BrowserToolPageSession,
-  expression: string
+  expression: string,
+  options: { readonly timeoutMs?: number } = {}
 ): Promise<z.infer<typeof runtimeEvaluateResultSchema>['result']> => {
   const parsed = runtimeEvaluateResultSchema.safeParse(
-    await session.send('Runtime.evaluate', { awaitPromise: true, expression, returnByValue: true })
+    await session.send('Runtime.evaluate', {
+      awaitPromise: true,
+      expression,
+      returnByValue: true,
+      ...(options.timeoutMs === undefined ? {} : { timeout: options.timeoutMs }),
+    })
   );
 
   return parsed.success ? parsed.data.result : undefined;
@@ -1374,9 +1380,10 @@ export const readPageString = async (
 /** Evaluates an expression in the page and returns its value when it is a boolean. */
 export const readPageBoolean = async (
   session: BrowserToolPageSession,
-  expression: string
+  expression: string,
+  options: { readonly timeoutMs?: number } = {}
 ): Promise<boolean | undefined> => {
-  const result = await readRuntimeEvaluateValue(session, expression);
+  const result = await readRuntimeEvaluateValue(session, expression, options);
   const asBoolean = runtimeValueBooleanSchema.safeParse(result?.value);
 
   return asBoolean.success ? asBoolean.data : undefined;

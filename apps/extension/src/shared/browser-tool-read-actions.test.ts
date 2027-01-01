@@ -2134,7 +2134,7 @@ describe('browser_wait_for', () => {
     expect(result).toMatchObject({ ok: true, value: 'Waited 2.0 seconds.' });
   });
 
-  it('runs one page evaluation, returns on a DOM mutation and cleans up', async () => {
+  it('runs one page evaluation, returns on a throttled DOM mutation check and cleans up', async () => {
     vi.useFakeTimers();
     const page = createFakePage({ innerText: '' });
     const { commands, result: pending } = startFakeWait(
@@ -2158,10 +2158,12 @@ describe('browser_wait_for', () => {
     await vi.advanceTimersByTimeAsync(100);
     page.setInnerText('Ready', true);
     await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(100);
+    await flushMicrotasks();
     const result = await pending;
 
     expect(result.ok).toBe(true);
-    expect(result.ok ? result.value : '').toBe('Text "Ready" appeared after 0.1 seconds.');
+    expect(result.ok ? result.value : '').toBe('Text "Ready" appeared after 0.2 seconds.');
 
     const evaluations = commands.filter(command => command.method === 'Runtime.evaluate');
 
@@ -2404,7 +2406,7 @@ describe('browser_wait_for', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('invalidates cached normalization on mutations and coalesces them into one check', async () => {
+  it('throttles and coalesces mutation-driven checks within one interval', async () => {
     vi.useFakeTimers();
     const page = createFakePage({ innerText: 'Loading' });
     const { commands, result: pending } = startFakeWait(
@@ -2424,15 +2426,28 @@ describe('browser_wait_for', () => {
     page.notifyMutation();
     await flushMicrotasks();
 
+    expect(page.reads.innerTextCount).toBe(readsBeforeMutating);
+    expect(page.reads.replacements).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(99);
+    await flushMicrotasks();
+    expect(page.reads.innerTextCount).toBe(readsBeforeMutating);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await flushMicrotasks();
     expect(page.reads.innerTextCount).toBe(readsBeforeMutating + 1);
     expect(page.reads.replacements).toBe(2);
 
+    page.notifyMutation();
+    page.notifyMutation();
     page.setInnerText('Ready', true);
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(100);
     await flushMicrotasks();
     const result = await pending;
 
     expect(result.ok).toBe(true);
-    expect(result.ok ? result.value : '').toBe('Text "Ready" appeared after 0.0 seconds.');
+    expect(result.ok ? result.value : '').toBe('Text "Ready" appeared after 0.2 seconds.');
     expect(commands.filter(command => command.method === 'Runtime.evaluate')).toHaveLength(1);
     expect(page.observers[0]?.disconnected).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
@@ -2535,10 +2550,179 @@ describe('browser_wait_for', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('propagates page evaluation errors unchanged', async () => {
+  it('re-issues the wait in the new document after a navigation destroys the context', async () => {
+    vi.useFakeTimers();
+    const page = createFakePage({ innerText: '' });
+    let evaluations = 0;
+    const { commands, session } = createSession({
+      runtimeResult: async expression => {
+        evaluations += 1;
+
+        if (evaluations === 1) {
+          throw new Error('Execution context was destroyed.');
+        }
+
+        return { result: { value: await evaluateInFakePage(page, expression) } };
+      },
+    });
+    const pending = runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, {
+      pollIntervalMs: 100,
+      waitTimeoutMs: 1000,
+    });
+    await flushMicrotasks();
+
+    page.setInnerText('Ready');
+    await vi.advanceTimersByTimeAsync(100);
+    await flushMicrotasks();
+    const result = await pending;
+
+    expect(result.ok).toBe(true);
+    expect(result.ok ? result.value : '').toBe('Text "Ready" appeared after 0.1 seconds.');
+    expect(commands.filter(command => command.method === 'Runtime.evaluate')).toHaveLength(2);
+    expect(page.observers.every(observer => observer.disconnected)).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('bounds repeated navigation errors by the wait deadline', async () => {
+    vi.useFakeTimers();
     const { session } = createSession({
       runtimeResult: () => {
         throw new Error('Execution context was destroyed.');
+      },
+    });
+    const pending = runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, {
+      pollIntervalMs: 100,
+      waitTimeoutMs: 500,
+    });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(600);
+    const result = await pending;
+
+    expect(result).toMatchObject({
+      error: 'Timed out waiting for text "Ready" after 0.5 seconds.',
+      ok: false,
+    });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('enforces the timeout from the host when page timers and clock are frozen', async () => {
+    vi.useFakeTimers();
+    const page = createFakePage({ innerText: 'Loading' });
+    const { commands, session } = createSession({
+      runtimeResult: async expression => {
+        if (expression.includes('const cancel = globalThis[')) {
+          return { result: { value: await evaluateInFakePage(page, expression) } };
+        }
+
+        // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval -- evaluates the generated in-page wait with frozen page clock and timers
+        const run = new Function(
+          'document',
+          'MutationObserver',
+          'Date',
+          'setTimeout',
+          'clearTimeout',
+          `return (${expression});`
+        ) as (...args: unknown[]) => unknown;
+        const neverScheduled = (): number => 0;
+
+        return {
+          result: {
+            value: await run(
+              page.document,
+              page.MutationObserver,
+              { now: () => 0 },
+              neverScheduled,
+              neverScheduled
+            ),
+          },
+        };
+      },
+    });
+    const pending = runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, {
+      pollIntervalMs: 100,
+      waitTimeoutMs: 1000,
+    });
+    await flushMicrotasks();
+
+    expect(page.observers).toHaveLength(1);
+    expect(page.observers[0]?.disconnected).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    await flushMicrotasks();
+    expect(page.observers[0]?.disconnected).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(50);
+    await flushMicrotasks();
+    const result = await pending;
+
+    expect(result).toMatchObject({
+      error: 'Timed out waiting for text "Ready" after 1.0 seconds.',
+      ok: false,
+    });
+    expect(page.observers[0]?.disconnected).toBe(true);
+    const evaluations = commands.filter(command => command.method === 'Runtime.evaluate');
+
+    expect(evaluations).toHaveLength(2);
+    expect(evaluations[0]?.params?.['timeout']).toBe(2050);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('observes a late page evaluation rejection after the host watchdog times out', async () => {
+    vi.useFakeTimers();
+    const rejectors: ((error: Error) => void)[] = [];
+    const { session } = createSession({
+      runtimeResult: expression => {
+        if (expression.includes('const cancel = globalThis[')) {
+          return { result: { value: true } };
+        }
+
+        // eslint-disable-next-line promise/avoid-new -- deferred rejection models a CDP call failing after the watchdog wins
+        return new Promise((_resolve, reject) => {
+          rejectors.push(reject);
+        });
+      },
+    });
+    const pending = runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, {
+      pollIntervalMs: 100,
+      waitTimeoutMs: 500,
+    });
+    await flushMicrotasks();
+
+    await vi.advanceTimersByTimeAsync(550);
+    await flushMicrotasks();
+    const result = await pending;
+
+    expect(result).toMatchObject({
+      error: 'Timed out waiting for text "Ready" after 0.5 seconds.',
+      ok: false,
+    });
+    expect(rejectors).toHaveLength(1);
+
+    const unhandled: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+
+    process.on('unhandledRejection', onUnhandledRejection);
+    try {
+      rejectors[0]?.(new Error('Execution context was destroyed.'));
+      await flushMicrotasks();
+      // eslint-disable-next-line promise/avoid-new -- yields a turn so Node emits any unhandled rejection
+      await new Promise<void>(resolve => {
+        process.nextTick(resolve);
+      });
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection);
+    }
+
+    expect(unhandled).toStrictEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('propagates unrelated page evaluation errors unchanged', async () => {
+    const { session } = createSession({
+      runtimeResult: () => {
+        throw new Error('The page returned a malformed value.');
       },
     });
     const result = await runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, {
@@ -2546,7 +2730,7 @@ describe('browser_wait_for', () => {
       waitTimeoutMs: 1000,
     });
 
-    expect(result).toMatchObject({ error: 'Execution context was destroyed.', ok: false });
+    expect(result).toMatchObject({ error: 'The page returned a malformed value.', ok: false });
   });
 });
 

@@ -451,6 +451,7 @@ describe('workspace artifact index', () => {
         .set({ updated_at: Date.now() - 30 * 24 * 60 * 60 * 1_000 })
         .where(eq(workspaceArtifacts.relative_path, 'old.txt'))
         .run();
+      state.storage.kv.delete('workspace_artifact_totals');
     });
 
     await stub.release({ sessionId: 'test-session' });
@@ -490,16 +491,16 @@ describe('workspace artifact index', () => {
         storage: state.storage,
         sandboxId,
       });
-      const reschedule = vi.fn(async () => {});
+      const armBy = vi.fn(async () => {});
       const platform = {
         sandboxId,
         env: () => ({ WORKSPACE_ARTIFACTS_BUCKET: artifactsBucket }),
-        reschedule,
+        armBy,
       } as unknown as Platform;
       await state.storage.deleteAlarm();
 
       await clearWorkspaceArtifactsForDeletion(platform, state.storage, db, { artifacts });
-      expect(reschedule).not.toHaveBeenCalled();
+      expect(armBy).not.toHaveBeenCalled();
 
       db.insert(workspaceArtifacts)
         .values({
@@ -511,8 +512,9 @@ describe('workspace artifact index', () => {
           updated_at: Date.now(),
         })
         .run();
+      state.storage.kv.delete('workspace_artifact_totals');
       await clearWorkspaceArtifactsForDeletion(platform, state.storage, db, { artifacts });
-      expect(reschedule).toHaveBeenCalledTimes(1);
+      expect(armBy).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -796,6 +798,7 @@ describe('workspace artifact index', () => {
           updated_at: now,
         })
         .run();
+      state.storage.kv.delete('workspace_artifact_totals');
     });
 
     const reserved = await stub.reserveWorkspaceArtifactUpload(who, {

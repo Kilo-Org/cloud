@@ -88,7 +88,9 @@ export type OpenIdProviderMetadata = z.infer<typeof OpenIdProviderMetadataSchema
 /** RFC 9728 protected-resource metadata, the members a Kilo resource publishes. */
 export const ProtectedResourceMetadataSchema = z.looseObject({
   /** RFC 9728 section 2: the only required member, an absolute URI without a fragment. */
-  resource: z.url(),
+  resource: z
+    .url()
+    .refine(resource => !resource.includes('#'), 'resource must not contain a fragment'),
   /** RFC 9728 section 2: authorization server issuer identifiers. */
   authorization_servers: z.array(z.url()).min(1).optional(),
   /** RFC 9728 section 2: scopes the resource understands. */

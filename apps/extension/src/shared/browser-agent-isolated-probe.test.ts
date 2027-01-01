@@ -248,10 +248,10 @@ describe('isolated agent probe in the page', () => {
       '<input id="cc" autocomplete="section-a cc-number"><input id="card" name="card-number">' +
       '<input id="email" name="email" type="email"></form>';
     const expected = {
-      '#pw': 'password',
-      '#otp': 'one-time-code',
-      '#cc': 'payment',
       '#card': 'payment',
+      '#cc': 'payment',
+      '#otp': 'one-time-code',
+      '#pw': 'password',
     };
 
     for (const [selector, kind] of Object.entries(expected)) {

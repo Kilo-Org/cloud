@@ -244,8 +244,10 @@ export type TRPCContext = {
    */
   userBearerClientId?: string;
   /**
-   * The signed `org` a verified UTS bearer bound to this request, in canonical spelling: the
-   * route's own organization. Absent for a personal UTS token and every legacy credential.
+   * The organization resolved by authentication for this request: a verified UTS bearer's
+   * signed `org` or route organization, or a legacy API token's signed claim or request
+   * organization header. `createTRPCContext` copies it unconditionally whenever authentication
+   * resolves one; absent only when authentication resolves none, such as a personal credential.
    */
   organizationId?: string;
   /**
@@ -368,8 +370,10 @@ function utsRefusalCode(status: number): TRPCError['code'] {
  * The context's refusal of a selected UTS browser session's final answer (`utsBrowserRefusal`).
  * It keeps the code, message and cause of the refusal it is built from: an ended cookie still asks
  * to sign in, a blocked mobile account stays typed, an unchecked session never signs out. It also
- * carries the shared answer, whose status, body and `no-store`/`Retry-After` headers the route
- * adapters send unchanged (`/api/trpc` in both of its formats, and `handleTRPCRequest`).
+ * carries the shared answer. `handleTRPCRequest` returns that response unchanged. `/api/trpc` in
+ * both of its formats copies its status and `KILO_API_UTS_REFUSAL_HEADERS` (`cache-control`,
+ * `retry-after`, `www-authenticate`) but sends tRPC's own standard error body, including the
+ * JSONL replacement body, rather than the shared response body.
  */
 export class UtsBrowserSessionRefusal extends TRPCError {
   constructor(

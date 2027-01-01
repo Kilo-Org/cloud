@@ -452,3 +452,59 @@ it('clears network secret drafts when the resolved viewer account changes', asyn
     mounted.cleanup();
   }
 });
+
+it('keeps network secret drafts when a session refetch is unavailable', async () => {
+  mockBrowserViewer = { status: 'authenticated', kiloUserId: 'first' };
+  mockUtsStatus = { viewerAttempt: 'attempt-1', viewerSession: 'uts:first' };
+  const saveNetworkSecrets = jest.fn(async () => ({ failures: [], saved: true }));
+  const mounted = await mountProfileNetworkSecrets(networkSecretMutations(saveNetworkSecrets), [
+    networkVar('ORIGINAL_TOKEN'),
+  ]);
+  const click = (label: string) =>
+    act(async () => {
+      const button = Array.from(mounted.container.querySelectorAll('button')).find(
+        element => element.textContent === label
+      );
+      if (!button) throw new Error(`Missing button: ${label}`);
+      button.click();
+    });
+  const saveButton = () =>
+    Array.from(mounted.container.querySelectorAll('button')).find(
+      element => element.textContent === 'Save network secrets'
+    );
+
+  try {
+    await click('Delete');
+    expect(saveButton()).toBeTruthy();
+
+    // A session check settling unavailable drops the viewer fields while status stays authenticated.
+    mockBrowserViewer = { status: 'authenticated', kiloUserId: undefined };
+    mockUtsStatus = { viewerAttempt: null, viewerSession: null };
+    await mounted.render([networkVar('ORIGINAL_TOKEN')]);
+
+    expect(mounted.container.querySelector('fieldset')?.hasAttribute('disabled')).not.toBe(true);
+    expect(saveButton()).toBeTruthy();
+
+    // The same viewer recovering keeps the draft.
+    mockBrowserViewer = { status: 'authenticated', kiloUserId: 'first' };
+    mockUtsStatus = { viewerAttempt: 'attempt-2', viewerSession: 'uts:first' };
+    await mounted.render([networkVar('ORIGINAL_TOKEN')]);
+
+    expect(mounted.container.querySelector('fieldset')?.hasAttribute('disabled')).not.toBe(true);
+    expect(saveButton()).toBeTruthy();
+
+    // A different resolved viewer still retires the draft.
+    mockBrowserViewer = { status: 'authenticated', kiloUserId: 'second' };
+    mockUtsStatus = { viewerAttempt: 'attempt-3', viewerSession: 'uts:second' };
+    await mounted.render([networkVar('ORIGINAL_TOKEN')]);
+
+    expect(mounted.container.querySelector('fieldset')?.hasAttribute('disabled')).toBe(true);
+    expect(mounted.container.textContent).not.toContain('ORIGINAL_TOKEN');
+    expect(saveButton()).toBeUndefined();
+    expect(saveNetworkSecrets).not.toHaveBeenCalled();
+  } finally {
+    mockBrowserViewer = { status: 'loading' };
+    mockUtsStatus = null;
+    mounted.cleanup();
+  }
+});

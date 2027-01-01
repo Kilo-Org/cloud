@@ -130,6 +130,51 @@ describe('scoped worktree capture', () => {
     expect(await collectWorktreeChanges(directory, { revision: 1 })).toEqual(snapshot.summary);
   });
 
+  it('reads a tracked modified file once and reuses the verified buffer for content', async () => {
+    const content = `${'content line\n'.repeat(256)}\n`;
+    await writeFile(join(directory, 'same.txt'), content);
+    const expectedBytes = Buffer.byteLength(content);
+    const originalRead = fs.read.bind(fs);
+    let readBytes = 0;
+    const readSpy = spyOn(fs, 'read').mockImplementation(((
+      fd: number,
+      buffer: NodeJS.ArrayBufferView,
+      offset: number,
+      length: number,
+      position: number | null,
+      callback: (error: Error | null, bytesRead: number) => void
+    ) =>
+      originalRead(fd, buffer, offset, length, position, (error, bytesRead) => {
+        if (!error && bytesRead > 0) readBytes += bytesRead;
+        callback(error, bytesRead);
+      })) as typeof fs.read);
+    const originalOpenSync = fs.openSync.bind(fs);
+    let rootOpens = 0;
+    const openSpy = spyOn(fs, 'openSync').mockImplementation(((
+      path: Parameters<typeof fs.openSync>[0],
+      flags: Parameters<typeof fs.openSync>[1],
+      mode?: Parameters<typeof fs.openSync>[2]
+    ) => {
+      if (path === '/') rootOpens += 1;
+      return (originalOpenSync as (...args: unknown[]) => number)(path, flags, mode);
+    }) as typeof fs.openSync);
+    try {
+      const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+      expect(snapshot.files).toHaveLength(1);
+      expect(snapshot.files[0]?.diff.status).toBe('available');
+      expect(snapshot.files[0]?.content).toEqual({
+        status: 'available',
+        source: 'current',
+        text: content,
+      });
+      expect(readBytes).toBe(expectedBytes);
+      expect(rootOpens).toBeLessThanOrEqual(4);
+    } finally {
+      readSpy.mockRestore();
+      openSpy.mockRestore();
+    }
+  });
+
   it('keeps committed and uncommitted edits that cancel in a combined comparison', async () => {
     await commit('committed\n');
     await writeFile(join(directory, 'same.txt'), 'base\n');

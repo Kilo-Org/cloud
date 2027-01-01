@@ -78,14 +78,15 @@ export function actionErrorMessage(error: unknown, fallback: string): string {
  * the sheet can stay open while another device rotates the link, and a cached
  * row never schedules a read of its own. Its answer either names the capability
  * this sheet created — still live — or another (or no) identity, which means
- * the URL is dead. A created link with no identity cannot be compared, so it
- * stays `unchecked` and distributes as it always did.
+ * the URL is dead; a read that rejects or answers in error did not settle, so
+ * the sheet cannot vouch for the URL. A created link with no identity cannot be
+ * compared, so it stays `unchecked` and distributes as it always did.
  */
-export function freshnessOf(created: CreatedLink, read: ShareIdentityRead): ShareFreshness {
+export function freshnessOf(created: CreatedLink, read: ShareIdentityRead | null): ShareFreshness {
   if (created.publicId === null) {
     return { kind: 'unchecked' };
   }
-  if (read.isError) {
+  if (read === null || read.isError) {
     return { kind: 'readFailed' };
   }
   return (read.data?.public_id ?? null) === created.publicId

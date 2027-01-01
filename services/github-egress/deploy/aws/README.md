@@ -62,7 +62,11 @@ the port at boot.
    ```sh
    sudo dnf install -y amazon-cloudwatch-agent aws-cfn-bootstrap
    curl -fsSL https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-arm64.tar.xz \
-     | tar -xJ -C /usr/local --strip-components=1
+     -o /tmp/node.tar.xz \
+     && echo "1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31  /tmp/node.tar.xz" \
+       | sha256sum -c - \
+     && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 \
+     && rm -f /tmp/node.tar.xz
    useradd --system --user-group --no-create-home --shell /usr/sbin/nologin kilo-egress
    install -d -m 0755 /opt/github-egress
    install -m 0755 server.mjs /opt/github-egress/server.mjs

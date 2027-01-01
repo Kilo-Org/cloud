@@ -115,10 +115,11 @@ The client writes these stable events:
 | `github_egress_denied` | one per failure with a response or a transport error | the request fields and `reason` |
 | `github_egress_client_failed` | one per local failure | `code`, validated `caller`/`host`/`method`/`egress_request_id` when known, `duration_ms` |
 
-The client-failure codes are `egress_invalid_configuration`, `egress_invalid_request` and
-`egress_token_unavailable`. A line never carries a header, token, path, query, body, cause or raw
-input. The shared `egress_request_id` correlates the caller's line with the egress service's log
-line. Logging is best effort: a throwing sink never changes the request result.
+The client-failure codes are `egress_invalid_configuration`, `egress_invalid_request`,
+`egress_token_unavailable` and `egress_sts_binding_missing`. A line never carries a header, token,
+path, query, body, cause or raw input. The shared `egress_request_id` correlates the caller's line
+with the egress service's log line. Logging is best effort: a throwing sink never changes the
+request result.
 
 An STS failure rethrows the original `ServiceTokenError` and writes one
 `github_egress_client_failed` line with code `egress_token_unavailable`; the service-token client

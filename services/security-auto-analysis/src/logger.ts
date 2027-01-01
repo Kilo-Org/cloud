@@ -85,6 +85,30 @@ export function firstBoundedErrorCode(chain: Array<Record<string, unknown>>): st
   return undefined;
 }
 
+function httpStatusFromEntry(entry: Record<string, unknown>): number | undefined {
+  const response = entry.response;
+  const candidates = [
+    entry.httpStatus,
+    entry.status,
+    entry.statusCode,
+    response && typeof response === 'object'
+      ? (response as Record<string, unknown>).status
+      : undefined,
+  ];
+  return candidates.find(
+    (value): value is number =>
+      typeof value === 'number' && Number.isInteger(value) && value >= 400 && value <= 599
+  );
+}
+
+export function firstBoundedHttpStatus(chain: Array<Record<string, unknown>>): number | undefined {
+  for (const entry of chain) {
+    const status = httpStatusFromEntry(entry);
+    if (status !== undefined) return status;
+  }
+  return undefined;
+}
+
 function getLogLevel(): 'debug' | 'info' | 'warn' | 'error' {
   if (typeof process !== 'undefined' && process.env?.VITEST) {
     return 'error';

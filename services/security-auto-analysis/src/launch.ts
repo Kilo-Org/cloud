@@ -16,6 +16,7 @@ import {
   SECURITY_AGENT_PLATFORM,
   TRIAGE_SERVICE_USER_AGENT,
   TRIAGE_SERVICE_VERSION,
+  escapeUntrustedJson,
   isFallbackTriage,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import {
@@ -41,7 +42,13 @@ import {
   transitionAnalysisStartLifecycle,
   type AnalysisStartLifecycleClaim,
 } from './analysis-start-lifecycle.js';
-import { errorChain, firstBoundedErrorCode, logger, sanitizedExceptionName } from './logger.js';
+import {
+  errorChain,
+  firstBoundedErrorCode,
+  firstBoundedHttpStatus,
+  logger,
+  sanitizedExceptionName,
+} from './logger.js';
 import { generateControlToken, generateTriageToken } from './token.js';
 import { triageSecurityFinding } from './triage.js';
 import {
@@ -71,37 +78,6 @@ export class InsufficientCreditsError extends Error {
     super(message);
     this.name = 'InsufficientCreditsError';
   }
-}
-
-function escapeUntrustedJson(value: unknown): string {
-  return JSON.stringify(value).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
-}
-
-function httpStatusFromEntry(entry: Record<string, unknown>): number | undefined {
-  const candidates = [entry.httpStatus, entry.status, entry.statusCode];
-  const response = entry.response;
-  if (response && typeof response === 'object') {
-    candidates.push((response as Record<string, unknown>).status);
-  }
-  for (const candidate of candidates) {
-    if (
-      typeof candidate === 'number' &&
-      Number.isInteger(candidate) &&
-      candidate >= 400 &&
-      candidate <= 599
-    ) {
-      return candidate;
-    }
-  }
-  return undefined;
-}
-
-function firstBoundedHttpStatus(chain: Array<Record<string, unknown>>): number | undefined {
-  for (const entry of chain) {
-    const status = httpStatusFromEntry(entry);
-    if (status !== undefined) return status;
-  }
-  return undefined;
 }
 
 export function buildAnalysisPrompt(finding: SecurityFindingRecord): string {

@@ -18,8 +18,7 @@ import { DB_SUITES } from './full-inventory.mjs';
 import { logicalId, packMatrix } from './pack-selected-tests.mjs';
 import { isValidCommit } from './resolve-base-sha.mjs';
 import { buildSelectedObligations, validateSelectedObligations } from './selected-obligations.mjs';
-import { TASK_CACHE_KEY_RE, computeTaskCacheKey } from './kwf-task-cache.mjs';
-import { readLocalCommitTreeSha } from './verify-main-tree-reuse.mjs';
+import { TASK_CACHE_KEY_RE, attachTreeCacheHints } from './kwf-task-cache.mjs';
 import { computeWebShardProfiles } from './web-test-partition.mjs';
 
 export const NATIVE_PLAN_VERSION = 1;
@@ -58,7 +57,6 @@ const MAX_RELATED_WEB_SHARDS = 32;
 const WEB_TEST_FILE_RE = /\.(test|spec)\.[cm]?[jt]sx?$/i;
 const ROOT_PROJECT = 'kilocode-monorepo';
 const PNPM_STORE_ENV = 'PNPM_STORE_DIR';
-const TASK_CACHE_EMIT_ENV = 'KWF_PLAN_EMIT_CACHE_KEYS';
 
 const UNSAFE_DISPOSITION_PROFILES = new Set(['isolated', 'hosted']);
 
@@ -214,16 +212,6 @@ function changedFilesFromGit(baseSha, testedSha, cwd) {
   if (!baseSha || !commitExists(baseSha, cwd)) return [];
   const out = gitStrict(['diff', '-z', '--no-renames', '--name-only', baseSha, testedSha], cwd);
   return out.split('\0').filter(Boolean);
-}
-
-function readPnpmVersion(repoDir) {
-  try {
-    const manifest = JSON.parse(readFileSync(resolve(repoDir, 'package.json'), 'utf8'));
-    const match = /^pnpm@([0-9A-Za-z.+-]+)$/.exec(String(manifest?.packageManager ?? '').trim());
-    return match ? match[1] : null;
-  } catch {
-    return null;
-  }
 }
 
 function pnpmStoreDir() {
@@ -1226,6 +1214,11 @@ export function buildNativePlan(rawInput, options = {}) {
   const validation = validateSelectedObligations(selected);
   if (!validation.ok) fail(`selected obligations invalid: ${validation.problems.join('; ')}`);
 
+  // Capture the selected obligations' original lanes before task projection
+  // normalizes any isolated workspace row to the normal profile.
+  const originalObligationLanes = new Map(
+    selected.obligations.map(row => [row.id, row.profile.lane])
+  );
   const affectedSelection = boundedAffectedSelection(affected);
   const tasks = buildTasksFromObligations({
     doc: selected,
@@ -1244,45 +1237,6 @@ export function buildNativePlan(rawInput, options = {}) {
     tasks.push(task);
   });
 
-  if (process.env[TASK_CACHE_EMIT_ENV] === '1') {
-    const originalLanes = new Map(selected.obligations.map(row => [row.id, row.profile.lane]));
-    const relatedWebRows = selected.obligations.filter(
-      row => row.family === 'web-test' && row.id.startsWith('web-test/file:')
-    );
-    if (relatedWebRows.length > 0) {
-      const relatedLane = relatedWebRows.some(row => row.profile.lane === 'postgres')
-        ? 'postgres'
-        : relatedWebRows[0].profile.lane;
-      for (const task of tasks) {
-        if (task.input.kind === 'web-test-shard' && task.input.mode === 'related') {
-          for (const obligation of task.obligations) originalLanes.set(obligation, relatedLane);
-        }
-      }
-    }
-    const dependedOn = new Set();
-    for (const task of tasks) {
-      for (const requirement of task.requires ?? []) dependedOn.add(requirement);
-    }
-    const testedTreeSha = readLocalCommitTreeSha(input.testedSha, repoDir);
-    const nodeVersion = process.version;
-    const pnpmVersion = readPnpmVersion(repoDir);
-    for (const task of tasks) {
-      task.cacheKey = computeTaskCacheKey({
-        task,
-        originalLanes,
-        changedFiles,
-        forceFull: input.forceFull,
-        policyChanged,
-        testedTreeSha,
-        nodeVersion,
-        pnpmVersion,
-        platform: process.platform,
-        arch: process.arch,
-        testSelection: 'disabled',
-        hasDependents: dependedOn.has(task.key),
-      });
-    }
-  }
   const suiteMap = {
     ci: [],
     'kilo-app-ci': [],
@@ -1318,6 +1272,18 @@ export function buildNativePlan(rawInput, options = {}) {
       return suiteOrder !== 0 ? suiteOrder : a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
     }),
   };
+  attachTreeCacheHints({
+    tasks: plan.tasks,
+    event: input.event,
+    testedSha: input.testedSha,
+    baseSha: baseValid ? baseSha : null,
+    policySha: input.policySha,
+    repoDir,
+    changedFiles,
+    forceFull: input.forceFull,
+    policyChanged,
+    originalObligationLanes,
+  });
   const planProblems = validateNativePlan(plan);
   if (!planProblems.ok) fail(`plan invalid: ${planProblems.problems.join('; ')}`);
   return plan;

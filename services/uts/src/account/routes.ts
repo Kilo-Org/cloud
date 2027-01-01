@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import {
   type BotKeyList,
   CreateBotKeyRequestSchema,
@@ -83,6 +84,13 @@ export function chargeAccountRouteQuota(accountId: string, now = Date.now()): nu
 export type AccountDeps = {
   config: UtsConfig;
   account: AccountAccess;
+  /**
+   * Runs work in the request's identity-store reuse scope so the replay write and the route's
+   * own statements share one connection.
+   */
+  withStoreScope: <Result>(work: () => Promise<Result>) => Promise<Result>;
+  /** Ends the reuse scope's held connection before an outbound call or a request body read. */
+  releaseStore?: () => void;
   keys: AccessTokenKeys;
   notices: CredentialNotices | null;
   /** Writes a committed revoke's feed entries to the feed objects (src/revocation/publish.ts). */
@@ -223,6 +231,7 @@ async function newCredential(kind: SecretKind) {
 }
 
 async function createPat(request: Request, caller: AccountCaller, deps: AccountDeps) {
+  deps.releaseStore?.();
   const body = await readJson(request, CreatePatRequestSchema);
   if (body.status === 'invalid') return body.response;
   const { name } = body.value;
@@ -314,6 +323,7 @@ async function createBotKey(
   orgId: string,
   deps: AccountDeps
 ) {
+  deps.releaseStore?.();
   const body = await readJson(request, CreateBotKeyRequestSchema);
   if (body.status === 'invalid') return body.response;
   const { name, scope } = body.value;
@@ -406,6 +416,7 @@ async function revokeResponse(result: RevokeBotKeyResult, deps: AccountDeps): Pr
   switch (result.outcome) {
     case 'revoked':
     case 'already_revoked':
+      deps.releaseStore?.();
       if ((await deps.publish(result.feedEntries)) === 'unpublished') {
         return dependencyUnavailable(UNPUBLISHED_RETRY_SECONDS);
       }
@@ -539,6 +550,7 @@ async function botKeyRoute(
         );
       }
       if (request.method !== 'POST') return methodNotAllowed('GET, POST');
+      deps.releaseStore?.();
       const body = await readJson(request, CreateOidcTrustPolicyRequestSchema);
       if (body.status === 'invalid') return body.response;
       const result = await deps.account(store =>
@@ -622,55 +634,75 @@ export async function handleAccountRequest(
 ): Promise<Response | null> {
   const route = routeOf(pathname);
   if (route === null) return null;
-  const scope =
-    route.kind === 'pats' || route.kind === 'pat'
-      ? UTS_PATS_MANAGE_SCOPE
-      : UTS_BOT_KEYS_MANAGE_SCOPE;
-  const bearer = await checkAccountBearer(
-    request.headers.get('Authorization'),
-    scope,
-    deps.config,
-    deps.keys,
-    deps.nowSeconds(),
-    {
-      proof: request.headers.get('DPoP'),
-      method: request.method,
-      url: `${deps.config.endpoints.issuer}${new URL(request.url).pathname}`,
+  return await deps.withStoreScope(async () => {
+    const scope =
+      route.kind === 'pats' || route.kind === 'pat'
+        ? UTS_PATS_MANAGE_SCOPE
+        : UTS_BOT_KEYS_MANAGE_SCOPE;
+    const auth = await checkAccountBearer(
+      request.headers.get('Authorization'),
+      scope,
+      deps.config,
+      deps.keys,
+      deps.nowSeconds(),
+      {
+        proof: request.headers.get('DPoP'),
+        method: request.method,
+        url: `${deps.config.endpoints.issuer}${new URL(request.url).pathname}`,
+      }
+    );
+    switch (auth.status) {
+      case 'missing':
+        return credentialMissing(deps.config);
+      case 'invalid':
+        return credentialInvalid(deps.config, 'the access token is not valid for this route');
+      case 'invalid_dpop':
+        return dpopCredentialInvalid(deps.config, 'a valid DPoP proof is required for this token');
+      case 'client_not_allowed':
+        return accountError('access_denied', 403, 'this client may not use this route');
+      case 'insufficient_scope':
+        return insufficientScope(deps.config, scope);
+      case 'invalid_scope':
+        return accountError(
+          'invalid_scope',
+          403,
+          'this route acts for the organization the token names'
+        );
+      case 'unavailable':
+        return dependencyUnavailable(2);
+      case 'ok':
+        break;
     }
-  );
-  switch (bearer.status) {
-    case 'missing':
-      return credentialMissing(deps.config);
-    case 'invalid':
-      return credentialInvalid(deps.config, 'the access token is not valid for this route');
-    case 'invalid_dpop':
-      return dpopCredentialInvalid(deps.config, 'a valid DPoP proof is required for this token');
-    case 'client_not_allowed':
-      return accountError('access_denied', 403, 'this client may not use this route');
-    case 'insufficient_scope':
-      return insufficientScope(deps.config, scope);
-    case 'invalid_scope':
-      return accountError(
-        'invalid_scope',
-        403,
-        'this route acts for the organization the token names'
-      );
-    case 'unavailable':
-      return dependencyUnavailable(2);
-    case 'ok':
-      break;
-  }
-  const accountWait = chargeAccountRouteQuota(bearer.caller.accountId);
-  if (accountWait !== null) {
-    return accountError('too_many_requests', 429, 'too many account requests', {
-      'Retry-After': String(accountWait),
-    });
-  }
-  try {
-    return route.kind === 'pats' || route.kind === 'pat'
-      ? await patRoute(request, route, bearer.caller, deps)
-      : await botKeyRoute(request, route, bearer.caller, deps);
-  } catch (error) {
-    return failureResponse(error, `account.${route.kind}`);
-  }
+    const accountWait = chargeAccountRouteQuota(auth.caller.accountId);
+    if (accountWait !== null) {
+      return accountError('too_many_requests', 429, 'too many account requests', {
+        'Retry-After': String(accountWait),
+      });
+    }
+    if (auth.dpop !== undefined) {
+      const dpop = auth.dpop;
+      let fresh: boolean;
+      try {
+        fresh = await deps.account(store =>
+          store.consumeDpopProof({
+            jkt: Buffer.from(dpop.jkt, 'base64url'),
+            jti: dpop.jti,
+            iat: dpop.iat,
+          })
+        );
+      } catch {
+        return dependencyUnavailable(2);
+      }
+      if (!fresh) {
+        return dpopCredentialInvalid(deps.config, 'a valid DPoP proof is required for this token');
+      }
+    }
+    try {
+      return route.kind === 'pats' || route.kind === 'pat'
+        ? await patRoute(request, route, auth.caller, deps)
+        : await botKeyRoute(request, route, auth.caller, deps);
+    } catch (error) {
+      return failureResponse(error, `account.${route.kind}`);
+    }
+  });
 }

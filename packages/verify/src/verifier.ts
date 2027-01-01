@@ -1225,9 +1225,10 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
   /**
    * The decision the PAT and bot-key paths share after their lookup resolves: the feed as it is
    * now (so a revocation installed during the lookup counts), the credential's feed entry, a
-   * blocked-account check (PATs only), the credential's own expiry as of now, then the
-   * audience, scope, org and session rows for its one audience and scope. A revoked PAT's
-   * `forget` runs when the feed entry refuses it, before its failure returns.
+   * blocked-account check (the PAT subject and a bot key's bound `botUserId`, when present), the
+   * credential's own expiry as of now, then the audience, scope, org and session rows for its one
+   * audience and scope. A revoked credential's `forget` runs when the feed entry refuses it, before
+   * its failure returns.
    */
   async function checkResolvedCredential(
     issuer: UtsIssuer,
@@ -1249,7 +1250,9 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       credential.forget();
       return failures.invalidToken(credential.kind === 'pat' ? 'pat_revoked' : 'bot_key_revoked');
     }
-    if (credential.kind === 'pat' && read.list.blockedAccounts.has(credential.record.subject)) {
+    const accountId =
+      credential.kind === 'pat' ? credential.record.subject : credential.record.botUserId;
+    if (accountId != null && read.list.blockedAccounts.has(accountId)) {
       return failures.invalidToken('blocked_account');
     }
     const expired =

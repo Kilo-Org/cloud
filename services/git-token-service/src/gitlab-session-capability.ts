@@ -77,6 +77,10 @@ const GITLAB_PROJECT_KEYWORD_SEGMENT_PATTERN = /^[A-Za-z][A-Za-z0-9_]*$/;
 const GITLAB_PROJECT_NUMERIC_SEGMENT_PATTERN = /^\d+$/;
 const GITLAB_PROJECT_IDENTIFIER_SEGMENT_PATTERN = /^[A-Za-z0-9_-]+$/;
 const GITLAB_PROJECT_REPOSITORY_ARCHIVE_PATTERN = /^archive(?:\.(?:tar|tar\.gz|tar\.bz2|zip))?$/i;
+const GITLAB_GIT_ENDPOINT_PATTERN =
+  'info/refs|git-upload-pack|git-receive-pack|info/lfs/(?:objects/batch|locks(?:/verify|/[^/]+/unlock)?)';
+const GITLAB_GIT_ENDPOINT_REGEX = new RegExp(`^(?:${GITLAB_GIT_ENDPOINT_PATTERN})$`);
+const GITLAB_ANY_GIT_ENDPOINT_PATH_REGEX = new RegExp(`\\.git/(?:${GITLAB_GIT_ENDPOINT_PATTERN})$`);
 
 const GITLAB_PROJECT_READ_METHODS: readonly string[] = ['GET', 'HEAD'];
 
@@ -520,19 +524,13 @@ export function validateGitLabSessionCapabilityPath(
 } {
   const method = requestMethod.toUpperCase();
   const repositoryPath = `${basePath}/${session.projectPath}.git`;
-  const gitEndpoint =
-    /^(?:info\/refs|git-upload-pack|git-receive-pack|info\/lfs\/(?:objects\/batch|locks(?:\/verify|\/[^/]+\/unlock)?))$/;
   if (
     pathname.startsWith(`${repositoryPath}/`) &&
-    gitEndpoint.test(pathname.slice(repositoryPath.length + 1))
+    GITLAB_GIT_ENDPOINT_REGEX.test(pathname.slice(repositoryPath.length + 1))
   ) {
     return { failure: null, authSurface: 'git' };
   }
-  if (
-    /\.git\/(?:info\/refs|git-upload-pack|git-receive-pack|info\/lfs\/(?:objects\/batch|locks(?:\/verify|\/[^/]+\/unlock)?))$/.test(
-      pathname
-    )
-  ) {
+  if (GITLAB_ANY_GIT_ENDPOINT_PATH_REGEX.test(pathname)) {
     return { failure: 'repository_mismatch', authSurface: 'git' };
   }
 

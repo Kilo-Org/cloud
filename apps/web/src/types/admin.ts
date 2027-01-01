@@ -96,8 +96,7 @@ export {
   type AdminCreditTransactionsPage,
 } from '@kilocode/web-shared/types/admin-credit-transactions';
 
-export type AddCreditRequest = {
-  email: string;
+type AddCreditRequestFields = {
   // Conventional names (preferred)
   amount_usd?: number | null;
   description?: string | null;
@@ -114,6 +113,9 @@ export type AddCreditRequest = {
   creditExpiryDate?: string;
   creditExpiryHours?: number | null;
 };
+
+export type AddCreditRequest = AddCreditRequestFields &
+  ({ kilo_user_id: string; email?: never } | { email: string; kilo_user_id?: never });
 
 export const sortableFields = [
   'google_user_email',

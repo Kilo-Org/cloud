@@ -298,6 +298,10 @@ describe('organization modes tRPC router', () => {
       });
 
       expect(result.mode.config).not.toHaveProperty('defaultModel');
+      const updatedOrganization = await getOrganizationById(freshOrg.id);
+      expect(updatedOrganization?.settings.org_auto_model?.routes['create-route-mode']).toBe(
+        'kilo-auto/frontier'
+      );
     });
 
     it('records route details in mode create audit messages', async () => {

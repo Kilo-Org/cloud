@@ -79,18 +79,37 @@ export const POST = auditedAdminRoute(
       }
       return NextResponse.json({ error: message }, { status: force200 ? 200 : 400 });
     }
+    const target = lookup.target;
     const email = requestData?.email;
+    let recipientLabel: string;
 
-    if (typeof email !== 'string') {
-      return warnAndCreateErrorResponse('Invalid email parameter');
+    if (target.kind === 'id') {
+      if (!target.valid) return warnAndCreateErrorResponse('Invalid kilo_user_id parameter');
+      recipientLabel = target.id;
+    } else {
+      if (typeof email !== 'string') {
+        return warnAndCreateErrorResponse('Invalid email parameter');
+      }
+      recipientLabel = email;
     }
 
     const user = lookup.recipient;
-    if (!user) return warnAndCreateErrorResponse(`User with email ${email} not found in database`);
+    if (!user) {
+      return warnAndCreateErrorResponse(
+        target.kind === 'id'
+          ? `User with id ${recipientLabel} not found in database`
+          : `User with email ${recipientLabel} not found in database`
+      );
+    }
     auditTarget = userActionTarget(user.id);
     setAdminAuditTarget(auditTarget);
-    if (isBlockedAccount(user))
-      return warnAndCreateErrorResponse(`User with email ${email} is blocked`);
+    if (isBlockedAccount(user)) {
+      return warnAndCreateErrorResponse(
+        target.kind === 'id'
+          ? `User with id ${user.id} is blocked`
+          : `User with email ${recipientLabel} is blocked`
+      );
+    }
     const rawCreditCategory = requestData?.credit_category ?? requestData?.idempotencyKey;
     const credit_category = typeof rawCreditCategory === 'string' ? rawCreditCategory : undefined;
     if (!credit_category) {
@@ -136,7 +155,7 @@ export const POST = auditedAdminRoute(
               .limit(1);
             if (existing) {
               return warnAndCreateErrorResponse(
-                `Code ${credit_category} ${GRANT_MSG_ALREADY_APPLIED} to ${email}.`
+                `Code ${credit_category} ${GRANT_MSG_ALREADY_APPLIED} to ${target.kind === 'id' ? user.id : recipientLabel}.`
               );
             }
           }
@@ -226,7 +245,7 @@ export const POST = auditedAdminRoute(
         // before the idempotent replay check refuses the debit.
         invalidateCreditCategoryStatsCache('credits_expired');
         return warnAndCreateErrorResponse(
-          `Code ${credit_category} ${GRANT_MSG_ALREADY_APPLIED} to ${email}.`
+          `Code ${credit_category} ${GRANT_MSG_ALREADY_APPLIED} to ${target.kind === 'id' ? user.id : recipientLabel}.`
         );
       }
       invalidateCreditCategoryStatsCache(credit_category);
@@ -296,8 +315,15 @@ export const POST = auditedAdminRoute(
   }
 );
 
+type RecipientTarget = { kind: 'id'; id: string; valid: boolean } | { kind: 'email' };
+
 type RecipientLookup =
-  | { ok: true; requestData: Record<string, unknown> | null; recipient: User | undefined }
+  | {
+      ok: true;
+      requestData: Record<string, unknown> | null;
+      recipient: User | undefined;
+      target: RecipientTarget;
+    }
   | { ok: false; error: unknown; recipient: undefined };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -316,12 +342,41 @@ async function readRecipient(request: NextRequest): Promise<RecipientLookup> {
   } catch (error) {
     return { ok: false, error, recipient: undefined };
   }
-  if (!isRecord(rawBody)) return { ok: true, requestData: null, recipient: undefined };
+  if (!isRecord(rawBody)) {
+    return { ok: true, requestData: null, recipient: undefined, target: { kind: 'email' } };
+  }
   const requestData = rawBody;
+  if (Object.hasOwn(requestData, 'kilo_user_id') && requestData.kilo_user_id !== undefined) {
+    const rawKiloUserId = requestData.kilo_user_id;
+    if (typeof rawKiloUserId !== 'string' || rawKiloUserId.trim().length === 0) {
+      return {
+        ok: true,
+        requestData,
+        recipient: undefined,
+        target: {
+          kind: 'id',
+          id: typeof rawKiloUserId === 'string' ? rawKiloUserId : '',
+          valid: false,
+        },
+      };
+    }
+    const kiloUserId = rawKiloUserId;
+    const recipient = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, kiloUserId),
+    });
+    return {
+      ok: true,
+      requestData,
+      recipient,
+      target: { kind: 'id', id: kiloUserId, valid: true },
+    };
+  }
   const email: unknown = requestData.email;
-  if (typeof email !== 'string') return { ok: true, requestData, recipient: undefined };
+  if (typeof email !== 'string') {
+    return { ok: true, requestData, recipient: undefined, target: { kind: 'email' } };
+  }
   const recipient = await db.query.kilocode_users.findFirst({
     where: eq(kilocode_users.google_user_email, email),
   });
-  return { ok: true, requestData, recipient };
+  return { ok: true, requestData, recipient, target: { kind: 'email' } };
 }

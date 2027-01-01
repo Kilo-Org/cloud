@@ -1,8 +1,9 @@
 import type OpenAI from 'openai';
-import { createAssert } from 'typia';
+import { createAssert, createIs } from 'typia';
 import type { ModelRequest } from '../../../core/model.js';
 import type { PromptMessage, PromptPart } from '../../../core/prompt.js';
 import type { ToolDefinition } from '../../../core/tool.js';
+import { openDecodeScope, type DecodeScope } from './decoded-cache.js';
 import { dataUri, resultText } from './parts.js';
 
 /**
@@ -79,17 +80,36 @@ interface ReasoningSeal {
 
 const assertSeal = createAssert<ReasoningSeal>();
 
+const parseSeal = (source: string): ReasoningSeal => assertSeal(JSON.parse(source));
+
+const isReasoningSeal = createIs<ReasoningSeal>();
+
+const cloneSeal = (stored: unknown): ReasoningSeal => {
+  if (!isReasoningSeal(stored)) {
+    throw new Error('cached reasoning seal is malformed');
+  }
+  /* Every read gets a fresh object so a mutated response cannot alter the
+     cached copy. */
+  return { id: stored.id, encrypted_content: stored.encrypted_content };
+};
+
+const readSeal = (scope: DecodeScope | undefined): ((source: string) => ReasoningSeal) =>
+  scope === undefined ? parseSeal : source => scope.read(source, parseSeal, cloneSeal);
+
 /**
  * The reasoning item to send back, or nothing when there is none to send.
  *
  * A malformed seal throws, which the caller turns into a failed call. It cannot
  * be repaired and sending the item without it would be refused anyway.
  */
-const reasoningItem = (part: PromptPart): OpenAI.Responses.ResponseReasoningItem | undefined => {
+const reasoningItem = (
+  part: PromptPart,
+  sealOf: (source: string) => ReasoningSeal
+): OpenAI.Responses.ResponseReasoningItem | undefined => {
   if (part.kind !== 'reasoning' || part.signature === undefined) {
     return undefined;
   }
-  const seal = assertSeal(JSON.parse(part.signature));
+  const seal = sealOf(part.signature);
   return {
     type: 'reasoning',
     id: seal.id,
@@ -101,6 +121,35 @@ const reasoningItem = (part: PromptPart): OpenAI.Responses.ResponseReasoningItem
   };
 };
 
+interface ItemsBeingBuilt {
+  readonly items: OpenAI.Responses.ResponseInputItem[];
+  readonly content: OpenAI.Responses.ResponseInputContent[];
+  readonly tools: OpenAI.Responses.ResponseInputItem[];
+}
+
+const collectPart = (
+  built: ItemsBeingBuilt,
+  part: PromptPart,
+  sealOf: (source: string) => ReasoningSeal
+): void => {
+  if (part.kind === 'reasoning') {
+    const item = reasoningItem(part, sealOf);
+    if (item !== undefined) {
+      built.items.push(item);
+    }
+  } else if (part.kind === 'toolCall' || part.kind === 'toolResult') {
+    const item = toolItem(part);
+    if (item !== undefined) {
+      built.tools.push(item);
+    }
+  } else {
+    const block = renderPart(part);
+    if (block !== undefined) {
+      built.content.push(block);
+    }
+  }
+};
+
 /**
  * One message, as the items this shape takes.
  *
@@ -108,12 +157,19 @@ const reasoningItem = (part: PromptPart): OpenAI.Responses.ResponseReasoningItem
  * produced it in and the order this shape reports it in. A message with nothing
  * but reasoning produces no message item at all: an empty one is refused.
  */
-const itemsOf = (message: PromptMessage): OpenAI.Responses.ResponseInputItem[] => {
-  const thinking = message.parts.map(reasoningItem).filter(item => item !== undefined);
-  const content = message.parts.map(renderPart).filter(part => part !== undefined);
-  const tools = message.parts.map(toolItem).filter(item => item !== undefined);
-  const said = content.length === 0 ? [] : [{ role: message.role, content }];
-  return [...thinking, ...said, ...tools];
+const itemsOf = (
+  message: PromptMessage,
+  sealOf: (source: string) => ReasoningSeal
+): OpenAI.Responses.ResponseInputItem[] => {
+  const built: ItemsBeingBuilt = { items: [], content: [], tools: [] };
+  for (const part of message.parts) {
+    collectPart(built, part, sealOf);
+  }
+  if (built.content.length > 0) {
+    built.items.push({ role: message.role, content: built.content });
+  }
+  built.items.push(...built.tools);
+  return built.items;
 };
 
 /**
@@ -131,21 +187,28 @@ const toolItemFor = (tool: ToolDefinition): OpenAI.Responses.FunctionTool => ({
 
 /* Typed `unknown` outward, as `completions-body.ts` is: the declaration must not
    name the OpenAI package, which a consumer does not install. */
-const toBody = ({ prompt, model, maxTokens, cacheKey, effort, tools }: ModelRequest): unknown =>
-  ({
-    model,
-    max_output_tokens: maxTokens,
-    stream: true,
-    ...(effort === undefined ? {} : { reasoning: { effort } }),
-    /* Without this the provider keeps the reasoning and hands back only an
-       identifier, which is no use to a package that stores the session itself. */
-    include: ['reasoning.encrypted_content'],
-    store: false,
-    instructions: prompt.system.map(part => part.text).join('\n'),
-    ...(cacheKey === undefined ? {} : { prompt_cache_key: cacheKey }),
-    ...(tools === undefined || tools.length === 0 ? {} : { tools: tools.map(toolItemFor) }),
-    input: prompt.messages.flatMap(itemsOf),
-  }) satisfies ResponsesBody;
+const toBody = ({ prompt, model, maxTokens, cacheKey, effort, tools }: ModelRequest): unknown => {
+  const scope = openDecodeScope(cacheKey, 'reasoning-seal');
+  const sealOf = readSeal(scope);
+  try {
+    return {
+      model,
+      max_output_tokens: maxTokens,
+      stream: true,
+      ...(effort === undefined ? {} : { reasoning: { effort } }),
+      /* Without this the provider keeps the reasoning and hands back only an
+         identifier, which is no use to a package that stores the session itself. */
+      include: ['reasoning.encrypted_content'],
+      store: false,
+      instructions: prompt.system.map(part => part.text).join('\n'),
+      ...(cacheKey === undefined ? {} : { prompt_cache_key: cacheKey }),
+      ...(tools === undefined || tools.length === 0 ? {} : { tools: tools.map(toolItemFor) }),
+      input: prompt.messages.flatMap(message => itemsOf(message, sealOf)),
+    } satisfies ResponsesBody;
+  } finally {
+    scope?.finish();
+  }
+};
 
 export type { ReasoningSeal };
 export { toBody };

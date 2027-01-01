@@ -1,28 +1,18 @@
-import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import {
   CLOUDFLARE_FETCH_TIMEOUT_MS,
   DEPLOY_TOKEN_ROUTES_PER_ZONE_MAX,
   RATE_LIMITED_DEFAULT_WAIT_MS,
 } from '../constants';
+import { readBoundedJson } from '../http-json';
 import { parseRetryAfterMs } from '../retry-after';
 import { currentTraceContext, withTraceRequestInit } from '../trace';
 
 /** Reads a JSON body only up to `limit` bytes; null on overflow or invalid JSON (never partial). */
 async function readCappedJson(response: Response, limit: number): Promise<unknown> {
-  const declared = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > limit) {
-    void response.body?.cancel().catch(() => undefined);
-    return null;
-  }
-  if (response.body === null) return null;
-  const read = await readBoundedBody(response.body, limit).catch(() => null);
-  if (read === null || !read.ok) return null;
-  try {
-    return JSON.parse(new TextDecoder().decode(read.bytes)) as unknown;
-  } catch {
-    return null;
-  }
+  const read = await readBoundedJson(response, limit);
+  return read.ok ? read.value : null;
 }
 
 /** https://developers.cloudflare.com/api/ */

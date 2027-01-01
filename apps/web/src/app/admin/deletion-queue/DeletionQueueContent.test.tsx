@@ -37,6 +37,33 @@ const mockReplace = jest.fn<(url: string, options?: { scroll?: boolean }) => voi
 const mockPush = jest.fn<(url: string, options?: { scroll?: boolean }) => void>();
 const mockListInputs: Array<{ tab: string; searchEmail?: string; limit: number }> = [];
 const mockTabsState: { onValueChange?: (value: string) => void } = {};
+const mockRetireCallbacks: Array<() => void> = [];
+const mockQueryClient = {
+  invalidateQueries: jest.fn(),
+  cancelQueries: jest.fn(),
+  removeQueries: jest.fn(),
+  getMutationCache: jest.fn(),
+};
+const mockMutationCache = {
+  findAll: jest.fn(),
+  remove: jest.fn(),
+};
+const mockMutationEntries = [
+  { key: ['replaceSubstackCredential'], label: 'replace' },
+  { key: ['testSubstackCredential'], label: 'test' },
+  { key: ['deleteSubstackCredential'], label: 'delete' },
+];
+type MutationControl = {
+  mutate: jest.Mock;
+  mutateAsync: jest.Mock;
+  isPending: boolean;
+  reset: jest.Mock;
+  error: null;
+};
+const mockMutationControls = new Map<string, MutationControl>();
+const mockMutationOptions = new Map<string, Record<string, unknown>>();
+const mockQueryOptions: Array<{ queryKey?: unknown[]; enabled?: boolean; gcTime?: number }> = [];
+let mockSubstackQueryData: unknown = undefined;
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush, replace: mockReplace }),
@@ -63,11 +90,29 @@ jest.mock('@/lib/trpc/utils', () => ({
         submit: { mutationOptions: () => ({}) },
         substackCredential: {
           queryOptions: () => ({ queryKey: ['substackCredential'] }),
-          queryFilter: () => ({}),
+          queryFilter: () => ({ queryKey: ['substackCredential'] }),
         },
-        replaceSubstackCredential: { mutationOptions: () => ({}) },
-        testSubstackCredential: { mutationOptions: () => ({}) },
-        deleteSubstackCredential: { mutationOptions: () => ({}) },
+        replaceSubstackCredential: {
+          mutationOptions: (options: Record<string, unknown> = {}) => ({
+            mutationKey: ['replaceSubstackCredential'],
+            ...options,
+          }),
+          mutationKey: () => ['replaceSubstackCredential'],
+        },
+        testSubstackCredential: {
+          mutationOptions: (options: Record<string, unknown> = {}) => ({
+            mutationKey: ['testSubstackCredential'],
+            ...options,
+          }),
+          mutationKey: () => ['testSubstackCredential'],
+        },
+        deleteSubstackCredential: {
+          mutationOptions: (options: Record<string, unknown> = {}) => ({
+            mutationKey: ['deleteSubstackCredential'],
+            ...options,
+          }),
+          mutationKey: () => ['deleteSubstackCredential'],
+        },
         bulkRetryTasks: { mutationOptions: () => ({}) },
       },
     },
@@ -76,15 +121,25 @@ jest.mock('@/lib/trpc/utils', () => ({
 
 jest.mock('@tanstack/react-query', () => ({
   keepPreviousData: Symbol('keepPreviousData'),
-  useQueryClient: () => ({ invalidateQueries: jest.fn() }),
-  useMutation: () => ({
-    mutate: jest.fn(),
-    mutateAsync: jest.fn(),
-    isPending: false,
-    reset: jest.fn(),
-    error: null,
-  }),
-  useQuery: (options: { queryKey?: unknown[] }) => {
+  useQueryClient: () => mockQueryClient,
+  useMutation: (options: { mutationKey?: unknown[]; gcTime?: number } = {}) => {
+    const name = String(options?.mutationKey?.[0] ?? 'anonymous');
+    mockMutationOptions.set(name, options);
+    let control = mockMutationControls.get(name);
+    if (!control) {
+      control = {
+        mutate: jest.fn(),
+        mutateAsync: jest.fn(async () => undefined),
+        isPending: false,
+        reset: jest.fn(),
+        error: null,
+      };
+      mockMutationControls.set(name, control);
+    }
+    return control;
+  },
+  useQuery: (options: { queryKey?: unknown[]; enabled?: boolean; gcTime?: number }) => {
+    mockQueryOptions.push(options);
     const key = options?.queryKey;
     if (Array.isArray(key) && key[0] === 'summary') {
       return {
@@ -98,6 +153,15 @@ jest.mock('@tanstack/react-query', () => ({
     if (Array.isArray(key) && key[0] === 'list') {
       return {
         data: { rows: [], asOf: undefined },
+        isLoading: false,
+        isFetching: false,
+        isError: false,
+        refetch: jest.fn(),
+      };
+    }
+    if (Array.isArray(key) && key[0] === 'substackCredential') {
+      return {
+        data: mockSubstackQueryData,
         isLoading: false,
         isFetching: false,
         isError: false,
@@ -151,7 +215,9 @@ jest.mock('@kilocode/web-shared/lib/user/deletion-queue/deletion-constants', () 
 }));
 
 jest.mock('@/components/auth/useRetireSecretDrafts', () => ({
-  useRetireSecretDrafts: jest.fn(),
+  useRetireSecretDrafts: (retire: () => void) => {
+    mockRetireCallbacks.push(retire);
+  },
 }));
 
 jest.mock('./[id]/DeletionQueueDetailContent', () => ({
@@ -199,12 +265,40 @@ jest.mock('@/components/ui/button', () => ({
 }));
 
 jest.mock('@/components/ui/dialog', () => ({
-  Dialog: () => null,
-  DialogContent: () => null,
-  DialogDescription: () => null,
-  DialogFooter: () => null,
-  DialogHeader: () => null,
-  DialogTitle: () => null,
+  Dialog: ({
+    children,
+    open,
+    onOpenChange,
+  }: {
+    children?: React.ReactNode;
+    open?: boolean;
+    onOpenChange?: (open: boolean) => void;
+  }) =>
+    open
+      ? createElement(
+          'div',
+          null,
+          createElement(
+            'button',
+            {
+              type: 'button',
+              onClick: () => onOpenChange?.(false),
+            },
+            'Close dialog'
+          ),
+          children
+        )
+      : null,
+  DialogContent: ({ children }: { children?: React.ReactNode }) =>
+    createElement('div', null, children),
+  DialogDescription: ({ children }: { children?: React.ReactNode }) =>
+    createElement('div', null, children),
+  DialogFooter: ({ children }: { children?: React.ReactNode }) =>
+    createElement('div', null, children),
+  DialogHeader: ({ children }: { children?: React.ReactNode }) =>
+    createElement('div', null, children),
+  DialogTitle: ({ children }: { children?: React.ReactNode }) =>
+    createElement('div', null, children),
 }));
 
 jest.mock('@/components/ui/input', () => ({
@@ -237,6 +331,11 @@ jest.mock('@/components/ui/table', () => ({
   TableHeader: ({ children }: { children?: React.ReactNode }) =>
     createElement('div', null, children),
   TableRow: ({ children }: { children?: React.ReactNode }) => createElement('div', null, children),
+}));
+
+jest.mock('@/components/ui/textarea', () => ({
+  Textarea: ({ onChange, ...props }: React.TextareaHTMLAttributes<HTMLTextAreaElement>) =>
+    createElement('textarea', { ...props, onInput: onChange }),
 }));
 
 jest.mock('@/components/ui/tabs', () => ({
@@ -370,6 +469,25 @@ describe('DeletionQueueContent email filter', () => {
     mockPush.mockClear();
     mockListInputs.length = 0;
     mockTabsState.onValueChange = undefined;
+    mockRetireCallbacks.length = 0;
+    mockQueryOptions.length = 0;
+    mockMutationControls.clear();
+    mockMutationOptions.clear();
+    mockSubstackQueryData = undefined;
+    mockQueryClient.invalidateQueries.mockReset();
+    mockQueryClient.cancelQueries.mockReset();
+    mockQueryClient.removeQueries.mockReset();
+    mockQueryClient.getMutationCache.mockReset();
+    mockQueryClient.getMutationCache.mockReturnValue(mockMutationCache);
+    mockMutationCache.findAll.mockReset();
+    mockMutationCache.findAll.mockImplementation((filters: unknown) =>
+      mockMutationEntries.filter(
+        entry =>
+          JSON.stringify(entry.key) ===
+          JSON.stringify((filters as { mutationKey?: unknown } | undefined)?.mutationKey)
+      )
+    );
+    mockMutationCache.remove.mockReset();
     const { createRoot } = await import('react-dom/client');
     const { DeletionQueueContent } = await import('./DeletionQueueContent');
     Content = DeletionQueueContent;
@@ -566,5 +684,287 @@ describe('DeletionQueueContent email filter', () => {
 
     expect(mockReplace).toHaveBeenCalledTimes(1);
     expect(urlsExposeCanary(canary)).toBe(false);
+  });
+
+  async function openCredentialDialog() {
+    const button = [...dom.container.querySelectorAll('button')].find(candidate =>
+      candidate.textContent?.includes('Substack credential')
+    );
+    if (!button) throw new Error('Substack credential button missing');
+    await act(async () => {
+      button.dispatchEvent(new Event('click', { bubbles: true }));
+      await Promise.resolve();
+    });
+  }
+
+  async function closeDialog() {
+    const button = [...dom.container.querySelectorAll('button')].find(
+      candidate => candidate.textContent === 'Close dialog'
+    );
+    if (!button) throw new Error('Dialog close button missing');
+    await act(async () => {
+      button.dispatchEvent(new Event('click', { bubbles: true }));
+      await Promise.resolve();
+    });
+  }
+
+  async function clickDialogButton(label: string) {
+    const button = [...dom.container.querySelectorAll('button')].find(
+      candidate => candidate.textContent?.trim() === label
+    );
+    if (!button) throw new Error(`Button ${label} missing`);
+    await act(async () => {
+      button.dispatchEvent(new Event('click', { bubbles: true }));
+      await Promise.resolve();
+    });
+  }
+
+  async function typeMaterial(value: string) {
+    const textarea = dom.container.querySelector<HTMLTextAreaElement>('#substack-material');
+    if (!textarea) throw new Error('Substack material textarea missing');
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(textarea), 'value')?.set;
+      if (!setter) throw new Error('Textarea value setter missing');
+      setter.call(textarea, value);
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+
+  function latestRetireCallback() {
+    const callback = mockRetireCallbacks.at(-1);
+    if (!callback) throw new Error('Retire callback missing');
+    return callback;
+  }
+
+  async function retireSession() {
+    await act(async () => {
+      latestRetireCallback()();
+      await Promise.resolve();
+    });
+  }
+
+  function lastQueryOptions(name: string) {
+    return mockQueryOptions.filter(options => options.queryKey?.[0] === name).at(-1);
+  }
+
+  function createDeferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  it('clears metadata, cached mutations, and closes the dialog when the session retires', async () => {
+    await renderWithSearchParams();
+    await openCredentialDialog();
+
+    expect(lastQueryOptions('substackCredential')?.enabled).toBe(true);
+    expect(lastQueryOptions('substackCredential')?.gcTime).toBe(0);
+    for (const name of [
+      'replaceSubstackCredential',
+      'testSubstackCredential',
+      'deleteSubstackCredential',
+    ]) {
+      expect(mockMutationOptions.get(name)?.gcTime).toBe(0);
+    }
+
+    for (const control of mockMutationControls.values()) {
+      control.reset.mockClear();
+    }
+
+    await retireSession();
+
+    expect(mockQueryClient.cancelQueries).toHaveBeenCalledWith({
+      queryKey: ['substackCredential'],
+    });
+    expect(mockQueryClient.removeQueries).toHaveBeenCalledWith({
+      queryKey: ['substackCredential'],
+    });
+    expect(mockMutationCache.remove).toHaveBeenCalledTimes(mockMutationEntries.length);
+    for (const entry of mockMutationEntries) {
+      expect(mockMutationCache.remove).toHaveBeenCalledWith(entry);
+    }
+    for (const name of [
+      'replaceSubstackCredential',
+      'testSubstackCredential',
+      'deleteSubstackCredential',
+    ]) {
+      expect(mockMutationControls.get(name)?.reset).toHaveBeenCalled();
+    }
+    expect(lastQueryOptions('substackCredential')?.enabled).toBe(false);
+    expect(dom.container.querySelector('#substack-material')).toBeNull();
+  });
+
+  it('removes cached metadata when the credential dialog closes normally', async () => {
+    await renderWithSearchParams();
+    await openCredentialDialog();
+    mockQueryClient.cancelQueries.mockClear();
+    mockQueryClient.removeQueries.mockClear();
+
+    await closeDialog();
+
+    expect(mockQueryClient.cancelQueries).toHaveBeenCalledWith({
+      queryKey: ['substackCredential'],
+    });
+    expect(mockQueryClient.removeQueries).toHaveBeenCalledWith({
+      queryKey: ['substackCredential'],
+    });
+    expect(lastQueryOptions('substackCredential')?.enabled).toBe(false);
+  });
+
+  it('ignores late store completion after the dialog closes and reopens', async () => {
+    await renderWithSearchParams();
+    await openCredentialDialog();
+    await typeMaterial('connect.sid=first-cookie');
+
+    const deferred = createDeferred<void>();
+    const control = mockMutationControls.get('replaceSubstackCredential');
+    if (!control) throw new Error('Store mutation missing');
+    control.mutateAsync.mockImplementationOnce(() => deferred.promise);
+
+    await clickDialogButton('Store credential');
+    await closeDialog();
+    await openCredentialDialog();
+    await typeMaterial('connect.sid=second-cookie');
+    await act(async () => {
+      deferred.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const textarea = dom.container.querySelector<HTMLTextAreaElement>('#substack-material');
+    expect(textarea?.value).toBe('connect.sid=second-cookie');
+    const { toast } = jest.requireMock('sonner') as { toast: { success: jest.Mock } };
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(mockQueryClient.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('ignores late store credential completion after retirement', async () => {
+    await renderWithSearchParams();
+    await openCredentialDialog();
+    await typeMaterial('connect.sid=synthetic-cookie');
+
+    const deferred = createDeferred<void>();
+    const control = mockMutationControls.get('replaceSubstackCredential');
+    if (!control) throw new Error('Store mutation missing');
+    control.mutateAsync.mockImplementationOnce(() => deferred.promise);
+
+    await clickDialogButton('Store credential');
+    await retireSession();
+    await act(async () => {
+      deferred.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const { toast } = jest.requireMock('sonner') as { toast: { success: jest.Mock } };
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(mockQueryClient.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('ignores late disconnect completion after the dialog closes and reopens', async () => {
+    mockSubstackQueryData = {
+      configured: true,
+      savedAt: undefined,
+      savedByEmail: undefined,
+      savedByName: 'operator',
+      updatedAt: undefined,
+      totpConfigured: false,
+    };
+    await renderWithSearchParams();
+    await openCredentialDialog();
+
+    const deferred = createDeferred<void>();
+    const control = mockMutationControls.get('deleteSubstackCredential');
+    if (!control) throw new Error('Delete mutation missing');
+    control.mutateAsync.mockImplementationOnce(() => deferred.promise);
+
+    await clickDialogButton('Disconnect');
+    await closeDialog();
+    await openCredentialDialog();
+    await typeMaterial('connect.sid=fresh-cookie');
+    await act(async () => {
+      deferred.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const textarea = dom.container.querySelector<HTMLTextAreaElement>('#substack-material');
+    expect(textarea?.value).toBe('connect.sid=fresh-cookie');
+    const { toast } = jest.requireMock('sonner') as { toast: { success: jest.Mock } };
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(mockQueryClient.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('ignores late disconnect completion after retirement', async () => {
+    mockSubstackQueryData = {
+      configured: true,
+      savedAt: undefined,
+      savedByEmail: undefined,
+      savedByName: 'operator',
+      updatedAt: undefined,
+      totpConfigured: false,
+    };
+    await renderWithSearchParams();
+    await openCredentialDialog();
+
+    const deferred = createDeferred<void>();
+    const control = mockMutationControls.get('deleteSubstackCredential');
+    if (!control) throw new Error('Delete mutation missing');
+    control.mutateAsync.mockImplementationOnce(() => deferred.promise);
+
+    await clickDialogButton('Disconnect');
+    await retireSession();
+    await act(async () => {
+      deferred.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const { toast } = jest.requireMock('sonner') as { toast: { success: jest.Mock } };
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(mockQueryClient.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('ignores late test completion after retirement', async () => {
+    mockSubstackQueryData = {
+      configured: true,
+      savedAt: undefined,
+      savedByEmail: undefined,
+      savedByName: 'operator',
+      updatedAt: undefined,
+      totpConfigured: false,
+    };
+    await renderWithSearchParams();
+    await openCredentialDialog();
+
+    const deferred = createDeferred<{
+      refreshedCookie?: string;
+      result: { status: string; totpVerified?: boolean };
+    }>();
+    const control = mockMutationControls.get('testSubstackCredential');
+    if (!control) throw new Error('Test mutation missing');
+    control.mutateAsync.mockImplementationOnce(() => deferred.promise);
+
+    await clickDialogButton('Test');
+    await retireSession();
+    await act(async () => {
+      deferred.resolve({
+        refreshedCookie: 'connect.sid=refreshed-cookie',
+        result: { status: 'healthy', totpVerified: false },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const { toast } = jest.requireMock('sonner') as {
+      toast: { success: jest.Mock; error: jest.Mock };
+    };
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(mockQueryClient.invalidateQueries).not.toHaveBeenCalled();
   });
 });

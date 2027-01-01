@@ -5,6 +5,7 @@ import {
   organization_group_memberships,
   organization_group_policy_links,
   organization_group_policy_settings,
+  organization_groups,
   organization_named_policies,
   type User,
 } from '@kilocode/db/schema';
@@ -231,6 +232,254 @@ describe('organization groups named-permission administration', () => {
         document: agentDoc,
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('rejects stale expectedPolicyRevision on named policy updates without mutating state', async () => {
+    const { organizationId, admin } = await fixture();
+    const created = await admin.create({
+      organizationId,
+      kind: 'agent_permissions',
+      name: 'Revisioned agent',
+      document: agentDoc,
+    });
+    const updated = await admin.update({
+      organizationId,
+      policyId: created.result.id,
+      name: 'Revisioned agent renamed',
+      expectedPolicyRevision: created.policyRevision,
+    });
+    expect(updated.result.name).toBe('Revisioned agent renamed');
+    const beforeRevision = await revision(organizationId);
+    const beforeAudit = await auditCount(organizationId);
+
+    await expect(
+      admin.update({
+        organizationId,
+        policyId: created.result.id,
+        name: 'Stale rename',
+        expectedPolicyRevision: created.policyRevision,
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    await expect(
+      admin.update({
+        organizationId,
+        policyId: created.result.id,
+        name: 'Invalid revision',
+        expectedPolicyRevision: -1,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const detail = await admin.get({ organizationId, policyId: created.result.id });
+    expect(detail.policy).toMatchObject({ name: 'Revisioned agent renamed' });
+    expect(await revision(organizationId)).toBe(beforeRevision);
+    expect(await auditCount(organizationId)).toBe(beforeAudit);
+  });
+
+  it('rejects stale expectedPolicyRevision when committing named policy drafts', async () => {
+    const { caller, organizationId, firstGroupId, admin } = await fixture();
+    const groups = caller.organizations.groups;
+    const created = await admin.create({
+      organizationId,
+      kind: 'agent_permissions',
+      name: 'Draft revision',
+      document: agentDoc,
+    });
+    const advanced = await admin.update({
+      organizationId,
+      policyId: created.result.id,
+      name: 'Draft revision renamed',
+      expectedPolicyRevision: created.policyRevision,
+    });
+    const beforeRevision = await revision(organizationId);
+    const beforeAudit = await auditCount(organizationId);
+    const draft = {
+      type: 'update' as const,
+      id: created.result.id,
+      name: 'Stale draft rename',
+      document: agentDoc,
+      expectedPolicyRevision: created.policyRevision,
+    };
+
+    await expect(
+      groups.updateDetails({
+        organizationId,
+        groupId: firstGroupId,
+        name: 'First',
+        userIds: [],
+        namedPolicyDrafts: [draft],
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    await expect(admin.get({ organizationId, policyId: created.result.id })).resolves.toMatchObject(
+      {
+        policy: { name: 'Draft revision renamed' },
+      }
+    );
+    expect(await revision(organizationId)).toBe(beforeRevision);
+    expect(await auditCount(organizationId)).toBe(beforeAudit);
+
+    const saved = await groups.updateDetails({
+      organizationId,
+      groupId: firstGroupId,
+      name: 'First',
+      userIds: [],
+      namedPolicyDrafts: [
+        {
+          ...draft,
+          name: 'Fresh draft rename',
+          expectedPolicyRevision: advanced.policyRevision,
+        },
+      ],
+    });
+    expect(saved.policyRevision).toBe(beforeRevision + 1);
+    await expect(admin.get({ organizationId, policyId: created.result.id })).resolves.toMatchObject(
+      {
+        policy: { name: 'Fresh draft rename' },
+      }
+    );
+  });
+
+  it('commits multiple named policy drafts from one revision and rolls back the whole batch when any draft is stale', async () => {
+    const { caller, organizationId, firstGroupId, admin } = await fixture();
+    const groups = caller.organizations.groups;
+    const first = await admin.create({
+      organizationId,
+      kind: 'agent_permissions',
+      name: 'First draft target',
+      document: agentDoc,
+    });
+    const second = await admin.create({
+      organizationId,
+      kind: 'agent_permissions',
+      name: 'Second draft target',
+      document: agentDoc,
+    });
+    const startRevision = second.policyRevision;
+    const configDraftId = crypto.randomUUID();
+    const saved = await groups.updateDetails({
+      organizationId,
+      groupId: firstGroupId,
+      name: 'First',
+      userIds: [],
+      namedPolicyDrafts: [
+        {
+          type: 'create',
+          id: configDraftId,
+          kind: 'client_configuration',
+          name: 'Batch config',
+          document: configDoc,
+        },
+        {
+          type: 'update',
+          id: first.result.id,
+          name: 'First renamed',
+          document: agentDoc,
+          expectedPolicyRevision: startRevision,
+        },
+        {
+          type: 'update',
+          id: second.result.id,
+          name: 'Second renamed',
+          document: agentDoc,
+          expectedPolicyRevision: startRevision,
+        },
+      ],
+    });
+    expect(saved.policyRevision).toBe(startRevision + 1);
+    const { policies } = await admin.list({ organizationId });
+    expect(policies).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: first.result.id, name: 'First renamed' }),
+        expect.objectContaining({ id: second.result.id, name: 'Second renamed' }),
+        expect.objectContaining({ name: 'Batch config', kind: 'client_configuration' }),
+      ])
+    );
+
+    const beforeRevision = await revision(organizationId);
+    const beforeAudit = await auditCount(organizationId);
+    await expect(
+      groups.updateDetails({
+        organizationId,
+        groupId: firstGroupId,
+        name: 'First',
+        userIds: [],
+        namedPolicyDrafts: [
+          {
+            type: 'create',
+            id: crypto.randomUUID(),
+            kind: 'client_configuration',
+            name: 'Rolled back config',
+            document: configDoc,
+          },
+          {
+            type: 'update',
+            id: first.result.id,
+            name: 'First stale batch write',
+            document: agentDoc,
+            expectedPolicyRevision: beforeRevision,
+          },
+          {
+            type: 'update',
+            id: second.result.id,
+            name: 'Second stale batch write',
+            document: agentDoc,
+            expectedPolicyRevision: startRevision,
+          },
+        ],
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    const rolledBack = await admin.list({ organizationId });
+    expect(rolledBack.policies).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: first.result.id, name: 'First renamed' }),
+        expect.objectContaining({ id: second.result.id, name: 'Second renamed' }),
+      ])
+    );
+    expect(rolledBack.policies).toHaveLength(3);
+    expect(await revision(organizationId)).toBe(beforeRevision);
+    expect(await auditCount(organizationId)).toBe(beforeAudit);
+  });
+
+  it('accepts expectedPolicyRevision 0 when no revision row exists yet', async () => {
+    const { id: organizationId } = await createTestOrganization('Named', owner.id, 0, {}, false);
+    await enableFor(organizationId);
+    const caller = await createSessionCallerForUser(owner.id);
+    const policyId = crypto.randomUUID();
+    const groupId = crypto.randomUUID();
+    await db.insert(organization_groups).values({
+      id: groupId,
+      organization_id: organizationId,
+      name: 'Legacy group',
+    });
+    await db.insert(organization_named_policies).values({
+      id: policyId,
+      organization_id: organizationId,
+      kind: 'agent_permissions',
+      name: 'Legacy agent',
+      schema_version: 2,
+      document: agentDoc,
+    });
+    const admin = caller.organizations.groups.adminPermissionPolicy;
+    await expect(admin.list({ organizationId })).resolves.toMatchObject({ policyRevision: 0 });
+
+    const saved = await caller.organizations.groups.updateDetails({
+      organizationId,
+      groupId,
+      name: 'Legacy group',
+      userIds: [],
+      namedPolicyDrafts: [
+        {
+          type: 'update',
+          id: policyId,
+          name: 'Legacy renamed',
+          document: agentDoc,
+          expectedPolicyRevision: 0,
+        },
+      ],
+    });
+    expect(saved.policyRevision).toBe(1);
+    await expect(admin.get({ organizationId, policyId })).resolves.toMatchObject({
+      policy: { name: 'Legacy renamed' },
+    });
   });
 
   it('commits v2 Group drafts and rolls back shared edits on failure', async () => {

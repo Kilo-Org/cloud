@@ -17,6 +17,7 @@ export * from './kilo-pass-referrals';
 export * from './kilo-pass-tiers';
 export * from './store-purchase-messages';
 export * from './credit-expiry';
+export * from './gateway-credit-refusal';
 export {
   ORGANIZATION_SEAT_PURCHASE_SUBSCRIPTION_STATUSES,
   STRIPE_SUBSCRIPTION_STATUSES,

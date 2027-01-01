@@ -66,6 +66,16 @@ describe('backendFailureKey', () => {
     expect(backendFailureKey(failure, 'kilo-auto/frontier')).toBe(CREDITS_FAILURE_KEY);
   });
 
+  it('says the account cannot pay when the gateway answers insufficient credits', () => {
+    const failure = new ModelError({
+      reason: 'status',
+      status: 402,
+      cause: '{"error":{"message":"Insufficient credits"},"error_type":"insufficient_credits"}',
+    });
+
+    expect(backendFailureKey(failure, 'kilo-auto/frontier')).toBe(CREDITS_FAILURE_KEY);
+  });
+
   it('keeps a payment refusal from a provider the person pays directly generic', () => {
     const failure = new ModelError({
       reason: 'status',

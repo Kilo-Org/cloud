@@ -2297,13 +2297,15 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
       | 'storeBrowserContinuation'
       | 'recoverBrowserAuthority',
     expectedStatus: number,
-    invoke: () => Promise<Response>
+    invoke: () => Promise<Response>,
+    rejection?: Error
   ) {
     const authorityModule = jest.requireMock<typeof WebBrowserAuthority>(
       '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
     );
     const spy = jest.spyOn(authorityModule, method) as jest.SpyInstance;
-    if (method === 'recoverBrowserAuthority') spy.mockResolvedValue(undefined);
+    if (rejection !== undefined) spy.mockRejectedValue(rejection);
+    else if (method === 'recoverBrowserAuthority') spy.mockResolvedValue(undefined);
     else if (method === 'storeBrowserContinuation') spy.mockResolvedValue(false);
     else spy.mockRejectedValue(new Error('authority write failed'));
     let releaseMint!: () => void;
@@ -2338,6 +2340,7 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
       const response = await withDeadline(responsePromise, 'start did not answer');
       expect(response.status).toBe(expectedStatus);
       expect(calls).toHaveLength(0);
+      return { response, calls };
     } finally {
       releaseMint();
       spy.mockRestore();
@@ -2365,6 +2368,25 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
         })
       )
     );
+  });
+
+  test('cancels signup JA4 registration when a continuation write rejects', async () => {
+    const user = await insertTestUser();
+    const { binding } = await signIn(user.id);
+    const { response, calls } = await expectJa4CancelledWhenWriteDoesNotAdmit(
+      'storeBrowserContinuation',
+      503,
+      () =>
+        start(
+          navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, {
+            cookie: binding,
+            'x-vercel-ja4-digest': JA4,
+          })
+        ),
+      new Error('continuation write failed')
+    );
+    expect(response.status).toBe(503);
+    expect(calls).toHaveLength(0);
   });
 
   test('cancels signup JA4 registration when a recovery write does not admit', async () => {

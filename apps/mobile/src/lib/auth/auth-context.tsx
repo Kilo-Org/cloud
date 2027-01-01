@@ -140,7 +140,7 @@ async function deleteAccountBoundMetadata(): Promise<void> {
 function clearAccountPreferences(): void {
   clearAgentModelPreference();
   clearRunOnDestinationPreference();
-  clearEnvironmentChoices();
+  void clearEnvironmentChoices();
   clearReasoningPreference();
   clearHideThinkingPreference();
   clearKeepScreenOnPreference();

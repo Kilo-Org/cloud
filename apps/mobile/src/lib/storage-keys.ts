@@ -38,7 +38,12 @@ export const GITHUB_IDENTITY_HINT_DISMISSED_KEY = 'github-identity-hint-dismisse
 export const LAST_RUN_ON_DESTINATION_KEY = 'last-run-on-destination';
 export const CONSENT_USER_KEY_PREFIX = 'consent-accepted-';
 export const AGENT_MODEL_PREFERENCE_KEY = 'agent-model-preference';
-/** The last cloud environment chosen per repository and scope, by choice key. */
+/**
+ * The last cloud environment chosen per repository and scope, by choice key.
+ * Legacy builds stored the whole map in SecureStore under this key; current
+ * builds migrate it into one encrypted-KV row per repository in a scope of the
+ * same name.
+ */
 export const LAST_CLOUD_ENVIRONMENT_KEY = 'last-cloud-environment';
 export const REASONING_DEFAULT_EXPANDED_KEY = 'agent-reasoning-default-expanded';
 export const HIDE_THINKING_KEY = 'agent-hide-thinking-details';

@@ -7,8 +7,7 @@ import {
   authorizedGrantsSchema,
   NEEDS_PERMISSION_ERROR,
   ORIGIN_CHANGED_ERROR,
-  RUN_CODE_UNSUPPORTED_ERROR,
-  UNSERVED_BROWSER_TOOL_NAMES,
+  UNSERVED_BROWSER_TOOL_REFUSALS,
 } from '../browser-agent-checks';
 import type { BrowserCaller } from '../browser-caller';
 import { TAB_BUSY_ERROR, TAB_TAKEN_ERROR } from '../browser-caller';
@@ -550,11 +549,9 @@ export const createRuntimeBrowserBridge = ({
       }
 
       // Nothing can run it here: answered before the gate, so the CLI never asks for a grant it could not use.
-      if (parsed.data.name === 'browser_run_code_unsafe') {
-        throw new LocalAgentRpcError(
-          LOCAL_AGENT_ERROR_CODES.unsupportedInBrowser,
-          RUN_CODE_UNSUPPORTED_ERROR
-        );
+      const refusal = UNSERVED_BROWSER_TOOL_REFUSALS.get(parsed.data.name);
+      if (refusal !== undefined) {
+        throw new LocalAgentRpcError(LOCAL_AGENT_ERROR_CODES.unsupportedInBrowser, refusal);
       }
 
       const existing = await targetTab(session.tabs);
@@ -590,7 +587,7 @@ export const createRuntimeBrowserBridge = ({
         // Can only refuse), and an entry is published through the project rule builder, so a model is told the rule
         // The call applies.
         tools: BROWSER_TOOL_CONTRACT.filter(
-          tool => !UNSERVED_BROWSER_TOOL_NAMES.has(tool.name)
+          tool => !UNSERVED_BROWSER_TOOL_REFUSALS.has(tool.name)
         ).map(tool => ({
           inputSchema: publishedBrowserToolInputSchema(tool),
           name: tool.name,

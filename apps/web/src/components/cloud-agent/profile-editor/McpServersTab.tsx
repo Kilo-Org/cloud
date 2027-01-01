@@ -20,6 +20,13 @@ import { Switch } from '@/components/ui/switch';
 import { InlineDeleteConfirmation } from '@/components/ui/inline-delete-confirmation';
 import { cn } from '@/lib/utils';
 import { MASKED_SECRET_VALUE } from '@kilocode/cloud-agent-profile';
+import {
+  formatMcpCommand,
+  formatMcpRecord,
+  mcpServerUrlError,
+  parseMcpCommand,
+  parseMcpRecord,
+} from '@kilocode/app-shared/agent-profile';
 import { useProfileMutations, type ProfileMcpServer } from '@/hooks/useCloudAgentProfiles';
 import { MonacoJsonEditor } from '../MonacoJsonEditor';
 
@@ -127,7 +134,7 @@ function McpServerRow({
 
   const summary =
     server.type === 'local' && 'command' in server.config
-      ? server.config.command.join(' ')
+      ? formatMcpCommand(server.config.command)
       : server.type === 'remote' && 'url' in server.config
         ? server.config.url
         : '';
@@ -233,56 +240,26 @@ function initialFormState(initial: ProfileMcpServer | undefined): FormState {
   }
   const { type, name, enabled, config } = initial;
   if (type === 'local' && 'command' in config) {
-    const env = config.environment ?? {};
     return {
       type,
       name,
       enabled,
-      commandText: config.command.join(' '),
+      commandText: formatMcpCommand(config.command),
       url: '',
-      envJson: Object.keys(env).length > 0 ? JSON.stringify(env, null, 2) : '',
+      envJson: formatMcpRecord(config.environment),
     };
   }
   if (type === 'remote' && 'url' in config) {
-    const headers = config.headers ?? {};
     return {
       type,
       name,
       enabled,
       commandText: '',
       url: config.url,
-      envJson: Object.keys(headers).length > 0 ? JSON.stringify(headers, null, 2) : '',
+      envJson: formatMcpRecord(config.headers),
     };
   }
   return { type: 'local', name, enabled, commandText: '', url: '', envJson: '' };
-}
-
-/** Parse JSON and validate it's a `Record<string,string>`. */
-function parseRecord(raw: string):
-  | {
-      ok: true;
-      value: Record<string, string> | undefined;
-    }
-  | { ok: false; error: string } {
-  const trimmed = raw.trim();
-  if (!trimmed) return { ok: true, value: undefined };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : 'Invalid JSON' };
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return { ok: false, error: 'Must be a JSON object of string → string' };
-  }
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(parsed)) {
-    if (typeof v !== 'string') {
-      return { ok: false, error: `Value for "${k}" must be a string` };
-    }
-    out[k] = v;
-  }
-  return { ok: true, value: Object.keys(out).length > 0 ? out : undefined };
 }
 
 function McpForm(props: McpFormProps) {
@@ -303,7 +280,7 @@ function McpForm(props: McpFormProps) {
   // check on the server.
   const originalCommand =
     mode === 'edit' && 'command' in props.initial.config ? props.initial.config.command : undefined;
-  const originalCommandText = originalCommand?.join(' ');
+  const originalCommandText = originalCommand ? formatMcpCommand(originalCommand) : undefined;
 
   const update = <K extends keyof FormState>(key: K, value: FormState[K]) =>
     setForm(prev => ({ ...prev, [key]: value }));
@@ -313,7 +290,7 @@ function McpForm(props: McpFormProps) {
       toast.error('MCP server name is required');
       return;
     }
-    const jsonCheck = parseRecord(form.envJson);
+    const jsonCheck = parseMcpRecord(form.envJson);
     if (!jsonCheck.ok) {
       setJsonError(jsonCheck.error);
       return;
@@ -326,10 +303,7 @@ function McpForm(props: McpFormProps) {
         const parts =
           originalCommand !== undefined && form.commandText.trim() === originalCommandText?.trim()
             ? originalCommand
-            : form.commandText
-                .split(/\s+/)
-                .map(p => p.trim())
-                .filter(Boolean);
+            : parseMcpCommand(form.commandText);
         if (parts.length === 0) {
           toast.error('Command is required');
           return;
@@ -350,8 +324,15 @@ function McpForm(props: McpFormProps) {
           await createMcp.mutateAsync(payload);
         }
       } else {
-        if (!form.url.trim()) {
-          toast.error('URL is required');
+        const urlError = mcpServerUrlError(form.url);
+        if (urlError !== null) {
+          toast.error(
+            urlError === 'url-required'
+              ? 'URL is required'
+              : urlError === 'url-too-long'
+                ? 'URL is too long'
+                : 'Invalid URL'
+          );
           return;
         }
         const payload = {

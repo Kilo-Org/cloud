@@ -58,4 +58,13 @@ describe('McpServersTab', () => {
     expect(markup).toContain('one');
     expect(markup).not.toContain('Edit MCP server');
   });
+
+  it('summarizes a quoted command argument without splitting it', () => {
+    const serverWithQuotedArg = {
+      ...server('s1', 'one'),
+      config: { command: ['tool', '--label=foo bar'] },
+    } as ProfileMcpServer;
+    const markup = renderTab([serverWithQuotedArg]);
+    expect(markup).toContain('tool &quot;--label=foo bar&quot;');
+  });
 });

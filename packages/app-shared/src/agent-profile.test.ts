@@ -45,6 +45,12 @@ import {
   MAX_SKILL_NAME_LENGTH,
   mcpLocalConfigInputSchema,
   mcpServerFullInputSchema,
+  MASKED_SECRET_VALUE,
+  formatMcpCommand,
+  formatMcpRecord,
+  mcpServerUrlError,
+  parseMcpCommand,
+  parseMcpRecord,
   mergePermissions,
   parseSkillFrontmatter,
   normalizeLegacyAgentMode,
@@ -474,6 +480,45 @@ describe('MCP server input contract', () => {
     expect(badName.error?.issues[0]?.message).toBe(
       'Name must contain only letters, numbers, underscores, and dashes'
     );
+  });
+});
+
+describe('MCP form helpers', () => {
+  it('round-trips quoted, escaped, whitespace-bearing, and empty command arguments', () => {
+    const parts = ['tool', '--label=foo bar', 'say "hi"', '', String.raw`C:\path\to`];
+    const line = formatMcpCommand(parts);
+    expect(parseMcpCommand(line)).toEqual(parts);
+    expect(parseMcpCommand('  npx   @example/mcp  --flag ')).toEqual([
+      'npx',
+      '@example/mcp',
+      '--flag',
+    ]);
+    expect(parseMcpCommand('   ')).toEqual([]);
+  });
+
+  it('parses and formats env/header JSON records', () => {
+    expect(parseMcpRecord('   ')).toEqual({ ok: true, value: undefined });
+    expect(parseMcpRecord('{}')).toEqual({ ok: true, value: undefined });
+    expect(parseMcpRecord('{"API_KEY":"sk-1"}')).toEqual({
+      ok: true,
+      value: { API_KEY: 'sk-1' },
+    });
+    expect(parseMcpRecord('{').ok).toBe(false);
+    expect(parseMcpRecord('{"PORT":8080}').ok).toBe(false);
+    expect(formatMcpRecord(undefined)).toBe('');
+    expect(parseMcpRecord(formatMcpRecord({ API_KEY: MASKED_SECRET_VALUE }))).toEqual({
+      ok: true,
+      value: { API_KEY: MASKED_SECRET_VALUE },
+    });
+  });
+
+  it('validates remote MCP URLs with the shared schema syntax and length bounds', () => {
+    expect(MASKED_SECRET_VALUE).toBe('\u2022\u2022\u2022\u2022');
+    expect(mcpServerUrlError('  ')).toBe('url-required');
+    expect(mcpServerUrlError('not a url')).toBe('url-invalid');
+    expect(mcpServerUrlError('https://example.com:abc')).toBe('url-invalid');
+    expect(mcpServerUrlError('https://example.com/mcp')).toBeNull();
+    expect(mcpServerUrlError(`https://example.com/${'a'.repeat(2048)}`)).toBe('url-too-long');
   });
 });
 

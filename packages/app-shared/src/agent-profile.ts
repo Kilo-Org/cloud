@@ -347,6 +347,131 @@ export const mcpServerFullInputSchema = z.discriminatedUnion('type', [
 
 export type McpServerInput = z.infer<typeof mcpServerFullInputSchema>;
 
+/** Placeholder returned in place of encrypted env/header values on GET responses. */
+export const MASKED_SECRET_VALUE = '\u2022\u2022\u2022\u2022';
+
+/** The parse result: a `Record<string,string>`, or why the text is not one. */
+export type ParsedMcpRecord =
+  | { ok: true; value: Record<string, string> | undefined }
+  | { ok: false; error: string };
+
+/**
+ * Parse a JSON object whose values are all strings. Blank text is a valid,
+ * empty fragment (`value: undefined`). An array or a non-string value is
+ * refused so the form cannot send a shape the server's `z.record(...)` rejects.
+ */
+export function parseMcpRecord(raw: string): ParsedMcpRecord {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return { ok: true, value: undefined };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : 'Invalid JSON' };
+  }
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- user-typed JSON is decoded at this boundary; the object/array shape cannot be established statically
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return { ok: false, error: 'Must be a JSON object of string → string' };
+  }
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- each decoded JSON value is unknown input; a non-string is refused below
+    if (typeof value !== 'string') {
+      return { ok: false, error: `Value for "${key}" must be a string` };
+    }
+    out[key] = value;
+  }
+  return { ok: true, value: Object.keys(out).length > 0 ? out : undefined };
+}
+
+/** Render an env/header record back into the editable JSON text. */
+export function formatMcpRecord(record: Record<string, string> | undefined): string {
+  if (record === undefined || Object.keys(record).length === 0) {
+    return '';
+  }
+  return JSON.stringify(record, null, 2);
+}
+
+/**
+ * Split a command line into the argument array the server stores. A
+ * double-quoted run keeps its spaces (and a backslash escapes the next
+ * character inside it), so `tool "--label=foo bar"` round-trips to two
+ * arguments instead of three. Anything unquoted splits on whitespace.
+ */
+export function parseMcpCommand(command: string): string[] {
+  const parts: string[] = [];
+  let current = '';
+  let hasToken = false;
+  let quoted = false;
+  for (let index = 0; index < command.length; index += 1) {
+    const char = command[index] ?? '';
+    if (quoted && char === '\\' && index + 1 < command.length) {
+      index += 1;
+      current += command[index];
+      hasToken = true;
+    } else if (char === '"') {
+      quoted = !quoted;
+      // A quoted empty run is a real empty argument, unlike a bare blank run.
+      hasToken = true;
+    } else if (!quoted && /\s/.test(char)) {
+      if (hasToken) {
+        parts.push(current);
+      }
+      current = '';
+      hasToken = false;
+    } else {
+      current += char;
+      hasToken = true;
+    }
+  }
+  if (hasToken) {
+    parts.push(current);
+  }
+  return parts;
+}
+
+/** The escaped forms a quoted command argument carries, spelled without escaping. */
+const ESCAPED_BACKSLASH = String.raw`\\`;
+const ESCAPED_QUOTE = String.raw`\"`;
+
+/**
+ * Render a command array as one editable line. Only an argument that would
+ * lose its boundary — one holding whitespace, a quote or a backslash, or an
+ * empty argument — is quoted and escaped, so the common command reads as
+ * plain text while `parseMcpCommand` recovers every argument exactly.
+ */
+export function formatMcpCommand(parts: readonly string[]): string {
+  return parts
+    .map(part =>
+      part.length === 0 || /[\s"\\]/.test(part)
+        ? `"${part.replaceAll('\\', ESCAPED_BACKSLASH).replaceAll('"', ESCAPED_QUOTE)}"`
+        : part
+    )
+    .join(' ');
+}
+
+export type McpServerUrlError = 'url-required' | 'url-invalid' | 'url-too-long';
+
+/**
+ * Validate a remote MCP URL with the same syntax and length bounds as
+ * `mcpRemoteConfigInputSchema`, returning the first failing field.
+ */
+export function mcpServerUrlError(raw: string): McpServerUrlError | null {
+  const url = raw.trim();
+  if (url.length === 0) {
+    return 'url-required';
+  }
+  if (!z.string().url().safeParse(url).success) {
+    return 'url-invalid';
+  }
+  if (url.length > MAX_MCP_URL_LENGTH) {
+    return 'url-too-long';
+  }
+  return null;
+}
+
 /** Profile metadata bounds shared by server contracts and client editors. */
 export const MAX_PROFILE_NAME_LENGTH = 100;
 export const MAX_PROFILE_DESCRIPTION_LENGTH = 500;

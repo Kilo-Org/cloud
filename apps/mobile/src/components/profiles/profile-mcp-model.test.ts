@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { MASKED_MCP_VALUE } from '@/components/profiles/mcp-json';
+import {
+  formatMcpCommand,
+  MASKED_SECRET_VALUE,
+  parseMcpCommand,
+} from '@kilocode/app-shared/agent-profile';
 import {
   buildMcpServerPayload,
-  commandParts,
   countSecretValues,
-  formatCommand,
   initialMcpFormState,
   type McpFormState,
   mcpServerRows,
@@ -21,7 +23,7 @@ function localSource(overrides: Partial<McpServerSource> = {}): McpServerSource 
     type: 'local',
     enabled: true,
     timeout: null,
-    config: { command: ['npx', '@example/mcp'], environment: { API_KEY: MASKED_MCP_VALUE } },
+    config: { command: ['npx', '@example/mcp'], environment: { API_KEY: MASKED_SECRET_VALUE } },
     ...overrides,
   };
 }
@@ -33,7 +35,7 @@ function remoteSource(overrides: Partial<McpServerSource> = {}): McpServerSource
     type: 'remote',
     enabled: false,
     timeout: 5000,
-    config: { url: 'https://example.com/mcp', headers: { Authorization: MASKED_MCP_VALUE } },
+    config: { url: 'https://example.com/mcp', headers: { Authorization: MASKED_SECRET_VALUE } },
     ...overrides,
   };
 }
@@ -104,7 +106,7 @@ describe('initialMcpFormState', () => {
     expect(state.type).toBe('local');
     expect(state.command).toBe('npx @example/mcp');
     expect(state.url).toBe('');
-    expect(JSON.parse(state.configJson)).toEqual({ API_KEY: MASKED_MCP_VALUE });
+    expect(JSON.parse(state.configJson)).toEqual({ API_KEY: MASKED_SECRET_VALUE });
     expect(state.timeout).toBe('');
   });
 
@@ -112,7 +114,7 @@ describe('initialMcpFormState', () => {
     const state = initialMcpFormState(remoteSource());
     expect(state.type).toBe('remote');
     expect(state.url).toBe('https://example.com/mcp');
-    expect(JSON.parse(state.configJson)).toEqual({ Authorization: MASKED_MCP_VALUE });
+    expect(JSON.parse(state.configJson)).toEqual({ Authorization: MASKED_SECRET_VALUE });
     expect(state.timeout).toBe('5000');
   });
 
@@ -132,18 +134,18 @@ describe('initialMcpFormState', () => {
   });
 });
 
-describe('commandParts', () => {
+describe('parseMcpCommand', () => {
   it('splits on whitespace and drops blanks', () => {
-    expect(commandParts('  npx   @example/mcp  --flag ')).toEqual([
+    expect(parseMcpCommand('  npx   @example/mcp  --flag ')).toEqual([
       'npx',
       '@example/mcp',
       '--flag',
     ]);
-    expect(commandParts('   ')).toEqual([]);
+    expect(parseMcpCommand('   ')).toEqual([]);
   });
 
   it('keeps a quoted argument together and unescapes it', () => {
-    expect(commandParts(String.raw`tool "--label=foo bar" "say \"hi\"" ""`)).toEqual([
+    expect(parseMcpCommand(String.raw`tool "--label=foo bar" "say \"hi\"" ""`)).toEqual([
       'tool',
       '--label=foo bar',
       'say "hi"',
@@ -151,9 +153,9 @@ describe('commandParts', () => {
     ]);
   });
 
-  it('re-parses every argument formatCommand wrote', () => {
+  it('re-parses every argument formatMcpCommand wrote', () => {
     const parts = ['tool', '--label=foo bar', 'say "hi"', '', String.raw`C:\path\to`];
-    expect(commandParts(formatCommand(parts))).toEqual(parts);
+    expect(parseMcpCommand(formatMcpCommand(parts))).toEqual(parts);
   });
 });
 
@@ -194,6 +196,9 @@ describe('validateMcpForm', () => {
   it('requires a parseable url for a remote server', () => {
     expect(validateMcpForm(formState({ type: 'remote', url: '' }))).toBe('url-required');
     expect(validateMcpForm(formState({ type: 'remote', url: 'not a url' }))).toBe('url-invalid');
+    expect(validateMcpForm(formState({ type: 'remote', url: 'https://example.com:abc' }))).toBe(
+      'url-invalid'
+    );
     expect(
       validateMcpForm(formState({ type: 'remote', url: 'https://example.com/mcp' }))
     ).toBeNull();

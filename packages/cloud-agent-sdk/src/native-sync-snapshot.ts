@@ -6,11 +6,10 @@ import {
   type Kilo2Session,
 } from '@kilocode/session-ingest-contracts';
 import {
-  hasUnresolvedKilo2Assets,
-  hasIncompleteKilo2Assets,
+  classifyKilo2MessageAssets,
   kilo2AssetKey,
+  projectSingleKilo2Message,
   readKilo2FileReferences,
-  readKilo2Messages,
   type Kilo2FileReference,
 } from './kilo2-source-messages';
 import {
@@ -181,16 +180,25 @@ export function projectNativeSnapshot(snapshot: NativeSnapshot): NativeSnapshotP
   }
   const session = withDisplayLocation(snapshot.session);
   const unavailable = new Set(snapshot.unavailableAssetKeys ?? []);
-  const messages: Kilo2Message[] = [];
+  const options = { assetURLs: snapshot.assetURLs, unavailable };
+  const messages: SessionSnapshot['messages'] = [];
   const incompleteMessageIDs: string[] = [];
+  let parentID = '';
   for (const item of snapshot.messages) {
     if (item.incomplete) {
       incompleteMessageIDs.push(item.message.id);
       continue;
     }
+    // One parse and classification per non-incomplete message feeds both gates and the
+    // projection, so its tool file content is never re-read.
+    const classification = classifyKilo2MessageAssets(
+      item.message,
+      snapshot.assetURLs,
+      unavailable
+    );
     // A reference a later snapshot can still authorize withholds the message: this reader
     // has no retry, so it reports the message instead of showing it half-authorized.
-    if (hasUnresolvedKilo2Assets(item.message, snapshot.assetURLs, unavailable)) {
+    if (classification.unresolved) {
       incompleteMessageIDs.push(item.message.id);
       continue;
     }
@@ -198,18 +206,23 @@ export function projectNativeSnapshot(snapshot: NativeSnapshot): NativeSnapshotP
     // text, reasoning and tool output; its withheld attachment is reported, never hidden.
     // An absolute `http(s)` reference is never fetched on purpose, so it is not reported
     // unless the snapshot declared its key unavailable.
-    if (hasIncompleteKilo2Assets(item.message, snapshot.assetURLs, unavailable))
-      incompleteMessageIDs.push(item.message.id);
-    messages.push(item.message);
+    if (classification.incomplete) incompleteMessageIDs.push(item.message.id);
+    const projected = projectSingleKilo2Message(
+      session,
+      item.message,
+      parentID,
+      options,
+      classification.references
+    );
+    if (!projected) continue;
+    messages.push(projected);
+    if (projected.info.role === 'user') parentID = projected.info.id;
   }
   return {
     session,
     position: snapshot.position,
     revision: snapshot.revision,
-    messages: readKilo2Messages(session, messages, {
-      assetURLs: snapshot.assetURLs,
-      unavailable,
-    }),
+    messages,
     incompleteMessageIDs,
   };
 }

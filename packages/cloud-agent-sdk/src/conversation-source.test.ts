@@ -9,6 +9,7 @@ import {
   kilo2AssetKey,
   kilo2PartPosition,
   kilo2ToolFileId,
+  projectKilo2Message,
   readKilo2Messages,
 } from './kilo2-source-messages';
 import {
@@ -16,6 +17,7 @@ import {
   kilo2PartFileId,
   kilo2PartId,
   kilo2SummaryPartId,
+  type Kilo2Message,
 } from '@kilocode/session-ingest-contracts';
 import { findLatestContextUsage } from './context-usage';
 
@@ -1527,4 +1529,39 @@ describe('native display part-id grammar', () => {
     expect(kilo2SummaryPartId('msg_answer')).toBe('msg_answer_000000_summary');
     expect(kilo2PartFileId('msg_answer', 3, 2)).toBe('msg_answer_000003_file_2');
   });
+});
+
+it('parses each message tool file reference once when projecting one message', () => {
+  let uriReads = 0;
+  const fileContent = { type: 'file' as const, mime: 'image/png', uri: '' };
+  Object.defineProperty(fileContent, 'uri', {
+    enumerable: true,
+    get() {
+      uriReads++;
+      return 'data:image/png;base64,AQID';
+    },
+  });
+  const message: Kilo2Message = {
+    id: 'msg_single_file',
+    type: 'assistant',
+    time: { created: 2, completed: 3 },
+    content: [
+      {
+        type: 'tool',
+        id: 'call_single_file',
+        name: 'read',
+        state: { status: 'completed', input: {}, content: [fileContent] },
+      },
+    ],
+  };
+  const projected = projectKilo2Message(session, message, 'msg_user');
+  expect(projected?.parts).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        type: 'file',
+        url: 'data:image/png;base64,AQID',
+      }),
+    ])
+  );
+  expect(uriReads).toBe(1);
 });

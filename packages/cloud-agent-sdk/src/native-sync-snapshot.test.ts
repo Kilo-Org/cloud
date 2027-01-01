@@ -2039,6 +2039,47 @@ describe('retained native attachment bodies', () => {
   });
 });
 
+it('parses each snapshot message tool file reference once across gates and projection', () => {
+  let uriReads = 0;
+  const fileContent = { type: 'file' as const, mime: 'image/png', uri: '' };
+  Object.defineProperty(fileContent, 'uri', {
+    enumerable: true,
+    get() {
+      uriReads++;
+      return 'data:image/png;base64,AQID';
+    },
+  });
+  const message: Kilo2Message = {
+    id: 'msg_snapshot_file',
+    type: 'assistant',
+    time: { created: 2, completed: 3 },
+    content: [
+      {
+        type: 'tool',
+        id: 'call_snapshot_file',
+        name: 'read',
+        state: { status: 'completed', input: {}, content: [fileContent] },
+      },
+    ],
+  };
+  const projection = projectNativeSnapshot({
+    position: 20,
+    revision: 4,
+    session: nativeSession,
+    messages: [{ seq: 1, message }],
+    entities: [],
+  });
+  expect(projection.incompleteMessageIDs).toEqual([]);
+  expect(projection.messages).toHaveLength(1);
+  expect(projection.messages[0]?.parts).toContainEqual(
+    expect.objectContaining({
+      type: 'file',
+      url: 'data:image/png;base64,AQID',
+    })
+  );
+  expect(uriReads).toBe(1);
+});
+
 it('restarts the revision-pinned read when an authorized attachment blob was reclaimed', async () => {
   const mediaHash = 'e'.repeat(64);
   const message = native('msg_blob_race', 'user', {

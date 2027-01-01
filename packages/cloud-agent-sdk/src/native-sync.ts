@@ -23,6 +23,7 @@ import {
 } from './native-conversation-source';
 import { cloudAgentSdkRuntime } from './runtime';
 import {
+  classifyKilo2FileReferences,
   hasUnresolvedKilo2Assets,
   kilo2AssetKey,
   readKilo2FileReferences,
@@ -315,14 +316,10 @@ function snapshotCoversLiveGap(
   if (snapshot.revision <= requirement.revision || snapshot.position < requirement.position)
     return false;
   const item = snapshot.messages.find(item => item.message.id === requirement.messageID);
+  if (!item || item.incomplete) return false;
   const unavailable = new Set<string>(snapshot.unavailableAssetKeys);
-  if (
-    !item ||
-    item.incomplete ||
-    hasUnresolvedKilo2Assets(item.message, snapshot.assetURLs, unavailable)
-  )
-    return false;
   const files = readKilo2FileReferences(item.message);
+  if (classifyKilo2FileReferences(files, snapshot.assetURLs, unavailable).unresolved) return false;
   if (
     requirement.files.some(
       expected =>

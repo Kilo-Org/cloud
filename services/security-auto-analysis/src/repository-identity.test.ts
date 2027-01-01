@@ -1,3 +1,4 @@
+import { STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ, type MintRequest } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const egressForOrganizationMock = vi.hoisted(() => vi.fn());
@@ -188,6 +189,60 @@ describe('resolveFindingRepository token failures', () => {
       reason: INTERNAL_AUTH_UNAVAILABLE_REASON,
     });
     expect(isPermanentGitHubTokenFailure(INTERNAL_AUTH_UNAVAILABLE_REASON)).toBe(false);
+  });
+
+  it('keeps no_installation_found permanent after a successful STS mint', async () => {
+    const mintTokens = vi.fn(async (request: MintRequest) => ({
+      status: 'ok' as const,
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: 'minted-git-token-read',
+        jti: 'jti-minted-git-token-read',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    }));
+    const sts = { mintTokens };
+    const getTokenForRepositoryId = vi.fn(async () => ({
+      success: false,
+      reason: 'no_installation_found',
+    }));
+    const environment = {
+      STS: sts,
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      GIT_TOKEN_SERVICE: { getTokenForRepositoryId },
+    } as unknown as CloudflareEnv;
+
+    await expect(
+      resolveFindingRepository({
+        env: environment,
+        db: DB,
+        providerRepositoryId: REPOSITORY_ID,
+        userId: 'user-1',
+        expectedIntegrationId: 'integration-1',
+      })
+    ).resolves.toEqual({
+      status: 'token_unavailable',
+      reason: 'no_installation_found',
+    });
+    expect(isPermanentGitHubTokenFailure('no_installation_found')).toBe(true);
+    expect(mintTokens).toHaveBeenCalledTimes(1);
+    expect(mintTokens).toHaveBeenCalledWith(
+      { tokens: [STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ] },
+      expect.any(String)
+    );
+    expect(getTokenForRepositoryId).toHaveBeenCalledTimes(1);
+    expect(getTokenForRepositoryId).toHaveBeenCalledWith(
+      {
+        repositoryId: Number(REPOSITORY_ID),
+        userId: 'user-1',
+        orgId: undefined,
+        expectedIntegrationId: 'integration-1',
+      },
+      'minted-git-token-read'
+    );
+    expect(globalFetch).not.toHaveBeenCalled();
   });
 
   it.each(['no_installation_found'])('classifies %s as owner-wide permanent', reason => {

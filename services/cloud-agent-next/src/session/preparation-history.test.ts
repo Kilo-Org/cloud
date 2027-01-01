@@ -763,6 +763,84 @@ describe('preparation output buffering', () => {
     });
   });
 
+  it('preserves legacy inline step output on a step with no separate output row', () => {
+    const eventQueries = createMemoryEventQueries();
+    const { attemptId } = seedRunningAttempt(eventQueries, { startedAt: 1000 });
+    const stepId = 'phase:kilo_server';
+    const entityId = `preparation/attempt/${attemptId}/step/${stepId}`;
+    const row = eventQueries.findByEntityId(entityId);
+    if (row === null) throw new Error('Expected step snapshot row');
+    const legacy = JSON.parse(row.payload) as { stepSnapshot: Record<string, unknown> };
+    legacy.stepSnapshot.outputTail = 'legacy ';
+    legacy.stepSnapshot.outputTruncated = true;
+    eventQueries.upsert({
+      executionId: row.execution_id,
+      sessionId: row.session_id,
+      streamEventType: row.stream_event_type,
+      payload: JSON.stringify(legacy),
+      timestamp: row.timestamp,
+      entityId,
+    });
+
+    materializePreparationEvent(eventQueries, storedEvent(7000), {
+      version: 2,
+      attemptId,
+      triggerMessageId: 'msg-1',
+      revision: 3,
+      timestamp: 7000,
+      step: 'kilo_server',
+      message: 'Starting Kilo output',
+      action: 'step_output',
+      stepId,
+      output: 'next',
+    });
+    expect(readPreparationSteps(eventQueries, attemptId)[0]).toMatchObject({
+      outputTail: 'legacy next',
+      outputTruncated: true,
+    });
+
+    const bufferedQueries = createMemoryEventQueries();
+    const { attemptId: bufferedAttemptId } = seedRunningAttempt(bufferedQueries, {
+      startedAt: 1000,
+    });
+    const bufferedEntityId = `preparation/attempt/${bufferedAttemptId}/step/${stepId}`;
+    const bufferedRow = bufferedQueries.findByEntityId(bufferedEntityId);
+    if (bufferedRow === null) throw new Error('Expected step snapshot row');
+    const bufferedLegacy = JSON.parse(bufferedRow.payload) as {
+      stepSnapshot: Record<string, unknown>;
+    };
+    bufferedLegacy.stepSnapshot.outputTail = 'legacy ';
+    bufferedLegacy.stepSnapshot.outputTruncated = false;
+    bufferedQueries.upsert({
+      executionId: bufferedRow.execution_id,
+      sessionId: bufferedRow.session_id,
+      streamEventType: bufferedRow.stream_event_type,
+      payload: JSON.stringify(bufferedLegacy),
+      timestamp: bufferedRow.timestamp,
+      entityId: bufferedEntityId,
+    });
+    const buffer = createPreparationOutputBuffer({
+      eventQueries: bufferedQueries,
+      sessionId: 'sess-1',
+      broadcast: () => {},
+      flushDelayMs: 0,
+    });
+    buffer.recordOutput({
+      attemptId: bufferedAttemptId,
+      triggerMessageId: 'msg-1',
+      step: 'kilo_server',
+      message: 'Starting Kilo output',
+      stepId,
+      output: 'buffered',
+      timestamp: 7000,
+    });
+    buffer.flush();
+    expect(readPreparationSteps(bufferedQueries, bufferedAttemptId)[0]).toMatchObject({
+      outputTail: 'legacy buffered',
+      outputTruncated: false,
+    });
+  });
+
   it('ignores malformed step_output_snapshot payloads', () => {
     const eventQueries = createMemoryEventQueries();
     const { attemptId } = seedRunningAttempt(eventQueries);
@@ -1200,7 +1278,7 @@ describe('listPreparationAttempts', () => {
 
     expect(prefixScans).toBe(0);
     expect(summaryScans).toBe(1);
-    expect(summaryLimit).toBe(MAX_PREPARATION_SUMMARY_ROWS);
+    expect(summaryLimit).toBe(MAX_PREPARATION_SUMMARY_ROWS + 1);
     expect(MAX_PREPARATION_SUMMARY_ROWS).toBe(1024);
     expect(attempts.map(attempt => attempt.id)).toEqual(['attempt-a', 'attempt-b']);
     expect(attempts.map(attempt => attempt.steps.map(step => step.latestDetail))).toEqual([
@@ -1563,6 +1641,66 @@ describe('preparation snapshot SQL queries', () => {
     expect(attempts.some(attempt => attempt.id === 'attempt-old')).toBe(false);
     expect(attempts).toHaveLength(newerCount);
     expect(attempts.every(attempt => attempt.steps.length === 1)).toBe(true);
+  });
+
+  it('drops only attempts cut mid-record when summary history reaches the bound', async () => {
+    const base = { executionId: '', sessionId: 'sess-1', streamEventType: 'preparing' };
+    const rowsFor = (id: string, startedAt: number) => [
+      {
+        ...base,
+        entityId: `preparation/attempt/${id}`,
+        timestamp: startedAt,
+        payload: JSON.stringify({
+          action: 'attempt_snapshot',
+          attemptId: id,
+          attempt: {
+            id,
+            triggerMessageId: 'msg-1',
+            status: 'completed',
+            startedAt,
+            revision: 1,
+          },
+        }),
+      },
+      {
+        ...base,
+        entityId: `preparation/attempt/${id}/step/step-1`,
+        timestamp: startedAt,
+        payload: JSON.stringify({
+          action: 'step_snapshot',
+          attemptId: id,
+          stepSnapshot: {
+            id: 'step-1',
+            key: 'workspace_setup',
+            kind: 'phase',
+            label: 'workspace setup',
+            status: 'completed',
+            startedAt,
+            startedRevision: 1,
+            revision: 1,
+          },
+        }),
+      },
+    ];
+    const attemptIds = (count: number) =>
+      Array.from({ length: count }, (_, index) => `attempt-${String(index).padStart(4, '0')}`);
+
+    const { queries: exactQueries } = await sqliteFixture();
+    const exactCount = MAX_PREPARATION_SUMMARY_ROWS / 2;
+    exactQueries.upsertMany(attemptIds(exactCount).flatMap((id, index) => rowsFor(id, index)));
+    const exact = listPreparationAttempts(exactQueries);
+    expect(exact).toHaveLength(exactCount);
+    expect(exact[0]?.id).toBe('attempt-0000');
+    expect(exact.every(attempt => attempt.steps.length === 1)).toBe(true);
+
+    const { queries: boundaryQueries } = await sqliteFixture();
+    boundaryQueries.upsertMany(
+      attemptIds(exactCount + 1).flatMap((id, index) => rowsFor(id, index))
+    );
+    const boundary = listPreparationAttempts(boundaryQueries);
+    expect(boundary).toHaveLength(exactCount);
+    expect(boundary[0]?.id).toBe('attempt-0001');
+    expect(boundary.every(attempt => attempt.steps.length === 1)).toBe(true);
   });
 
   it('rejects invalid summary limits and accepts empty batch upserts', async () => {

@@ -232,9 +232,12 @@ function priorStepOutput(
       outputTruncated: current.outputTruncated,
     };
   }
-  if (step.startedRevision !== undefined) {
+  if (output !== undefined) {
+    // A separate output row exists but belongs to a superseded step run.
     return { outputTail: '', outputTruncated: false };
   }
+  // No separate output row yet: keep legacy inline output persisted on the
+  // step snapshot until the first new output rewrites it.
   return {
     outputTail: step.outputTail ?? '',
     outputTruncated: step.outputTruncated === true,
@@ -1015,19 +1018,38 @@ export function listPreparationAttempts(eventQueries: SessionEventQueries): Prep
   const attempts: PreparationAttempt[] = [];
   const stepsByAttempt = new Map<string, PreparationStepSnapshot[]>();
   const outputRevisionsByAttempt = new Map<string, Record<string, number>>();
-  const rows = eventQueries.findPreparationSnapshotSummaries(MAX_PREPARATION_SUMMARY_ROWS);
-  const parsed = rows.map(row => parseSnapshotEntry(row.payload));
+  // Read one extra row so an exact-size window is not mistaken for a
+  // truncated one, and a boundary between complete attempts is not mistaken
+  // for a mid-record cut.
+  const rows = eventQueries.findPreparationSnapshotSummaries(MAX_PREPARATION_SUMMARY_ROWS + 1);
+  const truncated = rows.length > MAX_PREPARATION_SUMMARY_ROWS;
+  const windowRows = truncated ? rows.slice(0, MAX_PREPARATION_SUMMARY_ROWS) : rows;
+  const parsed = windowRows.map(row => parseSnapshotEntry(row.payload));
   let truncatedAttemptId: string | null = null;
-  if (rows.length === MAX_PREPARATION_SUMMARY_ROWS) {
-    // Rows are newest-first, so the oldest attempt in the window could have
-    // been cut mid-record. Drop it rather than return it with missing steps.
+  if (truncated) {
+    let oldestAttemptId: string | null = null;
     for (let index = parsed.length - 1; index >= 0; index--) {
       const entry = parsed[index];
       if (entry === undefined || entry === null) continue;
-      truncatedAttemptId =
+      oldestAttemptId =
         entry.attemptId ??
         (entry.snapshot.action === 'attempt_snapshot' ? entry.snapshot.attempt.id : null);
       break;
+    }
+    const nextOlderRow = rows[MAX_PREPARATION_SUMMARY_ROWS];
+    const nextOlderEntry =
+      nextOlderRow === undefined ? null : parseSnapshotEntry(nextOlderRow.payload);
+    const nextOlderAttemptId =
+      nextOlderEntry === null
+        ? null
+        : (nextOlderEntry.attemptId ??
+          (nextOlderEntry.snapshot.action === 'attempt_snapshot'
+            ? nextOlderEntry.snapshot.attempt.id
+            : null));
+    // Rows are newest-first; only drop the oldest attempt when the next older
+    // row belongs to it, meaning the window cut that attempt mid-record.
+    if (oldestAttemptId !== null && nextOlderAttemptId === oldestAttemptId) {
+      truncatedAttemptId = oldestAttemptId;
     }
   }
   for (const entry of parsed) {

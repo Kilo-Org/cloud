@@ -1,5 +1,5 @@
 # Production main app database migration gate: the db-gate job of deploy-production.yml in GitHub
-# environment production (main-only). Issues a 15-minute migration-only Postgres login via STS
+# environment production (main-only). Issues a 30-minute migration-only Postgres login via STS
 # (README "Database migration leases").
 workload: ci-db-migrate-app
 environments: [production]
@@ -17,6 +17,6 @@ secrets: []
 dynamic:
   - grant: db-migration-lease
     target: app
-    ttlSeconds: 900
+    ttlSeconds: 1800
     maxPerRun: 2
     maxPerHour: 60

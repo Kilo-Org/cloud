@@ -6301,7 +6301,18 @@ test('one direct database gate: production holds the credential only', () => {
   assert.deepEqual(productionDbJobs, ['db-gate'], 'production must gate the database with one job');
   const productionGate = production.jobs['db-gate'];
   assert.equal(productionGate.environment, 'production');
-  assert.equal(productionGate['timeout-minutes'], 45);
+  assert.equal(productionGate['timeout-minutes'], 30);
+  const compiledPolicies = JSON.parse(
+    readFileSync(
+      new URL('../services/sts/src/policy/compiled.generated.json', import.meta.url),
+      'utf8'
+    )
+  );
+  const productionLeasePolicy = compiledPolicies['ci-db-migrate-app.yaml'];
+  assert.ok(
+    productionLeasePolicy.dynamic[0].ttlSeconds / 60 >= productionGate['timeout-minutes'],
+    'production db-gate timeout must be covered by the migration lease TTL'
+  );
   assert.deepEqual(productionGate.permissions, {
     actions: 'read',
     contents: 'read',

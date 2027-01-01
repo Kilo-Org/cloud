@@ -263,7 +263,9 @@ void test('waiting for a turn, fetching digest/tool output, and handling interac
     Response.json({ replied: true }),
     Response.json({ rejected: true }),
   ];
-  const { client, calls } = mock(() => steps.shift() ?? fail(400, 'unexpected'));
+  const { client, calls } = mock(() => steps.shift() ?? fail(400, 'unexpected'), {
+    token: scope => scope,
+  });
   const session = await client.chats.get('chat-1');
   assert.equal((await session.waitTurn('message-1', { pollIntervalMs: 1 })).status, 'completed');
   assert.equal(
@@ -277,7 +279,9 @@ void test('waiting for a turn, fetching digest/tool output, and handling interac
   });
   assert.deepEqual(await session.interactions.reject('question-1'), { rejected: true });
   assert.equal(calls[4]?.url.searchParams.get('max'), '6000');
+  assert.equal(calls[4]?.headers.get('authorization'), `Bearer ${sandboxScopes.read}`);
   assert.equal(calls[5]?.url.pathname, `${chatPath}/tools/part%2Fassistant-1%2Fpart-1`);
+  assert.equal(calls[5]?.headers.get('authorization'), `Bearer ${sandboxScopes.use}`);
   assert.equal(calls[7]?.url.pathname, `${chatPath}/interactions/question-1/reply`);
   assert.equal(calls[7]?.body, '{"answers":[["yes"]]}');
   assert.equal(calls[8]?.url.pathname, `${chatPath}/interactions/question-1/reject`);

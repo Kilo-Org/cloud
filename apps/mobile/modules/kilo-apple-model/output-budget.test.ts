@@ -36,11 +36,12 @@ type SwiftCheck = {
   readonly prefix: string;
   readonly binaryName: string;
   readonly sources: readonly string[];
+  readonly arguments?: readonly string[];
 };
 
 function runSwiftChecks(
   [command, ...compilerArgs]: SwiftToolchain,
-  { prefix, binaryName, sources }: SwiftCheck
+  { prefix, binaryName, sources, arguments: binaryArguments = [] }: SwiftCheck
 ): void {
   const directory = mkdtempSync(join(tmpdir(), prefix));
   const binary = join(directory, binaryName);
@@ -52,7 +53,9 @@ function runSwiftChecks(
       '-o',
       binary,
     ]);
-    expect(execFileSync(binary, { encoding: 'utf8' })).toContain('all checks passed');
+    expect(execFileSync(binary, binaryArguments, { encoding: 'utf8' })).toContain(
+      'all checks passed'
+    );
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -183,6 +186,7 @@ if (toolchain === undefined) {
       prefix: 'apple-model-budget-',
       binaryName: 'budget-tests',
       sources: ['ios/AppleModelBudget.swift', 'tests/AppleModelBudgetTests.swift'],
+      arguments: [fileURLToPath(new URL('request-identity-vectors.json', import.meta.url))],
     });
   });
 

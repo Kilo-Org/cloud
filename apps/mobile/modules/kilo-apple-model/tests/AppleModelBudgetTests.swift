@@ -1,3 +1,5 @@
+import Foundation
+
 @main struct AppleModelBudgetTests {
   static func main() {
     precondition(AppleModelBudget.outputCeiling(contextSize: 4096) == 2048)
@@ -16,34 +18,76 @@
       }
     }
 
-    // The request identity matches the JavaScript canonical hash and changes
-    // whenever any field of the request input changes.
-    let tools = [
-      AppleModelAccountingTool(name: "time", description: "Current time", parameters: "{}")
-    ]
-    let messages = [
-      AppleModelAccountingMessage(role: "user", text: "Hi"),
-      AppleModelAccountingMessage(
-        role: "toolCalls",
-        calls: [AppleModelAccountingCall(id: "c1", name: "time", arguments: "{}")]
-      ),
-      AppleModelAccountingMessage(role: "toolOutput", text: "noon", callId: "c1", name: "time"),
-    ]
-    let identity = AppleModelBudget.requestIdentity(
-      system: "Be brief.", tools: tools, messages: messages
-    )
-    precondition(identity == "a2e4cec8fa2ef9a0")
-    precondition(
-      AppleModelBudget.requestIdentity(
-        system: "Be brief.", tools: tools,
-        messages: Array(messages.dropLast()) + [
-          AppleModelAccountingMessage(role: "toolOutput", text: "midnight", callId: "c1", name: "time")
-        ]
-      ) != identity
-    )
-    precondition(
-      AppleModelBudget.requestIdentity(system: "Be brief.", tools: [], messages: messages) != identity
-    )
+    // Every shared request identity vector must match the native digest, and
+    // each covered field must still change the identity.
+    let vectorPath = CommandLine.arguments.dropFirst().first ?? ""
+    precondition(!vectorPath.isEmpty, "request identity vectors path is required")
+    guard let vectorData = FileManager.default.contents(atPath: vectorPath),
+      let vectorRoot = try? JSONSerialization.jsonObject(with: vectorData) as? [String: Any],
+      let vectors = vectorRoot["vectors"] as? [[String: Any]]
+    else {
+      preconditionFailure("failed to load shared request identity vectors")
+    }
+    precondition(!vectors.isEmpty)
+    var identities: [String: String] = [:]
+    for vector in vectors {
+      let name = vector["name"] as? String ?? ""
+      let tools = (vector["tools"] as? [[String: Any]] ?? []).map { tool in
+        AppleModelAccountingTool(
+          name: tool["name"] as? String ?? "",
+          description: tool["description"] as? String ?? "",
+          parameters: tool["parameters"] as? String ?? ""
+        )
+      }
+      let messages = (vector["messages"] as? [[String: Any]] ?? []).map { message in
+        let images = (message["images"] as? [[String: Any]] ?? []).map { image in
+          AppleModelAccountingImage(
+            media: image["media"] as? String ?? "",
+            data: image["data"] as? String ?? ""
+          )
+        }
+        let calls = (message["calls"] as? [[String: Any]] ?? []).map { call in
+          AppleModelAccountingCall(
+            id: call["id"] as? String ?? "",
+            name: call["name"] as? String ?? "",
+            arguments: call["arguments"] as? String ?? ""
+          )
+        }
+        return AppleModelAccountingMessage(
+          role: message["role"] as? String ?? "",
+          text: message["text"] as? String ?? "",
+          images: images,
+          calls: calls,
+          callId: message["callId"] as? String ?? "",
+          name: message["name"] as? String ?? ""
+        )
+      }
+      let identity = AppleModelBudget.requestIdentity(
+        system: vector["system"] as? String ?? "",
+        tools: tools,
+        messages: messages
+      )
+      precondition(identity.range(of: "^[0-9a-f]{16}$", options: .regularExpression) != nil)
+      precondition(identity == vector["identity"] as? String)
+      identities[name] = identity
+    }
+    precondition(identities["canonical"] == "a2e4cec8fa2ef9a0")
+    precondition(identities["empty-omitted"] == identities["empty-explicit"])
+    precondition(identities["message-optionals-omitted"] == identities["message-optionals-explicit"])
+    precondition(identities["sensitivity-system"] != identities["canonical"])
+    precondition(identities["sensitivity-tool-parameters"] != identities["canonical"])
+    precondition(identities["sensitivity-message-text"] != identities["canonical"])
+    let distinct = [
+      "canonical",
+      "empty-omitted",
+      "message-optionals-omitted",
+      "unicode-scalars",
+      "images-and-multiple-calls",
+      "sensitivity-system",
+      "sensitivity-tool-parameters",
+      "sensitivity-message-text",
+    ].map { identities[$0] }
+    precondition(Set(distinct).count == distinct.count)
 
     // Reuse is limited to the exact counted prefix, never to an equal length.
     let counted = AppleModelCountedInput(tokens: 100, entryKeys: ["a", "b"])

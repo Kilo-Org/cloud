@@ -1,12 +1,14 @@
 import { type ModelRequest, type ToolDefinition } from '@kilocode/harness-sdk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import identityVectorsDocument from '../../../modules/kilo-apple-model/request-identity-vectors.json';
 import {
   clearNativeToolSchemaCache,
   NATIVE_TOOL_SCHEMA_CACHE_MAX_ENTRIES,
   NATIVE_TOOL_SCHEMA_CACHE_MAX_KEY_LENGTH,
   NATIVE_TOOL_SCHEMA_CACHE_TTL_MS,
   nativeRequest,
+  type NativeRequest,
   nativeRequestAccounting,
 } from './native-request';
 import type * as NativeToolSchema from './native-tool-schema';
@@ -80,21 +82,106 @@ beforeEach(() => {
   vi.useRealTimers();
 });
 
+type IdentityVector = {
+  readonly name: string;
+  readonly system?: string;
+  readonly tools?: readonly {
+    readonly name?: string;
+    readonly description?: string;
+    readonly parameters?: string;
+  }[];
+  readonly messages?: readonly {
+    readonly role?: string;
+    readonly text?: string;
+    readonly images?: readonly { readonly media?: string; readonly data?: string }[];
+    readonly calls?: readonly {
+      readonly id?: string;
+      readonly name?: string;
+      readonly arguments?: string;
+    }[];
+    readonly callId?: string;
+    readonly name?: string;
+  }[];
+  readonly identity: string;
+};
+
+const identityVectors = (identityVectorsDocument as { readonly vectors: readonly IdentityVector[] })
+  .vectors;
+
+function vectorRequest(vector: IdentityVector): NativeRequest {
+  const messages = (vector.messages ?? []).map(message => {
+    const result: Record<string, unknown> = { role: message.role ?? '' };
+    if ('text' in message) {
+      result.text = message.text ?? '';
+    }
+    if ('images' in message) {
+      result.images = (message.images ?? []).map(image => ({
+        media: image.media ?? '',
+        data: image.data ?? '',
+      }));
+    }
+    if ('calls' in message) {
+      result.calls = (message.calls ?? []).map(call => ({
+        id: call.id ?? '',
+        name: call.name ?? '',
+        arguments: call.arguments ?? '',
+      }));
+    }
+    if ('callId' in message) {
+      result.callId = message.callId ?? '';
+    }
+    if ('name' in message) {
+      result.name = message.name ?? '';
+    }
+    return result;
+  });
+  return {
+    id: vector.name,
+    system: vector.system ?? '',
+    maxTokens: 1000,
+    ...('tools' in vector
+      ? {
+          tools: (vector.tools ?? []).map(tool => ({
+            name: tool.name ?? '',
+            description: tool.description ?? '',
+            parameters: tool.parameters ?? '',
+          })),
+        }
+      : {}),
+    messages: messages as unknown as NativeRequest['messages'],
+  };
+}
+
 describe('the native request identity', () => {
-  it('matches the shared canonical vector', () => {
-    expect(
-      nativeRequestAccounting({
-        id: 'canonical',
-        system: 'Be brief.',
-        maxTokens: 1000,
-        tools: [{ name: 'time', description: 'Current time', parameters: '{}' }],
-        messages: [
-          { role: 'user', text: 'Hi' },
-          { role: 'toolCalls', calls: [{ id: 'c1', name: 'time', arguments: '{}' }] },
-          { role: 'toolOutput', callId: 'c1', name: 'time', text: 'noon' },
-        ],
-      })
-    ).toBe('a2e4cec8fa2ef9a0');
+  it('matches every shared request identity vector', () => {
+    const identities = new Map<string, string>();
+    for (const vector of identityVectors) {
+      const identity = nativeRequestAccounting(vectorRequest(vector));
+      expect(identity).toMatch(/^[0-9a-f]{16}$/);
+      expect(identity).toBe(vector.identity);
+      identities.set(vector.name, identity);
+    }
+    expect(identityVectors.length).toBeGreaterThan(0);
+    expect(identities.get('canonical')).toBe('a2e4cec8fa2ef9a0');
+    expect(identities.get('empty-omitted')).toBe(identities.get('empty-explicit'));
+    expect(identities.get('message-optionals-omitted')).toBe(
+      identities.get('message-optionals-explicit')
+    );
+    expect(identities.get('sensitivity-system')).not.toBe(identities.get('canonical'));
+    expect(identities.get('sensitivity-tool-parameters')).not.toBe(identities.get('canonical'));
+    expect(identities.get('sensitivity-message-text')).not.toBe(identities.get('canonical'));
+
+    const distinct = [
+      'canonical',
+      'empty-omitted',
+      'message-optionals-omitted',
+      'unicode-scalars',
+      'images-and-multiple-calls',
+      'sensitivity-system',
+      'sensitivity-tool-parameters',
+      'sensitivity-message-text',
+    ].map(name => identities.get(name));
+    expect(new Set(distinct).size).toBe(distinct.length);
   });
 });
 

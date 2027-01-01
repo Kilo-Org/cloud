@@ -1,0 +1,139 @@
+{
+  "vectors": [
+    {
+      "name": "canonical",
+      "system": "Be brief.",
+      "tools": [{ "name": "time", "description": "Current time", "parameters": "{}" }],
+      "messages": [
+        { "role": "user", "text": "Hi" },
+        { "role": "toolCalls", "calls": [{ "id": "c1", "name": "time", "arguments": "{}" }] },
+        { "role": "toolOutput", "text": "noon", "callId": "c1", "name": "time" }
+      ],
+      "identity": "a2e4cec8fa2ef9a0"
+    },
+    {
+      "name": "empty-omitted",
+      "system": "",
+      "messages": [],
+      "identity": "4ab0f7b72003b343"
+    },
+    {
+      "name": "empty-explicit",
+      "system": "",
+      "tools": [],
+      "messages": [],
+      "identity": "4ab0f7b72003b343"
+    },
+    {
+      "name": "message-optionals-omitted",
+      "system": "",
+      "messages": [
+        { "role": "user", "text": "Hi" },
+        { "role": "toolCalls" },
+        { "role": "toolOutput", "text": "x" }
+      ],
+      "identity": "b9b0d50c78152816"
+    },
+    {
+      "name": "message-optionals-explicit",
+      "system": "",
+      "tools": [],
+      "messages": [
+        {
+          "role": "user",
+          "text": "Hi",
+          "images": [],
+          "calls": [],
+          "callId": "",
+          "name": ""
+        },
+        {
+          "role": "toolCalls",
+          "text": "",
+          "images": [],
+          "calls": [],
+          "callId": "",
+          "name": ""
+        },
+        {
+          "role": "toolOutput",
+          "text": "x",
+          "images": [],
+          "calls": [],
+          "callId": "",
+          "name": ""
+        }
+      ],
+      "identity": "b9b0d50c78152816"
+    },
+    {
+      "name": "unicode-scalars",
+      "system": "e\u0301😀",
+      "messages": [{ "role": "user", "text": "👨‍👩‍👧‍👦 a\u0301" }],
+      "identity": "b5c1fe85ce3b8902"
+    },
+    {
+      "name": "images-and-multiple-calls",
+      "system": "Be brief.",
+      "tools": [
+        { "name": "time", "description": "Current time", "parameters": "{}" },
+        { "name": "calc", "description": "Calculate", "parameters": "{\"type\":\"object\"}" }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "text": "Look",
+          "images": [
+            { "media": "image/png", "data": "AAAA" },
+            { "media": "image/jpeg", "data": "BBBB" }
+          ]
+        },
+        {
+          "role": "toolCalls",
+          "calls": [
+            { "id": "c1", "name": "time", "arguments": "{}" },
+            { "id": "c2", "name": "calc", "arguments": "{\"x\":1}" }
+          ]
+        },
+        { "role": "toolOutput", "text": "noon", "callId": "c1", "name": "time" },
+        { "role": "toolOutput", "text": "2", "callId": "c2", "name": "calc" }
+      ],
+      "identity": "d1df33a5ba3a23b6"
+    },
+    {
+      "name": "sensitivity-system",
+      "system": "Be brief!",
+      "tools": [{ "name": "time", "description": "Current time", "parameters": "{}" }],
+      "messages": [
+        { "role": "user", "text": "Hi" },
+        { "role": "toolCalls", "calls": [{ "id": "c1", "name": "time", "arguments": "{}" }] },
+        { "role": "toolOutput", "text": "noon", "callId": "c1", "name": "time" }
+      ],
+      "identity": "dd60edbb52b61b99"
+    },
+    {
+      "name": "sensitivity-tool-parameters",
+      "system": "Be brief.",
+      "tools": [
+        { "name": "time", "description": "Current time", "parameters": "{\"type\":\"object\"}" }
+      ],
+      "messages": [
+        { "role": "user", "text": "Hi" },
+        { "role": "toolCalls", "calls": [{ "id": "c1", "name": "time", "arguments": "{}" }] },
+        { "role": "toolOutput", "text": "noon", "callId": "c1", "name": "time" }
+      ],
+      "identity": "63f77966a1b4be09"
+    },
+    {
+      "name": "sensitivity-message-text",
+      "system": "Be brief.",
+      "tools": [{ "name": "time", "description": "Current time", "parameters": "{}" }],
+      "messages": [
+        { "role": "user", "text": "Hi!" },
+        { "role": "toolCalls", "calls": [{ "id": "c1", "name": "time", "arguments": "{}" }] },
+        { "role": "toolOutput", "text": "noon", "callId": "c1", "name": "time" }
+      ],
+      "identity": "fb455d0a10755043"
+    }
+  ]
+}

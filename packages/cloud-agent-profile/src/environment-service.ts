@@ -125,6 +125,7 @@ async function lockDraftSetupRun(
     .where(
       and(
         eq(cloud_agent_environment_setup_runs.draft_environment_id, environmentId),
+        inArray(cloud_agent_environment_setup_runs.status, [...OPEN_SETUP_RUN_STATUSES]),
         setupRunOwnershipCondition(owner)
       )
     )

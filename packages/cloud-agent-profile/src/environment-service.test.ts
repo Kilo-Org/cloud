@@ -31,6 +31,10 @@ import {
 import { networkSecretWrites, type AwsNetworkSecretStore } from './network-secret-storage';
 import type { EnvironmentBuildInput, EnvironmentOwner } from './environment-contracts';
 import {
+  OPEN_SETUP_RUN_STATUSES,
+  TERMINAL_SETUP_RUN_STATUSES,
+} from './environment-setup-contracts';
+import {
   buildAgentEnvVarAad,
   buildAgentNetworkSecretAad,
   createGcpKmsDecrypter,
@@ -1432,6 +1436,42 @@ describe('environment service statement work', () => {
     expect(rendered.params).toContainEqual(
       JSON.stringify({ generated_secret_keys: ['AGENT_ONLY'] })
     );
+  });
+
+  test('updateEnvironment limits the draft setup run lock to open runs', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table }) => {
+        if (table === cloud_agent_environment_setup_runs) {
+          return [setupRunRow({ generatedSecretKeys: ['TOUCHED'] })];
+        }
+        if (table === cloud_agent_environments) return [environmentRow({ is_draft: true })];
+        return [];
+      },
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 2 }] : undefined,
+    });
+
+    await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: USER_OWNER,
+      environmentId: ENV_ID,
+      secrets: [{ key: 'TOUCHED', value: 'owner-value' }],
+    });
+
+    const setupRunLock = fake.state.statements.find(
+      statement =>
+        statement.kind === 'select' &&
+        statement.table === cloud_agent_environment_setup_runs &&
+        statement.forStrength === 'update'
+    );
+    if (!setupRunLock || setupRunLock.kind !== 'select') {
+      throw new Error('Expected setup run lock select');
+    }
+    const rendered = new PgDialect().sqlToQuery(setupRunLock.where as SQL);
+    expect(rendered.sql).toContain('status');
+    expect(rendered.params).toEqual(expect.arrayContaining([...OPEN_SETUP_RUN_STATUSES]));
+    for (const status of TERMINAL_SETUP_RUN_STATUSES) {
+      expect(rendered.params).not.toContain(status);
+    }
   });
 
   test('updateEnvironment revokes deleted secret keys even when no stored secret row changed', async () => {

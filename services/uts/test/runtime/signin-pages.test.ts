@@ -307,6 +307,22 @@ describe('passkey SSO notice markup', () => {
 });
 
 describe('device sign-in markup', () => {
+  it('labels a first-party code with no bound organization as a personal account', async () => {
+    const html = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Kilo',
+      device,
+      RP_ID,
+      APPROVAL_SESSION,
+      false
+    ).text();
+    expect(html).toContain(
+      '<dt>Organization</dt><dd id="device-organization">Personal account</dd>'
+    );
+    expect(html).toContain('id="device-approve"');
+  });
+
   it('shows the organization a first-party code is bound to and offers Approve', async () => {
     const organization = {
       id: '3f1a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b',

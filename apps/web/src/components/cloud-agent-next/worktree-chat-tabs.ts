@@ -95,13 +95,6 @@ export type WorktreeChatTabsAction =
   | { type: 'close'; sessionId: string }
   | { type: 'forgetWorktree'; worktreeId: string; sessionIds: readonly string[] }
   | {
-      type: 'reorder';
-      worktreeId: string;
-      sessionId: string;
-      beforeSessionId: string | null;
-      openSessionIds: readonly string[];
-    }
-  | {
       type: 'replace';
       worktreeId: string;
       oldSessionId: string;
@@ -214,21 +207,6 @@ export function reduceWorktreeChatTabs(
       return {
         closedSessionIds: state.closedSessionIds.filter(sessionId => !deletedIds.has(sessionId)),
         sessionOrderByWorktree,
-      };
-    }
-    case 'reorder': {
-      if (action.beforeSessionId === action.sessionId) return state;
-      const order = getOpenWorktreeChatSessionIds(
-        action.openSessionIds,
-        state.closedSessionIds,
-        state.sessionOrderByWorktree[action.worktreeId]
-      ).filter(id => id !== action.sessionId);
-      const beforeIndex =
-        action.beforeSessionId === null ? -1 : order.indexOf(action.beforeSessionId);
-      order.splice(beforeIndex === -1 ? order.length : beforeIndex, 0, action.sessionId);
-      return {
-        ...state,
-        sessionOrderByWorktree: { ...state.sessionOrderByWorktree, [action.worktreeId]: order },
       };
     }
     case 'replace': {

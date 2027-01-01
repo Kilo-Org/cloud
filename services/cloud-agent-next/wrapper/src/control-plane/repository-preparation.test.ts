@@ -45,6 +45,36 @@ function preparation(headCommitTimeoutSubtype?: 'commit_read_timeout') {
   });
 }
 
+const TRUNCATED_PACK_TRANSFER =
+  'error: RPC failed; curl 18 transfer closed with outstanding read data remaining\n' +
+  'fatal: early EOF\n' +
+  'fatal: fetch-pack: invalid index-pack output';
+
+function repositoryWithGit(
+  runGit: (args: string[]) => Promise<ExecResult>,
+  log: (message: string) => void = () => undefined
+) {
+  return createRepositoryPreparation({
+    runGit: args => runGit(args),
+    runSetup: async () => result(0),
+    sleep: async () => undefined,
+    mkdir: async () => undefined,
+    hasGit: async () => false,
+    log,
+  });
+}
+
+function cloneInput() {
+  return {
+    git: { url: 'https://github.com/o/r.git' },
+    directory: '/workspace/repo',
+    env: {},
+    redact: (text: string) => text,
+    signal: new AbortController().signal,
+    onProgress: () => undefined,
+  };
+}
+
 describe('createRepositoryPreparation remote retry diagnostics', () => {
   it('logs the real subcommand of a retried remote command, not fetch', async () => {
     const logs: string[] = [];
@@ -87,6 +117,130 @@ describe('createRepositoryPreparation remote retry diagnostics', () => {
     expect(logs).toEqual([
       'control-plane remote git retry operation=ls-remote attempt=2 of=3 subtype=git_remote_server_error',
     ]);
+  });
+});
+
+describe('createRepositoryPreparation truncated pack transfer', () => {
+  it('retries a paired truncated-transfer clone failure and recovers', async () => {
+    const logs: string[] = [];
+    let clones = 0;
+    const repository = repositoryWithGit(
+      async () => {
+        clones += 1;
+        return clones === 1
+          ? { stdout: '', stderr: TRUNCATED_PACK_TRANSFER, exitCode: 128 }
+          : result(0);
+      },
+      message => logs.push(message)
+    );
+
+    await repository.cloneRepository(cloneInput());
+
+    expect(clones).toBe(2);
+    expect(logs).toContain(
+      'control-plane remote git retry operation=clone attempt=2 of=3 subtype=git_network_failed'
+    );
+  });
+
+  it('stops a clone at the existing retry cap when the paired failure persists', async () => {
+    let clones = 0;
+    const repository = repositoryWithGit(async () => {
+      clones += 1;
+      return { stdout: '', stderr: TRUNCATED_PACK_TRANSFER, exitCode: 128 };
+    });
+
+    const error = await repository.cloneRepository(cloneInput()).catch((caught: unknown) => caught);
+
+    expect(clones).toBe(3);
+    expect(error).toMatchObject({
+      code: 'WORKSPACE_SETUP_FAILED',
+      subtype: 'git_network_failed',
+      message: 'Repository clone failed',
+    });
+  });
+
+  it('retries a paired truncated-transfer fetch failure and recovers', async () => {
+    const logs: string[] = [];
+    let fetches = 0;
+    const repository = repositoryWithGit(
+      async () => {
+        fetches += 1;
+        return fetches === 1
+          ? { stdout: '', stderr: TRUNCATED_PACK_TRANSFER, exitCode: 128 }
+          : result(0);
+      },
+      message => logs.push(message)
+    );
+
+    const completed = await repository.runNetworkGit(
+      ['fetch', '--progress', 'origin', 'refs/pull/1/head'],
+      { cwd: '/workspace/repo' },
+      text => text,
+      new AbortController().signal
+    );
+
+    expect(completed.exitCode).toBe(0);
+    expect(fetches).toBe(2);
+    expect(logs).toEqual([
+      'control-plane remote git retry operation=fetch attempt=2 of=3 subtype=git_network_failed',
+    ]);
+  });
+
+  it('stops a fetch at the existing retry cap when the paired failure persists', async () => {
+    let fetches = 0;
+    const repository = repositoryWithGit(async () => {
+      fetches += 1;
+      return { stdout: '', stderr: TRUNCATED_PACK_TRANSFER, exitCode: 128 };
+    });
+
+    const completed = await repository.runNetworkGit(
+      ['fetch', '--progress', 'origin', 'refs/pull/1/head'],
+      { cwd: '/workspace/repo' },
+      text => text,
+      new AbortController().signal
+    );
+
+    expect(completed.exitCode).toBe(128);
+    expect(fetches).toBe(3);
+  });
+
+  it.each([
+    ['early EOF alone', 'fatal: early EOF'],
+    ['invalid index-pack output alone', 'fatal: fetch-pack: invalid index-pack output'],
+    ['explicit corruption', 'fatal: pack has bad object at offset 123'],
+  ])('does not retry a clone for %s', async (_name, stderr) => {
+    let clones = 0;
+    const repository = repositoryWithGit(async () => {
+      clones += 1;
+      return { stdout: '', stderr, exitCode: 128 };
+    });
+
+    const error = await repository.cloneRepository(cloneInput()).catch((caught: unknown) => caught);
+
+    expect(clones).toBe(1);
+    expect(error).toMatchObject({ subtype: 'git_pack_corrupt' });
+  });
+
+  it.each([
+    ['early EOF alone', 'fatal: early EOF'],
+    ['invalid index-pack output alone', 'fatal: fetch-pack: invalid index-pack output'],
+    ['explicit corruption', 'fatal: pack has bad object at offset 123'],
+  ])('does not retry a fetch for %s', async (_name, stderr) => {
+    let fetches = 0;
+    const repository = repositoryWithGit(async () => {
+      fetches += 1;
+      return { stdout: '', stderr, exitCode: 128 };
+    });
+
+    const completed = await repository.runNetworkGit(
+      ['fetch', '--progress', 'origin', 'refs/pull/1/head'],
+      { cwd: '/workspace/repo' },
+      text => text,
+      new AbortController().signal
+    );
+
+    expect(completed.exitCode).toBe(128);
+    expect(fetches).toBe(1);
   });
 });
 

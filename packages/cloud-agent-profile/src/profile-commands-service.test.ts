@@ -2,11 +2,19 @@ import { describe, expect, test } from 'vitest';
 import {
   MAX_PROFILE_COMMAND_LENGTH,
   MAX_PROFILE_COMMANDS,
+  listCommands,
   setCommands,
 } from './profile-commands-service';
 import { createProfileWithContent } from './profile-create-service';
 import { createLimitTestDb, TEST_PROFILE_ID } from './profile-limit-test-db';
 import type { ProfileOwner } from './types';
+import type { WorkerDb } from '@kilocode/db';
+import {
+  agent_environment_profile_commands,
+  agent_environment_profiles,
+} from '@kilocode/db/schema';
+import { sql, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 const OWNER: ProfileOwner = { type: 'user', id: 'user_test' };
 
@@ -214,5 +222,92 @@ describe('setCommands command bounds', () => {
 
     expect(state.commandDeletes).toBe(0);
     expect(state.commands).toEqual(stored);
+  });
+});
+
+describe('listCommands ownership and query shape', () => {
+  const DIALECT = new PgDialect();
+  type CommandsQuery = {
+    selection: Record<string, unknown>;
+    table?: unknown;
+    joinTable?: unknown;
+    joinCondition?: unknown;
+    where?: unknown;
+    orderBy?: unknown;
+  };
+
+  function createListCommandsDb(rows: unknown[]) {
+    const queries: CommandsQuery[] = [];
+    const db = {
+      select(selection: Record<string, unknown>) {
+        const entry = { selection } as CommandsQuery;
+        const query = {
+          from(table: unknown) {
+            entry.table = table;
+            queries.push(entry);
+            return query;
+          },
+          leftJoin(table: unknown, condition: unknown) {
+            entry.joinTable = table;
+            entry.joinCondition = condition;
+            return query;
+          },
+          where(condition: unknown) {
+            entry.where = condition;
+            return query;
+          },
+          orderBy(column: unknown) {
+            entry.orderBy = column;
+            return Promise.resolve(rows);
+          },
+        };
+        return query;
+      },
+    } as unknown as WorkerDb;
+    return { db, queries };
+  }
+
+  test('resolves an owned profile and its commands in one LEFT JOIN query', async () => {
+    const { db, queries } = createListCommandsDb([
+      { profileId: TEST_PROFILE_ID, sequence: 0, command: 'npm ci' },
+      { profileId: TEST_PROFILE_ID, sequence: 1, command: 'npm test' },
+    ]);
+
+    await expect(listCommands(db, TEST_PROFILE_ID, OWNER)).resolves.toEqual([
+      { sequence: 0, command: 'npm ci' },
+      { sequence: 1, command: 'npm test' },
+    ]);
+    expect(queries).toHaveLength(1);
+    expect(queries[0].table).toBe(agent_environment_profiles);
+    expect(queries[0].joinTable).toBe(agent_environment_profile_commands);
+    const joinSql = DIALECT.sqlToQuery(queries[0].joinCondition as SQL).sql.toLowerCase();
+    expect(joinSql).toContain('"agent_environment_profile_commands"."profile_id"');
+    expect(joinSql).toContain('"agent_environment_profiles"."id"');
+    const where = DIALECT.sqlToQuery(queries[0].where as SQL);
+    expect(where.sql.toLowerCase()).toContain('"id" =');
+    expect(where.sql.toLowerCase()).toContain('"owned_by_user_id" =');
+    expect(where.params).toEqual(expect.arrayContaining([TEST_PROFILE_ID, OWNER.id]));
+    expect(DIALECT.sqlToQuery(sql`${queries[0].orderBy as SQL}`).sql.toLowerCase()).toContain(
+      '"sequence"'
+    );
+  });
+
+  test('returns an empty list for an accessible profile with no commands', async () => {
+    const { db, queries } = createListCommandsDb([
+      { profileId: TEST_PROFILE_ID, sequence: null, command: null },
+    ]);
+
+    await expect(listCommands(db, TEST_PROFILE_ID, OWNER)).resolves.toEqual([]);
+    expect(queries).toHaveLength(1);
+  });
+
+  test('throws NOT_FOUND when the profile is absent or unowned', async () => {
+    const { db, queries } = createListCommandsDb([]);
+
+    await expect(listCommands(db, TEST_PROFILE_ID, OWNER)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Profile not found',
+    });
+    expect(queries).toHaveLength(1);
   });
 });

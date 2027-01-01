@@ -1,13 +1,16 @@
 import type { WorkerDb } from '@kilocode/db';
-import { agent_environment_profile_commands } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import {
+  agent_environment_profile_commands,
+  agent_environment_profiles,
+} from '@kilocode/db/schema';
+import { and, eq } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
   MAX_PROFILE_COMMAND_LENGTH,
   MAX_PROFILE_COMMANDS,
 } from '@kilocode/app-shared/agent-profile';
 import type { ProfileOwner, ProfileCommandResponse } from './types';
-import { verifyProfileOwnership } from './profile-utils';
+import { buildOwnershipCondition, verifyProfileOwnership } from './profile-utils';
 
 export { MAX_PROFILE_COMMAND_LENGTH, MAX_PROFILE_COMMANDS };
 
@@ -83,17 +86,32 @@ export async function listCommands(
   profileId: string,
   owner: ProfileOwner
 ): Promise<ProfileCommandResponse[]> {
-  await verifyProfileOwnership(db, profileId, owner);
-
-  const commands = await db
+  const rows = await db
     .select({
+      profileId: agent_environment_profiles.id,
       sequence: agent_environment_profile_commands.sequence,
       command: agent_environment_profile_commands.command,
     })
-    .from(agent_environment_profile_commands)
-    .where(eq(agent_environment_profile_commands.profile_id, profileId))
+    .from(agent_environment_profiles)
+    .leftJoin(
+      agent_environment_profile_commands,
+      eq(agent_environment_profile_commands.profile_id, agent_environment_profiles.id)
+    )
+    .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
     .orderBy(agent_environment_profile_commands.sequence);
 
+  if (rows.length === 0) {
+    throw new TRPCError({
+      code: 'NOT_FOUND',
+      message: 'Profile not found',
+    });
+  }
+
+  const commands: ProfileCommandResponse[] = [];
+  for (const row of rows) {
+    if (row.sequence === null || row.command === null) continue;
+    commands.push({ sequence: row.sequence, command: row.command });
+  }
   return commands;
 }
 

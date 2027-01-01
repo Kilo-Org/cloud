@@ -1,12 +1,17 @@
 import type { WorkerDb } from '@kilocode/db';
 import {
   agent_environment_profile_skills,
+  agent_environment_profiles,
   type AgentEnvironmentProfileSkill,
 } from '@kilocode/db/schema';
 import { and, eq, count } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import type { ProfileOwner, ProfileSkillResponse } from './types';
-import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
+import {
+  buildOwnershipCondition,
+  lockProfileOwnership,
+  verifyProfileOwnership,
+} from './profile-utils';
 import {
   MAX_PROFILE_SKILLS,
   MAX_SKILL_NAME_LENGTH,
@@ -143,8 +148,32 @@ export async function getProfileSkills(
   profileId: string,
   owner: ProfileOwner
 ): Promise<ProfileSkillResponse[]> {
-  await verifyProfileOwnership(db, profileId, owner);
-  return listSkillsForProfile(db, profileId);
+  const rows = await db
+    .select({
+      profileId: agent_environment_profiles.id,
+      skill: agent_environment_profile_skills,
+    })
+    .from(agent_environment_profiles)
+    .leftJoin(
+      agent_environment_profile_skills,
+      eq(agent_environment_profile_skills.profile_id, agent_environment_profiles.id)
+    )
+    .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
+    .orderBy(agent_environment_profile_skills.name);
+
+  if (rows.length === 0) {
+    throw new TRPCError({
+      code: 'NOT_FOUND',
+      message: 'Profile not found',
+    });
+  }
+
+  const skills: ProfileSkillResponse[] = [];
+  for (const row of rows) {
+    if (row.skill === null) continue;
+    skills.push(toResponse(row.skill));
+  }
+  return skills;
 }
 
 export async function createCustomSkill(

@@ -1,5 +1,5 @@
 import type { WorkerDb } from '@kilocode/db';
-import { agent_environment_profile_vars } from '@kilocode/db/schema';
+import { agent_environment_profile_vars, agent_environment_profiles } from '@kilocode/db/schema';
 import { eq, and, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
@@ -9,7 +9,11 @@ import {
 } from '@kilocode/encryption';
 import { sealSecret, sealsWithKms, type SecretEncryption } from './secret-sealing';
 import type { ProfileOwner, ProfileVarResponse } from './types';
-import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
+import {
+  buildOwnershipCondition,
+  lockProfileOwnership,
+  verifyProfileOwnership,
+} from './profile-utils';
 import { MAX_PROFILE_VARS } from '@kilocode/app-shared/agent-profile';
 import { assertValidEnvironmentKey } from './environment-contracts';
 import {
@@ -257,8 +261,54 @@ export async function listVars(
   profileId: string,
   owner: ProfileOwner
 ): Promise<ProfileVarResponse[]> {
-  await verifyProfileOwnership(db, profileId, owner);
-  return listVarsForProfile(db, profileId);
+  const rows = await db
+    .select({
+      profileId: agent_environment_profiles.id,
+      key: agent_environment_profile_vars.key,
+      value: sql<string>`
+        CASE
+          WHEN ${agent_environment_profile_vars.is_secret} = true OR ${agent_environment_profile_vars.delivery} = 'network'
+          THEN '***'
+          ELSE ${agent_environment_profile_vars.value}
+        END
+      `.as('value'),
+      isSecret: agent_environment_profile_vars.is_secret,
+      delivery: agent_environment_profile_vars.delivery,
+      allowedHosts: agent_environment_profile_vars.allowed_hosts,
+      locations: agent_environment_profile_vars.injection_locations,
+      createdAt: agent_environment_profile_vars.created_at,
+      updatedAt: agent_environment_profile_vars.updated_at,
+    })
+    .from(agent_environment_profiles)
+    .leftJoin(
+      agent_environment_profile_vars,
+      eq(agent_environment_profile_vars.profile_id, agent_environment_profiles.id)
+    )
+    .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
+    .orderBy(agent_environment_profile_vars.key);
+
+  if (rows.length === 0) {
+    throw new TRPCError({
+      code: 'NOT_FOUND',
+      message: 'Profile not found',
+    });
+  }
+
+  const vars: ProfileVarResponse[] = [];
+  for (const row of rows) {
+    if (row.key === null || row.createdAt === null || row.updatedAt === null) continue;
+    vars.push({
+      key: row.key,
+      value: row.value,
+      isSecret: row.isSecret ?? false,
+      delivery: row.delivery ?? undefined,
+      allowedHosts: row.allowedHosts,
+      locations: row.locations,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    });
+  }
+  return vars;
 }
 
 export async function listVarsForProfile(

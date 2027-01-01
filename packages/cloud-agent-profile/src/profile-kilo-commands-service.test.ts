@@ -16,6 +16,7 @@ import {
   kiloCommandUpdateInputSchema,
   BUILTIN_COMMAND_NAMES,
   reorderKiloCommands,
+  getProfileKiloCommands,
   createKiloCommand,
   updateKiloCommand,
   deleteKiloCommand,
@@ -561,5 +562,117 @@ describe('createKiloCommand cap enforcement', () => {
     expect(results.map(result => result.status)).toEqual(['fulfilled', 'rejected']);
     expect(state.rowCount).toBe(MAX_PROFILE_KILO_COMMANDS);
     expect(state.lockCalls).toBe(2);
+  });
+});
+
+describe('getProfileKiloCommands ownership and query shape', () => {
+  const DIALECT = new PgDialect();
+  type KiloCommandsQuery = {
+    selection: Record<string, unknown>;
+    table?: unknown;
+    joinTable?: unknown;
+    joinCondition?: unknown;
+    where?: unknown;
+    orderBy?: readonly unknown[];
+  };
+
+  function createGetKiloCommandsDb(rows: unknown[]) {
+    const queries: KiloCommandsQuery[] = [];
+    const db = {
+      select(selection: Record<string, unknown>) {
+        const entry = { selection, orderBy: [] } as KiloCommandsQuery;
+        const query = {
+          from(table: unknown) {
+            entry.table = table;
+            queries.push(entry);
+            return query;
+          },
+          leftJoin(table: unknown, condition: unknown) {
+            entry.joinTable = table;
+            entry.joinCondition = condition;
+            return query;
+          },
+          where(condition: unknown) {
+            entry.where = condition;
+            return query;
+          },
+          orderBy(...columns: unknown[]) {
+            entry.orderBy = columns;
+            return Promise.resolve(rows);
+          },
+        };
+        return query;
+      },
+    } as unknown as WorkerDb;
+    return { db, queries };
+  }
+
+  const storedCommand = {
+    id: commandId(1),
+    profile_id: PROFILE_ID,
+    name: 'deploy',
+    description: 'Deploy services',
+    template: 'deploy {{env}}',
+    agent: 'general',
+    model: 'kilo/model',
+    subtask: false,
+    enabled: true,
+    sort_order: 3,
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-02T00:00:00.000Z',
+  };
+
+  test('resolves an owned profile and its slash commands in one LEFT JOIN query', async () => {
+    const { db, queries } = createGetKiloCommandsDb([
+      { profileId: PROFILE_ID, command: storedCommand },
+    ]);
+
+    await expect(getProfileKiloCommands(db, PROFILE_ID, OWNER)).resolves.toEqual([
+      {
+        id: commandId(1),
+        name: 'deploy',
+        description: 'Deploy services',
+        template: 'deploy {{env}}',
+        agent: 'general',
+        model: 'kilo/model',
+        subtask: false,
+        enabled: true,
+        sortOrder: 3,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-02T00:00:00.000Z',
+      },
+    ]);
+    expect(queries).toHaveLength(1);
+    expect(queries[0].table).toBe(agent_environment_profiles);
+    expect(queries[0].joinTable).toBe(agent_environment_profile_kilo_commands);
+    const joinSql = DIALECT.sqlToQuery(queries[0].joinCondition as SQL).sql.toLowerCase();
+    expect(joinSql).toContain('"agent_environment_profile_kilo_commands"."profile_id"');
+    expect(joinSql).toContain('"agent_environment_profiles"."id"');
+    const where = DIALECT.sqlToQuery(queries[0].where as SQL);
+    expect(where.sql.toLowerCase()).toContain('"id" =');
+    expect(where.sql.toLowerCase()).toContain('"owned_by_user_id" =');
+    expect(where.params).toEqual(expect.arrayContaining([PROFILE_ID, OWNER.id]));
+    const orderSql = (queries[0].orderBy ?? [])
+      .map(column => DIALECT.sqlToQuery(column as SQL).sql.toLowerCase())
+      .join(', ');
+    expect(orderSql).toContain('"sort_order"');
+    expect(orderSql).toContain('"name"');
+  });
+
+  test('returns an empty list for an accessible profile with no slash commands', async () => {
+    const { db, queries } = createGetKiloCommandsDb([{ profileId: PROFILE_ID, command: null }]);
+
+    await expect(getProfileKiloCommands(db, PROFILE_ID, OWNER)).resolves.toEqual([]);
+    expect(queries).toHaveLength(1);
+  });
+
+  test('throws NOT_FOUND when the profile is absent or unowned', async () => {
+    const { db, queries } = createGetKiloCommandsDb([]);
+
+    await expect(getProfileKiloCommands(db, PROFILE_ID, OWNER)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Profile not found',
+    });
+    expect(queries).toHaveLength(1);
   });
 });

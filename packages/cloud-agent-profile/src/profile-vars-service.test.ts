@@ -1,6 +1,12 @@
 import { describe, test, expect } from 'vitest';
 import { generateKeyPairSync } from 'node:crypto';
-import { MAX_PROFILE_VARS, profileVarColumns, setVar, setVars } from './profile-vars-service';
+import {
+  MAX_PROFILE_VARS,
+  listVars,
+  profileVarColumns,
+  setVar,
+  setVars,
+} from './profile-vars-service';
 import { createLimitTestDb, TEST_PROFILE_ID } from './profile-limit-test-db';
 import type { ProfileOwner } from './types';
 import {
@@ -11,6 +17,10 @@ import {
 } from '@kilocode/encryption';
 import { inMemoryKmsSealer } from './kms-test-double';
 import { createProfileWithContent } from './profile-create-service';
+import type { WorkerDb } from '@kilocode/db';
+import { agent_environment_profile_vars, agent_environment_profiles } from '@kilocode/db/schema';
+import { sql, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 const OWNER: ProfileOwner = { type: 'user', id: 'user_test' };
 const PUBLIC_KEY = '';
@@ -427,5 +437,118 @@ describe('setVars batch writes', () => {
     expect(state.lockCalls).toBe(1);
     expect(state.upserts).toBe(1);
     expect(state.rowCount).toBe(2);
+  });
+});
+
+describe('listVars ownership and query shape', () => {
+  const DIALECT = new PgDialect();
+  type VarsQuery = {
+    selection: Record<string, unknown>;
+    table?: unknown;
+    joinTable?: unknown;
+    joinCondition?: unknown;
+    where?: unknown;
+    orderBy?: unknown;
+  };
+
+  function createListVarsDb(rows: unknown[]) {
+    const queries: VarsQuery[] = [];
+    const db = {
+      select(selection: Record<string, unknown>) {
+        const entry = { selection } as VarsQuery;
+        const query = {
+          from(table: unknown) {
+            entry.table = table;
+            queries.push(entry);
+            return query;
+          },
+          leftJoin(table: unknown, condition: unknown) {
+            entry.joinTable = table;
+            entry.joinCondition = condition;
+            return query;
+          },
+          where(condition: unknown) {
+            entry.where = condition;
+            return query;
+          },
+          orderBy(column: unknown) {
+            entry.orderBy = column;
+            return Promise.resolve(rows);
+          },
+        };
+        return query;
+      },
+    } as unknown as WorkerDb;
+    return { db, queries };
+  }
+
+  const storedRow = {
+    profileId: TEST_PROFILE_ID,
+    key: 'SAMPLE_VAR',
+    value: '***',
+    isSecret: true,
+    delivery: 'env' as const,
+    allowedHosts: null,
+    locations: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-02T00:00:00.000Z',
+  };
+
+  test('resolves an owned profile and its variables in one LEFT JOIN query', async () => {
+    const { db, queries } = createListVarsDb([storedRow]);
+
+    const vars = await listVars(db, TEST_PROFILE_ID, OWNER);
+
+    expect(vars).toEqual([
+      {
+        key: 'SAMPLE_VAR',
+        value: '***',
+        isSecret: true,
+        delivery: 'env',
+        allowedHosts: null,
+        locations: null,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-02T00:00:00.000Z',
+      },
+    ]);
+    expect(queries).toHaveLength(1);
+    expect(queries[0].table).toBe(agent_environment_profiles);
+    expect(queries[0].joinTable).toBe(agent_environment_profile_vars);
+    const joinSql = DIALECT.sqlToQuery(queries[0].joinCondition as SQL).sql.toLowerCase();
+    expect(joinSql).toContain('"agent_environment_profile_vars"."profile_id"');
+    expect(joinSql).toContain('"agent_environment_profiles"."id"');
+    const where = DIALECT.sqlToQuery(queries[0].where as SQL);
+    expect(where.sql.toLowerCase()).toContain('"id" =');
+    expect(where.sql.toLowerCase()).toContain('"owned_by_user_id" =');
+    expect(where.params).toEqual(expect.arrayContaining([TEST_PROFILE_ID, OWNER.id]));
+    expect(DIALECT.sqlToQuery(sql`${queries[0].orderBy as SQL}`).sql.toLowerCase()).toContain(
+      '"key"'
+    );
+    const valueSelection = queries[0].selection.value as SQL | { sql: SQL };
+    const valueSql = DIALECT.sqlToQuery(
+      'sql' in valueSelection ? valueSelection.sql : valueSelection
+    ).sql.toLowerCase();
+    expect(valueSql).toContain('case');
+    expect(valueSql).toContain('is_secret');
+    expect(valueSql).toContain('network');
+  });
+
+  test('returns an empty list for an accessible profile with no variables', async () => {
+    const { db, queries } = createListVarsDb([
+      { ...storedRow, key: null, value: null, isSecret: null, delivery: null },
+    ]);
+
+    await expect(listVars(db, TEST_PROFILE_ID, OWNER)).resolves.toEqual([]);
+    expect(queries).toHaveLength(1);
+  });
+
+  test('throws NOT_FOUND when the profile is absent or unowned', async () => {
+    const { db, queries } = createListVarsDb([]);
+
+    await expect(listVars(db, TEST_PROFILE_ID, OWNER)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Profile not found',
+    });
+    expect(queries).toHaveLength(1);
   });
 });

@@ -9,6 +9,7 @@ import {
   instructionCreateInputSchema,
   instructionUpdateInputSchema,
   listInstructionMetadataForProfile,
+  getProfileInstructions,
   getProfileInstructionMetadata,
   getProfileInstruction,
   createInstruction,
@@ -17,6 +18,8 @@ import {
   setInstructionEnabled,
 } from './profile-instructions-service';
 import type { ProfileOwner } from './types';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 const OWNER: ProfileOwner = { type: 'user', id: 'user_test' };
 const PROFILE_ID = '11111111-1111-4111-8111-111111111111';
@@ -171,9 +174,62 @@ function createInstructionServiceDb(options: {
     return result;
   }
 
+  function buildJoinedSelect(table: unknown, joinTable: unknown, fields: unknown) {
+    state.selections.push({ table, fields });
+    const resolveRows = () => {
+      if (
+        table !== agent_environment_profiles ||
+        joinTable !== agent_environment_profile_instructions
+      ) {
+        throw new Error('Instruction service test db: unexpected joined table');
+      }
+      if (!profileExists) return [];
+      const rows = [...state.instructions.values()];
+      if (typeof fields === 'object' && fields !== null && 'instruction' in fields) {
+        return rows.length === 0
+          ? [{ profileId: PROFILE_ID, instruction: null }]
+          : rows.map(row => ({ profileId: PROFILE_ID, instruction: row }));
+      }
+      const keys = typeof fields === 'object' && fields !== null ? Object.keys(fields) : [];
+      const projected = rows.map(row => {
+        const output: Record<string, unknown> = {};
+        for (const key of keys) {
+          if (key === 'profileId') output[key] = PROFILE_ID;
+          else if (key === 'createdAt') output[key] = row.created_at;
+          else if (key === 'updatedAt') output[key] = row.updated_at;
+          else output[key] = row[key as keyof InstructionRow];
+        }
+        return output;
+      });
+      return projected.length === 0
+        ? [
+            {
+              profileId: PROFILE_ID,
+              id: null,
+              name: null,
+              enabled: null,
+              createdAt: null,
+              updatedAt: null,
+            },
+          ]
+        : projected;
+    };
+    const result = {
+      for: () => result,
+      orderBy: () => result,
+      limit: () => result,
+      then: (onFulfilled?: (value: unknown) => unknown, onRejected?: (error: unknown) => unknown) =>
+        Promise.resolve(resolveRows()).then(onFulfilled, onRejected),
+    };
+    return result;
+  }
+
   const select = (fields?: unknown) => ({
     from: (table: unknown) => ({
       where: (condition: unknown) => buildSelect(table, fields, condition),
+      leftJoin: (joinTable: unknown) => ({
+        where: () => buildJoinedSelect(table, joinTable, fields),
+      }),
     }),
   });
   const insert = () => ({
@@ -646,5 +702,159 @@ describe('getProfileInstruction single-row lookup', () => {
     await expect(
       getProfileInstruction(db, PROFILE_ID, 'instruction-1', OWNER)
     ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Profile not found' });
+  });
+});
+
+describe('getProfileInstructions ownership and query shape', () => {
+  const DIALECT = new PgDialect();
+  type InstructionsQuery = {
+    selection: Record<string, unknown>;
+    table?: unknown;
+    joinTable?: unknown;
+    joinCondition?: unknown;
+    where?: unknown;
+    orderBy?: unknown;
+  };
+
+  function createGetInstructionsDb(rows: unknown[]) {
+    const queries: InstructionsQuery[] = [];
+    const db = {
+      select(selection: Record<string, unknown>) {
+        const entry = { selection } as InstructionsQuery;
+        const query = {
+          from(table: unknown) {
+            entry.table = table;
+            queries.push(entry);
+            return query;
+          },
+          leftJoin(table: unknown, condition: unknown) {
+            entry.joinTable = table;
+            entry.joinCondition = condition;
+            return query;
+          },
+          where(condition: unknown) {
+            entry.where = condition;
+            return query;
+          },
+          orderBy(column: unknown) {
+            entry.orderBy = column;
+            return Promise.resolve(rows);
+          },
+        };
+        return query;
+      },
+    } as unknown as WorkerDb;
+    return { db, queries };
+  }
+
+  const storedInstruction = {
+    id: 'instruction-1',
+    profile_id: PROFILE_ID,
+    name: 'repo-rules',
+    content: '# Rules',
+    enabled: true,
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-02T00:00:00.000Z',
+  };
+
+  test('resolves an owned profile and its instructions in one LEFT JOIN query', async () => {
+    const { db, queries } = createGetInstructionsDb([
+      { profileId: PROFILE_ID, instruction: storedInstruction },
+    ]);
+
+    await expect(getProfileInstructions(db, PROFILE_ID, OWNER)).resolves.toEqual([
+      {
+        id: 'instruction-1',
+        name: 'repo-rules',
+        content: '# Rules',
+        enabled: true,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-02T00:00:00.000Z',
+      },
+    ]);
+    expect(queries).toHaveLength(1);
+    expect(queries[0].table).toBe(agent_environment_profiles);
+    expect(queries[0].joinTable).toBe(agent_environment_profile_instructions);
+    const joinSql = DIALECT.sqlToQuery(queries[0].joinCondition as SQL).sql.toLowerCase();
+    expect(joinSql).toContain('"agent_environment_profile_instructions"."profile_id"');
+    expect(joinSql).toContain('"agent_environment_profiles"."id"');
+    const where = DIALECT.sqlToQuery(queries[0].where as SQL);
+    expect(where.sql.toLowerCase()).toContain('"id" =');
+    expect(where.sql.toLowerCase()).toContain('"owned_by_user_id" =');
+    expect(where.params).toEqual(expect.arrayContaining([PROFILE_ID, OWNER.id]));
+    expect(DIALECT.sqlToQuery(queries[0].orderBy as SQL).sql.toLowerCase()).toContain('"name"');
+  });
+
+  test('returns an empty list for an accessible profile with no instructions', async () => {
+    const { db, queries } = createGetInstructionsDb([{ profileId: PROFILE_ID, instruction: null }]);
+
+    await expect(getProfileInstructions(db, PROFILE_ID, OWNER)).resolves.toEqual([]);
+    expect(queries).toHaveLength(1);
+  });
+
+  test('throws NOT_FOUND when the profile is absent or unowned', async () => {
+    const { db, queries } = createGetInstructionsDb([]);
+
+    await expect(getProfileInstructions(db, PROFILE_ID, OWNER)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Profile not found',
+    });
+    expect(queries).toHaveLength(1);
+  });
+
+  test('resolves instruction metadata in one LEFT JOIN query without selecting content', async () => {
+    const { db, queries } = createGetInstructionsDb([
+      {
+        profileId: PROFILE_ID,
+        id: 'instruction-1',
+        name: 'repo-rules',
+        enabled: true,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-02T00:00:00.000Z',
+      },
+    ]);
+
+    await expect(getProfileInstructionMetadata(db, PROFILE_ID, OWNER)).resolves.toEqual([
+      {
+        id: 'instruction-1',
+        name: 'repo-rules',
+        enabled: true,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-02T00:00:00.000Z',
+      },
+    ]);
+    expect(queries).toHaveLength(1);
+    expect(queries[0].table).toBe(agent_environment_profiles);
+    expect(queries[0].joinTable).toBe(agent_environment_profile_instructions);
+    expect(Object.keys(queries[0].selection)).not.toContain('content');
+    const where = DIALECT.sqlToQuery(queries[0].where as SQL);
+    expect(where.sql.toLowerCase()).toContain('"owned_by_user_id" =');
+    expect(where.params).toEqual(expect.arrayContaining([PROFILE_ID, OWNER.id]));
+  });
+
+  test('returns empty instruction metadata for an accessible profile with no instructions', async () => {
+    const { db, queries } = createGetInstructionsDb([
+      {
+        profileId: PROFILE_ID,
+        id: null,
+        name: null,
+        enabled: null,
+        createdAt: null,
+        updatedAt: null,
+      },
+    ]);
+
+    await expect(getProfileInstructionMetadata(db, PROFILE_ID, OWNER)).resolves.toEqual([]);
+    expect(queries).toHaveLength(1);
+  });
+
+  test('throws NOT_FOUND for instruction metadata when the profile is absent or unowned', async () => {
+    const { db, queries } = createGetInstructionsDb([]);
+
+    await expect(getProfileInstructionMetadata(db, PROFILE_ID, OWNER)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Profile not found',
+    });
+    expect(queries).toHaveLength(1);
   });
 });

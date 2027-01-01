@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { WorkerDb } from '@kilocode/db';
 import {
   agent_environment_profile_mcp_servers,
+  agent_environment_profiles,
   type AgentEnvironmentProfileMcpServer,
 } from '@kilocode/db/schema';
 import { and, eq, count } from 'drizzle-orm';
@@ -21,7 +22,11 @@ import {
   type ProfileMcpServerResponse,
   type ProfileOwner,
 } from './types';
-import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
+import {
+  buildOwnershipCondition,
+  lockProfileOwnership,
+  verifyProfileOwnership,
+} from './profile-utils';
 import { withProfileTransaction } from './database';
 import {
   MAX_MCP_ENV_OR_HEADERS,
@@ -317,8 +322,32 @@ export async function getProfileMcpServers(
   profileId: string,
   owner: ProfileOwner
 ): Promise<ProfileMcpServerResponse[]> {
-  await verifyProfileOwnership(db, profileId, owner);
-  return listMcpServersForProfile(db, profileId);
+  const rows = await db
+    .select({
+      profileId: agent_environment_profiles.id,
+      server: agent_environment_profile_mcp_servers,
+    })
+    .from(agent_environment_profiles)
+    .leftJoin(
+      agent_environment_profile_mcp_servers,
+      eq(agent_environment_profile_mcp_servers.profile_id, agent_environment_profiles.id)
+    )
+    .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
+    .orderBy(agent_environment_profile_mcp_servers.name);
+
+  if (rows.length === 0) {
+    throw new TRPCError({
+      code: 'NOT_FOUND',
+      message: 'Profile not found',
+    });
+  }
+
+  const servers: ProfileMcpServerResponse[] = [];
+  for (const row of rows) {
+    if (row.server === null) continue;
+    servers.push(toResponse(row.server));
+  }
+  return servers;
 }
 
 export async function createMcpServer(

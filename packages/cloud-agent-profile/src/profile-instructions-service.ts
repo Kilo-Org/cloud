@@ -1,13 +1,18 @@
 import type { WorkerDb } from '@kilocode/db';
 import {
   agent_environment_profile_instructions,
+  agent_environment_profiles,
   type AgentEnvironmentProfileInstruction,
 } from '@kilocode/db/schema';
 import { and, eq, count, asc } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import type { ProfileOwner, ProfileInstructionMetadata, ProfileInstructionResponse } from './types';
-import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
+import {
+  buildOwnershipCondition,
+  lockProfileOwnership,
+  verifyProfileOwnership,
+} from './profile-utils';
 import {
   MAX_IMPORT_INSTRUCTIONS,
   instructionImportSchema,
@@ -118,8 +123,32 @@ export async function getProfileInstructions(
   profileId: string,
   owner: ProfileOwner
 ): Promise<ProfileInstructionResponse[]> {
-  await verifyProfileOwnership(db, profileId, owner);
-  return listInstructionsForProfile(db, profileId);
+  const rows = await db
+    .select({
+      profileId: agent_environment_profiles.id,
+      instruction: agent_environment_profile_instructions,
+    })
+    .from(agent_environment_profiles)
+    .leftJoin(
+      agent_environment_profile_instructions,
+      eq(agent_environment_profile_instructions.profile_id, agent_environment_profiles.id)
+    )
+    .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
+    .orderBy(asc(agent_environment_profile_instructions.name));
+
+  if (rows.length === 0) {
+    throw new TRPCError({
+      code: 'NOT_FOUND',
+      message: 'Profile not found',
+    });
+  }
+
+  const instructions: ProfileInstructionResponse[] = [];
+  for (const row of rows) {
+    if (row.instruction === null) continue;
+    instructions.push(toResponse(row.instruction));
+  }
+  return instructions;
 }
 
 /**
@@ -131,8 +160,52 @@ export async function getProfileInstructionMetadata(
   profileId: string,
   owner: ProfileOwner
 ): Promise<ProfileInstructionMetadata[]> {
-  await verifyProfileOwnership(db, profileId, owner);
-  return listInstructionMetadataForProfile(db, profileId);
+  const rows = await db
+    .select({
+      profileId: agent_environment_profiles.id,
+      id: agent_environment_profile_instructions.id,
+      name: agent_environment_profile_instructions.name,
+      enabled: agent_environment_profile_instructions.enabled,
+      createdAt: agent_environment_profile_instructions.created_at,
+      updatedAt: agent_environment_profile_instructions.updated_at,
+    })
+    .from(agent_environment_profiles)
+    .leftJoin(
+      agent_environment_profile_instructions,
+      eq(agent_environment_profile_instructions.profile_id, agent_environment_profiles.id)
+    )
+    .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
+    .orderBy(asc(agent_environment_profile_instructions.name));
+
+  if (rows.length === 0) {
+    throw new TRPCError({
+      code: 'NOT_FOUND',
+      message: 'Profile not found',
+    });
+  }
+
+  const instructions: ProfileInstructionMetadata[] = [];
+  for (const row of rows) {
+    if (
+      row.id === null ||
+      row.name === null ||
+      row.enabled === null ||
+      row.createdAt === null ||
+      row.updatedAt === null
+    ) {
+      continue;
+    }
+    instructions.push(
+      toMetadataResponse({
+        id: row.id,
+        name: row.name,
+        enabled: row.enabled,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+      })
+    );
+  }
+  return instructions;
 }
 
 /**

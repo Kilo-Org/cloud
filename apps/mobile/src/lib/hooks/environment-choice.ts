@@ -480,7 +480,15 @@ async function recoverPendingClear(
     return 'fence-pending';
   }
   if (!cleared.kvFailed && !cleared.legacyFailed) {
-    return (await fence.recordClearSuccess(kv)) ? 'ok' : 'fence-pending';
+    const fenceCleared = await fence.recordClearSuccess(kv);
+    if (fenceCleared) {
+      // Initialization recovered the failed clear on demand; drop the pending
+      // retry so a later unlock cannot clear choices saved after recovery.
+      pendingDurableClear = false;
+      disarmDurableClearRetry();
+      return 'ok';
+    }
+    return 'fence-pending';
   }
   await fence.recordClearFailure(kv, cleared.legacyFailed);
   return 'retry';

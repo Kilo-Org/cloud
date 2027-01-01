@@ -19,37 +19,6 @@ const currentTestPath = expect.getState().testPath;
 const needsDb = isDbTestFile(currentTestPath);
 const ownPostgres = !needsDb && usesOwnPostgres(currentTestPath);
 
-// The legacy KiloClaw router suite predicates its access fixtures on a trial ending
-// in 2026. Pin only that suite's clock so its unchanged assertions stay
-// deterministic after the fixture date while every other suite sees real time.
-const legacyKiloclawRouterTest = resolve(__dirname, '../../routers/kiloclaw-router.test.ts');
-if (currentTestPath === legacyKiloclawRouterTest) {
-  beforeAll(() => {
-    jest.useFakeTimers({
-      now: new Date('2026-12-31T12:00:00.000Z'),
-      doNotFake: [
-        'hrtime',
-        'nextTick',
-        'performance',
-        'queueMicrotask',
-        'requestAnimationFrame',
-        'cancelAnimationFrame',
-        'requestIdleCallback',
-        'cancelIdleCallback',
-        'setImmediate',
-        'clearImmediate',
-        'setInterval',
-        'clearInterval',
-        'setTimeout',
-        'clearTimeout',
-      ],
-    });
-  });
-  afterAll(() => {
-    jest.useRealTimers();
-  });
-}
-
 const getSetupFlagDir = () =>
   process.env.KILO_JEST_SETUP_TMP_DIR || join(tmpdir(), `kilo-web-jest-${process.ppid}`);
 

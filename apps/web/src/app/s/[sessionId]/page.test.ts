@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { notFound } from 'next/navigation';
 import { fetchSharedSession } from '@/lib/session-ingest-client';
 import SharedSessionPage from './page';
+import { INSTALL_URLS } from '@kilocode/app-shared/support';
 
 const mockFetchSharedSession = jest.mocked(fetchSharedSession);
 const mockNotFound = jest.mocked(notFound);
@@ -105,7 +106,7 @@ describe('SharedSessionPage', () => {
     expect(html).toContain('data-message-count="1"');
     expect(html).toContain('data-unavailable="false"');
     expect(html).toContain('kilo import https://app.test.example.com/s/' + shareToken);
-    expect(html).toContain('https://kilo.ai/install');
+    expect(html).toContain(`href="${INSTALL_URLS.all}"`);
     expect(html).toContain('Install Kilo');
     expect(html).toContain(`data-session-id="${shareToken}"`);
     expect(html).toContain(`data-path="/s/${shareToken}"`);

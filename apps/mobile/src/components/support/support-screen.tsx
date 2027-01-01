@@ -1,4 +1,4 @@
-import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
+import { INSTALL_URLS, SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -55,7 +55,7 @@ export function SupportScreen() {
               subtitleNumberOfLines={2}
               hue="sage"
               onPress={() => {
-                void openExternalUrl('https://kilo.ai/install#desktop-downloads', {
+                void openExternalUrl(INSTALL_URLS.desktop, {
                   label: t('support.desktop'),
                 });
               }}
@@ -67,10 +67,7 @@ export function SupportScreen() {
               subtitleNumberOfLines={2}
               hue="sage"
               onPress={() => {
-                void openExternalUrl(
-                  'https://marketplace.visualstudio.com/items?itemName=kilocode.kilo-code',
-                  { label: t('support.vscode') }
-                );
+                void openExternalUrl(INSTALL_URLS.vscode, { label: t('support.vscode') });
               }}
             />
             <ConfigureRow
@@ -80,7 +77,7 @@ export function SupportScreen() {
               subtitleNumberOfLines={2}
               hue="sage"
               onPress={() => {
-                void openExternalUrl('https://plugins.jetbrains.com/plugin/28350-kilo-code', {
+                void openExternalUrl(INSTALL_URLS.jetbrains, {
                   label: t('support.jetbrains'),
                 });
               }}
@@ -91,7 +88,7 @@ export function SupportScreen() {
               subtitle={t('support.cliSubtitle')}
               hue="sage"
               onPress={() => {
-                void openExternalUrl('https://kilo.ai/install#cli', {
+                void openExternalUrl(INSTALL_URLS.cli, {
                   label: t('agentChat.sessionFilter.platformCli'),
                 });
               }}
@@ -101,7 +98,7 @@ export function SupportScreen() {
               title={t('support.allOptions')}
               hue="sage"
               onPress={() => {
-                void openExternalUrl('https://kilo.ai/install', {
+                void openExternalUrl(INSTALL_URLS.all, {
                   label: t('support.allOptions'),
                 });
               }}

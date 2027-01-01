@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { NextRequest } from 'next/server';
+import { INSTALL_URLS } from '@kilocode/app-shared/support';
 
 type AfterCallback = () => void | Promise<void>;
 
@@ -23,7 +24,7 @@ jest.mock('@kilocode/web-shared/lib/posthog', () => ({
   capturePostHogBatch: (...args: unknown[]) => mockCapturePostHogBatch(...args),
 }));
 
-const REDIRECT_URL = 'https://marketplace.visualstudio.com/items?itemName=kilocode.kilo-code';
+const REDIRECT_URL = INSTALL_URLS.vscode;
 
 function makeRequest(cookie?: string): NextRequest {
   return new NextRequest('https://example.test/vscode-marketplace', {

@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
-import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
+import { INSTALL_URLS, SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { act, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
@@ -84,14 +84,11 @@ describe('SupportScreen', () => {
   it('opens every desktop, editor, and CLI install link', async () => {
     const root = await mount();
     const expected = [
-      ['Download Kilo Desktop', 'https://kilo.ai/install#desktop-downloads'],
-      [
-        'VS Code extension',
-        'https://marketplace.visualstudio.com/items?itemName=kilocode.kilo-code',
-      ],
-      ['JetBrains IDEs', 'https://plugins.jetbrains.com/plugin/28350-kilo-code'],
-      ['CLI', 'https://kilo.ai/install#cli'],
-      ['View all install options', 'https://kilo.ai/install'],
+      ['Download Kilo Desktop', INSTALL_URLS.desktop],
+      ['VS Code extension', INSTALL_URLS.vscode],
+      ['JetBrains IDEs', INSTALL_URLS.jetbrains],
+      ['CLI', INSTALL_URLS.cli],
+      ['View all install options', INSTALL_URLS.all],
     ] as const;
 
     await pressRow(root, 'Download Kilo Desktop');

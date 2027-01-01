@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it, jest } from '@jest/globals';
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { INSTALL_URLS } from '@kilocode/app-shared/support';
 import type * as SupportCardModule from './SupportCard';
 
 // @swc/jest compiles the card's JSX for the classic runtime, which reads React from scope.
@@ -39,6 +40,10 @@ describe('SupportCard', () => {
 
     expect(text).toContain('Support');
     expect(text).toContain('Download Kilo Desktop');
+    expect(markup).toContain(`href="${INSTALL_URLS.desktop}"`);
+    expect(markup).toContain(`href="${INSTALL_URLS.jetbrains}"`);
+    expect(markup).toContain(`href="${INSTALL_URLS.cli}"`);
+    expect(markup).toContain(`href="${INSTALL_URLS.all}"`);
     expect(text).not.toContain('Legacy API key');
     expect(text).not.toContain('API Key');
     expect(text).not.toContain('Reset API Token');

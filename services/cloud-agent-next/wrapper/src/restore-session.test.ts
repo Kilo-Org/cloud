@@ -1724,6 +1724,69 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     );
   });
 
+  it('refuses a provided snapshot nested beyond the supported depth', async () => {
+    const depth = 10_000;
+    const snapshot = `{"info":{"id":"${SESSION_ID}"},"messages":[],"sessionDiff":[],"extra":${'['.repeat(depth)}${']'.repeat(depth)}}`;
+    const providedPath = path.join(tmpDir, 'deep-provided.json');
+    fs.writeFileSync(providedPath, snapshot);
+
+    const result = await restoreSession(SESSION_ID, workspace, providedPath);
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.step).toBe('download');
+      expect(result.error).toContain('nesting exceeds maximum depth');
+    }
+  });
+
+  it.each([
+    {
+      label: 'oversized top-level key',
+      snapshot: `{"${'k'.repeat(5_000)}":{"nested":true},"info":{"id":"ses_other_session"},"messages":[]}`,
+    },
+    {
+      label: 'oversized info key',
+      snapshot: `{"info":{"${'k'.repeat(5_000)}":"value","id":"ses_other_session"},"messages":[]}`,
+    },
+    {
+      label: 'oversized info.id',
+      snapshot: `{"info":{"id":"ses_other_${'x'.repeat(10_000)}"},"messages":[]}`,
+    },
+    {
+      label: 'oversized numeric scalar',
+      snapshot: `{"info":{"id":"ses_other_session"},"value":${'1'.repeat(50_000)},"messages":[]}`,
+    },
+    {
+      label: 'many distinct top-level fields',
+      snapshot: `{${Array.from({ length: 3_000 }, (_, index) => `"field${index}":${index}`).join(',')},"info":{"id":"ses_other_session"},"messages":[]}`,
+    },
+  ])('rejects mismatched session ids with $label', async ({ snapshot }) => {
+    const providedPath = path.join(tmpDir, 'oversized.json');
+    fs.writeFileSync(providedPath, snapshot);
+
+    const result = await restoreSession(SESSION_ID, workspace, providedPath);
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.step).toBe('download');
+      expect(result.error).toBe('snapshot belongs to a different session');
+    }
+  });
+
+  it('refuses a downloaded snapshot nested beyond the supported depth', async () => {
+    const depth = 10_000;
+    const snapshot = `{"info":{"id":"${SESSION_ID}"},"messages":[],"sessionDiff":[],"extra":${'['.repeat(depth)}${']'.repeat(depth)}}`;
+    mockFetchOk(snapshot);
+
+    const result = await restoreSession(SESSION_ID, workspace);
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.step).toBe('download');
+      expect(result.error).toContain('snapshot is not valid JSON');
+    }
+  });
+
   it('deletes a provided snapshot file after a successful import', async () => {
     const provided = makeSnapshot([
       { file: 'provided.txt', after: 'provided content', status: 'modified' },
@@ -2623,6 +2686,75 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     });
     expect(fs.readFileSync(path.join(workspace, 'target'), 'utf8')).toBe('after\n');
   });
+
+  it.each(['config', 'config.worktree'])(
+    'applies patches inside the workspace when %s sets core.worktree elsewhere',
+    async configFile => {
+      const run = (args: string[]): void => {
+        const result = Bun.spawnSync(['git', ...args], {
+          cwd: workspace,
+          stdout: 'pipe',
+          stderr: 'pipe',
+        });
+        if (result.exitCode !== 0) {
+          throw new Error(`git ${args.join(' ')} failed: ${result.stderr.toString()}`);
+        }
+      };
+      run(['init']);
+      run(['config', 'user.email', 'test@example.com']);
+      run(['config', 'user.name', 'Test User']);
+      fs.writeFileSync(path.join(workspace, 'target'), 'base\n');
+      run(['add', '.']);
+      run(['commit', '-m', 'initial']);
+
+      const outsideDir = path.join(tmpDir, 'outside');
+      fs.mkdirSync(outsideDir, { recursive: true });
+      fs.writeFileSync(path.join(outsideDir, 'target'), 'base\n');
+      if (configFile === 'config') {
+        run(['config', 'core.worktree', outsideDir]);
+      } else {
+        run(['config', 'extensions.worktreeConfig', 'true']);
+        run(['config', '--worktree', 'core.worktree', outsideDir]);
+      }
+
+      const patch = [
+        'diff --git a/target b/target',
+        '--- a/target',
+        '+++ b/target',
+        '@@ -1 +1 @@',
+        '-base',
+        '+after',
+        '',
+      ].join('\n');
+      mockFetchOk(
+        JSON.stringify({
+          info: snapshotInfo(),
+          sessionDiff: [
+            {
+              file: 'target',
+              patch,
+              after: 'after\n',
+              additions: 1,
+              deletions: 1,
+              status: 'modified',
+            },
+          ],
+          messages: [],
+        })
+      );
+
+      const result = await restoreSession(SESSION_ID, workspace);
+
+      expect(result).toEqual({
+        ok: true,
+        downloaded: true,
+        imported: true,
+        diffs: { applied: 1, skipped: 0, total: 1 },
+      });
+      expect(fs.readFileSync(path.join(workspace, 'target'), 'utf8')).toBe('after\n');
+      expect(fs.readFileSync(path.join(outsideDir, 'target'), 'utf8')).toBe('base\n');
+    }
+  );
 
   it('places isolated git metadata outside the restored workspace', async () => {
     const { patch } = initConflictingMergeRepo();

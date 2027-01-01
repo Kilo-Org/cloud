@@ -1286,4 +1286,26 @@ describe('identityStoreWebSessions mint observe-mode domain SSO deferral', () =>
     await observePersonalDomainSso({ sso }, { ...base, primaryEmail: 'bob@third.example' });
     expect(sso).toHaveBeenCalledTimes(5);
   });
+
+  it('emits one unavailable warning per isolate-wide backoff window across uncached domains', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(Date, 'now').mockImplementation(() => 7_000_000);
+    const sso = vi.fn(async () => ({ outcome: 'retry' as const }));
+    const base = {
+      sessionSso: null,
+      proof: { connection: null, organization: null },
+      meta: { flow: 'browser_token' as const, clientKind: 'first_party' as const },
+      timeoutMs: 10,
+    };
+
+    await observePersonalDomainSso({ sso }, { ...base, primaryEmail: 'alice@first.example' });
+    await observePersonalDomainSso({ sso }, { ...base, primaryEmail: 'bob@second.example' });
+
+    expect(sso).toHaveBeenCalledTimes(1);
+    expect(
+      warn.mock.calls
+        .map(call => JSON.parse(String(call[0])) as { event: string })
+        .filter(event => event.event === 'uts.grant.personal_domain_sso_unavailable')
+    ).toHaveLength(1);
+  });
 });

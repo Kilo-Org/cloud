@@ -286,7 +286,10 @@ export async function observePersonalDomainSso(
   if (backoff !== undefined && backoff.expiresAt > now) {
     if (backoff.unavailableReported) return;
     backoff.unavailableReported = true;
-    runObservePersonalDomainSsoCheck({ kind: 'unavailable' }, input);
+    const reportedUnavailable = runObservePersonalDomainSsoCheck({ kind: 'unavailable' }, input);
+    if (reportedUnavailable && observeGlobalBackoff !== undefined) {
+      observeGlobalBackoff.unavailableReported = true;
+    }
     return;
   }
 
@@ -382,11 +385,13 @@ export async function observePersonalDomainSso(
       }
       if (runObservePersonalDomainSsoCheck(domainSso, input) && failureEntry !== undefined) {
         failureEntry.unavailableReported = true;
+        if (observeGlobalBackoff !== undefined) observeGlobalBackoff.unavailableReported = true;
       }
     }
     for (const waiter of entry.waiters) {
       if (runObservePersonalDomainSsoCheck(domainSso, waiter) && failureEntry !== undefined) {
         failureEntry.unavailableReported = true;
+        if (observeGlobalBackoff !== undefined) observeGlobalBackoff.unavailableReported = true;
       }
     }
   } finally {

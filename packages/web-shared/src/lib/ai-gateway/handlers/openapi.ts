@@ -1763,7 +1763,7 @@ function generateGatewayOpenApiDocument() {
           tags: ['Profile'],
           summary: 'Get the caller account profile and credit balance',
           description:
-            'Requires a UTS token with the `kilo-gateway:profile.read` scope. Returns only the active bound organization.',
+            'Requires a direct interactive user UTS access token with the `kilo-gateway:profile.read` scope; personal access tokens, bot keys, delegations, and other non-interactive grants are rejected. The organization is resolved only from the signed `org` claim in the token: a personal token cannot select an organization through `x-kilocode-organizationid`, and a request naming a different organization is rejected with 403. Returns only the active bound organization.',
           security: bearerSecurity,
           responses: {
             '200': jsonResponse('Account profile.', schemaRef('ProfileResponse')),

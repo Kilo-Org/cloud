@@ -1,5 +1,4 @@
 import { type SandboxAllocation } from '@kilocode/app-shared/cloud-agent';
-import { type TFunction } from 'i18next';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ScrollView, type TextStyle, View } from 'react-native';
@@ -18,11 +17,7 @@ import { Sheet } from '@/components/ui/sheet';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
-import {
-  type ReviewComputeCapabilities,
-  reviewComputeModel,
-  type ReviewComputeUnavailableReason,
-} from '@/lib/code-reviewer-compute';
+import { type ReviewComputeCapabilities, reviewComputeModel } from '@/lib/code-reviewer-compute';
 import { isPersonal } from '@/lib/code-reviewer-config';
 import {
   type ReviewComputeRepositoryType,
@@ -30,6 +25,8 @@ import {
 } from '@/lib/hooks/use-review-compute-offers';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
+
+import { formatReviewComputeUnavailableReason } from './review-compute-reason-text';
 
 type OffersState = 'loading' | 'error' | 'ready';
 
@@ -59,29 +56,6 @@ type ComputeAllocationSectionViewProps = Readonly<{
   onSelect: (allocation: SandboxAllocation | null) => void;
   onRetryOffers?: () => void;
 }>;
-
-function unavailableReasonText(reason: ReviewComputeUnavailableReason, t: TFunction): string {
-  switch (reason.kind) {
-    case 'offer': {
-      return reason.message;
-    }
-    case 'kilo-hosted': {
-      return t('codeReviewer.compute.reason.kiloHosted');
-    }
-    case 'unsupported-provider': {
-      return t('codeReviewer.compute.reason.unsupportedProvider');
-    }
-    case 'disabled': {
-      return t('codeReviewer.compute.reason.disabled');
-    }
-    case 'not-offered': {
-      return t('codeReviewer.compute.reason.notOffered');
-    }
-    default: {
-      return t('codeReviewer.compute.reason.notOffered');
-    }
-  }
-}
 
 /**
  * Organization-only Compute allocation setting for Code Reviewer. Personal
@@ -194,7 +168,7 @@ export function ComputeAllocationSectionView({
               direction={savedReason.kind === 'offer' ? 'auto' : undefined}
               className="text-xs text-warn"
             >
-              {unavailableReasonText(savedReason, t)}
+              {formatReviewComputeUnavailableReason(savedReason, t)}
             </Text>
           </View>
         </View>
@@ -255,7 +229,7 @@ export function ComputeAllocationSectionView({
                   const reason =
                     choice.unavailableReason === undefined
                       ? undefined
-                      : unavailableReasonText(choice.unavailableReason, t);
+                      : formatReviewComputeUnavailableReason(choice.unavailableReason, t);
                   return (
                     <ChoiceRow
                       key={choice.allocation}

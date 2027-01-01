@@ -19,6 +19,7 @@ import {
   reviewComputeNoticeKind,
   reviewComputeRatePlan,
 } from './code-review-compute-notice-helpers';
+import { formatReviewComputeUnavailableReason } from './review-compute-reason-text';
 
 type NoticePolicy = Extract<CodeReviewComputeNoticeState, { kind: 'policy' }>['policy'];
 
@@ -66,16 +67,7 @@ export function CodeReviewComputeNoticeCard({
     if (reason === undefined) {
       return t('codeReviewer.computeNotice.fallbackDefaultReason');
     }
-    if (reason.kind === 'offer') {
-      return reason.message;
-    }
-    if (reason.kind === 'selection-disabled') {
-      return t('codeReviewer.compute.reason.disabled');
-    }
-    if (reason.kind === 'kilo-hosted') {
-      return t('codeReviewer.compute.reason.kiloHosted');
-    }
-    return t('codeReviewer.compute.reason.unsupportedProvider');
+    return formatReviewComputeUnavailableReason(reason, t);
   };
 
   const fallbackRateText = (

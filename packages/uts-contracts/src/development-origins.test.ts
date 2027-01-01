@@ -5,6 +5,30 @@ afterEach(() => {
   vi.resetModules();
 });
 
+async function developmentOrigins() {
+  const { localServiceOrigin } = await import('@kilocode/sts-contracts');
+  const origin = (port: number) => localServiceOrigin(port);
+  return {
+    [origin(3000)]: 'kilo-api',
+    [origin(3010)]: 'kilo-gateway',
+    [origin(8800)]: 'uts',
+    [origin(8810)]: 'auto-routing',
+    [origin(8787)]: 'ai-attribution',
+    [origin(8817)]: 'session-sync',
+    [origin(8804)]: 'notifications',
+    [origin(8809)]: 'event-service',
+    [origin(8816)]: 'latency-ingest',
+    [origin(8808)]: 'kilo-chat',
+    [origin(8821)]: 'session-ingest',
+    [origin(8818)]: 'user-data-export',
+    [origin(8802)]: 'git-token-service',
+    [origin(8794)]: 'cloud-agent-next',
+    [`${origin(8815)}/mcp`]: 'kilo-mcp',
+    [origin(8825)]: 'sts',
+    [origin(8828)]: 'internal-read-proxy',
+  };
+}
+
 describe('development UTS origins with KILO_PORT_OFFSET', () => {
   it.each([undefined, 'auto'])(
     'keeps the loopback origins with KILO_PORT_OFFSET=%s',
@@ -17,9 +41,7 @@ describe('development UTS origins with KILO_PORT_OFFSET', () => {
         feedOrigin: 'http://localhost:8801',
         jwksUri: 'http://localhost:8801/.well-known/jwks.json',
       });
-      expect(oauth.UTS_RESOURCE_ORIGINS.development['http://localhost:3000']).toBeDefined();
-      expect(oauth.UTS_RESOURCE_ORIGINS.development['http://localhost:3010']).toBeDefined();
-      expect(oauth.UTS_RESOURCE_ORIGINS.development['http://localhost:8825']).toBe('sts');
+      expect(oauth.UTS_RESOURCE_ORIGINS.development).toEqual(await developmentOrigins());
     }
   );
 
@@ -34,11 +56,7 @@ describe('development UTS origins with KILO_PORT_OFFSET', () => {
       jwksUri: 'http://localhost:10301/.well-known/jwks.json',
     });
     expect(environment.UTS_ENDPOINTS.production.issuer).toBe('https://uts.kiloapps.io');
-    expect(oauth.UTS_RESOURCE_ORIGINS.development['http://localhost:4500']).toBeDefined();
-    expect(oauth.UTS_RESOURCE_ORIGINS.development['http://localhost:4510']).toBeDefined();
-    expect(oauth.UTS_RESOURCE_ORIGINS.development['http://localhost:10300']).toBeDefined();
-    expect(oauth.UTS_RESOURCE_ORIGINS.development['http://localhost:10325']).toBe('sts');
     expect(latency.LATENCY_INGEST_DEVELOPMENT_ORIGIN).toBe('http://localhost:10316');
-    expect(oauth.UTS_RESOURCE_ORIGINS.development['http://localhost:10316']).toBeDefined();
+    expect(oauth.UTS_RESOURCE_ORIGINS.development).toEqual(await developmentOrigins());
   });
 });

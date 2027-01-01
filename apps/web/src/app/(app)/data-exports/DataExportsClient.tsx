@@ -195,7 +195,7 @@ export function DataExportsClient() {
       const firstPage = await trpcClient.userExports.list.query(undefined, { signal });
       queryClient.setQueryData<InfiniteData<UserExportsList>>(listQueryKey, old => {
         if (!old) return old;
-        const pages = mergePolledExports(old.pages, firstPage.exports);
+        const pages = mergePolledExports(old.pages, firstPage);
         return pages === old.pages ? old : { ...old, pages };
       });
       return firstPage.exports;

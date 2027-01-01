@@ -278,33 +278,37 @@ describe('mergePolledExports', () => {
     nextCursor,
   });
 
-  it('reconciles the first page with the server response while preserving cursors and references', () => {
-    const first = makeUserExport({ id: 'first' });
+  it('updates first-page records while preserving later pages and references', () => {
+    const first = makeUserExport({ id: 'first', status: 'processing' });
     const second = makeUserExport({ id: 'second' });
     const third = makeUserExport({ id: 'third' });
-    const created = makeUserExport({ id: 'created' });
     const updatedFirst = makeUserExport({ id: 'first', status: 'ready' });
     const pages = [page([first, second], 'cursor-1'), page([third], 'cursor-2')];
 
-    const merged = mergePolledExports(pages, [created, updatedFirst]);
+    const merged = mergePolledExports(pages, page([updatedFirst, second], 'cursor-1'));
 
     expect(merged).not.toBe(pages);
     expect(merged[0]).not.toBe(pages[0]);
-    expect(merged[0].nextCursor).toBe('cursor-1');
-    expect(merged[0].exports).toEqual([created, updatedFirst]);
-    expect(merged[0].exports[0]).toBe(created);
+    expect(merged[0]?.nextCursor).toBe('cursor-1');
+    expect(merged[0]?.exports).toEqual([updatedFirst, second]);
+    expect(merged[0]?.exports[0]).toBe(updatedFirst);
+    expect(merged[0]?.exports[1]).toBe(second);
     expect(merged[1]).toBe(pages[1]);
-    expect(merged[1].exports).toEqual([third]);
+    expect(merged[1]?.exports).toEqual([third]);
   });
 
-  it('drops records no longer returned by the first-page response', () => {
+  it('drops records no longer returned by the first-page response when its window changes', () => {
     const revoked = makeUserExport({ id: 'revoked', status: 'processing' });
     const kept = makeUserExport({ id: 'kept', status: 'ready' });
     const pages = [page([revoked, kept], 'cursor-1')];
 
-    const merged = mergePolledExports(pages, [makeUserExport({ id: 'kept', status: 'ready' })]);
+    const merged = mergePolledExports(
+      pages,
+      page([makeUserExport({ id: 'kept', status: 'ready' })], 'cursor-1')
+    );
 
     expect(merged).not.toBe(pages);
+    expect(merged).toHaveLength(1);
     expect(merged[0]?.exports).toHaveLength(1);
     expect(merged[0]?.exports[0]).toBe(kept);
     expect(merged[0]?.nextCursor).toBe('cursor-1');
@@ -312,32 +316,81 @@ describe('mergePolledExports', () => {
 
   it('clears the first page when the server returns no exports', () => {
     const stale = makeUserExport({ id: 'stale', status: 'processing' });
-    const pages = [page([stale], 'cursor-1')];
+    const pages = [page([stale], 'cursor-1'), page([makeUserExport({ id: 'later' })], 'cursor-2')];
 
-    const merged = mergePolledExports(pages, []);
+    const merged = mergePolledExports(pages, page([], null));
 
     expect(merged).not.toBe(pages);
+    expect(merged).toHaveLength(1);
     expect(merged[0]?.exports).toEqual([]);
-    expect(merged[0]?.nextCursor).toBe('cursor-1');
+    expect(merged[0]?.nextCursor).toBeNull();
   });
 
-  it('removes records from later pages when they appear on the first page', () => {
+  it('resets later pages and adopts a new cursor when an export shifts rows off page 1', () => {
+    const first = makeUserExport({ id: 'first' });
+    const dropped = makeUserExport({ id: 'dropped' });
+    const later = makeUserExport({ id: 'later' });
+    const created = makeUserExport({ id: 'created' });
+    const pages = [page([first, dropped], 'dropped'), page([later], 'later')];
+
+    const merged = mergePolledExports(pages, page([created, first], 'first'));
+
+    expect(merged).not.toBe(pages);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.exports).toEqual([created, first]);
+    expect(merged[0]?.exports[0]).toBe(created);
+    expect(merged[0]?.exports[1]).toBe(first);
+    expect(merged[0]?.nextCursor).toBe('first');
+  });
+
+  it('resets later pages when a deletion pulls a later-page row onto page 1', () => {
     const first = makeUserExport({ id: 'first' });
     const second = makeUserExport({ id: 'second' });
-    const pages = [page([first], 'cursor-1'), page([second], 'cursor-2')];
+    const pulled = makeUserExport({ id: 'pulled' });
+    const remaining = makeUserExport({ id: 'remaining' });
+    const pages = [page([first, second], 'second'), page([pulled, remaining], 'remaining')];
 
-    const polledSecond = makeUserExport({ id: 'second', status: 'ready' });
-    const merged = mergePolledExports(pages, [polledSecond, makeUserExport({ id: 'first' })]);
+    const merged = mergePolledExports(pages, page([second, pulled], 'pulled'));
+
+    expect(merged).not.toBe(pages);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.exports).toEqual([second, pulled]);
+    expect(merged[0]?.exports[0]).toBe(second);
+    expect(merged[0]?.exports[1]).toBe(pulled);
+    expect(merged[0]?.nextCursor).toBe('pulled');
+  });
+
+  it('resets later pages when only the first-page cursor changes', () => {
+    const first = makeUserExport({ id: 'first' });
+    const second = makeUserExport({ id: 'second' });
+    const pages = [page([first], 'first'), page([second], 'second')];
+
+    const merged = mergePolledExports(pages, page([first], null));
+
+    expect(merged).not.toBe(pages);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.exports).toEqual([first]);
+    expect(merged[0]?.exports[0]).toBe(first);
+    expect(merged[0]?.nextCursor).toBeNull();
+  });
+
+  it('removes duplicate first-page records from later pages without a window change', () => {
+    const first = makeUserExport({ id: 'first', status: 'processing' });
+    const second = makeUserExport({ id: 'second' });
+    const pages = [page([first], 'first'), page([first, second], 'second')];
+
+    const updatedFirst = makeUserExport({ id: 'first', status: 'ready' });
+    const merged = mergePolledExports(pages, page([updatedFirst], 'first'));
 
     expect(merged).not.toBe(pages);
     expect(merged[0]).not.toBe(pages[0]);
-    expect(merged[0]?.exports).toEqual([polledSecond, first]);
-    expect(merged[0]?.exports[0]).toBe(polledSecond);
-    expect(merged[0]?.exports[1]).toBe(first);
-    expect(merged[0]?.nextCursor).toBe('cursor-1');
+    expect(merged[0]?.exports).toEqual([updatedFirst]);
+    expect(merged[0]?.exports[0]).toBe(updatedFirst);
+    expect(merged[0]?.nextCursor).toBe('first');
     expect(merged[1]).not.toBe(pages[1]);
-    expect(merged[1]?.exports).toEqual([]);
-    expect(merged[1]?.nextCursor).toBe('cursor-2');
+    expect(merged[1]?.exports).toEqual([second]);
+    expect(merged[1]?.exports[0]).toBe(second);
+    expect(merged[1]?.nextCursor).toBe('second');
   });
 
   it('returns the original pages and records when no export state changed', () => {
@@ -346,10 +399,13 @@ describe('mergePolledExports', () => {
     const third = makeUserExport({ id: 'third' });
     const pages = [page([first, second], 'cursor-1'), page([third], 'cursor-2')];
 
-    const merged = mergePolledExports(pages, [
-      makeUserExport({ id: 'first', status: 'processing' }),
-      makeUserExport({ id: 'second' }),
-    ]);
+    const merged = mergePolledExports(
+      pages,
+      page(
+        [makeUserExport({ id: 'first', status: 'processing' }), makeUserExport({ id: 'second' })],
+        'cursor-1'
+      )
+    );
 
     expect(merged).toBe(pages);
     expect(merged[0]).toBe(pages[0]);

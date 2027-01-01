@@ -163,16 +163,20 @@ function sameUserExport(left: UserExport, right: UserExport): boolean {
 }
 
 /**
- * Reconcile the loaded infinite-query pages with a polled first page. The
- * server response replaces the first page's records (adding newly created rows,
- * dropping rows the server no longer returns, and updating changed statuses)
- * while preserving pagination cursors and unchanged record references. Later
- * pages drop any records now present on the first page and otherwise keep
+ * Reconcile the loaded infinite-query pages with the polled first page. The
+ * server response replaces the first page's records and cursor (adding newly
+ * created rows, dropping rows the server no longer returns, and updating
+ * changed statuses) while preserving unchanged record references.
+ *
+ * When the first page's window changes (its ordered ids or next cursor differ),
+ * cached later pages are dropped: their cursors point into the old window and
+ * could otherwise hide rows pushed off the page or replay rows pulled onto it.
+ * Otherwise later pages drop any records now present on the first page and keep
  * their records. The original pages array is returned when nothing changed.
  */
 export function mergePolledExports(
   pages: UserExportsList[],
-  polledExports: readonly UserExport[]
+  polledPage: UserExportsList
 ): UserExportsList[] {
   const firstPage = pages[0];
   if (!firstPage) return pages;
@@ -185,15 +189,30 @@ export function mergePolledExports(
   }
 
   const polledIds = new Set<string>();
-  const reconciledFirstExports = polledExports.map(polled => {
+  const reconciledFirstExports = polledPage.exports.map(polled => {
     polledIds.add(polled.id);
     const previous = previousById.get(polled.id);
     return previous && sameUserExport(previous, polled) ? previous : polled;
   });
 
-  const firstPageChanged =
+  const windowChanged =
+    firstPage.nextCursor !== polledPage.nextCursor ||
     firstPage.exports.length !== reconciledFirstExports.length ||
-    reconciledFirstExports.some((record, index) => record !== firstPage.exports[index]);
+    reconciledFirstExports.some((record, index) => record.id !== firstPage.exports[index]?.id);
+
+  if (windowChanged) {
+    return [
+      {
+        ...firstPage,
+        exports: reconciledFirstExports,
+        nextCursor: polledPage.nextCursor,
+      },
+    ];
+  }
+
+  const firstPageChanged = reconciledFirstExports.some(
+    (record, index) => record !== firstPage.exports[index]
+  );
 
   let laterPagesChanged = false;
   const mergedLaterPages = pages.slice(1).map(page => {

@@ -122,6 +122,75 @@ export function getRefetchInterval(data: UserExportsList | undefined): number | 
   return hasActiveExports(data?.exports) ? USER_EXPORTS_POLL_INTERVAL_MS : false;
 }
 
+const MIN_EXPIRY_DELAY_MS = 1_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+/**
+ * Delay until the earliest ready export expires, for scheduling a local UI
+ * transition without refetching every loaded page. Returns null when no ready
+ * export has a future expiry.
+ */
+export function getNextExpiryDelayMs(
+  records: readonly Pick<UserExport, 'status' | 'expiresAt'>[] | null | undefined,
+  now = Date.now()
+): number | null {
+  let nextExpiryMs: number | null = null;
+  for (const record of records ?? []) {
+    if (record.status !== 'ready' || record.expiresAt === null) continue;
+    const expiresAtMs = Date.parse(record.expiresAt);
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= now) continue;
+    if (nextExpiryMs === null || expiresAtMs < nextExpiryMs) nextExpiryMs = expiresAtMs;
+  }
+  if (nextExpiryMs === null) return null;
+  return Math.min(MAX_TIMEOUT_MS, Math.max(MIN_EXPIRY_DELAY_MS, nextExpiryMs - now));
+}
+
+function sameUserExport(left: UserExport, right: UserExport): boolean {
+  return (
+    left.id === right.id &&
+    left.subjectType === right.subjectType &&
+    left.organizationId === right.organizationId &&
+    left.organizationName === right.organizationName &&
+    left.status === right.status &&
+    left.requestedAt === right.requestedAt &&
+    left.startedAt === right.startedAt &&
+    left.completedAt === right.completedAt &&
+    left.expiresAt === right.expiresAt &&
+    left.sizeBytes === right.sizeBytes &&
+    left.rowCount === right.rowCount &&
+    left.failureMessage === right.failureMessage
+  );
+}
+
+/**
+ * Patch polled first-page records into the loaded infinite-query pages by id.
+ * Pagination cursors and unchanged page/record references are preserved, and
+ * the original pages array is returned when nothing changed.
+ */
+export function mergePolledExports(
+  pages: UserExportsList[],
+  polledExports: readonly UserExport[]
+): UserExportsList[] {
+  if (pages.length === 0 || polledExports.length === 0) return pages;
+
+  const polledById = new Map(polledExports.map(record => [record.id, record]));
+  let pagesChanged = false;
+  const mergedPages = pages.map(page => {
+    let pageChanged = false;
+    const mergedExports = page.exports.map(record => {
+      const polled = polledById.get(record.id);
+      if (!polled || sameUserExport(record, polled)) return record;
+      pageChanged = true;
+      return polled;
+    });
+    if (!pageChanged) return page;
+    pagesChanged = true;
+    return { ...page, exports: mergedExports };
+  });
+
+  return pagesChanged ? mergedPages : pages;
+}
+
 /**
  * Derive what the user sees. A ready export past its download deadline is shown
  * as expired even when cleanup has not yet updated the stored status.

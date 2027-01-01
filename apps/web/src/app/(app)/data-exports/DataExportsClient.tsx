@@ -1,9 +1,15 @@
 'use client';
 
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+} from '@tanstack/react-query';
 import { format } from 'date-fns';
 import { AlertCircle, Download, Loader2, RefreshCw } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -20,12 +26,16 @@ import {
   findActiveExport,
   findReadyExport,
   getDisplayStatus,
-  getRefetchInterval,
+  getNextExpiryDelayMs,
+  hasActiveExports,
+  mergePolledExports,
+  USER_EXPORTS_POLL_INTERVAL_MS,
   USER_EXPORT_STATUS_COPY,
   type DownloadCodeChallenge,
   type ExportableOrganization,
   type UserExport,
   type UserExportDisplayStatus,
+  type UserExportsList,
 } from './data-export-contract';
 import { DownloadCodeDialog } from './DownloadCodeDialog';
 
@@ -84,25 +94,10 @@ export function DataExportsClient() {
 
   const listQuery = useInfiniteQuery({
     queryKey: listQueryKey,
-    queryFn: ({ pageParam }) =>
-      trpcClient.userExports.list.query(pageParam ? { cursor: pageParam } : undefined),
+    queryFn: ({ pageParam, signal }) =>
+      trpcClient.userExports.list.query(pageParam ? { cursor: pageParam } : undefined, { signal }),
     initialPageParam: null as string | null,
     getNextPageParam: page => page.nextCursor ?? undefined,
-    refetchInterval: query => {
-      const records = query.state.data?.pages.flatMap(page => page.exports);
-      const activeInterval = getRefetchInterval(
-        records ? { exports: records, nextCursor: null } : undefined
-      );
-      if (activeInterval !== false) return activeInterval;
-      const now = Date.now();
-      const nextExpiry = records
-        ?.map(record => (record.status === 'ready' ? record.expiresAt : null))
-        .filter((expiresAt): expiresAt is string => expiresAt !== null)
-        .map(expiresAt => Date.parse(expiresAt))
-        .filter(expiresAt => Number.isFinite(expiresAt) && expiresAt > now)
-        .sort((left, right) => left - right)[0];
-      return nextExpiry ? Math.min(2_147_483_647, Math.max(1_000, nextExpiry - now)) : false;
-    },
   });
 
   // Empty for anyone who is not an owner or admin somewhere, which is what hides the
@@ -181,6 +176,42 @@ export function DataExportsClient() {
   );
 
   const exports = listQuery.data?.pages.flatMap(page => page.exports);
+  const activeExportsOnlyOnFirstPage =
+    hasActiveExports(exports) &&
+    !listQuery.data?.pages.slice(1).some(page => hasActiveExports(page.exports));
+
+  // Poll only the active statuses on the first page. Refetching the infinite
+  // query would sequentially refetch every loaded page and recompute
+  // exportable organizations for each one. When an active export is on a later
+  // loaded page, fall back to the full refetch so it cannot stay stuck active.
+  useQuery({
+    queryKey: [...listQueryKey, 'active-status'],
+    enabled: hasActiveExports(exports),
+    queryFn: async ({ signal }) => {
+      if (!activeExportsOnlyOnFirstPage) {
+        await listQuery.refetch();
+        return null;
+      }
+      const firstPage = await trpcClient.userExports.list.query(undefined, { signal });
+      queryClient.setQueryData<InfiniteData<UserExportsList>>(listQueryKey, old => {
+        if (!old) return old;
+        const pages = mergePolledExports(old.pages, firstPage.exports);
+        return pages === old.pages ? old : { ...old, pages };
+      });
+      return firstPage.exports;
+    },
+    refetchInterval: USER_EXPORTS_POLL_INTERVAL_MS,
+  });
+
+  const [expiryRevision, setExpiryRevision] = useState(0);
+  useEffect(() => {
+    const records = listQuery.data?.pages.flatMap(page => page.exports);
+    const delayMs = getNextExpiryDelayMs(records, Date.now());
+    if (delayMs === null) return;
+    const timeoutId = window.setTimeout(() => setExpiryRevision(revision => revision + 1), delayMs);
+    return () => window.clearTimeout(timeoutId);
+  }, [listQuery.data, expiryRevision]);
+
   const organizations: ExportableOrganization[] = organizationsQuery.data?.organizations ?? [];
   const personalActiveExport = findActiveExport(exports, null);
   const personalReadyExport = findReadyExport(exports, null);

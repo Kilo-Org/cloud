@@ -5,12 +5,15 @@ import {
   findActiveExport,
   findReadyExport,
   getDisplayStatus,
+  getNextExpiryDelayMs,
   getRefetchInterval,
   hasActiveExports,
   isActiveUserExportStatus,
+  mergePolledExports,
   USER_EXPORTS_POLL_INTERVAL_MS,
   USER_EXPORT_STATUSES,
   type UserExport,
+  type UserExportsList,
 } from './data-export-contract';
 
 describe('shared user data export contract', () => {
@@ -218,5 +221,117 @@ describe('per-subject export lookup', () => {
     expect(findReadyExport([], null, now)).toBeUndefined();
     expect(findActiveExport(null, 'org-a')).toBeUndefined();
     expect(findReadyExport(undefined, null, now)).toBeUndefined();
+  });
+});
+
+describe('getNextExpiryDelayMs', () => {
+  const now = Date.parse('2026-08-05T12:00:00.000Z');
+
+  it('returns null when no ready export has a future expiry', () => {
+    expect(getNextExpiryDelayMs(undefined, now)).toBeNull();
+    expect(getNextExpiryDelayMs([], now)).toBeNull();
+    expect(
+      getNextExpiryDelayMs(
+        [
+          makeUserExport({ status: 'processing', expiresAt: '2026-08-05T13:00:00.000Z' }),
+          makeUserExport({ status: 'ready', expiresAt: '2026-08-05T12:00:00.000Z' }),
+          makeUserExport({ status: 'ready', expiresAt: 'not-a-date' }),
+          makeUserExport({ status: 'ready', expiresAt: null }),
+        ],
+        now
+      )
+    ).toBeNull();
+  });
+
+  it('returns the delay to the earliest future ready expiry', () => {
+    expect(
+      getNextExpiryDelayMs(
+        [
+          makeUserExport({ status: 'ready', expiresAt: '2026-08-05T12:05:00.000Z' }),
+          makeUserExport({ status: 'ready', expiresAt: '2026-08-05T12:00:30.000Z' }),
+          makeUserExport({ status: 'failed', expiresAt: '2026-08-05T12:00:10.000Z' }),
+        ],
+        now
+      )
+    ).toBe(30_000);
+  });
+
+  it('clamps to the timeout bounds', () => {
+    expect(
+      getNextExpiryDelayMs(
+        [makeUserExport({ status: 'ready', expiresAt: '2026-08-05T12:00:00.400Z' })],
+        now
+      )
+    ).toBe(1_000);
+    expect(
+      getNextExpiryDelayMs(
+        [makeUserExport({ status: 'ready', expiresAt: '2026-09-07T12:00:00.000Z' })],
+        now
+      )
+    ).toBe(2_147_483_647);
+  });
+});
+
+describe('mergePolledExports', () => {
+  const page = (exports: UserExport[], nextCursor: string | null): UserExportsList => ({
+    exports,
+    nextCursor,
+  });
+
+  it('updates changed records by id across pages while preserving cursors and references', () => {
+    const first = makeUserExport({ id: 'first' });
+    const second = makeUserExport({ id: 'second' });
+    const third = makeUserExport({ id: 'third' });
+    const updatedSecond = makeUserExport({ id: 'second', status: 'ready' });
+    const updatedThird = makeUserExport({ id: 'third', status: 'failed' });
+    const pages = [page([first, second], 'cursor-1'), page([third], 'cursor-2')];
+
+    const merged = mergePolledExports(pages, [
+      makeUserExport({ id: 'first' }),
+      updatedSecond,
+      updatedThird,
+      makeUserExport({ id: 'not-loaded' }),
+    ]);
+
+    expect(merged).not.toBe(pages);
+    expect(merged[0]).not.toBe(pages[0]);
+    expect(merged[0].nextCursor).toBe('cursor-1');
+    expect(merged[0].exports[0]).toBe(first);
+    expect(merged[0].exports[1]).toBe(updatedSecond);
+    expect(merged[1]).not.toBe(pages[1]);
+    expect(merged[1].nextCursor).toBe('cursor-2');
+    expect(merged[1].exports).toEqual([updatedThird]);
+    expect(merged.flatMap(entry => entry.exports)).toHaveLength(3);
+  });
+
+  it('preserves unchanged page references', () => {
+    const first = makeUserExport({ id: 'first' });
+    const second = makeUserExport({ id: 'second' });
+    const pages = [page([first], 'cursor-1'), page([second], 'cursor-2')];
+
+    const merged = mergePolledExports(pages, [makeUserExport({ id: 'second', status: 'ready' })]);
+
+    expect(merged).not.toBe(pages);
+    expect(merged[0]).toBe(pages[0]);
+    expect(merged[1]).not.toBe(pages[1]);
+    expect(merged[1].exports[0]?.status).toBe('ready');
+  });
+
+  it('returns the original pages and records when no export state changed', () => {
+    const first = makeUserExport({ id: 'first', status: 'processing' });
+    const second = makeUserExport({ id: 'second' });
+    const pages = [page([first], 'cursor-1'), page([second], 'cursor-2')];
+
+    const merged = mergePolledExports(pages, [
+      makeUserExport({ id: 'first', status: 'processing' }),
+      makeUserExport({ id: 'second' }),
+      makeUserExport({ id: 'unknown' }),
+    ]);
+
+    expect(merged).toBe(pages);
+    expect(merged[0]).toBe(pages[0]);
+    expect(merged[1]).toBe(pages[1]);
+    expect(merged[0]?.exports[0]).toBe(first);
+    expect(merged[1]?.exports[0]).toBe(second);
   });
 });

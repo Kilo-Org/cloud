@@ -1263,6 +1263,125 @@ describe('sandbox serial queue and launch window resilience', () => {
     await new Promise(resolve => realSetTimeout(resolve, 300));
   });
 
+  it('aborts a timed-out launch preflight and runs a fresh preflight on the next launch', async () => {
+    const f = await sqliteFixture();
+    const enqueue = serialQueue();
+    const pin: StoredProviderPin = {
+      provider: 'cloudflare-containers',
+      allocationName: SANDBOX_ID,
+      configuration: { provider: 'cloudflare-containers' },
+      billing: null,
+      containment: null,
+    };
+    vi.useFakeTimers();
+    const creating: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'creating',
+      allocationId: ALLOCATION_ID,
+      createDeadlineAt: Date.now() + 500,
+      createAttempt: 1,
+    };
+    const create = vi.fn(async () => {
+      throw new Error('provider unavailable');
+    });
+    const adapter = { create } as unknown as ProviderAdapter;
+    const failCreation = vi.fn(async () => {});
+    const dispatch = vi.fn(async () => connectedState());
+    const owners = {
+      allocation: { read: vi.fn(async () => creating) },
+      launch: createLaunchState(),
+      lease: {
+        readBillingAdmission: vi.fn(() => undefined),
+        recordBillingAdmission: vi.fn(),
+        admit: vi.fn(async () => ({
+          ok: true as const,
+          freshAdmission: { policy: 'charged' as const, admitted: true as const },
+        })),
+      },
+      provider: {
+        pin: () => pin,
+        adapter: () => adapter,
+        harness: async () => 'kilo2',
+        containment: () => ({}),
+        setHarness: (harness: string) => ({ runtime_harness: harness }),
+        allocationName: () => SANDBOX_ID,
+        stopRef: vi.fn(),
+        kind: () => 'cloudflare-containers',
+        leaseMs: () => 60_000,
+        durable: () => false,
+        build: vi.fn(),
+        bind: vi.fn(),
+      },
+      wrapper: {
+        expect: (hash: string) => ({ credential_hash: hash }),
+        expected: async () => undefined,
+      },
+      prepare: { authorizes: () => false, dispatching: () => false },
+      teardown: { retained: () => undefined, releaseStarted: () => false },
+      routes: {
+        context: () => ({ db: f.db, now: () => Date.now() }),
+        sendPrepare: vi.fn(),
+        failCreation,
+        failCreationNow: vi.fn(async () => {}),
+      },
+      stop: {
+        inFlight: () => false,
+        factoryGrantDenied: () => false,
+        read: async () => ({}),
+      },
+      workspace: { networkSecretGrants: () => [] },
+      pending: {},
+      snapshots: {},
+    } as never;
+    const platform = {
+      sandboxId: SANDBOX_ID,
+      env: () => ({
+        WORKER_URL: 'https://worker.example.test',
+        RUNTIME_RELEASE_DESCRIPTOR_KILO2: 'descriptor',
+        RUNTIME_STARTUP_MODE: 'downloaded',
+        NATIVE_RUNTIME_IMAGE: 'runtime-free',
+        NEXTAUTH_SECRET: 'test-signing-secret',
+      }),
+      timers: () => CONTROL_PLANE_TIMERS.sandbox,
+      waitUntil: vi.fn(),
+      enqueue,
+      dispatch,
+      reschedule: vi.fn(async () => {}),
+      armBy: vi.fn(async () => {}),
+    } as never;
+
+    let firstSignal: AbortSignal | undefined;
+    let secondSignal: AbortSignal | undefined;
+    downloadedStartupMock.mockImplementationOnce(input => {
+      firstSignal = input.signal;
+      return new Promise<{ argv: readonly string[] }>(() => {});
+    });
+    downloadedStartupMock.mockImplementationOnce(async input => {
+      secondSignal = input.signal;
+      return { argv: [] as readonly string[] };
+    });
+    try {
+      const first = runCreate(platform, f.storage, f.db as never, owners, ALLOCATION_ID);
+      await vi.advanceTimersByTimeAsync(500);
+      await expect(settleWithin(first, 1_000)).resolves.toBeUndefined();
+      expect(firstSignal?.aborted).toBe(true);
+      expect(create).not.toHaveBeenCalled();
+
+      creating.createDeadlineAt = Date.now() + 500;
+      const second = runCreate(platform, f.storage, f.db as never, owners, ALLOCATION_ID);
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(settleWithin(second, 1_000)).resolves.toBeUndefined();
+      expect(secondSignal).toBeInstanceOf(AbortSignal);
+      expect(secondSignal).not.toBe(firstSignal);
+      expect(secondSignal?.aborted).toBe(false);
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(downloadedStartupMock).toHaveBeenCalledTimes(2);
+    } finally {
+      downloadedStartupMock.mockImplementation(async () => ({ argv: [] as readonly string[] }));
+      vi.useRealTimers();
+    }
+  });
+
   it('releases the launch window after a stalled post-create billing projection', async () => {
     const f = await sqliteFixture();
     seedWorkspace(f.db);

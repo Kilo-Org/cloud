@@ -10,7 +10,11 @@ import {
   publicEventProperties,
   type SandboxControlSessionEventInput,
 } from '../../sandbox-session/sandbox-control-event.js';
-import { isWithinIngestEventLimit } from '../../shared/ingest-frame.js';
+import {
+  MAX_INGEST_EVENT_BYTES,
+  isWithinIngestEventLimit,
+  utf8ByteLength,
+} from '../../shared/ingest-frame.js';
 import type { StoredEvent } from '../../websocket/types.js';
 import type { SessionEventQueries } from './event-queries.js';
 import type { BufferedMessageText, PartTextBuffer } from './part-text-buffer.js';
@@ -38,12 +42,14 @@ export function persistConversationEvent(input: {
   let liveProperties = publicEventProperties(event);
   let properties: Record<string, unknown> = liveProperties;
   let type = event.type;
-  const stored = (id: number, cursor: number): StoredEvent => ({
+  let livePayload: string | undefined;
+  let storedPayload: string | undefined;
+  const stored = (id: number, cursor: number, serialized: string): StoredEvent => ({
     id,
     execution_id: '',
     session_id: sessionId,
     stream_event_type: 'kilocode',
-    payload: payload(event.type, liveProperties),
+    payload: serialized,
     timestamp,
     // An unpersisted delta has no row revision; borrowing the current cursor would make
     // clients treat later deltas for the same part as duplicates.
@@ -55,7 +61,10 @@ export function persistConversationEvent(input: {
     entityId = `conversation-source/${source.data.session.id}`;
     properties = { sessionID: source.data.session.id, source: source.data };
     liveProperties = properties;
-    if (!isWithinIngestEventLimit(payload(type, properties))) return null;
+    const serialized = payload(type, properties);
+    if (!isWithinIngestEventLimit(serialized)) return null;
+    storedPayload = serialized;
+    livePayload = serialized;
     input.partText.flush();
   } else if (type === 'conversation.message.updated') {
     const parsed = kilo2ConversationMessageSchema.safeParse(properties);
@@ -69,7 +78,11 @@ export function persistConversationEvent(input: {
         prior?.properties.sessionID === parsed.data.sessionID
           ? prior.properties.parentID
           : undefined;
-      properties = { ...parsed.data, parentID: parentID || undefined };
+      const resolvedParentID = parentID || undefined;
+      properties =
+        resolvedParentID === parsed.data.parentID
+          ? parsed.data
+          : { ...parsed.data, parentID: resolvedParentID };
       if (
         parentID &&
         parsed.data.message.type === 'assistant' &&
@@ -78,18 +91,25 @@ export function persistConversationEvent(input: {
         liveProperties = { ...liveProperties, parentID };
       }
     }
-    if (
-      !isWithinIngestEventLimit(payload(type, properties)) ||
-      !isWithinIngestEventLimit(payload(event.type, liveProperties))
-    )
-      return null;
+    const storedSerialized = payload(type, properties);
+    if (!isWithinIngestEventLimit(storedSerialized)) return null;
+    storedPayload = storedSerialized;
+    if (properties === liveProperties) {
+      livePayload = storedSerialized;
+    } else {
+      const liveSerialized = payload(event.type, liveProperties);
+      if (!isWithinIngestEventLimit(liveSerialized)) return null;
+      livePayload = liveSerialized;
+    }
     input.partText.flush();
   } else if (type === 'conversation.event') {
     const parsed = kilo2ConversationEventSchema.safeParse(properties);
     if (!parsed.success) return null;
     properties = parsed.data;
     liveProperties = publicEventProperties({ ...event, properties: parsed.data });
-    if (!isWithinIngestEventLimit(payload(type, liveProperties))) return null;
+    const liveSerialized = payload(type, liveProperties);
+    if (!isWithinIngestEventLimit(liveSerialized)) return null;
+    livePayload = liveSerialized;
     const native = parsed.data.event;
     const kind = native.type.startsWith('session.text.')
       ? 'text'
@@ -97,7 +117,7 @@ export function persistConversationEvent(input: {
         ? 'reasoning'
         : undefined;
     // Other native events are live only and touch no row.
-    if (!kind) return stored(0, 0);
+    if (!kind) return stored(0, 0, liveSerialized);
     const text = textEventSchema.safeParse(native.data);
     if (!text.success) return null;
     const delta = native.type.endsWith('.delta');
@@ -107,13 +127,13 @@ export function persistConversationEvent(input: {
       if (bufferedEntry.properties.sessionID !== parsed.data.sessionID) {
         input.partText.flush();
         input.partText.delete(messageEntityId);
-        return stored(0, 0);
+        return stored(0, 0, liveSerialized);
       }
     }
     const buffered = bufferedEntry ?? bufferFromRow(queries, messageEntityId, sessionId, timestamp);
     if (buffered === undefined || buffered.properties.sessionID !== parsed.data.sessionID) {
       if (!delta) input.partText.flush();
-      return stored(0, 0);
+      return stored(0, 0, liveSerialized);
     }
     const content = [...(buffered.properties.message.content ?? [])];
     let index: number | undefined;
@@ -137,14 +157,37 @@ export function persistConversationEvent(input: {
       ...buffered.properties,
       message: { ...buffered.properties.message, content },
     };
-    if (!isWithinIngestEventLimit(payload('conversation.message.updated', next))) return null;
     if (delta) {
+      let nextBytes: number;
+      if (index !== undefined && typeof existing?.text === 'string') {
+        // Extending an existing string value only adds its JSON-encoded contents.
+        const addedBytes = utf8ByteLength(JSON.stringify(text.data.delta ?? '')) - 2;
+        const upperBound = buffered.serializedBytes + addedBytes;
+        if (upperBound <= MAX_INGEST_EVENT_BYTES) {
+          nextBytes = upperBound;
+        } else {
+          const serialized = payload('conversation.message.updated', next);
+          if (!isWithinIngestEventLimit(serialized)) return null;
+          nextBytes = utf8ByteLength(serialized);
+        }
+      } else {
+        const serialized = payload('conversation.message.updated', next);
+        if (!isWithinIngestEventLimit(serialized)) return null;
+        nextBytes = utf8ByteLength(serialized);
+      }
       // Take the cursor before the buffer change: a failed write must not keep the text.
       const cursor = queries.advanceCursor();
-      input.partText.set(messageEntityId, { ...buffered, properties: next, timestamp });
+      input.partText.set(messageEntityId, {
+        ...buffered,
+        properties: next,
+        timestamp,
+        serializedBytes: nextBytes,
+      });
       input.onBuffered?.();
-      return stored(buffered.rowId, cursor);
+      return stored(buffered.rowId, cursor, liveSerialized);
     }
+    const nextPayload = payload('conversation.message.updated', next);
+    if (!isWithinIngestEventLimit(nextPayload)) return null;
     if (bufferedEntry !== undefined) {
       // Write this row once from the buffered state instead of flushing it
       // and reading the just-written row back.
@@ -154,23 +197,20 @@ export function persistConversationEvent(input: {
     entityId = messageEntityId;
     type = 'conversation.message.updated';
     properties = next;
+    storedPayload = nextPayload;
   } else return null;
-  if (
-    !isWithinIngestEventLimit(payload(type, properties)) ||
-    !isWithinIngestEventLimit(payload(event.type, liveProperties))
-  )
-    return null;
+  if (storedPayload === undefined || livePayload === undefined) return null;
   const written = queries.upsertWithCursor({
     executionId: '',
     sessionId,
     streamEventType: 'kilocode',
-    payload: payload(type, properties),
+    payload: storedPayload,
     timestamp,
     entityId,
   });
   // This full write supersedes any warm pre-flush row for the same entity.
   input.partText.delete(entityId);
-  return stored(written.id, written.cursor);
+  return stored(written.id, written.cursor, livePayload);
 }
 
 function payload(name: string, data: Record<string, unknown>) {
@@ -209,5 +249,6 @@ function bufferFromRow(
     sessionId,
     timestamp,
     properties: previous.properties,
+    serializedBytes: utf8ByteLength(payload('conversation.message.updated', previous.properties)),
   };
 }

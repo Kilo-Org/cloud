@@ -25,6 +25,11 @@ export type BufferedPartText = BufferedRow & {
 export type BufferedMessageText = BufferedRow & {
   kind: 'message';
   properties: z.infer<typeof kilo2ConversationMessageSchema>;
+  /**
+   * Conservative upper bound, in UTF-8 bytes, on the serialized
+   * `conversation.message.updated` payload for `properties`.
+   */
+  serializedBytes: number;
 };
 
 type Buffered = BufferedPartText | BufferedMessageText;

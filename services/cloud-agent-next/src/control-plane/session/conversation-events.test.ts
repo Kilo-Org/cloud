@@ -4,7 +4,7 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { expect, it, onTestFinished } from 'vitest';
 import { KILO2_IDENTIFIER_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
 import type { SandboxControlSessionEventInput } from '../../sandbox-session/sandbox-control-event.js';
-import { MAX_INGEST_EVENT_BYTES } from '../../shared/ingest-frame.js';
+import { MAX_INGEST_EVENT_BYTES, utf8ByteLength } from '../../shared/ingest-frame.js';
 import {
   materializePreparationEvent,
   readLatestPreparationAttemptForMessage,
@@ -85,6 +85,21 @@ function selectFrom(sql: string, table: string): boolean {
 
 function insertInto(sql: string, table: string): boolean {
   return new RegExp(`^\\s*insert\\s+into\\s+"?${table}"?\\b`, 'i').test(sql);
+}
+
+function captureJsonStrings<T>(run: () => T): { result: T; serialized: string[] } {
+  const originalStringify = JSON.stringify;
+  const serialized: string[] = [];
+  JSON.stringify = ((...args: unknown[]) => {
+    const result = (originalStringify as unknown as (...input: unknown[]) => unknown)(...args);
+    if (typeof result === 'string') serialized.push(result);
+    return result;
+  }) as unknown as typeof JSON.stringify;
+  try {
+    return { result: run(), serialized };
+  } finally {
+    JSON.stringify = originalStringify;
+  }
 }
 
 function assistantUpdate(id: string, text: string, parentID?: string, sessionID = kiloSessionId) {
@@ -1650,4 +1665,295 @@ it('stops accumulated v1 part deltas at the byte limit without advancing the cur
       },
     })
   ).not.toBeNull();
+});
+
+it('serializes and checks each distinct stored and live payload once per ingest', async () => {
+  const { queries, publish } = await fixture();
+  const sourceStored = captureJsonStrings(() =>
+    publish({
+      type: 'conversation.source',
+      properties: {
+        sessionID: kiloSessionId,
+        source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      },
+    })
+  );
+  const sourcePayloads = sourceStored.serialized.filter(serialized =>
+    serialized.startsWith('{"type":"')
+  );
+  expect(sourceStored.result).not.toBeNull();
+  expect(sourcePayloads).toHaveLength(1);
+  expect(sourceStored.result?.payload).toBe(sourcePayloads[0]);
+  expect(queries.findByEntityId(`conversation-source/${kiloSessionId}`)?.payload).toBe(
+    sourceStored.result?.payload
+  );
+
+  const messageStored = captureJsonStrings(() =>
+    publish(assistantUpdate('msg_payload_reuse', 'Hello'))
+  );
+  const messagePayloads = messageStored.serialized.filter(serialized =>
+    serialized.startsWith('{"type":"')
+  );
+  expect(messageStored.result).not.toBeNull();
+  expect(messagePayloads).toHaveLength(1);
+  expect(messageStored.result?.payload).toBe(messagePayloads[0]);
+  expect(queries.findByEntityId('message/msg_payload_reuse')?.payload).toBe(
+    messageStored.result?.payload
+  );
+
+  publish({
+    type: 'conversation.message.updated',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      message: {
+        id: 'msg_done_reuse',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [{ type: 'text', text: 'Hello' }],
+      },
+    },
+  });
+  publish({
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_done_reuse_delta',
+        type: 'session.text.delta',
+        data: {
+          sessionID: kiloSessionId,
+          assistantMessageID: 'msg_done_reuse',
+          ordinal: 0,
+          delta: ' world',
+        },
+      },
+    },
+  });
+  const done = captureJsonStrings(() =>
+    publish({
+      type: 'conversation.event',
+      properties: {
+        sessionID: kiloSessionId,
+        source: { version: 'v2' },
+        event: {
+          id: 'evt_done_reuse_final',
+          type: 'session.text.done',
+          data: {
+            sessionID: kiloSessionId,
+            assistantMessageID: 'msg_done_reuse',
+            ordinal: 0,
+            text: 'Hello world!',
+          },
+        },
+      },
+    })
+  );
+  expect(done.result).not.toBeNull();
+  const persisted = queries.findByEntityId('message/msg_done_reuse')?.payload;
+  const donePayloads = done.serialized.filter(serialized => serialized.startsWith('{"type":"'));
+  expect(done.result?.payload).not.toBe(persisted);
+  expect(donePayloads).toHaveLength(2);
+  expect(new Set(donePayloads)).toEqual(new Set([persisted, done.result?.payload]));
+});
+
+it('skips full-message serialization for streamed deltas within the byte cap', async () => {
+  const { partText, publish } = await fixture();
+  const messageId = 'msg_stream_work';
+  const baseText = 'a'.repeat(64_000);
+  publish({
+    type: 'conversation.message.updated',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      message: {
+        id: messageId,
+        type: 'assistant',
+        time: { created: 2 },
+        content: [{ type: 'text', text: baseText }],
+      },
+    },
+  });
+  const delta = (text: string) =>
+    publish({
+      type: 'conversation.event',
+      properties: {
+        sessionID: kiloSessionId,
+        source: { version: 'v2' },
+        event: {
+          id: `evt_stream_${text}`,
+          type: 'session.text.delta',
+          data: {
+            sessionID: kiloSessionId,
+            assistantMessageID: messageId,
+            ordinal: 0,
+            delta: text,
+          },
+        },
+      },
+    });
+
+  // Warm the buffer so the one-time stored-row accounting load is excluded.
+  expect(delta('0')).not.toBeNull();
+  const originalStringify = JSON.stringify;
+  const payloadLengths: number[] = [];
+  let totalSerializedLength = 0;
+  JSON.stringify = ((...args: unknown[]) => {
+    const result = (originalStringify as unknown as (...input: unknown[]) => unknown)(...args);
+    if (typeof result === 'string') {
+      totalSerializedLength += result.length;
+      if (result.startsWith('{"type":"')) payloadLengths.push(result.length);
+    }
+    return result;
+  }) as unknown as typeof JSON.stringify;
+  let last: ReturnType<typeof publish> = null;
+  try {
+    for (let index = 0; index < 64; index++) {
+      last = delta('abcdefghij');
+      expect(last).not.toBeNull();
+    }
+  } finally {
+    JSON.stringify = originalStringify;
+  }
+
+  expect(last?.id).toBeGreaterThan(0);
+  const buffered = partText.get(`message/${messageId}`, 'message');
+  expect(buffered?.properties.message.content).toEqual([
+    { type: 'text', text: `${baseText}0${'abcdefghij'.repeat(64)}` },
+  ]);
+  expect(payloadLengths).toHaveLength(64);
+  expect(Math.max(...payloadLengths)).toBeLessThan(baseText.length);
+  expect(totalSerializedLength).toBeLessThan(baseText.length);
+});
+
+it('tracks buffered message bytes from storage through cache hits and rollback', async () => {
+  const { partText, publish } = await fixture();
+  const messageId = 'msg_byte_accounting';
+  publish({
+    type: 'conversation.message.updated',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      message: {
+        id: messageId,
+        type: 'assistant',
+        time: { created: 2 },
+        content: [{ type: 'text', text: 'Hello' }],
+      },
+    },
+  });
+  const delta = (text: string) =>
+    publish({
+      type: 'conversation.event',
+      properties: {
+        sessionID: kiloSessionId,
+        source: { version: 'v2' },
+        event: {
+          id: `evt_bytes_${text}`,
+          type: 'session.text.delta',
+          data: {
+            sessionID: kiloSessionId,
+            assistantMessageID: messageId,
+            ordinal: 0,
+            delta: text,
+          },
+        },
+      },
+    });
+  const expectedBytes = (text: string) =>
+    utf8ByteLength(
+      JSON.stringify({
+        type: 'conversation.message.updated',
+        event: 'conversation.message.updated',
+        properties: {
+          sessionID: kiloSessionId,
+          source: { ...source, session: { ...source.session, id: kiloSessionId } },
+          message: {
+            id: messageId,
+            type: 'assistant',
+            time: { created: 2 },
+            content: [{ type: 'text', text }],
+          },
+        },
+      })
+    );
+
+  expect(delta(' world')).not.toBeNull();
+  const fromStorage = partText.get(`message/${messageId}`, 'message');
+  expect(fromStorage?.serializedBytes).toBe(expectedBytes('Hello world'));
+
+  partText.flush();
+  expect(delta(' again')).not.toBeNull();
+  expect(partText.get(`message/${messageId}`, 'message')?.serializedBytes).toBe(
+    expectedBytes('Hello world again')
+  );
+
+  partText.flush();
+  expect(() =>
+    partText.transaction(() => {
+      delta(' rollback');
+      throw new Error('rollback');
+    })
+  ).toThrow('rollback');
+  const restored = partText.get(`message/${messageId}`, 'message');
+  expect(restored?.properties.message.content).toEqual([
+    { type: 'text', text: 'Hello world again' },
+  ]);
+  expect(restored?.serializedBytes).toBe(expectedBytes('Hello world again'));
+});
+
+it('falls back to exact byte validation when the delta bound could cross the cap', async () => {
+  const { partText, publish } = await fixture();
+  const messageId = 'msg_surrogate_bound';
+  const messageEvent = (text: string) => ({
+    type: 'conversation.message.updated',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      message: {
+        id: messageId,
+        type: 'assistant',
+        time: { created: 2 },
+        content: [{ type: 'text', text }],
+      },
+    },
+  });
+  const envelopeBytes = (text: string) =>
+    utf8ByteLength(
+      JSON.stringify({
+        type: 'conversation.message.updated',
+        event: 'conversation.message.updated',
+        properties: messageEvent(text).properties,
+      })
+    );
+  const emptyBytes = envelopeBytes('');
+  const padding = 'a'.repeat(MAX_INGEST_EVENT_BYTES - 3 - emptyBytes - 6);
+  const baseText = `${padding}\ud83d`;
+  expect(envelopeBytes(baseText)).toBe(MAX_INGEST_EVENT_BYTES - 3);
+  expect(publish(messageEvent(baseText))).not.toBeNull();
+
+  const stored = publish({
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_surrogate_bound',
+        type: 'session.text.delta',
+        data: {
+          sessionID: kiloSessionId,
+          assistantMessageID: messageId,
+          ordinal: 0,
+          delta: '\ude00',
+        },
+      },
+    },
+  });
+  expect(stored).not.toBeNull();
+  const buffered = partText.get(`message/${messageId}`, 'message');
+  expect(buffered?.properties.message.content).toEqual([
+    { type: 'text', text: `${padding}\ud83d\ude00` },
+  ]);
+  expect(buffered?.serializedBytes).toBe(MAX_INGEST_EVENT_BYTES - 5);
 });

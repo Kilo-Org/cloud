@@ -17,7 +17,7 @@ type ChatComposerControlInput = {
   isSending: boolean;
   /** True while an attachment upload is in flight; blocks send until it settles. */
   isUploading: boolean;
-  /** True when at least one attachment chip is terminally failed; gates send. */
+  /** True when at least one attachment chip failed (`status === 'error'`, retryable or terminal); gates send. */
   hasFailedAttachments: boolean;
   voiceInputActive: boolean;
 };
@@ -35,7 +35,7 @@ type ChatComposerControlState = {
   paperclipDisabled: boolean;
   /** Toolbar (mode/variant/model row) visibility; false while send-gated. */
   showToolbar: boolean;
-  /** Latches the toolbar's mode/model controls while send, stream, or disabled. */
+  /** Latches the toolbar's mode/model controls while disabled, send-gated, or sending. */
   toolbarDisabled: boolean;
   /** Mirrors `useVoiceInput`'s `disabled` — toolbar-disabled is the gate. */
   voiceDisabled: boolean;
@@ -61,7 +61,7 @@ export function isChatComposerControlLocked(
  * locks the attachment picker while speech is being recognized, but it keeps
  * the input editable so dictation can insert at the caret (a user edit during
  * dictation aborts the session in the selection-aware draft path). A
- * terminally failed attachment chip gates send (`hasFailedAttachments`), so a
+ * failed attachment chip (retryable or terminal) gates send (`hasFailedAttachments`), so a
  * failed upload renders Send disabled instead of toasting on press. A session
  * that cannot send (`sendDisabled`) still leaves the input editable: the reader
  * types the next message while Retry sits beside it, and the mode/model toolbar

@@ -547,7 +547,7 @@ describe('workflow navigateTab', () => {
 
     mocks.tabsUpdate.mockResolvedValueOnce({ id: 7 });
 
-    const navPromise = navigateTab(7, 'https://example.com/dest');
+    const navPromise = navigateTab(7, 'https://example.com/dest?page=2#frag');
 
     // Attach a catch handler synchronously to suppress the Node.js
     // Unhandled-rejection warning when fake timers fire the rejection
@@ -558,7 +558,9 @@ describe('workflow navigateTab', () => {
     // Advance time past the navigation timeout.
     await vi.advanceTimersByTimeAsync(WORKFLOW_NAVIGATION_TIMEOUT_MS + 100);
 
-    await expect(navPromise).rejects.toThrow('timed out: the page never finished loading.');
+    await expect(navPromise).rejects.toThrow(
+      'Navigation to https://example.com/dest timed out: the page never finished loading.'
+    );
     expect(mocks.removeListener).toHaveBeenCalledTimes(1);
 
     vi.useRealTimers();

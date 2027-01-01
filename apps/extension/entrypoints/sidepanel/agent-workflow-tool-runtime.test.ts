@@ -1743,6 +1743,25 @@ describe('run results name the workflow', () => {
       ok: false,
     });
   });
+
+  it('shows only the origin and path in the failure page URL', async () => {
+    vi.mocked(runWorkflow).mockResolvedValueOnce({
+      error: 'Tab is at a different site.',
+      ok: false,
+      pageUrl: 'https://example.com/path?page=2#frag',
+    });
+
+    const result = await executeWorkflowToolCall(
+      createToolCall('run_workflow', { workflowId: 'wf-1' }),
+      ctxWithStored()
+    );
+
+    expect(result).toStrictEqual({
+      error:
+        'Workflow "Flight price search" failed: Tab is at a different site. (page: https://example.com/path)',
+      ok: false,
+    });
+  });
 });
 
 describe('empty search messages', () => {

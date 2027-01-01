@@ -429,6 +429,90 @@ describe('runWorkflow function', () => {
     });
   });
 
+  it('shows only the origin and path in scope mismatch failures', async () => {
+    const workflow = await buildApprovedWorkflow({
+      scopeOrigin: 'https://shop.example.com',
+    });
+    const deps = createDeps({
+      tabUrls: ['https://malicious.example.com/hijack?page=2#frag'],
+    });
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      error:
+        'Tab is at https://malicious.example.com/hijack, but this workflow only runs on https://shop.example.com. Navigate the tab there first, or save the workflow with a startUrl so runs navigate automatically.',
+      ok: false,
+      pageUrl: 'https://malicious.example.com/hijack',
+    });
+  });
+
+  it('shows only the origin and path in out-of-scope navigation target failures', async () => {
+    const workflow = await buildApprovedWorkflow();
+    const deps = createDeps({
+      evalResponses: [
+        {
+          ok: true,
+          value: {
+            dryRunActions: [],
+            ok: true,
+            value: {
+              navigate: 'https://other.example.com/page?page=2#frag',
+              state: {},
+            },
+          },
+        },
+      ],
+    });
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      error:
+        'Navigation target https://other.example.com/page is outside the workflow scope https://shop.example.com. Navigate only within the scope, or save the workflow with a wider scope.',
+      ok: false,
+      pageUrl: 'https://shop.example.com/page',
+    });
+    expect(deps.navigateUrls).toStrictEqual([]);
+  });
+
+  it('shows only the origin and path in out-of-scope startUrl failures', async () => {
+    const workflow = await buildApprovedWorkflow({
+      startUrl: 'https://other.example.com/evil?page=2#frag',
+    });
+    const deps = createDeps();
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      error:
+        'Workflow startUrl https://other.example.com/evil is outside the workflow scope https://shop.example.com. Update the workflow so startUrl matches the scope.',
+      ok: false,
+    });
+    expect(deps.navigateUrls).toStrictEqual([]);
+  });
+
+  it('uses the full navigate URL for scope and navigation checks while shortening failure output', async () => {
+    const workflow = await buildApprovedWorkflow({
+      script: "return { navigate: 'https://shop.example.com/next?q=1#frag', state: {} };",
+    });
+    const deps = createDeps({
+      evalResponses: [
+        {
+          ok: true,
+          value: {
+            dryRunActions: [],
+            ok: true,
+            value: { navigate: 'https://shop.example.com/next?q=1#frag', state: {} },
+          },
+        },
+        { ok: true, value: { dryRunActions: [], ok: true, value: { done: true, result: 'ok' } } },
+      ],
+      tabUrls: ['https://shop.example.com/page', 'https://shop.example.com/next?q=1#frag'],
+    });
+
+    const result = await runWorkflow(deps, { tabId: 1, workflow });
+    expect(result).toStrictEqual({ ok: true, pagesVisited: 2, result: 'ok' });
+    expect(deps.navigateUrls).toStrictEqual(['https://shop.example.com/next?q=1#frag']);
+  });
+
   it('fails for unapproved workflow', async () => {
     const workflow = await buildApprovedWorkflow({ approvedScriptHash: undefined });
     const deps = createDeps();

@@ -12,6 +12,7 @@ import {
 } from './agent-workflows';
 import type { AgentWorkflow } from './agent-workflows';
 import type { EvalTabResult } from './tab-debugger';
+import { sanitizeTabContextUrl } from './tab-context-sanitize';
 
 export type WorkflowRunResult =
   | {
@@ -671,7 +672,7 @@ const validateNavigationState = (
         error:
           'Workflow script returned { navigate } without a state object. Return { navigate: "<url>", state: { … } } — state must be a JSON object (use {} when nothing needs to carry over).',
         ok: false,
-        pageUrl: url,
+        pageUrl: sanitizeTabContextUrl(url),
       },
       kind: 'error' as const,
     };
@@ -688,7 +689,7 @@ const validateNavigationState = (
       errorResult: {
         error: 'Workflow state is not serializable.',
         ok: false,
-        pageUrl: url,
+        pageUrl: sanitizeTabContextUrl(url),
       },
       kind: 'error' as const,
     };
@@ -699,7 +700,7 @@ const validateNavigationState = (
       errorResult: {
         error: 'Workflow state exceeds the size limit.',
         ok: false,
-        pageUrl: url,
+        pageUrl: sanitizeTabContextUrl(url),
       },
       kind: 'error' as const,
     };
@@ -709,9 +710,9 @@ const validateNavigationState = (
   if (!matchesWorkflowScope(workflow, navigateUrl)) {
     return {
       errorResult: {
-        error: `Navigation target ${navigateUrl} is outside the workflow scope ${formatWorkflowScope(workflow)}. Navigate only within the scope, or save the workflow with a wider scope.`,
+        error: `Navigation target ${sanitizeTabContextUrl(navigateUrl)} is outside the workflow scope ${formatWorkflowScope(workflow)}. Navigate only within the scope, or save the workflow with a wider scope.`,
         ok: false,
-        pageUrl: url,
+        pageUrl: sanitizeTabContextUrl(url),
       },
       kind: 'error' as const,
     };
@@ -802,7 +803,7 @@ export const runWorkflow = async (
     if (workflow.startUrl !== undefined && workflow.startUrl !== '') {
       if (!matchesWorkflowScope(workflow, workflow.startUrl)) {
         return {
-          error: `Workflow startUrl ${workflow.startUrl} is outside the workflow scope ${formatWorkflowScope(workflow)}. Update the workflow so startUrl matches the scope.`,
+          error: `Workflow startUrl ${sanitizeTabContextUrl(workflow.startUrl)} is outside the workflow scope ${formatWorkflowScope(workflow)}. Update the workflow so startUrl matches the scope.`,
           ok: false,
         };
       }
@@ -848,9 +849,9 @@ export const runWorkflow = async (
       }
       if (!matchesWorkflowScope(workflow, url)) {
         return {
-          error: `Tab is at ${url}, but this workflow only runs on ${formatWorkflowScope(workflow)}. Navigate the tab there first, or save the workflow with a startUrl so runs navigate automatically.`,
+          error: `Tab is at ${sanitizeTabContextUrl(url)}, but this workflow only runs on ${formatWorkflowScope(workflow)}. Navigate the tab there first, or save the workflow with a startUrl so runs navigate automatically.`,
           ok: false,
-          pageUrl: url,
+          pageUrl: sanitizeTabContextUrl(url),
         };
       }
 
@@ -872,7 +873,7 @@ export const runWorkflow = async (
           // eslint-disable-next-line no-continue -- Mirrors the { navigate } path: same state, next page iteration.
           continue;
         }
-        return { error: evalResult.error, ok: false, pageUrl: url };
+        return { error: evalResult.error, ok: false, pageUrl: sanitizeTabContextUrl(url) };
       }
 
       // E. Increment pagesVisited and parse layer-2 envelope.
@@ -880,7 +881,11 @@ export const runWorkflow = async (
 
       const envelope = scriptEnvelopeSchema.safeParse(evalResult.value);
       if (!envelope.success) {
-        return { error: invalidValueError(evalResult.value, dryRun), ok: false, pageUrl: url };
+        return {
+          error: invalidValueError(evalResult.value, dryRun),
+          ok: false,
+          pageUrl: sanitizeTabContextUrl(url),
+        };
       }
 
       // Accumulate dryRunActions.
@@ -906,7 +911,7 @@ export const runWorkflow = async (
         return {
           error: envelope.data.error ?? 'Unknown script error.',
           ok: false,
-          pageUrl: url,
+          pageUrl: sanitizeTabContextUrl(url),
         };
       }
 
@@ -925,7 +930,11 @@ export const runWorkflow = async (
           };
         }
 
-        return { error: invalidValueError(envelope.data.value, dryRun), ok: false, pageUrl: url };
+        return {
+          error: invalidValueError(envelope.data.value, dryRun),
+          ok: false,
+          pageUrl: sanitizeTabContextUrl(url),
+        };
       }
 
       const innerValue = parsedValue.data;
@@ -955,9 +964,9 @@ export const runWorkflow = async (
           await deps.navigateTab(tabId, validationResult.navigateUrl);
         } catch (error) {
           return {
-            error: `Navigation to ${validationResult.navigateUrl} failed: ${error instanceof Error ? error.message : String(error)}`,
+            error: `Navigation to ${sanitizeTabContextUrl(validationResult.navigateUrl)} failed: ${error instanceof Error ? error.message : String(error)}`,
             ok: false,
-            pageUrl: url,
+            pageUrl: sanitizeTabContextUrl(url),
           };
         }
         // eslint-disable-next-line no-continue -- Clearer than deep nesting for this state machine.
@@ -965,7 +974,11 @@ export const runWorkflow = async (
       }
 
       // Anything else is invalid.
-      return { error: invalidValueError(innerValue, dryRun), ok: false, pageUrl: url };
+      return {
+        error: invalidValueError(innerValue, dryRun),
+        ok: false,
+        pageUrl: sanitizeTabContextUrl(url),
+      };
     }
 
     // 5. Loop exhausted.

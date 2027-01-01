@@ -11,6 +11,7 @@ import {
   evictConversationAtoms,
   queuedMessageAtomFamily,
   runningConversationIdsAtom,
+  remoteMcpHydratedAtom,
   remoteMcpStoreAtom,
   sessionCostAtomFamily,
   streamingMessageIdAtomFamily,
@@ -130,7 +131,9 @@ describe('per-conversation atom eviction', () => {
         },
       ],
     });
+    store.set(remoteMcpHydratedAtom, true);
     clearPerConversationAtoms();
     expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [] });
+    expect(store.get(remoteMcpHydratedAtom)).toBe(false);
   });
 });

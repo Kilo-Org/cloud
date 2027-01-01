@@ -310,6 +310,7 @@ import {
   draftAtomFamily,
   evictConversationAtoms,
   queuedMessageAtomFamily,
+  remoteMcpHydratedAtom,
   runningConversationIdsAtom,
   streamingAssistantTextAtomFamily,
   streamingMessageIdAtomFamily,
@@ -1361,6 +1362,32 @@ describe('hidden panel idle work', () => {
     expect(signals).toHaveLength(2);
     expect(panelFixture.refreshRemoteMcpServersOnMount).toHaveBeenCalledTimes(2);
     expect(panelFixture.hydrateStoredDrafts).toHaveBeenCalledOnce();
+  });
+
+  it('marks shared remote MCP hydration after loading storage while visible', async () => {
+    render(renderPanelWithVisibility(true));
+
+    await waitFor(() => {
+      expect(store.get(remoteMcpHydratedAtom)).toBe(true);
+    });
+    expect(panelFixture.loadRemoteMcpStore).toHaveBeenCalledOnce();
+  });
+
+  it('leaves shared remote MCP hydration unset when hidden before loading completes', async () => {
+    const pendingLoad = Promise.withResolvers<{ servers: never[] }>();
+    panelFixture.loadRemoteMcpStore.mockReturnValueOnce(pendingLoad.promise);
+    const view = render(renderPanelWithVisibility(true));
+    await waitFor(() => {
+      expect(panelFixture.loadRemoteMcpStore).toHaveBeenCalledOnce();
+    });
+
+    view.rerender(renderPanelWithVisibility(false));
+    await act(async () => {
+      pendingLoad.resolve({ servers: [] });
+      await Promise.resolve();
+    });
+
+    expect(store.get(remoteMcpHydratedAtom)).toBe(false);
   });
 
   it('retries draft hydration on show when hidden before it completes', async () => {

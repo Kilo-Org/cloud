@@ -1,8 +1,8 @@
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { createRequire } from 'node:module';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from '@jest/globals';
+import { installLinkedom } from '@/tests/setup/installLinkedom';
 import { SeatsGroup } from './SeatsGroup';
 
 type CheckoutOrganization = { id: string; name: string; plan: 'teams' | 'enterprise' };
@@ -90,66 +90,17 @@ beforeEach(() => {
   };
 });
 
-type LinkedomModule = {
-  parseHTML: (html: string) => { window: Record<string, any>; document: Document };
-};
-
 type Mounted = { container: HTMLElement; root: Root; cleanup: () => void };
 let mounted: Mounted | undefined;
 
-function installDom(): { container: HTMLElement; cleanup: () => void } {
-  const requireFromHere = createRequire(__filename);
-  let linkedom: LinkedomModule;
-  try {
-    linkedom = requireFromHere('linkedom') as LinkedomModule;
-  } catch {
-    linkedom = requireFromHere(
-      '../../../../node_modules/.pnpm/linkedom@0.18.12/node_modules/linkedom'
-    ) as LinkedomModule;
-  }
-
-  const { window, document } = linkedom.parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>'
-  );
-  const installed = {
-    window,
-    self: window,
-    document,
-    HTMLElement: window.HTMLElement,
-    Element: window.Element,
-    Node: window.Node,
-    Text: window.Text,
-    Comment: window.Comment,
-    DocumentFragment: window.DocumentFragment,
-    Document: window.Document,
-    SVGElement: window.SVGElement,
-    Event: window.Event,
-    CustomEvent: window.CustomEvent,
-    navigator: window.navigator,
-    requestAnimationFrame: (callback: FrameRequestCallback) =>
-      setTimeout(() => callback(Date.now()), 0),
-    cancelAnimationFrame: (id: number) => clearTimeout(id),
-    IS_REACT_ACT_ENVIRONMENT: true,
-  };
-  const saved = Object.keys(installed).map(
-    name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
-  );
-  Object.assign(globalThis, installed);
-  const container = document.getElementById('root');
-  if (!container) throw new Error('linkedom root missing');
-  return {
-    container: container as HTMLElement,
-    cleanup: () => {
-      for (const [name, descriptor] of saved) {
-        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-        else Reflect.deleteProperty(globalThis, name);
-      }
-    },
-  };
-}
-
 function mount() {
-  const dom = installDom();
+  const dom = installLinkedom({
+    globals: {
+      requestAnimationFrame: (callback: FrameRequestCallback) =>
+        setTimeout(() => callback(Date.now()), 0),
+      cancelAnimationFrame: (id: number) => clearTimeout(id),
+    },
+  });
   const entry: Mounted = {
     container: dom.container,
     root: undefined as unknown as Root,

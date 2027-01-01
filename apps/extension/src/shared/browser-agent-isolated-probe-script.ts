@@ -179,7 +179,7 @@ export const runIsolatedAgentProbe = (
       return 'payment';
     }
 
-    // Mirrors `classifyFormField` in `browser-agent-checks.ts`: only a field a person types text into, so a `show-password` checkbox or button stays an ordinary control.
+    // Only a field a person types text into, so a `show-password` checkbox or button stays an ordinary control.
     const textEntry =
       htmlNameOf(element) === 'textarea' ||
       (htmlNameOf(element) === 'input' &&

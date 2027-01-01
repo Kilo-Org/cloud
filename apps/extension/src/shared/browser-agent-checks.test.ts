@@ -4,7 +4,6 @@ import {
   applyAgentSnapshotLine,
   canStartDownload,
   canonicalizeBrowserToolArguments,
-  classifyFormField,
   createSensitiveValueMasker,
   createStepTokenStore,
   downloadTierOf,
@@ -481,26 +480,6 @@ describe('step tokens', () => {
 });
 
 describe('sensitive form fields', () => {
-  it('classifies password, one-time-code and payment fields', () => {
-    expect(classifyFormField({ type: 'password' })).toBe('password');
-    expect(classifyFormField({ autocomplete: 'one-time-code' })).toBe('one-time-code');
-    expect(classifyFormField({ autocomplete: 'section-a cc-number' })).toBe('payment');
-    expect(classifyFormField({ name: 'card-number' })).toBe('payment');
-    expect(classifyFormField({ name: 'email', type: 'email' })).toBeUndefined();
-  });
-
-  it('classifies a password shown as text', () => {
-    expect(classifyFormField({ autocomplete: 'current-password', type: 'text' })).toBe('password');
-    expect(classifyFormField({ autocomplete: 'section-a new-password' })).toBe('password');
-    expect(classifyFormField({ name: 'userPassword', type: 'text' })).toBe('password');
-    expect(classifyFormField({ id: 'login_pwd' })).toBe('password');
-  });
-
-  it('leaves the control that shows a password ordinary', () => {
-    expect(classifyFormField({ id: 'show-password', type: 'checkbox' })).toBeUndefined();
-    expect(classifyFormField({ name: 'password', type: 'submit' })).toBeUndefined();
-  });
-
   it('knows the current consent routes of Slack, Atlassian and Facebook', () => {
     const cases = [
       'https://slack.com/oauth/v2/authorize?client_id=1',

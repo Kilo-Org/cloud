@@ -187,13 +187,23 @@ describe('what a page can hide from the isolated probe', () => {
   });
 
   it.each([
-    ['<input id="field" autocomplete="current-password">', ['password']],
+    ['<input id="field" type="password">', ['password']],
+    ['<input id="field" autocomplete="one-time-code">', ['one-time-code']],
+    ['<input id="field" autocomplete="section-a cc-number">', ['payment']],
+    ['<input id="field" name="card-number">', ['payment']],
+    ['<input id="field" name="email" type="email">', []],
+    ['<input id="field" autocomplete="current-password" type="text">', ['password']],
+    ['<input id="field" autocomplete="section-a new-password">', ['password']],
     ['<input id="field" name="userPassword" type="text">', ['password']],
-    ['<input id="login-pwd" name="code" type="text">', ['password']],
+    ['<input id="login_pwd" name="code" type="text">', ['password']],
     ['<input id="show-password" type="checkbox">', []],
     ['<button id="show-password">Show</button>', []],
+    ['<input id="field" name="password" type="submit">', []],
+    ['<textarea id="field" name="userPassword"></textarea>', ['password']],
+    ['<textarea id="field" type="password"></textarea>', []],
+    ['<select id="field" name="userPassword"></select>', []],
   ])('classifies %s', (html, kinds) => {
-    const answer = runInPage(html, 'target', { selector: 'input, button' });
+    const answer = runInPage(html, 'target', { selector: 'input, button, textarea, select' });
 
     expect(answer).toMatchObject({ probe: { fields: kinds.map(kind => ({ kind })) } });
   });

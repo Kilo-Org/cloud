@@ -77,6 +77,10 @@ const REUSABLE_DISPLAY_OMISSIONS = new Set<FileOmissionReason>([
   'line_limit',
 ]);
 const PATCH_FIELD_PREFIX_BYTES = Buffer.byteLength(',"patch":');
+const DIFF_FIELD_PREFIX_BYTES = Buffer.byteLength(',"diff":');
+const CONTENT_FIELD_PREFIX_BYTES = Buffer.byteLength(',"content":');
+const AVAILABLE_DIFF_PATCH_PREFIX_BYTES = Buffer.byteLength('{"status":"available","patch":');
+const RECORD_FIELD_BYTES_DELTA = DIFF_FIELD_PREFIX_BYTES + CONTENT_FIELD_PREFIX_BYTES;
 const MIN_RECOVERY_PATCH_BYTES = PATCH_FIELD_PREFIX_BYTES + 2;
 const MAX_BLOB_CACHE_BYTES = 8 * 1024 * 1024;
 const MAX_BLOB_PREFETCH_BYTES = 8 * 1024 * 1024;
@@ -1134,9 +1138,73 @@ async function collectSnapshotFiles({
   const fetchedTrackedGroups = new Set<string>();
   let remainingRecoveryPatchBytes = recoveryBudgetBytes;
 
-  function patchCost(patch: string): number {
-    return PATCH_FIELD_PREFIX_BYTES + encodedBytes(patch);
+  type ComponentEncoding = { bytes: number; patchCost?: number };
+  type RecordEncoding = {
+    metadataBytes: number;
+    diffBytes: number;
+    contentBytes: number;
+    bytes: number;
+    patchCost?: number;
+  };
+
+  function metadataBytes(record: WorktreeFileRecord): number {
+    return encodedBytes({
+      schemaVersion: record.schemaVersion,
+      revision: record.revision,
+      path: record.path,
+      scope: record.scope,
+    });
   }
+
+  function encodeDiff(diff: WorktreeFileRecord['diff']): ComponentEncoding {
+    if (diff.status === 'available') {
+      const patchBytes = encodedBytes(diff.patch);
+      return {
+        bytes: AVAILABLE_DIFF_PATCH_PREFIX_BYTES + patchBytes + 1,
+        patchCost: PATCH_FIELD_PREFIX_BYTES + patchBytes,
+      };
+    }
+    return { bytes: encodedBytes(diff) };
+  }
+
+  function encodeContent(content: WorktreeFileRecord['content']): number {
+    return encodedBytes(content);
+  }
+
+  function encodeRecord(
+    record: WorktreeFileRecord,
+    previous?: { record: WorktreeFileRecord; encoding: RecordEncoding }
+  ): RecordEncoding {
+    const sameMetadata =
+      previous !== undefined &&
+      previous.record.schemaVersion === record.schemaVersion &&
+      previous.record.revision === record.revision &&
+      previous.record.path === record.path &&
+      previous.record.scope === record.scope;
+    const metadata = sameMetadata ? previous.encoding.metadataBytes : metadataBytes(record);
+    let diffEncoding: ComponentEncoding;
+    if (previous !== undefined && previous.record.diff === record.diff) {
+      diffEncoding = {
+        bytes: previous.encoding.diffBytes,
+        patchCost: previous.encoding.patchCost,
+      };
+    } else {
+      diffEncoding = encodeDiff(record.diff);
+    }
+    const contentBytes =
+      previous !== undefined && previous.record.content === record.content
+        ? previous.encoding.contentBytes
+        : encodeContent(record.content);
+    return {
+      metadataBytes: metadata,
+      diffBytes: diffEncoding.bytes,
+      contentBytes,
+      bytes: metadata + diffEncoding.bytes + contentBytes + RECORD_FIELD_BYTES_DELTA,
+      patchCost: diffEncoding.patchCost,
+    };
+  }
+
+  const recordEncodings = records.map(record => encodeRecord(record));
 
   function deleteCachedBlob(key: string): void {
     const cached = blobCache.get(key);
@@ -1205,19 +1273,23 @@ async function collectSnapshotFiles({
   function replace(record: WorktreeFileRecord): FileOmissionReason | undefined {
     const index = indices.get(worktreeFileIdentity(record));
     if (index === undefined) throw new Error(CAPTURE_FAILED);
-    const bytes = encodedBytes(record);
-    if (bytes > MAX_WORKTREE_FILE_BYTES) return 'too_large';
-    const nextBytes = totalBytes - encodedBytes(records[index]) + bytes;
+    const previousRecord = records[index];
+    const previousEncoding = recordEncodings[index];
+    const encoding = encodeRecord(record, {
+      record: previousRecord,
+      encoding: previousEncoding,
+    });
+    if (encoding.bytes > MAX_WORKTREE_FILE_BYTES) return 'too_large';
+    const nextBytes = totalBytes - previousEncoding.bytes + encoding.bytes;
     if (nextBytes > MAX_WORKTREE_SNAPSHOT_BYTES) return 'budget_exhausted';
     if (remainingRecoveryPatchBytes !== undefined) {
-      const previous = records[index];
-      const previousCost =
-        previous.diff.status === 'available' ? patchCost(previous.diff.patch) : 0;
-      const nextCost = record.diff.status === 'available' ? patchCost(record.diff.patch) : 0;
+      const previousCost = previousEncoding.patchCost ?? 0;
+      const nextCost = encoding.patchCost ?? 0;
       if (nextCost - previousCost > remainingRecoveryPatchBytes) return 'budget_exhausted';
       remainingRecoveryPatchBytes -= nextCost - previousCost;
     }
     records[index] = record;
+    recordEncodings[index] = encoding;
     totalBytes = nextBytes;
     return undefined;
   }

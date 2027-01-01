@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { restoreWorktreeRecovery } from '../control-plane/worktree-recovery.js';
 import {
   MAX_WORKTREE_CHANGES_BYTES,
+  MAX_WORKTREE_FILE_BYTES,
   MAX_WORKTREE_PATCH_LINES,
 } from '../../../src/shared/worktree-changes-wire.js';
 import { git as runGit } from '../utils.js';
@@ -1230,6 +1231,140 @@ describe('scoped worktree capture', () => {
       status: 'available',
       patch: expect.stringContaining('-small base\n+small changed\n'),
     });
+  });
+
+  it('reuses cached patch and content encodings across snapshot record updates', async () => {
+    const original = `${'A'.repeat(70_000)}\n`;
+    const committed = `${'B'.repeat(70_000)}\n`;
+    const working = `${'C'.repeat(70_000)}\n`;
+    await commit(original);
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    await commit(committed);
+    await writeFile(join(directory, 'same.txt'), working);
+
+    const originalStringify = JSON.stringify;
+    let totalLargeSerializations = 0;
+    let patchSerializations = 0;
+    const stringifySpy = spyOn(JSON, 'stringify').mockImplementation(((
+      value: unknown,
+      replacer?: unknown,
+      space?: unknown
+    ) => {
+      const output = (
+        originalStringify as (
+          value: unknown,
+          replacer?: unknown,
+          space?: unknown
+        ) => string | undefined
+      )(value, replacer, space);
+      if (typeof output === 'string' && output.length >= 32_000) {
+        totalLargeSerializations += 1;
+        if (output.includes('diff --git a/same.txt')) patchSerializations += 1;
+      }
+      return output;
+    }) as typeof JSON.stringify);
+    let snapshot;
+    try {
+      snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+    } finally {
+      stringifySpy.mockRestore();
+    }
+
+    expect(snapshot.files).toHaveLength(2);
+    const committedRecord = snapshot.files.find(file => file.scope === 'against-base-branch');
+    const uncommittedRecord = snapshot.files.find(file => file.scope === 'uncommitted');
+    expect(committedRecord?.diff.status).toBe('available');
+    if (committedRecord?.diff.status === 'available') {
+      expect(committedRecord.diff.patch).toContain(`-${original}`);
+      expect(committedRecord.diff.patch).toContain(`+${committed}`);
+    }
+    expect(committedRecord?.content).toEqual({
+      status: 'available',
+      source: 'current',
+      text: committed,
+    });
+    expect(uncommittedRecord?.diff.status).toBe('available');
+    if (uncommittedRecord?.diff.status === 'available') {
+      expect(uncommittedRecord.diff.patch).toContain(`-${committed}`);
+      expect(uncommittedRecord.diff.patch).toContain(`+${working}`);
+    }
+    expect(uncommittedRecord?.content).toEqual({
+      status: 'available',
+      source: 'current',
+      text: working,
+    });
+    expect(snapshot.recovery?.files).toHaveLength(1);
+    expect(snapshot.recovery?.files[0]?.patch).toContain(`-${original}`);
+    expect(snapshot.recovery?.files[0]?.patch).toContain(`+${working}`);
+    expect(patchSerializations).toBeLessThanOrEqual(4);
+    expect(totalLargeSerializations).toBeLessThanOrEqual(6);
+  });
+
+  async function captureAtRecordByteBoundary(extraBytes: number) {
+    await writeFile(join(directory, 'same.txt'), 'working\n');
+    let injectedPatch: string | undefined;
+    const injectedGit: typeof runGit = async (args, options) => {
+      const result = await runGit(args, options);
+      if (
+        injectedPatch === undefined &&
+        args.includes('--patch') &&
+        args.includes('--diff-filter=AMD') &&
+        result.stdoutBytes
+      ) {
+        const bytes = Buffer.from(result.stdoutBytes);
+        const separator = bytes.indexOf('\0\0');
+        if (separator < 0) throw new Error('Expected raw header separator');
+        const originalPatch = bytes.subarray(separator + 2).toString('utf8');
+        const patchWith = (filler: number) => {
+          const replaced = originalPatch.replace(/\+working\n$/, `+${'x'.repeat(filler)}\n`);
+          if (replaced === originalPatch) throw new Error('Expected working patch line');
+          return replaced;
+        };
+        const recordBytes = (patch: string) =>
+          Buffer.byteLength(
+            JSON.stringify({
+              schemaVersion: 1,
+              revision: 1,
+              path: 'same.txt',
+              scope: 'uncommitted',
+              diff: { status: 'available', patch },
+              content: { status: 'unavailable', reason: 'budget_exhausted' },
+            })
+          );
+        const target = MAX_WORKTREE_FILE_BYTES + extraBytes;
+        const filler = target - recordBytes(patchWith(0));
+        if (filler < 0) throw new Error('Synthetic patch boundary is too small');
+        injectedPatch = patchWith(filler);
+        if (recordBytes(injectedPatch) !== target) {
+          throw new Error('Expected exact record byte boundary');
+        }
+        return {
+          ...result,
+          stdoutBytes: Buffer.concat([
+            bytes.subarray(0, separator + 2),
+            Buffer.from(injectedPatch),
+          ]),
+        };
+      }
+      return result;
+    };
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
+    if (injectedPatch === undefined) throw new Error('Expected injected patch');
+    const record = snapshot.files.find(
+      file => file.path === 'same.txt' && file.scope === 'uncommitted'
+    );
+    return { record, injectedPatch };
+  }
+
+  it('accepts a replacement record at the exact encoded byte limit', async () => {
+    const { record, injectedPatch } = await captureAtRecordByteBoundary(0);
+    expect(record?.diff).toEqual({ status: 'available', patch: injectedPatch });
+  });
+
+  it('rejects a replacement record one byte over the encoded byte limit', async () => {
+    const { record, injectedPatch } = await captureAtRecordByteBoundary(1);
+    expect(Buffer.byteLength(injectedPatch)).toBeGreaterThan(0);
+    expect(record?.diff).toEqual({ status: 'omitted', reason: 'too_large' });
   });
 
   it('generates added and deleted patches in memory that restore through recovery', async () => {

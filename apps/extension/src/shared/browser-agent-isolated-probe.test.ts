@@ -242,6 +242,55 @@ describe('isolated agent probe in the page', () => {
     });
   });
 
+  it('classifies password, one-time-code and payment form fields', () => {
+    const page =
+      '<form><input id="pw" type="password"><input id="otp" autocomplete="one-time-code">' +
+      '<input id="cc" autocomplete="section-a cc-number"><input id="card" name="card-number">' +
+      '<input id="email" name="email" type="email"></form>';
+    const expected = {
+      '#pw': 'password',
+      '#otp': 'one-time-code',
+      '#cc': 'payment',
+      '#card': 'payment',
+    };
+
+    for (const [selector, kind] of Object.entries(expected)) {
+      expect(runInPage(page, 'target', { selector })).toStrictEqual({
+        probe: { fields: [{ kind }], inPaymentForm: true, paymentFormSubmit: false },
+      });
+    }
+
+    expect(runInPage(page, 'target', { selector: '#email' })).toStrictEqual({
+      probe: { fields: [], inPaymentForm: true, paymentFormSubmit: false },
+    });
+  });
+
+  it('classifies a password shown as text by its autocomplete token or name', () => {
+    const page =
+      '<input id="current" autocomplete="current-password" type="text">' +
+      '<input id="new" autocomplete="section-a new-password">' +
+      '<input id="named" name="userPassword" type="text">' +
+      '<input id="login_pwd">';
+
+    for (const selector of ['#current', '#new', '#named', '#login_pwd']) {
+      expect(runInPage(page, 'target', { selector })).toStrictEqual({
+        probe: { fields: [{ kind: 'password' }], inPaymentForm: false, paymentFormSubmit: false },
+      });
+    }
+  });
+
+  it('leaves controls that only show or submit a password ordinary', () => {
+    const page =
+      '<input id="show-password" type="checkbox">' +
+      '<input id="submit-password" name="password" type="submit">';
+
+    for (const selector of ['#show-password', '#submit-password']) {
+      expect(runInPage(page, 'target', { selector })).toStrictEqual({
+        probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
+      });
+    }
+  });
+
   it('classifies a label by the password field it names', () => {
     const page = '<form><label id="pw-label">Password <input type="password"></label></form>';
 

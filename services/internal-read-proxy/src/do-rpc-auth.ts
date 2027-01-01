@@ -323,8 +323,11 @@ function logAuth(
 
 /**
  * Signs one DO RPC call from this Worker's provisioned key (previous-only provisioning signs
- * with the previous key, which the verifier accepts during rotation). Returns `undefined`
- * when no usable key resolves. Only a keyless development DO accepts unsigned calls.
+ * with the previous key, which the verifier accepts during rotation). Fails closed and
+ * returns `undefined`, logging `sign_failed` with reason `key_malformed`, whenever any
+ * provisioned HMAC key is malformed, even if the other key is valid. Also returns
+ * `undefined` when no usable key resolves. Only a keyless development DO accepts unsigned
+ * calls.
  */
 export async function signDoRpcCall(
   env: Env,

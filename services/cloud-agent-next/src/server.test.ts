@@ -3810,7 +3810,7 @@ describe('server /internal/widgets/approval-keys', () => {
     });
   });
 
-  it('reads Session DOs in bounded waves', async () => {
+  it('reads Session DOs with bounded concurrency', async () => {
     const sessionCount = WIDGET_APPROVAL_KEY_BATCH_CONCURRENCY + 2;
     const kiloSessionIdFor = (index: number) =>
       `ses_000000000000${String(index + 1).padStart(14, '0')}`;
@@ -3849,8 +3849,8 @@ describe('server /internal/widgets/approval-keys', () => {
       )
     );
 
-    // The first wave never settles until released, so any call beyond the
-    // bound would be visible before the wave finishes.
+    // None of the first reads settles until released, so any call beyond the
+    // bound would be visible while they are still pending.
     await vi.waitFor(() =>
       expect(getPendingInteractions).toHaveBeenCalledTimes(WIDGET_APPROVAL_KEY_BATCH_CONCURRENCY)
     );
@@ -3862,6 +3862,76 @@ describe('server /internal/widgets/approval-keys', () => {
     expect(getPendingInteractions).toHaveBeenCalledTimes(sessionCount);
     await expect(response.json()).resolves.toEqual({
       approvals: sessionIds.map(() => ({ approvalKey: null, command: null })),
+    });
+  });
+
+  it('refills a freed slot while other Session DO reads are still pending', async () => {
+    const sessionCount = WIDGET_APPROVAL_KEY_BATCH_CONCURRENCY + 1;
+    const kiloSessionIdFor = (index: number) =>
+      `ses_000000000000${String(index + 1).padStart(14, '0')}`;
+    const sessionIds = Array.from(
+      { length: sessionCount },
+      (_, index) => `workspace_00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`
+    );
+    const held = Array.from({ length: WIDGET_APPROVAL_KEY_BATCH_CONCURRENCY }, () =>
+      Promise.withResolvers<{ questions: unknown[]; permissions: unknown[] }>()
+    );
+    const getPendingInteractions = vi.fn();
+    for (const deferred of held) getPendingInteractions.mockReturnValueOnce(deferred.promise);
+    getPendingInteractions.mockResolvedValue({
+      questions: [],
+      permissions: [{ id: 'per_widget_tail' }],
+    });
+    const env = createEnv();
+    env.SANDBOX_SESSION.idFromName.mockImplementation((name: string) => name);
+    env.SANDBOX_SESSION.get.mockReturnValue({ getPendingInteractions });
+    resolveCurrentSessionsAccessMock.mockResolvedValue(
+      new Map(
+        sessionIds.map((cloudAgentSessionId, index) => [
+          cloudAgentSessionId,
+          { kiloSessionId: kiloSessionIdFor(index), organizationId: 'org_1' },
+        ])
+      )
+    );
+
+    const responsePromise = Promise.resolve(
+      fetchWorker(
+        approvalKeysRequest({
+          ...body,
+          sessions: sessionIds.map((cloudAgentSessionId, index) => ({
+            kiloSessionId: kiloSessionIdFor(index),
+            cloudAgentSessionId,
+          })),
+        }),
+        env
+      )
+    );
+
+    await vi.waitFor(() =>
+      expect(getPendingInteractions).toHaveBeenCalledTimes(WIDGET_APPROVAL_KEY_BATCH_CONCURRENCY)
+    );
+    held[0]!.resolve({ questions: [], permissions: [] });
+    // Only the freed slot may start the next target; the remaining reads stay pending.
+    await vi.waitFor(() => expect(getPendingInteractions).toHaveBeenCalledTimes(sessionCount));
+    for (const deferred of held.slice(1)) {
+      deferred.resolve({ questions: [], permissions: [] });
+    }
+
+    const response = await responsePromise;
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      approvals: [
+        ...sessionIds
+          .slice(0, WIDGET_APPROVAL_KEY_BATCH_CONCURRENCY)
+          .map(() => ({ approvalKey: null, command: null })),
+        {
+          approvalKey: approvalKeyFor(
+            kiloSessionIdFor(WIDGET_APPROVAL_KEY_BATCH_CONCURRENCY),
+            'per_widget_tail'
+          ),
+          command: null,
+        },
+      ],
     });
   });
 

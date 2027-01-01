@@ -10,6 +10,7 @@ import {
   DEV_SENTINEL_PAYLOAD,
   PENDING_LINK_FAILURE_FALLBACK,
   PENDING_LINK_FAILURE_REASONS,
+  PendingLinkOfferWireSchema,
   REFRESH_REFUSAL_CODES,
   RefreshRefusalBodySchema,
   parseAdmissionRecoveryHint,
@@ -98,6 +99,43 @@ describe('pending link failure reasons', () => {
   ])('coerces %s to the generic failure', (_label, value) => {
     expect(parsePendingLinkFailureReason(value)).toBe(PENDING_LINK_FAILURE_FALLBACK);
     expect(parsePendingLinkFailureReason(value)).toBe('LINKING-FAILED');
+  });
+});
+
+describe('pending link offer wire shape', () => {
+  const offer = {
+    token: 'link-token',
+    provider: 'github',
+    email: 'person@example.com',
+    methods: ['google', 'passkey'],
+    emailCode: true,
+    expiresAt: '2026-11-09T12:15:00.000Z',
+  };
+
+  it('accepts the contract shape and strips extra fields', () => {
+    expect(PendingLinkOfferWireSchema.parse({ ...offer, extra: true })).toEqual(offer);
+  });
+
+  it('accepts an offset timestamp and an empty method list', () => {
+    expect(
+      PendingLinkOfferWireSchema.parse({
+        ...offer,
+        methods: [],
+        expiresAt: '2026-11-09T13:15:00+01:00',
+      })
+    ).toEqual({ ...offer, methods: [], expiresAt: '2026-11-09T13:15:00+01:00' });
+  });
+
+  it.each([
+    ['an empty token', { ...offer, token: '' }],
+    ['an empty provider', { ...offer, provider: '' }],
+    ['an empty email', { ...offer, email: '' }],
+    ['an empty method', { ...offer, methods: [''] }],
+    ['a non-boolean emailCode', { ...offer, emailCode: 'yes' }],
+    ['a non-ISO expiry', { ...offer, expiresAt: 'in 15 minutes' }],
+    ['a numeric expiry', { ...offer, expiresAt: 1_700_000_000_000 }],
+  ])('rejects %s', (_label, body) => {
+    expect(PendingLinkOfferWireSchema.safeParse(body).success).toBe(false);
   });
 });
 

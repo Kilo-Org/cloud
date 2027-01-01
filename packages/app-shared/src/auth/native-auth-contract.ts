@@ -115,6 +115,18 @@ export function parsePendingLinkFailureReason(value: unknown): PendingLinkFailur
   );
 }
 
+/** Wire shape of the pending-link offer a DIFFERENT-OAUTH refusal carries. */
+export const PendingLinkOfferWireSchema = z.object({
+  token: z.string().min(1),
+  provider: z.string().min(1),
+  email: z.string().min(1),
+  methods: z.array(z.string().min(1)),
+  emailCode: z.boolean(),
+  expiresAt: z.iso.datetime({ offset: true }),
+});
+
+export type PendingLinkOfferWire = z.infer<typeof PendingLinkOfferWireSchema>;
+
 /** The refusal codes the frozen native refresh route returns with HTTP 401. */
 export const REFRESH_REFUSAL_CODES = [
   'INVALID_REFRESH_TOKEN',

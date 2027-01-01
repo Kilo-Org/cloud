@@ -88,6 +88,7 @@ import {
   authAuditRequestFromHeaders,
   type AuthAuditAttempt,
 } from '@/lib/auth/auth-audit';
+import type { PendingLinkOfferWire } from '@kilocode/app-shared/auth';
 
 const posthogClient = PostHogClient();
 
@@ -153,19 +154,17 @@ async function settlementFailureResponse(
     const created = await createPendingLinkForDifferentOAuth(args, failure);
     if (created) {
       const row = created.pendingLink;
+      const pendingLink: PendingLinkOfferWire = {
+        token: created.secret,
+        provider: row.provider,
+        email: row.email,
+        // The app uses GitHub to offer browser sign-in. None of these methods imply enrollment.
+        methods: ['apple', 'google', 'passkey', 'email', 'github'],
+        emailCode: row.email_code_allowed,
+        expiresAt: new Date(row.expires_at).toISOString(),
+      };
       return NextResponse.json(
-        {
-          error: failure.error,
-          pendingLink: {
-            token: created.secret,
-            provider: row.provider,
-            email: row.email,
-            // The app uses GitHub to offer browser sign-in. None of these methods imply enrollment.
-            methods: ['apple', 'google', 'passkey', 'email', 'github'],
-            emailCode: row.email_code_allowed,
-            expiresAt: new Date(row.expires_at).toISOString(),
-          },
-        },
+        { error: failure.error, pendingLink },
         { status: 403, headers: { 'Cache-Control': 'no-store' } }
       );
     }

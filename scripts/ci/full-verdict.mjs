@@ -210,7 +210,8 @@ function workspaceSteps(identity) {
       : ['Run UTS Worker test shards'];
   }
   if (name === 'auto-routing-benchmark') {
-    if (suite === 'deploy') return ['Run auto-routing-benchmark deploy tests'];
+    if (suite.startsWith('deploy-') || suite.startsWith('legacy-cancel-'))
+      return ['Run auto-routing-benchmark deploy tests'];
     if (suite === 'python') return ['Run auto-routing-benchmark Python tests'];
     return ['Run auto-routing-benchmark vitest tests'];
   }

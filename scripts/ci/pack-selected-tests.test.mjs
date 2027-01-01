@@ -8,8 +8,10 @@ import {
   PACKED_CONCURRENCY,
   SPECIAL_SUITES,
   TARGET_LANE_SECONDS,
+  UNKNOWN_WEIGHT_SECONDS,
   commandFor,
   isHeavyWorkerdSuite,
+  isPackable,
   logicalId,
   packMatrix,
   planFromEnv,
@@ -72,10 +74,11 @@ function broad() {
   for (let i = 1; i <= 4; i++) rows.push(row('cloudflare-uts', 'services/uts', `repo-script-${i}`));
   for (let i = 1; i <= 8; i++)
     rows.push(row('auto-routing-benchmark', 'services/auto-routing-benchmark', `vitest-${i}`));
-  rows.push(row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'deploy'));
+  for (const suite of ['deploy-1', 'deploy-2', 'legacy-cancel-1', 'legacy-cancel-2'])
+    rows.push(row('auto-routing-benchmark', 'services/auto-routing-benchmark', suite));
   rows.push(row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'python'));
   for (let i = 1; i <= 6; i++) rows.push(row('kilo-chat', 'services/kilo-chat', `shard-${i}`));
-  for (let i = 1; i <= 4; i++)
+  for (let i = 1; i <= 8; i++)
     rows.push(row('cloudflare-session-sync', 'services/session-sync', `shard-${i}`));
   rows.push(row('cloudflare-session-sync', 'services/session-sync', 'scripts'));
   for (let i = 1; i <= 4; i++)
@@ -103,7 +106,7 @@ const commands = list =>
 
 test('broad selection preserves every logical workspace and suite exactly once', () => {
   const rows = broad();
-  assert.equal(rows.length, 119);
+  assert.equal(rows.length, 126);
   const { matrix, expected } = packMatrix(rows, {
     enabled: true,
     runnerMedium: MED,
@@ -126,6 +129,15 @@ test('broad selection preserves every logical workspace and suite exactly once',
   // Shard denominators are logical identity: /24 must survive.
   assert.ok(commands(flat(matrix)).some(c => c.includes('--shard=24/24')));
   assert.ok(!commands(flat(matrix)).some(c => /--shard=\d+\/(?:11|12)$/.test(c)));
+});
+
+test('every packable broad row carries an explicit measured weight', () => {
+  const ctx = { runnerMedium: MED, runnerDefault: DEF, heartbeatResponsible: false };
+  const unmeasured = broad()
+    .filter(member => isPackable(member, ctx))
+    .filter(member => weightFor(member) === UNKNOWN_WEIGHT_SECONDS)
+    .map(logicalId);
+  assert.deepEqual(unmeasured, []);
 });
 
 test('single workspace and empty selection retain their original semantics', () => {
@@ -335,7 +347,7 @@ test('mixed heavy and light selection packs without counting heavy solo-lane sec
   // the exact lane bounds pack the selection into 3 bins.
   const rows = [
     row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'vitest-3'),
-    row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'deploy'),
+    row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'deploy-1'),
     row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'vitest-4'),
     row('@kilocode/cloud-agent-profile', 'packages/cloud-agent-profile', null, DEF),
     row('@kilocode/worker-utils', 'packages/worker-utils', null, DEF),
@@ -352,7 +364,7 @@ test('mixed heavy and light selection packs without counting heavy solo-lane sec
     weights: {
       ...WEIGHTS,
       'auto-routing-benchmark#vitest-3': 63,
-      'auto-routing-benchmark#deploy': 59,
+      'auto-routing-benchmark#deploy-1': 59,
       'auto-routing-benchmark#vitest-4': 30,
     },
   });
@@ -732,15 +744,15 @@ test('split suites keep their widened denominators and per-file commands', () =>
     'shard-6',
   ]);
   assert.deepEqual(SPECIAL_SUITES['cloudflare-session-sync'], [
-    'shard-1',
-    'shard-2',
-    'shard-3',
-    'shard-4',
+    ...Array.from({ length: 8 }, (_, index) => `shard-${index + 1}`),
     'scripts',
   ]);
   assert.deepEqual(SPECIAL_SUITES['auto-routing-benchmark'], [
     ...Array.from({ length: 8 }, (_, index) => `vitest-${index + 1}`),
-    'deploy',
+    'deploy-1',
+    'deploy-2',
+    'legacy-cancel-1',
+    'legacy-cancel-2',
     'python',
   ]);
   for (const suite of ['mint-core', 'mint-policy', 'mint-ci', 'mint-refusals']) {

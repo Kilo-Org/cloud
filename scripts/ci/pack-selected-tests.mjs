@@ -40,10 +40,17 @@ export const SPECIAL_SUITES = {
   ],
   'cloudflare-internal-read-proxy': range('shard-', 2),
   'cloudflare-uts': [...range('shard-', 24), ...range('repo-script-', 4)],
-  'auto-routing-benchmark': [...range('vitest-', 8), 'deploy', 'python'],
+  'auto-routing-benchmark': [
+    ...range('vitest-', 8),
+    'deploy-1',
+    'deploy-2',
+    'legacy-cancel-1',
+    'legacy-cancel-2',
+    'python',
+  ],
   'kilo-chat': range('shard-', 6),
   'kilo-extension': range('shard-', 2),
-  'cloudflare-session-sync': [...range('shard-', 4), 'scripts'],
+  'cloudflare-session-sync': [...range('shard-', 8), 'scripts'],
   notifications: [...range('workers-', 4), 'node'],
 };
 function range(prefix, count) {
@@ -87,13 +94,25 @@ export const WEIGHTS = {};
   ].forEach((s, i) => put('cloudflare-sts', `rest-${i + 1}`, s));
   [22, 22, 22, 22].forEach((s, i) => put('cloudflare-sts', `node-${i + 1}`, s));
   [
-    26, 30, 25, 24, 28, 25, 23, 39, 29, 28, 26, 23, 21, 26, 24, 26, 38, 24, 23, 27, 28, 29, 30, 31,
+    26, 30, 25, 24, 28, 25, 23, 30, 29, 28, 26, 23, 21, 26, 24, 26, 16, 24, 23, 27, 28, 29, 30, 31,
   ].forEach((s, i) => put('cloudflare-uts', `shard-${i + 1}`, s));
   [30, 30, 30, 30].forEach((s, i) => put('cloudflare-uts', `repo-script-${i + 1}`, s));
-  [15, 21, 21].forEach((s, i) => put('auto-routing-benchmark', `vitest-${i + 1}`, s));
-  put('auto-routing-benchmark', 'deploy', 59);
+  [24, 16, 13, 25, 13, 18, 12, 13].forEach((s, i) =>
+    put('auto-routing-benchmark', `vitest-${i + 1}`, s)
+  );
+  put('auto-routing-benchmark', 'deploy-1', 24);
+  put('auto-routing-benchmark', 'deploy-2', 20);
+  put('auto-routing-benchmark', 'legacy-cancel-1', 4);
+  put('auto-routing-benchmark', 'legacy-cancel-2', 20);
   [24, 19, 20, 18, 19, 21].forEach((s, i) => put('kilo-chat', `shard-${i + 1}`, s));
+  put('notifications', 'workers-1', 19);
+  put('notifications', 'workers-2', 22);
+  put('notifications', 'workers-3', 21);
+  put('notifications', 'workers-4', 17);
   put('notifications', 'node', 3);
+  [21, 18, 16, 23, 15, 23, 15, 14].forEach((s, i) =>
+    put('cloudflare-session-sync', `shard-${i + 1}`, s)
+  );
   put('cloudflare-session-sync', 'scripts', 14);
   for (const [name, s] of Object.entries({
     '@kilocode/db': 35,
@@ -220,7 +239,13 @@ export function commandFor(member, scriptsFiles = null) {
   if (name === 'auto-routing-benchmark') {
     if (suite?.startsWith('vitest-'))
       return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('vitest-')}/8`];
-    if (suite === 'deploy') return ['pnpm', '--filter', name, 'run', 'test:deploy'];
+    const deployFile = {
+      'deploy-1': 'scripts/deploy.test.mjs',
+      'deploy-2': 'scripts/deploy-recovery.test.mjs',
+      'legacy-cancel-1': 'scripts/legacy-cancel.test.mjs',
+      'legacy-cancel-2': 'scripts/legacy-cancel-apply.test.mjs',
+    }[suite];
+    if (deployFile) return ['pnpm', '--filter', name, 'exec', 'node', '--test', deployFile];
   }
   if (name === 'kilo-chat' && suite?.startsWith('shard-'))
     return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('shard-')}/6`];
@@ -241,7 +266,7 @@ export function commandFor(member, scriptsFiles = null) {
   }
   if (name === 'cloudflare-session-sync') {
     if (suite?.startsWith('shard-'))
-      return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('shard-')}/4`];
+      return ['pnpm', '--filter', name, 'exec', 'vitest', 'run', `--shard=${shard('shard-')}/8`];
     if (suite === 'scripts') {
       const files = scriptsFiles ?? defaultSessionSyncScripts();
       if (files.length === 0)

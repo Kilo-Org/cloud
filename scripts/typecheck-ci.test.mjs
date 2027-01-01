@@ -10365,15 +10365,15 @@ test('packed commands and install filters match the legacy workflow steps', () =
       },
       'Run auto-routing-benchmark vitest tests',
     ]),
-    [
-      { name: 'auto-routing-benchmark', dir: 'services/auto-routing-benchmark', suite: 'deploy' },
+    ...['deploy-1', 'deploy-2', 'legacy-cancel-1', 'legacy-cancel-2'].map(suite => [
+      { name: 'auto-routing-benchmark', dir: 'services/auto-routing-benchmark', suite },
       'Run auto-routing-benchmark deploy tests',
-    ],
+    ]),
     ...[1, 6].map(shard => [
       { name: 'kilo-chat', dir: 'services/kilo-chat', suite: `shard-${shard}` },
       'Run kilo-chat tests',
     ]),
-    ...[1, 4].map(shard => [
+    ...[1, 8].map(shard => [
       { name: 'cloudflare-session-sync', dir: 'services/session-sync', suite: `shard-${shard}` },
       'Run session-sync vitest shards',
     ]),

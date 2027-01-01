@@ -586,7 +586,10 @@ jobs:
                 (. + {suite:"vitest-6", runner:$med}),
                 (. + {suite:"vitest-7", runner:$med}),
                 (. + {suite:"vitest-8", runner:$med}),
-                (. + {suite:"deploy", runner:$med}),
+                (. + {suite:"deploy-1", runner:$med}),
+                (. + {suite:"deploy-2", runner:$med}),
+                (. + {suite:"legacy-cancel-1", runner:$med}),
+                (. + {suite:"legacy-cancel-2", runner:$med}),
                 (. + {suite:"python", runner:$med})
               elif $n == "kilo-chat" then
                 (. + {suite:"shard-1", runner:$med}),
@@ -603,6 +606,10 @@ jobs:
                 (. + {suite:"shard-2", runner:$med}),
                 (. + {suite:"shard-3", runner:$med}),
                 (. + {suite:"shard-4", runner:$med}),
+                (. + {suite:"shard-5", runner:$med}),
+                (. + {suite:"shard-6", runner:$med}),
+                (. + {suite:"shard-7", runner:$med}),
+                (. + {suite:"shard-8", runner:$med}),
                 (. + {suite:"scripts", runner:$med})
               elif $n == "cloudflare-latency-ingest" then
                 (. + {runner:$default, fast:true})
@@ -4940,8 +4947,17 @@ jobs:
           pnpm --filter auto-routing-benchmark exec vitest run --shard="$SHARD/8"
 
       - name: Run auto-routing-benchmark deploy tests
-        if: matrix.workspace.name == 'auto-routing-benchmark' && matrix.workspace.suite == 'deploy' && steps.check_cache.outputs.cache-hit != 'true'
-        run: pnpm --filter auto-routing-benchmark run test:deploy
+        if: matrix.workspace.name == 'auto-routing-benchmark' && (startsWith(matrix.workspace.suite, 'deploy-') || startsWith(matrix.workspace.suite, 'legacy-cancel-')) && steps.check_cache.outputs.cache-hit != 'true'
+        env:
+          SUITE: ${{ matrix.workspace.suite }}
+        run: |
+          case "$SUITE" in
+            deploy-1) FILE=scripts/deploy.test.mjs ;;
+            deploy-2) FILE=scripts/deploy-recovery.test.mjs ;;
+            legacy-cancel-1) FILE=scripts/legacy-cancel.test.mjs ;;
+            legacy-cancel-2) FILE=scripts/legacy-cancel-apply.test.mjs ;;
+          esac
+          pnpm --filter auto-routing-benchmark exec node --test "$FILE"
 
       - name: Run kilo-chat tests
         if: matrix.workspace.name == 'kilo-chat' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'
@@ -4971,7 +4987,7 @@ jobs:
           SUITE: ${{ matrix.workspace.suite }}
         run: |
           SHARD="${SUITE#shard-}"
-          pnpm --filter cloudflare-session-sync exec vitest run --shard="$SHARD/4"
+          pnpm --filter cloudflare-session-sync exec vitest run --shard="$SHARD/8"
 
       - name: Run session-sync script tests
         if: matrix.workspace.name == 'cloudflare-session-sync' && matrix.workspace.suite == 'scripts' && steps.check_cache.outputs.cache-hit != 'true'

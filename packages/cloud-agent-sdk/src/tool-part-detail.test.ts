@@ -1,3 +1,4 @@
+import { kilo2MessageSchema } from '@kilocode/session-ingest-contracts';
 import type { Part } from './types';
 import { upsertPartDroppingStaleSyntheticParts } from './storage/helpers';
 import { cloudSessionMessagesPageSchema } from './cloud-conversation-schemas';
@@ -192,7 +193,7 @@ describe('readToolPartDetail', () => {
     expect(projectedPreview?.messages).toHaveLength(0);
     expect(
       readToolPartDetail({ kind: 'found', source, revision: 12, message }, {
-        id: 'msg_unresolved_detail',
+        id: 'msg_unresolved_detail_000000',
         messageID: 'msg_unresolved_detail',
         sessionID: 'ses_native',
         type: 'tool',
@@ -215,6 +216,305 @@ describe('readToolPartDetail', () => {
         },
       } as Part)
     ).toEqual({ kind: 'not_found' });
+  });
+
+  test('resolves a target tool detail beside an unresolved sibling with the same projection', () => {
+    const source = {
+      version: 'v2' as const,
+      session: {
+        id: 'ses_sibling',
+        location: { directory: '/workspace/app' },
+        time: { created: 1, updated: 2 },
+      },
+    };
+    const message = {
+      id: 'msg_sibling',
+      type: 'assistant',
+      time: { created: 1 },
+      content: [
+        { type: 'text', text: 'before' },
+        {
+          type: 'tool',
+          id: 'call_sibling',
+          name: 'browser',
+          state: {
+            status: 'completed',
+            input: {},
+            content: [{ type: 'file', uri: 'media:///private/shot.png', mime: 'image/png' }],
+          },
+        },
+        {
+          type: 'tool',
+          id: 'call_target',
+          name: 'subagent',
+          state: {
+            status: 'completed',
+            input: { agent: 'explore' },
+            metadata: { sessionID: 'ses_child' },
+            content: [
+              { type: 'text', text: 'line 1' },
+              { type: 'text', text: 'line 2' },
+            ],
+          },
+          time: { created: 3, completed: 9 },
+        },
+      ],
+    };
+    const targetPreview = {
+      ...preview,
+      id: 'msg_sibling_000002',
+      messageID: 'msg_sibling',
+      sessionID: 'ses_sibling',
+    };
+    expect(
+      readToolPartDetail({ kind: 'found', source, revision: 12, message }, targetPreview)
+    ).toEqual({
+      kind: 'found',
+      revision: 12,
+      part: {
+        id: 'msg_sibling_000002',
+        messageID: 'msg_sibling',
+        sessionID: 'ses_sibling',
+        type: 'tool',
+        callID: 'call_target',
+        tool: 'task',
+        state: {
+          status: 'completed',
+          input: { agent: 'explore', subagent_type: 'explore' },
+          metadata: { sessionID: 'ses_child', sessionId: 'ses_child' },
+          title: 'subagent',
+          output: 'line 1\nline 2',
+          time: { start: 3, end: 9 },
+        },
+      },
+    });
+  });
+
+  test('resolves a compaction target using its native content offset', () => {
+    const source = {
+      version: 'v2' as const,
+      session: {
+        id: 'ses_compaction',
+        location: { directory: '/workspace/app' },
+        time: { created: 1, updated: 2 },
+      },
+    };
+    const message = {
+      id: 'msg_compaction',
+      type: 'compaction',
+      time: { created: 1 },
+      content: [
+        {
+          type: 'tool',
+          id: 'call_sibling',
+          name: 'browser',
+          state: {
+            status: 'completed',
+            input: {},
+            content: [{ type: 'file', uri: 'media:///private/shot.png', mime: 'image/png' }],
+          },
+        },
+        {
+          type: 'tool',
+          id: 'call_target',
+          name: 'shell',
+          state: {
+            status: 'completed',
+            input: { command: 'ls' },
+            content: [{ type: 'text', text: 'out' }],
+          },
+          time: { created: 1, completed: 2 },
+        },
+      ],
+    };
+    expect(
+      readToolPartDetail(
+        { kind: 'found', source, revision: 12, message },
+        {
+          ...preview,
+          id: 'msg_compaction_000002',
+          messageID: 'msg_compaction',
+          sessionID: 'ses_compaction',
+        }
+      )
+    ).toMatchObject({
+      kind: 'found',
+      part: {
+        id: 'msg_compaction_000002',
+        messageID: 'msg_compaction',
+        sessionID: 'ses_compaction',
+        tool: 'bash',
+        state: { status: 'completed', output: 'out' },
+      },
+    });
+  });
+
+  test('validates only the target native content entry', () => {
+    const source = {
+      version: 'v2' as const,
+      session: {
+        id: 'ses_single',
+        location: { directory: '/workspace/app' },
+        time: { created: 1, updated: 2 },
+      },
+    };
+    const message = {
+      id: 'msg_single',
+      type: 'assistant',
+      time: { created: 1 },
+      content: [
+        null,
+        {
+          type: 'tool',
+          id: 'call_target',
+          name: 'shell',
+          state: {
+            status: 'completed',
+            input: { command: 'ls' },
+            content: [{ type: 'text', text: 'out' }],
+          },
+          time: { created: 1, completed: 2 },
+        },
+      ],
+    };
+    const targetPreview = {
+      ...preview,
+      id: 'msg_single_000001',
+      messageID: 'msg_single',
+      sessionID: 'ses_single',
+    };
+    const entrySchema = kilo2MessageSchema.shape.content.unwrap().element;
+    const entryParse = jest.spyOn(entrySchema, 'safeParse');
+    const messageParse = jest.spyOn(kilo2MessageSchema, 'safeParse');
+    try {
+      expect(
+        readToolPartDetail({ kind: 'found', source, revision: 12, message }, targetPreview)
+      ).toMatchObject({
+        kind: 'found',
+        part: { id: 'msg_single_000001', tool: 'bash', state: { output: 'out' } },
+      });
+      expect(entryParse).toHaveBeenCalledTimes(1);
+      expect(messageParse).not.toHaveBeenCalled();
+    } finally {
+      entryParse.mockRestore();
+      messageParse.mockRestore();
+    }
+  });
+
+  test('keeps target marker, malformed entry, and identity guards', () => {
+    const source = {
+      version: 'v2' as const,
+      session: {
+        id: 'ses_guards',
+        location: { directory: '/workspace/app' },
+        time: { created: 1, updated: 2 },
+      },
+    };
+    const entry = (overrides: Record<string, unknown> = {}) => ({
+      type: 'tool',
+      id: 'call_guard',
+      name: 'shell',
+      state: { status: 'completed', input: {}, content: [{ type: 'text', text: 'out' }] },
+      ...overrides,
+    });
+    const message = (content: unknown[]) => ({
+      id: 'msg_guard',
+      type: 'assistant',
+      time: { created: 1 },
+      content,
+    });
+    const targetPreview = {
+      ...preview,
+      id: 'msg_guard_000000',
+      messageID: 'msg_guard',
+      sessionID: 'ses_guards',
+    };
+    const read = (wire: unknown, part: Part = targetPreview) => readToolPartDetail(wire, part);
+    expect(
+      read({
+        kind: 'found',
+        source,
+        revision: 12,
+        message: message([entry({ cloudDetail: marker })]),
+      })
+    ).toEqual({ kind: 'not_found' });
+    expect(
+      read({
+        kind: 'found',
+        source,
+        revision: 12,
+        message: message([entry({ state: { status: 'completed' } })]),
+      })
+    ).toEqual({ kind: 'not_found' });
+    expect(
+      read({
+        kind: 'found',
+        source,
+        revision: 12,
+        message: { id: 'msg_guard', type: 'assistant', time: {}, content: [] },
+      })
+    ).toEqual({ kind: 'not_found' });
+    expect(
+      read(
+        {
+          kind: 'found',
+          source,
+          revision: 12,
+          message: message([entry()]),
+        },
+        { ...targetPreview, messageID: 'msg_other' }
+      )
+    ).toEqual({ kind: 'not_found' });
+  });
+
+  test('withholds a permanent http target attachment while keeping the tool part', () => {
+    const source = {
+      version: 'v2' as const,
+      session: {
+        id: 'ses_http',
+        location: { directory: '/workspace/app' },
+        time: { created: 1, updated: 2 },
+      },
+    };
+    const result = readToolPartDetail(
+      {
+        kind: 'found',
+        source,
+        revision: 12,
+        message: {
+          id: 'msg_http',
+          type: 'assistant',
+          time: { created: 1 },
+          content: [
+            {
+              type: 'tool',
+              id: 'call_http',
+              name: 'shell',
+              state: {
+                status: 'completed',
+                input: {},
+                content: [
+                  { type: 'file', uri: 'https://example.com/shot.png', mime: 'image/png' },
+                  { type: 'text', text: 'out' },
+                ],
+              },
+            },
+          ],
+        },
+      },
+      {
+        ...preview,
+        id: 'msg_http_000000',
+        messageID: 'msg_http',
+        sessionID: 'ses_http',
+      }
+    );
+    expect(result).toMatchObject({
+      kind: 'found',
+      part: { tool: 'bash', state: { output: 'out' } },
+    });
+    if (result.kind !== 'found') throw new Error('expected found detail');
+    expect(result.part.type).toBe('tool');
   });
 
   test('degrades a native detail whose user file is storage-free to absent', () => {

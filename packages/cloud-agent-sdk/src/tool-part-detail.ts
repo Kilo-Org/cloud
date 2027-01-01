@@ -4,9 +4,14 @@ import {
   cloudToolPartDetailWireSchema,
   kilo2MessageSchema,
   toolPartDetailRequestSchema,
+  type Kilo2Message,
 } from '@kilocode/session-ingest-contracts';
 import { cloudMessagePartSchema } from './cloud-conversation-schemas';
-import { projectKilo2Message } from './kilo2-source-messages';
+import {
+  kilo2PartPosition,
+  nativeContentOffset,
+  projectKilo2Message,
+} from './kilo2-source-messages';
 import type { Part, ToolPart } from './types';
 import { readToolDetailMarker } from './tool-detail-marker';
 import {
@@ -26,6 +31,16 @@ export {
   cloudToolPartDetailWireSchema,
   type CloudToolPartDetailWire,
 } from '@kilocode/session-ingest-contracts';
+
+const kilo2EnvelopeSchema = z
+  .object({
+    id: kilo2MessageSchema.shape.id,
+    type: z.string(),
+    time: kilo2MessageSchema.shape.time,
+    content: z.custom<readonly unknown[]>(Array.isArray),
+  })
+  .passthrough();
+const kilo2ContentEntrySchema = kilo2MessageSchema.shape.content.unwrap().element;
 
 export const cloudToolPartDetailInputSchema = z.object({
   sessionId: z.string().pipe(cloudAgentSessionIdSchema),
@@ -166,12 +181,25 @@ export function readToolPartDetail(wire: unknown, preview: Part): ToolPartDetail
     const parsed = cloudMessagePartSchema.safeParse(detail.part);
     part = parsed.success ? parsed.data : undefined;
   } else {
-    const message = kilo2MessageSchema.safeParse(detail.message);
-    // A message with no possible display keeps the preview on screen instead.
-    if (message.success)
-      part = projectKilo2Message(detail.source.session, message.data)?.parts.find(
-        item => item.id === preview.id
-      );
+    const envelope = kilo2EnvelopeSchema.safeParse(detail.message);
+    if (envelope.success) {
+      const offset = nativeContentOffset({ type: envelope.data.type } as Kilo2Message);
+      const position = kilo2PartPosition(envelope.data.id, preview.id);
+      const { content } = envelope.data;
+      const index = position === undefined ? undefined : position - offset;
+      const entry =
+        index === undefined || index < 0 || index >= content.length
+          ? undefined
+          : kilo2ContentEntrySchema.safeParse(content[index]);
+      if (entry?.success) {
+        const message = { ...envelope.data, content: [entry.data] } as Kilo2Message;
+        // A message with no possible display keeps the preview on screen instead.
+        const projected = projectKilo2Message(detail.source.session, message)?.parts.find(
+          item => item.type === 'tool'
+        );
+        if (projected !== undefined) part = { ...projected, id: preview.id };
+      }
+    }
   }
   if (
     part === undefined ||

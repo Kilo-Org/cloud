@@ -61,6 +61,21 @@ describe('extension model picker rows', () => {
     ]);
   });
 
+  it('recognizes a historical remote:kilo alias as a favorite', () => {
+    const models = [model('anthropic/claude', { isPreferred: true, name: 'Claude' })];
+
+    const rows = buildExtensionModelPickerRows({
+      favoriteIds: new Set(['remote:kilo:anthropic/claude']),
+      models,
+      search: '',
+    });
+
+    expect(headerTitles(rows)).toStrictEqual(['FAVORITES']);
+    expect(modelRows(rows)).toMatchObject([
+      { isFavorite: true, model: { id: 'anthropic/claude' } },
+    ]);
+  });
+
   it('keeps a preferred favorite only under favorites with no duplicate model keys', () => {
     const models = [
       model('both', { isPreferred: true, name: 'Both' }),

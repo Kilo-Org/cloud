@@ -1,4 +1,9 @@
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
+import {
+  favoriteToggleAction,
+  type FavoriteToggleAction,
+  type ModelFavoriteOption,
+} from '@kilocode/app-shared/model-variants';
 import type {
   ModelPreferencesErrorKind,
   ModelPreferencesLastSelected,
@@ -19,8 +24,18 @@ export type TerminalLatchEvent =
 
 export const emptyFavoriteIds: ReadonlySet<string> = new Set();
 
+export const applyFavoriteToggleAction = (
+  favorites: readonly string[],
+  action: FavoriteToggleAction
+): string[] =>
+  action.type === 'add'
+    ? favorites.includes(action.model)
+      ? [...favorites]
+      : [...favorites, action.model]
+    : favorites.filter(id => !action.models.includes(id));
+
 export const applyFavoriteToggle = (favorites: readonly string[], modelId: string): string[] =>
-  favorites.includes(modelId) ? favorites.filter(id => id !== modelId) : [...favorites, modelId];
+  applyFavoriteToggleAction(favorites, favoriteToggleAction({ id: modelId }, favorites));
 
 export const reduceTerminalLatch = (latched: boolean, event: TerminalLatchEvent): boolean => {
   switch (event.type) {
@@ -122,13 +137,13 @@ export const applyFavoriteToggleCompletionUi = ({
 };
 
 export const runOptimisticFavoriteToggle = async ({
-  modelId,
+  model,
   mutate,
   queryClient,
   queryKey,
 }: {
-  readonly modelId: string;
-  readonly mutate: () => Promise<void>;
+  readonly model: ModelFavoriteOption;
+  readonly mutate: (action: FavoriteToggleAction) => Promise<void>;
   readonly queryClient: Pick<
     QueryClient,
     'cancelQueries' | 'getQueryData' | 'invalidateQueries' | 'setQueryData'
@@ -138,13 +153,14 @@ export const runOptimisticFavoriteToggle = async ({
   await queryClient.cancelQueries({ queryKey });
   const previous = queryClient.getQueryData<ModelPreferencesCache>(queryKey);
   const snapshot = previous?.favorites ?? [];
+  const action = favoriteToggleAction(model, snapshot);
   queryClient.setQueryData<ModelPreferencesCache>(queryKey, {
     ...previous,
-    favorites: applyFavoriteToggle(snapshot, modelId),
+    favorites: applyFavoriteToggleAction(snapshot, action),
   });
 
   try {
-    await mutate();
+    await mutate(action);
     return { ok: true };
   } catch (error) {
     queryClient.setQueryData<ModelPreferencesCache>(

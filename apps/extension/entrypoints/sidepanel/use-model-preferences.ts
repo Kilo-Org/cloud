@@ -142,25 +142,28 @@ export const useModelPreferences = ({
       const enqueuedQueryKey = [...queryKey];
 
       void chainRef.current.enqueue(async () => {
-        const cached = queryClient.getQueryData<{ favorites: readonly string[] }>(enqueuedQueryKey);
-        const isFavorite = (cached?.favorites ?? []).includes(model.id);
         const result = await runOptimisticFavoriteToggle({
-          modelId: model.id,
-          mutate: async () => {
+          model,
+          mutate: async action => {
             const token = await credential.tokenFor(EXTENSION_UTS_SCOPES.modelPreferencesWrite);
-            return isFavorite
-              ? removeModelFavorite({
-                  apiBaseUrl: credential.apiBaseUrl,
-                  fetch: fetchFromWindow,
-                  model: model.id,
-                  token,
-                })
-              : addModelFavorite({
-                  apiBaseUrl: credential.apiBaseUrl,
-                  fetch: fetchFromWindow,
-                  model: model.id,
-                  token,
-                });
+            if (action.type === 'add') {
+              await addModelFavorite({
+                apiBaseUrl: credential.apiBaseUrl,
+                fetch: fetchFromWindow,
+                model: action.model,
+                token,
+              });
+              return;
+            }
+
+            for (const favoriteId of action.models) {
+              await removeModelFavorite({
+                apiBaseUrl: credential.apiBaseUrl,
+                fetch: fetchFromWindow,
+                model: favoriteId,
+                token,
+              });
+            }
           },
           queryClient,
           queryKey: enqueuedQueryKey,

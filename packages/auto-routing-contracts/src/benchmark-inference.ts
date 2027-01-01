@@ -332,8 +332,10 @@ export const BenchmarkAdmissionRefusalReasonSchema = z.enum([
   'pre_upstream_refused',
   /**
    * The concrete pair is terminally failed in the benchmark registry (catalog-absent or its
-   * proven failure budget): no future admission of this case can succeed. Nothing was
-   * dispatched; the case pauses and no payer is detached or charged.
+   * proven failure budget): no future admission for this pair can succeed. Nothing was
+   * dispatched; the failed pair/lane stops via `model_permanently_failed` without pausing the
+   * case, and no payer is detached or charged. Other lanes of the same case keep running and
+   * the stop is neither retryable nor a payment refusal.
    */
   'permanently_failed',
   /** The admission callback could not be reached: outcome uncertain, never reassign. */

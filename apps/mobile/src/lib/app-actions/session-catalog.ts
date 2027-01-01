@@ -7,19 +7,35 @@ import {
 } from './native-bridge';
 
 /**
- * Clear the App Intents catalog. The call starts at once and never rejects: a
- * rejection is reported instead of swallowed, so the account boundary can await
- * the clear before it publishes the next account.
+ * Clear the App Intents catalog. A rejection is reported under the catalog's
+ * subsystem and rethrown so the account boundary can refuse to publish over an
+ * uncleared catalog.
  *
  * The clear is idempotent — it drops the whole stored list — so the two
  * boundaries that call it (the privacy lock and the account boundary) never
  * have to coordinate, and a failed clear is retried by the next boundary or by
  * the next sync, which re-publishes the current account's titles.
  */
-export async function clearSessionCatalogBestEffort(): Promise<void> {
-  await reportBestEffort('clear', async () => {
+export async function clearSessionCatalog(): Promise<void> {
+  try {
     await clearNativeSessionCatalog();
-  });
+  } catch (error) {
+    captureTelemetry({
+      error,
+      level: 'warning',
+      tags: { 'error.subsystem': 'app-intent-catalog', 'error.operation': 'clear' },
+    });
+    throw error;
+  }
+}
+
+/** Clear the catalog without failing the caller; the rejection is reported. */
+export async function clearSessionCatalogBestEffort(): Promise<void> {
+  try {
+    await clearSessionCatalog();
+  } catch {
+    // Already reported by clearSessionCatalog; best-effort callers proceed.
+  }
 }
 
 /**
@@ -52,7 +68,7 @@ export function setSessionCatalogVisibleBestEffort(visible: boolean): void {
 
 /** Runs one catalog call, reporting a rejection under the catalog's subsystem. */
 async function reportBestEffort(
-  operation: 'clear' | 'lock' | 'visibility',
+  operation: 'lock' | 'visibility',
   run: () => void | Promise<void>
 ): Promise<void> {
   try {

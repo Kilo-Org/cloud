@@ -764,14 +764,12 @@ describe('clearSessionScopedState', () => {
     expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(2);
   });
 
-  it('reports a rejected catalog clear and keeps clearing the rest', async () => {
+  it('rejects a catalog clear, reports it, and keeps clearing the rest', async () => {
     const failure = new Error('The catalog store refused the clear.');
     sessionCatalogMock.clearNativeSessionCatalog.mockRejectedValue(failure);
 
-    expect(() => {
-      void clearSessionScopedState();
-    }).not.toThrow();
-
+    const clearing = clearSessionScopedState();
+    await expect(clearing).rejects.toBe(failure);
     await vi.waitFor(() => {
       expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
         error: failure,
@@ -848,14 +846,12 @@ describe('clearSessionScopedState', () => {
     });
   });
 
-  it('reports a rejected recents clear instead of leaving it unhandled', async () => {
+  it('rejects a recents clear, reports it, and keeps clearing the rest', async () => {
     const failure = new Error('The stored pull requests did not clear.');
     recentPrsMock.clearRecentPrs.mockRejectedValue(failure);
 
-    expect(() => {
-      void clearSessionScopedState();
-    }).not.toThrow();
-
+    const clearing = clearSessionScopedState();
+    await expect(clearing).rejects.toBe(failure);
     await vi.waitFor(() => {
       expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
         error: failure,
@@ -863,27 +859,34 @@ describe('clearSessionScopedState', () => {
         tags: { 'error.subsystem': 'recent-prs', 'error.operation': 'clear' },
       });
     });
+    expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
   });
 
-  it('stays synchronous and reports a rejected native clear instead of swallowing it', async () => {
+  it('starts synchronously, rejects on a failed native clear, and reports it once', async () => {
     const failure = new Error('The system search index failed with code 2.');
     nativeSearchMock.clearSystemSearchIndex.mockRejectedValue(failure);
 
-    expect(() => {
-      void clearSessionScopedState();
-    }).not.toThrow();
+    const clearing = clearSessionScopedState();
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+    await expect(clearing).rejects.toBe(failure);
 
-    // The fire-and-forget clear owns its own rejection handler: the failure is
-    // reported, never left unhandled (an unhandled rejection fails this file).
-    await vi.waitFor(() => {
-      expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
-        error: failure,
-        level: 'warning',
-        tags: { 'error.subsystem': 'system-search', 'error.operation': 'clear' },
-        fingerprint: ['system-search', 'clear'],
-      });
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledTimes(1);
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: failure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'system-search', 'error.operation': 'clear' },
+      fingerprint: ['system-search', 'clear'],
     });
+  });
+
+  it('rejects an unanswered native clear timeout so the boundary fails closed', async () => {
+    const timeout = new Error('The system search index did not respond.');
+    Object.defineProperty(timeout, 'code', { value: 'ERR_SYSTEM_SEARCH_TIMEOUT' });
+    nativeSearchMock.clearSystemSearchIndex.mockRejectedValue(timeout);
+
+    await expect(clearSessionScopedState()).rejects.toBe(timeout);
+
+    expect(telemetryMock.captureTelemetry).not.toHaveBeenCalled();
   });
 });
 
@@ -1021,6 +1024,25 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
     });
   });
 
+  it('reports an uncaught durable clear rejection and never leaves it unhandled', async () => {
+    const failure = new Error('The trusted hosts delete was refused.');
+    mocks.waitForTrustedHostsClear.mockRejectedValueOnce(failure);
+
+    expect(() => {
+      clearSystemSearchIndexOnSignedOutLaunch();
+    }).not.toThrow();
+
+    await vi.waitFor(() => {
+      expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+        error: failure,
+        level: 'warning',
+        tags: { 'error.subsystem': 'session-scoped-state', 'error.operation': 'clear' },
+      });
+    });
+    expect(recentPrsMock.clearRecentPrs).toHaveBeenCalledTimes(1);
+    expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+  });
+
   it('does not report a re-clear the index did not answer in time', async () => {
     // The next signed-out launch repeats the clear, so a timeout is not a defect.
     // Reading the code is the reporter's decision point, so it signals the end of
@@ -1112,19 +1134,42 @@ describe('clearSessionScopedState', () => {
     }
   });
 
-  it('still deletes the mirror and reaps when an earlier member throws', () => {
+  it('still deletes the mirror and reaps when an earlier member throws', async () => {
+    const failure = new Error('secure store unavailable');
     mocks.clearTrustedHosts.mockImplementationOnce(() => {
-      throw new Error('secure store unavailable');
+      throw failure;
     });
 
-    expect(() => {
-      void clearSessionScopedState();
-    }).not.toThrow();
+    const clearing = clearSessionScopedState();
+    await expect(clearing).rejects.toBe(failure);
 
     expect(fakeFs.deleted).toEqual([MIRROR_ROOT_URI]);
     expect(mocks.reapTempFiles).toHaveBeenCalledWith({ all: true });
     expect(recentPrsMock.clearRecentPrs).toHaveBeenCalledTimes(1);
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: failure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'session-scoped-state', 'error.operation': 'clear' },
+    });
+  });
+
+  it('reports and rejects a failed durable clear wait after starting the rest', async () => {
+    const failure = new Error('secure store delete refused');
+    mocks.waitForTrustedHostsClear.mockRejectedValueOnce(failure);
+
+    const clearing = clearSessionScopedState();
+    await expect(clearing).rejects.toBe(failure);
+
+    expect(mocks.clearTrustedImageHosts).toHaveBeenCalledTimes(1);
+    expect(mocks.waitForTrustedImageHostsClear).toHaveBeenCalledTimes(1);
+    expect(recentPrsMock.clearRecentPrs).toHaveBeenCalledTimes(1);
+    expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: failure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'session-scoped-state', 'error.operation': 'clear' },
+    });
   });
 
   it('still reaps when the sync-engine memo reset throws', () => {

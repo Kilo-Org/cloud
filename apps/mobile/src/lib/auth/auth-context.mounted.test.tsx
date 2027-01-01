@@ -1099,8 +1099,12 @@ describe('AuthProvider account boundary', () => {
     );
   });
 
-  it('stops waiting for a clear that never answers', async () => {
-    const auth = await mount();
+  it('rejects a sign-in that times out waiting for a clear without publishing the account', async () => {
+    const auth = await mountSignedIn();
+    const incoming = {
+      ...session,
+      subject: { userId: 'user-2', grantId: 'grant-2' },
+    };
     const started = Promise.withResolvers<undefined>();
     const unanswered = Promise.withResolvers<undefined>();
     hoisted.clearSessionScopedState.mockImplementationOnce(() => {
@@ -1110,15 +1114,43 @@ describe('AuthProvider account boundary', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       await act(async () => {
-        const signingIn = auth.signInWithUtsSession(session, new AbortController().signal);
+        const signingIn = auth.signInWithUtsSession(incoming, new AbortController().signal);
+        const outcome = signingIn.then(
+          () => undefined,
+          (error: unknown) => error
+        );
         await started.promise;
         await vi.advanceTimersByTimeAsync(5000);
-        await signingIn;
+        await expect(outcome).resolves.toEqual(
+          expect.objectContaining({ message: 'Session-scoped state clear timed out' })
+        );
       });
     } finally {
       vi.useRealTimers();
     }
-    expect(hoisted.publishMobileGrant).toHaveBeenCalledTimes(1);
+    expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
+    expect(getActiveAccountUserId()).toBe('user-1');
+    expect(isSignOutActive()).toBe(false);
+  });
+
+  it('rejects an account switch when a durable clear fails and keeps the leaving account active', async () => {
+    const auth = await mountSignedIn();
+    setActiveAccountUserId('user-leaving');
+    const incoming = {
+      ...session,
+      subject: { userId: 'user-2', grantId: 'grant-2' },
+    };
+    hoisted.clearSessionScopedState.mockRejectedValueOnce(new Error('durable clear failed'));
+
+    await act(async () => {
+      await expect(
+        auth.signInWithUtsSession(incoming, new AbortController().signal)
+      ).rejects.toThrow('durable clear failed');
+    });
+
+    expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
+    expect(getActiveAccountUserId()).toBe('user-leaving');
+    expect(isSignOutActive()).toBe(false);
   });
 
   it('completes sign-in while persisting the identity hint is still pending', async () => {

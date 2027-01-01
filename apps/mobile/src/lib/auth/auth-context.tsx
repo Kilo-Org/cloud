@@ -182,12 +182,20 @@ const BOUNDARY_CLEAR_TIMEOUT_MS = 5000;
 /**
  * Clears the session-scoped state and waits for its device-wide and durable
  * deletes, so the next account is published over an empty device. The wait is
- * bounded: a native clear that never answers must not hold the sign-in screen.
+ * bounded: a native clear that never answers must not hold the sign-in screen,
+ * and with `failOnTimeout` it rejects instead so account publish aborts.
  */
-async function clearSessionScopedStateBounded(): Promise<void> {
-  const { promise: timeout, resolve } = Promise.withResolvers<undefined>();
+async function clearSessionScopedStateBounded(
+  options: { readonly failOnTimeout?: boolean } = {}
+): Promise<void> {
+  const { failOnTimeout = false } = options;
+  const { promise: timeout, resolve, reject } = Promise.withResolvers<undefined>();
   const timer = setTimeout(() => {
-    resolve(undefined);
+    if (failOnTimeout) {
+      reject(new Error('Session-scoped state clear timed out'));
+    } else {
+      resolve(undefined);
+    }
   }, BOUNDARY_CLEAR_TIMEOUT_MS);
   try {
     await Promise.race([clearSessionScopedState(), timeout]);
@@ -496,13 +504,17 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           // killed around the account switch cannot restore the new session over
           // the previous account's stored state.
           clearAccountPreferences();
-          await Promise.allSettled([
+          const accountClears = await Promise.allSettled([
             clearToolSummaryTranslations(),
             clearSessionAttentionForSignOut(),
             clearCacheScopeForSignOut(readCachedUserId(queryClient)),
             clearAccountTelemetry(),
-            clearSessionScopedStateBounded(),
+            clearSessionScopedStateBounded({ failOnTimeout: true }),
           ]);
+          const sessionScopedClear = accountClears[4];
+          if (sessionScopedClear.status === 'rejected') {
+            throw sessionScopedClear.reason;
+          }
         });
         // Close admission before publishing the pending generation. The second bump
         // fences what was scheduled while the clears and the grant write ran.

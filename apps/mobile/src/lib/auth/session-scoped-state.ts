@@ -12,7 +12,7 @@ import { clearSessionPreviewStore } from '@/components/agents/session-preview-st
 import { clearCondenseTranscriptCache } from '@/components/agents/session-transcript';
 import { clearToolCardImageCache } from '@/components/agents/tool-card-image-cache';
 import { clearClipboardImages } from '@/lib/agent-attachments/clipboard-image';
-import { clearSessionCatalogBestEffort } from '@/lib/app-actions/session-catalog';
+import { clearSessionCatalog } from '@/lib/app-actions/session-catalog';
 import { rotateKey as rotateStartAgentOperationKey } from '@/lib/app-actions/start-agent-operation-key';
 import { clearArtifactMirror } from '@/lib/artifacts/artifact-mirror';
 import { resetArtifactMirrorSyncState } from '@/lib/artifacts/artifact-mirror-sync';
@@ -58,6 +58,16 @@ import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { reapTempFiles } from '@/lib/temp-file-registry';
 import { clearTodoStarts } from '@/lib/todos/todo-start-store';
 
+type ClearStep = () => void | Promise<void>;
+
+const selfReportingClears = new WeakSet<ClearStep>();
+
+/** Marks a step that already reports its own failure before rejecting. */
+function selfReporting<T extends ClearStep>(clear: T): T {
+  selfReportingClears.add(clear);
+  return clear;
+}
+
 /**
  * Dismiss every delivered OS notification. The call starts at once and never
  * rejects: a failure is reported through telemetry and retried on the next
@@ -76,20 +86,21 @@ async function dismissDeliveredNotificationsBestEffort(): Promise<void> {
 }
 
 /**
- * Clear the OS search index. The call starts at once and never rejects: a
- * rejection is reported instead of swallowed. A timeout
- * is not reported: the next signed-out launch repeats the clear. The clear
- * is idempotent: it wipes the app's whole search domain and the fingerprint
- * ledger the indexer diffs against, so the next sync re-indexes whatever the
- * active account can see.
+ * Clear the OS search index. The failure is reported through the system-search
+ * reporter and rethrown so the account boundary can refuse to publish over an
+ * uncleared index. A timeout is not reported: the next signed-out launch
+ * repeats the clear. The clear is idempotent: it wipes the app's whole search
+ * domain and the fingerprint ledger the indexer diffs against, so the next
+ * sync re-indexes whatever the active account can see.
  */
-async function clearSearchIndexBestEffort(): Promise<void> {
+const clearSearchIndexStrict = selfReporting(async (): Promise<void> => {
   try {
     await clearSystemSearchIndex();
   } catch (error) {
     reportSystemSearchFailure('clear', error);
+    throw error;
   }
-}
+});
 
 /**
  * Re-runs the durable and device-wide clears for a launch with no stored
@@ -105,7 +116,12 @@ async function clearSearchIndexBestEffort(): Promise<void> {
  * rest of the boundary's in-process members start empty in a fresh process.
  */
 export function clearSystemSearchIndexOnSignedOutLaunch(): void {
-  void runClears(DURABLE_SESSION_CLEARS);
+  void clearSystemSearchIndexOnSignedOutLaunchAsync();
+}
+
+async function clearSystemSearchIndexOnSignedOutLaunchAsync(): Promise<void> {
+  const failures = await runClears(DURABLE_SESSION_CLEARS);
+  reportUncaughtClearFailures(DURABLE_SESSION_CLEARS, failures);
 }
 
 function clearPublishedLauncherSurfaces(): void {
@@ -115,15 +131,36 @@ function clearPublishedLauncherSurfaces(): void {
 
 // The writers of these two device-wide stores wait for the clear, so a late one
 // cannot wipe what the next account published.
-async function clearSearchIndexTracked(): Promise<void> {
-  await trackDeviceClear(clearSearchIndexBestEffort());
-}
+const clearSearchIndexTracked = selfReporting(async (): Promise<void> => {
+  await trackDeviceClear(clearSearchIndexStrict());
+});
 
-async function clearSessionCatalogTracked(): Promise<void> {
-  await trackDeviceClear(clearSessionCatalogBestEffort());
-}
+const clearSessionCatalogTracked = selfReporting(async (): Promise<void> => {
+  await trackDeviceClear(clearSessionCatalog());
+});
 
-type ClearStep = () => void | Promise<void>;
+/**
+ * Drop the stored PR recents at an account boundary.
+ *
+ * The recents key is device-global with no account namespace, and the index
+ * collector folds `getRecentPrs()` into the OS search documents, so a direct
+ * account switch that only wiped the OS index would immediately re-index the
+ * previous account's pull requests from these recents. The delete is
+ * FIFO-chained per key and unfenced, so it lands after any in-flight recents
+ * write and a later write for the new account chains behind it.
+ */
+const clearRecentPrsStrict = selfReporting(async (): Promise<void> => {
+  try {
+    await clearRecentPrs();
+  } catch (error) {
+    captureTelemetry({
+      error,
+      level: 'warning',
+      tags: { 'error.subsystem': 'recent-prs', 'error.operation': 'clear' },
+    });
+    throw error;
+  }
+});
 
 /**
  * The durable and device-wide clears shared by the account boundary and the
@@ -148,12 +185,12 @@ const DURABLE_SESSION_CLEARS: readonly ClearStep[] = [
   // previous account's folders.
   clearArtifactMirror,
   notifyArtifactsChanged,
-  clearRecentPrsBestEffort,
+  clearRecentPrsStrict,
   // The index collector holds an in-memory snapshot of the parsed recents;
   // dropping it keeps the previous account's list out of the next collection
   // even when the durable delete is behind a locked keychain.
   clearRecentPrsCollectionCache,
-  clearViewedFiles,
+  selfReporting(clearViewedFiles),
   // The phone's search index is device-wide, not scoped to the signed-in
   // session, so without this the previous account's session, pull-request and
   // security titles stay searchable in Spotlight and Android app search after a
@@ -193,28 +230,6 @@ const DURABLE_SESSION_CLEARS: readonly ClearStep[] = [
 ];
 
 /**
- * Drop the stored PR recents at an account boundary.
- *
- * The recents key is device-global with no account namespace, and the index
- * collector folds `getRecentPrs()` into the OS search documents, so a direct
- * account switch that only wiped the OS index would immediately re-index the
- * previous account's pull requests from these recents. The delete is
- * FIFO-chained per key and unfenced, so it lands after any in-flight recents
- * write and a later write for the new account chains behind it.
- */
-async function clearRecentPrsBestEffort(): Promise<void> {
-  try {
-    await clearRecentPrs();
-  } catch (error) {
-    captureTelemetry({
-      error,
-      level: 'warning',
-      tags: { 'error.subsystem': 'recent-prs', 'error.operation': 'clear' },
-    });
-  }
-}
-
-/**
  * Clear the session-scoped local state that must not leak across an account
  * boundary: delivered OS notifications and in-memory needs-input presentation
  * tracking, cached condensed transcript prefixes, trusted hosts, trusted image
@@ -232,22 +247,28 @@ async function clearRecentPrsBestEffort(): Promise<void> {
  * shortcuts and tile, the per-organization code reviewer analytics platform and
  * period selection, the durable last-opened-session and last-route records, the
  * remembered Code Reviewer scope names, and live SSH sessions, port forwards,
- * SFTP transfers, key unlock state, and SSH session ownership. Every member is
- * best-effort; one member's throw falls through to the members after it, and to
- * the caller's own sign-in/sign-out state reset. Every in-memory member is
- * cleared before the call returns, and the promise resolves once the device-wide
- * clears and the durable deletes settle, so a boundary awaits it before the next
- * grant is stored: a process killed around the switch cannot restore the next
- * session over the previous account's state. A rejection is reported through
- * telemetry, and the signed-out-launch re-clear retries the device-wide and
- * durable members.
+ * SFTP transfers, key unlock state, and SSH session ownership. Every member
+ * starts in order and one member's throw never stops the ones after it. Every
+ * in-memory member is cleared before the call returns, and a rejected in-memory
+ * member is reported through telemetry without rejecting the boundary. The
+ * promise settles once the device-wide clears and durable deletes settle and
+ * rejects with the first durable/device-wide failure, so a boundary awaits it
+ * before the next grant is stored: a process killed around the switch cannot
+ * restore the next session over the previous account's state. The
+ * signed-out-launch re-clear retries the device-wide and durable members
+ * best-effort.
  *
  * Both boundaries call this: the sign-out body and the account switch. A clear
  * that only the sign-out path ran would let a direct switch hand the next
  * account the previous one's choice.
  */
 export async function clearSessionScopedState(): Promise<void> {
-  await runClears(SESSION_SCOPED_CLEARS);
+  const failures = await runClears(SESSION_SCOPED_CLEARS);
+  reportUncaughtClearFailures(SESSION_SCOPED_CLEARS, failures);
+  const durableFailure = failures.find(({ index }) => index < DURABLE_SESSION_CLEARS.length);
+  if (durableFailure !== undefined) {
+    throw durableFailure.error;
+  }
 }
 
 const IN_MEMORY_SESSION_CLEARS: readonly ClearStep[] = [
@@ -346,24 +367,54 @@ const SESSION_SCOPED_CLEARS: readonly ClearStep[] = [
   ...IN_MEMORY_SESSION_CLEARS,
 ];
 
+type ClearFailure = { readonly error: unknown; readonly index: number };
+
 /**
- * Starts every clear in order before the first await, then waits for the ones
- * that finish later.
+ * Starts every clear in order before the first await, then waits for all of
+ * them with `Promise.allSettled`. One failed clear never stops the clears that
+ * follow it, and no failure becomes an unhandled rejection.
  */
-async function runClears(clears: readonly ClearStep[]): Promise<void> {
-  await Promise.all(
-    clears.map(async clear => {
+async function runClears(clears: readonly ClearStep[]): Promise<ClearFailure[]> {
+  const results = await Promise.allSettled(
+    clears.map(async (clear, index): Promise<ClearFailure | undefined> => {
       try {
         await clear();
-      } catch {
-        // One failed clear never stops the clears that follow it.
+        return undefined;
+      } catch (error) {
+        return { error, index };
       }
     })
   );
+  const failures: ClearFailure[] = [];
+  for (const [index, result] of results.entries()) {
+    if (result.status === 'rejected') {
+      failures.push({ error: result.reason, index });
+    } else if (result.value !== undefined) {
+      failures.push(result.value);
+    }
+  }
+  return failures;
+}
+
+/** Reports failures from steps that did not report themselves. */
+function reportUncaughtClearFailures(
+  clears: readonly ClearStep[],
+  failures: readonly ClearFailure[]
+): void {
+  for (const { error, index } of failures) {
+    const clear = clears[index];
+    if (clear !== undefined && !selfReportingClears.has(clear)) {
+      captureTelemetry({
+        error,
+        level: 'warning',
+        tags: { 'error.subsystem': 'session-scoped-state', 'error.operation': 'clear' },
+      });
+    }
+  }
 }
 
 /** A clear that schedules its own durable delete, settling when that delete has. */
-function durableClear(clear: () => void, whenCleared: () => Promise<void>): () => Promise<void> {
+function durableClear(clear: () => void, whenCleared: () => Promise<void>): ClearStep {
   return async () => {
     try {
       clear();

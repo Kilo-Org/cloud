@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { createRequire } from 'node:module';
+import { afterAll, afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import React, { act, createElement } from 'react';
 import type { Root } from 'react-dom/client';
+import { installLinkedom } from '@/tests/setup/installLinkedom';
+import { createMockResizeObserver, prepareLinkedomForReact } from './session-trace-test-utils';
 import {
   buildV1TraceRowOffsets,
   computeV1TraceMessageWindowFromOffsets,
@@ -17,74 +18,22 @@ import type {
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
-type LinkedomModule = {
-  parseHTML: (html: string) => { window: typeof globalThis; document: Document };
-};
+const resizeObserver = createMockResizeObserver();
 
-const requireFromHere = createRequire(__filename);
-const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+const dom = installLinkedom({
+  globals: { ResizeObserver: resizeObserver.MockResizeObserver },
+});
+prepareLinkedomForReact(dom);
 
-type MockResizeObserverEntry = {
-  target: Element;
-  contentRect: { height: number };
-};
-
-const activeResizeObservers = new Set<MockResizeObserver>();
-
-class MockResizeObserver {
-  readonly targets = new Set<Element>();
-
-  constructor(readonly callback: ResizeObserverCallback) {
-    activeResizeObservers.add(this);
-  }
-
-  observe(target: Element) {
-    this.targets.add(target);
-  }
-
-  unobserve(target: Element) {
-    this.targets.delete(target);
-  }
-
-  disconnect() {
-    this.targets.clear();
-    activeResizeObservers.delete(this);
-  }
-}
+afterAll(() => dom.cleanup());
 
 function triggerRowResize(container: HTMLElement, text: string, height: number) {
   const row = Array.from(container.querySelectorAll('[data-testid="v1-trace-row"]')).find(
     node => node.textContent === text
   );
   if (!row) throw new Error(`Missing mounted row ${text}`);
-  const entry: MockResizeObserverEntry = { target: row, contentRect: { height } };
-  for (const observer of activeResizeObservers) {
-    if (!observer.targets.has(row)) continue;
-    observer.callback(
-      [entry as unknown as ResizeObserverEntry],
-      observer as unknown as ResizeObserver
-    );
-  }
+  resizeObserver.triggerResize(row, height);
 }
-
-function installDom() {
-  const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
-    '<html><body><div id="root"></div></body></html>'
-  );
-  Object.assign(globalThis as unknown as Record<string, unknown>, {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    Event: window.Event,
-    ResizeObserver: MockResizeObserver,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  });
-  const container = document.getElementById('root');
-  if (!container) throw new Error('Missing test root');
-  return { container: container as HTMLElement, window };
-}
-
-const dom = installDom();
 
 let mockBubbleRenderCount = 0;
 
@@ -185,7 +134,7 @@ describe('SessionTraceV1Messages', () => {
       root.unmount();
     });
     dom.container.innerHTML = '';
-    activeResizeObservers.clear();
+    resizeObserver.clear();
     jest.clearAllMocks();
   });
 

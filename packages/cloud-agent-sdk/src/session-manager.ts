@@ -92,7 +92,7 @@ import type {
   AssociatedPrData,
 } from './types';
 import type { QuestionInfo } from '@kilocode/app-shared/opencode';
-import { splitByContiguousPrefix } from './array-utils';
+import { updateContiguousPrefixSplit, type ContiguousPrefixSplit } from './array-utils';
 import { addBoundedKeeping, setBoundedKeeping } from './bounded-map';
 import { createRevisionedSetProjection } from './revisioned-set-projection';
 import { sessionConfigFromFetchedSession } from './session-config';
@@ -1474,10 +1474,27 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
     previousOrderedMessageIds = next;
     return next;
   });
-  let previousMessagesList: StoredMessage[] | null = null;
-  const messagesListAtom = atom<StoredMessage[]>(get => {
+  // The transcript list and the earliest index that changed since the
+  // previous revision travel together, so the contiguous-prefix split can
+  // start scanning at the first changed row instead of rescanning the whole
+  // completed prefix on every streaming frame.
+  const notStreaming = (msg: StoredMessage) => !isMessageStreaming(msg);
+  type TranscriptListState = {
+    messages: StoredMessage[];
+    split: ContiguousPrefixSplit<StoredMessage>;
+  };
+  let previousTranscriptListState: TranscriptListState | null = null;
+  const transcriptListStateAtom = atom<TranscriptListState>(get => {
     const storage = get(sessionStorageAtom);
+    const previous = previousTranscriptListState;
     const out: StoredMessage[] = [];
+    let firstChangedIndex = -1;
+    const recordRow = (row: StoredMessage): void => {
+      if (firstChangedIndex === -1 && previous !== null && previous.messages[out.length] !== row) {
+        firstChangedIndex = out.length;
+      }
+      out.push(row);
+    };
     if (storage) {
       const ids = get(orderedMessageIdsAtom);
       const msgMap = get(storage.atoms.messages);
@@ -1489,30 +1506,43 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
         const info = msgMap.get(id);
         if (!info) continue;
         if (rootSessionId !== null && info.sessionID !== rootSessionId) continue;
-        out.push(memoizedStoredMessage(id, info, partsMap.get(id) ?? EMPTY_PARTS));
+        recordRow(memoizedStoredMessage(id, info, partsMap.get(id) ?? EMPTY_PARTS));
       }
       pruneStoredMessageMemo(ids);
     }
-    if (previousMessagesList !== null && sameMessageRows(previousMessagesList, out)) {
-      return previousMessagesList;
+    if (previous !== null) {
+      if (firstChangedIndex === -1) {
+        if (out.length === previous.messages.length) return previous;
+        firstChangedIndex = out.length;
+      }
+      const split = updateContiguousPrefixSplit(
+        out,
+        notStreaming,
+        previous.split,
+        firstChangedIndex
+      );
+      const next: TranscriptListState = { messages: out, split };
+      previousTranscriptListState = next;
+      return next;
     }
-    previousMessagesList = out;
-    return out;
+    const split = updateContiguousPrefixSplit(out, notStreaming, null, 0);
+    const next: TranscriptListState = { messages: out, split };
+    previousTranscriptListState = next;
+    return next;
   });
+  const messagesListAtom = atom<StoredMessage[]>(get => get(transcriptListStateAtom).messages);
 
-  const notStreaming = (msg: StoredMessage) => !isMessageStreaming(msg);
   /**
    * The one contiguous-prefix split of the message list, shared by the two
    * halves below so a list change scans it once instead of once per half. The
-   * halves keep their own row memo: this split allocates new arrays, and the
-   * rendered halves must keep their identity while their rows are unchanged.
+   * split is updated incrementally from the first changed row, reusing the
+   * previous static prefix while its boundary is unchanged.
    */
-  const contiguousTranscriptSplitAtom = atom(get =>
-    splitByContiguousPrefix(get(messagesListAtom), notStreaming)
-  );
+  const contiguousTranscriptSplitAtom = atom(get => get(transcriptListStateAtom).split);
   let previousStaticMessages: StoredMessage[] | null = null;
   const staticMessagesAtom = atom(get => {
     const next = get(contiguousTranscriptSplitAtom).staticItems;
+    if (next === previousStaticMessages) return next;
     if (previousStaticMessages !== null && sameMessageRows(previousStaticMessages, next)) {
       return previousStaticMessages;
     }

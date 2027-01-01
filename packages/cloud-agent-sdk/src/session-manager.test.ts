@@ -6122,6 +6122,142 @@ describe('createSessionManager', () => {
       expect((dynamicAfter[0]?.parts[0] as TextPart | undefined)?.text).toBe('hello');
     });
 
+    it('keeps the static prefix stable and rebuilds only the changed streaming tail row', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+
+      mockSession.connect.mockImplementation(() => {
+        mockSessionCallbacks.onSessionCreated?.({ id: 'ses-root' });
+      });
+
+      await mgr.switchSession(kiloId('ses-root'));
+      if (!latestStorage) throw new Error('expected session storage');
+
+      const completedOne = createStoredAssistantMessage('msg-completed-1', 'ses-root', {
+        time: { created: 1, completed: 2 },
+      });
+      const completedTwo = createStoredAssistantMessage('msg-completed-2', 'ses-root', {
+        time: { created: 2, completed: 3 },
+      });
+      const streamingOne = createStoredAssistantMessage('msg-streaming-1', 'ses-root', {
+        time: { created: 3 },
+      });
+      const streamingTwo = createStoredAssistantMessage('msg-streaming-2', 'ses-root', {
+        time: { created: 4 },
+      });
+      const streamingOnePart = stubTextPart({
+        id: 'part-streaming-1',
+        sessionID: 'ses-root',
+        messageID: streamingOne.info.id,
+        text: 'first',
+      });
+      const streamingTwoPart = stubTextPart({
+        id: 'part-streaming-2',
+        sessionID: 'ses-root',
+        messageID: streamingTwo.info.id,
+        text: 'hel',
+      });
+
+      latestStorage.upsertMessage(completedOne.info);
+      latestStorage.upsertMessage(completedTwo.info);
+      latestStorage.upsertMessage(streamingOne.info);
+      latestStorage.upsertMessage(streamingTwo.info);
+      latestStorage.upsertPart(streamingOne.info.id, streamingOnePart);
+      latestStorage.upsertPart(streamingTwo.info.id, streamingTwoPart);
+
+      const listBefore = atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList);
+      const staticBefore = atomValue<StoredMessage[]>(config.store, mgr.atoms.staticMessages);
+      const dynamicBefore = atomValue<StoredMessage[]>(config.store, mgr.atoms.dynamicMessages);
+      expect(staticBefore.map(message => message.info.id)).toEqual([
+        completedOne.info.id,
+        completedTwo.info.id,
+      ]);
+      expect(dynamicBefore.map(message => message.info.id)).toEqual([
+        streamingOne.info.id,
+        streamingTwo.info.id,
+      ]);
+
+      latestStorage.applyPartDelta(streamingTwo.info.id, streamingTwoPart.id, 'text', 'lo');
+
+      const listAfter = atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList);
+      const staticAfter = atomValue<StoredMessage[]>(config.store, mgr.atoms.staticMessages);
+      const dynamicAfter = atomValue<StoredMessage[]>(config.store, mgr.atoms.dynamicMessages);
+
+      expect(listAfter).not.toBe(listBefore);
+      expect(listAfter[0]).toBe(listBefore[0]);
+      expect(listAfter[1]).toBe(listBefore[1]);
+      expect(staticAfter).toBe(staticBefore);
+      expect(staticAfter[0]).toBe(staticBefore[0]);
+      expect(staticAfter[1]).toBe(staticBefore[1]);
+      expect(dynamicAfter).not.toBe(dynamicBefore);
+      expect(dynamicAfter[0]).toBe(dynamicBefore[0]);
+      expect(dynamicAfter[1]).not.toBe(dynamicBefore[1]);
+      expect((dynamicAfter[1]?.parts[0] as TextPart | undefined)?.text).toBe('hello');
+    });
+
+    it('updates the static boundary when an earlier completed row starts streaming and later completes', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+
+      mockSession.connect.mockImplementation(() => {
+        mockSessionCallbacks.onSessionCreated?.({ id: 'ses-root' });
+      });
+
+      await mgr.switchSession(kiloId('ses-root'));
+      if (!latestStorage) throw new Error('expected session storage');
+
+      const completedOne = createStoredAssistantMessage('msg-completed-1', 'ses-root', {
+        time: { created: 1, completed: 2 },
+      });
+      const completedTwo = createStoredAssistantMessage('msg-completed-2', 'ses-root', {
+        time: { created: 2, completed: 3 },
+      });
+      const streaming = createStoredAssistantMessage('msg-streaming', 'ses-root', {
+        time: { created: 3 },
+      });
+
+      latestStorage.upsertMessage(completedOne.info);
+      latestStorage.upsertMessage(completedTwo.info);
+      latestStorage.upsertMessage(streaming.info);
+
+      const staticBefore = atomValue<StoredMessage[]>(config.store, mgr.atoms.staticMessages);
+      const dynamicBefore = atomValue<StoredMessage[]>(config.store, mgr.atoms.dynamicMessages);
+      expect(staticBefore.map(message => message.info.id)).toEqual([
+        completedOne.info.id,
+        completedTwo.info.id,
+      ]);
+      expect(dynamicBefore.map(message => message.info.id)).toEqual([streaming.info.id]);
+
+      latestStorage.upsertMessage(
+        createStoredAssistantMessage('msg-completed-2', 'ses-root', {
+          time: { created: 2 },
+        }).info
+      );
+
+      const staticDuring = atomValue<StoredMessage[]>(config.store, mgr.atoms.staticMessages);
+      const dynamicDuring = atomValue<StoredMessage[]>(config.store, mgr.atoms.dynamicMessages);
+      expect(staticDuring.map(message => message.info.id)).toEqual([completedOne.info.id]);
+      expect(staticDuring[0]).toBe(staticBefore[0]);
+      expect(dynamicDuring.map(message => message.info.id)).toEqual([
+        completedTwo.info.id,
+        streaming.info.id,
+      ]);
+
+      latestStorage.upsertMessage(
+        createStoredAssistantMessage('msg-completed-2', 'ses-root', {
+          time: { created: 2, completed: 4 },
+        }).info
+      );
+
+      const staticAfter = atomValue<StoredMessage[]>(config.store, mgr.atoms.staticMessages);
+      const dynamicAfter = atomValue<StoredMessage[]>(config.store, mgr.atoms.dynamicMessages);
+      expect(staticAfter.map(message => message.info.id)).toEqual([
+        completedOne.info.id,
+        completedTwo.info.id,
+      ]);
+      expect(dynamicAfter.map(message => message.info.id)).toEqual([streaming.info.id]);
+    });
+
     it('keeps root message arrays stable across a child-only delta', async () => {
       const config = createMockConfig();
       const mgr = createSessionManager(config);

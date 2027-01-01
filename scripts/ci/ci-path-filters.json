@@ -246,6 +246,7 @@
     "apps/mobile/modules/**",
     "services/*/package.json",
     "services/*/wrangler.jsonc",
+    "services/uts/wrangler.dev.jsonc",
     "services/notifications/src/secrets.ts",
     "services/sts/policy/**",
     "services/sts/src/policy/schema.ts",

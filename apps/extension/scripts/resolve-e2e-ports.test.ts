@@ -1,6 +1,5 @@
 /* eslint-disable import/no-nodejs-modules -- Runs the resolver as a real process to observe its command line contract. */
 import { spawnSync } from 'node:child_process';
-import type * as NodeFs from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
@@ -84,34 +83,25 @@ describe('e2e port resolution', () => {
   });
 
   it('derives fallback ports from canonical configs and shared base ports', async () => {
-    const configPorts = new Map([
-      ['services/cloud-agent-next/wrangler.jsonc', 18794],
-      ['services/session-ingest/wrangler.jsonc', 18821],
-      ['services/uts/wrangler.dev.jsonc', 18800],
+    const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '../../..');
+    const configText = (port: number) =>
+      `/* block */ { "name": "not // a comment", // line
+        "dev": { "port": ${port}, }, } // trailing`;
+    const configs = new Map([
+      [join(repoRoot, 'services/cloud-agent-next/wrangler.jsonc'), configText(18_794)],
+      [join(repoRoot, 'services/session-ingest/wrangler.jsonc'), configText(18_821)],
+      [join(repoRoot, 'services/uts/wrangler.dev.jsonc'), configText(18_800)],
     ]);
-    const suffixFor = (path: unknown) =>
-      [...configPorts.keys()].find(suffix => String(path).endsWith(suffix));
 
     vi.resetModules();
-    vi.doMock('node:fs', async importOriginal => {
-      const actual = await importOriginal<typeof NodeFs>();
-      return {
-        ...actual,
-        existsSync: (path: unknown) =>
-          suffixFor(path) !== undefined ? true : actual.existsSync(path as string),
-        readFileSync: (path: unknown, ...rest: unknown[]) => {
-          const suffix = suffixFor(path);
-          if (suffix === undefined) {
-            return (actual.readFileSync as (...args: unknown[]) => unknown)(path, ...rest);
-          }
-          return `/* block */ { "name": "not // a comment", // line
-            "dev": { "port": ${configPorts.get(suffix)}, }, } // trailing`;
-        },
-      };
-    });
+    // eslint-disable-next-line vitest/prefer-import-in-mock -- the module resets between tests, so the sentinel factory must register dynamically.
+    vi.doMock('node:fs', () => ({
+      existsSync: () => true,
+      readFileSync: (path: string) => configs.get(path),
+    }));
     vi.doMock(fileURLToPath(new URL('../../web/ai-gateway-rewrites.mjs', import.meta.url)), () => ({
-      LOCAL_WEB_BASE_PORT: 13000,
-      LOCAL_AI_GATEWAY_BASE_PORT: 13010,
+      LOCAL_AI_GATEWAY_BASE_PORT: 13_010,
+      LOCAL_WEB_BASE_PORT: 13_000,
     }));
 
     try {

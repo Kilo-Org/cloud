@@ -4,9 +4,11 @@ import { join, relative, sep } from 'node:path';
 import test from 'node:test';
 
 import { resolveE2ePorts } from '../extension/scripts/resolve-e2e-ports.mjs';
+import { readWranglerPort } from '../../dev/local/wrangler-port.mjs';
 import {
   AI_GATEWAY_PATH_REWRITES,
   LOCAL_AI_GATEWAY_BASE_PORT,
+  LOCAL_WEB_BASE_PORT,
   buildAiGatewayRewrites,
   resolveAiGatewayOrigin,
 } from './ai-gateway-rewrites.mjs';
@@ -125,6 +127,30 @@ test('rewrites to the local gateway outside Vercel', () => {
     new URL(resolveE2ePorts({ portOffset: 2100 }, {}).VITE_KILO_GATEWAY_URL).port,
     String(LOCAL_AI_GATEWAY_BASE_PORT + 2100)
   );
+});
+
+test('extension e2e fallback ports follow the canonical local configs', () => {
+  const repoRoot = join(import.meta.dirname, '../..');
+  const resolved = resolveE2ePorts({}, {});
+  const utsPort = readWranglerPort(join(repoRoot, 'services/uts'), 'wrangler.dev.jsonc');
+  const cloudAgentPort = readWranglerPort(join(repoRoot, 'services/cloud-agent-next'));
+  const sessionIngestPort = readWranglerPort(join(repoRoot, 'services/session-ingest'));
+
+  const endpoints = Object.fromEntries(
+    Object.entries(resolved).map(([key, value]) => {
+      const url = new URL(value);
+      return [key, `${url.protocol}//:${url.port}`];
+    })
+  );
+  assert.deepEqual(endpoints, {
+    LOCAL_BACKEND_ORIGIN: `http://:${LOCAL_WEB_BASE_PORT}`,
+    UTS_ISSUER: `http://:${utsPort}`,
+    VITE_CLOUD_AGENT_WS_URL: `ws://:${cloudAgentPort}`,
+    VITE_KILO_API_BASE_URL: `http://:${LOCAL_WEB_BASE_PORT}`,
+    VITE_KILO_GATEWAY_URL: `http://:${LOCAL_AI_GATEWAY_BASE_PORT}`,
+    VITE_SESSION_INGEST_WS_URL: `ws://:${sessionIngestPort}`,
+    VITE_UTS_ISSUER: `http://:${utsPort}`,
+  });
 });
 
 test('AI_GATEWAY_URL overrides the gateway origin', () => {

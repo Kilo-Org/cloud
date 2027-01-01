@@ -19,6 +19,7 @@ import {
 import { organizationKiloPassService } from '@/lib/kilo-pass-org/service';
 import {
   getActiveKiloPassSeatSubscription,
+  KILO_PASS_SEAT_SUBSCRIPTION_REQUIRED_MESSAGE,
   OrganizationKiloPassSeatSubscriptionRequiredError,
 } from '@/lib/kilo-pass-org/seat-subscription';
 import { listKiloPassOrganizationInvoices } from '@/lib/kilo-pass-org/billing-history';
@@ -292,8 +293,7 @@ export const organizationKiloPassRouter = createTRPCRouter({
         if (error instanceof OrganizationKiloPassSeatSubscriptionRequiredError) {
           throw new TRPCError({
             code: 'PRECONDITION_FAILED',
-            message:
-              'Kilo Pass for Organizations is added to a paid seat subscription. Subscribe to seats first, then add Kilo Pass.',
+            message: KILO_PASS_SEAT_SUBSCRIPTION_REQUIRED_MESSAGE,
           });
         }
         if (error instanceof OrganizationKiloPassCheckoutScheduleError) {

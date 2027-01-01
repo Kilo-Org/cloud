@@ -52,7 +52,10 @@ import {
   type IssuanceWindow,
   validateAllocation,
 } from './calculations';
-import { getActiveKiloPassSeatSubscription } from './seat-subscription';
+import {
+  getActiveKiloPassSeatSubscription,
+  KILO_PASS_SEAT_SUBSCRIPTION_REQUIRED_MESSAGE,
+} from './seat-subscription';
 import type {
   KiloPassCadenceValue,
   KiloPassTierValue,
@@ -1601,8 +1604,7 @@ export const organizationKiloPassService: OrganizationKiloPassService = {
     if (!billing) {
       throw new TRPCError({
         code: 'PRECONDITION_FAILED',
-        message:
-          'Kilo Pass for Organizations is added to a paid seat subscription. Subscribe to seats first, then add Kilo Pass.',
+        message: KILO_PASS_SEAT_SUBSCRIPTION_REQUIRED_MESSAGE,
       });
     }
     const children = await db

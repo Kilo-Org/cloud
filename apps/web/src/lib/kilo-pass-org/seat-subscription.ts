@@ -12,6 +12,8 @@ import Stripe from 'stripe';
 
 export const ACTIVE_SEAT_SUBSCRIPTION_CACHE_MAX_ENTRIES = 500;
 export const ACTIVE_SEAT_SUBSCRIPTION_CACHE_TTL_MS = 60_000;
+export const KILO_PASS_SEAT_SUBSCRIPTION_REQUIRED_MESSAGE =
+  'Kilo Pass for Organizations is added to a paid seat subscription. Subscribe to seats first, then add Kilo Pass.';
 
 export class OrganizationKiloPassSeatSubscriptionRequiredError extends Error {
   constructor() {

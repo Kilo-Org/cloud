@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import { kilo2MessageSchema } from '@kilocode/session-ingest-contracts';
-import { applyNativeEvent, projectNativeEvent } from './native-conversation-reducer';
+import {
+  applyNativeEvent,
+  clearNativeConversationContentIndexCache,
+  projectNativeEvent,
+} from './native-conversation-reducer';
 import type { NativeEvent } from './native-sync';
 import type { NativeSnapshotMessage } from './native-sync-snapshot';
 
@@ -1525,4 +1529,241 @@ test('native event schemas retain nested unknown fields', () => {
     )
   );
   expect(projected.at(-1)?.message['files']).toEqual(files);
+});
+
+function countedPart(part: ContentPart, counter: { reads: number }): ContentPart {
+  return new Proxy(part, {
+    get(target, key, receiver) {
+      if (typeof key === 'string') counter.reads++;
+      return Reflect.get(target, key, receiver);
+    },
+  });
+}
+
+function indexedAnswer(content: ContentPart[]): NativeSnapshotMessage {
+  return {
+    seq: 1,
+    message: {
+      id: 'msg_answer',
+      type: 'assistant',
+      agent: 'plan',
+      model: { providerID: 'vendor', id: 'model' },
+      time: { created: 1 },
+      content,
+    },
+  };
+}
+
+test('repeated deltas over large interleaved content stay indexed and preserve old snapshots', () => {
+  const counter = { reads: 0 };
+  const content: ContentPart[] = [];
+  let textCount = 0;
+  let reasoningCount = 0;
+  let lastTextPosition = -1;
+  let lastReasoningPosition = -1;
+  for (let position = 0; position < 1200; position++) {
+    if (position % 3 === 0) {
+      content.push(countedPart({ type: 'text', text: '' }, counter));
+      lastTextPosition = position;
+      textCount++;
+    } else if (position % 3 === 1) {
+      content.push(countedPart({ type: 'reasoning', text: '' }, counter));
+      lastReasoningPosition = position;
+      reasoningCount++;
+    } else {
+      content.push(
+        countedPart(
+          {
+            type: 'tool',
+            id: `call_${position}`,
+            name: 'shell',
+            time: { created: 1 },
+            state: { status: 'streaming', input: '' },
+          },
+          counter
+        )
+      );
+    }
+  }
+  const initial: NativeSnapshotMessage[] = [indexedAnswer(content)];
+  const initialEntry = initial[0];
+  const initialContent = initialEntry?.message.content;
+  const targetToolID = 'call_2';
+  let messages = initial;
+  let seq = 2;
+  // One-time index construction for the externally supplied content array is setup.
+  messages = applyNativeEvent(
+    messages,
+    frame(
+      'session.text.delta',
+      { assistantMessageID: 'msg_answer', ordinal: textCount - 1, delta: '!' },
+      seq++
+    )
+  );
+  counter.reads = 0;
+  const rounds = 48;
+  for (let round = 0; round < rounds; round++) {
+    messages = applyNativeEvent(
+      messages,
+      frame(
+        'session.text.delta',
+        { assistantMessageID: 'msg_answer', ordinal: textCount - 1, delta: 't' },
+        seq++
+      )
+    );
+    messages = applyNativeEvent(
+      messages,
+      frame(
+        'session.reasoning.delta',
+        { assistantMessageID: 'msg_answer', ordinal: reasoningCount - 1, delta: 'r' },
+        seq++
+      )
+    );
+    messages = applyNativeEvent(
+      messages,
+      frame(
+        'session.tool.input.delta',
+        { assistantMessageID: 'msg_answer', id: targetToolID, delta: 'i' },
+        seq++
+      )
+    );
+  }
+  expect(counter.reads).toBeLessThan(content.length / 4);
+  const finalContent = messages.find(item => item.message.id === 'msg_answer')?.message.content;
+  expect(finalContent?.[lastTextPosition]?.text).toBe(`!${'t'.repeat(rounds)}`);
+  expect(finalContent?.[lastReasoningPosition]?.text).toBe('r'.repeat(rounds));
+  const finalTool = finalContent?.find(part => part.type === 'tool' && part.id === targetToolID);
+  expect(finalTool?.state?.input).toBe('i'.repeat(rounds));
+  expect(finalContent?.[0]).toBe(initialContent?.[0]);
+  expect(initialEntry?.message.content).toBe(initialContent);
+  expect(initialContent?.[lastTextPosition]?.text).toBe('');
+  expect(initialContent?.[lastReasoningPosition]?.text).toBe('');
+});
+
+test('content index rebuilds after replacement and follows duplicate tools, frontier appends, and limits', () => {
+  const duplicateTool: ContentPart = {
+    type: 'tool',
+    id: 'dup',
+    name: 'shell',
+    time: { created: 1 },
+    state: { status: 'streaming', input: 'first' },
+  };
+  const secondDuplicateTool: ContentPart = {
+    type: 'tool',
+    id: 'dup',
+    name: 'shell',
+    time: { created: 1 },
+    state: { status: 'streaming', input: 'second' },
+  };
+  const initial: NativeSnapshotMessage[] = [
+    indexedAnswer([{ type: 'text', text: 'old' }, duplicateTool, secondDuplicateTool]),
+  ];
+  const oldContent = initial[0]?.message.content;
+  let projection = projectNativeEvent(
+    initial,
+    frame(
+      'session.tool.input.delta',
+      { assistantMessageID: 'msg_answer', id: 'dup', delta: '+' },
+      2
+    )
+  );
+  expect(projection.changed?.[0]?.message.content?.[1]?.state?.input).toBe('first');
+  expect(projection.changed?.[0]?.message.content?.[2]?.state?.input).toBe('second+');
+  expect(oldContent?.[2]?.state?.input).toBe('second');
+
+  projection = projectNativeEvent(
+    projection.messages,
+    frame(
+      'session.message.content.updated',
+      {
+        messageID: 'msg_answer',
+        content: [
+          { type: 'text', text: 'replaced' },
+          { type: 'reasoning', text: 'thought' },
+        ],
+      },
+      3
+    )
+  );
+  expect(projection.messages[0]?.message.content).toEqual([
+    { type: 'text', text: 'replaced' },
+    { type: 'reasoning', text: 'thought' },
+  ]);
+  expect(oldContent?.[0]?.text).toBe('old');
+
+  projection = projectNativeEvent(
+    projection.messages,
+    frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 0, delta: '!' }, 4)
+  );
+  expect(projection.messages[0]?.message.content?.[0]?.text).toBe('replaced!');
+
+  projection = projectNativeEvent(
+    projection.messages,
+    frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 1, delta: 'next' }, 5)
+  );
+  expect(projection.messages[0]?.message.content?.[2]?.text).toBe('next');
+
+  projection = projectNativeEvent(
+    projection.messages,
+    frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 3, delta: 'gap' }, 6)
+  );
+  expect(projection.messages[0]?.incomplete).toBe(true);
+  expect(projection.messages[0]?.message.content).toHaveLength(3);
+
+  const fullContent = Array.from({ length: 4096 }, () => ({
+    type: 'text' as const,
+    text: 'x',
+  }));
+  const fullMessages: NativeSnapshotMessage[] = [indexedAnswer(fullContent)];
+  const fullProjection = projectNativeEvent(
+    fullMessages,
+    frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 4096, delta: 'y' }, 7)
+  );
+  expect(fullProjection.messages).toBe(fullMessages);
+  expect(fullProjection.changed).toEqual([]);
+});
+
+test('content index cache eviction and expiry fall back to correct projection', () => {
+  clearNativeConversationContentIndexCache();
+  let messages = startAnswer([], 1);
+  messages = applyNativeEvent(
+    messages,
+    frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 0, delta: 'a' }, 2)
+  );
+  const retained = messages;
+  for (let index = 0; index < 160; index++) {
+    messages = applyNativeEvent(
+      messages,
+      frame(
+        'session.text.delta',
+        { assistantMessageID: 'msg_answer', ordinal: 0, delta: 'x' },
+        3 + index
+      )
+    );
+  }
+  const fromRetained = applyNativeEvent(
+    retained,
+    frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 0, delta: 'b' }, 200)
+  );
+  expect(fromRetained[0]?.message.content?.[0]?.text).toBe('ab');
+  expect(retained[0]?.message.content?.[0]?.text).toBe('a');
+
+  const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(1_000);
+  try {
+    clearNativeConversationContentIndexCache();
+    let expiring = startAnswer([], 1);
+    expiring = applyNativeEvent(
+      expiring,
+      frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 0, delta: 'a' }, 2)
+    );
+    nowSpy.mockReturnValue(1_000 + 60_001);
+    expiring = applyNativeEvent(
+      expiring,
+      frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 0, delta: 'b' }, 3)
+    );
+    expect(expiring[0]?.message.content?.[0]?.text).toBe('ab');
+  } finally {
+    nowSpy.mockRestore();
+    clearNativeConversationContentIndexCache();
+  }
 });

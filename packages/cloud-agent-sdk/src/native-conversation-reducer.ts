@@ -296,6 +296,91 @@ function valueLength(value: unknown): number {
 type StoredMessage = NativeSnapshotMessage['message'];
 type StoredContentPart = NonNullable<StoredMessage['content']>[number];
 
+type ContentPartIndex = {
+  readonly text: readonly number[];
+  readonly reasoning: readonly number[];
+  readonly tools: ReadonlyMap<string, number>;
+};
+
+const CONTENT_PART_INDEX_CACHE_TTL_MS = 60_000;
+const CONTENT_PART_INDEX_CACHE_MAX_SIZE = 128;
+const EMPTY_CONTENT: readonly StoredContentPart[] = [];
+
+type CachedContentPartIndex = {
+  index: ContentPartIndex;
+  length: number;
+  expiresAt: number;
+};
+
+/**
+ * Live content arrays derived by projection carry their part index, bounded by entry count and
+ * age. Arrays supplied from outside are indexed for the current frame only, so an externally
+ * replaced or reordered array never reuses a stale index.
+ */
+const contentPartIndexes = new Map<readonly StoredContentPart[], CachedContentPartIndex>();
+
+/** Drop every cached content-part index; useful when the caller discards live projections. */
+export function clearNativeConversationContentIndexCache(): void {
+  contentPartIndexes.clear();
+}
+
+function ownIndexField(part: StoredContentPart, key: 'type' | 'id'): unknown {
+  const descriptor = Object.getOwnPropertyDescriptor(part, key);
+  if (descriptor !== undefined) {
+    return 'value' in descriptor ? descriptor.value : part[key];
+  }
+  return part[key];
+}
+
+function buildContentPartIndex(content: readonly StoredContentPart[]): ContentPartIndex {
+  const text: number[] = [];
+  const reasoning: number[] = [];
+  const tools = new Map<string, number>();
+  for (let position = 0; position < content.length; position++) {
+    const part = content[position];
+    if (!part) continue;
+    const type = ownIndexField(part, 'type');
+    if (type === 'text') text.push(position);
+    else if (type === 'reasoning') reasoning.push(position);
+    else if (type === 'tool') {
+      const id = ownIndexField(part, 'id');
+      if (typeof id === 'string') tools.set(id, position);
+    }
+  }
+  return { text, reasoning, tools };
+}
+
+function forgetContentPartIndex(content: readonly StoredContentPart[]): void {
+  contentPartIndexes.delete(content);
+}
+
+function rememberContentPartIndex(
+  content: readonly StoredContentPart[],
+  index: ContentPartIndex
+): void {
+  const now = Date.now();
+  contentPartIndexes.delete(content);
+  contentPartIndexes.set(content, {
+    index,
+    length: content.length,
+    expiresAt: now + CONTENT_PART_INDEX_CACHE_TTL_MS,
+  });
+  while (contentPartIndexes.size > CONTENT_PART_INDEX_CACHE_MAX_SIZE) {
+    const oldest = contentPartIndexes.keys().next();
+    if (oldest.done) break;
+    contentPartIndexes.delete(oldest.value);
+  }
+}
+
+function contentPartIndexFor(content: readonly StoredContentPart[]): ContentPartIndex {
+  const cached = contentPartIndexes.get(content);
+  if (cached) {
+    if (Date.now() < cached.expiresAt && cached.length === content.length) return cached.index;
+    forgetContentPartIndex(content);
+  }
+  return buildContentPartIndex(content);
+}
+
 /**
  * Characters live frames added to each message. A frame adjusts the count by what it replaced,
  * so stored parts it does not touch are never read. A snapshot message starts without a count.
@@ -1059,10 +1144,15 @@ export function projectNativeEvent(
       const { data } = event;
       if (data.content.length > NATIVE_MESSAGE_MAX_PARTS) return item;
       const content = boundContentParts(data.content);
+      forgetContentPartIndex(message.content ?? EMPTY_CONTENT);
+      rememberContentPartIndex(content, buildContentPartIndex(content));
       next['content'] = content;
       contentToKeep = content;
     } else {
-      const content = [...(message.content ?? [])];
+      const previousContent = message.content ?? EMPTY_CONTENT;
+      const content = previousContent.slice();
+      const contentIndex = contentPartIndexFor(previousContent);
+      let nextContentIndex: ContentPartIndex | undefined;
       const kind = event.type.startsWith('session.reasoning.') ? 'reasoning' : 'text';
       if (
         event.type === 'session.text.started' ||
@@ -1073,20 +1163,18 @@ export function projectNativeEvent(
         event.type === 'session.reasoning.ended'
       ) {
         const ordinal = event.data.ordinal;
-        let index: number | undefined;
-        let seen = 0;
-        for (let position = 0; position < content.length; position++) {
-          if (content[position]?.type === kind && seen++ === ordinal) {
-            index = position;
-            break;
-          }
-        }
+        const positions = kind === 'reasoning' ? contentIndex.reasoning : contentIndex.text;
+        let index: number | undefined = positions[ordinal];
         if (index === undefined) {
           if (content.length >= NATIVE_MESSAGE_MAX_PARTS) return item;
           // A replay may start with an ephemeral delta at the durable snapshot frontier.
           // Missing preceding parts stay incomplete until native snapshot recovery succeeds.
-          if (ordinal !== seen) return withIncomplete(item);
+          if (ordinal !== positions.length) return withIncomplete(item);
           index = content.length;
+          nextContentIndex =
+            kind === 'reasoning'
+              ? { ...contentIndex, reasoning: [...contentIndex.reasoning, index] }
+              : { ...contentIndex, text: [...contentIndex.text, index] };
           const basePart = {
             type: kind,
             text: '',
@@ -1181,13 +1269,7 @@ export function projectNativeEvent(
         event.type === 'session.tool.success' ||
         event.type === 'session.tool.failed'
       ) {
-        let index = -1;
-        for (let position = content.length - 1; position >= 0; position--) {
-          if (content[position]?.type === 'tool' && content[position]?.id === event.data.id) {
-            index = position;
-            break;
-          }
-        }
+        let index = contentIndex.tools.get(event.data.id) ?? -1;
         // A tool whose start was dropped at the part limit has no part to update.
         if (
           content.length >= NATIVE_MESSAGE_MAX_PARTS &&
@@ -1204,6 +1286,9 @@ export function projectNativeEvent(
             time: { created: requireCreated(created) },
             state: { status: 'streaming', input: '' },
           });
+          const tools = new Map(contentIndex.tools);
+          tools.set(started.id, index);
+          nextContentIndex = { ...contentIndex, tools };
         }
         touched = index;
         const previous = content[index];
@@ -1323,6 +1408,7 @@ export function projectNativeEvent(
       next['content'] = content;
       contentToKeep = content;
       contentReplacement = content;
+      rememberContentPartIndex(content, nextContentIndex ?? contentIndex);
     }
     const validated =
       contentReplacement !== undefined

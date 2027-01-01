@@ -235,30 +235,24 @@ export function readSessionMessagesPage(input: {
     eq(events.session_id, sessionId),
     eq(events.entity_id, `session/${kiloSessionId}`)
   );
-  const sessionBytes = db
+  const sessionInfoBytesLimit = pageLimit - envelopeBytes();
+  const sessionInfo = db
     .select({
-      bytes: sql<number>`length(cast(json_extract(${events.payload}, '$.properties.info') as blob))`,
+      value: sql<
+        string | null
+      >`case when length(cast(json_extract(${events.payload}, '$.properties.info') as blob)) < ${sessionInfoBytesLimit} then json_extract(${events.payload}, '$.properties.info') else null end`,
     })
     .from(events)
     .where(sessionWhere)
-    .get()?.bytes;
-  if (sessionBytes !== undefined && sessionBytes < pageLimit - envelopeBytes()) {
-    const info = parseItem(
-      db
-        .select({ value: sql<string>`json_extract(${events.payload}, '$.properties.info')` })
-        .from(events)
-        .where(sessionWhere)
-        .get()?.value,
-      nativeInfoSchema
-    );
+    .get();
+  if (sessionInfo !== undefined) {
+    const info = parseItem(sessionInfo.value, nativeInfoSchema);
     if (info?.id === kiloSessionId)
       page.info = {
         ...info,
         ...(input.parentID === undefined ? {} : { parentID: input.parentID }),
       };
     else page.omittedItemCount += 1;
-  } else if (sessionBytes !== undefined) {
-    page.omittedItemCount += 1;
   }
   if (envelopeBytes() > pageLimit) {
     page.info = {

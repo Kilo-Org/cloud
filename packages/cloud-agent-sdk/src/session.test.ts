@@ -627,6 +627,7 @@ describe('remote session transport state', () => {
       held.resolve({
         kind: 'success',
         info: { id: child },
+        parentSessionId: root,
         messages: [],
         nextCursor: null,
         omittedItemCount: 0,
@@ -680,6 +681,7 @@ describe('remote session transport state', () => {
       held.resolve({
         kind: 'success',
         info: { id: child },
+        parentSessionId: root,
         messages: [],
         nextCursor: null,
         omittedItemCount: 0,
@@ -744,6 +746,7 @@ describe('remote session transport state', () => {
       held.resolve({
         kind: 'success',
         info: { id: child },
+        parentSessionId: root,
         messages: [],
         nextCursor: null,
         omittedItemCount: 0,

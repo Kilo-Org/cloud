@@ -328,6 +328,11 @@ export type SessionSnapshot = {
 export type SessionSnapshotPage = {
   sourceVersion?: 'v1' | 'v2';
   info: SessionInfo;
+  /**
+   * Server-authoritative parent session id. Kept beside `info` so replaying
+   * `info` as `session.created` never turns an opened root into its own child.
+   */
+  parentSessionId?: string | undefined;
   messages: SessionSnapshot['messages'];
   nextCursor: string | null;
   omittedItemCount: number;

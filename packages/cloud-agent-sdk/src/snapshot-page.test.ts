@@ -267,6 +267,39 @@ describe('sessionSnapshotPageOutcomeFromMessagesPage', () => {
       omittedItemCount: 0,
     });
   });
+
+  it('propagates a non-empty parentSessionId without folding it into info', () => {
+    const outcome = sessionSnapshotPageOutcomeFromMessagesPage({
+      kiloSessionId: 'ses-child',
+      history: null,
+      parentSessionId: 'ses-parent',
+    });
+    expect(outcome).toEqual({
+      kind: 'success',
+      info: { id: 'ses-child' },
+      parentSessionId: 'ses-parent',
+      messages: [],
+      nextCursor: null,
+      omittedItemCount: 0,
+    });
+    if (outcome.kind !== 'success') throw new Error('Expected a success page');
+    expect('parentID' in outcome.info).toBe(false);
+  });
+
+  it.each([null, ''])('omits a %p parentSessionId', parentSessionId => {
+    const outcome = sessionSnapshotPageOutcomeFromMessagesPage({
+      kiloSessionId: 'ses-root',
+      history: null,
+      parentSessionId,
+    });
+    expect(outcome).toEqual({
+      kind: 'success',
+      info: { id: 'ses-root' },
+      messages: [],
+      nextCursor: null,
+      omittedItemCount: 0,
+    });
+  });
 });
 
 describe('sessionSnapshotFailureMessage', () => {

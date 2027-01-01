@@ -24,6 +24,7 @@ import {
 import type { KiloSessionId, SessionSnapshot, SessionSnapshotPageOutcome } from './types';
 import type { SessionSnapshotFailure } from './snapshot-page';
 import {
+  CLI_PENDING_REFRESH_MAX_CHILDREN,
   CLI_SNAPSHOT_BUFFER_MAX_EVENTS,
   CLI_SNAPSHOT_REPLAY_DEADLINE_MS,
   SNAPSHOT_READ_BASE_DELAY_MS,
@@ -3921,11 +3922,13 @@ function makeLivePage(
     nextCursor?: string | null;
     omittedItemCount?: number;
     id?: string;
+    parentSessionId?: string;
   } = {}
 ): Extract<SessionSnapshotPageOutcome, { kind: 'success' }> {
   return {
     kind: 'success',
     info: { id: options.id ?? KILO_SESSION_ID },
+    ...(options.parentSessionId !== undefined ? { parentSessionId: options.parentSessionId } : {}),
     messages: [],
     nextCursor: options.nextCursor ?? null,
     omittedItemCount: options.omittedItemCount ?? 0,
@@ -4333,7 +4336,10 @@ describe('CliLiveTransport page-seam + reconnect', () => {
         visible.parts.push(removedPart);
         const removed = row('removed');
         const newMessage = row('new');
-        const history = { ...makeLivePage({ id: child }), messages: [visible, removed] };
+        const history = {
+          ...makeLivePage({ id: child, parentSessionId: KILO_SESSION_ID }),
+          messages: [visible, removed],
+        };
         const childRead = deferred<SessionSnapshotPageOutcome>();
         const reconnectRead = deferred<SessionSnapshotPageOutcome>();
         const fetchPage = jest
@@ -4496,7 +4502,7 @@ describe('CliLiveTransport page-seam + reconnect', () => {
           expect(storage.getPart(info.id, part.id)).toMatchObject({ text: expected });
         else expect(storage.getPart(info.id, part.id)).toBeUndefined();
         held.resolve({
-          ...makeLivePage({ id: child }),
+          ...makeLivePage({ id: child, parentSessionId: KILO_SESSION_ID }),
           messages: [{ info, parts: pageHasPart ? [part] : [] }],
         });
         await jest.advanceTimersByTimeAsync(0);
@@ -4555,7 +4561,7 @@ describe('CliLiveTransport page-seam + reconnect', () => {
         data: { sessionID: child, messageID: info.id, partID: part.id, field: 'text', delta: 'B' },
       });
       held.resolve({
-        ...makeLivePage({ id: child }),
+        ...makeLivePage({ id: child, parentSessionId: KILO_SESSION_ID }),
         messages: [{ info, parts: [] }],
       });
       await jest.advanceTimersByTimeAsync(0);
@@ -4937,6 +4943,273 @@ describe('CliLiveTransport page-seam + reconnect', () => {
       await Promise.resolve();
       expect(chatEvents).toHaveLength(0);
       expect(getReplayCompleteCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['missing parent metadata', undefined],
+    ['null parent metadata', null],
+    ['different parent metadata', 'ses_00000000000000000000000000'],
+  ])(
+    'rejects a child snapshot with %s without replaying messages or deltas',
+    async (_label, parentSessionId) => {
+      jest.useFakeTimers();
+      try {
+        const child = kiloId(`ses_${'2'.repeat(26)}`);
+        const childFrame = { sessionId: child, parentSessionId: KILO_SESSION_ID };
+        const info = stubUserMessage({ id: 'msg-foreign', sessionID: child });
+        const part = stubTextPart({
+          id: 'part-foreign',
+          messageID: info.id,
+          sessionID: child,
+        });
+        const held = deferred<SessionSnapshotPageOutcome>();
+        let childReads = 0;
+        const fetchPage = jest.fn(async (id: KiloSessionId) => {
+          if (id === KILO_SESSION_ID) return makeLivePage();
+          childReads += 1;
+          if (childReads === 1) return held.promise;
+          return makeLivePage({ id: child, parentSessionId: KILO_SESSION_ID });
+        });
+        const { transport, userWebConnection, chatEvents } = createPageTransport({
+          fetchSnapshotPage: fetchPage,
+        });
+        transport.connect();
+        await Promise.resolve();
+        await Promise.resolve();
+
+        userWebConnection.emitCli({
+          ...childFrame,
+          event: 'session.transcript.invalidate',
+          data: null,
+        });
+        await jest.advanceTimersByTimeAsync(5000);
+        expect(childReads).toBe(1);
+        userWebConnection.emitCli({
+          ...childFrame,
+          event: 'message.part.delta',
+          data: {
+            sessionID: child,
+            messageID: info.id,
+            partID: part.id,
+            field: 'text',
+            delta: 'B',
+          },
+        });
+        held.resolve({
+          ...makeLivePage({ id: child }),
+          parentSessionId,
+          messages: [{ info, parts: [part] }],
+        } as unknown as SessionSnapshotPageOutcome);
+        await jest.advanceTimersByTimeAsync(0);
+        expect(chatEvents).toEqual([]);
+
+        // Repeat invalidation for the same unverified child is ignored until reconnect.
+        userWebConnection.emitCli({
+          ...childFrame,
+          event: 'session.transcript.invalidate',
+          data: null,
+        });
+        await jest.advanceTimersByTimeAsync(5000);
+        expect(childReads).toBe(1);
+
+        // Reconnect clears rejections so the child can be verified again.
+        userWebConnection.emitReconnect();
+        await jest.advanceTimersByTimeAsync(0);
+        userWebConnection.emitCli({
+          ...childFrame,
+          event: 'session.transcript.invalidate',
+          data: null,
+        });
+        await jest.advanceTimersByTimeAsync(5000);
+        for (let index = 0; index < 5; index += 1) {
+          await jest.advanceTimersByTimeAsync(0);
+        }
+        expect(childReads).toBe(2);
+        transport.destroy();
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+  );
+
+  it('bounds pending child refreshes while always accepting the root refresh', async () => {
+    jest.useFakeTimers();
+    try {
+      const childIds = Array.from({ length: CLI_PENDING_REFRESH_MAX_CHILDREN + 2 }, (_, index) =>
+        kiloId(`ses_${String(index).padStart(26, '0')}`)
+      );
+      const fetchPage = jest.fn(async (id: KiloSessionId) =>
+        id === KILO_SESSION_ID
+          ? makeLivePage()
+          : makeLivePage({ id, parentSessionId: KILO_SESSION_ID })
+      );
+      const { transport, userWebConnection } = createPageTransport({
+        fetchSnapshotPage: fetchPage,
+      });
+      transport.connect();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      userWebConnection.emitCli({
+        sessionId: KILO_SESSION_ID,
+        event: 'session.transcript.invalidate',
+        data: null,
+      });
+      for (const child of childIds) {
+        userWebConnection.emitCli({
+          sessionId: child,
+          parentSessionId: KILO_SESSION_ID,
+          event: 'session.transcript.invalidate',
+          data: null,
+        });
+      }
+      await jest.advanceTimersByTimeAsync(5000);
+      for (let index = 0; index < CLI_PENDING_REFRESH_MAX_CHILDREN + 5; index += 1) {
+        await jest.advanceTimersByTimeAsync(0);
+      }
+
+      const fetchedIds = fetchPage.mock.calls.map(([id]) => id);
+      const fetchedChildren = fetchedIds.filter(id => id !== KILO_SESSION_ID);
+      expect(fetchedIds.filter(id => id === KILO_SESSION_ID)).toHaveLength(2);
+      expect(fetchedChildren).toHaveLength(CLI_PENDING_REFRESH_MAX_CHILDREN);
+      expect(new Set(fetchedChildren).size).toBe(CLI_PENDING_REFRESH_MAX_CHILDREN);
+      transport.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('drops a queued repeat child invalidation when the in-flight child snapshot is rejected', async () => {
+    jest.useFakeTimers();
+    try {
+      const child = kiloId(`ses_${'3'.repeat(26)}`);
+      const childFrame = { sessionId: child, parentSessionId: KILO_SESSION_ID };
+      const held = deferred<SessionSnapshotPageOutcome>();
+      let childReads = 0;
+      const fetchPage = jest.fn(async (id: KiloSessionId) => {
+        if (id === KILO_SESSION_ID) return makeLivePage();
+        childReads += 1;
+        if (childReads === 1) return held.promise;
+        return makeLivePage({ id: child, parentSessionId: KILO_SESSION_ID });
+      });
+      const { transport, userWebConnection, chatEvents } = createPageTransport({
+        fetchSnapshotPage: fetchPage,
+      });
+      transport.connect();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      userWebConnection.emitCli({
+        ...childFrame,
+        event: 'session.transcript.invalidate',
+        data: null,
+      });
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(childReads).toBe(1);
+
+      // A second invalidation while the first fetch is still in flight queues a repeat refresh.
+      userWebConnection.emitCli({
+        ...childFrame,
+        event: 'session.transcript.invalidate',
+        data: null,
+      });
+
+      held.resolve({
+        ...makeLivePage({ id: child }),
+        parentSessionId: 'ses_00000000000000000000000000',
+      } as unknown as SessionSnapshotPageOutcome);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(chatEvents).toEqual([]);
+
+      // The queued repeat was removed on rejection, so no second fetch is made.
+      await jest.advanceTimersByTimeAsync(5000);
+      for (let index = 0; index < 5; index += 1) {
+        await jest.advanceTimersByTimeAsync(0);
+      }
+      expect(childReads).toBe(1);
+      transport.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('drops an in-flight child recovery when reconnect cannot re-enqueue it under the child cap', async () => {
+    jest.useFakeTimers();
+    try {
+      const child = kiloId(`ses_${'4'.repeat(26)}`);
+      const childFrame = { sessionId: child, parentSessionId: KILO_SESSION_ID };
+      const info = stubUserMessage({ id: 'msg-child', sessionID: child });
+      const part = stubTextPart({ id: 'part-child', messageID: info.id, sessionID: child });
+      const held = deferred<SessionSnapshotPageOutcome>();
+      let childReads = 0;
+      const fetchPage = jest.fn(async (id: KiloSessionId) => {
+        if (id === KILO_SESSION_ID) return makeLivePage();
+        if (id === child) {
+          childReads += 1;
+          if (childReads === 1) return held.promise;
+        }
+        return makeLivePage({ id, parentSessionId: KILO_SESSION_ID });
+      });
+      const { transport, userWebConnection, chatEvents } = createPageTransport({
+        fetchSnapshotPage: fetchPage,
+      });
+      transport.connect();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      userWebConnection.emitCli({
+        ...childFrame,
+        event: 'session.transcript.invalidate',
+        data: null,
+      });
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(childReads).toBe(1);
+
+      userWebConnection.emitCli({
+        ...childFrame,
+        event: 'message.part.delta',
+        data: {
+          sessionID: child,
+          messageID: info.id,
+          partID: part.id,
+          field: 'text',
+          delta: 'stale',
+        },
+      });
+
+      for (let index = 0; index < CLI_PENDING_REFRESH_MAX_CHILDREN; index += 1) {
+        userWebConnection.emitCli({
+          sessionId: kiloId(`ses_${String(index + 10).padStart(26, '0')}`),
+          parentSessionId: KILO_SESSION_ID,
+          event: 'session.transcript.invalidate',
+          data: null,
+        });
+      }
+
+      userWebConnection.emitReconnect();
+      await Promise.resolve();
+      await Promise.resolve();
+      await jest.advanceTimersByTimeAsync(5000);
+      for (let index = 0; index < CLI_PENDING_REFRESH_MAX_CHILDREN + 5; index += 1) {
+        await jest.advanceTimersByTimeAsync(0);
+      }
+
+      // The orphaned in-flight child recovery was dropped: its deferred delta
+      // is not released by a later verified refresh of the same child.
+      userWebConnection.emitCli({
+        ...childFrame,
+        event: 'session.transcript.invalidate',
+        data: null,
+      });
+      await jest.advanceTimersByTimeAsync(5000);
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(childReads).toBe(2);
+      expect(chatEvents).toEqual([]);
+      transport.destroy();
     } finally {
       jest.useRealTimers();
     }

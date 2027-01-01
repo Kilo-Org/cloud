@@ -131,6 +131,7 @@ export type SessionMessagesPageResult = {
   sessionGoal?: SessionGoal | null;
   watermarkEventId?: number | null;
   preparationAttempts?: readonly PreparationAttempt[] | null;
+  parentSessionId?: string | null;
 };
 
 function isHistoryPage(history: KiloSdkMessageHistory): history is KiloSdkMessageHistoryPage {
@@ -164,9 +165,14 @@ export function sessionSnapshotPageOutcomeFromMessagesPage(
   const preparationAttempts = Array.isArray(result.preparationAttempts)
     ? result.preparationAttempts
     : [];
+  const parentSessionId =
+    typeof result.parentSessionId === 'string' && result.parentSessionId.length > 0
+      ? result.parentSessionId
+      : undefined;
   const pageExtras = {
     ...(result.watermarkEventId != null ? { watermarkEventId: result.watermarkEventId } : {}),
     ...(preparationAttempts.length > 0 ? { preparationAttempts } : {}),
+    ...(parentSessionId !== undefined ? { parentSessionId } : {}),
   };
   const page: SessionSnapshotPage & { kind: 'success' } =
     history === null

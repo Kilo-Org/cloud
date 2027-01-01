@@ -46,6 +46,7 @@ import {
   type UserWebConnection,
 } from './user-web-connection';
 import {
+  CLI_PENDING_REFRESH_MAX_CHILDREN,
   CLI_SNAPSHOT_BUFFER_MAX_EVENTS,
   CLI_SNAPSHOT_REPLAY_DEADLINE_MS,
   SNAPSHOT_READ_BASE_DELAY_MS,
@@ -792,6 +793,7 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
         ownerConnectionId = null;
         resetOwnerState(previousOwnerConnectionId);
         let resyncTimer: ReturnType<typeof setTimeout> | undefined;
+        let scheduledRefresh: { sessionId: KiloSessionId; due: number } | undefined;
         const pendingRefreshes = new Map<KiloSessionId, number>();
         type PartDelta = Extract<ChatEvent, { type: 'message.part.delta' }>;
         type ChildRecovery = {
@@ -801,6 +803,7 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
           deferredDeltaCount: number;
         };
         const touchedChildren = new Map<string, ChildRecovery>();
+        const rejectedChildren = new Set<string>();
 
         let bufferedCliEvents: UserWebCliEvent[] | null = [];
         let readSessionId = config.kiloSessionId;
@@ -871,7 +874,7 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
                 deferredDeltaCount: 0,
               });
           if (touched) touchedChildren.set(sessionId, touched);
-          const finishRead = (replay?: () => void): void => {
+          const finishRead = (replay?: () => void, releaseDeltas = true): void => {
             if (isRoot) {
               drainBufferedCliEvents();
               return;
@@ -879,7 +882,7 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
             touchedChildren.delete(sessionId);
             const finishChild = () => {
               replay?.();
-              if (touched) releaseChildDeltas(touched);
+              if (touched && releaseDeltas) releaseChildDeltas(touched);
             };
             if (sink.batch) sink.batch(finishChild);
             else finishChild();
@@ -1007,10 +1010,16 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
                 config.onInitialPageLoaded?.(page);
               }
               let childReplay: (() => void) | undefined;
+              let releaseDeltas = true;
               if (isRoot) {
                 bufferedEventsFromSupersededSnapshot = [];
                 replaySnapshotPage(sink, page);
-              } else if (page.info.id === sessionId && touched) {
+              } else if (
+                touched &&
+                page.info.id === sessionId &&
+                (page.parentSessionId !== undefined ? page.parentSessionId : page.info.parentID) ===
+                  config.kiloSessionId
+              ) {
                 childReplay = () =>
                   replayStoredMessages(page.messages, event => {
                     if (event.type === 'message.updated' && touched.messages.has(event.info.id))
@@ -1026,8 +1035,12 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
                     }
                     sink.onChatEvent(event);
                   });
+              } else {
+                rejectChildRefresh(sessionId);
+                touched?.deferredDeltas.clear();
+                releaseDeltas = false;
               }
-              finishRead(childReplay);
+              finishRead(childReplay, releaseDeltas);
             };
             const onRejection = (error: unknown): void => {
               settleFailure(error, undefined, true);
@@ -1062,28 +1075,73 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
           attemptRead();
         };
 
-        function schedulePendingRefresh(): void {
-          clearTimeout(resyncTimer);
-          resyncTimer = undefined;
-          if (snapshotRead || expectedGeneration !== generation) return;
-          let nextSession: KiloSessionId | undefined;
-          let nextDue = Infinity;
-          for (const [sessionId, due] of pendingRefreshes) {
-            if (due < nextDue) {
-              nextSession = sessionId;
-              nextDue = due;
+        function enqueuePendingRefresh(target: KiloSessionId, due: number): boolean {
+          if (target !== config.kiloSessionId) {
+            if (rejectedChildren.has(target)) return false;
+            if (!pendingRefreshes.has(target)) {
+              const rootEntries = pendingRefreshes.has(config.kiloSessionId) ? 1 : 0;
+              if (pendingRefreshes.size - rootEntries >= CLI_PENDING_REFRESH_MAX_CHILDREN) {
+                return false;
+              }
             }
           }
-          if (nextSession === undefined) return;
-          const sessionId = nextSession;
-          resyncTimer = setTimeout(
-            () => {
-              resyncTimer = undefined;
-              pendingRefreshes.delete(sessionId);
-              replayCurrentSnapshot(false, sessionId);
-            },
-            Math.max(0, nextDue - Date.now())
-          );
+          pendingRefreshes.delete(target);
+          pendingRefreshes.set(target, due);
+          return true;
+        }
+
+        function rejectChildRefresh(sessionId: KiloSessionId): void {
+          pendingRefreshes.delete(sessionId);
+          rejectedChildren.delete(sessionId);
+          if (rejectedChildren.size >= CLI_PENDING_REFRESH_MAX_CHILDREN) {
+            const oldest = rejectedChildren.values().next().value;
+            if (oldest !== undefined) rejectedChildren.delete(oldest);
+          }
+          rejectedChildren.add(sessionId);
+        }
+
+        function schedulePendingRefresh(): void {
+          if (snapshotRead || expectedGeneration !== generation) {
+            clearTimeout(resyncTimer);
+            resyncTimer = undefined;
+            scheduledRefresh = undefined;
+            return;
+          }
+          const head = pendingRefreshes.entries().next().value;
+          if (head === undefined) {
+            clearTimeout(resyncTimer);
+            resyncTimer = undefined;
+            scheduledRefresh = undefined;
+            return;
+          }
+          const [headSessionId, headDue] = head;
+          if (scheduledRefresh?.sessionId === headSessionId && scheduledRefresh.due === headDue) {
+            return;
+          }
+          clearTimeout(resyncTimer);
+          resyncTimer = undefined;
+          const scheduled = { sessionId: headSessionId, due: headDue };
+          scheduledRefresh = scheduled;
+          const runScheduledRefresh = (): void => {
+            if (scheduledRefresh !== scheduled) return;
+            scheduledRefresh = undefined;
+            resyncTimer = undefined;
+            if (snapshotRead || expectedGeneration !== generation) return;
+            pendingRefreshes.delete(headSessionId);
+            if (headSessionId !== config.kiloSessionId && rejectedChildren.has(headSessionId)) {
+              schedulePendingRefresh();
+              return;
+            }
+            replayCurrentSnapshot(false, headSessionId);
+          };
+          const delay = headDue - Date.now();
+          if (delay <= 0 && headSessionId !== config.kiloSessionId) {
+            // An already-due child refresh must not slip past its due tick when
+            // scheduled during a timer flush, so hand it off to a microtask.
+            queueMicrotask(runScheduledRefresh);
+            return;
+          }
+          resyncTimer = setTimeout(runScheduledRefresh, Math.max(0, delay));
         }
 
         replayCurrentSnapshot(true);
@@ -1096,8 +1154,10 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
                   ? kiloSessionIdSchema.safeParse(msg.sessionId).data
                   : undefined;
             if (target) {
-              pendingRefreshes.set(target, Date.now() + RECONNECT_RESYNC_DELAY_MS);
-              schedulePendingRefresh();
+              if (target !== config.kiloSessionId && rejectedChildren.has(target)) return;
+              if (enqueuePendingRefresh(target, Date.now() + RECONNECT_RESYNC_DELAY_MS)) {
+                schedulePendingRefresh();
+              }
             }
             return;
           }
@@ -1174,15 +1234,21 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
           // heartbeat / sessions.list either re-advertises the capability or
           // explicitly denies it.
           publishCapabilities(undefined);
+          rejectedChildren.clear();
           if (snapshotRead && readSessionId !== config.kiloSessionId) {
-            pendingRefreshes.set(readSessionId, Date.now() + RECONNECT_RESYNC_DELAY_MS);
+            const childSessionId = readSessionId;
+            if (!enqueuePendingRefresh(childSessionId, Date.now() + RECONNECT_RESYNC_DELAY_MS)) {
+              const touched = touchedChildren.get(childSessionId);
+              touched?.deferredDeltas.clear();
+              touchedChildren.delete(childSessionId);
+            }
           }
           replayCurrentSnapshot(false);
           // The snapshot store lags the live stream, and the CLI only forwards
           // events "from now" after a resubscribe — parts finalized while the
           // socket was dead are in neither. One delayed re-sync picks them up
           // once persistence catches up.
-          pendingRefreshes.set(config.kiloSessionId, Date.now() + RECONNECT_RESYNC_DELAY_MS);
+          enqueuePendingRefresh(config.kiloSessionId, Date.now() + RECONNECT_RESYNC_DELAY_MS);
           schedulePendingRefresh();
           if (ownerConnectionId) {
             discoverModels(ownerConnectionId);
@@ -1198,6 +1264,11 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
           released = true;
           cancelSnapshotRead();
           clearTimeout(resyncTimer);
+          resyncTimer = undefined;
+          scheduledRefresh = undefined;
+          pendingRefreshes.clear();
+          touchedChildren.clear();
+          rejectedChildren.clear();
           offCli();
           offSystem();
           offReconnect();

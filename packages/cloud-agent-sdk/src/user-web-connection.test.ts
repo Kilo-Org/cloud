@@ -99,6 +99,7 @@ describe('createUserWebConnection', () => {
     const fetchSnapshotPage = jest.fn(async (id: typeof parent) => ({
       kind: 'success' as const,
       info: { id },
+      ...(id === child ? { parentSessionId: parent } : {}),
       messages:
         id === child
           ? [

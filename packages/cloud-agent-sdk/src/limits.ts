@@ -98,6 +98,13 @@ export const CLI_SNAPSHOT_REPLAY_DEADLINE_MS = 15_000;
  */
 export const CLI_SNAPSHOT_BUFFER_MAX_EVENTS = 1024;
 
+/**
+ * Most child sessions whose transcript invalidation can wait for a snapshot
+ * refresh at once. The root session is always accepted and never counted, so
+ * switching to or reconnecting a root session is never delayed by child churn.
+ */
+export const CLI_PENDING_REFRESH_MAX_CHILDREN = 64;
+
 // Snapshot reads run beside the live socket: a failed read costs the transcript
 // replay, never the live connection, so it is reported once and retried with a
 // short bounded backoff (500 ms, 1 s, 2 s) that stays well inside a

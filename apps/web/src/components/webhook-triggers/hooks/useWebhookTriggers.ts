@@ -1,7 +1,64 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { toast } from 'sonner';
+import { useUtsBrowserStatus } from '@/components/auth/uts-browser-status-context';
+import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
+
+type WebhookTriggerViewerScope = {
+  viewerId: string;
+  viewerSession: string | null;
+  identityReset: number;
+};
+
+function useWebhookTriggerViewer(clearListQueries = false) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const uts = useUtsBrowserStatus();
+  const viewerId = uts?.viewerUser?.id ?? '';
+  const viewerSession = uts?.viewerSession ?? null;
+  const identityReset = uts?.identityReset ?? 0;
+  const identityScope = useMemo<WebhookTriggerViewerScope>(
+    () => ({ viewerId, viewerSession, identityReset }),
+    [viewerId, viewerSession, identityReset]
+  );
+  const identityKey =
+    viewerId === '' ? null : `${viewerId}\u0000${viewerSession ?? ''}\u0000${identityReset}`;
+  const identityKeyRef = useRef(identityKey);
+  identityKeyRef.current = identityKey;
+  const [retiredIdentityKeys, setRetiredIdentityKeys] = useState<ReadonlySet<string>>(
+    () => new Set()
+  );
+  const active =
+    uts?.status === 'authenticated' &&
+    uts.viewerRetained !== false &&
+    identityKey !== null &&
+    !retiredIdentityKeys.has(identityKey);
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+      if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      const currentIdentityKey = identityKeyRef.current;
+      if (currentIdentityKey !== null) {
+        setRetiredIdentityKeys(previous => {
+          if (previous.has(currentIdentityKey)) return previous;
+          const next = new Set(previous);
+          next.add(currentIdentityKey);
+          return next;
+        });
+      }
+      if (!clearListQueries) return;
+      const listQueryKey = trpc.webhookTriggers.list.queryKey();
+      void queryClient.cancelQueries({ queryKey: listQueryKey });
+      queryClient.removeQueries({ queryKey: listQueryKey });
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [clearListQueries, queryClient, trpc]);
+
+  return { active, identityScope, uts };
+}
 
 /**
  * Hook for fetching and managing webhook triggers.
@@ -10,13 +67,17 @@ import { toast } from 'sonner';
 export function useWebhookTriggers(organizationId?: string) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  const { active, identityScope, uts } = useWebhookTriggerViewer(true);
 
-  const query = useQuery(
-    trpc.webhookTriggers.list.queryOptions({
-      organizationId: organizationId ?? undefined,
-      withEditability: true,
-    })
-  );
+  const listOptions = trpc.webhookTriggers.list.queryOptions({
+    organizationId: organizationId ?? undefined,
+    withEditability: true,
+  });
+  const query = useQuery({
+    ...listOptions,
+    queryKey: [...listOptions.queryKey, identityScope] as unknown as typeof listOptions.queryKey,
+    enabled: active,
+  });
 
   const deleteMutation = useMutation(
     trpc.webhookTriggers.delete.mutationOptions({
@@ -31,26 +92,40 @@ export function useWebhookTriggers(organizationId?: string) {
   );
 
   const deleteTrigger = (triggerId: string) => {
+    if (!active) return;
     deleteMutation.mutate({
       triggerId,
       organizationId: organizationId ?? undefined,
     });
   };
 
+  const refetch = useCallback(() => {
+    if (!active) return Promise.resolve(undefined);
+    return query.refetch();
+  }, [active, query.refetch]);
+
+  const identityResolving =
+    uts === null ||
+    uts.status === 'loading' ||
+    (uts.status === 'authenticated' &&
+      uts.viewerRetained !== false &&
+      identityScope.viewerId === '');
+
   return {
-    triggers: query.data ?? [],
-    isLoading: query.isLoading,
-    isError: query.isError,
-    error: query.error,
-    refetch: query.refetch,
+    triggers: active ? (query.data ?? []) : [],
+    isLoading: active ? query.isLoading : identityResolving,
+    isError: active ? query.isError : false,
+    error: active ? query.error : null,
+    refetch,
     deleteTrigger,
-    isDeleting: deleteMutation.isPending,
+    isDeleting: active ? deleteMutation.isPending : false,
   };
 }
 
 export function useInvokeWebhookTrigger(organizationId?: string) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  const { active } = useWebhookTriggerViewer();
   const invocationInFlightRef = useRef(false);
   const [invokingTriggerId, setInvokingTriggerId] = useState<string | null>(null);
 
@@ -82,7 +157,7 @@ export function useInvokeWebhookTrigger(organizationId?: string) {
 
   const invokeTrigger = useCallback(
     async (triggerId: string) => {
-      if (invocationInFlightRef.current) return;
+      if (!active || invocationInFlightRef.current) return;
 
       invocationInFlightRef.current = true;
       setInvokingTriggerId(triggerId);
@@ -91,12 +166,12 @@ export function useInvokeWebhookTrigger(organizationId?: string) {
         organizationId: organizationId ?? undefined,
       });
     },
-    [invokeMutation, organizationId]
+    [active, invokeMutation, organizationId]
   );
 
   return {
     invokeTrigger,
-    isInvoking: invokeMutation.isPending,
-    invokingTriggerId,
+    isInvoking: active && invokeMutation.isPending,
+    invokingTriggerId: active ? invokingTriggerId : null,
   };
 }

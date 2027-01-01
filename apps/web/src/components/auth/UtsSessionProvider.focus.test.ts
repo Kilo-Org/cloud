@@ -598,6 +598,12 @@ describe('UtsSessionProvider revalidation', () => {
     }
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    const webhookTriggerKey = [
+      ['webhookTriggers', 'list'],
+      { input: { organizationId: undefined, withEditability: true }, type: 'query' },
+      { viewerId: 'u1', viewerSession: 'uts:2026-12-27T00:00:00.000Z', identityReset: 0 },
+    ] as const;
+    client?.setQueryData(webhookTriggerKey, [{ triggerId: 'trigger-1' }]);
 
     await act(async () => {
       dispatchStorage('nextauth.message', PEER_SIGN_OUT);
@@ -606,6 +612,7 @@ describe('UtsSessionProvider revalidation', () => {
     // waiting for the signed-out render would also pass via the signed-out effect.
     expect(probe().status).toBe('authenticated');
     expect(requested).toEqual([SESSION_PATH, SESSION_PATH]);
+    expect(client?.getQueryData(webhookTriggerKey)).toBeUndefined();
     for (const key of keys) {
       expect(client?.getQueryState(key)?.isInvalidated).toBe(true);
     }
@@ -629,16 +636,24 @@ describe('UtsSessionProvider revalidation', () => {
     await mount();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    const webhookTriggerKey = [
+      ['webhookTriggers', 'list'],
+      { input: { organizationId: undefined, withEditability: true }, type: 'query' },
+      { viewerId: 'u1', viewerSession: 'uts:2026-12-27T00:00:00.000Z', identityReset: 0 },
+    ] as const;
+    client?.setQueryData(webhookTriggerKey, [{ triggerId: 'trigger-1' }]);
 
     await act(async () => {
       dispatchPageShow(false);
     });
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expect(client?.getQueryData(webhookTriggerKey)).toEqual([{ triggerId: 'trigger-1' }]);
 
     await act(async () => {
       dispatchPageShow(true);
     });
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expect(client?.getQueryData(webhookTriggerKey)).toBeUndefined();
     expect(requested).toEqual([SESSION_PATH]);
   });
 
@@ -649,6 +664,12 @@ describe('UtsSessionProvider revalidation', () => {
     await mount();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    const webhookTriggerKey = [
+      ['webhookTriggers', 'list'],
+      { input: { organizationId: undefined, withEditability: true }, type: 'query' },
+      { viewerId: 'u1', viewerSession: 'uts:2026-12-27T00:00:00.000Z', identityReset: 0 },
+    ] as const;
+    client?.setQueryData(webhookTriggerKey, [{ triggerId: 'trigger-1' }]);
 
     await act(async () => {
       jest.advanceTimersByTime(61_000);
@@ -661,6 +682,7 @@ describe('UtsSessionProvider revalidation', () => {
     });
     await settle(() => probe().status === 'unauthenticated', 'the ended session answer');
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expect(client?.getQueryData(webhookTriggerKey)).toBeUndefined();
   });
 
   test('initial session resolution preserves a hydrated device list', async () => {
@@ -671,6 +693,12 @@ describe('UtsSessionProvider revalidation', () => {
     await render();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    const webhookTriggerKey = [
+      ['webhookTriggers', 'list'],
+      { input: { organizationId: undefined, withEditability: true }, type: 'query' },
+      { viewerId: 'u1', viewerSession: 'uts:2026-12-27T00:00:00.000Z', identityReset: 0 },
+    ] as const;
+    client?.setQueryData(webhookTriggerKey, [{ triggerId: 'trigger-1' }]);
 
     await act(async () => {
       firstCheck.resolve(signedInAnswer());
@@ -680,6 +708,7 @@ describe('UtsSessionProvider revalidation', () => {
     await settle(() => probe().text === 'person@example.com', 'the first viewer answer');
 
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expect(client?.getQueryData(webhookTriggerKey)).toEqual([{ triggerId: 'trigger-1' }]);
   });
 
   test('a transient unavailable session check preserves a cached device list until it recovers', async () => {
@@ -690,6 +719,12 @@ describe('UtsSessionProvider revalidation', () => {
     await mount();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    const webhookTriggerKey = [
+      ['webhookTriggers', 'list'],
+      { input: { organizationId: undefined, withEditability: true }, type: 'query' },
+      { viewerId: 'u1', viewerSession: 'uts:2026-12-27T00:00:00.000Z', identityReset: 0 },
+    ] as const;
+    client?.setQueryData(webhookTriggerKey, [{ triggerId: 'trigger-1' }]);
 
     await act(async () => {
       jest.advanceTimersByTime(61_000);
@@ -709,6 +744,7 @@ describe('UtsSessionProvider revalidation', () => {
     );
     await flush();
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expect(client?.getQueryData(webhookTriggerKey)).toEqual([{ triggerId: 'trigger-1' }]);
 
     await act(async () => {
       await jest.advanceTimersByTimeAsync(5_100);
@@ -717,6 +753,7 @@ describe('UtsSessionProvider revalidation', () => {
     await settle(() => probe().text === 'person@example.com', 'the recovered viewer answer');
     await flush();
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expect(client?.getQueryData(webhookTriggerKey)).toEqual([{ triggerId: 'trigger-1' }]);
   });
 
   test('replacing an established signed-in session drops cached device lists', async () => {
@@ -729,6 +766,12 @@ describe('UtsSessionProvider revalidation', () => {
     await mount();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    const webhookTriggerKey = [
+      ['webhookTriggers', 'list'],
+      { input: { organizationId: undefined, withEditability: true }, type: 'query' },
+      { viewerId: 'u1', viewerSession: 'uts:2026-12-27T00:00:00.000Z', identityReset: 0 },
+    ] as const;
+    client?.setQueryData(webhookTriggerKey, [{ triggerId: 'trigger-1' }]);
 
     await act(async () => {
       jest.advanceTimersByTime(61_000);
@@ -752,6 +795,7 @@ describe('UtsSessionProvider revalidation', () => {
     await flush();
 
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expect(client?.getQueryData(webhookTriggerKey)).toBeUndefined();
   });
 
   test('a peer sign-out checks at once even before the first answer', async () => {

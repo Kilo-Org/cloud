@@ -26,23 +26,35 @@ const values = (text, key) =>
     .filter(line => line.startsWith(`${key}=`))
     .map(line => line.slice(key.length + 1));
 
-// A timer with a failing condition is skipped at boot and never retried. kilo-role writes
-// proxy.env after the timers start on a first boot, so the condition belongs to the service.
-for (const [timerName, serviceName] of [
-  ['kilo-proxy-updater.timer', 'kilo-proxy-updater.service'],
-]) {
-  test(`${timerName} starts on a clean boot and leaves the proxy.env gate to its service`, () => {
-    const timer = read(timerName);
-    const service = read(serviceName);
+test('proxy updater runs as a persistent watch service ordered after role, proxy and resolver', () => {
+  const service = read('kilo-proxy-updater.service');
+  const unit = section(service, 'Unit');
+  const words = key => values(unit, key).flatMap(value => value.split(/\s+/));
 
-    assert.deepEqual(values(section(timer, 'Unit'), 'ConditionPathExists'), []);
-    assert.deepEqual(values(section(timer, 'Timer'), 'Unit'), [serviceName]);
-    assert.deepEqual(values(section(timer, 'Install'), 'WantedBy'), ['timers.target']);
-    assert.deepEqual(values(section(service, 'Unit'), 'ConditionPathExists'), [
-      '/etc/kilo/proxy.env',
-    ]);
-  });
-}
+  assert.equal(existsSync(new URL('kilo-proxy-updater.timer', import.meta.url)), false);
+  assert.deepEqual(values(unit, 'ConditionPathExists'), ['/etc/kilo/proxy.env']);
+  assert.equal(words('Requires').includes('kilo-role.service'), false);
+  assert.ok(words('Wants').includes('network-online.target'));
+  assert.ok(words('Wants').includes('kilo-role.service'));
+  for (const dependency of [
+    'network-online.target',
+    'kilo-role.service',
+    'kilo-proxy.service',
+    'kilo-proxy-resolver.service',
+  ]) {
+    assert.ok(words('After').includes(dependency), dependency);
+  }
+
+  const body = section(service, 'Service');
+  assert.deepEqual(values(body, 'Type'), ['simple']);
+  assert.deepEqual(values(body, 'Restart'), ['on-failure']);
+  assert.deepEqual(values(body, 'RestartSec'), ['15s']);
+  assert.deepEqual(values(section(service, 'Install'), 'WantedBy'), ['multi-user.target']);
+  const [start, extra] = values(body, 'ExecStart');
+  assert.equal(extra, undefined);
+  assert.match(start, /proxy-updater\.mjs watch'$/);
+  assert.match(start, /\$\$\{KILO_PROXY_RELEASE_PARAM:-\}/);
+});
 
 test('proxy reclaim runs as a persistent watch service ordered after role and claim', () => {
   const service = read('kilo-proxy-reclaim.service');
@@ -109,7 +121,7 @@ test('the manifest lists every unit on disk with [Install] matching its enableme
   const onDisk = readdirSync(new URL('./', import.meta.url))
     .filter(name => /\.(service|timer)$/.test(name))
     .sort();
-  assert.equal(manifest.length, 10);
+  assert.equal(manifest.length, 9);
   assert.deepEqual(manifest.map(({ unit }) => unit).sort(), onDisk);
   assert.deepEqual(
     manifest.filter(({ mode }) => mode === 'enable').map(({ unit }) => unit),
@@ -121,7 +133,7 @@ test('the manifest lists every unit on disk with [Install] matching its enableme
       'kilo-proxy-claim.service',
       'kilo-proxy-signal.service',
       'kilo-proxy-reclaim.service',
-      'kilo-proxy-updater.timer',
+      'kilo-proxy-updater.service',
       'kilo-sandbox.service',
     ]
   );

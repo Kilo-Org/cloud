@@ -9,6 +9,7 @@ import {
   readlink,
   rename,
   rm,
+  stat,
   symlink,
   writeFile,
 } from 'node:fs/promises';
@@ -24,9 +25,12 @@ import { isEntrypoint } from './entrypoint.js';
 import { createInstanceRole, createProxyControlAws } from './proxy-aws.js';
 import {
   MAX_RELEASE_BYTES,
+  createProxyReleaseVerifier,
   parseProxyReleaseManifest,
   verifyProxyReleaseDigests,
   verifyProxyReleaseSignature,
+  type ProxyReleaseVerifier,
+  type ProxyReleaseVerifierOptions,
   type ReleaseKeySet,
 } from './proxy-release.js';
 import { DEFAULT_READY_FILE, DEFAULT_STATE_DIR } from './proxy-paths.js';
@@ -38,6 +42,9 @@ export { DEFAULT_READY_FILE, DEFAULT_STATE_DIR };
 const execFileAsync = promisify(execFile);
 
 export const DEFAULT_KEYS_FILE = '/opt/kilo/proxy/release-keys.json';
+export const DEFAULT_UPDATE_INTERVAL_MS = 60_000;
+const DEFAULT_UPDATER_CACHE_MAX_ENTRIES = 8;
+const DEFAULT_UPDATER_CACHE_TTL_MS = 15 * 60_000;
 const keyIdSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
 
 export const proxyReleaseManifestSchema = z.unknown().transform((value, ctx) => {
@@ -77,11 +84,106 @@ export type ProxyUpdateResult =
   | { status: 'updated'; version: string; sha256: string }
   | { status: 'rolled_back'; version: string; sha256: string };
 
+export interface ProxyUpdaterCacheStats {
+  manifestParses: number;
+  signatureVerifications: number;
+  digestVerifications: number;
+}
+
+export interface ProxyUpdaterCacheOptions {
+  maxEntries?: number;
+  ttlMs?: number;
+  now?: () => number;
+  verifier?: ProxyReleaseVerifier;
+  verifierOptions?: ProxyReleaseVerifierOptions;
+}
+
+export interface ProxyUpdaterCache {
+  readonly verifier: ProxyReleaseVerifier;
+  readonly stats: ProxyUpdaterCacheStats;
+  invalidate(stateDir?: string): void;
+}
+
+interface FileStamp {
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+}
+
+type CachedVerifiedState =
+  | {
+      kind: 'up_to_date';
+      raw: string;
+      keys: ReleaseKeySet;
+      expiresAt: number;
+      version: string;
+      sha256: string;
+      currentTarget: string;
+      scriptStamp: FileStamp;
+    }
+  | {
+      kind: 'skipped_failed';
+      raw: string;
+      keys: ReleaseKeySet;
+      expiresAt: number;
+      sha256: string;
+      failedStamp: FileStamp;
+    };
+
+type CacheEntryInput =
+  | Omit<Extract<CachedVerifiedState, { kind: 'up_to_date' }>, 'expiresAt'>
+  | Omit<Extract<CachedVerifiedState, { kind: 'skipped_failed' }>, 'expiresAt'>;
+
+interface ProxyUpdaterCacheInternals {
+  entries: Map<string, CachedVerifiedState>;
+  maxEntries: number;
+  ttlMs: number;
+  now: () => number;
+}
+
+const cacheInternals = Symbol('proxyUpdaterCache');
+type InternalProxyUpdaterCache = ProxyUpdaterCache & {
+  [cacheInternals]: ProxyUpdaterCacheInternals;
+};
+
+export function createProxyUpdaterCache(options: ProxyUpdaterCacheOptions = {}): ProxyUpdaterCache {
+  const maxEntries = Math.max(
+    0,
+    Math.floor(options.maxEntries ?? DEFAULT_UPDATER_CACHE_MAX_ENTRIES)
+  );
+  const ttlMs = options.ttlMs ?? DEFAULT_UPDATER_CACHE_TTL_MS;
+  const now = options.now ?? Date.now;
+  const verifier =
+    options.verifier ??
+    createProxyReleaseVerifier({
+      ...(options.now ? { now: options.now } : {}),
+      ...options.verifierOptions,
+    });
+  const entries = new Map<string, CachedVerifiedState>();
+  const stats: ProxyUpdaterCacheStats = {
+    manifestParses: 0,
+    signatureVerifications: 0,
+    digestVerifications: 0,
+  };
+  const cache: InternalProxyUpdaterCache = {
+    verifier,
+    stats,
+    invalidate(stateDir?: string) {
+      if (stateDir === undefined) entries.clear();
+      else entries.delete(stateDir);
+    },
+    [cacheInternals]: { entries, maxEntries, ttlMs, now },
+  };
+  return cache;
+}
+
 export interface ProxyUpdaterDeps {
   stateDir: string;
   readyFile: string;
   keys: ReleaseKeySet;
-  readReleaseParameter: () => Promise<string | undefined>;
+  readReleaseParameter: (signal?: AbortSignal) => Promise<string | undefined>;
   downloadBytes: (url: string) => Promise<Uint8Array>;
   checkSyntax: (filePath: string) => Promise<void>;
   restartProxy: () => Promise<void>;
@@ -89,6 +191,7 @@ export interface ProxyUpdaterDeps {
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   readyTimeoutMs?: number;
+  cache?: ProxyUpdaterCache;
 }
 
 async function readOptionalFile(path: string): Promise<string | undefined> {
@@ -97,6 +200,31 @@ async function readOptionalFile(path: string): Promise<string | undefined> {
   } catch {
     return undefined;
   }
+}
+
+async function statFileStamp(path: string): Promise<FileStamp | undefined> {
+  try {
+    const info = await stat(path, { bigint: true });
+    return {
+      dev: info.dev,
+      ino: info.ino,
+      size: info.size,
+      mtimeNs: info.mtimeNs,
+      ctimeNs: info.ctimeNs,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function fileStampsEqual(left: FileStamp, right: FileStamp) {
+  return (
+    left.dev === right.dev &&
+    left.ino === right.ino &&
+    left.size === right.size &&
+    left.mtimeNs === right.mtimeNs &&
+    left.ctimeNs === right.ctimeNs
+  );
 }
 
 async function readSymlinkTarget(path: string): Promise<string | undefined> {
@@ -194,7 +322,10 @@ async function pruneOldReleases(stateDir: string, keepTargets: Array<string | un
  * syntax check, atomically swaps `/var/lib/kilo-proxy/current`, and restarts only
  * `kilo-proxy.service` with automatic rollback to previous/baked on readiness failure.
  */
-export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdateResult> {
+export async function runProxyUpdate(
+  deps: ProxyUpdaterDeps,
+  signal?: AbortSignal
+): Promise<ProxyUpdateResult> {
   const sleep = deps.sleep ?? (ms => delay(ms));
   const now = deps.now ?? Date.now;
   const hasReady = deps.hasReadyMarker ?? (async path => existsSync(path));
@@ -210,6 +341,40 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   const failedFile = join(deps.stateDir, 'failed-sha256');
   const releasesDir = join(deps.stateDir, 'releases');
   const pendingFile = join(deps.stateDir, 'pending-activation.json');
+  const cacheState = deps.cache
+    ? (deps.cache as InternalProxyUpdaterCache)[cacheInternals]
+    : undefined;
+  const cacheStats = deps.cache?.stats;
+  const deleteCacheEntry = () => cacheState?.entries.delete(deps.stateDir);
+  const invalidateCache = () => deps.cache?.invalidate(deps.stateDir);
+  const storeCacheEntry = (entry: CacheEntryInput) => {
+    if (!cacheState) return;
+    deleteCacheEntry();
+    if (cacheState.maxEntries <= 0) return;
+    while (cacheState.entries.size >= cacheState.maxEntries) {
+      const oldest = cacheState.entries.keys().next().value;
+      if (oldest === undefined) break;
+      cacheState.entries.delete(oldest);
+    }
+    cacheState.entries.set(deps.stateDir, {
+      ...entry,
+      expiresAt: cacheState.now() + cacheState.ttlMs,
+    });
+  };
+  const getCacheEntry = (raw: string): CachedVerifiedState | undefined => {
+    if (!cacheState) return undefined;
+    const entry = cacheState.entries.get(deps.stateDir);
+    if (!entry) return undefined;
+    if (entry.expiresAt <= cacheState.now()) {
+      deleteCacheEntry();
+      return undefined;
+    }
+    if (entry.raw !== raw || entry.keys !== deps.keys) {
+      deleteCacheEntry();
+      return undefined;
+    }
+    return entry;
+  };
 
   await mkdir(releasesDir, { recursive: true, mode: 0o755 });
   const writePendingActivation = async (pending: PendingActivation) => {
@@ -220,6 +385,7 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     await syncDirectory(deps.stateDir);
   };
   const rollbackActivation = async (pending: PendingActivation): Promise<ProxyUpdateResult> => {
+    invalidateCache();
     if (pending.rollbackTarget) {
       await atomicSymlink(currentLink, pending.rollbackTarget);
     } else {
@@ -238,12 +404,18 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   };
 
   // Complete any activation that was interrupted before readiness or rollback finished.
-  const pending = await readPendingActivation(pendingFile);
+  let pending: PendingActivation | undefined;
+  try {
+    pending = await readPendingActivation(pendingFile);
+  } catch (error) {
+    invalidateCache();
+    throw error;
+  }
   if (pending) {
     return await rollbackActivation(pending);
   }
 
-  const raw = (await deps.readReleaseParameter())?.trim();
+  const raw = (await deps.readReleaseParameter(signal))?.trim();
 
   const restartAndConfirmReady = async () => {
     await rm(deps.readyFile, { force: true });
@@ -263,6 +435,7 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   };
 
   if (!raw || raw === 'baked') {
+    invalidateCache();
     const existingTarget = await readSymlinkTarget(currentLink);
     if (!existingTarget) return { status: 'baked' };
     const pendingForBaked: PendingActivation = {
@@ -282,14 +455,43 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     return await rollbackActivation(pendingForBaked);
   }
 
+  const cached = getCacheEntry(raw);
+  if (cached?.kind === 'up_to_date') {
+    const currentTarget = await readSymlinkTarget(currentLink);
+    const scriptStamp =
+      currentTarget === cached.currentTarget
+        ? await statFileStamp(join(currentLink, 'stack-proxy.mjs'))
+        : undefined;
+    if (
+      currentTarget === cached.currentTarget &&
+      scriptStamp &&
+      fileStampsEqual(scriptStamp, cached.scriptStamp)
+    ) {
+      return { status: 'up_to_date', version: cached.version, sha256: cached.sha256 };
+    }
+    deleteCacheEntry();
+  } else if (cached?.kind === 'skipped_failed') {
+    const failedStamp = await statFileStamp(failedFile);
+    if (failedStamp && fileStampsEqual(failedStamp, cached.failedStamp)) {
+      return { status: 'skipped_failed', sha256: cached.sha256 };
+    }
+    deleteCacheEntry();
+  }
+
+  deleteCacheEntry();
   let parsedJson: unknown;
   try {
     parsedJson = JSON.parse(raw);
   } catch {
     throw new Error('Invalid proxy release JSON in SSM parameter');
   }
+  if (cacheStats) cacheStats.manifestParses += 1;
   const manifest = proxyReleaseManifestSchema.parse(parsedJson);
-  if (!verifyProxyReleaseSignature(manifest, deps.keys)) {
+  if (cacheStats) cacheStats.signatureVerifications += 1;
+  const signatureValid = deps.cache
+    ? deps.cache.verifier.verify(manifest, deps.keys)
+    : verifyProxyReleaseSignature(manifest, deps.keys);
+  if (!signatureValid) {
     throw new Error(`Invalid signature for proxy release ${manifest.version}`);
   }
 
@@ -297,21 +499,46 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   const currentSha = currentTarget
     ? await readOptionalFile(join(deps.stateDir, currentTarget, 'sha256.txt'))
     : undefined;
-  if (currentSha === manifest.sha256) {
+  if (currentSha === manifest.sha256 && currentTarget) {
+    const scriptStamp = await statFileStamp(join(currentLink, 'stack-proxy.mjs'));
     try {
-      verifyProxyReleaseDigests(await readFile(join(currentLink, 'stack-proxy.mjs')), manifest);
+      const scriptBytes = await readFile(join(currentLink, 'stack-proxy.mjs'));
+      if (cacheStats) cacheStats.digestVerifications += 1;
+      verifyProxyReleaseDigests(scriptBytes, manifest);
+      if (scriptStamp) {
+        storeCacheEntry({
+          kind: 'up_to_date',
+          raw,
+          keys: deps.keys,
+          version: manifest.version,
+          sha256: manifest.sha256,
+          currentTarget,
+          scriptStamp,
+        });
+      }
       return { status: 'up_to_date', version: manifest.version, sha256: manifest.sha256 };
     } catch {
       // The digest marker can outlive the script. Only a verified download can repair it.
     }
   }
 
+  const failedStamp = await statFileStamp(failedFile);
   const failedSha = await readOptionalFile(failedFile);
   if (failedSha === manifest.sha256) {
+    if (failedStamp) {
+      storeCacheEntry({
+        kind: 'skipped_failed',
+        raw,
+        keys: deps.keys,
+        sha256: manifest.sha256,
+        failedStamp,
+      });
+    }
     return { status: 'skipped_failed', sha256: manifest.sha256 };
   }
 
   const bytes = await deps.downloadBytes(manifest.url);
+  if (cacheStats) cacheStats.digestVerifications += 1;
   verifyProxyReleaseDigests(bytes, manifest);
 
   const stagingDir = join(releasesDir, `.stage-${manifest.sha256}-${process.pid}`);
@@ -417,6 +644,52 @@ async function boundedDownload(url: string): Promise<Uint8Array> {
   return combined;
 }
 
+export function waitForUpdateInterval(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise(resolve => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    signal?.addEventListener('abort', finish, { once: true });
+  });
+}
+
+export interface ProxyUpdateLoopOptions {
+  intervalMs?: number;
+  signal?: AbortSignal;
+  wait?: (intervalMs: number, signal?: AbortSignal) => Promise<void>;
+  onResult?: (result: ProxyUpdateResult) => void;
+  onError?: (error: unknown) => void;
+}
+
+function reportUpdateError(error: unknown) {
+  const detail = error instanceof Error ? error.message.slice(0, 300) : 'unknown error';
+  console.error(`proxy-updater failed: ${detail}`);
+}
+
+export async function proxyUpdateLoop(
+  deps: ProxyUpdaterDeps,
+  options: ProxyUpdateLoopOptions = {}
+): Promise<void> {
+  const intervalMs = options.intervalMs ?? DEFAULT_UPDATE_INTERVAL_MS;
+  const signal = options.signal;
+  const wait = options.wait ?? waitForUpdateInterval;
+  const onError = options.onError ?? reportUpdateError;
+  while (!signal?.aborted) {
+    try {
+      const result = await runProxyUpdate(deps, signal);
+      options.onResult?.(result);
+    } catch (error) {
+      onError(error);
+    }
+    if (signal?.aborted) break;
+    await wait(intervalMs, signal);
+  }
+}
+
 const envSchema = z.object({
   KILO_PROXY_RELEASE_PARAM: awsStackProxyEnvKeySchemas.KILO_PROXY_RELEASE_PARAM,
   KILO_PROXY_STATE_DIR: awsStackProxyEnvFilePathSchema.optional(),
@@ -425,7 +698,9 @@ const envSchema = z.object({
 });
 
 async function runCli(modeArg: string | undefined) {
-  if (modeArg && modeArg !== 'live') throw new Error('Usage: proxy-updater [live]');
+  if (modeArg && modeArg !== 'live' && modeArg !== 'watch') {
+    throw new Error('Usage: proxy-updater [live|watch]');
+  }
   const env = envSchema.parse(process.env);
   const keysPath = env.KILO_PROXY_KEYS_FILE ?? DEFAULT_KEYS_FILE;
   const keysStat = await lstat(keysPath);
@@ -434,11 +709,11 @@ async function runCli(modeArg: string | undefined) {
   const role = createInstanceRole();
   const identity = await role.identity();
   const aws = createProxyControlAws({ role, identity });
-  const result = await runProxyUpdate({
+  const deps: ProxyUpdaterDeps = {
     stateDir: env.KILO_PROXY_STATE_DIR ?? DEFAULT_STATE_DIR,
     readyFile: env.KILO_READY_FILE ?? DEFAULT_READY_FILE,
     keys,
-    readReleaseParameter: () => aws.readParameter(env.KILO_PROXY_RELEASE_PARAM),
+    readReleaseParameter: signal => aws.readParameter(env.KILO_PROXY_RELEASE_PARAM, signal),
     downloadBytes: boundedDownload,
     checkSyntax: async filePath => {
       await execFileAsync('/usr/local/bin/node', ['--check', filePath]);
@@ -446,7 +721,27 @@ async function runCli(modeArg: string | undefined) {
     restartProxy: async () => {
       await execFileAsync('systemctl', ['restart', 'kilo-proxy.service']);
     },
-  });
+  };
+  if (modeArg === 'watch') {
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    process.once('SIGTERM', stop);
+    process.once('SIGINT', stop);
+    try {
+      await proxyUpdateLoop(
+        { ...deps, cache: createProxyUpdaterCache() },
+        {
+          signal: controller.signal,
+          onResult: result => console.log(JSON.stringify(result)),
+        }
+      );
+    } finally {
+      process.removeListener('SIGTERM', stop);
+      process.removeListener('SIGINT', stop);
+    }
+    return;
+  }
+  const result = await runProxyUpdate(deps);
   console.log(JSON.stringify(result));
 }
 

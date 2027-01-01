@@ -1,8 +1,15 @@
-import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import {
+  createHash,
+  createPublicKey,
+  generateKeyPairSync,
+  sign,
+  type KeyObject,
+} from 'node:crypto';
+import { describe, expect, it, vi } from 'vitest';
 import {
   MAX_RELEASE_BYTES,
   canonicalProxyReleasePayload,
+  createProxyReleaseVerifier,
   parseProxyReleaseManifest,
   verifyProxyReleaseDigests,
   verifyProxyReleaseSignature,
@@ -157,6 +164,108 @@ describe('format 2 canonical release payload', () => {
         ed25519: { keyId: 'prod-2026-01' },
       }).toString('utf8')
     ).toBe(expected);
+  });
+});
+
+function makeSignedFormat1Manifest(keyId: string, privateKey: string | KeyObject) {
+  const bytes = Buffer.from('console.log("proxy");\n');
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const unsigned = {
+    format: 1 as const,
+    version: '2026.12.08-1',
+    url: 'https://example.com/proxy/stack-proxy.mjs',
+    sha256,
+    keyId,
+  };
+  return {
+    ...unsigned,
+    signature: signBase64(privateKey, canonicalProxyReleasePayload(unsigned).toString('utf8')),
+  } satisfies ProxyReleaseManifest;
+}
+
+describe('createProxyReleaseVerifier', () => {
+  it('reuses a cached KeyObject and reparses on PEM rotation or explicit invalidate', () => {
+    const first = generateKeyPairSync('ed25519', {
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const second = generateKeyPairSync('ed25519', {
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const parseKey = vi.fn((pem: string) => createPublicKey(pem));
+    const verifier = createProxyReleaseVerifier({ parseKey });
+    const firstManifest = makeSignedFormat1Manifest('prod-2026-01', first.privateKey);
+    const secondManifest = makeSignedFormat1Manifest('prod-2026-01', second.privateKey);
+    const firstKeys = { 'prod-2026-01': first.publicKey };
+    const secondKeys = { 'prod-2026-01': second.publicKey };
+
+    expect(verifier.verify(firstManifest, firstKeys)).toBe(true);
+    expect(verifier.verify(firstManifest, firstKeys)).toBe(true);
+    expect(parseKey).toHaveBeenCalledTimes(1);
+
+    expect(verifier.verify(secondManifest, secondKeys)).toBe(true);
+    expect(parseKey).toHaveBeenCalledTimes(2);
+    expect(verifier.verify(firstManifest, secondKeys)).toBe(false);
+    expect(parseKey).toHaveBeenCalledTimes(2);
+
+    expect(verifier.verify(firstManifest, firstKeys)).toBe(true);
+    expect(parseKey).toHaveBeenCalledTimes(3);
+    verifier.invalidate();
+    expect(verifier.verify(firstManifest, firstKeys)).toBe(true);
+    expect(parseKey).toHaveBeenCalledTimes(4);
+  });
+
+  it('expires cached KeyObjects after the configured TTL', () => {
+    const pair = generateKeyPairSync('ed25519', {
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const parseKey = vi.fn((pem: string) => createPublicKey(pem));
+    let now = 0;
+    const verifier = createProxyReleaseVerifier({ parseKey, now: () => now, ttlMs: 1_000 });
+    const manifest = makeSignedFormat1Manifest('prod-2026-01', pair.privateKey);
+    const keys = { 'prod-2026-01': pair.publicKey };
+
+    expect(verifier.verify(manifest, keys)).toBe(true);
+    now = 999;
+    expect(verifier.verify(manifest, keys)).toBe(true);
+    expect(parseKey).toHaveBeenCalledTimes(1);
+    now = 1_000;
+    expect(verifier.verify(manifest, keys)).toBe(true);
+    expect(parseKey).toHaveBeenCalledTimes(2);
+  });
+
+  it('evicts the oldest cached key at maxEntries capacity', () => {
+    const pairs = ['a', 'b', 'c'].map(() =>
+      generateKeyPairSync('ed25519', {
+        publicKeyEncoding: { type: 'spki', format: 'pem' },
+        privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+      })
+    );
+    const keys = {
+      a: pairs[0].publicKey,
+      b: pairs[1].publicKey,
+      c: pairs[2].publicKey,
+    };
+    const manifests = {
+      a: makeSignedFormat1Manifest('a', pairs[0].privateKey),
+      b: makeSignedFormat1Manifest('b', pairs[1].privateKey),
+      c: makeSignedFormat1Manifest('c', pairs[2].privateKey),
+    };
+    const parseKey = vi.fn((pem: string) => createPublicKey(pem));
+    const verifier = createProxyReleaseVerifier({ parseKey, maxEntries: 2 });
+
+    expect(verifier.verify(manifests.a, keys)).toBe(true);
+    expect(verifier.verify(manifests.b, keys)).toBe(true);
+    expect(verifier.verify(manifests.a, keys)).toBe(true);
+    expect(parseKey).toHaveBeenCalledTimes(2);
+    expect(verifier.verify(manifests.c, keys)).toBe(true);
+    expect(parseKey).toHaveBeenCalledTimes(3);
+    expect(verifier.verify(manifests.b, keys)).toBe(true);
+    expect(parseKey).toHaveBeenCalledTimes(3);
+    expect(verifier.verify(manifests.a, keys)).toBe(true);
+    expect(parseKey).toHaveBeenCalledTimes(4);
   });
 });
 

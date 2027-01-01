@@ -7,9 +7,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { decodeCanonicalBase64 } from './proxy-release.js';
 import {
   canonicalProxyReleasePayload,
+  createProxyUpdaterCache,
+  proxyUpdateLoop,
   runProxyUpdate,
   verifyProxyReleaseSignature,
+  waitForUpdateInterval,
   type ProxyReleaseManifest,
+  type ProxyUpdateResult,
   type ProxyUpdaterDeps,
 } from './proxy-updater.js';
 
@@ -1117,5 +1121,386 @@ describe('non-canonical base64 signatures', () => {
       expect(downloadBytes).not.toHaveBeenCalled();
       expect(restartProxy).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe('proxy updater verified-state cache', () => {
+  const bytes = Buffer.from('console.log("cached proxy");\n');
+  const manifest = makeModernManifest(bytes, { dual: true });
+
+  async function activateAndCache(cache: ReturnType<typeof createProxyUpdaterCache>) {
+    const stateDir = await makeTempDir();
+    const readyFile = join(stateDir, 'ready');
+    const deps: ProxyUpdaterDeps = {
+      stateDir,
+      readyFile,
+      keys: trustedKeys,
+      readReleaseParameter: async () => JSON.stringify(manifest),
+      downloadBytes: vi.fn(async () => bytes),
+      checkSyntax: vi.fn(async () => {}),
+      restartProxy: vi.fn(async () => {
+        await writeFile(readyFile, 'ready');
+      }),
+      cache,
+    };
+    await expect(runProxyUpdate(deps)).resolves.toMatchObject({ status: 'updated' });
+    await expect(runProxyUpdate(deps)).resolves.toMatchObject({ status: 'up_to_date' });
+    return { deps, stateDir, readyFile };
+  }
+
+  it('reuses verified state without parsing, signature verification, or digest hashing', async () => {
+    const cache = createProxyUpdaterCache();
+    const fixture = await activateAndCache(cache);
+    const verifySpy = vi.spyOn(cache.verifier, 'verify');
+    const stats = { ...cache.stats };
+
+    await expect(runProxyUpdate(fixture.deps)).resolves.toEqual({
+      status: 'up_to_date',
+      version: manifest.version,
+      sha256: manifest.sha256,
+    });
+    expect(cache.stats).toEqual(stats);
+    expect(verifySpy).not.toHaveBeenCalled();
+  });
+
+  it.each(['corrupt', 'delete'])(
+    'invalidates on stack-proxy.mjs %s and repairs the release',
+    async issue => {
+      const cache = createProxyUpdaterCache();
+      const fixture = await activateAndCache(cache);
+      const script = join(fixture.stateDir, 'current', 'stack-proxy.mjs');
+      if (issue === 'delete') await rm(script);
+      else await writeFile(script, 'console.log("corrupted bundle with a larger size");\n');
+      const stats = { ...cache.stats };
+
+      await expect(runProxyUpdate(fixture.deps)).resolves.toMatchObject({ status: 'updated' });
+      expect(await readFile(script)).toEqual(bytes);
+      expect(cache.stats.manifestParses).toBe(stats.manifestParses + 1);
+      expect(cache.stats.signatureVerifications).toBe(stats.signatureVerifications + 1);
+      expect(cache.stats.digestVerifications).toBeGreaterThan(stats.digestVerifications);
+    }
+  );
+
+  it('invalidates when the raw manifest changes, including a mismatched sha512', async () => {
+    const cache = createProxyUpdaterCache();
+    const fixture = await activateAndCache(cache);
+    const mismatched = makeModernManifest(bytes, { dual: true, sha512: '0'.repeat(128) });
+    const stats = { ...cache.stats };
+
+    await expect(
+      runProxyUpdate({
+        ...fixture.deps,
+        readReleaseParameter: async () => JSON.stringify(mismatched),
+      })
+    ).rejects.toThrow('SHA-512 mismatch');
+    expect(cache.stats.manifestParses).toBe(stats.manifestParses + 1);
+    expect(cache.stats.signatureVerifications).toBe(stats.signatureVerifications + 1);
+  });
+
+  it('invalidates when the keys object identity changes', async () => {
+    const cache = createProxyUpdaterCache();
+    const fixture = await activateAndCache(cache);
+    const stats = { ...cache.stats };
+
+    await expect(
+      runProxyUpdate({ ...fixture.deps, keys: { ...trustedKeys } })
+    ).resolves.toMatchObject({ status: 'up_to_date' });
+    expect(cache.stats.manifestParses).toBe(stats.manifestParses + 1);
+    expect(cache.stats.signatureVerifications).toBe(stats.signatureVerifications + 1);
+    expect(cache.stats.digestVerifications).toBe(stats.digestVerifications + 1);
+  });
+
+  it('expires cached state after the TTL', async () => {
+    let now = 0;
+    const cache = createProxyUpdaterCache({ now: () => now, ttlMs: 1_000 });
+    const fixture = await activateAndCache(cache);
+    const stats = { ...cache.stats };
+
+    now = 999;
+    await expect(runProxyUpdate(fixture.deps)).resolves.toMatchObject({ status: 'up_to_date' });
+    expect(cache.stats).toEqual(stats);
+    now = 1_000;
+    await expect(runProxyUpdate(fixture.deps)).resolves.toMatchObject({ status: 'up_to_date' });
+    expect(cache.stats.manifestParses).toBe(stats.manifestParses + 1);
+    expect(cache.stats.signatureVerifications).toBe(stats.signatureVerifications + 1);
+    expect(cache.stats.digestVerifications).toBe(stats.digestVerifications + 1);
+  });
+
+  it('invalidates cached state explicitly', async () => {
+    const cache = createProxyUpdaterCache();
+    const fixture = await activateAndCache(cache);
+    const stats = { ...cache.stats };
+
+    cache.invalidate();
+    await expect(runProxyUpdate(fixture.deps)).resolves.toMatchObject({ status: 'up_to_date' });
+    expect(cache.stats.manifestParses).toBe(stats.manifestParses + 1);
+    expect(cache.stats.signatureVerifications).toBe(stats.signatureVerifications + 1);
+    expect(cache.stats.digestVerifications).toBe(stats.digestVerifications + 1);
+  });
+
+  it('bounds verified states by maxEntries', async () => {
+    const cache = createProxyUpdaterCache({ maxEntries: 1 });
+    const first = await activateAndCache(cache);
+    const second = await activateAndCache(cache);
+
+    const firstStats = { ...cache.stats };
+    await expect(runProxyUpdate(first.deps)).resolves.toMatchObject({ status: 'up_to_date' });
+    expect(cache.stats.manifestParses).toBe(firstStats.manifestParses + 1);
+    expect(cache.stats.signatureVerifications).toBe(firstStats.signatureVerifications + 1);
+
+    const secondStats = { ...cache.stats };
+    await expect(runProxyUpdate(second.deps)).resolves.toMatchObject({ status: 'up_to_date' });
+    expect(cache.stats.manifestParses).toBe(secondStats.manifestParses + 1);
+    expect(cache.stats.signatureVerifications).toBe(secondStats.signatureVerifications + 1);
+  });
+
+  it('caches skipped_failed and retries when failed-sha256 is removed, modified, or baked', async () => {
+    const cache = createProxyUpdaterCache();
+    const stateDir = await makeTempDir();
+    const readyFile = join(stateDir, 'ready');
+    const failedFile = join(stateDir, 'failed-sha256');
+    const v2Bytes = Buffer.from('console.log("failed v2");\n');
+    const v2 = makeSignedManifest(v2Bytes, { version: '2026.12.08-301' });
+    let clock = 0;
+    const baseDeps: ProxyUpdaterDeps = {
+      stateDir,
+      readyFile,
+      keys: trustedKeys,
+      readReleaseParameter: async () => JSON.stringify(v2),
+      downloadBytes: vi.fn(async () => v2Bytes),
+      checkSyntax: vi.fn(async () => {}),
+      restartProxy: vi.fn(async () => {}),
+      sleep: async ms => {
+        clock += ms;
+      },
+      now: () => clock,
+      readyTimeoutMs: 1_000,
+      cache,
+    };
+    await expect(runProxyUpdate(baseDeps)).resolves.toEqual({
+      status: 'rolled_back',
+      version: v2.version,
+      sha256: v2.sha256,
+    });
+
+    const skipDeps: ProxyUpdaterDeps = {
+      ...baseDeps,
+      downloadBytes: vi.fn(async () => {
+        throw new Error('must not download');
+      }),
+      restartProxy: vi.fn(async () => {
+        throw new Error('must not restart');
+      }),
+    };
+    await expect(runProxyUpdate(skipDeps)).resolves.toEqual({
+      status: 'skipped_failed',
+      sha256: v2.sha256,
+    });
+    const cachedStats = { ...cache.stats };
+    await expect(runProxyUpdate(skipDeps)).resolves.toEqual({
+      status: 'skipped_failed',
+      sha256: v2.sha256,
+    });
+    expect(cache.stats).toEqual(cachedStats);
+
+    await expect(
+      runProxyUpdate({ ...skipDeps, readReleaseParameter: async () => 'baked' })
+    ).resolves.toEqual({ status: 'baked' });
+    const afterBaked = { ...cache.stats };
+    await expect(runProxyUpdate(skipDeps)).resolves.toEqual({
+      status: 'skipped_failed',
+      sha256: v2.sha256,
+    });
+    expect(cache.stats.manifestParses).toBe(afterBaked.manifestParses + 1);
+    expect(cache.stats.signatureVerifications).toBe(afterBaked.signatureVerifications + 1);
+
+    await rm(failedFile);
+    const retryAfterRemoval = vi.fn(async () => {
+      throw new Error('retry after removal');
+    });
+    const statsBeforeRemoval = { ...cache.stats };
+    await expect(runProxyUpdate({ ...skipDeps, downloadBytes: retryAfterRemoval })).rejects.toThrow(
+      'retry after removal'
+    );
+    expect(retryAfterRemoval).toHaveBeenCalledOnce();
+    expect(cache.stats.manifestParses).toBe(statsBeforeRemoval.manifestParses + 1);
+
+    await writeFile(failedFile, `${v2.sha256}\n`);
+    await expect(runProxyUpdate(skipDeps)).resolves.toEqual({
+      status: 'skipped_failed',
+      sha256: v2.sha256,
+    });
+    const warmedStats = { ...cache.stats };
+    await expect(runProxyUpdate(skipDeps)).resolves.toEqual({
+      status: 'skipped_failed',
+      sha256: v2.sha256,
+    });
+    expect(cache.stats).toEqual(warmedStats);
+
+    await writeFile(failedFile, 'modified\n');
+    const retryAfterModification = vi.fn(async () => {
+      throw new Error('retry after modification');
+    });
+    await expect(
+      runProxyUpdate({ ...skipDeps, downloadBytes: retryAfterModification })
+    ).rejects.toThrow('retry after modification');
+    expect(retryAfterModification).toHaveBeenCalledOnce();
+    expect(cache.stats.manifestParses).toBe(warmedStats.manifestParses + 1);
+  });
+});
+
+describe('proxy update loop', () => {
+  it('polls periodically with the default interval until aborted', async () => {
+    const stateDir = await makeTempDir();
+    const controller = new AbortController();
+    const readReleaseParameter = vi.fn(async () => 'baked');
+    const wait = vi.fn(async (intervalMs: number, signal?: AbortSignal) => {
+      expect(intervalMs).toBe(60_000);
+      expect(signal).toBe(controller.signal);
+      if (wait.mock.calls.length === 3) controller.abort();
+    });
+    const results: ProxyUpdateResult[] = [];
+    await proxyUpdateLoop(
+      {
+        stateDir,
+        readyFile: join(stateDir, 'ready'),
+        keys: trustedKeys,
+        readReleaseParameter,
+        downloadBytes: vi.fn(async () => {
+          throw new Error('unused');
+        }),
+        checkSyntax: vi.fn(async () => {}),
+        restartProxy: vi.fn(async () => {}),
+      },
+      {
+        signal: controller.signal,
+        wait,
+        onResult: result => results.push(result),
+      }
+    );
+    expect(readReleaseParameter).toHaveBeenCalledTimes(3);
+    expect(readReleaseParameter).toHaveBeenCalledWith(controller.signal);
+    expect(wait).toHaveBeenCalledTimes(3);
+    expect(results).toEqual([{ status: 'baked' }, { status: 'baked' }, { status: 'baked' }]);
+  });
+
+  it('stops immediately when aborted and cancels interval waits promptly', async () => {
+    const stateDir = await makeTempDir();
+    const controller = new AbortController();
+    controller.abort();
+    const readReleaseParameter = vi.fn(async () => 'baked');
+    const wait = vi.fn(async () => {});
+    await proxyUpdateLoop(
+      {
+        stateDir,
+        readyFile: join(stateDir, 'ready'),
+        keys: trustedKeys,
+        readReleaseParameter,
+        downloadBytes: vi.fn(async () => new Uint8Array()),
+        checkSyntax: vi.fn(async () => {}),
+        restartProxy: vi.fn(async () => {}),
+      },
+      { signal: controller.signal, wait }
+    );
+    expect(readReleaseParameter).not.toHaveBeenCalled();
+    expect(wait).not.toHaveBeenCalled();
+
+    const waitingController = new AbortController();
+    let settled = false;
+    const waiting = waitForUpdateInterval(60_000, waitingController.signal).then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    waitingController.abort();
+    await waiting;
+    expect(settled).toBe(true);
+    await waitForUpdateInterval(60_000, waitingController.signal);
+  });
+
+  it('reuses the updater cache across ticks', async () => {
+    const cache = createProxyUpdaterCache();
+    const stateDir = await makeTempDir();
+    const readyFile = join(stateDir, 'ready');
+    const bytes = Buffer.from('console.log("loop proxy");\n');
+    const manifest = makeModernManifest(bytes, { dual: true });
+    const controller = new AbortController();
+    const readReleaseParameter = vi.fn(async () => JSON.stringify(manifest));
+    const downloadBytes = vi.fn(async () => bytes);
+    const restartProxy = vi.fn(async () => {
+      await writeFile(readyFile, 'ready');
+    });
+    let waits = 0;
+    const results: ProxyUpdateResult[] = [];
+    await proxyUpdateLoop(
+      {
+        stateDir,
+        readyFile,
+        keys: trustedKeys,
+        readReleaseParameter,
+        downloadBytes,
+        checkSyntax: vi.fn(async () => {}),
+        restartProxy,
+        cache,
+      },
+      {
+        signal: controller.signal,
+        wait: async () => {
+          waits += 1;
+          if (waits === 4) controller.abort();
+        },
+        onResult: result => results.push(result),
+      }
+    );
+    expect(results.map(result => result.status)).toEqual([
+      'updated',
+      'up_to_date',
+      'up_to_date',
+      'up_to_date',
+    ]);
+    expect(readReleaseParameter).toHaveBeenCalledTimes(4);
+    expect(downloadBytes).toHaveBeenCalledTimes(1);
+    expect(restartProxy).toHaveBeenCalledTimes(1);
+    expect(cache.stats.manifestParses).toBe(2);
+    expect(cache.stats.signatureVerifications).toBe(2);
+    expect(cache.stats.digestVerifications).toBe(2);
+  });
+
+  it('reports errors and keeps polling', async () => {
+    const stateDir = await makeTempDir();
+    const controller = new AbortController();
+    let reads = 0;
+    const readReleaseParameter = vi.fn(async () => {
+      reads += 1;
+      if (reads === 1) throw new Error('ssm unavailable');
+      return 'baked';
+    });
+    const onError = vi.fn();
+    const results: ProxyUpdateResult[] = [];
+    let waits = 0;
+    await proxyUpdateLoop(
+      {
+        stateDir,
+        readyFile: join(stateDir, 'ready'),
+        keys: trustedKeys,
+        readReleaseParameter,
+        downloadBytes: vi.fn(async () => new Uint8Array()),
+        checkSyntax: vi.fn(async () => {}),
+        restartProxy: vi.fn(async () => {}),
+      },
+      {
+        signal: controller.signal,
+        wait: async () => {
+          waits += 1;
+          if (waits === 3) controller.abort();
+        },
+        onResult: result => results.push(result),
+        onError,
+      }
+    );
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(Error);
+    expect(results).toEqual([{ status: 'baked' }, { status: 'baked' }]);
+    expect(readReleaseParameter).toHaveBeenCalledTimes(3);
   });
 });

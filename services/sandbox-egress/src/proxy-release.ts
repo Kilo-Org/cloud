@@ -1,7 +1,9 @@
 // The privileged rollout job runs this module directly with Node, without installing packages.
-import { createHash, createPublicKey, verify } from 'node:crypto';
+import { createHash, createPublicKey, verify, type KeyObject } from 'node:crypto';
 
 export const MAX_RELEASE_BYTES = 16 * 1024 * 1024;
+const DEFAULT_KEY_CACHE_MAX_ENTRIES = 64;
+const DEFAULT_KEY_CACHE_TTL_MS = 15 * 60_000;
 
 const KEY_ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
@@ -30,6 +32,18 @@ export type ProxyReleaseManifest =
     };
 
 export type ReleaseKeySet = Record<string, string>;
+
+export interface ProxyReleaseVerifierOptions {
+  maxEntries?: number;
+  ttlMs?: number;
+  now?: () => number;
+  parseKey?: (pem: string) => KeyObject;
+}
+
+export interface ProxyReleaseVerifier {
+  verify(manifest: ProxyReleaseManifest, keys: ReleaseKeySet): boolean;
+  invalidate(): void;
+}
 
 type LegacyRelease = Extract<ProxyReleaseManifest, { format: 1 }>;
 type ModernRelease = Extract<ProxyReleaseManifest, { format: 2 }>;
@@ -166,9 +180,10 @@ export function decodeCanonicalBase64(signature: string): Buffer | undefined {
   return bytes.toString('base64') === signature ? bytes : undefined;
 }
 
-export function verifyProxyReleaseSignature(
+function verifyProxyReleaseSignatureWithKeys(
   manifest: ProxyReleaseManifest,
-  keys: ReleaseKeySet
+  keys: ReleaseKeySet,
+  resolveKey: (keyId: string, pem: string) => KeyObject
 ): boolean {
   const payload = canonicalProxyReleasePayload(manifest);
   function valid(keyId: string, algorithm: 'ed25519' | 'ml-dsa-87', signature: string) {
@@ -176,7 +191,7 @@ export function verifyProxyReleaseSignature(
     try {
       const bytes = decodeCanonicalBase64(signature);
       if (bytes === undefined) return false;
-      const key = createPublicKey(keys[keyId]);
+      const key = resolveKey(keyId, keys[keyId]);
       return key.asymmetricKeyType === algorithm && verify(null, payload, key, bytes);
     } catch {
       return false;
@@ -188,6 +203,49 @@ export function verifyProxyReleaseSignature(
     (manifest.ed25519 === undefined ||
       valid(manifest.ed25519.keyId, 'ed25519', manifest.ed25519.signature))
   );
+}
+
+export function verifyProxyReleaseSignature(
+  manifest: ProxyReleaseManifest,
+  keys: ReleaseKeySet
+): boolean {
+  return verifyProxyReleaseSignatureWithKeys(manifest, keys, (_keyId, pem) => createPublicKey(pem));
+}
+
+export function createProxyReleaseVerifier(
+  options: ProxyReleaseVerifierOptions = {}
+): ProxyReleaseVerifier {
+  const maxEntries = Math.max(0, Math.floor(options.maxEntries ?? DEFAULT_KEY_CACHE_MAX_ENTRIES));
+  const ttlMs = options.ttlMs ?? DEFAULT_KEY_CACHE_TTL_MS;
+  const now = options.now ?? Date.now;
+  const parseKey = options.parseKey ?? (pem => createPublicKey(pem));
+  const keys = new Map<string, { pem: string; key: KeyObject; expiresAt: number }>();
+
+  function resolveKey(keyId: string, pem: string): KeyObject {
+    const current = now();
+    const cached = keys.get(keyId);
+    if (cached && cached.pem === pem && cached.expiresAt > current) return cached.key;
+    if (cached) keys.delete(keyId);
+    const key = parseKey(pem);
+    if (maxEntries > 0) {
+      while (keys.size >= maxEntries) {
+        const oldest = keys.keys().next().value;
+        if (oldest === undefined) break;
+        keys.delete(oldest);
+      }
+      keys.set(keyId, { pem, key, expiresAt: current + ttlMs });
+    }
+    return key;
+  }
+
+  return {
+    verify(manifest, keySet) {
+      return verifyProxyReleaseSignatureWithKeys(manifest, keySet, resolveKey);
+    },
+    invalidate() {
+      keys.clear();
+    },
+  };
 }
 
 export function verifyProxyReleaseDigests(

@@ -1,9 +1,15 @@
 [Unit]
 Description=Kilo stack proxy signed SSM release updater
 ConditionPathExists=/etc/kilo/proxy.env
-After=kilo-proxy.service kilo-proxy-resolver.service
+Wants=network-online.target kilo-role.service
+After=network-online.target kilo-role.service kilo-proxy.service kilo-proxy-resolver.service
 
 [Service]
-Type=oneshot
+Type=simple
 EnvironmentFile=/etc/kilo/proxy.env
-ExecStart=/bin/sh -c 'test -z "$${KILO_PROXY_RELEASE_PARAM:-}" || exec /usr/local/bin/node /opt/kilo/proxy/proxy-updater.mjs live'
+ExecStart=/bin/sh -c 'test -z "$${KILO_PROXY_RELEASE_PARAM:-}" || exec /usr/local/bin/node /opt/kilo/proxy/proxy-updater.mjs watch'
+Restart=on-failure
+RestartSec=15s
+
+[Install]
+WantedBy=multi-user.target

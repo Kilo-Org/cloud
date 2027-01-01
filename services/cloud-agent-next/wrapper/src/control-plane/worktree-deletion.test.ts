@@ -431,7 +431,7 @@ describe('direct worktree deletion batches', () => {
     );
   });
 
-  test('reuses listing metadata without discovery getSession or children calls', async () => {
+  test('reuses listing metadata without discovery getSession calls while checking children', async () => {
     const f = fixture();
     const parent = sessionId(0);
     const child = sessionId(1);
@@ -473,9 +473,58 @@ describe('direct worktree deletion batches', () => {
     );
     expect(result).toEqual({ deleted: true, sessionIds: [parent, child] });
     expect(listCalls).toBe(1);
-    expect(childrenCalls).toEqual([]);
+    expect(childrenCalls.sort()).toEqual([parent, child].sort());
     // Only post-delete confirmations read each owned session.
     expect(getSessionCalls.sort()).toEqual([parent, child].sort());
+    expect(deleted).toEqual([child, parent]);
+  });
+
+  test('rejects cross-directory children reported for listed parents', async () => {
+    const parent = sessionId(0);
+    const child = sessionId(1);
+    const otherDirectory = `/workspace/other/worktrees/${worktreeId}`;
+    const client: WorktreeKiloCleanupClient = {
+      ...fixture().client,
+      listSessions: async () => [{ id: parent, directory }],
+      children: async (_dir, id) =>
+        id === parent ? [{ id: child, directory: otherDirectory }] : [],
+    };
+    let error: unknown;
+    try {
+      await prepareWorktreeDeletion(
+        { worktreeId, directory, sessionIds: [parent] },
+        { clients: [client], assertDirectory: async () => undefined }
+      );
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toEqual(new Error('Worktree child directory conflict'));
+  });
+
+  test('orders listed parents after unlisted children selected for deletion', async () => {
+    const f = fixture();
+    const parent = sessionId(0);
+    const child = sessionId(1);
+    for (const id of [parent, child]) f.sessions.set(id, { id, directory });
+    const deleted: string[] = [];
+    const client: WorktreeKiloCleanupClient = {
+      ...f.client,
+      listSessions: async () => [{ id: parent, directory }],
+      children: async (_dir, id) => (id === parent ? [{ id: child, directory }] : []),
+      deleteSession: async (dir, id) => {
+        deleted.push(id);
+        await f.client.deleteSession(dir, id);
+      },
+    };
+    const result = await deleteWorktree(
+      { worktreeId, directory, sessionIds: [parent, child] },
+      {
+        clients: [client],
+        assertDirectory: async () => undefined,
+        removeDirectory: async () => undefined,
+      }
+    );
+    expect(result).toEqual({ deleted: true, sessionIds: [parent, child] });
     expect(deleted).toEqual([child, parent]);
   });
 
@@ -512,7 +561,7 @@ describe('direct worktree deletion batches', () => {
     );
     expect(result).toEqual([listed, unlisted, child]);
     expect(getCalls).toEqual([unlisted, child]);
-    expect(childrenCalls).toEqual([unlisted, child]);
+    expect(childrenCalls).toEqual([listed, unlisted, child]);
   });
 
   test('rejects listed session directory conflicts before aborting or deleting', async () => {

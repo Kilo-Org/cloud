@@ -314,53 +314,27 @@ async function discoverWorktreeSessions(
     const nextFrontier: string[] = [];
     for (let offset = 0; offset < frontier.length; offset += 8) {
       const batch = frontier.slice(offset, offset + 8);
-      let batchOwners: Array<{ owners: SessionOwners; fallbackOwners: SessionOwners }>;
+      let batchOwners: SessionOwners[];
       if (singleClient && singleListing) {
-        const listedSessions: CleanupSession[] = [];
-        for (const sessionId of batch) {
-          const listed = singleListing.get(sessionId);
-          if (!listed) break;
-          listedSessions.push(listed);
-        }
-        if (listedSessions.length === batch.length) {
-          timing.setStage('session_abort');
-          const aborts = new Array<Promise<void>>(batch.length);
-          for (let index = 0; index < batch.length; index++) {
-            const sessionId = batch[index];
-            ownersBySession.set(sessionId, [
-              { client: singleClient, session: listedSessions[index] },
-            ]);
-            aborts[index] = singleClient.abortSession(input.directory, sessionId);
-          }
-          await awaitCleanup(aborts);
-          timing.setStage('manifest_discovery');
-          continue;
-        }
         batchOwners = await awaitCleanup(
           batch.map(async sessionId => {
             const listed = singleListing.get(sessionId);
-            if (listed)
-              return {
-                owners: [{ client: singleClient, session: listed }],
-                fallbackOwners: [],
-              };
+            if (listed) return [{ client: singleClient, session: listed }];
             const session = await singleClient.getSession(input.directory, sessionId);
-            if (!session) return { owners: [], fallbackOwners: [] };
+            if (!session) return [];
             if (session.directory !== input.directory)
               throw new Error('Worktree session directory conflict');
-            const owner = { client: singleClient, session };
-            return { owners: [owner], fallbackOwners: [owner] };
+            return [{ client: singleClient, session }];
           })
         );
       } else if (singleClient) {
         batchOwners = await awaitCleanup(
           batch.map(async sessionId => {
             const session = await singleClient.getSession(input.directory, sessionId);
-            if (!session) return { owners: [], fallbackOwners: [] };
+            if (!session) return [];
             if (session.directory !== input.directory)
               throw new Error('Worktree session directory conflict');
-            const owner = { client: singleClient, session };
-            return { owners: [owner], fallbackOwners: [owner] };
+            return [{ client: singleClient, session }];
           })
         );
       } else {
@@ -369,24 +343,19 @@ async function discoverWorktreeSessions(
             const ownerResults = await awaitCleanup(
               clients.map(async client => {
                 const listed = listings.get(client)?.get(sessionId);
-                if (listed) return { owner: { client, session: listed }, fallback: false };
+                if (listed) return { client, session: listed };
                 const session = await client.getSession(input.directory, sessionId);
-                if (!session) return { owner: null, fallback: false };
+                if (!session) return null;
                 if (session.directory !== input.directory)
                   throw new Error('Worktree session directory conflict');
-                return { owner: { client, session }, fallback: true };
+                return { client, session };
               })
             );
             const owners: SessionOwners = [];
-            const fallbackOwners: SessionOwners = [];
-            for (const result of ownerResults) {
-              if (!result.owner) continue;
-              if (result.owner.session.directory !== input.directory)
-                throw new Error('Worktree session directory conflict');
-              owners.push(result.owner);
-              if (result.fallback) fallbackOwners.push(result.owner);
+            for (const owner of ownerResults) {
+              if (owner) owners.push(owner);
             }
-            return { owners, fallbackOwners };
+            return owners;
           })
         );
       }
@@ -394,27 +363,19 @@ async function discoverWorktreeSessions(
       const aborts: Promise<void>[] = [];
       for (let index = 0; index < batch.length; index++) {
         const sessionId = batch[index];
-        for (const { client } of batchOwners[index].owners) {
+        for (const { client } of batchOwners[index]) {
           aborts.push(client.abortSession(input.directory, sessionId));
         }
       }
       await awaitCleanup(aborts);
       timing.setStage('manifest_discovery');
       for (let index = 0; index < batch.length; index++) {
-        ownersBySession.set(batch[index], batchOwners[index].owners);
+        ownersBySession.set(batch[index], batchOwners[index]);
       }
-      let hasFallbackOwners = false;
-      for (const entry of batchOwners) {
-        if (entry.fallbackOwners.length > 0) {
-          hasFallbackOwners = true;
-          break;
-        }
-      }
-      if (!hasFallbackOwners) continue;
       const childRequests: Promise<{ parentId: string; children: CleanupSession[] }>[] = [];
       for (let index = 0; index < batch.length; index++) {
         const sessionId = batch[index];
-        for (const { client } of batchOwners[index].fallbackOwners) {
+        for (const { client } of batchOwners[index]) {
           childRequests.push(
             client.children(input.directory, sessionId).then(children => ({
               parentId: sessionId,

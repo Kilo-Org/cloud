@@ -13,6 +13,17 @@ import {
 } from '../shared/preview-tunnel-stream.js';
 import { failureForReset, type PreviewTunnelFailure } from './failures.js';
 import { AckWait, type TunnelPort, type TunnelStream } from './tunnel-state.js';
+import {
+  nextUtsLivenessAlarm,
+  utsSocketAuthorizationExpired,
+  utsSocketLiveness,
+  utsSocketRecheckDue,
+  utsSocketUncheckedGap,
+  type UtsSocketLivenessState,
+  type UtsSocketRecord,
+  type UtsSocketRevocationChecker,
+  type UtsSocketRevocationOutcome,
+} from '../uts-socket-revocation.js';
 
 export type HttpStreamHead =
   | { ok: true; response: Response }
@@ -42,11 +53,18 @@ type RequestBodySink = {
 /** The longest delay setTimeout accepts without overflowing a signed 32-bit timer. */
 const MAX_TIMER_DELAY_MS = 0x7fff_ffff;
 
+export type HttpStreamAuthorization = {
+  record: UtsSocketRecord;
+  check: UtsSocketRevocationChecker;
+};
+
 export type HttpStreamOptions = {
   /** The stream ends when this moment is reached; timers re-arm past the 32-bit bound. */
   expiresAtMs?: number;
   /** Called once on expiry so the caller can abort the request body pipeline. */
   onExpired?: () => void;
+  /** Parent authorization checked in the existing response body and timer lifecycle. */
+  authorization?: HttpStreamAuthorization;
 };
 
 /**
@@ -62,6 +80,10 @@ export class HttpTunnelStream implements TunnelStream {
   private readonly head: Promise<HttpStreamHead>;
   private readonly expiresAtMs: number | undefined;
   private readonly onExpired: (() => void) | undefined;
+  private readonly authorization: HttpStreamAuthorization | null;
+  private readonly authState: UtsSocketLivenessState | null;
+  private authInFlight: Promise<string | null> | null = null;
+  private authTimer: ReturnType<typeof setTimeout> | null = null;
   private resolveHead!: (head: HttpStreamHead) => void;
   private headSettled = false;
   private headSeen = false;
@@ -84,6 +106,9 @@ export class HttpTunnelStream implements TunnelStream {
     });
     this.expiresAtMs = options.expiresAtMs;
     this.onExpired = options.onExpired;
+    this.authorization = options.authorization ?? null;
+    this.authState =
+      this.authorization === null ? null : utsSocketLiveness(this.authorization.record);
     this.armExpiry();
   }
 
@@ -194,8 +219,15 @@ export class HttpTunnelStream implements TunnelStream {
         this.finish();
       },
       onClosed: () => this.finish(),
+      ...(this.authState === null
+        ? {}
+        : {
+            beforeRead: () => this.authBeforeRead(),
+            onAuthorizationFailure: (reason: string) => this.failAuthorization(reason),
+          }),
     });
     this.body = body;
+    this.armAuthTimer();
     this.settleHead({
       ok: true,
       response: new Response(body.stream, { status: head.status, headers }),
@@ -277,7 +309,114 @@ export class HttpTunnelStream implements TunnelStream {
     this.onExpired?.();
     this.ack.fail();
     this.settleHead({ ok: false, failure: 'expired' });
-    this.body?.fail(new Error('Preview session expired'));
+    this.body?.fail(new Error('Preview session expired'), true);
+    this.finish();
+  }
+
+  private authBlockedReason(now: number): string | null {
+    const state = this.authState;
+    if (state === null || state.utsSid === undefined) return null;
+    if (utsSocketAuthorizationExpired(state, now)) return 'Session expired';
+    if (utsSocketUncheckedGap(state, now)) return 'Session revalidation required';
+    return null;
+  }
+
+  private authBeforeRead(): string | null | Promise<string | null> {
+    const state = this.authState;
+    if (state === null || state.utsSid === undefined) return null;
+    const now = Date.now();
+    const blocked = this.authBlockedReason(now);
+    if (blocked !== null) return blocked;
+    if (this.authInFlight !== null) {
+      return this.authInFlight.then(reason => reason ?? this.authBlockedReason(Date.now()));
+    }
+    if (!utsSocketRecheckDue(state, now)) return null;
+    return this.startAuthCheck().then(reason => reason ?? this.authBlockedReason(Date.now()));
+  }
+
+  private startAuthCheck(): Promise<string | null> {
+    if (this.authInFlight !== null) return this.authInFlight;
+    const state = this.authState;
+    const authorization = this.authorization;
+    if (state === null || state.utsSid === undefined || authorization === null) {
+      return Promise.resolve(null);
+    }
+    const pending: Promise<string | null> = Promise.resolve()
+      .then(() => authorization.check(authorization.record))
+      .catch((): UtsSocketRevocationOutcome => 'unavailable')
+      .then(outcome => {
+        if (this.done) return null;
+        const confirmedAt = Date.now();
+        if (utsSocketAuthorizationExpired(state, confirmedAt)) return 'Session expired';
+        if (outcome === 'revoked') return 'Session revoked';
+        if (utsSocketUncheckedGap(state, confirmedAt)) return 'Session revalidation required';
+        if (outcome === 'live') {
+          state.utsRevocationCheckedAt = confirmedAt;
+          return null;
+        }
+        return 'Session check unavailable';
+      })
+      .finally(() => {
+        if (this.authInFlight === pending) this.authInFlight = null;
+      });
+    this.authInFlight = pending;
+    void pending.then(reason => {
+      if (!this.done && reason === null) this.armAuthTimer();
+    });
+    return pending;
+  }
+
+  private armAuthTimer(): void {
+    this.clearAuthTimer();
+    const state = this.authState;
+    if (this.done || state === null || state.utsSid === undefined) return;
+    const now = Date.now();
+    const blocked = this.authBlockedReason(now);
+    if (blocked !== null) {
+      this.failAuthorization(blocked);
+      return;
+    }
+    const next = nextUtsLivenessAlarm(state);
+    if (next === null) return;
+    this.authTimer = setTimeout(
+      () => {
+        this.authTimer = null;
+        if (this.done || state.utsSid === undefined) return;
+        const at = Date.now();
+        const reason = this.authBlockedReason(at);
+        if (reason !== null) {
+          this.failAuthorization(reason);
+          return;
+        }
+        if (utsSocketRecheckDue(state, at)) {
+          void this.startAuthCheck().then(result => {
+            if (!this.done && result !== null) this.failAuthorization(result);
+          });
+          return;
+        }
+        this.armAuthTimer();
+      },
+      Math.min(Math.max(next - now, 0), MAX_TIMER_DELAY_MS)
+    );
+  }
+
+  private clearAuthTimer(): void {
+    if (this.authTimer === null) return;
+    clearTimeout(this.authTimer);
+    this.authTimer = null;
+  }
+
+  private failAuthorization(reason: string): void {
+    if (this.done) return;
+    if (!this.ended) this.tunnel.send({ type: 'reset', stream: this.id, code: 'cancelled' });
+    this.onExpired?.();
+    this.ack.fail();
+    const failure =
+      reason === 'Session expired' || reason === 'Preview session expired'
+        ? 'expired'
+        : 'unavailable';
+    this.settleHead({ ok: false, failure });
+    this.body?.fail(new Error(reason), true);
     this.finish();
   }
 
@@ -286,6 +425,8 @@ export class HttpTunnelStream implements TunnelStream {
     this.done = true;
     this.clearBackstop();
     this.clearExpiry();
+    this.clearAuthTimer();
+    this.authInFlight = null;
     this.settleHead({ ok: false, failure: 'unavailable' });
     this.closeRequestBody();
     this.tunnel.finish(this.id);

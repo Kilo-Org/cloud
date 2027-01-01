@@ -14,7 +14,8 @@
  *   2. `schema.ts` has zero pending diff against the latest generated snapshot.
  */
 import { describe, expect, it } from '@jest/globals';
-import { PgDialect } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -911,6 +912,82 @@ describe('concurrent index migrations', () => {
       'SET lock_timeout = 0;',
       'DROP INDEX CONCURRENTLY IF EXISTS "IDX_organization_audit_logs_organization_id_created_at";',
       'CREATE INDEX CONCURRENTLY "IDX_organization_audit_logs_organization_id_created_at" ON "organization_audit_logs" USING btree ("organization_id","created_at");',
+      'RESET lock_timeout;',
+      'RESET statement_timeout;',
+      'BEGIN;',
+    ]);
+  });
+
+  it('keeps the pending notification created_at partial index concurrent and additive', () => {
+    const dialect = new PgDialect();
+    const schemaIndexes = getTableConfig(schema.security_finding_notifications).indexes;
+    const schemaIndex = schemaIndexes.find(
+      index => index.config.name === 'idx_security_finding_notifications_pending_created_at'
+    );
+    if (!schemaIndex) throw new Error('schema index not found');
+    expect(
+      schemaIndex.config.columns.map(column => {
+        const name = (column as { name?: unknown }).name;
+        return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
+      })
+    ).toEqual(['created_at', 'id']);
+    expect(schemaIndex.config.unique).toBe(false);
+    expect(schemaIndex.config.concurrently).toBe(true);
+    expect(
+      schemaIndex.config.where ? dialect.sqlToQuery(schemaIndex.config.where).sql : undefined
+    ).toBe(`"security_finding_notifications"."status" = 'pending'`);
+    expect(
+      schemaIndexes.some(
+        index => index.config.name === 'idx_security_finding_notifications_pending'
+      )
+    ).toBe(true);
+
+    const migrationTag = '0669_security_finding_notifications_pending_created_at_index';
+    const migration = readJournalEntries().find(entry => entry.tag === migrationTag);
+    if (!migration) throw new Error(`migration journal entry not found: ${migrationTag}`);
+    const snapshotPath = path.join(
+      META_DIR,
+      `${migration.idx.toString().padStart(4, '0')}_snapshot.json`
+    );
+    const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf-8')) as {
+      tables: Record<
+        string,
+        {
+          indexes: Record<
+            string,
+            SnapshotIndex & { isUnique?: boolean; method?: string; with?: Record<string, unknown> }
+          >;
+        }
+      >;
+    };
+
+    const indexes = snapshot.tables['public.security_finding_notifications']?.indexes;
+    expect(indexes?.['idx_security_finding_notifications_pending_created_at']).toEqual({
+      name: 'idx_security_finding_notifications_pending_created_at',
+      columns: [
+        { expression: 'created_at', isExpression: false, asc: true, nulls: 'last' },
+        { expression: 'id', isExpression: false, asc: true, nulls: 'last' },
+      ],
+      isUnique: false,
+      where: `"security_finding_notifications"."status" = 'pending'`,
+      concurrently: true,
+      method: 'btree',
+      with: {},
+    });
+
+    // selectPendingDue filters on next_attempt_at and orders by next_attempt_at, created_at, id.
+    expect(indexes?.['idx_security_finding_notifications_pending']).toBeDefined();
+
+    const statements = fs
+      .readFileSync(path.join(MIGRATIONS_DIR, `${migrationTag}.sql`), 'utf-8')
+      .split('--> statement-breakpoint')
+      .map(statement => statement.trim());
+    expect(statements).toEqual([
+      'COMMIT;',
+      'SET statement_timeout = 0;',
+      'SET lock_timeout = 0;',
+      'DROP INDEX CONCURRENTLY IF EXISTS "idx_security_finding_notifications_pending_created_at";',
+      `CREATE INDEX CONCURRENTLY "idx_security_finding_notifications_pending_created_at" ON "security_finding_notifications" USING btree ("created_at","id") WHERE "security_finding_notifications"."status" = 'pending';`,
       'RESET lock_timeout;',
       'RESET statement_timeout;',
       'BEGIN;',

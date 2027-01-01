@@ -39,8 +39,11 @@ authenticate the Cloud Agent Next service binding in production.
 The STS token must carry audience `session-ingest`, scope
 `session-ingest:session-access.invalidate` and the `web` workload, from the issuer of
 `STS_ENVIRONMENT` (`production`, or the local loopback stack in development).
-`GET /.well-known/oauth-protected-resource` serves the RFC 9728 document that every STS challenge
-names. Admissions are counted in `kilo_internal_auth` lines (`@kilocode/worker-utils`, aggregated
+`GET /.well-known/oauth-protected-resource` serves the RFC 9728 document for the session-access
+invalidation STS challenge and the user bearer metadata. Other STS-protected routes use their own
+path-specific metadata paths, such as `/.well-known/oauth-protected-resource/api` for web routes
+and `/.well-known/oauth-protected-resource/internal` for device session close.
+Admissions are counted in `kilo_internal_auth` lines (`@kilocode/worker-utils`, aggregated
 per minute; the first admission of a bucket is written at once) under route `cloud_agent_internal`,
 as before and as the other internal routes, with `auth` `sts` and `caller`, which for `sts` is the
 verified workload. A refusal logs `internal_receiver_sts_refused` with the receiver, route label,

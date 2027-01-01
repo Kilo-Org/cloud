@@ -14,6 +14,8 @@ import {
   retainedWorkspaceRestore,
   runIdleSnapshotCapture,
   selectWorkspaceSnapshot,
+  workspaceSnapshotStatus,
+  workspaceSpecSnapshotOwner,
   writeWorkspaceSnapshot,
   writeWorkspaceSnapshotAllocation,
   type CaptureOwners,
@@ -21,7 +23,12 @@ import {
   type WorkspaceSnapshotDescriptor,
   type WorkspaceSnapshotIdentity,
 } from './workspace-snapshot.js';
-import { routes as routesTable, workspaceDiskAllocation } from './sqlite-schema.js';
+import {
+  routes as routesTable,
+  workspaceDiskAllocation,
+  workspaceSpec as workspaceSpecTable,
+} from './sqlite-schema.js';
+import type { WorkspaceSpecRecord } from './workspace-spec.js';
 import { initialAllocationState, type AllocationState } from './allocation.js';
 import type { RouteDatabase, RouteRecord } from './routes.js';
 import type { Platform } from './platform.js';
@@ -104,6 +111,44 @@ describe('retainedWorkspaceRestore', () => {
   });
 });
 
+describe('workspaceSpecSnapshotOwner', () => {
+  it('owns the snapshot identity from the workspace spec', () => {
+    expect(
+      workspaceSpecSnapshotOwner('sbx-1', {
+        workspaceId: 'worktree_00000000-0000-4000-8000-000000000000',
+        spec: {
+          directory: '/workspace/app',
+          owner: { userId: 'user-1', orgId: 'org-1' },
+        },
+      } as never)
+    ).toEqual({
+      sandboxId: 'sbx-1',
+      directory: '/workspace/app',
+      workspaceId: 'worktree_00000000-0000-4000-8000-000000000000',
+      userId: 'user-1',
+      orgId: 'org-1',
+    });
+  });
+
+  it('omits an absent org and leaves legacy workspaces to routes', () => {
+    expect(
+      workspaceSpecSnapshotOwner('sbx-1', {
+        workspaceId: 'worktree_00000000-0000-4000-8000-000000000000',
+        spec: {
+          directory: '/workspace/app',
+          owner: { userId: 'user-1', orgId: null },
+        },
+      } as never)
+    ).toEqual({
+      sandboxId: 'sbx-1',
+      directory: '/workspace/app',
+      workspaceId: 'worktree_00000000-0000-4000-8000-000000000000',
+      userId: 'user-1',
+    });
+    expect(workspaceSpecSnapshotOwner('sbx-1', null)).toBeNull();
+  });
+});
+
 const WORKSPACE_ID = 'worktree_00000000-0000-4000-8000-000000000000';
 
 function workspaceIdFor(index: number): `worktree_${string}` {
@@ -146,6 +191,47 @@ function descriptorFixture(
   };
 }
 
+function workspaceSpecRow(repositoryPolicy?: 'isolated-read-only') {
+  const isolated = repositoryPolicy === 'isolated-read-only';
+  return {
+    id: 'current',
+    workspace_id: WORKSPACE_ID,
+    contract: 'sandbox_v1',
+    harness: 'kilo2',
+    origin: null,
+    idle_timeout_ms: null,
+    spec_json: JSON.stringify({
+      mode: 'repository',
+      directory: '/workspace/app',
+      owner: { userId: 'user-1', orgId: isolated ? 'org-1' : null },
+      provider: 'kilo-managed',
+      providerBinding: {},
+      allocation: 'cloudflare-containers-standard-3',
+      payer: isolated ? { type: 'org', id: 'org-1' } : { type: 'user', id: 'user-1' },
+      repositories: [{ fullName: 'acme/repo' }],
+      ...(isolated
+        ? {
+            repositoryPolicy,
+            repositoryAuthority: {
+              integrationId: '00000000-0000-4000-8000-000000000001',
+              repositoryId: 1,
+            },
+          }
+        : {}),
+    }),
+    prepare_spec_json: null,
+    spec_revision: 1,
+    desired_state: 'ready',
+    allocation_generation: 'gen-1',
+    prepare_attempt: 0,
+    prepare_deadline_at: null,
+    ready_generation: 'gen-1',
+    setup_executed_generation: null,
+    last_error: null,
+    updated_at: 1,
+  };
+}
+
 function conditionValue(condition: unknown): string | undefined {
   if (typeof condition === 'string') return condition;
   if (condition === null || typeof condition !== 'object') return undefined;
@@ -164,17 +250,24 @@ type FakeDatabaseState = {
   allocation?: unknown;
   snapshots: Map<string, unknown>;
   routes?: unknown[];
+  workspaceSpec?: unknown;
 };
 type FakeDatabaseOps = { selects: number; upserts: number; deletes: number };
 
 function fakeDatabase(
-  initial?: { allocation?: unknown; snapshots?: Record<string, unknown>; routes?: unknown[] },
+  initial?: {
+    allocation?: unknown;
+    snapshots?: Record<string, unknown>;
+    routes?: unknown[];
+    workspaceSpec?: unknown;
+  },
   shared?: { state: FakeDatabaseState; ops: FakeDatabaseOps; client: object }
 ) {
   const state: FakeDatabaseState = shared?.state ?? {
     allocation: initial?.allocation,
     snapshots: new Map(Object.entries(initial?.snapshots ?? {})),
     routes: initial?.routes ?? [],
+    workspaceSpec: initial?.workspaceSpec,
   };
   const ops: FakeDatabaseOps = shared?.ops ?? { selects: 0, upserts: 0, deletes: 0 };
   const queriedTables: unknown[] = [];
@@ -196,6 +289,11 @@ function fakeDatabase(
                 return state.allocation === undefined
                   ? undefined
                   : { data: structuredClone(state.allocation) };
+              }
+              if (table === workspaceSpecTable) {
+                return state.workspaceSpec === undefined
+                  ? undefined
+                  : structuredClone(state.workspaceSpec as object);
               }
               const id = conditionValue(condition);
               const value =
@@ -251,6 +349,58 @@ function fakeDatabase(
   };
   return { db: db as unknown as RouteDatabase, state, ops, queriedTables };
 }
+
+const statusIdentity: WorkspaceSnapshotIdentity = {
+  sandboxId: 'sbx-1',
+  workspaceId: WORKSPACE_ID,
+  directory: '/workspace/app',
+  userId: 'user-1',
+};
+
+describe('workspace snapshot status', () => {
+  it('returns no snapshot for a null identity without reading storage', () => {
+    const { db, ops } = fakeDatabase({ workspaceSpec: workspaceSpecRow() });
+    writeWorkspaceSnapshot(db, descriptorFixture());
+
+    expect(workspaceSnapshotStatus(db, null)).toEqual({});
+    expect(ops.selects).toBe(0);
+  });
+
+  it('returns capturedAt only for a matching identity', () => {
+    const { db } = fakeDatabase({ workspaceSpec: workspaceSpecRow() });
+    writeWorkspaceSnapshot(db, descriptorFixture());
+
+    expect(workspaceSnapshotStatus(db, statusIdentity)).toEqual({
+      workspaceSnapshot: { capturedAt: 1_000 },
+    });
+    expect(
+      workspaceSnapshotStatus(db, { ...statusIdentity, directory: '/workspace/other' })
+    ).toEqual({});
+  });
+
+  it('suppresses the snapshot for an isolated-read-only workspace policy', () => {
+    const { db } = fakeDatabase({
+      workspaceSpec: workspaceSpecRow('isolated-read-only'),
+    });
+    writeWorkspaceSnapshot(db, descriptorFixture());
+
+    expect(workspaceSnapshotStatus(db, statusIdentity)).toEqual({});
+  });
+
+  it('uses an already-read workspace spec instead of selecting it again', () => {
+    const { db, ops } = fakeDatabase({ workspaceSpec: workspaceSpecRow() });
+    writeWorkspaceSnapshot(db, descriptorFixture());
+    const isolated = {
+      spec: { repositoryPolicy: 'isolated-read-only' },
+    } as unknown as WorkspaceSpecRecord;
+
+    expect(workspaceSnapshotStatus(db, statusIdentity, isolated)).toEqual({});
+    expect(workspaceSnapshotStatus(db, statusIdentity, null)).toEqual({
+      workspaceSnapshot: { capturedAt: 1_000 },
+    });
+    expect(ops.selects).toBe(0);
+  });
+});
 
 describe('workspace snapshot metadata cache', () => {
   it('caches allocation reads and skips identical upserts while persisting changes', () => {

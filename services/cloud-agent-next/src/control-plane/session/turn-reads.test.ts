@@ -55,6 +55,7 @@ async function fixture() {
     created: number;
     parentID?: string;
     session?: string;
+    kiloSession?: string;
   }): number => {
     const message =
       input.role === 'user'
@@ -69,11 +70,11 @@ async function fixture() {
       type: 'conversation.message.updated',
       event: 'conversation.message.updated',
       properties: {
-        sessionID: kiloSessionId,
+        sessionID: input.kiloSession ?? kiloSessionId,
         source: {
           version: 'v2',
           session: {
-            id: kiloSessionId,
+            id: input.kiloSession ?? kiloSessionId,
             location: { directory: '/workspace/app' },
             time: { created: 1, updated: 2 },
           },
@@ -226,6 +227,65 @@ describe('readTurnDigest', () => {
     expect(foreign.digest.text.split('\n')).toEqual(['user: local prompt', 'agent: local answer']);
     expect(foreign.digest.text).not.toContain('foreign prompt');
     expect(foreign.fetchCalls.filter(id => id === 'message/msg_foreign')).toHaveLength(1);
+  });
+
+  it('ignores malformed JSON message rows during fallback lookup', async () => {
+    const { insertNativeMessage, read, recorded, sqlite } = await fixture();
+    const insertMalformed = sqlite.prepare(
+      `INSERT INTO events (execution_id, session_id, stream_event_type, payload, timestamp, entity_id, mutation_cursor)
+       VALUES ('', ?, 'kilocode', ?, 1, ?, 0)`
+    );
+    insertMalformed.run(sessionId, '{', 'message/msg_malformed_1');
+    insertMalformed.run(sessionId, '[', 'message/msg_malformed_2');
+    insertMalformed.run(sessionId, 'not json', 'message/msg_malformed_3');
+    insertNativeMessage({
+      messageId: 'msg_valid_fallback',
+      role: 'assistant',
+      text: 'valid fallback answer',
+      created: 11,
+      parentID: 'msg_malformed_target',
+    });
+
+    const { digest } = read({ messageId: 'msg_malformed_target', prompt: 'recover turn' });
+
+    expect(digest.text.split('\n')).toEqual(['user: recover turn', 'agent: valid fallback answer']);
+    const turnStart = recorded.find(entry => /\border by\b.*\bid\b.*\basc\b/i.test(entry.sql));
+    expect(turnStart?.sql).toContain('json_valid');
+    expect(turnStart?.sql).toContain(`IS NOT NULL`);
+  });
+
+  it('selects the earliest valid answer for the root kilo session in fallback lookup', async () => {
+    const { insertNativeMessage, read } = await fixture();
+    insertNativeMessage({
+      messageId: 'msg_foreign_kilo_answer',
+      role: 'assistant',
+      text: 'foreign kilo session answer',
+      created: 9,
+      parentID: 'msg_multi_target',
+      kiloSession: 'ses_other',
+    });
+    insertNativeMessage({
+      messageId: 'msg_first_answer',
+      role: 'assistant',
+      text: 'first valid answer',
+      created: 11,
+      parentID: 'msg_multi_target',
+    });
+    insertNativeMessage({
+      messageId: 'msg_second_answer',
+      role: 'assistant',
+      text: 'second valid answer',
+      created: 12,
+      parentID: 'msg_multi_target',
+    });
+
+    const { digest } = read({ messageId: 'msg_multi_target', prompt: 'multi answer turn' });
+
+    expect(digest.text.split('\n')).toEqual([
+      'user: multi answer turn',
+      'agent: first valid answer',
+      'agent: second valid answer',
+    ]);
   });
 
   it('looks up next-turn boundaries in payload-free chunks of at most 64 ids', async () => {
@@ -393,7 +453,7 @@ describe('readTurnDigest', () => {
     ]);
   });
 
-  it('uses the message partial index without a TEMP B-TREE for turn digest reads', async () => {
+  it('uses the parentID covering index for turn start and the session index for answers', async () => {
     const { insertNativeMessage, read, recorded, sqlite } = await fixture();
     insertNativeMessage({
       messageId: 'msg_a1',
@@ -427,12 +487,27 @@ describe('readTurnDigest', () => {
         expect(statement.sql).toContain(`"entity_id" < 'message0'`);
         const plan = plansFor(statement);
         expect(plan.length).toBeGreaterThan(0);
-        expect(
-          plan.some(detail => detail.includes('USING INDEX idx_events_messages_session_id'))
-        ).toBe(true);
         expect(plan.some(detail => detail.includes('TEMP B-TREE'))).toBe(false);
         expect(plan.some(detail => detail.includes('events_entity_id_unique'))).toBe(false);
         expect(plan.some(detail => detail === 'SCAN events')).toBe(false);
+      }
+      const turnStartPlan = plansFor(turnStart!);
+      expect(
+        turnStartPlan.some(detail =>
+          detail.includes('USING COVERING INDEX idx_events_messages_parent_id')
+        )
+      ).toBe(true);
+      expect(turnStartPlan.some(detail => detail.includes('idx_events_messages_session_id'))).toBe(
+        false
+      );
+      for (const answer of answers) {
+        const answerPlan = plansFor(answer);
+        expect(
+          answerPlan.some(detail => detail.includes('USING INDEX idx_events_messages_session_id'))
+        ).toBe(true);
+        expect(answerPlan.some(detail => detail.includes('idx_events_messages_parent_id'))).toBe(
+          false
+        );
       }
     }
   });

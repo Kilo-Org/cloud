@@ -7,14 +7,17 @@ import { useAuth } from '@/lib/auth/auth-context';
 import { isLoginFixtureState, writeLoginFixture } from '@/lib/login-fixture';
 
 /**
- * Development-only sign-in screen in one device-auth state
- * (`src/lib/login-fixture.ts`). The screen restores the resumed sign-in once,
- * on mount, so it mounts only after the record is written.
+ * Development-only route that writes the legacy `pending-external-auth` record
+ * for one device-auth state (`src/lib/login-fixture.ts`) and mounts
+ * `LoginScreen` only after the write completes. `LoginScreen` no longer reads
+ * that record or polls a device-auth endpoint: it restores only email/SSO
+ * drafts via `restoreLoginDrafts` and starts browser sign-in through
+ * `useAuth().signInWithUts`, so this route currently renders the standard
+ * sign-in screen.
  *
  * It needs a signed-out app: the root layout sends a signed-in app out of
  * `(auth)`. The record is written only once the stored session has been read
- * and there is none, so a signed-in device never keeps a resumed sign-in that
- * its next real sign-in screen would restore.
+ * and there is none, so a signed-in device never keeps an unused record.
  *
  * Link: `kiloapp:///dev/login-fixture/<pending|denied|expired|error>`, mapped in
  * `src/app/+native-intent.tsx`. A release build redirects away.
@@ -28,8 +31,8 @@ export default function LoginFixtureRoute() {
   useEffect(() => {
     if (__DEV__ && signedOut && state !== undefined && isLoginFixtureState(state)) {
       const write = async () => {
-        // The write never rejects: a refused store write is reported and the
-        // screen then restores nothing, which is its plain sign-in form.
+        // The write never rejects: a refused store write is reported to Sentry
+        // without rejecting, and the route still mounts LoginScreen.
         await writeLoginFixture(state);
         setWritten(state);
       };

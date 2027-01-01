@@ -888,8 +888,9 @@ async function purgeActiveRow(
  * existing immutable keys, and returns the earliest wake it needs: the next due deadline, the
  * watchdog while any row still owes its write, or the earliest retention expiry (even when only
  * parked rows remain). A summary a previous build left unwritten is logged once and cleared. It
- * reads and writes only its own keys. `counters` is the caller's current read, so an object with
- * no backup rows pays nothing.
+ * reads and writes only its own keys, except that each intact active row with a non-null `owner`
+ * due for processing triggers `ctx.noteStream(row.owner)` for custody registration. `counters`
+ * is the caller's current read, so an object with no backup rows pays nothing.
  */
 export async function drain(
   ctx: BackupContext,

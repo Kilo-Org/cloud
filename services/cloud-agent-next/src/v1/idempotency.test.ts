@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../types.js';
-import { claimIdempotency, type IdempotencyClaim } from './idempotency.js';
+import { claimIdempotency, requestHash, type IdempotencyClaim } from './idempotency.js';
 
 const mocks = vi.hoisted(() => ({
+  get: vi.fn(),
+  getOperation: vi.fn(),
   admit: vi.fn(),
   settle: vi.fn(),
   put: vi.fn(),
@@ -24,12 +26,14 @@ vi.mock('@kilocode/db/operation-ledger', () => ({
   MAX_CANONICAL_RESULT_BYTES: 4096,
   formatSandboxV1OperationKey: (input: { operation: string; key: string }) =>
     `${input.operation}:${input.key}`,
+  getOperation: mocks.getOperation,
   admitOperation: mocks.admit,
   settleOperation: mocks.settle,
 }));
 
 const env = {
   WORKSPACE_ARTIFACTS_BUCKET: {
+    get: mocks.get,
     put: mocks.put,
     delete: mocks.delete,
   },
@@ -145,6 +149,16 @@ function spyDigest() {
     restore: () => spy.mockRestore(),
   };
 }
+
+beforeEach(() => {
+  mocks.get.mockReset();
+  mocks.getOperation.mockReset().mockResolvedValue(null);
+  mocks.admit.mockReset();
+  mocks.settle.mockReset();
+  mocks.put.mockReset().mockResolvedValue(undefined);
+  mocks.delete.mockReset().mockResolvedValue(undefined);
+  mocks.queue.mockReset().mockResolvedValue('artifact-key');
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -316,5 +330,239 @@ describe('v1 idempotency completion', () => {
       responseBody: undefined,
     });
     expect('responseArtifactKey' in settled.canonicalResult).toBe(false);
+  });
+});
+
+function ledgerRow(
+  requestSha256: string,
+  overrides: Record<string, unknown> = {}
+): Record<string, unknown> {
+  const now = Date.now();
+  return {
+    id: 'row-1',
+    organization_id: null,
+    status: 'completed',
+    expires_at: new Date(now + 60_000).toISOString(),
+    lease_expires_at: new Date(now + 60_000).toISOString(),
+    canonical_result: {
+      requestSha256,
+      resourceId: 'resource-1',
+      responseStatus: 201,
+      responseResourceId: 'resource-1',
+      responseBody: { ok: true },
+    },
+    ...overrides,
+  };
+}
+
+const baseRequest = {
+  userId: 'user-1',
+  orgId: null,
+  operation: 'exec',
+  parentId: 'worktree_1',
+  key: 'key-1',
+  intent: { action: 'test' },
+};
+
+describe('v1 idempotency read-only fast path', () => {
+  it('replays a completed inline receipt without admitting or locking', async () => {
+    const requestSha256 = await requestHash(baseRequest.intent);
+    mocks.getOperation.mockResolvedValue(ledgerRow(requestSha256));
+    const beforeReplay = vi.fn(async () => {});
+
+    const claim = await claimIdempotency(env, { ...baseRequest, beforeReplay });
+
+    expect(claim).toEqual({
+      kind: 'replay',
+      status: 201,
+      body: { ok: true },
+      resourceId: 'resource-1',
+    });
+    expect(mocks.getOperation).toHaveBeenCalledWith(
+      {},
+      { userId: 'user-1', domain: 'sandbox_v1', operationKey: 'exec:key-1' }
+    );
+    expect(mocks.admit).not.toHaveBeenCalled();
+    expect(mocks.settle).not.toHaveBeenCalled();
+    expect(mocks.get).not.toHaveBeenCalled();
+    expect(beforeReplay).toHaveBeenCalledWith('resource-1');
+  });
+
+  it('authorizes before fetching an artifact and validates its digest', async () => {
+    const requestSha256 = await requestHash(baseRequest.intent);
+    const body = { ok: 'artifact' };
+    const bodyJson = JSON.stringify(body);
+    const responseArtifactSha256 = createHash('sha256').update(bodyJson).digest('hex');
+    mocks.getOperation.mockResolvedValue(
+      ledgerRow(requestSha256, {
+        canonical_result: {
+          requestSha256,
+          resourceId: 'resource-1',
+          responseStatus: 200,
+          responseResourceId: 'resource-1',
+          responseArtifactKey: 'artifact-key',
+          responseArtifactSha256,
+        },
+      })
+    );
+    const order: string[] = [];
+    mocks.get.mockImplementation(async (key: string) => {
+      order.push(`get:${key}`);
+      return { text: async () => bodyJson };
+    });
+
+    const claim = await claimIdempotency(env, {
+      ...baseRequest,
+      beforeReplay: async resourceId => {
+        order.push(`authorize:${resourceId}`);
+      },
+    });
+
+    expect(claim).toEqual({
+      kind: 'replay',
+      status: 200,
+      body,
+      resourceId: 'resource-1',
+    });
+    expect(order).toEqual(['authorize:resource-1', 'get:artifact-key']);
+    expect(mocks.admit).not.toHaveBeenCalled();
+
+    mocks.get.mockClear();
+    await expect(
+      claimIdempotency(env, {
+        ...baseRequest,
+        beforeReplay: async () => {
+          throw new Error('forbidden');
+        },
+      })
+    ).rejects.toThrow('forbidden');
+    expect(mocks.get).not.toHaveBeenCalled();
+  });
+
+  it.each(['admitted', 'reconcile_pending'] as const)(
+    'answers a %s live lease as in flight without admission',
+    async status => {
+      const requestSha256 = await requestHash(baseRequest.intent);
+      mocks.getOperation.mockResolvedValue(
+        ledgerRow(requestSha256, {
+          status,
+          canonical_result: { requestSha256 },
+        })
+      );
+
+      await expect(claimIdempotency(env, baseRequest)).rejects.toMatchObject({
+        status: 409,
+        code: 'idempotency_in_progress',
+        options: { retryable: true, retryAfterSeconds: 1 },
+      });
+      expect(mocks.admit).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps expiry and lease boundaries aligned with admission', async () => {
+    const fixed = 1_900_000_000_000;
+    vi.spyOn(Date, 'now').mockReturnValue(fixed);
+    const requestSha256 = await requestHash(baseRequest.intent);
+    const atBoundary = ledgerRow(requestSha256, {
+      status: 'admitted',
+      expires_at: new Date(fixed).toISOString(),
+      lease_expires_at: new Date(fixed).toISOString(),
+      canonical_result: { requestSha256, resourceId: 'resource-1' },
+    });
+    mocks.getOperation.mockResolvedValue(atBoundary);
+
+    await expect(claimIdempotency(env, baseRequest)).rejects.toMatchObject({
+      status: 409,
+      code: 'idempotency_in_progress',
+    });
+    expect(mocks.admit).not.toHaveBeenCalled();
+
+    mocks.getOperation.mockResolvedValue({
+      ...atBoundary,
+      lease_expires_at: new Date(fixed - 1).toISOString(),
+    });
+    mocks.admit.mockResolvedValue({
+      admission: 'takeover',
+      row: {
+        ...atBoundary,
+        canonical_result: { requestSha256, resourceId: 'resource-1', _claimToken: 'next-token' },
+      },
+    });
+
+    const takenOver = await claimIdempotency(env, baseRequest);
+
+    expect(takenOver).toMatchObject({ kind: 'fresh', resourceId: 'resource-1', isNew: false });
+    expect(mocks.admit).toHaveBeenCalledTimes(1);
+  });
+
+  it('routes missing, expired, mismatched, failed and unknown rows through admission', async () => {
+    const requestSha256 = await requestHash(baseRequest.intent);
+    const future = new Date(Date.now() + 60_000).toISOString();
+    const past = new Date(Date.now() - 1).toISOString();
+    const cases: Array<[string, Record<string, unknown> | null]> = [
+      ['missing', null],
+      [
+        'expired completed',
+        ledgerRow(requestSha256, {
+          expires_at: past,
+          lease_expires_at: future,
+        }),
+      ],
+      [
+        'expired lease',
+        ledgerRow(requestSha256, {
+          status: 'admitted',
+          lease_expires_at: past,
+          canonical_result: { requestSha256 },
+        }),
+      ],
+      [
+        'failed',
+        ledgerRow(requestSha256, {
+          status: 'failed',
+          canonical_result: { requestSha256 },
+        }),
+      ],
+      [
+        'unknown status',
+        ledgerRow(requestSha256, {
+          status: 'no_op',
+          canonical_result: { requestSha256 },
+        }),
+      ],
+      ['organization mismatch', ledgerRow(requestSha256, { organization_id: 'org-other' })],
+      [
+        'request hash mismatch',
+        ledgerRow(requestSha256, {
+          canonical_result: { requestSha256: 'different', resourceId: 'resource-1' },
+        }),
+      ],
+      [
+        'live lease past retention',
+        ledgerRow(requestSha256, {
+          status: 'admitted',
+          expires_at: past,
+          lease_expires_at: future,
+          canonical_result: { requestSha256, resourceId: 'resource-1' },
+        }),
+      ],
+    ];
+
+    for (const [label, row] of cases) {
+      mocks.getOperation.mockResolvedValue(row);
+      mocks.admit.mockReset().mockResolvedValue({
+        admission: 'admitted',
+        row: {
+          id: 'row-2',
+          expires_at: future,
+          canonical_result: { requestSha256, resourceId: 'resource-2', _claimToken: 'token' },
+        },
+      });
+
+      const claim = await claimIdempotency(env, baseRequest);
+
+      expect(claim.kind, label).toBe('fresh');
+      expect(mocks.admit, label).toHaveBeenCalledTimes(1);
+    }
   });
 });

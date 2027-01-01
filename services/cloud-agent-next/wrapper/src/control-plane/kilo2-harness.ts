@@ -665,6 +665,13 @@ export function createKilo2Harness(options: {
       async listSessionIds(directory) {
         return (await list(directory)).map(info => info.id);
       },
+      async listSessions(directory) {
+        return (await list(directory)).map(info => ({
+          id: info.id,
+          directory: info.location.directory,
+          ...(info.parentID !== undefined ? { parentID: info.parentID } : {}),
+        }));
+      },
       async getSession(directory, id) {
         try {
           const info = await session(id);
@@ -674,8 +681,8 @@ export function createKilo2Harness(options: {
           throw error;
         }
       },
-      async children(directory, id) {
-        return (await list(directory))
+      async children(directory, id, listing) {
+        return (listing ?? (await list(directory)))
           .filter(info => info.parentID === id)
           .map(info => ({ id: info.id, directory }));
       },

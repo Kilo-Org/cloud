@@ -1,6 +1,6 @@
 # Auto routing analytics
 
-`autoRoutingAnalytics` is a tRPC router for the usage of Auto routing broken down by task and subtask. It is published to the MCP catalog with the other non-admin procedures, and it is not in OpenAPI. The general `usageAnalytics` API stays task-agnostic.
+`autoRoutingAnalytics` is a tRPC router for the usage of Auto routing broken down by task and subtask. Its usage procedures are published to the MCP catalog with the other non-admin procedures, and it is not in OpenAPI. `getTurnComparison` is web tRPC only and excluded from the MCP catalog. The general `usageAnalytics` API stays task-agnostic.
 
 ## Task-label requirements
 
@@ -28,6 +28,8 @@ The [Manual estimate](../usage-analytics/manual-selection.ts) requires a missing
 Rollups omit API kind, so historical Edit can look like FIM. The estimate cannot establish a model picker action or identify the endpoint of each request. Estimates can change as live usage rolls up or the catalog changes. [Selection](usage-selection.ts) uses the general reader, which can combine live requests, hourly rows and current daily rows for complete UTC days. Routing verification does not switch the Summary reader. Each summary uses one [non-chat exclusion list](../usage-analytics/manual-selection-catalog.ts), even on fallback. Concurrent reports share a refresh. The list expires after 60 seconds. A refresh can use the existing stored inventories, but a failed refresh cannot reuse an expired list.
 
 The summary groups by `GROUPING SETS ((selection), ())`. Bucket costs, requests and errors add up to the totals for either cost source. Each bucket also reports `costPerRequest` and `requestsWithoutErrors`. The `auto`, `manual` and `unknown` buckets count `distinctUsers` once per bucket over the period, including users whose only usage was embeddings or audio transcriptions. Users active in several buckets count once overall. The `classifier` bucket has no user count. Tokens and latency are totals only.
+
+`getTurnComparison` is a web tRPC query gated by `AUTO_ROUTING_TURN_COMPARISON_ENABLED === 'true'`. When the gate is off or set to any other value, it returns `NOT_FOUND` without reading any turn rows. It takes a canonical organization ID and a half-open period `[start, end)` of at most seven days; a period of exactly seven days is accepted, while a longer period or one whose start is not before its end is rejected. The caller must be authenticated and have organization billing access (owner, admin or billing manager) for the requested organization before any turn rows are read. It returns only `display.groups`: the visible comparison groups, without internal coverage, suppression counts, competing-label totals or applied rules. It is not exposed through MCP (`mcpExcluded: true`) and has no UTS bearer scope mapping. The tRPC route marks any request or batch that includes `getTurnComparison` with `cache-control: private, no-store`, including error responses.
 
 ## Task filters
 
@@ -131,6 +133,8 @@ Agreeing labels count once. A turn with no label is `unknown`. The partial rule 
 - `display` (`TurnComparisonDisplay`) holds the visible comparison groups and nothing else: no totals, coverage or counts that include hidden groups, so no combination of its fields gives a suppressed count. Its figures do not change when hidden groups grow, shrink or disappear.
 - `internal` (`TurnComparisonInternal`) holds the rules applied, the coverage totals (unmatched, error-only and partially matched turns with their usage, invalid rows), `competingLabelsBySelection` and `suppressed`. They all include hidden groups, so they are not for display.
 
+The gated `autoRoutingAnalytics.getTurnComparison` tRPC query calls `readTurnComparison` in [`read-turn-comparison.ts`](read-turn-comparison.ts), which returns only `display.groups`; the internal helper keeps both parts.
+
 `competingLabelsBySelection` reports, per selection, how often its grouped turns had competing labels and their share of its spend, over all its groups, visible or not. `suppressed` counts the hidden groups and their closed turns.
 
 The per-selection rows of `competingLabelsBySelection` are internal: if they are ever shown or shared beyond the internal check, they must pass the minimum group size again.
@@ -146,7 +150,7 @@ Callers apply any filters to the inputs, so the minimums apply after filters. A 
 
 ## Reading closed turns
 
-[`readTurnRows`](turn-row-source.ts) reads one authorized organization in a repeatable-read, read-only replica transaction. The caller supplies the organization and a half-open period `[start, end)` of at most seven days. `closedTurnsAvailableSince` gives the earliest recorded close in the organization, or `null` if there are none. `getTurnComparison` passes the rows to the grouping and suppression rules above. Both entry points are internal.
+[`readTurnRows`](turn-row-source.ts) reads one authorized organization in a repeatable-read, read-only replica transaction. The caller supplies the organization and a half-open period `[start, end)` of at most seven days. `closedTurnsAvailableSince` gives the earliest recorded close in the organization, or `null` if there are none. The internal helper `getTurnComparison` in [`turn-row-source.ts`](turn-row-source.ts) passes the rows to the grouping and suppression rules above; the exposed procedure reads them through `readTurnComparison` in [`read-turn-comparison.ts`](read-turn-comparison.ts). `readTurnRows` and the internal helper are not exposed; the only exposed entry point is the gated `autoRoutingAnalytics.getTurnComparison` tRPC query described under [Procedures](#procedures).
 
 ### Resumed turns and spend
 

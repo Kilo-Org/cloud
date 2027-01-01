@@ -68,6 +68,23 @@ import {
   spec,
 } from './sandbox-v1-workspace.helpers.js';
 
+const ACTIVITY_LEASE_RENEWAL_MARGIN_MS = DEADLINE_MS.idleStopLeaseMargin / 2;
+
+async function makeActivityLeaseRenewalDue(
+  stub: Awaited<ReturnType<typeof adoptedStub>>['stub'],
+  allocationId: string,
+  leaseMs: number
+): Promise<void> {
+  await runInDurableObject(stub, async (_instance, state) => {
+    const now = Date.now();
+    state.storage.kv.put('workspace_provider_lease', {
+      allocationId,
+      expiresAt: now + leaseMs - ACTIVITY_LEASE_RENEWAL_MARGIN_MS - 1,
+    });
+    state.storage.kv.put('workspace_compute_admission_check', now + 60_000);
+  });
+}
+
 describe('sandbox v1 workspace spec', () => {
   it('persists the workspace placement and pins the kilo2 harness', async () => {
     const stub = sandboxNamespace.getByName(SANDBOX_ID);
@@ -1576,7 +1593,7 @@ describe('sandbox v1 workspace spec', () => {
     const idleTimeoutMs = 30 * 60_000;
     const leaseMs = idleTimeoutMs + DEADLINE_MS.idleStopLeaseMargin;
     const { stub, provider } = await adoptedStub({ idleTimeoutMs });
-    const { wrapper } = await prepareToReady(stub, provider);
+    const { wrapper, allocationId } = await prepareToReady(stub, provider);
     expect(provider.launchOptions[0]?.leaseAtLeastMs).toBe(leaseMs);
     await waitFor(() => expect(provider.leases).toEqual([leaseMs]));
     await runInDurableObject(stub, async (instance, ctx) => {
@@ -1615,6 +1632,7 @@ describe('sandbox v1 workspace spec', () => {
     await expect(failed).resolves.toMatchObject({ ok: false });
     expect((await stub.getAllocationState()).lastActivityAt).toBe(firstActivity);
 
+    await makeActivityLeaseRenewalDue(stub, allocationId, leaseMs);
     const removed = stub.removeWorkspacePath('stale-file');
     const removal2 = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
     if (removal2?.type !== 'sandbox.file.op') throw new Error('expected remove');
@@ -1655,6 +1673,7 @@ describe('sandbox v1 workspace spec', () => {
       result: { processId: start.processId },
     });
     await expect(started).resolves.toMatchObject({ ok: true });
+    await makeActivityLeaseRenewalDue(stub, allocationId, leaseMs);
     const exit = { type: 'sandbox.process.exit' as const, processId: start.processId, exitCode: 0 };
     wrapper.send(exit);
     await waitFor(() => expect(provider.leases).toEqual([leaseMs, leaseMs]));

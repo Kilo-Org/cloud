@@ -143,8 +143,8 @@ export type KeyRingChange =
   | { change: 'removed'; kid: string; lastTokenExp: number };
 
 /**
- * One emergency removal, audited as `ai.kilo.sts.token_key.revoked`: a listed kid, or the `next`
- * key dropped with its shard's listed current key (`same_ring`).
+ * One emergency removal, audited as `ai.kilo.sts.token_key.revoked`: a listed kid, or any key
+ * whose lifetime overlaps a listed live key or tombstone (`same_ring`).
  */
 export type KeyRevocation = {
   kid: string;

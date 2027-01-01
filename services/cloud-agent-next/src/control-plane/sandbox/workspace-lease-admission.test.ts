@@ -1,21 +1,47 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  COMPUTE_ADMISSION_TIMEOUT_MS,
+  FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS,
+} from '../../shared/control-plane-timers.js';
 import type * as WorkspaceSpecModule from './workspace-spec.js';
-import { previewWorkspaceComputeAdmission, workspaceComputeAdmission } from './workspace-lease.js';
+import {
+  computeAdmissionTimeoutMs,
+  previewWorkspaceComputeAdmission,
+  workspaceComputeAdmission,
+} from './workspace-lease.js';
 
-const spec = vi.hoisted(() => ({
-  contract: 'sandbox_v1',
-  spec: {
+const spec = vi.hoisted(() => {
+  const payload = {
     owner: { userId: 'user-1', orgId: null },
     providerBinding: { kind: 'cloudflare-containers' },
     allocation: 'cloudflare-containers-standard-3',
-  },
-}));
+  };
+  return {
+    ordinary: { contract: 'sandbox_v1', spec: payload },
+    factory: {
+      contract: 'sandbox_v1',
+      spec: { ...payload, factoryGrantId: '00000000-0000-4000-8000-000000000002' },
+    },
+    legacy: { contract: 'legacy_chat_workspace', spec: payload },
+    current: null as unknown,
+    reads: 0,
+  };
+});
 
 vi.mock('./workspace-spec.js', async importOriginal => ({
   ...(await importOriginal<typeof WorkspaceSpecModule>()),
-  readWorkspaceSpec: () => spec,
-  isSandboxV1Workspace: () => true,
+  readWorkspaceSpec: () => {
+    spec.reads += 1;
+    return spec.current;
+  },
+  isSandboxV1Workspace: (record: unknown) =>
+    (record as { contract?: string } | null)?.contract === 'sandbox_v1',
 }));
+
+beforeEach(() => {
+  spec.current = spec.ordinary;
+  spec.reads = 0;
+});
 
 function harness(options?: {
   recorded?: {
@@ -61,6 +87,138 @@ function harness(options?: {
   };
   return { lease, owners, platform, getBillingProjection };
 }
+
+describe('workspaceComputeAdmission spec reads', () => {
+  it.each([
+    ['an ordinary authoritative admission', false, 'authoritative'],
+    ['a factory authoritative admission', true, 'authoritative'],
+    ['an ordinary preview admission', false, 'preview'],
+    ['a factory preview admission', true, 'preview'],
+  ] as const)(
+    'reads and validates the workspace spec once for %s',
+    async (_case, factory, mode) => {
+      spec.current = factory ? spec.factory : spec.ordinary;
+      const h = harness();
+      h.lease.admit.mockResolvedValue({ ok: true });
+
+      await expect(
+        mode === 'authoritative'
+          ? workspaceComputeAdmission(
+              h.platform as never,
+              {} as never,
+              h.owners as never,
+              'alloc-1'
+            )
+          : previewWorkspaceComputeAdmission(
+              h.platform as never,
+              {} as never,
+              h.owners as never,
+              'alloc-1'
+            )
+      ).resolves.toEqual({ ok: true });
+      expect(spec.reads).toBe(1);
+      expect(h.lease.admit).toHaveBeenCalledTimes(1);
+      if (factory) {
+        expect(h.lease.admit).toHaveBeenCalledWith(
+          expect.objectContaining({
+            factoryWorkspace: expect.objectContaining({
+              factoryGrantId: expect.anything(),
+            }),
+          })
+        );
+      } else {
+        expect(h.lease.admit).toHaveBeenCalledWith(
+          expect.not.objectContaining({ factoryWorkspace: expect.anything() })
+        );
+      }
+    }
+  );
+
+  it('admits a non sandbox v1 workspace without calling billing admission', async () => {
+    spec.current = spec.legacy;
+    const h = harness();
+
+    await expect(
+      workspaceComputeAdmission(h.platform as never, {} as never, h.owners as never, 'alloc-1')
+    ).resolves.toEqual({ ok: true });
+    expect(h.lease.admit).not.toHaveBeenCalled();
+    expect(spec.reads).toBe(1);
+  });
+});
+
+describe('workspaceComputeAdmission timeouts', () => {
+  it.each([
+    ['an ordinary workspace', () => spec.ordinary, COMPUTE_ADMISSION_TIMEOUT_MS],
+    ['a factory workspace', () => spec.factory, FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS],
+  ] as const)('uses the %s timeout', (_case, workspace, expected) => {
+    spec.current = workspace();
+    expect(computeAdmissionTimeoutMs({} as never)).toBe(expected);
+  });
+
+  it('returns retryable when the caller deadline has already passed', async () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      const h = harness();
+      h.lease.admit.mockResolvedValue({ ok: true });
+
+      await expect(
+        workspaceComputeAdmission(
+          h.platform as never,
+          {} as never,
+          h.owners as never,
+          'alloc-1',
+          999_999
+        )
+      ).resolves.toEqual({
+        ok: false,
+        reason: 'entitlement_check_unavailable',
+        retryable: true,
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    ['ordinary', () => spec.ordinary, COMPUTE_ADMISSION_TIMEOUT_MS],
+    ['factory', () => spec.factory, FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS],
+  ] as const)(
+    'bounds a %s admission by its workspace timeout even with a later caller deadline',
+    async (_case, workspace, timeoutMs) => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(1_000_000);
+        spec.current = workspace();
+        const h = harness();
+        h.lease.admit.mockReturnValue(new Promise(() => {}));
+
+        const pending = workspaceComputeAdmission(
+          h.platform as never,
+          {} as never,
+          h.owners as never,
+          'alloc-1',
+          2_000_000
+        );
+        let settled = false;
+        void pending.then(() => {
+          settled = true;
+        });
+
+        await vi.advanceTimersByTimeAsync(timeoutMs - 1);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toBe(true);
+        await expect(pending).resolves.toEqual({
+          ok: false,
+          reason: 'entitlement_check_unavailable',
+          retryable: true,
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
+});
 
 describe('workspaceComputeAdmission recorded admission', () => {
   it('reuses a recorded admission while the admitted billing generation is current', async () => {
@@ -241,6 +399,37 @@ describe('workspaceComputeAdmission recorded admission', () => {
       )
     ).resolves.toMatchObject({ ok: true });
     expect(h.lease.admit).toHaveBeenCalledWith(expect.objectContaining({ accountAdmission }));
+  });
+
+  it('reads the workspace spec once per compute admission evaluation', async () => {
+    const h = harness({ currentGeneration: 'gen-1' });
+    h.lease.admit.mockResolvedValue({
+      ok: true,
+      freshAdmission: { policy: 'charged', admitted: true },
+    });
+
+    await expect(
+      workspaceComputeAdmission(h.platform as never, {} as never, h.owners as never, 'alloc-1')
+    ).resolves.toMatchObject({ ok: true });
+    expect(spec.reads).toBe(1);
+  });
+
+  it('reads the workspace spec once per preview evaluation', async () => {
+    const h = harness({ currentGeneration: 'gen-1' });
+    h.lease.admit.mockResolvedValue({
+      ok: true,
+      freshAdmission: { policy: 'exempt', admitted: true },
+    });
+
+    await expect(
+      previewWorkspaceComputeAdmission(
+        h.platform as never,
+        {} as never,
+        h.owners as never,
+        'alloc-1'
+      )
+    ).resolves.toMatchObject({ ok: true });
+    expect(spec.reads).toBe(1);
   });
 
   it('does not reuse an admission recorded for another allocation and records only a confirmed generation', async () => {

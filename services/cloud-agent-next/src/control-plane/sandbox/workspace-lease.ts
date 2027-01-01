@@ -26,6 +26,7 @@ const COMPUTE_ADMISSION_CHECK_KEY = 'workspace_compute_admission_check';
 const COMPUTE_ADMISSION_INTERVAL_MS = 60_000;
 const COMPUTE_ADMISSION_RETRY_MS = 5_000;
 const COMPUTE_ADMISSION_RETRY_WINDOW_MS = 20_000;
+const ACTIVITY_LEASE_RENEWAL_MARGIN_MS = DEADLINE_MS.idleStopLeaseMargin / 2;
 const WORKSPACE_PROVIDER_LEASE_KEY = 'workspace_provider_lease';
 const WORKSPACE_BILLING_ADMISSION_KEY = 'workspace_billing_admission';
 
@@ -237,13 +238,20 @@ async function withAdmissionDeadline<T>(
 }
 
 export function computeAdmissionTimeoutMs(db: LeaseDatabase): number {
-  return readWorkspaceSpec(db)?.spec.factoryGrantId === undefined
+  return admissionTimeoutMsForFactoryGrant(readWorkspaceSpec(db)?.spec.factoryGrantId);
+}
+
+function admissionTimeoutMsForFactoryGrant(factoryGrantId: string | undefined): number {
+  return factoryGrantId === undefined
     ? COMPUTE_ADMISSION_TIMEOUT_MS
     : FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS;
 }
 
-function admissionDeadlineAt(db: LeaseDatabase, callerDeadlineAt?: number): number {
-  const deadline = Date.now() + computeAdmissionTimeoutMs(db);
+function admissionDeadlineForFactoryGrant(
+  factoryGrantId: string | undefined,
+  callerDeadlineAt?: number
+): number {
+  const deadline = Date.now() + admissionTimeoutMsForFactoryGrant(factoryGrantId);
   return callerDeadlineAt === undefined ? deadline : Math.min(deadline, callerDeadlineAt);
 }
 
@@ -285,6 +293,18 @@ async function readCurrentBillingGeneration(
   }
 }
 
+type WorkspaceAdmissionEvaluation =
+  | {
+      result: WorkspaceAdmissionResult;
+      deadlineAt: number;
+      currentBillingGeneration?: BillingGenerationRead;
+    }
+  | {
+      result: WorkspaceAdmissionResult;
+      deadlineAt?: undefined;
+      currentBillingGeneration?: BillingGenerationRead;
+    };
+
 async function evaluateWorkspaceComputeAdmission(
   platform: Platform,
   db: LeaseDatabase,
@@ -292,13 +312,13 @@ async function evaluateWorkspaceComputeAdmission(
   allocationId?: string | null,
   callerDeadlineAt?: number,
   accountAdmission?: AccountAdmissionContext
-): Promise<{
-  result: WorkspaceAdmissionResult;
-  currentBillingGeneration?: BillingGenerationRead;
-}> {
+): Promise<WorkspaceAdmissionEvaluation> {
   const workspace = readWorkspaceSpec(db);
   if (workspace === null || !isSandboxV1Workspace(workspace)) return { result: { ok: true } };
-  const deadlineAt = admissionDeadlineAt(db, callerDeadlineAt);
+  const deadlineAt = admissionDeadlineForFactoryGrant(
+    workspace.spec.factoryGrantId,
+    callerDeadlineAt
+  );
   const recordedAdmission = owners.lease.readBillingAdmission(allocationId ?? null);
   const factoryWorkspace = workspace.spec.factoryGrantId === undefined ? undefined : workspace.spec;
   let currentBillingGeneration: BillingGenerationRead | undefined;
@@ -349,7 +369,10 @@ async function evaluateWorkspaceComputeAdmission(
   };
   const recorded = factoryWorkspace === undefined ? await loadRecordedAdmission() : undefined;
   if (recorded === 'unavailable') {
-    return { result: { ok: false, reason: 'billing_generation_unavailable', retryable: true } };
+    return {
+      result: { ok: false, reason: 'billing_generation_unavailable', retryable: true },
+      deadlineAt,
+    };
   }
   let result: WorkspaceAdmissionResult;
   try {
@@ -379,6 +402,7 @@ async function evaluateWorkspaceComputeAdmission(
       );
       return {
         result: { ok: false, reason: 'billing_generation_unavailable', retryable: true },
+        deadlineAt,
         ...(currentBillingGeneration === undefined ? {} : { currentBillingGeneration }),
       };
     }
@@ -389,6 +413,7 @@ async function evaluateWorkspaceComputeAdmission(
     );
     return {
       result: { ok: false, reason: 'entitlement_check_unavailable', retryable: true },
+      deadlineAt,
       ...(currentBillingGeneration === undefined ? {} : { currentBillingGeneration }),
     };
   }
@@ -409,6 +434,7 @@ async function evaluateWorkspaceComputeAdmission(
   }
   return {
     result,
+    deadlineAt,
     ...(currentBillingGeneration === undefined ? {} : { currentBillingGeneration }),
   };
 }
@@ -427,21 +453,21 @@ export async function workspaceComputeAdmission(
   callerDeadlineAt?: number,
   accountAdmission?: AccountAdmissionContext
 ): Promise<WorkspaceAdmissionResult> {
-  const deadlineAt = admissionDeadlineAt(db, callerDeadlineAt);
   const evaluated = await evaluateWorkspaceComputeAdmission(
     platform,
     db,
     owners,
     allocationId,
-    deadlineAt,
+    callerDeadlineAt,
     accountAdmission
   );
-  const { result } = evaluated;
+  const { result, deadlineAt } = evaluated;
   if (
     !result.ok ||
     result.freshAdmission === undefined ||
     allocationId === null ||
-    allocationId === undefined
+    allocationId === undefined ||
+    deadlineAt === undefined
   ) {
     return result;
   }
@@ -517,14 +543,13 @@ export async function previewWorkspaceComputeAdmission(
   callerDeadlineAt?: number,
   accountAdmission?: AccountAdmissionContext
 ): Promise<WorkspaceAdmissionResult> {
-  const deadlineAt = admissionDeadlineAt(db, callerDeadlineAt);
   return (
     await evaluateWorkspaceComputeAdmission(
       platform,
       db,
       owners,
       allocationId,
-      deadlineAt,
+      callerDeadlineAt,
       accountAdmission
     )
   ).result;
@@ -541,11 +566,27 @@ export async function renewWorkspaceLease(
   owners: LeaseOwners,
   state: AllocationState
 ): Promise<void> {
+  const lease = owners.lease.read(state.allocationId);
+  const now = Date.now();
+  const nextCheckAt = owners.lease.nextCheckAt();
+  if (lease?.retryUntil !== undefined && now < (nextCheckAt ?? Infinity)) return;
   if (
-    owners.lease.read(state.allocationId)?.retryUntil !== undefined &&
-    Date.now() < (owners.lease.nextCheckAt() ?? Infinity)
-  )
-    return;
+    lease !== undefined &&
+    lease.retryUntil === undefined &&
+    nextCheckAt !== undefined &&
+    nextCheckAt > now &&
+    lease.expiresAt !== undefined &&
+    nextCheckAt < lease.expiresAt - DEADLINE_MS.idleStopLeaseMargin
+  ) {
+    let leaseMs = 0;
+    try {
+      leaseMs = owners.provider.leaseMs();
+    } catch {
+      // Fall through to the bounded recheck so the failure takes the existing diagnostic path.
+    }
+    const margin = Math.min(ACTIVITY_LEASE_RENEWAL_MARGIN_MS, leaseMs / 2);
+    if (leaseMs > 0 && lease.expiresAt > now && lease.expiresAt - now >= leaseMs - margin) return;
+  }
   await recheckWorkspaceLease(platform, db, owners, state, true);
 }
 

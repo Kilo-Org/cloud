@@ -4,8 +4,12 @@
  * behavior is covered by `environment-service.test.ts`.
  */
 import { generateKeyPairSync } from 'node:crypto';
-import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
-import { cloud_agent_environments, organizations } from '@kilocode/db/schema';
+import { cleanupDbForTest, db, pool } from '@kilocode/web-shared/lib/drizzle';
+import {
+  cloud_agent_environment_vars,
+  cloud_agent_environments,
+  organizations,
+} from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { isUniqueViolation } from '@/lib/db-errors';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -49,6 +53,75 @@ const bitbucket = (repoFullName: string): EnvironmentRepositoryEntry => ({
   bitbucketWorkspaceUuid: WORKSPACE_UUID,
   bitbucketRepositoryUuid: REPOSITORY_UUID,
 });
+
+type CompiledQuery = { sql: string; params: unknown[] };
+type PlanNode = {
+  'Node Type'?: string;
+  'Relation Name'?: string;
+  'Actual Loops'?: number;
+  Plans?: PlanNode[];
+};
+
+function collectPlanNodes(value: unknown, nodes: PlanNode[] = []): PlanNode[] {
+  if (Array.isArray(value)) {
+    for (const item of value) collectPlanNodes(item, nodes);
+    return nodes;
+  }
+  if (value === null || typeof value !== 'object') return nodes;
+  const record = value as Record<string, unknown>;
+  if (typeof record['Node Type'] === 'string') nodes.push(record as PlanNode);
+  for (const [key, child] of Object.entries(record)) {
+    if (key !== 'Node Type') collectPlanNodes(child, nodes);
+  }
+  return nodes;
+}
+
+/** Capture each SELECT statement the service executes, including its parameters. */
+async function captureSelectQueries<T>(
+  run: () => Promise<T>
+): Promise<{ result: T; queries: CompiledQuery[] }> {
+  const queries: CompiledQuery[] = [];
+  const actualSelect = db.select.bind(db) as unknown as (...args: unknown[]) => {
+    from: (...fromArgs: unknown[]) => unknown;
+  };
+  const spy = jest.spyOn(db, 'select').mockImplementation(((...args: unknown[]) => {
+    const builder = actualSelect(...args);
+    const originalFrom = builder.from.bind(builder);
+    builder.from = (...fromArgs: unknown[]) => {
+      const query = originalFrom(...fromArgs) as {
+        then?: (...thenArgs: unknown[]) => unknown;
+        toSQL?: () => CompiledQuery;
+      };
+      const originalThen = query.then?.bind(query);
+      if (originalThen) {
+        query.then = (...thenArgs: unknown[]) => {
+          if (typeof query.toSQL === 'function') queries.push(query.toSQL());
+          return originalThen(...thenArgs);
+        };
+      }
+      return query;
+    };
+    return builder;
+  }) as unknown as typeof db.select);
+  try {
+    return { result: await run(), queries };
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+async function variableAggregateLoops(query: CompiledQuery): Promise<number> {
+  const { rows } = await pool.query<{ 'QUERY PLAN': unknown }>(
+    `EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) ${query.sql}`,
+    query.params
+  );
+  const rawPlan = rows[0]?.['QUERY PLAN'];
+  const parsed = typeof rawPlan === 'string' ? JSON.parse(rawPlan) : rawPlan;
+  const nodes = collectPlanNodes((parsed as [{ Plan: PlanNode }])[0]?.Plan);
+  return nodes
+    .filter(node => node['Relation Name'] === 'cloud_agent_environment_vars')
+    .reduce((total, node) => total + (node['Actual Loops'] ?? 0), 0);
+}
 
 function userOwner(id: string): EnvironmentOwner {
   return { type: 'user', id };
@@ -450,6 +523,64 @@ describe('multi-repository (V2) environments', () => {
         repository: { platform: 'github', repoFullName: 'acme/widgets' },
       });
       expect(resolution).toMatchObject({ status: 'conflict' });
+    });
+
+    test('skips variable aggregation for conflicts and runs it for a single match', async () => {
+      const user = await insertTestUser();
+      const first = await createV2(
+        owner(user.id),
+        [github('acme/widgets'), github('acme/api')],
+        'A one'
+      );
+      const second = await createV2(owner(user.id), [github('acme/widgets')], 'B two');
+      await db.insert(cloud_agent_environment_vars).values([
+        {
+          environment_id: first,
+          key: 'FIRST',
+          value: 'one',
+          is_secret: false,
+        },
+        {
+          environment_id: second,
+          key: 'SECOND',
+          value: 'two',
+          is_secret: false,
+        },
+      ]);
+
+      const conflict = await captureSelectQueries(() =>
+        loadEnvironmentForSession(db, {
+          owner: owner(user.id),
+          repository: { platform: 'github', repoFullName: 'acme/widgets' },
+        })
+      );
+      expect(conflict.result).toEqual({
+        status: 'conflict',
+        environments: [
+          { id: first, name: 'A one' },
+          { id: second, name: 'B two' },
+        ],
+      });
+      expect(conflict.queries).toHaveLength(1);
+      await expect(variableAggregateLoops(conflict.queries[0]!)).resolves.toBe(0);
+
+      await db
+        .delete(cloud_agent_environment_vars)
+        .where(eq(cloud_agent_environment_vars.environment_id, second));
+      await db
+        .update(cloud_agent_environments)
+        .set({ repositories: [github('acme/api')] })
+        .where(eq(cloud_agent_environments.id, second));
+
+      const single = await captureSelectQueries(() =>
+        loadEnvironmentForSession(db, {
+          owner: owner(user.id),
+          repository: { platform: 'github', repoFullName: 'acme/widgets' },
+        })
+      );
+      expect(single.result.status).toBe('match');
+      expect(single.queries).toHaveLength(1);
+      await expect(variableAggregateLoops(single.queries[0]!)).resolves.toBeGreaterThan(0);
     });
 
     test('reports none for a repository no environment contains, another owner, and a deleted organization', async () => {

@@ -75,6 +75,7 @@ const EXPECTED_SUITES = [
   'scripts/ci/oxfmt-cache.test.mjs',
   'scripts/ci/trpc-program-probe.test.mjs',
   'scripts/ci/pnpm-seed.test.mjs',
+  'scripts/ci/ttsc-seed.test.mjs',
   'scripts/ci/pnpm-seed-consumer.test.mjs',
   'scripts/ci-wiring-shards.test.mjs',
 ];

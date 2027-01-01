@@ -36,7 +36,10 @@ export type SecretChangeRow = {
   approver2At: number | null;
   /** The super-admin who rejected the request; approvers alone cannot name a rejection. */
   rejectedBySub: string | null;
-  /** The delete-claim attempt that owns `executing`; only it may release a timed-out claim. */
+  /**
+   * The write- or delete-claim attempt that owns `executing`; release and failure
+   * settlement checks require it to match.
+   */
   claimAttemptId: string | null;
   slotTokenHash: string | null;
   slotOpenCount: number;

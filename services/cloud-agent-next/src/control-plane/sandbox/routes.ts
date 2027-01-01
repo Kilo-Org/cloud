@@ -8,6 +8,7 @@ import { readCustomerBillingFailure } from '../../persistence/customer-billing-f
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { type CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
+import { z } from 'zod';
 import {
   controlPlaneCredentialSourceSchema,
   controlPlaneFailureReasonSchema,
@@ -298,6 +299,121 @@ export function hasRoute(db: RouteDatabase, sessionId: string): boolean {
 
 export async function listRoutes(db: RouteDatabase): Promise<RouteRecord[]> {
   const rows = await db.select().from(routesTable);
+  const grants = readScopeGrantsByIds(
+    db,
+    rows.flatMap(row => (row.grant === null ? [] : [row.grant]))
+  );
+  return rows.map(row => routeFromRow(db, row, grants));
+}
+
+export type PreparingRouteCohortHint = {
+  orgId?: string;
+  billingOrigin?: string;
+};
+
+const preparingRouteCredentialProjectionSchema = z
+  .object({
+    userId: z.string().min(1),
+    kiloSessionId: z.string().min(1),
+    runtimeCredentialKind: z.enum(['uts-inference', 'bot-runtime']).optional(),
+    orgId: z
+      .string()
+      .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/)
+      .optional(),
+    billingOrigin: z.string().max(100).optional(),
+  })
+  .strict();
+
+/**
+ * The org and billing origin of each preparing route. SQLite extracts only
+ * these fields, leaving the rest of the credential source unread, while a
+ * non-object source or invalid identity still throws instead of being skipped
+ * or letting an unusable route influence launch selection.
+ */
+export function listPreparingRouteCohortHints(db: RouteDatabase): PreparingRouteCohortHint[] {
+  const source = routesTable.credential_source;
+  const rows = db
+    .select({
+      sourceType: sql<unknown>`json_type(${source})`,
+      userIdType: sql<unknown>`json_type(${source}, '$.userId')`,
+      userId: sql<unknown>`json_extract(${source}, '$.userId')`,
+      kiloSessionIdType: sql<unknown>`json_type(${source}, '$.kiloSessionId')`,
+      kiloSessionId: sql<unknown>`json_extract(${source}, '$.kiloSessionId')`,
+      kiloTokenType: sql<unknown>`json_type(${source}, '$.kiloToken')`,
+      runtimeCredentialKindType: sql<unknown>`json_type(${source}, '$.runtimeCredentialKind')`,
+      runtimeCredentialKind: sql<unknown>`json_extract(${source}, '$.runtimeCredentialKind')`,
+      orgIdType: sql<unknown>`json_type(${source}, '$.orgId')`,
+      orgId: sql<unknown>`json_extract(${source}, '$.orgId')`,
+      billingOriginType: sql<unknown>`json_type(${source}, '$.billingOrigin')`,
+      billingOrigin: sql<unknown>`json_extract(${source}, '$.billingOrigin')`,
+    })
+    .from(routesTable)
+    .where(eq(routesTable.state, 'preparing'))
+    .all();
+  return rows.map(row => {
+    if (row.sourceType === null) return {};
+    if (row.sourceType !== 'object') {
+      throw new Error('Invalid route credential source');
+    }
+    const textField = (type: unknown, value: unknown, field: string): string | undefined => {
+      if (type === null) return undefined;
+      if (type !== 'text') throw new Error(`Invalid route credential source: ${field}`);
+      return value as string;
+    };
+    const userId = textField(row.userIdType, row.userId, 'userId');
+    const kiloSessionId = textField(row.kiloSessionIdType, row.kiloSessionId, 'kiloSessionId');
+    const runtimeCredentialKind = textField(
+      row.runtimeCredentialKindType,
+      row.runtimeCredentialKind,
+      'runtimeCredentialKind'
+    );
+    const orgId = textField(row.orgIdType, row.orgId, 'orgId');
+    const billingOrigin = textField(row.billingOriginType, row.billingOrigin, 'billingOrigin');
+    if (row.kiloTokenType !== null && row.kiloTokenType !== 'text') {
+      throw new Error('Invalid route credential source: kiloToken');
+    }
+    const parsed = preparingRouteCredentialProjectionSchema.parse({
+      ...(userId === undefined ? {} : { userId }),
+      ...(kiloSessionId === undefined ? {} : { kiloSessionId }),
+      ...(runtimeCredentialKind === undefined ? {} : { runtimeCredentialKind }),
+      ...(orgId === undefined ? {} : { orgId }),
+      ...(billingOrigin === undefined ? {} : { billingOrigin }),
+    });
+    const hasKiloToken = row.kiloTokenType !== null;
+    if (hasKiloToken === (parsed.runtimeCredentialKind === 'uts-inference')) {
+      throw new Error('Invalid route credential source: runtime credential kind');
+    }
+    return {
+      ...(parsed.orgId === undefined ? {} : { orgId: parsed.orgId }),
+      ...(parsed.billingOrigin === undefined ? {} : { billingOrigin: parsed.billingOrigin }),
+    };
+  });
+}
+
+/** The deadlines of preparing routes, read without parsing route payloads. */
+export function listPreparingRouteAttemptDeadlines(db: RouteDatabase): {
+  state: 'preparing';
+  attemptId: string;
+  attemptDeadlineAt: number;
+}[] {
+  return db
+    .select({
+      attemptId: routesTable.attempt_id,
+      attemptDeadlineAt: routesTable.attempt_deadline_at,
+    })
+    .from(routesTable)
+    .where(eq(routesTable.state, 'preparing'))
+    .all()
+    .map(row => ({
+      state: 'preparing' as const,
+      attemptId: row.attemptId,
+      attemptDeadlineAt: row.attemptDeadlineAt ?? 0,
+    }));
+}
+
+/** Routes still preparing, filtered in SQL before scope grants and specs are read. */
+export function listPreparingRoutes(db: RouteDatabase): RouteRecord[] {
+  const rows = db.select().from(routesTable).where(eq(routesTable.state, 'preparing')).all();
   const grants = readScopeGrantsByIds(
     db,
     rows.flatMap(row => (row.grant === null ? [] : [row.grant]))

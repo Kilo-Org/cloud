@@ -66,6 +66,18 @@ export const events = sqliteTable(
       .where(
         sql`${table.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)} AND ${table.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)}`
       ),
+    index('idx_events_messages_parent_id')
+      .on(
+        table.session_id,
+        sql`json_extract(${table.payload}, '$.properties.sessionID')`,
+        sql`json_extract(${table.payload}, '$.properties.parentID')`,
+        table.id,
+        table.entity_id,
+        sql`json_valid(${table.payload})`
+      )
+      .where(
+        sql`${table.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)} AND ${table.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)} AND json_valid(${table.payload}) AND json_extract(${table.payload}, '$.properties.parentID') IS NOT NULL`
+      ),
     index('idx_events_v1_messages')
       .on(
         table.session_id,

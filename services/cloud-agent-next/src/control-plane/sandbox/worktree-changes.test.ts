@@ -90,6 +90,7 @@ function fakeStorage(seed: Record<string, unknown> = {}) {
   const transactionDeletes: number[] = [];
   let transactionDepth = 0;
   let deletesOutsideTransaction = 0;
+  const deleted: string[] = [];
   let failNextTransactionCommit = false;
   let failTransactionCommitOnCall: number | undefined;
   const restore = (before: Map<string, unknown>) => {
@@ -108,6 +109,7 @@ function fakeStorage(seed: Record<string, unknown> = {}) {
       delete: (key: string) => {
         if (transactionDepth === 0) deletesOutsideTransaction++;
         else transactionDeletes[transactionDeletes.length - 1]++;
+        deleted.push(key);
         return values.delete(key);
       },
       list: (options: { prefix?: string; limit?: number; startAfter?: string } = {}) => {
@@ -153,6 +155,7 @@ function fakeStorage(seed: Record<string, unknown> = {}) {
     transactionDeletes,
     readCount: (key: string) => reads.filter(read => read === key).length,
     deletesOutsideTransaction: () => deletesOutsideTransaction,
+    deleted: () => deleted,
     failNextTransactionCommit: () => {
       failNextTransactionCommit = true;
     },
@@ -396,6 +399,27 @@ describe('shared worktree changes', () => {
     ]);
     expect(f.values.get(SOURCE_KEY)).toBe('migration');
     expect(f.values.has(`${PREFIX}${WORKTREE_RECOVERY_KEY}`)).toBe(false);
+  });
+
+  it('deletes only obsolete file keys when promoting a migration', async () => {
+    const retained = listedFile('src/example.ts', 7);
+    const obsolete = listedFile('src/obsolete.ts', 7);
+    const retainedKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(retained)}`;
+    const obsoleteKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(obsolete)}`;
+    const f = fixture({
+      seed: {
+        [retainedKey]: record('src/example.ts', 6),
+        [obsoleteKey]: record('src/obsolete.ts', 6),
+      },
+    });
+
+    await f.changes.get(savedInput(snapshot(7), [record('src/example.ts', 7)]));
+
+    expect(f.deleted().filter(key => key.startsWith(`${PREFIX}${WORKTREE_FILE_PREFIX}`))).toEqual([
+      obsoleteKey,
+    ]);
+    expect(f.values.get(retainedKey)).toEqual(record('src/example.ts', 7));
+    expect(f.values.has(obsoleteKey)).toBe(false);
   });
 
   it('skips migration without reading stored changes when deletion has started', async () => {
@@ -712,6 +736,35 @@ describe('shared worktree changes', () => {
       status: 'failed',
       snapshot: snapshot(3),
     });
+    expect(f.values.get(`${PREFIX}${WORKTREE_STATES_KEY}`)).toEqual({
+      revision: 3,
+      states: output.states,
+    });
+  });
+
+  it('serves failed refresh states without scanning file records', async () => {
+    const listed = listedFile('src/example.ts', 3);
+    const fileKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(listed)}`;
+    const states = [
+      {
+        path: 'src/example.ts',
+        revision: 3,
+        diff: { status: 'available' as const },
+        content: { status: 'available' as const, source: 'current' as const },
+      },
+    ];
+    const f = fixture({
+      seed: {
+        [CHANGES_KEY]: snapshot(3),
+        [fileKey]: record('src/example.ts', 3),
+        [`${PREFIX}${WORKTREE_STATES_KEY}`]: { revision: 3, states },
+      },
+    });
+
+    const output = await f.changes.refresh({ context }, { includeChangeStates: true });
+
+    expect(output).toEqual({ status: 'failed', snapshot: snapshot(3), states });
+    expect(f.lists.filter(prefix => prefix === `${PREFIX}${WORKTREE_FILE_PREFIX}`)).toEqual([]);
   });
 
   it('returns bundled inconsistent states when a saved file record is missing', async () => {

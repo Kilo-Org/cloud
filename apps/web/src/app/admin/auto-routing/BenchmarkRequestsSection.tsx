@@ -142,7 +142,7 @@ function formatRequestCaseLine(progress: RequestCaseProgress): string {
   return `${progress.settled} / ${progress.total} cases settled · ${parts.join(' · ')}`;
 }
 
-/** "12 / 40 cases · 3 running · 2 failed"; empty while nothing is planned. */
+/** "12 / 40 cases settled · 3 running · 2 failed"; "No cases planned" when total is zero. */
 export function requestCaseLine(request: Pick<PaidBenchmarkAdminRequest, 'counts'>): string {
   return formatRequestCaseLine(requestCaseProgress(request));
 }

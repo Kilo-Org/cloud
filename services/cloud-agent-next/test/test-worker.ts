@@ -7,6 +7,7 @@
  * The tests expose only the Durable Objects needed for runtime coverage.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { UserKiloFacade as RealUserKiloFacade } from '../src/kilo-facade/user-kilo-facade.js';
 import {
@@ -35,12 +36,70 @@ import { SandboxSessionV2 } from '../src/control-plane/session/session-do';
 import { getSandboxSessionStub } from '../src/sandbox-session/session-stub';
 import { SESSION_ID_RE } from '../src/shared/protocol.js';
 import { terminalPtyIdSchema } from '../src/shared/sandbox-control-protocol.js';
+import {
+  findPullRequestFile,
+  listPullRequestFiles,
+  resetHostedWorkspacePullRequestCachesForTest,
+  type PullRequestTarget,
+} from '../src/router/handlers/hosted-workspace-pull-request.js';
 import type { Env } from '../src/types';
+import {
+  invalidateRuntimeReleaseCache,
+  loadRuntimeRelease,
+  type RuntimeArtifactReader,
+} from '../src/sandbox-control/runtime-release-loader.js';
 
 type RecordedPushCall = SendCloudAgentSessionNotificationParams;
 
 const recordedNotificationCalls: RecordedPushCall[] = [];
 let remainingNotificationDispatchFailures = 0;
+
+type ProbeBucket = NonNullable<Env['RUNTIME_RELEASE_BUCKET']>;
+
+const probeBucketContext = new AsyncLocalStorage<ProbeBucket>();
+
+type RuntimeReleaseProbe = {
+  requests: number;
+  gets: number;
+  heads: number;
+  hold: boolean;
+  gate: Promise<void>;
+  releaseGate: () => void;
+  reader: RuntimeArtifactReader;
+};
+
+function createRuntimeReleaseProbe(): RuntimeReleaseProbe {
+  let releaseGate = () => {};
+  const gate = new Promise<void>(resolve => {
+    releaseGate = resolve;
+  });
+  const probe: RuntimeReleaseProbe = {
+    requests: 0,
+    gets: 0,
+    heads: 0,
+    hold: true,
+    gate,
+    releaseGate,
+    reader: {
+      async get(key) {
+        const bucket = probeBucketContext.getStore();
+        if (!bucket) throw new Error('Missing runtime release bucket');
+        probe.gets += 1;
+        if (probe.hold) await probe.gate;
+        return bucket.get(key);
+      },
+      async head(key) {
+        const bucket = probeBucketContext.getStore();
+        if (!bucket) throw new Error('Missing runtime release bucket');
+        probe.heads += 1;
+        return bucket.head(key);
+      },
+    },
+  };
+  return probe;
+}
+
+let runtimeReleaseProbe = createRuntimeReleaseProbe();
 
 // The Workers-runtime suite binds no `SESSION_INGEST` service and no Postgres,
 // so replace the binding with a storage-backed double. Integration tests seed it
@@ -144,6 +203,7 @@ type TestEnv = {
   SANDBOX_SESSION: Env['SANDBOX_SESSION'];
   NEXTAUTH_SECRET: Env['NEXTAUTH_SECRET'];
   PREVIEW_TUNNEL: Env['PREVIEW_TUNNEL'];
+  RUNTIME_RELEASE_BUCKET: Env['RUNTIME_RELEASE_BUCKET'];
 };
 
 function routeToUserKiloFacade(request: Request, env: TestEnv, userId: string): Promise<Response> {
@@ -179,6 +239,22 @@ function isTerminalRouteIdentity(ownerId: string, sessionId: string, ptyId: stri
     terminalPtyIdSchema.safeParse(ptyId).success
   );
 }
+
+type HostedPullRequestScanPage = {
+  files: unknown[];
+  link?: string | null;
+};
+
+type HostedPullRequestScanScenario = {
+  pages: Record<string, HostedPullRequestScanPage>;
+  failPages: number[];
+  gate: boolean;
+  released: boolean;
+  calls: number[];
+  active: number;
+};
+
+let hostedPullRequestScanScenario: HostedPullRequestScanScenario | undefined;
 
 export default {
   async fetch(request: Request, env: TestEnv): Promise<Response> {
@@ -287,6 +363,106 @@ export default {
       return env.SANDBOX_SESSION.getByName(sessionId).fetch(new Request(streamUrl, request));
     }
 
+    if (url.pathname === '/test/hosted-pr-scan/reset' && request.method === 'POST') {
+      if (hostedPullRequestScanScenario !== undefined) {
+        hostedPullRequestScanScenario.released = true;
+      }
+      hostedPullRequestScanScenario = undefined;
+      resetHostedWorkspacePullRequestCachesForTest();
+      return Response.json({ ok: true });
+    }
+
+    if (url.pathname === '/test/hosted-pr-scan/config' && request.method === 'POST') {
+      const body = await request.json<{
+        pages?: Record<string, HostedPullRequestScanPage>;
+        failPages?: number[];
+        gate?: boolean;
+      }>();
+      resetHostedWorkspacePullRequestCachesForTest();
+      hostedPullRequestScanScenario = {
+        pages: body.pages ?? {},
+        failPages: body.failPages ?? [],
+        gate: body.gate === true,
+        released: body.gate !== true,
+        calls: [],
+        active: 0,
+      };
+      return Response.json({ ok: true });
+    }
+
+    if (url.pathname === '/test/hosted-pr-scan/release' && request.method === 'POST') {
+      if (hostedPullRequestScanScenario !== undefined) {
+        hostedPullRequestScanScenario.released = true;
+      }
+      return Response.json({ ok: true });
+    }
+
+    if (url.pathname === '/test/hosted-pr-scan/state') {
+      const scenario = hostedPullRequestScanScenario;
+      return Response.json({
+        calls: scenario === undefined ? [] : [...scenario.calls],
+        active: scenario?.active ?? 0,
+        released: scenario?.released ?? true,
+      });
+    }
+
+    if (url.pathname === '/test/hosted-pr-scan') {
+      const scenario: HostedPullRequestScanScenario = hostedPullRequestScanScenario ?? {
+        pages: {},
+        failPages: [],
+        gate: false,
+        released: true,
+        calls: [],
+        active: 0,
+      };
+      const githubFetch: PullRequestTarget['githubFetch'] = async input => {
+        const requestUrl = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        );
+        const page = Number(requestUrl.searchParams.get('page') ?? '1');
+        scenario.calls.push(page);
+        if (scenario.failPages.includes(page)) {
+          return new Response('{}', { status: 500 });
+        }
+        if (scenario.gate) {
+          while (!scenario.released) await new Promise(resolve => setTimeout(resolve, 2));
+        }
+        const pageSpec = scenario.pages[String(page)] ?? { files: [] };
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (typeof pageSpec.link === 'string') headers.Link = pageSpec.link;
+        return new Response(JSON.stringify(pageSpec.files), { status: 200, headers });
+      };
+      const owner = url.searchParams.get('owner') ?? 'Kilo-Org';
+      const repo = url.searchParams.get('repo') ?? 'cloud';
+      const target: PullRequestTarget = {
+        owner,
+        repo,
+        repoFullName: `${owner}/${repo}`,
+        number: Number(url.searchParams.get('number') ?? '145'),
+        token: url.searchParams.get('token') ?? 'installation-token',
+        routeKey: url.searchParams.get('routeKey') ?? 'user:usr_owner:direct',
+        githubFetch,
+      };
+      const headSha = url.searchParams.get('headSha') ?? 'b'.repeat(40);
+      const mode = url.searchParams.get('mode') ?? 'list';
+      scenario.active += 1;
+      try {
+        if (mode === 'file') {
+          const path = url.searchParams.get('path');
+          if (path === null) return new Response('Missing path', { status: 400 });
+          return Response.json({ match: await findPullRequestFile(target, headSha, path) });
+        }
+        return Response.json(await listPullRequestFiles(target, headSha));
+      } catch (error) {
+        return Response.json(
+          { error: error instanceof Error ? error.message : 'scan_failed' },
+          { status: 500 }
+        );
+      } finally {
+        scenario.active -= 1;
+      }
+    }
+
     if (url.pathname === '/test/notification-jobs/fail-next' && request.method === 'POST') {
       remainingNotificationDispatchFailures += 1;
       return Response.json({ ok: true });
@@ -327,6 +503,59 @@ export default {
       facadeUrl.searchParams.set('userId', userId);
       const facade = env.USER_KILO_FACADE.get(env.USER_KILO_FACADE.idFromName(userId));
       return facade.fetch(new Request(facadeUrl, request));
+    }
+
+    if (url.pathname === '/test/runtime-release-cache/reset' && request.method === 'POST') {
+      invalidateRuntimeReleaseCache();
+      runtimeReleaseProbe = createRuntimeReleaseProbe();
+      return Response.json({
+        requests: runtimeReleaseProbe.requests,
+        gets: runtimeReleaseProbe.gets,
+        heads: runtimeReleaseProbe.heads,
+      });
+    }
+
+    if (url.pathname === '/test/runtime-release-cache/release' && request.method === 'POST') {
+      runtimeReleaseProbe.hold = false;
+      runtimeReleaseProbe.releaseGate();
+      return Response.json({
+        requests: runtimeReleaseProbe.requests,
+        gets: runtimeReleaseProbe.gets,
+        heads: runtimeReleaseProbe.heads,
+      });
+    }
+
+    if (url.pathname === '/test/runtime-release-cache/stats' && request.method === 'GET') {
+      return Response.json({
+        requests: runtimeReleaseProbe.requests,
+        gets: runtimeReleaseProbe.gets,
+        heads: runtimeReleaseProbe.heads,
+      });
+    }
+
+    if (url.pathname === '/test/runtime-release-cache/load' && request.method === 'POST') {
+      const bucket = env.RUNTIME_RELEASE_BUCKET;
+      if (!bucket) return Response.json({ ok: false }, { status: 500 });
+      let descriptor: unknown;
+      try {
+        const body = await request.json<{ descriptor?: unknown }>();
+        descriptor = body.descriptor;
+      } catch {
+        return new Response('Invalid JSON', { status: 400 });
+      }
+      if (typeof descriptor !== 'string') {
+        return new Response('Missing descriptor', { status: 400 });
+      }
+      const probe = runtimeReleaseProbe;
+      probe.requests += 1;
+      try {
+        const release = await probeBucketContext.run(bucket, () =>
+          loadRuntimeRelease(descriptor, probe.reader)
+        );
+        return Response.json({ ok: true, format: release.format });
+      } catch {
+        return Response.json({ ok: false }, { status: 422 });
+      }
     }
 
     return new Response('Not Found', { status: 404 });

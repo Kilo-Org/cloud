@@ -2,9 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import type * as WorkspaceSpecModule from './workspace-spec.js';
 import type * as WrapperLinkModule from './wrapper-link.js';
 import { initialAllocationState, type AllocationState } from './allocation.js';
+import { DEADLINE_MS } from '../../sandbox-control/deadlines.js';
 import {
   createWorkspaceLeaseState,
   recheckWorkspaceLease,
+  renewWorkspaceLease,
   workspaceComputeAdmission,
   workspaceReconnectAdmission,
   workspaceTick,
@@ -409,9 +411,11 @@ describe('workspace lease stops', () => {
       admission?: WorkspaceAdmissionResult;
       state?: AllocationState;
       initialLease?: { allocationId: string; expiresAt?: number; retryUntil?: number };
+      initialCheckAt?: number;
       stopInFlight?: boolean;
       ensureLeaseAtLeast?: ReturnType<typeof vi.fn>;
       getBillingProjection?: ReturnType<typeof vi.fn>;
+      leaseMs?: () => number;
     } = {}
   ) {
     workspaceSpec.current = {
@@ -433,13 +437,13 @@ describe('workspace lease stops', () => {
     } as unknown as DurableObjectStorage['kv'];
     if (options.initialLease !== undefined)
       entries.set('workspace_provider_lease', options.initialLease);
-    const lease = createWorkspaceLeaseState(
-      kv,
-      vi.fn(
-        async (): Promise<WorkspaceAdmissionResult> =>
-          options.admission ?? { ok: false as const, reason: 'entitlement_denied' }
-      )
+    if (options.initialCheckAt !== undefined)
+      entries.set('workspace_compute_admission_check', options.initialCheckAt);
+    const admit = vi.fn(
+      async (): Promise<WorkspaceAdmissionResult> =>
+        options.admission ?? { ok: false as const, reason: 'entitlement_denied' }
     );
+    const lease = createWorkspaceLeaseState(kv, admit);
     let leaseStop: { allocationId: string; forceAt: number | null } | undefined;
     let factoryStop:
       | { grantId: string; allocationId: string | null; forceAt: number | null }
@@ -478,7 +482,7 @@ describe('workspace lease stops', () => {
       lease,
       stop,
       allocation: { read: vi.fn(async () => options.state ?? disconnected) },
-      provider: { adapter: () => adapter, leaseMs: () => 60_000 },
+      provider: { adapter: () => adapter, leaseMs: options.leaseMs ?? (() => 60_000) },
       processes: { settleProcesses: vi.fn() },
     };
     const platform = {
@@ -497,6 +501,7 @@ describe('workspace lease stops', () => {
       setLease,
       setFactory,
       lease,
+      admit,
       factoryStop: () => factoryStop,
       leaseStop: () => leaseStop,
     };
@@ -656,6 +661,293 @@ describe('workspace lease stops', () => {
     } finally {
       nowSpy.mockRestore();
     }
+  });
+
+  describe('activity-driven lease renewal', () => {
+    const LEASE_MS = 180_000;
+    const HEALTHY_MARGIN_MS = DEADLINE_MS.idleStopLeaseMargin / 2;
+    const THRESHOLD_REMAINING_MS = LEASE_MS - HEALTHY_MARGIN_MS;
+    const activityHarness = (options: Parameters<typeof deniedHarness>[0] = {}) =>
+      deniedHarness({ leaseMs: () => LEASE_MS, ...options });
+
+    it('skips admission and provider renewal for repeated sequential activity with ample coverage', async () => {
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(AT);
+      try {
+        const ensureLeaseAtLeast = vi.fn(async () => {});
+        const h = activityHarness({
+          state: connected,
+          admission: { ok: true },
+          initialLease: { allocationId: 'alloc-1', expiresAt: AT + LEASE_MS },
+          initialCheckAt: AT + INTERVAL_MS,
+          ensureLeaseAtLeast,
+        });
+        for (let index = 0; index < 10; index += 1)
+          await renewWorkspaceLease(h.platform as never, {} as never, h.owners as never, connected);
+        expect(h.admit).not.toHaveBeenCalled();
+        expect(ensureLeaseAtLeast).not.toHaveBeenCalled();
+        expect(h.lease.read('alloc-1')).toEqual({
+          allocationId: 'alloc-1',
+          expiresAt: AT + LEASE_MS,
+        });
+        expect(h.lease.nextCheckAt()).toBe(AT + INTERVAL_MS);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
+    it.each([
+      ['at the renewal threshold', THRESHOLD_REMAINING_MS, false],
+      ['below the renewal threshold', THRESHOLD_REMAINING_MS - 1, true],
+    ])('%s %s suppression', async (_case, remaining, shouldRecheck) => {
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(AT);
+      try {
+        const ensureLeaseAtLeast = vi.fn(async () => {});
+        const h = activityHarness({
+          state: connected,
+          admission: { ok: true },
+          initialLease: { allocationId: 'alloc-1', expiresAt: AT + remaining },
+          initialCheckAt: AT + INTERVAL_MS,
+          ensureLeaseAtLeast,
+        });
+        await renewWorkspaceLease(h.platform as never, {} as never, h.owners as never, connected);
+        if (shouldRecheck) {
+          expect(h.admit).toHaveBeenCalledTimes(1);
+          expect(ensureLeaseAtLeast).toHaveBeenCalledTimes(1);
+        } else {
+          expect(h.admit).not.toHaveBeenCalled();
+          expect(ensureLeaseAtLeast).not.toHaveBeenCalled();
+        }
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
+    it.each([
+      ['at lease expiry', AT + LEASE_MS],
+      ['within the stop margin', AT + LEASE_MS - DEADLINE_MS.idleStopLeaseMargin],
+    ])(
+      'rechecks when the scheduled check is not before the lease stop deadline (%s)',
+      async (_case, checkAt) => {
+        const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(AT);
+        try {
+          const ensureLeaseAtLeast = vi.fn(async () => {});
+          const h = activityHarness({
+            state: connected,
+            admission: { ok: true },
+            initialLease: { allocationId: 'alloc-1', expiresAt: AT + LEASE_MS },
+            initialCheckAt: checkAt,
+            ensureLeaseAtLeast,
+          });
+          await renewWorkspaceLease(h.platform as never, {} as never, h.owners as never, connected);
+          expect(h.admit).toHaveBeenCalledTimes(1);
+          expect(ensureLeaseAtLeast).toHaveBeenCalledTimes(1);
+        } finally {
+          nowSpy.mockRestore();
+        }
+      }
+    );
+
+    it('falls back to rechecking when the lease duration cannot be read', async () => {
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(AT);
+      try {
+        const ensureLeaseAtLeast = vi.fn(async () => {});
+        const leaseMs = vi.fn<() => number>(() => 60_000);
+        leaseMs.mockImplementationOnce(() => {
+          throw new Error('workspace spec unreadable');
+        });
+        const h = activityHarness({
+          state: connected,
+          admission: { ok: true },
+          initialLease: { allocationId: 'alloc-1', expiresAt: AT + LEASE_MS },
+          initialCheckAt: AT + INTERVAL_MS,
+          leaseMs,
+          ensureLeaseAtLeast,
+        });
+        await expect(
+          renewWorkspaceLease(h.platform as never, {} as never, h.owners as never, connected)
+        ).resolves.toBeUndefined();
+        expect(h.admit).toHaveBeenCalledTimes(1);
+        expect(ensureLeaseAtLeast).toHaveBeenCalledTimes(1);
+        expect(leaseMs).toHaveBeenCalledTimes(2);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
+    it('rechecks when the stored lease belongs to another allocation', async () => {
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(AT);
+      try {
+        const ensureLeaseAtLeast = vi.fn(async () => {});
+        const h = activityHarness({
+          state: connected,
+          admission: { ok: true },
+          initialLease: { allocationId: 'alloc-other', expiresAt: AT + LEASE_MS },
+          initialCheckAt: AT + INTERVAL_MS,
+          ensureLeaseAtLeast,
+        });
+        await renewWorkspaceLease(h.platform as never, {} as never, h.owners as never, connected);
+        expect(h.admit).toHaveBeenCalledTimes(1);
+        expect(ensureLeaseAtLeast).toHaveBeenCalledTimes(1);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
+    it.each([
+      ['a missing lease', undefined, AT + INTERVAL_MS],
+      [
+        'a missing check schedule',
+        { allocationId: 'alloc-1', expiresAt: AT + LEASE_MS },
+        undefined,
+      ],
+      ['a due check schedule', { allocationId: 'alloc-1', expiresAt: AT + LEASE_MS }, AT],
+      ['an expired lease', { allocationId: 'alloc-1', expiresAt: AT }, AT + INTERVAL_MS],
+    ] as const)('rechecks with %s', async (_case, initialLease, initialCheckAt) => {
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(AT);
+      try {
+        const ensureLeaseAtLeast = vi.fn(async () => {});
+        const h = activityHarness({
+          state: connected,
+          admission: { ok: true },
+          ...(initialLease === undefined ? {} : { initialLease }),
+          ...(initialCheckAt === undefined ? {} : { initialCheckAt }),
+          ensureLeaseAtLeast,
+        });
+        await renewWorkspaceLease(h.platform as never, {} as never, h.owners as never, connected);
+        expect(h.admit).toHaveBeenCalledTimes(1);
+        expect(ensureLeaseAtLeast).toHaveBeenCalledTimes(1);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
+    it('keeps suppressing during an open retry window and rechecks once it is due', async () => {
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(AT);
+      try {
+        const ensureLeaseAtLeast = vi.fn(async () => {});
+        const open = activityHarness({
+          state: connected,
+          admission: { ok: true },
+          initialLease: {
+            allocationId: 'alloc-1',
+            expiresAt: AT + LEASE_MS,
+            retryUntil: AT + 10_000,
+          },
+          initialCheckAt: AT + INTERVAL_MS,
+          ensureLeaseAtLeast,
+        });
+        await renewWorkspaceLease(
+          open.platform as never,
+          {} as never,
+          open.owners as never,
+          connected
+        );
+        expect(open.admit).not.toHaveBeenCalled();
+        expect(ensureLeaseAtLeast).not.toHaveBeenCalled();
+
+        const due = activityHarness({
+          state: connected,
+          admission: { ok: true },
+          initialLease: {
+            allocationId: 'alloc-1',
+            expiresAt: AT + LEASE_MS,
+            retryUntil: AT - 1,
+          },
+          initialCheckAt: AT,
+          ensureLeaseAtLeast,
+        });
+        await renewWorkspaceLease(
+          due.platform as never,
+          {} as never,
+          due.owners as never,
+          connected
+        );
+        expect(due.admit).toHaveBeenCalledTimes(1);
+        expect(ensureLeaseAtLeast).toHaveBeenCalledTimes(1);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
+    it('renews and then suppresses activity again while coverage is ample', async () => {
+      let now = AT;
+      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      try {
+        const ensureLeaseAtLeast = vi.fn(async () => {});
+        const h = activityHarness({
+          state: connected,
+          admission: { ok: true },
+          initialLease: { allocationId: 'alloc-1', expiresAt: AT + THRESHOLD_REMAINING_MS - 1 },
+          initialCheckAt: AT + INTERVAL_MS,
+          ensureLeaseAtLeast,
+        });
+        await renewWorkspaceLease(h.platform as never, {} as never, h.owners as never, connected);
+        expect(h.admit).toHaveBeenCalledTimes(1);
+        expect(ensureLeaseAtLeast).toHaveBeenCalledTimes(1);
+        expect(h.lease.read('alloc-1')?.expiresAt).toBe(AT + LEASE_MS);
+
+        await renewWorkspaceLease(h.platform as never, {} as never, h.owners as never, connected);
+        expect(h.admit).toHaveBeenCalledTimes(1);
+        expect(ensureLeaseAtLeast).toHaveBeenCalledTimes(1);
+
+        now = AT + HEALTHY_MARGIN_MS + 1;
+        await renewWorkspaceLease(h.platform as never, {} as never, h.owners as never, connected);
+        expect(h.admit).toHaveBeenCalledTimes(2);
+        expect(ensureLeaseAtLeast).toHaveBeenCalledTimes(2);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
+    it('still records a denial and starts the stop when a due activity check is refused', async () => {
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(AT);
+      try {
+        const ensureLeaseAtLeast = vi.fn(async () => {});
+        const h = activityHarness({
+          state: connected,
+          admission: { ok: false, reason: 'entitlement_denied' },
+          initialLease: { allocationId: 'alloc-1', expiresAt: AT + LEASE_MS },
+          initialCheckAt: AT,
+          ensureLeaseAtLeast,
+        });
+        await renewWorkspaceLease(h.platform as never, {} as never, h.owners as never, connected);
+        expect(h.admit).toHaveBeenCalledTimes(1);
+        expect(ensureLeaseAtLeast).not.toHaveBeenCalled();
+        expect(h.setLease).toHaveBeenCalledWith({
+          allocationId: 'alloc-1',
+          forceAt: expect.any(Number),
+        });
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
+    it('records a retry window when a due activity renewal fails at the provider', async () => {
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(AT);
+      try {
+        const ensureLeaseAtLeast = vi.fn(async () => {
+          throw new Error('provider unavailable');
+        });
+        const h = activityHarness({
+          state: connected,
+          admission: { ok: true },
+          initialLease: { allocationId: 'alloc-1', expiresAt: AT + LEASE_MS * 2 },
+          initialCheckAt: AT,
+          ensureLeaseAtLeast,
+        });
+        await renewWorkspaceLease(h.platform as never, {} as never, h.owners as never, connected);
+        expect(h.admit).toHaveBeenCalledTimes(1);
+        expect(ensureLeaseAtLeast).toHaveBeenCalledTimes(1);
+        expect(h.lease.read('alloc-1')).toMatchObject({
+          allocationId: 'alloc-1',
+          expiresAt: AT + LEASE_MS * 2,
+          retryUntil: AT + 20_000,
+        });
+        expect(h.setLease).not.toHaveBeenCalled();
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
   });
 
   it('clears a non-factory lease stop record when the stop ladder ends unconfirmed', async () => {

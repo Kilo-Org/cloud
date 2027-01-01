@@ -72,7 +72,9 @@ function turnStartRow(
       and(
         eq(events.session_id, scope.sessionId),
         messageRows,
+        sql`json_valid(${events.payload})`,
         rootSession(scope.kiloSessionId),
+        sql`json_extract(${events.payload}, '$.properties.parentID') IS NOT NULL`,
         sql`json_extract(${events.payload}, '$.properties.parentID') = ${messageId}`
       )
     )

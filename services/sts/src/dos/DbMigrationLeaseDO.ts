@@ -142,7 +142,10 @@ function listStillAdmits(current: readonly string[], issued: readonly string[]):
  * identity lacked, dropping `legacySubject`, or rebinding a scalar (repository, its ids,
  * environment, the repo-context caller, whose subject forms are disjoint, or `directWorkflow`,
  * which admits tokens without `job_workflow_ref` but refuses reusable-workflow callers, so adding
- * or removing it admits incomparable callers) no longer does.
+ * or removing it admits incomparable callers) no longer does. For `github-oidc`,
+ * `requireRefProtected` and `runnerEnvironments` are excluded from the comparison, so adding,
+ * removing, or changing either leaves an active lease alone on alarm, matching
+ * `policyIdentityDigest` in `services/sts/src/policy/load.ts`.
  */
 function currentIdentityAdmitsIssued(admitted: PolicyIdentity, issued: PolicyIdentity): boolean {
   switch (issued.kind) {

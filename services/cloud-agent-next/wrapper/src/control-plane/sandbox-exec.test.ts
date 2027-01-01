@@ -17,7 +17,7 @@ import {
   controlPlaneWrapperFrameSchema,
   type ControlPlaneSandboxProcessOutputFrame,
 } from '../../../src/shared/control-plane-protocol.js';
-import { processIdentity } from '../control/owned-processes.js';
+import { processIdentity, type ProcessIdentity } from '../control/owned-processes.js';
 
 let root: string;
 let workspace: string;
@@ -149,6 +149,16 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<voi
     if (Date.now() > deadline) throw new Error('timed out waiting for the process');
     await new Promise(resolve => setTimeout(resolve, 10));
   }
+}
+
+async function expectRejects(promise: Promise<unknown>, message?: string): Promise<void> {
+  try {
+    await promise;
+  } catch (error) {
+    if (message !== undefined) expect(String(error)).toContain(message);
+    return;
+  }
+  throw new Error('expected promise to reject');
 }
 
 /** A descendant that records its PID, waits for a gate file, then touches a marker. */
@@ -382,7 +392,7 @@ describe('processes', () => {
       const realKill = process.kill.bind(process);
       const killSpy = spyOn(process, 'kill').mockImplementation((pid, signal) => {
         if (typeof pid === 'number' && pid < 0) negativeKills.push(pid);
-        return realKill(pid, signal);
+        return realKill(pid as number, signal);
       });
       let descendant: number | undefined;
       try {
@@ -609,7 +619,7 @@ describe('processes', () => {
         processes: Map<string, { execToken: string | null; rootIdentity: { pid: number } | null }>;
         fallbackScan(
           tokens: ReadonlySet<string>,
-          fresh: boolean
+          options?: boolean | { minStartedAt?: number; fresh?: boolean }
         ): Promise<{
           matchedTokens: Map<number, string[]>;
           tokens: ReadonlySet<string>;
@@ -627,7 +637,7 @@ describe('processes', () => {
         expect(first?.rootIdentity).not.toBeNull();
         expect(second?.rootIdentity).not.toBeNull();
         const token = first?.execToken as string;
-        const scan = await access.fallbackScan(new Set([token]), true);
+        const scan = await access.fallbackScan(new Set([token]), { fresh: true });
         expect(scan.tokens.has(token)).toBe(true);
         expect(scan.matchedTokens.get(first?.rootIdentity?.pid as number)).toContain(token);
         expect(scan.matchedTokens.has(second?.rootIdentity?.pid as number)).toBe(false);
@@ -728,6 +738,260 @@ describe('processes', () => {
     15_000
   );
 
+  it.skipIf(process.platform !== 'linux')(
+    'bounds host scans across fallback teardown retries while terminating descendants',
+    async () => {
+      const test = harness();
+      const script = writeGatedMarkerScript();
+      const pidFile = path.join(workspace, 'retry-pid');
+      const gate = path.join(workspace, 'retry-gate');
+      const marker = path.join(workspace, 'retry-marker');
+      const go = path.join(workspace, 'retry-go');
+      const access = test.exec as unknown as {
+        processes: Map<string, { fallbackTargets: unknown }>;
+      };
+      const fspMutable = fs as unknown as {
+        readdir: (...args: unknown[]) => Promise<unknown>;
+      };
+      const originalReaddir = fspMutable.readdir as (...args: unknown[]) => Promise<unknown>;
+      let procScans = 0;
+      fspMutable.readdir = async (...args: unknown[]) => {
+        if (args[0] === '/proc') procScans += 1;
+        return originalReaddir(...args);
+      };
+      const realKill = process.kill.bind(process);
+      let killAttempts = 0;
+      let descendant: number | undefined;
+      const killSpy = spyOn(process, 'kill').mockImplementation(((
+        pid: number | string,
+        signal?: NodeJS.Signals | number
+      ) => {
+        if (pid === descendant && signal === 'SIGKILL') {
+          killAttempts += 1;
+          if (killAttempts < 12) return true;
+        }
+        return realKill(pid as number, signal);
+      }) as typeof process.kill);
+      try {
+        expect(
+          start(test, [
+            'sh',
+            '-c',
+            'env -i PATH=/usr/bin:/bin sh "$1" "$2" "$3" "$4" </dev/null >/dev/null 2>&1 & while [ ! -s "$2" ]; do sleep 0.01; done; while [ ! -f "$5" ]; do sleep 0.02; done; exit 0',
+            'sh',
+            script,
+            pidFile,
+            gate,
+            marker,
+            go,
+          ]).ok
+        ).toBe(true);
+        await waitFor(() => {
+          try {
+            return fsSync.readFileSync(pidFile, 'utf8').trim() !== '';
+          } catch {
+            return false;
+          }
+        });
+        const pid = Number(fsSync.readFileSync(pidFile, 'utf8').trim());
+        descendant = pid;
+        expect(processLive(pid)).toBe(true);
+        fsSync.writeFileSync(go, '');
+        await waitFor(() => test.exits.length === 1, 15_000);
+        await waitFor(() => !processLive(pid), 10_000);
+        expect(killAttempts).toBeGreaterThanOrEqual(12);
+        expect(procScans).toBeGreaterThanOrEqual(2);
+        expect(procScans).toBeLessThanOrEqual(6);
+        expect(access.processes.get('p1')?.fallbackTargets ?? null).toBeNull();
+        expect(fsSync.existsSync(marker)).toBe(false);
+      } finally {
+        killSpy.mockRestore();
+        fspMutable.readdir = originalReaddir;
+        if (descendant !== undefined && processLive(descendant)) {
+          try {
+            process.kill(descendant, 'SIGKILL');
+          } catch {
+            // Already gone.
+          }
+        }
+        await test.exec.abortAll();
+      }
+    },
+    20_000
+  );
+
+  it.skipIf(process.platform !== 'linux')(
+    'shares in-flight fallback scans only when coverage and start time suffice',
+    async () => {
+      const test = harness();
+      const access = test.exec as unknown as {
+        fallbackScan(
+          tokens: ReadonlySet<string>,
+          options?: { minStartedAt?: number; fresh?: boolean }
+        ): Promise<unknown>;
+      };
+      const fspMutable = fs as unknown as {
+        readdir: (...args: unknown[]) => Promise<unknown>;
+      };
+      const originalReaddir = fspMutable.readdir as (...args: unknown[]) => Promise<unknown>;
+      let procScans = 0;
+      const releases: Array<() => void> = [];
+      fspMutable.readdir = async (...args: unknown[]) => {
+        if (args[0] === '/proc') {
+          procScans += 1;
+          await new Promise<void>(resolve => releases.push(resolve));
+        }
+        return originalReaddir(...args);
+      };
+      try {
+        const started = Date.now();
+        const first = access.fallbackScan(new Set(['a']), { minStartedAt: started });
+        await waitFor(() => releases.length >= 1);
+        const shared = access.fallbackScan(new Set(['a']), { minStartedAt: started });
+        expect(procScans).toBe(1);
+        const wider = access.fallbackScan(new Set(['a', 'b']), { minStartedAt: started });
+        await waitFor(() => releases.length >= 2);
+        expect(procScans).toBe(2);
+        const tooNew = access.fallbackScan(new Set(['a']), {
+          minStartedAt: Date.now() + 1_000,
+        });
+        await waitFor(() => releases.length >= 3);
+        expect(procScans).toBe(3);
+        for (const release of releases) release();
+        const scans = await Promise.all([first, shared, wider, tooNew]);
+        expect(scans[1]).toBe(scans[0]);
+        expect(procScans).toBe(3);
+      } finally {
+        for (const release of releases) release();
+        fspMutable.readdir = originalReaddir;
+        await test.exec.abortAll();
+      }
+    },
+    10_000
+  );
+
+  it.skipIf(process.platform !== 'linux')(
+    'revalidates PID identity and excludes the own group before fallback signaling',
+    async () => {
+      const test = harness();
+      const outsider = Bun.spawn(['sleep', '30'], {
+        detached: true,
+        stdout: 'ignore',
+        stderr: 'ignore',
+      });
+      try {
+        let identity = processIdentity(
+          outsider.pid,
+          fsSync.readFileSync(`/proc/${outsider.pid}/stat`, 'utf8')
+        );
+        for (
+          let attempt = 0;
+          attempt < 500 && (identity.group !== outsider.pid || identity.session !== outsider.pid);
+          attempt += 1
+        ) {
+          await Bun.sleep(10);
+          identity = processIdentity(
+            outsider.pid,
+            fsSync.readFileSync(`/proc/${outsider.pid}/stat`, 'utf8')
+          );
+        }
+        expect(identity.group).toBe(outsider.pid);
+        const access = test.exec as unknown as {
+          signalFallbackIdentities(
+            state: unknown,
+            identities: readonly ProcessIdentity[],
+            ownGroup: number,
+            ownSession: number,
+            signal: NodeJS.Signals
+          ): { signaled: boolean; remaining: ProcessIdentity[] };
+        };
+        const state = { child: { pid: 2_147_483_000 }, execToken: null };
+        const stale = access.signalFallbackIdentities(
+          state,
+          [{ ...identity, identity: 'stale-identity' }],
+          -1,
+          -1,
+          'SIGKILL'
+        );
+        expect(stale.signaled).toBe(false);
+        expect(processLive(identity.pid)).toBe(true);
+        const ownGroup = access.signalFallbackIdentities(
+          state,
+          [identity],
+          identity.group,
+          -1,
+          'SIGKILL'
+        );
+        expect(ownGroup.signaled).toBe(false);
+        expect(processLive(identity.pid)).toBe(true);
+        const signaled = access.signalFallbackIdentities(state, [identity], -1, -1, 'SIGKILL');
+        expect(signaled.signaled).toBe(true);
+        expect(signaled.remaining).toHaveLength(1);
+        await waitFor(() => !processLive(identity.pid), 2_000);
+      } finally {
+        if (processLive(outsider.pid)) {
+          try {
+            process.kill(outsider.pid, 'SIGKILL');
+          } catch {
+            // Already gone.
+          }
+        }
+        await outsider.exited.catch(() => undefined);
+        await test.exec.abortAll();
+      }
+    },
+    10_000
+  );
+
+  it('drops retained fallback target information past its size or lifetime bound', async () => {
+    const test = harness();
+    const access = test.exec as unknown as {
+      processes: Map<string, { fallbackTargets: unknown }>;
+      validRetainedTargets(
+        state: { fallbackTargets: unknown },
+        now: number
+      ): { targets: Map<number, ProcessIdentity> } | null;
+    };
+    try {
+      expect(start(test, ['sh', '-c', 'sleep 30']).ok).toBe(true);
+      await waitFor(() => test.exec.inventory().length === 1);
+      const state = access.processes.get('p1');
+      expect(state).toBeDefined();
+      const target = (pid: number): [number, ProcessIdentity] => [
+        pid,
+        {
+          pid,
+          parent: 1,
+          group: pid,
+          session: pid,
+          identity: `id-${pid}`,
+          state: 'S',
+          flags: 0,
+        },
+      ];
+      const now = Date.now();
+      const oversized = {
+        targets: new Map(Array.from({ length: 129 }, (_, index) => target(10_000 + index))),
+        ownGroup: -1,
+        ownSession: -1,
+        scannedAt: now,
+      };
+      state!.fallbackTargets = oversized;
+      expect(access.validRetainedTargets(state!, now)).toBeNull();
+      expect(state!.fallbackTargets).toBeNull();
+      state!.fallbackTargets = {
+        targets: new Map([target(10_000)]),
+        ownGroup: -1,
+        ownSession: -1,
+        scannedAt: now - 10_000,
+      };
+      expect(access.validRetainedTargets(state!, now)).toBeNull();
+      expect(state!.fallbackTargets).toBeNull();
+    } finally {
+      await test.exec.abortAll();
+    }
+  });
+
   it('sets a per-process token that caller environment cannot override', async () => {
     const test = harness();
     try {
@@ -794,7 +1058,7 @@ describe('processes', () => {
     const test = harness({ initialCreditBytes: 0 });
     expect(start(test, ['sh', '-c', 'printf replay']).ok).toBe(true);
     await waitFor(() => test.exits.length === 1);
-    const replay = test.exec.readOutput('p1', 0, 1024);
+    const replay = await test.exec.readOutput('p1', 0, 1024);
     expect(
       Buffer.concat(replay.map(chunk => Buffer.from(chunk.data, 'base64'))).toString('utf8')
     ).toBe('replay');
@@ -1032,7 +1296,7 @@ describe('completed process retention', () => {
       }
       await waitFor(() => test.exec.replayTerminal().length === 2);
       expect(test.exec.replayTerminal().map(entry => entry.processId)).toEqual(['second', 'third']);
-      expect(() => test.exec.readOutput('first', 0, 1024)).toThrow();
+      await expectRejects(test.exec.readOutput('first', 0, 1024));
       expect(test.exec.inventory()).toEqual([{ processId: 'live', status: 'running' }]);
     } finally {
       await test.exec.abortAll();
@@ -1128,7 +1392,7 @@ describe('process capacity and inventory', () => {
     const terminal = test.exec.replayTerminal();
     expect(terminal.map(entry => entry.processId)).toContain('p-completed');
     expect(terminal.find(entry => entry.processId === 'p-completed')?.exit.signal).toBe('SIGTERM');
-    const output = test.exec.readOutput('p-completed', 0, 1024);
+    const output = await test.exec.readOutput('p-completed', 0, 1024);
     expect(
       Buffer.concat(output.map(chunk => Buffer.from(chunk.data, 'base64'))).toString('utf8')
     ).toBe('done');
@@ -1147,16 +1411,16 @@ it('surfaces a failed read of a terminal process ring', async () => {
   const test = harness();
   expect(start(test, ['printf', 'done'], { processId: 'p-read-failure' }).ok).toBe(true);
   await waitFor(() => test.exits.length === 1);
-  expect(test.exec.readOutput('p-read-failure', 0, 1024)).toHaveLength(1);
-  const open = spyOn(fsSync, 'openSync').mockImplementationOnce(() => {
+  expect(await test.exec.readOutput('p-read-failure', 0, 1024)).toHaveLength(1);
+  const open = spyOn(fsSync, 'open').mockImplementationOnce((() => {
     throw new Error('Ring unavailable');
-  });
+  }) as unknown as typeof fsSync.open);
   try {
-    expect(() => test.exec.readOutput('p-read-failure', 0, 1024)).toThrow('Ring unavailable');
+    await expectRejects(test.exec.readOutput('p-read-failure', 0, 1024), 'Ring unavailable');
   } finally {
     open.mockRestore();
   }
-  expect(() => test.exec.readOutput('missing', 0, 1024)).toThrow();
+  await expectRejects(test.exec.readOutput('missing', 0, 1024));
 });
 
 describe('aggregate ring pressure', () => {
@@ -1198,7 +1462,7 @@ describe('aggregate ring pressure', () => {
       ).toBe(true);
       await waitFor(() => test.exits.some(exit => exit.processId === 'large'), 20_000);
       expect(test.exec.ringBytes).toBeLessThanOrEqual(aggregateRingBytes);
-      const replay = test.exec.readOutput('small', 0, 1024);
+      const replay = await test.exec.readOutput('small', 0, 1024);
       expect(
         Buffer.concat(replay.map(chunk => Buffer.from(chunk.data, 'base64'))).toString('utf8')
       ).toBe('done');
@@ -1229,14 +1493,15 @@ describe('ring I/O work bounds', () => {
     const test = harness({ initialCreditBytes: 1024 * 1024, send: () => false });
     expect(start(test, ['sh', '-c', 'printf done; sleep 0.5']).ok).toBe(true);
     await waitFor(() => test.exec.ringBytes > 0);
-    const readSync = spyOn(fsSync, 'readSync').mockImplementation(() => {
-      throw new Error('Ring unavailable');
-    });
+    const read = spyOn(fsSync, 'read').mockImplementation(((...args: unknown[]) => {
+      const callback = args.at(-1) as (error: Error) => void;
+      callback(new Error('Ring unavailable'));
+    }) as unknown as typeof fsSync.read);
     try {
       await waitFor(() => test.exits.length === 1, 10_000);
       expect(test.exits[0]?.processId).toBe('p1');
     } finally {
-      readSync.mockRestore();
+      read.mockRestore();
       await test.exec.abortAll();
     }
   });
@@ -1249,9 +1514,10 @@ describe('ring I/O work bounds', () => {
       perProcessRingBytes,
       log: message => logs.push(message),
     });
-    const readSync = spyOn(fsSync, 'readSync').mockImplementationOnce(() => {
-      throw new Error('Ring unavailable');
-    });
+    const read = spyOn(fsSync, 'read').mockImplementationOnce(((...args: unknown[]) => {
+      const callback = args.at(-1) as (error: Error) => void;
+      callback(new Error('Ring unavailable'));
+    }) as unknown as typeof fsSync.read);
     try {
       const chunk = 'a'.repeat(160);
       expect(
@@ -1264,9 +1530,9 @@ describe('ring I/O work bounds', () => {
       const ringRoot = (test.exec as unknown as { ringRoot: string | null }).ringRoot;
       expect(ringRoot).not.toBeNull();
       await waitFor(() => test.exits.length === 1, 10_000);
-      readSync.mockRestore();
+      read.mockRestore();
       expect(test.exec.ringBytes).toBeLessThanOrEqual(perProcessRingBytes);
-      const replay = test.exec.readOutput('p1', 0, 1_000_000);
+      const replay = await test.exec.readOutput('p1', 0, 1_000_000);
       const text = Buffer.concat(replay.map(item => Buffer.from(item.data, 'base64'))).toString(
         'utf8'
       );
@@ -1277,14 +1543,14 @@ describe('ring I/O work bounds', () => {
       expect(logs).toContain('sandbox_exec_ring_trim_failed');
       expect(logs.every(message => !message.includes(ringRoot as string))).toBe(true);
     } finally {
-      readSync.mockRestore();
+      read.mockRestore();
       await test.exec.abortAll();
     }
   });
 
-  it('bounds synchronous per-process ring rewrites with trim hysteresis', async () => {
+  it('bounds asynchronous per-process ring rewrites with trim hysteresis', async () => {
     const test = harness({ initialCreditBytes: 0, perProcessRingBytes: 1_000_000 });
-    const renameSync = spyOn(fsSync, 'renameSync');
+    const rename = spyOn(fsSync, 'rename');
     try {
       expect(
         start(test, ['sh', '-c', 'dd if=/dev/zero bs=1024 count=4096 2>/dev/null | tr "\\0" a']).ok
@@ -1292,9 +1558,9 @@ describe('ring I/O work bounds', () => {
       await waitFor(() => test.exits.length === 1, 20_000);
       expect(test.exec.ringBytes).toBeLessThanOrEqual(1_000_000);
       // Without hysteresis every post-cap chunk rewrites the whole ring.
-      expect(renameSync.mock.calls.length).toBeLessThan(50);
+      expect(rename.mock.calls.length).toBeLessThan(50);
     } finally {
-      renameSync.mockRestore();
+      rename.mockRestore();
       await test.exec.abortAll();
     }
   });
@@ -1302,7 +1568,7 @@ describe('ring I/O work bounds', () => {
   it('trims aggregate ring pressure to a hysteresis target', async () => {
     const aggregateRingBytes = 1_000_000;
     const test = harness({ initialCreditBytes: 0, aggregateRingBytes });
-    const renameSync = spyOn(fsSync, 'renameSync');
+    const rename = spyOn(fsSync, 'rename');
     try {
       for (let index = 0; index < 4; index += 1) {
         expect(
@@ -1313,9 +1579,9 @@ describe('ring I/O work bounds', () => {
       }
       await waitFor(() => test.exits.length === 4, 20_000);
       expect(test.exec.ringBytes).toBeLessThanOrEqual(aggregateRingBytes);
-      expect(renameSync.mock.calls.length).toBeLessThan(35);
+      expect(rename.mock.calls.length).toBeLessThan(35);
     } finally {
-      renameSync.mockRestore();
+      rename.mockRestore();
       await test.exec.abortAll();
     }
   });
@@ -1327,21 +1593,21 @@ describe('ring I/O work bounds', () => {
     ).toBe(true);
     await waitFor(() => test.exits.length === 1, 20_000);
     expect(test.output).toHaveLength(0);
-    const readSync = spyOn(fsSync, 'readSync');
+    const read = spyOn(fsSync, 'read');
     try {
       for (let index = 0; index < 8; index += 1) {
         test.exec.credit({ type: 'sandbox.process.credit', processId: 'p1', bytes: 64 * 1024 });
       }
-      expect(test.text()).toHaveLength(512 * 1024);
+      await waitFor(() => test.text().length === 512 * 1024);
       let bytesRead = 0;
-      const calls = readSync.mock.calls as unknown as Array<[number, Buffer, number?, number?]>;
+      const calls = read.mock.calls as unknown as Array<[number, Buffer, number?, number?]>;
       for (const call of calls) {
         const length = call[3];
         if (typeof length === 'number') bytesRead += length;
       }
       expect(bytesRead).toBeLessThan(1_200_000);
     } finally {
-      readSync.mockRestore();
+      read.mockRestore();
       await test.exec.abortAll();
     }
   });
@@ -1352,21 +1618,207 @@ describe('ring I/O work bounds', () => {
       start(test, ['sh', '-c', 'dd if=/dev/zero bs=1024 count=1024 2>/dev/null | tr "\\0" a']).ok
     ).toBe(true);
     await waitFor(() => test.exits.length === 1, 20_000);
-    const readSync = spyOn(fsSync, 'readSync');
+    const read = spyOn(fsSync, 'read');
     try {
-      const replay = test.exec.readOutput('p1', 0, 64 * 1024);
+      const replay = await test.exec.readOutput('p1', 0, 64 * 1024);
       const raw = Buffer.concat(replay.map(chunk => Buffer.from(chunk.data, 'base64'))).length;
       expect(raw).toBeGreaterThan(0);
       expect(raw).toBeLessThanOrEqual(64 * 1024);
       let bytesRead = 0;
-      const calls = readSync.mock.calls as unknown as Array<[number, Buffer, number?, number?]>;
+      const calls = read.mock.calls as unknown as Array<[number, Buffer, number?, number?]>;
       for (const call of calls) {
         const length = call[3];
         if (typeof length === 'number') bytesRead += length;
       }
       expect(bytesRead).toBeLessThan(256 * 1024);
     } finally {
-      readSync.mockRestore();
+      read.mockRestore();
+      await test.exec.abortAll();
+    }
+  });
+});
+
+describe('asynchronous ring coordination', () => {
+  it('preserves both stream ordering and credit while appending asynchronously', async () => {
+    const test = harness({ initialCreditBytes: 0 });
+    try {
+      expect(start(test, ['sh', '-c', 'printf out; printf err >&2; printf tail']).ok).toBe(true);
+      await waitFor(() => test.exits.length === 1);
+      const replay = await test.exec.readOutput('p1', 0, 1024);
+      expect(replay.length).toBeGreaterThan(0);
+      for (let index = 1; index < replay.length; index += 1) {
+        expect(replay[index]!.seq).toBe(replay[index - 1]!.seq + 1);
+      }
+      const joined = (stream: 'stdout' | 'stderr') =>
+        Buffer.concat(
+          replay
+            .filter(chunk => chunk.stream === stream)
+            .map(chunk => Buffer.from(chunk.data, 'base64'))
+        ).toString('utf8');
+      expect(joined('stdout')).toBe('outtail');
+      expect(joined('stderr')).toBe('err');
+      const withheld = test.exits[0]?.exit.withheldBytes ?? 0;
+      expect(withheld).toBeGreaterThan(0);
+      test.exec.credit({ type: 'sandbox.process.credit', processId: 'p1', bytes: 1024 });
+      await waitFor(() => test.output.length === replay.length);
+      expect(test.output.map(frame => frame.seq)).toEqual(replay.map(chunk => chunk.seq));
+      const replayText = Buffer.concat(
+        replay.map(chunk => Buffer.from(chunk.data, 'base64'))
+      ).toString('utf8');
+      expect(test.text()).toBe(replayText);
+    } finally {
+      await test.exec.abortAll();
+    }
+  });
+
+  it('retries a failed send from the ring on later credit', async () => {
+    const frames: ControlPlaneSandboxProcessOutputFrame[] = [];
+    const exits: Array<{ processId: string; exit: SandboxProcessExit }> = [];
+    let attempts = 0;
+    const exec = new SandboxExec({
+      workspaceRoot: workspace,
+      workload: {
+        uid: process.getuid?.() ?? 0,
+        gid: process.getgid?.() ?? 0,
+        user: 'test-workload',
+        home: path.join(root, 'workload-home'),
+      },
+      allowUnseparatedIdentityForTest: true,
+      initialCreditBytes: 0,
+      send: frame => {
+        attempts += 1;
+        if (attempts === 1) return false;
+        frames.push(frame);
+        return true;
+      },
+      sendExit: (processId, exit) => {
+        exits.push({ processId, exit });
+      },
+    });
+    try {
+      expect(
+        exec.start({
+          type: 'sandbox.process.start',
+          requestId: 'req-retry',
+          processId: 'p-retry',
+          argv: ['printf', 'retry'],
+          timeoutMs: 0,
+        }).ok
+      ).toBe(true);
+      await waitFor(() => exits.length === 1);
+      exec.credit({ type: 'sandbox.process.credit', processId: 'p-retry', bytes: 1024 });
+      await waitFor(() => attempts >= 1);
+      expect(frames).toHaveLength(0);
+      exec.credit({ type: 'sandbox.process.credit', processId: 'p-retry', bytes: 0 });
+      await waitFor(() => frames.length === 1);
+      expect(attempts).toBe(2);
+      expect(Buffer.from(frames[0]!.data, 'base64').toString('utf8')).toBe('retry');
+    } finally {
+      await exec.abortAll();
+    }
+  });
+
+  it('performs ring writes, trims and replays without synchronous file I/O', async () => {
+    const test = harness({ initialCreditBytes: 0, perProcessRingBytes: 4_096 });
+    const gate = path.join(workspace, 'sync-gate');
+    expect(
+      start(test, [
+        'sh',
+        '-c',
+        'while [ ! -f "$1" ]; do sleep 0.01; done; for i in 1 2 3 4 5 6 7 8 9 10 11 12; do printf "%0500d" "$i"; sleep 0.02; done',
+        'sh',
+        gate,
+      ]).ok
+    ).toBe(true);
+    const syncCalls = [
+      spyOn(fsSync, 'writeSync'),
+      spyOn(fsSync, 'readSync'),
+      spyOn(fsSync, 'renameSync'),
+      spyOn(fsSync, 'unlinkSync'),
+    ];
+    try {
+      await fs.writeFile(gate, '');
+      await waitFor(() => test.exits.length === 1, 10_000);
+      expect(test.exec.ringBytes).toBeLessThanOrEqual(4_096);
+      expect(syncCalls.every(spy => spy.mock.calls.length === 0)).toBe(true);
+      const replay = await test.exec.readOutput('p1', 0, 1024);
+      expect(replay.length).toBeGreaterThan(0);
+      expect(syncCalls.every(spy => spy.mock.calls.length === 0)).toBe(true);
+    } finally {
+      for (const spy of syncCalls) spy.mockRestore();
+      await test.exec.abortAll();
+    }
+  });
+
+  it('keeps replay consistent with a concurrent asynchronous trim and forget', async () => {
+    const test = harness({ initialCreditBytes: 0, perProcessRingBytes: 8_000 });
+    try {
+      expect(
+        start(test, [
+          'sh',
+          '-c',
+          'for i in 1 2 3 4 5 6; do printf "record-%s-payload-payload" "$i"; sleep 0.03; done',
+        ]).ok
+      ).toBe(true);
+      await waitFor(() => test.exits.length === 1, 10_000);
+      const access = test.exec as unknown as {
+        processes: Map<string, { ringBytes: number }>;
+        ringOperation<T>(operation: () => Promise<T>): Promise<T>;
+        trimRingLocked(state: unknown, targetBytes?: number, dropUnsent?: boolean): Promise<void>;
+      };
+      const state = access.processes.get('p1');
+      expect(state).toBeDefined();
+      const full = await test.exec.readOutput('p1', 0, 1_000_000);
+      const fullText = Buffer.concat(full.map(chunk => Buffer.from(chunk.data, 'base64'))).toString(
+        'utf8'
+      );
+      const trim = access.ringOperation(() => access.trimRingLocked(state, 500, true));
+      const replay = test.exec.readOutput('p1', 0, 1_000_000);
+      const [, chunks] = await Promise.all([trim, replay]);
+      const replayText = Buffer.concat(
+        chunks.map(chunk => Buffer.from(chunk.data, 'base64'))
+      ).toString('utf8');
+      expect(fullText.endsWith(replayText)).toBe(true);
+      for (let index = 1; index < chunks.length; index += 1) {
+        expect(chunks[index]!.seq).toBe(chunks[index - 1]!.seq + 1);
+      }
+      expect(state!.ringBytes).toBeLessThanOrEqual(500);
+      const after = await test.exec.readOutput('p1', 0, 1_000_000);
+      for (let index = 1; index < after.length; index += 1) {
+        expect(after[index]!.seq).toBe(after[index - 1]!.seq + 1);
+      }
+      const afterText = Buffer.concat(
+        after.map(chunk => Buffer.from(chunk.data, 'base64'))
+      ).toString('utf8');
+      expect(replayText.endsWith(afterText)).toBe(true);
+      const pendingRead = test.exec.readOutput('p1', 0, 1_000_000);
+      test.exec.forget('p1');
+      await expectRejects(pendingRead);
+    } finally {
+      await test.exec.abortAll();
+    }
+  });
+
+  it('coordinates an in-flight replay with abort cleanup', async () => {
+    const test = harness({ initialCreditBytes: 1_024 * 1_024 });
+    try {
+      expect(
+        start(test, [
+          'sh',
+          '-c',
+          'for i in 1 2 3 4 5 6 7 8; do printf "abort-%s-payload" "$i"; sleep 0.03; done; sleep 30',
+        ]).ok
+      ).toBe(true);
+      await waitFor(() => test.exec.ringBytes > 0);
+      const pendingRead = test.exec.readOutput('p1', 0, 1_000_000);
+      const pendingCredit = Promise.resolve(
+        test.exec.credit({ type: 'sandbox.process.credit', processId: 'p1', bytes: 1_024 })
+      );
+      await Promise.allSettled([pendingRead, pendingCredit, test.exec.abortAll()]);
+      expect(test.exec.ringBytes).toBe(0);
+      expect(test.exec.liveProcesses).toBe(0);
+      await expectRejects(test.exec.readOutput('p1', 0, 1024));
+    } finally {
       await test.exec.abortAll();
     }
   });

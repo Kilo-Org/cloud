@@ -42,8 +42,9 @@ export default function FolderPickerScreen() {
   // Build the drill stack from the bridge so a reopen at a child shows the
   // child's name as the title and Back returns to its parent, while a reopen
   // at launch stays a single frame (Back hidden). The CLI returns each entry's
-  // `path` as a POSIX-relative path whose last segment is its `name`, so the
-  // segment is the correct frame title.
+  // `path` relative to the launch directory, whose last segment is its `name`;
+  // a Windows CLI may use `\` separators, so the SDK accepts `/` or `\`. The
+  // last segment is the correct frame title.
   const [stack, setStack] = useState<NavFrame[]>(() => {
     if (!bridge) {
       return [];

@@ -201,8 +201,9 @@ export class DenialDO extends DurableObject<Env> {
       const bucketKey = `${minute}\0${overflowBucketPrefix(denial)}`;
       let actors = overflowBuckets.get(bucketKey);
       if (actors === undefined) {
-        // Load this bucket's per-actor keys once per batch; the primary key range excludes
-        // the collapsed row, so the set's size is the bucket's per-actor count.
+        // Load this bucket's per-actor keys once per batch; the key prefix range includes
+        // the collapsed row, which the explicit inequality filter below excludes, so the set's
+        // size is the bucket's per-actor count.
         const range = overflowBucketRange(denial);
         const rows = this.#db
           .select({ key: schema.denialWindow.key })

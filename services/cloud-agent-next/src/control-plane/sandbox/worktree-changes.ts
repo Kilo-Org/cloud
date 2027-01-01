@@ -113,6 +113,9 @@ export function createSharedWorktreeChanges(deps: {
           files: snapshot.files.map(file => ({ ...file, revision })),
         };
         const migratedFiles = files.map(file => ({ ...file, revision }));
+        const migratedKeys = new Set(
+          migratedFiles.map(file => `${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(file)}`)
+        );
         const projection: WorktreeChangeStatesProjection = {
           revision,
           states: worktreeChangeStatesFromRecords(migratedSnapshot, migratedFiles),
@@ -121,7 +124,7 @@ export function createSharedWorktreeChanges(deps: {
         try {
           storage.transactionSync(() => {
             for (const [key] of storage.kv.list({ prefix: WORKTREE_FILE_PREFIX })) {
-              storage.kv.delete(key);
+              if (!migratedKeys.has(key)) storage.kv.delete(key);
             }
             for (const file of migratedFiles) {
               storage.kv.put(`${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(file)}`, file);

@@ -137,8 +137,11 @@ const ROUTE_KEY_EXCLUDED_RULE =
   /^(If the request is about preserving behavior|Risk should|Reasoning complexity should|Context complexity should)/;
 
 // One flat Choice over every route key decides taskType and subtaskType; it
-// beat a taskType-then-subtype fan-out on the golden classifier cases. The
-// axis questions feed analytics only.
+// beat a taskType-then-subtype fan-out on the golden classifier cases. Among
+// the axis questions, reasoningComplexity feeds routing decisions through
+// effortByComplexity variant selection; the remaining axis questions
+// (contextComplexity, riskLevel, and executionMode) and requiresTools feed
+// analytics and labeling only.
 const CLASSIFIER_QUESTIONS = {
   routeKey: {
     type: 'choice',

@@ -1620,4 +1620,58 @@ describe('AccountCredentialsCard revoke focus return', () => {
       mounted.cleanup();
     }
   });
+
+  it('focuses the enabled Refresh list control when a confirmed revoke refetch fails the list', async () => {
+    for (const status of [200, 500] as const) {
+      mockQueryResult.data = { status: 'ready', keys: [ROW] };
+      mockQueryResult.isError = false;
+      mockQueryResult.error = null;
+      mockAlertDialogClosePrevented = false;
+      const pendingFetch = Promise.withResolvers<unknown>();
+      mockFetch.mockImplementationOnce(() => pendingFetch.promise);
+      mockRefetch.mockImplementationOnce(async () => {
+        mockQueryResult.data = undefined;
+        mockQueryResult.isError = true;
+        mockQueryResult.error = new Error('Couldn’t load keys. Try again.');
+        return {};
+      });
+      const mounted = mountCard();
+      const focus = trackFocus(mounted.container);
+      try {
+        const revoke = mounted.container.querySelector(
+          'button[aria-label="Revoke MacBook CLI"]'
+        ) as HTMLButtonElement;
+        revoke.focus();
+        act(() => revoke.click());
+        act(() => button(mounted.container, 'Revoke token').click());
+
+        expect(mockAlertDialogClosePrevented).toBe(true);
+        const focusCount = focus.focused.length;
+        expect(
+          Array.from(mounted.container.querySelectorAll('button')).some(
+            candidate => candidate.textContent?.trim() === 'Refresh list'
+          )
+        ).toBe(false);
+
+        pendingFetch.resolve({ ok: status === 200, status, json: async () => ({}) });
+        await flush();
+
+        expect(
+          Array.from(mounted.container.querySelectorAll('button')).some(
+            candidate => candidate.textContent?.trim() === 'New token'
+          )
+        ).toBe(false);
+        const refresh = button(mounted.container, 'Refresh list');
+        expect(refresh.disabled).toBe(false);
+        expect(focus.focused).toHaveLength(focusCount + 1);
+        expect(focus.focused.at(-1)).toBe(refresh);
+        expect(focus.getActive()).toBe(refresh);
+      } finally {
+        focus.restore();
+        mounted.cleanup();
+      }
+    }
+    mockQueryResult.isError = false;
+    mockQueryResult.error = null;
+  });
 });

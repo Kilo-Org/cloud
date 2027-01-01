@@ -1,4 +1,5 @@
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
+import type { FavoriteToggleAction } from '@kilocode/app-shared/model-variants';
 import type {
   ModelPreferencesErrorKind,
   ModelPreferencesLastSelected,
@@ -19,8 +20,17 @@ export type TerminalLatchEvent =
 
 export const emptyFavoriteIds: ReadonlySet<string> = new Set();
 
-export const applyFavoriteToggle = (favorites: readonly string[], modelId: string): string[] =>
-  favorites.includes(modelId) ? favorites.filter(id => id !== modelId) : [...favorites, modelId];
+export const applyFavoriteToggleAction = (
+  favorites: readonly string[],
+  action: FavoriteToggleAction
+): string[] => {
+  if (action.type === 'add') {
+    return [...favorites, action.model];
+  }
+
+  const removed = new Set(action.models);
+  return favorites.filter(id => !removed.has(id));
+};
 
 export const reduceTerminalLatch = (latched: boolean, event: TerminalLatchEvent): boolean => {
   switch (event.type) {
@@ -122,12 +132,12 @@ export const applyFavoriteToggleCompletionUi = ({
 };
 
 export const runOptimisticFavoriteToggle = async ({
-  modelId,
+  action,
   mutate,
   queryClient,
   queryKey,
 }: {
-  readonly modelId: string;
+  readonly action: FavoriteToggleAction;
   readonly mutate: () => Promise<void>;
   readonly queryClient: Pick<
     QueryClient,
@@ -140,7 +150,7 @@ export const runOptimisticFavoriteToggle = async ({
   const snapshot = previous?.favorites ?? [];
   queryClient.setQueryData<ModelPreferencesCache>(queryKey, {
     ...previous,
-    favorites: applyFavoriteToggle(snapshot, modelId),
+    favorites: applyFavoriteToggleAction(snapshot, action),
   });
 
   try {

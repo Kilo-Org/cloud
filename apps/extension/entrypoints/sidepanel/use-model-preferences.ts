@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryObserverResult, RefetchOptions } from '@tanstack/react-query';
+import { favoriteToggleAction } from '@kilocode/app-shared/model-variants';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { SignedInAccount } from '@/src/shared/account-credential';
 import { EXTENSION_UTS_SCOPES } from '@/src/shared/uts-scopes';
@@ -143,24 +144,30 @@ export const useModelPreferences = ({
 
       void chainRef.current.enqueue(async () => {
         const cached = queryClient.getQueryData<{ favorites: readonly string[] }>(enqueuedQueryKey);
-        const isFavorite = (cached?.favorites ?? []).includes(model.id);
+        const action = favoriteToggleAction(model, cached?.favorites ?? []);
         const result = await runOptimisticFavoriteToggle({
-          modelId: model.id,
+          action,
           mutate: async () => {
             const token = await credential.tokenFor(EXTENSION_UTS_SCOPES.modelPreferencesWrite);
-            return isFavorite
-              ? removeModelFavorite({
+            if (action.type === 'add') {
+              await addModelFavorite({
+                apiBaseUrl: credential.apiBaseUrl,
+                fetch: fetchFromWindow,
+                model: action.model,
+                token,
+              });
+              return;
+            }
+            await Promise.all(
+              action.models.map(modelKey =>
+                removeModelFavorite({
                   apiBaseUrl: credential.apiBaseUrl,
                   fetch: fetchFromWindow,
-                  model: model.id,
+                  model: modelKey,
                   token,
                 })
-              : addModelFavorite({
-                  apiBaseUrl: credential.apiBaseUrl,
-                  fetch: fetchFromWindow,
-                  model: model.id,
-                  token,
-                });
+              )
+            );
           },
           queryClient,
           queryKey: enqueuedQueryKey,

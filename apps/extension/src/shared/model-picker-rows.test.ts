@@ -138,6 +138,23 @@ describe('extension model picker rows', () => {
     expect(noMatches).toStrictEqual([]);
   });
 
+  it('treats a legacy remote:kilo alias as a favorite', () => {
+    const models = [
+      model('anthropic/claude-sonnet-4', { isPreferred: true, name: 'Claude Sonnet' }),
+      model('openai/gpt-5', { isPreferred: true, name: 'GPT-5' }),
+    ];
+
+    const rows = buildExtensionModelPickerRows({
+      favoriteIds: new Set(['remote:kilo:anthropic/claude-sonnet-4']),
+      models,
+      search: '',
+    });
+
+    expect(headerTitles(rows)).toStrictEqual(['FAVORITES', 'RECOMMENDED']);
+    expect(modelIds(rows)).toStrictEqual(['anthropic/claude-sonnet-4', 'openai/gpt-5']);
+    expect(modelRows(rows)[0]).toMatchObject({ isFavorite: true, type: 'model' });
+  });
+
   it('marks isFavorite true only on rows under FAVORITES', () => {
     const models = [
       model('fav', { isPreferred: true, name: 'Favorite Preferred' }),

@@ -79,12 +79,20 @@ export function networkSecretInfrastructureUrls(
   kiloToken = ''
 ): string[] {
   try {
-    const targets = deriveKiloSandboxTargets(env, kiloToken);
+    const targets = deriveKiloSandboxTargets(env, '');
     if (!targets.success) throw new Error('Network secret destinations unavailable');
+    const urls = [...Object.values(targets.targets)];
+    if (kiloToken) {
+      const tokenTargets = deriveKiloSandboxTargets(env, kiloToken);
+      if (!tokenTargets.success) throw new Error('Network secret destinations unavailable');
+      urls.push(tokenTargets.targets.providerBaseUrl);
+    }
     return [
-      ...Object.values(targets.targets),
-      CLOUD_AGENT_SESSION_SYNC_ORIGIN,
-      ...(env.WORKER_URL ? [env.WORKER_URL] : []),
+      ...new Set([
+        ...urls,
+        CLOUD_AGENT_SESSION_SYNC_ORIGIN,
+        ...(env.WORKER_URL ? [env.WORKER_URL] : []),
+      ]),
     ];
   } catch {
     throw new NetworkSecretConfigurationError();

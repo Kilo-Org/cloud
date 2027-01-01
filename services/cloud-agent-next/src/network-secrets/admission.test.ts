@@ -171,7 +171,13 @@ describe('network secret admission', () => {
   it('reuses the cached key and DEK across admissions with match and post-decrypt confirm checks', async () => {
     const fixture = await networkSecretFixture();
     const readContext = vi.fn(fixture.deps.readContext);
-    const deps = { ...fixture.deps, readContext };
+    let serialCalls = 0;
+    const serial = <T>(operation: () => Promise<T>) => {
+      serialCalls += 1;
+      return fixture.deps.serial(operation);
+    };
+    const authenticate = vi.fn(fixture.deps.authenticate);
+    const deps = { ...fixture.deps, readContext, serial, authenticate };
     for (let index = 0; index < 3; index++) {
       await expect(
         admitNetworkSecretCredential(
@@ -183,9 +189,110 @@ describe('network secret admission', () => {
         )
       ).resolves.toMatchObject({ type: 'network', key: 'SERVICE_TOKEN', value: fixture.value });
     }
-    expect(readContext).toHaveBeenCalledTimes(12);
+    expect(readContext).toHaveBeenCalledTimes(6);
+    expect(serialCalls).toBe(6);
+    expect(authenticate).toHaveBeenCalledTimes(3);
     expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(privateDecrypt)).toHaveBeenCalledTimes(1);
+  });
+  it('fails closed when the grant is revoked while the envelope opens', async () => {
+    const fixture = await networkSecretFixture();
+    let reads = 0;
+    const readContext = vi.fn(async () => {
+      reads += 1;
+      return reads === 1 ? fixture.context : { ...fixture.context, grants: [] };
+    });
+    await expect(
+      admitNetworkSecretCredential(
+        fixture.alias,
+        { ...fixture.deps, readContext },
+        fixture.keys,
+        [],
+        'https://api.example.com/'
+      )
+    ).resolves.toBeNull();
+    expect(readContext).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(privateDecrypt)).toHaveBeenCalledTimes(1);
+  });
+  it('fails closed when the allocation changes while the envelope opens', async () => {
+    const fixture = await networkSecretFixture();
+    let reads = 0;
+    const readContext = vi.fn(async () => {
+      reads += 1;
+      return reads === 1
+        ? fixture.context
+        : {
+            ...fixture.context,
+            allocation: {
+              ...fixture.context.allocation,
+              allocationId: 'synthetic-other-allocation',
+            },
+          };
+    });
+    await expect(
+      admitNetworkSecretCredential(
+        fixture.alias,
+        { ...fixture.deps, readContext },
+        fixture.keys,
+        [],
+        'https://api.example.com/'
+      )
+    ).resolves.toBeNull();
+    expect(readContext).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(privateDecrypt)).toHaveBeenCalledTimes(1);
+  });
+  it('fails closed when the identity is invalidated while the envelope opens', async () => {
+    const fixture = await networkSecretFixture();
+    let checks = 0;
+    const authenticate = vi.fn(async () => ({
+      ok: true as const,
+      isCurrent: () => {
+        checks += 1;
+        return checks === 1;
+      },
+    }));
+    await expect(
+      admitNetworkSecretCredential(
+        fixture.alias,
+        { ...fixture.deps, authenticate },
+        fixture.keys,
+        [],
+        'https://api.example.com/'
+      )
+    ).resolves.toBeNull();
+    expect(authenticate).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(privateDecrypt)).toHaveBeenCalledTimes(1);
+  });
+  it('does not reveal denial reasons or decrypt before authentication succeeds', async () => {
+    const fixture = await networkSecretFixture();
+    const readContext = vi.fn(fixture.deps.readContext);
+    let serialCalls = 0;
+    const serial = <T>(operation: () => Promise<T>) => {
+      serialCalls += 1;
+      return fixture.deps.serial(operation);
+    };
+    await expect(
+      admitNetworkSecretCredential(
+        fixture.alias,
+        {
+          ...fixture.deps,
+          readContext,
+          serial,
+          authenticate: async () => ({
+            ok: false,
+            status: 401,
+            code: 'unauthenticated',
+          }),
+        },
+        fixture.keys,
+        ['https://api.example.com'],
+        'https://other.example.com/'
+      )
+    ).resolves.toBeNull();
+    expect(readContext).toHaveBeenCalledTimes(1);
+    expect(serialCalls).toBe(1);
+    expect(vi.mocked(createPrivateKey)).not.toHaveBeenCalled();
+    expect(vi.mocked(privateDecrypt)).not.toHaveBeenCalled();
   });
   it('expires cached decryptions after the TTL using the injected clock', async () => {
     const fixture = await networkSecretFixture();

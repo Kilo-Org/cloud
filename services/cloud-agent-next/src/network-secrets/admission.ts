@@ -17,7 +17,9 @@ import {
 } from '@kilocode/worker-utils/network-secrets';
 import { ZodError } from 'zod';
 import {
-  withCredentialAdmission,
+  activeCredentialGrants,
+  isLiveCredentialContext,
+  sameCredentialAllocation,
   type CredentialAuthority,
   type CredentialAdmissionContext,
   type CredentialAdmissionDependencies,
@@ -294,14 +296,11 @@ export async function admitNetworkSecretCredential<
   const alias = parseControlPlaneCredential(credential);
   if (alias?.purpose !== 'secret') return null;
   const now = deps.now ?? Date.now;
-  const matchLive = async (
-    context: C,
-    currentGrants: () => Promise<G[] | null>
-  ): Promise<{ secret: NetworkSecretGrant } | NetworkSecretDenial | null> => {
+  const matchLive = (context: C): { secret: NetworkSecretGrant } | NetworkSecretDenial | null => {
     if (context.provider !== 'cloudflare-containers' || alias.sandboxId !== context.sandboxId)
       return null;
     const match = matchNetworkSecret(
-      (await currentGrants()) ?? [],
+      activeCredentialGrants(context, now(), deps.grantAdmitted),
       credential,
       excludedUrls,
       targetUrl
@@ -309,36 +308,30 @@ export async function admitNetworkSecretCredential<
     if (match === null || 'type' in match) return match;
     return 'envelope' in match.secret ? { secret: match.secret } : null;
   };
-  const first = await withCredentialAdmission(
-    deps,
-    async (
-      context,
-      currentGrants
-    ): Promise<NetworkSecretResolution | { pending: NetworkSecretGrant } | null> => {
-      const match = await matchLive(context, currentGrants);
-      if (match === null || 'type' in match) return match;
-      const { secret } = match;
-      if (!('envelope' in secret)) return null;
-      return { pending: secret };
-    }
-  );
-  if (first === null || !('pending' in first)) return first && 'type' in first ? first : null;
 
-  const pending = first.pending;
+  const context = await deps.serial(deps.readContext);
+  if (!isLiveCredentialContext(context)) return null;
+  const identity = await deps.authenticate(context);
+  if (!identity.ok || !identity.isCurrent()) return null;
+
+  const initial = matchLive(context);
+  if (initial === null || 'type' in initial) return initial;
+  const pending = initial.secret;
   if (!('envelope' in pending)) return null;
+  const pendingEnvelope = JSON.stringify(pending.envelope);
   const value = await openNetworkSecretEnvelope(pending.envelope, keys, now());
+
   // The grant may have expired, been revoked or been replaced while the envelope opened.
-  const confirmed = await withCredentialAdmission(
-    deps,
-    async (context, currentGrants): Promise<NetworkSecretResolution | null> => {
-      const match = await matchLive(context, currentGrants);
-      if (match === null || 'type' in match) return match;
-      return 'envelope' in match.secret &&
-        match.secret.key === pending.key &&
-        JSON.stringify(match.secret.envelope) === JSON.stringify(pending.envelope)
-        ? resolvedFrom(match.secret, value)
-        : null;
-    }
-  );
+  const confirmed = await deps.serial(async () => {
+    const current = await deps.readContext();
+    if (!sameCredentialAllocation(current, context) || !identity.isCurrent()) return null;
+    const match = matchLive(current);
+    if (match === null || 'type' in match) return match;
+    return 'envelope' in match.secret &&
+      match.secret.key === pending.key &&
+      JSON.stringify(match.secret.envelope) === pendingEnvelope
+      ? resolvedFrom(match.secret, value)
+      : null;
+  });
   return confirmed && 'type' in confirmed ? confirmed : null;
 }

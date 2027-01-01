@@ -437,4 +437,66 @@ describe('GET /api/cron/cleanup-impact-attribution-touches', () => {
     expect(conversions).toHaveLength(1);
     expect(conversions[0].source_touch_id).toBeNull();
   });
+
+  it.each([
+    {
+      name: 'only the touch cleanup reports hasMore',
+      touch: { hasMore: true, timedOut: false },
+      registrationAttempts: { hasMore: false, timedOut: false },
+      expected: { hasMore: true, timedOut: false },
+    },
+    {
+      name: 'only the registration-attempt cleanup reports hasMore',
+      touch: { hasMore: false, timedOut: false },
+      registrationAttempts: { hasMore: true, timedOut: false },
+      expected: { hasMore: true, timedOut: false },
+    },
+    {
+      name: 'only the touch cleanup reports timedOut',
+      touch: { hasMore: false, timedOut: true },
+      registrationAttempts: { hasMore: false, timedOut: false },
+      expected: { hasMore: false, timedOut: true },
+    },
+    {
+      name: 'only the registration-attempt cleanup reports timedOut',
+      touch: { hasMore: false, timedOut: false },
+      registrationAttempts: { hasMore: false, timedOut: true },
+      expected: { hasMore: false, timedOut: true },
+    },
+    {
+      name: 'both cleanups report both flags',
+      touch: { hasMore: true, timedOut: true },
+      registrationAttempts: { hasMore: true, timedOut: true },
+      expected: { hasMore: true, timedOut: true },
+    },
+  ])('combines cleanup outcomes when $name', async ({ touch, registrationAttempts, expected }) => {
+    mockCleanupTouches.mockResolvedValueOnce({
+      deletedCount: 1,
+      batchesRun: 2,
+      ...touch,
+    });
+    mockCleanupRegistrationAttempts.mockResolvedValueOnce({
+      deletedCount: 3,
+      batchesRun: 4,
+      ...registrationAttempts,
+    });
+
+    const response = await GET(makeRequest());
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.hasMore).toBe(expected.hasMore);
+    expect(body.timedOut).toBe(expected.timedOut);
+    expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deleted_impact_attribution_touches_count: 1,
+        deleted_impact_advocate_registration_attempts_count: 3,
+        deleted_count: 4,
+        batches_run: 2,
+        registration_attempt_batches_run: 4,
+        has_more: expected.hasMore,
+        timed_out: expected.timedOut,
+      })
+    );
+  });
 });

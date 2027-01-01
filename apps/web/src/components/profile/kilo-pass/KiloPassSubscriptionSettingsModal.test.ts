@@ -217,6 +217,94 @@ describe('KiloPassSubscriptionSettingsModal', () => {
     }
   });
 
+  it('moves focus to the fallback when the invoking control becomes disabled while open', () => {
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const opener = dom.document.createElement('button');
+      opener.textContent = 'Manage Kilo Pass';
+      dom.document.body.appendChild(opener);
+      const fallback = dom.document.createElement('div');
+      fallback.tabIndex = -1;
+      dom.document.body.appendChild(fallback);
+      Object.defineProperty(dom.document, 'activeElement', {
+        configurable: true,
+        get: () => opener,
+      });
+
+      root = createRoot(dom.container);
+      act(() => {
+        root?.render(
+          createElement(KiloPassSubscriptionSettingsModal, {
+            isOpen: true,
+            onClose: jest.fn(),
+            fallbackFocusRef: { current: fallback },
+          })
+        );
+      });
+
+      opener.disabled = true;
+      const openerFocusSpy = jest.spyOn(opener, 'focus');
+      const fallbackFocusSpy = jest.spyOn(fallback, 'focus');
+      const preventDefault = jest.fn();
+      expect(mockDialogCloseAutoFocus).toBeDefined();
+      act(() => {
+        mockDialogCloseAutoFocus?.({ preventDefault });
+      });
+
+      expect(preventDefault).toHaveBeenCalled();
+      expect(openerFocusSpy).not.toHaveBeenCalled();
+      expect(fallbackFocusSpy).toHaveBeenCalled();
+    } finally {
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('moves focus to the fallback when the invoking control is detached while open', () => {
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const opener = dom.document.createElement('button');
+      opener.textContent = 'Manage Kilo Pass';
+      dom.document.body.appendChild(opener);
+      const fallback = dom.document.createElement('div');
+      fallback.tabIndex = -1;
+      dom.document.body.appendChild(fallback);
+      Object.defineProperty(dom.document, 'activeElement', {
+        configurable: true,
+        get: () => opener,
+      });
+
+      root = createRoot(dom.container);
+      act(() => {
+        root?.render(
+          createElement(KiloPassSubscriptionSettingsModal, {
+            isOpen: true,
+            onClose: jest.fn(),
+            fallbackFocusRef: { current: fallback },
+          })
+        );
+      });
+
+      opener.remove();
+      const openerFocusSpy = jest.spyOn(opener, 'focus');
+      const fallbackFocusSpy = jest.spyOn(fallback, 'focus');
+      const preventDefault = jest.fn();
+      expect(mockDialogCloseAutoFocus).toBeDefined();
+      act(() => {
+        mockDialogCloseAutoFocus?.({ preventDefault });
+      });
+
+      expect(preventDefault).toHaveBeenCalled();
+      expect(openerFocusSpy).not.toHaveBeenCalled();
+      expect(fallbackFocusSpy).toHaveBeenCalled();
+    } finally {
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  });
+
   it('moves focus to the stable fallback after a scheduled change closes the dialog', async () => {
     const dom = installDom();
     let root: Root | undefined;

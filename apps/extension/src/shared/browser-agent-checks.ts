@@ -338,6 +338,41 @@ export const originPatternMatches = (pattern: string, value: string): boolean =>
   return new RegExp(`^${escaped}$`, 'u').test(value);
 };
 
+/** True when any of the given navigate-origin patterns covers the url's browser origin. */
+export const grantsOrigin = (origins: readonly string[], url: string | undefined): boolean => {
+  const origin = toBrowserOrigin(url);
+
+  return origin !== undefined && origins.some(pattern => originPatternMatches(pattern, origin));
+};
+
+export type NavigationUrlValidation =
+  | { readonly ok: true; readonly url: string }
+  | { readonly error: string; readonly ok: false };
+
+/**
+ * Validates a concrete navigation destination. HTTP(S) is always allowed;
+ * `file:` only when `allowFile` is set (the caller holds a navigate grant).
+ */
+export const validateNavigationUrl = (url: string, allowFile: boolean): NavigationUrlValidation => {
+  const parsed = parseUrl(url);
+
+  if (parsed === undefined) {
+    return { error: `Refusing to navigate to a relative or malformed URL: ${url}`, ok: false };
+  }
+
+  const scheme = parsed.protocol.slice(0, -1);
+
+  if (
+    parsed.protocol === 'http:' ||
+    parsed.protocol === 'https:' ||
+    (allowFile && parsed.protocol === 'file:')
+  ) {
+    return { ok: true, url };
+  }
+
+  return { error: `Refusing to navigate to a ${scheme}: URL.`, ok: false };
+};
+
 /** True when the client sent this exact class/origin pair (or a covering wildcard). */
 export const isOriginGranted = (
   authorized: readonly BrowserGrant[],

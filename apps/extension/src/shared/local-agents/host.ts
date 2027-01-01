@@ -19,6 +19,7 @@ import { createUnavailableBrowserBridge } from './browser-bridge';
 import {
   LOCAL_AGENT_ENDPOINTS_STORAGE_KEY,
   invalidateLocalAgentEndpointCache,
+  invalidateLocalAgentEndpointCacheAfterWrites,
   pruneLocalAgentEndpoints,
   saveLocalAgentEndpoint,
   touchLocalAgentEndpoint,
@@ -696,7 +697,11 @@ export const startLocalAgentsHost = (
         noteUnreachablePairing(connection, next);
 
         // Entering or leaving `connected` proves the hub was reachable just now.
-        if (endpoint.transport === 'loopback' && wasConnected !== (next.kind === 'connected')) {
+        if (
+          !stopped &&
+          endpoint.transport === 'loopback' &&
+          wasConnected !== (next.kind === 'connected')
+        ) {
           const at = now();
 
           lastConnectedAt.set(endpoint.hubId, at);
@@ -956,6 +961,10 @@ export const startLocalAgentsHost = (
         // Every reason has a settings hint; none of them ends the attempt silently.
         await savePairingNotice(storage, redeemed.reason);
 
+        return;
+      }
+
+      if (stopped) {
         return;
       }
 
@@ -1353,7 +1362,6 @@ export const startLocalAgentsHost = (
       freshPairingTabs.clear();
       pageOpenedTabs.clear();
       registry.invalidate();
-      invalidateLocalAgentEndpointCache(storage);
 
       for (const remove of cleanup) {
         remove();
@@ -1365,6 +1373,8 @@ export const startLocalAgentsHost = (
       }
 
       removeAllPendingRegistrations();
+      invalidateLocalAgentEndpointCache(storage);
+      void invalidateLocalAgentEndpointCacheAfterWrites(storage);
     },
   };
 };

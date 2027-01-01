@@ -79,9 +79,25 @@ export const invalidateLocalAgentEndpointCache = (storage: LocalAgentStorageArea
   slot.entry = undefined;
 };
 
+/** Clears the cache again after endpoint writes already queued when a host stops settle. */
+export const invalidateLocalAgentEndpointCacheAfterWrites = (
+  storage: LocalAgentStorageArea
+): Promise<void> =>
+  endpointWrites.enqueue(() => {
+    invalidateLocalAgentEndpointCache(storage);
+
+    return Promise.resolve();
+  });
+
 const copyEndpoints = (endpoints: readonly LocalAgentReadEndpoint[]): LocalAgentReadEndpoint[] =>
   endpoints.map(endpoint => ({ ...endpoint }));
 
+const withLastConnectedAt = <TEndpoint extends LocalAgentReadEndpoint>(
+  endpoint: TEndpoint,
+  lastConnectedAt: number
+): TEndpoint & { lastConnectedAt: number } => ({ ...endpoint, lastConnectedAt });
+
+// eslint-disable-next-line max-params -- A cache write needs the storage slot, generation, endpoints, and load time.
 const rememberEndpoints = (
   storage: LocalAgentStorageArea,
   generation: number,
@@ -141,7 +157,7 @@ const readSnapshot = async (
   now: number
 ): Promise<LocalAgentReadEndpoint[]> => {
   const slot = cacheSlotFor(storage);
-  const entry = slot.entry;
+  const { entry } = slot;
 
   if (
     entry !== undefined &&
@@ -152,7 +168,7 @@ const readSnapshot = async (
     return copyEndpoints(entry.endpoints);
   }
 
-  const generation = slot.generation;
+  const { generation } = slot;
   const endpoints = await readEndpoints(storage);
 
   rememberEndpoints(storage, generation, endpoints, now);
@@ -175,7 +191,7 @@ export const saveLocalAgentEndpoint = (
   pairedAt: number
 ): Promise<LocalAgentReadEndpoint[]> =>
   endpointWrites.enqueue(async () => {
-    const generation = cacheSlotFor(storage).generation;
+    const { generation } = cacheSlotFor(storage);
     const current = await readEndpoints(storage);
 
     if (!isUsableStoredEndpoint(endpoint)) {
@@ -201,7 +217,7 @@ export const touchLocalAgentEndpoint = (
   at: number
 ): Promise<void> =>
   endpointWrites.enqueue(async () => {
-    const generation = cacheSlotFor(storage).generation;
+    const { generation } = cacheSlotFor(storage);
     const current = await readEndpoints(storage);
     const touched = current.find(endpoint => endpoint.hubId === hubId);
 
@@ -212,7 +228,7 @@ export const touchLocalAgentEndpoint = (
     }
 
     const next = current.map(endpoint =>
-      endpoint.hubId === hubId ? { ...endpoint, lastConnectedAt: at } : endpoint
+      endpoint.hubId === hubId ? withLastConnectedAt(endpoint, at) : endpoint
     );
     await writeEndpoints(storage, next);
     rememberEndpoints(storage, generation, next, at);
@@ -223,36 +239,47 @@ export const touchLocalAgentEndpoint = (
  * reachable for a day is removed; a connected one's stamp is refreshed once it
  * is an hour old; one stored without a stamp starts its clock now.
  */
+const pruneEndpoints = async (
+  storage: LocalAgentStorageArea,
+  { isConnected, now }: { isConnected: (hubId: string) => boolean; now: number }
+): Promise<LocalAgentSavedEndpoint[]> => {
+  const { generation } = cacheSlotFor(storage);
+  const current = await readSnapshot(storage, now);
+
+  // Another context invalidated the cache while the snapshot loaded; reread before acting on it.
+  if (cacheSlotFor(storage).generation !== generation) {
+    return pruneEndpoints(storage, { isConnected, now });
+  }
+
+  let changed = false;
+  const next = current.flatMap(endpoint => {
+    const stamped = endpoint.lastConnectedAt ?? now;
+    const age = now - stamped;
+    const connected = isConnected(endpoint.hubId);
+
+    if (!connected && age > LOCAL_AGENT_ENDPOINT_STALE_MS) {
+      changed = true;
+
+      return [];
+    }
+
+    const lastConnectedAt = connected && age > LOCAL_AGENT_ENDPOINT_REFRESH_MS ? now : stamped;
+
+    changed ||= lastConnectedAt !== endpoint.lastConnectedAt;
+
+    return [withLastConnectedAt(endpoint, lastConnectedAt)];
+  });
+
+  if (changed) {
+    await writeEndpoints(storage, next);
+    rememberEndpoints(storage, generation, next, now);
+  }
+
+  return next;
+};
+
 export const pruneLocalAgentEndpoints = (
   storage: LocalAgentStorageArea,
   { isConnected, now }: { isConnected: (hubId: string) => boolean; now: number }
 ): Promise<LocalAgentSavedEndpoint[]> =>
-  endpointWrites.enqueue(async () => {
-    const generation = cacheSlotFor(storage).generation;
-    const current = await readSnapshot(storage, now);
-    let changed = false;
-    const next = current.flatMap(endpoint => {
-      const stamped = endpoint.lastConnectedAt ?? now;
-      const age = now - stamped;
-      const connected = isConnected(endpoint.hubId);
-
-      if (!connected && age > LOCAL_AGENT_ENDPOINT_STALE_MS) {
-        changed = true;
-
-        return [];
-      }
-
-      const lastConnectedAt = connected && age > LOCAL_AGENT_ENDPOINT_REFRESH_MS ? now : stamped;
-
-      changed ||= lastConnectedAt !== endpoint.lastConnectedAt;
-
-      return [{ ...endpoint, lastConnectedAt }];
-    });
-
-    if (changed) {
-      await writeEndpoints(storage, next);
-      rememberEndpoints(storage, generation, next, now);
-    }
-
-    return next;
-  });
+  endpointWrites.enqueue(() => pruneEndpoints(storage, { isConnected, now }));

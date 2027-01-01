@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- Endpoint cache, pruning, and invalidation race contracts share one storage fixture. */
 import { describe, expect, it } from 'vitest';
 import {
   LOCAL_AGENT_ENDPOINTS_STORAGE_KEY,
@@ -215,7 +216,7 @@ describe('endpoint storage', () => {
       endpoints: [{ hubId: HUB_A, key: KEY, lastConnectedAt: 1000, ws: WS_A }],
     });
     let reads = 0;
-    const baseGetItem = storage.getItem;
+    const baseGetItem = storage.getItem.bind(storage);
     storage.getItem = key => {
       reads += 1;
 
@@ -253,7 +254,7 @@ describe('endpoint storage', () => {
       ],
     });
     let reads = 0;
-    const baseGetItem = storage.getItem;
+    const baseGetItem = storage.getItem.bind(storage);
     storage.getItem = key => {
       reads += 1;
 
@@ -282,7 +283,7 @@ describe('endpoint storage', () => {
   it('keeps the cached snapshot consistent with successful local writes', async () => {
     const storage = createStorage();
     let reads = 0;
-    const baseGetItem = storage.getItem;
+    const baseGetItem = storage.getItem.bind(storage);
     storage.getItem = key => {
       reads += 1;
 
@@ -310,7 +311,7 @@ describe('endpoint storage', () => {
       endpoints: [{ hubId: HUB_A, key: KEY, lastConnectedAt: 1000, ws: WS_A }],
     });
     let reads = 0;
-    const baseGetItem = storage.getItem;
+    const baseGetItem = storage.getItem.bind(storage);
     storage.getItem = key => {
       reads += 1;
 
@@ -319,7 +320,7 @@ describe('endpoint storage', () => {
     await pruneLocalAgentEndpoints(storage, { isConnected: () => false, now: 1000 });
     expect(reads).toBe(1);
 
-    const baseSetItem = storage.setItem;
+    const baseSetItem = storage.setItem.bind(storage);
     storage.setItem = () => Promise.reject(new Error('write failed'));
     await expect(touchLocalAgentEndpoint(storage, HUB_A, 2000)).rejects.toThrow('write failed');
     storage.setItem = baseSetItem;
@@ -335,26 +336,20 @@ describe('endpoint storage', () => {
 
   it('reloads after explicit invalidation and never exposes mutable cached objects', async () => {
     const storage = createStorage();
-    storage.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, {
-      endpoints: [{ hubId: HUB_A, key: KEY, lastConnectedAt: 1000, ws: WS_A }],
-    });
     let reads = 0;
-    const baseGetItem = storage.getItem;
+    const baseGetItem = storage.getItem.bind(storage);
     storage.getItem = key => {
       reads += 1;
 
       return baseGetItem(key);
     };
-    const first = await pruneLocalAgentEndpoints(storage, {
-      isConnected: () => false,
-      now: 1000,
-    });
+    const saved = await saveLocalAgentEndpoint(storage, { hubId: HUB_A, key: KEY, ws: WS_A }, 1000);
 
     expect(reads).toBe(1);
-    for (const endpoint of first) {
+    for (const endpoint of saved) {
       endpoint.lastConnectedAt = 5;
     }
-    first.push({ hubId: HUB_B, key: KEY, lastConnectedAt: 5, ws: WS_B });
+    saved.push({ hubId: HUB_B, key: KEY, lastConnectedAt: 5, ws: WS_B });
 
     await expect(
       pruneLocalAgentEndpoints(storage, { isConnected: () => false, now: 1000 })
@@ -371,46 +366,49 @@ describe('endpoint storage', () => {
     expect(reads).toBe(2);
   });
 
-  it('does not cache a load that raced an invalidation', async () => {
+  it('does not cache or write back a snapshot that raced an invalidation', async () => {
     const storage = createStorage();
+    const now = LOCAL_AGENT_ENDPOINT_STALE_MS + 1000;
     storage.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, {
-      endpoints: [{ hubId: HUB_A, key: KEY, lastConnectedAt: 1000, ws: WS_A }],
+      endpoints: [{ hubId: HUB_A, key: KEY, lastConnectedAt: 0, ws: WS_A }],
     });
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     let reads = 0;
-    let blocked = false;
-    const baseGetItem = storage.getItem;
+    let gate = release.promise;
+    const baseGetItem = storage.getItem.bind(storage);
     storage.getItem = async key => {
       reads += 1;
       const value = await baseGetItem(key);
+      const pendingGate = gate;
 
-      if (!blocked) {
-        blocked = true;
-        started.resolve();
-        await release.promise;
-      }
+      started.resolve();
+      gate = Promise.resolve();
+      await pendingGate;
 
       return value;
     };
 
     const pending = pruneLocalAgentEndpoints(storage, {
       isConnected: () => false,
-      now: 1000,
+      now,
     });
     await started.promise;
     invalidateLocalAgentEndpointCache(storage);
     storage.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, {
-      endpoints: [{ hubId: HUB_B, key: KEY, lastConnectedAt: 1000, ws: WS_B }],
+      endpoints: [{ hubId: HUB_B, key: KEY, lastConnectedAt: now, ws: WS_B }],
     });
     release.resolve();
 
     await expect(pending).resolves.toStrictEqual([
-      { hubId: HUB_A, key: KEY, lastConnectedAt: 1000, ws: WS_A },
+      { hubId: HUB_B, key: KEY, lastConnectedAt: now, ws: WS_B },
     ]);
+    expect(storage.items.get(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY)).toStrictEqual({
+      endpoints: [{ hubId: HUB_B, key: KEY, lastConnectedAt: now, ws: WS_B }],
+    });
     await expect(
-      pruneLocalAgentEndpoints(storage, { isConnected: () => false, now: 1000 })
-    ).resolves.toStrictEqual([{ hubId: HUB_B, key: KEY, lastConnectedAt: 1000, ws: WS_B }]);
+      pruneLocalAgentEndpoints(storage, { isConnected: () => false, now })
+    ).resolves.toStrictEqual([{ hubId: HUB_B, key: KEY, lastConnectedAt: now, ws: WS_B }]);
     expect(reads).toBe(2);
   });
 
@@ -418,7 +416,7 @@ describe('endpoint storage', () => {
     const storage = createStorage();
     const endpoints = Array.from(
       { length: LOCAL_AGENT_ENDPOINT_CACHE_MAX_ENDPOINTS + 1 },
-      (_, index) => ({
+      (_endpoint, index) => ({
         hubId: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
         key: KEY,
         lastConnectedAt: 1000,
@@ -427,7 +425,7 @@ describe('endpoint storage', () => {
     );
     storage.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, { endpoints });
     let reads = 0;
-    const baseGetItem = storage.getItem;
+    const baseGetItem = storage.getItem.bind(storage);
     storage.getItem = key => {
       reads += 1;
 

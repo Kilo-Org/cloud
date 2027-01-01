@@ -3,7 +3,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { base64UrlEncode, computeHubMac, decodePairingKey } from './encoding';
-import { LOCAL_AGENT_ENDPOINT_STALE_MS, LOCAL_AGENT_ENDPOINTS_STORAGE_KEY } from './endpoints';
+import {
+  LOCAL_AGENT_ENDPOINT_STALE_MS,
+  LOCAL_AGENT_ENDPOINTS_STORAGE_KEY,
+  pruneLocalAgentEndpoints,
+} from './endpoints';
 import type { LoopbackSocketConnect, LoopbackSocketHandlers } from './loopback-transport';
 import {
   LOCAL_AGENT_CONTROLLERS_STORAGE_KEY,
@@ -716,6 +720,36 @@ describe('local agents host over a loopback endpoint', () => {
       expect(harness.sockets).toHaveLength(2);
     });
     host.stop();
+  });
+
+  it('keeps the endpoint cache invalidated after stopping', async () => {
+    const harness = createHarness();
+    seedEnabledWithEndpoint(harness.storage);
+    let endpointReads = 0;
+    const baseStorage = { ...harness.storage };
+    harness.storage.getItem = key => {
+      if (key === LOCAL_AGENT_ENDPOINTS_STORAGE_KEY) {
+        endpointReads += 1;
+      }
+
+      return baseStorage.getItem(key);
+    };
+    const host = startHost(harness);
+    await host.ready;
+    await connectSocketIfNeeded(harness);
+    await flushTasks();
+    host.stop();
+    await flushTasks();
+    await flushTasks();
+
+    harness.storage.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, {
+      endpoints: [{ hubId: HUB_ID, key: NEW_KEY, lastConnectedAt: 1000, ws: NEW_WS }],
+    });
+    const readsAfterStop = endpointReads;
+    await expect(
+      pruneLocalAgentEndpoints(harness.storage, { isConnected: () => false, now: 1000 })
+    ).resolves.toStrictEqual([{ hubId: HUB_ID, key: NEW_KEY, lastConnectedAt: 1000, ws: NEW_WS }]);
+    expect(endpointReads).toBe(readsAfterStop + 1);
   });
 
   it('serves steady-state session RPCs without rereading the controller registry', async () => {

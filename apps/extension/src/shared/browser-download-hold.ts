@@ -123,6 +123,83 @@ export type DownloadHoldReport = Readonly<
   RequiredUndefined<z.infer<typeof downloadHoldReportSchema>, 'step' | 'url'>
 >;
 
+/** The most owed reports one session keeps before the oldest stopped reports give way. */
+export const MAX_OWED_REPORTS_PER_SESSION = 64;
+
+type OwedReport = Pick<DownloadHoldReport, 'filename' | 'kept' | 'tabId'>;
+
+/**
+ * Bounds a session's owed reports, preserving chronological order: the oldest stopped reports are dropped first so
+ * possibly-saved ones survive, and possibly-saved reports are dropped only when they alone exceed the cap.
+ */
+export const boundOwedReports = <Report extends OwedReport>(
+  reports: readonly Report[]
+): Report[] => {
+  if (reports.length <= MAX_OWED_REPORTS_PER_SESSION) {
+    return [...reports];
+  }
+
+  let kept = 0;
+  let stopped = 0;
+
+  for (const report of reports) {
+    if (report.kept) {
+      kept += 1;
+    } else {
+      stopped += 1;
+    }
+  }
+
+  let dropKept = Math.max(0, kept - MAX_OWED_REPORTS_PER_SESSION);
+  let dropStopped = Math.max(0, reports.length - MAX_OWED_REPORTS_PER_SESSION - dropKept);
+  const bounded: Report[] = [];
+
+  for (const report of reports) {
+    if (report.kept) {
+      if (dropKept > 0) {
+        dropKept -= 1;
+      } else {
+        bounded.push(report);
+      }
+    } else if (dropStopped > 0) {
+      dropStopped -= 1;
+    } else {
+      bounded.push(report);
+    }
+  }
+
+  return bounded;
+};
+
+/**
+ * Queues one report into a session's owed list: the same `(filename, tabId)` is named once, a possibly-saved report
+ * upgrades a stopped one and never the reverse, and the result is bounded. `undefined` means nothing changed.
+ */
+export const queueOwedReport = <Report extends OwedReport>(
+  existing: readonly Report[],
+  next: Report
+): Report[] | undefined => {
+  const queuedIndex = existing.findIndex(
+    entry => entry.filename === next.filename && entry.tabId === next.tabId
+  );
+  const queued = queuedIndex === -1 ? undefined : existing[queuedIndex];
+
+  if (queued !== undefined && (queued.kept || !next.kept)) {
+    return undefined;
+  }
+
+  const withoutQueued =
+    queuedIndex === -1
+      ? existing
+      : existing.filter(entry => entry.filename !== next.filename || entry.tabId !== next.tabId);
+  const bounded = boundOwedReports([...withoutQueued, next]);
+  const unchanged =
+    bounded.length === existing.length &&
+    bounded.every((entry, index) => entry === existing[index]);
+
+  return unchanged ? undefined : bounded;
+};
+
 /**
  * What an approval buys. The approval covers one file alone, so a second
  * download during the approved call is decided like any other.
@@ -592,16 +669,13 @@ export const createDownloadHold = ({
       tabId: state.tabId,
       url: state.url,
     };
+    const queued = queueOwedReport(existing, next);
 
-    const queued = existing.find(
-      entry => entry.filename === next.filename && entry.tabId === next.tabId
-    );
-
-    if (queued !== undefined && (queued.kept || !next.kept)) {
+    if (queued === undefined) {
       return;
     }
 
-    owed.set(session, [...existing.filter(entry => entry !== queued), next]);
+    owed.set(session, queued);
     onReport?.(next, session);
   };
 

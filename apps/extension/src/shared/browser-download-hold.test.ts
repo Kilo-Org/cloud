@@ -6,7 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   ATTRIBUTION_WAIT_MS,
+  boundOwedReports,
   createDownloadHold,
+  MAX_OWED_REPORTS_PER_SESSION,
   SETTLE_QUIET_MS,
   targetOf,
   TRIPWIRE_MS,
@@ -684,6 +686,69 @@ describe('a refused download', () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(reports).toEqual(['may-have-saved:q4.pdf']);
+  });
+
+  it('bounds the live owed queue, dropping the oldest stopped reports first', async () => {
+    const { hold } = makeHold(makeDownloads());
+
+    hold.tab(agentTab());
+
+    for (let id = 1; id <= MAX_OWED_REPORTS_PER_SESSION + 6; id += 1) {
+      hold.handle(
+        { id, referrer: page, url: `https://app.example/reports/file-${String(id)}.pdf` },
+        () => {}
+      );
+      // eslint-disable-next-line no-await-in-loop -- each refusal reports before the next download starts
+      await vi.advanceTimersByTimeAsync(0);
+    }
+
+    const names = hold.drain('session-1').map(report => report.filename);
+
+    expect(names).toHaveLength(MAX_OWED_REPORTS_PER_SESSION);
+    expect(names[0]).toBe('file-7.pdf');
+    expect(names.at(-1)).toBe('file-70.pdf');
+  });
+
+  it('queues nothing when the live queue is saturated with possibly saved reports', async () => {
+    const reported: string[] = [];
+    let cancelCurrent = async (): Promise<void> => {
+      throw new Error('the browser refused the cancel');
+    };
+    const hold = createDownloadHold({
+      cancel: () => cancelCurrent(),
+      onReport: report => {
+        reported.push(report.filename);
+      },
+      search: async itemId => [{ id: itemId, state: 'interrupted' }],
+    });
+
+    hold.tab(agentTab());
+
+    for (let id = 1; id <= MAX_OWED_REPORTS_PER_SESSION; id += 1) {
+      hold.handle(
+        { id, referrer: page, url: `https://app.example/reports/saved-${String(id)}.pdf` },
+        () => {}
+      );
+      // eslint-disable-next-line no-await-in-loop -- each refusal reports before the next download starts
+      await vi.advanceTimersByTimeAsync(0);
+    }
+
+    cancelCurrent = async (): Promise<void> => {};
+    hold.handle(
+      {
+        id: MAX_OWED_REPORTS_PER_SESSION + 1,
+        referrer: page,
+        url: 'https://app.example/reports/stopped.pdf',
+      },
+      () => {}
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    const drained = hold.drain('session-1');
+
+    expect(reported).toHaveLength(MAX_OWED_REPORTS_PER_SESSION);
+    expect(drained).toHaveLength(MAX_OWED_REPORTS_PER_SESSION);
+    expect(drained.every(report => report.kept)).toBe(true);
   });
 });
 
@@ -1694,6 +1759,114 @@ describe('the recorded state', () => {
 
     expect(mergeReports([kept], [stopped])).toEqual([kept]);
     expect(mergeReports([stopped], [kept])).toEqual([kept]);
+  });
+
+  it('evicts stopped reports before possibly saved ones, then oldest saved ones', () => {
+    const stopped = Array.from(
+      Array.from({ length: MAX_OWED_REPORTS_PER_SESSION + 5 }).keys(),
+      reportIndex => ({
+        filename: `stopped-${String(reportIndex)}.pdf`,
+        kept: false,
+        tabId: 7,
+      })
+    );
+    const mixed = boundOwedReports([{ filename: 'saved.pdf', kept: true, tabId: 7 }, ...stopped]);
+
+    expect(mixed).toHaveLength(MAX_OWED_REPORTS_PER_SESSION);
+    expect(mixed[0]?.filename).toBe('saved.pdf');
+    expect(mixed[1]?.filename).toBe('stopped-6.pdf');
+    expect(mixed.at(-1)?.filename).toBe('stopped-68.pdf');
+
+    const saved = Array.from(
+      Array.from({ length: MAX_OWED_REPORTS_PER_SESSION + 6 }).keys(),
+      reportIndex => ({
+        filename: `saved-${String(reportIndex)}.pdf`,
+        kept: true,
+        tabId: 7,
+      })
+    );
+    const boundedSaved = boundOwedReports(saved);
+
+    expect(boundedSaved).toHaveLength(MAX_OWED_REPORTS_PER_SESSION);
+    expect(boundedSaved[0]?.filename).toBe('saved-6.pdf');
+    expect(boundedSaved.at(-1)?.filename).toBe('saved-69.pdf');
+  });
+
+  it('compacts an oversized legacy record on hydration without dropping tabs or approvals', async () => {
+    const oversized = Array.from(
+      Array.from({ length: MAX_OWED_REPORTS_PER_SESSION + 6 }).keys(),
+      reportIndex => ({
+        filename: `legacy-${String(reportIndex)}.pdf`,
+        kept: false,
+        since: reportIndex,
+        tabId: 7,
+        url: `https://app.example/reports/legacy-${String(reportIndex)}.pdf`,
+      })
+    );
+    const initial = {
+      'session-1': {
+        need: armedNeed({ url: 'https://app.example/reports/legacy-69.pdf' }),
+        owed: oversized,
+        tabs: [agentTab()],
+      },
+    };
+    const storage = makeStorage({ initial });
+
+    // Legacy records parse without failing: the schema keeps `owed` unconstrained.
+    const read = await readState(makeStorage({ initial }));
+
+    expect(read['session-1']?.owed).toHaveLength(oversized.length);
+
+    startChrome(makeDownloads(), storage);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const stored = z
+      .object({
+        'session-1': z.object({
+          need: z.unknown().optional(),
+          owed: z.array(z.object({ filename: z.string() })),
+          tabs: z.array(z.unknown()),
+        }),
+      })
+      .parse(storage.store());
+
+    expect(stored['session-1'].owed).toHaveLength(MAX_OWED_REPORTS_PER_SESSION);
+    expect(stored['session-1'].owed[0]?.filename).toBe('legacy-6.pdf');
+    expect(stored['session-1'].owed.at(-1)?.filename).toBe('legacy-69.pdf');
+    expect(stored['session-1'].tabs).toHaveLength(1);
+    expect(stored['session-1'].need).toBeDefined();
+    expect(storage.writeCount()).toBe(1);
+  });
+
+  it('skips mirror writes for a stopped report when the stored queue is saturated with saved ones', async () => {
+    const initial = {
+      'session-1': {
+        owed: Array.from(
+          Array.from({ length: MAX_OWED_REPORTS_PER_SESSION }).keys(),
+          reportIndex => ({
+            filename: `saved-${String(reportIndex)}.pdf`,
+            kept: true,
+            since: reportIndex,
+            tabId: 7,
+            url: `https://app.example/reports/saved-${String(reportIndex)}.pdf`,
+          })
+        ),
+        tabs: [agentTab()],
+      },
+    };
+    const storage = makeStorage({ initial });
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(storage.writeCount()).toBe(0);
+
+    hold.handle({ id: 1, referrer: page, url: 'https://app.example/reports/stopped.pdf' }, () => {
+      downloads.order.push('suggest');
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(storage.writeCount()).toBe(0);
   });
 
   /**

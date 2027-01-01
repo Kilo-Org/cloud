@@ -10,6 +10,7 @@
 import { z } from 'zod';
 import {
   approvalNeedSchema,
+  boundOwedReports,
   downloadHoldReportSchema,
   downloadHoldTabSchema,
 } from './browser-download-hold';
@@ -52,7 +53,7 @@ export const mergeSession = ({
 
   return {
     need: existing?.need ?? stored.need,
-    owed: [...stored.owed, ...(existing?.owed ?? [])],
+    owed: mergeReports(existing?.owed ?? [], stored.owed),
     tabs: [...recorded, ...live],
   };
 };
@@ -117,7 +118,7 @@ export const restoreSessions = ({
  * a stopped file's report must never hide one that escaped.
  */
 export const mergeReports = (
-  live: readonly DownloadHoldReport[],
+  live: readonly (DownloadHoldReport | HoldState[string]['owed'][number])[],
   owed: HoldState[string]['owed']
 ): HoldState[string]['owed'] => {
   const merged = new Map<string, HoldState[string]['owed'][number]>();
@@ -131,7 +132,7 @@ export const mergeReports = (
     }
   }
 
-  return [...merged.values()];
+  return boundOwedReports([...merged.values()]);
 };
 
 /** The `storage.session` slice the record needs: the same area the tab leases live in. */

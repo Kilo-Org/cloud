@@ -16,7 +16,7 @@
  * from a session this worker has not restored. Session storage dies with the
  * browser session, which is exactly the lifetime of every fact in it.
  */
-import { createDownloadHold } from './browser-download-hold';
+import { createDownloadHold, queueOwedReport } from './browser-download-hold';
 import type { DownloadHold, DownloadHoldItem, SuggestFilename } from './browser-download-hold';
 import { installDownloadHoldOnGrant } from './browser-download-hold-listener';
 import type {
@@ -236,7 +236,13 @@ export const startDownloadHold = (globals: DownloadHoldGlobals): DownloadHold | 
         return;
       }
 
-      record.owed = [...record.owed, report];
+      const owed = queueOwedReport(record.owed, report);
+
+      if (owed === undefined) {
+        return;
+      }
+
+      record.owed = owed;
       void write();
     },
     onSpent: need => {

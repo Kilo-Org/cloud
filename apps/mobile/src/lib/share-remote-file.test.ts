@@ -226,7 +226,7 @@ describe('getSafeCacheFilename', () => {
     expect(cacheFilename.endsWith('.pdf')).toBe(true);
   });
 
-  it('sanitizes unsafe path characters and embeds the input digest', () => {
+  it('replaces path punctuation and embeds the input digest', () => {
     const id = 'inv/1';
     const filename = 'a b.pdf';
     expect(getSafeCacheFilename({ id, filename })).toBe(

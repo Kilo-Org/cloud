@@ -10,20 +10,29 @@ import {
   trackFactoryProviderCall,
 } from './factory-allocation-evidence.js';
 
+const COUNT_KEY = 'factory-allocation-evidence-count';
+const STOPPED_PREFIX = 'factory-allocation-evidence-stopped:';
+const COMPACT_STOP_PREFIX = 'isolated-allocation-stopped:';
+
 function setup() {
   const values = new Map<string, unknown>([[FACTORY_EVIDENCE_ENABLED, true]]);
+  const listPrefixes: string[] = [];
   const kv: DurableObjectStorage['kv'] = {
     get: <T>(key: string) => values.get(key) as T | undefined,
     put: (key, value) => void values.set(key, value),
     delete: key => values.delete(key),
-    list: <T>({ prefix = '', startAfter = '', limit }: SyncKvListOptions = {}) =>
-      [...values.entries()]
+    list: <T>({ prefix = '', startAfter = '', limit }: SyncKvListOptions = {}) => {
+      listPrefixes.push(prefix);
+      return [...values.entries()]
         .filter(([key]) => key.startsWith(prefix) && key > startAfter)
         .sort(([a], [b]) => a.localeCompare(b))
-        .slice(0, limit) as [string, T][],
+        .slice(0, limit) as [string, T][];
+    },
   };
   return {
     kv,
+    values,
+    listPrefixes,
     dispatch: (id: string) =>
       recordFactoryAllocationDispatch(kv, id, 'cloudflare-containers', 'sandbox'),
   };
@@ -89,6 +98,90 @@ describe('Factory allocation evidence capacity', () => {
     await Promise.all(calls);
     expect(factoryProviderCallUnsettled(kv, id)).toBe(false);
     expect(dispatch(id)).toBe(false);
+  });
+
+  it('tracks the count index and stopped markers without steady-state prefix scans', () => {
+    const { kv, values, listPrefixes, dispatch } = setup();
+    expect(dispatch('allocation-1')).toBe(true);
+    expect(values.get(COUNT_KEY)).toBe(1);
+    expect(listPrefixes).toEqual(['factory-allocation-evidence:']);
+    expect(dispatch('allocation-2')).toBe(true);
+    expect(dispatch('allocation-3')).toBe(true);
+    expect(values.get(COUNT_KEY)).toBe(3);
+    expect(listPrefixes).toEqual(['factory-allocation-evidence:']);
+
+    expect(recordFactoryAllocationStop(kv, 'allocation-2')).toBe(true);
+    expect(values.get(STOPPED_PREFIX + 'allocation-2')).toBe(true);
+
+    for (let i = 4; i <= 256; i++) expect(dispatch(`allocation-${i}`)).toBe(true);
+    expect(values.get(COUNT_KEY)).toBe(256);
+    expect(listPrefixes).toEqual(['factory-allocation-evidence:']);
+
+    expect(
+      recordFactoryAllocationDispatch(kv, 'replacement', 'cloudflare-containers', 'sandbox', {
+        compactStopped: true,
+      })
+    ).toBe(true);
+    expect(values.get(COUNT_KEY)).toBe(256);
+    expect(values.get(COMPACT_STOP_PREFIX + 'allocation-2')).toBe(true);
+    expect(values.has(STOPPED_PREFIX + 'allocation-2')).toBe(false);
+    expect(values.has('factory-allocation-evidence:allocation-2')).toBe(false);
+    expect(values.has('factory-allocation-evidence:replacement')).toBe(true);
+    expect(listPrefixes).toEqual(['factory-allocation-evidence:', STOPPED_PREFIX]);
+  });
+
+  it('bootstraps pre-existing evidence once and persists the index when refusing overflow', () => {
+    const { kv, values, listPrefixes } = setup();
+    for (let i = 0; i < 256; i++) {
+      const id = `legacy-${String(i).padStart(3, '0')}`;
+      values.set(`factory-allocation-evidence:${id}`, {
+        provider: 'cloudflare-containers',
+        allocationName: 'sandbox',
+        dispatchedAt: i,
+        pending: [],
+        stoppedAt: i === 0 || i === 2 ? i : null,
+      });
+    }
+    const compact = (id: string) =>
+      recordFactoryAllocationDispatch(kv, id, 'cloudflare-containers', 'sandbox', {
+        compactStopped: true,
+      });
+
+    expect(() =>
+      recordFactoryAllocationDispatch(kv, 'replacement', 'cloudflare-containers', 'sandbox')
+    ).toThrowError(expect.objectContaining({ code: 'cleanup_required' }));
+    expect(values.get(COUNT_KEY)).toBe(256);
+    expect(values.get(STOPPED_PREFIX + 'legacy-000')).toBe(true);
+    expect(values.get(STOPPED_PREFIX + 'legacy-002')).toBe(true);
+    expect(values.has(STOPPED_PREFIX + 'legacy-001')).toBe(false);
+    expect(listPrefixes).toEqual(['factory-allocation-evidence:']);
+
+    expect(compact('replacement')).toBe(true);
+    expect(values.get(COMPACT_STOP_PREFIX + 'legacy-000')).toBe(true);
+    expect(values.has(STOPPED_PREFIX + 'legacy-000')).toBe(false);
+    expect(values.get(STOPPED_PREFIX + 'legacy-002')).toBe(true);
+    expect(values.get(COUNT_KEY)).toBe(256);
+    expect(listPrefixes).toEqual(['factory-allocation-evidence:', STOPPED_PREFIX]);
+  });
+
+  it('leaves pre-bootstrap stops unindexed until the next dispatch bootstraps', () => {
+    const { kv, values, dispatch } = setup();
+    const legacyEntry = {
+      provider: 'cloudflare-containers',
+      allocationName: 'sandbox',
+      dispatchedAt: 1,
+      pending: [],
+      stoppedAt: null,
+    };
+    values.set('factory-allocation-evidence:legacy', legacyEntry);
+    expect(recordFactoryAllocationStop(kv, 'legacy')).toBe(true);
+    expect(values.has(COUNT_KEY)).toBe(false);
+    expect(values.has(STOPPED_PREFIX + 'legacy')).toBe(false);
+
+    expect(dispatch('fresh')).toBe(true);
+    expect(values.get(COUNT_KEY)).toBe(2);
+    expect(values.get(STOPPED_PREFIX + 'legacy')).toBe(true);
+    expect(values.has(STOPPED_PREFIX + 'fresh')).toBe(false);
   });
 
   it('reclaims terminal slots for isolated workspaces without forgetting exact stops', async () => {

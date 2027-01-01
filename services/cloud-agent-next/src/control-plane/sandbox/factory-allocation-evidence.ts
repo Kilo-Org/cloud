@@ -1,6 +1,8 @@
 import { ProviderCreationError } from '../../sandbox-control/provider.js';
 
 const PREFIX = 'factory-allocation-evidence:';
+const COUNT_KEY = 'factory-allocation-evidence-count';
+const STOPPED_PREFIX = 'factory-allocation-evidence-stopped:';
 export const COMPACT_STOP_PREFIX = 'isolated-allocation-stopped:';
 const MAX_ALLOCATIONS = 256;
 const MAX_PENDING_CALLS = 16;
@@ -21,6 +23,20 @@ type FactoryAllocationEvidence = {
   stoppedAt: number | null;
 };
 
+function bootstrapAllocationIndex(kv: DurableObjectStorage['kv']): number {
+  const entries = Array.from(
+    kv.list<FactoryAllocationEvidence>({ prefix: PREFIX, limit: MAX_ALLOCATIONS })
+  );
+  for (const [entryKey, entry] of entries) {
+    if (entry.stoppedAt != null) {
+      kv.put(STOPPED_PREFIX + entryKey.slice(PREFIX.length), true);
+    }
+  }
+  const count = entries.length;
+  kv.put(COUNT_KEY, count);
+  return count;
+}
+
 export function recordFactoryAllocationDispatch(
   kv: DurableObjectStorage['kv'],
   allocationId: string,
@@ -32,18 +48,28 @@ export function recordFactoryAllocationDispatch(
   const existing = kv.get<FactoryAllocationEvidence>(key);
   if (existing !== undefined) return existing.stoppedAt === null;
   if (kv.get(COMPACT_STOP_PREFIX + allocationId) === true) return false;
-  const entries = Array.from(
-    kv.list<FactoryAllocationEvidence>({ prefix: PREFIX, limit: MAX_ALLOCATIONS })
-  );
-  if (entries.length >= MAX_ALLOCATIONS) {
-    const stopped = options?.compactStopped && entries.find(([, entry]) => entry.stoppedAt != null);
+  const count = kv.get<number>(COUNT_KEY) ?? bootstrapAllocationIndex(kv);
+  if (count >= MAX_ALLOCATIONS) {
+    if (!options?.compactStopped) throw new FactoryAllocationEvidenceFullError();
+    const stopped = Array.from(kv.list<boolean>({ prefix: STOPPED_PREFIX, limit: 1 }))[0];
     if (!stopped) throw new FactoryAllocationEvidenceFullError();
-    const [stoppedKey] = stopped;
+    const [stoppedMarker] = stopped;
+    const stoppedId = stoppedMarker.slice(STOPPED_PREFIX.length);
     // Old stop receipts still need proof after their allocation leaves the bounded tracker.
-    kv.put(COMPACT_STOP_PREFIX + stoppedKey.slice(PREFIX.length), true);
-    kv.delete(stoppedKey);
+    kv.put(COMPACT_STOP_PREFIX + stoppedId, true);
+    kv.delete(PREFIX + stoppedId);
+    kv.delete(stoppedMarker);
+    kv.put(key, {
+      provider,
+      allocationName,
+      dispatchedAt: Date.now(),
+      pending: [],
+      stoppedAt: null,
+    });
+    return true;
   }
   kv.put(key, { provider, allocationName, dispatchedAt: Date.now(), pending: [], stoppedAt: null });
+  kv.put(COUNT_KEY, count + 1);
   return true;
 }
 
@@ -88,6 +114,7 @@ export function recordFactoryAllocationStop(
   )
     return false;
   kv.put(key, { ...entry, pending: [], stoppedAt: Date.now() });
+  if (kv.get(COUNT_KEY) !== undefined) kv.put(STOPPED_PREFIX + allocationId, true);
   return true;
 }
 

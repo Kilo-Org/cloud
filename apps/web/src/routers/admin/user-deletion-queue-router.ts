@@ -107,6 +107,25 @@ const HistoricalUserIdSchema = z
   .min(1)
   .max(USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH);
 
+const SubmitEntrySchema = z
+  .object({
+    email: z.string().max(320).optional(),
+    pylonTicket: z.string().max(256).optional(),
+    trustedUserId: HistoricalUserIdSchema.nullable().optional(),
+  })
+  .refine(entry => Boolean(entry.email?.trim() || entry.pylonTicket?.trim()))
+  .refine(
+    entry =>
+      entry.trustedUserId === undefined ||
+      entry.trustedUserId === null ||
+      Boolean(entry.email?.trim()),
+    { message: 'trustedUserId requires an email target' }
+  );
+
+const SubmitEntriesInputSchema = z.object({
+  entries: z.array(SubmitEntrySchema).min(1).max(100),
+});
+
 const HistoricalUsersInputSchema = z
   .object({
     userIds: z
@@ -414,7 +433,7 @@ export const adminUserDeletionQueueRouter = createTRPCRouter({
 
   submit: adminProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['user_deletion.request.create'] } })
-    .input(EntriesInputSchema)
+    .input(SubmitEntriesInputSchema)
     .mutation(async ({ ctx, input }) => {
       const results = await enqueueUserDeletionTargets({
         actor: { kiloUserId: ctx.user.id, email: ctx.user.google_user_email },

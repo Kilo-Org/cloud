@@ -678,12 +678,32 @@ function AddRequestsDialog({
                 onClick={async () => {
                   if (!preview || preview.accepted.length === 0) return;
                   try {
-                    await submitMutation.mutateAsync({
-                      entries: preview.accepted.map(entry => ({
-                        email: entry.email,
-                        pylonTicket: entry.pylonTicket ?? undefined,
-                      })),
+                    const results = await submitMutation.mutateAsync({
+                      entries: preview.accepted.map(entry =>
+                        entry.email
+                          ? {
+                              email: entry.email,
+                              pylonTicket: entry.pylonTicket ?? undefined,
+                              trustedUserId: entry.userId,
+                            }
+                          : {
+                              email: entry.email,
+                              pylonTicket: entry.pylonTicket ?? undefined,
+                            }
+                      ),
                     });
+                    const failureCodes = results.flatMap(entry =>
+                      entry.status === 'invalid' || entry.status === 'refused' ? [entry.code] : []
+                    );
+                    if (failureCodes.length > 0) {
+                      onSubmitted();
+                      previewVersion.current += 1;
+                      setPreview(null);
+                      toast.error(
+                        `Some requests were not submitted: ${[...new Set(failureCodes)].join(', ')}`
+                      );
+                      return;
+                    }
                     toast.success('Requests submitted');
                     onSubmitted();
                     reset();

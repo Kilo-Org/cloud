@@ -203,6 +203,50 @@ describe('adminUserDeletionQueueRouter', () => {
     ]);
   });
 
+  it('submit accepts a matching trusted user ID', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    const [result] = await caller.admin.userDeletionQueue.submit({
+      entries: [{ email: targetUser.google_user_email, trustedUserId: targetUser.id }],
+    });
+    expect(result?.status).toBe('enqueued');
+    if (result?.status === 'enqueued') requestIds.push(result.requestId);
+  });
+
+  it('submit rejects a mismatched trusted user ID without creating requests', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    const [result] = await caller.admin.userDeletionQueue.submit({
+      entries: [{ email: targetUser.google_user_email, trustedUserId: regularUser.id }],
+    });
+    expect(result).toEqual({ status: 'invalid', code: 'user_hint_mismatch' });
+    const rows = await db
+      .select()
+      .from(user_deletion_requests)
+      .where(eq(user_deletion_requests.user_id, targetUser.id));
+    expect(rows).toHaveLength(0);
+  });
+
+  it('submit rejects a null trusted user ID when the email now has a live user', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    const [result] = await caller.admin.userDeletionQueue.submit({
+      entries: [{ email: targetUser.google_user_email, trustedUserId: null }],
+    });
+    expect(result).toEqual({ status: 'invalid', code: 'user_hint_mismatch' });
+    const rows = await db
+      .select()
+      .from(user_deletion_requests)
+      .where(eq(user_deletion_requests.user_id, targetUser.id));
+    expect(rows).toHaveLength(0);
+  });
+
+  it('submit rejects a non-null trusted user ID without an email target', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    await expect(
+      caller.admin.userDeletionQueue.submit({
+        entries: [{ pylonTicket: '#iss-ticket', trustedUserId: targetUser.id }],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
   it('submit returns already_active for a duplicate target', async () => {
     const caller = await createSessionCallerForUser(admin.id);
     const first = await caller.admin.userDeletionQueue.submit({

@@ -37,6 +37,19 @@ const mockReplace = jest.fn<(url: string, options?: { scroll?: boolean }) => voi
 const mockPush = jest.fn<(url: string, options?: { scroll?: boolean }) => void>();
 const mockListInputs: Array<{ tab: string; searchEmail?: string; limit: number }> = [];
 const mockTabsState: { onValueChange?: (value: string) => void } = {};
+const mockParsedEntries: {
+  value: Array<{ email?: string; pylonTicket?: string }>;
+} = { value: [] };
+const mockPreviewResult: { value: unknown } = {
+  value: { accepted: [], rejected: [] },
+};
+const mockSubmitResult: { value: unknown } = { value: [] };
+const mockPreviewMutateAsync = jest.fn<(input: unknown) => Promise<unknown>>();
+const mockSubmitMutateAsync = jest.fn<(input: unknown) => Promise<unknown>>();
+const mockInvalidateQueries = jest.fn<(filters?: unknown) => Promise<void>>();
+const mockToastError = jest.fn();
+const mockToastSuccess = jest.fn();
+const mockToastInfo = jest.fn();
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush, replace: mockReplace }),
@@ -48,19 +61,20 @@ jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     admin: {
       userDeletionQueue: {
-        summary: { queryOptions: () => ({ queryKey: ['summary'] }) },
+        summary: { queryOptions: () => ({ queryKey: ['summary'] }), queryFilter: () => ({}) },
         list: {
           queryOptions: (input: (typeof mockListInputs)[number]) => {
             mockListInputs.push(input);
             return { queryKey: ['list', input] };
           },
+          queryFilter: () => ({}),
         },
         attentionGroups: {
           queryOptions: () => ({ queryKey: ['attentionGroups'] }),
           queryFilter: () => ({}),
         },
-        preview: { mutationOptions: () => ({}) },
-        submit: { mutationOptions: () => ({}) },
+        preview: { mutationOptions: () => ({ mutationKey: ['preview'] }) },
+        submit: { mutationOptions: () => ({ mutationKey: ['submit'] }) },
         substackCredential: {
           queryOptions: () => ({ queryKey: ['substackCredential'] }),
           queryFilter: () => ({}),
@@ -76,14 +90,22 @@ jest.mock('@/lib/trpc/utils', () => ({
 
 jest.mock('@tanstack/react-query', () => ({
   keepPreviousData: Symbol('keepPreviousData'),
-  useQueryClient: () => ({ invalidateQueries: jest.fn() }),
-  useMutation: () => ({
-    mutate: jest.fn(),
-    mutateAsync: jest.fn(),
-    isPending: false,
-    reset: jest.fn(),
-    error: null,
-  }),
+  useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
+  useMutation: (options?: { mutationKey?: string[] }) => {
+    const key = options?.mutationKey?.[0];
+    return {
+      mutate: jest.fn(),
+      mutateAsync:
+        key === 'preview'
+          ? mockPreviewMutateAsync
+          : key === 'submit'
+            ? mockSubmitMutateAsync
+            : jest.fn(),
+      isPending: false,
+      reset: jest.fn(),
+      error: null,
+    };
+  },
   useQuery: (options: { queryKey?: unknown[] }) => {
     const key = options?.queryKey;
     if (Array.isArray(key) && key[0] === 'summary') {
@@ -115,7 +137,7 @@ jest.mock('@tanstack/react-query', () => ({
 }));
 
 jest.mock('sonner', () => ({
-  toast: { error: jest.fn(), success: jest.fn(), info: jest.fn() },
+  toast: { error: mockToastError, success: mockToastSuccess, info: mockToastInfo },
 }));
 
 jest.mock('@/lib/utils', () => ({
@@ -140,7 +162,7 @@ jest.mock('./deletion-queue-format', () => ({
   formatAge: () => '',
   formatTimestamp: () => '',
   humanizeToken: (value: string) => value,
-  parseDeletionEntries: () => [],
+  parseDeletionEntries: (text: string) => (text.trim() ? mockParsedEntries.value : []),
   parseDeletionQueueTab: (value: string | null) => (value === 'completed' ? 'completed' : 'open'),
   shortId: (value: string) => value,
   statusBadgeClass: () => '',
@@ -199,12 +221,18 @@ jest.mock('@/components/ui/button', () => ({
 }));
 
 jest.mock('@/components/ui/dialog', () => ({
-  Dialog: () => null,
-  DialogContent: () => null,
-  DialogDescription: () => null,
-  DialogFooter: () => null,
-  DialogHeader: () => null,
-  DialogTitle: () => null,
+  Dialog: ({ open, children }: { open?: boolean; children?: React.ReactNode }) =>
+    open ? createElement('div', null, children) : null,
+  DialogContent: ({ children }: { children?: React.ReactNode }) =>
+    createElement('div', null, children),
+  DialogDescription: ({ children }: { children?: React.ReactNode }) =>
+    createElement('div', null, children),
+  DialogFooter: ({ children }: { children?: React.ReactNode }) =>
+    createElement('div', null, children),
+  DialogHeader: ({ children }: { children?: React.ReactNode }) =>
+    createElement('div', null, children),
+  DialogTitle: ({ children }: { children?: React.ReactNode }) =>
+    createElement('div', null, children),
 }));
 
 jest.mock('@/components/ui/input', () => ({
@@ -227,6 +255,11 @@ jest.mock('@/components/ui/sheet', () => ({
 
 jest.mock('@/components/ui/skeleton', () => ({
   Skeleton: () => null,
+}));
+
+jest.mock('@/components/ui/textarea', () => ({
+  Textarea: ({ onChange, ...props }: React.TextareaHTMLAttributes<HTMLTextAreaElement>) =>
+    createElement('textarea', { ...props, onInput: onChange }),
 }));
 
 jest.mock('@/components/ui/table', () => ({
@@ -566,5 +599,170 @@ describe('DeletionQueueContent email filter', () => {
 
     expect(mockReplace).toHaveBeenCalledTimes(1);
     expect(urlsExposeCanary(canary)).toBe(false);
+  });
+});
+
+describe('DeletionQueueContent add requests dialog', () => {
+  let Content: typeof DeletionQueueContentComponent;
+  let root: Root;
+
+  function findButton(label: string) {
+    const button = [...dom.container.querySelectorAll('button')].find(
+      candidate => candidate.textContent?.trim() === label
+    );
+    if (!button) throw new Error(`Button ${label} missing`);
+    return button;
+  }
+
+  async function renderContent() {
+    await act(async () => {
+      root.render(createElement(Content));
+      await Promise.resolve();
+    });
+  }
+
+  async function clickButton(label: string) {
+    await act(async () => {
+      findButton(label).dispatchEvent(new Event('click', { bubbles: true }));
+      await Promise.resolve();
+    });
+  }
+
+  async function typeEntries(value: string) {
+    const textarea = dom.container.querySelector<HTMLTextAreaElement>('#deletion-entries');
+    if (!textarea) throw new Error('Entries textarea missing');
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(textarea), 'value')?.set;
+      if (!setter) throw new Error('Textarea value setter missing');
+      setter.call(textarea, value);
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+
+  beforeEach(async () => {
+    mockSearchParams = new URLSearchParams();
+    mockReplace.mockClear();
+    mockPush.mockClear();
+    mockListInputs.length = 0;
+    mockTabsState.onValueChange = undefined;
+    mockParsedEntries.value = [];
+    mockPreviewResult.value = { accepted: [], rejected: [] };
+    mockSubmitResult.value = [];
+    mockPreviewMutateAsync.mockReset();
+    mockPreviewMutateAsync.mockImplementation(async () => mockPreviewResult.value);
+    mockSubmitMutateAsync.mockReset();
+    mockSubmitMutateAsync.mockImplementation(async () => mockSubmitResult.value);
+    mockInvalidateQueries.mockReset();
+    mockInvalidateQueries.mockResolvedValue(undefined);
+    mockToastError.mockClear();
+    mockToastSuccess.mockClear();
+    mockToastInfo.mockClear();
+    const { createRoot } = await import('react-dom/client');
+    const { DeletionQueueContent } = await import('./DeletionQueueContent');
+    Content = DeletionQueueContent;
+    root = createRoot(dom.container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+  });
+
+  it('forwards previewed user IDs for emails and omits them for tickets', async () => {
+    mockParsedEntries.value = [
+      { email: 'person@example.com' },
+      { email: 'absent@example.com' },
+      { pylonTicket: '#123' },
+    ] as Array<{ email: string; pylonTicket?: string }>;
+    mockPreviewResult.value = {
+      accepted: [
+        {
+          ok: true,
+          email: 'person@example.com',
+          pylonTicket: null,
+          warnings: [],
+          userId: 'user-1',
+        },
+        {
+          ok: true,
+          email: 'absent@example.com',
+          pylonTicket: null,
+          warnings: [],
+          userId: null,
+        },
+        {
+          ok: true,
+          email: '',
+          pylonTicket: '#123',
+          warnings: [],
+          userId: null,
+        },
+      ],
+      rejected: [],
+    };
+    mockSubmitResult.value = [
+      { status: 'enqueued', requestId: 'request-1' },
+      { status: 'enqueued', requestId: 'request-2' },
+      { status: 'enqueued', requestId: 'request-3' },
+    ];
+    await renderContent();
+    await clickButton('Add requests');
+    await typeEntries('person@example.com\nabsent@example.com\n#123');
+    await clickButton('Preview');
+    await clickButton('Confirm submit');
+
+    expect(mockSubmitMutateAsync).toHaveBeenCalledTimes(1);
+    const payload = mockSubmitMutateAsync.mock.calls[0]?.[0] as {
+      entries: Array<Record<string, unknown>>;
+    };
+    expect(payload.entries).toEqual([
+      {
+        email: 'person@example.com',
+        pylonTicket: undefined,
+        trustedUserId: 'user-1',
+      },
+      {
+        email: 'absent@example.com',
+        pylonTicket: undefined,
+        trustedUserId: null,
+      },
+      {
+        email: '',
+        pylonTicket: '#123',
+      },
+    ]);
+    expect(payload.entries[2]).not.toHaveProperty('trustedUserId');
+    expect(mockToastSuccess).toHaveBeenCalledWith('Requests submitted');
+  });
+
+  it('keeps the dialog open and clears stale preview on invalid submit', async () => {
+    mockParsedEntries.value = [{ email: 'person@example.com' }];
+    mockPreviewResult.value = {
+      accepted: [
+        {
+          ok: true,
+          email: 'person@example.com',
+          pylonTicket: null,
+          warnings: [],
+          userId: 'user-1',
+        },
+      ],
+      rejected: [],
+    };
+    mockSubmitResult.value = [{ status: 'invalid', code: 'user_hint_mismatch' }];
+    await renderContent();
+    await clickButton('Add requests');
+    await typeEntries('person@example.com');
+    await clickButton('Preview');
+    expect(dom.container.textContent).toContain('Accepted (1)');
+
+    await clickButton('Confirm submit');
+
+    expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining('user_hint_mismatch'));
+    expect(mockToastSuccess).not.toHaveBeenCalled();
+    expect(mockInvalidateQueries).toHaveBeenCalled();
+    const textarea = dom.container.querySelector<HTMLTextAreaElement>('#deletion-entries');
+    expect(textarea?.value).toBe('person@example.com');
+    expect(dom.container.textContent).not.toContain('Accepted (1)');
+    expect(findButton('Confirm submit')).toBeDefined();
   });
 });

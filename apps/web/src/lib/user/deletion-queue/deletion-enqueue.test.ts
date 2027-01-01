@@ -376,6 +376,29 @@ describe('enqueueUserDeletionTargets', () => {
       targets: [{ email: user.google_user_email, trustedUserId: other.id }],
     });
     expect(result).toEqual({ status: 'invalid', code: 'user_hint_mismatch' });
+    expect(await db.select().from(user_deletion_requests)).toHaveLength(0);
+    expect(await db.select().from(user_deletion_steps)).toHaveLength(0);
+  });
+
+  it('rejects a null trusted user-id hint when the email resolves to a live user', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ google_user_email: 'new-live-user@example.com' });
+    const [result] = await enqueueUserDeletionTargets({
+      actor: { kiloUserId: admin.id },
+      targets: [{ email: user.google_user_email, trustedUserId: null }],
+    });
+    expect(result).toEqual({ status: 'invalid', code: 'user_hint_mismatch' });
+    expect(await db.select().from(user_deletion_requests)).toHaveLength(0);
+    expect(await db.select().from(user_deletion_steps)).toHaveLength(0);
+  });
+
+  it('enqueues a null trusted user-id hint when the email has no live user', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const [result] = await enqueueUserDeletionTargets({
+      actor: { kiloUserId: admin.id },
+      targets: [{ email: 'still-absent@example.com', trustedUserId: null }],
+    });
+    expect(result.status).toBe('enqueued');
   });
 
   it('deduplicates repeated targets, preserves result order, and uses one transaction', async () => {

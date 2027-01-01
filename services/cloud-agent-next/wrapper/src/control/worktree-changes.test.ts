@@ -8,6 +8,7 @@ import { restoreWorktreeRecovery } from '../control-plane/worktree-recovery.js';
 import {
   MAX_WORKTREE_CHANGES_BYTES,
   MAX_WORKTREE_PATCH_LINES,
+  jsonUtf8ByteLength,
 } from '../../../src/shared/worktree-changes-wire.js';
 import { git as runGit } from '../utils.js';
 const originalFsPromises = await import('node:fs/promises');
@@ -38,7 +39,8 @@ const fsPromisesModule = () => ({
   },
 });
 await mock.module('fs/promises', fsPromisesModule);
-const { collectWorktreeChanges, collectWorktreeSnapshot } = await import('./worktree-changes.js');
+const { collectValidatedWorktreeSnapshot, collectWorktreeChanges, collectWorktreeSnapshot } =
+  await import('./worktree-changes.js');
 
 let directory: string;
 const env = {
@@ -83,6 +85,19 @@ afterEach(async () => {
 });
 
 describe('scoped worktree capture', () => {
+  it('returns exact validated capture sizes from the collector', async () => {
+    await commit('committed\n');
+    await writeFile(join(directory, 'same.txt'), 'working\n');
+    const validated = await collectValidatedWorktreeSnapshot(directory, { revision: 1 });
+    expect(validated.recordBytes).toEqual(
+      validated.capture.files.map(file => jsonUtf8ByteLength(file))
+    );
+    expect(validated.summaryBytes).toBe(jsonUtf8ByteLength(validated.capture.summary));
+    expect(validated.snapshotBytes).toBe(jsonUtf8ByteLength(validated.capture));
+    const plain = await collectWorktreeSnapshot(directory, { revision: 1 });
+    expect(plain).toEqual(validated.capture);
+  });
+
   it('captures the same path in both scopes using HEAD content rather than staged or working content', async () => {
     await commit('committed\n');
     await writeFile(join(directory, 'same.txt'), 'staged\n');

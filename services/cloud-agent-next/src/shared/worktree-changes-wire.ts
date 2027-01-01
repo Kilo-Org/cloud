@@ -329,15 +329,24 @@ export const worktreeFileRecordSchema = worktreeFileRecordBaseSchema.refine(
   'Worktree file record exceeds the size limit'
 ) satisfies z.ZodType<PublicWorktreeFileRecord>;
 
-export function worktreeSnapshotCaptureByteLength(
+type MeasuredWorktreeSnapshotCapture = {
+  summaryBytes: number;
+  recoveryBytes: number;
+  recordBytes: number[];
+  snapshotBytes: number;
+};
+
+function measureWorktreeSnapshotCapture(
   capture: PublicWorktreeSnapshotCapture
-): number | null {
+): MeasuredWorktreeSnapshotCapture | null {
   const summaryBytes = jsonUtf8ByteLength(capture.summary);
   if (summaryBytes > MAX_WORKTREE_CHANGES_BYTES) return null;
+  const recordBytes = new Array<number>(capture.files.length);
   let filesBytes = 0;
-  for (const file of capture.files) {
-    const fileBytes = jsonUtf8ByteLength(file);
+  for (let index = 0; index < capture.files.length; index += 1) {
+    const fileBytes = jsonUtf8ByteLength(capture.files[index]);
     if (fileBytes > MAX_WORKTREE_FILE_BYTES) return null;
+    recordBytes[index] = fileBytes;
     filesBytes += fileBytes;
   }
   let recoveryBytes = 0;
@@ -352,7 +361,15 @@ export function worktreeSnapshotCaptureByteLength(
     filesBytes +
     separatorBytes +
     (capture.recovery !== undefined ? 12 + recoveryBytes : 0);
-  return snapshotBytes <= MAX_WORKTREE_SNAPSHOT_BYTES ? snapshotBytes : null;
+  return snapshotBytes <= MAX_WORKTREE_SNAPSHOT_BYTES
+    ? { summaryBytes, recoveryBytes, recordBytes, snapshotBytes }
+    : null;
+}
+
+export function worktreeSnapshotCaptureByteLength(
+  capture: PublicWorktreeSnapshotCapture
+): number | null {
+  return measureWorktreeSnapshotCapture(capture)?.snapshotBytes ?? null;
 }
 
 const worktreeSnapshotCaptureBaseSchema = z
@@ -382,9 +399,57 @@ const worktreeSnapshotCaptureBaseSchema = z
 export { worktreeSnapshotCaptureBaseSchema };
 
 export const worktreeSnapshotCaptureSchema = worktreeSnapshotCaptureBaseSchema.refine(
-  capture => worktreeSnapshotCaptureByteLength(capture) !== null,
+  capture => measureWorktreeSnapshotCapture(capture) !== null,
   'Worktree snapshot exceeds the size limit'
 ) satisfies z.ZodType<PublicWorktreeSnapshotCapture>;
+
+/**
+ * An internally validated capture with the exact encoded sizes measured at the
+ * validation boundary, so downstream budgeting and diff conversion do not scan
+ * the same records again.
+ */
+export class ValidatedWorktreeSnapshotCapture {
+  readonly capture: WorktreeSnapshotCapture;
+  readonly summaryBytes: number;
+  readonly recoveryBytes: number;
+  readonly recordBytes: readonly number[];
+  readonly snapshotBytes: number;
+
+  constructor(
+    capture: WorktreeSnapshotCapture,
+    summaryBytes: number,
+    recoveryBytes: number,
+    recordBytes: readonly number[],
+    snapshotBytes: number
+  ) {
+    this.capture = capture;
+    this.summaryBytes = summaryBytes;
+    this.recoveryBytes = recoveryBytes;
+    this.recordBytes = recordBytes;
+    this.snapshotBytes = snapshotBytes;
+  }
+}
+
+export type WorktreeSnapshotCaptureResult =
+  | WorktreeSnapshotCapture
+  | ValidatedWorktreeSnapshotCapture;
+
+/** Validates an untrusted capture and measures its exact record sizes once. */
+export function validateWorktreeSnapshotCapture(
+  input: unknown
+): ValidatedWorktreeSnapshotCapture | null {
+  const parsed = worktreeSnapshotCaptureBaseSchema.safeParse(input);
+  if (!parsed.success) return null;
+  const measured = measureWorktreeSnapshotCapture(parsed.data);
+  if (measured === null) return null;
+  return new ValidatedWorktreeSnapshotCapture(
+    parsed.data,
+    measured.summaryBytes,
+    measured.recoveryBytes,
+    measured.recordBytes,
+    measured.snapshotBytes
+  );
+}
 
 export const sessionGitSnapshotPayloadSchema = sessionGitSummaryPayloadSchema;
 export const sessionGitSnapshotResultSchema = worktreeSnapshotCaptureSchema;

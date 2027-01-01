@@ -47,6 +47,35 @@ export const groupedWorktreeSnapshotSchema = z
 
 export type GroupedWorktreeSnapshot = z.infer<typeof groupedWorktreeSnapshotSchema>;
 
+const groupedWorktreeSnapshotEnvelopeSchema = z
+  .object({
+    repositories: z
+      .array(
+        z
+          .object({
+            directory: z.string().min(1).max(1024),
+            repoFullName: z.string().min(1).max(500),
+            capture: z.custom<unknown>(
+              value => typeof value === 'object' && value !== null,
+              'Expected a worktree snapshot capture'
+            ),
+          })
+          .strict()
+      )
+      .min(1)
+      .max(MAX_WORKTREE_REPOSITORIES),
+  })
+  .strict();
+
+/**
+ * Validates the grouped repository envelope without revalidating trusted
+ * captures. Captures inside the envelope have already been validated at the
+ * capture boundary and budgeted as a group.
+ */
+export function isValidGroupedWorktreeSnapshotEnvelope(value: unknown): boolean {
+  return groupedWorktreeSnapshotEnvelopeSchema.safeParse(value).success;
+}
+
 function groupedWorktreeSnapshotByteLength(grouped: {
   repositories: Array<{
     directory: string;

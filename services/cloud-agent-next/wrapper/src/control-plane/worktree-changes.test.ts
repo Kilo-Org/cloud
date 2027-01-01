@@ -124,6 +124,43 @@ describe('control-plane wrapper worktree changes', () => {
     expect(frames).toMatchObject([{ type: 'worktree.result', requestId: 'req-2', ok: true }]);
   });
 
+  it('rejects an invalid grouped capture as a protocol error', async () => {
+    const invalid = {
+      summary: SUMMARY,
+      files: [
+        {
+          schemaVersion: 1,
+          revision: 1,
+          path: 'missing.txt',
+          diff: { status: 'omitted', reason: 'budget_exhausted' },
+          content: { status: 'unavailable', reason: 'budget_exhausted' },
+        },
+      ],
+    } as unknown as WorktreeSnapshotCapture;
+    const { adapter, frames } = harness({
+      roots: () => [
+        { directory: '/workspace/a', repoFullName: 'acme/a', requestedBranch: undefined },
+      ],
+      captureSnapshot: async () => invalid,
+    });
+
+    await adapter.handle({
+      type: 'worktree.snapshot',
+      requestId: 'req-invalid',
+      session,
+      payload: { revision: 1 },
+    });
+
+    expect(frames).toEqual([
+      {
+        type: 'worktree.result',
+        requestId: 'req-invalid',
+        ok: false,
+        error: { code: 'protocol_error', message: 'Invalid worktree result', retryable: false },
+      },
+    ]);
+  });
+
   it('rejects a result whose revision does not match the request', async () => {
     const { adapter, frames } = harness({
       captureSnapshot: async () => SNAPSHOT,

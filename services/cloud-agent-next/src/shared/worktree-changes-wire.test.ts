@@ -32,6 +32,7 @@ import {
   sessionGitSummaryResultSchema,
   sessionGitSnapshotPayloadSchema,
   sessionGitSnapshotResultSchema,
+  validateWorktreeSnapshotCapture,
   worktreeChangesFileSchema,
   worktreeFileOmissionReasonSchema,
   worktreeFileRecordSchema,
@@ -614,6 +615,26 @@ describe('standalone worktree wire/public schema parity', () => {
         new TextEncoder().encode(JSON.stringify(value)).byteLength
       );
     }
+  });
+
+  it('returns exact per-record encoded sizes for escaped and Unicode captures', () => {
+    const record = {
+      ...savedFile,
+      diff: { status: 'available' as const, patch: 'diff\n+"漢😀\\\t"\n' },
+      content: { status: 'available' as const, source: 'current' as const, text: '漢😀"\\\n' },
+    };
+    const recovery = {
+      files: [{ path: file.path, status: 'modified' as const, patch: 'patch "漢😀"' }],
+    };
+    const snapshot = { summary: capture, files: [record], recovery };
+    const validated = validateWorktreeSnapshotCapture(snapshot);
+    expect(validated).not.toBeNull();
+    expect(validated?.capture).toEqual(snapshot);
+    expect(validated?.summaryBytes).toBe(jsonUtf8ByteLength(snapshot.summary));
+    expect(validated?.recoveryBytes).toBe(jsonUtf8ByteLength(snapshot.recovery));
+    expect(validated?.recordBytes).toEqual([jsonUtf8ByteLength(record)]);
+    expect(validated?.snapshotBytes).toBe(jsonUtf8ByteLength(snapshot));
+    expect(validateWorktreeSnapshotCapture({ ...snapshot, files: [] })).toBeNull();
   });
 
   it('validates worktree snapshots without JSON.stringify or TextEncoder encoding', () => {

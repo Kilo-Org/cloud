@@ -10,6 +10,7 @@ import {
 import {
   flattenGroupedSnapshot,
   groupedWorktreeSnapshotSchema,
+  isValidGroupedWorktreeSnapshotEnvelope,
   parseReportedSnapshot,
   type GroupedWorktreeSnapshot,
   type RouteRepository,
@@ -74,6 +75,51 @@ describe('groupedWorktreeSnapshotSchema', () => {
     expect(groupedWorktreeSnapshotSchema.safeParse(valid.repositories[0]?.capture).success).toBe(
       false
     );
+  });
+
+  it('validates the repository envelope without parsing trusted captures', () => {
+    let accessed = false;
+    const captureValue = Object.defineProperty({}, 'files', {
+      get() {
+        accessed = true;
+        return [];
+      },
+    });
+    const value = {
+      repositories: [
+        { directory: '/workspace/web', repoFullName: 'acme/web', capture: captureValue },
+      ],
+    };
+    expect(isValidGroupedWorktreeSnapshotEnvelope(value)).toBe(true);
+    expect(accessed).toBe(false);
+    expect(isValidGroupedWorktreeSnapshotEnvelope({ ...valid, extra: true })).toBe(false);
+    expect(isValidGroupedWorktreeSnapshotEnvelope({ repositories: [] })).toBe(false);
+    expect(
+      isValidGroupedWorktreeSnapshotEnvelope({
+        repositories: [
+          { directory: `/${'x'.repeat(1024)}`, repoFullName: 'acme/web', capture: captureValue },
+        ],
+      })
+    ).toBe(false);
+    expect(
+      isValidGroupedWorktreeSnapshotEnvelope({
+        repositories: [
+          { directory: '/workspace/web', repoFullName: 'x'.repeat(501), capture: captureValue },
+        ],
+      })
+    ).toBe(false);
+    expect(
+      isValidGroupedWorktreeSnapshotEnvelope({
+        repositories: [
+          {
+            directory: '/workspace/web',
+            repoFullName: 'acme/web',
+            capture: captureValue,
+            extra: true,
+          },
+        ],
+      })
+    ).toBe(false);
   });
 });
 

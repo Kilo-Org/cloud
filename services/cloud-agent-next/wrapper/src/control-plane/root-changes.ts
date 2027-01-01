@@ -1,13 +1,16 @@
 import type { SnapshotFileDiff } from '@kilocode/sdk/v2';
 import {
   MAX_WORKTREE_SNAPSHOT_BYTES,
+  ValidatedWorktreeSnapshotCapture,
   jsonStringUtf8ByteLength,
   jsonUtf8ByteLength,
+  validateWorktreeSnapshotCapture,
   worktreeChangesBaseRef,
   worktreeSnapshotCaptureSchema,
   type SessionGitSummaryPayload,
   type WorktreeFileRecord,
   type WorktreeSnapshotCapture,
+  type WorktreeSnapshotCaptureResult,
 } from '../../../src/shared/worktree-changes-wire.js';
 import { pathBelowCwd } from '../../../src/shared/environment-workspace.js';
 import type { GroupedWorktreeSnapshot } from '../../../src/shared/worktree-groups.js';
@@ -30,12 +33,22 @@ export function rootBaseRef(root: RouteRoot): string | undefined {
 export type CaptureRoot = (
   directory: string,
   payload: SessionGitSummaryPayload
-) => Promise<WorktreeSnapshotCapture>;
+) => Promise<WorktreeSnapshotCaptureResult>;
+
+/** Independent roots captured in parallel, matching the wrapper's per-root bound. */
+export const ROOT_SNAPSHOT_CONCURRENCY = 4;
 
 const GROUPED_ENVELOPE_BYTES = 19;
 const GROUP_SHELL_BYTES = 41;
 const CAPTURE_SHELL_BYTES = 23;
 const RECOVERY_FIELD_BYTES = 12;
+
+export class InvalidWorktreeSnapshotError extends Error {
+  constructor() {
+    super('Invalid worktree snapshot');
+    this.name = 'InvalidWorktreeSnapshotError';
+  }
+}
 
 function captureShellBytes(
   capture: Pick<WorktreeSnapshotCapture, 'summary' | 'files' | 'recovery'>
@@ -45,6 +58,15 @@ function captureShellBytes(
     bytes += RECOVERY_FIELD_BYTES + jsonUtf8ByteLength(capture.recovery);
   }
   if (capture.files.length > 1) bytes += capture.files.length - 1;
+  return bytes;
+}
+
+function validatedCaptureShellBytes(capture: ValidatedWorktreeSnapshotCapture): number {
+  let bytes = CAPTURE_SHELL_BYTES + capture.summaryBytes;
+  if (capture.capture.recovery !== undefined) {
+    bytes += RECOVERY_FIELD_BYTES + capture.recoveryBytes;
+  }
+  if (capture.capture.files.length > 1) bytes += capture.capture.files.length - 1;
   return bytes;
 }
 
@@ -75,110 +97,239 @@ type BudgetActiveRecord = {
   delta: number;
   cumulative: number;
   placeholder: WorktreeFileRecord;
+  placeholderSize: number;
 };
 
-/** Captures every root of a V2 route, each against its own base. One failing root fails the capture. */
-export async function captureRootSnapshots(input: {
+type RootSnapshotPlan = {
+  directory: string;
+  repoFullName: string;
+  payload: SessionGitSummaryPayload;
+};
+
+type BuiltRootSnapshot = {
+  directory: string;
+  repoFullName: string;
+  summary: WorktreeSnapshotCapture['summary'];
+  recovery: WorktreeSnapshotCapture['recovery'];
+  files: WorktreeFileRecord[];
+  summaryBytes: number;
+  recoveryBytes: number;
+  recordBytes: number[];
+};
+
+export type ValidatedRootSnapshotRepository = {
+  directory: string;
+  repoFullName: string;
+  capture: ValidatedWorktreeSnapshotCapture;
+};
+
+export type ValidatedGroupedWorktreeSnapshot = {
+  grouped: GroupedWorktreeSnapshot;
+  repositories: ValidatedRootSnapshotRepository[];
+  bytes: number;
+};
+
+type CaptureRootSnapshotsInput = {
   roots: readonly RouteRoot[];
   revision: number;
   capture: CaptureRoot;
-}): Promise<GroupedWorktreeSnapshot> {
-  const groups: Array<{
-    directory: string;
-    repoFullName: string;
-    summary: WorktreeSnapshotCapture['summary'];
-    recovery: WorktreeSnapshotCapture['recovery'];
-    files: WorktreeFileRecord[];
-  }> = [];
-  const active: BudgetActiveRecord[] = [];
-  const limit = MAX_WORKTREE_SNAPSHOT_BYTES;
-  let omittedTotal = GROUPED_ENVELOPE_BYTES;
-  let currentTotal = omittedTotal;
-  for (const root of input.roots) {
+};
+
+type CaptureOutcome =
+  | { ok: true; capture: ValidatedWorktreeSnapshotCapture }
+  | { ok: false; error: unknown };
+
+/**
+ * Captures every root of a V2 route, each against its own base, with bounded
+ * concurrency while keeping budget decisions in repository order. One failing
+ * root fails the whole capture after every started capture settles.
+ */
+export async function captureRootSnapshotsValidated(
+  input: CaptureRootSnapshotsInput
+): Promise<ValidatedGroupedWorktreeSnapshot> {
+  const plans: RootSnapshotPlan[] = input.roots.map(root => {
     if (!isEnvironmentRoot(root)) {
       throw new Error('A multi-repository route names every repository');
     }
     const baseRef = rootBaseRef(root);
-    const capture = await input.capture(root.directory, {
-      revision: input.revision,
-      ...(baseRef === undefined ? {} : { baseRef }),
-    });
-    const files = capture.files;
-    const placeholders = new Array<WorktreeFileRecord>(files.length);
-    const placeholderBytes = new Array<number>(files.length);
-    let placeholderTotal = 0;
-    for (let index = 0; index < files.length; index += 1) {
-      const record = files[index];
-      const placeholder = omittedRecord(record.revision, record, 'budget_exhausted');
-      placeholders[index] = placeholder;
-      const bytes = jsonUtf8ByteLength(placeholder);
-      placeholderBytes[index] = bytes;
-      placeholderTotal += bytes;
-    }
-    const shellBytes = groupShellBytes(root.directory, root.repoFullName, capture);
-    const omittedDelta = (groups.length > 0 ? 1 : 0) + shellBytes + placeholderTotal;
-    const groupIndex = groups.length;
-    groups.push({
+    return {
       directory: root.directory,
       repoFullName: root.repoFullName,
-      summary: capture.summary,
-      recovery: capture.recovery,
-      files: placeholders.slice(),
-    });
-    omittedTotal += omittedDelta;
-    currentTotal += omittedDelta;
-    if (currentTotal > limit) {
-      const activeTotal = active.length > 0 ? active[active.length - 1].cumulative : 0;
-      const maxActiveBytes = limit - (currentTotal - activeTotal);
-      let low = 0;
-      let high = active.length;
-      while (low < high) {
-        const middle = (low + high) >>> 1;
-        if (active[middle].cumulative <= maxActiveBytes) low = middle + 1;
-        else high = middle;
+      payload: {
+        revision: input.revision,
+        ...(baseRef === undefined ? {} : { baseRef }),
+      },
+    };
+  });
+  const limit = MAX_WORKTREE_SNAPSHOT_BYTES;
+  const groups: BuiltRootSnapshot[] = [];
+  const active: BudgetActiveRecord[] = [];
+  let omittedTotal = GROUPED_ENVELOPE_BYTES;
+  let currentTotal = omittedTotal;
+  const started = new Map<number, Promise<CaptureOutcome>>();
+  let nextStart = 0;
+
+  const runCapture = (plan: RootSnapshotPlan): Promise<CaptureOutcome> => {
+    return (async () => {
+      try {
+        const result = await input.capture(plan.directory, plan.payload);
+        if (result instanceof ValidatedWorktreeSnapshotCapture) {
+          return { ok: true, capture: result };
+        }
+        const validated = validateWorktreeSnapshotCapture(result);
+        if (validated === null) throw new InvalidWorktreeSnapshotError();
+        return { ok: true, capture: validated };
+      } catch (error) {
+        return { ok: false, error };
       }
-      const keepCount = low;
-      for (let index = active.length - 1; index >= keepCount; index -= 1) {
-        const entry = active[index];
-        groups[entry.groupIndex].files[entry.fileIndex] = entry.placeholder;
-        currentTotal -= entry.delta;
-      }
-      active.length = keepCount;
+    })();
+  };
+
+  const fill = () => {
+    while (started.size < ROOT_SNAPSHOT_CONCURRENCY && nextStart < plans.length) {
+      const index = nextStart;
+      nextStart += 1;
+      const plan = plans[index];
+      if (plan === undefined) return;
+      started.set(index, runCapture(plan));
     }
-    for (let index = 0; index < files.length; index += 1) {
-      const record = files[index];
-      const placeholderSize = placeholderBytes[index];
-      const remainingRecordBytes = limit - currentTotal + placeholderSize;
-      if (rawRecordPayloadLowerBound(record) > remainingRecordBytes) continue;
-      const recordBytes = jsonUtf8ByteLength(record);
-      const nextTotal = currentTotal - placeholderSize + recordBytes;
-      if (nextTotal > limit) continue;
-      groups[groupIndex].files[index] = record;
-      currentTotal = nextTotal;
-      const delta = recordBytes - placeholderSize;
-      if (delta > 0) {
-        const previousCumulative = active.length > 0 ? active[active.length - 1].cumulative : 0;
-        active.push({
-          groupIndex,
-          fileIndex: index,
-          delta,
-          cumulative: previousCumulative + delta,
-          placeholder: placeholders[index],
-        });
+  };
+
+  try {
+    for (let index = 0; index < plans.length; index += 1) {
+      fill();
+      const pendingCapture = started.get(index);
+      if (pendingCapture === undefined) throw new Error('Missing root capture');
+      const outcome = await pendingCapture;
+      started.delete(index);
+      if (!outcome.ok) throw outcome.error;
+      const plan = plans[index];
+      if (plan === undefined) throw new Error('Missing root plan');
+      const capture = outcome.capture;
+      const files = capture.capture.files;
+      const placeholders = new Array<WorktreeFileRecord>(files.length);
+      const placeholderBytes = new Array<number>(files.length);
+      let placeholderTotal = 0;
+      for (let fileIndex = 0; fileIndex < files.length; fileIndex += 1) {
+        const record = files[fileIndex];
+        const placeholder = omittedRecord(record.revision, record, 'budget_exhausted');
+        placeholders[fileIndex] = placeholder;
+        const bytes = jsonUtf8ByteLength(placeholder);
+        placeholderBytes[fileIndex] = bytes;
+        placeholderTotal += bytes;
+      }
+      const shellBytes =
+        GROUP_SHELL_BYTES +
+        jsonStringUtf8ByteLength(plan.directory) +
+        jsonStringUtf8ByteLength(plan.repoFullName) +
+        validatedCaptureShellBytes(capture);
+      const omittedDelta = (groups.length > 0 ? 1 : 0) + shellBytes + placeholderTotal;
+      const groupIndex = groups.length;
+      groups.push({
+        directory: plan.directory,
+        repoFullName: plan.repoFullName,
+        summary: capture.capture.summary,
+        recovery: capture.capture.recovery,
+        files: placeholders.slice(),
+        summaryBytes: capture.summaryBytes,
+        recoveryBytes: capture.recoveryBytes,
+        recordBytes: placeholderBytes.slice(),
+      });
+      omittedTotal += omittedDelta;
+      currentTotal += omittedDelta;
+      if (currentTotal > limit) {
+        const activeTotal = active.length > 0 ? active[active.length - 1].cumulative : 0;
+        const maxActiveBytes = limit - (currentTotal - activeTotal);
+        let low = 0;
+        let high = active.length;
+        while (low < high) {
+          const middle = (low + high) >>> 1;
+          if (active[middle].cumulative <= maxActiveBytes) low = middle + 1;
+          else high = middle;
+        }
+        const keepCount = low;
+        for (let activeIndex = active.length - 1; activeIndex >= keepCount; activeIndex -= 1) {
+          const entry = active[activeIndex];
+          const group = groups[entry.groupIndex];
+          group.files[entry.fileIndex] = entry.placeholder;
+          group.recordBytes[entry.fileIndex] = entry.placeholderSize;
+          currentTotal -= entry.delta;
+        }
+        active.length = keepCount;
+      }
+      for (let fileIndex = 0; fileIndex < files.length; fileIndex += 1) {
+        const record = files[fileIndex];
+        const placeholderSize = placeholderBytes[fileIndex];
+        const recordBytes = capture.recordBytes[fileIndex];
+        const nextTotal = currentTotal - placeholderSize + recordBytes;
+        if (nextTotal > limit) continue;
+        const group = groups[groupIndex];
+        group.files[fileIndex] = record;
+        group.recordBytes[fileIndex] = recordBytes;
+        currentTotal = nextTotal;
+        const delta = recordBytes - placeholderSize;
+        if (delta > 0) {
+          const previousCumulative = active.length > 0 ? active[active.length - 1].cumulative : 0;
+          active.push({
+            groupIndex,
+            fileIndex,
+            delta,
+            cumulative: previousCumulative + delta,
+            placeholder: placeholders[fileIndex],
+            placeholderSize,
+          });
+        }
       }
     }
+  } catch (error) {
+    const pending = [...started.values()];
+    started.clear();
+    await Promise.all(pending);
+    throw error;
   }
-  return {
-    repositories: groups.map(group => ({
+
+  const repositories = groups.map(group => {
+    let filesBytes = 0;
+    for (const recordBytes of group.recordBytes) filesBytes += recordBytes;
+    const separatorBytes = group.files.length > 0 ? group.files.length - 1 : 0;
+    const snapshotBytes =
+      CAPTURE_SHELL_BYTES +
+      group.summaryBytes +
+      filesBytes +
+      separatorBytes +
+      (group.recovery !== undefined ? RECOVERY_FIELD_BYTES + group.recoveryBytes : 0);
+    const capture: WorktreeSnapshotCapture = {
+      summary: group.summary,
+      files: group.files,
+      ...(group.recovery === undefined ? {} : { recovery: group.recovery }),
+    };
+    return {
       directory: group.directory,
       repoFullName: group.repoFullName,
-      capture: {
-        summary: group.summary,
-        files: group.files,
-        ...(group.recovery === undefined ? {} : { recovery: group.recovery }),
-      },
+      capture: new ValidatedWorktreeSnapshotCapture(
+        capture,
+        group.summaryBytes,
+        group.recoveryBytes,
+        group.recordBytes,
+        snapshotBytes
+      ),
+    };
+  });
+  const grouped: GroupedWorktreeSnapshot = {
+    repositories: repositories.map(({ directory, repoFullName, capture }) => ({
+      directory,
+      repoFullName,
+      capture: capture.capture,
     })),
   };
+  return { grouped, repositories, bytes: currentTotal };
+}
+
+/** Captures every root of a V2 route, each against its own base. One failing root fails the capture. */
+export async function captureRootSnapshots(
+  input: CaptureRootSnapshotsInput
+): Promise<GroupedWorktreeSnapshot> {
+  return (await captureRootSnapshotsValidated(input)).grouped;
 }
 
 /**
@@ -276,10 +427,13 @@ export function fitSnapshotBudget(
  * the repository is the cwd.
  */
 export function snapshotFileDiffs(
-  capture: WorktreeSnapshotCapture,
+  capture: WorktreeSnapshotCaptureResult,
   prefix: string
 ): SnapshotFileDiff[] {
-  const snapshot = worktreeSnapshotCaptureSchema.parse(capture);
+  const snapshot =
+    capture instanceof ValidatedWorktreeSnapshotCapture
+      ? capture.capture
+      : worktreeSnapshotCaptureSchema.parse(capture);
   if (snapshot.summary.truncated) throw new WorktreeFileCaptureError('too_large');
   const records = new Map(snapshot.files.map(file => [file.path, file]));
   return snapshot.summary.files.map((file): SnapshotFileDiff => {

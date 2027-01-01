@@ -12,12 +12,12 @@ import type { ControlDiagnosticReporter } from '../../../src/shared/control-diag
 import { rootPathPrefix } from '../../../src/shared/environment-workspace.js';
 import {
   type SessionGitSummaryPayload,
-  type WorktreeSnapshotCapture,
+  type WorktreeSnapshotCaptureResult,
 } from '../../../src/shared/worktree-changes-wire.js';
-import { collectWorktreeSnapshot } from '../control/worktree-changes.js';
+import { collectValidatedWorktreeSnapshot } from '../control/worktree-changes.js';
 import { WorktreeFileCaptureError } from '../control/worktree-file-capture.js';
 import { runDirectoryOperation, WorktreeDeletingError } from '../control/worktree-operations.js';
-import { captureRootSnapshots, snapshotFileDiffs } from './root-changes.js';
+import { captureRootSnapshotsValidated, snapshotFileDiffs } from './root-changes.js';
 import type { WorkloadIdentity } from './workload-identity.js';
 import { hasEnvironmentRoots, type RouteRoot } from './workspace-roots.js';
 
@@ -45,7 +45,7 @@ export type ControlPlaneKiloRequestsDeps = {
     directory: string,
     payload: SessionGitSummaryPayload,
     signal: AbortSignal
-  ) => Promise<WorktreeSnapshotCapture>;
+  ) => Promise<WorktreeSnapshotCaptureResult>;
   /** Unprivileged workload identity to drop privileges to when invoking git. */
   workload?: WorkloadIdentity;
   log?: (message: string) => void;
@@ -71,7 +71,7 @@ export function createControlPlaneKiloRequests(deps: ControlPlaneKiloRequestsDep
   const captureSnapshot =
     deps.captureSnapshot ??
     ((directory, payload, signal) =>
-      collectWorktreeSnapshot(
+      collectValidatedWorktreeSnapshot(
         directory,
         payload,
         undefined,
@@ -126,7 +126,7 @@ export function createControlPlaneKiloRequests(deps: ControlPlaneKiloRequestsDep
         return runDirectoryOperation(directory, async () => {
           if (roots !== undefined && hasEnvironmentRoots(roots)) {
             // A V2 route compares each repository with its own base; the base of the request is the launch repository's.
-            const { repositories } = await captureRootSnapshots({
+            const { repositories } = await captureRootSnapshotsValidated({
               roots,
               revision: 1,
               capture: (rootDirectory, payload) => captureSnapshot(rootDirectory, payload, signal),

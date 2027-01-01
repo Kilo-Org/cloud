@@ -19,9 +19,9 @@ import {
   MAX_WORKTREE_PATCH_LINES,
   MAX_WORKTREE_SNAPSHOT_BYTES,
   WORKTREE_FILE_SCHEMA_VERSION,
-  sessionGitSnapshotResultSchema,
   sessionGitSummaryPayloadSchema,
   sessionGitSummaryResultSchema,
+  validateWorktreeSnapshotCapture,
   worktreeChangesFileSchema,
   worktreeFileIdentity,
   worktreeRecoverySchema,
@@ -29,6 +29,7 @@ import {
   type SessionGitSnapshotResult,
   type SessionGitSummaryPayload,
   type SessionGitSummaryResult,
+  type ValidatedWorktreeSnapshotCapture,
   type WorktreeChangesFile,
   type WorktreeFileRecord,
   type WorktreeRecovery,
@@ -330,6 +331,11 @@ export type WorktreeCaptureGitEnvironment = {
   workload?: WorkloadIdentity;
 };
 
+type CollectedWorktree = {
+  snapshot: SessionGitSnapshotResult;
+  validated?: ValidatedWorktreeSnapshotCapture;
+};
+
 export async function collectWorktreeChanges(
   directory: string,
   request: SessionGitSummaryPayload,
@@ -337,7 +343,15 @@ export async function collectWorktreeChanges(
   signal?: AbortSignal,
   gitEnvironment?: WorktreeCaptureGitEnvironment
 ): Promise<SessionGitSummaryResult> {
-  return (await collectWorktree(directory, request, runGit, false, signal, gitEnvironment)).summary;
+  const { snapshot } = await collectWorktree(
+    directory,
+    request,
+    runGit,
+    false,
+    signal,
+    gitEnvironment
+  );
+  return snapshot.summary;
 }
 
 export async function collectWorktreeSnapshot(
@@ -347,7 +361,26 @@ export async function collectWorktreeSnapshot(
   signal?: AbortSignal,
   gitEnvironment?: WorktreeCaptureGitEnvironment
 ): Promise<SessionGitSnapshotResult> {
-  return collectWorktree(directory, request, runGit, true, signal, gitEnvironment);
+  return (await collectWorktree(directory, request, runGit, true, signal, gitEnvironment)).snapshot;
+}
+
+export async function collectValidatedWorktreeSnapshot(
+  directory: string,
+  request: SessionGitSnapshotPayload,
+  runGit: typeof git = git,
+  signal?: AbortSignal,
+  gitEnvironment?: WorktreeCaptureGitEnvironment
+): Promise<ValidatedWorktreeSnapshotCapture> {
+  const { validated } = await collectWorktree(
+    directory,
+    request,
+    runGit,
+    true,
+    signal,
+    gitEnvironment
+  );
+  if (validated === undefined) throw new Error(CAPTURE_FAILED);
+  return validated;
 }
 
 async function collectWorktree(
@@ -357,7 +390,7 @@ async function collectWorktree(
   includeFiles: boolean,
   signal?: AbortSignal,
   gitEnvironment?: WorktreeCaptureGitEnvironment
-): Promise<SessionGitSnapshotResult> {
+): Promise<CollectedWorktree> {
   const controller = new AbortController();
   const captureSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   const deadline = Date.now() + CAPTURE_TIMEOUT_MS;
@@ -377,7 +410,7 @@ async function collectWorktree(
     return remaining;
   }
 
-  async function capture(): Promise<SessionGitSnapshotResult> {
+  async function capture(): Promise<CollectedWorktree> {
     remainingTime();
     const payload = sessionGitSummaryPayloadSchema.parse(request);
     const root = await realpath(directory);
@@ -810,7 +843,10 @@ async function collectWorktree(
     }
     remainingTime();
     const snapshot = { summary, files, ...(recovery === undefined ? {} : { recovery }) };
-    return includeFiles ? sessionGitSnapshotResultSchema.parse(snapshot) : snapshot;
+    if (!includeFiles) return { snapshot };
+    const validated = validateWorktreeSnapshotCapture(snapshot);
+    if (validated === null) throw new Error('Worktree snapshot exceeds the size limit');
+    return { snapshot: validated.capture, validated };
   }
 
   try {

@@ -13,7 +13,10 @@ import {
 } from './kilo-requests.js';
 import type { WrapperKiloClient } from '../kilo-api.js';
 import { createKiloHarness } from './kilo-harness.js';
-import type { WorktreeSnapshotCapture } from '../../../src/shared/worktree-changes-wire.js';
+import {
+  worktreeSnapshotCaptureSchema,
+  type WorktreeSnapshotCapture,
+} from '../../../src/shared/worktree-changes-wire.js';
 import {
   fenceDirectoryOperations,
   resetDirectoryOperationState,
@@ -413,6 +416,45 @@ describe('control-plane native reads', () => {
     expect(emitted[0]).toMatchObject({
       ok: true,
       result: [{ file: 'binary.dat', status: 'added', additions: 0, deletions: 0, patch: '' }],
+    });
+  });
+
+  it('consumes multi-root fallback captures in order without revalidating them downstream', async () => {
+    const roots = [
+      {
+        directory: `${DIRECTORY}/a`,
+        repoFullName: 'acme/a',
+        requestedBranch: 'release',
+      },
+      {
+        directory: `${DIRECTORY}/b`,
+        repoFullName: 'acme/b',
+        requestedBranch: undefined,
+      },
+    ];
+    const calls: Array<[string, string | undefined]> = [];
+    const captureSnapshot = mock(async (directory: string, payload: { baseRef?: string }) => {
+      calls.push([directory, payload.baseRef]);
+      return snapshot();
+    });
+    const { emitted, handler } = harness(client(), true, DIRECTORY, {
+      preparedRoute: () => ({ runtimeKey: 'runtime_1', directory: DIRECTORY, roots }),
+      captureSnapshot,
+    });
+    const parseSpy = spyOn(worktreeSnapshotCaptureSchema, 'parse');
+    try {
+      await handler.handle(frame({ name: 'session.diff' }));
+    } finally {
+      parseSpy.mockRestore();
+    }
+    expect(parseSpy).not.toHaveBeenCalled();
+    expect(calls).toEqual([
+      [roots[0]!.directory, 'refs/remotes/origin/release'],
+      [roots[1]!.directory, undefined],
+    ]);
+    expect(emitted[0]).toMatchObject({
+      ok: true,
+      result: [{ file: 'a/file.txt' }, { file: 'b/file.txt' }],
     });
   });
 

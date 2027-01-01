@@ -64,6 +64,17 @@ const chain = {
   leftJoinLateral: jest.fn((): unknown => chain),
   where,
 };
+const cloudChain: Record<string, unknown> = {
+  from: () => cloudChain,
+  where: () => cloudChain,
+  orderBy: () => cloudChain,
+  limit: () => cloudChain,
+  then: (resolve: (value: unknown[]) => void) => {
+    resolve([]);
+  },
+};
+const selectByProjection = (fields: unknown): unknown =>
+  fields !== null && typeof fields === 'object' && 'run_open' in fields ? cloudChain : chain;
 const selectMock = jest.fn((_selection: unknown): unknown => chain);
 const dbMock = { select: selectMock };
 
@@ -125,6 +136,7 @@ import { listActiveSessions } from './active-sessions-list';
 beforeEach(() => {
   mockSessionIngestPaths.length = 0;
   selectMock.mockClear();
+  selectMock.mockImplementation(() => chain);
   chain.from.mockClear();
   chain.leftJoin.mockClear();
   chain.leftJoinLateral.mockClear();
@@ -295,4 +307,52 @@ describe('listActiveSessions heartbeat enrichment', () => {
       'cloudAgentSessionId'
     );
   });
+
+  it.each([false, true])(
+    'fails closed when unfiltered enrichment rejects (includeCloudAgentSessions: %s)',
+    async includeCloudAgentSessions => {
+      where.mockRejectedValueOnce(new Error('synthetic enrichment failure'));
+      selectMock.mockImplementation(selectByProjection);
+
+      await expect(
+        listActiveSessions({
+          userId: 'user-1',
+          organizationId: undefined,
+          includeCloudAgentSessions,
+        })
+      ).rejects.toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Failed to resolve the organization context for active sessions',
+      });
+    }
+  );
+
+  it.each([false, true])(
+    'fails closed when unfiltered enrichment times out (includeCloudAgentSessions: %s)',
+    async includeCloudAgentSessions => {
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        where.mockImplementationOnce(() => new Promise<never>(() => {}));
+        selectMock.mockImplementation(selectByProjection);
+
+        const pending = listActiveSessions({
+          userId: 'user-1',
+          organizationId: undefined,
+          includeCloudAgentSessions,
+        });
+        const rejection = pending.catch((error: unknown) => error);
+
+        await jest.advanceTimersByTimeAsync(7_000);
+        const error = await rejection;
+        expect(error).toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Active sessions took too long to resolve',
+        });
+      } finally {
+        warn.mockRestore();
+        jest.useRealTimers();
+      }
+    }
+  );
 });

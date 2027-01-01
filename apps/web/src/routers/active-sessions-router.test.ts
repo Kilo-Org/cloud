@@ -756,42 +756,6 @@ describe('active-sessions-router', () => {
       }
     });
 
-    it('fails closed with SERVICE_UNAVAILABLE when the unfiltered preload fails for an unenriched row', async () => {
-      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
-        Response.json({
-          sessions: [
-            {
-              id: 'ses_unenriched_preload_fail_1234',
-              status: 'running',
-              title: 'unenriched',
-              connectionId: randomUUID(),
-            },
-          ],
-        })
-      );
-      mockEffectiveMemberships.mockRejectedValueOnce(new Error('membership db unavailable'));
-      const caller = await createCallerForUser(regularUser.id);
-      const originalSelect = db.select.bind(db);
-      const selectSpy = jest.spyOn(db, 'select').mockImplementation((fields?: unknown) => {
-        if (fields !== null && typeof fields === 'object' && 'session_id' in fields) {
-          throw new Error('synthetic enrichment db failure');
-        }
-        return Reflect.apply(originalSelect, db, fields === undefined ? [] : [fields]);
-      });
-
-      try {
-        await expectMintFailure(
-          caller.activeSessions.list(),
-          'SERVICE_UNAVAILABLE',
-          'Organization SSO policy is unavailable'
-        );
-        expect(fetchSpy).toHaveBeenCalledTimes(1);
-      } finally {
-        selectSpy.mockRestore();
-        fetchSpy.mockRestore();
-      }
-    });
-
     it('falls back to direct policy resolution for attributed rows when the speculative preload fails', async () => {
       const sessionId = 'ses_attributed_preload_fallback_1234';
       await db.insert(cli_sessions_v2).values({

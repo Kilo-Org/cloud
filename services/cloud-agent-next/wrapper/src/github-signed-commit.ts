@@ -970,9 +970,9 @@ export async function publishSignedCommit(
         line => line.startsWith('gpgsig ') || line.startsWith('gpgsig-sha256 ')
       );
       if (!fullHeaders || !hasSignature) return false;
-      const verified = await local(['verify-commit', oid]);
-      if (verified.exitCode === 0 && verified.terminationReason === undefined) return true;
       if (isCancelled()) return false;
+      // Verify through GitHub, not a local `git verify-commit`: repository-local
+      // GPG configuration can both execute programs and forge a trusted result.
       const verification = await requestGitHub({
         path: `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}/commits/${encodeURIComponent(oid)}`,
         token,

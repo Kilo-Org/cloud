@@ -46,7 +46,6 @@ function setupGit(input: { remoteHead?: string | null; remoteTree?: string } = {
   setRemoteHead: (head: string | null, tree?: string) => void;
   setProbeFailure: (failLsRemote: boolean, failFetch?: boolean) => void;
   setLocalUpdateFailure: (fail: boolean) => void;
-  setVerifyCommitResult: (result: Utils.ExecResult) => void;
   setCommitText: (text: string) => void;
 } {
   const calls: string[][] = [];
@@ -55,7 +54,6 @@ function setupGit(input: { remoteHead?: string | null; remoteTree?: string } = {
   let failProbeLsRemote = false;
   let failProbeFetch = false;
   let failLocalUpdate = false;
-  let verifyCommitResult = ok();
   let commitText = `tree ${localTree}\nparent ${parent}\nauthor Test <test@example.com> 0 +0000\ncommitter Test <test@example.com> 0 +0000\ngpgsig synthetic-test-signature\n\n${commitMessage}`;
   let lsRemoteCalls = 0;
 
@@ -82,7 +80,6 @@ function setupGit(input: { remoteHead?: string | null; remoteTree?: string } = {
         return { ...ok(), exitCode: 1 };
       return ok();
     }
-    if (command[0] === 'verify-commit') return verifyCommitResult;
     if (command.includes('rev-list')) return ok(`${localHead}\n`);
     if (command.includes('rev-parse')) {
       const ref = command.at(-1) ?? '';
@@ -144,9 +141,6 @@ function setupGit(input: { remoteHead?: string | null; remoteTree?: string } = {
     setLocalUpdateFailure: fail => {
       failLocalUpdate = fail;
     },
-    setVerifyCommitResult: result => {
-      verifyCommitResult = result;
-    },
     setCommitText: text => {
       commitText = text;
     },
@@ -168,6 +162,10 @@ function publish(fetchImpl: typeof fetch, signal?: AbortSignal) {
 function fixedResponse(response: Response): typeof fetch {
   return vi.fn(async () => response) as unknown as typeof fetch;
 }
+
+const verificationUrl = `https://api.github.com/repos/kilo-org/repo/commits/${remoteSignedCommit}`;
+const verifiedCommitResponse = (verified: boolean) =>
+  Response.json({ commit: { verification: { verified } } });
 
 const encoder = new TextEncoder();
 
@@ -517,6 +515,7 @@ describe('publishSignedCommit response handling', () => {
         url: urlString,
         body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
       });
+      if (urlString === verificationUrl) return verifiedCommitResponse(true);
       if (!urlString.endsWith('/graphql')) throw new Error(`unexpected request ${urlString}`);
       return graphqlResponse();
     }) as unknown as typeof fetch;
@@ -559,6 +558,7 @@ describe('publishSignedCommit response handling', () => {
     const fixture = setupGit();
     let mutations = 0;
     const fetchImpl = (async (url: string | URL | Request) => {
+      if (requestUrl(url) === verificationUrl) return verifiedCommitResponse(true);
       if (!requestUrl(url).endsWith('/graphql')) throw new Error('unexpected request');
       mutations += 1;
       fixture.setRemoteHead(remoteSignedCommit, localTree);
@@ -588,6 +588,7 @@ describe('publishSignedCommit response handling', () => {
     const fixture = setupGit();
     let mutations = 0;
     const fetchImpl = (async (url: string | URL | Request) => {
+      if (requestUrl(url) === verificationUrl) return verifiedCommitResponse(true);
       if (!requestUrl(url).endsWith('/graphql')) throw new Error('unexpected request');
       mutations += 1;
       fixture.setRemoteHead(remoteSignedCommit, localTree);
@@ -611,6 +612,7 @@ describe('publishSignedCommit response handling', () => {
     let mutations = 0;
     const requested = Promise.withResolvers<void>();
     const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      if (requestUrl(url) === verificationUrl) return verifiedCommitResponse(true);
       if (!requestUrl(url).endsWith('/graphql')) throw new Error('unexpected request');
       mutations += 1;
       fixture.setRemoteHead(remoteSignedCommit, localTree);
@@ -720,6 +722,7 @@ describe('publishSignedCommit response handling', () => {
   it('reports deferred synchronization when the local branch changed concurrently', async () => {
     const fixture = setupGit();
     const fetchImpl = (async (url: string | URL | Request) => {
+      if (requestUrl(url) === verificationUrl) return verifiedCommitResponse(true);
       if (!requestUrl(url).endsWith('/graphql')) throw new Error('unexpected request');
       fixture.setRemoteHead(remoteSignedCommit, localTree);
       fixture.setLocalUpdateFailure(true);
@@ -739,5 +742,63 @@ describe('publishSignedCommit response handling', () => {
         args => args[0] === 'update-ref' && args.includes(`refs/remotes/origin/${branch}`)
       )
     ).toBe(false);
+  });
+
+  it('reconciles when GitHub verifies the published commit and never runs local verify-commit', async () => {
+    const fixture = setupGit();
+    const requested: string[] = [];
+    const fetchImpl = (async (url: string | URL | Request) => {
+      const urlString = requestUrl(url);
+      requested.push(urlString);
+      if (urlString === verificationUrl) return verifiedCommitResponse(true);
+      if (!urlString.endsWith('/graphql')) throw new Error('unexpected request');
+      fixture.setRemoteHead(remoteSignedCommit, localTree);
+      return Response.json({ message: 'Bad Gateway' }, { status: 502 });
+    }) as unknown as typeof fetch;
+
+    const outcome = await publish(fetchImpl);
+
+    expect(outcome).toEqual({
+      kind: 'committed',
+      commitOid: remoteSignedCommit,
+      commitMessage: 'test commit\n\nbody line',
+      localSync: 'synced',
+    });
+    expect(requested).toEqual(['https://api.github.com/graphql', verificationUrl]);
+    expect(fixture.calls.some(args => args[0] === 'verify-commit')).toBe(false);
+  });
+
+  it.each([
+    {
+      label: 'GitHub reports the commit as unverified',
+      response: () => verifiedCommitResponse(false),
+    },
+    {
+      label: 'GitHub verification returns a non-2xx response',
+      response: () => Response.json({ message: 'Not Found' }, { status: 404 }),
+    },
+    {
+      label: 'GitHub verification fails with a network error',
+      response: () => {
+        throw new Error('socket hang up');
+      },
+    },
+  ])('preserves the unknown outcome when $label', async ({ response }) => {
+    const fixture = setupGit();
+    const fetchImpl = (async (url: string | URL | Request) => {
+      if (requestUrl(url) === verificationUrl) return response();
+      if (!requestUrl(url).endsWith('/graphql')) throw new Error('unexpected request');
+      fixture.setRemoteHead(remoteSignedCommit, localTree);
+      return Response.json({ message: 'Bad Gateway' }, { status: 502 });
+    }) as unknown as typeof fetch;
+
+    const outcome = await publish(fetchImpl);
+
+    expect(outcome).toEqual({
+      kind: 'failed',
+      reason: 'GitHub API returned an unexpected response (HTTP 502)',
+      unknown: true,
+    });
+    expect(fixture.calls.some(args => args[0] === 'update-ref')).toBe(false);
   });
 });

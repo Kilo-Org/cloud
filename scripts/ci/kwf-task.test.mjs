@@ -3067,6 +3067,7 @@ test('packed-bin lane failure aborts sibling lanes promptly', async () => {
   writeExecutable(
     join(workDir, 'node_modules/.bin/pnpm'),
     `#!${process.execPath}
+const { spawn } = require('node:child_process');
 const { existsSync, writeFileSync } = require('node:fs');
 const args = process.argv.slice(2);
 if (args[0] === 'install') process.exit(0);
@@ -3082,6 +3083,20 @@ if (member === 'web') {
   }
   setTimeout(() => process.exit(7), 25);
 } else {
+  spawn(
+    process.execPath,
+    [
+      '-e',
+      "const { writeFileSync } = require('node:fs');writeFileSync('grandchild.pid', String(process.pid));process.on('SIGTERM', () => {});setInterval(() => {}, 1000);",
+    ],
+    { stdio: 'ignore' }
+  );
+  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+  const deadline = Date.now() + 2000;
+  while (!existsSync('grandchild.pid')) {
+    if (Date.now() > deadline) process.exit(9);
+    Atomics.wait(sleeper, 0, 0, 5);
+  }
   writeFileSync('slow.pid', String(process.pid));
   console.log('lane-slow');
   setTimeout(() => process.exit(0), 10000);
@@ -3103,6 +3118,19 @@ if (member === 'web') {
     },
   };
   let slowPid = null;
+  let grandchildPid = null;
+  const waitForPidGone = async (pid, label) => {
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline) {
+      try {
+        process.kill(pid, 0);
+        await new Promise(resolveWait => setTimeout(resolveWait, 20));
+      } catch {
+        return;
+      }
+    }
+    assert.fail(`${label} ${pid} stayed alive after abort`);
+  };
   const started = Date.now();
   try {
     const result = await executeTask(laneTask, { cwd: workDir, stream: false });
@@ -3112,15 +3140,14 @@ if (member === 'web') {
     assert.ok(elapsed < 2000, `sibling lane aborted in ${elapsed}ms < 2000ms`);
     assert.ok(result.outputTail.includes('lane-fail'), 'origin failure output retained');
     slowPid = Number(readFileSync(join(workDir, 'slow.pid'), 'utf8'));
-    assert.throws(
-      () => process.kill(slowPid, 0),
-      /ESRCH/,
-      'slow sibling lane process is gone after abort'
-    );
+    grandchildPid = Number(readFileSync(join(workDir, 'grandchild.pid'), 'utf8'));
+    await waitForPidGone(slowPid, 'slow sibling lane process');
+    await waitForPidGone(grandchildPid, 'SIGTERM-ignoring grandchild');
   } finally {
-    if (slowPid !== null) {
+    for (const pid of [slowPid, grandchildPid]) {
+      if (pid === null) continue;
       try {
-        process.kill(slowPid, 'SIGKILL');
+        process.kill(pid, 'SIGKILL');
       } catch {
         // The process may already be gone.
       }

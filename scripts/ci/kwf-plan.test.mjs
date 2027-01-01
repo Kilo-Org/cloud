@@ -315,12 +315,31 @@ function suiteTaskObligations(plan, suiteName) {
   ].sort();
 }
 
-function expectedCiObligations(doc) {
-  return doc.obligations
+const WEB_TEST_FILE_RE = /\.(test|spec)\.[cm]?[jt]sx?$/i;
+
+function expectedCiObligations(doc, filters) {
+  const ids = doc.obligations
     .filter(row => row.family !== 'mobile' && row.family !== 'extension')
     .map(row => row.id)
-    .filter(id => !GHA_DELEGATED_CI_OBLIGATIONS.includes(id))
-    .sort();
+    .filter(id => !GHA_DELEGATED_CI_OBLIGATIONS.includes(id) && !id.startsWith('web-test/file:'));
+  const relatedFiles = doc.obligations
+    .filter(row => row.family === 'web-test' && row.id.startsWith('web-test/file:'))
+    .map(row => row.id.slice('web-test/file:'.length));
+  if (relatedFiles.length > 0) {
+    const hasSource = relatedFiles.some(
+      file => !(WEB_TEST_FILE_RE.test(file) || file.includes('/__tests__/'))
+    );
+    const parsed = Number.parseInt(filters?.web_test_shard_count ?? '', 10);
+    const requested = hasSource
+      ? Number.isInteger(parsed) && parsed >= 1
+        ? Math.min(32, parsed)
+        : 1
+      : 1;
+    for (let shard = 1; shard <= requested; shard++) {
+      ids.push(`web-test/related-shard-${shard}/${requested}`);
+    }
+  }
+  return ids.sort();
 }
 
 const CASES = [
@@ -633,7 +652,7 @@ for (const caseDef of CASES) {
       extension: extensionInput,
     });
 
-    const expectedCi = expectedCiObligations(expectedDoc);
+    const expectedCi = expectedCiObligations(expectedDoc, filters);
     const expectedMobile = rowsByFamily(expectedDoc, 'mobile').sort();
     const expectedExtension = rowsByFamily(expectedDoc, 'extension').sort();
     const expectedCatalog = caseDef.catalog ?? [];
@@ -673,20 +692,12 @@ for (const caseDef of CASES) {
         `${caseDef.name}: delegated obligation ${obligation} has no native task`
       );
     }
-    const obligationsByTask = new Map();
-    for (const task of plan.tasks) {
-      for (const obligation of task.obligations) {
-        if (!obligationsByTask.has(obligation)) obligationsByTask.set(obligation, []);
-        obligationsByTask.get(obligation).push(task);
-      }
-    }
-    for (const [obligation, tasks] of obligationsByTask) {
-      if (tasks.length <= 1) continue;
-      assert.ok(
-        tasks.every(task => task.input.kind === 'web-test-shard' && task.input.mode === 'related'),
-        `${caseDef.name}: only related web shards share obligation ${obligation}`
-      );
-    }
+    const allTaskObligations = plan.tasks.flatMap(task => task.obligations);
+    assert.equal(
+      new Set(allTaskObligations).size,
+      allTaskObligations.length,
+      `${caseDef.name}: no obligation is covered twice`
+    );
     assert.equal(
       plan.tasks.length,
       new Set(plan.tasks.map(task => task.key)).size,
@@ -731,12 +742,12 @@ test('related web source files fan out into parallel shard tasks', () => {
     const shardTotal = Number(filters.web_test_shard_count);
     assert.ok(shardTotal > 1, 'source fanout requests multiple shards');
     const ciSuite = plan.suites.find(suite => suite.name === 'ci');
-    const fileObligations = ciSuite.obligations
-      .filter(id => id.startsWith('web-test/file:'))
-      .sort();
-    assert.ok(fileObligations.includes(`web-test/file:${rel}`));
-    assert.ok(!fileObligations.some(id => id.includes('/shard-')));
-    const expectedFiles = fileObligations.map(id => id.slice('web-test/file:'.length)).sort();
+    const expectedFiles = JSON.parse(filters.web_test_files).sort();
+    assert.ok(expectedFiles.includes(rel));
+    const expectedObligations = Array.from(
+      { length: shardTotal },
+      (_, index) => `web-test/related-shard-${index + 1}/${shardTotal}`
+    );
     const tasks = plan.tasks.filter(task => task.key.startsWith('ci/web-test/related-shard-'));
     assert.equal(tasks.length, shardTotal);
     assert.deepEqual(
@@ -751,11 +762,17 @@ test('related web source files fan out into parallel shard tasks', () => {
       assert.equal(task.input.mode, 'related');
       assert.equal(task.input.shardTotal, shardTotal);
       assert.deepEqual(task.input.files, expectedFiles);
-      assert.deepEqual([...task.obligations].sort(), fileObligations);
+      assert.deepEqual(task.obligations, [
+        `web-test/related-shard-${task.input.shard}/${shardTotal}`,
+      ]);
     }
-    for (const file of expectedFiles) {
-      assert.ok(ciSuite.obligations.includes(`web-test/file:${file}`));
-    }
+    const allTaskObligations = plan.tasks.flatMap(task => task.obligations);
+    assert.equal(new Set(allTaskObligations).size, allTaskObligations.length);
+    assert.deepEqual(
+      ciSuite.obligations.filter(id => id.startsWith('web-test/related-shard-')).sort(),
+      [...expectedObligations].sort()
+    );
+    assert.ok(!ciSuite.obligations.some(id => id.startsWith('web-test/file:')));
     const shardTask = tasks.find(task => task.input.shard === 2);
     const command = resolveTaskCommand(shardTask, { cwd: '/workspace/repo', runnerTemp: '/tmp' });
     assert.equal(command.steps.at(-1).command, 'node');
@@ -811,9 +828,10 @@ test('redis-keys.ts plans dynamic unioned related shards', () => {
     );
     assert.equal(relatedTasks.length, shardTotal, 'one task per dynamic shard, not 4 per file');
     const ciSuite = plan.suites.find(suite => suite.name === 'ci');
-    const fileObligations = ciSuite.obligations
-      .filter(id => id.startsWith('web-test/file:'))
-      .sort();
+    const expectedObligations = Array.from(
+      { length: shardTotal },
+      (_, index) => `web-test/related-shard-${index + 1}/${shardTotal}`
+    );
     for (const task of relatedTasks) {
       assert.equal(task.key, `ci/web-test/related-shard-${task.input.shard}/${shardTotal}`);
       assert.equal(task.input.kind, 'web-test-shard');
@@ -821,8 +839,16 @@ test('redis-keys.ts plans dynamic unioned related shards', () => {
       assert.equal(task.input.shardTotal, shardTotal);
       assert.ok(task.input.files.includes(rel), 'unioned files include redis-keys.ts');
       assert.ok(task.profile === 'postgres');
-      assert.deepEqual([...task.obligations].sort(), fileObligations);
+      assert.deepEqual(task.obligations, [
+        `web-test/related-shard-${task.input.shard}/${shardTotal}`,
+      ]);
     }
+    const allTaskObligations = plan.tasks.flatMap(task => task.obligations);
+    assert.equal(new Set(allTaskObligations).size, allTaskObligations.length);
+    assert.deepEqual(
+      ciSuite.obligations.filter(id => id.startsWith('web-test/related-shard-')).sort(),
+      [...expectedObligations].sort()
+    );
   } finally {
     git(['reset', '--quiet', '--hard', base]);
     git(['clean', '--quiet', '-f']);
@@ -877,8 +903,24 @@ test('related web shards keep every requested shard when requested exceeds relat
       assert.equal(task.key, `ci/web-test/related-shard-${task.input.shard}/${requestedShards}`);
       assert.equal(task.input.shardTotal, requestedShards);
       assert.deepEqual(task.input.files, [rel]);
-      assert.deepEqual(task.obligations, [`web-test/file:${rel}`]);
+      assert.deepEqual(task.obligations, [
+        `web-test/related-shard-${task.input.shard}/${requestedShards}`,
+      ]);
     }
+    const allTaskObligations = plan.tasks.flatMap(task => task.obligations);
+    assert.equal(
+      new Set(allTaskObligations).size,
+      allTaskObligations.length,
+      'every task obligation is strictly unique across the plan'
+    );
+    const ciSuite = plan.suites.find(suite => suite.name === 'ci');
+    assert.deepEqual(
+      ciSuite.obligations.filter(id => id.startsWith('web-test/related-shard-')).sort(),
+      Array.from(
+        { length: requestedShards },
+        (_, index) => `web-test/related-shard-${index + 1}/${requestedShards}`
+      ).sort()
+    );
   } finally {
     WEB_SOURCE_GUARD_TESTS.splice(0, WEB_SOURCE_GUARD_TESTS.length, ...savedGuards);
     git(['reset', '--quiet', '--hard', base]);
@@ -911,16 +953,14 @@ test('related web test files stay a single web-test task', () => {
       { cwd: dir, policyRoot: repoRoot }
     );
     assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
-    const obligation = `web-test/file:${rel}`;
+    const obligation = 'web-test/related-shard-1/1';
     const relatedTasks = plan.tasks.filter(task =>
       task.key.startsWith('ci/web-test/related-shard-')
     );
     assert.equal(relatedTasks.length, 1, 'pure test-file change stays a single task');
     const [task] = relatedTasks;
-    assert.ok(task.obligations.includes(obligation));
+    assert.deepEqual(task.obligations, [obligation]);
     const ciSuite = plan.suites.find(suite => suite.name === 'ci');
-    const fileObligations = ciSuite.obligations.filter(id => id.startsWith('web-test/file:'));
-    assert.deepEqual([...task.obligations].sort(), [...fileObligations].sort());
     assert.equal(task.key, 'ci/web-test/related-shard-1/1');
     assert.equal(task.suite, 'ci');
     assert.equal(task.profile, 'postgres');
@@ -930,6 +970,7 @@ test('related web test files stay a single web-test task', () => {
     assert.equal(task.input.shard, 1);
     assert.equal(task.input.shardTotal, 1);
     assert.ok(ciSuite.obligations.includes(obligation));
+    assert.ok(!ciSuite.obligations.includes(`web-test/file:${rel}`));
     assert.ok(
       !plan.tasks.some(task =>
         task.obligations.some(taskObligation => taskObligation.startsWith(`${obligation}/shard-`))

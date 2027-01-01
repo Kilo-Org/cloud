@@ -1693,7 +1693,7 @@ function createSharedSignalController() {
     }
   };
   return {
-    get aborted() {
+    isAborted() {
       return aborted;
     },
     add(entry) {
@@ -2019,7 +2019,8 @@ function runStep(
         code: code ?? exitResult?.code ?? 1,
         signal: signal ?? exitResult?.signal ?? null,
       };
-      if (timedOut || externalTerminationSignal !== null) {
+      const siblingAborted = sharedSignals?.isAborted?.() === true;
+      if (timedOut || externalTerminationSignal !== null || siblingAborted) {
         if (!groupKillSent) {
           groupKillSent = true;
           clearTimeout(killTimer);
@@ -2183,7 +2184,7 @@ export async function executeTask(
       if (externalTerminationSignal !== null) {
         return { parts, failure: { kind: 'terminated' } };
       }
-      if (sharedSignals.aborted) {
+      if (sharedSignals.isAborted()) {
         return { parts, failure: { kind: 'aborted' } };
       }
       const stepCwd = current.cwd ? resolve(cwd, current.cwd) : cwd;
@@ -2198,7 +2199,7 @@ export async function executeTask(
       if (externalTerminationSignal !== null) {
         return { parts, failure: { kind: 'terminated', outcome, stepCwd: annotationCwd } };
       }
-      if (sharedSignals.aborted) {
+      if (sharedSignals.isAborted()) {
         return { parts, failure: { kind: 'aborted' } };
       }
       if (run.timedOutBeforeRun) {

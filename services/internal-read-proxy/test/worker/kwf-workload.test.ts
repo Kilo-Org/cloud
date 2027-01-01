@@ -6,6 +6,7 @@ import {
   STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
 } from '@kilocode/sts-contracts';
+import type { IssuerKind, VerifyFailure } from '@kilocode/verify';
 import { env } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { verifyQueryWorkloadToken, verifyStsWorkload } from '../../src/auth';
@@ -41,15 +42,15 @@ type StsOverrides = {
   workload?: string;
   jti?: string;
   expOffsetSeconds?: number;
-  credential?: string;
-  issuerKind?: string;
+  credential?: 'access_token' | 'pat';
+  issuerKind?: IssuerKind;
 };
 
 async function setup(
   fetchUpstream: typeof fetch,
   options: {
     verifierOverrides?: StsOverrides;
-    failingStatus?: number;
+    failingStatus?: VerifyFailure['status'];
     nowMs?: () => number;
     envOverrides?: Partial<Env>;
   } = {}
@@ -241,8 +242,8 @@ describe('kwf-scanner STS workload authentication', () => {
     for (const overrides of [
       { workload: 'kwf-fixer' },
       { workload: 'web' },
-      { credential: 'pat' },
-      { issuerKind: 'uts' },
+      { credential: 'pat' as const },
+      { issuerKind: 'uts' as const },
       { jti: 'not-a-uuid' },
     ]) {
       const fetchUpstream = vi.fn<typeof fetch>();
@@ -376,8 +377,8 @@ describe('shared STS workload verification', () => {
 
   it('rejects a mismatched credential, issuer, or workload in both paths', async () => {
     for (const overrides of [
-      { workload, credential: 'pat' },
-      { workload, issuerKind: 'uts' },
+      { workload, credential: 'pat' as const },
+      { workload, issuerKind: 'uts' as const },
       { workload: 'other-service' },
     ]) {
       await expect(

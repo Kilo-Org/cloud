@@ -2823,7 +2823,10 @@ describe('cloudAgentNextRouter helper procedures', () => {
 
       await expect(caller[method]({ forceRefresh: true })).resolves.toEqual(repositories);
       expect(fetchRepositories).toHaveBeenCalledWith('user-repositories', true);
-      expect(mockFetchRepositoryUsageByKey).not.toHaveBeenCalled();
+      expect(mockFetchRepositoryUsageByKey).toHaveBeenCalledWith({
+        userId: 'user-repositories',
+        organizationId: null,
+      });
       expect(mockSortRepositoriesByUsage).toHaveBeenCalledWith({
         platform,
         repositories: [],

@@ -1,8 +1,16 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { zstdCompressSync } from 'node:zlib';
 import * as T from './ttsc-seed.mjs';
@@ -102,12 +110,23 @@ test('replay container pins the KWF toolchain image, offline network, UID 1001 a
     'GOCACHE=/tmp/go-build',
     'HOME=/tmp',
     'TMPDIR=/tmp',
+    'pnpm_config_verify_deps_before_run=false',
     `KWF_TTSC_SEED_PLUGIN_KEYS=${closureKey} ${fallbackKey}`,
   ]);
   assert.equal(args[args.indexOf('--entrypoint') + 2], T.BUILD_IMAGE);
   assert.match(T.BUILD_IMAGE, /^node:24\.24\.0-trixie-slim@sha256:[0-9a-f]{64}$/);
   const script = args.at(-1);
-  assert.ok(script.includes('install --frozen-lockfile --ignore-scripts --offline'));
+  assert.ok(script.includes("--filter kilocode-monorepo --filter '@kilocode/harness-sdk...'"));
+  assert.ok(script.includes('--ignore-pnpmfile'));
+  assert.ok(
+    script.includes('install --frozen-lockfile --ignore-scripts --ignore-pnpmfile --offline')
+  );
+  assert.ok(
+    script.includes(
+      'cp -r --no-preserve=ownership "$cache_dir/$candidate/plugins" node_modules/.cache/ttsc/plugins'
+    )
+  );
+  assert.equal(script.includes('cp -a "$cache_dir'), false);
   assert.ok(script.includes('corepack pnpm --filter @kilocode/harness-sdk run build'));
   assert.ok(script.includes('test -s packages/harness-sdk/dist/index.js'));
   assert.ok(script.includes('test -s packages/harness-sdk/dist/index.d.ts'));
@@ -121,6 +140,53 @@ test('replay container pins the KWF toolchain image, offline network, UID 1001 a
       }),
     error => error.code === 'invalid_image'
   );
+});
+
+test('replay scratch guard rejects unsafe paths without deleting anything', t => {
+  const repo = mkdtempSync(join(tmpdir(), 'ttsc-scratch-repo-'));
+  const existing = mkdtempSync(join(tmpdir(), 'ttsc-scratch-existing-'));
+  const marked = mkdtempSync(join(tmpdir(), 'ttsc-scratch-marked-'));
+  t.after(() => {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(existing, { recursive: true, force: true });
+    rmSync(marked, { recursive: true, force: true });
+  });
+  writeFileSync(join(existing, 'keep.txt'), 'keep\n');
+  writeFileSync(join(marked, T.SCRATCH_MARKER), '');
+  const previousRunnerTemp = process.env.RUNNER_TEMP;
+  const runnerTemp = join(tmpdir(), 'ttsc-runner-temp');
+  process.env.RUNNER_TEMP = runnerTemp;
+  try {
+    for (const unsafe of ['/', homedir(), repo, runnerTemp, existing, join(tmpdir(), '..')]) {
+      assert.throws(
+        () => T.assertSafeScratchDir(unsafe, repo),
+        error => error.code === 'invalid_scratch',
+        unsafe
+      );
+    }
+    const safe = join(tmpdir(), `kwf-ttsc-replay-${process.pid}-${Date.now()}-absent`);
+    assert.equal(T.assertSafeScratchDir(safe, repo), resolve(safe));
+    assert.equal(T.assertSafeScratchDir(marked, repo), resolve(marked));
+    const manifest = manifestFor(Buffer.from('x'));
+    assert.throws(
+      () =>
+        T.replayTtscSeed({
+          repositoryRoot: repo,
+          sourceSha: manifest.sourceSha,
+          archive: Buffer.from('x'),
+          manifest,
+          store: join(existing, 'store'),
+          corepack: join(existing, 'corepack'),
+          scratch: existing,
+        }),
+      error => error.code === 'invalid_scratch'
+    );
+  } finally {
+    if (previousRunnerTemp === undefined) delete process.env.RUNNER_TEMP;
+    else process.env.RUNNER_TEMP = previousRunnerTemp;
+  }
+  assert.equal(existsSync(join(existing, 'keep.txt')), true);
+  assert.equal(readFileSync(join(existing, 'keep.txt'), 'utf8'), 'keep\n');
 });
 
 test('replay verification rejects any ttsc plugin recompile attempt', () => {

@@ -14,7 +14,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { zstdDecompressSync } from 'node:zlib';
 import { computeTtscPluginKeyDetails } from './kwf-task.mjs';
@@ -41,6 +42,7 @@ export const PLUGINS_RELATIVE_PATH = 'node_modules/.cache/ttsc/plugins';
 export const BUILD_IMAGE =
   'node:24.24.0-trixie-slim@sha256:b44e0a7ec392495ac86efbc9de372f1924e45c4921257ff8692af039930cd2bb';
 export const REPLAY_USER = '1001:1001';
+export const SCRATCH_MARKER = '.kwf-ttsc-replay-scratch';
 export const BUILD_ENVIRONMENT = Object.freeze({
   CGO_ENABLED: '0',
   CI: 'true',
@@ -50,6 +52,7 @@ export const BUILD_ENVIRONMENT = Object.freeze({
   GOCACHE: '/tmp/go-build',
   HOME: '/tmp',
   TMPDIR: '/tmp',
+  pnpm_config_verify_deps_before_run: 'false',
 });
 const MANIFEST_FIELDS = (
   'version repository sourceSha generation pnpmKey closureKey fallbackKey platform arch libc ' +
@@ -594,7 +597,7 @@ const replayScript = closureKey =>
   [
     'set -euo pipefail',
     'prewarm_store_dir=/run/kwf-seed/store',
-    'corepack pnpm --filter kilocode-monorepo --filter @kilocode/harness-sdk install --frozen-lockfile --ignore-scripts --offline --store-dir "$prewarm_store_dir"',
+    `corepack pnpm --filter kilocode-monorepo --filter '@kilocode/harness-sdk...' install --frozen-lockfile --ignore-scripts --ignore-pnpmfile --offline --store-dir "$prewarm_store_dir"`,
     'cache_dir=/run/kwf-ttsc-cache',
     'plugin_key="$(node scripts/ttsc-plugin-key.mjs | sed -n "s/^key=//p")"',
     `test "$plugin_key" = '${closureKey}'`,
@@ -605,7 +608,7 @@ const replayScript = closureKey =>
     '  if [[ "$candidate" =~ ^[0-9a-f]{64}$ ]] && [ -f "$cache_dir/$candidate/.ready" ] && [ -d "$cache_dir/$candidate/plugins" ]; then',
     '    mkdir -p node_modules/.cache/ttsc',
     '    rm -rf node_modules/.cache/ttsc/plugins',
-    '    cp -a "$cache_dir/$candidate/plugins" node_modules/.cache/ttsc/plugins',
+    '    cp -r --no-preserve=ownership "$cache_dir/$candidate/plugins" node_modules/.cache/ttsc/plugins',
     '    copied=1',
     '    break',
     '  fi',
@@ -622,6 +625,7 @@ const replayOwnershipScript = [
   'test "$(stat -c %u /work)" = 1001 || chown -R 1001:1001 /work',
   'test "$(stat -c %u /store)" = 1001 || chown -R 1001:1001 /store',
   'test "$(stat -c %u /store/v11 2>/dev/null || echo 1001)" = 1001 || chown -R 1001:1001 /store/v11',
+  'test "$(stat -c %u /cache)" = 1001 || chown -R 1001:1001 /cache',
   'chmod -R a+rX /cache /corepack',
 ].join('\n');
 
@@ -679,6 +683,42 @@ export function buildReplayDockerArgs(options) {
   return args;
 }
 
+const allowedScratchParents = () => {
+  const parents = [resolve(tmpdir())];
+  if (process.env.RUNNER_TEMP) parents.push(resolve(process.env.RUNNER_TEMP));
+  const home = resolve(homedir());
+  return [...new Set(parents)].filter(parent => parent !== '/' && parent !== home);
+};
+
+export function assertSafeScratchDir(scratchDir, repoRoot) {
+  if (typeof scratchDir !== 'string' || !scratchDir.trim()) {
+    throw ttscError('invalid_scratch', 'scratch directory required');
+  }
+  const resolved = resolve(scratchDir);
+  const reserved = new Set([resolve('/'), resolve(homedir()), resolve(repoRoot)]);
+  if (process.env.RUNNER_TEMP) reserved.add(resolve(process.env.RUNNER_TEMP));
+  if (reserved.has(resolved)) {
+    throw ttscError('invalid_scratch', 'scratch directory is reserved');
+  }
+  const allowed = allowedScratchParents().some(
+    parent => resolved !== parent && resolved.startsWith(`${parent}${sep}`)
+  );
+  if (!allowed) {
+    throw ttscError('invalid_scratch', 'scratch directory outside allowed parent');
+  }
+  const stat = lstatOrNull(resolved);
+  if (stat) {
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw ttscError('invalid_scratch', 'scratch path is not a directory');
+    }
+    const marker = lstatOrNull(join(resolved, SCRATCH_MARKER));
+    if (!marker || marker.isSymbolicLink() || !marker.isFile()) {
+      throw ttscError('invalid_scratch', 'refusing to remove a non-scratch directory');
+    }
+  }
+  return resolved;
+}
+
 export function verifyReplayResult(result) {
   const output = String(result?.output ?? '');
   if (RECOMPILE_PATTERN.test(output)) {
@@ -712,9 +752,10 @@ export function replayTtscSeed(options = {}) {
   if (!isText(image, REPLAY_IMAGE_PATTERN)) {
     throw ttscError('invalid_image', 'replay image must be digest pinned');
   }
+  const root = resolve(repositoryRoot);
+  const scratchDir = assertSafeScratchDir(scratch, root);
   const bytes = Buffer.isBuffer(archive) ? archive : Buffer.from(archive ?? '');
   validateTtscArchive(bytes, validated);
-  const root = resolve(repositoryRoot);
   const { closureKey, fallbackKey } = computeTtscPluginKeyDetails(root);
   if (closureKey !== validated.closureKey || fallbackKey !== validated.fallbackKey) {
     throw ttscError('replay_key_mismatch', 'producer keys differ from consumer keys');
@@ -725,11 +766,9 @@ export function replayTtscSeed(options = {}) {
       throw ttscError('invalid_arguments', `${name} directory required`);
     }
   }
-  if (!isText(scratch, /^\//) || resolve(scratch) === '/') {
-    throw ttscError('invalid_arguments', 'scratch directory must be absolute and non-root');
-  }
-  const scratchDir = resolve(scratch);
   rmSync(scratchDir, { recursive: true, force: true });
+  mkdirSync(scratchDir, { recursive: true });
+  writeFileSync(join(scratchDir, SCRATCH_MARKER), '');
   const workDir = join(scratchDir, 'work');
   const cacheDir = join(scratchDir, 'cache');
   const extractDir = join(scratchDir, 'extract');

@@ -14,7 +14,6 @@ import {
 } from '@/lib/context-scope';
 
 import { SessionDetailContent } from '@/components/agents/session-detail-content';
-import { namedSessionTitle } from '@/components/agents/session-detail-rename-state';
 import { SESSION_HEADER_TITLE_LINES } from '@/components/agents/session-header';
 import {
   SessionComposerSkeleton,
@@ -645,7 +644,7 @@ export default function SessionDetailScreen() {
     >
       <SessionDetailContent
         sessionId={sessionId as KiloSessionId}
-        cachedTitle={namedSessionTitle(sessionQuery.data?.title, sessionId)}
+        cachedTitle={sessionQuery.data?.title ?? undefined}
         displayScope={displayScope}
         refreshSessionMetadata={refreshSessionMetadata}
         subscribeSessionMetadata={subscribeSessionMetadata}

@@ -155,7 +155,7 @@ const isFiniteNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value);
 // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Streaming JSON payloads have no schema parser at this hot path; the predicate narrows the dynamic value.
 const isStringValue = (value: unknown): value is string => typeof value === 'string';
-// Reasoning blocks stream incrementally like content: text accumulates while structural fields (type/signature/data/index) carry their final value. Providers may require these signed/encrypted blocks replayed verbatim on the assistant tool-call message or they reject the continuation.
+// Reasoning blocks stream incrementally like content: string values for data, summary, and text accumulate across deltas while structural fields (type/signature/format/id/index) carry their final value. Providers may require these signed/encrypted blocks replayed verbatim on the assistant tool-call message or they reject the continuation.
 const appendableReasoningKeys = new Set(['data', 'summary', 'text']);
 const mergeReasoningDetail = (
   detailsByIndex: Map<number, Record<string, unknown>>,

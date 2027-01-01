@@ -468,6 +468,14 @@ function SpendAlertsForm({
   const [formKey, setFormKey] = useState(0);
   const touchedRef = useRef(false);
   const restoredAppliedRef = useRef(restored != null);
+  // `useFormDraft` keeps reporting the loaded value after `clear()`, so a save
+  // that drops the draft must retire that exact object: otherwise a clean form
+  // could mistake it for a newly landed draft and restore it over the row.
+  const clearedRestoredRef = useRef<SpendAlertsFormDraft | null>(null);
+  const restoredRef = useRef(restored);
+  restoredRef.current = restored;
+  const pendingRestored =
+    restored != null && restored !== clearedRestoredRef.current ? restored : null;
   useEffect(() => {
     if (serverBaselineRef.current === serverBaseline) {
       return;
@@ -475,24 +483,44 @@ function SpendAlertsForm({
     serverBaselineRef.current = serverBaseline;
     // A form with local edits or a restored draft keeps what the person has
     // on screen; only an untouched form without a draft adopts the new row.
-    if (touchedRef.current || restoredAppliedRef.current || restored != null) {
+    if (touchedRef.current || restoredAppliedRef.current || pendingRestored != null) {
       return;
+    }
+    const nextThresholdEnabled = threshold?.enabled ?? true;
+    const nextThresholdEmail = threshold?.emailEnabled ?? true;
+    const nextThresholdPush = threshold?.pushEnabled ?? false;
+    const nextWindowOption = windowOptionFor(threshold?.windowHours);
+    const nextAnomalyEnabled = anomaly?.enabled ?? true;
+    const nextAnomalyEmail = anomaly?.emailEnabled ?? true;
+    const nextAnomalyPush = anomaly?.pushEnabled ?? false;
+    // The confirmation describes the values on screen, so a rebase that swaps
+    // them clears it; a refresh carrying the same values leaves it standing.
+    if (
+      enabled !== storedEnabled ||
+      thresholdEnabled !== nextThresholdEnabled ||
+      thresholdEmail !== nextThresholdEmail ||
+      thresholdPush !== nextThresholdPush ||
+      windowOption !== nextWindowOption ||
+      anomalyEnabled !== nextAnomalyEnabled ||
+      anomalyEmail !== nextAnomalyEmail ||
+      anomalyPush !== nextAnomalyPush ||
+      thresholdRef.current !== storedThresholdText ||
+      multiplierRef.current !== storedMultiplierText
+    ) {
+      setSaved(false);
     }
     thresholdRef.current = storedThresholdText;
     multiplierRef.current = storedMultiplierText;
-    const nextEnabled = storedEnabled;
-    const nextThresholdEnabled = threshold?.enabled ?? true;
-    const nextAnomalyEnabled = anomaly?.enabled ?? true;
-    setEnabled(nextEnabled);
+    setEnabled(storedEnabled);
     setThresholdEnabled(nextThresholdEnabled);
-    setThresholdEmail(threshold?.emailEnabled ?? true);
-    setThresholdPush(threshold?.pushEnabled ?? false);
-    setWindowOption(windowOptionFor(threshold?.windowHours));
+    setThresholdEmail(nextThresholdEmail);
+    setThresholdPush(nextThresholdPush);
+    setWindowOption(nextWindowOption);
     setAnomalyEnabled(nextAnomalyEnabled);
-    setAnomalyEmail(anomaly?.emailEnabled ?? true);
-    setAnomalyPush(anomaly?.pushEnabled ?? false);
+    setAnomalyEmail(nextAnomalyEmail);
+    setAnomalyPush(nextAnomalyPush);
     setCanSave(
-      !nextEnabled ||
+      !storedEnabled ||
         ((!nextThresholdEnabled || parseThreshold(storedThresholdText) != null) &&
           (!nextAnomalyEnabled || parseMultiplier(storedMultiplierText) != null))
     );
@@ -504,31 +532,41 @@ function SpendAlertsForm({
     storedEnabled,
     threshold,
     anomaly,
-    restored,
+    pendingRestored,
+    enabled,
+    thresholdEnabled,
+    thresholdEmail,
+    thresholdPush,
+    windowOption,
+    anomalyEnabled,
+    anomalyEmail,
+    anomalyPush,
   ]);
   useEffect(() => {
-    if (restored == null || touchedRef.current || restoredAppliedRef.current) {
+    if (pendingRestored == null || touchedRef.current || restoredAppliedRef.current) {
       return;
     }
     restoredAppliedRef.current = true;
-    thresholdRef.current = restored.threshold;
-    multiplierRef.current = restored.multiplier;
-    setEnabled(restored.enabled);
-    setThresholdEnabled(restored.thresholdEnabled);
-    setThresholdEmail(restored.thresholdEmail);
-    setThresholdPush(restored.thresholdPush);
-    setWindowOption(windowOptionOr(restored.windowOption, windowOptionFor(threshold?.windowHours)));
-    setAnomalyEnabled(restored.anomalyEnabled);
-    setAnomalyEmail(restored.anomalyEmail);
-    setAnomalyPush(restored.anomalyPush);
+    thresholdRef.current = pendingRestored.threshold;
+    multiplierRef.current = pendingRestored.multiplier;
+    setEnabled(pendingRestored.enabled);
+    setThresholdEnabled(pendingRestored.thresholdEnabled);
+    setThresholdEmail(pendingRestored.thresholdEmail);
+    setThresholdPush(pendingRestored.thresholdPush);
+    setWindowOption(
+      windowOptionOr(pendingRestored.windowOption, windowOptionFor(threshold?.windowHours))
+    );
+    setAnomalyEnabled(pendingRestored.anomalyEnabled);
+    setAnomalyEmail(pendingRestored.anomalyEmail);
+    setAnomalyPush(pendingRestored.anomalyPush);
     setSaved(false);
     setCanSave(
-      !restored.enabled ||
-        ((!restored.thresholdEnabled || parseThreshold(restored.threshold) != null) &&
-          (!restored.anomalyEnabled || parseMultiplier(restored.multiplier) != null))
+      !pendingRestored.enabled ||
+        ((!pendingRestored.thresholdEnabled || parseThreshold(pendingRestored.threshold) != null) &&
+          (!pendingRestored.anomalyEnabled || parseMultiplier(pendingRestored.multiplier) != null))
     );
     setFormKey(key => key + 1);
-  }, [restored, threshold]);
+  }, [pendingRestored, threshold]);
 
   // Every edit persists the whole form, not one field: the stored draft always
   // describes what is on screen, so the restore needs no field-by-field rules.
@@ -630,6 +668,11 @@ function SpendAlertsForm({
     const current = buildInput();
     if (current !== null && areStructuredValuesEqual(current, posted)) {
       onDraftClear();
+      // The saved row is now the baseline: clear the local-edit and restored
+      // markers so the clean form can rebase onto later server payloads again.
+      touchedRef.current = false;
+      restoredAppliedRef.current = false;
+      clearedRestoredRef.current = restoredRef.current;
     }
   });
 

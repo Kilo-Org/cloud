@@ -796,6 +796,48 @@ describe('SpendAlertsScreen foreground refresh', () => {
       ],
     });
   });
+
+  it('rebases a clean form again after a save clears its restored draft', async () => {
+    formDraft.current.value = restoredDraft({ threshold: '99' });
+    const { renderer, queryClient } = await mountLoaded();
+
+    type(renderer, LIMIT, '40');
+    press(buttonByVariant(renderer));
+    await waitFor(() => formDraft.clear.mock.calls.length === 1);
+
+    act(() => {
+      queryClient.setQueryData(
+        ['spendAlerts', 'get', {}],
+        settingsFixture({
+          rules: [thresholdRule({ threshold: 50 }), anomalyRule()],
+        })
+      );
+    });
+
+    await waitFor(() => fieldByLabel(renderer, LIMIT).props.defaultValue === '50');
+    expect(fieldByLabel(renderer, MULTIPLIER).props.defaultValue).toBe('2');
+  });
+
+  it('clears the saved confirmation when a foreground refresh swaps the values', async () => {
+    const { renderer, queryClient } = await mountLoaded();
+
+    press(buttonByVariant(renderer));
+    await waitFor(
+      () => byType(renderer, 'AccessibleStatus')[0]?.props.message === i18n.t('spendAlerts.saved')
+    );
+
+    act(() => {
+      queryClient.setQueryData(
+        ['spendAlerts', 'get', {}],
+        settingsFixture({
+          rules: [thresholdRule({ threshold: 50 }), anomalyRule()],
+        })
+      );
+    });
+
+    await waitFor(() => fieldByLabel(renderer, LIMIT).props.defaultValue === '50');
+    expect(byType(renderer, 'AccessibleStatus')[0]?.props.message).toBeNull();
+  });
 });
 
 describe('SpendAlertsScreen retryable states', () => {

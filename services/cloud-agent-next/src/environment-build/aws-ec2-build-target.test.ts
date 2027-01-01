@@ -17,7 +17,9 @@ vi.mock('../byoc/aws-credential-resolver.js', async importOriginal => ({
 
 import {
   awsEc2BuildTargetSchema,
+  CONNECTION_CACHE_TTL_MS,
   invalidateAwsEc2BuildTargetRuntimeCache,
+  MAX_CONNECTION_CACHE_ENTRIES,
   MAX_RUNTIME_ACCESS_CACHE_ENTRIES,
   resolveAwsEc2EnvironmentBuildTarget,
   RUNTIME_ACCESS_CACHE_TTL_MS,
@@ -240,6 +242,454 @@ describe('resolveAwsEc2EnvironmentBuildTarget', () => {
     expect(decryptConnection).toHaveBeenCalledTimes(2);
     expect(aws.stsCalls()).toBe(2);
     expect(aws.describeCalls()).toBe(1);
+  });
+
+  it('reuses a settled ready connection and decrypted configuration across active-build status reads', async () => {
+    const aws = installAwsFetch();
+    const { env } = bundleEnv();
+
+    const first = await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    expect(first).toEqual(expectedTarget());
+    expect(fetchConnection).toHaveBeenCalledTimes(1);
+    expect(decryptConnection).toHaveBeenCalledTimes(1);
+    expect(aws.stsCalls()).toBe(2);
+    expect(aws.describeCalls()).toBe(1);
+
+    for (let poll = 0; poll < 5; poll += 1) {
+      await expect(
+        resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+          cacheConnection: true,
+        })
+      ).resolves.toEqual(expectedTarget());
+    }
+    expect(fetchConnection).toHaveBeenCalledTimes(1);
+    expect(decryptConnection).toHaveBeenCalledTimes(1);
+    expect(aws.stsCalls()).toBe(2);
+    expect(aws.describeCalls()).toBe(1);
+  });
+
+  it('keeps build admission fresh while active status reads reuse the connection', async () => {
+    const aws = installAwsFetch();
+    const { env } = bundleEnv();
+
+    await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT);
+    expect(fetchConnection).toHaveBeenCalledTimes(2);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+
+    await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    expect(fetchConnection).toHaveBeenCalledTimes(2);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+    expect(aws.stsCalls()).toBe(2);
+  });
+
+  it('expires the cached connection after its short fixed TTL', async () => {
+    let now = 1_700_000_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    installAwsFetch();
+    const { env } = bundleEnv();
+
+    await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    expect(fetchConnection).toHaveBeenCalledTimes(1);
+    expect(decryptConnection).toHaveBeenCalledTimes(1);
+
+    now += CONNECTION_CACHE_TTL_MS - 1;
+    await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    expect(fetchConnection).toHaveBeenCalledTimes(1);
+    expect(decryptConnection).toHaveBeenCalledTimes(1);
+
+    now += 1;
+    await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    expect(fetchConnection).toHaveBeenCalledTimes(2);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+  });
+
+  it('isolates cached connections by owner and backend identity', async () => {
+    installAwsFetch();
+    const { env } = bundleEnv({ byocIds: '*' });
+    fetchConnection.mockImplementation(async (_env, owner) =>
+      connectionFor(CREDENTIAL_ID, owner.organizationId)
+    );
+
+    await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    await resolveAwsEc2EnvironmentBuildTarget(env, OTHER_OWNER_REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    expect(fetchConnection).toHaveBeenCalledTimes(2);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+
+    const otherBackendEnv = { ...env, KILOCODE_BACKEND_BASE_URL: 'https://other.example' } as Env;
+    await resolveAwsEc2EnvironmentBuildTarget(otherBackendEnv, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    expect(fetchConnection).toHaveBeenCalledTimes(3);
+    expect(decryptConnection).toHaveBeenCalledTimes(3);
+
+    await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    expect(fetchConnection).toHaveBeenCalledTimes(3);
+    expect(decryptConnection).toHaveBeenCalledTimes(3);
+  });
+
+  it('boundedly evicts least recently used cached connections', async () => {
+    const now = 1_700_000_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    installAwsFetch();
+    const { env } = bundleEnv({ byocIds: '*' });
+    fetchConnection.mockImplementation(async (_env, owner) =>
+      connectionFor(CREDENTIAL_ID, owner.organizationId)
+    );
+
+    const references = Array.from(
+      { length: MAX_CONNECTION_CACHE_ENTRIES },
+      (_, index) =>
+        ({
+          ...REFERENCE,
+          environmentId: `environment-${index}`,
+          owner: { type: 'organization' as const, id: credentialId(index + 1000) },
+        }) satisfies EnvironmentReference
+    );
+    for (const reference of references) {
+      await expect(
+        resolveAwsEc2EnvironmentBuildTarget(env, reference, CONTEXT, undefined, {
+          cacheConnection: true,
+        })
+      ).resolves.toMatchObject({ ok: true });
+    }
+    expect(fetchConnection).toHaveBeenCalledTimes(MAX_CONNECTION_CACHE_ENTRIES);
+    expect(decryptConnection).toHaveBeenCalledTimes(MAX_CONNECTION_CACHE_ENTRIES);
+
+    // Touch the first entry so the second becomes the least recently used.
+    await resolveAwsEc2EnvironmentBuildTarget(env, references[0]!, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    expect(fetchConnection).toHaveBeenCalledTimes(MAX_CONNECTION_CACHE_ENTRIES);
+
+    const extra = {
+      ...REFERENCE,
+      environmentId: 'environment-extra',
+      owner: { type: 'organization' as const, id: credentialId(2000) },
+    } satisfies EnvironmentReference;
+    await resolveAwsEc2EnvironmentBuildTarget(env, extra, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    expect(fetchConnection).toHaveBeenCalledTimes(MAX_CONNECTION_CACHE_ENTRIES + 1);
+
+    // The second entry was evicted; the touched first entry remained cached.
+    await resolveAwsEc2EnvironmentBuildTarget(env, references[1]!, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    expect(fetchConnection).toHaveBeenCalledTimes(MAX_CONNECTION_CACHE_ENTRIES + 2);
+    await resolveAwsEc2EnvironmentBuildTarget(env, references[0]!, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    expect(fetchConnection).toHaveBeenCalledTimes(MAX_CONNECTION_CACHE_ENTRIES + 2);
+    expect(decryptConnection).toHaveBeenCalledTimes(MAX_CONNECTION_CACHE_ENTRIES + 2);
+  });
+
+  it('prefers a preloaded connection over the cached value and validates it', async () => {
+    installAwsFetch();
+    const { env } = bundleEnv();
+
+    await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    expect(fetchConnection).toHaveBeenCalledTimes(1);
+    expect(decryptConnection).toHaveBeenCalledTimes(1);
+
+    const preloaded = connectionFor(OTHER_CREDENTIAL_ID, OWNER_ID);
+    decryptConnection.mockResolvedValueOnce(EC2_TEST_CONFIG);
+    await expect(
+      resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, preloaded, {
+        cacheConnection: true,
+      })
+    ).resolves.toEqual(expectedTarget(OTHER_CREDENTIAL_ID));
+    expect(fetchConnection).toHaveBeenCalledTimes(1);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+    expect(decryptConnection).toHaveBeenLastCalledWith(
+      env,
+      { organizationId: OWNER_ID, credentialId: OTHER_CREDENTIAL_ID },
+      preloaded
+    );
+
+    // The observed credential change invalidated the cached connection.
+    await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    expect(fetchConnection).toHaveBeenCalledTimes(2);
+
+    const pending = connectionFor(CREDENTIAL_ID, OWNER_ID, 'pending');
+    await expect(
+      resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, pending, {
+        cacheConnection: true,
+      })
+    ).resolves.toEqual({
+      ok: false,
+      provider: 'aws-ec2',
+      reason: 'AWS compute setup is not ready',
+    });
+    expect(fetchConnection).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates a cached ready connection when a fresh lookup reports a different credential not ready', async () => {
+    const aws = installAwsFetch();
+    const { env } = bundleEnv();
+
+    await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    expect(fetchConnection).toHaveBeenCalledTimes(1);
+    expect(aws.stsCalls()).toBe(2);
+
+    fetchConnection.mockResolvedValueOnce(connectionFor(OTHER_CREDENTIAL_ID, OWNER_ID, 'pending'));
+    await expect(resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT)).resolves.toEqual({
+      ok: false,
+      provider: 'aws-ec2',
+      reason: 'AWS compute setup is not ready',
+    });
+
+    await expect(
+      resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+        cacheConnection: true,
+      })
+    ).resolves.toEqual(expectedTarget());
+    expect(fetchConnection).toHaveBeenCalledTimes(3);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+    // The Hop-1 Kilo role session is tenant-neutral and cached outside the per-owner runtime
+    // access cache; only the invalidated per-credential Hop-2 assumption is repeated.
+    expect(aws.stsCalls()).toBe(3);
+  });
+
+  it('does not let a superseded resolution invalidate a newer cached connection', async () => {
+    const firstStarted = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    let calls = 0;
+    fetchConnection.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) {
+        firstStarted.resolve();
+        await releaseFirst.promise;
+        return connectionFor(CREDENTIAL_ID, OWNER_ID);
+      }
+      return connectionFor(OTHER_CREDENTIAL_ID, OWNER_ID);
+    });
+    installAwsFetch();
+    const { env } = bundleEnv();
+
+    const first = resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    await firstStarted.promise;
+    await expect(
+      resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+        cacheConnection: true,
+      })
+    ).resolves.toEqual(expectedTarget(OTHER_CREDENTIAL_ID));
+
+    releaseFirst.resolve();
+    await expect(first).resolves.toEqual(expectedTarget(CREDENTIAL_ID));
+
+    await expect(
+      resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+        cacheConnection: true,
+      })
+    ).resolves.toEqual(expectedTarget(OTHER_CREDENTIAL_ID));
+    expect(fetchConnection).toHaveBeenCalledTimes(2);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not share in-flight connection resolutions or cache failures', async () => {
+    const gate = Promise.withResolvers<void>();
+    const fetchStarted = Promise.withResolvers<void>();
+    let holdFirst = true;
+    fetchConnection.mockImplementation(async () => {
+      if (holdFirst) {
+        holdFirst = false;
+        fetchStarted.resolve();
+        await gate.promise;
+      }
+      return connectionFor();
+    });
+    installAwsFetch();
+    const { env } = bundleEnv();
+
+    const first = resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    await fetchStarted.promise;
+    const second = resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    gate.resolve();
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      expectedTarget(),
+      expectedTarget(),
+    ]);
+    expect(fetchConnection).toHaveBeenCalledTimes(2);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+
+    await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    expect(fetchConnection).toHaveBeenCalledTimes(2);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+
+    fetchConnection.mockRejectedValueOnce(new Error('connection lookup failed'));
+    invalidateAwsEc2BuildTargetRuntimeCache();
+    await expect(
+      resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+        cacheConnection: true,
+      })
+    ).rejects.toThrow('connection lookup failed');
+    await expect(
+      resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+        cacheConnection: true,
+      })
+    ).resolves.toEqual(expectedTarget());
+    expect(fetchConnection).toHaveBeenCalledTimes(4);
+    expect(decryptConnection).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not let an older in-flight resolution repopulate an invalidated cache entry', async () => {
+    const gate = Promise.withResolvers<void>();
+    const fetchStarted = Promise.withResolvers<void>();
+    fetchConnection.mockImplementation(async () => {
+      fetchStarted.resolve();
+      await gate.promise;
+      return connectionFor();
+    });
+    installAwsFetch();
+    const { env } = bundleEnv();
+
+    const pending = resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    await fetchStarted.promise;
+    invalidateAwsEc2BuildTargetRuntimeCache({ owner: { organizationId: OWNER_ID } });
+    gate.resolve();
+    await expect(pending).resolves.toEqual(expectedTarget());
+    expect(decryptConnection).toHaveBeenCalledTimes(1);
+
+    fetchConnection.mockResolvedValue(connectionFor());
+    await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    expect(fetchConnection).toHaveBeenCalledTimes(2);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates cached connection data on observed change and runtime failure', async () => {
+    let now = 1_700_000_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const aws = installAwsFetch();
+    const { env } = bundleEnv();
+
+    await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    expect(aws.describeCalls()).toBe(1);
+
+    aws.failDescribeCalls(1);
+    now += 15_001;
+    await expect(
+      resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+        cacheConnection: true,
+      })
+    ).resolves.toMatchObject({ ok: false, provider: 'aws-ec2' });
+    expect(aws.describeCalls()).toBe(2);
+
+    await expect(
+      resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+        cacheConnection: true,
+      })
+    ).resolves.toEqual(expectedTarget());
+    expect(fetchConnection).toHaveBeenCalledTimes(3);
+    expect(decryptConnection).toHaveBeenCalledTimes(3);
+    expect(aws.describeCalls()).toBe(3);
+
+    fetchConnection.mockResolvedValueOnce(connectionFor(OTHER_CREDENTIAL_ID, OWNER_ID));
+    await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT);
+    expect(fetchConnection).toHaveBeenCalledTimes(4);
+    expect(decryptConnection).toHaveBeenCalledTimes(4);
+
+    await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    expect(fetchConnection).toHaveBeenCalledTimes(5);
+    expect(decryptConnection).toHaveBeenCalledTimes(5);
+  });
+
+  it('invalidates cached connection data when enrollment is lost', async () => {
+    installAwsFetch();
+    const { env } = bundleEnv();
+
+    await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    expect(fetchConnection).toHaveBeenCalledTimes(1);
+    expect(decryptConnection).toHaveBeenCalledTimes(1);
+
+    const unenrolled = { ...env, BYOC_AWS_IDS: OTHER_OWNER_ID } as Env;
+    await expect(
+      resolveAwsEc2EnvironmentBuildTarget(unenrolled, REFERENCE, CONTEXT, undefined, {
+        cacheConnection: true,
+      })
+    ).resolves.toEqual({
+      ok: false,
+      provider: 'aws-ec2',
+      reason: 'AWS compute setup is not ready',
+    });
+
+    await expect(
+      resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+        cacheConnection: true,
+      })
+    ).resolves.toEqual(expectedTarget());
+    expect(fetchConnection).toHaveBeenCalledTimes(2);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates cached connection data when a fresh decryption fails', async () => {
+    installAwsFetch();
+    const { env } = bundleEnv();
+
+    await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    expect(fetchConnection).toHaveBeenCalledTimes(1);
+    expect(decryptConnection).toHaveBeenCalledTimes(1);
+
+    decryptConnection.mockRejectedValueOnce(new ByocAwsProviderError('byoc_aws_not_ready'));
+    await expect(resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT)).resolves.toEqual({
+      ok: false,
+      provider: 'aws-ec2',
+      reason: 'AWS compute setup is not ready',
+    });
+    expect(fetchConnection).toHaveBeenCalledTimes(2);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+
+    await expect(
+      resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+        cacheConnection: true,
+      })
+    ).resolves.toEqual(expectedTarget());
+    expect(fetchConnection).toHaveBeenCalledTimes(3);
+    expect(decryptConnection).toHaveBeenCalledTimes(3);
   });
 
   it('does not share in-flight STS or stack I/O between concurrent resolutions', async () => {

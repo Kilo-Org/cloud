@@ -609,6 +609,45 @@ export function openPinnedWriteFileAt(
   return { ok: true, fd, created };
 }
 
+export type PinnedExclusiveOpenResult =
+  | { ok: true; fd: number }
+  | { ok: false; code: string | null };
+
+/**
+ * Creates one new child relative to a pinned parent without following links or
+ * reusing an existing entry. The descriptor is tightened to `mode` with
+ * `fchmod` before it is returned.
+ */
+export function createPinnedExclusiveFileAt(
+  parentFd: number,
+  name: string,
+  mode = 0o600
+): PinnedExclusiveOpenResult {
+  if (!isValidPinnedChildName(name)) return { ok: false, code: 'EINVAL' };
+  const libc = loadLibc();
+  if (libc === null) return { ok: false, code: null };
+  const flags = flagsForArch();
+  const fd = libc.openat(
+    parentFd,
+    cstring(name),
+    O_WRONLY | flags.O_CREAT | flags.O_EXCL | flags.O_NOFOLLOW | flags.O_NONBLOCK | flags.O_CLOEXEC,
+    mode
+  );
+  if (fd < 0) return { ok: false, code: errnoCode(libc.errno()) };
+  try {
+    fs.fchmodSync(fd, mode);
+  } catch (error) {
+    closePinnedDescriptor(fd);
+    libc.unlinkat(parentFd, cstring(name), 0);
+    const code =
+      error instanceof Error && 'code' in error && typeof error.code === 'string'
+        ? error.code
+        : null;
+    return { ok: false, code };
+  }
+  return { ok: true, fd };
+}
+
 export type PinnedStatResult = { ok: true; stat: Stats } | { ok: false; code: string | null };
 
 /**

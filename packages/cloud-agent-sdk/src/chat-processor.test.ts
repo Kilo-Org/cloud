@@ -1422,6 +1422,36 @@ describe('createChatProcessor', () => {
       expect(storage.getParts('msg-orphan')).toEqual([orphan]);
     });
 
+    it('rejects session events when an unowned info row coexists with foreign-owned parts', () => {
+      const storage = createMemoryStorage();
+      const processor = createChatProcessor(storage);
+      const unowned = makeUserMsg('msg-1', '');
+      const part = makeTextPart('part-1', 'msg-1', 'owned', 'ses-1');
+      storage.upsertMessage(unowned);
+      storage.upsertPart('msg-1', part);
+
+      expect(
+        processor.process({
+          type: 'message.updated',
+          info: makeUserMsg('msg-1', 'ses-2'),
+        })
+      ).toBe(false);
+      expect(
+        processor.process({
+          type: 'message.updated',
+          info: makeUserMsg('msg-1', ''),
+        })
+      ).toBe(false);
+      expect(
+        processor.process({
+          type: 'message.part.updated',
+          part: makeTextPart('part-2', 'msg-1', 'foreign', 'ses-2'),
+        })
+      ).toBe(false);
+      expect(storage.getMessageInfo('msg-1')).toEqual(unowned);
+      expect(storage.getParts('msg-1')).toEqual([part]);
+    });
+
     it('does not synthesize a queued message when another session owns orphan parts', () => {
       const storage = createMemoryStorage();
       const processor = createChatProcessor(storage);

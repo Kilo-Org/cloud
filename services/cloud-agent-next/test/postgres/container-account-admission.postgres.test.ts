@@ -80,6 +80,23 @@ describe('container account admission against PostgreSQL', () => {
     ).rejects.toMatchObject({ code: 'account_blocked' });
   });
 
+  it('rejects a deleted user identity in reads and admission', async () => {
+    const missing = `oauth/deleted-${randomUUID()}`;
+    const identity = {
+      subject: { type: 'user' as const, id: missing },
+      actor: { type: 'user' as const, id: missing },
+    };
+    expect(await readContainerAccountBlocked(client.db, identity)).toBe(true);
+    await expect(
+      assertContainerAccountAvailable(
+        {
+          HYPERDRIVE: { connectionString } as Hyperdrive,
+        },
+        identity
+      )
+    ).rejects.toMatchObject({ code: 'account_blocked' });
+  });
+
   it('permits unblocked accounts and organization bots without a human identity', async () => {
     expect(
       await readContainerAccountBlocked(client.db, {

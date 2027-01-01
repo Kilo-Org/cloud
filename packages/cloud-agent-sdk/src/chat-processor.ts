@@ -81,7 +81,8 @@ function conflictsWithSessionOwner(
   const info = sessionStorage.getMessageInfo(messageId);
   if (info) {
     const owner = nonEmptySessionId(info.sessionID);
-    return owner !== undefined && owner !== incoming;
+    if (owner !== undefined) return owner !== incoming;
+    return hasConflictingStoredPart(sessionStorage, messageId, incoming);
   }
   // A same-session tracked version already proves ownership; skip scanning
   // parts so versioned streaming stays snapshot-free.

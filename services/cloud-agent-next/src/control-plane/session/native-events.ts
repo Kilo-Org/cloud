@@ -233,7 +233,11 @@ export function persistSessionEvent(input: {
       (parsed.data.type === 'text' || parsed.data.type === 'reasoning') &&
       parsed.data.text === undefined
     ) {
-      if (bufferedPart !== undefined && typeof bufferedPart.text === 'string') {
+      if (
+        bufferedPart !== undefined &&
+        typeof bufferedPart.text === 'string' &&
+        partSessionId(bufferedPart.part) === parsed.data.sessionID
+      ) {
         properties = { ...properties, part: { ...parsed.data, text: bufferedPart.text } };
       } else if (previous !== null) {
         const prior = partSchema.safeParse(

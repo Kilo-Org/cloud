@@ -1,3 +1,4 @@
+import * as SecureStore from 'expo-secure-store';
 import type * as gatewayTranscriptionPreference from './gateway-transcription-preference';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -77,6 +78,40 @@ describe('gateway transcription enabled preference', () => {
     const reloaded = await importPreferenceModule();
     await flushPreferences();
     expect(reloaded.isGatewayTranscriptionEnabled()).toBe(true);
+  });
+
+  it('notifies subscribers synchronously when toggled off before the write settles', async () => {
+    store.set(ENABLED_KEY, 'true');
+    const mod = await importPreferenceModule();
+    await flushPreferences();
+    const listener = vi.fn<() => void>();
+    const unsubscribe = mod.subscribeToGatewayTranscriptionEnabled(listener);
+
+    mod.setGatewayTranscriptionEnabled(false);
+
+    expect(mod.isGatewayTranscriptionEnabled()).toBe(false);
+    expect(listener).toHaveBeenCalledTimes(1);
+    await flushPreferences();
+    expect(store.get(ENABLED_KEY)).toBe('false');
+    unsubscribe();
+  });
+
+  it('notifies subscribers synchronously when toggled off and the write fails', async () => {
+    store.set(ENABLED_KEY, 'true');
+    const mod = await importPreferenceModule();
+    await flushPreferences();
+    const listener = vi.fn<() => void>();
+    const unsubscribe = mod.subscribeToGatewayTranscriptionEnabled(listener);
+    vi.mocked(SecureStore.setItemAsync).mockRejectedValueOnce(new Error('disk full'));
+
+    mod.setGatewayTranscriptionEnabled(false);
+
+    expect(mod.isGatewayTranscriptionEnabled()).toBe(false);
+    expect(listener).toHaveBeenCalledTimes(1);
+    await flushPreferences();
+    expect(toastError).toHaveBeenCalled();
+    expect(listener.mock.calls.length).toBeGreaterThanOrEqual(2);
+    unsubscribe();
   });
 
   it('persists false when toggled off after being on', async () => {

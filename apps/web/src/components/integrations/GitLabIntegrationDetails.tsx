@@ -19,7 +19,7 @@ import {
   Key,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState, useRef, useCallback } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { PLATFORM } from '@/lib/integrations/core/constants';
@@ -116,6 +116,12 @@ export function GitLabIntegrationDetails({
   const confirm = useConfirm();
   const validationTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const patValidationTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const patValidationRequestIdRef = useRef(0);
+  const inFlightPATValidationRef = useRef<{
+    requestId: number;
+    token: string;
+    instanceUrl: string;
+  } | null>(null);
   const gitLabOAuthCallbackPath = getPlatformOAuthCallbackPath(PLATFORM.GITLAB);
   const [oauthCallbackOrigin, setOauthCallbackOrigin] = useState('');
 
@@ -131,6 +137,27 @@ export function GitLabIntegrationDetails({
   );
 
   const input = organizationId ? { organizationId } : undefined;
+
+  const clearPATState = useCallback(() => {
+    if (patValidationTimeoutRef.current) {
+      clearTimeout(patValidationTimeoutRef.current);
+      patValidationTimeoutRef.current = null;
+    }
+    patValidationRequestIdRef.current += 1;
+    inFlightPATValidationRef.current = null;
+    setPatToken('');
+    setPATValidation({ status: 'idle' });
+  }, []);
+
+  const handleInstanceUrlChange = useCallback(
+    (nextInstanceUrl: string) => {
+      if (nextInstanceUrl !== instanceUrl) {
+        clearPATState();
+      }
+      setInstanceUrl(nextInstanceUrl);
+    },
+    [instanceUrl, clearPATState]
+  );
 
   // Instance validation mutation (shared between OAuth and PAT)
   const { mutate: validateInstanceMutate } = useMutation(
@@ -162,7 +189,17 @@ export function GitLabIntegrationDetails({
   // PAT validation mutation
   const { mutate: validatePATMutate } = useMutation(
     trpc.gitlab.validatePAT.mutationOptions({
-      onSuccess: result => {
+      onSuccess: (result, variables) => {
+        const inFlight = inFlightPATValidationRef.current;
+        if (
+          !inFlight ||
+          inFlight.requestId !== patValidationRequestIdRef.current ||
+          inFlight.token !== variables.token ||
+          inFlight.instanceUrl !== variables.instanceUrl
+        ) {
+          return;
+        }
+        inFlightPATValidationRef.current = null;
         if (result.valid && result.user) {
           setPATValidation({
             status: 'valid',
@@ -178,7 +215,17 @@ export function GitLabIntegrationDetails({
           });
         }
       },
-      onError: err => {
+      onError: (err, variables) => {
+        const inFlight = inFlightPATValidationRef.current;
+        if (
+          !inFlight ||
+          inFlight.requestId !== patValidationRequestIdRef.current ||
+          inFlight.token !== variables.token ||
+          inFlight.instanceUrl !== variables.instanceUrl
+        ) {
+          return;
+        }
+        inFlightPATValidationRef.current = null;
         setPATValidation({
           status: 'invalid',
           error: err.message || 'Failed to validate Personal Access Token',
@@ -194,8 +241,7 @@ export function GitLabIntegrationDetails({
         const warning = result.warnings?.join(' ');
         toast.success('GitLab connected successfully!', warning ? { description: warning } : {});
         // Reset PAT form
-        setPatToken('');
-        setPATValidation({ status: 'idle' });
+        clearPATState();
         setConnectionMethod('oauth');
         // Refresh the installation in place. A reload here would replace the
         // document and discard the toast before it can be read.
@@ -214,17 +260,25 @@ export function GitLabIntegrationDetails({
     // Clear any pending validation
     if (patValidationTimeoutRef.current) {
       clearTimeout(patValidationTimeoutRef.current);
+      patValidationTimeoutRef.current = null;
+    }
+
+    if (connectionMethod !== 'pat') {
+      setPATValidation({ status: 'idle' });
+      return;
     }
 
     // Only validate if we have a token that looks valid (at least 20 chars for GitLab PATs)
     if (!patToken || patToken.length < 20) {
-      if (patToken.length > 0 && patToken.length < 20) {
-        setPATValidation({
-          status: 'idle',
-        });
-      } else {
-        setPATValidation({ status: 'idle' });
-      }
+      setPATValidation({
+        status: 'idle',
+      });
+      return;
+    }
+
+    // Self-hosted URLs must be validated before sending a token to them
+    if (isSelfHostedInput && instanceValidation.status !== 'valid') {
+      setPATValidation({ status: 'idle' });
       return;
     }
 
@@ -232,15 +286,27 @@ export function GitLabIntegrationDetails({
 
     patValidationTimeoutRef.current = setTimeout(() => {
       // Use the shared instanceUrl for PAT validation
+      const requestId = ++patValidationRequestIdRef.current;
+      inFlightPATValidationRef.current = { requestId, token: patToken, instanceUrl };
       validatePATMutate({ token: patToken, instanceUrl });
     }, 500);
 
     return () => {
       if (patValidationTimeoutRef.current) {
         clearTimeout(patValidationTimeoutRef.current);
+        patValidationTimeoutRef.current = null;
       }
+      inFlightPATValidationRef.current = null;
+      patValidationRequestIdRef.current += 1;
     };
-  }, [patToken, instanceUrl, validatePATMutate]);
+  }, [
+    patToken,
+    instanceUrl,
+    validatePATMutate,
+    connectionMethod,
+    isSelfHostedInput,
+    instanceValidation.status,
+  ]);
 
   // Validate instance URL when it changes (with debounce) - shared between OAuth and PAT
   useEffect(() => {
@@ -634,7 +700,7 @@ export function GitLabIntegrationDetails({
                       onClick={() => {
                         setShowSelfHosted(!showSelfHosted);
                         if (showSelfHosted) {
-                          setInstanceUrl(DEFAULT_GITLAB_INSTANCE_URL);
+                          handleInstanceUrlChange(DEFAULT_GITLAB_INSTANCE_URL);
                           setInstanceValidation({ status: 'idle' });
                         }
                       }}
@@ -677,7 +743,7 @@ export function GitLabIntegrationDetails({
                                 type="url"
                                 placeholder="https://gitlab.example.com"
                                 value={instanceUrl}
-                                onChange={e => setInstanceUrl(e.target.value)}
+                                onChange={e => handleInstanceUrlChange(e.target.value)}
                                 className={
                                   instanceValidation.status === 'valid'
                                     ? 'border-green-500 pr-10'

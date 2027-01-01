@@ -520,6 +520,112 @@ describe('isolated repository egress boundary', () => {
     expect(bodies[0]).not.toBe(bodies[1]);
   });
 
+  it.each(['chat/completions', 'responses'] as const)(
+    'forwards prompt cache fields with byte-identical stable prefixes for isolated %s requests',
+    async operation => {
+      const forwardedRequests: Request[] = [];
+      const upstream = vi.fn(async (request: Request) => {
+        forwardedRequests.push(request);
+        return new Response('ok');
+      });
+      vi.stubGlobal('fetch', upstream);
+      const worker = outbound(props, { WORKER_URL: workerUrl });
+      const toolCacheControl = { type: 'ephemeral', ttl: '1h' };
+      const topLevelCacheControl = { type: 'ephemeral', ttl: '5m' };
+      const promptCacheKey = 'session-derived-key-1234';
+      const promptCacheRetention = '24h';
+      const sendTurn = (prompt: string) =>
+        worker.fetch(
+          new Request(`${workerUrl}/api/openrouter/${operation}`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${runtimeHandle}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              model: 'anthropic/claude-sonnet-4.6',
+              system: [{ type: 'text', text: 'Stable system prefix' }],
+              tools: [
+                {
+                  name: 'read_file',
+                  description: 'Read a file',
+                  input_schema: { type: 'object' },
+                  cache_control: toolCacheControl,
+                },
+              ],
+              prompt_cache_key: promptCacheKey,
+              prompt_cache_retention: promptCacheRetention,
+              cache_control: topLevelCacheControl,
+              ...(operation === 'chat/completions'
+                ? { messages: [{ role: 'user', content: prompt }] }
+                : { input: [{ role: 'user', content: [{ type: 'input_text', text: prompt }] }] }),
+            }),
+          })
+        );
+      expect((await sendTurn('first turn')).status).toBe(200);
+      expect((await sendTurn('second turn')).status).toBe(200);
+      expect(forwardedRequests).toHaveLength(2);
+      const bodies = await Promise.all(forwardedRequests.map(request => request.text()));
+      const boundary = bodies[0]!.indexOf(
+        operation === 'chat/completions' ? ',"messages":' : ',"input":'
+      );
+      expect(boundary).toBeGreaterThan(0);
+      const stablePrefix = (body: string) => body.slice(0, boundary);
+      expect(stablePrefix(bodies[0]!)).toBe(stablePrefix(bodies[1]!));
+      expect(stablePrefix(bodies[0]!)).toContain(
+        '"system":[{"type":"text","text":"Stable system prefix"}]'
+      );
+      expect(stablePrefix(bodies[0]!)).toContain('"cache_control":{"type":"ephemeral","ttl":"1h"}');
+      for (const body of bodies) {
+        const parsed = JSON.parse(body) as Record<string, unknown>;
+        expect(parsed.prompt_cache_key).toBe(promptCacheKey);
+        expect(parsed.prompt_cache_retention).toBe(promptCacheRetention);
+        expect(parsed.cache_control).toEqual(topLevelCacheControl);
+        expect(parsed.tools).toEqual([
+          {
+            name: 'read_file',
+            description: 'Read a file',
+            input_schema: { type: 'object' },
+            cache_control: toolCacheControl,
+          },
+        ]);
+      }
+      expect(bodies[0]).not.toBe(bodies[1]);
+    }
+  );
+
+  it.each([
+    [{ prompt_cache_key: '' }],
+    [{ prompt_cache_key: 'x'.repeat(65) }],
+    [{ prompt_cache_key: 123 }],
+    [{ prompt_cache_key: null }],
+    [{ prompt_cache_key: [] }],
+    [{ prompt_cache_key: {} }],
+    [{ prompt_cache_retention: 'invalid' }],
+    [{ prompt_cache_retention: '1h' }],
+    [{ prompt_cache_retention: 24 }],
+    [{ prompt_cache_retention: null }],
+    [{ prompt_cache_retention: [] }],
+    [{ prompt_cache_retention: {} }],
+    [{ unknown_field: true }],
+  ])('rejects malformed isolated prompt cache fields: %j', async fields => {
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+    const response = await outbound(props, { WORKER_URL: workerUrl }).fetch(
+      new Request(`${workerUrl}/api/openrouter/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${runtimeHandle}` },
+        body: JSON.stringify({
+          model: 'anthropic/claude-sonnet-4.6',
+          messages: [{ role: 'user', content: 'hello' }],
+          ...fields,
+        }),
+      })
+    );
+    expect(response.status).toBe(403);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
   it.each([
     [{ type: 'persistent' }],
     [{ type: 'ephemeral', ttl: '2h' }],

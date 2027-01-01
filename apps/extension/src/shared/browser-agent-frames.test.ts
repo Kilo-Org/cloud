@@ -663,13 +663,13 @@ describe('scoped snapshot', () => {
       ...snapshotHandlers(CHILD_TREE),
       'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
     });
+    const readableOrigins = ['https://app.example.com', 'https://pay.example.com'];
+    // Warm module-level lazy caches before tracking so only snapshot-owned sets count.
+    await takeAgentTextGetter(session, readableOrigins);
     const sets = trackCreatedSets();
     const getText = await (async () => {
       try {
-        return await takeAgentTextGetter(session, [
-          'https://app.example.com',
-          'https://pay.example.com',
-        ]);
+        return await takeAgentTextGetter(session, readableOrigins);
       } finally {
         sets.restore();
       }
@@ -697,6 +697,8 @@ describe('scoped snapshot', () => {
         throw new Error('frame tree unavailable');
       },
     });
+    // Warm module-level lazy caches before tracking so only snapshot-owned sets count.
+    await takeAgentTextGetter(session, ['https://app.example.com']);
     const sets = trackCreatedSets();
     const getText = await (async () => {
       try {
@@ -713,6 +715,10 @@ describe('scoped snapshot', () => {
   });
 
   it('does not retain the capture in the agent snapshot view text getter', async () => {
+    // Warm module-level lazy caches before tracking so only capture-owned arrays count.
+    await captureAgentSnapshotView(withheldOopifSession(), {
+      readableOrigins: [MAIN_ORIGIN],
+    });
     const pushed = trackPushedLineArrays();
     const view = await (async () => {
       try {

@@ -3,6 +3,9 @@ import {
   type CloudAgentRootSessionSummary,
   MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE,
 } from '@kilocode/session-ingest-contracts';
+import { readFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { BALANCE_BYPASS_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,6 +16,7 @@ import {
   testSigner,
   type TestSigner,
 } from '../internal-service-auth.test-fixture.js';
+import { compare, parseAllowlist, scan } from '../../scripts/check-duplication.js';
 
 const { getPgDbMock, preflightExistingPromptModelMock } = vi.hoisted(() => ({
   getPgDbMock: vi.fn(),
@@ -3852,6 +3856,55 @@ describe('hosted native routes', () => {
     expect(admitPrompt).not.toHaveBeenCalled();
   });
 
+  it('maps a command preflight failure ahead of admission', async () => {
+    const admitPrompt = vi.fn();
+    const validatePromptBalance = vi.fn(async () => ({ success: true as const }));
+    vi.mocked(preflightSessionRuntime).mockRejectedValueOnce(
+      new TRPCError({ code: 'BAD_REQUEST', message: 'Unsupported command' })
+    );
+    const response = await handleKiloFacadeRequest({
+      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}/command`, {
+        method: 'POST',
+        body: JSON.stringify({ command: 'commit' }),
+      }),
+      env: envStub(),
+      userId: 'usr_1',
+      authToken: 'token',
+      deps: hostedDeps({ admitPrompt, validatePromptBalance }),
+    });
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'KILO_PROMPT_ADMISSION_REJECTED',
+      message: 'Unsupported command',
+    });
+    expect(admitPrompt).not.toHaveBeenCalled();
+  });
+
+  it('maps a refused command admission through the prompt admission error', async () => {
+    const admitPrompt = vi.fn(async () => ({
+      success: false as const,
+      code: 'FORBIDDEN' as const,
+      error: 'Bot runtime stopped',
+    }));
+    const validatePromptBalance = vi.fn(async () => ({ success: true as const }));
+    const response = await handleKiloFacadeRequest({
+      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}/command`, {
+        method: 'POST',
+        body: JSON.stringify({ command: 'commit' }),
+      }),
+      env: envStub(),
+      userId: 'usr_1',
+      authToken: 'token',
+      deps: hostedDeps({ admitPrompt, validatePromptBalance }),
+    });
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'KILO_PROMPT_ADMISSION_REJECTED',
+      message: 'Bot runtime stopped',
+    });
+    expect(admitPrompt).toHaveBeenCalledTimes(1);
+  });
+
   it('refuses a balance bypass on the native command route', async () => {
     const validatePromptBalance = vi.fn();
     const response = await handleKiloFacadeRequest({
@@ -3913,4 +3966,15 @@ describe('hosted native routes', () => {
     expect(withoutSkip.status).toBe(402);
     expect(validatePromptBalance).toHaveBeenCalledOnce();
   });
+});
+
+describe('production duplication budget', () => {
+  it('keeps the service production tree within its bounded duplication allowlist', async () => {
+    const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+    const allowlist = parseAllowlist(
+      JSON.parse(await readFile(join(root, 'scripts/duplication-allowlist.json'), 'utf8'))
+    );
+    const result = await scan(root);
+    expect(compare(result.findings, allowlist)).toEqual([]);
+  }, 90_000);
 });

@@ -1459,6 +1459,17 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         });
       }
     }
+    // Validate raw repository URLs before any credential record strips their
+    // userinfo or a token-bearing route reaches credential setup.
+    try {
+      if (spec.git) repository.validateCloneUrl(spec.git.url);
+      for (const root of roots) {
+        if (root.spec.git) repository.validateCloneUrl(root.spec.git.url);
+      }
+    } catch (error) {
+      setStep('clone');
+      throw error;
+    }
     // Git authenticates through the pinned helper's per-session record, never
     // through `origin`. A reused workspace is refreshed here too, so a renewed
     // grant reaches the next `git push` without touching the remote. The host

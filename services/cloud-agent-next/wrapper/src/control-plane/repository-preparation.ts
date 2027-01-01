@@ -309,6 +309,8 @@ export type SetupCommandsInput = {
 };
 
 export type RepositoryPreparation = {
+  /** Validate a raw clone URL before credentials are stripped or Git starts. */
+  validateCloneUrl: (url: string) => void;
   runNetworkGit: (
     args: string[],
     options: ProcessOptions,
@@ -372,6 +374,9 @@ export function createRepositoryPreparation(
 ): RepositoryPreparation {
   const { runGit, runSetup, sleep, mkdir, hasGit, log } = deps;
   const allowFileProtocolForTest = deps.allowFileProtocolForTest === true;
+  const validateCloneUrl = (url: string): void => {
+    assertAllowedCloneUrl(url, allowFileProtocolForTest);
+  };
   const headCommitTimeoutSubtype = deps.headCommitTimeoutSubtype ?? 'workspace_setup_unknown';
   const setupOutputFlushIntervalMs =
     deps.setupOutputFlushIntervalMs ?? SETUP_OUTPUT_FLUSH_INTERVAL_MS;
@@ -418,7 +423,7 @@ export function createRepositoryPreparation(
     onProgress();
     await mkdir(directory);
     if (!spec.git || (await hasGit(directory))) return { singleBranch: false };
-    assertAllowedCloneUrl(spec.git.url, allowFileProtocolForTest);
+    validateCloneUrl(spec.git.url);
     const gitEnv: Record<string, string> = {
       ...withGitLfsDisabledEnv(env),
       GIT_ALLOW_PROTOCOL: allowFileProtocolForTest ? 'https:http:file' : 'https:http',
@@ -803,5 +808,5 @@ export function createRepositoryPreparation(
     return result.exitCode === 0 ? result.stdout.trim() : '';
   }
 
-  return { runNetworkGit, cloneRepository, runSetupCommands, headCommit };
+  return { validateCloneUrl, runNetworkGit, cloneRepository, runSetupCommands, headCommit };
 }

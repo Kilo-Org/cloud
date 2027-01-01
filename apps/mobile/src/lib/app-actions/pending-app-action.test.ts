@@ -102,13 +102,22 @@ describe('pending app action store', () => {
   });
 
   it('clears a parked action when the auth epoch moves or the owner changes', () => {
+    const listener = vi.fn<() => void>();
+    const unsubscribe = subscribePendingAppAction(listener);
+
     setPendingAppAction(OPEN_NEEDS_INPUT);
+    listener.mockClear();
     bumpAuthEpoch();
     expect(getPendingAppAction()).toBeNull();
+    expect(listener).toHaveBeenCalledTimes(1);
 
+    beginAuthenticatedOwner();
     setPendingAppAction(OPEN_SESSION);
+    listener.mockClear();
     beginAuthenticatedOwner();
     expect(getPendingAppAction()).toBeNull();
+    expect(listener).toHaveBeenCalledTimes(1);
+    unsubscribe();
   });
 
   it('keeps a cold-start action across owner confirmation with a stable snapshot', () => {

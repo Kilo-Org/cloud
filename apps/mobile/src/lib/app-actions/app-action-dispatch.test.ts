@@ -137,7 +137,7 @@ describe('dispatchAppActionRequest', () => {
     expect(startAgent).not.toHaveBeenCalled();
   });
 
-  it('does not park an in-flight StartAgent session after an account switch', async () => {
+  it('cancels an in-flight StartAgent after an account switch', async () => {
     const answer = Promise.withResolvers<boolean>();
     const startAgent = vi.fn().mockResolvedValue({
       ok: true,
@@ -157,7 +157,8 @@ describe('dispatchAppActionRequest', () => {
     setPendingAppAction({ action: 'OpenSession', sessionId: 'ses_new_account' });
 
     answer.resolve(true);
-    await expect(pending).resolves.toMatchObject({ ok: true, sessionId: 'ses_old_account' });
+    await expect(pending).resolves.toMatchObject({ ok: false, code: 'start-cancelled' });
+    expect(startAgent).not.toHaveBeenCalled();
     expect(getPendingAppAction()).toEqual({ action: 'OpenSession', sessionId: 'ses_new_account' });
   });
 

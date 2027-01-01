@@ -121,10 +121,9 @@ export function getPendingAppAction(): AppActionRequest | null {
   if (pending === null) {
     return null;
   }
-  if (!syncPendingAppActionScope(pending.scope)) {
-    // Snapshot reads must stay side-effect free for React: drop the stale slot
-    // without notifying listeners.
-    pendingAppAction = null;
+  if (!isPendingAppActionScopeCurrent(pending.scope)) {
+    // Snapshot reads must stay side-effect free for React: report the stale
+    // slot as empty without mutating store state or notifying subscribers.
     return null;
   }
   return pending.request;
@@ -158,17 +157,21 @@ export function subscribePendingAppAction(listener: () => void): () => void {
 }
 
 // Auth-boundary clears run synchronously, before any consumer can read the slot.
-subscribeAuthEpochChange(() => {
+// Keep the combined teardown on the global scope so a Fast Refresh module reload
+// tears down the previous subscriptions instead of stacking listeners.
+const AUTH_BOUNDARY_SUBSCRIPTIONS = Symbol.for('kilo.pendingAppAction.authBoundary');
+const globals = globalThis as Partial<Record<symbol, () => void>>;
+globals[AUTH_BOUNDARY_SUBSCRIPTIONS]?.();
+
+const unsubscribeAuthEpoch = subscribeAuthEpochChange(() => {
   clearPendingAppAction();
 });
-
-subscribeSignOutActive(() => {
+const unsubscribeSignOut = subscribeSignOutActive(() => {
   if (isSignOutActive()) {
     clearPendingAppAction();
   }
 });
-
-subscribeAuthenticatedOwner(() => {
+const unsubscribeAuthenticatedOwner = subscribeAuthenticatedOwner(() => {
   const pending = pendingAppAction;
   if (pending === null) {
     return;
@@ -177,3 +180,8 @@ subscribeAuthenticatedOwner(() => {
     clearPendingAppAction();
   }
 });
+globals[AUTH_BOUNDARY_SUBSCRIPTIONS] = () => {
+  unsubscribeAuthEpoch();
+  unsubscribeSignOut();
+  unsubscribeAuthenticatedOwner();
+};

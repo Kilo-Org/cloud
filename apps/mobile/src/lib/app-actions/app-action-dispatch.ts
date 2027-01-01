@@ -20,7 +20,12 @@ import {
   type NativeAppActionResult,
   parseAppActionPayload,
 } from './app-action-contract';
-import { capturePendingAppActionScope, setPendingAppAction } from './pending-app-action';
+import {
+  type AppActionScope,
+  capturePendingAppActionScope,
+  isPendingAppActionScopeCurrent,
+  setPendingAppAction,
+} from './pending-app-action';
 import { preflightStartAgent } from './start-agent-preflight';
 
 /** The `StartAgent` request without its discriminant: what `start-agent.ts` takes. */
@@ -139,7 +144,7 @@ export async function dispatchAppActionRequest(
     // Capture the account before any await: a StartAgent that settles after
     // sign-out or an account switch must not park into the next account's slot.
     const scope = capturePendingAppActionScope();
-    const result = await runStartAgent(request, deps);
+    const result = await runStartAgent(request, deps, scope);
     if (result.ok && result.sessionId !== undefined) {
       // The move the in-app create makes through `replaceWithAgentSession`
       // (`session-detail-routes.ts:45`): show the session the run created. The
@@ -179,7 +184,8 @@ export async function dispatchAppActionRequest(
 /** The create, with the outcome a caller can always be given. */
 async function runStartAgent(
   request: Extract<AppActionRequest, { action: 'StartAgent' }>,
-  deps: AppActionDispatcherDeps
+  deps: AppActionDispatcherDeps,
+  scope: AppActionScope
 ): Promise<AppActionResult> {
   if (!(await whenAppUnlocked(START_UNLOCK_TIMEOUT_MS))) {
     return startCancelledResult();
@@ -228,6 +234,9 @@ async function runStartAgent(
     };
   }
   if (!confirmed || !isAppUnlocked()) {
+    return startCancelledResult();
+  }
+  if (!isPendingAppActionScopeCurrent(scope)) {
     return startCancelledResult();
   }
   try {

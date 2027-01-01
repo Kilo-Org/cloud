@@ -8,6 +8,7 @@ import {
   createSensitiveValueMasker,
   createStepTokenStore,
   downloadTierOf,
+  grantsNavigationOrigin,
   hashBrowserToolArguments,
   hashStepTokenArguments,
   isOAuthConsentUrl,
@@ -21,6 +22,7 @@ import {
   sensitiveReasonForField,
   toBrowserOrigin,
   toolGrantClass,
+  validateNavigationUrl,
 } from './browser-agent-checks';
 import { sensitiveTargetsOf } from './browser-agent-probes';
 import { BROWSER_TOOL_CONTRACT, SAFE_BROWSER_TOOL_NAMES } from './browser-tool-contract';
@@ -47,6 +49,77 @@ describe('origin normalisation', () => {
     expect(toBrowserOrigin('chrome-extension://abc/sidepanel.html')).toBeUndefined();
     expect(toBrowserOrigin('about:blank')).toBeUndefined();
     expect(toBrowserOrigin(absentUrl)).toBeUndefined();
+  });
+});
+
+describe('navigation destination policy', () => {
+  it('grants only destinations whose browser origin a navigate pattern covers', () => {
+    expect(grantsNavigationOrigin(['https://example.com'], 'https://example.com/page')).toBe(true);
+    expect(grantsNavigationOrigin(['https://example.com'], 'https://example.com:443/page')).toBe(
+      true
+    );
+    expect(grantsNavigationOrigin(['https://*.example.com'], 'https://app.example.com/page')).toBe(
+      true
+    );
+    expect(grantsNavigationOrigin(['https://example.com'], 'https://other.example.com/page')).toBe(
+      false
+    );
+    expect(grantsNavigationOrigin(['file://'], 'file:///tmp/page.html')).toBe(true);
+    expect(grantsNavigationOrigin(['file://'], 'https://example.com/page')).toBe(false);
+  });
+
+  it('treats relative, malformed and browser-internal destinations as ungranted', () => {
+    for (const url of [
+      '/relative/path',
+      'not a url',
+      'about:blank',
+      'chrome://settings',
+      'chrome-extension://abc/page.html',
+      absentUrl,
+    ]) {
+      expect(grantsNavigationOrigin(['https://example.com', 'file://'], url)).toBe(false);
+    }
+  });
+
+  it('allows http and https destinations and refuses other schemes', () => {
+    expect(validateNavigationUrl('https://example.com/page', false)).toStrictEqual({
+      ok: true,
+      url: 'https://example.com/page',
+    });
+    expect(validateNavigationUrl('http://example.com/page', false)).toStrictEqual({
+      ok: true,
+      url: 'http://example.com/page',
+    });
+    expect(validateNavigationUrl('file:///tmp/page.html', false)).toStrictEqual({
+      error: 'Refusing to navigate to a file: URL.',
+      ok: false,
+    });
+    expect(validateNavigationUrl('data:text/html,<p>hi</p>', true)).toStrictEqual({
+      error: 'Refusing to navigate to a data: URL.',
+      ok: false,
+    });
+    expect(validateNavigationUrl('chrome://settings', true)).toStrictEqual({
+      error: 'Refusing to navigate to a chrome: URL.',
+      ok: false,
+    });
+  });
+
+  it('allows a file destination only when the grant covers it', () => {
+    expect(validateNavigationUrl('file:///tmp/page.html', true)).toStrictEqual({
+      ok: true,
+      url: 'file:///tmp/page.html',
+    });
+  });
+
+  it('refuses relative and malformed destinations instead of resolving them', () => {
+    expect(validateNavigationUrl('/relative/path', false)).toStrictEqual({
+      error: 'Refusing to navigate to a relative or malformed URL: /relative/path',
+      ok: false,
+    });
+    expect(validateNavigationUrl('not a url', true)).toStrictEqual({
+      error: 'Refusing to navigate to a relative or malformed URL: not a url',
+      ok: false,
+    });
   });
 });
 

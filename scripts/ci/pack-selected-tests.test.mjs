@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
-  HEAVY_WORKERD_SUITES,
   MAX_BINS,
   MAX_MEMBERS_PER_BIN,
   PACKED_CONCURRENCY,
+  SPECIAL_SUITES,
   TARGET_LANE_SECONDS,
   commandFor,
+  isHeavyWorkerdSuite,
   logicalId,
   packMatrix,
   planFromEnv,
@@ -66,7 +69,7 @@ function broad() {
   for (let i = 1; i <= 2; i++)
     rows.push(row('cloudflare-internal-read-proxy', 'services/internal-read-proxy', `shard-${i}`));
   for (let i = 1; i <= 12; i++) rows.push(row('cloudflare-uts', 'services/uts', `shard-${i}`));
-  rows.push(row('cloudflare-uts', 'services/uts', 'repo-script'));
+  for (let i = 1; i <= 4; i++) rows.push(row('cloudflare-uts', 'services/uts', `repo-script-${i}`));
   for (let i = 1; i <= 4; i++)
     rows.push(row('auto-routing-benchmark', 'services/auto-routing-benchmark', `vitest-${i}`));
   rows.push(row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'deploy'));
@@ -97,7 +100,7 @@ const commands = list =>
 
 test('broad selection preserves every logical workspace and suite exactly once', () => {
   const rows = broad();
-  assert.equal(rows.length, 76);
+  assert.equal(rows.length, 79);
   const { matrix, expected } = packMatrix(rows, {
     enabled: true,
     runnerMedium: MED,
@@ -113,9 +116,9 @@ test('broad selection preserves every logical workspace and suite exactly once',
     commands(rows.filter(m => m.suite !== 'python' && m.name !== 'kilo-extension' && !m.fast))
   );
   const packed = matrix.filter(r => r.bin);
-  assert.equal(packed.length, 45);
-  assert.equal(matrix.filter(r => !r.bin).length, 5);
-  assert.equal(Object.keys(expected).length, 45);
+  assert.equal(packed.length, 47);
+  assert.equal(matrix.filter(r => !r.bin).length, 4);
+  assert.equal(Object.keys(expected).length, 47);
   // Shard denominators are logical identity: /12 must survive.
   assert.ok(commands(flat(matrix)).some(c => c.includes('--shard=12/12')));
   assert.ok(!commands(flat(matrix)).some(c => c.includes('/11')));
@@ -161,7 +164,7 @@ test('push and disabled packing preserve the original expanded matrix', () => {
     },
     () => {}
   );
-  assert.equal(on.matrix.filter(r => r.bin).length, 44);
+  assert.equal(on.matrix.filter(r => r.bin).length, 46);
 });
 
 test('full mode never packs, whatever the event or variable', () => {
@@ -201,7 +204,10 @@ test('repository-only STS and UTS selections never widen', () => {
     row('cloudflare-sts', 'services/sts', 'node-2'),
     row('cloudflare-sts', 'services/sts', 'node-3'),
     row('cloudflare-sts', 'services/sts', 'node-4'),
-    row('cloudflare-uts', 'services/uts', 'repo-script'),
+    row('cloudflare-uts', 'services/uts', 'repo-script-1'),
+    row('cloudflare-uts', 'services/uts', 'repo-script-2'),
+    row('cloudflare-uts', 'services/uts', 'repo-script-3'),
+    row('cloudflare-uts', 'services/uts', 'repo-script-4'),
     row('@kilocode/db', 'packages/db', null, DEF),
   ];
   const { matrix } = packMatrix(rows, { enabled: true, runnerMedium: MED, runnerDefault: DEF });
@@ -214,7 +220,6 @@ test('isolated profiles retain their original runner and suite', () => {
   assert.deepEqual(ids(iso), [
     'auto-routing-benchmark#python',
     'cloudflare-latency-ingest',
-    'cloudflare-uts#repo-script',
     'kilo-extension#shard-1',
     'kilo-extension#shard-2',
   ]);
@@ -301,7 +306,7 @@ test('heavy workerd suites never share a packed bin', () => {
   const { matrix } = packMatrix(broad(), { enabled: true, runnerMedium: MED, runnerDefault: DEF });
   let workerd = 0;
   for (const bin of matrix.filter(r => r.bin)) {
-    const members = bin.members.filter(m => HEAVY_WORKERD_SUITES.has(m.name));
+    const members = bin.members.filter(isHeavyWorkerdSuite);
     if (members.length === 0) continue;
     workerd += members.length;
     assert.equal(
@@ -574,4 +579,91 @@ test('missing duplicate and malformed members fail planning', () => {
     /unexpected field/
   );
   assert.throws(() => packMatrix('nope', { enabled: true }), /not an array/);
+});
+
+test('repo-script shards carry Node commands, solo bins, and no legacy suite', () => {
+  assert.deepEqual(SPECIAL_SUITES['cloudflare-uts'], [
+    ...Array.from({ length: 12 }, (_, index) => `shard-${index + 1}`),
+    'repo-script-1',
+    'repo-script-2',
+    'repo-script-3',
+    'repo-script-4',
+  ]);
+  const rows = Array.from({ length: 4 }, (_, index) =>
+    row('cloudflare-uts', 'services/uts', `repo-script-${index + 1}`)
+  );
+  for (let shard = 1; shard <= 4; shard++) {
+    const member = rows[shard - 1];
+    assert.equal(weightFor(member), 30);
+    assert.deepEqual(commandFor(member), [
+      'pnpm',
+      '--filter',
+      'cloudflare-uts',
+      'exec',
+      'vitest',
+      'run',
+      '--config',
+      'vitest.node.config.ts',
+      '--project',
+      'unit',
+      '--project',
+      'repo',
+      '--project',
+      'script',
+      `--shard=${shard}/4`,
+    ]);
+  }
+  assert.equal(Object.hasOwn(WEIGHTS, 'cloudflare-uts#repo-script'), false);
+  assert.throws(
+    () => commandFor(row('cloudflare-uts', 'services/uts', 'repo-script')),
+    /no packed command/
+  );
+  const { matrix } = packMatrix(rows, {
+    enabled: true,
+    runnerMedium: MED,
+    runnerDefault: DEF,
+    minPackedRows: 1,
+  });
+  const packed = matrix.filter(r => r.bin);
+  assert.equal(packed.length, 4);
+  for (const bin of packed) {
+    assert.equal(bin.members.length, 1);
+    assert.ok(bin.members[0].suite.startsWith('repo-script-'));
+  }
+  const broadBins = packMatrix(broad(), {
+    enabled: true,
+    runnerMedium: MED,
+    runnerDefault: DEF,
+  }).matrix.filter(r => r.bin);
+  const repoScriptBins = broadBins.filter(bin =>
+    bin.members.some(m => m.name === 'cloudflare-uts' && m.suite?.startsWith('repo-script-'))
+  );
+  assert.equal(repoScriptBins.length, 4);
+  for (const bin of repoScriptBins) {
+    const repoScript = bin.members.filter(
+      m => m.name === 'cloudflare-uts' && m.suite?.startsWith('repo-script-')
+    );
+    assert.equal(repoScript.length, 1);
+    assert.notEqual(repoScript[0].lane, undefined);
+    assert.equal(
+      bin.members.filter(m => m.lane === repoScript[0].lane).length,
+      1,
+      'repo-script shard occupies its heavy lane alone'
+    );
+  }
+  const root = fileURLToPath(new URL('../..', import.meta.url));
+  for (const rel of [
+    'scripts/ci/pack-selected-tests.mjs',
+    'scripts/ci/run-packed-tests.mjs',
+    'scripts/ci/check-cache-key.mjs',
+    'scripts/ci/full-verdict.mjs',
+    'scripts/ci/selected-obligations.mjs',
+    '.github/workflows/ci.yml',
+  ]) {
+    assert.doesNotMatch(
+      readFileSync(`${root}/${rel}`, 'utf8'),
+      /cloudflare-uts#repo-script(?!-)/,
+      `${rel} has no stale single repo-script suite`
+    );
+  }
 });

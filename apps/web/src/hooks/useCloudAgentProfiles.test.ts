@@ -122,6 +122,45 @@ function renderProfileQuery(useHook: () => unknown, status: UtsBrowserStatus | n
   };
 }
 
+type ProfileQueryState = {
+  isLoading: boolean;
+  data?: unknown;
+  status: string;
+  isPending: boolean;
+  fetchStatus: string;
+};
+
+function renderProfileQueryState(
+  useHook: () => ProfileQueryState,
+  status: UtsBrowserStatus,
+  seed?: () => void
+) {
+  let result: ProfileQueryState | undefined;
+  function Probe() {
+    result = useHook();
+    return null;
+  }
+  queryClient.clear();
+  seed?.();
+  renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(TRPCProvider, {
+        trpcClient,
+        queryClient,
+        children: createElement(
+          UtsBrowserStatusContext.Provider,
+          { value: status },
+          createElement(Probe)
+        ),
+      })
+    )
+  );
+  if (result === undefined) throw new Error('Hook did not return a result');
+  return result;
+}
+
 function captureInvalidations() {
   const keys: unknown[] = [];
   jest.spyOn(queryClient, 'invalidateQueries').mockImplementation((filters = {}) => {
@@ -251,6 +290,86 @@ describe('cloud agent profile query cache scope', () => {
   ])('disables profile queries when the viewer is $state', ({ status }) => {
     const { enabled } = renderProfileQuery(() => useProfileVars(profileId), status);
     expect(enabled).toBe(false);
+  });
+
+  it.each([
+    { state: 'loading', status: activeStatus({ status: 'loading' }) },
+    { state: 'not retained', status: activeStatus({ viewerRetained: false }) },
+    { state: 'missing viewer', status: activeStatus({ viewerUser: undefined }) },
+  ])('keeps a viewer-gated profile query loading while the viewer is $state', ({ status }) => {
+    const result = renderProfileQueryState(() => useProfileVars(profileId), status);
+    expect(result).toMatchObject({
+      isLoading: true,
+      isPending: true,
+      status: 'pending',
+      fetchStatus: 'fetching',
+    });
+  });
+
+  it('settles a viewer-gated profile query when the viewer is unauthenticated', () => {
+    const result = renderProfileQueryState(
+      () => useProfileVars(profileId),
+      activeStatus({ status: 'unauthenticated' })
+    );
+    expect(result).toMatchObject({
+      isLoading: false,
+      isPending: true,
+      status: 'pending',
+      fetchStatus: 'idle',
+    });
+  });
+
+  it('does not report an explicitly disabled gated profile query as loading', () => {
+    const result = renderProfileQueryState(
+      () => useProfileVars(profileId, { enabled: false }),
+      activeStatus({ status: 'loading' })
+    );
+    expect(result.isLoading).toBe(false);
+  });
+  it('reports pending loading invariants for a cached error query under a closed viewer gate', () => {
+    const trpc = trpcForKeys();
+    const baseKey = trpc.agentProfiles.vars.queryKey({ profileId, organizationId: undefined });
+    const scopedKey = [...baseKey, { viewer: 'viewer-id', reset: 0 }];
+    const result = renderProfileQueryState(
+      () => useProfileVars(profileId),
+      activeStatus({ viewerRetained: false }),
+      () => {
+        queryClient
+          .getQueryCache()
+          .build(queryClient, { queryKey: scopedKey })
+          .setState({
+            status: 'error',
+            error: new Error('previous failure'),
+            data: undefined,
+          });
+      }
+    );
+    expect(result).toMatchObject({
+      isLoading: true,
+      isPending: true,
+      status: 'pending',
+      fetchStatus: 'fetching',
+      isError: false,
+      error: null,
+      isLoadingError: false,
+      isRefetchError: false,
+      isSuccess: false,
+      isInitialLoading: true,
+      isPaused: false,
+    });
+  });
+
+  it('does not mask cached data for a viewer-gated query as loading', () => {
+    const trpc = trpcForKeys();
+    const baseKey = trpc.agentProfiles.vars.queryKey({ profileId, organizationId: undefined });
+    const result = renderProfileQueryState(
+      () => useProfileVars(profileId),
+      activeStatus({ status: 'loading' }),
+      () => {
+        queryClient.setQueryData([...baseKey, { viewer: 'viewer-id', reset: 0 }], ['cached']);
+      }
+    );
+    expect(result).toMatchObject({ isLoading: false, data: ['cached'] });
   });
 
   it('retains the unscoped tRPC key outside UtsSessionProvider', () => {

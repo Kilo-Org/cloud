@@ -596,8 +596,7 @@ rollback_relay() {
 EOF
 )
 
-REMOTE_APPLY_SCRIPT=$(cat <<EOF
-set -euo pipefail
+REMOTE_COMMON_PREAMBLE=$(cat <<EOF
 STAGE_DIR="\$HOME/${REMOTE_STAGE}"
 STAGE_ARCHIVE="\$HOME/${ARCHIVE_NAME}"
 DEPLOY_ID="${REMOTE_STAGE}"
@@ -610,17 +609,6 @@ CADDY_DIR=${RELAY_CADDY_DIR}
 LEGACY_UNIT="\${SYSTEMD_DIR}/github-relay.service"
 LEGACY_BACKUP="\${OPT_DIR}/legacy-github-relay.service.backup"
 SNAPSHOT_MARKER="\${OPT_DIR}/.deploy-snapshot-id"
-
-preserve_stage=false
-cleanup_stage_on_exit() {
-  local rc=\$?
-  if [[ "\$preserve_stage" == "true" || "\$rc" -eq 255 ]]; then
-    return 0
-  fi
-  rm -rf -- "\$STAGE_DIR" "\$STAGE_ARCHIVE"
-}
-trap cleanup_stage_on_exit EXIT
-trap 'preserve_stage=true; exit 255' HUP INT TERM
 
 cleanup_stage() {
   rm -rf -- "\$STAGE_DIR" "\$STAGE_ARCHIVE"
@@ -638,6 +626,27 @@ cleanup_terminal() {
     sudo rm -f "\$SNAPSHOT_MARKER"
   fi
 }
+EOF
+)
+
+REMOTE_PRESERVE_STAGE_TRAP=$(cat <<'EOF'
+preserve_stage=false
+cleanup_stage_on_exit() {
+  local rc=$?
+  if [[ "$preserve_stage" == "true" || "$rc" -eq 255 ]]; then
+    return 0
+  fi
+  rm -rf -- "$STAGE_DIR" "$STAGE_ARCHIVE"
+}
+trap cleanup_stage_on_exit EXIT
+trap 'preserve_stage=true; exit 255' HUP INT TERM
+EOF
+)
+
+REMOTE_APPLY_SCRIPT=$(cat <<EOF
+set -euo pipefail
+$REMOTE_COMMON_PREAMBLE
+$REMOTE_PRESERVE_STAGE_TRAP
 
 rm -rf -- "\$STAGE_DIR"
 mkdir -m 0700 -- "\$STAGE_DIR"
@@ -760,43 +769,8 @@ EOF
 
 REMOTE_ROLLBACK_SCRIPT=$(cat <<EOF
 set -euo pipefail
-STAGE_DIR="\$HOME/${REMOTE_STAGE}"
-STAGE_ARCHIVE="\$HOME/${ARCHIVE_NAME}"
-DEPLOY_ID="${REMOTE_STAGE}"
-ATTEMPTS=${RELAY_HEALTH_ATTEMPTS}
-SLEEP_SEC=${RELAY_HEALTH_SLEEP_SECONDS}
-CURL_CONNECT_TIMEOUT=${RELAY_CURL_CONNECT_TIMEOUT}
-OPT_DIR=${RELAY_OPT_DIR}
-SYSTEMD_DIR=${RELAY_SYSTEMD_DIR}
-CADDY_DIR=${RELAY_CADDY_DIR}
-LEGACY_UNIT="\${SYSTEMD_DIR}/github-relay.service"
-LEGACY_BACKUP="\${OPT_DIR}/legacy-github-relay.service.backup"
-SNAPSHOT_MARKER="\${OPT_DIR}/.deploy-snapshot-id"
-
-preserve_stage=false
-cleanup_stage_on_exit() {
-  local rc=\$?
-  if [[ "\$preserve_stage" == "true" || "\$rc" -eq 255 ]]; then
-    return 0
-  fi
-  rm -rf -- "\$STAGE_DIR" "\$STAGE_ARCHIVE"
-}
-trap cleanup_stage_on_exit EXIT
-trap 'preserve_stage=true; exit 255' HUP INT TERM
-
-snapshot_marker_owned() {
-  local current=""
-  if sudo test -f "\$SNAPSHOT_MARKER"; then
-    current="\$(sudo cat "\$SNAPSHOT_MARKER" 2>/dev/null || true)"
-  fi
-  [[ "\$current" == "\$DEPLOY_ID" ]]
-}
-cleanup_rollback() {
-  rm -rf -- "\$STAGE_DIR" "\$STAGE_ARCHIVE"
-  if snapshot_marker_owned; then
-    sudo rm -f "\$SNAPSHOT_MARKER"
-  fi
-}
+$REMOTE_COMMON_PREAMBLE
+$REMOTE_PRESERVE_STAGE_TRAP
 
 $REMOTE_ROLLBACK_HELPERS
 
@@ -806,13 +780,13 @@ if sudo test -f "\$SNAPSHOT_MARKER"; then
 fi
 if [[ "\$snapshot_id" != "\$DEPLOY_ID" ]]; then
   echo "No matching deploy snapshot (\$DEPLOY_ID) on VM; skipping rollback." >&2
-  rm -rf -- "\$STAGE_DIR" "\$STAGE_ARCHIVE"
+  cleanup_stage
   exit 0
 fi
 
 if rollback_relay; then
   echo "External-check rollback restored healthy loopback /healthz (\$ROLLBACK_TARGET)." >&2
-  cleanup_rollback
+  cleanup_terminal
   exit 0
 fi
 if [[ -z "\$ROLLBACK_KIND" ]]; then
@@ -820,32 +794,15 @@ if [[ -z "\$ROLLBACK_KIND" ]]; then
 else
   echo "::error::External-check rollback failed to restore a healthy loopback /healthz." >&2
 fi
-cleanup_rollback
+cleanup_terminal
 exit 1
 EOF
 )
 
 REMOTE_FINALIZE_LEGACY_SCRIPT=$(cat <<EOF
 set -euo pipefail
-STAGE_DIR="\$HOME/${REMOTE_STAGE}"
-STAGE_ARCHIVE="\$HOME/${ARCHIVE_NAME}"
-DEPLOY_ID="${REMOTE_STAGE}"
-OPT_DIR=${RELAY_OPT_DIR}
-LEGACY_UNIT="${RELAY_SYSTEMD_DIR}/github-relay.service"
-LEGACY_BACKUP="${RELAY_OPT_DIR}/legacy-github-relay.service.backup"
-SNAPSHOT_MARKER="\${OPT_DIR}/.deploy-snapshot-id"
-cleanup_stage() {
-  rm -rf -- "\$STAGE_DIR" "\$STAGE_ARCHIVE"
-}
+$REMOTE_COMMON_PREAMBLE
 trap cleanup_stage EXIT
-
-snapshot_marker_owned() {
-  local current=""
-  if sudo test -f "\$SNAPSHOT_MARKER"; then
-    current="\$(sudo cat "\$SNAPSHOT_MARKER" 2>/dev/null || true)"
-  fi
-  [[ "\$current" == "\$DEPLOY_ID" ]]
-}
 
 if ! snapshot_marker_owned; then
   echo "Deploy snapshot marker no longer matches (\$DEPLOY_ID); skipping legacy unit cleanup." >&2

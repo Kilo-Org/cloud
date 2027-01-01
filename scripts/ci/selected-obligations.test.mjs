@@ -1834,7 +1834,12 @@ const CASES = [
         rowsByFamily(doc, 'workspace-tests')
           .filter(id => id.startsWith('workspace-tests/cloudflare-uts'))
           .sort(),
-        ['workspace-tests/cloudflare-uts#repo-script']
+        [
+          'workspace-tests/cloudflare-uts#repo-script-1',
+          'workspace-tests/cloudflare-uts#repo-script-2',
+          'workspace-tests/cloudflare-uts#repo-script-3',
+          'workspace-tests/cloudflare-uts#repo-script-4',
+        ]
       );
     },
   },

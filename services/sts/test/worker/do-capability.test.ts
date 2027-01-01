@@ -23,7 +23,6 @@ import {
 } from '../../src/dos/stubs';
 import { TokenSignerDO, type TokenSignRequest } from '../../src/dos/TokenSignerDO';
 import { policyIndex } from '../../src/policy';
-import type { PolicyIndex } from '../../src/policy/load';
 import type { Policy } from '../../src/policy/schema';
 import type { VersionedWorkloadBundle } from '../../src/types';
 import { servedPolicies } from '../fixtures/served-policies';
@@ -294,12 +293,24 @@ describe('capability verdicts', () => {
 
     it('can be cleared explicitly', async () => {
       const sign = vi.spyOn(crypto.subtle, 'sign');
+      const importKey = vi.spyOn(crypto.subtle, 'importKey');
       await mintDoCapability(configured, ...args, now);
       await mintDoCapability(configured, ...args, now);
       expect(sign).toHaveBeenCalledTimes(1);
+      expect(importKey).toHaveBeenCalledTimes(1);
       clearDoCapabilityCache();
       await mintDoCapability(configured, ...args, now);
       expect(sign).toHaveBeenCalledTimes(2);
+      expect(importKey).toHaveBeenCalledTimes(2);
+    });
+
+    it('reimports the capability key after a rejected import', async () => {
+      const importKey = vi
+        .spyOn(crypto.subtle, 'importKey')
+        .mockRejectedValueOnce(new Error('import failed'));
+      await expect(mintDoCapability(configured, ...args, now)).rejects.toThrow('import failed');
+      await expect(mintDoCapability(configured, ...args, now)).resolves.toEqual(expect.any(String));
+      expect(importKey).toHaveBeenCalledTimes(2);
     });
 
     it('applies key rotation and malformed key configs immediately after a cached config', async () => {
@@ -376,11 +387,11 @@ describe('token signer capability gate', () => {
       environmentGrants: {},
     };
     TokenSignerDO.policyIndexOverride = {
+      ...policyIndex,
       get: (_env: string, workload: string) => (workload === 'probe' ? probePolicy : null),
-      forIdentity: () => [],
       snapshot: () => [],
       all: () => [probePolicy],
-    } as unknown as PolicyIndex;
+    };
   });
 
   afterEach(() => {

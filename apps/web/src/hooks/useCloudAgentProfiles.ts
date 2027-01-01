@@ -95,26 +95,95 @@ type ProfileQueryOptionsShape = {
   enabled?: unknown;
 };
 
+type ProfileQueryGateState = {
+  pending: boolean;
+  requested: boolean;
+};
+
+const profileQueryGateStates = new WeakMap<object, ProfileQueryGateState>();
+
 /**
  * Keys cloud agent profile queries by the resolved viewer identity inside UtsSessionProvider and
  * disables fetching until an authenticated viewer is available. Outside the provider, the query
  * options are returned unchanged so existing standalone callers keep their key and enabled state.
+ * While the viewer gate holds an otherwise enabled query idle during a pending identity
+ * resolution, the hook reports loading instead of letting consumers treat it as an empty failure.
  */
 function useProfileQueryOptions<T extends ProfileQueryOptionsShape>(options: T): T {
   const uts = useUtsBrowserStatus();
   if (uts === null) return options;
   const viewer = uts.viewerUser?.id;
   const gate = uts.status === 'authenticated' && uts.viewerRetained !== false && Boolean(viewer);
-  const requested = options.enabled;
-  const enabled =
-    typeof requested === 'function'
-      ? (query: never) => Boolean((requested as (query: never) => unknown)(query)) && gate
-      : (requested === undefined ? true : Boolean(requested)) && gate;
-  return {
+  const requested = options.enabled === undefined ? true : Boolean(options.enabled);
+  const gated = {
     ...options,
     queryKey: [...options.queryKey, { viewer: viewer ?? null, reset: uts.identityReset ?? 0 }],
-    enabled,
+    enabled: requested && gate,
   } as T;
+  profileQueryGateStates.set(gated, {
+    pending: !gate && uts.status !== 'unauthenticated',
+    requested,
+  });
+  return gated;
+}
+
+function useProfileQueryGateLoading<T extends { isLoading: boolean; data?: unknown }>(
+  result: T,
+  options: ProfileQueryOptionsShape
+): T {
+  const state = profileQueryGateStates.get(options);
+  const loading = state?.pending === true && result.data === undefined && state.requested;
+  const latest = useRef({ result, loading });
+  latest.current.result = result;
+  latest.current.loading = loading;
+  const proxyRef = useRef<{ signature: string; proxy: T } | null>(null);
+  if (!loading) return result;
+  const signature = JSON.stringify(options.queryKey);
+  if (proxyRef.current?.signature !== signature) {
+    proxyRef.current = {
+      signature,
+      proxy: new Proxy({} as T, {
+        get(_target, property) {
+          const current = latest.current;
+          if (current.loading) {
+            if (property === 'isLoading') {
+              void current.result.data;
+              return true;
+            }
+            if (property === 'isFetching') return true;
+            if (property === 'fetchStatus') return 'fetching';
+            if (property === 'status') return 'pending';
+            if (property === 'isPending') {
+              void current.result.data;
+              return true;
+            }
+            if (property === 'isError') return false;
+            if (property === 'error') return null;
+            if (property === 'isLoadingError') return false;
+            if (property === 'isRefetchError') return false;
+            if (property === 'isSuccess') return false;
+            if (property === 'isInitialLoading') {
+              void current.result.data;
+              return true;
+            }
+            if (property === 'isPaused') return false;
+          }
+          return Reflect.get(current.result, property);
+        },
+        has(_target, property) {
+          return Reflect.has(latest.current.result, property);
+        },
+        ownKeys() {
+          return Reflect.ownKeys(latest.current.result);
+        },
+        getOwnPropertyDescriptor(_target, property) {
+          const descriptor = Reflect.getOwnPropertyDescriptor(latest.current.result, property);
+          return descriptor === undefined ? undefined : { ...descriptor, configurable: true };
+        },
+      }),
+    };
+  }
+  return proxyRef.current.proxy;
 }
 
 type UseProfilesOptions = {
@@ -139,7 +208,7 @@ export function useProfiles(options: UseProfilesOptions = {}) {
     )
   );
 
-  return useQuery(queryOptions);
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 type UseProfileOptions = {
@@ -164,7 +233,7 @@ export function useProfileMetadata(options: UseProfilesOptions = {}) {
     )
   );
 
-  return useQuery(queryOptions);
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 /**
@@ -184,7 +253,7 @@ export function useProfileSelectorSummaries(options: UseProfilesOptions = {}) {
     )
   );
 
-  return useQuery(queryOptions);
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 /**
@@ -204,7 +273,7 @@ export function useProfile(profileId: string, options: UseProfileOptions = {}) {
     )
   );
 
-  return useQuery(queryOptions);
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 /**
@@ -224,7 +293,7 @@ export function useProfileOverview(profileId: string, options: UseProfileOptions
     )
   );
 
-  return useQuery(queryOptions);
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 /**
@@ -244,7 +313,7 @@ export function useProfileVars(profileId: string, options: UseProfileOptions = {
     )
   );
 
-  return useQuery(queryOptions);
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 /**
@@ -264,7 +333,7 @@ export function useProfileCommands(profileId: string, options: UseProfileOptions
     )
   );
 
-  return useQuery(queryOptions);
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 /**
@@ -284,7 +353,7 @@ export function useProfileMcpServers(profileId: string, options: UseProfileOptio
     )
   );
 
-  return useQuery(queryOptions);
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 /**
@@ -304,7 +373,7 @@ export function useProfileSkills(profileId: string, options: UseProfileOptions =
     )
   );
 
-  return useQuery(queryOptions);
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 /**
@@ -324,7 +393,7 @@ export function useProfileAgents(profileId: string, options: UseProfileOptions =
     )
   );
 
-  return useQuery(queryOptions);
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 /**
@@ -344,7 +413,7 @@ export function useProfileKiloCommands(profileId: string, options: UseProfileOpt
     )
   );
 
-  return useQuery(queryOptions);
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 /**
@@ -364,7 +433,7 @@ export function useProfileInstructions(profileId: string, options: UseProfileOpt
     )
   );
 
-  return useQuery(queryOptions);
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 type ProfileUpdatePatch = {
@@ -1417,7 +1486,7 @@ export function useCombinedProfiles(options: UseCombinedProfilesOptions) {
     )
   );
 
-  return useQuery(queryOptions);
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 /**
@@ -1441,7 +1510,7 @@ export function useCombinedProfileMetadata(options: UseCombinedProfilesOptions) 
     )
   );
 
-  return useQuery(queryOptions);
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 type UseCombinedProfileMutationsOptions = {
@@ -1583,7 +1652,7 @@ export function useRepoBindings(options: UseRepoBindingsOptions = {}) {
     )
   );
 
-  return useQuery(queryOptions);
+  return useProfileQueryGateLoading(useQuery(queryOptions), queryOptions);
 }
 
 /**

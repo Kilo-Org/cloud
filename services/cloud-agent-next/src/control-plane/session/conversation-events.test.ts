@@ -1122,6 +1122,49 @@ it('reads mixed v1 and native turn answers through both partial message indexes'
   expect(details.some(detail => detail.includes('idx_events_kilo2_messages'))).toBe(true);
 });
 
+it('seeks prompt and per-shape parentID indexes when finding a turn start', async () => {
+  const { queries, publish, sqlite, statements } = await fixture();
+  publish({
+    type: 'message.updated',
+    timestamp: new Date(10).toISOString(),
+    properties: {
+      info: {
+        id: 'msg_turn_start_v1',
+        role: 'assistant',
+        sessionID: kiloSessionId,
+        parentID: userMessageId,
+        time: { created: 1 },
+      },
+    },
+  });
+  publish(assistantUpdate('msg_turn_start_v2', 'native answer', userMessageId));
+
+  statements.length = 0;
+  queries.getTurnAssistantAnswersForUserMessage(sessionId, kiloSessionId, userMessageId);
+
+  const turnStart = statements.find(statement => {
+    const { sql } = statement;
+    return (
+      sql.includes('e.entity_id = ?') &&
+      sql.includes(`'$.event') = 'message.updated'`) &&
+      sql.includes(`'$.event') = 'conversation.message.updated'`)
+    );
+  });
+  expect(turnStart).toBeDefined();
+  const details = sqlite
+    .prepare(`EXPLAIN QUERY PLAN ${turnStart?.sql}`)
+    .all(...(turnStart?.params ?? []))
+    .map(row => String((row as { detail: unknown }).detail));
+  expect(details.some(detail => detail.includes('events_entity_id_unique'))).toBe(true);
+  expect(details.some(detail => detail.includes('idx_events_v1_messages_parent_id'))).toBe(true);
+  expect(details.some(detail => detail.includes('idx_events_v1_messages_legacy_parent_id'))).toBe(
+    true
+  );
+  expect(details.some(detail => detail.includes('idx_events_messages_parent_id'))).toBe(true);
+  expect(details.some(detail => detail.includes('idx_events_messages_session_id'))).toBe(false);
+  expect(details.some(detail => /SCAN\s+(?:events|e)\b/i.test(detail))).toBe(false);
+});
+
 it('reconstructs v1 answers through indexed batched queries without N+1 part lookups', async () => {
   const { queries, publish, sqlite, statements } = await fixture();
   for (let index = 1; index <= 5; index++) {

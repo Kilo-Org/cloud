@@ -31,7 +31,7 @@ export const MEMBER_TIMEOUT_MINUTES = 8;
 export const SPECIAL_SUITES = {
   'cloudflare-sts': ['mint', ...range('rest-', 12), ...range('node-', 4)],
   'cloudflare-internal-read-proxy': range('shard-', 2),
-  'cloudflare-uts': [...range('shard-', 12), 'repo-script'],
+  'cloudflare-uts': [...range('shard-', 12), ...range('repo-script-', 4)],
   'auto-routing-benchmark': [...range('vitest-', 4), 'deploy', 'python'],
   'kilo-chat': range('shard-', 3),
   'kilo-extension': range('shard-', 2),
@@ -53,13 +53,14 @@ const ALWAYS_ISOLATED = new Set([
 // on the runner's vCPUs (cloudflare-sts#rest-6 + cloudflare-uts#shard-11
 // took 58s in packed-03), so every member runs in a bin of its own.
 export const HEAVY_WORKERD_SUITES = new Set(['cloudflare-sts', 'cloudflare-uts']);
-
-// Rows whose measured wall time at the packed worker cap exceeds the lane
-// target stay in their own legacy job. Measured at cap 4 on a 16-vCPU
-// merge-pool-shaped host: cloudflare-uts#repo-script 90s (cap 2: 174s).
-// Every other packed row runs at cap 4; rows heavier than the lane
-// target get a lane of their own in packMatrix instead of stacking.
-export const UNPACKED_CAPPED = new Set(['cloudflare-uts#repo-script']);
+// UTS repo/script shards run the Node vitest projects (not workerd), so they
+// pack as heavy rows instead of taking a Workerd solo bin.
+export function isHeavyWorkerdSuite(member) {
+  return (
+    HEAVY_WORKERD_SUITES.has(member.name) &&
+    !(member.name === 'cloudflare-uts' && member.suite?.startsWith('repo-script-'))
+  );
+}
 
 // Measured successful command-step durations (seconds) from the broad run.
 // Measured on 2026-12-30 post-#25922/#25992/#26317/#26340 (rescaled to the
@@ -76,7 +77,7 @@ export const WEIGHTS = {};
   [53, 27, 40, 40, 34, 61, 32, 40, 32, 44, 49, 23].forEach((s, i) =>
     put('cloudflare-uts', `shard-${i + 1}`, s)
   );
-  put('cloudflare-uts', 'repo-script', 90);
+  [30, 30, 30, 30].forEach((s, i) => put('cloudflare-uts', `repo-script-${i + 1}`, s));
   [54, 48, 63, 30].forEach((s, i) => put('auto-routing-benchmark', `vitest-${i + 1}`, s));
   put('auto-routing-benchmark', 'deploy', 59);
   [50, 55, 34].forEach((s, i) => put('kilo-chat', `shard-${i + 1}`, s));
@@ -197,7 +198,7 @@ export function commandFor(member, scriptsFiles = null) {
   if (name === 'cloudflare-uts') {
     if (suite?.startsWith('shard-'))
       return ['pnpm', '--filter', name, 'run', 'test:workers', `--shard=${shard('shard-')}/12`];
-    if (suite === 'repo-script')
+    if (suite?.startsWith('repo-script-'))
       return [
         'pnpm',
         '--filter',
@@ -213,6 +214,7 @@ export function commandFor(member, scriptsFiles = null) {
         'repo',
         '--project',
         'script',
+        `--shard=${shard('repo-script-')}/4`,
       ];
   }
   if (name === 'auto-routing-benchmark') {
@@ -281,7 +283,6 @@ export function isPackable(member, ctx = {}) {
   if (member.suite === 'python') return false;
   if (ALWAYS_ISOLATED.has(member.name)) return false;
   if (member.name === 'cloudflare-session-ingest' && ctx.heartbeatResponsible) return false;
-  if (UNPACKED_CAPPED.has(logicalId(member))) return false;
   const suites = SPECIAL_SUITES[member.name];
   if (suites) {
     if (!member.suite || !suites.includes(member.suite)) return false;
@@ -345,8 +346,8 @@ export function packMatrix(
   // Small selections keep their parallel legacy jobs: below this many
   // eligible rows the saved registrations rarely repay the longer lane.
   if (eligible.length < minPackedRows) return { matrix: rows, expected: {} };
-  const solo = eligible.filter(m => HEAVY_WORKERD_SUITES.has(m.name));
-  const rest = eligible.filter(m => !HEAVY_WORKERD_SUITES.has(m.name));
+  const solo = eligible.filter(isHeavyWorkerdSuite);
+  const rest = eligible.filter(m => !isHeavyWorkerdSuite(m));
   if (solo.length > MAX_BINS) throw new Error('heavy workerd suites exceed packed bin capacity');
   // Heavy rows (>TARGET_LANE_SECONDS) occupy a lane of their own; their
   // solo-lane seconds are not packable, so the exact lane demand is heavy

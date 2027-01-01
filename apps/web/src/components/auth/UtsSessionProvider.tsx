@@ -39,6 +39,7 @@ export { UtsBrowserStatusContext, useUtsBrowserStatus };
 const SESSION_PATH = '/api/auth/uts/session';
 const SESSION_VIEWER_PATH = '/api/auth/uts/session/viewer';
 const QUERY_KEY = ['browser-session'] as const;
+const KILO_PASS_ROOT_QUERY_KEY = [['kiloPass']] as const;
 /** When the server names no `Retry-After`, and the most a named one may delay a check. */
 const DEFAULT_RETRY_SECONDS = 5;
 const MAX_RETRY_SECONDS = 60;
@@ -217,6 +218,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
   });
   const [seedRetired, setSeedRetired] = useState(false);
   const [identityReset, setIdentityReset] = useState(0);
+  const identityResetRef = useRef(0);
   const lastViewerUserRef = useRef<{
     user: ClientUser;
     identityReset: number;
@@ -229,10 +231,23 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     queryClient.removeQueries({ queryKey: ['user'], exact: true });
   }, [queryClient]);
 
+  const bumpIdentityReset = useCallback(() => {
+    identityResetRef.current += 1;
+    setIdentityReset(identityResetRef.current);
+    return identityResetRef.current;
+  }, []);
+
   const clearSignedInDevices = useCallback(() => {
     // Cached device lists are session-scoped; a sign-out, session end, or back-forward cache
     // restore must not let a later mount reuse them, even when no devices card is mounted.
     queryClient.removeQueries({ queryKey: signedInDevicesRootQueryKey() });
+  }, [queryClient]);
+
+  const clearKiloPassQueries = useCallback(() => {
+    // Personal Kilo Pass state and history belong to the previous viewer. Cancel in-flight reads
+    // before removing them so a late reply cannot repopulate the cache.
+    void queryClient.cancelQueries({ queryKey: KILO_PASS_ROOT_QUERY_KEY });
+    queryClient.removeQueries({ queryKey: KILO_PASS_ROOT_QUERY_KEY });
   }, [queryClient]);
 
   useEffect(() => {
@@ -241,6 +256,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       if (!isPeerSignOutNotice(event.key, event.newValue)) return;
       clearSignedInDevices();
       clearAgentProfileQueries(queryClient);
+      clearKiloPassQueries();
       if (!enabled) {
         // Legacy NextAuth mode owns a bare ['user'] query. Cancel any in-flight read, then
         // publish null so mounted observers drop stale identity immediately. Meanwhile keep the
@@ -255,7 +271,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       // seed so bare useUser() consumers stop surfacing it before the new session check settles.
       retireSeededUser();
       lastViewerUserRef.current = null;
-      setIdentityReset(reset => reset + 1);
+      bumpIdentityReset();
       invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
       // Clear the active viewer query as well; the refetched session check below decides whether
       // a viewer attempt exists again, and its new attempt key cannot accept the old reply.
@@ -273,6 +289,9 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       if (event.persisted) {
         clearSignedInDevices();
         clearAgentProfileQueries(queryClient);
+        clearKiloPassQueries();
+        // Re-key profile queries so mounted observers cannot keep rendering the previous view.
+        bumpIdentityReset();
       }
     };
     window.addEventListener('storage', onStorage);
@@ -281,7 +300,15 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('pageshow', onPageShow);
     };
-  }, [enabled, queryClient, refetch, retireSeededUser, clearSignedInDevices]);
+  }, [
+    enabled,
+    queryClient,
+    refetch,
+    retireSeededUser,
+    clearSignedInDevices,
+    clearKiloPassQueries,
+    bumpIdentityReset,
+  ]);
 
   const check = data?.check;
   const signedIn = check?.kind === 'signed_out' ? null : (check?.signedIn ?? null);
@@ -325,6 +352,11 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
   const viewerUser = resolvedViewerUser ?? retainedViewerUser;
 
   const previouslySignedOutRef = useRef(false);
+  const previousViewerSessionRef = useRef<string | null | undefined>(undefined);
+  const lastSignedInViewerSessionRef = useRef<string | null>(null);
+  const lastSignedInViewerIdRef = useRef<string | null>(null);
+  const pendingSessionReplacementRef = useRef<{ previousViewerId: string | null } | null>(null);
+
   useEffect(() => {
     if (!enabled) {
       previouslySignedOutRef.current = false;
@@ -335,29 +367,87 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
       clearSignedInDevices();
       clearAgentProfileQueries(queryClient);
+      clearKiloPassQueries();
+      lastSignedInViewerSessionRef.current = null;
+      lastSignedInViewerIdRef.current = null;
+      pendingSessionReplacementRef.current = null;
     }
     previouslySignedOutRef.current = signedOut;
-  }, [enabled, check, queryClient, clearSignedInDevices]);
+  }, [enabled, check, queryClient, clearSignedInDevices, clearKiloPassQueries]);
 
-  const previousViewerSessionRef = useRef<string | null | undefined>(undefined);
-  const lastSignedInViewerSessionRef = useRef<string | null>(null);
   useEffect(() => {
     const previous = previousViewerSessionRef.current;
     previousViewerSessionRef.current = viewerSession;
     // Only an established signed-in session can be replaced: the initial resolution and a
     // transient unavailable check both read as null, and must not evict a prefetched list.
     if (viewerSession !== null) {
+      const currentViewerId = viewerUser?.id ?? null;
       const lastSignedIn = lastSignedInViewerSessionRef.current;
-      lastSignedInViewerSessionRef.current = viewerSession;
       if (lastSignedIn !== null && lastSignedIn !== viewerSession) {
+        const previousViewerId = lastSignedInViewerIdRef.current;
+        const sameViewer =
+          previousViewerId !== null &&
+          currentViewerId !== null &&
+          previousViewerId === currentViewerId;
         clearSignedInDevices();
-        clearAgentProfileQueries(queryClient);
+        clearKiloPassQueries();
+        if (sameViewer && currentViewerId !== null) {
+          // The same viewer keeps its key, so bump the reset to isolate the next reads.
+          const nextReset = bumpIdentityReset();
+          clearAgentProfileQueries(queryClient, {
+            keep: { viewer: currentViewerId, reset: nextReset },
+          });
+        } else if (currentViewerId !== null) {
+          // Preserve queries already created for the replacement viewer during this commit.
+          clearAgentProfileQueries(queryClient, {
+            keep: { viewer: currentViewerId, reset: identityResetRef.current },
+          });
+        } else if (previousViewerId === null) {
+          // Both sessions lack a resolved viewer; bump the reset so no null-viewer cache survives.
+          const nextReset = bumpIdentityReset();
+          clearAgentProfileQueries(queryClient, {
+            keep: { viewer: null, reset: nextReset },
+          });
+        } else {
+          // The replacement viewer has not resolved yet; preserve only its pending scope.
+          clearAgentProfileQueries(queryClient, {
+            keep: { viewer: null, reset: identityResetRef.current },
+          });
+        }
+        if (currentViewerId !== null) {
+          lastSignedInViewerIdRef.current = currentViewerId;
+          pendingSessionReplacementRef.current = null;
+        } else {
+          pendingSessionReplacementRef.current = { previousViewerId };
+        }
+      } else if (currentViewerId !== null) {
+        const pending = pendingSessionReplacementRef.current;
+        if (pending !== null) {
+          pendingSessionReplacementRef.current = null;
+          if (pending.previousViewerId === currentViewerId) {
+            const nextReset = bumpIdentityReset();
+            clearAgentProfileQueries(queryClient, {
+              keep: { viewer: currentViewerId, reset: nextReset },
+            });
+          }
+        }
+        lastSignedInViewerIdRef.current = currentViewerId;
       }
+      // Track the session even before its viewer resolves so a later replacement never skips
+      // clearing session-scoped caches.
+      lastSignedInViewerSessionRef.current = viewerSession;
     }
     if (previous !== undefined && previous !== viewerSession) {
       invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
     }
-  }, [viewerSession, queryClient, clearSignedInDevices]);
+  }, [
+    viewerSession,
+    viewerUser?.id,
+    queryClient,
+    clearSignedInDevices,
+    clearKiloPassQueries,
+    bumpIdentityReset,
+  ]);
 
   useEffect(() => {
     if (

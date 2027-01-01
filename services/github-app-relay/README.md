@@ -172,6 +172,9 @@ certificate issuance on the first deploy.
   `/opt/github-app-relay/caddy.service.previous` before provisioning. After a successful
   migration, running `sudo google_metadata_script_runner startup` with the new metadata
   removes the Debian package without purging its configuration or certificate data.
-- **Node upgrade:** update `NODE_VERSION` and `NODE_SHA256` in `deploy/startup.sh` together with
-  `.nvmrc`, update instance metadata `startup-script`, run `sudo google_metadata_script_runner startup`,
-  and `sudo systemctl restart github-app-relay`.
+- **Node upgrade:** update `.nvmrc` and `NODE_VERSION`/`NODE_SHA256` in `deploy/startup.sh` together
+  with the matching `node-v<NODE_VERSION>-linux-x64.tar.xz` SHA-256 entry in the shared node-cache
+  `.github/actions/pnpm-store/node-cache/checksums.json`, and update the single `--target=node<major>`
+  flag in `services/github-app-relay/package.json`'s `scripts.build` to match the `.nvmrc` major
+  (`deploy.sh` validates these pins and fails closed on drift). Then update instance metadata `startup-script`, run
+  `sudo google_metadata_script_runner startup`, and `sudo systemctl restart github-app-relay`.

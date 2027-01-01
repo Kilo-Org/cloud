@@ -10,7 +10,10 @@ import type { RelayRequest } from './relay';
 
 /** Caddy sends the whole request head at once; a GET has no body to wait for. */
 const HEADERS_TIMEOUT_MS = 10_000;
-/** Longer than the relay's GitHub timeout, so the relay answers first. */
+/**
+ * Bounds receiving the complete request from the client, not handler execution or the upstream
+ * GitHub call (which UPSTREAM_TIMEOUT_MS in relay.ts bounds).
+ */
 const REQUEST_TIMEOUT_MS = 30_000;
 
 const STANDARD_ERRORS = new Map<object, string>([

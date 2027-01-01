@@ -84,6 +84,7 @@ export function clearDoCapabilityCache(): void {
   capabilityConfigCache.clear();
   lastCapabilityConfig = undefined;
   capabilityCache.clear();
+  importedKeys.clear();
 }
 
 function cachedCapability(key: string, now: number): CapabilityCacheEntry | undefined {
@@ -234,6 +235,9 @@ function importCapabilityKey(secret: string): Promise<CryptoKey> {
       ['sign']
     );
     importedKeys.set(secret, imported);
+    imported.catch(() => {
+      if (importedKeys.get(secret) === imported) importedKeys.delete(secret);
+    });
   }
   return imported;
 }

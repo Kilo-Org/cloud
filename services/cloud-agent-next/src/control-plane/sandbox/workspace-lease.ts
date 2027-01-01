@@ -20,12 +20,18 @@ import {
   beginWorkspaceLeaseStop,
   type StopOwners,
 } from './workspace-stop.js';
-import { isSandboxV1Workspace, readWorkspaceSpec, workspaceMutable } from './workspace-spec.js';
+import {
+  isSandboxV1Workspace,
+  readWorkspaceSpec,
+  workspaceMutable,
+  type WorkspaceSpecRecord,
+} from './workspace-spec.js';
 
 const COMPUTE_ADMISSION_CHECK_KEY = 'workspace_compute_admission_check';
 const COMPUTE_ADMISSION_INTERVAL_MS = 60_000;
 const COMPUTE_ADMISSION_RETRY_MS = 5_000;
 const COMPUTE_ADMISSION_RETRY_WINDOW_MS = 20_000;
+const ACTIVITY_LEASE_RENEWAL_MARGIN_MS = DEADLINE_MS.idleStopLeaseMargin / 2;
 const WORKSPACE_PROVIDER_LEASE_KEY = 'workspace_provider_lease';
 const WORKSPACE_BILLING_ADMISSION_KEY = 'workspace_billing_admission';
 
@@ -236,14 +242,21 @@ async function withAdmissionDeadline<T>(
   }
 }
 
-export function computeAdmissionTimeoutMs(db: LeaseDatabase): number {
-  return readWorkspaceSpec(db)?.spec.factoryGrantId === undefined
+function admissionTimeoutMsForWorkspace(workspace: WorkspaceSpecRecord | null): number {
+  return workspace?.spec.factoryGrantId === undefined
     ? COMPUTE_ADMISSION_TIMEOUT_MS
     : FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS;
 }
 
-function admissionDeadlineAt(db: LeaseDatabase, callerDeadlineAt?: number): number {
-  const deadline = Date.now() + computeAdmissionTimeoutMs(db);
+export function computeAdmissionTimeoutMs(db: LeaseDatabase): number {
+  return admissionTimeoutMsForWorkspace(readWorkspaceSpec(db));
+}
+
+function admissionDeadlineAt(
+  workspace: WorkspaceSpecRecord | null,
+  callerDeadlineAt?: number
+): number {
+  const deadline = Date.now() + admissionTimeoutMsForWorkspace(workspace);
   return callerDeadlineAt === undefined ? deadline : Math.min(deadline, callerDeadlineAt);
 }
 
@@ -287,18 +300,16 @@ async function readCurrentBillingGeneration(
 
 async function evaluateWorkspaceComputeAdmission(
   platform: Platform,
-  db: LeaseDatabase,
+  workspace: WorkspaceSpecRecord | null,
   owners: WorkspaceAdmissionReadOwners,
-  allocationId?: string | null,
-  callerDeadlineAt?: number,
+  allocationId: string | null | undefined,
+  deadlineAt: number,
   accountAdmission?: AccountAdmissionContext
 ): Promise<{
   result: WorkspaceAdmissionResult;
   currentBillingGeneration?: BillingGenerationRead;
 }> {
-  const workspace = readWorkspaceSpec(db);
   if (workspace === null || !isSandboxV1Workspace(workspace)) return { result: { ok: true } };
-  const deadlineAt = admissionDeadlineAt(db, callerDeadlineAt);
   const recordedAdmission = owners.lease.readBillingAdmission(allocationId ?? null);
   const factoryWorkspace = workspace.spec.factoryGrantId === undefined ? undefined : workspace.spec;
   let currentBillingGeneration: BillingGenerationRead | undefined;
@@ -427,10 +438,11 @@ export async function workspaceComputeAdmission(
   callerDeadlineAt?: number,
   accountAdmission?: AccountAdmissionContext
 ): Promise<WorkspaceAdmissionResult> {
-  const deadlineAt = admissionDeadlineAt(db, callerDeadlineAt);
+  const workspace = readWorkspaceSpec(db);
+  const deadlineAt = admissionDeadlineAt(workspace, callerDeadlineAt);
   const evaluated = await evaluateWorkspaceComputeAdmission(
     platform,
-    db,
+    workspace,
     owners,
     allocationId,
     deadlineAt,
@@ -517,11 +529,12 @@ export async function previewWorkspaceComputeAdmission(
   callerDeadlineAt?: number,
   accountAdmission?: AccountAdmissionContext
 ): Promise<WorkspaceAdmissionResult> {
-  const deadlineAt = admissionDeadlineAt(db, callerDeadlineAt);
+  const workspace = readWorkspaceSpec(db);
+  const deadlineAt = admissionDeadlineAt(workspace, callerDeadlineAt);
   return (
     await evaluateWorkspaceComputeAdmission(
       platform,
-      db,
+      workspace,
       owners,
       allocationId,
       deadlineAt,
@@ -541,11 +554,26 @@ export async function renewWorkspaceLease(
   owners: LeaseOwners,
   state: AllocationState
 ): Promise<void> {
+  const lease = owners.lease.read(state.allocationId);
+  const now = Date.now();
+  const nextCheckAt = owners.lease.nextCheckAt();
+  if (lease?.retryUntil !== undefined && now < (nextCheckAt ?? Infinity)) return;
   if (
-    owners.lease.read(state.allocationId)?.retryUntil !== undefined &&
-    Date.now() < (owners.lease.nextCheckAt() ?? Infinity)
-  )
-    return;
+    lease !== undefined &&
+    lease.retryUntil === undefined &&
+    nextCheckAt !== undefined &&
+    nextCheckAt > now
+  ) {
+    const leaseMs = owners.provider.leaseMs();
+    const margin = Math.min(ACTIVITY_LEASE_RENEWAL_MARGIN_MS, leaseMs / 2);
+    if (
+      lease.expiresAt !== undefined &&
+      leaseMs > 0 &&
+      lease.expiresAt > now &&
+      lease.expiresAt - now >= leaseMs - margin
+    )
+      return;
+  }
   await recheckWorkspaceLease(platform, db, owners, state, true);
 }
 

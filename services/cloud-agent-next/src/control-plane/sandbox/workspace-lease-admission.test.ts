@@ -1,21 +1,37 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as WorkspaceSpecModule from './workspace-spec.js';
 import { previewWorkspaceComputeAdmission, workspaceComputeAdmission } from './workspace-lease.js';
 
-const spec = vi.hoisted(() => ({
-  contract: 'sandbox_v1',
-  spec: {
+const spec = vi.hoisted(() => {
+  const payload = {
     owner: { userId: 'user-1', orgId: null },
     providerBinding: { kind: 'cloudflare-containers' },
     allocation: 'cloudflare-containers-standard-3',
-  },
-}));
+  };
+  return {
+    ordinary: { contract: 'sandbox_v1', spec: payload },
+    factory: {
+      contract: 'sandbox_v1',
+      spec: { ...payload, factoryGrantId: '00000000-0000-4000-8000-000000000002' },
+    },
+    current: null as unknown,
+    reads: 0,
+  };
+});
 
 vi.mock('./workspace-spec.js', async importOriginal => ({
   ...(await importOriginal<typeof WorkspaceSpecModule>()),
-  readWorkspaceSpec: () => spec,
+  readWorkspaceSpec: () => {
+    spec.reads += 1;
+    return spec.current;
+  },
   isSandboxV1Workspace: () => true,
 }));
+
+beforeEach(() => {
+  spec.current = spec.ordinary;
+  spec.reads = 0;
+});
 
 function harness(options?: {
   recorded?: {
@@ -61,6 +77,51 @@ function harness(options?: {
   };
   return { lease, owners, platform, getBillingProjection };
 }
+
+describe('workspaceComputeAdmission spec reads', () => {
+  it.each([
+    ['an ordinary authoritative admission', false, 'authoritative'],
+    ['a factory authoritative admission', true, 'authoritative'],
+    ['an ordinary preview admission', false, 'preview'],
+    ['a factory preview admission', true, 'preview'],
+  ] as const)(
+    'reads and validates the workspace spec once for %s',
+    async (_case, factory, mode) => {
+      spec.current = factory ? spec.factory : spec.ordinary;
+      const h = harness();
+      h.lease.admit.mockResolvedValue({ ok: true });
+
+      await expect(
+        mode === 'authoritative'
+          ? workspaceComputeAdmission(
+              h.platform as never,
+              {} as never,
+              h.owners as never,
+              'alloc-1'
+            )
+          : previewWorkspaceComputeAdmission(
+              h.platform as never,
+              {} as never,
+              h.owners as never,
+              'alloc-1'
+            )
+      ).resolves.toEqual({ ok: true });
+      expect(spec.reads).toBe(1);
+      expect(h.lease.admit).toHaveBeenCalledTimes(1);
+      expect(h.lease.admit).toHaveBeenCalledWith(
+        expect.objectContaining(
+          factory
+            ? {
+                factoryWorkspace: expect.objectContaining({
+                  factoryGrantId: expect.anything(),
+                }),
+              }
+            : {}
+        )
+      );
+    }
+  );
+});
 
 describe('workspaceComputeAdmission recorded admission', () => {
   it('reuses a recorded admission while the admitted billing generation is current', async () => {

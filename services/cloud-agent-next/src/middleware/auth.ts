@@ -384,9 +384,10 @@ function beginLookup<T>(start: () => T | Promise<T>): () => Promise<T> {
 
 /**
  * The live organization SSO decision for an interactive user credential: 403 when the policy
- * refuses it, 503 when the policy cannot be read. Returns null when the credential is not an
- * interactive user token acting for an organization, or the policy admits it. A workload or
- * delegated grant carries its own admission and is never sent here.
+ * refuses it, 503 when the policy cannot be read, and null when the policy admits it. This
+ * helper always reads the live policy for the organization id and proof it is given; callers
+ * must gate on an interactive user grant and an explicit organization id, and never send a
+ * workload or delegated grant here, since those carry their own admission.
  *
  * `tokenOrganizationId` is the payer the credential binds, when it binds one, and
  * `ssoOrganizationId` the WorkOS organization it signed through, when its token names one: a

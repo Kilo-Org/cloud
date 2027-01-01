@@ -126,21 +126,11 @@ type InstallationPermissionsL1Entry = {
   cachedUntil: number;
 };
 
-type CacheEpoch = { id: number };
-type CacheEpochEntry = { epoch: CacheEpoch; refs: number };
-let epochSequence = 0;
-function nextCacheEpoch(): CacheEpoch {
-  epochSequence++;
-  return { id: epochSequence };
-}
-
 type BoundedCacheState<L1, V> = {
   l1: Map<string, L1>;
   inFlight: Map<string, Promise<V>>;
   capacityWaiters: Map<string, Set<() => void>>;
-  epochs: Map<string, CacheEpochEntry>;
   mutations: Map<string, Promise<void>>;
-  pendingInvalidations: Map<string, number>;
 };
 
 function createBoundedCacheState<L1, V>(): BoundedCacheState<L1, V> {
@@ -148,17 +138,12 @@ function createBoundedCacheState<L1, V>(): BoundedCacheState<L1, V> {
     l1: new Map(),
     inFlight: new Map(),
     capacityWaiters: new Map(),
-    epochs: new Map(),
     mutations: new Map(),
-    pendingInvalidations: new Map(),
   };
 }
 
 type IsolateCacheState = {
   tokens: BoundedCacheState<Token & { cachedUntil: number }, TokenCacheResult>;
-  tokenInvalidationSeq: number;
-  tokenInvalidationEvictedSeq: number;
-  tokenInvalidations: Map<string, number>;
   permissions: BoundedCacheState<InstallationPermissionsL1Entry, SessionRepositoryPermissions>;
 };
 
@@ -261,9 +246,6 @@ export class GitHubTokenService {
     if (existing) return existing;
     const state: IsolateCacheState = {
       tokens: createBoundedCacheState(),
-      tokenInvalidationSeq: 0,
-      tokenInvalidationEvictedSeq: 0,
-      tokenInvalidations: new Map(),
       permissions: createBoundedCacheState(),
     };
     ISOLATE_CACHE_STATES.set(tokenCache, state);
@@ -391,24 +373,12 @@ export class GitHubTokenService {
       return { token: result.token, repositoryId: result.minted?.repositoryId ?? repository.id };
     }
     const state = this.isolateCacheState();
-    const invalidationSeqAtStart = state?.tokenInvalidationSeq ?? 0;
     const generated = await mint();
     if (!state) {
       return { token: generated.token, repositoryId: generated.repositoryId };
     }
     const key = cacheKey(generated.repositoryId);
-    if (
-      (state.tokenInvalidations.get(key) ?? 0) > invalidationSeqAtStart ||
-      state.tokenInvalidationEvictedSeq > invalidationSeqAtStart
-    ) {
-      return { token: generated.token, repositoryId: generated.repositoryId };
-    }
-    const epoch = this.acquireEpoch(state.tokens.epochs, key);
-    try {
-      await this.cacheToken(key, generated.token, generated.expiresAt, state, epoch);
-    } finally {
-      this.releaseEpoch(state.tokens.epochs, key, epoch);
-    }
+    await this.cacheToken(key, generated.token, generated.expiresAt, state);
     return { token: generated.token, repositoryId: generated.repositoryId };
   }
 
@@ -432,65 +402,6 @@ export class GitHubTokenService {
 
   private permissionCacheKey(installationId: string, appType: GitHubAppType): string {
     return `${PERMISSION_CACHE_KEY_PREFIX}${appType}:${installationId}`;
-  }
-
-  /**
-   * Epoch entries stay alive while an operation is in flight so capacity eviction of unrelated
-   * keys can never be mistaken for an explicit invalidation. The map is bounded by active
-   * operations and entries are removed once their last operation completes.
-   */
-  private acquireEpoch(epochs: Map<string, CacheEpochEntry>, key: string): CacheEpoch {
-    const existing = epochs.get(key);
-    if (existing) {
-      existing.refs++;
-      return existing.epoch;
-    }
-    const epoch = nextCacheEpoch();
-    epochs.set(key, { epoch, refs: 1 });
-    return epoch;
-  }
-
-  private releaseEpoch(epochs: Map<string, CacheEpochEntry>, key: string, epoch: CacheEpoch): void {
-    const entry = epochs.get(key);
-    if (!entry) return;
-    if (entry.epoch === epoch) {
-      entry.refs--;
-      if (entry.refs <= 0) epochs.delete(key);
-      return;
-    }
-    // The epoch was explicitly invalidated while this operation was in flight. Drop the
-    // post-invalidation placeholder if no operation has joined it.
-    if (entry.refs <= 0) epochs.delete(key);
-  }
-
-  private isEpochCurrent(
-    epochs: Map<string, CacheEpochEntry>,
-    key: string,
-    epoch: CacheEpoch
-  ): boolean {
-    return epochs.get(key)?.epoch === epoch;
-  }
-
-  private invalidateEpoch(epochs: Map<string, CacheEpochEntry>, key: string): void {
-    const existing = epochs.get(key);
-    if (!existing) return;
-    existing.epoch = nextCacheEpoch();
-    existing.refs = 0;
-  }
-
-  private recordTokenInvalidation(state: IsolateCacheState, cacheKey: string): void {
-    state.tokenInvalidationSeq++;
-    state.tokenInvalidations.delete(cacheKey);
-    while (state.tokenInvalidations.size >= ISOLATE_TOKEN_CACHE_MAX_ENTRIES) {
-      const oldest = state.tokenInvalidations.entries().next().value;
-      if (oldest === undefined) break;
-      const [oldestKey, oldestSeq] = oldest;
-      state.tokenInvalidations.delete(oldestKey);
-      if (oldestSeq > state.tokenInvalidationEvictedSeq) {
-        state.tokenInvalidationEvictedSeq = oldestSeq;
-      }
-    }
-    state.tokenInvalidations.set(cacheKey, state.tokenInvalidationSeq);
   }
 
   private enqueueKeyMutation(
@@ -557,10 +468,6 @@ export class GitHubTokenService {
         if (waitedForSlot) notifyIfAvailable();
         return resolveValue(await existing);
       }
-      if ((state.pendingInvalidations.get(key) ?? 0) > 0) {
-        if (waitedForSlot) notifyIfAvailable();
-        return resolveValue(await runFill());
-      }
       if (state.inFlight.size >= ISOLATE_TOKEN_CACHE_MAX_ENTRIES) {
         await this.waitForCapacitySlot(state.capacityWaiters, key);
         waitedForSlot = true;
@@ -596,10 +503,8 @@ export class GitHubTokenService {
     state: IsolateCacheState,
     key: string,
     permissions: SessionRepositoryPermissions,
-    expiresAt: number,
-    epoch?: CacheEpoch
+    expiresAt: number
   ): void {
-    if (epoch && !this.isEpochCurrent(state.permissions.epochs, key, epoch)) return;
     const now = Date.now();
     const cachedUntil = Math.min(expiresAt, now + PERMISSION_CACHE_TTL_MS);
     if (cachedUntil <= now) return;
@@ -647,38 +552,22 @@ export class GitHubTokenService {
     const initialL1 = this.getCachedL1Permissions(state, key);
     if (initialL1) return initialL1;
     const runFill = async (): Promise<SessionRepositoryPermissions> => {
-      const epoch = this.acquireEpoch(state.permissions.epochs, key);
-      try {
-        const hadPendingInvalidation = (state.permissions.pendingInvalidations.get(key) ?? 0) > 0;
-        const cached = await cache.get(key, 'json');
-        const parsed = this.parseCachedPermissions(cached);
-        if (parsed) {
-          if (
-            !hadPendingInvalidation &&
-            (state.permissions.pendingInvalidations.get(key) ?? 0) === 0
-          ) {
-            this.setL1Permissions(state, key, parsed.permissions, parsed.expiresAt, epoch);
-          }
-          return { ...parsed.permissions };
-        }
-        const permissions = await this.fetchInstallationPermissions(numericId, appType);
-        if (!this.isEpochCurrent(state.permissions.epochs, key, epoch)) {
-          return { ...permissions };
-        }
-        const expiresAt = Date.now() + PERMISSION_CACHE_TTL_MS;
-        await this.enqueueKeyMutation(state.permissions.mutations, key, async () => {
-          if (!this.isEpochCurrent(state.permissions.epochs, key, epoch)) return;
-          if (expiresAt <= Date.now()) return;
-          await cache.put(key, JSON.stringify({ permissions, expiresAt }), {
-            expirationTtl: PERMISSION_CACHE_TTL_SECONDS,
-          });
-          if (!this.isEpochCurrent(state.permissions.epochs, key, epoch)) return;
-          this.setL1Permissions(state, key, permissions, expiresAt, epoch);
-        });
-        return { ...permissions };
-      } finally {
-        this.releaseEpoch(state.permissions.epochs, key, epoch);
+      const cached = await cache.get(key, 'json');
+      const parsed = this.parseCachedPermissions(cached);
+      if (parsed) {
+        this.setL1Permissions(state, key, parsed.permissions, parsed.expiresAt);
+        return { ...parsed.permissions };
       }
+      const permissions = await this.fetchInstallationPermissions(numericId, appType);
+      const expiresAt = Date.now() + PERMISSION_CACHE_TTL_MS;
+      await this.enqueueKeyMutation(state.permissions.mutations, key, async () => {
+        if (expiresAt <= Date.now()) return;
+        await cache.put(key, JSON.stringify({ permissions, expiresAt }), {
+          expirationTtl: PERMISSION_CACHE_TTL_SECONDS,
+        });
+        this.setL1Permissions(state, key, permissions, expiresAt);
+      });
+      return { ...permissions };
     };
 
     return this.runSingleFlight(
@@ -922,55 +811,6 @@ export class GitHubTokenService {
     return numericId;
   }
 
-  private async invalidateCacheEntry<L1, V>(
-    cache: KVNamespace,
-    state: BoundedCacheState<L1, V>,
-    cacheKey: string,
-    kvKey: string
-  ): Promise<void> {
-    this.invalidateEpoch(state.epochs, cacheKey);
-    state.l1.delete(cacheKey);
-    if (state.inFlight.delete(cacheKey)) {
-      this.notifyNextCapacityKey(state.capacityWaiters);
-    }
-    state.pendingInvalidations.set(cacheKey, (state.pendingInvalidations.get(cacheKey) ?? 0) + 1);
-    try {
-      await this.enqueueKeyMutation(state.mutations, cacheKey, () => cache.delete(kvKey));
-    } finally {
-      const remaining = (state.pendingInvalidations.get(cacheKey) ?? 1) - 1;
-      if (remaining <= 0) {
-        state.pendingInvalidations.delete(cacheKey);
-      } else {
-        state.pendingInvalidations.set(cacheKey, remaining);
-      }
-    }
-  }
-
-  async invalidateTokenCache(cacheKey: string): Promise<void> {
-    const cache = this.env.TOKEN_CACHE;
-    const state = this.isolateCacheState();
-    if (!cache || !state) return;
-    this.recordTokenInvalidation(state, cacheKey);
-    await this.invalidateCacheEntry(
-      cache,
-      state.tokens,
-      cacheKey,
-      `${CACHE_KEY_PREFIX}${cacheKey}`
-    );
-  }
-
-  async invalidateInstallationPermissionsCache(
-    installationId: string,
-    appType: GitHubAppType = 'standard'
-  ): Promise<void> {
-    this.validateInstallationId(installationId);
-    const cache = this.env.TOKEN_CACHE;
-    const state = this.isolateCacheState();
-    if (!cache || !state) return;
-    const key = this.permissionCacheKey(installationId, appType);
-    await this.invalidateCacheEntry(cache, state.permissions, key, key);
-  }
-
   private getL1Token(cacheKey: string): TokenCacheResult | null {
     const state = this.isolateCacheState();
     if (!state) return null;
@@ -984,15 +824,9 @@ export class GitHubTokenService {
     return { token: entry.token, expiresAt: entry.expiresAt };
   }
 
-  private setL1Token(
-    cacheKey: string,
-    token: string,
-    expiresAt: number,
-    guard?: { state: IsolateCacheState; epoch: CacheEpoch }
-  ): void {
-    const state = guard?.state ?? this.isolateCacheState();
+  private setL1Token(cacheKey: string, token: string, expiresAt: number): void {
+    const state = this.isolateCacheState();
     if (!state) return;
-    if (guard && !this.isEpochCurrent(state.tokens.epochs, cacheKey, guard.epoch)) return;
     const now = Date.now();
     const cachedUntil = Math.min(now + ISOLATE_TOKEN_CACHE_MAX_TTL_MS, expiresAt - EXPIRY_MS);
     if (cachedUntil <= now) return;
@@ -1005,16 +839,11 @@ export class GitHubTokenService {
     this.notifyCapacityKey(state.tokens.capacityWaiters, cacheKey);
   }
 
-  private async getCachedTokenFromKV(
-    cacheKey: string,
-    state: IsolateCacheState,
-    epoch: CacheEpoch
-  ): Promise<TokenCacheResult | null> {
+  private async getCachedTokenFromKV(cacheKey: string): Promise<TokenCacheResult | null> {
     if (!this.env.TOKEN_CACHE) {
       return null;
     }
 
-    const hadPendingInvalidation = (state.tokens.pendingInvalidations.get(cacheKey) ?? 0) > 0;
     const key = `${CACHE_KEY_PREFIX}${cacheKey}`;
     const cached = await this.env.TOKEN_CACHE.get(key, 'json');
     const parsed = Token.safeParse(cached);
@@ -1027,9 +856,7 @@ export class GitHubTokenService {
       return null;
     }
 
-    if (!hadPendingInvalidation && (state.tokens.pendingInvalidations.get(cacheKey) ?? 0) === 0) {
-      this.setL1Token(cacheKey, entry.token, entry.expiresAt, { state, epoch });
-    }
+    this.setL1Token(cacheKey, entry.token, entry.expiresAt);
     return { token: entry.token, expiresAt: entry.expiresAt };
   }
 
@@ -1057,16 +884,11 @@ export class GitHubTokenService {
     }
 
     const runFill = async (): Promise<TokenCacheResult> => {
-      const epoch = this.acquireEpoch(state.tokens.epochs, cacheKey);
-      try {
-        const cached = await this.getCachedTokenFromKV(cacheKey, state, epoch);
-        if (cached) return cached;
-        const minted = await mint();
-        await this.cacheToken(cacheKey, minted.token, minted.expiresAt, state, epoch);
-        return { token: minted.token, expiresAt: minted.expiresAt, minted };
-      } finally {
-        this.releaseEpoch(state.tokens.epochs, cacheKey, epoch);
-      }
+      const cached = await this.getCachedTokenFromKV(cacheKey);
+      if (cached) return cached;
+      const minted = await mint();
+      await this.cacheToken(cacheKey, minted.token, minted.expiresAt, state);
+      return { token: minted.token, expiresAt: minted.expiresAt, minted };
     };
 
     const coalesce = signal === undefined && !allowAuthenticationRecovery;
@@ -1176,8 +998,7 @@ export class GitHubTokenService {
     cacheKey: string,
     token: string,
     expiresAt: number,
-    state: IsolateCacheState,
-    epoch: CacheEpoch
+    state: IsolateCacheState
   ): Promise<void> {
     const cache = this.env.TOKEN_CACHE;
     if (!cache) {
@@ -1189,30 +1010,18 @@ export class GitHubTokenService {
       return;
     }
 
-    if (!this.isEpochCurrent(state.tokens.epochs, cacheKey, epoch)) {
-      return;
-    }
-
     const entry = { token, expiresAt } satisfies Token;
     const maxTtlSeconds = Math.floor(CACHE_TTL_MS / 1000);
     const key = `${CACHE_KEY_PREFIX}${cacheKey}`;
 
     await this.enqueueKeyMutation(state.tokens.mutations, cacheKey, async () => {
-      if (!this.isEpochCurrent(state.tokens.epochs, cacheKey, epoch)) {
-        return;
-      }
       const currentRemainingSeconds = Math.floor((expiresAt - Date.now()) / 1000);
       if (currentRemainingSeconds < MIN_TTL_SECONDS) {
         return;
       }
       const ttlSeconds = Math.min(maxTtlSeconds, currentRemainingSeconds);
-      await cache.put(key, JSON.stringify(entry), {
-        expirationTtl: ttlSeconds,
-      });
-      if (!this.isEpochCurrent(state.tokens.epochs, cacheKey, epoch)) {
-        return;
-      }
-      this.setL1Token(cacheKey, token, expiresAt, { state, epoch });
+      await cache.put(key, JSON.stringify(entry), { expirationTtl: ttlSeconds });
+      this.setL1Token(cacheKey, token, expiresAt);
     });
   }
 }

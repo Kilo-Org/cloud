@@ -365,6 +365,149 @@ describe('KiloPassSubscriptionSettingsModal', () => {
     }
   });
 
+  async function verifyScheduledChangeFocusRestore(
+    createFallback: (document: Document) => HTMLElement | undefined
+  ) {
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const opener = dom.document.createElement('button');
+      opener.textContent = 'Change Plan';
+      dom.document.body.appendChild(opener);
+      const fallback = createFallback(dom.document);
+      Object.defineProperty(dom.document, 'activeElement', {
+        configurable: true,
+        get: () => opener,
+      });
+      const onClose = jest.fn();
+
+      root = createRoot(dom.container);
+      act(() => {
+        root?.render(
+          createElement(KiloPassSubscriptionSettingsModal, {
+            isOpen: true,
+            onClose,
+            ...(fallback ? { fallbackFocusRef: { current: fallback } } : {}),
+          })
+        );
+      });
+
+      const selectButton = [...dom.container.querySelectorAll<HTMLButtonElement>('button')].find(
+        button => button.textContent === 'Select Tier 49'
+      );
+      expect(selectButton).toBeDefined();
+      await act(async () => {
+        selectButton?.click();
+      });
+      const scheduleButton = [...dom.container.querySelectorAll<HTMLButtonElement>('button')].find(
+        button => button.textContent === 'Schedule change'
+      );
+      expect(scheduleButton).toBeDefined();
+      await act(async () => {
+        scheduleButton?.click();
+        await Promise.resolve();
+      });
+      expect(onClose).toHaveBeenCalled();
+
+      const openerFocusSpy = jest.spyOn(opener, 'focus');
+      const fallbackFocusSpy = fallback ? jest.spyOn(fallback, 'focus') : undefined;
+      const preventDefault = jest.fn();
+      act(() => {
+        mockDialogCloseAutoFocus?.({ preventDefault });
+      });
+
+      expect(preventDefault).toHaveBeenCalled();
+      if (fallbackFocusSpy) {
+        expect(fallbackFocusSpy).not.toHaveBeenCalled();
+      }
+      expect(openerFocusSpy).toHaveBeenCalled();
+    } finally {
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  }
+
+  it('restores opener focus after a scheduled change without a fallback element', async () => {
+    await verifyScheduledChangeFocusRestore(() => undefined);
+  });
+
+  it('restores opener focus after a scheduled change with a disconnected fallback', async () => {
+    await verifyScheduledChangeFocusRestore(document => {
+      const fallback = document.createElement('div');
+      fallback.tabIndex = -1;
+      return fallback;
+    });
+  });
+
+  async function verifyScheduledChangeDoesNotFocusUnusableOpener(
+    configureOpener: (opener: HTMLButtonElement) => void
+  ) {
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const opener = dom.document.createElement('button');
+      opener.textContent = 'Change Plan';
+      dom.document.body.appendChild(opener);
+      configureOpener(opener);
+      Object.defineProperty(dom.document, 'activeElement', {
+        configurable: true,
+        get: () => opener,
+      });
+      const onClose = jest.fn();
+
+      root = createRoot(dom.container);
+      act(() => {
+        root?.render(
+          createElement(KiloPassSubscriptionSettingsModal, {
+            isOpen: true,
+            onClose,
+          })
+        );
+      });
+
+      const selectButton = [...dom.container.querySelectorAll<HTMLButtonElement>('button')].find(
+        button => button.textContent === 'Select Tier 49'
+      );
+      expect(selectButton).toBeDefined();
+      await act(async () => {
+        selectButton?.click();
+      });
+      const scheduleButton = [...dom.container.querySelectorAll<HTMLButtonElement>('button')].find(
+        button => button.textContent === 'Schedule change'
+      );
+      expect(scheduleButton).toBeDefined();
+      await act(async () => {
+        scheduleButton?.click();
+        await Promise.resolve();
+      });
+      expect(onClose).toHaveBeenCalled();
+
+      const openerFocusSpy = jest.spyOn(opener, 'focus');
+      const preventDefault = jest.fn();
+      act(() => {
+        mockDialogCloseAutoFocus?.({ preventDefault });
+      });
+
+      expect(preventDefault).toHaveBeenCalled();
+      expect(openerFocusSpy).not.toHaveBeenCalled();
+    } finally {
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  }
+
+  it('does not focus a disabled opener after a scheduled change without a fallback', async () => {
+    await verifyScheduledChangeDoesNotFocusUnusableOpener(opener => {
+      opener.disabled = true;
+    });
+  });
+
+  it('does not focus a detached opener after a scheduled change without a fallback', async () => {
+    await verifyScheduledChangeDoesNotFocusUnusableOpener(opener => {
+      opener.remove();
+    });
+  });
+
   it('does not restore focus when handing off to the Churnkey cancel flow', () => {
     const dom = installDom();
     let root: Root | undefined;

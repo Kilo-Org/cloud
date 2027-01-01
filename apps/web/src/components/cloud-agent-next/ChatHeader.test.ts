@@ -45,6 +45,9 @@ jest.mock('@/lib/trpc/utils', () => ({
     cliSessionsV2: {
       get: { queryOptions: () => ({ queryKey: ['session-metadata'] }) },
     },
+    cloudAgentNext: {
+      getSessionMessagesPage: { queryOptions: () => ({ queryKey: ['session-history'] }) },
+    },
     computeBilling: {
       sessionCharges: {
         queryOptions: (

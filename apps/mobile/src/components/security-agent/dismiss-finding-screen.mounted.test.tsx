@@ -666,6 +666,22 @@ describe('DismissFindingScreen dismissal CTA states', () => {
     expect(renderedTexts(root.root)).toContain(PERSISTENCE_FAILED_MESSAGE);
   });
 
+  it('keeps the CTA live for a legacy draft storing the raw replay-failure marker', () => {
+    dismissDraft.draft = {
+      reason: 'not_used',
+      comment: '',
+      lastError: SECURITY_OPERATION_REPLAY_FAILED_MESSAGE,
+      lastErrorKey: null,
+      retryable: false,
+    };
+
+    const root = renderScreen();
+    selectReason();
+
+    expect(doneDisabled()).toBe(false);
+    expect(renderedTexts(root.root)).toContain(SECURITY_OPERATION_REPLAY_FAILED_MESSAGE);
+  });
+
   it('keeps the CTA live for a ledger persistence failure in a non-English locale', async () => {
     await i18n.changeLanguage('de');
     try {

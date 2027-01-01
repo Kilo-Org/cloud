@@ -504,10 +504,7 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
-            expectedOrganizationId:
-              utsUserId === undefined
-                ? expectedSessionOrganizationId(ctx)
-                : (ctx.utsSessionReaderOrganizationId ?? null),
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
             validatedSessionAccess: ctx.validatedSessionAccess,
           });
 
@@ -901,7 +898,7 @@ export function createSessionManagementHandlers() {
               env,
               kiloUserId: userId,
               cloudAgentSessionId: sessionId,
-              expectedOrganizationId: null,
+              expectedOrganizationId: expectedSessionOrganizationId(ctx),
               validatedSessionAccess: ctx.validatedSessionAccess,
             });
           } else if (utsSessionReaderUserId !== undefined) {
@@ -997,10 +994,7 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
-            expectedOrganizationId:
-              utsSessionReaderUserId === undefined
-                ? expectedSessionOrganizationId(ctx)
-                : (ctx.utsSessionReaderOrganizationId ?? null),
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
           });
           const attempts: PreparationAttempt[] = await readSessionDO(
             env,

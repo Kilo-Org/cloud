@@ -56,7 +56,7 @@ async function requireHistoryAccess(
     kiloUserId: ctx.userId,
     cloudAgentSessionId: input.sessionId,
     validatedSessionAccess: ctx.validatedSessionAccess,
-    expectedOrganizationId: scopedPersonal ? null : historyTenant(ctx, input.organizationId),
+    expectedOrganizationId: historyTenant(ctx, input.organizationId),
   });
   if (
     scopedPersonal &&

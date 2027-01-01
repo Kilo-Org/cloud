@@ -5556,12 +5556,13 @@
     "providerMetadataErrorDescription": "دووبارە هەوڵ بدەرەوە بۆ بینینی نیشانەکانی سیاسەت و فلتەرەکانی بارەگای سەرەکی.",
     "providerBadgeSafetyOnly": "تەنها سەلامەتی",
     "providerBadgeByokRequired": "BYOK پێویستە",
-    "providerModelsDescription": "چالاککردن یان ناچالاککردنی مۆدێلێک لێرەدا کار دەکاتە سەر هەموو ئەو دابینکەرانەی کە پێشکەشی دەکەن. ئەم پەڕەیە دابخە و پاشەکەوتکردن هەڵبژێرە بۆ جێبەجێکردن.",
     "providerDetails": "وردەکارییەکانی دابینکەر",
+    "providerDetailsA11y": "وردەکارییەکانی {{provider}} بکەرەوە",
     "providerDetailsEmpty": "هیچ مۆدێلێک بۆ ئەم دابینکەرە نییە",
     "providerDetailsEmptyDescription": "ئەم دابینکەرە هیچ مۆدێلێکی لە کاتالۆگی دەروازەکەدا نییە.",
     "providerEnabled": "بۆ ڕێکخراو چالاککراوە",
     "providerToggleA11y": "ڕێگەدان بە {{provider}} لەم ڕێکخراوەدا",
+    "providerModelsDescription": "چالاککردن یان ناچالاککردنی مۆدێلێک لێرەدا کار دەکاتە سەر هەموو ئەو دابینکەرانەی کە پێشکەشی دەکەن. ئەم پەڕەیە دابخە و پاشەکەوتکردن هەڵبژێرە بۆ جێبەجێکردن.",
     "badgeZdr": "ZDR (هێشتنەوەی داتا بە سفر)",
     "byokOnly": "تەنها BYOK",
     "byokOnlyDescription": "پێویستی بە کلیلی API ی ڕێکخراوەکەت بۆ دابینکەرەکە هەیە. ڕێککەوتنەکەت لەگەڵ دابینکەرەکە بڕیار دەدات کە چۆن مامەڵە لەگەڵ داتاکانت بکات.",
@@ -5569,8 +5570,7 @@
     "selectAll": "هەموو هەڵبژێرە",
     "deselectAll": "هەموو هەڵبژاردنەکان لابە",
     "modelToggleA11y": "ڕێگە بە {{model}} بدە",
-    "pendingAutoEnable": "بە شێوەی خۆکار چالاک دەبێت",
-    "providerDetailsA11y": "وردەکارییەکانی {{provider}} بکەرەوە"
+    "pendingAutoEnable": "بە شێوەی خۆکار چالاک دەبێت"
   },
   "settingsSearch": {
     "placeholder": "گەڕان بەدوای ڕێکخستنەکاندا",
@@ -5984,5 +5984,20 @@
     "jetbrainsSubtitle": "پێوەکراوی Kilo Code بۆ JetBrains IDEs دابمەزرێنە.",
     "cliSubtitle": "Kilo CLI دابمەزرێنە.",
     "allOptions": "بینینی هەموو هەڵبژاردەکانی دامەزراندن"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "ناتوانرێت تۆمارەکانی داواکاری باربکرێن.",
+    "entrySubtitle": "داواکارییەکانی دەروازەی کەسی تۆ",
+    "loadErrorTitle": "نەتوانرا تۆمارەکانی داواکاری بار بکرێن",
+    "permissionDenied": "مۆڵەتی خوێندنەوەی تۆمارەکانی داواکارییەکانت نییە.",
+    "detailTitle": "وردەکارییەکانی داواکاری",
+    "detail": {
+      "cacheHitTokens": "تۆکنەکانی خوێندنەوەی کاش",
+      "latency": "کاتی وەڵامدانەوە",
+      "generationTime": "کاتی بەرهەمهێنان",
+      "userAgent": "ئەجێنتی بەکارهێنەر",
+      "timestamp": "مۆری کات",
+      "requestId": "ناسنامەی داواکاری"
+    }
   }
 }

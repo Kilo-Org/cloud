@@ -5556,12 +5556,13 @@
     "providerMetadataErrorDescription": "ප්‍රතිපත්ති ලාංඡන සහ ප්‍රධාන කාර්යාල පෙරහන් බැලීමට නැවත උත්සාහ කරන්න.",
     "providerBadgeSafetyOnly": "ආරක්ෂාව පමණි",
     "providerBadgeByokRequired": "BYOK අවශ්‍යයි",
-    "providerModelsDescription": "මෙහි ආකෘතියක් සක්‍රිය හෝ ක්‍රියා විරහිත කිරීම එය සපයන සෑම සපයන්නෙකුටම බලපායි. යෙදීමට මෙම පත්‍රිකාව වසා සුරකින්න තෝරන්න.",
     "providerDetails": "සපයන්නාගේ විස්තර",
+    "providerDetailsA11y": "{{provider}} විස්තර විවෘත කරන්න",
     "providerDetailsEmpty": "මෙම සපයන්නා සඳහා ආකෘති නැත",
     "providerDetailsEmptyDescription": "මෙම සපයන්නාට ද්වාර නාමාවලියේ ආකෘති නැත.",
     "providerEnabled": "සංවිධානය සඳහා සක්‍රීයයි",
     "providerToggleA11y": "මෙම සංවිධානය තුළ {{provider}} සඳහා ඉඩ දෙන්න",
+    "providerModelsDescription": "මෙහි ආකෘතියක් සක්‍රිය හෝ ක්‍රියා විරහිත කිරීම එය සපයන සෑම සපයන්නෙකුටම බලපායි. යෙදීමට මෙම පත්‍රිකාව වසා සුරකින්න තෝරන්න.",
     "badgeZdr": "ZDR (දත්ත රඳවා නොගැනීම)",
     "byokOnly": "BYOK පමණි",
     "byokOnlyDescription": "සපයන්නා සඳහා ඔබේ සංවිධානයේම API යතුරක් අවශ්‍ය වේ. එය ඔබේ දත්ත හසුරුවන ආකාරය ඔබ සපයන්නා සමඟ ඇති ගිවිසුම තීරණය කරයි.",
@@ -5569,8 +5570,7 @@
     "selectAll": "සියල්ල තෝරන්න",
     "deselectAll": "සියල්ල තේරීම ඉවත් කරන්න",
     "modelToggleA11y": "{{model}} සඳහා ඉඩ දෙන්න",
-    "pendingAutoEnable": "ස්වයංක්‍රීයව සක්‍රීය වනු ඇත",
-    "providerDetailsA11y": "{{provider}} විස්තර විවෘත කරන්න"
+    "pendingAutoEnable": "ස්වයංක්‍රීයව සක්‍රීය වනු ඇත"
   },
   "settingsSearch": {
     "placeholder": "මනාප සොයන්න",
@@ -5984,5 +5984,20 @@
     "jetbrainsSubtitle": "JetBrains IDE සඳහා Kilo Code ප්ලගිනය ස්ථාපනය කරන්න.",
     "cliSubtitle": "Kilo CLI ස්ථාපනය කරන්න.",
     "allOptions": "සියලුම ස්ථාපන විකල්ප බලන්න"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "ඉල්ලීම් ලොග් ලබා ගැනීමට නොහැකි විය.",
+    "entrySubtitle": "ඔබගේ පුද්ගලික ගේට්වේ ඉල්ලීම්",
+    "loadErrorTitle": "ඉල්ලීම් ලොග් පූරණය කළ නොහැකි විය",
+    "permissionDenied": "ඔබගේ ඉල්ලීම් ලොග් කියවීමට ඔබට අවසර නැත.",
+    "detailTitle": "ඉල්ලීමේ විස්තර",
+    "detail": {
+      "cacheHitTokens": "කෑෂ් කියවීමේ ටෝකන",
+      "latency": "ලැටන්සි",
+      "generationTime": "ජනනය කිරීමේ කාලය",
+      "userAgent": "පරිශීලක නියෝජිතයා",
+      "timestamp": "කාල මුද්‍රාව",
+      "requestId": "ඉල්ලීම් හැඳුනුම්පත"
+    }
   }
 }

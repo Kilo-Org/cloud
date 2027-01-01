@@ -5556,12 +5556,13 @@
     "providerMetadataErrorDescription": "Бодлогын тэмдэг болон төв байрны шүүлтүүрийг харахын тулд дахин оролдоно уу.",
     "providerBadgeSafetyOnly": "Зөвхөн аюулгүй байдал",
     "providerBadgeByokRequired": "BYOK шаардлагатай",
-    "providerModelsDescription": "Энд загварыг идэвхжүүлэх эсвэл унтраах нь түүнийг санал болгодог бүх нийлүүлэгчид хамаарна. Энэ хуудсыг хааж, хэрэглэхийн тулд Хадгалах товчийг сонгоно уу.",
     "providerDetails": "Нийлүүлэгчийн дэлгэрэнгүй мэдээлэл",
+    "providerDetailsA11y": "{{provider}}-ийн дэлгэрэнгүй мэдээллийг нээх",
     "providerDetailsEmpty": "Энэ нийлүүлэгчид загвар байхгүй",
     "providerDetailsEmptyDescription": "Энэ нийлүүлэгч гарцын каталогт загваргүй байна.",
     "providerEnabled": "Байгууллагад идэвхжсэн",
     "providerToggleA11y": "Энэ байгууллагад {{provider}}-г зөвшөөрөх",
+    "providerModelsDescription": "Энд загварыг идэвхжүүлэх эсвэл унтраах нь түүнийг санал болгодог бүх нийлүүлэгчид хамаарна. Энэ хуудсыг хааж, хэрэглэхийн тулд Хадгалах товчийг сонгоно уу.",
     "badgeZdr": "ZDR (өгөгдөл хадгалахгүй байх)",
     "byokOnly": "Зөвхөн BYOK",
     "byokOnlyDescription": "Нийлүүлэгчид зориулсан танай байгууллагын өөрийн API түлхүүр шаардлагатай. Таны нийлүүлэгчтэй хийсэн гэрээ таны өгөгдлийг хэрхэн боловсруулахыг тодорхойлно.",
@@ -5569,8 +5570,7 @@
     "selectAll": "Бүгдийг сонгох",
     "deselectAll": "Бүгдийг сонгохгүй",
     "modelToggleA11y": "{{model}}-г зөвшөөрөх",
-    "pendingAutoEnable": "Автоматаар асаана",
-    "providerDetailsA11y": "{{provider}}-ийн дэлгэрэнгүй мэдээллийг нээх"
+    "pendingAutoEnable": "Автоматаар асаана"
   },
   "settingsSearch": {
     "placeholder": "Тохиргоо хайх",
@@ -5984,5 +5984,20 @@
     "jetbrainsSubtitle": "JetBrains IDE-д зориулсан Kilo Code плагиныг суулгана уу.",
     "cliSubtitle": "Kilo CLI суулгана уу.",
     "allOptions": "Бүх суулгах сонголтыг харах"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Хүсэлтийн бүртгэлийг ачаалж чадсангүй.",
+    "entrySubtitle": "Таны хувийн гарцын хүсэлтүүд",
+    "loadErrorTitle": "Хүсэлтийн бүртгэлийг ачаалж чадсангүй",
+    "permissionDenied": "Та өөрийн хүсэлтийн бүртгэлийг унших зөвшөөрөлгүй байна.",
+    "detailTitle": "Хүсэлтийн дэлгэрэнгүй",
+    "detail": {
+      "cacheHitTokens": "Кэш уншсан токен",
+      "latency": "Хоцрол",
+      "generationTime": "Үүсгэх хугацаа",
+      "userAgent": "Хэрэглэгчийн агент",
+      "timestamp": "Цагийн тэмдэг",
+      "requestId": "Хүсэлтийн ID"
+    }
   }
 }

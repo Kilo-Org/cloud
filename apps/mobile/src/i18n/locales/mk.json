@@ -5556,12 +5556,13 @@
     "providerMetadataErrorDescription": "Обидете се повторно за да ги видите значките за политики и филтрите за седиште.",
     "providerBadgeSafetyOnly": "Само за безбедност",
     "providerBadgeByokRequired": "Потребен е BYOK",
-    "providerModelsDescription": "Вклучувањето или исклучувањето на модел овде важи за секој добавувач што го нуди. Затворете го овој лист и изберете Зачувај за да се примени.",
     "providerDetails": "Детали за добавувачот",
+    "providerDetailsA11y": "Отворете ги деталите за {{provider}}",
     "providerDetailsEmpty": "Нема модели за овој добавувач",
     "providerDetailsEmptyDescription": "Овој добавувач нема модели во каталогот на портали.",
     "providerEnabled": "Овозможено за организацијата",
     "providerToggleA11y": "Дозволи {{provider}} во оваа организација",
+    "providerModelsDescription": "Вклучувањето или исклучувањето на модел овде важи за секој добавувач што го нуди. Затворете го овој лист и изберете Зачувај за да се примени.",
     "badgeZdr": "ZDR (нула задржување на податоци)",
     "byokOnly": "Само BYOK",
     "byokOnlyDescription": "Потребен е сопствен API клуч на вашата организација за добавувачот. Вашиот договор со добавувачот одлучува како тој ги обработува вашите податоци.",
@@ -5569,8 +5570,7 @@
     "selectAll": "Изберете сите",
     "deselectAll": "Откажете избор на сите",
     "modelToggleA11y": "Дозволи {{model}}",
-    "pendingAutoEnable": "Ќе се вклучи автоматски",
-    "providerDetailsA11y": "Отворете ги деталите за {{provider}}"
+    "pendingAutoEnable": "Ќе се вклучи автоматски"
   },
   "settingsSearch": {
     "placeholder": "Пребарување поставки",
@@ -5984,5 +5984,20 @@
     "jetbrainsSubtitle": "Инсталирајте го приклучокот Kilo Code за JetBrains IDE-а.",
     "cliSubtitle": "Инсталирајте го Kilo CLI.",
     "allOptions": "Прикажи ги сите опции за инсталација"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Барањата за логирање не можеа да се вчитаат.",
+    "entrySubtitle": "Вашите лични барања до порталот",
+    "loadErrorTitle": "Не може да се вчитаат дневниците на барањата",
+    "permissionDenied": "Немате дозвола да ги читате вашите записи за барања.",
+    "detailTitle": "Детали за барањето",
+    "detail": {
+      "cacheHitTokens": "Токени за читање од кеш",
+      "latency": "Латентност",
+      "generationTime": "Време на генерирање",
+      "userAgent": "Кориснички агент",
+      "timestamp": "Временска ознака",
+      "requestId": "ID на барање"
+    }
   }
 }

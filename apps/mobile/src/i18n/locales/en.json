@@ -5168,6 +5168,21 @@
   "systemSearch": {
     "couldNotOpenResult": "Could not open this search result"
   },
+  "personalRequestLogs": {
+    "entrySubtitle": "Your personal gateway requests",
+    "loadErrorTitle": "Could not load request logs",
+    "loadErrorMessage": "The request logs could not be loaded.",
+    "permissionDenied": "You don't have permission to read your request logs.",
+    "detailTitle": "Request details",
+    "detail": {
+      "cacheHitTokens": "Cache read tokens",
+      "latency": "Latency",
+      "generationTime": "Generation time",
+      "userAgent": "User agent",
+      "timestamp": "Timestamp",
+      "requestId": "Request ID"
+    }
+  },
   "usage": {
     "title": "Usage",
     "personalTitle": "Personal usage",

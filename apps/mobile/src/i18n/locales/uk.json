@@ -5754,12 +5754,13 @@
     "providerMetadataErrorDescription": "Повторіть спробу, щоб побачити значки політик і фільтри за штаб-квартирою.",
     "providerBadgeSafetyOnly": "Лише безпека",
     "providerBadgeByokRequired": "Потрібен BYOK",
-    "providerModelsDescription": "Увімкнення або вимкнення моделі тут діє для кожного провайдера, який її пропонує. Закрийте цю панель і натисніть «Зберегти», щоб застосувати.",
     "providerDetails": "Відомості про провайдера",
+    "providerDetailsA11y": "Відкрити відомості про {{provider}}",
     "providerDetailsEmpty": "Немає моделей для цього провайдера",
     "providerDetailsEmptyDescription": "Цей провайдер не має моделей у каталозі шлюзу.",
     "providerEnabled": "Увімкнено для організації",
     "providerToggleA11y": "Дозволити {{provider}} у цій організації",
+    "providerModelsDescription": "Увімкнення або вимкнення моделі тут діє для кожного провайдера, який її пропонує. Закрийте цю панель і натисніть «Зберегти», щоб застосувати.",
     "badgeZdr": "ZDR (нульове зберігання даних)",
     "byokOnly": "Лише BYOK",
     "byokOnlyDescription": "Потрібен власний API-ключ вашої організації для цього провайдера. Ваша угода з провайдером визначає, як він обробляє ваші дані.",
@@ -5767,8 +5768,7 @@
     "selectAll": "Вибрати всі",
     "deselectAll": "Скасувати вибір усіх",
     "modelToggleA11y": "Дозволити {{model}}",
-    "pendingAutoEnable": "Увімкнеться автоматично",
-    "providerDetailsA11y": "Відкрити відомості про {{provider}}"
+    "pendingAutoEnable": "Увімкнеться автоматично"
   },
   "settingsSearch": {
     "placeholder": "Пошук налаштувань",
@@ -6182,5 +6182,20 @@
     "jetbrainsSubtitle": "Встановіть плагін Kilo Code для JetBrains IDE.",
     "cliSubtitle": "Встановіть Kilo CLI.",
     "allOptions": "Переглянути всі варіанти встановлення"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Не вдалося завантажити журнали запитів.",
+    "entrySubtitle": "Ваші особисті запити через шлюз",
+    "loadErrorTitle": "Не вдалося завантажити журнали запитів",
+    "permissionDenied": "У вас немає дозволу на перегляд журналів ваших запитів.",
+    "detailTitle": "Деталі запиту",
+    "detail": {
+      "cacheHitTokens": "Токени читання кешу",
+      "latency": "Затримка",
+      "generationTime": "Час генерації",
+      "userAgent": "Агент користувача",
+      "timestamp": "Часова мітка",
+      "requestId": "ID запиту"
+    }
   }
 }

@@ -5556,12 +5556,13 @@
     "providerMetadataErrorDescription": "Poliitikamärkide ja peakorteri filtrite nägemiseks proovi uuesti.",
     "providerBadgeSafetyOnly": "Ainult ohutus",
     "providerBadgeByokRequired": "Nõuab BYOK-i",
-    "providerModelsDescription": "Siin mudeli sisse- või väljalülitamine kehtib kõigi seda pakkuvate teenusepakkujate kohta. Sulge see leht ja vali rakendamiseks Salvesta.",
     "providerDetails": "Teenusepakkuja üksikasjad",
+    "providerDetailsA11y": "Ava {{provider}} andmed",
     "providerDetailsEmpty": "Sellel teenusepakkujal pole mudeleid",
     "providerDetailsEmptyDescription": "Sellel teenusepakkujal pole lüüsi kataloogis ühtegi mudelit.",
     "providerEnabled": "Organisatsioonile lubatud",
     "providerToggleA11y": "Luba {{provider}} selles organisatsioonis",
+    "providerModelsDescription": "Siin mudeli sisse- või väljalülitamine kehtib kõigi seda pakkuvate teenusepakkujate kohta. Sulge see leht ja vali rakendamiseks Salvesta.",
     "badgeZdr": "ZDR (andmete nullsäilitamine)",
     "byokOnly": "Ainult BYOK",
     "byokOnlyDescription": "Vajab sinu organisatsiooni enda API-võtit selle teenusepakkuja jaoks. Sinu kokkulepe teenusepakkujaga määrab, kuidas see sinu andmeid käsitleb.",
@@ -5569,8 +5570,7 @@
     "selectAll": "Vali kõik",
     "deselectAll": "Tühista kõik valikud",
     "modelToggleA11y": "Luba {{model}}",
-    "pendingAutoEnable": "Lülitub automaatselt sisse",
-    "providerDetailsA11y": "Ava {{provider}} andmed"
+    "pendingAutoEnable": "Lülitub automaatselt sisse"
   },
   "settingsSearch": {
     "placeholder": "Eelistuste otsing",
@@ -5984,5 +5984,20 @@
     "jetbrainsSubtitle": "Paigalda Kilo Code'i plugin JetBrainsi IDE-dele.",
     "cliSubtitle": "Paigalda Kilo CLI.",
     "allOptions": "Vaata kõiki paigaldusvalikuid"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Päringulogisid ei õnnestunud laadida.",
+    "entrySubtitle": "Sinu isiklikud värava päringud",
+    "loadErrorTitle": "Päringulogisid ei õnnestunud laadida",
+    "permissionDenied": "Sul pole õigust oma päringulogisid lugeda.",
+    "detailTitle": "Päringu üksikasjad",
+    "detail": {
+      "cacheHitTokens": "Vahemälu lugemise tokenid",
+      "latency": "Latentsus",
+      "generationTime": "Genereerimisaeg",
+      "userAgent": "Kasutajaagent",
+      "timestamp": "Ajatempel",
+      "requestId": "Päringu ID"
+    }
   }
 }

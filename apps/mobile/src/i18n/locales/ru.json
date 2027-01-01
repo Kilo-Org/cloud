@@ -5754,12 +5754,13 @@
     "providerMetadataErrorDescription": "Повторите попытку, чтобы увидеть значки политик и фильтры по штаб-квартире.",
     "providerBadgeSafetyOnly": "Только безопасность",
     "providerBadgeByokRequired": "Требуется BYOK",
-    "providerModelsDescription": "Включение или отключение модели здесь применяется ко всем провайдерам, которые её предлагают. Закройте эту панель и нажмите «Сохранить», чтобы применить.",
     "providerDetails": "Сведения о провайдере",
+    "providerDetailsA11y": "Открыть сведения о {{provider}}",
     "providerDetailsEmpty": "Нет моделей для этого провайдера",
     "providerDetailsEmptyDescription": "У этого провайдера нет моделей в каталоге шлюза.",
     "providerEnabled": "Включено для организации",
     "providerToggleA11y": "Разрешить {{provider}} в этой организации",
+    "providerModelsDescription": "Включение или отключение модели здесь применяется ко всем провайдерам, которые её предлагают. Закройте эту панель и нажмите «Сохранить», чтобы применить.",
     "badgeZdr": "ZDR (нулевое хранение данных)",
     "byokOnly": "Только BYOK",
     "byokOnlyDescription": "Требуется собственный API-ключ вашей организации для этого провайдера. Ваше соглашение с провайдером определяет, как он обрабатывает ваши данные.",
@@ -5767,8 +5768,7 @@
     "selectAll": "Выбрать все",
     "deselectAll": "Снять выбор со всех",
     "modelToggleA11y": "Разрешить {{model}}",
-    "pendingAutoEnable": "Включится автоматически",
-    "providerDetailsA11y": "Открыть сведения о {{provider}}"
+    "pendingAutoEnable": "Включится автоматически"
   },
   "settingsSearch": {
     "placeholder": "Поиск настроек",
@@ -6182,5 +6182,20 @@
     "jetbrainsSubtitle": "Установите плагин Kilo Code для IDE JetBrains.",
     "cliSubtitle": "Установите Kilo CLI.",
     "allOptions": "Посмотреть все варианты установки"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Не удалось загрузить журналы запросов.",
+    "entrySubtitle": "Ваши личные запросы к шлюзу",
+    "loadErrorTitle": "Не удалось загрузить журналы запросов",
+    "permissionDenied": "У вас нет разрешения на чтение журналов ваших запросов.",
+    "detailTitle": "Детали запроса",
+    "detail": {
+      "cacheHitTokens": "Токены чтения кэша",
+      "latency": "Задержка",
+      "generationTime": "Время генерации",
+      "userAgent": "User-Agent",
+      "timestamp": "Метка времени",
+      "requestId": "ID запроса"
+    }
   }
 }

@@ -5556,12 +5556,13 @@
     "providerMetadataErrorDescription": "Siyosat belgilari va bosh ofis filtrlarini ko'rish uchun qayta urinib ko'ring.",
     "providerBadgeSafetyOnly": "Faqat xavfsizlik",
     "providerBadgeByokRequired": "BYOK talab qilinadi",
-    "providerModelsDescription": "Bu yerda modelni yoqish yoki o'chirish uni taklif qiladigan har bir provayderga taalluqli. Ushbu oynani yoping va qo'llash uchun Saqlashni tanlang.",
     "providerDetails": "Provayder tafsilotlari",
+    "providerDetailsA11y": "{{provider}} tafsilotlarini ochish",
     "providerDetailsEmpty": "Bu provayderda modellar yo'q",
     "providerDetailsEmptyDescription": "Bu provayderda shlyuz katalogida modellar yo'q.",
     "providerEnabled": "Tashkilot uchun yoqilgan",
     "providerToggleA11y": "{{provider}} provayderiga bu tashkilotda ruxsat berish",
+    "providerModelsDescription": "Bu yerda modelni yoqish yoki o'chirish uni taklif qiladigan har bir provayderga taalluqli. Ushbu oynani yoping va qo'llash uchun Saqlashni tanlang.",
     "badgeZdr": "ZDR (nol ma'lumot saqlash)",
     "byokOnly": "Faqat BYOK",
     "byokOnlyDescription": "Provayder uchun tashkilotingizning shaxsiy API kaliti kerak. Provayder bilan kelishuvingiz uning ma'lumotlaringizni qanday boshqarishini belgilaydi.",
@@ -5569,8 +5570,7 @@
     "selectAll": "Barchasini tanlash",
     "deselectAll": "Barchasini tanlashni bekor qilish",
     "modelToggleA11y": "{{model}}ga ruxsat berish",
-    "pendingAutoEnable": "Avtomatik ravishda yoqiladi",
-    "providerDetailsA11y": "{{provider}} tafsilotlarini ochish"
+    "pendingAutoEnable": "Avtomatik ravishda yoqiladi"
   },
   "settingsSearch": {
     "placeholder": "Sozlamalarni qidirish",
@@ -5984,5 +5984,20 @@
     "jetbrainsSubtitle": "JetBrains IDE'lari uchun Kilo Code plaginini o'rnating.",
     "cliSubtitle": "Kilo CLI'ni o'rnating.",
     "allOptions": "Barcha o'rnatish variantlarini ko'rish"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "So‘rovlar jurnallarini yuklab bo‘lmadi.",
+    "entrySubtitle": "Shaxsiy gateway so'rovlaringiz",
+    "loadErrorTitle": "So‘rovlar jurnalini yuklab bo‘lmadi",
+    "permissionDenied": "Sizda so'rovlar jurnalingizni o'qish uchun ruxsat yo'q.",
+    "detailTitle": "So'rov tafsilotlari",
+    "detail": {
+      "cacheHitTokens": "Kesh o'qish tokenlari",
+      "latency": "Kechikish",
+      "generationTime": "Yaratish vaqti",
+      "userAgent": "Foydalanuvchi agenti",
+      "timestamp": "Vaqt belgisi",
+      "requestId": "So'rov IDsi"
+    }
   }
 }

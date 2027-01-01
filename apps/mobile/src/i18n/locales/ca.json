@@ -5655,12 +5655,13 @@
     "providerMetadataErrorDescription": "Torna-ho a provar per veure les insígnies de política i els filtres de seu central.",
     "providerBadgeSafetyOnly": "Només seguretat",
     "providerBadgeByokRequired": "BYOK obligatori",
-    "providerModelsDescription": "Activar o desactivar un model aquí s'aplica a tots els proveïdors que l'ofereixen. Tanca aquest full i selecciona Desa per aplicar-ho.",
     "providerDetails": "Detalls del proveïdor",
+    "providerDetailsA11y": "Obre els detalls de {{provider}}",
     "providerDetailsEmpty": "Aquest proveïdor no té models",
     "providerDetailsEmptyDescription": "Aquest proveïdor no té cap model al catàleg de la passarel·la.",
     "providerEnabled": "Activat per a l'organització",
     "providerToggleA11y": "Permet {{provider}} en aquesta organització",
+    "providerModelsDescription": "Activar o desactivar un model aquí s'aplica a tots els proveïdors que l'ofereixen. Tanca aquest full i selecciona Desa per aplicar-ho.",
     "badgeZdr": "ZDR (retenció zero de dades)",
     "byokOnly": "Només BYOK",
     "byokOnlyDescription": "Requereix la pròpia clau d'API de la teva organització per al proveïdor. El teu acord amb el proveïdor decideix com gestiona les teves dades.",
@@ -5668,8 +5669,7 @@
     "selectAll": "Selecciona-ho tot",
     "deselectAll": "Desselecciona-ho tot",
     "modelToggleA11y": "Permet {{model}}",
-    "pendingAutoEnable": "S'activarà automàticament",
-    "providerDetailsA11y": "Obre els detalls de {{provider}}"
+    "pendingAutoEnable": "S'activarà automàticament"
   },
   "settingsSearch": {
     "placeholder": "Cerca a les preferències",
@@ -6083,5 +6083,20 @@
     "jetbrainsSubtitle": "Instal·la el connector de Kilo Code per als IDE de JetBrains.",
     "cliSubtitle": "Instal·la la CLI de Kilo.",
     "allOptions": "Mostra totes les opcions d'instal·lació"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "No s'han pogut carregar els registres de sol·licituds.",
+    "entrySubtitle": "Les teves sol·licituds a la passarel·la personal",
+    "loadErrorTitle": "No s'han pogut carregar els registres de sol·licituds",
+    "permissionDenied": "No tens permís per llegir els teus registres de sol·licituds.",
+    "detailTitle": "Detalls de la sol·licitud",
+    "detail": {
+      "cacheHitTokens": "Tokens de lectura de la memòria cau",
+      "latency": "Latència",
+      "generationTime": "Temps de generació",
+      "userAgent": "Agent d'usuari",
+      "timestamp": "Marca de temps",
+      "requestId": "ID de la sol·licitud"
+    }
   }
 }

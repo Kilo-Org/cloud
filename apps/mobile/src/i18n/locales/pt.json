@@ -5754,12 +5754,13 @@
     "providerMetadataErrorDescription": "Tente novamente para ver os distintivos de política e os filtros de sede.",
     "providerBadgeSafetyOnly": "Apenas segurança",
     "providerBadgeByokRequired": "Requer BYOK",
-    "providerModelsDescription": "Ativar ou desativar um modelo aqui aplica-se a todos os fornecedores que o oferecem. Feche este painel e selecione Guardar para aplicar.",
     "providerDetails": "Detalhes do fornecedor",
+    "providerDetailsA11y": "Abrir detalhes de {{provider}}",
     "providerDetailsEmpty": "Nenhum modelo para este fornecedor",
     "providerDetailsEmptyDescription": "Este fornecedor não tem modelos no catálogo da passarela.",
     "providerEnabled": "Ativado para a organização",
     "providerToggleA11y": "Permitir {{provider}} nesta organização",
+    "providerModelsDescription": "Ativar ou desativar um modelo aqui aplica-se a todos os fornecedores que o oferecem. Feche este painel e selecione Guardar para aplicar.",
     "badgeZdr": "ZDR (retenção zero de dados)",
     "byokOnly": "Apenas BYOK",
     "byokOnlyDescription": "Requer a chave API da própria organização para o fornecedor. O seu acordo com o fornecedor determina como este trata os seus dados.",
@@ -5767,8 +5768,7 @@
     "selectAll": "Selecionar tudo",
     "deselectAll": "Desmarcar tudo",
     "modelToggleA11y": "Permitir {{model}}",
-    "pendingAutoEnable": "Será ativado automaticamente",
-    "providerDetailsA11y": "Abrir detalhes de {{provider}}"
+    "pendingAutoEnable": "Será ativado automaticamente"
   },
   "settingsSearch": {
     "placeholder": "Pesquisar nas preferências",
@@ -6182,5 +6182,20 @@
     "jetbrainsSubtitle": "Instale o plugin Kilo Code para IDEs JetBrains.",
     "cliSubtitle": "Instale o Kilo CLI.",
     "allOptions": "Ver todas as opções de instalação"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Não foi possível carregar os registos de pedidos.",
+    "entrySubtitle": "Suas solicitações pessoais ao gateway",
+    "loadErrorTitle": "Não foi possível carregar os registos de pedidos",
+    "permissionDenied": "Você não tem permissão para ler seus logs de solicitações.",
+    "detailTitle": "Detalhes da solicitação",
+    "detail": {
+      "cacheHitTokens": "Tokens de leitura do cache",
+      "latency": "Latência",
+      "generationTime": "Tempo de geração",
+      "userAgent": "Agente de usuário",
+      "timestamp": "Timestamp",
+      "requestId": "ID da solicitação"
+    }
   }
 }

@@ -5556,12 +5556,13 @@
     "providerMetadataErrorDescription": "Jaribu tena ili kuona beji za sera na vichujio vya makao makuu.",
     "providerBadgeSafetyOnly": "Usalama pekee",
     "providerBadgeByokRequired": "BYOK inahitajika",
-    "providerModelsDescription": "Kuwasha au kuzima modeli hapa kunahusu kila mtoa huduma anayeitoa. Funga laha hii na uchague Hifadhi ili kutumia.",
     "providerDetails": "Maelezo ya mtoa huduma",
+    "providerDetailsA11y": "Fungua maelezo ya {{provider}}",
     "providerDetailsEmpty": "Hakuna modeli kwa mtoa huduma huyu",
     "providerDetailsEmptyDescription": "Mtoa huduma huyu hana modeli katika katalogi ya lango.",
     "providerEnabled": "Imewashwa kwa shirika",
     "providerToggleA11y": "Ruhusu {{provider}} katika shirika hili",
+    "providerModelsDescription": "Kuwasha au kuzima modeli hapa kunahusu kila mtoa huduma anayeitoa. Funga laha hii na uchague Hifadhi ili kutumia.",
     "badgeZdr": "ZDR (kutohifadhi data)",
     "byokOnly": "BYOK pekee",
     "byokOnlyDescription": "Inahitaji ufunguo wako wa API wa shirika lako kwa mtoa huduma. Makubaliano yako na mtoa huduma huamua jinsi anavyoshughulikia data yako.",
@@ -5569,8 +5570,7 @@
     "selectAll": "Chagua vyote",
     "deselectAll": "Ondoa vyote",
     "modelToggleA11y": "Ruhusu {{model}}",
-    "pendingAutoEnable": "Itawashwa kiotomatiki",
-    "providerDetailsA11y": "Fungua maelezo ya {{provider}}"
+    "pendingAutoEnable": "Itawashwa kiotomatiki"
   },
   "settingsSearch": {
     "placeholder": "Utafutaji wa mapendeleo",
@@ -5984,5 +5984,20 @@
     "jetbrainsSubtitle": "Sakinisha programu-jalizi ya Kilo Code kwa IDE za JetBrains.",
     "cliSubtitle": "Sakinisha Kilo CLI.",
     "allOptions": "Tazama chaguo zote za usakinishaji"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Kumbukumbu za maombi hazikuweza kupakiwa.",
+    "entrySubtitle": "Maombi ya lango lako la kibinafsi",
+    "loadErrorTitle": "Imeshindwa kupakia kumbukumbu za maombi",
+    "permissionDenied": "Huna ruhusa ya kusoma kumbukumbu zako za maombi.",
+    "detailTitle": "Maelezo ya ombi",
+    "detail": {
+      "cacheHitTokens": "Tokeni za kusoma kache",
+      "latency": "Ucheleweshaji",
+      "generationTime": "Muda wa kuzalisha",
+      "userAgent": "Wakala wa mtumiaji",
+      "timestamp": "Muhuri wa muda",
+      "requestId": "Kitambulisho cha ombi"
+    }
   }
 }

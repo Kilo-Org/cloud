@@ -5556,12 +5556,13 @@
     "providerMetadataErrorDescription": "નીતિ બેજ અને મુખ્યાલય ફિલ્ટર્સ જોવા ફરી પ્રયાસ કરો.",
     "providerBadgeSafetyOnly": "ફક્ત સલામતી",
     "providerBadgeByokRequired": "BYOK જરૂરી છે",
-    "providerModelsDescription": "અહીં મોડેલને ચાલુ કે બંધ કરવું તે દરેક પ્રદાતાને લાગુ પડે છે જે તેને ઓફર કરે છે. લાગુ કરવા માટે આ શીટ બંધ કરો અને સાચવો પસંદ કરો.",
     "providerDetails": "પ્રદાતા વિગતો",
+    "providerDetailsA11y": "{{provider}}ની વિગતો ખોલો",
     "providerDetailsEmpty": "આ પ્રદાતા માટે કોઈ મોડેલ નથી",
     "providerDetailsEmptyDescription": "આ પ્રદાતા પાસે ગેટવે કૅટલૉગમાં કોઈ મોડેલ નથી.",
     "providerEnabled": "સંસ્થા માટે ચાલુ છે",
     "providerToggleA11y": "આ સંસ્થામાં {{provider}} ને મંજૂરી આપો",
+    "providerModelsDescription": "અહીં મોડેલને ચાલુ કે બંધ કરવું તે દરેક પ્રદાતાને લાગુ પડે છે જે તેને ઓફર કરે છે. લાગુ કરવા માટે આ શીટ બંધ કરો અને સાચવો પસંદ કરો.",
     "badgeZdr": "ZDR (શૂન્ય ડેટા જાળવણી)",
     "byokOnly": "ફક્ત BYOK",
     "byokOnlyDescription": "પ્રદાતા માટે તમારી સંસ્થાની પોતાની API કી જરૂરી છે. તે તમારા ડેટાનું સંચાલન કેવી રીતે કરે છે તે પ્રદાતા સાથેનો તમારો કરાર નક્કી કરે છે.",
@@ -5569,8 +5570,7 @@
     "selectAll": "બધું પસંદ કરો",
     "deselectAll": "બધું પસંદગીમાંથી કાઢો",
     "modelToggleA11y": "{{model}} ને મંજૂર કરો",
-    "pendingAutoEnable": "આપોઆપ ચાલુ થશે",
-    "providerDetailsA11y": "{{provider}}ની વિગતો ખોલો"
+    "pendingAutoEnable": "આપોઆપ ચાલુ થશે"
   },
   "settingsSearch": {
     "placeholder": "પસંદગીઓ શોધો",
@@ -5984,5 +5984,20 @@
     "jetbrainsSubtitle": "JetBrains IDE માટે Kilo Code પ્લગઇન ઇન્સ્ટોલ કરો.",
     "cliSubtitle": "Kilo CLI ઇન્સ્ટોલ કરો.",
     "allOptions": "બધા ઇન્સ્ટોલ વિકલ્પો જુઓ"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "વિનંતી લોગ્સ લોડ થઈ શક્યા નથી.",
+    "entrySubtitle": "તમારી વ્યક્તિગત ગેટવે વિનંતીઓ",
+    "loadErrorTitle": "વિનંતી લોગ્સ લોડ કરી શકાયા નથી",
+    "permissionDenied": "તમને તમારા વિનંતી લોગ વાંચવાની પરવાનગી નથી.",
+    "detailTitle": "વિનંતી વિગતો",
+    "detail": {
+      "cacheHitTokens": "કેશ વાંચન ટોકન્સ",
+      "latency": "વિલંબ",
+      "generationTime": "જનરેશન સમય",
+      "userAgent": "યુઝર એજન્ટ",
+      "timestamp": "સમયમુદ્રા",
+      "requestId": "વિનંતી ID"
+    }
   }
 }

@@ -5754,12 +5754,13 @@
     "providerMetadataErrorDescription": "Poskusite znova, da vidite oznake pravilnikov in filtre sedežev.",
     "providerBadgeSafetyOnly": "Samo varnost",
     "providerBadgeByokRequired": "Potreben je BYOK",
-    "providerModelsDescription": "Omogočanje ali onemogočanje modela tukaj velja za vse ponudnike, ki ga ponujajo. Zaprite to ploščo in izberite Shrani, da spremembe uveljavite.",
     "providerDetails": "Podrobnosti ponudnika",
+    "providerDetailsA11y": "Odprite podrobnosti za {{provider}}",
     "providerDetailsEmpty": "Za tega ponudnika ni na voljo nobenega modela",
     "providerDetailsEmptyDescription": "Ta ponudnik nima modelov v katalogu prehodov.",
     "providerEnabled": "Omogočeno za organizacijo",
     "providerToggleA11y": "Dovolite {{provider}} v tej organizaciji",
+    "providerModelsDescription": "Omogočanje ali onemogočanje modela tukaj velja za vse ponudnike, ki ga ponujajo. Zaprite to ploščo in izberite Shrani, da spremembe uveljavite.",
     "badgeZdr": "ZDR (brez hrambe podatkov)",
     "byokOnly": "Samo BYOK",
     "byokOnlyDescription": "Potrebuje lasten API ključ vaše organizacije za ponudnika. Vaš dogovor s ponudnikom določa, kako ravna z vašimi podatki.",
@@ -5767,8 +5768,7 @@
     "selectAll": "Izberi vse",
     "deselectAll": "Odznači vse",
     "modelToggleA11y": "Dovoli {{model}}",
-    "pendingAutoEnable": "Samodejno se bo vklopilo",
-    "providerDetailsA11y": "Odprite podrobnosti za {{provider}}"
+    "pendingAutoEnable": "Samodejno se bo vklopilo"
   },
   "settingsSearch": {
     "placeholder": "Iskanje nastavitev",
@@ -6182,5 +6182,20 @@
     "jetbrainsSubtitle": "Namestite vtičnik Kilo Code za razvojna okolja JetBrains.",
     "cliSubtitle": "Namestite Kilo CLI.",
     "allOptions": "Prikaži vse možnosti namestitve"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Dnevnika zahtev ni bilo mogoče naložiti.",
+    "entrySubtitle": "Vaše osebne zahteve prehoda",
+    "loadErrorTitle": "Dnevnikov zahtev ni bilo mogoče naložiti",
+    "permissionDenied": "Nimate dovoljenja za branje svojih dnevnikov zahtev.",
+    "detailTitle": "Podrobnosti zahteve",
+    "detail": {
+      "cacheHitTokens": "Žetoni branja predpomnilnika",
+      "latency": "Zakasnitev",
+      "generationTime": "Čas generiranja",
+      "userAgent": "Uporabniški agent",
+      "timestamp": "Časovni žig",
+      "requestId": "ID zahteve"
+    }
   }
 }

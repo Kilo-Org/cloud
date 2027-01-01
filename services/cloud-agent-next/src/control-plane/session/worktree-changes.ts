@@ -195,11 +195,21 @@ export function createControlPlaneWorktreeChanges(deps: ControlPlaneWorktreeChan
         return shared(current, (peer, input) => peer.getWorktreeFile(input, query));
       return manager.getFile(query);
     },
-    changeStates(): Promise<WorktreeChangeStates> {
+    async changeStates(options: { seedLegacy?: boolean } = {}): Promise<WorktreeChangeStates> {
       const current = context();
-      if (current?.worktreeId)
-        return shared(current, (peer, input) => peer.getWorktreeChangeStates(input));
-      return Promise.resolve(manager.savedStates());
+      if (current?.worktreeId) {
+        if (options.seedLegacy !== false) {
+          return shared(current, (peer, input) => peer.getWorktreeChangeStates(input));
+        }
+        const peer = deps.getSharedPeer(current.sandboxId);
+        if (!peer) throw new Error('Sandbox is not available');
+        if (seededWorktree !== current.worktreeId) {
+          const local = manager.savedStates();
+          if (local.snapshot !== null) return local;
+        }
+        return peer.getWorktreeChangeStates({ context: current, saved: undefined });
+      }
+      return manager.savedStates();
     },
     async refresh(): Promise<RefreshWorktreeChangesOutput> {
       const result = await manager.refresh();

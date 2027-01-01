@@ -5655,12 +5655,13 @@
     "providerMetadataErrorDescription": "Reintenta para ver las insignias de políticas y los filtros de sede central.",
     "providerBadgeSafetyOnly": "Solo seguridad",
     "providerBadgeByokRequired": "BYOK obligatorio",
-    "providerModelsDescription": "Activar o desactivar un modelo aquí se aplica a todos los proveedores que lo ofrecen. Cierra esta hoja y selecciona Guardar para aplicar los cambios.",
     "providerDetails": "Detalles del proveedor",
+    "providerDetailsA11y": "Abrir los detalles de {{provider}}",
     "providerDetailsEmpty": "No hay modelos para este proveedor",
     "providerDetailsEmptyDescription": "Este proveedor no tiene modelos en el catálogo de la pasarela.",
     "providerEnabled": "Activado para la organización",
     "providerToggleA11y": "Permitir {{provider}} en esta organización",
+    "providerModelsDescription": "Activar o desactivar un modelo aquí se aplica a todos los proveedores que lo ofrecen. Cierra esta hoja y selecciona Guardar para aplicar los cambios.",
     "badgeZdr": "ZDR (retención de datos cero)",
     "byokOnly": "Solo BYOK",
     "byokOnlyDescription": "Requiere la clave API propia de tu organización para el proveedor. Tu acuerdo con el proveedor decide cómo trata tus datos.",
@@ -5668,8 +5669,7 @@
     "selectAll": "Seleccionar todo",
     "deselectAll": "Deseleccionar todo",
     "modelToggleA11y": "Permitir {{model}}",
-    "pendingAutoEnable": "Se activará automáticamente",
-    "providerDetailsA11y": "Abrir los detalles de {{provider}}"
+    "pendingAutoEnable": "Se activará automáticamente"
   },
   "settingsSearch": {
     "placeholder": "Buscar preferencias",
@@ -6083,5 +6083,20 @@
     "jetbrainsSubtitle": "Instala el plugin Kilo Code para IDE de JetBrains.",
     "cliSubtitle": "Instala Kilo CLI.",
     "allOptions": "Ver todas las opciones de instalación"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "No se pudieron cargar los registros de solicitudes.",
+    "entrySubtitle": "Tus solicitudes personales a la pasarela",
+    "loadErrorTitle": "No se pudieron cargar los registros de solicitudes",
+    "permissionDenied": "No tienes permiso para leer tus registros de solicitudes.",
+    "detailTitle": "Detalles de la solicitud",
+    "detail": {
+      "cacheHitTokens": "Tokens de lectura de caché",
+      "latency": "Latencia",
+      "generationTime": "Tiempo de generación",
+      "userAgent": "Agente de usuario",
+      "timestamp": "Marca de tiempo",
+      "requestId": "ID de solicitud"
+    }
   }
 }

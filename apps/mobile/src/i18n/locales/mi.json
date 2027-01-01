@@ -5556,12 +5556,13 @@
     "providerMetadataErrorDescription": "Whakamātau anō kia kite i ngā tohu kaupapa here me ngā tātari tari matua.",
     "providerBadgeSafetyOnly": "Haumaru anake",
     "providerBadgeByokRequired": "Ka hiahiatia te BYOK",
-    "providerModelsDescription": "Ko te whakahohe, te whakaweto rānei i tētahi tauira i konei ka pā ki ngā kaiwhakarato katoa e tuku ana i taua tauira. Katia tēnei pepa, kātahi ka kōwhiri i te Tiaki kia whakamahia ai.",
     "providerDetails": "Ngā taipitopito kaiwhakarato",
+    "providerDetailsA11y": "Whakatuwheratia ngā taipitopito mō {{provider}}",
     "providerDetailsEmpty": "Kāore he tauira mō tēnei kaiwhakarato",
     "providerDetailsEmptyDescription": "Kāore he tauira a tēnei kaiwhakarato i roto i te putumōhio kuwaha.",
     "providerEnabled": "Kua whakahohea mō te whakahaere",
     "providerToggleA11y": "Whakaaetia a {{provider}} i roto i tēnei whakahaere",
+    "providerModelsDescription": "Ko te whakahohe, te whakaweto rānei i tētahi tauira i konei ka pā ki ngā kaiwhakarato katoa e tuku ana i taua tauira. Katia tēnei pepa, kātahi ka kōwhiri i te Tiaki kia whakamahia ai.",
     "badgeZdr": "ZDR (kore pupuri raraunga)",
     "byokOnly": "BYOK anake",
     "byokOnlyDescription": "Me whai kī API ake a tō whakahaere mō te kaiwhakarato. Mā tō whakaaetanga ki te kaiwhakarato e whakatau me pēhea tana whakahaere i ō raraunga.",
@@ -5569,8 +5570,7 @@
     "selectAll": "Kōwhiria ngā mea katoa",
     "deselectAll": "Whakakorehia ngā mea katoa",
     "modelToggleA11y": "Whakaaetia {{model}}",
-    "pendingAutoEnable": "Ka kā aunoa",
-    "providerDetailsA11y": "Whakatuwheratia ngā taipitopito mō {{provider}}"
+    "pendingAutoEnable": "Ka kā aunoa"
   },
   "settingsSearch": {
     "placeholder": "Rapua ngā manakohanga",
@@ -5984,5 +5984,20 @@
     "jetbrainsSubtitle": "Tāuta te mono Kilo Code mō ngā IDE JetBrains.",
     "cliSubtitle": "Tāuta te Kilo CLI.",
     "allOptions": "Tirohia ngā kōwhiringa tāuta katoa"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Kāore i taea ngā rangitaki tono te uta.",
+    "entrySubtitle": "Ō tono kūaha whaiaro",
+    "loadErrorTitle": "Kāore i taea te uta i ngā rangitaki tono",
+    "permissionDenied": "Kāore ō whakaaetanga ki te pānui i ō rangitaki tono.",
+    "detailTitle": "Ngā taipitopito tono",
+    "detail": {
+      "cacheHitTokens": "Ngā tohu pānui keteroki",
+      "latency": "Tōmuri",
+      "generationTime": "Wā whakaputa",
+      "userAgent": "Māngai kaiwhakamahi",
+      "timestamp": "Waitohu wā",
+      "requestId": "Tohu tono"
+    }
   }
 }

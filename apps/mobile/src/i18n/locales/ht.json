@@ -5556,12 +5556,13 @@
     "providerMetadataErrorDescription": "Eseye ankò pou wè badj politik yo ak filtè katye jeneral yo.",
     "providerBadgeSafetyOnly": "Sekirite sèlman",
     "providerBadgeByokRequired": "BYOK obligatwa",
-    "providerModelsDescription": "Aktive oswa dezaktive yon modèl isit la aplike pou tout founisè ki ofri li. Fèmen fèy sa a epi chwazi Anrejistre pou aplike.",
     "providerDetails": "Detay founisè",
+    "providerDetailsA11y": "Louvri detay {{provider}}",
     "providerDetailsEmpty": "Pa gen modèl pou founisè sa a",
     "providerDetailsEmptyDescription": "Founisè sa a pa gen okenn modèl nan katalòg pòtay la.",
     "providerEnabled": "Aktive pou òganizasyon an",
     "providerToggleA11y": "Pèmèt {{provider}} nan òganizasyon sa a",
+    "providerModelsDescription": "Aktive oswa dezaktive yon modèl isit la aplike pou tout founisè ki ofri li. Fèmen fèy sa a epi chwazi Anrejistre pou aplike.",
     "badgeZdr": "ZDR (retenksyon done zewo)",
     "byokOnly": "BYOK sèlman",
     "byokOnlyDescription": "Bezwen kle API pwòp òganizasyon w pou founisè a. Akò w ak founisè a deside kijan li jere done w.",
@@ -5569,8 +5570,7 @@
     "selectAll": "Chwazi tout",
     "deselectAll": "Deseleksyone tout",
     "modelToggleA11y": "Pèmèt {{model}}",
-    "pendingAutoEnable": "Ap aktive otomatikman",
-    "providerDetailsA11y": "Louvri detay {{provider}}"
+    "pendingAutoEnable": "Ap aktive otomatikman"
   },
   "settingsSearch": {
     "placeholder": "Non preferans lan",
@@ -5984,5 +5984,20 @@
     "jetbrainsSubtitle": "Enstale plugin Kilo Code a pou IDE JetBrains yo.",
     "cliSubtitle": "Enstale Kilo CLI a.",
     "allOptions": "Wè tout opsyon enstalasyon yo"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "N pa t ka chaje jounal demann yo.",
+    "entrySubtitle": "Demann pòtay pèsonèl ou yo",
+    "loadErrorTitle": "Pa t kapab chaje jounal demann yo",
+    "permissionDenied": "Ou pa gen pèmisyon pou li jounal demann ou yo.",
+    "detailTitle": "Detay demann lan",
+    "detail": {
+      "cacheHitTokens": "Tòken lekti kachè",
+      "latency": "Latans",
+      "generationTime": "Tan jenerasyon",
+      "userAgent": "Ajan itilizatè",
+      "timestamp": "Tenmpon",
+      "requestId": "ID demann"
+    }
   }
 }

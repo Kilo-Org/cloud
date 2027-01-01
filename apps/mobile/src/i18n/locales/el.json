@@ -5556,12 +5556,13 @@
     "providerMetadataErrorDescription": "Δοκιμάστε ξανά για να δείτε ετικέτες πολιτικής και φίλτρα έδρας.",
     "providerBadgeSafetyOnly": "Μόνο ασφάλεια",
     "providerBadgeByokRequired": "Απαιτείται BYOK",
-    "providerModelsDescription": "Η ενεργοποίηση ή απενεργοποίηση ενός μοντέλου εδώ εφαρμόζεται σε κάθε πάροχο που το προσφέρει. Κλείστε αυτό το φύλλο και επιλέξτε Αποθήκευση για εφαρμογή.",
     "providerDetails": "Λεπτομέρειες παρόχου",
+    "providerDetailsA11y": "Άνοιγμα λεπτομερειών {{provider}}",
     "providerDetailsEmpty": "Δεν υπάρχουν μοντέλα για αυτόν τον πάροχο",
     "providerDetailsEmptyDescription": "Αυτός ο πάροχος δεν έχει μοντέλα στον κατάλογο πυλών.",
     "providerEnabled": "Ενεργοποιημένο για τον οργανισμό",
     "providerToggleA11y": "Επιτρέψτε τον πάροχο {{provider}} σε αυτόν τον οργανισμό",
+    "providerModelsDescription": "Η ενεργοποίηση ή απενεργοποίηση ενός μοντέλου εδώ εφαρμόζεται σε κάθε πάροχο που το προσφέρει. Κλείστε αυτό το φύλλο και επιλέξτε Αποθήκευση για εφαρμογή.",
     "badgeZdr": "ZDR (μηδενική διατήρηση δεδομένων)",
     "byokOnly": "Μόνο BYOK",
     "byokOnlyDescription": "Απαιτείται κλειδί API του οργανισμού σας για τον πάροχο. Η συμφωνία σας με τον πάροχο καθορίζει πώς διαχειρίζεται τα δεδομένα σας.",
@@ -5569,8 +5570,7 @@
     "selectAll": "Επιλογή όλων",
     "deselectAll": "Αποεπιλογή όλων",
     "modelToggleA11y": "Επιτρέψτε {{model}}",
-    "pendingAutoEnable": "Θα ενεργοποιηθεί αυτόματα",
-    "providerDetailsA11y": "Άνοιγμα λεπτομερειών {{provider}}"
+    "pendingAutoEnable": "Θα ενεργοποιηθεί αυτόματα"
   },
   "settingsSearch": {
     "placeholder": "Αναζήτηση προτιμήσεων",
@@ -5984,5 +5984,20 @@
     "jetbrainsSubtitle": "Εγκαταστήστε το πρόσθετο Kilo Code για JetBrains IDEs.",
     "cliSubtitle": "Εγκαταστήστε το Kilo CLI.",
     "allOptions": "Προβολή όλων των επιλογών εγκατάστασης"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Δεν ήταν δυνατή η φόρτωση των αρχείων καταγραφής αιτημάτων.",
+    "entrySubtitle": "Τα προσωπικά σας αιτήματα πύλης",
+    "loadErrorTitle": "Δεν ήταν δυνατή η φόρτωση των αρχείων καταγραφής αιτημάτων",
+    "permissionDenied": "Δεν έχετε άδεια να διαβάσετε τα αρχεία καταγραφής αιτημάτων σας.",
+    "detailTitle": "Λεπτομέρειες αιτήματος",
+    "detail": {
+      "cacheHitTokens": "Διακριτικά ανάγνωσης cache",
+      "latency": "Καθυστέρηση",
+      "generationTime": "Χρόνος παραγωγής",
+      "userAgent": "Πράκτορας χρήστη",
+      "timestamp": "Χρονική σήμανση",
+      "requestId": "ID αιτήματος"
+    }
   }
 }

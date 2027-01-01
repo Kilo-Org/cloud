@@ -5655,12 +5655,13 @@
     "providerMetadataErrorDescription": "Riprova per visualizzare i badge delle policy e i filtri per sede.",
     "providerBadgeSafetyOnly": "Solo sicurezza",
     "providerBadgeByokRequired": "BYOK obbligatorio",
-    "providerModelsDescription": "Attivare o disattivare un modello qui si applica a ogni fornitore che lo offre. Chiudi questo foglio e seleziona Salva per applicare.",
     "providerDetails": "Dettagli del fornitore",
+    "providerDetailsA11y": "Apri i dettagli di {{provider}}",
     "providerDetailsEmpty": "Nessun modello per questo fornitore",
     "providerDetailsEmptyDescription": "Questo fornitore non ha modelli nel catalogo dei canali di accesso.",
     "providerEnabled": "Attivo per l'organizzazione",
     "providerToggleA11y": "Consenti {{provider}} in questa organizzazione",
+    "providerModelsDescription": "Attivare o disattivare un modello qui si applica a ogni fornitore che lo offre. Chiudi questo foglio e seleziona Salva per applicare.",
     "badgeZdr": "ZDR (conservazione dei dati pari a zero)",
     "byokOnly": "Solo BYOK",
     "byokOnlyDescription": "Richiede la chiave API del provider di proprietà della tua organizzazione. Il tuo accordo con il provider stabilisce come gestisce i tuoi dati.",
@@ -5668,8 +5669,7 @@
     "selectAll": "Seleziona tutto",
     "deselectAll": "Deseleziona tutto",
     "modelToggleA11y": "Consenti {{model}}",
-    "pendingAutoEnable": "Verrà attivato automaticamente",
-    "providerDetailsA11y": "Apri i dettagli di {{provider}}"
+    "pendingAutoEnable": "Verrà attivato automaticamente"
   },
   "settingsSearch": {
     "placeholder": "Cerca nelle preferenze",
@@ -6083,5 +6083,20 @@
     "jetbrainsSubtitle": "Installa il plugin Kilo Code per gli IDE JetBrains.",
     "cliSubtitle": "Installa Kilo CLI.",
     "allOptions": "Visualizza tutte le opzioni di installazione"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Impossibile caricare i log delle richieste.",
+    "entrySubtitle": "Le tue richieste personali al gateway",
+    "loadErrorTitle": "Impossibile caricare i log delle richieste",
+    "permissionDenied": "Non hai il permesso di leggere i log delle tue richieste.",
+    "detailTitle": "Dettagli della richiesta",
+    "detail": {
+      "cacheHitTokens": "Token letti dalla cache",
+      "latency": "Latenza",
+      "generationTime": "Tempo di generazione",
+      "userAgent": "Agente utente",
+      "timestamp": "Data e ora",
+      "requestId": "ID richiesta"
+    }
   }
 }

@@ -5465,12 +5465,13 @@
     "providerMetadataErrorDescription": "Cuba semula untuk melihat lencana dasar dan penapis ibu pejabat.",
     "providerBadgeSafetyOnly": "Keselamatan sahaja",
     "providerBadgeByokRequired": "BYOK diperlukan",
-    "providerModelsDescription": "Mendayakan atau menyahdayakan model di sini terpakai kepada setiap pembekal yang menawarkannya. Tutup helaian ini dan pilih Simpan untuk menerapkannya.",
     "providerDetails": "Butiran pembekal",
+    "providerDetailsA11y": "Buka butiran {{provider}}",
     "providerDetailsEmpty": "Tiada model untuk pembekal ini",
     "providerDetailsEmptyDescription": "Pembekal ini tiada model dalam katalog gerbang.",
     "providerEnabled": "Dihidupkan untuk organisasi",
     "providerToggleA11y": "Benarkan {{provider}} dalam organisasi ini",
+    "providerModelsDescription": "Mendayakan atau menyahdayakan model di sini terpakai kepada setiap pembekal yang menawarkannya. Tutup helaian ini dan pilih Simpan untuk menerapkannya.",
     "badgeZdr": "ZDR (pengekalan data sifar)",
     "byokOnly": "BYOK sahaja",
     "byokOnlyDescription": "Memerlukan kunci API organisasi anda sendiri untuk pembekal. Perjanjian anda dengan pembekal menentukan cara mereka mengendalikan data anda.",
@@ -5478,8 +5479,7 @@
     "selectAll": "Pilih semua",
     "deselectAll": "Nyahpilih semua",
     "modelToggleA11y": "Benarkan {{model}}",
-    "pendingAutoEnable": "Akan dihidupkan secara automatik",
-    "providerDetailsA11y": "Buka butiran {{provider}}"
+    "pendingAutoEnable": "Akan dihidupkan secara automatik"
   },
   "settingsSearch": {
     "placeholder": "Cari keutamaan",
@@ -5893,5 +5893,20 @@
     "jetbrainsSubtitle": "Pasang pemalam Kilo Code untuk IDE JetBrains.",
     "cliSubtitle": "Pasang Kilo CLI.",
     "allOptions": "Lihat semua pilihan pemasangan"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Log permintaan tidak dapat dimuatkan.",
+    "entrySubtitle": "Permintaan gerbang peribadi anda",
+    "loadErrorTitle": "Tidak dapat memuatkan log permintaan",
+    "permissionDenied": "Anda tidak mempunyai kebenaran untuk membaca log permintaan anda.",
+    "detailTitle": "Butiran permintaan",
+    "detail": {
+      "cacheHitTokens": "Token baca cache",
+      "latency": "Kependaman",
+      "generationTime": "Masa penjanaan",
+      "userAgent": "Agen pengguna",
+      "timestamp": "Cap masa",
+      "requestId": "ID permintaan"
+    }
   }
 }

@@ -465,6 +465,45 @@ describe('PasskeysCard', () => {
     expect(hasButton(mounted.container, 'Remove')).toBe(true);
   });
 
+  it('closes the remove dialog and restores focus to the Remove button after a failed removal', async () => {
+    const removal = Promise.withResolvers<unknown>();
+    mockDeletePasskey.mockReturnValueOnce(removal.promise);
+    mockQueryResult.data = { passkeys: [ROW] };
+    mounted = mountCard();
+    const removeOpener = button(mounted.container, 'Remove');
+    const removeFocus = spyFocus(removeOpener);
+    const addFocus = spyFocus(button(mounted.container, 'Add a passkey'));
+    const cardFocus = spyFocus(mounted.container.firstElementChild as HTMLElement);
+
+    act(() => removeOpener.click());
+    expect(dialog()).not.toBeNull();
+    act(() => button(dialog()!, 'Yes, remove passkey').click());
+    await flush();
+
+    act(() => {
+      const escape = new Event('keydown', { bubbles: true });
+      Object.defineProperty(escape, 'key', { value: 'Escape' });
+      document.dispatchEvent(escape);
+    });
+    expect(dialog()).not.toBeNull();
+
+    await act(async () => {
+      removal.reject(new Error('boom'));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(dialog()).toBeNull();
+    expect(alerts(mounted.container)).toContain('Could not remove that passkey. Try again.');
+    expect(mounted.container.querySelectorAll('[role="listitem"]')).toHaveLength(1);
+    expect(button(mounted.container, 'Remove').disabled).toBe(false);
+    expect(removeFocus).toHaveBeenCalledTimes(1);
+    expect(addFocus).not.toHaveBeenCalled();
+    expect(cardFocus).not.toHaveBeenCalled();
+  });
+
   it('removes the passkey once the server accepts it', async () => {
     mockQueryResult.data = { passkeys: [ROW] };
     mounted = mountCard();
@@ -912,6 +951,25 @@ describe('PasskeysCard', () => {
     act(() => button(dialog()!, 'Cancel').click());
 
     expect(dialog()).toBeNull();
+    expect(focus).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes the remove dialog and restores focus when Escape is pressed while idle', () => {
+    mockQueryResult.data = { passkeys: [ROW] };
+    mounted = mountCard();
+    const opener = button(mounted.container, 'Remove');
+    const focus = spyFocus(opener);
+
+    act(() => opener.click());
+    expect(dialog()).not.toBeNull();
+    act(() => {
+      const escape = new Event('keydown', { bubbles: true });
+      Object.defineProperty(escape, 'key', { value: 'Escape' });
+      document.dispatchEvent(escape);
+    });
+
+    expect(dialog()).toBeNull();
+    expect(mockDeletePasskey).not.toHaveBeenCalled();
     expect(focus).toHaveBeenCalledTimes(1);
   });
 

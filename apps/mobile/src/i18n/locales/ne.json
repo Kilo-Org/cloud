@@ -5556,12 +5556,13 @@
     "providerMetadataErrorDescription": "नीति ब्याजहरू र मुख्यालय फिल्टरहरू हेर्न फेरि प्रयास गर्नुहोस्।",
     "providerBadgeSafetyOnly": "सुरक्षा मात्र",
     "providerBadgeByokRequired": "BYOK आवश्यक छ",
-    "providerModelsDescription": "यहाँ कुनै मोडेल सक्रिय वा निष्क्रिय गर्दा त्यो प्रदान गर्ने प्रत्येक प्रदायकमा लागू हुन्छ। लागू गर्न यो शीट बन्द गरेर सुरक्षित गर्नुहोस् चयन गर्नुहोस्।",
     "providerDetails": "प्रदायक विवरण",
+    "providerDetailsA11y": "{{provider}} को विवरण खोल्नुहोस्",
     "providerDetailsEmpty": "यो प्रदायकका लागि कुनै मोडेल छैन",
     "providerDetailsEmptyDescription": "यो प्रदायकसँग गेटवे क्याटलगमा कुनै मोडेल छैन।",
     "providerEnabled": "संस्थाका लागि सक्रिय",
     "providerToggleA11y": "यो संस्थामा {{provider}} लाई अनुमति दिनुहोस्",
+    "providerModelsDescription": "यहाँ कुनै मोडेल सक्रिय वा निष्क्रिय गर्दा त्यो प्रदान गर्ने प्रत्येक प्रदायकमा लागू हुन्छ। लागू गर्न यो शीट बन्द गरेर सुरक्षित गर्नुहोस् चयन गर्नुहोस्।",
     "badgeZdr": "ZDR (शून्य डाटा अवधारण)",
     "byokOnly": "केवल BYOK",
     "byokOnlyDescription": "यसका लागि तपाईंको संस्थाको आफ्नै API कुञ्जी चाहिन्छ। तपाईंको डेटा कसरी सम्हालिन्छ भन्ने प्रदायकसँगको तपाईंको सम्झौताले निर्धारण गर्छ।",
@@ -5569,8 +5570,7 @@
     "selectAll": "सबै छान्नुहोस्",
     "deselectAll": "सबै छनोट हटाउनुहोस्",
     "modelToggleA11y": "{{model}} लाई अनुमति दिनुहोस्",
-    "pendingAutoEnable": "स्वचालित रूपमा सक्रिय हुनेछ",
-    "providerDetailsA11y": "{{provider}} को विवरण खोल्नुहोस्"
+    "pendingAutoEnable": "स्वचालित रूपमा सक्रिय हुनेछ"
   },
   "settingsSearch": {
     "placeholder": "रुचिहरूको खोजी",
@@ -5984,5 +5984,20 @@
     "jetbrainsSubtitle": "JetBrains IDEहरूका लागि Kilo Code प्लगइन स्थापना गर्नुहोस्।",
     "cliSubtitle": "Kilo CLI स्थापना गर्नुहोस्।",
     "allOptions": "सबै स्थापना विकल्पहरू हेर्नुहोस्"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "अनुरोध लगहरू लोड गर्न सकिएन।",
+    "entrySubtitle": "तपाईंका व्यक्तिगत गेटवे अनुरोधहरू",
+    "loadErrorTitle": "अनुरोध लगहरू लोड गर्न सकिएन",
+    "permissionDenied": "तपाईंलाई आफ्ना अनुरोध लगहरू पढ्न अनुमति छैन।",
+    "detailTitle": "अनुरोध विवरण",
+    "detail": {
+      "cacheHitTokens": "क्यास पढिएका टोकनहरू",
+      "latency": "विलम्बता",
+      "generationTime": "जेनेरेसन समय",
+      "userAgent": "प्रयोगकर्ता एजेन्ट",
+      "timestamp": "टाइमस्ट्याम्प",
+      "requestId": "अनुरोध ID"
+    }
   }
 }

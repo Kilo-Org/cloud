@@ -365,6 +365,95 @@ describe('EC2 retained workspace lifecycle', () => {
     }
   });
 
+  it('preserves cancellation when the ready-document compensation write fails', async () => {
+    let active = true;
+    let failCompensation = false;
+    const fields = vi.spyOn(logger, 'withFields');
+    try {
+      const f = fixture(
+        () => {
+          if (!active) throw new Error('Build cancelled');
+        },
+        {
+          beforePut: value => {
+            if (!failCompensation || value.allocation.document !== 'ready') return;
+            failCompensation = false;
+            throw new Error('storage unavailable');
+          },
+        }
+      );
+      const ref = await f.controller.reserve(firstAllocation);
+      f.objects.putLaunch.mockImplementationOnce(async () => {
+        active = false;
+        failCompensation = true;
+      });
+      await expect(f.controller.launch(ref, startup, 5000)).rejects.toThrow('Build cancelled');
+      expect(f.workspace().allocation.document).toBe('pending');
+      expect(fields).toHaveBeenCalledWith(
+        expect.objectContaining({
+          logTag: 'aws_ec2_launch_document_ready_write_failed',
+          provider: 'aws-ec2',
+          sandboxId: 'sbx_test',
+          allocationId: firstAllocation,
+          errorName: 'Error',
+        })
+      );
+    } finally {
+      fields.mockRestore();
+    }
+  });
+
+  it('preserves cancellation when the granted compensation write fails before a stopped start', async () => {
+    let armed = false;
+    let checks = 0;
+    let failCompensation = false;
+    const fields = vi.spyOn(logger, 'withFields');
+    try {
+      const f = fixture(
+        () => {
+          if (!armed) return;
+          checks += 1;
+          if (checks === 2) throw new Error('Build cancelled');
+        },
+        {
+          beforePut: value => {
+            if (
+              !failCompensation ||
+              value.allocation.granted !== true ||
+              value.allocation.resumeSubmittedAt !== undefined
+            )
+              return;
+            failCompensation = false;
+            throw new Error('storage unavailable');
+          },
+        }
+      );
+      const firstRef = await f.controller.reserve(firstAllocation);
+      await f.controller.launch(firstRef, startup, 5000);
+      await f.controller.confirmAdmission(firstRef);
+      f.state('stopped');
+      expect(await f.controller.stop(firstAllocation)).toBe('ready');
+      const resumeRef = await f.controller.reserve(nextAllocation);
+      armed = true;
+      failCompensation = true;
+      await expect(f.controller.launch(resumeRef, startup, 5000)).rejects.toThrow(
+        'Build cancelled'
+      );
+      expect(f.workspace().allocation.resumeSubmittedAt).toBeUndefined();
+      expect(fields).toHaveBeenCalledWith(
+        expect.objectContaining({
+          logTag: 'aws_ec2_launch_grant_commit_failed',
+          provider: 'aws-ec2',
+          sandboxId: 'sbx_test',
+          allocationId: nextAllocation,
+          errorName: 'Error',
+        })
+      );
+    } finally {
+      fields.mockRestore();
+    }
+  });
+
   it('keeps the submission marker for a proxy 408 or a generic 5xx', async () => {
     for (const error of [
       new AwsRequestError(408, 'RequestTimeout'),
@@ -397,6 +486,136 @@ describe('EC2 retained workspace lifecycle', () => {
     expect(f.ec2.runInstance).toHaveBeenCalledTimes(1);
     expect(f.ec2.start).toHaveBeenCalled();
     expect(await controller.stop(firstAllocation)).toBe('ready');
+  });
+
+  it('coalesces adjacent launch workspace writes without exposing half-updated records', async () => {
+    const puts: AwsEc2Workspace[] = [];
+    const f = fixture(undefined, {
+      beforePut: value => puts.push(structuredClone(value)),
+    });
+    const ref = await f.controller.reserve(firstAllocation);
+    puts.length = 0;
+    expect(await f.controller.launch(ref, startup, 5000)).toEqual({ startSource: 'image' });
+    const snapshots = puts.map(value => ({
+      phase: value.phase,
+      instanceId: value.instanceId,
+      rootVolume: value.rootVolume,
+      privateIp: value.privateIp,
+      submittedAt: value.submittedAt,
+      document: value.allocation.document,
+      deadlineAt: value.allocation.deadlineAt,
+      grantPending: value.allocation.grantPending,
+      granted: value.allocation.granted,
+    }));
+    expect(snapshots).toEqual([
+      {
+        phase: 'starting',
+        instanceId: undefined,
+        rootVolume: undefined,
+        privateIp: undefined,
+        submittedAt: undefined,
+        document: undefined,
+        deadlineAt: 5000,
+        grantPending: undefined,
+        granted: undefined,
+      },
+      {
+        phase: 'starting',
+        instanceId: undefined,
+        rootVolume: undefined,
+        privateIp: undefined,
+        submittedAt: 1000,
+        document: undefined,
+        deadlineAt: 5000,
+        grantPending: undefined,
+        granted: undefined,
+      },
+      {
+        phase: 'starting',
+        instanceId,
+        rootVolume: undefined,
+        privateIp: undefined,
+        submittedAt: 1000,
+        document: undefined,
+        deadlineAt: 5000,
+        grantPending: undefined,
+        granted: undefined,
+      },
+      {
+        phase: 'starting',
+        instanceId,
+        rootVolume: root.id,
+        privateIp,
+        submittedAt: 1000,
+        document: 'pending',
+        deadlineAt: 5000,
+        grantPending: undefined,
+        granted: undefined,
+      },
+      {
+        phase: 'starting',
+        instanceId,
+        rootVolume: root.id,
+        privateIp,
+        submittedAt: 1000,
+        document: 'ready',
+        deadlineAt: 5000,
+        grantPending: true,
+        granted: undefined,
+      },
+      {
+        phase: 'active',
+        instanceId,
+        rootVolume: root.id,
+        privateIp,
+        submittedAt: 1000,
+        document: 'ready',
+        deadlineAt: 5000,
+        grantPending: undefined,
+        granted: true,
+      },
+    ]);
+  });
+
+  it('coalesces granted with resume submission before starting a stopped VM', async () => {
+    const puts: AwsEc2Workspace[] = [];
+    let putsBeforeStart = -1;
+    const f = fixture(undefined, {
+      beforePut: value => puts.push(structuredClone(value)),
+    });
+    const firstRef = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(firstRef, startup, 5000);
+    await f.controller.confirmAdmission(firstRef);
+    f.state('stopped');
+    expect(await f.controller.stop(firstAllocation)).toBe('ready');
+    const resumeRef = await f.controller.reserve(nextAllocation);
+    puts.length = 0;
+    f.ec2.start.mockImplementationOnce(async () => {
+      putsBeforeStart = puts.length;
+      f.events.push('start');
+      return 'pending' as const;
+    });
+    await f.controller.launch(resumeRef, startup, 5000);
+    expect(putsBeforeStart).toBe(4);
+    expect(puts).toHaveLength(5);
+    expect(puts[3]).toMatchObject({
+      phase: 'starting',
+      allocation: {
+        document: 'ready',
+        granted: true,
+        grantPending: undefined,
+        resumeSubmittedAt: 1000,
+      },
+    });
+    expect(puts[4]).toMatchObject({
+      phase: 'active',
+      allocation: {
+        document: 'ready',
+        granted: true,
+        grantPending: undefined,
+        resumeSubmittedAt: 1000,
+      },
+    });
   });
 
   it('resumes the retained disk after a confirmed idle stop and issues a fresh launch document', async () => {

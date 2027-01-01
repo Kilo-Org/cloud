@@ -5952,12 +5952,13 @@
     "providerMetadataErrorDescription": "Rhowch gynnig arall arni i weld bathodynnau polisi a hidlwyr pencadlys.",
     "providerBadgeSafetyOnly": "Diogelwch yn unig",
     "providerBadgeByokRequired": "BYOK yn ofynnol",
-    "providerModelsDescription": "Mae galluogi neu analluogi model yma yn berthnasol i bob darparwr sy'n ei gynnig. Caewch y daflen hon a dewiswch Cadw i'w gymhwyso.",
     "providerDetails": "Manylion y darparwr",
+    "providerDetailsA11y": "Agor manylion {{provider}}",
     "providerDetailsEmpty": "Nid oes modelau ar gyfer y darparwr hwn",
     "providerDetailsEmptyDescription": "Nid oes modelau gan y darparwr hwn yng nghatalog y porth.",
     "providerEnabled": "Wedi'i alluogi ar gyfer y sefydliad",
     "providerToggleA11y": "Caniatáu {{provider}} yn y sefydliad hwn",
+    "providerModelsDescription": "Mae galluogi neu analluogi model yma yn berthnasol i bob darparwr sy'n ei gynnig. Caewch y daflen hon a dewiswch Cadw i'w gymhwyso.",
     "badgeZdr": "ZDR (dim cadw data)",
     "byokOnly": "BYOK yn unig",
     "byokOnlyDescription": "Mae angen allwedd API eich sefydliad eich hun ar gyfer y darparwr. Eich cytundeb â'r darparwr sy'n penderfynu sut mae'n trin eich data.",
@@ -5965,8 +5966,7 @@
     "selectAll": "Dewiswch bob un",
     "deselectAll": "Dad-ddewiswch bob un",
     "modelToggleA11y": "Caniatáu {{model}}",
-    "pendingAutoEnable": "Bydd yn troi ymlaen yn awtomatig",
-    "providerDetailsA11y": "Agor manylion {{provider}}"
+    "pendingAutoEnable": "Bydd yn troi ymlaen yn awtomatig"
   },
   "settingsSearch": {
     "placeholder": "Chwilio am ddewisiadau",
@@ -6380,5 +6380,20 @@
     "jetbrainsSubtitle": "Gosodwch ategyn Kilo Code ar gyfer IDEs JetBrains.",
     "cliSubtitle": "Gosodwch y CLI Kilo.",
     "allOptions": "Gweld yr holl opsiynau gosod"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Ni ellid llwytho'r cofnodion cais.",
+    "entrySubtitle": "Eich ceisiadau porth personol",
+    "loadErrorTitle": "Methu llwytho logiau ceisiadau",
+    "permissionDenied": "Nid oes gennych ganiatâd i ddarllen eich logiau ceisiadau.",
+    "detailTitle": "Manylion y cais",
+    "detail": {
+      "cacheHitTokens": "Tocynnau darllen storfa",
+      "latency": "Hwyrder",
+      "generationTime": "Amser cynhyrchu",
+      "userAgent": "Asiant defnyddiwr",
+      "timestamp": "Stamp amser",
+      "requestId": "ID y cais"
+    }
   }
 }

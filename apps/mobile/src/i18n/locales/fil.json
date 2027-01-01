@@ -5556,12 +5556,13 @@
     "providerMetadataErrorDescription": "Subukang muli para makita ang mga badge ng policy at mga filter ng punong tanggapan.",
     "providerBadgeSafetyOnly": "Kaligtasan lang",
     "providerBadgeByokRequired": "Kailangan ng BYOK",
-    "providerModelsDescription": "Ang pag-on o pag-off ng isang modelo dito ay nalalapat sa bawat provider na nag-aalok nito. Isara ang sheet na ito at piliin ang I-save para ma-apply.",
     "providerDetails": "Mga detalye ng provider",
+    "providerDetailsA11y": "Buksan ang mga detalye ng {{provider}}",
     "providerDetailsEmpty": "Walang modelo para sa provider na ito",
     "providerDetailsEmptyDescription": "Walang modelo ang provider na ito sa catalog ng gateway.",
     "providerEnabled": "Naka-enable para sa organisasyon",
     "providerToggleA11y": "Payagan ang {{provider}} sa organisasyong ito",
+    "providerModelsDescription": "Ang pag-on o pag-off ng isang modelo dito ay nalalapat sa bawat provider na nag-aalok nito. Isara ang sheet na ito at piliin ang I-save para ma-apply.",
     "badgeZdr": "ZDR (walang pagpapanatili ng data)",
     "byokOnly": "BYOK lang",
     "byokOnlyDescription": "Kailangan ang sariling API key ng iyong organisasyon para sa provider. Ang kasunduan mo sa provider ang nagtatakda kung paano nito hinahawakan ang data mo.",
@@ -5569,8 +5570,7 @@
     "selectAll": "Piliin lahat",
     "deselectAll": "Alisin ang lahat ng pinili",
     "modelToggleA11y": "Payagan ang {{model}}",
-    "pendingAutoEnable": "Awtomatikong mag-o-on",
-    "providerDetailsA11y": "Buksan ang mga detalye ng {{provider}}"
+    "pendingAutoEnable": "Awtomatikong mag-o-on"
   },
   "settingsSearch": {
     "placeholder": "Maghanap sa mga kagustuhan",
@@ -5984,5 +5984,20 @@
     "jetbrainsSubtitle": "I-install ang plugin ng Kilo Code para sa mga JetBrains IDE.",
     "cliSubtitle": "I-install ang Kilo CLI.",
     "allOptions": "Tingnan ang lahat ng opsyon sa pag-install"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Hindi ma-load ang mga request log.",
+    "entrySubtitle": "Ang iyong mga personal na kahilingan sa gateway",
+    "loadErrorTitle": "Hindi ma-load ang mga request log",
+    "permissionDenied": "Wala kang pahintulot na basahin ang iyong mga log ng kahilingan.",
+    "detailTitle": "Mga detalye ng kahilingan",
+    "detail": {
+      "cacheHitTokens": "Mga token na nabasa mula sa cache",
+      "latency": "Pagkaantala",
+      "generationTime": "Oras ng pagbuo",
+      "userAgent": "Ahente ng gumagamit",
+      "timestamp": "Petsa at oras",
+      "requestId": "ID ng kahilingan"
+    }
   }
 }

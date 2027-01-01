@@ -5469,12 +5469,13 @@
     "providerMetadataErrorDescription": "Nwaa ọzọ iji hụ akara amụma na nzacha isi ụlọ ọrụ.",
     "providerBadgeSafetyOnly": "Naanị nchekwa",
     "providerBadgeByokRequired": "Achọrọ BYOK",
-    "providerModelsDescription": "Ịgbanye ma ọ bụ ịgbanyụ ihe nlere ebe a na-emetụta onye na-enye ọrụ ọ bụla na-enye ya. Mechie mpempe akwụkwọ a ma họrọ Chekwa iji tinye n'ọrụ.",
     "providerDetails": "Nkọwa onye na-enye ọrụ",
+    "providerDetailsA11y": "Mepee nkọwa {{provider}}",
     "providerDetailsEmpty": "Ọnweghị ihe nlere maka onye na-enye ọrụ a",
     "providerDetailsEmptyDescription": "Onye na-enye ọrụ a enweghị ihe nlere na katalọgụ ọnụ ụzọ.",
     "providerEnabled": "Agbanyere maka nzukọ",
     "providerToggleA11y": "Kwe ka {{provider}} na nzukọ a",
+    "providerModelsDescription": "Ịgbanye ma ọ bụ ịgbanyụ ihe nlere ebe a na-emetụta onye na-enye ọrụ ọ bụla na-enye ya. Mechie mpempe akwụkwọ a ma họrọ Chekwa iji tinye n'ọrụ.",
     "badgeZdr": "ZDR (enweghị njide data)",
     "byokOnly": "BYOK naanị",
     "byokOnlyDescription": "Chọrọ igodo API nke nzukọ gị maka onye na-enye ọrụ. Nkwekọrịta gị na onye na-enye ọrụ na-ekpebi otú ọ na-ejikwa data gị.",
@@ -5482,8 +5483,7 @@
     "selectAll": "Họrọ ihe niile",
     "deselectAll": "Wepụ nhọpụta niile",
     "modelToggleA11y": "Kwe ka {{model}}",
-    "pendingAutoEnable": "A ga-agbanye ya na-akpaghị aka",
-    "providerDetailsA11y": "Mepee nkọwa {{provider}}"
+    "pendingAutoEnable": "A ga-agbanye ya na-akpaghị aka"
   },
   "settingsSearch": {
     "placeholder": "Chọọ Mmasị",
@@ -5897,5 +5897,20 @@
     "jetbrainsSubtitle": "Wụnye ngwa mgbakwunye Kilo Code maka JetBrains IDE.",
     "cliSubtitle": "Wụnye Kilo CLI.",
     "allOptions": "Lee nhọrọ nwụnye niile"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Enweghị ike ibudata ndekọ arịrịọ ndị ahụ.",
+    "entrySubtitle": "Arịrịọ gateway nkeonwe gị",
+    "loadErrorTitle": "Enweghị ike ibudata ndekọ arịrịọ",
+    "permissionDenied": "Ị nweghị ikike ịgụ ndekọ arịrịọ gị.",
+    "detailTitle": "Nkọwa arịrịọ",
+    "detail": {
+      "cacheHitTokens": "Token ndị e gụrụ na cache",
+      "latency": "Oge igbu",
+      "generationTime": "Oge mmepụta",
+      "userAgent": "Onye ọrụ",
+      "timestamp": "Akara oge",
+      "requestId": "ID arịrịọ"
+    }
   }
 }

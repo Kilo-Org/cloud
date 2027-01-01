@@ -5556,12 +5556,13 @@
     "providerMetadataErrorDescription": "നയ ബാഡ്ജുകളും ആസ്ഥാന ഫിൽട്ടറുകളും കാണാൻ വീണ്ടും ശ്രമിക്കുക.",
     "providerBadgeSafetyOnly": "സുരക്ഷ മാത്രം",
     "providerBadgeByokRequired": "BYOK ആവശ്യമാണ്",
-    "providerModelsDescription": "ഇവിടെ ഒരു മോഡൽ പ്രവർത്തനക്ഷമമാക്കുന്നതോ പ്രവർത്തനരഹിതമാക്കുന്നതോ അത് നൽകുന്ന എല്ലാ പ്രൊവൈഡറുകൾക്കും ബാധകമാണ്. പ്രയോഗിക്കാൻ ഈ ഷീറ്റ് അടച്ച് സേവ് തിരഞ്ഞെടുക്കുക.",
     "providerDetails": "പ്രൊവൈഡർ വിവരങ്ങൾ",
+    "providerDetailsA11y": "{{provider}} വിശദാംശങ്ങൾ തുറക്കുക",
     "providerDetailsEmpty": "ഈ പ്രൊവൈഡറിന് മോഡലുകളില്ല",
     "providerDetailsEmptyDescription": "ഗേറ്റ്വേ കാറ്റലോഗിൽ ഈ പ്രൊവൈഡറിന് മോഡലുകളില്ല.",
     "providerEnabled": "ഓർഗനൈസേഷനായി പ്രവർത്തനക്ഷമമാക്കി",
     "providerToggleA11y": "ഈ ഓർഗനൈസേഷനിൽ {{provider}} അനുവദിക്കുക",
+    "providerModelsDescription": "ഇവിടെ ഒരു മോഡൽ പ്രവർത്തനക്ഷമമാക്കുന്നതോ പ്രവർത്തനരഹിതമാക്കുന്നതോ അത് നൽകുന്ന എല്ലാ പ്രൊവൈഡറുകൾക്കും ബാധകമാണ്. പ്രയോഗിക്കാൻ ഈ ഷീറ്റ് അടച്ച് സേവ് തിരഞ്ഞെടുക്കുക.",
     "badgeZdr": "ZDR (സീറോ ഡാറ്റ റിടൻഷൻ)",
     "byokOnly": "BYOK മാത്രം",
     "byokOnlyDescription": "പ്രൊവൈഡറിനായി നിങ്ങളുടെ ഓർഗനൈസേഷന്റെ സ്വന്തം API കീ ആവശ്യമാണ്. നിങ്ങളുടെ ഡാറ്റ എങ്ങനെ കൈകാര്യം ചെയ്യണമെന്ന് പ്രൊവൈഡറുമായുള്ള നിങ്ങളുടെ കരാർ തീരുമാനിക്കുന്നു.",
@@ -5569,8 +5570,7 @@
     "selectAll": "എല്ലാം തിരഞ്ഞെടുക്കുക",
     "deselectAll": "എല്ലാം തിരഞ്ഞെടുക്കുന്നത് ഒഴിവാക്കുക",
     "modelToggleA11y": "{{model}} അനുവദിക്കുക",
-    "pendingAutoEnable": "സ്വയമേവ ഓണാകും",
-    "providerDetailsA11y": "{{provider}} വിശദാംശങ്ങൾ തുറക്കുക"
+    "pendingAutoEnable": "സ്വയമേവ ഓണാകും"
   },
   "settingsSearch": {
     "placeholder": "മുൻഗണനകൾ തിരയൽ",
@@ -5984,5 +5984,20 @@
     "jetbrainsSubtitle": "JetBrains IDE-കൾക്കായി Kilo Code പ്ലഗിൻ ഇൻസ്റ്റാൾ ചെയ്യുക.",
     "cliSubtitle": "Kilo CLI ഇൻസ്റ്റാൾ ചെയ്യുക.",
     "allOptions": "എല്ലാ ഇൻസ്റ്റാൾ ഓപ്ഷനുകളും കാണുക"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "അഭ്യർത്ഥനാ ലോഗുകൾ ലോഡ് ചെയ്യാനായില്ല.",
+    "entrySubtitle": "നിങ്ങളുടെ വ്യക്തിഗത ഗേറ്റ്വേ അഭ്യർത്ഥനകൾ",
+    "loadErrorTitle": "അഭ്യർത്ഥന ലോഗുകൾ ലോഡ് ചെയ്യാനായില്ല",
+    "permissionDenied": "നിങ്ങളുടെ അഭ്യർത്ഥന ലോഗുകൾ വായിക്കാൻ നിങ്ങൾക്ക് അനുമതിയില്ല.",
+    "detailTitle": "അഭ്യർത്ഥന വിശദാംശങ്ങൾ",
+    "detail": {
+      "cacheHitTokens": "കാഷെ വായന ടോക്കണുകൾ",
+      "latency": "ലേറ്റൻസി",
+      "generationTime": "ജനറേഷൻ സമയം",
+      "userAgent": "യൂസർ ഏജന്റ്",
+      "timestamp": "ടൈംസ്റ്റാമ്പ്",
+      "requestId": "അഭ്യർത്ഥന ഐഡി"
+    }
   }
 }

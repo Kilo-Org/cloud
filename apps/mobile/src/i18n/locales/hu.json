@@ -5556,12 +5556,13 @@
     "providerMetadataErrorDescription": "Próbálja újra a szabályzati jelvények és a székhely szerinti szűrők megtekintéséhez.",
     "providerBadgeSafetyOnly": "Csak biztonsági célú",
     "providerBadgeByokRequired": "BYOK szükséges",
-    "providerModelsDescription": "A modell engedélyezése vagy letiltása itt minden olyan szolgáltatóra vonatkozik, amely kínálja. Zárja be ezt a panelt, és az alkalmazáshoz válassza a Mentés lehetőséget.",
     "providerDetails": "Szolgáltató részletei",
+    "providerDetailsA11y": "{{provider}} részleteinek megnyitása",
     "providerDetailsEmpty": "Nincs modell ehhez a szolgáltatóhoz",
     "providerDetailsEmptyDescription": "Ez a szolgáltató nem rendelkezik modellekkel az átjáró katalógusában.",
     "providerEnabled": "Engedélyezve a szervezet számára",
     "providerToggleA11y": "{{provider}} engedélyezése ebben a szervezetben",
+    "providerModelsDescription": "A modell engedélyezése vagy letiltása itt minden olyan szolgáltatóra vonatkozik, amely kínálja. Zárja be ezt a panelt, és az alkalmazáshoz válassza a Mentés lehetőséget.",
     "badgeZdr": "ZDR (nulla adatmegőrzés)",
     "byokOnly": "Csak BYOK",
     "byokOnlyDescription": "A szolgáltatóhoz a szervezet saját API kulcsa szükséges. Adatai kezeléséről a szolgáltatóval kötött megállapodás rendelkezik.",
@@ -5569,8 +5570,7 @@
     "selectAll": "Összes kijelölése",
     "deselectAll": "Összes kijelölésének törlése",
     "modelToggleA11y": "{{model}} engedélyezése",
-    "pendingAutoEnable": "Automatikusan bekapcsol",
-    "providerDetailsA11y": "{{provider}} részleteinek megnyitása"
+    "pendingAutoEnable": "Automatikusan bekapcsol"
   },
   "settingsSearch": {
     "placeholder": "Beállítások keresése",
@@ -5984,5 +5984,20 @@
     "jetbrainsSubtitle": "Telepítse a Kilo Code plugint a JetBrains IDE-khez.",
     "cliSubtitle": "Telepítse a Kilo CLI-t.",
     "allOptions": "Összes telepítési lehetőség megtekintése"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "A kérésnaplók nem tölthetők be.",
+    "entrySubtitle": "Személyes átjáró kérései",
+    "loadErrorTitle": "Nem sikerült betölteni a kérésnaplókat",
+    "permissionDenied": "Nincs jogosultsága a kérésnaplói olvasásához.",
+    "detailTitle": "Kérés részletei",
+    "detail": {
+      "cacheHitTokens": "Gyorsítótár-olvasási tokenek",
+      "latency": "Késleltetés",
+      "generationTime": "Generálási idő",
+      "userAgent": "Felhasználói ügynök",
+      "timestamp": "Időbélyeg",
+      "requestId": "Kérésazonosító"
+    }
   }
 }

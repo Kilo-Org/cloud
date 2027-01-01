@@ -11,6 +11,7 @@ import { TRPCError } from '@trpc/server';
 import type { ProfileOwner, ProfileAgentResponse } from './types';
 import {
   buildOwnershipCondition,
+  buildProfileCollectionCondition,
   lockProfileOwnership,
   verifyProfileOwnership,
 } from './profile-utils';
@@ -97,16 +98,20 @@ async function assertAgentExists(db: WorkerDb, agentId: string, profileId: strin
 
 /**
  * List all agents for a profile in slug order.
- * Internal: no ownership check; used by `profile-service.getProfile`.
+ * Internal: pass `owner` to constrain the read to that owner; callers that
+ * omit it authorize separately.
  */
 export async function listAgentsForProfile(
   db: WorkerDb,
-  profileId: string
+  profileId: string,
+  owner?: ProfileOwner
 ): Promise<ProfileAgentResponse[]> {
   const rows = await db
     .select()
     .from(agent_environment_profile_agents)
-    .where(eq(agent_environment_profile_agents.profile_id, profileId))
+    .where(
+      buildProfileCollectionCondition(agent_environment_profile_agents.profile_id, profileId, owner)
+    )
     .orderBy(agent_environment_profile_agents.slug);
   return rows.map(toResponse);
 }

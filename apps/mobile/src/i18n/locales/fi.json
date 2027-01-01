@@ -5556,12 +5556,13 @@
     "providerMetadataErrorDescription": "Yritä uudelleen nähdäksesi käytäntömerkit ja pääkonttorisuodattimet.",
     "providerBadgeSafetyOnly": "Vain turvallisuus",
     "providerBadgeByokRequired": "BYOK vaaditaan",
-    "providerModelsDescription": "Mallin ottaminen käyttöön tai käytöstä poistaminen tässä vaikuttaa kaikkiin palveluntarjoajiin, jotka tarjoavat sen. Sulje tämä paneeli ja valitse Tallenna ottaaksesi muutokset käyttöön.",
     "providerDetails": "Palveluntarjoajan tiedot",
+    "providerDetailsA11y": "Avaa palveluntarjoajan {{provider}} tiedot",
     "providerDetailsEmpty": "Ei malleja tälle palveluntarjoajalle",
     "providerDetailsEmptyDescription": "Tällä palveluntarjoajalla ei ole malleja yhdyskäytävän luettelossa.",
     "providerEnabled": "Käytössä organisaatiossa",
     "providerToggleA11y": "Salli {{provider}} tässä organisaatiossa",
+    "providerModelsDescription": "Mallin ottaminen käyttöön tai käytöstä poistaminen tässä vaikuttaa kaikkiin palveluntarjoajiin, jotka tarjoavat sen. Sulje tämä paneeli ja valitse Tallenna ottaaksesi muutokset käyttöön.",
     "badgeZdr": "ZDR (nollatietojen säilytys)",
     "byokOnly": "Vain BYOK",
     "byokOnlyDescription": "Vaatii organisaatiosi oman API-avaimen palveluntarjoajalle. Sopimuksesi palveluntarjoajan kanssa määrittää, miten se käsittelee tietojasi.",
@@ -5569,8 +5570,7 @@
     "selectAll": "Valitse kaikki",
     "deselectAll": "Poista kaikki valinnat",
     "modelToggleA11y": "Salli {{model}}",
-    "pendingAutoEnable": "Otetaan käyttöön automaattisesti",
-    "providerDetailsA11y": "Avaa palveluntarjoajan {{provider}} tiedot"
+    "pendingAutoEnable": "Otetaan käyttöön automaattisesti"
   },
   "settingsSearch": {
     "placeholder": "Hae asetuksia",
@@ -5984,5 +5984,20 @@
     "jetbrainsSubtitle": "Asenna Kilo Code -lisäosa JetBrains IDE:ihin.",
     "cliSubtitle": "Asenna Kilo CLI.",
     "allOptions": "Näytä kaikki asennusvaihtoehdot"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Pyyntölokeja ei voitu ladata.",
+    "entrySubtitle": "Henkilökohtaiset yhdyskäytäväpyyntösi",
+    "loadErrorTitle": "Pyyntölokeja ei voitu ladata",
+    "permissionDenied": "Sinulla ei ole oikeutta lukea pyyntölokejasi.",
+    "detailTitle": "Pyynnön tiedot",
+    "detail": {
+      "cacheHitTokens": "Välimuistin lukutokenit",
+      "latency": "Viive",
+      "generationTime": "Tuotantoaika",
+      "userAgent": "Käyttäjäagentti",
+      "timestamp": "Aikaleima",
+      "requestId": "Pyyntötunnus"
+    }
   }
 }

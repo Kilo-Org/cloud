@@ -5556,12 +5556,13 @@
     "providerMetadataErrorDescription": "Versuche es erneut, um Richtlinien-Badges und Hauptsitzfilter anzuzeigen.",
     "providerBadgeSafetyOnly": "Nur Sicherheit",
     "providerBadgeByokRequired": "BYOK erforderlich",
-    "providerModelsDescription": "Wenn du ein Modell hier aktivierst oder deaktivierst, gilt das für jeden Anbieter, der es anbietet. Schließe dieses Sheet und wähle Speichern, um die Änderungen zu übernehmen.",
     "providerDetails": "Anbieterdetails",
+    "providerDetailsA11y": "Details zu {{provider}} öffnen",
     "providerDetailsEmpty": "Keine Modelle für diesen Anbieter",
     "providerDetailsEmptyDescription": "Dieser Anbieter hat keine Modelle im Gateway-Katalog.",
     "providerEnabled": "Für Organisation aktiviert",
     "providerToggleA11y": "{{provider}} für diese Organisation zulassen",
+    "providerModelsDescription": "Wenn du ein Modell hier aktivierst oder deaktivierst, gilt das für jeden Anbieter, der es anbietet. Schließe dieses Sheet und wähle Speichern, um die Änderungen zu übernehmen.",
     "badgeZdr": "ZDR (keine Datenaufbewahrung)",
     "byokOnly": "Nur BYOK",
     "byokOnlyDescription": "Erfordert einen eigenen API-Schlüssel deiner Organisation für den Anbieter. Deine Vereinbarung mit dem Anbieter legt fest, wie er mit deinen Daten umgeht.",
@@ -5569,8 +5570,7 @@
     "selectAll": "Alle auswählen",
     "deselectAll": "Alle abwählen",
     "modelToggleA11y": "{{model}} zulassen",
-    "pendingAutoEnable": "Wird automatisch aktiviert",
-    "providerDetailsA11y": "Details zu {{provider}} öffnen"
+    "pendingAutoEnable": "Wird automatisch aktiviert"
   },
   "settingsSearch": {
     "placeholder": "Einstellungen suchen",
@@ -5984,5 +5984,20 @@
     "jetbrainsSubtitle": "Installieren Sie das Kilo Code-Plugin für JetBrains IDEs.",
     "cliSubtitle": "Installieren Sie die Kilo CLI.",
     "allOptions": "Alle Installationsoptionen anzeigen"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Die Anfrageprotokolle konnten nicht geladen werden.",
+    "entrySubtitle": "Ihre persönlichen Gateway-Anfragen",
+    "loadErrorTitle": "Anfrageprotokolle konnten nicht geladen werden",
+    "permissionDenied": "Sie haben keine Berechtigung, Ihre Anfrageprotokolle zu lesen.",
+    "detailTitle": "Anfragedetails",
+    "detail": {
+      "cacheHitTokens": "Cache-Lese-Tokens",
+      "latency": "Latenz",
+      "generationTime": "Generierungszeit",
+      "userAgent": "User-Agent",
+      "timestamp": "Zeitstempel",
+      "requestId": "Anfrage-ID"
+    }
   }
 }

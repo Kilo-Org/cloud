@@ -5556,12 +5556,13 @@
     "providerMetadataErrorDescription": "Саясат белгілерін және штаб-пәтер сүзгілерін көру үшін қайталап көріңіз.",
     "providerBadgeSafetyOnly": "Тек қауіпсіздік",
     "providerBadgeByokRequired": "BYOK қажет",
-    "providerModelsDescription": "Модельді осы жерде қосу немесе өшіру оны ұсынатын әрбір провайдерге қолданылады. Қолдану үшін осы панельді жауып, Сақтау түймесін таңдаңыз.",
     "providerDetails": "Провайдер мәліметтері",
+    "providerDetailsA11y": "{{provider}} мәліметтерін ашу",
     "providerDetailsEmpty": "Бұл провайдерде модельдер жоқ",
     "providerDetailsEmptyDescription": "Бұл провайдердің шлюз каталогында модельдері жоқ.",
     "providerEnabled": "Ұйым үшін қосулы",
     "providerToggleA11y": "Осы ұйымда {{provider}} провайдеріне рұқсат ету",
+    "providerModelsDescription": "Модельді осы жерде қосу немесе өшіру оны ұсынатын әрбір провайдерге қолданылады. Қолдану үшін осы панельді жауып, Сақтау түймесін таңдаңыз.",
     "badgeZdr": "ZDR (деректер сақталмайды)",
     "byokOnly": "Тек BYOK",
     "byokOnlyDescription": "Провайдер үшін ұйымыңыздың жеке API кілті қажет. Деректеріңіздің қалай өңделетінін провайдермен жасасқан келісіміңіз анықтайды.",
@@ -5569,8 +5570,7 @@
     "selectAll": "Барлығын таңдау",
     "deselectAll": "Барлығын таңдаудан алып тастау",
     "modelToggleA11y": "{{model}} рұқсат ету",
-    "pendingAutoEnable": "Автоматты түрде қосылады",
-    "providerDetailsA11y": "{{provider}} мәліметтерін ашу"
+    "pendingAutoEnable": "Автоматты түрде қосылады"
   },
   "settingsSearch": {
     "placeholder": "Параметрлерді іздеу",
@@ -5984,5 +5984,20 @@
     "jetbrainsSubtitle": "JetBrains IDE-лері үшін Kilo Code плагинін орнатыңыз.",
     "cliSubtitle": "Kilo CLI орнатыңыз.",
     "allOptions": "Барлық орнату нұсқаларын көру"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Сұрау журналдарын жүктеу мүмкін болмады.",
+    "entrySubtitle": "Жеке шлюз сұрауларыңыз",
+    "loadErrorTitle": "Сұрау журналдарын жүктеу мүмкін болмады",
+    "permissionDenied": "Сізде өз сұрау журналдарыңызды оқуға рұқсат жоқ.",
+    "detailTitle": "Сұрау мәліметтері",
+    "detail": {
+      "cacheHitTokens": "Кэштен оқылған токендер",
+      "latency": "Кідіріс",
+      "generationTime": "Генерациялау уақыты",
+      "userAgent": "Пайдаланушы агенті",
+      "timestamp": "Уақыт белгісі",
+      "requestId": "Сұрау ID"
+    }
   }
 }

@@ -1,6 +1,6 @@
-import { Effect, Ref, Stream } from 'effect';
+import { Effect, Option, Ref, Stream } from 'effect';
 import type { AskOptions } from './ask.js';
-import { isFull } from './compact.js';
+import { cachedFacts, factsOf, isFull } from './compact.js';
 import {
   called,
   collect,
@@ -56,7 +56,7 @@ const defaultMaxRounds = 24;
 const ceilingOf = (wiring: Wiring, options: AskOptions | undefined): Effect.Effect<number> => {
   const named = options?.maxTokens ?? wiring.maxTokens;
   return named === undefined
-    ? wiring.catalog.facts(wiring.model).pipe(
+    ? factsOf(wiring).pipe(
         Effect.map(facts => facts.maxOutputTokens ?? defaultMaxTokens),
         Effect.orElseSucceed(() => defaultMaxTokens)
       )
@@ -144,7 +144,8 @@ const roundsFrom = (start: RoundStart, offer: boolean, completed = 0): Answer =>
       };
       yield* nextRound(round.exchange);
       const request = yield* requestFor(round, offer);
-      return round.wiring.client.stream(request).pipe(
+      const facts = yield* cachedFacts(round.wiring);
+      return round.wiring.client.stream(request, Option.getOrUndefined(facts)).pipe(
         Stream.tap(event => heard(round, offer, event)),
         Stream.concat(Stream.unwrap(afterRound(round)))
       );

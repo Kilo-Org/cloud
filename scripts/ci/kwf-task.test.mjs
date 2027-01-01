@@ -1850,13 +1850,14 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     task({ input: { kind: 'lint-group', group: 'trpc', affected } })
   );
   assert.deepEqual(trpcLint.steps[0].args.slice(0, 2), ['install', '--frozen-lockfile']);
-  assert.deepEqual(
-    trpcLint.steps.slice(1, 3).map(entry => entry.args),
-    [
-      ['--filter', '@kilocode/trpc', 'run', 'build'],
-      ['--filter', '@kilocode/harness-sdk', 'run', 'build'],
-    ]
-  );
+  assert.deepEqual(trpcLint.steps[1].args, [
+    '--filter',
+    '@kilocode/trpc',
+    '--filter',
+    '@kilocode/harness-sdk',
+    'run',
+    'build',
+  ]);
   for (const snippet of [
     'KILO_AFFECTED: ${{ needs.changes.outputs.affected }}',
     'scripts/typecheck-all.sh --group',

@@ -5556,12 +5556,13 @@
     "providerMetadataErrorDescription": "Probeer het opnieuw om beleidsbadges en hoofdkantoorfilters te zien.",
     "providerBadgeSafetyOnly": "Alleen veiligheid",
     "providerBadgeByokRequired": "BYOK vereist",
-    "providerModelsDescription": "Als je een model hier in- of uitschakelt, geldt dat voor elke aanbieder die het aanbiedt. Sluit dit venster en selecteer Opslaan om toe te passen.",
     "providerDetails": "Aanbiedergegevens",
+    "providerDetailsA11y": "Details van {{provider}} openen",
     "providerDetailsEmpty": "Geen modellen voor deze aanbieder",
     "providerDetailsEmptyDescription": "Deze aanbieder heeft geen modellen in de catalogus van de toegangspoort.",
     "providerEnabled": "Ingeschakeld voor de organisatie",
     "providerToggleA11y": "{{provider}} toestaan in deze organisatie",
+    "providerModelsDescription": "Als je een model hier in- of uitschakelt, geldt dat voor elke aanbieder die het aanbiedt. Sluit dit venster en selecteer Opslaan om toe te passen.",
     "badgeZdr": "ZDR (geen gegevensbewaring)",
     "byokOnly": "Alleen BYOK",
     "byokOnlyDescription": "Vereist de eigen API-sleutel van je organisatie voor de aanbieder. Je overeenkomst met de aanbieder bepaalt hoe deze met je gegevens omgaat.",
@@ -5569,8 +5570,7 @@
     "selectAll": "Alles selecteren",
     "deselectAll": "Alles deselecteren",
     "modelToggleA11y": "{{model}} toestaan",
-    "pendingAutoEnable": "Wordt automatisch ingeschakeld",
-    "providerDetailsA11y": "Details van {{provider}} openen"
+    "pendingAutoEnable": "Wordt automatisch ingeschakeld"
   },
   "settingsSearch": {
     "placeholder": "Voorkeuren zoeken",
@@ -5984,5 +5984,20 @@
     "jetbrainsSubtitle": "Installeer de Kilo Code-plug-in voor JetBrains IDE's.",
     "cliSubtitle": "Installeer de Kilo CLI.",
     "allOptions": "Alle installatieopties bekijken"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "De aanvraaglogboeken konden niet worden geladen.",
+    "entrySubtitle": "Je persoonlijke gateway-verzoeken",
+    "loadErrorTitle": "Kan aanvraaglogboeken niet laden",
+    "permissionDenied": "Je hebt geen toestemming om je verzoeklogs te lezen.",
+    "detailTitle": "Verzoekdetails",
+    "detail": {
+      "cacheHitTokens": "Cache-leestokens",
+      "latency": "Latentie",
+      "generationTime": "Generatietijd",
+      "userAgent": "Useragent",
+      "timestamp": "Tijdstempel",
+      "requestId": "Verzoek-ID"
+    }
   }
 }

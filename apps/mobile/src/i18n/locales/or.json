@@ -5556,12 +5556,13 @@
     "providerMetadataErrorDescription": "ନୀତି ବ୍ୟାଜ ଏବଂ ମୁଖ୍ୟାଳୟ ଫିଲ୍ଟରଗୁଡ଼ିକ ଦେଖିବାକୁ ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।",
     "providerBadgeSafetyOnly": "କେବଳ ସୁରକ୍ଷା",
     "providerBadgeByokRequired": "BYOK ଆବଶ୍ୟକ",
-    "providerModelsDescription": "ଏଠାରେ ଏକ ମଡେଲକୁ ଚାଲୁ ବା ବନ୍ଦ କରିବା ଏହାକୁ ପ୍ରଦାନ କରୁଥିବା ପ୍ରତ୍ୟେକ ପ୍ରଦାତା ପାଇଁ ଲାଗୁ ହୁଏ। ଏହାକୁ ଲାଗୁ କରିବାକୁ ଏହି ସିଟ୍ ବନ୍ଦ କରନ୍ତୁ ଏବଂ ସେଭ୍ ଚୟନ କରନ୍ତୁ।",
     "providerDetails": "ପ୍ରଦାତା ବିବରଣୀ",
+    "providerDetailsA11y": "{{provider}} ବିବରଣୀ ଖୋଲନ୍ତୁ",
     "providerDetailsEmpty": "ଏହି ପ୍ରଦାତା ପାଇଁ କୌଣସି ମଡେଲ ନାହିଁ",
     "providerDetailsEmptyDescription": "ଗେଟୱେ କାଟାଲଗରେ ଏହି ପ୍ରଦାତାର କୌଣସି ମଡେଲ ନାହିଁ।",
     "providerEnabled": "ସଂସ୍ଥା ପାଇଁ ସକ୍ଷମ",
     "providerToggleA11y": "ଏହି ସଂସ୍ଥା ପାଇଁ {{provider}} କୁ ଅନୁମତି ଦିଅନ୍ତୁ",
+    "providerModelsDescription": "ଏଠାରେ ଏକ ମଡେଲକୁ ଚାଲୁ ବା ବନ୍ଦ କରିବା ଏହାକୁ ପ୍ରଦାନ କରୁଥିବା ପ୍ରତ୍ୟେକ ପ୍ରଦାତା ପାଇଁ ଲାଗୁ ହୁଏ। ଏହାକୁ ଲାଗୁ କରିବାକୁ ଏହି ସିଟ୍ ବନ୍ଦ କରନ୍ତୁ ଏବଂ ସେଭ୍ ଚୟନ କରନ୍ତୁ।",
     "badgeZdr": "ZDR (ଶୂନ୍ୟ ଡାଟା ସଂରକ୍ଷଣ)",
     "byokOnly": "କେବଳ BYOK",
     "byokOnlyDescription": "ପ୍ରଦାତା ପାଇଁ ଆପଣଙ୍କ ସଂସ୍ଥାର ନିଜସ୍ୱ API କୀ ଆବଶ୍ୟକ। ସେହି ପ୍ରଦାତା ସହିତ ଆପଣଙ୍କ ଚୁକ୍ତି ନିର୍ଣ୍ଣୟ କରେ ଯେ ସେ ଆପଣଙ୍କ ତଥ୍ୟକୁ କିପରି ପରିଚାଳନା କରିବ।",
@@ -5569,8 +5570,7 @@
     "selectAll": "ସବୁ ବାଛନ୍ତୁ",
     "deselectAll": "ସମସ୍ତଙ୍କୁ ଅଚୟନ କରନ୍ତୁ",
     "modelToggleA11y": "{{model}} କୁ ଅନୁମତି ଦିଅନ୍ତୁ",
-    "pendingAutoEnable": "ସ୍ୱୟଂଚାଳିତ ଭାବରେ ଚାଲୁ ହେବ",
-    "providerDetailsA11y": "{{provider}} ବିବରଣୀ ଖୋଲନ୍ତୁ"
+    "pendingAutoEnable": "ସ୍ୱୟଂଚାଳିତ ଭାବରେ ଚାଲୁ ହେବ"
   },
   "settingsSearch": {
     "placeholder": "ପସନ୍ଦ ଖୋଜନ୍ତୁ",
@@ -5984,5 +5984,20 @@
     "jetbrainsSubtitle": "JetBrains IDE ପାଇଁ Kilo Code ପ୍ଲଗଇନ୍ ଇନଷ୍ଟଲ୍ କରନ୍ତୁ।",
     "cliSubtitle": "Kilo CLI ଇନଷ୍ଟଲ୍ କରନ୍ତୁ।",
     "allOptions": "ସମସ୍ତ ଇନଷ୍ଟଲ୍ ବିକଳ୍ପ ଦେଖନ୍ତୁ"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "ଅନୁରୋଧ ଲଗଗୁଡ଼ିକୁ ଲୋଡ୍ କରାଯାଇପାରିଲା ନାହିଁ।",
+    "entrySubtitle": "ଆପଣଙ୍କର ବ୍ୟକ୍ତିଗତ ଗେଟୱେ ଅନୁରୋଧଗୁଡ଼ିକ",
+    "loadErrorTitle": "ଅନୁରୋଧ ଲଗ୍ ଲୋଡ୍ କରାଯାଇପାରିଲା ନାହିଁ",
+    "permissionDenied": "ଆପଣଙ୍କ ଅନୁରୋଧ ଲଗ୍ ପଢ଼ିବାର ଅନୁମତି ଆପଣଙ୍କ ପାଖରେ ନାହିଁ।",
+    "detailTitle": "ଅନୁରୋଧ ବିବରଣୀ",
+    "detail": {
+      "cacheHitTokens": "କ୍ୟାସ୍ ପଠନ ଟୋକନ୍",
+      "latency": "ବିଳମ୍ବ",
+      "generationTime": "ଉତ୍ପାଦନ ସମୟ",
+      "userAgent": "ଉଜର ଏଜେଣ୍ଟ",
+      "timestamp": "ସମୟଚିହ୍ନ",
+      "requestId": "ଅନୁରୋଧ ID"
+    }
   }
 }

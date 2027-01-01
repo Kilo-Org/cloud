@@ -1541,6 +1541,43 @@ describe('AccountCredentialsCard revoke focus return', () => {
     }
   });
 
+  it('falls back to the header control when a confirmed revoke fails after the opener detached', async () => {
+    mockQueryResult.data = { status: 'ready', keys: [ROW] };
+    const pendingFetch = Promise.withResolvers<unknown>();
+    mockFetch.mockImplementationOnce(() => pendingFetch.promise);
+    const mounted = mountCard();
+    const focus = trackFocus(mounted.container);
+    try {
+      const revoke = mounted.container.querySelector(
+        'button[aria-label="Revoke MacBook CLI"]'
+      ) as HTMLButtonElement;
+      act(() => revoke.click());
+      revoke.remove();
+
+      act(() => button(mounted.container, 'Revoke token').click());
+
+      expect(mockAlertDialogClosePrevented).toBe(true);
+      expect(button(mounted.container, 'New token').disabled).toBe(true);
+      expect(focus.focused).not.toContain(button(mounted.container, 'New token'));
+      const focusCount = focus.focused.length;
+
+      pendingFetch.resolve({ ok: false, status: 500, json: async () => ({}) });
+      await flush();
+
+      expect(mounted.container.textContent).toContain(
+        'Couldn’t revoke the token. Check the list before trying again.'
+      );
+      const header = button(mounted.container, 'New token');
+      expect(header.disabled).toBe(false);
+      expect(focus.focused).toHaveLength(focusCount + 1);
+      expect(focus.getActive()).toBe(header);
+      expect(focus.focused.at(-1)).toBe(header);
+    } finally {
+      focus.restore();
+      mounted.cleanup();
+    }
+  });
+
   it('focuses the card when a confirmed revoke succeeds and the header fallback is unavailable', async () => {
     mockQueryResult.data = { status: 'ready', keys: [ROW] };
     const pendingRevoke = Promise.withResolvers<unknown>();

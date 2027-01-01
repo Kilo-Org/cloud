@@ -5754,12 +5754,13 @@
     "providerMetadataErrorDescription": "Skúste to znova, aby sa zobrazili štítky politík a filtre sídla.",
     "providerBadgeSafetyOnly": "Iba bezpečnosť",
     "providerBadgeByokRequired": "Vyžaduje sa BYOK",
-    "providerModelsDescription": "Zapnutie alebo vypnutie modelu tu platí pre každého poskytovateľa, ktorý ho ponúka. Zatvorte tento panel a zmeny použite výberom položky Uložiť.",
     "providerDetails": "Podrobnosti poskytovateľa",
+    "providerDetailsA11y": "Otvoriť podrobnosti o {{provider}}",
     "providerDetailsEmpty": "Žiadne modely pre tohto poskytovateľa",
     "providerDetailsEmptyDescription": "Tento poskytovateľ nemá žiadne modely v katalógu brány.",
     "providerEnabled": "Zapnuté pre organizáciu",
     "providerToggleA11y": "Povoliť {{provider}} v tejto organizácii",
+    "providerModelsDescription": "Zapnutie alebo vypnutie modelu tu platí pre každého poskytovateľa, ktorý ho ponúka. Zatvorte tento panel a zmeny použite výberom položky Uložiť.",
     "badgeZdr": "ZDR (nulové uchovávanie údajov)",
     "byokOnly": "Iba BYOK",
     "byokOnlyDescription": "Vyžaduje vlastný kľúč API vašej organizácie pre tohto poskytovateľa. O tom, ako nakladá s vašimi údajmi, rozhoduje vaša dohoda s poskytovateľom.",
@@ -5767,8 +5768,7 @@
     "selectAll": "Vybrať všetko",
     "deselectAll": "Odznačiť všetko",
     "modelToggleA11y": "Povoliť {{model}}",
-    "pendingAutoEnable": "Zapne sa automaticky",
-    "providerDetailsA11y": "Otvoriť podrobnosti o {{provider}}"
+    "pendingAutoEnable": "Zapne sa automaticky"
   },
   "settingsSearch": {
     "placeholder": "Hľadať predvoľby",
@@ -6182,5 +6182,20 @@
     "jetbrainsSubtitle": "Nainštalujte plugin Kilo Code pre JetBrains IDE.",
     "cliSubtitle": "Nainštalujte Kilo CLI.",
     "allOptions": "Zobraziť všetky možnosti inštalácie"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Záznamy požiadaviek sa nepodarilo načítať.",
+    "entrySubtitle": "Vaše osobné požiadavky brány",
+    "loadErrorTitle": "Nepodarilo sa načítať záznamy požiadaviek",
+    "permissionDenied": "Nemáte oprávnenie čítať svoje záznamy požiadaviek.",
+    "detailTitle": "Podrobnosti požiadavky",
+    "detail": {
+      "cacheHitTokens": "Tokeny čítania z vyrovnávacej pamäte",
+      "latency": "Latencia",
+      "generationTime": "Čas generovania",
+      "userAgent": "Používateľský agent",
+      "timestamp": "Časová pečiatka",
+      "requestId": "ID požiadavky"
+    }
   }
 }
